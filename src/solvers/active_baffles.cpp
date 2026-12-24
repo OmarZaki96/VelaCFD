@@ -169,6 +169,8 @@ namespace vela::solvers {
 
 void IncompressibleSolver::readAcmiScales(double t0) {
     acmiScales_.clear();
+    // (interFoam rescales the overlap itself, fv::AcmiScaling.)
+    if (acmiScaleAllowed()) return;
     const PolyMesh& pm = *polyMesh_;
     for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
         const Patch& p = pm.patches[pi];

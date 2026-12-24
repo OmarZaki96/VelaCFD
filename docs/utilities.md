@@ -48,7 +48,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 | `vela surfaceFeatureExtract` | surfaceFeatureExtract | done (extractFromSurface; triangulated STL and OBJ) |
 | `vela surfaceFeatures` | surfaceFeatures (OpenFOAM 13) | done (STL and OBJ; not geometricTestOnly, closeness, VTK) |
-| `vela foamPostProcess` | foamPostProcess (OpenFOAM 13) | done (function objects as `vela postProcess`; OpenFOAM 13 `sets` with line sets, cell/cellPoint, raw) |
+| `vela foamPostProcess` | foamPostProcess (OpenFOAM 13) | done (function objects as `vela postProcess`; OpenFOAM 13 `sets` with line sets, cell/cellPoint, raw; OpenFOAM 13 `streamlines` from a line of seeds, vtk) |
 | `vela surfaceRefineRedGreen` | surfaceRefineRedGreen | done (OBJ/STL in; OBJ, STL, STLB, VTK out) |
 | `vela foamListTimes` | foamListTimes | done (uncollated cases) |
 | `vela foamListRegions` | foamListRegions | done |

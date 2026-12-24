@@ -217,10 +217,12 @@ void tauMCKernel(label n, const scalar* mu, const Tensor* G, Tensor* tau) {
 // sigmaDotU = (muEff_f |Sf| snGrad(U) + Sf.tauMC_f) . (a_pos U_pos + a_neg U_neg),
 // tauMC_f linearly interpolated (boundary faces: the boundary value).
 // split (OpenFOAM 13's devTau flux): tau is dev2(T(grad(U))) and the face
-// stress is muf*(magSf snGrad(U) + Sf & tau_f).
+// stress is muf*(magSf snGrad(U) + Sf & tau_f). negLapFlux (OpenFOAM 13):
+// the flux of the solved -laplacian(muEff, U) matrix in place of
+// muf magSf snGrad(U), so boundary faces use the patch coefficients.
 void sigmaDotUKernel(const fv::FvView v, label nf, const scalar* muf, const Vec3* snGradU, const Tensor* tauC,
                      const Tensor* tauB, const scalar* aP, const scalar* aN, const Vec3* UP, const Vec3* UN,
-                     scalar* out, bool split) {
+                     scalar* out, bool split, const Vec3* negLapFlux) {
     parallel_for(
         nf, VELA_LAMBDA(label f) {
             if (v.active(f) <= 0) {
@@ -234,8 +236,9 @@ void sigmaDotUKernel(const fv::FvView v, label nf, const scalar* muf, const Vec3
             } else {
                 tf = tauB[f - v.m.nInternalFaces];
             }
-            const Vec3 sigma = split ? muf[f] * (v.m.magSf[f] * snGradU[f] + dot(v.m.Sf[f], tf))
-                                     : muf[f] * v.m.magSf[f] * snGradU[f] + dot(v.m.Sf[f], tf);
+            const Vec3 sigma = negLapFlux ? muf[f] * dot(v.m.Sf[f], tf) - negLapFlux[f]
+                               : split    ? muf[f] * (v.m.magSf[f] * snGradU[f] + dot(v.m.Sf[f], tf))
+                                          : muf[f] * v.m.magSf[f] * snGradU[f] + dot(v.m.Sf[f], tf);
             out[f] = dot(sigma, aP[f] * UP[f] + aN[f] * UN[f]);
         });
 }
@@ -417,12 +420,17 @@ RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log
     // when inviscid).
     tauMC_ = std::make_unique<fv::volTensorField>(ctx, "tauMC", Tensor{}, "calculated");
     ctx_->registry().add(*tauMC_);
+    if (foundation_ && !inviscid_) {
+        tauMCMu_ = std::make_unique<fv::volScalarField>(calcField(ctx, "tauMC:muEff"));
+        ctx_->registry().add(*tauMCMu_);
+    }
     conservedFromPrimitive();
     log_ << "fluxScheme: " << flux << "\n\n";
 }
 
 RhoCentralSolver::~RhoCentralSolver() {
     if (tauMC_) ctx_->registry().remove("tauMC");
+    if (tauMCMu_) ctx_->registry().remove("tauMC:muEff");
 }
 
 void RhoCentralSolver::conservedFromPrimitive() {
@@ -553,6 +561,67 @@ void RhoCentralSolver::setDeltaTCentral(scalar co, bool initial) {
     log_ << "deltaT = " << num(time_->deltaT()) << "\n";
 }
 
+// OpenFOAM 13 shockFluid::setRDeltaT: controls from PIMPLE (maxCo 0.8,
+// rDeltaTSmoothingCoeff 0.02, maxDeltaT and minDeltaT clips only when given;
+// maxDeltaT is required if some rDeltaT < rootVSmall), the time scales
+// logged before and after the smoothing.
+void RhoCentralSolver::setRDeltaTFoundation() {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.mesh().view();
+    const label nc = ctx.nCells();
+    static const io::Dictionary none;
+    const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE");
+    const io::Dictionary& d = pd ? *pd : none;
+    const scalar maxCo = static_cast<scalar>(d.getOrDefault<double>("maxCo", 0.8));
+    const scalar smoothingCoeff = static_cast<scalar>(d.getOrDefault<double>("rDeltaTSmoothingCoeff", 0.02));
+    Array<scalar> sum(nc);
+    faceSumKernel(m, faces_->amaxSf.data(), sum.data());
+    scalar* rd = rDeltaT_.data();
+    const scalar* sm = sum.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = sm[c] / ((2 * maxCo) * m.V[c]); });
+    const scalar big = std::numeric_limits<scalar>::max();
+    constexpr scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    scalar minRDeltaT = -parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -rd[c]; }, -big));
+    if (d.found("maxDeltaT") || minRDeltaT < rootVSmall) {
+        const scalar clip = static_cast<scalar>(1 / d.get<double>("maxDeltaT"));
+        parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = rd[c] > clip ? rd[c] : clip; });
+        minRDeltaT = minRDeltaT > clip ? minRDeltaT : clip;
+    }
+    if (d.found("minDeltaT")) {
+        const scalar clip = static_cast<scalar>(1 / d.get<double>("minDeltaT"));
+        parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = rd[c] < clip ? rd[c] : clip; });
+        minRDeltaT = minRDeltaT < clip ? minRDeltaT : clip;
+    }
+    const scalar mn0 = -parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / rd[c]); }, -big));
+    log_ << "Flow time scale min/max = " << num(mn0) << ", " << num(1 / minRDeltaT) << "\n";
+    // correctBoundaryConditions (extrapolatedCalculated: owner values), then
+    // fvc::smooth, which ends with the same.
+    const label nInt = m.nInternalFaces;
+    rDeltaTField_->setInternal(rDeltaT_);
+    {
+        scalar* ob = rDeltaTField_->boundary().data();
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = rd[m.owner[nInt + b]]; });
+        rDeltaTField_->evaluateCoupled();
+    }
+    std::vector<scalar> h = rDeltaT_.toHost();
+    if (parallel::nRanks() > 1 || ctx.nGhosts() > 0)
+        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff, ltsProcs_, &ctx.mesh().couplings());
+    else
+        fv::fvc::smooth(*polyMesh_, h, smoothingCoeff);
+    rDeltaT_.assign(h);
+    const scalar* rs = rDeltaT_.data();
+    rDeltaTField_->setInternal(rDeltaT_);
+    rDeltaTField_->updateGhosts();
+    {
+        scalar* ob = rDeltaTField_->boundary().data();
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = rs[m.owner[nInt + b]]; });
+        rDeltaTField_->evaluateCoupled();
+    }
+    const scalar mn = -parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / rs[c]); }, -big));
+    const scalar mx = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return 1 / rs[c]; }, -big));
+    log_ << "Smoothed flow time scale min/max = " << num(mn) << ", " << num(mx) << "\n";
+}
+
 // Local time stepping (rhoCentralFoam's setRDeltaT.H): rDeltaT =
 // max(1/maxDeltaT, surfaceSum(amaxSf)/((2 maxCo) V)); the boundary takes the
 // owner values (extrapolatedCalculated) before the smoothing, which changes
@@ -562,6 +631,10 @@ void RhoCentralSolver::setRDeltaTCentral() {
     const FvMeshView m = ctx.mesh().view();
     const label nc = ctx.nCells();
     const io::ControlDict& cd = case_.control();
+    if (foundation_) {
+        setRDeltaTFoundation();
+        return;
+    }
     const scalar maxCo = static_cast<scalar>(cd.dict.getOrDefault<double>("maxCo", 1.0));
     const double maxDeltaT = cd.dict.getOrDefault<double>("maxDeltaT", 1e15);
     const scalar smoothingCoeff = static_cast<scalar>(cd.dict.getOrDefault<double>("rDeltaTSmoothingCoeff", 0.02));
@@ -678,6 +751,9 @@ void RhoCentralSolver::step() {
         foundationMuEffKernel(nb, thermo_->mu().boundary().data(), rho.boundary().data(), rhoThermo.boundary().data(),
                               nut ? nut->boundary().data() : nullptr, muEffT->boundary().data());
         muEffT->updateGhosts();
+        const scalar* src = muEffT->boundary().data();
+        scalar* dst = tauMCMu_->boundary().data();
+        parallel_for(nb, VELA_LAMBDA(label b) { dst[b] = src[b]; });
     } else if (nut) {
         muEffT = std::make_unique<fv::volScalarField>(calcField(ctx, "muEff"));
         muEffKernel(nc, thermo_->mu().internal().data(), rho.internal().data(), nut->internal().data(),
@@ -709,6 +785,8 @@ void RhoCentralSolver::step() {
         UVisc = std::make_unique<fv::fvVectorMatrix>(fv::fvm::laplacian(
             muEff, U, schemes_.laplacian("laplacian(muEff," + U.name() + ")"), schemes_.grad("grad(U)")));
     }
+    // OpenFOAM 13: devTau = divDevTau->flux() of the solved momentum matrix.
+    std::unique_ptr<fv::surfaceVectorField> negLapFlux;
     // --- momentum: solve(ddt(rhoU) + div(phiUp)), U = rhoU/rho
     {
         const Array<Vec3> sum = fv::fvc::surfaceIntegrate(phiUp);
@@ -737,6 +815,7 @@ void RhoCentralSolver::step() {
             // symmetry rotations included), against the U before the step.
             if (foundation_) relaxFromOld(case_.fvSolution(), M, U, U0, "U", outer + 1 == nOuterCorrectors_);
             logSolve(M.solve(linearSolver(U.name())));
+            if (foundation_) negLapFlux = std::make_unique<fv::surfaceVectorField>(M.flux());
             rhoUKernel(nc, rho.internal().data(), U.internal().data(), rhoU_->internal().data());
             rhoUKernel(nb, rho.boundary().data(), U.boundary().data(), rhoU_->boundary().data());
         }
@@ -762,7 +841,7 @@ void RhoCentralSolver::step() {
             fv::surfaceScalarField sigmaDotU(ctx, "sigmaDotU", scalar(0));
             sigmaDotUKernel(v, nf, muf.values().data(), snGradU.values().data(), tauMC->internal().data(),
                             tauMC->boundary().data(), s.aPos.data(), s.aNeg.data(), s.UP.data(), s.UN.data(),
-                            sigmaDotU.values().data(), foundation_);
+                            sigmaDotU.values().data(), foundation_, negLapFlux ? negLapFlux->values().data() : nullptr);
             sumSigma = std::make_unique<Array<scalar>>(fv::fvc::surfaceIntegrate(sigmaDotU));
         }
         // OpenFOAM Foundation's e equation, fvm::ddt(rho, e) + fvc::ddt(rho, K):
@@ -776,9 +855,14 @@ void RhoCentralSolver::step() {
         logDiagonal("rhoE");
         internalEnergyKernel(nc, rhoE_->internal().data(), rho.internal().data(), U.internal().data(),
                              e.internal().data());
-        thermo_->updateEnergyBoundaries();
-        e.correctBoundaryConditions();
-        thermo_->correct();
+        // OpenFOAM 13 solves one energy equation (the viscous terms with the
+        // thermo of the previous step); v1912 corrects the thermo between
+        // its inviscid and viscous parts.
+        if (!foundation_ || inviscid_) {
+            thermo_->updateEnergyBoundaries();
+            e.correctBoundaryConditions();
+            thermo_->correct();
+        }
         rhoEKernel(nb, rho.boundary().data(), e.boundary().data(), U.boundary().data(), rhoE_->boundary().data());
         if (!inviscid_) {
             // solve(fvm::ddt(rho, e) - fvc::ddt(rho, e) - fvm::laplacian(alphaEff, e))
@@ -833,20 +917,25 @@ int RhoCentralSolver::run() {
     // OpenFOAM 13 shockFluid: the Courant number of the fluxes built last
     // (at the start of the previous step's last outer corrector, or from the
     // initial fields) sets the time step; the fluxes are then rebuilt.
-    // A moving mesh the same: the fluxes built after the last motion.
-    const bool laggedCo = foundation_ && !lts_;
+    // A moving mesh the same: the fluxes built after the last motion; with
+    // local time stepping, rDeltaT comes from those lagged fluxes too.
+    const bool laggedCo = foundation_;
     if (laggedCo) {
         reconstruct();
-        scalar mean = 0, co = 0;
-        courantNumberCentral(mean, co);
-        setDeltaTCentral(co, true);
+        if (!lts_) {
+            scalar mean = 0, co = 0;
+            courantNumberCentral(mean, co);
+            setDeltaTCentral(co, true);
+        }
     }
     while (resuming_ || time_->running()) {
         // Rebuilt on the next mesh (meshToMesh): the time step goes on.
         const bool resumed = resuming_;
         resuming_ = false;
         if (!resumed) {
-            if (laggedCo) {
+            if (laggedCo && lts_) {
+                setRDeltaTCentral();
+            } else if (laggedCo) {
                 scalar mean = 0, co = 0;
                 courantNumberCentral(mean, co);
                 log_ << "Mean and max Courant Numbers = " << num(mean) << " " << num(co) << "\n";

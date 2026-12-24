@@ -1,0 +1,61 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       volScalarField;
+    location    "5";
+    object      T;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 0 0 1 0 0 0];
+
+internalField   nonuniform List<scalar> 9(0.79541204411992095 0.58873961247124806 0.51846993888805615 0.7954120441199215 0.58873961247124795 0.51846993888805615 0.79541204411992161 0.58873961247124751 0.51846993888805559);
+
+boundaryField
+{
+    hot
+    {
+        type            fixedValue;
+        value           uniform 1;
+    }
+    coupled
+    {
+        sampleMode      nearestPatchFaceAMI;
+        sampleWorld     right;
+        sampleRegion    region0;
+        samplePatch     coupled;
+        sampleDatabase  true;
+        AMIMethod       faceAreaWeightAMI;
+        restartUncoveredSourceFace 1;
+        type            mappedMixedField;
+        refValue        nonuniform List<scalar> 3(0.47806197293788444 0.47806197293788444 0.47806197293788438);
+        refGradient     uniform 0;
+        valueFraction   nonuniform List<scalar> 3(0.3999999999999998 0.40000000000000013 0.3999999999999998);
+        source          uniform 0;
+        value           nonuniform List<scalar> 3(0.5023067525079874 0.5023067525079874 0.50230675250798706);
+    }
+    bottom
+    {
+        type            zeroGradient;
+    }
+    top
+    {
+        type            zeroGradient;
+    }
+    frontAndBack
+    {
+        type            empty;
+    }
+}
+
+
+// ************************************************************************* //

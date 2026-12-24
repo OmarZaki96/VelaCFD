@@ -741,8 +741,16 @@ std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& 
         } while (!nbrFaces.empty());
         return processed;
     };
-    // initialise: the first source face with a target face.
+    // initialise: the first source face with a target face. v2412's
+    // faceAreaWeightAMI::calculate passes srcFacei = tgtFacei = 0 to
+    // initialiseWalk, which then searches nothing: the walk starts from
+    // target face 0 whether or not it overlaps source face 0 (faces it
+    // misses are found again by the stalled-front search and the restart).
     label srcFacei = -1, tgtFacei = -1;
+    if (v2412 && nS > 0 && nT > 0) {
+        srcFacei = 0;
+        tgtFacei = 0;
+    }
     for (label s = 0; s < nS && srcFacei < 0; ++s) {
         const label t = findTargetFace(s);
         if (t >= 0) srcFacei = s, tgtFacei = t;
@@ -1381,6 +1389,9 @@ std::vector<std::pair<label, scalar>> acmiFaceScales(const PolyMesh& mesh, const
             throw std::runtime_error("cyclicACMI patch " + p.name + ": nonOverlapPatch '" + p.coupling.nonOverlapPatch +
                                      "' not found or of a different size");
         }
+        // OpenFOAM v2412 scales the overlap mask by scale(t) at every time
+        // step (opening or closing the coupling); running with the fixed
+        // geometric overlap would give a different answer.
         bool isIdentity = true;
         const Tensor R = forwardTransform(mesh, g, p, *nb, isIdentity);
         const AmiWeights w = amiWeights(mesh, g, p, *nb, pointMap(g, p, *nb, R, isIdentity));
@@ -1389,10 +1400,13 @@ std::vector<std::pair<label, scalar>> acmiFaceScales(const PolyMesh& mesh, const
         // times the scale, kept within [tol, 1 - tol]
         // (cyclicACMIPolyPatch::updateAreas).
         const Patch& owner = &p < nb ? p : *nb;
-        const bool scaled = static_cast<bool>(owner.coupling.acmiScale);
+        // (interFoam rescales the unscaled overlap itself, fv::AcmiScaling;
+        // pimpleFoam and simpleFoam set acmiScaleValue at each time.)
+        const bool scaled = static_cast<bool>(owner.coupling.acmiScale) && !acmiScaleAllowed();
         if (scaled && owner.coupling.acmiScaleValue < 0)
             io::refuse("cyclicACMIScale", "cyclicACMI patch " + owner.name +
-                                              ": a time-varying scale is only supported by pimpleFoam and simpleFoam");
+                                              ": a time-varying scale is only supported by pimpleFoam, simpleFoam "
+                                              "and interFoam");
         const scalar sc = owner.coupling.acmiScaleValue;
         // v1912: one mask within [tol, 1 - tol] for both faces. v2412
         // (cyclicACMIPolyPatch::scalePatchFaceAreas): the mask is the overlap
@@ -1415,6 +1429,33 @@ std::vector<std::pair<label, scalar>> acmiFaceScales(const PolyMesh& mesh, const
         }
     }
     return out;
+}
+
+namespace {
+bool& acmiScaleFlag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+
+void allowAcmiScale(bool on) { acmiScaleFlag() = on; }
+bool acmiScaleAllowed() { return acmiScaleFlag(); }
+scalar acmiMaskTolerance() { return acmiTolerance; }
+
+std::vector<scalar> acmiOverlapMask(const PolyMesh& mesh, const MeshGeometry& g, label patchIndex) {
+    const Patch& p = mesh.patches.at(static_cast<std::size_t>(patchIndex));
+    const Patch* nb = nullptr;
+    for (const Patch& q : mesh.patches)
+        if (q.name == p.coupling.neighbourPatch) nb = &q;
+    if (p.type != "cyclicACMI" || !nb || nb->type != "cyclicACMI")
+        throw std::runtime_error("patch " + p.name + ": not a cyclicACMI pair");
+    bool isIdentity = true;
+    const Tensor R = forwardTransform(mesh, g, p, *nb, isIdentity);
+    const AmiWeights w = amiWeights(mesh, g, p, *nb, pointMap(g, p, *nb, R, isIdentity));
+    std::vector<scalar> m(static_cast<std::size_t>(p.size));
+    for (label i = 0; i < p.size; ++i)
+        m[static_cast<std::size_t>(i)] = acmiMask(w.coverage[static_cast<std::size_t>(i)]);
+    return m;
 }
 
 std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh) {
@@ -1480,6 +1521,78 @@ AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& g, label pat
 
 double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n) {
     return overlapArea(a, b, o, n);
+}
+
+namespace {
+
+Vec3 pointAverage(const std::vector<Vec3>& p) {
+    Vec3 c{0, 0, 0};
+    for (const Vec3& x : p) c += x;
+    return c / scalar(p.size());
+}
+
+scalar boundingBoxGap(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
+    Vec3 alo = a[0], ahi = a[0], blo = b[0], bhi = b[0];
+    for (const Vec3& x : a) {
+        alo = Vec3{std::min(alo.x, x.x), std::min(alo.y, x.y), std::min(alo.z, x.z)};
+        ahi = Vec3{std::max(ahi.x, x.x), std::max(ahi.y, x.y), std::max(ahi.z, x.z)};
+    }
+    for (const Vec3& x : b) {
+        blo = Vec3{std::min(blo.x, x.x), std::min(blo.y, x.y), std::min(blo.z, x.z)};
+        bhi = Vec3{std::max(bhi.x, x.x), std::max(bhi.y, x.y), std::max(bhi.z, x.z)};
+    }
+    const scalar gx = std::max(blo.x - ahi.x, alo.x - bhi.x);
+    const scalar gy = std::max(blo.y - ahi.y, alo.y - bhi.y);
+    const scalar gz = std::max(blo.z - ahi.z, alo.z - bhi.z);
+    return std::max(gx, std::max(gy, gz));
+}
+
+}  // namespace
+
+FaceAreaWeights faceAreaWeights(const std::vector<std::vector<Vec3>>& src, const std::vector<std::vector<Vec3>>& tgt,
+                                const FaceAreaWeightControls& controls) {
+    auto areaOf = [](const std::vector<Vec3>& poly, const Vec3& o) {
+        Vec3 a{0, 0, 0};
+        for (std::size_t k = 0; k < poly.size(); ++k) a += 0.5 * cross(poly[k] - o, poly[(k + 1) % poly.size()] - o);
+        return a;
+    };
+    const bool filter = controls.maxDistance2 > 0 || controls.minCosAngle > -1;
+    std::vector<Vec3> tgtCentre, tgtNormal;
+    if (filter) {
+        for (const std::vector<Vec3>& poly : tgt) {
+            const Vec3 c = pointAverage(poly);
+            const Vec3 a = areaOf(poly, c);
+            tgtCentre.push_back(c);
+            tgtNormal.push_back(a / mag(a));
+        }
+    }
+    FaceAreaWeights w;
+    w.offsets.assign(1, 0);
+    for (const std::vector<Vec3>& poly : src) {
+        const Vec3 o = pointAverage(poly);
+        const Vec3 a = areaOf(poly, o);
+        const Vec3 n = a / mag(a);
+        const scalar tol = 1e-6 * std::sqrt(mag(a));
+        double sum = 0;
+        const std::size_t first = w.weights.size();
+        for (std::size_t j = 0; j < tgt.size(); ++j) {
+            if (boundingBoxGap(poly, tgt[j]) > tol) continue;
+            if (controls.maxDistance2 > 0) {
+                const scalar d = dot(tgtCentre[j] - o, n);
+                if (d * d >= controls.maxDistance2) continue;
+            }
+            if (controls.minCosAngle > -1 && dot(n, -tgtNormal[j]) <= controls.minCosAngle) continue;
+            const double area = polygonOverlapArea(poly, tgt[j], o, n);
+            if (area <= 0) continue;
+            w.faces.push_back(static_cast<label>(j));
+            w.weights.push_back(area);
+            sum += area;
+        }
+        const double denom = controls.requireMatch ? sum : static_cast<double>(mag(a));
+        for (std::size_t k = first; k < w.weights.size(); ++k) w.weights[k] /= denom;
+        w.offsets.push_back(static_cast<label>(w.faces.size()));
+    }
+    return w;
 }
 
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }

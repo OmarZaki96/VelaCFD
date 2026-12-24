@@ -15,6 +15,22 @@
 # the time step. Vela and OpenFOAM 13 agree to about 1e-11; tolerance 1e-8.
 # Must-fail control: kEpsilon C1 1.44 -> 1.45.
 #
+# Case "external": the same room with OpenFOAM 13's externalTemperature on
+# a single-region fluid: the ceiling loses heat through a layer to Ta by a
+# relaxed coefficient h, the side walls by a power Q and radiation
+# (emissivity) to Ta; the coefficients come from the fluid's kappaEff
+# before each energy equation. Must-fail control: ceiling h 5 -> 5.5.
+#
+# Case "coupled": the ceiling is OpenFOAM 13's externalCoupledTemperature
+# with its own file exchange (commsDir, file data, initByExternal) with
+# tests/cht/external_slave.py, which answers "T+10 -50 0.5" per face from
+# comms/data.out before each energy equation. Must-fail control: the
+# external program's first values 300 -> 301.
+#
+# The case also runs wallHeatFlux and a later sets function object that
+# samples p and wallHeatFlux on lineFace sets (OpenFOAM 13 stores the
+# wallHeatFlux field, so the sample finds it); the .xy files are compared.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_buoyant_fluid_validation.sh <build-dir> [work-dir]
@@ -29,6 +45,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationBuoyantFluid"
 FIELDS="$HERE/../solvers/compare_fields.py"
+SLAVE="$HERE/../cht/external_slave.py"
 TOL=${VELA_BUOYANT_FLUID_TOL:-1e-8}
 END=20
 NAMES="U p_rgh p T@300 phi k epsilon nut alphat"
@@ -62,8 +79,8 @@ heaterT() {  # 10 x 5 x 10 cells (x fastest), the heater cells at 600 K
     printf ')\n'
 }
 
-setUp() {  # dir C1
-    local c=$1
+setUp() {  # dir C1 [external ceiling h | coupled]
+    local c=$1 hExt=${3:-}
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF2'
@@ -84,6 +101,20 @@ startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 2;
 writeControl timeStep; writeInterval 10; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
+functions
+{
+    wallHeatFlux { type wallHeatFlux; libs ("libfieldFunctionObjects.so"); executeControl writeTime; writeControl writeTime; }
+    sample
+    {
+        type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPointFace;
+        setFormat raw; fields (p wallHeatFlux);
+        sets
+        {
+            floorLine { type lineFace; axis x; start (0.01 0 5.5); end (9.99 0 5.5); }
+            wallLine { type lineFace; axis y; start (0 0.01 5.5); end (10 4.99 5.5); }
+        }
+    }
+}
 EOF2
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
@@ -136,8 +167,18 @@ EOF2
     { header uniformDimensionedScalarField pRef; printf 'dimensions [1 -1 -2 0 0 0 0];\nvalue 1e5;\n'; } \
         > "$c/constant/pRef"
     field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type noSlip;' 'type noSlip;' 'type noSlip;'
-    field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
-        'type fixedValue; value uniform 300;' 'type zeroGradient;'
+    if [ "$hExt" = coupled ]; then
+        field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
+            'type externalCoupledTemperature; commsDir "${FOAM_CASE}/comms"; file "data"; initByExternal yes; log true; value uniform 300;' \
+            'type zeroGradient;'
+    elif [ -n "$hExt" ]; then
+        field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
+            "type externalTemperature; Ta constant 280; h uniform $hExt; thicknessLayers (0.1); kappaLayers (0.5); relaxation 0.8; value uniform 300;" \
+            'type externalTemperature; Ta constant 290; Q constant -500; emissivity 0.5; value uniform 300;'
+    else
+        field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
+            'type fixedValue; value uniform 300;' 'type zeroGradient;'
+    fi
     field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 1e5' 'type calculated; value uniform 1e5;' \
         'type calculated; value uniform 1e5;' 'type calculated; value uniform 1e5;'
     local ffp='type fixedFluxPressure; value uniform 0;'
@@ -156,7 +197,22 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -20 "$WORK"/ref/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
+    mkdir -p "$REF/external"
+    setUp "$WORK/refExt" 1.44 5
+    (cd "$WORK/refExt" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -20 "$WORK"/refExt/log.*; echo "OpenFOAM failed"; exit 1; }
+    for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refExt/$END/$f" > "$REF/external/$f.gz"; done
+    mkdir -p "$REF/coupled"
+    setUp "$WORK/refCpl" 1.44 coupled
+    (cd "$WORK/refCpl" && blockMesh > log.blockMesh 2>&1) || { tail -20 "$WORK"/refCpl/log.*; exit 1; }
+    python3 "$SLAVE" "$WORK/refCpl" data "" 100:externalCoupledTemperature 300 > "$WORK/refCpl/log.slave" 2>&1 &
+    spid=$!
+    (cd "$WORK/refCpl" && foamRun > log.foamRun 2>&1) || { tail -20 "$WORK"/refCpl/log.*; exit 1; }
+    kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true
+    for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refCpl/$END/$f" > "$REF/coupled/$f.gz"; done
     gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
+    mkdir -p "$REF/sample"
+    for s in floorLine wallLine; do cp "$WORK/ref/postProcessing/sample/$END/$s.xy" "$REF/sample/"; done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -179,6 +235,26 @@ if python3 "$FIELDS" "$WORK/case/$END" "$r" "$TOL" $NAMES; then
 else
     echo "FAIL hot room (buoyant fluid)"; fail=1
 fi
+for s in floorLine wallLine; do
+    if python3 - "$WORK/case/postProcessing/sample/$END/$s.xy" "$REF/sample/$s.xy" "$TOL" <<'EOF2'
+import sys
+def rows(p):
+    return [[float(x) for x in l.split()] for l in open(p) if l.strip() and not l.startswith('#')]
+def head(p):
+    return [l for l in open(p) if l.startswith('#')]
+a, b, tol = rows(sys.argv[1]), rows(sys.argv[2]), float(sys.argv[3])
+assert head(sys.argv[1]) == head(sys.argv[2]), (head(sys.argv[1]), head(sys.argv[2]))
+assert len(a) == len(b) and all(len(x) == len(y) for x, y in zip(a, b)), "row layout differs"
+d = max(abs(x - y) / max(abs(y), 1.0) for r, q in zip(a, b) for x, y in zip(r, q))
+print("  %s: max rel diff %.3e" % (sys.argv[1].split("/")[-1], d))
+sys.exit(0 if d < tol else 1)
+EOF2
+    then
+        echo "PASS sample $s (p, wallHeatFlux)"
+    else
+        echo "FAIL sample $s (p, wallHeatFlux)"; fail=1
+    fi
+done
 setUp "$WORK/control" 1.45
 runVela "$WORK/control"
 # shellcheck disable=SC2086
@@ -187,6 +263,52 @@ if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" $NAMES > "$WORK/control/co
     echo "must-fail control PASSED: the comparison cannot see C1"; fail=1
 else
     echo "PASS must-fail control (kEpsilon C1 1.44 -> 1.45)"
+fi
+re="$WORK/referenceExt/$END"
+rm -rf "$WORK/referenceExt"; mkdir -p "$re"
+for f in $NAMES; do f=${f%@*}; gunzip -c "$REF/external/$f.gz" > "$re/$f"; done
+setUp "$WORK/external" 1.44 5
+runVela "$WORK/external"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/external/$END" "$re" "$TOL" $NAMES; then
+    echo "PASS external (externalTemperature on a single-region fluid)"
+else
+    echo "FAIL external (externalTemperature on a single-region fluid)"; fail=1
+fi
+setUp "$WORK/controlExt" 1.44 5.5
+runVela "$WORK/controlExt"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/controlExt/$END" "$re" "$TOL" $NAMES > "$WORK/controlExt/compare.log" 2>&1; then
+    cat "$WORK/controlExt/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the ceiling h"; fail=1
+else
+    echo "PASS must-fail control (ceiling h 5 -> 5.5)"
+fi
+runCoupled() {  # dir first-value
+    python3 "$SLAVE" "$1" data "" 100:externalCoupledTemperature "$2" > "$1/log.slave" 2>&1 &
+    local spid=$!
+    runVela "$1"
+    kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true
+}
+rc="$WORK/referenceCpl/$END"
+rm -rf "$WORK/referenceCpl"; mkdir -p "$rc"
+for f in $NAMES; do f=${f%@*}; gunzip -c "$REF/coupled/$f.gz" > "$rc/$f"; done
+setUp "$WORK/coupled" 1.44 coupled
+runCoupled "$WORK/coupled" 300
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/coupled/$END" "$rc" "$TOL" $NAMES; then
+    echo "PASS coupled (externalCoupledTemperature exchanging its own files)"
+else
+    echo "FAIL coupled (externalCoupledTemperature exchanging its own files)"; fail=1
+fi
+setUp "$WORK/controlCpl" 1.44 coupled
+runCoupled "$WORK/controlCpl" 301
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/controlCpl/$END" "$rc" "$TOL" $NAMES > "$WORK/controlCpl/compare.log" 2>&1; then
+    cat "$WORK/controlCpl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the external values"; fail=1
+else
+    echo "PASS must-fail control (first external values 300 -> 301)"
 fi
 [ "$fail" = 0 ] && echo "== foundation buoyant fluid validation: PASS" ||
     { echo "== foundation buoyant fluid validation: FAIL"; exit 1; }

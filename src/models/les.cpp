@@ -530,7 +530,7 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
         // damping is off (y/y* taken as GREAT).
         const scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
         const WallDistance w =
-            meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar, scalar(0), true);
+            meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar, scalar(0));
         for (std::size_t i = 0; i < d.size(); ++i) {
             const scalar y = w.cells[i];
             const scalar yPlus = y / w.data[i];

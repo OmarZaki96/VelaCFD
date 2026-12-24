@@ -31,7 +31,20 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `parseLaplacianScheme`, `parseSnGradScheme`, `parseDdtScheme`.
 
 - **gradSchemes**: `Gauss linear`, `leastSquares`, `cellLimited Gauss linear <k>`,
-  `cellLimited leastSquares <k>`. `leastSquares` has OpenFOAM v1912's
+  `cellLimited leastSquares <k>`.
+  `iterativeGauss <interp> <n>` (OpenFOAM v2412) is Gauss linear (whatever
+  the named interpolation) followed by n passes that add, on internal faces,
+  the skew correction vector (Cf - C_P minus its part along d) dotted with
+  the linear face value of the last gradient. `faceLimited <grad> <k>` and
+  `faceMDLimited <grad> <k>` (v2412) bound each face by its two cell values
+  (and fixed-value boundary faces by the patch value), widened by
+  (1/k - 1)(max - min): faceLimited scales each cell gradient by the
+  smallest ratio over its faces (for vectors on gradf = (Cf - C).grad, with
+  OpenFOAM's owner-side-only widening), faceMDLimited moves it face by face
+  as cellMDLimited does. These three refuse meshes with cyclic or processor
+  patches. `Gauss pointLinear` places each face's fan point, as OpenFOAM
+  does, with the weight of the face numbered like the owner cell.
+  `leastSquares` has OpenFOAM v1912's
   weights: |Sf|/|d|^2 times 1 - w (owner) or w (neighbour) on internal
   faces, |Sf|/|d|^2 with the patch-normal delta n (n.(Cf - C)) on boundary
   faces, and the inverse of the 2D tensor taken as OpenFOAM's
@@ -62,6 +75,11 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   `<field>BlendingFactor` that a `stabilityBlendingFactor` function object
   makes (`result UBlendingFactor` for U); without that field the run stops,
   as in v1912.
+  `cellCoBlended <Co1> <scheme1> <Co2> <scheme2>` (OpenFOAM 13) blends
+  them with f = 1 - clamp((Co_f - Co1)/(Co2 - Co1), 0, 1), where Co_f is
+  the linear face interpolate of the cell Courant number
+  0.5 deltaT sum|phi|/V. A mass flux such as rhoPhi is divided by
+  interpolate(rho) first.
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
@@ -487,6 +505,64 @@ x component of the boundary's diagonal coefficients for every component
 (different from a segregated solve on walls such as `slip`), and empty
 directions are solved too. Other coupled solvers (`PBiCICG`, smoothers),
 scalar fields, and meshes with cyclic or processor patches are refused.
+
+### Stalled DIC/DILU solves
+
+VelaCFD's DIC and DILU preconditioners are multicolour (parallel on a GPU),
+which makes them weaker than OpenFOAM's natural-order factorisations. On
+ordinary meshes that costs a few iterations; on extreme ones (the 0.5 mm,
+strongly sheared ice cells of v2412's `windshieldDefrost`, with a
+conductivity of about 3000) a `PCG`/`PBiCGStab` solve can stop at `maxIter`
+far from the tolerance where OpenFOAM converges. GAMG does not rescue those
+solves either. So when such a solve reaches `maxIter` without converging,
+VelaCFD solves it again from the same initial guess with OpenFOAM's
+sequential DIC/DILU (`sequentialDIC`, `sequentialDILU`, natural face order)
+and the same controls, and reports one `approximated` notice for that
+solver entry. The sequential sweeps run on one thread, so they are slow on
+a GPU, but only for these solves. Solves that converge are unchanged (the
+cost is one copy of the initial guess). `VELA_DIC_SEQUENTIAL_FALLBACK=0`
+turns the fallback off. Coupled solves and GAMG are not affected.
+
+### Diverging Gauss-Seidel solves
+
+`smoothSolver` with `GaussSeidel` or `symGaussSeidel` sweeps in colour
+order too. On a matrix that is not diagonally dominant (convection at
+Courant numbers above 1) colour-order sweeps can diverge where OpenFOAM's
+natural order converges: on the `rhoPimpleFoam` RAS cavity refined to 80x80
+cells at `deltaT 0.0025`, `Ux` at step 29 grew without bound in 1000 sweeps,
+and the run stopped on an unphysical temperature, while OpenFOAM's solve
+took a few sweeps. So a Gauss-Seidel solve whose residual grows to 1000
+times its initial one (it stops there), or that reaches `maxIter` above
+its initial one, is solved again from the same initial guess with
+`PBiCGStab` and `DILU` (parallel on a GPU, with the stalled-DILU fallback
+above) and the same tolerances; only if that diverges too, in natural cell
+order (one thread, slow on a GPU). The solver entry keeps the replacement
+for the rest of the run, with one `approximated` notice. On the 80x80
+cavity `PBiCGStab`/`DILU` ends as close to OpenFOAM as natural order does.
+Solves that converge, or end at `maxIter` with a smaller residual than they
+started with (as OpenFOAM's own sometimes do), are unchanged.
+`VELA_DIC_SEQUENTIAL_FALLBACK=0` turns this off as well. Gate:
+`gaussSeidelFallback`.
+
+### Choosing OpenFOAM's DILU order (`sequentialDILU`)
+
+`preconditioner sequentialDILU;` (and `sequentialDIC`) can also be set in
+a solver entry, to run OpenFOAM's order for that equation from the start.
+It matters on some steady cases. On the v2412 tutorial
+`heatTransfer/buoyantSimpleFoam/comfortHotRoom`, the first iteration solves
+k and epsilon from residual 1 with one PBiCGStab iteration (relTol 0.1).
+With the multicolour DILU that partial solution differs enough from
+OpenFOAM's to put the run in another steady state (after 3000 iterations, U
+max 1.78 or 0.90 instead of 0.756 and nut up to 16 times OpenFOAM's, with k
+and epsilon residuals stalled near 1e-3). With `sequentialDILU` for k and
+epsilon only, the run reaches v2412's state, as v2412 itself does
+decomposed on 4 ranks (gate `v2412ComfortHotRoom`).
+
+It is not a general switch to OpenFOAM's results. In v1912's
+coalChemistryFoam case with local time stepping (the `coal` gate's `lts`
+case), `sequentialDILU` on the p solve makes the coal cloud's
+devolatilisation leave v1912's at the fourth iteration, while the
+multicolour order matches to 1e-12. The cause is not known yet.
 
 ### Cached gradients (`cache`)
 

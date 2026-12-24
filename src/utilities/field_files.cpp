@@ -1196,6 +1196,45 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         if (t == "prghTotalPressure" || t == "prghEntrainmentPressure") pd.trailing.set("rho", rho);
         return;
     }
+    if (io::foundationDialect() && t == "flowRateInletVelocity") {
+        // OpenFOAM 13 flowRateInletVelocity::write: the flow rate (one of
+        // volumetricFlowRate, massFlowRate, meanVelocity) as a Function1
+        // dictionary, the profile as a dictionary, rho and rhoInlet (mass
+        // flow rate) and alpha when different, the value. No
+        // extrapolateProfile.
+        if (!has("value")) io::refuse(tool, where + ": flowRateInletVelocity without a value");
+        io::Dictionary out;
+        out.setText("type", t);
+        const char* rate = has("volumetricFlowRate") ? "volumetricFlowRate"
+                           : has("massFlowRate")     ? "massFlowRate"
+                           : has("meanVelocity")     ? "meanVelocity"
+                                                     : nullptr;
+        if (!rate) io::refuse(tool, where + ": flowRateInletVelocity without a flow rate");
+        writeFunction1Of13(d, rate, 1, out, wo, tool, where);
+        if (const io::Entry* e = d.findEntry("profile", false, false)) {
+            if (e->isDict()) {
+                out.set("profile", e->dict());
+            } else {
+                const io::TokenList& ts = e->stream();
+                if (ts.size() != 1 || !ts[0].isWord()) io::refuse(tool, where + ": profile other than a name");
+                io::Dictionary pr;
+                pr.setText("type", ts[0].text);
+                out.set("profile", pr);
+            }
+        }
+        if (std::string(rate) == "massFlowRate") {
+            if (const io::Entry* e = d.findEntry("rho", false, false);
+                e && e->isStream() && !(e->stream().size() == 1 && e->stream()[0].isWord("rho")))
+                out.set("rho", e->stream());
+            if (const io::Entry* e = d.findEntry("rhoInlet", false, false); e && e->isStream())
+                out.set("rhoInlet", e->stream());
+        }
+        if (const io::Entry* e = d.findEntry("alpha", false, false); e && e->isStream()) out.set("alpha", e->stream());
+        out.set("value", d.lookupStream("value"));
+        d = std::move(out);
+        pd.valueInPlace = true;
+        return;
+    }
     if (t == "surfaceNormalFixedValue" && !io::foundationDialect() && io::esiVersion() >= 2412) {
         // v2412 writes refValue (and ramp), never a value.
         if (has("ramp")) io::refuse(tool, where + ": surfaceNormalFixedValue with a ramp");

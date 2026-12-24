@@ -38,6 +38,10 @@ struct PatchCoupling {
     // while unset (the geometry refuses then).
     std::shared_ptr<const io::Dictionary> acmiScale;
     mutable scalar acmiScaleValue{-1};
+    bool hasScale{false};  // cyclicACMI (v2412): a `scale` PatchFunction1
+    // The boundary-file entry holding `scale` (its PatchFunction1 is built
+    // by the solvers that rescale the overlap in time, fv/acmi_scaling).
+    std::shared_ptr<const io::Dictionary> scaleOwner;
     std::string periodicPatch;       // cyclicPeriodicAMI: the cyclic that repeats the geometry
     bool AMIRequireMatch{true};
     scalar matchTolerance{scalar(1e-4)};  // coupledPolyPatch default
@@ -62,14 +66,24 @@ constexpr label kZeroSample = -2;
 
 struct PatchMapping {
     std::string sampleMode;
-    std::string sampleRegion;
-    // OpenFOAM v2412 multi-world coupling: the world sampled (empty: this one).
+    // OpenFOAM v2412 multi-world runs: the world sampled (empty: this one)
+    // and whether its values come through the syncObjects database.
     std::string sampleWorld;
+    bool sampleDatabase{false};
+    std::string sampleRegion;
     std::string samplePatch;
     std::string offsetMode;  // uniform / nonuniform / normal
     Vec3 offset{};
     std::vector<Vec3> offsets;
     scalar distance{0};
+    // sampleMode nearestPatchFaceAMI: the AMI controls (AMIMethod,
+    // requireMatch, lowWeightCorrection, reverseTarget or flipNormals).
+    std::string amiMethod{"faceAreaWeightAMI"};
+    bool amiRequireMatch{true};
+    scalar amiLowWeightCorrection{-1};
+    bool amiReverse{false};
+    scalar amiMaxDistance2{-1};
+    scalar amiMinCosAngle{-1};
     // OpenFOAM Foundation mapped patch without a transformType: the
     // translation OpenFOAM computes from the two patches' area-weighted
     // centroids (none when they coincide) becomes the uniform offset.

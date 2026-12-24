@@ -7,6 +7,7 @@
 // device kernels.
 #include <cfloat>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -15,6 +16,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/les.hpp"
 #include "vela/models/ras.hpp"
@@ -763,6 +765,8 @@ DeardorffDiffStress::DeardorffDiffStress(const ModelContext& mc, const io::Turbu
     Cm_ = coeff(props.coeffs, "Cm", Cm_);
     Ce_ = coeff(props.coeffs, "Ce", Ce_);
     Cs_ = coeff(props.coeffs, "Cs", Cs_);
+    // OpenFOAM 13 LESModel: kMin defaults to small (DBL_EPSILON).
+    if (io::foundationDialect() && sizeof(scalar) == 8) kMin_ = std::numeric_limits<double>::epsilon();
     kMin_ = coeff(les, "kMin", kMin_);
     les_ = les;
     delta_.assign(lesDelta(mc, les, model));

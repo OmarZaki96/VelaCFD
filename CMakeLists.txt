@@ -133,6 +133,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/vol_field.cpp
   src/fv/patch_fields.cpp
+  src/fv/thermal_shell_patch_field.cpp
   src/fv/velocity_film_shell_patch_field.cpp
   src/fv/vibration_shell_patch_field.cpp
   src/fv/electrostatic_deposition_patch_field.cpp
@@ -146,10 +147,14 @@ set(VELA_CUDA_SOURCES
   src/fv/free_surface_patch_fields.cpp
   src/fv/wave_models.cpp
   src/fv/foundation_waves.cpp
+  src/fv/level_set13.cpp
+  src/fv/wave13_patch_fields.cpp
   src/fv/wave_patch_fields.cpp
   src/fv/jump_cyclic.cpp
   src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
+  src/fv/coded_patch_function1.cpp
+  src/fv/acmi_scaling.cpp
   src/fv/coded_source.cpp
   src/fv/function1.cpp
   src/fv/fv_matrix.cpp
@@ -165,6 +170,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_mass_source.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
+  src/fv/fv_option_wave_damping.cpp
   src/fv/fv_option_solid_thermal_equilibrium.cpp
   src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
@@ -283,6 +289,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/solid_displacement.cpp
   src/lagrangian/track_mesh.cpp
   src/lagrangian/kinematic_cloud.cpp
+  src/lagrangian/cloud13.cpp
   src/lagrangian/reacting_settings.cpp
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
@@ -317,12 +324,14 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/propeller_info.cpp
   src/functionObjects/dmd.cpp
   src/functionObjects/dmd_linalg.cpp
+  src/functionObjects/comfort_age.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/electric_potential.cpp
   src/functionObjects/graph_function_object.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp
+  src/functionObjects/zone_sub_mesh.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
   src/functionObjects/euler_function_objects.cpp
@@ -378,6 +387,7 @@ set(VELA_CUDA_SOURCES
   src/fa/kinematic_thin_film.cpp
   src/fa/external_file_source.cpp
   src/fa/kirchhoff_shell.cpp
+  src/fa/thermal_shell.cpp
   src/fa/fa_io.cpp
   src/solvers/finite_area.cpp
   src/solvers/savage_hutter.cpp

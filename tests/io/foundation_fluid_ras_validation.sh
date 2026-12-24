@@ -9,7 +9,12 @@
 #   - kEpsilon and no thermophysicalTransport file (OpenFOAM 13's default
 #     unityLewisEddyDiffusivity, Prt 1), and
 #   - kOmegaSST with eddyDiffusivity Prt 0.85,
-# both with wall functions (nutk, kqR, epsilon/omega, alphat). This checks
+# both with wall functions (nutk, kqR, epsilon/omega, alphat), and
+#   - LaunderSharmaKE (low-Re walls, k = epsilon = 1e-10) started from an
+#     epsilon below OpenFOAM 13's bound Cmu k^2/(nutMaxCoeff nu), which it
+#     applies at construction and after each epsilon solve. Its cavity
+#     flow turns violent (k grows from 3 to 4e3 between steps 1 and 3,
+#     which amplifies round-off to 1e-6), so it is compared after step 1. This checks
 # OpenFOAM 13's compressible RAS forms, its alphat (set from nut at the
 # start of each PIMPLE iteration) and the stress and pressure forms of the
 # foundationBlockedChannel gate with turbulence. The mesh points are
@@ -36,12 +41,16 @@ REF="$HERE/data/foundationFluidRAS"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_FLUID_RAS_TOL:-1e-7}
 END=0.03
-MODELS="kEpsilon kOmegaSST"
+MODELS="kEpsilon kOmegaSST LaunderSharmaKE"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
+endOf() {  # model: the time compared
+    if [ "$1" = LaunderSharmaKE ]; then echo 0.01; else echo $END; fi
+}
+
 names() {  # model
-    if [ "$1" = kEpsilon ]; then echo "U p T rho phi k epsilon nut alphat"; else echo "U p T rho phi k omega nut alphat"; fi
+    if [ "$1" != kOmegaSST ]; then echo "U p T rho phi k epsilon nut alphat"; else echo "U p T rho phi k omega nut alphat"; fi
 }
 
 header() {
@@ -75,7 +84,7 @@ EOF2
       cat <<EOF2
 solver fluid;
 startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 0.01;
-writeControl timeStep; writeInterval 3; purgeWrite 0;
+writeControl timeStep; writeInterval 1; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
 EOF2
@@ -149,7 +158,15 @@ EOF2
         'type nutkWallFunction; value uniform 0;'
     field "$c/0/alphat" volScalarField '[1 -1 -1 0 0 0 0]' 'uniform 0' \
         'type compressible::alphatWallFunction; value uniform 0;' 'type compressible::alphatWallFunction; value uniform 0;'
-    [ "$2" = kEpsilon ] && rm "$c/0/omega" || rm "$c/0/epsilon"
+    if [ "$2" = LaunderSharmaKE ]; then
+        field "$c/0/k" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.01' 'type fixedValue; value uniform 1e-10;' \
+            'type fixedValue; value uniform 1e-10;'
+        field "$c/0/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 'uniform 1e-6' \
+            'type fixedValue; value uniform 1e-10;' 'type fixedValue; value uniform 1e-10;'
+        field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
+            'type calculated; value uniform 0;'
+    fi
+    [ "$2" = kOmegaSST ] && rm "$c/0/epsilon" || rm "$c/0/omega"
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -159,7 +176,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         setUp "$WORK/ref-$m" "$m" 1.44
         (cd "$WORK/ref-$m" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
             { echo "OpenFOAM failed ($m)"; exit 1; }
-        for f in $(names "$m"); do gzip -9 -n -c "$WORK/ref-$m/$END/$f" > "$REF/$m/$f.gz"; done
+        for f in $(names "$m"); do gzip -9 -n -c "$WORK/ref-$m/$(endOf "$m")/$f" > "$REF/$m/$f.gz"; done
     done
     gzip -9 -n -c "$WORK/ref-kEpsilon/constant/polyMesh/points" > "$REF/points.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
@@ -174,13 +191,13 @@ runVela() {  # dir
 
 fail=0
 for m in $MODELS; do
-    r="$WORK/reference-$m/$END"
+    r="$WORK/reference-$m/$(endOf "$m")"
     rm -rf "$WORK/reference-$m"; mkdir -p "$r"
     for f in $(names "$m"); do gunzip -c "$REF/$m/$f.gz" > "$r/$f"; done
     setUp "$WORK/case-$m" "$m" 1.44
     runVela "$WORK/case-$m"
     # shellcheck disable=SC2046
-    if python3 "$FIELDS" "$WORK/case-$m/$END" "$r" "$TOL" $(names "$m"); then
+    if python3 "$FIELDS" "$WORK/case-$m/$(endOf "$m")" "$r" "$TOL" $(names "$m"); then
         echo "PASS $m hot-lid cavity (fluid)"
     else
         echo "FAIL $m hot-lid cavity (fluid)"; fail=1

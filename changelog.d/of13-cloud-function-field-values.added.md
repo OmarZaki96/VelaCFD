@@ -1,0 +1,2 @@
+- OpenFOAM 13 cloud-function fields (`cloud:alpha`, `cloud:massFlux`, `cloud:numberFlux`, `cloud:volumeFlux`) in incompressibleDenseParticleFluid runs are visible to `volFieldValue` and `surfaceFieldValue`, as in the injectionChannel tutorial's `volIntegrate` and `patchFlowRate`/`faceZoneFlowRate` functions.
+- OpenFOAM 13 `surfaceFieldValue` operation `orientedSum`. In OpenFOAM 13 cases a faceZone's values are signed by its flipMap only in `orientedSum`, and the file header has OpenFOAM 13's `Selection` line.

@@ -301,9 +301,9 @@ bool Dmd::modelInitialise(const std::vector<double>& z) {
     if (parallel::master()) {
         const std::string obj = "snapshot0_" + name_ + "_" + fieldName_;
         const std::filesystem::path dir =
-            std::filesystem::path(host_.caseRef().dataDir()) / timeName0_ / host_.fieldRegion();
+            std::filesystem::path(host_.caseRef().dataDir()) / timeName0_ / host_.regionName();
         std::filesystem::create_directories(dir);
-        const std::string region = host_.fieldRegion();
+        const std::string region = host_.regionName();
         std::string s =
             io::fileHeader("scalarField", region.empty() ? timeName0_ : timeName0_ + "/" + region, obj, opts);
         if (opts.binary) {

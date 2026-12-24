@@ -1,0 +1,1 @@
+- `polyHexcoreMesh`: surfaces on the domain box's low sides (inlets on the block's side) no longer stop just short of the side (membrane's inlets lost 14-21% of their area); a zone sheet ending on a wall no longer opens a gap where the wall's points snapped onto it.

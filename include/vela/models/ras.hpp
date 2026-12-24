@@ -15,6 +15,18 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/momentum_transport.hpp"
 
+namespace vela::io {
+bool foundationDialect();
+}  // namespace vela::io
+
+namespace vela::models {
+// The default kMin, epsilonMin and omegaMin of a RAS model: v1912's SMALL
+// (1e-15), OpenFOAM 13's small (machine epsilon).
+inline scalar rasMinDefault() {
+    return io::foundationDialect() && sizeof(scalar) == 8 ? scalar(2.2204460492503131e-16) : scalar(1e-15);
+}
+}  // namespace vela::models
+
 namespace vela::models {
 
 // Wall-function data for the wall patches of a mesh, built once at
@@ -129,16 +141,9 @@ struct WallDistance {
 // wallData (per boundary face; read on wall faces): a scalar carried with
 // the wall point, and yPlusCutOff > 0 stops the wave where distance/data
 // exceeds it (OpenFOAM wallDistData<wallPointYPlus>, used by vanDriest).
-// addressingData: v2412's wallDistAddressing assigns the data of a cell
-// with a face on a wall from face (i + j) of the mesh, i the position of
-// the cell's first wall face in the list of all wall faces and j that of
-// its nearest neighbour (an index slip in cellDistFuncs::
-// correctBoundaryCells), the face's data being that of the wall the wave
-// brought to it.
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
                                   const Couplings* couplings = nullptr, bool withNormals = false,
-                                  const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0,
-                                  bool addressingData = false);
+                                  const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
 
 // OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
 // distance to the nearest point of the triangulated wall faces (cells);
@@ -425,7 +430,7 @@ protected:
     virtual void addEpsilonSource(fv::fvScalarMatrix& /*eqn*/) {}
 
     scalar Cmu_ = 0.09, C1_ = 1.44, C2_ = 1.92, C3_ = 0, sigmak_ = 1.0, sigmaEps_ = 1.3;
-    scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
+    scalar kMin_ = rasMinDefault(), epsilonMin_ = rasMinDefault();
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
     // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
@@ -693,7 +698,7 @@ protected:
     scalar a1_ = 0.31, b1_ = 1.0, c1_ = 10.0;
     bool F3_ = false;
     scalar kInf_ = 0, omegaInf_ = 0;  // decay control (0 when off)
-    scalar kMin_ = 1e-15, omegaMin_ = 1e-15;
+    scalar kMin_ = rasMinDefault(), omegaMin_ = rasMinDefault();
     io::FieldData kData_, omegaData_;
     fv::volScalarField k_, omega_;
     Array<scalar> yCells_, yBoundary_;
@@ -911,6 +916,9 @@ public:
     // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
     // wall functions.
     void correctNutLS();
+    // OpenFOAM 13's LaunderSharmaKE::boundEpsilon: epsilon >=
+    // Cmu k^2/(nutMaxCoeff nu) on cells and boundary faces.
+    void boundEpsilonLS();
 };
 
 // Sum over the components of |grad(grad(U_i))|^2 (OpenFOAM
@@ -1035,7 +1043,11 @@ public:
                CnatCrit = 1250, Cint = 0.75, CtsCrit = 1000, CrNat = 0.02, C11 = 3.4e-6, C12 = 1.0e-10, CR = 0.12,
                CalphaTheta = 0.035, Css = 1.5, CtauL = 4360, Cw1 = 0.44, Cw2 = 0.92, Cw3 = 0.3, CwR = 1.5,
                Clambda = 2.495, CmuStd = 0.09, Prtheta = 0.85, Sigmak = 1, Sigmaw = 1.17;
-        scalar kMin = 1e-15, omegaMin = 1e-15;
+        scalar kMin = rasMinDefault(), omegaMin = rasMinDefault();
+        // ROOTVSMALL: v1912 1e-150, OpenFOAM 13 sqrt(DBL_MIN).
+        scalar rootVSmall = io::foundationDialect() && sizeof(scalar) == 8
+                                ? scalar(1.4916681462400413e-154)
+                                : (sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150));
     };
 
     // Public for nvcc (device lambdas).
@@ -1150,7 +1162,7 @@ protected:
     io::FieldData RData_;
     fv::VolField<SymmTensor> R_;
     fv::volScalarField k_;
-    scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
+    scalar kMin_ = rasMinDefault(), epsilonMin_ = rasMinDefault();
     scalar couplingFactor_ = 0;
     std::vector<label> wallPatches_;  // patches of type wall
 };

@@ -204,9 +204,45 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
     return y;
 }
 
+namespace {
+
+WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
+                               const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
+                               scalar yPlusCutOff);
+
+}  // namespace
+
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                   const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                                  scalar yPlusCutOff, bool addressingData) {
+                                  scalar yPlusCutOff) {
+    WallDistance d = meshWaveDistances(mesh, geom, correctWalls, couplings, withNormals, wallData, yPlusCutOff);
+    // OpenFOAM v2412 ends meshWave::correct with y.correctBoundaryConditions()
+    // (and n's): the patches that are not walls are zeroGradient (symmetry
+    // and wedge give the same for y), so they take their cells' distance
+    // and normal; coupled patches keep the wave's values. v1912 keeps the
+    // wave's face values on every patch.
+    if (io::v2412Dialect()) {
+        const label nIn = mesh.nInternalFaces();
+        for (const Patch& p : mesh.patches) {
+            if (isWallPatchType(p.type) || p.type == "empty" || p.type.find("cyclic") != std::string::npos ||
+                p.type.find("processor") != std::string::npos || p.type == "overset")
+                continue;
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label c = mesh.owner[f];
+                d.boundary[static_cast<std::size_t>(f - nIn)] = d.cells[static_cast<std::size_t>(c)];
+                if (!d.boundaryNormals.empty())
+                    d.boundaryNormals[static_cast<std::size_t>(f - nIn)] = d.normals[static_cast<std::size_t>(c)];
+            }
+        }
+    }
+    return d;
+}
+
+namespace {
+
+WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
+                               const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
+                               scalar yPlusCutOff) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
     const auto& Cf = geom.faceCentres;
@@ -531,7 +567,8 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     // one combined patch in patch order (v2412 cellDistFuncs::
     // useCombinedWallPatch: neighbours and point faces across patches).
     std::vector<std::vector<label>> groups;
-    if (io::v2412Dialect() && io::useCombinedWallPatch()) {
+    const bool combinedWalls = io::v2412Dialect() && io::useCombinedWallPatch();
+    if (combinedWalls) {
         groups.emplace_back();
         for (label pi : wallPatches) {
             const Patch& p = mesh.patches[pi];
@@ -570,23 +607,25 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
             const label c = mesh.owner[f];
             scalar dist = kGreat;
-            label nearest = -1, nearestJ = -1;
+            label nearest = -1;
             for (label j : nbrs) {
                 const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                 if (dj < dist) {
                     dist = dj;
-                    nearest = faces[j];
-                    nearestJ = j;
+                    // v2412 correctBoundaryCells (the combined wall patch)
+                    // records the nearest face as (own index + nearest
+                    // index) and reads the wave data of that MESH face: the
+                    // normal and data of wall cells come from that face.
+                    nearest = combinedWalls ? i + j : faces[j];
                 }
             }
             d.cells[c] = dist;
             // The normal comes from the cell's first wall face (OpenFOAM
             // keeps the first nearest face it records for a cell).
+            if (nearest >= nF) throw std::runtime_error("wall distance: nearest wall face index out of range");
             if (withNormals && !found[c]) d.normals[c] = faceInfo[nearest].normal;
             if (wallData && !found[c]) {
-                const label from = addressingData ? i + nearestJ : nearest;
-                if (from >= nF) throw std::runtime_error("wall distance: wall data index out of range");
-                d.data[c] = faceInfo[from].data;
+                d.data[c] = faceInfo[nearest].data;
             }
             found[c] = 1;
         }
@@ -649,6 +688,8 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     }
     return d;
 }
+
+}  // namespace
 
 void EddyViscosity::meshMoved() {
     if (wall_.y.size() == 0) return;
