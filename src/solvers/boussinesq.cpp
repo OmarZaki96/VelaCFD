@@ -153,6 +153,19 @@ void BoussinesqSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*pStatic_, dimensions(0, 2, -2), "calculated"));
 }
 
+void BoussinesqSolver::reloadExtraFields(const std::string& t) {
+    auto load = [&](fv::volScalarField& field) {
+        if (!case_.hasField(field.name(), t)) return;
+        const auto f = makeVolField<scalar>(*ctx_, case_.readField(field.name(), t));
+        field.setInternal(f.internalToHost());
+        field.boundary().assign(f.boundaryToHost());
+    };
+    load(*T_);
+    load(*alphat_);
+    if (pStatic_) load(*pStatic_);
+    updateRhok();
+}
+
 void BoussinesqSolver::updateRhok() {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const scalar b = beta_, t0 = TRef_;
