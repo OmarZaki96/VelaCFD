@@ -532,6 +532,50 @@ void testGamgDic() {
     CHECK(itDGS < itGS);
 }
 
+// GAMG solvers with the same hierarchy settings share one hierarchy on
+// one addressing (GAMGHierarchy::shared): a second solver on another matrix
+// of the same structure in between changes nothing in the first one's
+// results.
+void testGamgSharedHierarchy() {
+    std::printf("GAMG shared hierarchy:\n");
+    auto p = makeProblem(16, true, 0, 10);
+    test::HostLdu h2 = p->h;
+    for (auto& v : h2.diag) v *= 3;
+    for (auto& v : h2.upper) v *= 2;
+    for (auto& v : h2.lower) v *= 2;
+    LduMatrix A2(p->addr);
+    h2.upload(A2);
+    SolverControls c;
+    c.solver = "GAMG";
+    c.smoother = "DIC";
+    c.tolerance = test::tol(1e-10, 1e-5);
+    auto run = [&](LinearSolver& s, const LduMatrix& A) {
+        Array<scalar> x(std::vector<scalar>(p->h.n, 0)), b(p->b);
+        const SolverPerformance perf = s.solve(A, x.span(), b.cspan());
+        CHECK(perf.converged);
+        return x.toHost();
+    };
+    auto fresh = makeSolver(c);
+    const auto ref = run(*fresh, p->A);
+    auto s1 = makeSolver(c);
+    SolverControls c2 = c;
+    c2.relTol = 0.01;  // another tolerance: still the same hierarchy
+    auto s2 = makeSolver(c2);
+    run(*s1, p->A);
+    run(*s2, A2);
+    const auto again = run(*s1, p->A);
+    CHECK(again == ref);
+    auto* g1 = dynamic_cast<GAMGSolver*>(s1.get());
+    auto* g2 = dynamic_cast<GAMGSolver*>(s2.get());
+    CHECK(g1 && g2 && &g1->hierarchy() == &g2->hierarchy());
+    SolverControls c3 = c;
+    c3.smoother = "GaussSeidel";  // other settings: its own hierarchy
+    auto s3 = makeSolver(c3);
+    run(*s3, p->A);
+    auto* g3 = dynamic_cast<GAMGSolver*>(s3.get());
+    CHECK(g3 && &g3->hierarchy() != &g1->hierarchy());
+}
+
 // OpenFOAM's natural-order DIC/DILU (sequentialDIC/DILU) and the fallback
 // to them when a multicolour DIC/DILU solve stops at maxIter.
 void testSequentialFallback() {
@@ -659,6 +703,7 @@ void run() {
     // DIC smoothers are off by default on GPUs; test them on every backend.
     setenv("VELA_GAMG_DIC", "1", 0);
     testGamgDic();
+    testGamgSharedHierarchy();
     testSymmetric();
     testKrylovAcceleration();
     testAutoSelection();

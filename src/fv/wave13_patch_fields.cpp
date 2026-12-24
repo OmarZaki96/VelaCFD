@@ -39,7 +39,13 @@ namespace {
 struct State : RegistryObject {
     std::unique_ptr<WaveSuperposition> waves;
     const PolyMesh* mesh = nullptr;
-    MeshGeometry geo;
+    // The geometry of mesh: the FvMesh's own host copy while it is the same
+    // (a static mesh, no coupled ghost faces), else computed here.
+    const MeshGeometry* geoPtr = nullptr;
+    MeshGeometry own;
+    const FvMesh* fvMesh = nullptr;  // whose geometry geoPtr shares (else null)
+    std::uint64_t sharedVersion = 0;
+    const MeshGeometry& geo() const { return *geoPtr; }
     std::unique_ptr<WaveMesh> faces;  // faces only
     std::unique_ptr<WaveMesh> cells;  // with the tet decomposition
     std::vector<Vec3> points;         // the points geo was computed from
@@ -51,16 +57,35 @@ const char* kKey = "waveSuperposition13";
 // A moving mesh: the geometry and the points of the cut cells and faces
 // follow the current points (the tet base points stay, as OpenFOAM keeps
 // them on a move).
+bool sameVec(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (!(a[i].x == b[i].x && a[i].y == b[i].y && a[i].z == b[i].z)) return false;
+    return true;
+}
+
+// The geometry now in s.own, used from here on (the wave meshes follow).
+void useOwnGeometry(State& s) {
+    s.fvMesh = nullptr;
+    s.geoPtr = &s.own;
+    if (s.faces) s.faces->geo = &s.own;
+    if (s.cells) s.cells->geo = &s.own;
+}
+
 void followPoints(State& s, const PolyMesh& pm) {
     const std::vector<Vec3>& pts = pm.points;
-    bool same = s.mesh == &pm && s.points.size() == pts.size();
-    for (std::size_t i = 0; same && i < pts.size(); ++i)
-        same = s.points[i].x == pts[i].x && s.points[i].y == pts[i].y && s.points[i].z == pts[i].z;
+    bool same = s.mesh == &pm && sameVec(s.points, pts);
+    if (same && s.fvMesh && s.fvMesh->geometryVersion() != s.sharedVersion) {
+        // The FvMesh's geometry changed while these points did not.
+        s.own = computeGeometry(pm);
+        useOwnGeometry(s);
+    }
     if (same) return;
     ++s.generation;
     s.mesh = &pm;
     s.points = pts;
-    s.geo = computeGeometry(pm);
+    s.own = computeGeometry(pm);
+    useOwnGeometry(s);
     std::vector<P3> p(pts.size());
     for (std::size_t i = 0; i < pts.size(); ++i) p[i] = toP(pts[i]);
     if (s.faces) s.faces->points = p;
@@ -89,8 +114,22 @@ State& state(const FvContext& ctx) {
     s->waves = std::make_unique<WaveSuperposition>(props, P3{double(g.x), double(g.y), double(g.z)}, std::cout, 6);
     s->mesh = pm;
     s->points = pm->points;
-    s->geo = computeGeometry(*pm);
-    s->faces = std::make_unique<WaveMesh>(*pm, s->geo, false);
+    s->own = computeGeometry(*pm);
+    s->geoPtr = &s->own;
+    // A static mesh's geometry is the FvMesh's host copy already: share it
+    // where it is the same, rather than keep a second copy.
+    const FvMesh& fm = ctx.mesh();
+    if (fm.hostGeometryCurrent() && fm.nFaces() == pm->nFaces() && fm.nCells() == pm->nCells) {
+        const MeshGeometry& g = fm.hostGeometry();
+        if (sameVec(g.faceCentres, s->own.faceCentres) && sameVec(g.faceAreas, s->own.faceAreas) &&
+            sameVec(g.cellCentres, s->own.cellCentres) && g.cellVolumes == s->own.cellVolumes) {
+            s->own = MeshGeometry();
+            s->geoPtr = &g;
+            s->fvMesh = &fm;
+            s->sharedVersion = fm.geometryVersion();
+        }
+    }
+    s->faces = std::make_unique<WaveMesh>(*pm, s->geo(), false);
     reg.storeObject(kKey, s);
     return *s;
 }
@@ -103,7 +142,7 @@ std::vector<double> patchFraction(const FvContext& ctx, label patchi, double t, 
     State& s = state(ctx);
     const Patch& pp = s.mesh->patches.at(static_cast<std::size_t>(patchi));
     std::vector<P3> fc(static_cast<std::size_t>(pp.size));
-    for (label i = 0; i < pp.size; ++i) fc[static_cast<std::size_t>(i)] = toP(s.geo.faceCentres[pp.start + i]);
+    for (label i = 0; i < pp.size; ++i) fc[static_cast<std::size_t>(i)] = toP(s.geo().faceCentres[pp.start + i]);
     return faceFraction(*s.faces, pp, s.waves->height(t, fc), s.waves->height(t, s.faces->points), !liquid);
 }
 
@@ -111,7 +150,7 @@ std::vector<P3> patchVelocity(const FvContext& ctx, label patchi, double t) {
     State& s = state(ctx);
     const Patch& pp = s.mesh->patches.at(static_cast<std::size_t>(patchi));
     std::vector<P3> fc(static_cast<std::size_t>(pp.size));
-    for (label i = 0; i < pp.size; ++i) fc[static_cast<std::size_t>(i)] = toP(s.geo.faceCentres[pp.start + i]);
+    for (label i = 0; i < pp.size; ++i) fc[static_cast<std::size_t>(i)] = toP(s.geo().faceCentres[pp.start + i]);
     const std::vector<P3>& pts = s.faces->points;
     return faceAverage(*s.faces, pp, s.waves->height(t, fc), s.waves->height(t, pts), s.waves->UGas(t, fc),
                        s.waves->UGas(t, pts), s.waves->ULiquid(t, fc), s.waves->ULiquid(t, pts));
@@ -119,12 +158,12 @@ std::vector<P3> patchVelocity(const FvContext& ctx, label patchi, double t) {
 
 namespace {
 const WaveMesh& cellMesh(State& s) {
-    if (!s.cells) s.cells = std::make_unique<WaveMesh>(*s.mesh, s.geo, true);
+    if (!s.cells) s.cells = std::make_unique<WaveMesh>(*s.mesh, s.geo(), true);
     return *s.cells;
 }
 std::vector<P3> cellCentres(const State& s) {
-    std::vector<P3> c(s.geo.cellCentres.size());
-    for (std::size_t i = 0; i < c.size(); ++i) c[i] = toP(s.geo.cellCentres[i]);
+    std::vector<P3> c(s.geo().cellCentres.size());
+    for (std::size_t i = 0; i < c.size(); ++i) c[i] = toP(s.geo().cellCentres[i]);
     return c;
 }
 }  // namespace
@@ -136,7 +175,7 @@ CellWaves cellWaves(const FvContext& ctx, double t, const std::vector<label>& ce
     const WaveMesh& wm = cellMesh(s);
     // The waves at these cells' centres and at their points only.
     std::vector<P3> cc(cells.size());
-    for (std::size_t i = 0; i < cells.size(); ++i) cc[i] = toP(s.geo.cellCentres[static_cast<std::size_t>(cells[i])]);
+    for (std::size_t i = 0; i < cells.size(); ++i) cc[i] = toP(s.geo().cellCentres[static_cast<std::size_t>(cells[i])]);
     std::vector<char> used(wm.points.size(), 0);
     for (label c : cells)
         wm.forTets(c, [&](label a, label b, label d) {
