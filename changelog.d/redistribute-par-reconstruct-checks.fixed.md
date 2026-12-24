@@ -1,0 +1,2 @@
+- `vela redistributePar -reconstruct` accepts `-constant`, reads collated `processors<N>/` data, and refuses (instead of reconstructing fields onto a stale mesh) when the undecomposed mesh is missing or a processor's `faceProcAddressing` no longer fits its mesh, the cases where OpenFOAM merges the processor meshes.
+- Collated `processors<N>/` reading keeps plain global objects (hexRef8's `level0Edge`) for every processor instead of refusing them.

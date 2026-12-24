@@ -3879,8 +3879,15 @@ int uncollateProcessors(const fs::path& root, const char* tool) {
         }
         const std::string text = io::readFileContents(it->path().string());
         const std::string where = it->path().string();
-        if (!std::regex_search(text.substr(0, 4096), std::regex(R"(class\s+decomposedBlockData\s*;)")))
-            io::refuse(tool, where + ": not a decomposedBlockData file");
+        if (!std::regex_search(text.substr(0, 4096), std::regex(R"(class\s+decomposedBlockData\s*;)"))) {
+            // A global object (uniformDimensioned fields such as hexRef8's
+            // level0Edge) is one plain file that every processor reads.
+            if (!std::regex_search(text.substr(0, 4096), std::regex(R"(class\s+uniformDimensioned\w*\s*;)")))
+                io::refuse(tool, where + ": not a decomposedBlockData file");
+            for (int p = 0; p < nProcs; ++p)
+                io::writeFileContents((root / ("processor" + std::to_string(p)) / rel).string(), text, false);
+            continue;
+        }
         const std::size_t sep = text.find("// * * * *");
         if (sep == std::string::npos) throw std::runtime_error(where + ": no header separator");
         std::size_t at = text.find('\n', sep);

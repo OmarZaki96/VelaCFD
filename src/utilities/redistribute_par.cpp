@@ -38,6 +38,7 @@
 #include "par_hooks.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -817,6 +818,8 @@ void copyRelocated(const fs::path& from, const fs::path& to, const std::string& 
 // writes the wanted distribution as cellDist on the old processors at the
 // time read. The processor meshes are decomposePar's (cell, face and point
 // order differ from fvMeshDistribute's).
+int uncollateProcessors(const fs::path& root, const char* tool);  // (par.cpp)
+
 int redistributeCounts(const fs::path& root, const std::string& dictFile, bool latest, const std::string& time,
                        bool cellDist);
 
@@ -833,8 +836,8 @@ int redistributeParWork(const std::vector<std::string>& argv) {
             };
             if (s == "-case")
                 caseDir = value();
-            else if (s == "-parallel" || s == "-overwrite")
-                ;
+            else if (s == "-parallel" || s == "-overwrite" || s == "-constant")
+                ;  // -constant: the mesh in constant is always handled (v2412 adds the constant time)
             else if (s == "-decompose")
                 decompose = true;
             else if (s == "-reconstruct")
@@ -965,10 +968,25 @@ int redistributeParWork(const std::vector<std::string>& argv) {
             if (!fs::is_directory(root / t, ec)) args = {"-case", caseDir, "-noSets", "-time", "-1e300:-1e299"};
             return runDecomposeParWith(args, &hooks);
         }
-        // Reconstruct.
-        if (!haveProcs) throw std::runtime_error("No processor directories");
+        // Reconstruct (collated processors<N>/ read through uncollated copies).
+        const bool uncollated =
+            !haveProcs && io::fileHandler::hasCollated(root.string()) && uncollateProcessors(root, kTool) > 0;
+        if (!haveProcs && !uncollated) throw std::runtime_error("No processor directories");
         if (!fs::exists(root / "processor0/constant/polyMesh/faceProcAddressing", ec))
             io::refuse(kTool, "reconstructing the mesh (processors without faceProcAddressing)");
+        // (OpenFOAM merges the processor meshes when the undecomposed mesh is
+        // missing or a processor's faceProcAddressing does not fit its faces.)
+        if (!fs::exists(root / "constant/polyMesh/owner", ec))
+            io::refuse(kTool, "reconstructing the mesh (no undecomposed mesh)");
+        for (label p = 0; fs::is_directory(root / ("processor" + std::to_string(p)), ec); ++p) {
+            const fs::path pm = root / ("processor" + std::to_string(p)) / "constant/polyMesh";
+            if (!fs::exists(pm / "owner", ec)) continue;
+            if (!fs::exists(pm / "faceProcAddressing", ec) ||
+                io::readSetLabels((pm / "faceProcAddressing").string()).size() !=
+                    io::readSetLabels((pm / "owner").string()).size())
+                io::refuse(kTool, "reconstructing the mesh (processor" + std::to_string(p) +
+                                      "'s faceProcAddressing does not fit its mesh)");
+        }
         std::cout << "Reconstructing case (like reconstructParMesh)\n\n";
         std::vector<std::string> args = {"-case", caseDir};
         if (latest) args.push_back("-latestTime");

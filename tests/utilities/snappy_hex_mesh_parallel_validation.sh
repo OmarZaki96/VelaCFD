@@ -6,9 +6,10 @@
 # topoSet, checkMesh and patchSummary on an OpenFOAM v2412 case. VelaCFD
 # meshes a decomposed case serially and decomposes the result again with
 # the case's decomposeParDict, so the processor meshes must be identical
-# (every polyMesh file and level field, from the FoamFile line) to the ones
-# of the serial route: reconstructParMesh -constant, snappyHexMesh
-# -overwrite, decomposePar -force. (OpenFOAM v2412 builds its reference for
+# (every polyMesh file, addressing and level field, from the FoamFile line)
+# to the ones of the serial route on the case's own mesh: snappyHexMesh
+# -overwrite, decomposePar -force; and the undecomposed case must hold the
+# serial mesh. (OpenFOAM v2412 builds its reference for
 # the tutorials the same way; its own decomposed snappyHexMesh balances and
 # meshes each processor and gives a slightly different mesh.) Synthetic
 # case: a 1.6 m box (12 cells a side) around a searchableSphere "ball"
@@ -17,7 +18,9 @@
 # block). topoSet -parallel (a boxToCell cellSet) runs once per rank, as
 # mpirun would start it; each processor's set must hold exactly the
 # processor cells of the serial set (the serial route's cellProcAddressing). checkMesh and
-# patchSummary must run. Must-fail control: the ball's radius 0.43 instead
+# patchSummary must run. redistributePar -reconstruct -constant must keep
+# the serial mesh and refuse processors whose addressing no longer fits.
+# Must-fail control: the ball's radius 0.43 instead
 # of 0.42 must FAIL the mesh comparison.
 #
 # Usage: tests/utilities/snappy_hex_mesh_parallel_validation.sh <build-dir> [work-dir]
@@ -96,8 +99,7 @@ E
 }
 
 serialRoute() {  # case
-    (cd "$1" && "$VELA" reconstructParMesh -constant > log.reconstructParMesh 2>&1 &&
-        "$VELA" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 &&
+    (cd "$1" && "$VELA" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 &&
         "$VELA" decomposePar -force > log.decomposePar2 2>&1)
 }
 
@@ -111,15 +113,20 @@ sameMeshes() {  # case a, case b -> 0 when every processor mesh file matches
     for ((p = 0; p < NP; p++)); do
         for f in "$1/processor$p/constant/polyMesh"/* "$1/processor$p/0"/*; do
             [ -f "$f" ] || continue
-            # (The processor addressing stays the decomposition's, as
-            # OpenFOAM's decomposed snappyHexMesh leaves it.)
-            case $f in *ProcAddressing) continue ;; esac
             local g=${f/#$1/$2}
             if ! cmp -s <(sed -n '/^FoamFile/,$p' "$f") <(sed -n '/^FoamFile/,$p' "$g" 2> /dev/null); then
                 echo "  ${f#"$1"/} differs"
                 r=1
             fi
         done
+    done
+    for f in "$1/constant/polyMesh"/*; do
+        [ -f "$f" ] || continue
+        local g=${f/#$1/$2}
+        if ! cmp -s <(sed -n '/^FoamFile/,$p' "$f") <(sed -n '/^FoamFile/,$p' "$g" 2> /dev/null); then
+            echo "  ${f#"$1"/} differs"
+            r=1
+        fi
     done
     return $r
 }
@@ -128,7 +135,6 @@ sameCollated() {  # case a, case b -> 0 when every collated mesh file matches
     local r=0 f n=processors$NP
     for f in "$1/$n/constant/polyMesh"/*; do
         [ -f "$f" ] || continue
-        case $f in *ProcAddressing) continue ;; esac
         local g=${f/#$1/$2}
         if ! cmp -s <(sed -n '/^\/\/ processor0/,$p' "$f") <(sed -n '/^\/\/ processor0/,$p' "$g" 2> /dev/null); then
             echo "  ${f#"$1"/} differs"
@@ -152,7 +158,6 @@ fi
 echo "== -fileHandler collated (processors$NP/)"
 make_case "$WORK/serialC" 0.42
 (cd "$WORK/serialC" && rm -rf processor* && "$VELA" decomposePar -fileHandler collated > log.dpC 2>&1 &&
-    "$VELA" reconstructParMesh -constant -fileHandler collated > log.rpm 2>&1 &&
     "$VELA" snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 && rm -rf "processors$NP" &&
     "$VELA" decomposePar -fileHandler collated > log.dp2 2>&1)
 make_case "$WORK/parallelC" 0.42
@@ -167,6 +172,37 @@ if [ -f "$WORK/parallelC/processors$NP/constant/polyMesh/level0Edge" ] &&
 fi
 if sameCollated "$WORK/serialC" "$WORK/parallelC"; then echo "PASS snappyHexMesh -parallel collated = serial route"; else
     echo "FAIL snappyHexMesh -parallel collated"
+    fail=1
+fi
+
+echo "== redistributePar -reconstruct -constant after snappyHexMesh -parallel"
+# (The processors are the serial mesh's decomposition: the undecomposed
+# mesh stays, as OpenFOAM keeps it when the addressing fits.)
+cp -r "$WORK/parallel" "$WORK/reconP"
+if (cd "$WORK/reconP" && "$VELA" redistributePar -reconstruct -constant -overwrite > log.rd 2>&1) &&
+    (cd "$WORK/parallelC" && "$VELA" redistributePar -reconstruct -constant -fileHandler collated > log.rd 2>&1) &&
+    sameMeshes "$WORK/serial" "$WORK/reconP"; then
+    echo "PASS redistributePar -reconstruct"
+else
+    echo "FAIL redistributePar -reconstruct"
+    fail=1
+fi
+# Processor meshes whose addressing no longer fits (OpenFOAM's decomposed
+# snappyHexMesh leaves the old files): refused, not reconstructed onto the
+# old undecomposed mesh.
+make_case "$WORK/stale" 0.42
+for ((p = 0; p < NP; p++)); do
+    for f in "$WORK/parallel/processor$p/constant/polyMesh"/*; do
+        case $f in *ProcAddressing) ;; *) cp "$f" "$WORK/stale/processor$p/constant/polyMesh/" ;; esac
+    done
+done
+if (cd "$WORK/stale" && "$VELA" redistributePar -reconstruct -constant > log.rd 2>&1); then
+    echo "FAIL stale addressing was not refused"
+    fail=1
+elif grep -q "faceProcAddressing does not fit" "$WORK/stale/log.rd"; then
+    echo "PASS stale addressing refused"
+else
+    echo "FAIL stale addressing: unexpected error"
     fail=1
 fi
 

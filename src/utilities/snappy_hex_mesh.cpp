@@ -4730,8 +4730,34 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
                  fs::copy_options::recursive);
     }
     if (collatedIn) removeUncollated();
-    // The decomposed mesh, merged quietly.
-    {
+    // The undecomposed mesh when the processors are its decomposition (each
+    // processor's faceProcAddressing fits its faces and the cells add up):
+    // the serial mesh OpenFOAM's serial snappyHexMesh starts from. Else the
+    // decomposed mesh, merged quietly.
+    bool useRoot = fs::exists(root / "constant" / "polyMesh" / "owner");
+    if (useRoot) {
+        std::size_t nCellsProcs = 0;
+        for (label p = 0; p < nProcs && useRoot; ++p) {
+            const fs::path pm = merged / ("processor" + std::to_string(p)) / "constant" / "polyMesh";
+            if (!fs::exists(pm / "faceProcAddressing") || !fs::exists(pm / "cellProcAddressing")) {
+                useRoot = false;
+                break;
+            }
+            useRoot = io::readSetLabels((pm / "faceProcAddressing").string()).size() ==
+                      io::readSetLabels((pm / "owner").string()).size();
+            nCellsProcs += io::readSetLabels((pm / "cellProcAddressing").string()).size();
+        }
+        if (useRoot) {
+            const std::vector<label> own = io::readSetLabels((root / "constant" / "polyMesh" / "owner").string());
+            label nc = 0;
+            for (label c : own) nc = std::max(nc, c + 1);
+            useRoot = static_cast<std::size_t>(nc) == nCellsProcs;
+        }
+    }
+    if (useRoot) {
+        fs::copy(root / "constant" / "polyMesh", merged / "constant" / "polyMesh", fs::copy_options::recursive);
+        for (label p = 0; p < nProcs; ++p) fs::remove_all(merged / ("processor" + std::to_string(p)));
+    } else {
         std::ostringstream quiet;
         std::streambuf* old = std::cout.rdbuf(quiet.rdbuf());
         int rc = 0;
@@ -4849,33 +4875,46 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
             }
         }
         // Staged as the processors' files, then moved (or collated) in.
+        // The processors keep the addressing of this decomposition and the
+        // undecomposed case gets the serial mesh as well, so that
+        // redistributePar -reconstruct, reconstructPar and serial tools see
+        // the mesh the processors hold (OpenFOAM's decomposed run leaves
+        // the old undecomposed mesh and addressing, and its redistributePar
+        // -reconstruct then merges the processor meshes).
         const fs::path stage = work / ("stage" + std::to_string(k));
-        // OpenFOAM's decomposed snappyHexMesh writes no processor
-        // addressing: the files the decomposition wrote stay (and
-        // redistributePar -reconstruct relies on them), so the new ones
-        // are left out and the old mesh is removed around them.
-        const auto isAddressing = [](const fs::path& f) {
-            const std::string n = f.filename().string();
-            return n.size() > 14 && n.compare(n.size() - 14, 14, "ProcAddressing") == 0;
-        };
         const auto clearMesh = [&](const fs::path& dir) {
-            if (!fs::is_directory(dir)) return;
-            for (const auto& e : fs::directory_iterator(dir))
-                if (!isAddressing(e.path())) fs::remove_all(e.path());
+            if (fs::is_directory(dir)) fs::remove_all(dir);
         };
         for (label p = 0; p < nProcs; ++p) {
             const std::string pn = "processor" + std::to_string(p);
             fs::create_directories(stage / pn / instance);
             fs::copy(sp / pn / "constant" / "polyMesh", stage / pn / instance / "polyMesh",
                      fs::copy_options::recursive);
-            for (const auto& e : fs::directory_iterator(stage / pn / instance / "polyMesh"))
-                if (isAddressing(e.path())) fs::remove(e.path());
             for (const std::string& t : fieldTimes)
                 if (fs::is_directory(sp / pn / t)) {
                     fs::create_directories(stage / pn / t);
                     fs::copy(sp / pn / t, stage / pn / t,
                              fs::copy_options::recursive | fs::copy_options::overwrite_existing);
                 }
+        }
+        // The serial mesh (and the fields written with it) in the undecomposed case.
+        {
+            const fs::path rm = root / instance / "polyMesh";
+            fs::create_directories(rm);
+            for (const auto& e : fs::directory_iterator(meshSrc)) {
+                const fs::path to = rm / e.path().filename();
+                fs::remove_all(to);
+                fs::copy(e.path(), to, fs::copy_options::recursive);
+            }
+            for (const std::string& t : fieldTimes) {
+                fs::create_directories(root / t);
+                for (const auto& e : fs::directory_iterator(merged / t))
+                    if (e.path().filename() != "polyMesh") {
+                        const fs::path to = root / t / e.path().filename();
+                        fs::remove_all(to);
+                        fs::copy(e.path(), to, fs::copy_options::recursive);
+                    }
+            }
         }
         if (collatedOut) {
             clearMesh(root / ("processors" + std::to_string(nProcs)) / instance / "polyMesh");
