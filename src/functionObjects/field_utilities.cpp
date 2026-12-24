@@ -2137,7 +2137,7 @@ void Power13::write() {
     for (int i = 0; i < 12; ++i) {
         if (i % 4 == 0) continue;
         const scalar* x = vol_[static_cast<std::size_t>(i)]->internal().data();
-        double sum = parallel_sum<scalar>(nCells, VELA_LAMBDA(label c) { return x[c] * v.m.V[c]; });
+        scalar sum = parallel_sum<scalar>(nCells, VELA_LAMBDA(label c) { return x[c] * v.m.V[c]; });
         parallel::sum(&sum, 1);
         const double integrated = factor_ * sum;
         if (log_) {

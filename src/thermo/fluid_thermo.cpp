@@ -1203,7 +1203,7 @@ void FluidThermo::calculate(bool updateCellT) {
     T_->updateGhosts();
     if (Tu_) Tu_->updateGhosts();
     if (cellT && io::foundationDialect()) {
-        if (storedCpv_.size() != static_cast<std::size_t>(nc)) storedCpv_ = Array<scalar>(nc);
+        if (static_cast<label>(storedCpv_.size()) != nc) storedCpv_ = Array<scalar>(nc);
         scalar* o = storedCpv_.data();
         forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.Cpv(pc[c], Tc[c]); });
     }

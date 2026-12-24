@@ -258,8 +258,8 @@ void Comfort::execute() {
     const fv::volScalarField& T = *host_.findScalarField("T");
     const fv::volVectorField& U = host_.U();
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), ni = v.m.nInternalFaces;
-    const std::vector<double> Tc = T.internal().toHost();
-    const std::vector<double> Tb = T.boundary().toHost();
+    const std::vector<scalar> Tc = T.internal().toHost();
+    const std::vector<scalar> Tb = T.boundary().toHost();
     const std::vector<Vec3> Uc = U.internal().toHost();
     const std::vector<Vec3> Ub = U.boundary().toHost();
     // Mean radiation temperature: the area-weighted mean wall temperature.
