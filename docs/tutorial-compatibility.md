@@ -9,7 +9,7 @@ Counts include the cases in each release's tutorial tree, one row per case folde
 | Release | Matches | Runs | Refused | Other | Total |
 |---|---:|---:|---:|---:|---:|
 | OpenFOAM v1912 | 345 | 0 | 0 | 48 | 393 |
-| OpenFOAM v2412 | 381 | 72 | 51 | 52 | 556 |
+| OpenFOAM v2412 | 388 | 72 | 51 | 45 | 556 |
 | OpenFOAM 13 (Foundation) | | | | | recount in progress |
 
 ## OpenFOAM v1912
@@ -195,23 +195,23 @@ Cases whose `system/controlDict` banner names v2412 follow v2412's formulas (see
 
 | Status | Tutorials |
 |---|---:|
-| Matches OpenFOAM | 373 |
-| Matches OpenFOAM with changes still in review | 8 |
+| Matches OpenFOAM | 369 |
+| Matches OpenFOAM with changes still in review | 19 |
 | Runs; differences explained | 68 |
 | Runs; differences not yet explained | 4 |
 | OpenFOAM itself cannot run it | 14 |
-| Not a case on its own | 35 |
+| Not a case on its own | 28 |
 | Refused today, support in review | 48 |
 | Refused (VelaCFD stops with a message) | 3 |
 | Not checked | 3 |
 
-### Matches OpenFOAM (373)
+### Matches OpenFOAM (369)
 
 <details><summary>Show the list</summary>
 
 | Application | Tutorials |
 |---|---|
-| IO | cavity_parProfiling, fileHandler, systemCall |
+| IO | fileHandler, systemCall |
 | IO/fileHandler | machineA/fileHandler |
 | basic/chtMultiRegionFoam | 2DImplicitCyclic |
 | basic/laplacianFoam | flange, implicitAMI-nonblocking, multiWorld1/common, multiWorld1/left, multiWorld1/right, multiWorld2/common, multiWorld2/slab1, multiWorld2/slab2, multiWorld2/slab3, multiWorld2/slab4, multiWorld2/top, twoBlocks-processorAgglom |
@@ -228,12 +228,11 @@ Cases whose `system/controlDict` banner names v2412 follow v2412's formulas (see
 | combustion/coldEngineFoam | freePiston |
 | combustion/fireFoam | LES/compartmentFire, LES/flameSpreadWaterSuppressionPanel, LES/oppositeBurningPanels, LES/simplePMMApanel, LES/smallPoolFire2D, LES/smallPoolFire3D |
 | combustion/reactingFoam | RAS/chokedNozzle, RAS/membrane, laminar/counterFlowFlame2D, laminar/counterFlowFlame2DLTS, laminar/counterFlowFlame2DLTS_GRI_TDAC, laminar/counterFlowFlame2D_GRI, laminar/counterFlowFlame2D_GRI_TDAC |
-| combustion/rhoReactingFoam | groundAbsorption |
-| compressible/rhoCentralFoam | LadenburgJet60psi, forwardStep, movingCone, obliqueShock, shockTube, wedge15Ma5 |
+| compressible/rhoCentralFoam | LadenburgJet60psi, forwardStep, obliqueShock, shockTube, wedge15Ma5 |
 | compressible/rhoPimpleAdiabaticFoam | rutlandVortex2D |
 | compressible/rhoPimpleFoam | LES/pitzDaily, RAS/TJunction, RAS/TJunctionAverage, RAS/aerofoilNACA0012, RAS/angledDuct, RAS/angledDuctLTS, RAS/annularThermalMixer, RAS/cavity, RAS/mixerVessel2D, RAS/squareBendLiq, laminar/helmholtzResonance, laminar/helmholtzResonance/modelled, laminar/helmholtzResonance/resolved, laminar/sineWaveDamping |
 | compressible/rhoPorousSimpleFoam | angledDuct/explicit, angledDuct/implicit |
-| compressible/rhoSimpleFoam | aerofoilNACA0012, angledDuctExplicitFixedCoeff, gasMixing/injectorPipe, squareBendLiqNoNewtonian |
+| compressible/rhoSimpleFoam | aerofoilNACA0012, angledDuctExplicitFixedCoeff, gasMixing/injectorPipe |
 | compressible/sonicFoam | RAS/prism, laminar/shockTube |
 | compressible/sonicLiquidFoam | decompressionTank, decompressionTankFine |
 | discreteMethods/dsmcFoam | freeSpacePeriodic, freeSpaceStream, supersonicCorner, wedge15Ma5 |
@@ -255,7 +254,7 @@ Cases whose `system/controlDict` banner names v2412 follow v2412's formulas (see
 | heatTransfer/solidFoam | movingCone |
 | incompressible/SRFPimpleFoam | rotor2D |
 | incompressible/SRFSimpleFoam | mixer |
-| incompressible/adjointOptimisationFoam | sensitivityMaps/naca0012/laminar/drag, sensitivityMaps/naca0012/laminar/lift, sensitivityMaps/naca0012/laminar/moment, sensitivityMaps/naca0012/turbulent/liftFullSetup, sensitivityMaps/naca0012/turbulent/liftMinimumSetup, sensitivityMaps/sbend/laminar, sensitivityMaps/sbend/turbulent/highRe, sensitivityMaps/sbend/turbulent/lowRe/multiPoint, sensitivityMaps/sbend/turbulent/lowRe/singlePoint, shapeOptimisation/fork-uneven/flowRate, shapeOptimisation/fork-uneven/flowRatePartition, shapeOptimisation/fork-uneven/uniformityPatch, shapeOptimisation/naca0012/kOmegaSST/lift, shapeOptimisation/naca0012/laminar/drag/primalAdjoint, shapeOptimisation/naca0012/laminar/lift/opt/constraintProjection, shapeOptimisation/naca0012/laminar/moment/primalAdjoint, shapeOptimisation/naca0012/laminar/multipleConstraints, shapeOptimisation/sbend/laminar/opt/constrained/SQP, shapeOptimisation/sbend/laminar/opt/unconstrained/losses/BFGS, shapeOptimisation/sbend/laminar/opt/unconstrained/losses/BFGS-transformBox, shapeOptimisation/sbend/laminar/opt/unconstrained/losses/SD, shapeOptimisation/sbend/laminar/opt/unconstrained/uniformityCellZone, shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS-continuation, shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS-oneGo, shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS/multiPoint, shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS/op1, shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS/op2, shapeOptimisation/sbend/turbulent/SA/opt/powerDissipation, shapeOptimisation/sbend/turbulent/SA/primalAdjoint, shapeOptimisation/sbend/turbulent/SA/primalAdjointFullSetup, shapeOptimisation/sbend/turbulent/kOmegaSST/opt, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_01x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_02x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_01x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_02x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_02x/reEval, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_05x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x-init, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x_massConstr, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-30-70, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-50-50, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-70-30, topologyOptimisation/monoFluidAero/laminar/3DBox/losses, topologyOptimisation/monoFluidAero/laminar/3DBox/losses-mass, topologyOptimisation/monoFluidAero/laminar/3DBox/losses-mass-uniformity-SQP, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_05x_NB_01, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_10x_NB_01, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_20x_NB_01, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/BP/losses-massConstr, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/losses, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/losses-massConstr, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/uniformity-losses |
+| incompressible/adjointOptimisationFoam | sensitivityMaps/naca0012/laminar/drag, sensitivityMaps/naca0012/laminar/lift, sensitivityMaps/naca0012/laminar/moment, sensitivityMaps/naca0012/turbulent/liftFullSetup, sensitivityMaps/naca0012/turbulent/liftMinimumSetup, sensitivityMaps/sbend/laminar, sensitivityMaps/sbend/turbulent/highRe, sensitivityMaps/sbend/turbulent/lowRe/multiPoint, sensitivityMaps/sbend/turbulent/lowRe/singlePoint, shapeOptimisation/fork-uneven/flowRate, shapeOptimisation/fork-uneven/flowRatePartition, shapeOptimisation/fork-uneven/uniformityPatch, shapeOptimisation/naca0012/kOmegaSST/lift, shapeOptimisation/naca0012/laminar/drag/primalAdjoint, shapeOptimisation/naca0012/laminar/lift/opt/constraintProjection, shapeOptimisation/naca0012/laminar/moment/primalAdjoint, shapeOptimisation/naca0012/laminar/multipleConstraints, shapeOptimisation/sbend/laminar/opt/constrained/SQP, shapeOptimisation/sbend/laminar/opt/unconstrained/losses/BFGS, shapeOptimisation/sbend/laminar/opt/unconstrained/losses/BFGS-transformBox, shapeOptimisation/sbend/laminar/opt/unconstrained/losses/SD, shapeOptimisation/sbend/laminar/opt/unconstrained/uniformityCellZone, shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS-continuation, shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS-oneGo, shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS/multiPoint, shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS/op1, shapeOptimisation/sbend/turbulent/SA/opt/losses/BFGS/op2, shapeOptimisation/sbend/turbulent/SA/opt/powerDissipation, shapeOptimisation/sbend/turbulent/SA/primalAdjoint, shapeOptimisation/sbend/turbulent/SA/primalAdjointFullSetup, shapeOptimisation/sbend/turbulent/kOmegaSST/opt, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_01x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_01x/reEval, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_02x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_02x/reEval, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_01x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_01x/reEval, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_02x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_02x/reEval, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_05x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_05x/reEval, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x-init, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x-init/reEval, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x/reEval, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x/reEval, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x_massConstr, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-30-70, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-50-50, topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-70-30, topologyOptimisation/monoFluidAero/laminar/3DBox/losses, topologyOptimisation/monoFluidAero/laminar/3DBox/losses-mass, topologyOptimisation/monoFluidAero/laminar/3DBox/losses-mass-uniformity-SQP, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_05x_NB_01, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_10x_NB_01, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/levelSet/R_20x_NB_01, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/BP/losses-massConstr, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/losses, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/losses-massConstr, topologyOptimisation/monoFluidAero/turbulent/1_Inlet_2_Outlet/porosityBased/linear/uniformity-losses |
 | incompressible/adjointShapeOptimizationFoam | pitzDaily |
 | incompressible/boundaryFoam | steadyBoundaryLayer/setups.orig/common |
 | incompressible/icoFoam | cavity/cavity, cavity/cavityClipped, cavity/cavityFine, cavity/cavityGrade, cavity/cavityHighRe, cavityMappingTest, elbow |
@@ -263,13 +262,13 @@ Cases whose `system/controlDict` banner names v2412 follow v2412's formulas (see
 | incompressible/nonNewtonianIcoFoam | offsetCylinder |
 | incompressible/overPimpleDyMFoam | cylinder/cylinderAndBackground, simpleRotor |
 | incompressible/overSimpleFoam | aeroFoil/background_overset |
-| incompressible/pimpleFoam | LES/decayIsoTurb, LES/periodicHill/steadyState, LES/periodicHill/transient, LES/periodicPlaneChannel, LES/surfaceMountedCube/initChannel, LES/vortexShed, RAS/TJunction, RAS/TJunctionArrheniusBirdCarreauTransport, RAS/TJunctionFan, RAS/TJunctionSwitching, RAS/axialTurbine_rotating_oneBlade, RAS/ellipsekkLOmega, RAS/oscillatingInletACMI2D, RAS/oscillatingInletPeriodicAMI2D, RAS/pitzDaily, RAS/propeller, RAS/rotatingFanInRoom, RAS/wingMotion/wingMotion2D_pimpleFoam, RAS/wingMotion/wingMotion2D_simpleFoam, laminar/contactAngleCavity, laminar/contaminatedDroplet2D, laminar/cylinder2D, laminar/filmPanel0, laminar/inclinedPlaneFilm, laminar/mixerVesselAMI2D/mixerVesselAMI2D, laminar/movingCone, laminar/planarContraction, laminar/sloshing2D |
+| incompressible/pimpleFoam | LES/decayIsoTurb, LES/periodicHill/steadyState, LES/periodicHill/transient, LES/periodicPlaneChannel, LES/surfaceMountedCube/initChannel, LES/vortexShed, RAS/TJunction, RAS/TJunctionArrheniusBirdCarreauTransport, RAS/TJunctionFan, RAS/axialTurbine_rotating_oneBlade, RAS/ellipsekkLOmega, RAS/oscillatingInletACMI2D, RAS/oscillatingInletPeriodicAMI2D, RAS/pitzDaily, RAS/propeller, RAS/rotatingFanInRoom, RAS/wingMotion/wingMotion2D_pimpleFoam, RAS/wingMotion/wingMotion2D_simpleFoam, laminar/contactAngleCavity, laminar/contaminatedDroplet2D, laminar/cylinder2D, laminar/filmPanel0, laminar/inclinedPlaneFilm, laminar/mixerVesselAMI2D/mixerVesselAMI2D, laminar/movingCone, laminar/planarContraction, laminar/sloshing2D |
 | incompressible/pisoFoam | LES/motorBike/motorBike, LES/pitzDaily, LES/pitzDailyMapped, RAS/cavity, RAS/cavityCoupledU, laminar/porousBlockage |
 | incompressible/porousSimpleFoam | angledDuct/explicit, angledDuct/implicit, straightDuctImplicit |
 | incompressible/shallowWaterFoam | squareBump |
 | incompressible/simpleFoam | T3A, backwardFacingStep2D, mixerVessel2D, pitzDaily, pitzDailyExptInlet, pitzDaily_fused, rotorDisk, simpleCar, squareBend |
 | lagrangian/DPMFoam | Goldschmidt |
-| lagrangian/MPPICDyMFoam | column, denseRotor2DAMI |
+| lagrangian/MPPICDyMFoam | column |
 | lagrangian/MPPICFoam | Goldschmidt, column, cyclone, injectionChannel |
 | lagrangian/icoUncoupledKinematicParcelDyMFoam | mixerVesselAMI2D |
 | lagrangian/icoUncoupledKinematicParcelFoam | hopper/hopperEmptying, hopper/hopperInitialState |
@@ -291,10 +290,10 @@ Cases whose `system/controlDict` banner names v2412 follow v2412's formulas (see
 | multiphase/compressibleInterIsoFoam | laminar/depthCharge2D, laminar/depthCharge3D |
 | multiphase/compressibleMultiphaseInterFoam | laminar/damBreak4phase |
 | multiphase/driftFluxFoam | RAS/dahl, RAS/mixerVessel2D |
-| multiphase/icoReactingMultiphaseInterFoam | inertMultiphaseMultiComponent, mixerVesselAMI2D, oxideFormation, solidMelting2D |
+| multiphase/icoReactingMultiphaseInterFoam | solidMelting2D |
 | multiphase/interCondensatingEvaporatingFoam | condensatingVessel |
-| multiphase/interFoam | LES/nozzleFlow2D, RAS/DTCHullMoving, RAS/angledDuct, RAS/damBreak/damBreak, RAS/damBreakLeakage, RAS/damBreakPorousBaffle, RAS/mixerVesselAMI, RAS/motorBike, RAS/waterChannel, RAS/weirOverflow, laminar/capillaryRise, laminar/damBreak/damBreak, laminar/damBreakPermeable, laminar/damBreakWithObstacle, laminar/mixerVessel2D, laminar/oscillatingBox, laminar/sloshingCylinder, laminar/sloshingTank2D, laminar/sloshingTank2D3DoF, laminar/sloshingTank3D, laminar/sloshingTank3D3DoF, laminar/sloshingTank3D6DoF, laminar/testTubeMixer, laminar/vofToLagrangian/eulerianInjection, laminar/waves/cnoidal, laminar/waves/irregularMultiDirection, laminar/waves/stokesI, laminar/waves/stokesII, laminar/waves/streamFunction |
-| multiphase/interIsoFoam | damBreak, discInConstantFlow, discInConstantPorousFlow, discInReversedVortexFlow, iobasin, notchedDiscInSolidBodyRotation, sphereInReversedVortexFlow, standingWave, waveExampleStreamFunction, weirOverflow |
+| multiphase/interFoam | LES/nozzleFlow2D, RAS/DTCHullMoving, RAS/angledDuct, RAS/damBreak/damBreak, RAS/damBreakLeakage, RAS/damBreakPorousBaffle, RAS/mixerVesselAMI, RAS/motorBike, RAS/waterChannel, RAS/weirOverflow, laminar/capillaryRise, laminar/damBreak/damBreak, laminar/damBreakWithObstacle, laminar/mixerVessel2D, laminar/oscillatingBox, laminar/sloshingCylinder, laminar/sloshingTank2D, laminar/sloshingTank2D3DoF, laminar/sloshingTank3D, laminar/sloshingTank3D3DoF, laminar/sloshingTank3D6DoF, laminar/testTubeMixer, laminar/vofToLagrangian/eulerianInjection, laminar/waves/cnoidal, laminar/waves/irregularMultiDirection, laminar/waves/stokesI, laminar/waves/stokesII, laminar/waves/streamFunction |
+| multiphase/interIsoFoam | damBreak, discInConstantFlow, discInReversedVortexFlow, iobasin, notchedDiscInSolidBodyRotation, sphereInReversedVortexFlow, standingWave, waveExampleStreamFunction, weirOverflow |
 | multiphase/interPhaseChangeDyMFoam | propeller |
 | multiphase/interPhaseChangeFoam | cavitatingBullet |
 | multiphase/multiphaseEulerFoam | bubbleColumn, damBreak4phase, damBreak4phaseFine, mixerVessel2D |
@@ -315,17 +314,28 @@ Cases whose `system/controlDict` banner names v2412 follow v2412's formulas (see
 
 </details>
 
-### Matches OpenFOAM with changes still in review (8)
+### Matches OpenFOAM with changes still in review (19)
 
 | Tutorial | Reason |
 |---|---|
+| IO/cavity_parProfiling |  |
+| combustion/rhoReactingFoam/groundAbsorption |  |
+| compressible/rhoCentralFoam/movingCone |  |
+| compressible/rhoSimpleFoam/squareBendLiqNoNewtonian |  |
 | heatTransfer/chtMultiRegionSimpleFoam/cpuCabinet |  |
 | incompressible/pimpleFoam/LES/surfaceMountedCube/fullCase |  |
+| incompressible/pimpleFoam/RAS/TJunctionSwitching |  |
 | incompressible/simpleFoam/motorBike |  |
 | incompressible/simpleFoam/turbineSiting |  |
+| lagrangian/MPPICDyMFoam/denseRotor2DAMI |  |
 | lagrangian/reactingParcelFoam/airRecirculationRoom/transient |  |
 | mesh/snappyHexMesh/motorBike_leakDetection |  |
 | mesh/snappyHexMesh/rotated_block |  |
+| multiphase/icoReactingMultiphaseInterFoam/inertMultiphaseMultiComponent |  |
+| multiphase/icoReactingMultiphaseInterFoam/mixerVesselAMI2D |  |
+| multiphase/icoReactingMultiphaseInterFoam/oxideFormation |  |
+| multiphase/interFoam/laminar/damBreakPermeable |  |
+| multiphase/interIsoFoam/discInConstantPorousFlow |  |
 | multiphase/overInterDyMFoam/twoSimpleRotors |  |
 
 ### Runs; differences explained (68)
@@ -429,17 +439,10 @@ Cases whose `system/controlDict` banner names v2412 follow v2412's formulas (see
 | multiphase/interFoam/laminar/waves/stokesV | OpenFOAM v2412's StokesV wave model hits a floating-point exception at the first wave update. |
 | multiphase/reactingTwoPhaseEulerFoam/laminar/steamInjection | OpenFOAM v2412's setTimeStep function object needs adjustTimeStep, which the tutorial leaves off. |
 
-### Not a case on its own (35)
+### Not a case on its own (28)
 
 | Tutorial | Reason |
 |---|---|
-| incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_01x/reEval | Template folder that the tutorial's Allrun copies; not a case itself. |
-| incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_05x_NB_02x/reEval | Template folder that the tutorial's Allrun copies; not a case itself. |
-| incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/levelSet/R_10x_NB_01x/reEval | Template folder that the tutorial's Allrun copies; not a case itself. |
-| incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_05x/reEval | Template folder that the tutorial's Allrun copies; not a case itself. |
-| incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x-init/reEval | Template folder that the tutorial's Allrun copies; not a case itself. |
-| incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_10x/reEval | Template folder that the tutorial's Allrun copies; not a case itself. |
-| incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x/reEval | Template folder that the tutorial's Allrun copies; not a case itself. |
 | incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet/porosityBased/R_20x_massConstr/reEval | Template folder that the tutorial's Allrun copies; not a case itself. |
 | incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-30-70/reEval | Template folder that the tutorial's Allrun copies; not a case itself. |
 | incompressible/adjointOptimisationFoam/topologyOptimisation/monoFluidAero/laminar/1_Inlet_2_Outlet_Dual_Bottleneck/losses-mass-50-50/reEval | Template folder that the tutorial's Allrun copies; not a case itself. |
