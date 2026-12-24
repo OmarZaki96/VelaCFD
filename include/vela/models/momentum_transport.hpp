@@ -109,6 +109,8 @@ public:
     virtual std::string type() const = 0;
     // Effective viscosity nu + nut, with boundary values.
     virtual const fv::volScalarField& nuEff() const = 0;
+    // OpenFOAM 13 laminar generalisedNewtonian: nu from the strain rate.
+    void setViscosityModel(std::unique_ptr<ViscosityModel> model);
     // Called once after construction (OpenFOAM turbulence->validate()).
     virtual void validate() {}
     // validate() for a model rebuilt on a refined mesh from mapped fields:

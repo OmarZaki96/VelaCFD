@@ -60,6 +60,13 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
     }
 }
 
+void IncompressibleMomentumTransport::setViscosityModel(std::unique_ptr<ViscosityModel> model) {
+    viscosity_ = std::move(model);
+    // OpenFOAM 13 writes it as <viscosityModel>:nu.
+    nuField_ = std::make_unique<fv::volScalarField>(U_.context(), viscosity_->type() + ":nu", nu_, "calculated");
+    viscosity_->correct(U_, schemes_, *nuField_, false);
+}
+
 IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
     if (nuEffRegistered_) {
         U_.context().registry().remove(kNuEffRegistryName);
@@ -160,6 +167,15 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
                        props.file + ": laminar model Maxwell is implemented for incompressible flow only");
         return std::make_unique<LaminarMaxwell>(mc, props.coeffs);
     }
+    if (props.simulationType == "laminar" && props.model == "generalisedNewtonian" && io::foundationDialect()) {
+        if (mc.services.rho())
+            io::refuse("laminarModel",
+                       props.file + ": laminar model generalisedNewtonian is implemented for incompressible flow only");
+        const io::Dictionary* lam = props.dict.findDict("laminar");
+        auto m = std::make_unique<LaminarStokes>(mc);
+        m->setViscosityModel(std::make_unique<ViscosityModel>(lam ? *lam : props.dict, mc.nu, props.file));
+        return m;
+    }
     if (props.simulationType == "laminar" && !props.model.empty() && props.model != "Stokes") {
         throw std::runtime_error("momentum transport: laminar model '" + props.model + "' is not implemented");
     }
@@ -180,27 +196,11 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
         return std::make_unique<LaminarStokes>(mc);
     }
     if (mc.services.rho()) {
-        static const char* const ok[] = {"kEpsilon",
-                                         "PDRkEpsilon",
-                                         "buoyantKEpsilon",
-                                         "kOmegaSST",
-                                         "kOmegaSSTSato",
-                                         "RNGkEpsilon",
-                                         "kOmega",
-                                         "realizableKE",
-                                         "LaunderSharmaKE",
-                                         "SpalartAllmaras",
-                                         "kOmegaSSTSAS",
-                                         "v2f",
-                                         "kEpsilonPhitF",
-                                         "kOmegaSSTLM",
-                                         "mixtureKEpsilon",
-                                         "phasePressure",
-                                         "kineticTheory",
-                                         "LRR",
-                                         "SSG",
-                                         "LaheyKEpsilon",
-                                         "continuousGasKEpsilon"};
+        static const char* const ok[] = {
+            "kEpsilon",      "PDRkEpsilon",   "buoyantKEpsilon",      "kOmegaSST",       "kOmegaSSTSato", "RNGkEpsilon",
+            "kOmega",        "realizableKE",  "LaunderSharmaKE",      "SpalartAllmaras", "kOmegaSSTSAS",  "v2f",
+            "kEpsilonPhitF", "kOmegaSSTLM",   "mixtureKEpsilon",      "phasePressure",   "kineticTheory", "LRR",
+            "SSG",           "LaheyKEpsilon", "continuousGasKEpsilon"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {"Smagorinsky",

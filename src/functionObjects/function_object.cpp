@@ -446,6 +446,7 @@ struct FunctionObjectList::Item {
     std::unique_ptr<FunctionObject> fo;
     TimeControl executeControl, writeControl;
     double timeStart = -1e300, timeEnd = 1e300;
+    bool atStart = false;  // OpenFOAM 13 executeAtStart
     // v1912 timeControl: controlMode time, trigger, timeOrTrigger or
     // timeAndTrigger (read when triggerStart is given).
     enum class Mode { time, trigger, timeOrTrigger, timeAndTrigger } mode = Mode::time;
@@ -498,6 +499,15 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         const std::string type = d.get<std::string>("type");
         // OpenFOAM loads the implementations from `libs`; VelaCFD has its own.
         d.findEntry("libs");
+        // OpenFOAM 13 functions module: `type fvModel` with a clouds model is
+        // the solver's cloud.
+        if (type == "fvModel" && host.runsCloudsModel()) {
+            const io::Dictionary* m = d.findDict("fvModel");
+            if (m && m->getOrDefault<std::string>("type", "") == "clouds") {
+                markAllUsed(d);
+                continue;
+            }
+        }
         Host* foHost = &host;
         if (d.findEntry("region")) {
             const std::string region = d.get<std::string>("region");
@@ -508,11 +518,11 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                     if (const auto it = host.mappedRegions.find(region); it != host.mappedRegions.end())
                         rh = it->second->host.get();
                 if (!rh)
-                    io::refuse("functionObjectRegion", "functions/" + name + ": region " + region + " (" +
-                                                           (RegionHost::supports(type)
-                                                                ? std::string("this case has no such region")
-                                                                : "a " + type + " function object in another region") +
-                                                           " is not supported)");
+                    io::refuse("functionObjectRegion",
+                               "functions/" + name + ": region " + region + " (" +
+                                   (RegionHost::supports(type) ? std::string("this case has no such region")
+                                                               : "a " + type + " function object in another region") +
+                                   " is not supported)");
                 foHost = rh;
             }
         }
@@ -566,8 +576,16 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
             }
         }
         host_.functionObjectsByName[item->fo->name()] = item->fo.get();
+        item->atStart = io::foundationDialect() && item->fo->foundationExecuteAtStart() &&
+                        d.getOrDefault<bool>("executeAtStart", true);
         items_.push_back(std::move(item));
     }
+    // OpenFOAM 13 functionObjectList::start: execute and write once.
+    for (auto& it : items_)
+        if (it->atStart) {
+            it->fo->execute();
+            it->fo->write();
+        }
 }
 
 FunctionObjectList::~FunctionObjectList() {

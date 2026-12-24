@@ -20,7 +20,7 @@
 namespace vela::io {
 class Dictionary;
 struct Zone;
-}
+}  // namespace vela::io
 
 namespace vela::parallel {
 class ProcessorHalo;
@@ -237,6 +237,7 @@ public:
     void add(const std::string& name, const VolField<scalar>& f) { scalars_[name] = &f; }
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
+    void add(const std::string& name, const SurfaceField<scalar>& f) { surfaces_[name] = &f; }
     void add(const VolField<Tensor>& f);
     void add(const VolField<SymmTensor>& f);
     void remove(const std::string& name);

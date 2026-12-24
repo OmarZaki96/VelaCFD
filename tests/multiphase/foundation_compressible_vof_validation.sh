@@ -47,6 +47,16 @@
 #                 alpha1 mu1 + alpha2 mu2 (OpenFOAM 13 DarcyForchheimer in
 #                 force units) and the temperature equation its work
 #                 U & (source & U), 5 steps
+#   atmosphere    damping with the top wall an open `atmosphere` patch
+#                 (prghTotalPressure p0 1e5 without a value entry,
+#                 pressureInletOutletVelocity, inletOutlet): the first
+#                 pressure corrector takes p_rgh_0 after the conditions
+#                 update (OpenFOAM 13's fvm::ddt(p_rgh) updates them), so
+#                 the open patch's density follows only that step's
+#                 pressure change; one outer corrector, p_rgh not set by
+#                 setFields (it would write the updated value), 2 steps
+#                 (k, epsilon too; from the third step the outflow through
+#                 the open patch turns round-off into 1e-6)
 # Must-fail controls: the porosity d 1e5 -> 1.01e5, the damping delta 1e-3 -> 1.1e-3, `bound` compared with the perfectFluid run at the same
 # time, the liquid with a constant sigma 0.07 against the liquid reference
 # and the moving tank rocking 1% further against the moving reference must
@@ -432,6 +442,43 @@ addDamping() {  # dir: kEpsilon with interface turbulence damping
     grep -q '"(k|epsilon).\*"' "$1/system/fvSolution"
 }
 
+addAtmosphere() {  # dir: the top wall becomes an open atmosphere patch
+    python3 - "$1" <<'PY'
+import re, sys
+c = sys.argv[1]
+p = c + "/system/blockMeshDict"
+s = open(p).read()
+s = s.replace("walls { type wall; faces ((3 7 6 2) (0 4 7 3)", "atmosphere { type patch; faces ((3 7 6 2)); }\n    walls { type wall; faces ((0 4 7 3)")
+open(p, "w").write(s)
+# setFields would write the open patch's updated p_rgh as its value: keep
+# 0/p_rgh as written (no value entry; OpenFOAM 13 starts from p0).
+# One outer corrector: a second one would recompute the patch density from
+# the pressure before the step's last corrector.
+p = c + "/system/fvSolution"
+s = open(p).read().replace("nOuterCorrectors 3;", "nOuterCorrectors 1;")
+open(p, "w").write(s)
+p = c + "/system/setFieldsDict"
+s = open(p).read().replace(" p_rgh 1e5;", "").replace(" p_rgh 1e6;", "")
+open(p, "w").write(s)
+bc = {
+    "alpha.water": "inletOutlet; inletValue uniform 0; value uniform 0;",
+    "T": "inletOutlet; inletValue uniform 300; value uniform 300;",
+    "U": "pressureInletOutletVelocity; value uniform (0 0 0);",
+    "p": "calculated; value uniform 1e5;",
+    "p_rgh": "prghTotalPressure; p0 uniform 1e5;",
+    "k": "inletOutlet; inletValue uniform 0.01; value uniform 0.01;",
+    "epsilon": "inletOutlet; inletValue uniform 0.1; value uniform 0.1;",
+    "nut": "calculated; value uniform 0;",
+}
+for f, t in bc.items():
+    q = c + "/0/" + f
+    s = open(q).read()
+    s, n = re.subn(r"boundaryField \{", "boundaryField { atmosphere { type " + t + " }", s, count=1)
+    assert n == 1, q
+    open(q, "w").write(s)
+PY
+}
+
 addBound() {  # dir
     { header dictionary fvConstraints
       echo "boundp { type bound; field p; min 1e5; }"
@@ -447,6 +494,7 @@ CASES=(
     "moving perfectFluid 20 40 0.0002 2 no motion"
     "damping perfectFluid 20 40 0.0005 5 no damping"
     "porosity perfectFluid 20 40 0.0005 5 no porosity"
+    "atmosphere perfectFluid 20 40 0.0002 2 no atmosphere"
 )
 # VoFCavitation cases: name model endTime
 CAV_CASES=(
@@ -456,13 +504,13 @@ CAV_CASES=(
 )
 endTimeOf() {
     case $1 in
-        perfectFluid) echo 0.001 ;; bound | damping | porosity) echo 0.0005 ;; moving) echo 0.0002 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;;
+        perfectFluid) echo 0.001 ;; bound | damping | porosity) echo 0.0005 ;; atmosphere) echo 0.0002 ;; moving) echo 0.0002 ;; liquid) echo 0.0001 ;; adaptive) echo 0.002 ;;
         cavSchnerrSauer) echo 1e-07 ;; cav*) echo 5e-08 ;;
     esac
 }
 fieldsOf() {
     case $1 in
-        cav*) echo "T U p_rgh alpha.vapour rho" ;; damping) echo "$COMPARED k epsilon" ;; *) echo "$COMPARED" ;;
+        cav*) echo "T U p_rgh alpha.vapour rho" ;; damping | atmosphere) echo "$COMPARED k epsilon" ;; *) echo "$COMPARED" ;;
     esac
 }
 
@@ -477,6 +525,7 @@ setUp() {  # name -> $WORK/<name>
         [ "$b" = motion ] && addMotion "$WORK/$name"
         [ "$b" = damping ] && addDamping "$WORK/$name"
         [ "$b" = porosity ] && addPorosity "$WORK/$name"
+        if [ "$b" = atmosphere ]; then addDamping "$WORK/$name"; addAtmosphere "$WORK/$name"; fi
         return 0
     done
     local model
@@ -497,7 +546,7 @@ deltaTs() {  # log -> the deltaT values, one per line
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     if [ -z "${REF_CASES:-}" ]; then rm -rf "${REF:?}"; fi
     mkdir -p "$REF"
-    for name in ${REF_CASES:-perfectFluid bound liquid adaptive cavSchnerrSauer cavKunz cavMerkle moving damping porosity}; do
+    for name in ${REF_CASES:-perfectFluid bound liquid adaptive cavSchnerrSauer cavKunz cavMerkle moving damping porosity atmosphere}; do
         setUp "$name"
         c=$WORK/$name
         (cd "$c" && blockMesh > log.blockMesh 2>&1 && { [ ! -f system/createZonesDict ] || createZones > log.createZones 2>&1; } &&
@@ -541,7 +590,7 @@ compare() {  # label vela-time-dir ref-name [tol]
     fi
 }
 
-for name in perfectFluid bound liquid cavSchnerrSauer cavKunz cavMerkle moving damping porosity; do
+for name in perfectFluid bound liquid cavSchnerrSauer cavKunz cavMerkle moving damping porosity atmosphere; do
     setUp "$name"
     runVela "$name"
     tol=$TOL; [ "$name" = liquid ] && tol=$LIQUID_TOL; [ "$name" = moving ] && tol=$MOVING_TOL

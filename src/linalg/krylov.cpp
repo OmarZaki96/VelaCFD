@@ -154,6 +154,51 @@ void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool fo
     }
 }
 
+// Gauss-Seidel sweep in natural cell order (OpenFOAM's order), one cell
+// after another on the host: VELA_NATURAL_DIC=1 on CPU builds. Converges
+// like OpenFOAM's GaussSeidel/symGaussSeidel; the default colour order
+// needs about twice the sweeps on structured meshes.
+void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forward) {
+    updateHalos(A, C);
+    const LduMatrixView M = A.view();
+    const label n = A.nCells();
+    bool act[maxComponents] = {};
+    for (int d = 0; d < C.n; ++d) act[d] = C.active[d] != 0;
+    if (C.n == 1 && M.rowValues && A.addressing().nHalo() == 0) {
+        // One component, no halo columns: the same sums without the
+        // per-entry component and halo tests.
+        if (!act[0]) return;
+        scalar* x = C.x[0];
+        const scalar* b = C.b[0];
+        const scalar* dg = C.diag[0];
+        const label* ro = M.addr.rowOffsets;
+        const label* rc = M.addr.rowCols;
+        const scalar* rv = M.rowValues;
+        for (label i = 0; i < n; ++i) {
+            const label c = forward ? i : n - 1 - i;
+            scalar s = 0;
+            for (label k = ro[c]; k < ro[c + 1]; ++k) s += rv[k] * x[rc[k]];
+            x[c] = (b[c] - s) / dg[c];
+        }
+        return;
+    }
+    for (label i = 0; i < n; ++i) {
+        const label c = forward ? i : n - 1 - i;
+        scalar s[maxComponents];
+        for (int d = 0; d < maxComponents; ++d) s[d] = 0;
+        for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+            const scalar a = M.rowCoeff(k);
+            const label j = M.addr.rowCols[k];
+            for (int d = 0; d < C.n; ++d) {
+                if (act[d]) s[d] += a * M.colValue(C.x[d], j, d);
+            }
+        }
+        for (int d = 0; d < C.n; ++d) {
+            if (act[d]) C.x[d][c] = (C.b[d][c] - s[d]) / C.diag[d][c];
+        }
+    }
+}
+
 // Normalisation factors and initial residuals of up to three systems
 // sharing A's off-diagonal coefficients (diagonal diags[d]) with two
 // reductions instead of three per system: the sums of x, then
@@ -1382,7 +1427,12 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     const label n = A.nCells();
     const Coloring& col = A.addressing().coloring();
     const scalar* ev = A.sweepValues();
-    const bool permute = detail::colourOrderedSmoother(n) && ev && A.addressing().nHalo() == 0;
+#if defined(VELA_ENABLE_CUDA)
+    const bool natural = false;
+#else
+    const bool natural = naturalDICRequested();
+#endif
+    const bool permute = !natural && detail::colourOrderedSmoother(n) && ev && A.addressing().nHalo() == 0;
     PermBuffers B;
     Components P = C;
     if (permute) {
@@ -1409,7 +1459,13 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
                                  permute ? perm_.data() : nullptr};
     for (int d = 0; d < nc; ++d) key.insert(key.end(), {C.x[d], C.b[d], C.diag[d]});
     dev_->loop.run(key, [&](const LoopControl& ctl) {
-        if (permute) {
+        if (natural) {
+            for (label k = 0; k < nSweeps; ++k) {
+                naturalSweepComponents(A, C, true);
+                if (symmetric) naturalSweepComponents(A, C, false);
+            }
+            residualMagsComponents(A, C, &st->sums);
+        } else if (permute) {
             switch (nc) {
                 case 1:
                     iteratePermuted<1>(col, ev, P, B, nSweeps, symmetric, &st->sums);
