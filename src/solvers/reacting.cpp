@@ -79,9 +79,13 @@ void ReactingSolver::setupRadiationOption() {
     std::vector<fv::RadiationOption*> opts;
     for (const auto& o : fvOptions_->options())
         if (auto* r = dynamic_cast<fv::RadiationOption*>(o.get())) opts.push_back(r);
-    if (opts.empty()) return;
+    // OpenFOAM 13 multicomponentFluid: the radiation fvModel (translated as
+    // a flag, not an option; Radiation::New checks it again).
+    const bool foundationModel =
+        opts.empty() && io::foundationDialect() && io::foundationFvOptions(case_.dir(), case_.region()).radiation;
+    if (opts.empty() && !foundationModel) return;
     if (opts.size() > 1) io::refuse("fvOptions", "more than one radiation option");
-    opts[0]->handled = true;
+    if (!opts.empty()) opts[0]->handled = true;
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (!radiation_) return;
     radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });

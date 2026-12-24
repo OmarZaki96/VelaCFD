@@ -1,0 +1,1 @@
+- CPU builds: `solverSelection auto` no longer switches GAMG pressure solves to GAMG-preconditioned CG; plain GAMG was as fast or faster on every case measured (up to 1.7x). GPU builds are unchanged.

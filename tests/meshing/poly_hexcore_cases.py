@@ -172,6 +172,43 @@ elif sys.argv[1] == 'areas':
             for j in range(3):
                 vec[j] += a[j]
         print('%s %s %.17g %.17g %.17g %.17g' % (name, n, total, vec[0], vec[1], vec[2]))
+elif sys.argv[1] == 'stlArea':
+    # Area of a triangulated surface (ASCII or binary STL).
+    import struct
+    raw = open(sys.argv[2], 'rb').read()
+    tris = []
+    if raw[:5] == b'solid' and b'facet' in raw[:400]:
+        v = [tuple(map(float, x.split())) for x in re.findall(rb'vertex\s+(\S+\s+\S+\s+\S+)', raw)]
+        tris = [v[i:i + 3] for i in range(0, len(v) - 2, 3)]
+    else:
+        n = struct.unpack('<I', raw[80:84])[0]
+        for i in range(n):
+            f = struct.unpack('<12f', raw[84 + 50 * i:84 + 50 * i + 48])
+            tris.append((f[3:6], f[6:9], f[9:12]))
+    print('%.17g' % sum(0.5 * math.sqrt(sum(x * x for x in cross(sub(b, a), sub(c, a)))) for a, b, c in tris))
+elif sys.argv[1] == 'axisAreas':
+    # Per patch: its area, and the area of its faces within 18 degrees of
+    # axis k (0, 1, 2).
+    d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
+    k = int(sys.argv[3])
+    pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    bnd = re.findall(r'\n\s*(\S+)\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);', open(d + '/boundary').read())
+    for name, nf, st in bnd:
+        total = along = 0.0
+        for i in range(int(st), int(st) + int(nf)):
+            p = [pts[q] for q in faces[i]]
+            avg = tuple(sum(q[j] for q in p) / len(p) for j in range(3))
+            a = [0.0, 0.0, 0.0]
+            for q in range(len(p)):
+                c = cross(sub(p[q], avg), sub(p[(q + 1) % len(p)], avg))
+                for j in range(3):
+                    a[j] += 0.5 * c[j]
+            ma = math.sqrt(sum(x * x for x in a))
+            total += ma
+            if ma > 0 and abs(a[k]) >= 0.95 * ma:
+                along += ma
+        print('%s %s %.17g %.17g' % (name, nf, total, along))
 elif sys.argv[1] == 'zone':
     # The volume of the first cell zone, and of what the first face zone
     # encloses by its oriented faces (divergence theorem, positive when the

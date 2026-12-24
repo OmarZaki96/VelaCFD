@@ -1,0 +1,1 @@
+- OpenFOAM 13 chemistry with `reduction` (DAC) and `tabulation` (ISAT), as the `*_GRI_TDAC` tutorials use: the reduced mass-fraction system with OpenFOAM 13's jacobian, and ISAT over (Y, T, p, deltaT) (gate foundationChemistry13).

@@ -8,6 +8,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/steady_residual_notice.hpp"
 
 namespace vela::solvers {
 
@@ -91,6 +92,8 @@ bool SimpleSolver::converged() const {
 int SimpleSolver::run() {
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
+    SteadyResidualHistory residualHistory;
+    bool met = false, stopped = false;
     while (time_->running()) {
         storePrevIter();
         time_->increment();
@@ -106,13 +109,18 @@ int SimpleSolver::run() {
         // As OpenFOAM's simpleControl: the convergence check (and its final
         // write) comes before the function objects of this iteration run.
         const bool done = converged();
+        residualHistory.record(dict().findDict("residualControl"), residuals_);
+        met = done;
         if (done) {
             log_ << "\nSIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
             time_->forceWrite();
             writeFields();
         }
         executeFunctionObjects();
-        if (stopAfterFunctionObjects(done, [this] { writeFields(); })) break;
+        if (stopAfterFunctionObjects(done, [this] { writeFields(); })) {
+            stopped = !done;
+            break;
+        }
         // Every keyword (residualControl, function objects) has been read
         // after the first iteration.
         if (nIterations_ == 1) reportNotices(true);
@@ -120,6 +128,7 @@ int SimpleSolver::run() {
     }
     endFunctionObjects();
     reportNotices(true);  // runs shorter than the usual scan point
+    if (!met && !stopped) residualHistory.report(log_, "system/fvSolution SIMPLE");
     logTimingSummary();
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;

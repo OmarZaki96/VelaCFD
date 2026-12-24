@@ -1,0 +1,1 @@
+- A relative `$<file>!<keyword>` inside an `#includeFunc` file (OpenFOAM 13 cylinder: `magUInf $../0/U!Uinlet;`) is read from the file's own directory, not one level above the case.

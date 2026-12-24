@@ -1572,21 +1572,34 @@ void FluidThermo::updateEnergyBoundaries() {
         // Cpv(pw, Tw) * dT/dn, with dT/dn = T's gradient (zeroGradient: 0)
         // or, for mixed, refGrad, + deltaCoeffs*(he(pw, Tw) - he(pw, Tw,
         // faceCells)): the same temperature with the face cells'
-        // composition (zero for a pure mixture).
+        // composition (zero for a pure mixture). OpenFOAM 13 evaluates the
+        // face cells' energy at the cells' own pressure (BasicThermo::he(T,
+        // cells) takes p of the cells), so an equation of state whose energy
+        // depends on p (rhoConst, Boussinesq, ...) adds deltaCoeffs*(he(pw, Tw)
+        // - he(pc, Tw)) even for a pure mixture; v1912 and v2412 pass pw.
         scalar* rg = mp.refGrad().data();
         const bool mixed = kind == heMixed;
         const scalar* Trg = Tp.refGrad().data();
         const FvMeshView m = ctx_.mesh().view();
         const label s0 = mp.start();
         const bool multi = mv.n > 0;
+        // OpenFOAM 13: the face cells' energy at their own pressure.
+        const scalar* pfc = io::foundationDialect() ? p_.internal().data() : nullptr;
         if (multi)
             parallel_for(
                 mp.size(), VELA_LAMBDA(label k) {
-                    const label b = b0 + k, f = s0 + k;
+                    const label b = b0 + k, f = s0 + k, c = m.owner[f];
                     const ThermoProperties tf = mv.face(b);
                     scalar g = tf.Cpv(pb[b], Tb[b]) * Trg[k];
-                    g += m.deltaCoeffs[f] * (tf.HE(pb[b], Tb[b]) - mv.cell(m.owner[f]).HE(pb[b], Tb[b]));
+                    g += m.deltaCoeffs[f] * (tf.HE(pb[b], Tb[b]) - mv.cell(c).HE(pfc ? pfc[c] : pb[b], Tb[b]));
                     rg[k] = g;
+                });
+        else if (pfc)
+            forThermoFaces(
+                mv, b0, mp.size(), VELA_LAMBDA(label b, const ThermoProperties& tf) {
+                    const label k = b - b0, f = s0 + k;
+                    rg[k] = tf.Cpv(pb[b], Tb[b]) * Trg[k] +
+                            m.deltaCoeffs[f] * (tf.HE(pb[b], Tb[b]) - tf.HE(pfc[m.owner[f]], Tb[b]));
                 });
         else
             forThermoFaces(

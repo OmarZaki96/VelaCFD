@@ -1,0 +1,1 @@
+- OpenFOAM 13 chemistry: every reaction rate form (third-body, Lindemann/Troe/SRI fall-off and chemically activated, LandauTeller, Janev, powerSeries, non-equilibrium reversible), OpenFOAM 13's full analytic jacobian over mass fractions, temperature and pressure, each reaction's `Tlow`/`Thigh` temperature clipping, and the `ode` solver with `seulex` (gate foundationChemistry13).

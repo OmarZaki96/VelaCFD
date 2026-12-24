@@ -19,6 +19,7 @@
 // and the pressure, with OpenFOAM's Jacobian). Each cell is one GPU thread,
 // with its work arrays in a global scratch buffer.
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -97,6 +98,9 @@ struct ReactionData {
     scalar Y = 0, W = 0, Tcommon = 0;
     scalar lo[7] = {0, 0, 0, 0, 0, 0, 0};
     scalar hi[7] = {0, 0, 0, 0, 0, 0, 0};
+    // OpenFOAM 13: the rates are evaluated at the temperature clipped to
+    // [TlowR, ThighR] (the reaction's Tlow/Thigh, else the reactions file's).
+    scalar TlowR = 0, ThighR = scalar(1) / std::numeric_limits<scalar>::epsilon();
 };
 
 // The parsed mechanism: the reactions and the third-body efficiencies.
@@ -176,7 +180,7 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
 // Parses the reactions of a foamChemistryFile (its "reactions" dictionary)
 // against the species and their thermo; refuses unsupported reaction types.
 Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<std::string>& species,
-                        const std::vector<ThermoProperties>& thermo);
+                        const std::vector<ThermoProperties>& thermo, bool of13 = false);
 
 namespace isat {
 class Table;
@@ -304,6 +308,11 @@ private:
     std::vector<scalar> W_;
     // TDAC
     void solveTdac(scalar deltaTUniform, const scalar* deltaTCells);
+    // OpenFOAM 13 chemistryModel with reduction and/or tabulation: each cell
+    // on the host, in cell order, from the old-time Y, T and the given
+    // density and pressure (host copies).
+    void solveTdac13(scalar deltaTUniform, const std::vector<scalar>& deltaTCells, const std::vector<scalar>& rho0,
+                     const std::vector<scalar>& p0);
     std::vector<scalar> hostEfficiencies_;
     std::vector<ThermoProperties> hostSpecies_;
     std::vector<int> initialSet_;  // species indices, ascending
