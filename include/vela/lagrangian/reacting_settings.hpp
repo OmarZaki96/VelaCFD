@@ -78,6 +78,8 @@ struct ReactingSettings {
     // constantProperties
     double T0 = 0, Cp0 = 0, TMin = 200, TMax = 5000, pMin = 1000, minParcelMass = 1e-15;
     bool constantVolume = false;
+    // volumeUpdateMethod updateRhoAndVol (OpenFOAM v2412).
+    bool updateRhoAndVol = false;
     int integT = 0;  // integrationSchemes T: 0 Euler, 1 analytical
     // heatTransferModel
     bool heatTransfer = false, bird = false;
