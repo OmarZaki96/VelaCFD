@@ -1139,6 +1139,10 @@ private:
     long long builtAt_ = -1;
     bool disabled_ = false;
     bool noFormat_ = false;  // a surface with surfaceFormat none: sampled, never written
+    // OpenFOAM 13 writes no empty surface (any type) unless writeEmpty;
+    // v1912 skips only empty iso-surfaces.
+    bool foundation_ = false;
+    bool writeEmpty_ = false;
     std::string topFormat_;  // the function object's surfaceFormat
     Format readFormat(const io::Dictionary& surfDict, const std::string& key) const;
     std::vector<label> tetBasePtIs_;  // polyMesh::tetBasePtIs, found once (kept surfaces)

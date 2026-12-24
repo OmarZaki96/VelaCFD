@@ -83,11 +83,17 @@ std::string readGzip(const std::string& path) {
 
 }  // namespace
 
+namespace {
+// OpenFOAM 13 (IFstream, fileStat variants) also reads <file>.orig. A
+// controlDict is read before the dialect is known; only OpenFOAM 13 runs a
+// case whose controlDict exists only as controlDict.orig, so it always may.
+bool origAllowed(const std::string& path) { return foundationDialect() || fs::path(path).filename() == "controlDict"; }
+}  // namespace
+
 bool fileExists(const std::string& path) {
     std::error_code ec;
-    // OpenFOAM 13 (fileStat variants) also reads <file>.orig.
     return fs::is_regular_file(path, ec) || fs::is_regular_file(path + ".gz", ec) ||
-           (foundationDialect() && fs::is_regular_file(path + ".orig", ec));
+           (origAllowed(path) && fs::is_regular_file(path + ".orig", ec));
 }
 
 std::string readFileContents(const std::string& path, std::string* resolved) {
@@ -96,7 +102,7 @@ std::string readFileContents(const std::string& path, std::string* resolved) {
     if (!fs::is_regular_file(path, ec)) {
         if (fs::is_regular_file(path + ".gz", ec))
             actual = path + ".gz";
-        else if (foundationDialect() && fs::is_regular_file(path + ".orig", ec))
+        else if (origAllowed(path) && fs::is_regular_file(path + ".orig", ec))
             actual = path + ".orig";
         else
             throw ParseError("cannot find file " + path);
@@ -2056,7 +2062,10 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             }
         }
         const char* builtin = builtinEtcFile(name);
-        if (!builtin && (opts_.foundation || foundationDialect())) builtin = foundationEtcConfig(name);
+        // caseDicts/functions/ exists only in OpenFOAM 13, so its files are
+        // looked up before the dialect is known (controlDict functions).
+        if (!builtin && (opts_.foundation || foundationDialect() || name.rfind("caseDicts/functions/", 0) == 0))
+            builtin = foundationEtcConfig(name);
         if (builtin) {
             Lexer sub(builtin, "<builtin etc/" + name + ">");
             Parser p(opts_, depth_ + 1);

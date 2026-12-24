@@ -471,7 +471,8 @@ static void testBuiltinFoundationConfigs() {
     CHECK(f.get<std::string>("type") == "forces" && f.get<std::string>("rho") == "rhoInf");
     CHECK(f.get<double>("rhoInf") == 1 && f.get<std::string>("writeControl") == "timeStep");
     const Dictionary& w = d.subDict("writeObjects(kEpsilon:G)");
-    CHECK(w.get<std::string>("type") == "writeObjects" && w.get<std::vector<std::string>>("objects") == std::vector<std::string>{"kEpsilon:G"});
+    CHECK(w.get<std::string>("type") == "writeObjects" &&
+          w.get<std::vector<std::string>>("objects") == std::vector<std::string>{"kEpsilon:G"});
     const Dictionary& g = d.subDict("graphUniform(start=(000),end=(100),nPoints=5,fields=(U))");
     CHECK(g.get<std::string>("type") == "sets" && g.subDict("sets").subDict("line").get<int>("nPoints") == 5);
     CHECK(g.subDict("sets").subDict("line").get<std::string>("type") == "lineUniform");
@@ -482,7 +483,8 @@ static void testBuiltinFoundationConfigs() {
     const Dictionary& l = t.subDict("limitTemperature");
     CHECK(l.get<double>("min") == 101 && l.get<double>("max") == 1000 && l.get<std::string>("cellZone") == "all");
     const Dictionary e = readDictionary(tmp / "case/system/myGraph", po);
-    CHECK(e.get<std::string>("type") == "sets" && e.subDict("sets").subDict("line").get<std::string>("type") == "lineCell");
+    CHECK(e.get<std::string>("type") == "sets" &&
+          e.subDict("sets").subDict("line").get<std::string>("type") == "lineCell");
 }
 
 // keepVariables leaves $variables in values as written.

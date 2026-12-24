@@ -445,7 +445,35 @@ std::string openfoamNamedDictText(const std::string& name, const io::Dictionary&
     return s + "    }\n";
 }
 
+int runFoamDictionaryImpl(const std::vector<std::string>& argv);
+
+// OpenFOAM 13's -quiet: no terminal output and no error message, only the
+// exit status (scripts test for an entry with it).
 int runFoamDictionary(const std::vector<std::string>& argv) {
+    std::vector<std::string> args;
+    bool quiet = false;
+    for (const std::string& a : argv) {
+        if (a == "-quiet")
+            quiet = true;
+        else
+            args.push_back(a);
+    }
+    if (!quiet) return runFoamDictionaryImpl(args);
+    std::ostringstream sink;
+    std::streambuf* out = std::cout.rdbuf(sink.rdbuf());
+    std::streambuf* err = std::cerr.rdbuf(sink.rdbuf());
+    int rc = 1;
+    try {
+        rc = runFoamDictionaryImpl(args);
+    } catch (...) {
+        rc = 1;
+    }
+    std::cout.rdbuf(out);
+    std::cerr.rdbuf(err);
+    return rc;
+}
+
+int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
     try {
         std::optional<std::string> entryName, setValue, addValue, diffFile;
         bool keywords = false, value = false, remove = false, expand = false;
@@ -455,9 +483,10 @@ int runFoamDictionary(const std::vector<std::string>& argv) {
             const std::string& s = argv[i];
             const bool more = i + 1 < argv.size();
             if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela foamDictionary [-entry <name>] [-keywords] [-value] [-set <value>]\n"
-                             "       [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision <n>] <dict>\n"
-                             "Print, query and change a dictionary file, as OpenFOAM's foamDictionary does.\n";
+                std::cout
+                    << "Usage: vela foamDictionary [-entry <name>] [-keywords] [-value] [-set <value>]\n"
+                       "       [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision <n>] [-quiet] <dict>\n"
+                       "Print, query and change a dictionary file, as OpenFOAM's foamDictionary does.\n";
                 return 0;
             } else if (s == "-entry" && more) {
                 entryName = argv[++i];
@@ -494,7 +523,7 @@ int runFoamDictionary(const std::vector<std::string>& argv) {
         }
         if (files.size() != 1) throw std::runtime_error("expected one dictionary file (vela foamDictionary -help)");
         const std::string file = files[0];
-        if (!fs::is_regular_file(file)) throw std::runtime_error("Cannot open file " + file);
+        if (!io::fileExists(file)) throw std::runtime_error("Cannot open file " + file);
         gUnexpanded.clear();
         io::Dictionary dict = readWithHeader(file);
 

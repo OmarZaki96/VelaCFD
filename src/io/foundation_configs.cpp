@@ -74,8 +74,9 @@ std::string volOperation(const char* op) { return volValue + "operation " + op +
 
 const std::string forces = "type forces;\n" + libs("libforces") + everyStep;
 const std::string forceCoeffs = "type forceCoeffs;\n" + libs("libforces") + everyStep;
-const std::string coeffArgs = "magUInf <magUInf>;\nlRef <lRef>;\nAref <Aref>;\nCofR <CofR>;\nliftDir <liftDir>;\n"
-                              "dragDir <dragDir>;\npitchAxis <pitchAxis>;\n";
+const std::string coeffArgs =
+    "magUInf <magUInf>;\nlRef <lRef>;\nAref <Aref>;\nCofR <CofR>;\nliftDir <liftDir>;\n"
+    "dragDir <dragDir>;\npitchAxis <pitchAxis>;\n";
 
 const std::string scalarTransportArgs =
     "field <fieldName>;\nschemesField $field;\ndiffusivity viscosity;\nalphal 1;\nalphat 1;\nwriteControl writeTime;\n";
@@ -117,8 +118,8 @@ const std::map<std::string, std::string>& functionTable() {
         m["bXiProgress"] = object("bXiProgress", "libfieldFunctionObjects", {}, {});
         m["adjustTimeStepToChemistry"] = object("adjustTimeStepToChemistry", "libchemistryModel", {}, {});
         m["removeObjects"] = object("removeObjects", "libutilityFunctionObjects", "objects (<objectNames>);\n", {});
-        m["writeObjects"] =
-            object("writeObjects", "libutilityFunctionObjects", "objects (<objectNames>);\n", "writeControl writeTime;\n");
+        m["writeObjects"] = object("writeObjects", "libutilityFunctionObjects", "objects (<objectNames>);\n",
+                                   "writeControl writeTime;\n");
         m["stopAtTimeStep"] =
             object("stopAtTimeStep", "libutilityFunctionObjects", "minDeltaT <minDeltaT>;\naction writeNow;\n", {});
         m["time"] = object("time", "libutilityFunctionObjects", {}, everyStep + "perTimeStep no;\n");
@@ -127,14 +128,14 @@ const std::map<std::string, std::string>& functionTable() {
             object("checkMesh", "libutilityFunctionObjects", {}, "executeControl timeStep;\nexecuteInterval 1;\n");
         m["multiValveEngineState"] =
             object("multiValveEngineState", "libfvMeshMoversMultiValveEngine", {}, everyStep + "log true;\n");
-        m["residuals"] = "type residuals;\n" + libs("libutilityFunctionObjects") + everyStep + "fields (<fieldNames>);\n";
+        m["residuals"] =
+            "type residuals;\n" + libs("libutilityFunctionObjects") + everyStep + "fields (<fieldNames>);\n";
         m["probes"] = "points (<points>);\nfields (<fieldNames>);\ntype probes;\n" + libs("libsampling") + everyStep +
                       "probeLocations $points;\n";
         // forces
         m["forcesIncompressible"] =
             forces + "rho rhoInf;\npatches (<patchNames>);\nrhoInf <rhoInf>;\nCofR <CofR>;\npitchAxis <pitchAxis>;\n";
-        m["forceCoeffsIncompressible"] =
-            forceCoeffs + "rho rhoInf;\nrhoInf 1;\npatches (<patchNames>);\n" + coeffArgs;
+        m["forceCoeffsIncompressible"] = forceCoeffs + "rho rhoInf;\nrhoInf 1;\npatches (<patchNames>);\n" + coeffArgs;
         m["forceCoeffsCompressible"] = forceCoeffs + "patches (<patchNames>);\nmagUInf <magUInf>;\nrhoInf <rhoInf>;\n" +
                                        coeffArgs.substr(coeffArgs.find("lRef"));
         // graphs
@@ -154,26 +155,25 @@ const std::map<std::string, std::string>& functionTable() {
             "fields (<fieldNames>);\ntype cutLayerAverage;\n" +
             libs("libfieldFunctionObjects") + "writeControl writeTime;\nwriteInterval 1;\nsetFormat raw;\n";
         // surfaces and streamlines
-        m["cutPlaneSurface"] = surfaces(
-            "point <point>;\nnormal <normal>;\nfields (<fieldNames>);\ninterpolate true;\n",
-            "    cutPlane\n    {\n        type cutPlane;\n        interpolate $interpolate;\n"
-            "        planeType pointAndNormal;\n        point $point;\n        normal $normal;\n    }\n");
-        m["isoSurface"] = surfaces(
-            "isoField <isoFieldName>;\nisoValue <isoValue>;\nfields (<fieldNames>);\ninterpolate true;\n",
-            "    isoSurface\n    {\n        type isoSurface;\n        interpolate $interpolate;\n"
-            "        isoField $isoField;\n        isoValue $isoValue;\n    }\n");
-        m["patchSurface"] =
-            surfaces("patch <patchName>;\nfields (<fieldNames>);\ninterpolate true;\n",
-                     "    patch\n    {\n        type patch;\n        interpolate $interpolate;\n"
-                     "        patches ($patch);\n    }\n");
+        m["cutPlaneSurface"] =
+            surfaces("point <point>;\nnormal <normal>;\nfields (<fieldNames>);\ninterpolate true;\n",
+                     "    cutPlane\n    {\n        type cutPlane;\n        interpolate $interpolate;\n"
+                     "        planeType pointAndNormal;\n        point $point;\n        normal $normal;\n    }\n");
+        m["isoSurface"] =
+            surfaces("isoField <isoFieldName>;\nisoValue <isoValue>;\nfields (<fieldNames>);\ninterpolate true;\n",
+                     "    isoSurface\n    {\n        type isoSurface;\n        interpolate $interpolate;\n"
+                     "        isoField $isoField;\n        isoValue $isoValue;\n    }\n");
+        m["patchSurface"] = surfaces("patch <patchName>;\nfields (<fieldNames>);\ninterpolate true;\n",
+                                     "    patch\n    {\n        type patch;\n        interpolate $interpolate;\n"
+                                     "        patches ($patch);\n    }\n");
         m["streamlinesLine"] =
             streamlines("start <point>;\nend <point>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n",
                         "    type lineUniform;\n    start $start;\n    end $end;\n    nPoints $nPoints;\n");
         m["streamlinesPatch"] = streamlines("patch <patch>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n",
                                             "    type boundaryRandom;\n    patches ($patch);\n    nPoints $nPoints;\n");
-        m["streamlinesSphere"] = streamlines(
-            "centre <centre>;\nradius <radius>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n",
-            "    type sphereRandom;\n    centre $centre;\n    radius $radius;\n    nPoints $nPoints;\n");
+        m["streamlinesSphere"] =
+            streamlines("centre <centre>;\nradius <radius>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n",
+                        "    type sphereRandom;\n    centre $centre;\n    radius $radius;\n    nPoints $nPoints;\n");
         // surface and volume values
         m["patchAverage"] = "patch <patchName>;\nfields (<fieldNames>);\noperation areaAverage;\n" + surfaceValue;
         m["patchIntegrate"] = "patch <patchName>;\nfields (<fieldNames>);\noperation areaIntegrate;\n" + surfaceValue;
@@ -228,7 +228,7 @@ const std::map<std::string, std::string>& etcTable() {
             if (std::string(name) == "graphCell") m["caseDicts/postProcessing/graphs/graphCell.cfg"] = g;
         }
         m[f + "graphs/graph.cfg"] = "type sets;\n" + libs("libsampling") +
-                                     "writeControl writeTime;\ninterpolationScheme cellPoint;\nsetFormat raw;\n";
+                                    "writeControl writeTime;\ninterpolationScheme cellPoint;\nsetFormat raw;\n";
         const auto cfgOf = [&](const std::string& fn, const char* from) {
             // A function's text from the given entry on: what its .cfg adds
             // to the entries the call (or the case's file) sets.
