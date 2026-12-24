@@ -517,11 +517,10 @@ public:
             row = {Cp, Ct, a, T};
         } else {
             Vec3 Ud{};
-            scalar rhoD = 0, Vt = 0;
+            scalar Vt = 0;
             for (label c : sel.cells) {
                 const scalar v = V_[static_cast<std::size_t>(c)];
                 Ud = Ud + U[static_cast<std::size_t>(c)] * v;
-                rhoD += (rho ? (*rho)[static_cast<std::size_t>(c)] : scalar(1)) * v;
                 Vt += v;
             }
             if (Vt < scalar(1e-15)) throw std::runtime_error(name + ": no cell in the actuator disk");
