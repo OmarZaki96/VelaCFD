@@ -152,11 +152,11 @@ ControlDict readControlDict(const std::string& caseDir) {
             if (functionsDictFile().empty()) f.setSourceName("-func");
         }
         c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
-    } else if (!c.dict.findEntry("functions")) {
-        // OpenFOAM Foundation: function objects in system/functions when the
-        // controlDict has none.
-        const std::string ff = (fs::path(caseDir) / "system" / "functions").string();
-        if (fileExists(ff)) {
+    } else if (const std::string ff = (fs::path(caseDir) / "system" / "functions").string();
+               (!c.dict.findEntry("functions") || foundationDialect()) && fileExists(ff)) {
+        // OpenFOAM Foundation: function objects in system/functions; OpenFOAM
+        // 13 ignores controlDict's functions when that file exists.
+        {
             Dictionary f = readDictionary(ff, po);
             f.setSourceName(ff);
             c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);

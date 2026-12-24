@@ -666,6 +666,23 @@ bool splitFunctionCall(const std::string& call, std::string& name, std::vector<s
 // without blanks. Placeholders "<...>" left in "fields"/"objects" become empty
 // lists; any other is an error, as in OpenFOAM. Returns "" when no file is
 // found (or a scoped "a/b=" argument is given, which is not supported).
+// The OpenFOAM 13 function configuration files that VelaCFD carries for
+// runs without an OpenFOAM etc directory: the same entries and defaults,
+// written out in full (no #includeEtc).
+const char* builtinFoundationFunction(const std::string& name) {
+    if (name == "graphCutLayerAverage")
+        return "type cutLayerAverage;\nlibs (\"libfieldFunctionObjects.so\");\nwriteControl writeTime;\n"
+               "writeInterval 1;\nsetFormat raw;\ncellZone all;\ndirection <direction>;\nnPoints <nPoints>;\n"
+               "interpolate no;\naxis default;\nfields (<fieldNames>);\n";
+    if (name == "cutPlaneSurface")
+        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
+               "interpolationScheme cellPoint;\npoint <point>;\nnormal <normal>;\nfields (<fieldNames>);\n"
+               "interpolate true;\nsurfaces\n{\n    cutPlane\n    {\n        type cutPlane;\n"
+               "        interpolate $interpolate;\n        planeType pointAndNormal;\n        point $point;\n"
+               "        normal $normal;\n    }\n}\n";
+    return nullptr;
+}
+
 std::string expandConfigFile(const std::string& rest, const std::string& fileDir,
                              const std::vector<std::string>& etcDirs, bool& found, std::string& error,
                              const char* etcSub = "functions") {
@@ -744,15 +761,22 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
             for (auto& sd : subs) queue.push_back(std::move(sd));
         }
     }
-    if (path.empty()) return "";
+    const char* builtin = nullptr;
+    if (path.empty() && std::string(etcSub) == "functions") builtin = builtinFoundationFunction(name);
+    if (path.empty() && !builtin) return "";
     found = true;
     const std::string directiveName = std::string(etcSub) == "fvModels"        ? "#includeModel "
                                       : std::string(etcSub) == "fvConstraints" ? "#includeConstraint "
                                                                                : "#includeFunc ";
-    std::ifstream in(path);
-    std::stringstream ss;
-    ss << in.rdbuf();
-    const std::string raw = ss.str();
+    std::string raw;
+    if (builtin) {
+        raw = builtin;
+    } else {
+        std::ifstream in(path);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        raw = ss.str();
+    }
 
     // Top-level statements: "key value;", "key { ... }" and "#directive ..."
     // lines, comments removed.
@@ -883,7 +907,7 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
             unset.push_back(x.key);
     for (const auto& k : unset)
         if (k != "fields" && k != "objects") {
-            error = directiveName + call + ": " + path + " needs " + k + " (not set by the arguments)";
+            error = directiveName + call + ": " + (path.empty() ? "built-in " + name : path) + " needs " + k + " (not set by the arguments)";
             return "";
         }
     // Unset "fields"/"objects" become empty lists.

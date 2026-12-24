@@ -977,6 +977,15 @@ OpenFOAM 13 after one step). Also read for these cases:
   by the slab planes and shared by volume. `raw` graphs, axis default,
   distance, x, y, z or xyz, serial and decomposed runs, `cellZone all`.
   Refused: `distance` fields, `interpolate yes`, other cell zones.
+- OpenFOAM 13's `cutPlane` surface (`#includeFunc cutPlaneSurface`): the
+  polygons where a plane (`planeType pointAndNormal`) cuts each cell, with
+  cell values (`interpolate no`), written as OpenFOAM 13's legacy `.vtk`
+  file. Decomposed runs merge the processors' points as OpenFOAM 13 does.
+  Refused: `interpolate yes`, other plane types, cell zones.
+- In OpenFOAM 13 cases `system/functions` replaces the controlDict's
+  `functions`, as OpenFOAM 13 does. `-func` takes any OpenFOAM 13 function
+  configuration file, and `graphCutLayerAverage` and `cutPlaneSurface` also
+  work where no OpenFOAM is installed.
 - OpenFOAM 13's `power` (incompressible single-phase solvers): the face
   powers `stressUSf`, `pUSf`, `tauUSf` of the face forces tauf =
   interpolate(nuEff) (nf & interpolate(dev2(T(grad(U)))) + snGrad(U)) |Sf|,

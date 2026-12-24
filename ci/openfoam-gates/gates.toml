@@ -1943,7 +1943,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationCutLayerAverage"
-title = "OpenFOAM 13 cutLayerAverage function object (graded slabs, cut cells, every axis layout, decomposed) against stored OpenFOAM 13 graphs"
+title = "OpenFOAM 13 cutLayerAverage function object (graded slabs, cut cells, every axis layout, decomposed) and cutPlane surface against stored OpenFOAM 13 output"
 shard = "heat-b"
 script = "tests/io/foundation_cut_layer_average_validation.sh"
 estimate = 1

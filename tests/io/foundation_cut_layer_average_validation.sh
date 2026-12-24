@@ -5,15 +5,20 @@
 # Validation gate of OpenFOAM 13's cutLayerAverage function object against
 # stored OpenFOAM 13 graphs: volume averages of cell fields in slabs normal
 # to a direction, the slab bounds graded by nOptimiseIter passes, cells that
-# span several slabs cut by the slab planes.
+# span several slabs cut by the slab planes. Also OpenFOAM 13's cutPlane
+# surface (cutPlaneSurface): the cut polygons of each cell with cell values,
+# written as OpenFOAM 13's legacy .vtk, compared byte for byte.
 # The case: a 9x7x6 block with skewed, warped faces and graded cells,
 # nonuniform T and U (stored), so every slab plane cuts cells.
 #  - post-processing (foamPostProcess -func graphCutLayerAverage(...)): the
 #    default columns, axis x, distance and xyz, another direction, and
 #    nOptimiseIter 5;
+#  - cutPlaneSurface(...) for four planes, one through a row of cells;
 #  - decomposed: a laminar incompressibleFluid run of 2 steps on 3
-#    processors, the graph of U and p at the end.
-# Must-fail control: direction (0.3 0.2 1.01) in the VelaCFD copy.
+#    processors, the graph of U and p and a cut plane (its processors'
+#    points merged as OpenFOAM 13 merges them) at the end.
+# Must-fail controls: direction (0.3 0.2 1.01) and cut normal (1 -1 0.301)
+# in the VelaCFD copy.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -43,6 +48,14 @@ SPECS=(
     "axisDistance|graphCutLayerAverage(name=axisDistance, direction=(0.3 0.2 1), nPoints=4, axis=distance, T)"
     "axisXyz|graphCutLayerAverage(name=axisXyz, direction=(0.3 0.2 1), nPoints=4, axis=xyz, T)"
     "iter5|graphCutLayerAverage(name=iter5, direction=(0 1 0.2), nPoints=7, nOptimiseIter=5, U)"
+)
+
+# name|-func call of the cut planes
+CUTS=(
+    "c1|cutPlaneSurface(name=c1, U, T, point=(0.05 0.05 0.03), normal=(1 -1 0.3), interpolate=no)"
+    "c2|cutPlaneSurface(name=c2, T, point=(0 0 0), normal=(1 -1 0), interpolate=no)"
+    "c3|cutPlaneSurface(name=c3, U, point=(0 0 0.035), normal=(0 0 1), interpolate=no)"
+    "c4|cutPlaneSurface(name=c4, T, point=(0.0111111111111111 0 0), normal=(1 0 0), interpolate=no)"
 )
 
 header() {
@@ -124,6 +137,7 @@ EOF
 parallelFunctions() {  # dir direction
     { header dictionary functions
       printf '#includeFunc graphCutLayerAverage(name=par, direction=(%s), nPoints=12, U, p)\n' "$2"
+      printf '#includeFunc cutPlaneSurface(name=parCut, U, p, point=(0.05 0.05 0.03), normal=(1 -1 0.3), interpolate=no)\n'
     } > "$1/system/functions"
 }
 
@@ -137,10 +151,16 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             { echo "OpenFOAM failed: ${s#*|}"; exit 1; }
         cp "$c/postProcessing/${s%%|*}/0/cutLayerAverage.xy" "$REF/${s%%|*}.xy"
     done
+    for s in "${CUTS[@]}"; do
+        (cd "$c" && foamPostProcess -time 0 -func "${s#*|}" >> log.foamPostProcess 2>&1) ||
+            { echo "OpenFOAM failed: ${s#*|}"; exit 1; }
+        cp "$c/postProcessing/${s%%|*}/0/cutPlane.vtk" "$REF/cutPlane_${s%%|*}.vtk"
+    done
     parallelFunctions "$c" "0.3 0.2 1"
     (cd "$c" && decomposePar > log.decomposePar 2>&1 && $MPIRUN -np $NP foamRun -parallel > log.foamRun 2>&1) ||
         { echo "OpenFOAM failed (parallel)"; exit 1; }
     cp "$c/postProcessing/par/0.01/cutLayerAverage.xy" "$REF/par.xy"
+    cp "$c/postProcessing/parCut/0.01/cutPlane.vtk" "$REF/cutPlane_par.vtk"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -185,6 +205,17 @@ for s in "${SPECS[@]}"; do
     fi
 done
 
+for s in "${CUTS[@]}"; do
+    n=${s%%|*}
+    (cd "$c" && "$BUILD/vela" foamPostProcess -time 0 -func "${s#*|}" >> log.foamPostProcess 2>&1) ||
+        { tail -n 20 "$c/log.foamPostProcess"; exit 1; }
+    if cmp "$c/postProcessing/$n/0/cutPlane.vtk" "$REF/cutPlane_$n.vtk"; then
+        echo "PASS cutPlane $n (identical)"
+    else
+        echo "FAIL cutPlane $n"; fail=1
+    fi
+done
+
 runParallel() {  # dir direction
     parallelFunctions "$1" "$2"
     (cd "$1" && OMP_NUM_THREADS=1 "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
@@ -200,6 +231,50 @@ if compareGraph "$p/postProcessing/par/0.01/cutLayerAverage.xy" "$REF/par.xy" "$
 else
     echo "FAIL cutLayerAverage decomposed on $NP processors"; fail=1
 fi
+# The solver's fields differ by round-off: the same text, but numbers of the
+# data sections within PAR_TOL of their field's largest magnitude.
+compareVtk() {  # file reference tol
+    python3 - "$1" "$2" "$3" <<'EOF'
+import sys
+try:
+    a = open(sys.argv[1]).read().split("\n")
+except OSError as e:
+    sys.exit(f"  {e}")
+b = open(sys.argv[2]).read().split("\n")
+tol = float(sys.argv[3])
+if len(a) != len(b):
+    sys.exit(f"  {len(a)} lines, reference {len(b)}")
+data = False
+blocks = []
+for la, lb in zip(a, b):
+    head = lb.split()
+    if head and head[0] in ("CELL_DATA", "POINT_DATA"):
+        data = True
+    if data and len(head) == 4 and head[3] == "float":
+        blocks.append([])
+    elif data and blocks and la != lb:
+        x, y = la.split(), lb.split()
+        if len(x) == len(y):
+            blocks[-1] += [(float(u), float(v)) for u, v in zip(x, y)]
+            continue
+    elif data and blocks:
+        blocks[-1] += [(float(u), float(u)) for u in la.split()]
+        continue
+    if la != lb:
+        sys.exit(f"  line differs:\n  {la}\n  {lb}")
+worst = 0.0
+for blk in blocks:
+    scale = max((abs(v) for _, v in blk), default=0.0) or 1.0
+    worst = max([worst] + [abs(u - v) / scale for u, v in blk])
+print(f"  cutPlane.vtk: geometry identical, fields within {worst:.3e} of their largest value (tol {tol:g})")
+sys.exit(0 if worst <= tol else 1)
+EOF
+}
+if compareVtk "$p/postProcessing/parCut/0.01/cutPlane.vtk" "$REF/cutPlane_par.vtk" "$PAR_TOL"; then
+    echo "PASS cutPlane decomposed on $NP processors"
+else
+    echo "FAIL cutPlane decomposed on $NP processors"; fail=1
+fi
 
 k="$WORK/control"
 setUp "$k"
@@ -211,6 +286,15 @@ if compareGraph "$k/postProcessing/default/0/cutLayerAverage.xy" "$REF/default.x
     echo "must-fail control PASSED: the comparison cannot see the slab cuts"; fail=1
 else
     echo "PASS must-fail control (direction (0.3 0.2 1.01))"
+fi
+
+(cd "$k" && "$BUILD/vela" foamPostProcess -time 0 \
+    -func "cutPlaneSurface(name=c1, U, T, point=(0.05 0.05 0.03), normal=(1 -1 0.301), interpolate=no)" \
+    >> log.foamPostProcess 2>&1)
+if cmp -s "$k/postProcessing/c1/0/cutPlane.vtk" "$REF/cutPlane_c1.vtk"; then
+    echo "must-fail control PASSED: the comparison cannot see the cut plane"; fail=1
+else
+    echo "PASS must-fail control (cut plane normal (1 -1 0.301))"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation cutLayerAverage validation: PASS" ||

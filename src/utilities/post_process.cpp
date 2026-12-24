@@ -637,6 +637,22 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
         // Types listed as "<type> (OpenFOAM 13)" are known by their type.
         for (std::string& k : known)
             if (const auto at = k.find(" (OpenFOAM 13)"); at != std::string::npos) k.erase(at);
+        std::vector<std::unique_ptr<io::Dictionary>> expanded;
+        const auto expandFoundationFunc = [&](const std::string& spec) -> const io::Dictionary* {
+            io::ParseOptions po = host.caseRef().parseOptions();
+            po.foundation = true;
+            try {
+                auto d = std::make_unique<io::Dictionary>(
+                    io::parseDictionary("#includeFunc " + spec + "\n", systemDir + "functions", po));
+                if (d->entries().size() != 1 || !d->entries().front()->isDict()) return nullptr;
+                const io::Dictionary& f = d->entries().front()->dict();
+                if (!f.found("type")) return nullptr;
+                expanded.push_back(std::make_unique<io::Dictionary>(f));
+                return expanded.back().get();
+            } catch (const std::exception&) {
+                return nullptr;
+            }
+        };
         for (const std::string& spec : funcSpecs) {
             const FuncCall call = parseFunc(spec);
             io::Dictionary fd(call.spec);
@@ -649,6 +665,10 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             } else if (const std::string text13 = foundation ? foundationFuncDictionary(call) : std::string();
                        !text13.empty()) {
                 fd.merge(io::parseDictionary(text13, "-func " + call.name));
+            } else if (const io::Dictionary* inc = foundation ? expandFoundationFunc(spec) : nullptr) {
+                // Any other OpenFOAM 13 configuration file, expanded as
+                // #includeFunc expands it.
+                fd.merge(*inc);
             } else {
                 const std::string text = functionObjects::funcSpecDictionary(spec);
                 io::Dictionary parsed = io::parseDictionary(text, "-func");
