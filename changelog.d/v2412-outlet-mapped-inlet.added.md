@@ -1,0 +1,1 @@
+- outletMappedUniformInlet reads OpenFOAM v2412's `outlets` form: several outlet patches, each with an optional offset, fraction and timeDelay, plus a uniformValue, evaluated once per time step as v2412 does (lagrangian/reactingParcelFoam/airRecirculationRoom).

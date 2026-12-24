@@ -5151,31 +5151,67 @@ OutletMappedUniformInletPatchField<T>::OutletMappedUniformInletPatchField(const 
                                                                           const PatchFieldSpec<T>& spec)
     : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, spec, "outletMappedUniformInlet") {
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "outletMappedUniformInlet");
+    phiName_ = word(d, "phi", "phi");
+    const std::string where = "patch " + patchName(ctx, patchi) + ": outletMappedUniformInlet";
+    if (const io::Dictionary* od = d.findDict("outlets")) {
+        // OpenFOAM v2412: outlets { <patch> { offset; fraction; timeDelay;
+        // mapField; mapTime; } ... }, in dictionary order.
+        if (od->empty()) throw std::runtime_error(where + ": outlets dictionary is empty");
+        for (const std::string& key : od->keys()) {
+            const io::Dictionary* sd = od->findDict(key);
+            if (!sd) throw std::runtime_error(where + ": outlets entry " + key + " is not a dictionary");
+            Outlet o;
+            o.patch = ctx.patchIndex(key);
+            if (o.patch < 0) throw std::runtime_error(where + ": unable to find outlet patch " + key);
+            if (sd->found("offset")) o.offset = Function1<T>::New("offset", *sd);
+            if (sd->found("fraction")) o.fraction = Function1<scalar>::New("fraction", *sd);
+            if (sd->found("timeDelay")) o.timeDelay = Function1<scalar>::New("timeDelay", *sd);
+            // mapField/mapTime: the delayed values a restart carries; only
+            // empty lists are read.
+            for (const char* k : {"mapField", "mapTime"}) {
+                if (!sd->found(k)) continue;
+                const io::TokenList& toks = sd->lookupStream(k);
+                bool empty = true;
+                for (std::size_t i = 0; i < toks.size(); ++i)
+                    if (!toks[i].isPunct() && !(i == 0 && toks[i].isLabel() && toks[i].labelValue == 0)) empty = false;
+                if (!empty)
+                    io::refuse("bc",
+                               where + ": outlet " + key + ": a non-empty " + k + " (restart with delayed values)");
+            }
+            outlets_.push_back(std::move(o));
+        }
+        if (d.found("uniformValue")) {
+            const io::TokenList& toks = d.lookupStream("uniformValue");
+            if (!toks.empty() && toks.front().isWord("nonuniform"))
+                io::refuse("bc", where + ": a nonuniform uniformValue");
+            uniformValue_ = Function1<T>::New("uniformValue", d);
+        }
+        return;
+    }
     const std::string outlet = d.get<std::string>("outletPatch");
     outlet_ = ctx.patchIndex(outlet);
-    if (outlet_ < 0)
-        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": unable to find outlet patch " + outlet);
-    phiName_ = word(d, "phi", "phi");
+    if (outlet_ < 0) throw std::runtime_error(where + ": unable to find outlet patch " + outlet);
 }
 
 template <class T>
-void OutletMappedUniformInletPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
-    const std::string t = "patch " + patchName(this->ctx_, this->patchi_) + ": outletMappedUniformInlet";
+T OutletMappedUniformInletPatchField<T>::outletAverage(label patch, const T* boundary, bool& byFlux) const {
+    // gSum(phi f)/gSum(phi) when gSum(phi) > SMALL, else the area average
+    // gSum(magSf f)/gSum(magSf).
     const SurfaceField<scalar>* phiF = this->ctx_.registry().surfaceScalar(phiName_);
+    const std::string t = "patch " + patchName(this->ctx_, this->patchi_) + ": outletMappedUniformInlet";
     if (!phiF) throw std::runtime_error(t + ": flux field '" + phiName_ + "' is not available");
-    if (!args.boundary) throw std::runtime_error(t + ": no boundary values");
-    const Patch& op = this->ctx_.patches()[outlet_];
+    const Patch& op = this->ctx_.patches()[patch];
     const label ob = op.start - this->ctx_.nInternalFaces();
     const label n = op.size;
     const FvMeshView m = this->ctx_.mesh().view();
     const std::vector<scalar> phi = hostRange(phiF->boundaryData() + ob, n);
-    const std::vector<T> f = hostRange(static_cast<const T*>(args.boundary) + ob, n);
+    const std::vector<T> f = hostRange(boundary + ob, n);
     const std::vector<scalar> magSf = hostRange(m.magSf + op.start, n);
     constexpr int nc = FieldTraits<T>::nComponents;
     double sumPhi = 0;
     for (scalar x : phi) sumPhi += x;
     sumPhi = parallel::sum(static_cast<scalar>(sumPhi));
-    const bool byFlux = sumPhi > 1e-15;
+    byFlux = sumPhi > 1e-15;
     double den = byFlux ? sumPhi : 0;
     if (!byFlux) {
         for (scalar a : magSf) den += a;
@@ -5187,7 +5223,82 @@ void OutletMappedUniformInletPatchField<T>::updateCoeffs(const PatchUpdateArgs& 
         for (label i = 0; i < n; ++i) num += (byFlux ? phi[i] : magSf[i]) * FieldTraits<T>::cmpt(f[i], c);
         setCmpt(avg, c, static_cast<scalar>(parallel::sum(static_cast<scalar>(num)) / den));
     }
-    if (this->size_ > 0) fillArray(this->refValue(), this->size_, avg);
+    return avg;
+}
+
+namespace {
+// OpenFOAM's interpolateXY: linear between the nearest points below and
+// above x (in any order), the nearest point's value outside them.
+template <class T>
+T interpolateXY(double x, const std::vector<double>& xs, const std::vector<T>& ys) {
+    const std::size_t n = xs.size();
+    std::size_t lo = 0;
+    while (lo < n && xs[lo] > x) ++lo;
+    if (lo < n)
+        for (std::size_t i = lo; i < n; ++i)
+            if (xs[i] > xs[lo] && xs[i] <= x) lo = i;
+    std::size_t hi = 0;
+    while (hi < n && xs[hi] < x) ++hi;
+    if (hi < n)
+        for (std::size_t i = hi; i < n; ++i)
+            if (xs[i] < xs[hi] && xs[i] >= x) hi = i;
+    if (lo < n && hi < n && lo != hi) {
+        const scalar w = static_cast<scalar>((x - xs[lo]) / (xs[hi] - xs[lo]));
+        return ys[lo] + w * (ys[hi] - ys[lo]);
+    }
+    if (lo == hi) return ys[lo];
+    if (lo == n) return ys[hi];
+    return ys[lo];
+}
+}  // namespace
+
+template <class T>
+void OutletMappedUniformInletPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
+    const std::string t = "patch " + patchName(this->ctx_, this->patchi_) + ": outletMappedUniformInlet";
+    if (!args.boundary) throw std::runtime_error(t + ": no boundary values");
+    const T* boundary = static_cast<const T*>(args.boundary);
+    if (outlets_.empty()) {
+        // v1912: the outlet's average at every update.
+        bool byFlux = false;
+        const T avg = outletAverage(outlet_, boundary, byFlux);
+        if (this->size_ > 0) fillArray(this->refValue(), this->size_, avg);
+        return;
+    }
+    // v2412: once per time step. Each outlet appends its value (flux
+    // average times fraction plus offset; the area average when no flux
+    // leaves) at t + timeDelay; the inlet takes the sum over the outlets
+    // whose first time has come of their interpolated values, then drops
+    // the passed times the way OpenFOAM's loop does (removing index i then
+    // moving on to i + 1), plus uniformValue.
+    const FieldRegistry& reg = this->ctx_.registry();
+    if (timeIndex_ == reg.timeIndex()) return;
+    timeIndex_ = reg.timeIndex();
+    const double time = reg.time();
+    T inlet = FieldTraits<T>::uniform(0);
+    for (Outlet& o : outlets_) {
+        const double delay = o.timeDelay ? std::max(static_cast<double>(o.timeDelay->value(time)), 0.0) : 0.0;
+        o.mapTime.push_back(time + delay);
+        bool byFlux = false;
+        T v = outletAverage(o.patch, boundary, byFlux);
+        if (byFlux) {
+            const scalar fraction = o.fraction ? o.fraction->value(time) : scalar(1);
+            v = v * fraction;
+            if (o.offset) v = v + o.offset->value(time);
+        }
+        o.mapField.push_back(v);
+    }
+    for (Outlet& o : outlets_) {
+        if (o.mapTime.empty() || time < o.mapTime.front()) continue;
+        inlet = inlet + interpolateXY(time, o.mapTime, o.mapField);
+        std::size_t i = 0;
+        while (!o.mapTime.empty() && i < o.mapTime.size() && time >= o.mapTime[i]) {
+            o.mapTime.erase(o.mapTime.begin() + static_cast<std::ptrdiff_t>(i));
+            o.mapField.erase(o.mapField.begin() + static_cast<std::ptrdiff_t>(i));
+            ++i;
+        }
+    }
+    if (uniformValue_) inlet = inlet + uniformValue_->value(time);
+    if (this->size_ > 0) fillArray(this->refValue(), this->size_, inlet);
 }
 
 // ------------------------------------------------- uniformNormalFixedValue

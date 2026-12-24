@@ -6,11 +6,13 @@
 # (buoyantSimpleFoam, kEpsilon, a heated room with a 300 m/s start-up
 # velocity): the first iteration's k and epsilon start from residual 1 and get
 # one PBiCGStab+DILU iteration at relTol 0.1. That single iteration decides
-# which steady state the run reaches. With OpenFOAM's sequential (natural
-# order) DILU the room settles at a max |U| of 0.76 m/s, as v2412 does; with
-# Vela's multicolour DILU it settled at 1.78 m/s with 16 times the eddy
-# viscosity. `preconditioner sequentialDILU;` (OpenFOAM's order) for k,
-# epsilon, U and h is the documented way to get v2412's result
+# the path the run takes. With OpenFOAM's sequential (natural order) DILU the
+# room reaches a max |U| of 0.76 m/s within the tutorial's 3000 iterations,
+# as v2412 does; with Vela's multicolour DILU it takes a long detour and is
+# still at 1.78 m/s, with 16 times the eddy viscosity, at iteration 3000 (it
+# reaches v2412's state by about 6000: there is no second steady state).
+# `preconditioner sequentialDILU;` (OpenFOAM's order) for k, epsilon, U and h
+# is the documented way to follow v2412's path
 # (docs/numerics.md); this gate checks it at the iteration where the paths
 # part.
 #
@@ -22,6 +24,9 @@
 # every field must agree within 1e-6 of its largest reference value (they
 # agree to ~7e-9). The stored reference is what OpenFOAM v2412 computed for
 # the same case, with its DILU.
+# The run ends with the advisory notice of a steady run that did not meet
+# residualControl (once; -strict does not make it an error), and without
+# residualControl there is none.
 # Must-fail control: the default (multicolour) DILU, nut off by ~1.
 # Determinism: a second run writes identical bytes.
 #
@@ -99,6 +104,30 @@ runVela "$d"
 same=1
 for f in T U k epsilon p_rgh; do cmp -s "$c/1/$f" "$d/1/$f" || same=0; done
 if [ $same = 1 ]; then echo "  repeated run: identical bytes"; else echo "  repeated run differs  FAILED"; fail=1; fi
+
+echo "== residualControl notice"
+# One iteration does not meet the case's residualControl (1e-6): the run
+# (with -strict) ends with the advisory notice, once; without
+# residualControl there is none.
+n=$(grep -c "without meeting residualControl" "$c/log.vela" || true)
+if [ "$n" = 1 ] && grep -q "^    k .*(target 1.00e-06" "$c/log.vela"; then
+    echo "  notice printed once, listing k"
+else
+    echo "  notice missing or repeated ($n)  FAILED"
+    fail=1
+fi
+nr="$WORK/noResidualControl"
+fresh "$nr"
+sed -i '/residualControl/,/}/d' "$nr/system/fvSolution"
+if grep -q residualControl "$nr/system/fvSolution" || ! runVela "$nr"; then
+    echo "  run without residualControl failed  FAILED"
+    fail=1
+elif grep -q "without meeting residualControl" "$nr/log.vela"; then
+    echo "  notice printed without residualControl  FAILED"
+    fail=1
+else
+    echo "  no notice without residualControl"
+fi
 
 echo "== must-fail control"
 ctl="$WORK/control"

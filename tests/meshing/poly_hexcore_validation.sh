@@ -430,5 +430,94 @@ echo 'sheetEdgeExtension 0;' >>"$WORK/sheetNoExt/system/polyHexcoreMeshDict"
 (cd "$WORK/sheetNoExt" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || true
 sheet_walls control_sheetNoExtension "$WORK/sheetNoExt" "$PLATE_AREA" fail
 
+# Case set-up that carries over to the case's 0/ files (bugs that checkMesh
+# does not see, found by running tutorials on both meshers): an igloo-like
+# dome on the ground with two fridge boxes standing in it, from a
+# searchableSurfaceCollection, with layers.
+#   - patch names as snappyHexMesh gives them: the collection's regions
+#     <instance>_<index> (mergeSubRegions true; <instance>_region0 without),
+#     no patch left without faces (the box sides outside the dome);
+#   - the ground keeps the faces round the boxes' feet and under the
+#     dome's layers: ground, dome and box areas against the exact ones;
+#   - wall layers grow on the boxes, not only on the dome.
+flow_case() {  # dir
+    rm -rf "${1:?}" && mkdir -p "$1/system"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }' \
+        'application simpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;' \
+        'writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 17;' >"$1/system/controlDict"
+    cp "$WORK/cut3/system/fvSchemes" "$WORK/cut3/system/fvSolution" "$1/system/"
+}
+igloo_dict() {  # dir mergeSubRegions (iglooWithFridges' geometry)
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { igloo { type sphere; origin (3 3 0); radius 4; }' \
+        '  box1 { type searchableBox; min (0 0 0); max (1 1 1); }' \
+        "  fridges { type searchableSurfaceCollection; mergeSubRegions $2;" \
+        '    seal { surface box1; scale (1 1 2.1); transform { origin (2 2 0); e1 (1 0 0); e3 (0 0 1); } }' \
+        '    herring { surface box1; scale (1 1 2.1); transform { origin (3.5 3 0); e1 (1 0 0); e3 (0 0 1); } } } }' \
+        'domain { min (-2.03 -2 0); max (8.03 8 5); cellSize 0.5;' \
+        '  patches { zMin { name ground; type wall; } } }' \
+        'locationInMesh (3.12 0.2833 0.4322);' \
+        'refinement { surfaces { fridges { level (2 2); patchInfo { type wall; } } igloo { level (1 1); patchInfo { type wall; } } }' \
+        '  resolveFeatureAngle 60; nCellsBetweenLevels 1; }' \
+        'cutCells true; addLayers true; layers { "fridges.*" { nSurfaceLayers 2; } igloo { nSurfaceLayers 2; } }' \
+        'layerControls { expansionRatio 1.0; finalLayerThickness 0.5; minThickness 0.05; }' >"$1/system/polyHexcoreMeshDict"
+}
+flow_case "$WORK/igloo"
+igloo_dict "$WORK/igloo" true
+SPHERE_VOLUME=$(python3 -c "import math; print(2 / 3 * math.pi * 4 ** 3 - 2 * 2.1)")
+check flowSetup_igloo "$WORK/igloo" 1e-2 pass 1  # fluid: the half dome less the boxes
+res=$(python3 "$HERE/poly_hexcore_cases.py" areas "$WORK/igloo" | python3 -c "
+import sys, math
+a = {l.split()[0]: float(l.split()[2]) for l in sys.stdin}
+want = {'ground': math.pi * 16 - 2, 'igloo': 2 * math.pi * 16, 'fridges_seal_0': 9.4, 'fridges_herring_1': 9.4}
+why = []
+if sorted(a) != sorted(want): why.append('patches %s, wanted %s' % (' '.join(sorted(a)), ' '.join(sorted(want))))
+for k, w in want.items():
+    if k in a and abs(a[k] - w) > 0.04 * w: why.append('%s area %.4g, wanted %.4g' % (k, a[k], w))
+print('ok' if not why else '; '.join(why))")
+if [ "$res" = ok ]; then echo "ok   flowSetup_igloo_patches (names and areas as the case's 0/ expects)"; else echo "FAIL flowSetup_igloo_patches: $res"; fail=1; fi
+coverage flowSetup_igloo_layers "$WORK/igloo" 75
+flow_case "$WORK/iglooRegions"
+igloo_dict "$WORK/iglooRegions" false
+(cd "$WORK/iglooRegions" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || true
+names=$(python3 "$HERE/poly_hexcore_cases.py" areas "$WORK/iglooRegions" | awk '{print $1}' | sort | tr '\n' ' ')
+if [ "$names" = "fridges_herring_region0 fridges_seal_region0 ground igloo " ]; then echo "ok   flowSetup_collectionRegions"; else
+    echo "FAIL flowSetup_collectionRegions: patches $names"; fail=1; fi
+# injectorPipe's geometry (OpenFOAM tutorial, rhoSimpleFoam/gasMixing): its
+# thin-walled air pipe is closed by the inlet_air disc; the pipe's wall
+# beside the disc must stay wall (it took the inlet's patch: 82% too much
+# inlet). Its layers entry ("blade.") matches no patch.
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    [ -n "$d" ] && [ -d "$d/compressible/rhoSimpleFoam/gasMixing/injectorPipe" ] && { TUT=$d; break; }
+done
+if [ -z "$TUT" ]; then echo "FAIL flowSetup_pipeInlet: OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; fail=1; else
+    flow_case "$WORK/pipe"
+    mkdir -p "$WORK/pipe/constant/triSurface"
+    for f in inlet_air inlet_fuel outlet entrainment walls; do
+        cp "$TUT/compressible/rhoSimpleFoam/gasMixing/injectorPipe/constant/triSurface/$f.stl" "$WORK/pipe/constant/triSurface/"
+    done
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { inlet_air.stl { type triSurfaceMesh; name inlet_air; } inlet_fuel.stl { type triSurfaceMesh; name inlet_fuel; }' \
+        '  outlet.stl { type triSurfaceMesh; name outlet; } entrainment.stl { type triSurfaceMesh; name inlet_entrainment; }' \
+        '  walls.stl { type triSurfaceMesh; name walls; } }' \
+        'domain { min (-0.5 -0.125 -0.25); max (1.5 0.125 0.25); cellSize 0.0625; }' \
+        'locationInMesh (0.5 0.01 0.01);' \
+        'refinement { surfaces { inlet_air { level (3 3); patchInfo { type patch; } } inlet_fuel { level (5 5); patchInfo { type patch; } }' \
+        '  outlet { level (3 3); patchInfo { type patch; } } inlet_entrainment { level (3 3); patchInfo { type patch; } }' \
+        '  walls { level (3 3); regions { pipe_fuel { level (5 5); } } patchInfo { type wall; } } } resolveFeatureAngle 30; nCellsBetweenLevels 3; }' \
+        'cutCells true; addLayers true; layers { "blade." { nSurfaceLayers 2; } }' >"$WORK/pipe/system/polyHexcoreMeshDict"
+    (cd "$WORK/pipe" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL flowSetup_pipeInlet: vela failed"; fail=1; }
+    WANT=$(python3 "$HERE/poly_hexcore_cases.py" stlArea "$WORK/pipe/constant/triSurface/inlet_air.stl")
+    res=$(python3 "$HERE/poly_hexcore_cases.py" axisAreas "$WORK/pipe" 0 | python3 -c "
+import sys
+a = {l.split()[0]: list(map(float, l.split()[2:])) for l in sys.stdin}
+t, along = a.get('inlet_air', [0, 0])
+w = $WANT
+ok = abs(t - w) <= 0.06 * w and along >= 0.75 * t  # rim faces step round the disc edge
+print('ok' if ok else 'inlet_air area %.4g (%.4g of it facing along the pipe), STL %.4g' % (t, along, w))")
+    if [ "$res" = ok ]; then echo "ok   flowSetup_pipeInlet"; else echo "FAIL flowSetup_pipeInlet: $res"; fail=1; fi
+fi
+
 if [ $fail = 0 ]; then echo "== all polyHexcoreMesh checks passed"; else echo "== polyHexcoreMesh checks FAILED"; fi
 exit $fail

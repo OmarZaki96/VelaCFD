@@ -1,7 +1,6 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/core/memory.hpp"
-#include "vela/core/platform.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -16,6 +15,21 @@
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
+
+#include "vela/core/platform.hpp"
+
+#if defined(__linux__)
+#include <dirent.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <string>
+#endif
 
 #include "vela/core/exec.hpp"
 #include "vela/core/host_parallel.hpp"
@@ -550,6 +564,128 @@ void deallocatePinned(void* ptr) noexcept {
     std::free(ptr);
 #endif
 }
+
+// OpenMP threads spin for a while at every barrier before they sleep.
+// When another process already keeps cores busy (a second run on the same
+// machine), those spinning threads take turns with the other process's and
+// every barrier waits for a time slice: two 4-thread runs on 4 cores were
+// 400 times slower than one. So, before main and before any thread starts,
+// a run that finds the cores it would use already busy restarts itself once
+// with short spinning (GOMP_SPINCOUNT, KMP_BLOCKTIME). An idle machine keeps
+// the runtime's own default, so a single run's speed is unchanged, and the
+// waiting changes no result. Any wait setting the user made wins, and
+// VELA_OMP_WAIT=spin turns the check off.
+#if defined(_OPENMP) && defined(__linux__)
+namespace {
+// Runnable tasks on the machine now (procs_running in /proc/stat).
+int runnableTasks() {
+    std::FILE* f = std::fopen("/proc/stat", "r");
+    if (!f) return -1;
+    char line[256];
+    int n = -1;
+    while (std::fgets(line, sizeof line, f))
+        if (std::strncmp(line, "procs_running ", 14) == 0) {
+            n = std::atoi(line + 14);
+            break;
+        }
+    std::fclose(f);
+    return n;
+}
+
+// Threads of other Vela processes on this machine that are still running.
+// Each process leaves its thread count in a file named by its pid; files of
+// finished processes are removed here. flock orders processes that start
+// at the same moment, so the second one sees the first.
+int otherVelaThreads(int threads) {
+    const char* base = access("/dev/shm", W_OK) == 0 ? "/dev/shm" : "/tmp";
+    const std::string dir = std::string(base) + "/vela-omp-" + std::to_string(getuid());
+    mkdir(dir.c_str(), 0700);
+    const int lock = open((dir + "/lock").c_str(), O_RDWR | O_CREAT, 0600);
+    if (lock < 0) return 0;
+    flock(lock, LOCK_EX);
+    int others = 0;
+    if (DIR* d = opendir(dir.c_str())) {
+        while (const dirent* e = readdir(d)) {
+            const long pid = std::strtol(e->d_name, nullptr, 10);
+            if (pid <= 0 || pid == getpid()) continue;
+            const std::string f = dir + "/" + e->d_name;
+            if (kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH) {
+                unlink(f.c_str());
+                continue;
+            }
+            if (std::FILE* in = std::fopen(f.c_str(), "r")) {
+                int t = 0;
+                if (std::fscanf(in, "%d", &t) == 1) others += std::max(0, t);
+                std::fclose(in);
+            }
+        }
+        closedir(d);
+    }
+    static std::string mine;
+    mine = dir + "/" + std::to_string(getpid());
+    if (std::FILE* out = std::fopen(mine.c_str(), "w")) {
+        std::fprintf(out, "%d\n", threads);
+        std::fclose(out);
+        // Removed at exit (a crashed run's file goes at the next start).
+        std::atexit([] { unlink(mine.c_str()); });
+    }
+    flock(lock, LOCK_UN);
+    close(lock);
+    return others;
+}
+
+void chooseOmpWait() {
+    if (const char* e = std::getenv("VELA_OMP_WAIT"); e && std::strcmp(e, "spin") == 0) return;
+    const int threads = omp_get_max_threads();
+    const int cores = omp_get_num_procs();
+    if (threads <= 1 || cores <= 0) return;
+    const int velaOthers = otherVelaThreads(threads);  // also registers this run
+    for (const char* v : {"OMP_WAIT_POLICY", "GOMP_SPINCOUNT", "KMP_BLOCKTIME", "KMP_LIBRARY", "VELA_OMP_WAIT_SET"})
+        if (const char* e = std::getenv(v); e && *e) return;
+    bool busy = threads + velaOthers > cores;
+    if (!busy) {
+        // Other programs: median of a few snapshots of the runnable tasks,
+        // less this process.
+        std::vector<int> s;
+        for (int i = 0; i < 5; ++i) {
+            if (i) {
+                struct timespec t {
+                    0, 2000000
+                };
+                nanosleep(&t, nullptr);
+            }
+            const int n = runnableTasks();
+            if (n < 0) return;
+            s.push_back(n);
+        }
+        std::sort(s.begin(), s.end());
+        busy = threads + std::max(0, s[2] - 1) > cores;
+    }
+    if (!busy) return;
+    // Restart with the same arguments.
+    std::vector<char> cmd;
+    if (std::FILE* f = std::fopen("/proc/self/cmdline", "rb")) {
+        char buf[4096];
+        size_t k;
+        while ((k = std::fread(buf, 1, sizeof buf, f)) > 0) cmd.insert(cmd.end(), buf, buf + k);
+        std::fclose(f);
+    }
+    if (cmd.empty()) return;
+    if (cmd.back() != '\0') cmd.push_back('\0');
+    std::vector<char*> argv;
+    for (size_t i = 0; i < cmd.size(); i += std::strlen(&cmd[i]) + 1) argv.push_back(&cmd[i]);
+    argv.push_back(nullptr);
+    setenv("GOMP_SPINCOUNT", "1000", 1);
+    setenv("KMP_BLOCKTIME", "0", 1);
+    setenv("VELA_OMP_WAIT_SET", "busy", 1);
+    std::fflush(nullptr);
+    execv("/proc/self/exe", argv.data());
+    // execv failed: carry on with the default waiting.
+}
+
+[[maybe_unused]] const bool ompWaitChosen = (chooseOmpWait(), true);
+}  // namespace
+#endif
 
 void shareHostThreads(int processesOnNode) {
     setHostProcessesOnNode(processesOnNode);
