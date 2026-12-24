@@ -265,6 +265,9 @@ DatFile& FunctionObject::file(const std::string& fileName, const std::string& ex
     auto it = files_.find(fileName + extension);
     if (it != files_.end()) return *it->second;
     auto f = std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir, toFile_);
+    // OpenFOAM writeFile: writePrecision of the function object's dictionary,
+    // the controlDict's by default.
+    if (dict_.found("writePrecision")) f->setPrecision(dict_.get<int>("writePrecision"));
     auto& ref = *f;
     files_.emplace(fileName + extension, std::move(f));
     return ref;
@@ -477,6 +480,19 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                 foHost = rh;
             }
         }
+        // OpenFOAM v2412's runTimePostProcessing renders images through VTK
+        // (in builds without VTK it is a stand-in that does nothing).
+        // VelaCFD renders nothing: the case runs, with a notice.
+        if (type == "runTimePostProcessing") {
+            markAllUsed(d);
+            const std::string msg =
+                "runTimePostProcessing is not supported: the case runs, but VelaCFD does not render these images "
+                "(ParaView can make them from the written results)";
+            // Printed as it is met (not an ignored setting: -strict runs on).
+            if (parallel::master())
+                host.log() << "--> VelaCFD notice: " << file << ": functions/" << name << ": " << msg << "\n";
+            continue;
+        }
         auto fo = create(type, *foHost, name, d);
         if (!fo) {
             markAllUsed(d);
@@ -687,6 +703,8 @@ std::vector<std::string> availableTypes() {
                                   "rhoSpecieReactionRates",
                                   "runTimeControl",
                                   "scalarTransport",
+                                  "electricPotential",
+                                  "graphFunctionObject",
                                   "setFlow",
                                   "setTimeStep",
                                   "sets",
@@ -794,6 +812,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
+    if (type == "electricPotential") return std::make_unique<ElectricPotential>(host, name, dict);
+    if (type == "graphFunctionObject") return std::make_unique<GraphFunctionObject>(host, name, dict);
     if (type == "solverInfo") return std::make_unique<SolverInfo>(host, name, dict, false);
     if (type == "residuals") return std::make_unique<SolverInfo>(host, name, dict, true);
     if (type == "yPlus") return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::yPlus);

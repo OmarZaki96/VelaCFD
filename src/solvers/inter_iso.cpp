@@ -98,12 +98,28 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     startTimeIndex_ = time_->timeIndex();
     createTurbulence();
     setupCorrectPhiAndMotion();
-    if (isoControls_.v2412 && (meshDynamic() || parallel::nRanks() > 1))
-        io::refuse("isoAdvectionV2412", "the v2412 isoAdvection (reconstructionScheme) on moving, refining or "
-                                        "decomposed meshes is not implemented yet");
+    if (isoControls_.v2412 && parallel::nRanks() > 1)
+        io::refuse("isoAdvectionV2412",
+                   "the v2412 isoAdvection (reconstructionScheme) on decomposed meshes is "
+                   "not implemented yet");
     refuseIsoContactAngle(isoControls_, *alpha1_);
     iso_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
     if (porosity_) iso_->setPorosity(porosity_->internalToHost());
+    if (isoControls_.v2412 && isoControls_.plicRDF && refinement_ && io::caseOverlay() &&
+        case_.hasField("velaPlicNormal", startTimeName_)) {
+        // Rebuilt after a refinement: the mapped planes and RDF.
+        std::vector<Vec3> n, c, nb, cb;
+        std::vector<scalar> r, rb;
+        readCellFieldValues(*ctx_, case_.readField("velaPlicNormal", startTimeName_), n, nb);
+        readCellFieldValues(*ctx_, case_.readField("velaPlicCentre", startTimeName_), c, cb);
+        readCellFieldValues(*ctx_, case_.readField("RDF", startTimeName_), r, rb);
+        iso_->restorePlicState(std::move(n), std::move(c), std::move(r), std::move(rb));
+        plicMapPending_ = true;
+    } else if (isoControls_.v2412 && isoControls_.plicRDF) {
+        std::vector<scalar> a = alpha1_->internalToHost();
+        a.resize(static_cast<std::size_t>(ctx_->nCells()));
+        iso_->initPlicRdf(a, alpha1_->boundaryToHost());
+    }
     if (parallel::nRanks() > 1)
         iso_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
     reportNotices(false);
@@ -114,6 +130,56 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
 }
 
 InterIsoSolver::~InterIsoSolver() = default;
+
+void InterIsoSolver::beforeMeshRefinement() {
+    if (!isoControls_.v2412 || !isoControls_.plicRDF) return;
+    mem::synchronize();
+    std::vector<scalar> a = alpha1_->internalToHost();
+    a.resize(static_cast<std::size_t>(ctx_->nCells()));
+    std::vector<Vec3> u = U_->internalToHost();
+    u.resize(static_cast<std::size_t>(ctx_->nCells()));
+    iso_->reconstructBeforeMeshUpdate(a, alpha1_->boundaryToHost(), u, time_->deltaT());
+}
+
+void InterIsoSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
+    InterSolver::snapshotExtraData(data);
+    if (!isoControls_.v2412 || !isoControls_.plicRDF) return;
+    const std::size_t nc = static_cast<std::size_t>(ctx_->nCells());
+    std::vector<Vec3> nb(static_cast<std::size_t>(ctx_->nBoundaryFaces()), Vec3{});
+    std::vector<Vec3> n = iso_->plicNormals(), c = iso_->plicCentres();
+    n.resize(nc, Vec3{});
+    c.resize(nc, Vec3{});
+    data.push_back(cellFieldData(*ctx_, "velaPlicNormal", dimensions(0, 2, 0), n, nb));
+    data.push_back(cellFieldData(*ctx_, "velaPlicCentre", dimensions(0, 1, 0), c, nb));
+}
+
+void InterIsoSolver::mapPlicAlpha() {
+    // plicRDF::mapAlphaField, then alpha2, rho and their old times.
+    plicMapPending_ = false;
+    mem::synchronize();
+    std::vector<scalar> a = alpha1_->internalToHost();
+    a.resize(static_cast<std::size_t>(ctx_->nCells()));
+    iso_->mapAlphaField(a);
+    alpha1_->setInternal(a);
+    alpha1_->correctBoundaryConditions();
+    {
+        const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+        scalar* oi = alpha2_->internal().data();
+        scalar* ob = alpha2_->boundary().data();
+        const scalar* ai = alpha1_->internal().data();
+        const scalar* ab = alpha1_->boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = scalar(1) - ai[i]; });
+        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = scalar(1) - ab[i]; });
+        if (ctx_->nGhosts() > 0) alpha2_->updateGhosts();
+    }
+    updateRho();
+    rho0_ = rho_->internal().clone();
+    if (nAlphaSubCycles_ > 1) {
+        alphaStart_ = alpha1_->internalToHost();
+        alphaStart_.resize(static_cast<std::size_t>(ctx_->nCells()));
+        alphaStartB_ = alpha1_->boundaryToHost();
+    }
+}
 
 void InterIsoSolver::readAlphaControls() {
     // alphaControls.H, interfaceProperties' cAlpha (read but unused) and
@@ -162,7 +228,7 @@ void InterIsoSolver::readAlphaControls() {
         // constant/porosityProperties, which readPorosity() reads.
         (void)ad.findEntry("porosityEnabled");
         for (const Patch& p : polyMeshRef().patches)
-            if (p.type == "cyclic" || p.type == "processorCyclic")
+            if (p.type == "processorCyclic")
                 io::refuse("isoAdvectionV2412", ad.sourceName() +
                                                     ": the v2412 isoAdvection (reconstructionScheme) with cyclic "
                                                     "patches is not implemented yet");
@@ -174,6 +240,26 @@ void InterIsoSolver::readAlphaControls() {
 
 void InterIsoSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(toFieldData(*alpha1_, alpha1data_));
+    // v2412 subCycleField keeps alpha's old-old level, so storeOldTime gives
+    // the old level its write option from the second step on: <alpha>_0 is
+    // written.
+    if (isoControls_.v2412 && nAlphaSubCycles_ > 1 && !alphaStart_.empty() &&
+        time_->timeIndex() - startTimeIndex_ >= 2) {
+        io::FieldData d0 = data.back();
+        d0.name += "_0";
+        d0.internalUniform = false;
+        d0.internal.assign(alphaStart_.begin(), alphaStart_.end());
+        for (std::size_t i = 0; i < d0.patches.size(); ++i) {
+            io::PatchFieldData& pd = d0.patches[i];
+            if (!pd.hasValue) continue;
+            const fv::PatchField<scalar>& pf = alpha1_->patchField(static_cast<label>(i));
+            pd.valueUniform = false;
+            pd.value.clear();
+            for (label k = 0; k < pf.size(); ++k)
+                pd.value.push_back(alphaStartB_[static_cast<std::size_t>(pf.boundaryStart() + k)]);
+        }
+        data.push_back(std::move(d0));
+    }
     data.push_back(toFieldData(*pStatic_, dimensions(1, -1, -2), "calculated"));
     // initCorrectPhi.H: rAU is written (and read on a restart).
     if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
@@ -287,7 +373,7 @@ void InterIsoSolver::isoAlphaEqn(scalar dt, const std::vector<scalar>* Vsc0, con
         U.resize(static_cast<std::size_t>(nCells));
         const std::vector<scalar> alphaOld = alpha;
         const std::vector<scalar> zero(alpha.size(), scalar(0));
-        st = iso_->advectV2412(alpha, alphaOld, alphaB, U, UB, phi, dt, zero, zero, dVfPoly);
+        st = iso_->advectV2412(alpha, alphaOld, alphaB, U, UB, phi, dt, zero, zero, dVfPoly, Vsc);
     } else {
         st = iso_->advect(alpha, alphaB, U, UB, phi, dt, dVfPoly, Vsc0, Vsc);
     }
@@ -391,6 +477,11 @@ void InterIsoSolver::step() {
     storeOldTimes();
     rho00_ = std::move(rho0_);
     rho0_ = rho_->internal().clone();
+    if (isoControls_.v2412 && nAlphaSubCycles_ > 1) {
+        alphaStart_ = alpha1_->internalToHost();
+        alphaStart_.resize(static_cast<std::size_t>(ctx_->nCells()));
+        alphaStartB_ = alpha1_->boundaryToHost();
+    }
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     static const io::Dictionary empty;
     if (!d) d = &empty;
@@ -424,6 +515,7 @@ void InterIsoSolver::step() {
             // ghf of the new mesh; with correctPhi the flux of the mapped
             // Uf, CorrectPhi, the mixture.
             makeGh(false);
+            if (plicMapPending_) mapPlicAlpha();
             if (correctPhi) {
                 correctPhiTopoChange();
                 correctMixture();

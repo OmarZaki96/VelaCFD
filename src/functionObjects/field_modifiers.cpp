@@ -307,6 +307,9 @@ Momentum::Momentum(Host& host, std::string name, const io::Dictionary& dict)
     // the cylindrical positions (cylindrical true only).
     (void)dict.getOrDefault<bool>("writeMomentum", false);
     (void)dict.getOrDefault<bool>("writeVelocity", false);
+    // v2412 useNamePrefix only renames those unwritten fields ("<name>:momentum"),
+    // so it changes no output (kivaTest, pipeCyclic, cavity checked against v2412).
+    (void)dict.getOrDefault<bool>("useNamePrefix", false);
     const MeshGeometry g = computeGeometry(host.polyMesh());
     volumes_ = g.cellVolumes;
     if (cylindrical_) {

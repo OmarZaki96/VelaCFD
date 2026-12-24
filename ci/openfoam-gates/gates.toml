@@ -300,6 +300,20 @@ script = "tests/functionObjects/include_func_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412RegionSize"
+title = "regionSizeDistribution in an OpenFOAM v2412 case (raw and gnuplot set writers, pi d^3/6 droplet volume) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/functionObjects/v2412_region_size_validation.sh"
+estimate = 15
+
+[[gate]]
+name = "v2412TurbulenceFields"
+title = "turbulenceFields of a Spalart-Allmaras model (v2412 estimates, v1912 zeros), mag of R, gzipped sampled surfaces and per-function-object writePrecision against stored v2412 fields"
+shard = "solvers-2"
+script = "tests/functionObjects/v2412_turbulence_fields_validation.sh"
+estimate = 10
+
+[[gate]]
 name = "utilities-1"
 title = "Pre-processing utilities validation against OpenFOAM (part 1)"
 shard = "utilities"
@@ -1508,6 +1522,13 @@ script = "tests/multiphase/compressible_inter_iso_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "fuchsKnudsenV2412"
+title = "liquidEvapFuchsKnudsen condensation and updateRhoAndVol (reactingParcelFoam, OpenFOAM v2412)"
+shard = "heat-b"
+script = "tests/lagrangian/fuchs_knudsen_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "hPolynomialV2412"
 title = "hPolynomial enthalpy reference through liquid evaporation (reactingParcelFoam, OpenFOAM v2412)"
 shard = "heat-b"
@@ -1515,11 +1536,25 @@ script = "tests/lagrangian/hpolynomial_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "electricPotentialV2412"
+title = "electricPotential function object and electrostaticDeposition walls (OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/electric_potential_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "graphV2412"
+title = "graphFunctionObject SVG graphs and the runTimePostProcessing no-op (OpenFOAM v2412)"
+shard = "solvers-2"
+script = "tests/functionObjects/graph_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "interIsoV2412"
 title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
 shard = "multiphase-b"
 script = "tests/multiphase/inter_iso_v2412_validation.sh"
-estimate = 3
+estimate = 6
 
 [[gate]]
 name = "icoReactingMultiphase"

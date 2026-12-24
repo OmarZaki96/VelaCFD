@@ -1922,6 +1922,7 @@ int InterSolver::run() {
         log_ << "Time = " << time_->timeName() << "\n\n";
         if (refinement_) {
             log_ << "PIMPLE: iteration 1\n";
+            beforeMeshRefinement();
             if (refineMesh()) return 0;  // rebuilt on the new mesh
         }
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)

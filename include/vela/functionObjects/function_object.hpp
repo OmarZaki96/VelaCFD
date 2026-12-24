@@ -344,6 +344,8 @@ public:
     std::ostream& os() { return os_; }
     int precision() const { return precision_; }
     int width() const { return precision_ + 8; }
+    // The function object's own writePrecision (OpenFOAM writeFile).
+    void setPrecision(int p) { precision_ = std::max(1, p); }
 
     void header(const std::string& text);                            // "# Force"
     void headerValue(const std::string& key, const std::string& v);  // "# CofR        : (...)"
