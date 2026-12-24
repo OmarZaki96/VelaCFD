@@ -76,7 +76,7 @@ addLayers true;' grow='' free=true plate=''
     local lkey=ball relaxed=''
     local snapFeat='implicitFeatureSnap false;' fmt=ascii loc=0.57 nfs=10 nz=12 zmax=0.8 sides='' layers='nSurfaceLayers 2; } }
     expansionRatio 1.2; finalLayerThickness 0.4;' shrink='' extra='' solvers=''
-    local leaky=false feats='' keep=''
+    local leaky=false feats='' keep='' sint=''
     if [ "$zone" = leak ] || [ "$zone" = hole ]; then
         # "leak": a box surface with a hole (side 0.1) in its +x face; the
         # mesh is kept inside it, so the outside point leaks in through the
@@ -95,6 +95,15 @@ snap true;
 addLayers false;'
         loc=0.01 extra='locationsOutsideMesh ((0.61 0.63 0.57)); useLeakClosure true;'
         nfs=3
+    elif [ "$zone" = sint ]; then
+        # "sint": the main case snapped without layers, the points between
+        # refinement levels smoothed in the first patch smoothing
+        # iteration (v2412 nSmoothInternal: moved to their cells' average
+        # centre).
+        steps='castellatedMesh true;
+snap true;
+addLayers false;'
+        sint='nSmoothInternal 1;'
     elif [ "$zone" = inpts ]; then
         # "inpts": castellation only; the ball's cellZone found from a list
         # of insidePoints (one outside the ball, one inside: both regions).
@@ -264,7 +273,7 @@ addLayers false;'
           "    resolveFeatureAngle 30; refinementRegions {}; ${keep:-locationInMesh ($( [ $leaky = true ] && echo '0.03 0.02' || echo '0.61 0.63') $loc);} $grow $extra" \
           "    allowFreeStandingZoneFaces $free; }" \
           'snapControls { nSmoothPatch 3; tolerance 2.0; nSolveIter 30; nRelaxIter 5;' \
-          "    nFeatureSnapIter $nfs;" \
+          "    nFeatureSnapIter $nfs; $sint" \
           "    $snapFeat explicitFeatureSnap false; multiRegionFeatureSnap false; }" \
           "addLayersControls { relativeSizes true; layers { $lkey { $layers" \
           '    minThickness 0.1; nGrow 0; featureAngle 60;' \
@@ -296,7 +305,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
@@ -308,18 +317,19 @@ make_case "$WORK/shrink" 0.42 shrink
 make_case "$WORK/lap" 0.42 lap
 make_case "$WORK/track" 0.42 track
 make_case "$WORK/curv" 0.42 curv
+make_case "$WORK/sint" 0.42 sint
 make_case "$WORK/gap" 0.42 gap
 make_case "$WORK/inpts" 0.42 inpts
 make_case "$WORK/leak" 0.42 leak
 make_case "$WORK/hole" 0.42 hole
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv; do
+    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -349,7 +359,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv; do
+for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

@@ -13174,7 +13174,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             const double snapTol = snapDict.get<double>("tolerance");
             const label nSmoothDispl = snapDict.get<label>("nSolveIter");
             const label nSnap = snapDict.get<label>("nRelaxIter");
-            if (snapDict.getOrDefault<label>("nSmoothInternal", 0) > 0) io::refuse(kTool, "nSmoothInternal");
+            // (v2412 snapParameters: smooth the points between refinement
+            // levels in the first nSmoothInternal patch smoothing iterations.)
+            const label nSmoothInternal = snapDict.getOrDefault<label>("nSmoothInternal", 0);
+            if (nSmoothInternal > 0 && (of13Mode() || !io::v2412Dialect()))
+                io::refuse(kTool, "nSmoothInternal (OpenFOAM v2412 only)");
             // Feature snapping: only the iteration scheme without attraction
             // (implicit, explicit and multi-region feature snapping off).
             const label nFeatureSnap = snapDict.getOrDefault<label>("nFeatureSnapIter", -1);
@@ -13790,10 +13794,58 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cout << "Checked initial mesh in = " << timer.increment() << " s\n\n\n";
 
                 // preSmoothPatch.
-                std::cout << "Smoothing patch points ...\n";
+                std::cout << (nSmoothInternal > 0 ? "Smoothing patch and internal points ...\n"
+                                                  : "Smoothing patch points ...\n");
             }  // !resume
+            if (nSmoothInternal > 0 && (!cpl.empty() || !cycPairs.empty()))
+                io::refuse(kTool, "nSmoothInternal with coupled patches");
             for (label smoothIter = 0; smoothIter < (resume ? 0 : nSmoothPatch); ++smoothIter) {
                 std::cout << "Smoothing iteration " << smoothIter << "\n";
+                if (nSmoothInternal > smoothIter) {
+                    // v2412 smoothInternalDisplacement: the points of faces
+                    // between cells of different refinement levels (not on
+                    // the snapped patch) move to the average of their cells'
+                    // centres (cells ascending); every other point's
+                    // displacement becomes zero.
+                    const std::vector<label>& cl = curCellLevel();
+                    std::vector<char> isFront(static_cast<std::size_t>(mesh.nFaces()), 0);
+                    for (label f : pp.faces) isFront[static_cast<std::size_t>(f)] = 1;
+                    std::vector<char> moving(static_cast<std::size_t>(nP), 0);
+                    for (label f = 0; f < mesh.nInternalFaces(); ++f)
+                        if (!isFront[static_cast<std::size_t>(f)] &&
+                            cl[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] !=
+                                cl[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])])
+                            for (label k = 0; k < mesh.faceSize(f); ++k)
+                                moving[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                    for (label q : pp.meshPoints) moving[static_cast<std::size_t>(q)] = 0;
+                    const MeshGeometry gi = computeGeometry(mesh);
+                    std::vector<Vec3> sum(static_cast<std::size_t>(nP), Vec3{0, 0, 0});
+                    std::vector<label> cnt(static_cast<std::size_t>(nP), 0);
+                    const auto cellsOfMesh = quality::cellFaces(mesh);
+                    for (label c = 0; c < mesh.nCells; ++c) {
+                        // (cellPoints: each point of the cell once)
+                        std::vector<label> cp;
+                        for (label f : cellsOfMesh[static_cast<std::size_t>(c)])
+                            for (label k = 0; k < mesh.faceSize(f); ++k) cp.push_back(mesh.face(f)[k]);
+                        std::sort(cp.begin(), cp.end());
+                        cp.erase(std::unique(cp.begin(), cp.end()), cp.end());
+                        for (label q : cp)
+                            if (moving[static_cast<std::size_t>(q)]) {
+                                sum[static_cast<std::size_t>(q)] += gi.cellCentres[static_cast<std::size_t>(c)];
+                                ++cnt[static_cast<std::size_t>(q)];
+                            }
+                    }
+                    label nAdapted = 0;
+                    for (label q = 0; q < nP; ++q) {
+                        const auto i = static_cast<std::size_t>(q);
+                        disp[i] = Vec3{0, 0, 0};
+                        if (cnt[i] > 0) {
+                            disp[i] = sum[i] / static_cast<double>(cnt[i]) - mesh.points[i];
+                            ++nAdapted;
+                        }
+                    }
+                    std::cout << "Smoothing " << nAdapted << " points inbetween refinement regions.\n";
+                }
                 // smoothPatchDisplacement.
                 const std::vector<Vec3> lp = localPoints();
                 std::vector<char> nonManifold(nPP, 0);

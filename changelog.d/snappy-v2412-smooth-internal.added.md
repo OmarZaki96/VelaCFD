@@ -1,0 +1,1 @@
+- `vela snappyHexMesh` supports OpenFOAM v2412's `nSmoothInternal` snap control: in the first patch smoothing iterations, the points between refinement levels move to the average centre of their cells. The `rigidBodyHull/overset-2` mesh and log now match v2412 when meshed serially.
