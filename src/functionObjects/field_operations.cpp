@@ -1356,7 +1356,8 @@ void FieldExpression13::execute() {
         case Kind::reconstruct: {
             const std::string& f = fields_[0];
             const fv::surfaceScalarField* sf = f == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(f);
-            if (!sf) throw std::runtime_error("function object " + name_ + ": " + f + " is not a face field of this run");
+            if (!sf)
+                throw std::runtime_error("function object " + name_ + ": " + f + " is not a face field of this run");
             fv::volVectorField r = fv::fvc::reconstruct(*sf);
             if (!v_) v_ = std::make_unique<fv::volVectorField>(ctx, resultName_, Vec3{}, "calculated");
             v_->internal() = r.internal().clone();
@@ -1416,9 +1417,12 @@ void FieldExpression13::execute() {
 
 void FieldExpression13::write() {
     if (!s_ && !v_) execute();
-    if (log_) host_.log() << "    functionObjects::" << type() << " " << name_ << " writing field: " << resultName_ << "\n";
+    if (log_)
+        host_.log() << "    functionObjects::" << type() << " " << name_ << " writing field: " << resultName_ << "\n";
     if (s_) writeField(solvers::toFieldData(*s_, dims_, "calculated"));
-    if (v_) writeField(solvers::toFieldData(*v_, dims_, kind_ == Kind::reconstruct ? "extrapolatedCalculated" : "calculated"));
+    if (v_)
+        writeField(
+            solvers::toFieldData(*v_, dims_, kind_ == Kind::reconstruct ? "extrapolatedCalculated" : "calculated"));
 }
 
 }  // namespace vela::functionObjects
