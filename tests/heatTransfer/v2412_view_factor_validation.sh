@@ -23,6 +23,9 @@
 # v2412 against itself with GAMG instead of PCG for p_rgh differs by 3.6e-7
 # (T) and 9.6e-7 (U) after 20 iterations, Vela by 4.9e-7 and 1.3e-6; the
 # solids agree to ~1e-10.
+# Vela's own viewFactorsGen must write topAir's stored view factor files
+# exactly, and a run with its view factors must meet the same tolerances
+# (control: distTol 0).
 # Must-fail controls: the walls' emissivity 0.99 instead of 1, view factor
 # smoothing off, and the heater's conductivity 80.8 instead of 80.
 # Determinism: a second run writes identical bytes.
@@ -118,13 +121,13 @@ for r in $SOLIDS; do
     gunzip -c "$DATA/ref/$r/T.gz" > "$ref/$r/T"
 done
 
-compare() {  # case-dir
-    local ok=0 r
+compare() {  # case-dir [solid tolerance]
+    local ok=0 r st=${2:-1e-8}
     for r in $AIR; do
         python3 "$FIELDS" "$1/$END/$r" "$ref/$r" 3e-6 T@300 || ok=1
         python3 "$FIELDS" "$1/$END/$r" "$ref/$r" 1e-5 U p_rgh@100000 || ok=1
     done
-    for r in $SOLIDS; do python3 "$FIELDS" "$1/$END/$r" "$ref/$r" 1e-8 T@300 || ok=1; done
+    for r in $SOLIDS; do python3 "$FIELDS" "$1/$END/$r" "$ref/$r" "$st" T@300 || ok=1; done
     return $ok
 }
 
@@ -143,6 +146,49 @@ same=1
 for r in $AIR; do for f in T U p_rgh qr; do cmp -s "$c/$END/$r/$f" "$d/$END/$r/$f" || same=0; done; done
 for r in $SOLIDS; do cmp -s "$c/$END/$r/T" "$d/$END/$r/T" || same=0; done
 if [ $same = 1 ]; then echo "  repeated run: identical bytes"; else echo "  repeated run differs  FAILED"; fail=1; fi
+
+# Vela's own viewFactorsGen (v2412's: no agglomeration, its ray test and
+# area/contour integrals, its file layout). topAir's files must be the
+# stored ones exactly (from the FoamFile line on). In bottomAir 13 face pairs
+# lie on rays through a triangle corner, which v2412's CGAL tree search
+# judges by its node boxes (Vela says so in a notice): mapDist must be
+# exact, and the run with Vela's own view factors must meet the same
+# tolerances against v2412's results (the solids' 5e-8: those pairs move
+# them by 2.5e-8). Must-fail control: distTol 0 (every
+# pair by the area integral) in topAir.
+vfGen() {  # dir -> 0 when topAir's files and bottomAir's mapDist match
+    local r f ok=0
+    for r in $AIR; do
+        (cd "$1" && "$VELA" viewFactorsGen -region "$r" > "log.viewFactorsGen.$r" 2>&1) || {
+            tail -3 "$1/log.viewFactorsGen.$r"
+            return 1
+        }
+        for f in $VFFILES; do
+            [ "$r" = bottomAir ] && [ "$f" != mapDist ] && continue
+            cmp -s <(gunzip -c "$DATA/vf/$r/$f.gz" | sed -n '/^FoamFile/,$p') <(sed -n '/^FoamFile/,$p' "$1/constant/$r/$f") || {
+                echo "  $r/$f differs from v2412's"
+                ok=1
+            }
+        done
+    done
+    return $ok
+}
+echo "== viewFactorsGen (v2412) against the stored view factors, then a run with them"
+g="$WORK/vfgen"
+fresh "$g"
+mesh "$g" "$VELA" || { echo "meshing failed in $g"; exit 1; }
+if vfGen "$g"; then echo "  topAir F, globalFaceFaces, mapDist and bottomAir mapDist identical"; else echo "FAILED"; fail=1; fi
+(cd "$g" && "$VELA" -strict > log.vela 2>&1) || { tail -20 "$g/log.vela"; fail=1; }
+compare "$g" 5e-8 || { echo "run with Vela's view factors FAILED"; fail=1; }
+fresh "$g"
+mesh "$g" "$VELA" || { echo "meshing failed in $g"; exit 1; }
+printf '\ndistTol 0;\n' >> "$g/constant/topAir/viewFactorsDict"
+if vfGen "$g" > "$g/compare.log" 2>&1; then
+    echo "must-fail control (distTol 0) PASSED: the comparison cannot see it"
+    fail=1
+else
+    echo "  must-fail control (distTol 0): fails as required"
+fi
 
 # control label sed-expression file...
 control() {

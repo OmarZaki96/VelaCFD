@@ -74,8 +74,74 @@ struct Hit {
 // (half-ray test, tolerance 1e-10, distance <= 1) against the segment from
 // start to the nearest hit so far, a later hit replacing it (so on ties the
 // later triangle wins).
-Hit findLine(const std::vector<Tri>& tris, const PPoint& start, const PPoint& end) {
-    const double tol = 1e-10;
+// Sign of the orientation of s relative to the plane through p, q, r (the
+// 3x3 determinant of q-p, r-p, s-p expanded by its first two rows' minors,
+// in plain double arithmetic as OpenFOAM v2412's CGAL kernel evaluates it).
+int orient3(const PPoint& p, const PPoint& q, const PPoint& r, const PPoint& s) {
+    const double a00 = q[0] - p[0], a01 = r[0] - p[0], a02 = s[0] - p[0];
+    const double a10 = q[1] - p[1], a11 = r[1] - p[1], a12 = s[1] - p[1];
+    const double a20 = q[2] - p[2], a21 = r[2] - p[2], a22 = s[2] - p[2];
+    const double m01 = a00 * a11 - a10 * a01;
+    const double m02 = a00 * a21 - a20 * a01;
+    const double m12 = a10 * a21 - a20 * a11;
+    const double d = m01 * a22 - m02 * a12 + m12 * a02;
+    return d > 0 ? 1 : d < 0 ? -1 : 0;
+}
+
+Hit findLine(const std::vector<Tri>& tris, const PPoint& start, const PPoint& end, double tol = 1e-10);
+
+// Whether the segment p..q touches any triangle (closed), decided by
+// orientation signs: p and q on opposite sides of (or on) the triangle's
+// plane and the segment's line passing inside or on every edge. A segment
+// in a triangle's plane is tested with the tolerance-free line search.
+bool segmentHitsAny(const std::vector<Tri>& tris, const PPoint& p, const PPoint& q) {
+    PPoint lo, hi;
+    for (std::size_t k = 0; k < 3; ++k) {
+        lo[k] = std::min(p[k], q[k]);
+        hi[k] = std::max(p[k], q[k]);
+    }
+    for (const Tri& t : tris) {
+        if (t.hi[0] < lo[0] || t.lo[0] > hi[0] || t.hi[1] < lo[1] || t.lo[1] > hi[1] || t.hi[2] < lo[2] ||
+            t.lo[2] > hi[2])
+            continue;
+        // The segment must meet the triangle's (unwidened) bounding box:
+        // its parameter interval inside each slab, in extended precision.
+        {
+            long double t0 = 0, t1 = 1;
+            bool out = false;
+            for (std::size_t k = 0; k < 3 && !out; ++k) {
+                const long double bl = std::min({t.a[k], t.b[k], t.c[k]});
+                const long double bh = std::max({t.a[k], t.b[k], t.c[k]});
+                const long double pk = p[k], dk = static_cast<long double>(q[k]) - pk;
+                if (dk == 0) {
+                    out = pk < bl || pk > bh;
+                    continue;
+                }
+                long double ta = (bl - pk) / dk, tb = (bh - pk) / dk;
+                if (ta > tb) std::swap(ta, tb);
+                t0 = std::max(t0, ta);
+                t1 = std::min(t1, tb);
+                out = t0 > t1;
+            }
+            if (out) continue;
+        }
+        const int op = orient3(t.a, t.b, t.c, p), oq = orient3(t.a, t.b, t.c, q);
+        if (op == 0 && oq == 0) {
+            if (findLine(std::vector<Tri>{t}, p, q, 0.0).hit) return true;
+            continue;
+        }
+        if (op == oq) continue;
+        // The point on the positive side (or q when p is negative) looks at
+        // the triangle's edges.
+        const bool fromP = op > 0 || (op == 0 && oq < 0);
+        const PPoint& u = fromP ? p : q;
+        const PPoint& v = fromP ? q : p;
+        if (orient3(u, v, t.a, t.b) <= 0 && orient3(u, v, t.b, t.c) <= 0 && orient3(u, v, t.c, t.a) <= 0) return true;
+    }
+    return false;
+}
+
+Hit findLine(const std::vector<Tri>& tris, const PPoint& start, const PPoint& end, double tol) {
     PPoint lo, hi;
     for (std::size_t k = 0; k < 3; ++k) {
         lo[k] = std::min(start[k], end[k]);
@@ -159,7 +225,10 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
         const io::Dictionary dict = io::readDictionary((constDir / "viewFactorsDict").string(), po);
         const bool writeViewFactors = dict.getOrDefault<bool>("writeViewFactorMatrix", false);
         const bool dumpRays = dict.getOrDefault<bool>("dumpRays", false);
-        const label maxDynListLength = dict.getOrDefault<label>("maxDynListLength", 100000);
+        // (v2412's CGAL ray shooting allows 1e9 rays by default.)
+        const bool v2412Rays = !io::foundationDialect() && io::esiVersion() >= 2412;
+        const label maxDynListLength = dict.getOrDefault<label>("maxDynListLength", v2412Rays ? 1000000000 : 100000);
+        const double intTol = dict.getOrDefault<double>("intTol", 1e-2);
         const io::ControlDict control = io::readControlDict(caseDir);
         const io::WriteOptions wo = control.writeOptions();
         if (wo.binary) io::refuse(kTool, "writeFormat binary");
@@ -170,7 +239,20 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
         const PolyMesh mesh = io::readPolyMesh(meshDir.string(), &extras, false);
         const std::vector<PPoint> pts = readMeshPointsDouble(meshDir.string());
         const std::size_t nPatches = mesh.patches.size();
-        const std::vector<std::vector<label>> finalAgglom = readLabelListListFile((constDir / "finalAgglom").string());
+        // v2412 reads finalAgglom if present, else one coarse face per face
+        // (v1912 needs it).
+        const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+        std::vector<std::vector<label>> finalAgglom;
+        std::error_code agEc;
+        if (esi2412 && !fs::exists(constDir / "finalAgglom", agEc)) {
+            for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+                std::vector<label> id(static_cast<std::size_t>(mesh.patches[p].size));
+                for (std::size_t i = 0; i < id.size(); ++i) id[i] = static_cast<label>(i);
+                finalAgglom.push_back(std::move(id));
+            }
+        } else {
+            finalAgglom = readLabelListListFile((constDir / "finalAgglom").string());
+        }
         if (finalAgglom.size() != nPatches) throw std::runtime_error("finalAgglom: wrong number of patches");
         for (std::size_t p = 0; p < nPatches; ++p) {
             if (finalAgglom[p].size() != static_cast<std::size_t>(mesh.patches[p].size))
@@ -238,12 +320,21 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
         // agglomeration id, patch, fine centres and areas.
         std::vector<PPoint> Cf, Sf;
         std::vector<label> aggId, patchOf;
-        std::vector<std::vector<PPoint>> fineCf, fineSf;
+        std::vector<std::vector<PPoint>> fineCf, fineSf, edgePts;
         for (std::size_t p : vfPatches) {
             if (mesh.patches[p].size == 0) continue;
             const auto c2f = coarseToFine(p);
             const label start = mesh.patches[p].start;
+            label kLocal = 0;
             for (label agg : patchFaceMap[p]) {
+                // (v2412's edge integral takes the points of the patch's
+                // k-th mesh face for its k-th coarse face.)
+                {
+                    std::vector<PPoint> lp;
+                    for (label v : faceOf(start + kLocal)) lp.push_back(pts[static_cast<std::size_t>(v)]);
+                    edgePts.push_back(std::move(lp));
+                    ++kLocal;
+                }
                 const std::vector<label>& fine = c2f[static_cast<std::size_t>(agg)];
                 std::vector<std::vector<label>> faces;
                 for (label f : fine) faces.push_back(faceOf(start + f));
@@ -324,7 +415,7 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
             label from, to, fromAgg, toAgg;
         };
         std::vector<Ray> rays;
-        for (label i = 0; i < nCoarse; ++i)
+        for (label i = 0; i < (v2412Rays ? 0 : nCoarse); ++i)
             for (label j = 0; j < nCoarse; ++j) {
                 if (i == j) continue;
                 const auto si = static_cast<std::size_t>(i), sj = static_cast<std::size_t>(j);
@@ -338,14 +429,43 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
                 }
             }
         std::vector<label> rayStart, rayEnd;
+        if (v2412Rays) {
+            io::notices().approximated(
+                (constDir / "viewFactorsDict").string(), "visibility",
+                "a ray that passes within rounding of a triangle's edge or corner can be judged differently from "
+                "v2412's CGAL tree search (a few face pairs on some meshes)");
+            // v2412 (CGAL): a face sees another when the segment between
+            // their centres, shortened by intTol at both ends, crosses no
+            // triangle of the walls (no second try past a face's own
+            // agglomeration).
+            rays.clear();
+            for (label i = 0; i < nCoarse; ++i)
+                for (label j = 0; j < nCoarse; ++j) {
+                    if (i == j) continue;
+                    const auto si = static_cast<std::size_t>(i), sj = static_cast<std::size_t>(j);
+                    const PPoint d = sub(Cf[sj], Cf[si]);
+                    const PPoint nd = divide(d, mag(d));
+                    if (dot(nd, divide(Sf[si], mag(Sf[si]))) < 0 && dot(nd, divide(Sf[sj], mag(Sf[sj]))) > 0) {
+                        rays.push_back({add(Cf[si], scale(intTol, d)), add(Cf[si], scale(1 - intTol, d)), i, j,
+                                        aggId[si], aggId[sj]});
+                        if (static_cast<label>(rays.size()) > maxDynListLength)
+                            throw std::runtime_error("Dynamic list need from capacity.Actual size maxDynListLength : " +
+                                                     std::to_string(maxDynListLength));
+                    }
+                }
+        }
         std::vector<std::size_t> redo;
         std::vector<Hit> hits(rays.size());
         for (std::size_t r = 0; r < rays.size(); ++r) {
-            hits[r] = findLine(tris, rays[r].start, rays[r].end);
+            if (v2412Rays) {
+                hits[r].hit = segmentHitsAny(tris, rays[r].start, rays[r].end);
+            } else {
+                hits[r] = findLine(tris, rays[r].start, rays[r].end);
+            }
             if (!hits[r].hit) {
                 rayStart.push_back(rays[r].from);
                 rayEnd.push_back(rays[r].to);
-            } else if (hits[r].agg == rays[r].fromAgg) {
+            } else if (!v2412Rays && hits[r].agg == rays[r].fromAgg) {
                 redo.push_back(r);
             }
         }
@@ -415,7 +535,108 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
 
         std::cout << "\nCalculating view factors...\n";
         std::vector<std::vector<double>> F(static_cast<std::size_t>(nCoarse));
-        if (nEmptyDirs == 0) {
+        if (nEmptyDirs == 0 && esi2412) {
+            // v2412: the area integral (2AI) when any pair of fine faces is
+            // more than distTol mean radii apart, else the double contour
+            // integral (2LI) with Gauss quadrature of rising order.
+            const double gaussQuadTol = dict.getOrDefault<double>("GaussQuadTol", 0.01);
+            const double distTol = dict.getOrDefault<double>("distTol", 8);
+            const double alpha = dict.getOrDefault<double>("alpha", 0.21);
+            const double r3 = 1 / std::sqrt(3.0);
+            const double g3 = std::sqrt(3.0 / 5.0);
+            const double g4a = std::sqrt(3.0 / 7.0 - (2.0 / 7.0) * std::sqrt(6.0 / 5.0));
+            const double g4b = std::sqrt(3.0 / 7.0 + (2.0 / 7.0) * std::sqrt(6.0 / 5.0));
+            const double g5a = (1.0 / 3.0) * std::sqrt(5.0 - 2.0 * std::sqrt(10.0 / 7.0));
+            const double g5b = (1.0 / 3.0) * std::sqrt(5.0 + 2.0 * std::sqrt(10.0 / 7.0));
+            const std::vector<std::vector<double>> gp = {
+                {0}, {r3, -r3}, {0, g3, -g3}, {g4a, -g4a, g4b, -g4b}, {0, g5a, -g5a, g5b, -g5b}};
+            const double w4a = (18.0 + std::sqrt(30)) / 36.0, w4b = (18.0 - std::sqrt(30)) / 36.0;
+            const double w5a = (322.0 + 13.0 * std::sqrt(70)) / 900.0, w5b = (322.0 - 13.0 * std::sqrt(70)) / 900.0;
+            const std::vector<std::vector<double>> gw = {{2},
+                                                         {1, 1},
+                                                         {8.0 / 9.0, 5.0 / 9.0, 5.0 / 9.0},
+                                                         {w4a, w4a, w4b, w4b},
+                                                         {128.0 / 225.0, w5a, w5a, w5b, w5b}};
+            const int maxQuadOrder = 5;
+            const double small = 1e-15, rootVSmall = 1e-150;
+            auto gaussQuad = [&](const std::vector<double>& w, const std::vector<double>& p, double magSi, double magSj,
+                                 const PPoint& di, const PPoint& dj, const PPoint& ci, const PPoint& cj, double cosij,
+                                 int g) {
+                double dInt = 0;
+                if (g == 0) {
+                    PPoint r = sub(ci, cj);
+                    if (mag(r) < small) r = scale(alpha * magSi, di);
+                    return std::max(cosij * std::log(dot(r, r)) * magSi * magSj, 0.0);
+                }
+                std::vector<PPoint> pi(w.size()), pj(w.size());
+                for (std::size_t k = 0; k < w.size(); ++k) {
+                    pi[k] = add(ci, scale(p[k] * (magSi / 2), di));
+                    pj[k] = add(cj, scale(p[k] * (magSj / 2), dj));
+                }
+                for (std::size_t a = 0; a < w.size(); ++a)
+                    for (std::size_t b = 0; b < w.size(); ++b) {
+                        PPoint r = sub(pi[a], pj[b]);
+                        if (mag(r) < small) r = scale(alpha * magSi, di);
+                        dInt += cosij * w[a] * w[b] * std::log(dot(r, r));
+                    }
+                dInt *= (magSi / 2) * (magSj / 2);
+                return dInt;
+            };
+            for (std::size_t i = 0; i < F.size(); ++i) {
+                PPoint Ai{0, 0, 0};
+                for (const PPoint& a : fineSf[i]) Ai = add(Ai, a);
+                const double magAi = mag(Ai);
+                const std::vector<PPoint>& lp = edgePts[i];
+                for (label j : visible[i]) {
+                    const auto sj = static_cast<std::size_t>(j);
+                    bool far = false;
+                    for (std::size_t a = 0; a < fineSf[i].size(); ++a) {
+                        const double dAi = std::sqrt(mag(fineSf[i][a]) / M_PI);
+                        for (std::size_t b = 0; b < fineSf[sj].size(); ++b) {
+                            const double dAj = std::sqrt(mag(fineSf[sj][b]) / M_PI);
+                            if (mag(sub(fineCf[i][a], fineCf[sj][b])) / ((dAi + dAj) / 2) > distTol) far = true;
+                        }
+                    }
+                    double Fij = 0;
+                    if (far) {
+                        for (std::size_t a = 0; a < fineSf[i].size(); ++a)
+                            for (std::size_t b = 0; b < fineSf[sj].size(); ++b)
+                                Fij += viewFactorFij(fineCf[i][a], fineCf[sj][b], fineSf[i][a], fineSf[sj][b]);
+                        Fij /= magAi;
+                    } else {
+                        const std::vector<PPoint>& rp = edgePts[sj];
+                        const std::size_t nL = lp.size(), nR = rp.size();
+                        double oldInt = 0;
+                        for (int g = 0; g < maxQuadOrder; ++g) {
+                            double sum = 0;
+                            for (std::size_t a = 0; a < nL; ++a) {
+                                const PPoint& pa0 = lp[a];
+                                const PPoint& pa1 = lp[a == 0 ? nL - 1 : a - 1];
+                                const PPoint si = sub(pa0, pa1), ci = scale(0.5, add(pa0, pa1));
+                                for (std::size_t b = 0; b < nR; ++b) {
+                                    const PPoint& pb0 = rp[b];
+                                    const PPoint& pb1 = rp[b == 0 ? nR - 1 : b - 1];
+                                    const PPoint sjv = sub(pb0, pb1), cj = scale(0.5, add(pb0, pb1));
+                                    const double magSi = mag(si), magSj = mag(sjv);
+                                    const double cosij = dot(si, sjv) / (magSi * magSj);
+                                    const PPoint di = divide(si, magSi), dj = divide(sjv, magSj);
+                                    const int order = mag(sub(ci, cj)) < small ? 0 : g;
+                                    sum += gaussQuad(gw[static_cast<std::size_t>(g)], gp[static_cast<std::size_t>(g)],
+                                                     magSi, magSj, di, dj, ci, cj, cosij, order);
+                                }
+                            }
+                            const double err = std::fabs(sum) > rootVSmall ? (sum - oldInt) / sum : 0;
+                            if ((std::fabs(err) < gaussQuadTol && g > 0) || g == maxQuadOrder - 1) {
+                                Fij = sum / magAi / 4 / M_PI;
+                                break;
+                            }
+                            oldInt = sum;
+                        }
+                    }
+                    F[i].push_back(Fij);
+                }
+            }
+        } else if (nEmptyDirs == 0) {
             for (std::size_t i = 0; i < F.size(); ++i) {
                 double Ai[3] = {0, 0, 0};
                 for (const PPoint& a : fineSf[i])
@@ -461,7 +682,16 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
         const std::string loc = (fs::path("constant") / regionDir).string();
         auto outerList = [&](auto&& appendOne) {
             std::string body = "\n" + std::to_string(nCoarse) + "\n(\n";
-            for (std::size_t i = 0; i < static_cast<std::size_t>(nCoarse); ++i) appendOne(body, i);
+            for (std::size_t i = 0; i < static_cast<std::size_t>(nCoarse); ++i) {
+                const std::size_t at = body.size();
+                appendOne(body, i);
+                // (v2412 starts a long inner list on a new line and ends it
+                // with an empty one.)
+                if (esi2412 && body.find("\n(\n", at) != std::string::npos) {
+                    body.insert(at, "\n");
+                    body += "\n";
+                }
+            }
             return body + ")\n";
         };
         io::writeFileContents(
@@ -516,9 +746,22 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
         const std::string ffBody = outerList([&](std::string& b, std::size_t i) { appendInnerList(b, visible[i]); });
         io::writeFileContents((constDir / "globalFaceFaces").string(),
                               listListFile("labelListList", loc, "globalFaceFaces", wo, ffBody), false);
-        io::writeFileContents((constDir / "visibleFaceFaces").string(),
-                              listListFile("labelListList", loc, "visibleFaceFaces", wo, ffBody), false);
-        {
+        // (v2412 writes no visibleFaceFaces.)
+        if (!esi2412)
+            io::writeFileContents((constDir / "visibleFaceFaces").string(),
+                                  listListFile("labelListList", loc, "visibleFaceFaces", wo, ffBody), false);
+        if (esi2412) {
+            // v2412's mapDistribute: the construct size, then the sub and
+            // construct maps (one processor, every list on one line) and
+            // the flips and communicator.
+            std::string ident = std::to_string(nCoarse) + "(";
+            for (label i = 0; i < nCoarse; ++i) ident += (i ? " " : "") + std::to_string(i);
+            ident += ")";
+            const std::string body =
+                std::to_string(nCoarse) + "\n\n1\n(\n" + ident + "\n)\n\n1\n(\n" + ident + "\n)\n0 0 0\n\n0()\n0()";
+            io::writeFileContents((constDir / "mapDist").string(),
+                                  listListFile("mapDistribute", loc, "mapDist", wo, body), false);
+        } else {
             std::vector<label> ident(static_cast<std::size_t>(nCoarse));
             for (std::size_t i = 0; i < ident.size(); ++i) ident[i] = static_cast<label>(i);
             std::string body = "\n" + std::to_string(nCoarse) + "\n1(";
@@ -530,6 +773,7 @@ int runViewFactorsGen(const std::vector<std::string>& argv) {
                                   listListFile("mapDistribute", loc, "mapDist", wo, body), false);
         }
         std::cout << "End\n\n";
+        io::notices().print(std::cerr, false);
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela viewFactorsGen):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

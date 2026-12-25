@@ -1481,7 +1481,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412ViewFactor"
-title = "OpenFOAM v2412 multiRegionHeaterRadiation, coarse (viewFactor radiation without face agglomeration, stored v2412 view factors) against stored v2412 results"
+title = "OpenFOAM v2412 multiRegionHeaterRadiation, coarse (viewFactor radiation without face agglomeration; stored v2412 view factors, and Vela's own viewFactorsGen) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_view_factor_validation.sh"
 estimate = 1
