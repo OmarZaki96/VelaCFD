@@ -91,6 +91,9 @@ private:
     Array<label> wallBoundary_, wallCells_;
     mutable Array<Vec3> gatherU_, gatherUb_;
     mutable Array<scalar> gatherNut_, gatherNu_;
+    // v2412: the wall distance and nearest wall face of each cell.
+    mutable std::vector<scalar> nearestY_;
+    mutable std::vector<label> nearestWall_;
 };
 
 // The geometric deltas on their own (host, per cell).

@@ -588,6 +588,39 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
         const scalar magSnGrad = mag(deltaCoeff * (Ub[i] - Ui[i]));
         ystar[b] = nu / std::sqrt((nu + nb[i]) * magSnGrad + kVSmall);
     }
+    if (io::v2412Dialect()) {
+        // v2412 (wallDistAddressing): every cell takes y* of its nearest
+        // wall face, found by a wave without cut-off (wall cells: the face
+        // that cellDistFuncs::correctBoundaryCells records, see
+        // meshWaveWallDistance), and y/y* above 500 counts as unvisited
+        // (no damping).
+        if (nearestWall_.empty()) {
+            std::vector<scalar> ids(static_cast<std::size_t>(polyMesh_.nFaces() - nIn), -1);
+            for (label f : wallFaces_) ids[static_cast<std::size_t>(f - nIn)] = scalar(f);
+            const WallDistance w =
+                meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ids, scalar(0));
+            nearestY_ = w.cells;
+            nearestWall_.resize(w.data.size());
+            for (std::size_t i = 0; i < w.data.size(); ++i) {
+                const scalar id = w.data[i];
+                nearestWall_[i] = id >= scalar(nIn) && std::isfinite(double(w.cells[i])) ? label(id) : -1;
+            }
+        }
+        constexpr scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
+        std::vector<scalar> d(geometric_.size());
+        const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+        for (std::size_t i = 0; i < d.size(); ++i) {
+            const scalar y = nearestY_[i];
+            const label wf = nearestWall_[i];
+            scalar yPlus = great;
+            if (wf >= 0 && !(y > scalar(0.5) * great)) {
+                const scalar yp = y / ystar[static_cast<std::size_t>(wf - nIn)];
+                if (!(yp > scalar(500))) yPlus = yp;
+            }
+            d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-yPlus / Aplus_))) * y);
+        }
+        return d;
+    }
     const WallDistance w =
         meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar, scalar(500));
     std::vector<scalar> d(geometric_.size());
