@@ -1422,8 +1422,19 @@ int main(int argc, char** argv) {
         return utilities::runBlockMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createPatch")
         return utilities::runCreatePatch(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "subsetMesh")
-        return utilities::runSubsetMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "subsetMesh") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end() &&
+            io::isFoundationCase(std::filesystem::current_path().string())) {
+            // OpenFOAM 13: each processor keeps its own selected cells, so a
+            // kept cell stays on its processor (the cell map of the merged
+            // run).
+            utilities::MergedCaseHooks hooks;
+            hooks.parentCells = [](const std::string&, label) { return utilities::subsetMeshLastCellMap(); };
+            return utilities::runOnMergedCase("subsetMesh", args, utilities::runSubsetMesh, hooks);
+        }
+        return utilities::runSubsetMesh(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "changeDictionary")
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createZones")
@@ -1750,8 +1761,24 @@ int main(int argc, char** argv) {
         return utilities::runPolyHexcoreMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "refineHexMesh")
         return utilities::runRefineHexMesh(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh")
-        return utilities::runExtrudeToRegionMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "extrudeToRegionMesh") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end() &&
+            io::isFoundationCase(std::filesystem::current_path().string())) {
+            // OpenFOAM 13: each processor extrudes its own faces, so a region
+            // cell goes to the processor of the cell its face belongs to; the
+            // mesh extruded from keeps its cells.
+            utilities::MergedCaseHooks hooks;
+            hooks.parentCells = [](const std::string& meshDir, label) {
+                const utilities::ExtrudedRegionCells& r = utilities::extrudeToRegionMeshLastCells();
+                if (!r.region.empty() && std::filesystem::path(meshDir).lexically_normal().parent_path().filename() == r.region)
+                    return r.parents;
+                return std::vector<label>{};
+            };
+            return utilities::runOnMergedCase("extrudeToRegionMesh", args, utilities::runExtrudeToRegionMesh, hooks);
+        }
+        return utilities::runExtrudeToRegionMesh(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "steadyParticleTracks")
         return utilities::runSteadyParticleTracks(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "stitchMesh")

@@ -780,6 +780,13 @@ script = "tests/utilities/foundation_par_allrun_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationParFilmMesh"
+title = "OpenFOAM 13 subsetMesh and extrudeToRegionMesh -parallel (hotBoxes mesh steps, 4 processors) against stored OpenFOAM 13 processor meshes"
+shard = "utilities"
+script = "tests/utilities/foundation_par_film_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "postprocessingUtilities"
 title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
 shard = "utilities"

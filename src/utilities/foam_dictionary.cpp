@@ -53,6 +53,9 @@ bool gBinary = false;
 // A file whose #includeFunc / #includeModel VelaCFD does not expand (it has
 // no OpenFOAM etc templates): only entries outside `functions` are shown.
 std::string gUnexpanded;
+// -expand given: in an OpenFOAM 13 case, function entries and variables are
+// expanded only then.
+bool gExpand = false;
 void refuseUnexpanded() {
     if (!gUnexpanded.empty()) io::refuse(kTool, gUnexpanded + ": #includeFunc / #includeModel are not expanded yet");
 }
@@ -188,6 +191,10 @@ std::string token(const io::Token& t) {
             return num(t.scalarValue);
         case T::Compound:
             return compound(*t.compound);
+        case T::Directive:
+            // Function entries kept as written (no -expand).
+            if (t.text == "include" || t.text == "calc" || t.text == "neg") return "#" + t.text;
+            [[fallthrough]];
         default:
             io::refuse(kTool, "a value with the token '" + t.toString() + "'");
     }
@@ -473,6 +480,11 @@ io::Dictionary readWithHeader(const std::string& file) {
     io::FileHeader h;
     io::ParseOptions po;
     po.caseDir = fs::current_path().string();
+    // OpenFOAM 13 reads with function entries and variables disabled unless
+    // -expand; v1912 and v2412 expand both.
+    const bool literal = !gExpand && io::isFoundationCase(fs::current_path().string());
+    po.keepFunctionEntries = literal;
+    po.keepVariables = literal;
     std::vector<std::string> warnings;
     po.warnings = &warnings;
     io::Dictionary body;
@@ -598,7 +610,7 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout
                     << "Usage: vela foamDictionary [-entry <name>] [-keywords] [-value] [-set <value>]\n"
-                       "       [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision <n>] [-quiet] <dict>\n"
+                       "       [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision|-writePrecision <n>] [-quiet] <dict>\n"
                        "Print, query and change a dictionary file, as OpenFOAM's foamDictionary does.\n";
                 return 0;
             } else if (s == "-entry" && more) {
@@ -615,7 +627,7 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 dictOption = true;
             } else if (s == "-diff" && more) {
                 diffFile = argv[++i];
-            } else if (s == "-precision" && more) {
+            } else if ((s == "-precision" || s == "-writePrecision") && more) {  // OpenFOAM 13 spells it -writePrecision
                 const std::string p = argv[++i];
                 std::size_t used = 0;
                 int v = 0;
@@ -624,7 +636,7 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 } catch (const std::exception&) {
                     used = 0;
                 }
-                if (used != p.size() || v < 0) throw std::runtime_error("-precision: cannot read '" + p + "'");
+                if (used != p.size() || v < 0) throw std::runtime_error(s + ": cannot read '" + p + "'");
                 if (v > 0) gPrecision = v;
             } else if (s == "-keywords") {
                 keywords = true;
@@ -644,6 +656,7 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
         const std::string file = files[0];
         if (!io::fileExists(file)) throw std::runtime_error("Cannot open file " + file);
         gUnexpanded.clear();
+        gExpand = expand;
         io::Dictionary dict = readWithHeader(file);
 
         if (expand) {
