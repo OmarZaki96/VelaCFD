@@ -1431,6 +1431,13 @@ script = "tests/io/foundation_region_ncc_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationRegionNccParallel"
+title = "OpenFOAM 13 foamMultiRun notchedRoller decomposed (4 processors: rotating solid and fluid part, non-conformal couples inside the fluid and between regions stitched again after the move, kEpsilon wall functions) against a stored OpenFOAM 13 run"
+shard = "heat-b"
+script = "tests/io/foundation_region_ncc_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationEngineRegions"
 title = "OpenFOAM 13 engine foamMultiRun regions (engine user time, sliding solid with a crankConnectingRodMotion scale Function1 from another file, intersection mapped walls, non-buoyant fluid with a csv table inlet) against stored OpenFOAM 13 results"
 shard = "heat-b"

@@ -44,6 +44,7 @@
 #include "vela/mesh/geometry_kernels.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/split_ncc.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -83,6 +84,11 @@ struct ChtMultiRegionSolver::Coupling {
     std::vector<label> xOffsets, xFaces;
     std::vector<double> xAreas;
     std::vector<label> nbrFaceHost;
+    // A non-conformal couple between regions in a decomposed run: the
+    // neighbour patch's faces per processor (its gathered list), and the
+    // partner faces are found again when the stitch changes.
+    bool nonConformalGathered = false;
+    std::vector<int> nbrCounts;
     // sampleMode nearestPatchFaceAMI (gathered too): per face of this
     // patch, the overlapped faces of that list and their weights (CSR).
     bool ami = false;
@@ -1676,6 +1682,12 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     // the neighbour regions' meshes: at their current points once they are
     // built, as stored in the case before.
     setNonConformalRegionMeshReader([this, caseDir](const std::string& region) -> std::shared_ptr<const PolyMesh> {
+        // (decomposed: the region's whole mesh, at its current points)
+        if (parallel::nRanks() > 1) {
+            if (const auto ctx = parallel::regionDecomposedNcc(region))
+                return std::shared_ptr<const PolyMesh>(ctx, &ctx->global);
+            return std::make_shared<const PolyMesh>(io::readPolyMesh(io::polyMeshDir(caseDir, region)));
+        }
         for (const auto& rp : regions_) {
             if (rp->name != region) continue;
             const PolyMesh* m = nullptr;
@@ -1800,6 +1812,23 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 for (const auto& rp : regions_) {
                     if (rp->name != region) continue;
                     if (!rp->moved) return false;
+                    if (parallel::nRanks() > 1) {
+                        // (decomposed: the faces of the region's whole mesh)
+                        const auto ctx = parallel::regionDecomposedNcc(region);
+                        if (!ctx || ctx->previousPoints.size() != ctx->global.points.size()) return false;
+                        const PolyMesh& m = ctx->global;
+                        Up.resize(faces.size());
+                        for (std::size_t k = 0; k < faces.size(); ++k) {
+                            const label f = faces[k];
+                            Vec3 c, c0, a;
+                            geom::faceCentreAndArea(m.face(f), m.faceSize(f), m.points.data(), foundationGeometry(),
+                                                    c, a);
+                            geom::faceCentreAndArea(m.face(f), m.faceSize(f), ctx->previousPoints.data(),
+                                                    foundationGeometry(), c0, a);
+                            Up[k] = (c - c0) / static_cast<scalar>(dt);
+                        }
+                        return true;
+                    }
                     const PolyMesh& m = *rp->moved;
                     Up.resize(faces.size());
                     for (std::size_t k = 0; k < faces.size(); ++k) {
@@ -1853,6 +1882,14 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
                 io::refuse("multiRegionCoupled", "region " + r.name + ", patch " + p.name + ": " + p.type +
                                                      " patches in multi-region cases are not supported yet");
+        }
+        // Decomposed runs: couples with other regions are stitched on the
+        // whole meshes of the regions (parallel/split_ncc).
+        if (parallel::nRanks() > 1 && parallel::any(parallel::hasNonConformalCouples(pm))) {
+            auto ctx = parallel::makeDecomposedNcc(pm, io::polyMeshDir(r.cs->dir(), r.name),
+                                                   io::polyMeshDir(r.cs->dataDir(), r.name));
+            ctx->region = r.name;
+            parallel::registerRegionDecomposedNcc(ctx);
         }
         // Decomposed runs: processor patches become coupled faces to ghost
         // cells filled from the neighbouring processors.
@@ -2161,11 +2198,19 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             // OpenFOAM 13 couples between regions: the stitched faces of
             // both patches correspond one to one.
             const bool nonConformal = p.type == "nonConformalMappedWall";
-            if (nonConformal && (c.gathered || q.type != p.type || q.size != p.size))
+            if (nonConformal && (q.type != p.type || (!c.gathered && q.size != p.size)))
                 io::refuse("multiRegionCoupled", where + "the non-conformal couple with " + q.name + " of region " +
-                                                     s.name +
-                                                     (c.gathered ? " in a decomposed run" : ": face counts differ"));
-            for (label k = 0; k < p.size && nonConformal; ++k) map[static_cast<std::size_t>(k)] = q.start + k;
+                                                     s.name + ": face counts differ");
+            if (nonConformal && c.gathered) {
+                if (c.implicit)
+                    io::refuse("coupledTemperature",
+                               where + "useImplicit true on a non-conformal couple in a decomposed run");
+                c.nonConformalGathered = true;
+                c.nbrCounts = counts;
+                nonConformalGatheredMap(r, c, map);
+            }
+            for (label k = 0; k < p.size && nonConformal && !c.gathered; ++k)
+                map[static_cast<std::size_t>(k)] = q.start + k;
             for (label k = 0; k < p.size && !nonConformal; ++k) {
                 const Vec3 x = Cme[static_cast<std::size_t>(k)];
                 scalar best = std::numeric_limits<scalar>::max();
@@ -4389,6 +4434,19 @@ void ChtMultiRegionSolver::intersectCoupling(Region& r, Coupling& c) {
     c.xAreas = std::move(o.amounts);
 }
 
+// A non-conformal couple between regions in a decomposed run: per face of
+// this processor's patch, its partner in the neighbour patch's faces of all
+// processors (the gathered list); the faces kept for a moving mesh beyond
+// the stitched ones take the first face of that list (they have no area).
+void ChtMultiRegionSolver::nonConformalGatheredMap(const Region& r, const Coupling& c, std::vector<label>& map) const {
+    const Patch& p = r.ctx->patches()[static_cast<std::size_t>(c.patch)];
+    const std::vector<label> partners = parallel::nonConformalMappedPartners(r.name, p.name, c.nbrCounts);
+    if (static_cast<label>(partners.size()) > p.size)
+        throw std::logic_error("region " + r.name + ", patch " + p.name + ": more stitched faces than kept");
+    map.assign(static_cast<std::size_t>(p.size), 0);
+    std::copy(partners.begin(), partners.end(), map.begin());
+}
+
 void ChtMultiRegionSolver::moveRegions(bool finalIter) {
     for (std::size_t i = 0; i < regions_.size(); ++i) {
         Region& r = *regions_[i];
@@ -4396,6 +4454,8 @@ void ChtMultiRegionSolver::moveRegions(bool finalIter) {
         r.stepStart = r.moved->points;
         std::vector<Vec3> p = r.motion->points(time_->value());
         r.moved->points.swap(p);
+        if (parallel::nRanks() > 1)
+            if (const auto ctx = parallel::regionDecomposedNcc(r.name)) parallel::updateDecomposedNccPoints(*ctx, *r.moved);
     }
     label movingFluids = 0;
     for (auto& rp : regions_)
@@ -4409,14 +4469,24 @@ void ChtMultiRegionSolver::moveRegions(bool finalIter) {
         // (a static solid: the mesh it read at the start, not read again)
         const PolyMesh& m = r.moved ? *r.moved : r.cs->polyMesh();
         const NonConformalStitchLayout before = nonConformalStitchLayout(*r.mesh);
-        r.mesh->movePoints(m, r.moved ? r.stepStart : m.points, true);
+        if (parallel::active()) {
+            // (decomposed: the processor ghosts as built at the start)
+            const MeshGeometry g = computeGeometry(m);
+            Couplings cp = buildCouplings(m, g, std::vector<char>(m.patches.size(), 0));
+            parallel::addProcessorCouplings(cp, m, g, parallel::processorPatches(m, r.cs->meshExtras()));
+            r.mesh->movePoints(m, r.moved ? r.stepStart : m.points, true, &cp);
+        } else {
+            r.mesh->movePoints(m, r.moved ? r.stepStart : m.points, true);
+        }
         remapNonConformalMappedPatchFields(*r.ctx, before, nonConformalStitchLayout(*r.mesh));
         r.ctx->meshMoved();
     }
     // OpenFOAM 13 recomputes the mapping of moved mapped patches.
     for (auto& rp : regions_)
-        for (Coupling& c : rp->couplings)
+        for (Coupling& c : rp->couplings) {
             if (c.intersection) intersectCoupling(*rp, c);
+            if (c.nonConformalGathered) nonConformalGatheredMap(*rp, c, c.nbrFaceHost);
+        }
 }
 
 void ChtMultiRegionSolver::solveFluid(Region& r, bool firstOuter, bool finalIter) {

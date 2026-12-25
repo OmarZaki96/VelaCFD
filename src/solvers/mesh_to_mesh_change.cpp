@@ -441,6 +441,10 @@ bool IncompressibleSolver::changeMeshToMesh() {
         nccDecomposed_ = parallel::makeDecomposedNcc(
             unstitched, case_.dir() + "/constant/meshes/" + meshTimeName + regionDir + "/polyMesh", dir);
         parallel::setActiveDecomposedNcc(nccDecomposed_);
+        if (!case_.region().empty()) {
+            nccDecomposed_->region = case_.region();
+            parallel::registerRegionDecomposedNcc(nccDecomposed_);
+        }
     }
     // Read as the start mesh is: non-conformal couples stitched again at
     // every move where the solver does that.

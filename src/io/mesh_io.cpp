@@ -326,6 +326,18 @@ bool nonConformalMeshMoves(const std::string& dir) {
     if (caseDir.filename().string().rfind("processor", 0) == 0)
         dicts.push_back(caseDir.parent_path() / "constant" / "dynamicMeshDict");
     if (caseDir.filename() == "meshes") dicts.insert(dicts.begin(), caseDir.parent_path() / "dynamicMeshDict");
+    // A processor mesh of a region (processorN/constant/<region>/polyMesh):
+    // the case's constant/<region>/dynamicMeshDict.
+    {
+        fs::path rel, up = pm.parent_path();
+        while (!up.empty() && up != up.parent_path() && up.filename().string().rfind("processor", 0) != 0) {
+            rel = up.filename() / rel;
+            up = up.parent_path();
+        }
+        if (!up.empty() && up.filename().string().rfind("processor", 0) == 0 && rel.begin() != rel.end() &&
+            rel.begin()->string() == "constant")
+            dicts.push_back(up.parent_path() / rel / "dynamicMeshDict");
+    }
     for (const fs::path& f : dicts) {
         if (!fs::exists(f, ec)) continue;
         ParseOptions po;

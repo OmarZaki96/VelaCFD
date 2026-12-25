@@ -683,22 +683,14 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         const Couplings cp = decomposedCouplings_(*movedMesh_, &amiHalo, &haloOffset);
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep, &cp);
         stitchMeshPhi = nonConformalStitchLayout(*mesh_);
-        if (!stitchMeshPhi.empty()) remapStitchedFaceFields(stitchBefore, stitchMeshPhi, dt);
+        if (!stitchMeshPhi.empty()) remapStitchedFields(stitchBefore, stitchMeshPhi, dt);
         ctx_->meshMoved(amiHalo);
     } else {
         mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
         // The stitch before its error faces are resized: the new mesh flux
         // is shared out on it.
         stitchMeshPhi = nonConformalStitchLayout(*mesh_);
-        if (!stitchMeshPhi.empty()) {
-            remapStitchedFaceFields(stitchBefore, stitchMeshPhi, dt);
-            // (and the eddy viscosity, which the registry does not hold)
-            std::vector<fv::volScalarField*> more;
-            if (turbulence_)
-                if (const fv::volScalarField* nut = turbulence_->findField("nut"))
-                    if (!ctx_->registry().scalarField("nut")) more.push_back(const_cast<fv::volScalarField*>(nut));
-            remapNonConformalMappedPatchFields(*ctx_, stitchBefore, stitchMeshPhi, more);
-        }
+        if (!stitchMeshPhi.empty()) remapStitchedFields(stitchBefore, stitchMeshPhi, dt);
         ctx_->meshMoved();
     }
     if (ctx_->nGhosts() > 0) U_->refreshOldTimeGhosts();
@@ -1084,6 +1076,17 @@ std::unique_ptr<NonConformalMeshPhiCorrection> IncompressibleSolver::meshPhiCorr
 // the new mesh flux (the swept volumes, shared out again once moveMesh
 // computes it), which sizes the error faces; then, on the final stitch, the
 // face velocity and the fluxes at every level.
+void IncompressibleSolver::remapStitchedFields(const NonConformalStitchLayout& before,
+                                               const NonConformalStitchLayout& after, double dt) {
+    remapStitchedFaceFields(before, after, dt);
+    // (and the eddy viscosity, which the registry does not hold)
+    std::vector<fv::volScalarField*> more;
+    if (turbulence_)
+        if (const fv::volScalarField* nut = turbulence_->findField("nut"))
+            if (!ctx_->registry().scalarField("nut")) more.push_back(const_cast<fv::volScalarField*>(nut));
+    remapNonConformalMappedPatchFields(*ctx_, before, after, more);
+}
+
 void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayout& before,
                                                    const NonConformalStitchLayout& after, double deltaT) {
     if (setup_.pressureName != "p" || !setup_.stitchMovingCouples)

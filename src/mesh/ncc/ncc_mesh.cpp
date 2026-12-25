@@ -50,11 +50,11 @@ void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
     g.stitch.reset();
     // A processor mesh of a decomposed run: its part of the whole mesh's
     // stitch.
-    if (const auto ctx = parallel::activeDecomposedNcc();
-        ctx && &mesh != &ctx->global && parallel::hasNonConformalCouples(mesh)) {
-        parallel::stitchDecomposed(*ctx, mesh, g);
-        return;
-    }
+    if (parallel::hasNonConformalCouples(mesh) && !parallel::isDecomposedNccGlobal(mesh))
+        if (const auto ctx = parallel::decomposedNccFor(mesh)) {
+            parallel::stitchDecomposed(*ctx, mesh, g);
+            return;
+        }
     bool any = false, mapped = false;
     for (const Patch& p : mesh.patches) {
         if (p.type == "nonConformalCyclic") any = true;

@@ -564,6 +564,9 @@ public:
     // (null when off) and the corrected new mesh flux of the last move.
     std::unique_ptr<NonConformalMeshPhiCorrection> meshPhiCorrection(double deltaT);
     Array<scalar> correctedMeshPhi_;
+    // remapStitchedFaceFields, then the patch values of the couples
+    // between regions (the eddy viscosity too).
+    void remapStitchedFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after, double dt);
     void remapStitchedFaceFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
                                  double deltaT);
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian

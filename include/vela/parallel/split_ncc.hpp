@@ -42,11 +42,40 @@ struct DecomposedNcc {
     // globalGeometry.stitch).
     MeshGeometry globalGeometry;
     bool geometryValid = false;
+    // A foamMultiRun region's context: its name, and the whole mesh's
+    // points before its last move (the wall velocity of moving couples
+    // between regions).
+    std::string region;
+    std::vector<Vec3> previousPoints;
+    // Whether the mesh has couples to other regions (nonConformalMappedWall):
+    // its stitch then depends on the other regions' points and is made
+    // again at every computeGeometry.
+    bool mapped = false;
 };
 
-// Whether a processor mesh has non-conformal couples (nonConformalCyclic or
-// nonConformalProcessorCyclic patches).
+// Whether a processor mesh has non-conformal couples (nonConformalCyclic,
+// nonConformalProcessorCyclic or nonConformalMappedWall patches).
 bool hasNonConformalCouples(const PolyMesh& mesh);
+
+// foamMultiRun regions: each region's context, by region name (the
+// neighbour regions' whole meshes for the stitch of couples between
+// regions).
+void registerRegionDecomposedNcc(std::shared_ptr<DecomposedNcc> ctx);
+std::shared_ptr<DecomposedNcc> regionDecomposedNcc(const std::string& region);
+
+// The context of processor mesh `mesh` (the active one or a region's, as
+// their addressing fits it; nullptr: none), and whether `mesh` is a
+// context's whole mesh.
+std::shared_ptr<DecomposedNcc> decomposedNccFor(const PolyMesh& mesh);
+bool isDecomposedNccGlobal(const PolyMesh& mesh);
+
+// The neighbour-region faces of a couple between regions as the
+// neighbour's processors hold them: per stitched face of `region`'s
+// nonConformalMappedWall patch `patch` on this processor (in its order),
+// the index of its partner face in the neighbour patch's faces of all
+// processors in rank order, with `nbrCounts` faces per processor.
+std::vector<label> nonConformalMappedPartners(const std::string& region, const std::string& patch,
+                                              const std::vector<int>& nbrCounts);
 
 // The whole-mesh context of this processor's mesh `local`: the
 // undecomposed mesh in globalPolyMeshDir, the addressing in

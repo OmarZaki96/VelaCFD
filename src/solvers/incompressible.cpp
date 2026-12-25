@@ -527,10 +527,15 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             // (after a meshToMesh swap: the meshes the processors' new
             // meshes were cut from)
             const auto [gdir, ldir] = meshToMeshMeshDirs();
+            const std::string region = case_.region().empty() ? "" : "/" + case_.region();
             nccDecomposed_ = parallel::makeDecomposedNcc(
-                *polyMesh_, gdir.empty() ? case_.dir() + "/constant/polyMesh" : gdir,
-                ldir.empty() ? case_.dataDir() + "/constant/polyMesh" : ldir);
+                *polyMesh_, gdir.empty() ? case_.dir() + "/constant" + region + "/polyMesh" : gdir,
+                ldir.empty() ? case_.dataDir() + "/constant" + region + "/polyMesh" : ldir);
             parallel::setActiveDecomposedNcc(nccDecomposed_);
+            if (!case_.region().empty()) {
+                nccDecomposed_->region = case_.region();
+                parallel::registerRegionDecomposedNcc(nccDecomposed_);
+            }
         }
     }
     // A static mesh whose start time holds its own points (written by a

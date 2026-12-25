@@ -120,7 +120,9 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology, bool deviceAssemble)
             nM += slots;
             continue;
         }
-        if (nM > 0 && p.size > 0)
+        // (a processor mesh's processor patches keep their poly faces, before
+        // the appended ones)
+        if (nM > 0 && p.size > 0 && p.type != "processor" && p.type != "processorCyclic")
             throw std::runtime_error("patch " + p.name +
                                      ": patches with faces after the nonConformalMappedWall patches are not supported");
         if (p.type != "nonConformalError" || !p.coupling.stitchMoving) continue;
@@ -781,7 +783,9 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
         const label nGhosts = couplings_.nGhosts;
         if (couplings) {
             if (couplings->nGhosts != nGhosts) {
-                throw std::invalid_argument("FvMesh::movePoints: the moved couplings change the ghosts");
+                throw std::invalid_argument("FvMesh::movePoints: the moved couplings change the ghosts (" +
+                                            std::to_string(nGhosts) + " -> " + std::to_string(couplings->nGhosts) + ", " + std::to_string(nCells_) + " cells" +
+                                            ")");
             }
             couplings_ = *couplings;
         } else {
