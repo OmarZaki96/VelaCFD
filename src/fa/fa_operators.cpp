@@ -316,6 +316,61 @@ void addNormalConvection(FaMatrix<P3>& a, const EdgeField<double>& phi, AreaFiel
     }
 }
 
+FaMatrix<P3> famLaplacianLimited(const EdgeField<double>& gamma, AreaField<P3>& psi, double coeff) {
+    FaMatrix<P3> a(psi);
+    const FaMesh& m = *psi.mesh;
+    std::vector<double> gms(gamma.size());
+    for (std::size_t e = 0; e < gms.size(); ++e) gms[e] = gamma[e] * m.magLe[e];
+    for (std::size_t e = 0; e < a.upper.size(); ++e) {
+        a.upper[e] = m.deltaCoeffs[e] * gms[e];
+        a.lower[e] = a.upper[e];
+    }
+    a.negSumDiag();
+    const std::size_t ni = static_cast<std::size_t>(m.nInternalEdges());
+    for (std::size_t p = 0; p < psi.bf.size(); ++p) {
+        if (psi.bf[p].kind == BcKind::Empty) continue;
+        const std::vector<P3> gic = psi.gradientInternalCoeffs(p);
+        const std::vector<P3> gbc = psi.gradientBoundaryCoeffs(p);
+        for (std::size_t i = 0; i < gic.size(); ++i) {
+            const std::size_t e = psi.edgeOf(p, i);
+            a.internalCoeffs[e - ni] = gms[e] * gic[i];
+            a.boundaryCoeffs[e - ni] = -gms[e] * gbc[i];
+        }
+    }
+    if (coeff <= 0 || m.orthogonal()) return a;
+    // correctedLnGrad<vector>::correction: per component, corrVecs & the
+    // interpolated Gauss gradient of the component field (calculated
+    // patches holding the component of the patch values).
+    EdgeField<P3> corr(static_cast<std::size_t>(m.nEdges()), P3{0, 0, 0});
+    for (std::size_t c = 0; c < 3; ++c) {
+        AreaField<double> f(m, psi.name + "_" + std::to_string(c), psi.dims, 0.0);
+        for (std::size_t i = 0; i < f.internal.size(); ++i) f.internal[i] = psi.internal[i][c];
+        for (std::size_t p = 0; p < f.bf.size(); ++p)
+            for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) f.bf[p].value[i] = psi.bf[p].value[i][c];
+        const EdgeField<double> cc = lnGradCorrection(f);
+        for (std::size_t e = 0; e < corr.size(); ++e) corr[e][c] = cc[e];
+    }
+    if (coeff < 1) {
+        for (std::size_t e = 0; e < ni; ++e) {
+            const P3 g = m.deltaCoeffs[e] * (psi.internal[static_cast<std::size_t>(m.neighbour[e])] -
+                                             psi.internal[static_cast<std::size_t>(m.owner[e])]);
+            const double lim = std::min(coeff * mag(g) / ((1 - coeff) * mag(corr[e]) + kSmall), 1.0);
+            corr[e] = lim * corr[e];
+        }
+        for (std::size_t p = 0; p < psi.bf.size(); ++p)
+            for (std::size_t i = 0; i < psi.bf[p].value.size(); ++i) {
+                const std::size_t e = psi.edgeOf(p, i);
+                const double lim = std::min(coeff * mag(psi.snGrad(p, i)) / ((1 - coeff) * mag(corr[e]) + kSmall), 1.0);
+                corr[e] = lim * corr[e];
+            }
+    }
+    EdgeField<P3> fc(corr.size());
+    for (std::size_t e = 0; e < fc.size(); ++e) fc[e] = gms[e] * corr[e];
+    const std::vector<P3> d = divEdge(m, fc);
+    for (std::size_t i = 0; i < a.source.size(); ++i) a.source[i] = a.source[i] - m.S[i] * d[i];
+    return a;
+}
+
 FaMatrix<double> famLaplacian(const EdgeField<double>& gamma, AreaField<double>& psi, bool corrected) {
     FaMatrix<double> a(psi);
     const FaMesh& m = *psi.mesh;
@@ -453,7 +508,7 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
         sumAIface = Array<scalar>(sh);
         A.setSumAInterfaces(sumAIface.data());
     }
-    auto solver = linalg::makeSolver(controls);
+    auto solver = controls.sequential && !halo ? linalg::makeSequentialSolver(controls) : linalg::makeSolver(controls);
     linalg::SolverPerformance perf = solver->solve(A, xs.span(), bs.cspan());
     perf.fieldName = name;
     const std::vector<scalar> xh = xs.toHost();

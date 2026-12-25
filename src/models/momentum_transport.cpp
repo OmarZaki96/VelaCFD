@@ -4,6 +4,7 @@
 
 #include <stdexcept>
 
+#include "vela/core/case_local.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -37,10 +38,8 @@ VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
 
 // RAS nutMaxCoeff of the model being made (makeMomentumTransport sets it
 // before construction, so the constructors' bounds see it).
-scalar& pendingNutMaxCoeff() {
-    static scalar v = 1e5;
-    return v;
-}
+CaseLocal<scalar> pendingNutMaxCoeffValue(1e5);  // per case (vela ensemble)
+scalar& pendingNutMaxCoeff() { return pendingNutMaxCoeffValue.get(); }
 
 }  // namespace
 
@@ -169,6 +168,8 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
                        props.file + ": laminar model Maxwell is implemented for incompressible flow only");
         return std::make_unique<LaminarMaxwell>(mc, props.coeffs);
     }
+    if (props.simulationType == "laminar" && props.model == "generalizedNewtonian")
+        return std::make_unique<LaminarGeneralizedNewtonian>(mc, props.coeffs);
     if (props.simulationType == "laminar" && props.model == "generalisedNewtonian" && io::foundationDialect()) {
         if (mc.services.rho())
             io::refuse("laminarModel",
@@ -316,6 +317,9 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     }
     if (props.simulationType == "RAS" && props.model == "realizableKE") {
         return std::make_unique<RealizableKE>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kL" && io::v2412Dialect()) {
+        return std::make_unique<KL>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "SpalartAllmaras") {
         return std::make_unique<SpalartAllmaras>(mc, props.coeffs);

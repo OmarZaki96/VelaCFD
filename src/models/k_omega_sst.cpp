@@ -92,6 +92,9 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     b1_ = coeff(coeffs, "b1", b1_);
     c1_ = coeff(coeffs, "c1", c1_);
     F3_ = coeffs.getOrDefault<bool>("F3", false);
+    // v2412's atmospheric fvOptions read C1 and C2 from these coefficients.
+    atmC1_ = coeffs.findEntry("C1");
+    atmC2_ = coeffs.findEntry("C2");
     if (coeffs.getOrDefault<bool>("decayControl", false)) {
         kInf_ = coeff(coeffs, "kInf", 0);
         omegaInf_ = coeff(coeffs, "omegaInf", 0);
@@ -106,7 +109,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& ot = omegaData_.patches[i].type;
         const std::string& kt = kData_.patches[i].type;
-        if (ot == "omegaWallFunction") {
+        if (ot == "omegaWallFunction" || (ot == "atmOmegaWallFunction" && io::v2412Dialect())) {
             omegaWall[i] = true;
             omegaWallPatches_.push_back(static_cast<label>(i));
             const io::Dictionary& d = omegaData_.patches[i].dict;
@@ -130,10 +133,12 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
                                      ", which is not of type wall");
         }
     }
+    readEpsilonWallCoeffs(omegaData_, omegaWallPatches_, model, "omegaWallFunction");
     wallBeta1_.assign(beta1);
     wallBlended_.assign(blended);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
     wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall, fixedInternalValuePatches(omegaData_), foundation_);
+    setWallRoughness(wall_, omegaData_, mc.U.context(), omegaWallPatches_);
     if (foundation_) setFoundationWallFractions(wall_, polyMesh_, mc.U.context().mesh());
     if (wallDistance) {
         const WallDistance wd = caseWallDistance(mc, model);
@@ -363,9 +368,9 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
         return;
     }
     const FvMeshView m = k_.context().mesh().view();
-    const scalar nu0 = nu_, kappa = wf_.kappa, ypl = wf_.yPlusLam();
+    const scalar nu0 = nu_, kappa = epsWf().kappa, ypl = epsWf().yPlusLam();
     const scalar* vf = nuFaces();
-    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar Cmu25 = std::pow(epsWf().Cmu, scalar(0.25));
     const scalar* y = wall_.y.data();
     const scalar* bt = wallBeta1_.data();
     const scalar* bl = wallBlended_.data();
@@ -379,6 +384,7 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     scalar* wi = omega_.internal().data();
     scalar* g = G.data();
     const scalar* fw = wall_.faceWeight.empty() ? nullptr : wall_.faceWeight.data();
+    const scalar* z0 = wall_.z0.empty() ? nullptr : wall_.z0.data();
     parallel_for(
         wall_.nWallCells, VELA_LAMBDA(label i) {
             const label c = cells[i];
@@ -389,6 +395,15 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
                 const label b = faces[j];
                 const label f = m.nInternalFaces + b;
                 const scalar nu = vf ? vf[b] : nu0;
+                if (z0 && z0[b] > 0) {
+                    // v2412 atmOmegaWallFunction: the log law at y + z0,
+                    // no viscous branch.
+                    const scalar yz = y[b] + z0[b];
+                    const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+                    om += w * sk / (Cmu25 * kappa * yz);
+                    gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * sk / (kappa * yz);
+                    continue;
+                }
                 const scalar yPlus = Cmu25 * y[b] * sk / nu;
                 const scalar omegaVis = 6 * nu / (bt[b] * sqrS(y[b]));
                 const scalar omegaLog = sk / (Cmu25 * kappa * y[b]);
@@ -697,6 +712,32 @@ void KOmegaSST::correct(bool finalIter) {
                 spp[c] = beta * w;
                 susv2[c] = (f1[c] - scalar(1)) * cd[c] / w;
             });
+        // v2412 atmospheric fvOptions read kOmegaSST:GbyNu (limited), gamma
+        // and beta.
+        if (type() == "kOmegaSST" && !foundation_) {
+            if (auto t = std::dynamic_pointer_cast<fv::TurbulenceSourceTerms>(
+                    ctx.registry().object(fv::TurbulenceSourceTerms::registryName))) {
+                t->model = "kOmegaSST";
+                t->epsilon = false;
+                t->Cmu = betaStar_;
+                if (atmC1_) atmC1_->markUsed();
+                if (atmC2_) atmC2_->markUsed();
+                t->GbyNu.resize(nc);
+                t->gamma.resize(nc);
+                t->beta.resize(nc);
+                scalar* tg = t->GbyNu.data();
+                scalar* tga = t->gamma.data();
+                scalar* tb = t->beta.data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar w = wi[c];
+                        tga[c] = f1[c] * (g1 - g2) + g2;
+                        tb[c] = f1[c] * (be1 - be2) + be2;
+                        tg[c] = limit ? minS(g0[c], (c1 / a1) * bs * w * maxS(a1 * w, b1 * f23[c] * std::sqrt(s2[c])))
+                                      : g0[c];
+                    });
+            }
+        }
         // Compressible: alpha*rho*(...) sources.
         rhoScale(su);
         rhoScale(susp);
@@ -878,8 +919,16 @@ void KOmega::correct(bool finalIter) {
 }
 
 std::vector<io::FieldData> KOmegaSST::writeData() const {
-    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(k_, kData_),
-            solvers::toFieldData(omega_, omegaData_)};
+    io::FieldData omega = solvers::toFieldData(omega_, omegaData_);
+    // v2412 omegaWallFunction writes its blender (default binomial, n 2,
+    // which is v1912's sqrt(omegaVis^2 + omegaLog^2)) before the value.
+    if (io::v2412Dialect())
+        for (io::PatchFieldData& pd : omega.patches)
+            if (pd.type == "omegaWallFunction" && !pd.dict.findEntry("blending", false, false)) {
+                pd.dict.setText("blending", "binomial");
+                if (!pd.dict.findEntry("n", false, false)) pd.dict.setText("n", "2");
+            }
+    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(k_, kData_), std::move(omega)};
 }
 
 KOmegaSSTSato::KOmegaSSTSato(const ModelContext& mc, const io::Dictionary& coeffs)

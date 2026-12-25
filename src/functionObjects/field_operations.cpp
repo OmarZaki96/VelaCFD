@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -20,6 +21,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
@@ -235,6 +237,8 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
         "Lambda2",    "writeCellCentres", "writeCellVolumes", "flowType", "lambVector", "MachNo", "derivedFields",
         "cylindrical"};
     type_ = names[static_cast<int>(kind)];
+    // v2412 renamed lambVector LambVector (the type names the result).
+    if (kind == Kind::lambVector && dict.getOrDefault<std::string>("type", type_) == "LambVector") type_ = "LambVector";
     switch (kind) {
         case Kind::mag:
         case Kind::magSqr:
@@ -1059,10 +1063,9 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
         host.log() << "\n\n";
     }
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
-    if (dict.getOrDefault<bool>("writeFields", false)) {
-        io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/writeFields",
-                              "volFieldValue: writeFields is not implemented");
-    }
+    writeFields_ = dict.getOrDefault<bool>("writeFields", false);
+    if (writeFields_ && parallel::nRanks() > 1)
+        io::refuse("functionObjects", dict.path() + ": volFieldValue writeFields in a decomposed run");
     const auto V = host.context().mesh().hostGeometry().cellVolumes;
     nCells_ = parallel::sum(static_cast<long long>(cells_.size()));
     double v = 0;
@@ -1086,7 +1089,50 @@ void VolFieldValue::setCells() {
 
 void VolFieldValue::attachMesh() { setCells(); }
 
+// writeFields: the region's (scaled, weighted) cell values of each field
+// as an IOField <field>_<regionType>[-<zone>] in the time directory.
+void VolFieldValue::writeRegionFields() const {
+    io::WriteOptions opts = host_.caseRef().control().writeOptions();
+    const std::string tn = host_.timeName();
+    const std::string dir = host_.caseRef().dataDir() + "/" + tn;
+    std::filesystem::create_directories(dir);
+    const bool all = region_ == "all region0";
+    const std::string suffix = all ? "_all" : "_cellZone-" + region_.substr(region_.find(' ') + 1);
+    std::vector<double> w;
+    if (!weightField_.empty())
+        if (const fv::volScalarField* wf = scalarField(weightField_))
+            for (scalar x : wf->internalToHost()) w.push_back(static_cast<double>(x));
+    for (const auto& f : fields_) {
+        std::vector<double> v;
+        int nc = 0;
+        if (const fv::volScalarField* sf = scalarField(f)) {
+            nc = 1;
+            const std::vector<scalar> x = sf->internalToHost();
+            for (label i : cells_) {
+                const double wi = w.empty() ? 1.0 : w[static_cast<std::size_t>(i)];
+                v.push_back(scaleFactor_ * (wi * static_cast<double>(x[static_cast<std::size_t>(i)])));
+            }
+        } else if (const fv::volVectorField* vf = vectorField(f)) {
+            nc = 3;
+            const std::vector<Vec3> x = vf->internalToHost();
+            for (label i : cells_) {
+                const double wi = w.empty() ? 1.0 : w[static_cast<std::size_t>(i)];
+                const Vec3& a = x[static_cast<std::size_t>(i)];
+                v.insert(v.end(), {scaleFactor_ * (wi * a.x), scaleFactor_ * (wi * a.y), scaleFactor_ * (wi * a.z)});
+            }
+        } else {
+            continue;
+        }
+        std::string out = io::fileHeader(nc == 1 ? "scalarField" : "vectorField", tn, f + suffix, opts);
+        out += "\n";
+        io::appendScalarList(out, v.data(), v.size() / static_cast<std::size_t>(nc), nc, opts);
+        out += io::fileFooter();
+        io::writeFileContents(dir + "/" + f + suffix, out, opts.compress);
+    }
+}
+
 void VolFieldValue::write() {
+    if (writeFields_) writeRegionFields();
     if (operation_ == "none") return;
     // The Foundation's writeFile makes the file at the first write, in that
     // time's directory; a write that finds none of the fields (say, at the
@@ -1173,7 +1219,7 @@ void VolFieldValue::write() {
                 double s2 = 0;
                 for (label i : cells_) s2 += V[static_cast<std::size_t>(i)] * (at(i) - r) * (at(i) - r);
                 s2 = parallel::sum(static_cast<scalar>(s2));
-                r = std::sqrt(s2 / den) / r;
+                r = std::sqrt(s2 / den) / (r + 1e-150);  // OpenFOAM: / (mean + ROOTVSMALL)
             }
             o.v[c] = r * scaleFactor_;
         }

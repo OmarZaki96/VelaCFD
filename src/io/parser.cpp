@@ -16,6 +16,7 @@
 #include <regex>
 #include <sstream>
 
+#include "vela/core/case_local.hpp"
 #include "vela/io/calc_expression.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
@@ -975,10 +976,8 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
 // the text is not a unit expression (a dimension set "[0 2 -1 0 0]" is
 // accepted with factor 1, as it only states the dimensions).
 // The user-time unit (setUserTimeUnit): name and seconds.
-std::pair<std::string, double>& userTimeUnit() {
-    static std::pair<std::string, double> u;
-    return u;
-}
+CaseLocal<std::pair<std::string, double>> userTimeUnitValue;  // per case (vela ensemble)
+std::pair<std::string, double>& userTimeUnit() { return userTimeUnitValue.get(); }
 
 class UnitParser {
 public:

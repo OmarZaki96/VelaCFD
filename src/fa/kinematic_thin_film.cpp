@@ -160,7 +160,7 @@ struct KinematicThinFilm::Impl {
 
 namespace {
 std::vector<const KinematicThinFilm*>& filmRegistry() {
-    static std::vector<const KinematicThinFilm*> films;
+    static thread_local std::vector<const KinematicThinFilm*> films;
     return films;
 }
 }  // namespace
@@ -215,7 +215,7 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
     }
     {
         const std::string gFile = dataDir + "/constant/g";
-        static io::Dictionary gd;
+        static thread_local io::Dictionary gd;
         gd = io::readDictionary(gFile, po);
         s.g = gd.get<P3>("value");
     }

@@ -56,6 +56,18 @@ class LaplacianMotion;
 
 namespace vela::functionObjects {
 
+// Thrown by a function object's constructor where OpenFOAM's constructor
+// raises a FatalError: OpenFOAM's functionObjectList catches it, prints a
+// warning and runs the case without that object, and so does VelaCFD.
+// Objects the constructor stored in the registry before it failed stay there
+// (OpenFOAM's regIOobject::store): `keep` holds them for the run.
+class NotUsed : public std::runtime_error {
+public:
+    explicit NotUsed(const std::string& what, std::shared_ptr<void> keep = nullptr)
+        : std::runtime_error(what), keep(std::move(keep)) {}
+    std::shared_ptr<void> keep;
+};
+
 // Everything a function object reads from the solver that runs it.
 class FunctionObject;
 
@@ -498,6 +510,11 @@ protected:
     // field gives a notice, a pattern that matches none does not.
     void selectVolFields(const std::vector<std::string>& selection, std::vector<std::string>& scalars,
                          std::vector<std::string>& vectors, const std::string& who) const;
+    // The name of a field this object makes: "<object>:<n>" (v1912; v2412
+    // with useNamePrefix true), else n (v2412's default).
+    std::string scopedName(const std::string& n) const;
+    // A field by name; "<name>_0" is the old-time level of a field that has
+    // one (as OpenFOAM's registered old-time fields).
     const fv::volScalarField* scalarField(const std::string& name) const;
     const fv::volVectorField* vectorField(const std::string& name) const;
 
@@ -507,6 +524,22 @@ protected:
     bool log_ = true;
     // writeToFile (OpenFOAM writeFile): false keeps the tables unwritten.
     bool toFile_ = true;
+
+private:
+    template <class T>
+    struct OldTimeCopy {
+        std::unique_ptr<fv::VolField<T>> field;
+        long long timeIndex = -1;
+    };
+    // The "<name>_0" copies scalarField/vectorField made, refreshed when the
+    // field's time step changes.
+    mutable std::map<std::string, OldTimeCopy<scalar>> oldScalars_;
+    mutable std::map<std::string, OldTimeCopy<Vec3>> oldVectors_;
+    template <class T>
+    const fv::VolField<T>* oldTimeOf(const fv::VolField<T>* base, const std::string& name,
+                                     std::map<std::string, OldTimeCopy<T>>& cache) const;
+
+protected:
     bool nested_ = false;
     std::vector<std::pair<std::string, std::vector<double>>> results_;
     std::map<std::string, std::vector<double>> namedResults_;
@@ -547,6 +580,8 @@ private:
     struct Item;
     Host& host_;
     std::vector<std::unique_ptr<Item>> items_;
+    // Registry objects left by function objects that were not used.
+    std::vector<std::shared_ptr<void>> leftovers_;
 };
 
 // The fluid force and moment on a set of patches, integrated as the forces

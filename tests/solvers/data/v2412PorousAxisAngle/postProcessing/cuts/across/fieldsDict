@@ -1,0 +1,19 @@
+// State file for writer output
+
+times           1 ( 5 );
+
+geometry        1 ( 0 );
+
+fields
+{
+    p
+    {
+        type            "scalar";
+    }
+    U
+    {
+        type            "vector";
+    }
+}
+
+// End

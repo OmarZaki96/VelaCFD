@@ -68,6 +68,11 @@ enum class Interp {
     // f the registered face field <field>BlendingFactor (written by the
     // stabilityBlendingFactor function object).
     localBlended,
+    // CoBlended Co1 <scheme1> Co2 <scheme2>: as localBlended with
+    // f = 1 - clamp((Co - Co1)/(Co2 - Co1), 0, 1) per face, Co =
+    // deltaT deltaCoeffs |phi|/|Sf| (phi divided by the linearly
+    // interpolated rho when it is a mass flux).
+    CoBlended,
 };
 
 struct DesHybridScheme;
@@ -86,7 +91,7 @@ struct InterpScheme {
     bool skewCorrected = false;
     std::string gradName;  // linearUpwind/LUST gradient name, e.g. grad(U)
     std::shared_ptr<const DesHybridScheme> des;  // DEShybrid: its schemes and coefficients
-    std::shared_ptr<const LocalBlendedScheme> local;  // localBlended: its two schemes
+    std::shared_ptr<const LocalBlendedScheme> local;  // localBlended/CoBlended: its two schemes
     bool isTVD() const {
         return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
                kind == Interp::Minmod || kind == Interp::vanAlbada || kind == Interp::vanAlbadaClipped ||
@@ -113,7 +118,8 @@ struct LocalBlendedScheme {
 
 inline bool InterpScheme::needsGrad() const {
     if (kind == Interp::DEShybrid) return des && (des->scheme1.needsGrad() || des->scheme2.needsGrad());
-    if (kind == Interp::localBlended) return local && (local->scheme1.needsGrad() || local->scheme2.needsGrad());
+    if (kind == Interp::localBlended || kind == Interp::CoBlended)
+        return local && (local->scheme1.needsGrad() || local->scheme2.needsGrad());
     return kind == Interp::linearUpwind || kind == Interp::LUST || isTVD();
 }
 
