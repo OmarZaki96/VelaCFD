@@ -1243,7 +1243,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationDsmc"
-title = "OpenFOAM 13 legacy dsmcFoam and dsmcInitialise (3-D, 2-D and periodic cases) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 legacy dsmcFoam and dsmcInitialise (3-D, 2-D, periodic and decomposed cases) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/lagrangian/foundation_dsmc_validation.sh"
 estimate = 1

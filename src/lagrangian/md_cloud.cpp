@@ -836,18 +836,6 @@ void MdCloud::readMolecules(const std::string& timeDir) {
             throw std::runtime_error(dir + "/id: molecule id " + std::to_string(m.id) + " out of range");
     }
     nextOrigId_ = readParticleCount(case_.dir(), timeDir, "moleculeCloud");
-    if (parallel::active()) {
-        // Each processor's count under its own name.
-        nextOrigId_ = 0;
-        const std::string up = timeDir + "/uniform/lagrangian/moleculeCloud/cloudProperties";
-        if (io::fileExists(up)) {
-            io::ParseOptions po;
-            po.caseDir = case_.dir();
-            const io::Dictionary d = io::readDictionary(up, po);
-            if (const io::Dictionary* pd = d.findDict("processor" + std::to_string(parallel::myRank())))
-                nextOrigId_ = pd->getOrDefault<label>("particleCount", 0);
-        }
-    }
 }
 
 void MdCloud::write(const std::string& timeDir, int prec) const {
@@ -909,19 +897,7 @@ void MdCloud::write(const std::string& timeDir, int prec) const {
     writeCloudList(out + "/orientation1", "vectorField", loc, "orientation1", o1);
     writeCloudList(out + "/orientation2", "vectorField", loc, "orientation2", o2);
     writeCloudList(out + "/orientation3", "vectorField", loc, "orientation3", o3);
-    if (!parallel::active()) {
-        writeCloudProperties(timeDir, "moleculeCloud", nextOrigId_);
-        return;
-    }
-    // Decomposed: every processor's count, in each processor's file.
-    const std::vector<long long> counts = parallel::allGather(static_cast<long long>(nextOrigId_));
-    const std::string udir = timeDir + "/uniform/lagrangian/moleculeCloud";
-    std::filesystem::create_directories(udir);
-    std::ofstream os(udir + "/cloudProperties");
-    writeFoamHeader(os, "dictionary", time + "/uniform/lagrangian/moleculeCloud", "cloudProperties");
-    for (std::size_t q = 0; q < counts.size(); ++q)
-        os << (q ? "\n" : "") << "processor" << q << "\n{\n    particleCount   " << counts[q] << ";\n}\n";
-    os << "\n\n// ************************************************************************* //\n";
+    writeCloudProperties(timeDir, "moleculeCloud", nextOrigId_);
 }
 
 // ---------------------------------------------------------- interactions
