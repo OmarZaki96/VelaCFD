@@ -473,7 +473,12 @@ bool LduAddressing::numberingScattered() const {
             byNumber += hLower_[f] / run != hUpper_[f] / run;
             byOrder += rank[hLower_[f]] / run != rank[hUpper_[f]] / run;
         }
-        scattered_ = 2 * byNumber > nFaces_ && byNumber > 2 * byOrder ? 1 : 0;
+        // 1.4x: on 3-D meshes a Cuthill-McKee front is itself wider than a
+        // run, so even a good order crosses many runs. Measured (fine
+        // level): well-numbered 3-D meshes reach 1.27 (DTCHull after
+        // renumberMesh), refineMesh's OpenFOAM 14 wave3D 1.58, refined 2-D
+        // meshes 6 to 9.
+        scattered_ = 2 * byNumber > nFaces_ && 5 * byNumber > 7 * byOrder ? 1 : 0;
     }
     return scattered_ == 1;
 }

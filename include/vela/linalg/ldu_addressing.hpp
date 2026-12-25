@@ -295,7 +295,7 @@ public:
     const std::vector<label>& cuthillMcKeeOrder() const;
     // Whether the cell numbering scatters neighbours: over half the
     // two-sided faces join cells in different runs of 1024 cell numbers,
-    // and over twice as many as along cuthillMcKeeOrder() (cached).
+    // and over 1.4 times as many as along cuthillMcKeeOrder() (cached).
     bool numberingScattered() const;
     // Block multicolour order (host setup, cached for the last block size
     // asked for).

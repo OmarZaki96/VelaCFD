@@ -643,7 +643,10 @@ in their colour order, run on a CPU build, it cost up to 25% more time on
 nozzleFlow2D and forcedUpstreamWave although it saved V-cycles; it has not
 been timed on a GPU). On such a level more than half
 the internal faces join cells more than a 1024-cell run apart, and over
-twice as many as along a Cuthill-McKee order of the cells. On such a level
+1.4 times as many as along a Cuthill-McKee order of the cells (on 3-D
+meshes a Cuthill-McKee front is wider than a run, so even a good order
+crosses many runs: well-numbered 3-D meshes reach 1.27, DTCHull after
+`renumberMesh`, and OpenFOAM 14's refined wave3D 1.58). On such a level
 the DIC smoother blocks (item 1 below) are cut from the Cuthill-McKee
 order, and the finest level is agglomerated in that order, so its
 aggregates, and the coarse cells numbered as they are made, follow the
