@@ -32,6 +32,7 @@ SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log
     precision_ = control.writePrecision;
     functions_ = std::make_unique<functionObjects::AreaFunctionObjects>(case_, app, false);
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
+    areaSubdir_ = fa::areaFieldsInSubdir(case_.dataDir(), t0.name);
     startTime_ = t0.value;
     log_ << "Create time\n\n";
     time_ = startRunTime(case_, t0);
@@ -130,7 +131,13 @@ void SurfactantSolver::write() {
     const io::FieldData cs = fa::areaFieldData(Cs_);
     const io::FieldData cvf = fa::volFieldFromArea(*polyMesh_, *mesh_, "Cvf", dimsOf({0, -1}), Cs_.internal);
     const io::FieldData u = fa::volFieldFromArea(*polyMesh_, *mesh_, "U", dimsOf({0, 1, -1}), Us_.internal);
-    case_.writeTime(time_->value(), {&cs, &cvf, &u}, time_->timeIndex(), time_->deltaT());
+    if (areaSubdir_) {
+        // v2412: area fields in <time>/finite-area/.
+        case_.writeTime(time_->value(), {&cvf, &u}, time_->timeIndex(), time_->deltaT());
+        case_.writeSubFields(time_->value(), "finite-area", {&cs});
+    } else {
+        case_.writeTime(time_->value(), {&cs, &cvf, &u}, time_->timeIndex(), time_->deltaT());
+    }
 }
 
 // Function objects run where OpenFOAM's Time::run runs them: after the
@@ -138,6 +145,7 @@ void SurfactantSolver::write() {
 void SurfactantSolver::runFunctionObjects() {
     if (functions_->empty()) return;
     const fa::FaMesh& m = *mesh_;
+    functions_->setEdgeFlux("phis", &phis_);
     functionObjects::AreaFunctionObjects::Step st{time_->value(),    time_->deltaT(),    startTime_,
                                                   time_->timeName(), time_->timeIndex(), time_->writeTime()};
     functions_->afterStep(m, st,
@@ -241,6 +249,7 @@ LiquidFilmSolver::LiquidFilmSolver(const std::string& caseDir, std::ostream& log
     functions_ = std::make_unique<functionObjects::AreaFunctionObjects>(
         case_, kFilm, control.dict.getOrDefault<bool>("adjustTimeStep", false));
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
+    areaSubdir_ = fa::areaFieldsInSubdir(case_.dataDir(), t0.name);
     startTime_ = t0.value;
     log_ << "Create time\n\n";
     time_ = startRunTime(case_, t0);
@@ -404,7 +413,14 @@ void LiquidFilmSolver::write() {
     const io::FieldData phi2s = fa::edgeFieldData(m, "phi2s", dimsOf({0, 3, -1}), phi2s_);
     const io::FieldData H = fa::volFieldFromArea(*polyMesh_, m, "H", dimsOf({0, 1}), h_.internal);
     const io::FieldData U = fa::volFieldFromArea(*polyMesh_, m, "U", dimsOf({0, 1, -1}), Us_.internal);
-    case_.writeTime(time_->value(), {&h, &us, &mf, &phis, &phi2s, &ps, &H, &U}, time_->timeIndex(), time_->deltaT());
+    if (areaSubdir_) {
+        // v2412: area and edge fields in <time>/finite-area/.
+        case_.writeTime(time_->value(), {&H, &U}, time_->timeIndex(), time_->deltaT());
+        case_.writeSubFields(time_->value(), "finite-area", {&h, &us, &mf, &phis, &phi2s, &ps});
+    } else {
+        case_.writeTime(time_->value(), {&h, &us, &mf, &phis, &phi2s, &ps, &H, &U}, time_->timeIndex(),
+                        time_->deltaT());
+    }
 }
 
 int LiquidFilmSolver::run() {
@@ -582,6 +598,8 @@ int LiquidFilmSolver::run() {
 void LiquidFilmSolver::runFunctionObjects() {
     if (functions_->empty()) return;
     const fa::FaMesh& m = *mesh_;
+    functions_->setEdgeFlux("phis", &phis_);
+    functions_->setEdgeFlux("phi2s", &phi2s_);
     functionObjects::AreaFunctionObjects::Step st{time_->value(),    time_->deltaT(),    startTime_,
                                                   time_->timeName(), time_->timeIndex(), time_->writeTime()};
     functions_->afterStep(m, st,

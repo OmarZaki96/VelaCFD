@@ -1332,9 +1332,11 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 if (cyclicPatch.empty()) cyclicPatch = p.type + " patch " + p.name;
                 continue;
             }
-            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclicAMI" ||
-                p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "nonConformalCyclic" ||
-                p.type == "nonConformalError" || p.type == "nonConformalProcessorCyclic" || p.type == "wedge")
+            // (cyclicAMI is not coupled in the mesh, polyPatch::coupled()
+            // false: its faces are refined as any boundary face's.)
+            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclicACMI" ||
+                p.type == "cyclicSlip" || p.type == "nonConformalCyclic" || p.type == "nonConformalError" ||
+                p.type == "nonConformalProcessorCyclic" || p.type == "wedge")
                 io::refuse(kTool, p.type + " patch " + p.name);
         }
         for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
@@ -1822,8 +1824,8 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         for (const Patch& p : mesh.patches)
-            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclic" || p.type == "cyclicAMI" ||
-                p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "nonConformalCyclic" || p.type == "wedge")
+            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclic" || p.type == "cyclicACMI" ||
+                p.type == "cyclicSlip" || p.type == "nonConformalCyclic" || p.type == "wedge")
                 io::refuse(kTool, p.type + " patch " + p.name);
         printEdgeStats(mesh, control.writePrecision);
 

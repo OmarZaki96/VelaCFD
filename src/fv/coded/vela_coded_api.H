@@ -15,6 +15,8 @@
 // VelaCFD reports the compiler's message.
 #pragma once
 
+#include <unistd.h>  // (OpenFOAM's POSIX sleep, usleep: codes call them unqualified)
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>

@@ -1254,6 +1254,19 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long
     writeTime(t, fields, control_.writeOptions(), timeIndex, deltaT, deltaT0);
 }
 
+void Case::writeSubFields(double t, const std::string& sub, const std::vector<const FieldData*>& fields) const {
+    if (userScale_ != 1) t *= userScale_;
+    const std::string tn = timeName(t, control_);
+    fs::path dir = fs::path(dataDir_) / tn;
+    if (!region_.empty()) dir /= region_;
+    dir /= sub;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) throw ParseError("cannot create directory " + dir.string() + ": " + ec.message());
+    const WriteOptions opts = control_.writeOptions();
+    for (const FieldData* f : fields) writeField((dir / f->name).string(), *f, tn + "/" + sub, opts);
+}
+
 void Case::writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
                      long long timeIndex, double deltaT, double deltaT0) const {
     if (userScale_ != 1) {

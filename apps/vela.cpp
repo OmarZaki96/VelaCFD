@@ -1595,8 +1595,29 @@ int main(int argc, char** argv) {
         return utilities::runSetAlphaField(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "snappyRefineMesh")
         return utilities::runSnappyRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "refineMesh")
-        return utilities::runRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "refineMesh") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            // Each new cell stays on its parent's processor (the cellMap
+            // refineMesh writes beside the mesh). OpenFOAM's refineMesh
+            // reads no fields: the decomposed ones are left as they are.
+            utilities::MergedCaseHooks hooks;
+            hooks.keepDecomposedFields = true;
+            hooks.parentCells = [](const std::string& meshDir, label) {
+                // (written to <time>/polyMesh/cellMap, also with -overwrite)
+                namespace fs = std::filesystem;
+                const fs::path caseDir = fs::path(meshDir).parent_path().parent_path();
+                std::error_code ec;
+                for (const auto& e : fs::directory_iterator(caseDir, ec)) {
+                    const fs::path map = e.path() / "polyMesh" / "cellMap";
+                    if (e.is_directory(ec) && io::fileExists(map.string())) return io::readSetLabels(map.string());
+                }
+                return std::vector<label>{};
+            };
+            return utilities::runOnMergedCase("refineMesh", args, utilities::runRefineMesh, hooks);
+        }
+        return utilities::runRefineMesh(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "renumberMesh")
         return utilities::runRenumberMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamListTimes")

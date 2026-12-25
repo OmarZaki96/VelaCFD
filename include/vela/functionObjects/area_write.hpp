@@ -20,6 +20,7 @@
 //   }
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -51,7 +52,10 @@ public:
     AreaFunctionObjects(const AreaFunctionObjects&) = delete;
     AreaFunctionObjects& operator=(const AreaFunctionObjects&) = delete;
 
-    bool empty() const { return items_.empty(); }
+    bool empty() const { return items_.empty() && courant_.empty(); }
+
+    // The solver's edge flux of that name (v2412 surfaceCourantNumber).
+    void setEdgeFlux(const std::string& name, const std::vector<double>* phis) { fluxes_[name] = phis; }
 
     // After every time step, once the solver has written its fields (where
     // OpenFOAM's Time::run executes the function objects). `fields` makes
@@ -72,12 +76,16 @@ public:
              const std::vector<std::string>& otherNames);
 
     struct Item;
+    struct CourantItem;
 
 private:
     void writeState(const std::string& timeName) const;
+    void runCourant(const fa::FaMesh& mesh, const Step& step);
 
     const io::Case& case_;
     std::vector<std::unique_ptr<Item>> items_;
+    std::vector<std::unique_ptr<CourantItem>> courant_;
+    std::map<std::string, const std::vector<double>*> fluxes_;
 };
 
 }  // namespace vela::functionObjects

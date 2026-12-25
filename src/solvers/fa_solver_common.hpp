@@ -86,8 +86,13 @@ inline void readSolutionCommon(const io::Dictionary& d) {
     if (const io::Entry* e = d.findEntry("relaxationFactors")) markUsedTree(*e);
 }
 // Reads system/<name> into `d` (a member, so the unread scan can see it).
+// (OpenFOAM v2412 reads the finite-area dictionaries from
+// system/finite-area/, its faMesh region directory.)
 inline void readSystemDict(const io::Case& c, const char* name, io::Dictionary& d) {
-    const std::string path = c.dir() + "/system/" + name;
+    std::string path = c.dir() + "/system/" + name;
+    const std::string v2412Path = c.dir() + "/system/finite-area/" + name;
+    if (!io::foundationDialect() && io::fileExists(v2412Path) && (io::esiVersion() >= 2412 || !io::fileExists(path)))
+        path = v2412Path;
     d = io::readDictionary(path, c.parseOptions());
     io::notices().watch(d, path);
 }

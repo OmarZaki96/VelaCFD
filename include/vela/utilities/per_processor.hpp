@@ -45,6 +45,9 @@ struct MergedCaseHooks {
     // cell in the mesh it read (nCellsIn cells), or -1 for a new cell with
     // no parent. Unset: the mesh keeps the cells it read, in their order.
     std::function<std::vector<label>(const std::string& meshDir, label nCellsIn)> parentCells;
+    // Decomposed fields are left as they are (a utility that reads no
+    // fields, as OpenFOAM's refineMesh); otherwise they are refused.
+    bool keepDecomposedFields = false;
 };
 
 // `-parallel` for utilities that change the mesh across processors

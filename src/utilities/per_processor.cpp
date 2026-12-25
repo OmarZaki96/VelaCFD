@@ -265,6 +265,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
     // Decomposed fields of this mesh (other than decomposePar -copyZero's
     // copies of the undecomposed files) are not carried through yet.
     for (const auto& e : fs::directory_iterator(root / "processor0")) {
+        if (hooks.keepDecomposedFields) break;
         const std::string t = e.path().filename().string();
         if (!e.is_directory() || !isTimeName(t)) continue;
         const fs::path d = region.empty() ? e.path() : e.path() / region;

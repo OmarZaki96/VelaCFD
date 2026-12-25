@@ -248,16 +248,18 @@ void warn(const std::string& msg) { std::cerr << "--> VelaCFD Warning: " << msg 
 
 const std::vector<std::string>& cellSources() {
     static const std::vector<std::string> v = {
-        "boxToCell",   "rotatedBoxToCell", "sphereToCell",       "cylinderToCell", "labelToCell",
-        "cellToCell",  "zoneToCell",       "nearestToCell",      "fieldToCell",    "nbrToCell",
-        "faceToCell",  "pointToCell",      "regionToCell",       "regionsToCell",  "boundaryToCell",
-        "patchToCell", "shapeToCell",      "targetVolumeToCell", "faceZoneToCell", "searchableSurfaceToCell"};
+        "boxToCell",      "rotatedBoxToCell", "sphereToCell",       "cylinderToCell", "labelToCell",
+        "cellToCell",     "zoneToCell",       "nearestToCell",      "fieldToCell",    "nbrToCell",
+        "faceToCell",     "pointToCell",      "regionToCell",       "regionsToCell",  "boundaryToCell",
+        "patchToCell",    "shapeToCell",      "targetVolumeToCell", "faceZoneToCell", "searchableSurfaceToCell",
+        "clipPlaneToCell"};
     return v;
 }
 const std::vector<std::string>& faceSources() {
     static const std::vector<std::string> v = {"boxToFace",      "patchToFace",  "labelToFace",    "faceToFace",
                                                "zoneToFace",     "normalToFace", "cellToFace",     "pointToFace",
-                                               "boundaryToFace", "sphereToFace", "cylinderToFace", "regionToFace"};
+                                               "boundaryToFace", "sphereToFace", "cylinderToFace", "regionToFace",
+                                               "clipPlaneToFace"};
     return v;
 }
 
@@ -602,6 +604,18 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
     }
     if (type == "sphereToFace" || type == "cylinderToFace")
         return sphereCylinderSource(type, dict, ctx, kind, selected);
+    if (type == "clipPlaneToCell" || type == "clipPlaneToFace") {
+        // v2412: cell (face) centres strictly above the plane.
+        if (dict.found("transform")) io::refuse("topoSet", type + " with a transform");
+        const Vec3 pt = dict.get<Vec3>(std::string_view("point"));
+        const Vec3 nrm = dict.get<Vec3>(std::string_view("normal"));
+        const bool cellKind = kind == SetKind::cell;
+        const auto& pts = cellKind ? centres : geo.faceCentres;
+        for (std::size_t i = 0; i < selected.size(); ++i)
+            if (dot(pts[i] - pt, nrm) > 0) selected[i] = 1;
+        return std::string("Adding ") + (cellKind ? "cells" : "faces") + " with centres above plane at " +
+               formatVector(pt) + " with normal " + formatVector(nrm);
+    }
     if (type == "shapeToCell") {
         // cellShape model hex: six quadrilaterals on eight points and twelve
         // edges (other models and splitHex are not matched yet).

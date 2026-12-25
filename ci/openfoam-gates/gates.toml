@@ -591,6 +591,13 @@ script = "tests/utilities/transform_points2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "refineMeshAmiParallel"
+title = "refineMesh on a cyclicAMI mesh and refineMesh -parallel against OpenFOAM"
+shard = "utilities"
+script = "tests/utilities/refine_mesh_ami_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "setFields2412"
 title = "setFields on an OpenFOAM v2412 case (cyclicAMI values and AMI log, generic/fixedFluxPressure/totalPressure written forms, internal-face warning) against stored v2412 output"
 shard = "utilities"
@@ -1940,6 +1947,13 @@ title = "Finite-area mesh tools and solvers (surfactantFoam, liquidFilmFoam) aga
 shard = "solvers-2"
 script = "tests/finiteArea/finite_area_validation.sh"
 estimate = 60
+
+[[gate]]
+name = "finiteArea2412"
+title = "OpenFOAM v2412 finite-area layout (<time>/finite-area fields, system/finite-area dictionaries), setFields on area fields and surfaceCourantNumber against stored v2412 output"
+shard = "solvers-2"
+script = "tests/finiteArea/finite_area2412_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "adjointMotorBike"

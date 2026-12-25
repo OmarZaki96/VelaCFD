@@ -4026,8 +4026,16 @@ Refused: cells that are not hexahedra in a hexRef8 refinement (OpenFOAM
 cuts them with the cell loopers), `patchLocal` and
 `fieldBased` coordinate systems, `writeMesh true`, loops dropped as bad
 cuts outside the v2412 dialect, cuts through vertices on an OpenFOAM 13
-case, cells the iterations leave uncut, coupled and wedge patches,
-`-parallel`.
+case, cells the iterations leave uncut, coupled and wedge patches
+(cyclicAMI is not a coupled patch here, as in OpenFOAM: its faces are
+refined like boundary faces).
+
+`-parallel` refines the merged case (the processors' meshes put
+together) and decomposes the result again with each new cell on the
+processor of the cell it came from (`<time>/polyMesh/cellMap`), with an
+"approximated" notice: OpenFOAM refines each processor's mesh, which can
+order the new cells differently. Decomposed fields are kept as they are,
+as refineMesh does not map fields.
 
 ### Validation
 
