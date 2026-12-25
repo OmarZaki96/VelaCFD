@@ -1,0 +1,1 @@
+- `sets` (sampleLines) writes no `postProcessing/<name>/<time>` directory when none of its fields exist, as OpenFOAM (a kOmegaSST field list in a kEpsilon setup).
