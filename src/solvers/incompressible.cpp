@@ -1409,21 +1409,11 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
     if (U_ && phi_ && case_.hasField("ddtCorrDdt0(" + U_->name() + ")", t) && case_.hasField(fluxCorr, t)) {
         std::vector<Vec3> c, b;
         readCellFieldValues<Vec3>(*ctx_, case_.readField("ddtCorrDdt0(" + U_->name() + ")", t), c, b);
-        // With coupled patches the cell array also holds the ghost cells'
-        // values (read by the correction on processor and cyclic faces).
-        if (ctx_->nGhosts() > 0) {
-            fv::volVectorField g(*ctx_, "ddtCorrDdt0(" + U_->name() + ")", Vec3{}, "calculated");
-            std::vector<Vec3> all(static_cast<std::size_t>(ctx_->nCellsWithGhosts()), Vec3{});
-            std::copy(c.begin(),
-                      c.begin() + std::min<std::ptrdiff_t>(static_cast<std::ptrdiff_t>(c.size()),
-                                                           static_cast<std::ptrdiff_t>(ctx_->nCells())),
-                      all.begin());
-            g.internal().assign(all);
-            g.updateGhosts();
-            cnCorrU_ = g.internal().clone();
-        } else {
-            cnCorrU_.assign(c);
-        }
+        // The ghost slots (coupled and processor faces read them as the
+        // neighbour values) are filled from the owned values.
+        c.resize(static_cast<std::size_t>(ctx_->nCellsWithGhosts()), Vec3{});
+        cnCorrU_.assign(c);
+        if (ctx_->nGhosts() > 0) ctx_->fillGhosts(cnCorrU_.data());
         cnCorrUB_.assign(b);
         if (meshDynamic()) {
             cnCorrUf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(fluxCorr, t)));
@@ -1523,8 +1513,10 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     // D(phi) stays zero until the third step; U's old-old level is the
     // initial field.
     const fv::volVectorField& U = *U_;
-    // Cells with the ghost cells of coupled patches: the correction reads
-    // the neighbour's value on processor and cyclic faces.
+    // ddtCorrDdt0(U) keeps its ghost values too: the flux correction
+    // interpolates it on coupled and processor faces, whose neighbours are
+    // ghosts. They follow from the ghosts of U's old levels, as OpenFOAM's
+    // patch neighbour values do.
     const label nc = ctx_->nCellsWithGhosts(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
     if (cnCorrIndex_ != U.timeIndex()) {
         ++cnCorrSteps_;
