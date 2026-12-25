@@ -780,6 +780,13 @@ script = "tests/utilities/change_dictionary2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foamToEnsight2412"
+title = "foamToEnsight on an OpenFOAM v2412 case (per-region cases, data/constant/geometry, cellZone parts, uniform/time indices, -allRegions/-regions/-region) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/foam_to_ensight2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "setAlphaField2412"
 title = "setAlphaField on an OpenFOAM v2412 case (implicit functions, composedFunction modes, cutCellIso values to the last bit, invert) against stored v2412 output"
 shard = "utilities"

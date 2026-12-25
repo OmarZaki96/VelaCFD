@@ -2732,6 +2732,17 @@ meshes, clouds, sphericalTensor fields, coupled patches and transformed
 values of non-scalar fields on constraint patches are refused. Validated in
 the `foamToEnsight` section of `tests/utilities/openfoam_validation.sh`.
 
+On an OpenFOAM v2412 case (`-allRegions`, `-regions '(names)'` and
+`-index <n>` also accepted) the output follows v2412: each named region gets
+its own case in `<name>/<region>/<region>.case` (a region called `data` in
+`<name>/data-region/`), the geometry goes to `data/constant/geometry`, the
+unzoned cells and each non-empty cellZone are separate parts, data
+directories are numbered by each time's `uniform/time` index (a time without
+that file is skipped, as v2412 does) and the `.case` file lists those
+numbers when they are not consecutive. The log lists every region per
+time. Point fields are refused. Validated by the `foamToEnsight2412` gate
+against stored v2412 output.
+
 ## foamToEnsightParts
 
 ```bash
