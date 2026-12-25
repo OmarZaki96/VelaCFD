@@ -329,9 +329,6 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
         }
     }
     if (popBal_.on || thermalPhaseChange_ || !deposition_.empty()) return no("mass transfer");
-    if (implicitPhasePressure_)
-        for (const MPair& pr : mpairs_)
-            if (pr.td[0].present || pr.td[1].present) return no("implicitPhasePressure with turbulent dispersion");
     {
         // Decomposed runs: processor patches only (their ghosts are filled
         // by the halo exchange); cyclic and AMI couples are not ported.
@@ -3493,8 +3490,22 @@ void TwoPhaseEulerSolver::of13ReadControls() {
         if (of13Reference_ < 0) throw std::runtime_error("phaseProperties: unknown referencePhase " + r);
     }
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), phases_[0].alpha->name());
-    nAlphaSubCycles_ = ad.found("nAlphaSubCycles") ? ad.get<label>("nAlphaSubCycles")
-                                                    : ad.getOrDefault<label>("nSubCycles", 1);
+    {
+        // OpenFOAM 13 reads nAlphaSubCycles (or nSubCycles) as a Function1
+        // of the Courant number; a constant stays a plain count.
+        const std::string k = ad.found("nAlphaSubCycles") ? "nAlphaSubCycles" : "nSubCycles";
+        if (!ad.found(k)) {
+            nAlphaSubCycles_ = 1;
+        } else {
+            of13NSubCycles_ = fv::Function1<scalar>::New(k, ad);
+            if (of13NSubCycles_->isConstant()) {
+                nAlphaSubCycles_ = static_cast<label>(std::ceil(of13NSubCycles_->value(0.0)));
+                of13NSubCycles_.reset();
+            } else {
+                nAlphaSubCycles_ = 1;  // set from the Courant number each step
+            }
+        }
+    }
     nAlphaCorr_ = ad.found("nAlphaCorr") ? ad.get<label>("nAlphaCorr") : ad.getOrDefault<label>("nCorrectors", 1);
     of13MulesCorr_ = ad.getOrDefault<bool>("MULESCorr", false);
     of13MulesCorrRelax_ = static_cast<scalar>(ad.getOrDefault<double>("MULESCorrRelax", 0.5));

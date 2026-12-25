@@ -55,6 +55,12 @@
 # corrector's explicit force fluxes). Must-fail control: Burns sigma 1%
 # higher.
 #
+# Case ipptd: the forces case with implicitPhasePressure (the alpha
+# diffusion alphaDByAf from the Burns turbulent dispersion alone, as in
+# pipeBend) and nSubCycles as a function of the Courant number
+# (polynomial (1 4): ceil(1 + 4 Co) sub-cycles). Must-fail controls:
+# implicitPhasePressure off; polynomial (1 0) (one sub-cycle).
+#
 # Seventh case (wedge): the forces case on a 5 degree axisymmetric wedge
 # (an annulus about the column's axis): the wedge values of the momentum
 # H, HbyA and force fields, which carry no flux through the wedge patches.
@@ -121,6 +127,7 @@ REF="$HERE/data/foundationMultiphaseEuler"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_EULER_TOL:-1e-8}
 END_TIME=0.02
+END_IPP=0.005
 COMPARE="alpha.air U.air U.water p_rgh p T.air@300 T.water@350"
 STORE="alpha.air U.air U.water p_rgh p T.air T.water"
 END4=0.002
@@ -728,6 +735,25 @@ open(p, "w").write(s2)
 PYEOF
 }
 
+writeCaseIppTd() {  # dir [nSubCycles function]
+    local c=$1 ns=${2:-"polynomial (1 4)"}
+    writeCaseForces "$c"
+    # One time step: the column turns chaotic in the second (OpenFOAM 13
+    # drifts 3e-2 from its own 3e-10 K nudge by 0.02 s).
+    sed -i "s/endTime $END_TIME; deltaT 0.005;/endTime $END_IPP; deltaT 0.005;/; s/writeInterval 4;/writeInterval 1;/" "$c/system/controlDict"
+    grep -q "endTime $END_IPP;" "$c/system/controlDict" || { echo "ipptd controlDict edit failed"; exit 1; }
+    python3 - "$c/system/fvSolution" "$ns" <<'PYEOF'
+import sys
+p, ns = sys.argv[1], sys.argv[2]
+s = open(p).read()
+a = '"alpha.*" { nCorrectors 1; nSubCycles 2; }'
+assert a in s, p
+s = s.replace(a, '"alpha.*" { nCorrectors 1; nSubCycles %s; implicitPhasePressure yes;'
+              ' solver PBiCGStab; preconditioner DIC; tolerance 1e-14; relTol 0; minIter 6; }' % ns)
+open(p, "w").write(s)
+PYEOF
+}
+
 writeCaseWedge() {  # dir
     local c=$1
     writeCaseForces "$c"
@@ -1257,6 +1283,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseForces "$c"; mkdir -p "$REF/forces"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (forces)"; exit 1; }
     for f in $STORE_SST; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/forces/$f.gz"; done
+    c=$WORK/caseIppTd
+    rm -rf "${c:?}"; writeCaseIppTd "$c"; mkdir -p "$REF/ipptd"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (ipptd)"; exit 1; }
+    for f in $STORE_SST; do gzip -9 -n -c "$c/$END_IPP/$f" > "$REF/ipptd/$f.gz"; done
     c=$WORK/caseMass
     rm -rf "${c:?}"; writeCaseMass "$c"; mkdir -p "$REF/mass"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mass)"; exit 1; }
@@ -1478,6 +1508,44 @@ if compareF "$ctlF" > "$ctlF/compare.log" 2>&1; then
 else
     echo "PASS must-fail control (Burns sigma +1%)"
 fi
+
+# ipptd.
+refI=$WORK/refIppTd
+rm -rf "${refI:?}"; mkdir -p "$refI"
+for f in $STORE_SST; do gunzip -c "$REF/ipptd/$f.gz" > "$refI/$f"; done
+cI=$WORK/caseIppTd
+rm -rf "${cI:?}"; writeCaseIppTd "$cI"
+cp -r "$cF/constant/polyMesh" "$cI/constant/"
+(cd "$cI" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (ipptd)"; tail -20 "$cI/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cI/log.vela"; then
+    echo "FAIL: ipptd ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cI/log.vela" | head -3; exit 1
+fi
+compareI() {  # dir
+    # The dispersed air's U, k and omega carry OpenFOAM 13's own noise:
+    # its 3e-10 K nudge of T.air moves them 4e-8..5e-7 in this step.
+    python3 "$FIELDS" "$1/$END_IPP" "$refI" 2e-6 $COMPARE_SST
+}
+if compareI "$cI"; then echo "PASS ipptd"; else echo "FAIL ipptd"; fail=1; fi
+for ctl in noipp nsub; do
+    d=$WORK/controlIppTd_$ctl
+    rm -rf "${d:?}"
+    if [ $ctl = noipp ]; then
+        writeCaseIppTd "$d"
+        sed -i 's/implicitPhasePressure yes;/implicitPhasePressure no;/' "$d/system/fvSolution"
+        grep -q "implicitPhasePressure no;" "$d/system/fvSolution" || { echo "control edit failed (ipptd $ctl)"; exit 1; }
+    else
+        writeCaseIppTd "$d" "polynomial (1 0)"
+    fi
+    cp -r "$cF/constant/polyMesh" "$d/constant/"
+    # (Not -strict: with implicitPhasePressure off the alpha solver keys go unread.)
+    (cd "$d" && "$BUILD/vela" > log.vela 2>&1) || { echo "vela failed for the ipptd control ($ctl)"; exit 1; }
+    if compareI "$d" > "$d/compare.log" 2>&1; then
+        cat "$d/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see the change (ipptd $ctl)"; fail=1
+    else
+        echo "PASS must-fail control (ipptd $ctl)"
+    fi
+done
 
 # mass.
 refMs=$WORK/refMass

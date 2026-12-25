@@ -133,7 +133,7 @@ ac
 {
     type populationBalanceSizeDistribution; libs ("libmultiphaseEulerFunctionObjects.so");
     writeControl writeTime; populationBalance aggregates; setFormat raw;
-    cellZone { type box; min (0.02 0 0); max (0.05 1 1); }
+    cellZone { type box; box (0.02 0 0) (0.05 1 1); }
     functionType areaConcentration; coordinateType area; weightType volumeConcentration;
 }
 mDot

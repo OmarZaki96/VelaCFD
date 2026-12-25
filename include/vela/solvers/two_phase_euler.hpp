@@ -1265,6 +1265,8 @@ private:
     bool hasPOld_ = false;
     std::vector<std::unique_ptr<fv::fvVectorMatrix>> UEqn_ = std::vector<std::unique_ptr<fv::fvVectorMatrix>>(2);
     label nAlphaSubCycles_ = 1, nAlphaCorr_ = 1;
+    bool alphaSubCyclesFunction_ = false;                 // Foundation nSubCycles not a plain count
+    std::unique_ptr<fv::Function1<scalar>> of13NSubCycles_;  // OF13 nSubCycles(CoNum)
     fv::mules::Controls mulesControls_;
 
     // Interfacial models. Pair index: 0 = phase 1 in phase 2, 1 = phase 2

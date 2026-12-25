@@ -220,9 +220,21 @@ bool zoneContains(const io::Dictionary& z, const std::string& type, const Vec3& 
         return false;
     }
     if (z.found("box")) {
-        const auto b = z.get<std::vector<Vec3>>("box");
-        if (b.size() != 2) throw std::runtime_error(z.path() + "/box: expected (min max)");
-        return in(b[0], b[1]);
+        // OpenFOAM 13: box (min) (max); also accepted as ((min) (max)).
+        io::TokenStream ts(z.lookupStream("box"), z.path() + "/box");
+        Vec3 lo{}, hi{};
+        bool wrapped = false;
+        if (ts.peek().isPunct('(')) {
+            const std::size_t p0 = ts.position();
+            ts.next();
+            wrapped = !ts.eof() && ts.peek().isPunct('(');
+            if (!wrapped) ts.seek(p0);
+        }
+        io::readValue(ts, lo);
+        io::readValue(ts, hi);
+        if (wrapped) ts.expectPunct(')');
+        ts.expectEnd();
+        return in(lo, hi);
     }
     return in(z.get<Vec3>("min"), z.get<Vec3>("max"));
 }

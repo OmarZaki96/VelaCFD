@@ -175,6 +175,10 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             of13ReadControls();
             of13ReadExternalWalls();
         } else {
+            if (alphaSubCyclesFunction_)
+                io::refuse("nSubCycles",
+                           "alpha nSubCycles as a function of the Courant number is read on OpenFOAM 13's "
+                           "multiphaseEuler steps only, which this case cannot use: " + of13Why);
             if (mixture_.on)
                 io::refuse("mixtureKEpsilon",
                            "OpenFOAM 13's mixtureKEpsilon runs on OpenFOAM 13's multiphaseEuler steps only, which "
@@ -1441,7 +1445,19 @@ void TwoPhaseEulerSolver::readAlphaSettings() {
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), an);
     // OpenFOAM Foundation: both optional (1).
     const bool foundation = io::foundationDialect();
-    nAlphaSubCycles_ = foundation ? ad.getOrDefault<label>("nAlphaSubCycles", 1) : ad.get<label>("nAlphaSubCycles");
+    if (foundation) {
+        // OpenFOAM 13 may give the sub-cycles as a function of the Courant
+        // number (nSubCycles polynomial (...)): only its own steps read it
+        // (of13ReadControls); the v1912 steps refuse it.
+        try {
+            nAlphaSubCycles_ = ad.getOrDefault<label>("nAlphaSubCycles", 1);
+        } catch (const std::exception&) {
+            nAlphaSubCycles_ = 1;
+            alphaSubCyclesFunction_ = true;
+        }
+    } else {
+        nAlphaSubCycles_ = ad.get<label>("nAlphaSubCycles");
+    }
     nAlphaCorr_ = foundation ? ad.getOrDefault<label>("nAlphaCorr", 1) : ad.get<label>("nAlphaCorr");
     if (nAlphaSubCycles_ < 1) throw std::runtime_error(ad.sourceName() + ": nAlphaSubCycles must be at least 1");
     implicitPhasePressure_ = ad.getOrDefault<bool>("implicitPhasePressure", false);
@@ -5248,6 +5264,10 @@ int TwoPhaseEulerSolver::run() {
             setRDeltaT();
         } else {
             courant(mean, co);
+            // OpenFOAM 13: nSubCycles = ceil(f(CoNum)), with the Courant
+            // number of the old time step (preSolve, before the new deltaT).
+            if (of13_ && of13NSubCycles_)
+                nAlphaSubCycles_ = static_cast<label>(std::ceil(of13NSubCycles_->value(static_cast<double>(co))));
             setDeltaT(false, co);
         }
         time_->increment();
