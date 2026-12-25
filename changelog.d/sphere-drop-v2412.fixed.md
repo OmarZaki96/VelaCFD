@@ -1,1 +1,0 @@
-- OpenFOAM v2412 `sixDoFRigidBodyDisplacement` takes `g` from `constant/g` when the condition gives none, and the v2412 compressibleInterFoam energy equation drops the `- contErr/rho*p` term. The v2412 `compressibleInterDyMFoam` sphereDrop tutorial now matches v2412 (it was 26% off in U after three steps). New gate `sphereDropV2412`.

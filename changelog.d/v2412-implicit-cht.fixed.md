@@ -1,1 +1,0 @@
-- `hConst`/`eConst` thermo in cases written by OpenFOAM v2412 take `Tref = Tstd` by default, as v2412: the energy level enters the residual normalisation, so solver iteration counts now match.

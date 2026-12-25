@@ -1,1 +1,0 @@
-- Decomposed (`-parallel`) runs now support `solarLoad` radiation (shading and reflected rays search the opaque faces of every processor, as OpenFOAM's distributed surface) and `thermalInertia true` on coupled walls; OpenFOAM v2412's externalSolarLoad tutorial matches on 2 and 4 processors.

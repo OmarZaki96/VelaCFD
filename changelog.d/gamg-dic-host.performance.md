@@ -1,1 +1,0 @@
-- GAMG `DIC`/`DICGaussSeidel` smoothing on CPU builds sweeps each block from compact in-block neighbour lists instead of scanning every row twice: identical results, pimpleFoam pitzDaily (49k cells, one core) pressure solve about 20% faster.
