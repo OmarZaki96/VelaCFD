@@ -189,6 +189,13 @@ v2606 looks for the faOptions file in `constant/finite-area/`, then
 meshes (`area <name>`, as in `hotRoomWithThermalShell.multi-area`) are still
 refused.
 
+v2606 also changed two gradient results, and VelaCFD follows it on v2606
+cases. Its `cellLimited` limiter computes the base gradient in place, which
+`iterativeGauss` does not provide, so `cellLimited iterativeGauss linear N k`
+is `cellLimited Gauss linear k` (`cellMDLimited` and the face limiters still
+iterate). A bare `iterativeGauss` gradient listed in fvSolution `cache` is
+updated the same way, so it iterates only the first time it is computed.
+
 OpenFOAM 14 cases (`| Version:  14 |` in the banner of `system/controlDict`)
 are run with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: run
 with OpenFOAM 13 forms (controlDict header)` and an approximated notice is

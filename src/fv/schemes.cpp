@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::fv {
@@ -258,6 +259,10 @@ GradScheme parseGradScheme(const std::string& entry) {
     } else {
         bad("grad", entry);
     }
+    // OpenFOAM v2606's cellLimited computes its base gradient in place
+    // (calcGrad(res, vsf)), which iterativeGauss does not override: the
+    // iterations are skipped and the base is Gauss linear.
+    if (g.cellLimited && !g.multiDirectional && g.iterations > 0 && io::esiVersion() >= 2606) g.iterations = 0;
     if (g.cellLimited || g.faceLimited) {
         if (i >= t.size()) bad("grad (a limited gradient needs a coefficient)", entry);
         g.limitCoeff = toScalar(t[i], entry);

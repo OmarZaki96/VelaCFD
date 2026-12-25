@@ -145,6 +145,21 @@ std::vector<double> FieldData::internalValues(std::size_t n) const {
     return expand(internal, internalUniform, nComponents, n);
 }
 
+bool sameValues(const FieldData& a, const FieldData& b, std::size_t n) {
+    if (a.nComponents != b.nComponents || a.internalValues(n) != b.internalValues(n)) return false;
+    for (const PatchFieldData& pa : a.patches) {
+        const PatchFieldData* pb = b.findPatch(pa.name);
+        if (!pb || !pa.hasValue || !pb->hasValue) continue;
+        const std::size_t size =
+            std::max(pa.valueUniform ? 1 : pa.value.size(), pb->valueUniform ? 1 : pb->value.size()) /
+            static_cast<std::size_t>(a.nComponents);
+        if (expand(pa.value, pa.valueUniform, a.nComponents, size) !=
+            expand(pb->value, pb->valueUniform, b.nComponents, size))
+            return false;
+    }
+    return true;
+}
+
 std::vector<double> FieldData::patchValues(std::size_t i, std::size_t size) const {
     const PatchFieldData& p = patches.at(i);
     if (!p.hasValue) return {};

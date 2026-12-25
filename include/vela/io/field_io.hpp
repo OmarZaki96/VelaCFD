@@ -60,6 +60,10 @@ struct FieldData {
     const PatchFieldData* findPatch(const std::string& name) const;
 };
 
+// Whether two fields hold the same values: the internal field over n cells
+// and the `value` of each patch both give (patch types are not compared).
+bool sameValues(const FieldData& a, const FieldData& b, std::size_t n);
+
 // Number of components for a field class ("volVectorField" -> 3), or 0 if
 // the class is not a recognised geometric field.
 int fieldComponents(const std::string& className);

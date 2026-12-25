@@ -836,6 +836,13 @@ script = "tests/fv/v2412_grad_schemes_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2606GradSchemes"
+title = "OpenFOAM v2606 gradient-scheme change (cellLimited over iterativeGauss is cellLimited Gauss linear; a cached iterativeGauss gradient iterates only when first computed) against stored v2606 results"
+shard = "multiphase-b"
+script = "tests/fv/v2606_grad_schemes_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "coded"
 title = "Coded conditions and sources validation against OpenFOAM"
 shard = "multiphase-b"
