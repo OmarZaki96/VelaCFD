@@ -1578,6 +1578,9 @@ private:
     // with the per-patch flags they were built from.
     std::vector<char> of13AlphaFixedSig_, of13UFixedSig_;
     std::vector<Array<scalar>> of13FixedB_, of13UFixed_;
+    // Per phase and boundary face: 1 where the phase fraction itself is
+    // fixed (of13FixedB_ also holds OpenFOAM 14's fixed-flux faces).
+    std::vector<Array<scalar>> of13AlphaValueFixedB_;
     // OpenFOAM 14: per phase, 1 on boundary faces where its flux is fixed at 0.
     std::vector<Array<scalar>> of14ZeroFluxB_;
     Array<scalar> of13AllFixedB_;
