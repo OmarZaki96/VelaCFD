@@ -1,1 +1,0 @@
-- v2412 overInterDyMFoam: symmetry, wedge and other transform conditions on U now evaluate themselves when HbyA is assigned, as v2412 does, so they carry no normal flux into the pressure equation (rigidBodyHull p_rgh gap 3e-4 down to v2412's own round-off).

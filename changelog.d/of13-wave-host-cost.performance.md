@@ -1,1 +1,0 @@
-- OpenFOAM 13 wave cases: the wave boundary conditions and `waveForcing` evaluate the wave formulas once per time step (and again only after a mesh move), `waveForcing` only at the cells it forces, on all host threads, with the wave constants computed once. `floatingObjectWaves` runs about 3.7x faster on the CPU build and copies less to the host; results are unchanged.

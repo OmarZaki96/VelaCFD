@@ -1,1 +1,0 @@
-- `vela blockMesh` on OpenFOAM 13 cases writes OpenFOAM 13's log and mesh: arcs in both forms, `-mesh`, `-noClean`, `verbose`, `writeOptionalEntries`, `internal` and mapped patch entries, and cyclics with the transform OpenFOAM 13 computes on the block topology and its face order; identical on all 159 OpenFOAM 13 tutorial blockMeshDicts that run here (gate `blockMesh13`).

@@ -1,1 +1,0 @@
-- OpenFOAM 13 moving non-conformal couples: a `movingWallVelocity` original patch takes the motion of its unstitched face centres (it took the stitched ones, 7e-8 after one step of rotatingCube), and laminar incompressibleVoF runs are no longer refused as a turbulence model with a wall original patch.

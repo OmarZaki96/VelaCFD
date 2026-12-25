@@ -1,1 +1,0 @@
-- adjointOptimisationFoam (v2412 cases): each adjoint solver's sensitivities are computed right after its own solution, and null adjoint solvers write no fields, so the written `da` fields match v2412 when there are several adjoint solvers.

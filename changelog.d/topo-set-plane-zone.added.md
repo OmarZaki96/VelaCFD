@@ -1,1 +1,0 @@
-- `vela topoSet` supports v2412's `planeToFaceZone` (all faces on the plane or the closest contiguous region, oriented by the side above the plane) and `setAndNormalToFaceZone`; the squareBend tutorials and sphereDrop give the same zones as v2412 (gate `topoSet2412`).

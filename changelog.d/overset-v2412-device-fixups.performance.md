@@ -1,1 +1,0 @@
-- Overset (OpenFOAM v2412 rules): the hole-cell value copy after each overset solve and the fringe mass-flux balance now run on the device, without copying fields to the host every solve.

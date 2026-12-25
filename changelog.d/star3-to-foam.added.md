@@ -1,1 +1,0 @@
-- `vela star3ToFoam` (OpenFOAM 13's star3ToFoam): pro-STAR v3 meshes with hex, prism, pyramid and tet cells, matching OpenFOAM 13 (nacaAirfoil); gate `star3ToFoam13`. OpenFOAM 13 cases also get OpenFOAM 13's `inGroups` form from the shape-mesh converters.
