@@ -188,6 +188,19 @@ struct ResumeState {
     // Old-time levels the replaced solver had created: OpenFOAM keeps (and
     // maps) them, so the rebuilt solver must not create them lazily again.
     std::vector<std::string> oldTimeLevels;
+    // OpenFOAM 13 couples between regions across a meshToMesh swap
+    // (fvMeshStitcher conforms the fields before it, the patches are mapped,
+    // the new mesh's stitch unconforms them): a nonConformalMappedWall
+    // patch's value or coefficient, the area-weighted mean over each
+    // original face's coupled parts, mapped onto the new mesh's original
+    // faces.
+    struct MappedWallValues {
+        std::string field, patch, entry;
+        int nComponents = 1;
+        std::vector<double> values;  // per original face of the new mesh
+        std::vector<char> mapped;    // whether it had coupled faces before
+    };
+    std::vector<MappedWallValues> mappedWalls;
 };
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
@@ -514,6 +527,9 @@ public:
     // takes them over on its mesh.
     void carryFunctionObjects(ResumeState& st, const std::function<void(io::FieldData&)>& map);
     void adoptFunctionObjects(ResumeState& st);
+    // Each stitched face of a couple between regions takes its original
+    // face's carried values (ResumeState::mappedWalls).
+    void restoreMappedWallValues(const std::vector<ResumeState::MappedWallValues>& values);
     void endFunctionObjects();
     // After executeFunctionObjects(): true when a function object ended the
     // run (runTimeControl, abort). `done`: the fields were written as the
@@ -685,6 +701,7 @@ public:
     bool finishMeshToMesh(const MeshToMeshMapping& m, PolyMesh&& tgt, io::MeshExtras&& extras, const std::string& dir,
                           std::vector<io::FieldData>* mapped = nullptr,
                           const std::function<void(io::FieldData&)>* mapFn = nullptr);
+    bool meshToMeshActive() const { return meshToMesh_ != nullptr; }
     // Writes the swapped mesh at the first write time after a swap.
     void writeMeshToMeshMesh() const;
     // ---- split cyclicAMI faces (v2412 dynamicMotionSolverFvMeshAMI) ----

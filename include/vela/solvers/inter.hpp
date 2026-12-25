@@ -56,6 +56,8 @@ public:
     // Access for tests.
     const fv::volScalarField& alpha1() const { return *alpha1_; }
     const fv::volScalarField& rho() const { return *rho_; }
+    // The mixture's laminar dynamic viscosity (where the solver forms one).
+    const fv::volScalarField* mixtureMu() const { return mu_.get(); }
     // Static pressure p = p_rgh + rho g.h (p() is p_rgh).
     const fv::volScalarField& pStatic() const { return *pStatic_; }
     const fv::surfaceScalarField& rhoPhi() const { return *rhoPhi_; }
@@ -251,8 +253,13 @@ protected:
         MRFUse mrf = MRFUse::none;
         // dynamicOversetFvMesh (overCompressibleInterDyMFoam).
         bool overset = false;
+        // No reference level even when no boundary fixes the pressure
+        // (OpenFOAM 13's incompressibleMultiphaseVoF).
+        bool noPressureReference = false;
         // It adds and removes cell layers (dynamicMotionSolverTopoFvMesh).
         bool layerChanges = false;
+        // OpenFOAM 13 non-conformal couples are stitched again at each move.
+        bool stitchMovingCouples = false;
         // A region of a multi-region case (its files under the region's
         // directories; the multi-region solver drives the time loop).
         std::string region = {};
@@ -293,6 +300,27 @@ protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
     const fv::volScalarField* forceDensityField() const override { return rho_.get(); }
+    // v2412 incompressibleInterPhaseTransportModel with `density variable`
+    // (turbulenceProperties): the momentum transport model is the phase
+    // form with alpha = rho, the mixture density, convected by rhoPhi
+    // (phaseIncompressibleTurbulenceModel); `uniform` (the default, and
+    // v1912) the incompressible one on phi.
+    const fv::volScalarField* densityField() const override { return rhoVariable_ ? rho_.get() : nullptr; }
+    const fv::surfaceScalarField& turbulenceFlux() const override { return rhoVariable_ ? *rhoPhi_ : *phi_; }
+    const fv::surfaceScalarField* turbulenceVolumetricFlux() const override {
+        return rhoVariable_ ? phi_.get() : nullptr;
+    }
+    // Public: nvcc refuses extended __device__ lambdas inside non-public
+    // member functions.
+public:
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
+
+protected:
+    // Reads `density` for the applications that build
+    // incompressibleInterPhaseTransportModel (v2412 interFoam, interIsoFoam
+    // and overInterDyMFoam); called before the model is created.
+    void readTurbulenceDensity();
+    bool rhoVariable_ = false;
     // Plain interFoam only: the derived solvers' pressure, viscosity and
     // turbulence differ.
     const fv::volScalarField* mixtureForceDensityField() const override {
@@ -359,6 +387,10 @@ protected:
     // number of the step's start (ceil of the value, at least 1).
     std::unique_ptr<fv::Function1<scalar>> nAlphaSubCyclesFn_;
     long long nAlphaSubCyclesIndex_ = -1;
+    // The interface Courant number of the step's start (before the mesh
+    // moves), at time index stepAlphaCoIndex_.
+    double stepAlphaCo_ = 0;
+    long long stepAlphaCoIndex_ = -1;
     void updateAlphaSubCycles();
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;

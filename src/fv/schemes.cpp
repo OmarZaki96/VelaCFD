@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::fv {
@@ -174,8 +175,8 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.kind = Interp::MUSCL;
     else if (n == "Minmod")
         s.kind = Interp::Minmod;
-    else if (n == "vanAlbada")
-        s.kind = Interp::vanAlbada;
+    else if (n == "vanAlbada")  // OpenFOAM 13 clips r at 0 (v1912, v2412 do not)
+        s.kind = io::foundationDialect() ? Interp::vanAlbadaClipped : Interp::vanAlbada;
     else if (n == "SuperBee")
         s.kind = Interp::SuperBee;
     else if (n == "UMIST")
@@ -258,6 +259,10 @@ GradScheme parseGradScheme(const std::string& entry) {
     } else {
         bad("grad", entry);
     }
+    // OpenFOAM v2606's cellLimited computes its base gradient in place
+    // (calcGrad(res, vsf)), which iterativeGauss does not override: the
+    // iterations are skipped and the base is Gauss linear.
+    if (g.cellLimited && !g.multiDirectional && g.iterations > 0 && io::esiVersion() >= 2606) g.iterations = 0;
     if (g.cellLimited || g.faceLimited) {
         if (i >= t.size()) bad("grad (a limited gradient needs a coefficient)", entry);
         g.limitCoeff = toScalar(t[i], entry);

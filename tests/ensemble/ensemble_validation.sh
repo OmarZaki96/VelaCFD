@@ -7,7 +7,9 @@
 #
 # The ensemble mixes solver families and a parameter sweep:
 #   - cavity (icoFoam) with four viscosities (a parameter sweep),
-#   - pitzDaily (simpleFoam, kEpsilon), 20 iterations,
+#   - pitzDaily (simpleFoam, kEpsilon), 20 iterations, also with the
+#     controlDict banners of OpenFOAM v2412 and OpenFOAM 13 (their dialects:
+#     a case's dialect and other read settings are its own in an ensemble),
 #   - damBreak (interFoam, setFields), to t = 0.02.
 # Each case is run alone with `vela`, then all of them together with
 # `vela ensemble`, twice (all at once, then 3 at a time); every file written
@@ -64,6 +66,13 @@ make_cases() {
     setKey "$SRC/pitzDaily/system/controlDict" endTime 20
     setKey "$SRC/pitzDaily/system/controlDict" writeInterval 10
     "$VELA" blockMesh -case "$SRC/pitzDaily" >/dev/null
+    # The same case as OpenFOAM v2412 and OpenFOAM 13 write it (their
+    # controlDict banners): other dialects, so other numbers. Each case keeps
+    # its own dialect next to the others.
+    cp -r "$SRC/pitzDaily" "$SRC/pitzDaily_v2412"
+    sed -i -E '0,/Version: *v?[0-9.]+/s//Version:  v2412/' "$SRC/pitzDaily_v2412/system/controlDict"
+    cp -r "$SRC/pitzDaily" "$SRC/pitzDaily_of13"
+    sed -i -E '0,/Website: *[^ |]+/s//Website:  https:\/\/openfoam.org/' "$SRC/pitzDaily_of13/system/controlDict"
     cp -r "$TUT/multiphase/interFoam/laminar/damBreak/damBreak" "$SRC/damBreak"
     setKey "$SRC/damBreak/system/controlDict" endTime 0.02
     setKey "$SRC/damBreak/system/controlDict" writeInterval 0.01
@@ -73,7 +82,7 @@ make_cases() {
     "$VELA" setFields -case "$SRC/damBreak" >/dev/null
 }
 make_cases
-CASES=(cavity_nu1 cavity_nu2 cavity_nu3 cavity_nu4 pitzDaily damBreak)
+CASES=(cavity_nu1 pitzDaily_of13 cavity_nu2 pitzDaily_v2412 cavity_nu3 cavity_nu4 pitzDaily damBreak)
 
 copy_set() { # copy_set <dir>
     rm -rf "${1:?}"
@@ -119,6 +128,16 @@ if same "$WORK/single/cavity_nu1" "$WORK/ensemble_j0/cavity_nu2"; then
 else
     echo "   differs, as it must"
 fi
+
+echo "== control: the three dialects of pitzDaily give different results alone"
+for c in pitzDaily_v2412 pitzDaily_of13; do
+    if same "$WORK/single/pitzDaily" "$WORK/single/$c"; then
+        echo "   $c gives pitzDaily's bytes: the dialect cases test nothing"
+        fail=1
+    else
+        echo "   $c differs from pitzDaily, as it must"
+    fi
+done
 
 echo "== broken case in an ensemble"
 d="$WORK/ensemble_broken"

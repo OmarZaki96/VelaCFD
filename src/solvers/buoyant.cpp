@@ -708,8 +708,9 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
 
     // Update the pressure BCs to ensure flux consistency.
     constrainPressureRho(pRgh, phiHbyA, rhorAUf.values().data() + ni);
-    // OpenFOAM 13 on a moving mesh: fvc::makeRelative(phiHbyA, rho, U).
-    if (meshMoving() && !ctx.overset()) makeFluxRelative(phiHbyA);
+    // OpenFOAM 13 correctBuoyantPressure: fvc::makeRelative(phiHbyA, rho, U)
+    // after the fixedFluxPressure gradients (set from the absolute flux).
+    if (io::foundationDialect() && meshMoving() && !ctx.overset()) makeFluxRelative(phiHbyA);
 
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rhorAUf," + pName + ")");
@@ -905,7 +906,8 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
         solveContinuity();
         compressibleContinuityErrors();
         updateStaticPressure(false);
-        // fvc::correctRhoUf(rhoUf, rho, U, phi).
+        // fvc::correctRhoUf(rhoUf, rho, U, phi): the face momentum on a
+        // moving mesh.
         if (meshDynamic() && !ctx.overset()) correctRhoUf();
         updateDpdt();
         return;
@@ -1046,6 +1048,7 @@ BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostrea
     // OpenFOAM 13: the thermophysical transport's predict() sets alphat at
     // the start of the PIMPLE iteration (from the previous nut).
     alphatAtPredict_ = foundationStress_;
+    singleRegionMotion_ = movingMesh && !overset && region.empty() && io::foundationDialect();
     if (io::foundationDialect())
         for (const std::string& name : io::foundationFvOptions(caseDir, region).parcelClouds) setUpParcelCloud(name);
 }
@@ -1121,9 +1124,14 @@ void BuoyantPimpleSolver::foundationMoveMesh(bool final) {
         io::refuse("dynamicMesh", "moveMeshOuterCorrectors in a foamMultiRun region");
     // fluid::preSolve: divrhoU = div(absolute(phi)) on the mesh before the
     // move, for correctPhi.
+    // (After a meshToMesh swap the rebuilt solver has the divrhoU of the
+    // old mesh, mapped.)
     const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
-    if (correctPhi) storeDivRhoU();
+    if (correctPhi && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
     moveMesh(correctPhi, final);
+    // buoyancy::moveMesh: gh and ghf on the moved mesh.
+    if (gh_ && ghf_) makeGh(false);
+    topoChanged_ = false;
 }
 
 void BuoyantSolver::foundationMomentum(bool final) {
@@ -1202,6 +1210,9 @@ void BuoyantPimpleSolver::step() {
     // OpenFOAM 13 fluid: fvModels().correct() at the start of the first
     // PIMPLE iteration, before rhoEqn (a parcel cloud with outerCorrectors
     // off moves once per time step).
+    // OpenFOAM 13 moveMesh() on the first PIMPLE iteration, before
+    // fvModels().correct() and the predictors.
+    if (singleRegionMotion_) foundationMoveMesh(nOuter == 1);
     evolveParcelCloud();
     solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {

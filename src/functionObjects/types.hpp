@@ -518,6 +518,7 @@ protected:
     std::vector<label> cells_;  // -1 where this processor does not hold the point
     std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
+    bool includeOutOfBounds_ = true;  // v2412: columns of probes found nowhere
     Array<label> deviceCells_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<CellPointInterpolation::Weights> weights_;
@@ -1021,6 +1022,35 @@ private:
     bool vtk_ = false;  // setFormat vtk (else raw)
 };
 
+// interfaceHeight (OpenFOAM v2006+): along a line through each location in
+// the gravity (or given) direction, the integral of alpha (liquid true) or
+// 1 - alpha over a midPointAndFace sample set, interpolated with
+// interpolationScheme (cell or cellPoint): height.dat (hB above the
+// boundary, hL above the location) and position.dat (the interface point).
+// As OpenFOAM, the file entries (writePrecision, writeToFile, useUserTime)
+// are not read.
+class InterfaceHeight : public FunctionObject {
+public:
+    InterfaceHeight(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "interfaceHeight"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Sample {
+        Vec3 x;
+        label cell = -1, segment = 0;
+    };
+    std::vector<Sample> lineSamples(const Vec3& start, const Vec3& end) const;
+    std::string alphaName_ = "alpha";
+    bool liquid_ = true, cellPointScheme_ = true;
+    std::vector<Vec3> locations_;
+    Vec3 gHat_{};
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    MeshGeometry geo_;
+    scalar boundsMag_ = 0;
+};
+
 // sets in OpenFOAM 13's form (sets_of13.cpp): particle-tracked line sets,
 // one raw <set>.xy file per set with a header.
 class SetsOF13 : public FunctionObject {
@@ -1076,6 +1106,8 @@ class StreamlinesOF13 : public FunctionObject {
 public:
     StreamlinesOF13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "streamlines"; }
+    // OpenFOAM 13 tracks at the start time too (functionObjectList::start).
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 
@@ -1091,6 +1123,10 @@ private:
     bool boundaryRandom_ = false;
     std::vector<label> seedPatches_;
     std::vector<std::string> missingSeedPatches_;
+    // A decomposed run: the tracks on the undecomposed mesh (decomposePar's
+    // addressing), as OpenFOAM 13 tracks across the processors.
+    struct Decomposed;
+    std::shared_ptr<Decomposed> decomposed_;
 };
 
 // surfaces: patch values of fields on `type patch` surfaces, written in
@@ -2667,6 +2703,8 @@ public:
     enum class Kind { uniform, tr, multiply, reconstruct };
     FieldExpression13(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override;
+    // OpenFOAM 13 fieldExpression: executed and written at the start time.
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override;
     void write() override;
 
@@ -2897,6 +2935,7 @@ private:
     std::vector<std::vector<std::vector<scalar>>> sums_;
     std::vector<std::vector<std::pair<scalar, scalar>>> ranges_;
     std::vector<long long> nSamples_;
+    std::string cloudName_, patchName_;
 };
 
 // dsmcFields: at write times, UMean, translationalT, internalT, overallT

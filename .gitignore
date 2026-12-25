@@ -17,3 +17,6 @@ processor*/
 !tests/io/data/foundationNonConformal/cloud/processor*/
 postProcessing/
 __pycache__/
+# Stored gate references keep OpenFOAM's own names (postProcessing/,
+# processor*/, *.log), so nothing under a tests data folder is ignored.
+!tests/*/data/**

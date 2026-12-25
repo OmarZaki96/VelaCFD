@@ -380,8 +380,12 @@ VELA_HD inline scalar tvdLimiter(Interp kind, scalar r, scalar k) {
         case Interp::Minmod:
             return maxS(minS(minS(r, 1), 2), 0);
         case Interp::vanAlbada:
-            // van Albada: (r^2 + r)/(r^2 + 1), not clipped at r < 0 (as OpenFOAM).
+            // van Albada: (r^2 + r)/(r^2 + 1), not clipped at r < 0 (as OpenFOAM v1912).
             return r * (r + 1) / (r * r + 1);
+        case Interp::vanAlbadaClipped: {
+            const scalar rc = maxS(r, 0);
+            return rc * (rc + 1) / (rc * rc + 1);
+        }
         case Interp::SuperBee:
             return maxS(maxS(minS(2 * r, 1), minS(r, 2)), 0);
         case Interp::UMIST:
@@ -934,7 +938,11 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
             const Overset* ov = ctx.overset();
             if (ov && !ov->solving() && !ov->suppressed(l.name())) ov->interpolate(l.internal().data());
         }
-        const auto g = fvc::grad(l, gs);
+        // OpenFOAM's LimitedScheme takes fvc::grad of the limited field
+        // itself: the scheme of grad(magSqr(U)) (the default, usually), not
+        // grad(U)'s.
+        const FvSchemes* sc = ctx.registry().schemes();
+        const auto g = fvc::grad(l, sc ? sc->grad("grad(" + l.name() + ")") : gs);
         tvdWeightsScalar(v, pphi, l.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
     } else {
         throw std::runtime_error("TVD schemes are implemented for scalar, vector and symmTensor fields");
@@ -1709,7 +1717,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     const std::string name = "grad(" + vf.name() + ")";
     if (!reg.cached(name)) return gradUncached(vf, s);
     auto& cache = reg.gradCache();
-    if (ctx.mesh().moving()) {
+    if (ctx.mesh().moving() && !reg.gradCacheAcrossMotion()) {
         cache.erase(name);
         return gradUncached(vf, s);
     }
@@ -1725,7 +1733,14 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         g.boundary() = c.boundary().clone();
         return g;
     }
-    auto stored = std::make_shared<G>(gradUncached(vf, s));
+    // OpenFOAM v2606 updates a cached gradient in place (calcGrad(res,
+    // vsf)), which iterativeGauss does not override: an update of a bare
+    // iterativeGauss gradient after its first evaluation is the plain Gauss
+    // gradient. (cellMDLimited and the face limiters keep the iterations:
+    // they fall back to the full evaluation.)
+    GradScheme su = s;
+    if (it != cache.end() && io::esiVersion() >= 2606 && !s.cellLimited && !s.faceLimited) su.iterations = 0;
+    auto stored = std::make_shared<G>(gradUncached(vf, su));
     auto g = derivedField<GradType<T>>(ctx, stored->name());
     g.internal() = stored->internal().clone();
     g.boundary() = stored->boundary().clone();

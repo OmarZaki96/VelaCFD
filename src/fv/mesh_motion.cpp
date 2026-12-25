@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "vela/core/case_local.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/table_file.hpp"
 #include "vela/io/case.hpp"
@@ -505,10 +506,10 @@ void MeshMotion::parseList(const io::Dictionary& sl, const PolyMesh& mesh, const
     description_ += ")";
 }
 
-bool& MeshMotion::motionSolverOnly() {
-    static bool only = false;
-    return only;
-}
+namespace {
+CaseLocal<bool> motionSolverOnlyValue(false);  // per case (vela ensemble)
+}  // namespace
+bool& MeshMotion::motionSolverOnly() { return motionSolverOnlyValue.get(); }
 
 std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const PolyMesh& mesh,
                                             const io::MeshExtras& extras, const std::string& region) {

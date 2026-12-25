@@ -4,6 +4,7 @@
 
 #include <stdexcept>
 
+#include "vela/core/case_local.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -38,10 +39,8 @@ VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
 
 // RAS nutMaxCoeff of the model being made (makeMomentumTransport sets it
 // before construction, so the constructors' bounds see it).
-scalar& pendingNutMaxCoeff() {
-    static scalar v = 1e5;
-    return v;
-}
+CaseLocal<scalar> pendingNutMaxCoeffValue(1e5);  // per case (vela ensemble)
+scalar& pendingNutMaxCoeff() { return pendingNutMaxCoeffValue.get(); }
 
 }  // namespace
 
@@ -49,7 +48,10 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
     : U_(mc.U), phi_(mc.phi), nu_(mc.nu), schemes_(mc.schemes), svc_(mc.services) {
     // OpenFOAM 13 forms in Foundation cases (compressible ones unless
     // VELA_V1912_FORMS asks for v1912's, see io::foundationCompressibleForms).
-    foundation_ = io::foundationDialect() && (svc_.rho() == nullptr || io::foundationCompressibleForms());
+    // Legacy incompressible applications on OpenFOAM 13 cases run on the
+    // same OpenFOAM 13 momentum transport library.
+    foundation_ = (io::foundationDialect() && (svc_.rho() == nullptr || io::foundationCompressibleForms())) ||
+                  io::foundationLegacy();
     nutMaxCoeff13_ = pendingNutMaxCoeff();
     if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
@@ -407,7 +409,7 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
 std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,
                                                                        const ModelContext& mc) {
     pendingNutMaxCoeff() = 1e5;
-    if (io::foundationDialect() && props.simulationType == "RAS")
+    if ((io::foundationDialect() || io::foundationLegacy()) && props.simulationType == "RAS")
         if (const io::Dictionary* ras = props.dict.findDict("RAS"))
             pendingNutMaxCoeff() = ras->getOrDefault<double>("nutMaxCoeff", 1e5);
     auto m = createModel(props, mc);

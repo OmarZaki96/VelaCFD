@@ -179,6 +179,46 @@ struct BlockSchedule {
     label maxEntries = 0;     // most entries in one block
 };
 
+// Block multicolour order for ILU sweeps (algebraic block multicolouring):
+// the cells are grouped into compact blocks of up to blockSize cells, grown
+// breadth-first over the two-sided faces from the lowest unassigned cell;
+// the block graph is coloured (first fit, in block order), so blocks of one
+// colour share no face. A sweep runs one colour at a time, one thread per
+// block, in natural cell order inside the block: it converges much like the
+// natural order where the cell colouring (red-black on structured meshes)
+// does not. The order depends on blockSize only, not on the thread count.
+//
+// BlockMode::ranges instead splits the cells into n contiguous index ranges
+// (one colour; faces between ranges belong to no block and are left out of
+// the factorisation, as processor faces are in a decomposed OpenFOAM run).
+// Only blockStart, cells, rank and the host face lists are filled: a sweep
+// walks each range's faces in face order. Faces must be ordered as
+// OpenFOAM's (lower addresses non-decreasing) for that to be the natural
+// order. This is the CPU mode: few large blocks, cache-friendly face loops.
+enum class BlockMode { compact, ranges };
+
+struct BlockColoring {
+    BlockMode mode = BlockMode::compact;
+    label blockSize = 0;  // compact: cells per block; ranges: number of ranges
+    label nBlocks = 0;
+    label nColors = 0;
+    std::vector<label> hostColorStart;  // [nColors+1] first block of each colour
+    Array<label> blockStart;            // [nBlocks+1] positions in cells, blocks by colour
+    Array<label> cells;                 // [nCells] block by block, ascending inside a block
+    Array<label> rank;                  // [nCells] the position of each cell in cells
+    // The two-sided row entries of each position p: those of earlier
+    // positions in [entStart[p], upperStart[p]), then later ones up to
+    // entStart[p+1], each group in row order; entCol the neighbour cells,
+    // entRow the row entries (index into the row arrays).
+    Array<label> entStart;    // [nCells+1]
+    Array<label> upperStart;  // [nCells]
+    Array<label> entCol;      // [nEntries]
+    Array<label> entRow;      // [nEntries]
+    // ranges: the internal faces of each range, in face order.
+    std::vector<label> hostBlockFaceStart;  // [nBlocks+1]
+    std::vector<label> hostBlockFaces;
+};
+
 // OpenFOAM-style lower/upper (owner/neighbour) addressing plus a row-wise
 // gather structure. Faces need not be in OpenFOAM upper-triangular order;
 // the owner is always the "lower" address. Owns device memory and is
@@ -245,6 +285,10 @@ public:
     // Lazily computed block incomplete-Cholesky order (host setup, cached
     // for the last block size asked for).
     const BlockSchedule& blockSchedule(label blockSize) const;
+    // Block multicolour order (host setup, cached for the last block size
+    // asked for).
+    // BlockMode::ranges: n contiguous index ranges (see BlockColoring).
+    const BlockColoring& blockColoring(label n, BlockMode mode = BlockMode::compact) const;
 
     // Identity of this structure: different for every constructed
     // addressing, carried along by moves, so that caches keyed by an
@@ -309,6 +353,7 @@ private:
     // addressing again each move, usually with the same rows).
     mutable std::shared_ptr<const Coloring> coloring_;
     mutable std::unique_ptr<BlockSchedule> blockSchedule_;
+    mutable std::unique_ptr<BlockColoring> blockColoring_, blockRanges_;
     std::uint64_t id_ = nextId();
     static std::uint64_t nextId();
 };

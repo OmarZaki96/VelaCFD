@@ -36,9 +36,11 @@
 #include "field_files.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
 
@@ -1080,6 +1082,63 @@ bool writeOptionalEntries(const std::string& caseDir) {
     const io::Dictionary d = io::readDictionary(cd.string());
     const io::Dictionary* is = d.findDict("InfoSwitches");
     return is && is->getOrDefault<double>("writeOptionalEntries", 0) != 0;
+}
+
+void registerZonalInternalField() {
+    io::setInternalFieldFunction([](const std::string& path, const io::Dictionary& spec, int nComp,
+                                    const std::string& patch, std::vector<double>& values) {
+        // <case>/<time>/<field> or <case>/<time>/<region>/<field>.
+        const fs::path file(path);
+        fs::path caseDir = file.parent_path().parent_path();
+        std::string region;
+        std::error_code ec;
+        if (!fs::is_directory(caseDir / "constant", ec)) {
+            region = file.parent_path().filename().string();
+            caseDir = caseDir.parent_path();
+        }
+        const fs::path meshDir = caseDir / "constant" / region / "polyMesh";
+        io::MeshExtras extras;
+        const PolyMesh mesh = io::readPolyMesh(meshDir.string(), &extras);
+        const auto nc = static_cast<std::size_t>(nComp);
+        const auto readValue = [&](const io::Dictionary& d, const std::string& key) {
+            io::TokenStream ts(d.lookupStream(key), d.sourceName() + ": " + d.path() + "/" + key);
+            std::vector<double> v;
+            io::readValueTuple(ts, nComp, v);
+            ts.expectEnd();
+            return v;
+        };
+        // The internal field (cells), or a patch's faces.
+        label start = 0, size = mesh.nCells;
+        if (!patch.empty()) {
+            const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                         [&](const Patch& p) { return p.name == patch; });
+            if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
+            start = it->start;
+            size = it->size;
+        }
+        const std::vector<double> def = readValue(spec, "defaultValue");
+        values.resize(static_cast<std::size_t>(size) * nc);
+        for (std::size_t i = 0; i < values.size(); ++i) values[i] = def[i % nc];
+        if (const io::Dictionary* zones = spec.findDict("zones")) {
+            for (const io::Entry* e : zones->entries()) {
+                if (!e->isDict()) continue;
+                const io::Dictionary& zd = e->dict();
+                // Zonal: the generator's own zoneType if it has one, else
+                // cells (faces for a patch field).
+                const GeneratedZone g = generateZone(mesh, extras, e->keyword(), zd, caseDir.string(),
+                                                     zd.found("zoneType") ? nullptr : patch.empty() ? "cell" : "face");
+                const std::vector<double> v = readValue(zd, "value");
+                const auto set = [&](label i) {
+                    for (std::size_t k = 0; k < nc; ++k) values[static_cast<std::size_t>(i) * nc + k] = v[k];
+                };
+                if (patch.empty() && g.hasCells)
+                    for (const label c : g.cells) set(c);
+                if (!patch.empty() && g.hasFaces)
+                    for (const label f : g.faces)
+                        if (f >= start && f < start + size) set(f - start);
+            }
+        }
+    });
 }
 
 GeneratedZone generateZone(const PolyMesh& mesh, io::MeshExtras& extras, const std::string& name,

@@ -1,0 +1,2 @@
+- OpenFOAM 13 `isothermalFluid` cases solve no energy equation, as OpenFOAM 13 does, so `potentialFreeSurfaceOscillatingBox` (no `div(phi,e)` scheme) runs instead of stopping.
+- OpenFOAM 13 `waveSurfacePressure` sets p_rgh to -rho (g & zeta), as OpenFOAM 13 does (v1912's kinematic form has no rho), so `potentialFreeSurfaceOscillatingBox` matches OpenFOAM 13.

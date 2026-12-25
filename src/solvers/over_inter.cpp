@@ -326,6 +326,7 @@ void OverInterSolver::correctPRghOverset(fv::fvVectorMatrix& UEqn, const Pressur
         if (!mp || !fv::isFixedFluxPressure(*mp) || mp->size() == 0) continue;
         fixedFluxGradKernelOI(v, mp->size(), mp->start(), mp->boundaryStart(), phiHbyA.values().data(),
                               U.boundary().data(), rAUf.values().data(), mp->refGrad().data());
+        fv::snGradConstrained(*mp);
     }
     {
         // v2412's constrainPressure only sets the fixedFluxPressure

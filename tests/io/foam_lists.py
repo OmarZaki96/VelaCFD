@@ -185,10 +185,50 @@ def read_file(path):
             offs = read_elems(c, no, 0, 1, binary, False)
             n = int(c.word())
             vals = read_elems(c, n, ns, nl, binary, False)
-            return ("compact", offs + vals, 1)
+            return ("compact", offs + vals, 1, len(offs))
         n = int(c.word())
         return ("list", read_elems(c, n, ns, nl, binary, False), ns + nl)
     return None
+
+
+PAIR_RECORDS = "collisionRecordsPair"
+
+
+def pair_record_order(cloud_dir):
+    """Per particle, the order that sorts its pair collision records by the
+    other particle's (origProc, origId), or None without pair records.
+
+    OpenFOAM finds a pair record by that key, so the order of the records
+    inside one particle's list has no meaning: it is the order the pairs
+    were met in, which depends on the decomposition and on the order
+    referred particles arrive in. Sorting both sides the same way compares
+    what the records say, not the order they were stored in."""
+    files = [os.path.join(cloud_dir, PAIR_RECORDS + "Orig" + w + "OfOther") for w in ("Proc", "Id")]
+    if not all(os.path.exists(f) for f in files):
+        return None
+    procs, ids = (read_file(f) for f in files)
+    if not procs or not ids or procs[0] != "compact" or ids[0] != "compact":
+        return None
+    no = ids[3]
+    offs = ids[1][:no]
+    kp, ki = procs[1][no:], ids[1][no:]
+    order = []
+    for a, b in zip(offs, offs[1:]):
+        order.extend(sorted(range(a, b), key=lambda k: (kp[k], ki[k])))
+    return order
+
+
+def in_pair_order(rec, order):
+    """rec, a compact pair-record field, with its records put in order."""
+    if order is None or rec is None or rec[0] != "compact":
+        return rec
+    no = rec[3]
+    vals = rec[1][no:]
+    if not order or len(vals) % len(order):
+        return rec
+    w = len(vals) // len(order)
+    out = [x for k in order for x in vals[k * w:(k + 1) * w]]
+    return (rec[0], rec[1][:no] + out) + tuple(rec[2:])
 
 
 def compare(a_dir, ref_dir, tol):
@@ -212,6 +252,9 @@ def compare(a_dir, ref_dir, tol):
                 bad = 1
                 continue
             a = read_file(got)
+            if f.startswith(PAIR_RECORDS):
+                r = in_pair_order(r, pair_record_order(root))
+                a = in_pair_order(a, pair_record_order(os.path.dirname(got)))
             n += 1
             if a is None or len(a[1]) != len(r[1]):
                 print(f"  {rel}: {0 if a is None else len(a[1])} values vs {len(r[1])}")

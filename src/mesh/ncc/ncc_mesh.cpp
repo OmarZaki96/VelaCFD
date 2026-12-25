@@ -32,7 +32,7 @@ ncc::NccTransform nonConformalTransform(const Patch& p) {
 namespace {
 
 RegionMeshReader& regionMeshReader() {
-    static RegionMeshReader reader;
+    static thread_local RegionMeshReader reader;
     return reader;
 }
 

@@ -16,6 +16,7 @@
 #include <regex>
 #include <sstream>
 
+#include "vela/core/case_local.hpp"
 #include "vela/io/calc_expression.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
@@ -987,10 +988,8 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
 // the text is not a unit expression (a dimension set "[0 2 -1 0 0]" is
 // accepted with factor 1, as it only states the dimensions).
 // The user-time unit (setUserTimeUnit): name and seconds.
-std::pair<std::string, double>& userTimeUnit() {
-    static std::pair<std::string, double> u;
-    return u;
-}
+CaseLocal<std::pair<std::string, double>> userTimeUnitValue;  // per case (vela ensemble)
+std::pair<std::string, double>& userTimeUnit() { return userTimeUnitValue.get(); }
 
 class UnitParser {
 public:
@@ -999,14 +998,28 @@ public:
         try {
             skip();
             if (pos_ < s_.size() && (std::isdigit(static_cast<unsigned char>(s_[pos_])) || s_[pos_] == '-')) {
-                // a dimension set: numbers only
-                std::istringstream is(s_);
-                double x;
-                int n = 0;
-                while (is >> x) ++n;
-                if (!is.eof() || (n != 5 && n != 7)) return false;
+                // a dimension set: numbers only. OpenFOAM 13 writes a unit
+                // conversion as [dimensions : dimensionless exponents :
+                // multiplier] (the middle part empty when they are 0).
+                const std::size_t c1 = s_.find(':');
+                const std::size_t c2 = c1 == std::string::npos ? c1 : s_.find(':', c1 + 1);
+                if (c1 != std::string::npos && c2 == std::string::npos) return false;
+                const auto count = [](const std::string& t, double* last) {
+                    std::istringstream is(t);
+                    double x;
+                    int n = 0;
+                    while (is >> x) {
+                        ++n;
+                        if (last) *last = x;
+                    }
+                    return is.eof() ? n : -1;
+                };
+                const int n = count(s_.substr(0, c1), nullptr);
+                if (n != 5 && n != 7) return false;
                 f = 1;
-                return true;
+                if (c1 == std::string::npos) return true;
+                const int m = count(s_.substr(c1 + 1, c2 - c1 - 1), nullptr);
+                return (m == 0 || m == 2) && count(s_.substr(c2 + 1), &f) == 1;
             }
             f = product();
             skip();
@@ -1320,7 +1333,10 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
     const bool foundation = foundationDialect();
     if (foundation)
         std::cout << "Expanding #calc at line " << at.line << " in file \""
-                  << std::filesystem::absolute(lx.sourceName()).lexically_normal().string() << "\"\n";
+                  << (lx.sourceName().empty()
+                          ? std::string()
+                          : std::filesystem::absolute(lx.sourceName()).lexically_normal().string())
+                  << "\"\n";
     std::string expr;
     const int passes = foundation && raw.find('!') != std::string::npos ? 2 : 1;
     for (int pass = 0; pass < passes; ++pass) {
@@ -1715,7 +1731,8 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         if (!fileExists(file)) lx.error("undefined variable $" + name + ": cannot find file " + file);
         if (depth_ >= kMaxIncludeDepth) lx.error("$" + name + ": nesting too deep");
         std::string resolved;
-        Lexer sub(readFileContents(file, &resolved), resolved);
+        std::string content = readFileContents(file, &resolved);  // (before resolved is copied)
+        Lexer sub(std::move(content), resolved);
         FileHeader h;
         readHeader(sub, h);
         Dictionary other;
@@ -2027,7 +2044,8 @@ bool Parser::includeFunction(Lexer& lx, Dictionary& dict, std::string call, cons
         Parser p(opts_, depth_ + 1);
         if (!path.empty()) {
             std::string resolved;
-            Lexer sub(readFileContents(path, &resolved), resolved);
+            std::string content = readFileContents(path, &resolved);  // (before resolved is copied)
+            Lexer sub(std::move(content), resolved);
             FileHeader h;
             readHeader(sub, h);
             p.parseEntries(sub, file, fs::path(resolved).parent_path().string(), 0);
@@ -2071,7 +2089,53 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 
     if (d == "include" || d == "includeIfPresent" || d == "sinclude") {
         const std::string raw = nextWord("a file name");
+        // OpenFOAM 14: #include "file"(a=1, b=2) sets a and b as entries of
+        // the dictionary while the file is read, then removes them
+        // (includeEntry::insertNamedArgs).
+        std::vector<std::string> added;
+        if ((opts_.foundation || foundationDialect()) && lx.peekChar() == '(') {
+            std::string args = lx.readRestOfLine();
+            const std::size_t open = args.find('('), close = args.rfind(')');
+            if (open == std::string::npos || close == std::string::npos || close < open)
+                lx.error("#" + d + " " + raw + ": unbalanced argument list " + args);
+            const std::string inner = args.substr(open + 1, close - open - 1);
+            std::vector<std::string> parts;
+            int level = 0;
+            std::string cur;
+            for (char c : inner) {
+                if (c == '(' || c == '{' || c == '[') ++level;
+                if (c == ')' || c == '}' || c == ']') --level;
+                if (c == ',' && level == 0) {
+                    parts.push_back(cur);
+                    cur.clear();
+                } else {
+                    cur += c;
+                }
+            }
+            parts.push_back(cur);
+            std::string text;
+            for (const std::string& part : parts) {
+                const std::size_t eq = part.find('=');
+                if (eq == std::string::npos) {
+                    if (part.find_first_not_of(" \t\n") == std::string::npos) continue;
+                    lx.error("#" + d + " " + raw + ": argument '" + part + "' is not name=value");
+                }
+                std::string key = part.substr(0, eq);
+                key.erase(0, key.find_first_not_of(" \t\n"));
+                key.erase(key.find_last_not_of(" \t\n") + 1);
+                if (key.empty() || key.find('/') != std::string::npos || dict.found(key))
+                    lx.error("#" + d + " " + raw + ": argument '" + key +
+                             "' (scoped, or replacing an existing entry) is not supported");
+                text += key + " " + part.substr(eq + 1) + ";\n";
+                added.push_back(key);
+            }
+            Lexer sub(text, lx.sourceName());
+            Parser p(opts_, depth_ + 1);
+            p.mode_ = mode_;
+            p.parseEntries(sub, dict, fileDir, 0);
+        }
         includeFile(lx, dict, expandPath(lx, raw, fileDir), d != "include");
+        for (const std::string& key : added) dict.remove(key);
         return;
     }
     if (d == "includeEtc" || d == "includeEtcIfPresent") {
@@ -2244,6 +2308,15 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         --conditions_;
         return;
     }
+    // OpenFOAM 14: #print (print the dictionary once read), #dump (print
+    // it now) and #codeBlock ... #endCodeBlock (compile the #calc entries
+    // between them as one library) change no entry. #codeInclude in a code
+    // block names a header of that code: Vela's evaluator has its functions.
+    if (d == "print" || d == "dump" || d == "codeBlock" || d == "endCodeBlock") return;
+    if (d == "codeInclude") {
+        nextWord("a header name");
+        return;
+    }
     if (d == "calcInclude") {
         nextWord("a header name");  // headers of the compiled #calc code: the evaluator has its functions
         return;
@@ -2335,6 +2408,15 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 }
 
 }  // namespace
+
+namespace {
+int& streamPrecisionValue() {
+    static int p = 6;
+    return p;
+}
+}  // namespace
+int streamPrecision() { return streamPrecisionValue(); }
+void setStreamPrecision(int precision) { streamPrecisionValue() = precision > 0 ? precision : 6; }
 
 bool unitFactor(const std::string& text, double& factor) { return UnitParser(text).parse(factor); }
 

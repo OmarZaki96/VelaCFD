@@ -171,7 +171,8 @@ struct WallDistance {
 // exceeds it (OpenFOAM wallDistData<wallPointYPlus>, used by vanDriest).
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
                                   const Couplings* couplings = nullptr, bool withNormals = false,
-                                  const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
+                                  const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0,
+                                  const std::vector<char>* skipWallFaces = nullptr);
 
 // OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
 // distance to the nearest point of the triangulated wall faces (cells);
@@ -185,8 +186,10 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
 // replacing the distance of every cell and boundary face it reaches with
 // the exact distance to that polygon. Takes a wave without correctWalls.
 // No transfer across coupled patches.
+// skipWallFaces (per face, both waves): wall faces that seed nothing
+// (OpenFOAM 13 wallDist minFaceFraction on non-conformal walls).
 void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
-                                   const Couplings* ncc = nullptr);
+                                   const Couplings* ncc = nullptr, const std::vector<char>* skipWallFaces = nullptr);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
@@ -204,6 +207,7 @@ public:
     // The near-wall distances of the wall functions follow the mesh
     // (OpenFOAM nearWallDist::movePoints).
     void meshMoved() override;
+    void updateNearWallDistance() override;
     // Keeps the mapped nut (cells and patches) over validate().
     void validateMapped() override;
     const fv::volScalarField* findField(const std::string& name) const override {
@@ -353,8 +357,11 @@ public:
     // with nutUSpaldingWallFunction.
     const WallData& wallData() const { return wall_; }
     const std::vector<label>& nutUSpaldingPatches() const { return nutUSpaldingPatches_; }
+    const std::vector<label>& nutkPatches() const { return nutkPatches_; }
+    const WallFunctionCoeffs& wallFunctionCoeffs() const { return wf_; }
 
 protected:
+    bool nearWallStale_ = false;
     io::FieldData nutData_;
     fv::volScalarField nut_;
     // nut was mapped onto a refined mesh (validateMapped) and is not yet
@@ -685,6 +692,11 @@ public:
     // Wall distance on cells and boundary faces.
     const Array<scalar>& yCells() const { return yCells_; }
     const Array<scalar>& yBoundary() const { return yBoundary_; }
+    const std::vector<label>& omegaWallPatches() const { return omegaWallPatches_; }
+    bool F3() const { return F3_; }
+    // The adjoint model's G computation (OpenFOAM's omega
+    // correctBoundaryConditions there) sets the wall cells' omega again.
+    fv::volScalarField& omegaRef() { return omega_; }
 
     // Public for nvcc (device lambdas).
     // S2 = 2 |symm(grad U)|^2 on cells and boundary faces.
@@ -1116,6 +1128,7 @@ public:
     bool supportsMeshMotion() const override { return true; }
     // The wall distance follows the mesh.
     void meshMoved() override;
+    void recomputeWallDistance() override;
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;

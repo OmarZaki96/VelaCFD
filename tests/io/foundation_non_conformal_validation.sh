@@ -60,7 +60,18 @@
 # corrector on the moving mesh and rhoUf mapped across each new stitch.
 # U, p, T, rho, phi, rhoUf and meshPhi. Must-fail control: omega 1 -> 1.001.
 #
-# Eighth case (cloud): particles crossing the rotating couple (the
+# Eighth case (vof): the rotor case with incompressibleVoF (water below
+# y = -0.2), OpenFOAM 13's interface sub-cycles from the interface Courant
+# number before the move. U, p_rgh, alpha.water, phi, Uf and meshPhi.
+# Must-fail control: omega 2 -> 2.002.
+#
+# Ninth case (sst): the slide case with kOmegaSST and the yPlus function
+# object. OpenFOAM 13's model wall distance leaves out the wall faces the
+# couples cover to below minFaceFraction of their area; yPlus takes the
+# near-wall distance of the wall functions. U, p, phi, k, omega, nut and
+# yPlus (cells and walls). Must-fail control: minFaceFraction 0.1 -> -1.
+#
+# Tenth case (cloud): particles crossing the rotating couple (the
 # mixerVesselHorizontal2DParticles tutorial's set-up: the functions solver
 # with an incompressibleFluid sub-solver and a clouds fvModel, here a plain
 # `cloud`). 48 particles start on rings in the rotor and in the stator at
@@ -90,6 +101,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationNonConformal"
 FIELDS="$HERE/../solvers/compare_fields.py"
+PATCHES="$HERE/../solvers/compare_patches.py"
 TOL=${VELA_NON_CONFORMAL_TOL:-1e-10}
 END=20
 FANEND=0.2
@@ -97,7 +109,16 @@ FANFIELDS="U p phi k epsilon nut"
 ROTEND=0.2
 ROTFIELDS="U p phi Uf meshPhi"
 SLIDEFIELDS="U p phi k epsilon nut Uf meshPhi"
+SSTFIELDS="U p phi k omega nut yPlus"
 FLUIDFIELDS="U p T rho phi rhoUf meshPhi"
+VOFEND=1
+CAVEND=0.04
+CAVFIELDS="U p_rgh alpha.water phi"
+# Schnerr-Sauer rates grow as the cube root of alpha near 0: round-off in
+# nearly empty cells grows (OpenFOAM 13 itself moves 1e-8 of U with points
+# perturbed by 3e-16 over a few steps).
+CAVTOL=1e-7
+VOFFIELDS="U p_rgh alpha.water phi Uf meshPhi"
 CLOUDFIELDS="positions U d age origId origProcId"
 CLOUDU0="(3 0.5 0)"
 CLOUD="$HERE/../lagrangian/compare_cloud.py"
@@ -305,6 +326,24 @@ mover
 }
 EOF
     } > "$c/constant/dynamicMeshDict"
+}
+
+# The slide case with kOmegaSST and a yPlus function object: the model's
+# cell wall distance leaves out the wall faces the couples cover to below
+# minFaceFraction (0.1) of their area, the near-wall distance of the wall
+# functions and of yPlus does not.
+sstCase() {  # dir velocity
+    local c=$1
+    slideCase "$c" "$2"
+    rm -f "$c/0/epsilon"
+    turbField omega "[0 0 -1 0 0 0 0]" 1 omegaWallFunction fixedValue
+    { header dictionary momentumTransport; echo 'simulationType RAS; RAS { model kOmegaSST; turbulence on; printCoeffs off; }'; } \
+        > "$c/constant/momentumTransport"
+    sed -i 's/div(phi,epsilon) Gauss upwind;/div(phi,omega) Gauss upwind;/' "$c/system/fvSchemes"
+    echo 'wallDist { method meshWave; }' >> "$c/system/fvSchemes"
+    sed -i 's/"(U|k|epsilon).\*"/"(U|k|omega).*"/; s/equations { epsilon 0.8; }/equations { omega 0.8; }/' "$c/system/fvSolution"
+    echo 'functions { yPlus { type yPlus; libs ("libfieldFunctionObjects.so"); writeControl writeTime; } }' \
+        >> "$c/system/controlDict"
 }
 
 # 2-D annulus: rotor ring r 0.5-1 (cellZone rotor), stator ring r 1-1.5,
@@ -556,6 +595,101 @@ EOF
     sed 's/object p;/object T;/; s/dimensions \[1 -1 -2 0 0 0 0\];/dimensions [0 0 0 1 0 0 0];/; s/internalField uniform 1e5;/internalField uniform 300;/; s/rotor { type zeroGradient; }/rotor { type fixedValue; value uniform 310; }/' "$c/0/p" > "$c/0/T"
 }
 
+# The rotor case with incompressibleVoF: water below y = -0.2, air above,
+# the interface crossing the rotating couple (MULES sub-cycles set by the
+# interface Courant number of the step's start, with the
+# semi-implicit correction, and correctMeshPhi).
+vofCase() {  # dir omega
+    local c=$1
+    rotorCase "$c" "$2"
+    sed -i 's/^solver incompressibleFluid;/solver incompressibleVoF;/; s/endTime [^;]*;/endTime 1;/; s/writeInterval 10;/writeInterval 50;/' \
+        "$c/system/controlDict"
+    rm -f "$c/constant/physicalProperties" "$c/0/p"
+    { header dictionary phaseProperties; printf 'phases (water air);\nsigma 0.07;\n'; } > "$c/constant/phaseProperties"
+    { header dictionary physicalProperties.water; printf 'viscosityModel constant;\nnu 1e-2;\nrho 1000;\n'; } \
+        > "$c/constant/physicalProperties.water"
+    { header dictionary physicalProperties.air; printf 'viscosityModel constant;\nnu 1e-2;\nrho 1;\n'; } \
+        > "$c/constant/physicalProperties.air"
+    { header uniformDimensionedVectorField g; printf 'dimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n'; } \
+        > "$c/constant/g"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(rhoPhi,U) Gauss linearUpwind grad(U);
+    div(phi,alpha) Gauss interfaceCompression vanLeer 1;
+    div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "alpha.water.*"
+    {
+        nAlphaCorr 1; nAlphaSubCycles polynomial (1 8); MULESCorr yes; nLimiterIter 3;
+        solver smoothSolver; smoother symGaussSeidel; tolerance 1e-15; relTol 0; maxIter 5000;
+    }
+    "(pcorr|p_rgh).*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    MeshPhi { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-2; relTol 0; }
+}
+PIMPLE
+{
+    momentumPredictor yes; nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0;
+    correctPhi yes; correctMeshPhi yes; pRefCell 0; pRefValue 0;
+}
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary setFieldsDict
+      cat <<'EOF'
+defaultFieldValues ( volScalarFieldValue alpha.water 0 );
+regions ( boxToCell { box (-2 -2 -1) (2 -0.2 1); fieldValues ( volScalarFieldValue alpha.water 1 ); } );
+EOF
+    } > "$c/system/setFieldsDict"
+    local walls="rotor stator nonCouple1 nonCouple2" w
+    { header volScalarField p_rgh
+      printf 'dimensions [1 -1 -2 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n'
+      printf '    #includeEtc "caseDicts/setConstraintTypes"\n'
+      for w in $walls; do printf '    %s { type fixedFluxPressure; value uniform 0; }\n' "$w"; done
+      printf '}\n'; } > "$c/0/p_rgh"
+    { header volScalarField alpha.water
+      printf 'dimensions [0 0 0 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n'
+      printf '    #includeEtc "caseDicts/setConstraintTypes"\n'
+      for w in $walls; do printf '    %s { type zeroGradient; }\n' "$w"; done
+      printf '}\n'; } > "$c/0/alpha.water"
+}
+
+# The vof case with OpenFOAM 13's VoFCavitation (Schnerr-Sauer, pSat 100 Pa)
+# on the rotating mesh: the low-pressure cells vaporise. OpenFOAM 13 keeps
+# div(absolute phi) of the mesh before the motion for CorrectPhi, adds the
+# mesh flux to the alpha predictor's divU, takes the old density times
+# V0/V in the momentum continuity source and sets no pressure level at
+# start-up. One outer corrector (two step the cavitation round-off up).
+cavCase() {  # dir omega Cv
+    local c=$1
+    vofCase "$c" "$2"
+    sed -i "s/endTime 1;/endTime $CAVEND;/; s/writeInterval 50;/writeInterval 1;/" "$c/system/controlDict"
+    sed -i 's/nOuterCorrectors 2; nCorrectors 2;/nOuterCorrectors 1; nCorrectors 2;/' "$c/system/fvSolution"
+    { header dictionary fvModels
+      cat <<'EOF'
+VoFCavitation
+{
+    type VoFCavitation;
+    model SchnerrSauer;
+    SchnerrSauerCoeffs { pSat 100; liquid water; n 1.6e+13; dNuc 2.0e-06; Cc 0.001; Cv CVVALUE; }
+}
+EOF
+    } | sed "s/CVVALUE/${3:-0.001}/" > "$c/constant/fvModels"
+}
+
 # decomposeParDict: method simple with n (nx ny nz), or manual (the
 # cellDecomposition file in constant).
 decomposeDict() {  # dir nProcs "(nx ny nz)"|manual
@@ -706,31 +840,41 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/fluid" "$REF/cloud"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/sst" "$REF/fluid" "$REF/vof" "$REF/cav" "$REF/cloud"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
     rotorCase "$WORK/refsector" 1 sector
     rotorCase "$WORK/refmeshphi" 1 meshphi
     slideCase "$WORK/refslide" 0.25
+    sstCase "$WORK/refsst" 0.25
     fluidCase "$WORK/reffluid" 1
+    vofCase "$WORK/refvof" 2
+    cavCase "$WORK/refcav" 2
     cloudCase "$WORK/refcloud" "$CLOUDU0"
     cloudCase "$WORK/refcloudpar" "$CLOUDU0"
     ringDecomposition "$WORK/refcloudpar"
     decomposeDict "$WORK/refcloudpar" 3 manual
     (cd "$WORK/refsector" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite > log.ncc 2>&1 &&
         foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refsector"; exit 1; }
-    for c in ref reffan refrotor refmeshphi refslide reffluid refcloud; do
+    for c in ref reffan refrotor refmeshphi refslide refsst reffluid refcloud; do
         (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
             foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
     done
+    (cd "$WORK/refvof" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+        setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refvof"; exit 1; }
+    (cd "$WORK/refcav" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
+        setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refcav"; exit 1; }
     for f in U p phi; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
     for f in $FANFIELDS; do gzip -9 -n -c "$WORK/reffan/$FANEND/$f" > "$REF/fan/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotor/$ROTEND/$f" > "$REF/rotor/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refsector/$ROTEND/$f" > "$REF/sector/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refmeshphi/$ROTEND/$f" > "$REF/meshPhi/$f.gz"; done
     for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslide/$FANEND/$f" > "$REF/slide/$f.gz"; done
+    for f in $SSTFIELDS; do gzip -9 -n -c "$WORK/refsst/$FANEND/$f" > "$REF/sst/$f.gz"; done
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluid/$ROTEND/$f" > "$REF/fluid/$f.gz"; done
+    for f in $VOFFIELDS; do gzip -9 -n -c "$WORK/refvof/$VOFEND/$f" > "$REF/vof/$f.gz"; done
+    for f in $CAVFIELDS; do gzip -9 -n -c "$WORK/refcav/$CAVEND/$f" > "$REF/cav/$f.gz"; done
     (cd "$WORK/refcloudpar" && blockMesh > log.blockMesh 2>&1 &&
         createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && decomposePar > log.decomposePar 2>&1 &&
         mpirun -np 3 foamRun -parallel > log.foamRun 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
@@ -769,9 +913,18 @@ for f in $ROTFIELDS; do gunzip -c "$REF/meshPhi/$f.gz" > "$rm/$f"; done
 rl="$WORK/reference/slide/$FANEND"
 mkdir -p "$rl"
 for f in $SLIDEFIELDS; do gunzip -c "$REF/slide/$f.gz" > "$rl/$f"; done
+rt="$WORK/reference/sst/$FANEND"
+mkdir -p "$rt"
+for f in $SSTFIELDS; do gunzip -c "$REF/sst/$f.gz" > "$rt/$f"; done
 rc="$WORK/reference/fluid/$ROTEND"
 mkdir -p "$rc"
 for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
+rv="$WORK/reference/vof/$VOFEND"
+mkdir -p "$rv"
+for f in $VOFFIELDS; do gunzip -c "$REF/vof/$f.gz" > "$rv/$f"; done
+rcav="$WORK/reference/cav/$CAVEND"
+mkdir -p "$rcav"
+for f in $CAVFIELDS; do gunzip -c "$REF/cav/$f.gz" > "$rcav/$f"; done
 rp="$WORK/reference/cloud"
 for d in "" /processor0 /processor1 /processor2 /reconstructed; do
     mkdir -p "$rp$d"
@@ -781,6 +934,10 @@ done
 runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
     if [ "${2:-}" = sector ]; then addSectorPatches "$1"; else addCouplePatches "$1"; fi
+    if [ -f "$1/system/setFieldsDict" ]; then
+        (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" setFields > log.setFields 2>&1) ||
+            { echo "vela setFields failed for $1"; tail -20 "$1/log.setFields"; exit 1; }
+    fi
     # The fields' #includeEtc "caseDicts/setConstraintTypes" must resolve to
     # OpenFOAM 13's (with nonConformalCyclic/nonConformalError), not to a
     # v1912 installation the environment points at (CI): VelaCFD then reads
@@ -941,6 +1098,28 @@ else
     echo "PASS must-fail control (slide velocity 0.25 -> 0.2525)"
 fi
 
+sstCase "$WORK/sst" 0.25
+runVela "$WORK/sst"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/sst/$FANEND" "$rt" "$TOL" $SSTFIELDS &&
+    python3 "$PATCHES" "$WORK/sst/$FANEND" "$rt" "$TOL" yPlus nut omega; then
+    echo "PASS kOmegaSST and yPlus with walls on a sliding non-conformal couple"
+else
+    echo "FAIL kOmegaSST and yPlus with walls on a sliding non-conformal couple"; fail=1
+fi
+
+# Must-fail control: the model's wall distance seeded from every wall face.
+sstCase "$WORK/sstcontrol" 0.25
+sed -i 's/wallDist { method meshWave; }/wallDist { method meshWave; minFaceFraction -1; }/' "$WORK/sstcontrol/system/fvSchemes"
+runVela "$WORK/sstcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/sstcontrol/$FANEND" "$rt" "$TOL" $SSTFIELDS > "$WORK/sstcontrol/compare.log" 2>&1; then
+    cat "$WORK/sstcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see minFaceFraction"; fail=1
+else
+    echo "PASS must-fail control (wallDist minFaceFraction 0.1 -> -1)"
+fi
+
 fluidCase "$WORK/fluid" 1
 runVela "$WORK/fluid"
 # shellcheck disable=SC2086
@@ -958,6 +1137,44 @@ if python3 "$FIELDS" "$WORK/fluidcontrol/$ROTEND" "$rc" "$ROTTOL" $FLUIDFIELDS >
     echo "must-fail control PASSED: the comparison cannot see the fluid case's rotation"; fail=1
 else
     echo "PASS must-fail control (fluid omega 1 -> 1.001)"
+fi
+
+vofCase "$WORK/vof" 2
+runVela "$WORK/vof"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/vof/$VOFEND" "$rv" "$ROTTOL" $VOFFIELDS; then
+    echo "PASS incompressibleVoF on a rotating non-conformal couple"
+else
+    echo "FAIL incompressibleVoF on a rotating non-conformal couple"; fail=1
+fi
+
+vofCase "$WORK/vofcontrol" 2.002
+runVela "$WORK/vofcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/vofcontrol/$VOFEND" "$rv" "$ROTTOL" $VOFFIELDS > "$WORK/vofcontrol/compare.log" 2>&1; then
+    cat "$WORK/vofcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the VoF case's rotation"; fail=1
+else
+    echo "PASS must-fail control (VoF omega 2 -> 2.002)"
+fi
+
+cavCase "$WORK/cav" 2
+runVela "$WORK/cav"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/cav/$CAVEND" "$rcav" "$CAVTOL" $CAVFIELDS; then
+    echo "PASS incompressibleVoF VoFCavitation on a rotating non-conformal couple"
+else
+    echo "FAIL incompressibleVoF VoFCavitation on a rotating non-conformal couple"; fail=1
+fi
+
+cavCase "$WORK/cavcontrol" 2 0.0011
+runVela "$WORK/cavcontrol"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/cavcontrol/$CAVEND" "$rcav" "$CAVTOL" $CAVFIELDS > "$WORK/cavcontrol/compare.log" 2>&1; then
+    cat "$WORK/cavcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the vaporisation rate"; fail=1
+else
+    echo "PASS must-fail control (VoFCavitation Cv 0.001 -> 0.0011)"
 fi
 
 cloudCase "$WORK/cloud" "$CLOUDU0"

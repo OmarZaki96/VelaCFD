@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <type_traits>
@@ -518,7 +519,20 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
                                  " requires a minimum number of three sizeGroups to be specified.");
 }
 
-void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
+void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& phaseDict) {
+    // OpenFOAM 14 selects the diameter model by `type` inside its own
+    // dictionary ("diameterModel { type constant; d 3e-3; }"); OpenFOAM 13
+    // as "diameterModel constant; constantCoeffs { d 3e-3; }".
+    std::optional<io::Dictionary> selected;
+    if (const io::Dictionary* m = phaseDict.findDict("diameterModel"); m && io::foundationDialect()) {
+        const std::string type = m->get<std::string>("type");
+        io::Dictionary coeffs(*m);
+        coeffs.remove("type");
+        selected.emplace(phaseDict);
+        selected->setText("diameterModel", type);
+        selected->set(type + "Coeffs", std::move(coeffs));
+    }
+    const io::Dictionary& d = selected ? *selected : phaseDict;
     if (reacting_) {
         const std::string t = d.get<std::string>("type");
         const bool mc =
@@ -1578,7 +1592,12 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         // No validate(): v1912's phase models never call it, so nut keeps
         // the values read until the first correct().
         ph.turbulence->correctViscosity();
-        if (reacting_) createPhaseAlphat(i);
+        if (reacting_) {
+            createPhaseAlphat(i);
+        } else if (case_.hasField("alphat." + ph.name, startTimeName_)) {
+            createPhaseAlphat(i);
+            ph.alphatWriteOnly = ph.alphat != nullptr;
+        }
         // The Johnson-Jackson wall conditions read the kinetic theory's
         // alphaMax.
         if (auto* kt = dynamic_cast<models::KineticTheory*>(ph.turbulence.get())) {
@@ -1887,7 +1906,7 @@ void TwoPhaseEulerSolver::multiPhaseHeatFlux(int i, fv::FixedMultiPhaseHeatFluxP
         const scalar* Tw = th.T().boundary().data();
         const scalar* Tc = th.T().internal().data();
         const scalar* at = th.alpha().boundary().data();
-        const scalar* atur = ph.alphat ? ph.alphat->boundary().data() : nullptr;
+        const scalar* atur = ph.alphat && !ph.alphatWriteOnly ? ph.alphat->boundary().data() : nullptr;
         if (atur) {
             parallel_for(
                 n, VELA_LAMBDA(label k) {
@@ -3311,7 +3330,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             const auto af = fv::fvc::interpolate(*ph.alpha);
             const fv::volScalarField ae = [&] {
                 if (!ph.turbulence) return th.alphahe();
-                if (ph.alphat) return th.alphaEff(*ph.alphat);
+                if (ph.alphat && !ph.alphatWriteOnly) return th.alphaEff(*ph.alphat);
                 fv::volScalarField mut = calculated(ctx, "mut");
                 phaseMut(i, mut);
                 return th.alphaEff(mut);

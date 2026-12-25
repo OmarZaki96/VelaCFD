@@ -27,6 +27,17 @@
 # incompressible pressure solves agree to about 1e-10 of the flow per
 # step); must-fail control: speed 0.12 -> 0.14 m/s.
 #
+# Swap case: the fluid region's meshToMesh topology changer swaps at
+# 0.02 s to a finer fluid mesh (25x10 cells; the mover, a
+# velocityComponentLaplacian at rest, only carries the changer). The whole
+# multi-region solver is rebuilt there: the fluid on the new mesh from its
+# mapped fields, the solid from its state, the couple stitched again.
+# The couple's faces carry their values through their original faces
+# (conformed before the swap, mapped, unconformed on the new stitch, no
+# condition evaluated), the original patches are mapped by poly face
+# overlap. Tolerance 1e-8 (passes at about 1e-9); must-fail control: no
+# swap.
+#
 # The region meshes (blockMesh, splitMeshRegions -cellZonesOnly,
 # createNonConformalCouples) are stored with the reference.
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -45,6 +56,7 @@ REF="$HERE/data/foundationRegionNcc"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_REGION_NCC_TOL:-1e-8}
 TOL_MOVING=${VELA_REGION_NCC_MOVING_TOL:-1e-7}
+TOL_SWAP=${VELA_REGION_NCC_SWAP_TOL:-1e-8}
 END=0.04
 FLUID_NAMES="U p T@300"
 SOLID_NAMES="T@300"
@@ -107,12 +119,44 @@ EOF
     } > "$1/0/fluid/$2"
 }
 
-setUp() {  # dir [steel kappa] [fluid speed: moving case]
-    local c=$1 kappa=${2:-50} speed=${3:-}
+setUpSwap() {  # dir [swap times]: the fluid's meshToMesh changer
+    local c=$1 times=${2:-0.02}
+    { header dictionary dynamicMeshDict
+      cat <<EOF
+mover
+{
+    type motionSolver; libs ("libfvMotionSolvers.so");
+    motionSolver velocityComponentLaplacian; component x; diffusivity uniform;
+}
+topoChanger
+{
+    type meshToMesh; region fluid; libs ("libmeshToMeshTopoChanger.so");
+    times ($times); timeDelta 1e-6;
+}
+EOF
+    } > "$c/constant/fluid/dynamicMeshDict"
+    { header pointScalarField pointMotionUx
+      cat <<'EOF'
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    ".*" { type fixedValue; value uniform 0; }
+    "nonConformalError.*" { type nonConformalError; }
+    frontAndBack { type empty; }
+}
+EOF
+    } > "$c/0/fluid/pointMotionUx"
+    sed -i 's/^\( *\)"rho\.\*" { solver diagonal; }$/&\n\1"cellMotionUx.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }/' \
+        "$c/system/fluid/fvSolution"
+}
+
+setUp() {  # dir [steel kappa] [fluid speed: moving case] [fluid cells (x y)]
+    local c=$1 kappa=${2:-50} speed=${3:-} cells=${4:-20 8}
     rm -rf "$c"
     mkdir -p "$c/0/fluid" "$c/0/solid" "$c/constant/fluid" "$c/constant/solid" "$c/system/fluid" "$c/system/solid"
     { header dictionary blockMeshDict
-      cat <<'EOF'
+      cat <<EOF
 convertToMeters 1;
 vertices
 (
@@ -124,7 +168,7 @@ vertices
 blocks
 (
     hex (0 1 2 3 4 5 6 7) solid (14 4 1) simpleGrading (1 1 1)
-    hex (8 9 10 11 12 13 14 15) fluid (20 8 1) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) fluid ($cells 1) simpleGrading (1 1 1)
 );
 boundary
 (
@@ -300,17 +344,26 @@ EOF
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"
-    for r in fluid solid; do mkdir -p "$REF/$r" "$REF/moving/$r" "$REF/mesh/$r"; done
+    for r in fluid solid; do mkdir -p "$REF/$r" "$REF/moving/$r" "$REF/swap/$r" "$REF/mesh/$r"; done
+    mkdir -p "$REF/mesh/fine/fluid"
     setUp "$WORK/ref"
     setUp "$WORK/refMoving" 50 0.12
-    for c in ref refMoving; do
+    setUp "$WORK/refSwap"
+    setUpSwap "$WORK/refSwap"
+    setUp "$WORK/refFine" 50 "" "25 10"
+    for c in refFine ref refMoving refSwap; do
+        [ "$c" = refSwap ] && mkdir -p "$WORK/$c/constant/meshes/0.02/fluid" &&
+            cp -r "$WORK/refFine/constant/fluid/polyMesh" "$WORK/$c/constant/meshes/0.02/fluid/"
         (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 &&
             splitMeshRegions -cellZonesOnly -overwrite > log.splitMeshRegions 2>&1 &&
             rm -f 0/cellToRegion 0/*/cellToRegion &&
             createNonConformalCouples -overwrite > log.createNonConformalCouples 2>&1 &&
-            foamMultiRun > log.foamMultiRun 2>&1) ||
+            { [ "$c" = refFine ] || foamMultiRun > log.foamMultiRun 2>&1; }) ||
             { tail -n 20 "$WORK/$c"/log.*; echo "OpenFOAM failed"; exit 1; }
     done
+    for f in U p T; do gzip -9 -n -c "$WORK/refSwap/$END/fluid/$f" > "$REF/swap/fluid/$f.gz"; done
+    gzip -9 -n -c "$WORK/refSwap/$END/solid/T" > "$REF/swap/solid/T.gz"
+    for f in $MESH; do gzip -9 -n -c "$WORK/refFine/constant/fluid/polyMesh/$f" > "$REF/mesh/fine/fluid/$f.gz"; done
     for f in U p T; do gzip -9 -n -c "$WORK/ref/$END/fluid/$f" > "$REF/fluid/$f.gz"; done
     gzip -9 -n -c "$WORK/ref/$END/solid/T" > "$REF/solid/T.gz"
     for f in U p T k epsilon nut; do gzip -9 -n -c "$WORK/refMoving/$END/fluid/$f" > "$REF/moving/fluid/$f.gz"; done
@@ -325,11 +378,15 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     exit 0
 fi
 
-runVela() {  # dir
+runVela() {  # dir [swap: the fluid mesh swapped to]
     for r in fluid solid; do
         mkdir -p "$1/constant/$r/polyMesh"
         for f in $MESH; do gunzip -c "$REF/mesh/$r/$f.gz" > "$1/constant/$r/polyMesh/$f"; done
     done
+    if [ "${2:-}" = swap ]; then
+        mkdir -p "$1/constant/meshes/0.02/fluid/polyMesh"
+        for f in $MESH; do gunzip -c "$REF/mesh/fine/fluid/$f.gz" > "$1/constant/meshes/0.02/fluid/polyMesh/$f"; done
+    fi
     (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1/log.vela"; exit 1; }
 }
 
@@ -340,8 +397,10 @@ compare() {  # dir [reference dir] [fluid fields] [tolerance]
         python3 "$FIELDS" "$1/$END/solid" "$ref/solid" "$tol" $SOLID_NAMES
 }
 
-rm -rf "$WORK/reference" "$WORK/referenceMoving"
-for r in fluid solid; do mkdir -p "$WORK/reference/$r" "$WORK/referenceMoving/$r"; done
+rm -rf "$WORK/reference" "$WORK/referenceMoving" "$WORK/referenceSwap"
+for r in fluid solid; do mkdir -p "$WORK/reference/$r" "$WORK/referenceMoving/$r" "$WORK/referenceSwap/$r"; done
+for f in U p T; do gunzip -c "$REF/swap/fluid/$f.gz" > "$WORK/referenceSwap/fluid/$f"; done
+gunzip -c "$REF/swap/solid/T.gz" > "$WORK/referenceSwap/solid/T"
 for f in U p T; do gunzip -c "$REF/fluid/$f.gz" > "$WORK/reference/fluid/$f"; done
 gunzip -c "$REF/solid/T.gz" > "$WORK/reference/solid/T"
 for f in U p T k epsilon nut; do gunzip -c "$REF/moving/fluid/$f.gz" > "$WORK/referenceMoving/fluid/$f"; done
@@ -383,6 +442,23 @@ if compare "$WORK/movingControl" "$WORK/referenceMoving" "$MOVING_NAMES" "$TOL_M
     echo "must-fail control PASSED: the comparison cannot see the change"; fail=1
 else
     echo "PASS must-fail control (moving speed 0.12 -> 0.14 m/s)"
+fi
+setUp "$WORK/swap"
+setUpSwap "$WORK/swap"
+runVela "$WORK/swap" swap
+if compare "$WORK/swap" "$WORK/referenceSwap" "$FLUID_NAMES" "$TOL_SWAP"; then
+    echo "PASS fluid region mesh swap (meshToMesh)"
+else
+    echo "FAIL fluid region mesh swap (meshToMesh)"; fail=1
+fi
+setUp "$WORK/swapControl"
+setUpSwap "$WORK/swapControl" 1
+runVela "$WORK/swapControl" swap
+if compare "$WORK/swapControl" "$WORK/referenceSwap" "$FLUID_NAMES" "$TOL_SWAP" > "$WORK/swapControl/compare.log" 2>&1; then
+    cat "$WORK/swapControl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the change"; fail=1
+else
+    echo "PASS must-fail control (no swap)"
 fi
 [ "$fail" = 0 ] && echo "== foundation region non-conformal couple validation: PASS" ||
     { echo "== foundation region non-conformal couple validation: FAIL"; exit 1; }

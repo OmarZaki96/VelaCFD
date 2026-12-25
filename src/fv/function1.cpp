@@ -413,11 +413,18 @@ private:
 template <class T>
 class RampF : public Function1<T> {
 public:
-    enum class Shape { linear, quadratic, halfCosine, quarterSine, quarterCosine };
-    RampF(Shape s, double start, double duration, std::string name)
-        : shape_(s), start_(start), duration_(duration), name_(std::move(name)) {}
+    enum class Shape { linear, quadratic, halfCosine, quarterSine, quarterCosine, step };
+    RampF(Shape s, double start, double duration, std::string name, double interval = 0)
+        : shape_(s), start_(start), duration_(duration), name_(std::move(name)), interval_(interval) {}
     std::string type() const override { return name_; }
     T value(double t) const override {
+        if (shape_ == Shape::step) {
+            // OpenFOAM v2412 stepRamp (adjoint library): steps of
+            // `interval`, floor(duration/interval) of them (at least 1).
+            const double steps = std::max(std::floor(duration_ / interval_), 1.0);
+            const double r = std::max(std::min((std::floor((t - start_) / interval_) + 1) / steps, 1.0), 0.0);
+            return FieldTraits<T>::uniform(static_cast<scalar>(r));
+        }
         const double x = std::clamp((t - start_) / duration_, 0.0, 1.0);
         double r = x;
         switch (shape_) {
@@ -435,6 +442,8 @@ public:
             case Shape::quarterCosine:
                 r = 1 - std::cos(0.5 * pi * x);
                 break;
+            case Shape::step:
+                break;
         }
         return FieldTraits<T>::uniform(static_cast<scalar>(r));
     }
@@ -443,6 +452,7 @@ private:
     Shape shape_;
     double start_, duration_;
     std::string name_;
+    double interval_;
 };
 
 // "(x y)" pairs: "((0 1) (1 2))", optionally with a leading count.
@@ -458,7 +468,12 @@ std::string caseFile(std::string file, const io::Dictionary& owner) {
         const std::size_t k = src.rfind(d);
         if (k != std::string::npos && (top == std::string::npos || k > top)) top = k;
     }
-    if (src.rfind("constant/", 0) == 0 || src.rfind("system/", 0) == 0) {
+    // A field of a solver rebuilt on a new mesh, read from the snapshot of
+    // its fields: relative to the case.
+    const io::CaseOverlay* overlay = io::caseOverlay();
+    if (overlay && !overlay->fieldDir.empty() && src.rfind(overlay->fieldDir + "/", 0) == 0) {
+        src = io::notices().caseDir().empty() ? std::string(".") : io::notices().caseDir();
+    } else if (src.rfind("constant/", 0) == 0 || src.rfind("system/", 0) == 0) {
         src = ".";
     } else if (top != std::string::npos) {
         src = src.substr(0, top);
@@ -893,8 +908,11 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
                 if (!io::unitFactor(text, f)) fail(owner, key, "cannot read the unit [" + text + "]");
                 v = v * static_cast<scalar>(f);
             }
-        } else if (coeffs.found("value")) {
-            io::TokenStream ts(coeffs.lookupStream("value"), ctx);
+        } else if (coeffs.found(key) || coeffs.found("value")) {
+            // Constant from a dictionary: the entry named as the function
+            // (a leading word, such as `constant`, skipped), else `value`.
+            io::TokenStream ts(coeffs.lookupStream(coeffs.found(key) ? key : "value"), ctx);
+            if (!ts.eof() && ts.peek().isWord()) ts.next();
             readOne(ts, v);
         } else {
             fail(owner, key, type + " needs a value");
@@ -1004,6 +1022,12 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         return std::make_unique<RampF<T>>(shape, coeffs.getOrDefault<double>("start", 0.0) * argumentUnit(),
                                           duration * argumentUnit(), type);
     }
+    if (type == "stepRamp") {
+        if (!coeffs.found("duration") || !coeffs.found("interval"))
+            fail(owner, key, type + " needs 'duration' and 'interval'");
+        return std::make_unique<RampF<T>>(S::step, coeffs.getOrDefault<double>("start", 0.0),
+                                          coeffs.get<double>("duration"), type, coeffs.get<double>("interval"));
+    }
     if (type == "squarePulse") {
         // OpenFOAM 13: 1 strictly inside (start, start + duration), else 0.
         if (!coeffs.found("duration")) fail(owner, key, type + " needs 'duration'");
@@ -1068,7 +1092,8 @@ std::vector<std::string> supportedFunction1Types() {
             "quadraticRamp",
             "halfCosineRamp",
             "quarterSineRamp",
-            "quarterCosineRamp"};
+            "quarterCosineRamp",
+            "stepRamp"};
 }
 
 template <class T>

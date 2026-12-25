@@ -10,6 +10,7 @@
 #include "vela/fv/vol_field.hpp"
 #include "vela/mesh/device_geometry.hpp"
 #include "vela/parallel/ami_halo.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
 namespace vela::fv {
@@ -178,6 +179,10 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
                 total += 1;
             }
         }
+        // Decomposed runs: of the whole mesh (a processor may hold no empty
+        // faces, and every processor must solve the same components).
+        for (int d = 0; d < 3; ++d) sum[d] = double(parallel::sum(scalar(sum[d])));
+        total = double(parallel::sum(scalar(total)));
         for (int d = 0; d < 3; ++d) solveDir_[d] = !(total > 0 && sum[d] > 0.1 * total);
     }
 

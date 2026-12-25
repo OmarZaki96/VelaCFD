@@ -11,8 +11,10 @@
 #include <memory>
 #include <stdexcept>
 #include <typeinfo>
+#include <unordered_map>
 #include <utility>
 
+#include "../mesh/ncc/stitcher.hpp"
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
@@ -1391,10 +1393,16 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         }
         eqn -= lap;
         eqn = std::move(eqn) == ones;
+        // v2412: + fvOptions(scaleDims, y) (scaleDims 1), constrain, correct
+        // (topOSource adds its porosity term to yWall).
+        const bool opts = io::v2412Dialect();
+        if (opts) mc.services.addSources(eqn);
         const double alpha = fv::relaxFactor(fvSol, "equations", "yWall", false);
         if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
+        if (opts) mc.services.constrain(eqn);
         const auto perf = eqn.solve(mc.services.linearSolver("yWall"));
         mc.services.logSolve(perf);
+        if (opts) mc.services.correctField(y);
         initialResidual = perf.empty() ? 0 : perf[0].initialResidual;
         if (pinned) {
             ctx.unpinGhosts(y.internal().data());
@@ -1460,8 +1468,11 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     bool correctWalls = true;
     // OpenFOAM 13 corrects the wave by a second, wall-face wave instead
     // (incompressible Foundation cases, as the OpenFOAM 13 RAS forms).
-    const bool of13 = io::foundationDialect() && (mc.services.rho() == nullptr || io::foundationCompressibleForms());
+    const bool of13 =
+        (io::foundationDialect() && (mc.services.rho() == nullptr || io::foundationCompressibleForms())) ||
+        io::foundationLegacy();
     label nCorrectors13 = of13 ? 2 : -1;
+    scalar minFaceFraction = 0.1;
     const io::Dictionary* adCoeffs = nullptr;
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
@@ -1508,6 +1519,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         }
         correctWalls = predictor->getOrDefault<bool>("correctWalls", true);
         if (of13) nCorrectors13 = predictor->getOrDefault<label>("nCorrectors", 2);
+        if (of13) minFaceFraction = predictor->getOrDefault<scalar>("minFaceFraction", minFaceFraction);
         // nRequired: the wall normals are computed whenever a model needs them.
         wd->getOrDefault<bool>("nRequired", false);
     }
@@ -1531,11 +1543,61 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         pg.faceCentres[f] = geom.faceCentres[ff];
         pg.faceAreas[f] = geom.faceAreas[ff];
     }
-    WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals);
+    // OpenFOAM 13 meshWave: a wall face that non-conformal couples cover to
+    // below minFaceFraction of its area (fv over poly area) seeds neither
+    // wave.
+    std::vector<char> skip;
+    if (of13 && geom.stitch) {
+        std::unordered_map<label, double> polyArea;
+        for (std::size_t i = 0; i < geom.stitch->changedFaces.size(); ++i)
+            polyArea[geom.stitch->changedFaces[i]] = geom.stitch->changedPolyMagArea[i];
+        const std::vector<label>& polyFace = fvm.polyFaces();
+        for (const Patch& p : pm.patches) {
+            if (!isWallPatchType(p.type)) continue;
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label ff = f + fvm.nGhosts();
+                const auto it = polyArea.find(polyFace[static_cast<std::size_t>(ff)]);
+                if (it == polyArea.end()) continue;
+                if (double(mag(pg.faceAreas[f])) / it->second < double(minFaceFraction)) {
+                    if (skip.empty()) skip.assign(static_cast<std::size_t>(pm.nFaces()), 0);
+                    skip[static_cast<std::size_t>(f)] = 1;
+                }
+            }
+        }
+    }
+    const std::vector<char>* skipWall = skip.empty() ? nullptr : &skip;
+    WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals,
+                                            nullptr, 0, skipWall);
     if (nCorrectors13 >= 0)
-        foundationCorrectWallDistance(moved ? *moved : pm, pg, nCorrectors13, out, &fvm.couplings());
+        foundationCorrectWallDistance(moved ? *moved : pm, pg, nCorrectors13, out, &fvm.couplings(), skipWall);
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     else if (io::v2412Dialect() && !io::foundationDialect()) v2412WallDistBoundary(mc, out);
+    // OpenFOAM 13 non-conformal couples: the FvMesh has boundary faces after
+    // the PolyMesh's (the wave knows only the latter). They take the
+    // distance of their original PolyMesh face (that face's cell for an
+    // internal one), so arrays the size of the FvMesh boundary are complete.
+    const label nFvB = fvm.nFaces() - fvm.nInternalFaces();
+    const label nPolyB = pm.nFaces() - pm.nInternalFaces();
+    if (static_cast<label>(out.boundary.size()) == nPolyB && nFvB > nPolyB) {
+        const std::vector<label>& polyFace = fvm.polyFaces();
+        const label nIF = fvm.nInternalFaces();
+        const bool withBN = static_cast<label>(out.boundaryNormals.size()) == nPolyB;
+        out.boundary.resize(static_cast<std::size_t>(nFvB));
+        if (withBN) out.boundaryNormals.resize(static_cast<std::size_t>(nFvB));
+        for (label b = nPolyB; b < nFvB; ++b) {
+            const label pf = polyFace[static_cast<std::size_t>(nIF + b)];
+            const std::size_t i = static_cast<std::size_t>(b);
+            if (pf >= pm.nInternalFaces()) {
+                const std::size_t o = static_cast<std::size_t>(pf - pm.nInternalFaces());
+                out.boundary[i] = out.boundary[o];
+                if (withBN) out.boundaryNormals[i] = out.boundaryNormals[o];
+            } else {
+                const std::size_t c = static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pf)]);
+                out.boundary[i] = out.cells[c];
+                if (withBN) out.boundaryNormals[i] = c < out.normals.size() ? out.normals[c] : Vec3{};
+            }
+        }
+    }
     return out;
 }
 

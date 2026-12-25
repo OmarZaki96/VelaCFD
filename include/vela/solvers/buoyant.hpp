@@ -180,6 +180,19 @@ public:
     // pressure correctors and turbulence).
     void outerCorrectorBeforePressure(bool final);
     void outerCorrectorPressure(bool final, bool turbulence);
+
+private:
+    // OpenFOAM 13 fluid/isothermalFluid on its own (not a foamMultiRun
+    // region) with a dynamicMeshDict mover: the mesh moves at the start of
+    // the first PIMPLE iteration of each step.
+    bool singleRegionMotion_ = false;
+};
+
+// OpenFOAM 13 fluid/isothermalFluid with a dynamicMeshDict mover.
+class FoundationMovingBuoyantPimpleSolver : public BuoyantPimpleSolver {
+public:
+    FoundationMovingBuoyantPimpleSolver(const std::string& caseDir, std::ostream& log)
+        : BuoyantPimpleSolver(caseDir, log, "", true) {}
 };
 
 // rhoReactingBuoyantFoam: reactingFoam (heRhoThermo, species with one

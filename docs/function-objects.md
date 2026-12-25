@@ -43,7 +43,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `externalCoupled` | `<commsDir>/<group>/<field>.out`, geometry | exchanges patch values with an external program through files and a lock file ([details](multi-region.md#coupling-with-an-external-program-externalcoupled)) |
 | `MachNo` | `Ma` field | compressible solvers |
 | `fieldMinMax` | `fieldMinMax.dat` | min and max of each field with their locations |
-| `probes` | one file per field | cell value at each point |
+| `probes` | one file per field | cell value at each point; v2412 cases get v2412's layout (one left-aligned `# Time` header line, left-aligned columns) and `includeOutOfBounds` |
 | `surfaceFieldValue` | `surfaceFieldValue.dat` | sums, averages, integrals, min/max and CoV over a patch |
 | `fieldAverage` | `<field>Mean`, `<field>Prime2Mean` fields | running time or iteration averages and variances |
 | `vorticity` | `vorticity` field | curl U |
@@ -930,6 +930,14 @@ from its first step. Other condition types are refused.
   is (value - min)/width truncated towards zero, so values up to one width
   below `min` count in the first bin (as v1912); others outside the range
   are left out.
+- `interfaceHeight` (OpenFOAM v2006 and later; `locations`, `alpha`,
+  `liquid`, `direction`, `interpolationScheme` cell or cellPoint): along a
+  line through each location in the gravity direction (or `direction`),
+  the integral of alpha (or 1 - alpha when `liquid` is false) over a
+  midPointAndFace sample set, in `height.dat` (hB above the boundary, hL
+  above the location) and `position.dat` (the interface point), laid out
+  as v2412 writes them (gate `interfaceHeightV2412`). As OpenFOAM, its own
+  `writePrecision` is not read. Serial runs only.
 - `fieldValueDelta` (`operation` add, subtract, min, max or average;
   `region1`, `region2`: surfaceFieldValue or volFieldValue dictionaries):
   combines the two results of each field. The regions write their own

@@ -8,6 +8,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
 #include "vela/parallel/comm.hpp"
@@ -417,7 +418,11 @@ template class VolField<SymmTensorGrad>;
 
 bool isFixedFluxPressure(const PatchField<scalar>& pf) {
     const std::string t = pf.type();
-    return t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure";
+    return t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure" || t == "prghPermeableAlphaTotalPressure";
+}
+
+void snGradConstrained(MixedPatchField<scalar>& pf) {
+    if (auto* p = dynamic_cast<PrghPermeableAlphaTotalPressurePatchField*>(&pf)) p->updateSnGrad();
 }
 
 bool extrapolatesHbyA(const volScalarField& p, label patchi) {

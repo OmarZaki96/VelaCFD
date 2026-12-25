@@ -11,12 +11,21 @@
 //    adjustableRunTime the time step lands on the next mesh time as on a
 //    write time;
 //  - volume fields (internal and boundary values) are mapped by cell
-//    overlap volumes (cellsToCells intersection): each new cell takes the
-//    overlap-weighted mean of the old cells it overlaps (overlaps of at
+//    overlap volumes (cellsToCells intersection) of the poly meshes (not
+//    the stitched geometry of non-conformal couples): each new cell takes
+//    the overlap-weighted mean of the old cells it overlaps (overlaps of at
 //    most 1e-6 of the old cell's volume dropped); a new cell overlapping no
-//    old cell copies the nearest one that does. Patch values are mapped by
-//    face overlap areas between patches of the same name (empty and wedge
-//    patches are evaluated); old time levels are dropped;
+//    old cell takes the cells of the nearest one that does, by the distance
+//    to the faces between them (cellsToCellsStabilisation's wave). Patch
+//    values are mapped by poly face overlap areas between patches of the
+//    same name (empty and wedge patches are evaluated); old time levels are
+//    dropped;
+//  - couples between regions (nonConformalMappedWall): each value and
+//    coefficient is averaged by area over each original face's coupled
+//    faces (fvMeshStitcher conforms the fields before the swap), mapped
+//    with the original patch and given back to every coupled face of its
+//    original face once the new mesh is stitched (unconform), with no
+//    evaluation of the conditions;
 //  - surface fields are not mapped: Uf becomes the interpolate of the
 //    mapped U, and the time step's motion corrector makes phi from it
 //    (CorrectPhi);
@@ -35,6 +44,7 @@
 #include <random>
 #include <set>
 #include <sstream>
+#include <type_traits>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
@@ -164,6 +174,92 @@ void keepAdvancingFront(MeshOverlaps& o, const std::vector<double>& sourceSize,
         const label keep = static_cast<label>(std::max_element(total.begin(), total.end()) - total.begin());
         for (label k = b; k < e; ++k)
             if (group[static_cast<std::size_t>(k - b)] != keep) o.amounts[k] = 0;
+    }
+}
+
+// New cells overlapping no old cell take the row of a cell that does, as
+// OpenFOAM's cellsToCellsStabilisation: a wave (FaceCellWave of wallPoint
+// information, propagation tolerance 0.01) from the faces between cells
+// with and without rows, each carrying its covered cell and its own centre;
+// a cell keeps the information whose face centre is nearest to its centre
+// along the way.
+void stabiliseCells(Rows& rows, const PolyMesh& mesh, const MeshGeometry& g) {
+    const std::size_t n = rows.size();
+    bool any = false;
+    for (std::size_t i = 0; i < n && !any; ++i) any = rows[i].empty();
+    if (!any) return;
+    struct Info {
+        Vec3 origin{};
+        double d2 = -1;  // < 0: not set
+        label cell = -1;
+    };
+    const label nif = mesh.nInternalFaces();
+    std::vector<Info> faceInfo(static_cast<std::size_t>(nif)), cellInfo(n);
+    std::vector<std::vector<label>> cellFaces(n);
+    // A cell's faces in OpenFOAM's order (primitiveMesh::cells): those it
+    // owns, then those it neighbours (the order decides between equally near
+    // faces).
+    for (label f = 0; f < nif; ++f) cellFaces[static_cast<std::size_t>(mesh.owner[f])].push_back(f);
+    for (label f = 0; f < nif; ++f) cellFaces[static_cast<std::size_t>(mesh.neighbour[f])].push_back(f);
+    // wallPoint::update: take the new information unless it is not nearer by
+    // more than the tolerance.
+    const auto update = [](Info& mine, const Vec3& at, const Info& other) {
+        const Vec3 d = at - other.origin;
+        const double dist2 = double(dot(d, d));
+        if (mine.d2 >= 0) {
+            const double diff = mine.d2 - dist2;
+            if (diff < 0) return false;
+            constexpr double small = 1e-15, tol = 0.01;
+            if (diff < small || (mine.d2 > small && diff / mine.d2 < tol)) return false;
+        }
+        mine.origin = other.origin;
+        mine.d2 = dist2;
+        mine.cell = other.cell;
+        return true;
+    };
+    std::vector<label> changedFaces, changedCells;
+    for (std::size_t c = 0; c < n; ++c)
+        if (!rows[c].empty()) cellInfo[c] = Info{g.cellCentres[c], 0.0, static_cast<label>(c)};
+    for (label f = 0; f < nif; ++f) {
+        const auto o = static_cast<std::size_t>(mesh.owner[f]), nb = static_cast<std::size_t>(mesh.neighbour[f]);
+        if (rows[o].empty() == rows[nb].empty()) continue;
+        faceInfo[static_cast<std::size_t>(f)] =
+            Info{g.faceCentres[f], 0.0, static_cast<label>(rows[o].empty() ? nb : o)};
+        changedFaces.push_back(f);
+    }
+    std::vector<char> cellChanged(n, 0), faceChanged(static_cast<std::size_t>(nif), 0);
+    while (!changedFaces.empty()) {
+        for (const label f : changedFaces) {
+            faceChanged[static_cast<std::size_t>(f)] = 0;
+            for (const label c : {mesh.owner[f], mesh.neighbour[f]}) {
+                const auto ci = static_cast<std::size_t>(c);
+                if (!rows[ci].empty()) continue;
+                if (update(cellInfo[ci], g.cellCentres[ci], faceInfo[static_cast<std::size_t>(f)]) &&
+                    !cellChanged[ci]) {
+                    cellChanged[ci] = 1;
+                    changedCells.push_back(c);
+                }
+            }
+        }
+        changedFaces.clear();
+        for (const label c : changedCells) {
+            const auto ci = static_cast<std::size_t>(c);
+            cellChanged[ci] = 0;
+            for (const label f : cellFaces[ci]) {
+                const auto fi = static_cast<std::size_t>(f);
+                if (update(faceInfo[fi], g.faceCentres[f], cellInfo[ci]) && !faceChanged[fi]) {
+                    faceChanged[fi] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+        }
+        changedCells.clear();
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!rows[i].empty()) continue;
+        if (cellInfo[i].cell < 0)
+            throw std::runtime_error("meshToMesh: a region of the new mesh lies outside the old mesh");
+        rows[i] = rows[static_cast<std::size_t>(cellInfo[i].cell)];
     }
 }
 
@@ -302,6 +398,42 @@ void mapVolField(io::FieldData& f, const Mapping& m) {
                     io::readPatchEntry(pd.dict, e->keyword(), n, static_cast<std::size_t>(sp->size));
                 pd.dict.setText(e->keyword(), listText(mapRows(rows, old, n), n));
             }
+        } else if (tp.type == "nonConformalMappedWall") {
+            // OpenFOAM 13 couples between regions (no poly faces, stitched
+            // again on the new mesh): the mean of the old faces' values on
+            // every new face, the condition's own update follows.
+            const auto mean = [nc](const std::vector<double>& v, const std::vector<double>& fallback) {
+                const std::vector<double>& u = v.empty() ? fallback : v;
+                std::vector<double> m(static_cast<std::size_t>(nc), 0.0);
+                const std::size_t n = u.size() / static_cast<std::size_t>(nc);
+                for (std::size_t i = 0; i < n; ++i)
+                    for (int j = 0; j < nc; ++j) m[static_cast<std::size_t>(j)] += u[i * nc + j];
+                for (double& x : m) x /= static_cast<double>(std::max<std::size_t>(n, 1));
+                return m;
+            };
+            pd.value = mean(pd.hasValue ? pd.value : std::vector<double>{}, f.internal);
+            pd.valueUniform = true;
+            pd.hasValue = true;
+            for (const io::Entry* e : pd.dict.entries()) {
+                if (!e->isStream() || e->keyword() == "value") continue;
+                const io::TokenList& t = e->stream();
+                if (t.empty() || !t[0].isWord("nonuniform") || t.size() < 2 || !t[1].compound) continue;
+                const int n = t[1].compound->isLabel ? 0 : t[1].compound->nComponents;
+                if (n == 0) continue;
+                const std::vector<double> old = t[1].compound->data;
+                std::ostringstream os;
+                os.precision(17);
+                const std::vector<double> mv = mean(old, std::vector<double>(static_cast<std::size_t>(n), 0.0));
+                os << "uniform ";
+                if (n == 1) {
+                    os << mv[0];
+                } else {
+                    os << "(";
+                    for (int k = 0; k < n; ++k) os << mv[static_cast<std::size_t>(k)] << (k + 1 < n ? " " : "");
+                    os << ")";
+                }
+                pd.dict.setText(e->keyword(), os.str());
+            }
         } else if (pd.hasValue) {
             // Unmapped (wedge): the patch-internal values (evaluated below).
             pd.valueUniform = false;
@@ -320,6 +452,116 @@ void mapVolField(io::FieldData& f, const Mapping& m) {
         out[r] = std::move(pd);
     }
     f.patches = std::move(out);
+}
+
+// OpenFOAM 13 meshToMesh swap of a region coupled to others
+// (fvMeshStitcher::conform in preChange, the patch mapping, unconform when
+// the new mesh is stitched): every value and per-face coefficient of a
+// nonConformalMappedWall patch, averaged by area over the coupled faces of
+// each original face and mapped with the original patch's faces.
+std::vector<ResumeState::MappedWallValues> conformMappedWalls(const NonConformalStitchLayout& L,
+                                                              const std::vector<Patch>& patches,
+                                                              const std::vector<io::FieldData>& data,
+                                                              const Mapping& m) {
+    std::vector<ResumeState::MappedWallValues> out;
+    for (const auto& s : L.sides) {
+        if (!s.mapped || s.orig < 0) continue;
+        const auto& o = L.origs[static_cast<std::size_t>(s.orig)];
+        const label rO = m.tgtPatchOfSrc[static_cast<std::size_t>(o.patch)];
+        if (rO < 0) continue;
+        const Rows& rows = m.faces[static_cast<std::size_t>(rO)];
+        const std::size_t nA = std::min(s.origFace.size(), s.magSf.size());
+        const std::string& name = patches[static_cast<std::size_t>(s.patch)].name;
+        const auto carry = [&](const io::FieldData& f, const std::string& entry, const std::vector<double>& v, int n) {
+            if (v.size() < nA * static_cast<std::size_t>(n)) return;
+            std::vector<double> c(static_cast<std::size_t>(o.size) * n, 0.0), w(static_cast<std::size_t>(o.size), 0.0);
+            for (std::size_t k = 0; k < nA; ++k) {
+                const auto j = static_cast<std::size_t>(s.origFace[k]);
+                const double a = s.magSf[k];
+                w[j] += a;
+                for (int q = 0; q < n; ++q) c[j * n + q] += a * v[k * n + q];
+            }
+            ResumeState::MappedWallValues mv;
+            mv.field = f.name;
+            mv.patch = name;
+            mv.entry = entry;
+            mv.nComponents = n;
+            mv.values.assign(rows.size() * n, 0.0);
+            mv.mapped.assign(rows.size(), 0);
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                double sw = 0;
+                for (const auto& [j, wt] : rows[i]) {
+                    const auto jj = static_cast<std::size_t>(j);
+                    if (!(w[jj] > 0)) continue;
+                    sw += wt;
+                    for (int q = 0; q < n; ++q) mv.values[i * n + q] += wt * c[jj * n + q] / w[jj];
+                }
+                if (!(sw > 0)) continue;
+                mv.mapped[i] = 1;
+                for (int q = 0; q < n; ++q) mv.values[i * n + q] /= sw;
+            }
+            out.push_back(std::move(mv));
+        };
+        for (const io::FieldData& f : data) {
+            if (f.className.rfind("vol", 0) != 0 || static_cast<std::size_t>(s.patch) >= f.patches.size()) continue;
+            const io::PatchFieldData& pd = f.patches[static_cast<std::size_t>(s.patch)];
+            if (pd.hasValue) carry(f, "value", f.patchValues(static_cast<std::size_t>(s.patch), nA), f.nComponents);
+            for (const io::Entry* e : pd.dict.entries()) {
+                if (!e->isStream() || e->keyword() == "value") continue;
+                const io::TokenList& t = e->stream();
+                if (t.size() < 2 || !t[0].isWord("nonuniform") || !t[1].compound || t[1].compound->isLabel) continue;
+                carry(f, e->keyword(), t[1].compound->data, t[1].compound->nComponents);
+            }
+        }
+    }
+    return out;
+}
+
+template <class T>
+T fromDoubles(const std::vector<double>& v, std::size_t i) {
+    if constexpr (std::is_same_v<T, scalar>) {
+        return static_cast<scalar>(v[i]);
+    } else {
+        return T{static_cast<scalar>(v[3 * i]), static_cast<scalar>(v[3 * i + 1]), static_cast<scalar>(v[3 * i + 2])};
+    }
+}
+
+template <class T>
+void unconformMappedWall(fv::VolField<T>& f, const NonConformalStitchLayout::Side& s,
+                         const ResumeState::MappedWallValues& mv) {
+    constexpr int nT = std::is_same_v<T, scalar> ? 1 : 3;
+    fv::PatchField<T>& pf = f.patchField(s.patch);
+    if (pf.coupled() || pf.isEmpty()) return;
+    const label n = std::min<label>(pf.size(), static_cast<label>(s.origFace.size()));
+    const auto put = [&](auto& a, int nc, std::size_t offset) {
+        using V = std::decay_t<decltype(a.toHost()[0])>;
+        constexpr int nV = std::is_same_v<V, scalar> ? 1 : 3;
+        if (nc != nV) return;
+        auto h = a.toHost();
+        for (label k = 0; k < n; ++k) {
+            const auto j = static_cast<std::size_t>(s.origFace[static_cast<std::size_t>(k)]);
+            if (j < mv.mapped.size() && mv.mapped[j])
+                h[offset + static_cast<std::size_t>(k)] = fromDoubles<V>(mv.values, j);
+        }
+        a.assign(h);
+    };
+    if (mv.entry == "value") {
+        if (mv.nComponents != nT) return;
+        put(f.boundary(), nT, static_cast<std::size_t>(pf.boundaryStart()));
+        f.touch();
+        return;
+    }
+    auto* mx = dynamic_cast<fv::MixedPatchField<T>*>(&pf);
+    if (!mx) return;
+    using K = typename fv::MixedPatchField<T>::Kind;
+    const K kind = mx->kind();
+    if (mv.entry == "refValue" && (kind == K::mixed || kind == K::fixedValue) && mx->refValue().size() == pf.size())
+        put(mx->refValue(), mv.nComponents, 0);
+    else if ((mv.entry == "refGradient" || mv.entry == "gradient") && (kind == K::mixed || kind == K::fixedGradient) &&
+             mx->refGrad().size() == pf.size())
+        put(mx->refGrad(), mv.nComponents, 0);
+    else if (mv.entry == "valueFraction" && kind == K::mixed && mx->valueFraction().size() == pf.size())
+        put(mx->valueFraction(), mv.nComponents, 0);
 }
 
 template <class T>
@@ -373,6 +615,10 @@ void IncompressibleSolver::createMeshToMesh() {
     if (!d) throw std::logic_error("createMeshToMesh: no topoChanger");
     d->findEntry("type");
     d->findEntry("libs");
+    // (foamMultiRun regions name theirs: the meshes of constant/meshes/<time>/<region>)
+    if (const io::Entry* e = d->findEntry("region"); e && d->get<std::string>("region") != case_.region())
+        throw std::runtime_error(d->path() + "/region: " + d->get<std::string>("region") + " is not this region (" +
+                                 (case_.region().empty() ? std::string("none") : case_.region()) + ")");
     io::notices().approximated(*d, "type",
                                "boundary values are mapped by face overlap area; OpenFOAM 13 intersects the "
                                "patches along point normals, which also couples a little of the faces round "
@@ -494,8 +740,12 @@ Mapping buildMapping(const PolyMesh& src, const PolyMesh& tgt, const std::string
     m.src = &src;
     m.tgt = &tgt;
     const MeshGeometry gs = computeGeometry(src), gt = computeGeometry(tgt);
+    // OpenFOAM 13 intersects the cells and the patch faces of the poly
+    // meshes: the faces keep their own geometry, not the stitched one of the
+    // couples (an original face's remainder).
+    const MeshGeometry ps = computePolyGeometry(src), pt = computePolyGeometry(tgt);
     {
-        MeshOverlaps co = cellOverlapVolumes(src, gs, tgt, gt);
+        MeshOverlaps co = cellOverlapVolumes(src, ps, tgt, pt);
         std::vector<double> vol(gs.cellVolumes.begin(), gs.cellVolumes.end());
         std::vector<std::vector<label>> nb(static_cast<std::size_t>(tgt.nCells));
         for (label f = 0; f < tgt.nInternalFaces(); ++f) {
@@ -504,7 +754,7 @@ Mapping buildMapping(const PolyMesh& src, const PolyMesh& tgt, const std::string
         }
         keepAdvancingFront(co, vol, nb);
         m.cells = targetRows(co, tgt.nCells, vol);
-        stabilise(m.cells, gt.cellCentres, nb);
+        stabiliseCells(m.cells, tgt, pt);
     }
     m.tgtPatchOfSrc.assign(src.patches.size(), -1);
     m.srcPatchOfTgt.assign(tgt.patches.size(), -1);
@@ -520,19 +770,19 @@ Mapping buildMapping(const PolyMesh& src, const PolyMesh& tgt, const std::string
         m.srcPatchOfTgt[static_cast<std::size_t>(r)] = static_cast<label>(q);
         const Patch& tp = tgt.patches[static_cast<std::size_t>(r)];
         if (sp.size == 0 || tp.size == 0) continue;
-        MeshOverlaps po = patchOverlapAreas(src, gs, sp, tgt, gt, tp, true);
+        MeshOverlaps po = patchOverlapAreas(src, ps, sp, tgt, pt, tp, true);
         // The overlaps are areas projected onto the source face's plane: a
         // target face across an edge of the patch (a corner) can project
         // onto it. Faces facing apart do not overlap.
         for (label i = 0; i < sp.size; ++i)
             for (label k = po.offsets[i]; k < po.offsets[i + 1]; ++k)
-                if (!(dot(gs.faceAreas[sp.start + i], gt.faceAreas[tp.start + po.items[k]]) > 0)) po.amounts[k] = 0;
+                if (!(dot(ps.faceAreas[sp.start + i], pt.faceAreas[tp.start + po.items[k]]) > 0)) po.amounts[k] = 0;
         std::vector<double> area(static_cast<std::size_t>(sp.size));
-        for (label i = 0; i < sp.size; ++i) area[static_cast<std::size_t>(i)] = double(mag(gs.faceAreas[sp.start + i]));
+        for (label i = 0; i < sp.size; ++i) area[static_cast<std::size_t>(i)] = double(mag(ps.faceAreas[sp.start + i]));
         Rows rows = targetRows(po, tp.size, area);
         std::vector<Vec3> fc(static_cast<std::size_t>(tp.size));
         std::vector<std::vector<label>> nb(static_cast<std::size_t>(tp.size));
-        for (label i = 0; i < tp.size; ++i) fc[static_cast<std::size_t>(i)] = gt.faceCentres[tp.start + i];
+        for (label i = 0; i < tp.size; ++i) fc[static_cast<std::size_t>(i)] = pt.faceCentres[tp.start + i];
         {
             // Faces sharing a point are neighbours.
             std::map<label, std::vector<label>> byPoint;
@@ -574,11 +824,13 @@ bool IncompressibleSolver::finishMeshToMesh(const Mapping& m, PolyMesh&& tgt, io
                                             const std::function<void(io::FieldData&)>* mapFn) {
     std::vector<io::FieldData> data;
     std::function<void(io::FieldData&)> map;
+    std::vector<ResumeState::MappedWallValues> mappedWalls;
     if (mapped) {
         data = std::move(*mapped);
         map = *mapFn;
     } else {
         data = meshToMeshFieldData();
+        mappedWalls = conformMappedWalls(nonConformalStitchLayout(*mesh_), ctx_->patches(), data, m);
         map = [&](io::FieldData& f) {
             if (f.className.rfind("vol", 0) == 0) mapVolField(f, m);
         };
@@ -590,7 +842,9 @@ bool IncompressibleSolver::finishMeshToMesh(const Mapping& m, PolyMesh&& tgt, io
             f.internalUniform = true;
             f.internal.assign(static_cast<std::size_t>(f.nComponents), 0.0);
             for (io::PatchFieldData& pd : f.patches) {
-                if (!pd.hasValue) continue;
+                // (a fixedValue on a patch without points is written with no value)
+                if (!pd.hasValue && pd.type != "fixedValue") continue;
+                pd.hasValue = true;
                 pd.valueUniform = true;
                 pd.value.assign(static_cast<std::size_t>(f.nComponents), 0.0);
             }
@@ -642,6 +896,7 @@ bool IncompressibleSolver::finishMeshToMesh(const Mapping& m, PolyMesh&& tgt, io
     st->start = start_;
     st->loopStart = loopStart_;
     st->lastMark = lastMark_;
+    st->mappedWalls = std::move(mappedWalls);
     carryFunctionObjects(*st, map);
     // OpenFOAM 13 clears the old time levels of the mapped fields.
     resumeOut_ = std::move(st);
@@ -910,6 +1165,24 @@ std::pair<std::string, std::string> IncompressibleSolver::meshToMeshMeshDirs() c
     const auto& c = carriedMeshToMesh();
     if (!io::caseOverlay() || !c) return {};
     return {c->globalMeshDir, c->localMeshDir};
+}
+
+void IncompressibleSolver::restoreMappedWallValues(const std::vector<ResumeState::MappedWallValues>& values) {
+    if (values.empty()) return;
+    const NonConformalStitchLayout L = nonConformalStitchLayout(*mesh_);
+    const fv::FieldRegistry& reg = ctx_->registry();
+    for (const auto& s : L.sides) {
+        if (!s.mapped) continue;
+        const std::string& name = ctx_->patches()[static_cast<std::size_t>(s.patch)].name;
+        for (const auto& mv : values) {
+            if (mv.patch != name) continue;
+            // (the registry holds the solver's own, non-const fields)
+            if (const fv::volScalarField* f = reg.scalarField(mv.field))
+                unconformMappedWall(const_cast<fv::volScalarField&>(*f), s, mv);
+            else if (const fv::volVectorField* v = reg.vectorField(mv.field))
+                unconformMappedWall(const_cast<fv::volVectorField&>(*v), s, mv);
+        }
+    }
 }
 
 void IncompressibleSolver::writeMeshToMeshMesh() const {
