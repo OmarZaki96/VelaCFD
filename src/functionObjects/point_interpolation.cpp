@@ -624,10 +624,11 @@ void CellPointInterpolation::constrain(std::vector<Vec3>& v) const {
     }
 }
 
-void CellPointInterpolation::foundationNonConformal(const FvMesh& fvm) {
+bool CellPointInterpolation::foundationNonConformal(const FvMesh& fvm) {
     const PolyMesh& mesh = mesh_;
     const Couplings& cp = fvm.couplings();
-    if (cp.ghostOwnGeometry.empty() || parallel::nRanks() > 1) return;
+    if (cp.ghostOwnGeometry.empty()) return true;
+    if (parallel::nRanks() > 1) return false;
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };
     const label nPoints = mesh.nPoints(), nInt = mesh.nInternalFaces();
     const MeshGeometry& fg = fvm.hostGeometry();
@@ -661,10 +662,10 @@ void CellPointInterpolation::foundationNonConformal(const FvMesh& fvm) {
             if (!parts[sz(f - nInt)].empty()) touched[sz(p)] = 1, any = true;
         }
     }
-    if (!any) return;
+    if (!any) return true;
     for (std::size_t g = 0; g < parts.size(); ++g)
         for (label k : parts[g])
-            if (cp.ghostTransform[sz(k)] >= 0) return;  // rotational couples: not done
+            if (cp.ghostTransform[sz(k)] >= 0) return false;  // rotational couples: not done
 
     const auto mag = [](const Vec3& a) { return std::sqrt(static_cast<double>(magSqr(a))); };
     // The poly face's own area (OpenFOAM's polyMesh magFaceAreas; the
@@ -745,6 +746,7 @@ void CellPointInterpolation::foundationNonConformal(const FvMesh& fvm) {
     pointOffsets_ = std::move(offsets);
     pointSources_ = std::move(sources);
     pointWeights_ = std::move(weights);
+    return true;
 }
 
 template <class T>

@@ -41,7 +41,11 @@ namespace {
 // non-conformal couples in Foundation cases.
 std::unique_ptr<CellPointInterpolation> makeCellPoint(const Host& host, const PolyMesh& mesh) {
     auto cp = std::make_unique<CellPointInterpolation>(mesh);
-    if (io::foundationDialect()) cp->foundationNonConformal(host.context().mesh());
+    if (io::foundationDialect() && !cp->foundationNonConformal(host.context().mesh()))
+        io::notices().approximated("system/controlDict", "functions",
+                                   "cellPoint point values next to non-conformal couples use the couple's faces as "
+                                   "walls here (decomposed runs, rotational couples), not OpenFOAM 13/14's weights "
+                                   "across the couple");
     return cp;
 }
 }  // namespace

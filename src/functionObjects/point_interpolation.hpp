@@ -77,7 +77,9 @@ public:
     // of a face the neighbour cell at (1 - f) a/d from its centre seen
     // across, each uncoupled part its boundary value at f a/d from the
     // part's centre (a: the part's share of the poly face's area).
-    void foundationNonConformal(const FvMesh& fvMesh);
+    // False when the mesh has such couples but the weights were left as
+    // they are (decomposed runs, rotational couples).
+    bool foundationNonConformal(const FvMesh& fvMesh);
 
     const MeshGeometry& geometry() const { return geo_; }
     const std::vector<label>& cellFaceOffsets() const { return cellFaceOffsets_; }
