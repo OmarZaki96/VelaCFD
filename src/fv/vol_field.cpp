@@ -11,6 +11,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/case.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
@@ -60,6 +61,15 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
     for (label i = 0; i < np && i < static_cast<label>(patches.size()); ++i) {
         const PatchField<T>& pf = *patches_[i];
         const std::vector<T>& v = patches[i].value;
+        if (v.empty() && pf.initialValueFromFile() && pf.size() > 0 && io::foundationDialect() &&
+            (pf.type() == "inletOutlet" || pf.type() == "outletInlet")) {
+            // OpenFOAM 13/14 inletOutlet/outletInlet with no "value" entry:
+            // the value is the inletValue (as evaluated above) and the
+            // constructor's coefficients (valueFraction 0, refGradient 0)
+            // hold until the first update, as with a value from the file.
+            pf.valueLoadedFromFile();
+            continue;
+        }
         if (!pf.initialValueFromFile() || v.empty() || pf.size() == 0) continue;
         if (v.size() != 1 && static_cast<label>(v.size()) != pf.size()) continue;
         Array<T> tmp;
