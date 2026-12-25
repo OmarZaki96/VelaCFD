@@ -1,0 +1,1 @@
+- OpenFOAM 13 unit conversions written as `[dims : exponents : multiplier]` (as OpenFOAM 13 writes a `Function1` value's units, e.g. `[0 0 1 0 0 0 0 : : 0.0027777777777777779]`) are now read, instead of failing to parse.

@@ -458,7 +458,12 @@ std::string caseFile(std::string file, const io::Dictionary& owner) {
         const std::size_t k = src.rfind(d);
         if (k != std::string::npos && (top == std::string::npos || k > top)) top = k;
     }
-    if (src.rfind("constant/", 0) == 0 || src.rfind("system/", 0) == 0) {
+    // A field of a solver rebuilt on a new mesh, read from the snapshot of
+    // its fields: relative to the case.
+    const io::CaseOverlay* overlay = io::caseOverlay();
+    if (overlay && !overlay->fieldDir.empty() && src.rfind(overlay->fieldDir + "/", 0) == 0) {
+        src = io::notices().caseDir().empty() ? std::string(".") : io::notices().caseDir();
+    } else if (src.rfind("constant/", 0) == 0 || src.rfind("system/", 0) == 0) {
         src = ".";
     } else if (top != std::string::npos) {
         src = src.substr(0, top);

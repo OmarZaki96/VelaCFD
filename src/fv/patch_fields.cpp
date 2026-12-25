@@ -41,7 +41,8 @@ std::vector<T> expand(const std::vector<T>& v, label n, const T& def, const char
     }
     if (v.size() == 1) return std::vector<T>(n, v[0]);
     if (static_cast<label>(v.size()) != n) {
-        throw std::runtime_error("patch " + patch + ": entry '" + what + "' has wrong size");
+        throw std::runtime_error("patch " + patch + ": entry '" + what + "' has wrong size (" +
+                                 std::to_string(v.size()) + " values, " + std::to_string(n) + " faces)");
     }
     return v;
 }
