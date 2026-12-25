@@ -2822,7 +2822,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     // The other phase's DDtU (two phases), or the multiphase sum.
-    const Vec3* ddOther = vmOther         ? nullptr
+    const Vec3* ddOther = vmOther || of13_ ? nullptr
                           : faceMomentum_ ? ugradUPsi_[static_cast<std::size_t>(1 - i)].data()
                                           : phases_[static_cast<std::size_t>(1 - i)].DDtU.data();
     fv::volVectorField& U = *ph.U;
@@ -2842,7 +2842,18 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
         const scalar* r0 = ph.rho0.data();
         const Vec3* u0 = U.oldTime().data();
         const scalar* ce = ph.contErr.data();
-        if (faceMomentum_) {
+        if (faceMomentum_ && of13_) {
+            // OpenFOAM 13 UfEqn: no ddt, fvm::SuSp(fvc::ddt(alpha, rho) -
+            // contErr, U).
+            const Vec3* u = U.internal().data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    const scalar sp = rDt[c] * (a[c] * r[c] - a0[c] * r0[c]) - ce[c];
+                    D[c] += V * maxS(sp, scalar(0));
+                    S[c] -= (V * minS(sp, scalar(0))) * u[c];
+                });
+        } else if (faceMomentum_) {
             // UfEqn: no ddt, - fvm::Sp(fvc::div(alphaRhoPhi), U) and
             // fvm::SuSp(-continuityErrorSources, U) (reactingEulerFoam; the
             // twoPhaseEulerFoam pUf equations have no source term).

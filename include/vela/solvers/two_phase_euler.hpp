@@ -552,6 +552,8 @@ public:
     void of13Blending(int model, const MPair& pr, fv::volScalarField* f1D2, fv::volScalarField* f2D1) const;
     // The blended interface coefficients (cells and boundary faces).
     void of13Drag(const MPair& pr, fv::volScalarField& K) const;
+    // faceMomentum: Kf of the dispersed drag models (constant blending).
+    void of13FaceDrag(const MPair& pr, fv::surfaceScalarField& Kf) const;
     void of13SegregatedDrag(const MPair& pr, fv::volScalarField& K) const;
     void of13VirtualMass(const MPair& pr, fv::volScalarField& K) const;
     void of13HeatTransfer(const MPair& pr, Array<scalar>& H) const;

@@ -86,6 +86,12 @@
 # temperature conditions) and air as the reference phase (whose fraction is
 # not in the first step's mixture flux). Must-fail control: the restitution
 # coefficient e 0.808.
+#
+# Thirteenth case (face): kt with PIMPLE faceMomentum yes (OpenFOAM 13's
+# facePressureCorrector: face momentum equations without the ddt terms,
+# face drag max(interpolate(alpha_d), residualAlpha_d) interpolate(Ki), no
+# ddtCorr, p_rgh not reset first, U = reconstruct(phi)). Must-fail control:
+# the same case with faceMomentum no.
 # Must-fail control: the virtual-mass coefficient 1% higher.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -999,6 +1005,13 @@ edit("system/fvSolution", '"e.*"',
 PYEOF
 }
 
+writeCaseFace() {  # dir
+    local c=$1
+    writeCaseKT "$c"
+    sed -i 's/faceMomentum no;/faceMomentum yes;/' "$c/system/fvSolution"
+    grep -q "faceMomentum yes;" "$c/system/fvSolution" || { echo "case edit failed (face)"; exit 1; }
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     c=$WORK/case
@@ -1049,6 +1062,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseKT "$c"; mkdir -p "$REF/kt"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (kt)"; exit 1; }
     for f in $STORE_KT; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/kt/$f.gz"; done
+    c=$WORK/caseFace
+    rm -rf "${c:?}"; writeCaseFace "$c"; mkdir -p "$REF/face"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (face)"; exit 1; }
+    for f in $STORE_KT; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/face/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -1379,6 +1396,33 @@ if compareT "$ctlT" > "$ctlT/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the kinetic theory"; fail=1
 else
     echo "PASS must-fail control (kt e 0.808)"
+fi
+
+# face.
+refF=$WORK/refFace
+rm -rf "${refF:?}"; mkdir -p "$refF"
+for f in $STORE_KT; do gunzip -c "$REF/face/$f.gz" > "$refF/$f"; done
+cF=$WORK/caseFace
+rm -rf "${cF:?}"; writeCaseFace "$cF"
+(cd "$cF" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (face)"; exit 1; }
+(cd "$cF" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (face)"; tail -20 "$cF/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cF/log.vela"; then
+    echo "FAIL: face ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cF/log.vela" | head -3; exit 1
+fi
+compareF() {  # dir
+    python3 "$FIELDS" "$1/$END_BED" "$refF" "$TOL" $COMPARE_KT
+}
+if compareF "$cF"; then echo "PASS face"; else echo "FAIL face"; fail=1; fi
+ctlF=$WORK/controlFace
+rm -rf "${ctlF:?}"; cp -r "$cF" "$ctlF"; rm -rf "${ctlF:?}/$END_BED"
+sed -i 's/faceMomentum yes;/faceMomentum no;/' "$ctlF/system/fvSolution"
+grep -q "faceMomentum no;" "$ctlF/system/fvSolution" || { echo "control edit failed (face)"; exit 1; }
+(cd "$ctlF" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the face control"; exit 1; }
+if compareF "$ctlF" > "$ctlF/compare.log" 2>&1; then
+    cat "$ctlF/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the face momentum"; fail=1
+else
+    echo "PASS must-fail control (face: faceMomentum no)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }
