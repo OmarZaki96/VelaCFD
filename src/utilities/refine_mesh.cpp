@@ -43,9 +43,12 @@
 // OpenFOAM 13 cases go to runRefineMesh13 (zone generators, e1/e2/e3,
 // OpenFOAM 13 geometry and log).
 //
-// Non-hexahedra in a hexRef8 refinement, patchLocal and fieldBased
-// coordinate systems, and cuts that OpenFOAM would have to resolve
-// in further iterations (conflicting cuts, cuts near vertices) are refused.
+// A loop that conflicts with an earlier cut (an edge cut elsewhere, a face
+// split along other cuts) is dropped and its cell cut again on the refined
+// mesh, as OpenFOAM's refinementIterator does; the geometric looper cuts
+// through points within 1e-3 of their shortest edge of the plane and snaps
+// edge cuts within 0.1 of an end to it. Non-hexahedra in a hexRef8
+// refinement and patchLocal coordinate systems are refused.
 
 #include "vela/utilities/refine_mesh.hpp"
 
