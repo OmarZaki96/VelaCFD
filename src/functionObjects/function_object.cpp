@@ -584,9 +584,10 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                         d.getOrDefault<bool>("executeAtStart", true);
         items_.push_back(std::move(item));
     }
-    // OpenFOAM 13 functionObjectList::start: execute and write once.
+    // OpenFOAM 13 functionObjectList::start: execute and write once (not
+    // in -postProcess, which executes once per selected time).
     for (auto& it : items_)
-        if (start && it->atStart) {
+        if (start && it->atStart && !host_.postProcessing()) {
             it->fo->execute();
             it->fo->write();
         }

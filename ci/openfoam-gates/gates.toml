@@ -780,6 +780,13 @@ script = "tests/utilities/foundation_particle_tracks_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationPostProcessSolver"
+title = "OpenFOAM 13 foamPostProcess -solver (the solver module's flux and viscosity, age function object) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_post_process_solver_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "postprocessingUtilities"
 title = "Post-processing and miscellaneous utilities (profilingSummary, foamHelp, smapToFoam, engineCompRatio, noise, foamToTetDualMesh) validation against OpenFOAM"
 shard = "utilities"
