@@ -111,7 +111,9 @@ std::string generateSource(const Source& src) {
         os << "using namespace Foam;\n\n";
         if (!src.localCode.empty()) os << "#line 1 \"" << where << "/localCode\"\n" << src.localCode << "\n";
         os << "extern \"C\" int vela_coded_entry(VelaCodedContext* c) {\n"
-           << "    return velaCodedStreamRun(c, [](Foam::Ostream& os) {\n"
+           << "    return velaCodedStreamRun(c, [c](Foam::Ostream& os) {\n"
+           << "    const Foam::dictionary dict(*c);\n"
+           << "    (void)dict;\n"
            << "#line 1 \"" << where << "/code\"\n"
            << src.code << "\n"
            << "    });\n}\n";
@@ -319,7 +321,10 @@ EntryFunction load(const Source& src, std::ostream& log) {
                               "fvModels.H",
                               "emptyFvPatchField.H",
                               "transform.H",
-                              "transformField.H"})
+                              "transformField.H",
+                              "SubField.H",
+                              "labelField.H",
+                              "labelList.H"})
             writeIfChanged(dir / h, "#include \"vela_coded_api.H\"\n");
         for (const char* h : {"constants.H", "physicoChemicalConstants.H", "thermodynamicConstants.H",
                               "standardConstants.H", "fundamentalConstants.H"})

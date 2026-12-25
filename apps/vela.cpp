@@ -1022,6 +1022,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
         } else if (!foundationLibraryOnlyApp(app) && (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir)) ||
                                                       legacyFoundationCase(o.caseDir))) {
             io::setFoundationDialect(true);
+        } else if (!foundationLibraryOnlyApp(app) && io::readControlDict(o.caseDir).dict.findEntry("solver")) {
+            // An OpenFOAM 13 application (potentialFoam, ...) run on a case
+            // of a solver module.
+            io::setFoundationDialect(true);
         }
         selectEsiVersion(o.caseDir, out);
         // As OpenFOAM's argList (no-op when already set, e.g. under

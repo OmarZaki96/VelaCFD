@@ -469,7 +469,9 @@ protected:
     // All wall patches.
     std::vector<label> wallPatches() const;
     // Writes a cell field into the current time directory.
-    void writeField(const io::FieldData& data) const;
+    // Writes a field into the current time directory, or into `instance`
+    // (constant) when one is given.
+    void writeField(const io::FieldData& data, const std::string& instance = "") const;
     // Opens postProcessing/<name>/<startTime>/<file><extension> on first use.
     DatFile& file(const std::string& fileName, const std::string& extension = ".dat", const std::string& timeDir = "");
     // Makes a field this object computes (and keeps) visible to the function

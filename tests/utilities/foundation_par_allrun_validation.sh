@@ -17,7 +17,8 @@
 #    (the entry keeps its place), and -dict -merge <file> (foamMergeCase's
 #    form: a sub-dictionary merged, "~name" removing an entry, a new entry);
 #  - foamDictionary without -expand prints $variables, #calc and an #include
-#    of a file not written yet as written, and takes -writePrecision.
+#    of a file not written yet as written, and takes -writePrecision;
+#  - foamDictionary -set ... -output <file> writes the change to that file.
 # Must-fail control: a setFields box one cell narrower must FAIL.
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the reference.
 #
@@ -74,8 +75,14 @@ steps() {  # case dir, out dir
     (cd "$c" && for e in b c times; do "${V[@]}" foamDictionary system/queryDict -entry "$e" -value; done \
         && "${V[@]}" foamDictionary system/queryDict -entry times \
         && "${V[@]}" foamDictionary system/queryDict -writePrecision 4 -entry stroke -value) > "$o/noExpand" 2> "$c/log.noExpand"
+    # -output <file>: the changed dictionary goes to that file (relative to
+    # the case), the input stays as it is, and nothing is printed.
+    (cd "$c" && "${V[@]}" foamDictionary system/decomposeParDict -set numberOfSubdomains=4 \
+        -output system/decomposeParDict.4 > "$c/log.output.stdout" 2> "$c/log.output")
+    { cat "$c/log.output.stdout"; echo "=== decomposeParDict.4"; sed -n '/^FoamFile/,$p' "$c/system/decomposeParDict.4"
+      echo "=== decomposeParDict"; sed -n '/^FoamFile/,$p' "$c/system/decomposeParDict"; } > "$o/output"
 }
-STEPS="decompose setFields foamDictionary rename merge noExpand"
+STEPS="decompose setFields foamDictionary rename merge noExpand output"
 
 rm -rf "$WORK/case"
 python3 "$HERE/make_foundation_par_allrun_case.py" "$WORK/case"

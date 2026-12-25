@@ -317,7 +317,8 @@ private:
     // #codeStream { code ...; }: parses the dictionary (inside `parent`, so
     // $variables resolve outwards), runs the code and returns its output.
     std::string codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir);
-    std::string expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const;
+    std::string expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx,
+                                    const std::string& fileDir);
     std::vector<Token> evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx);
     void directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir);
     bool includeFunction(Lexer& lx, Dictionary& dict, std::string call, const std::string& fileDir);
@@ -1500,9 +1501,14 @@ std::vector<Token> Parser::evalText(Lexer& lx, const std::string& raw, const Tok
     return r;
 }
 
-std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const {
+std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx,
+                                       const std::string& fileDir) {
     // $name / ${name} become the entry's tokens as text (scalars at the
     // stream precision), as OpenFOAM's dynamicCodeContext expands them.
+    // OpenFOAM 13's typed form $<type>name reads the value when the code
+    // runs: it is written here at full precision. A name with '!' is an
+    // entry of another file (file!keyword, the file relative to this one's
+    // directory).
     std::string out;
     for (std::size_t i = 0; i < raw.size();) {
         if (raw[i] != '$') {
@@ -1511,6 +1517,14 @@ std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const
         }
         std::size_t j = i + 1;
         std::string name;
+        bool typed = false;
+        if (j < raw.size() && raw[j] == '<') {
+            const std::size_t e = raw.find('>', j);
+            if (e != std::string::npos && e - j < 64) {
+                typed = true;
+                j = e + 1;
+            }
+        }
         if (j < raw.size() && raw[j] == '{') {
             const std::size_t e = raw.find('}', j);
             if (e == std::string::npos) lx.error("#codeStream: unterminated ${");
@@ -1518,10 +1532,12 @@ std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const
             j = e + 1;
         } else {
             while (j < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[j])) || raw[j] == '_' ||
-                                      raw[j] == '.' || raw[j] == ':' || raw[j] == '/'))
+                                      raw[j] == '.' || raw[j] == ':' || raw[j] == '/' || (typed && raw[j] == '!')))
                 name += raw[j++];
         }
-        const Entry* e = name.empty() ? nullptr : ctx.findScoped(name, false);
+        const Entry* e = name.empty()                          ? nullptr
+                         : name.find('!') != std::string::npos ? findInFile(lx, name, fileDir)
+                                                               : ctx.findScoped(name, false);
         if (!e) {
             out += raw[i++];  // not a known variable: kept as written
             continue;
@@ -1534,7 +1550,7 @@ std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const
             first = false;
             if (v.isScalar()) {
                 char buf[64];
-                std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v.scalarValue);
+                std::snprintf(buf, sizeof(buf), "%.*g", typed ? 17 : opts_.evalPrecision, v.scalarValue);
                 out += buf;
             } else if (v.isLabel()) {
                 out += std::to_string(v.labelValue);
@@ -1567,7 +1583,7 @@ std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, c
                 if (!t.empty()) t += ' ';
                 t += (v.type == Token::Type::Verbatim || v.type == Token::Type::String) ? v.text : v.toString();
             }
-            return expandCodeVariables(lx, t, sub);
+            return expandCodeVariables(lx, t, sub, fileDir);
         };
         CodeStreamRequest r;
         r.code = code("code");

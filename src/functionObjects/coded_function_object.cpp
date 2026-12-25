@@ -624,6 +624,13 @@ int CodedFunctionObject::write(const char* name, int nc, const double* cells, co
             return put(f);
         }
     }
+    // "constant/<name>": a field the code made in the constant instance.
+    std::string inst;
+    if (const char* slash = std::strchr(name, '/')) {
+        inst.assign(name, slash);
+        name = slash + 1;
+    }
+    auto writeField = [&](const io::FieldData& data) { FunctionObject::writeField(data, inst); };
     const std::size_t nCells = static_cast<std::size_t>(ctx.nCells());
     const std::size_t nB = static_cast<std::size_t>(ctx.nBoundaryFaces());
     io::DimensionSet d;

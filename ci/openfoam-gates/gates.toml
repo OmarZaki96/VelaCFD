@@ -767,9 +767,16 @@ estimate = 1
 
 [[gate]]
 name = "foundationParAllrun"
-title = "OpenFOAM 13 decomposed-Allrun utilities (processorCyclic, lone .orig fields, setFields -parallel, foamDictionary on a list file) against stored OpenFOAM 13 output"
+title = "OpenFOAM 13 decomposed-Allrun utilities (processorCyclic, lone .orig fields, setFields -parallel, foamDictionary on a list file and -output) against stored OpenFOAM 13 output"
 shard = "utilities"
 script = "tests/utilities/foundation_par_allrun_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationParticleTracks"
+title = "OpenFOAM 13 particleTracks and steadyParticleTracks (system dictionaries, barycentric positions, raw tracks.xy) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_particle_tracks_validation.sh"
 estimate = 1
 
 [[gate]]

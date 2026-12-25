@@ -283,14 +283,15 @@ std::vector<label> FunctionObject::wallPatches() const {
     return out;
 }
 
-void FunctionObject::writeField(const io::FieldData& data) const {
+void FunctionObject::writeField(const io::FieldData& data, const std::string& instance) const {
     const io::Case& c = host_.caseRef();
     // <time>/<region>/ for a region of a multi-region case.
-    fs::path dir = fs::path(c.dataDir()) / host_.timeName();
+    const std::string where = instance.empty() ? host_.timeName() : instance;
+    fs::path dir = fs::path(c.dataDir()) / where;
     if (const std::string region = host_.regionName(); !region.empty()) dir /= region;
     std::error_code ec;
     fs::create_directories(dir, ec);
-    io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());
+    io::writeField((dir / data.name).string(), data, where, c.control().writeOptions());
 }
 
 DatFile& FunctionObject::file(const std::string& fileName, const std::string& extension, const std::string& timeDir) {

@@ -600,7 +600,7 @@ int runFoamDictionary(const std::vector<std::string>& argv) {
 
 int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
     try {
-        std::optional<std::string> entryName, setValue, addValue, diffFile, renameValue, mergeValue;
+        std::optional<std::string> entryName, setValue, addValue, diffFile, renameValue, mergeValue, outputFile;
         bool keywords = false, value = false, remove = false, expand = false, dictOption = false;
         std::vector<std::string> files;
         gPrecision = 6;
@@ -625,6 +625,10 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 mergeValue = argv[++i];
             } else if (s == "-dict") {
                 dictOption = true;
+            } else if (s == "-output" && more) {
+                // OpenFOAM 13: a changed dictionary goes to this file
+                // (relative to the case), not back to the input.
+                outputFile = argv[++i];
             } else if (s == "-diff" && more) {
                 diffFile = argv[++i];
             } else if ((s == "-precision" || s == "-writePrecision") && more) {  // OpenFOAM 13 spells it -writePrecision
@@ -655,6 +659,8 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
         if (files.size() != 1) throw std::runtime_error("expected one dictionary file (vela foamDictionary -help)");
         const std::string file = files[0];
         if (!io::fileExists(file)) throw std::runtime_error("Cannot open file " + file);
+        if (outputFile && expand) io::refuse(kTool, "-output with -expand");
+        const std::string outFile = outputFile ? *outputFile : file;
         gUnexpanded.clear();
         gExpand = expand;
         io::Dictionary dict = readWithHeader(file);
@@ -892,7 +898,7 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             std::string s;
             writeEntries(s, dict, 0, true);
             std::cout << s;
-        } else {
+        } else if (!outputFile) {
             refuseEval(file);
             std::string s;
             writeEntries(s, dict, 0, true);
@@ -910,7 +916,7 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             writeEntries(s, e->dict(), 1, false);
             s += ")\n";
             s += io::fileFooter();
-            io::writeFileContents(file, s, false);
+            io::writeFileContents(outFile, s, false);
         } else if (changed && io::isFoundationCase(fs::current_path().string()) &&
                    dict.findEntry("FoamFile", false, false)) {
             // OpenFOAM 13 writes the header, then the divider (v1912 writes
@@ -922,12 +928,12 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             body.remove("FoamFile");
             writeEntries(s, body, 0, true);
             s += io::fileFooter();
-            io::writeFileContents(file, s, false);
+            io::writeFileContents(outFile, s, false);
         } else if (changed) {
             std::string s = banner() + divider();
             writeEntries(s, dict, 0, true);
             s += io::fileFooter();
-            io::writeFileContents(file, s, false);
+            io::writeFileContents(outFile, s, false);
         }
         return 0;
     } catch (const std::exception& e) {
