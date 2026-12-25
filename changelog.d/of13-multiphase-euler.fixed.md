@@ -11,3 +11,4 @@
 - OpenFOAM 13 multiphaseEuler: the phase species (`<specie>.<phase>`) are visible to function objects, so `sets`/`graph` output carries their columns (titaniaSynthesis was missing TiCl4, O2 and Cl2).
 - OpenFOAM 13 cases: `volFieldValue`, `surfaceFieldValue` and `yPlus` write the start-time row (and `0/yPlus`) as OpenFOAM 13 does.
 - OpenFOAM 13 multiphaseEuler: the virtual-mass substantive derivative is only built for phases in a pair with virtual mass, so cases without a `div(phi.<phase>,U.<phase>)` scheme run.
+- OpenFOAM 13 multiphaseEuler with a reference phase on a mesh with coupled patches (cyclic, processor, non-conformal couples): the reference phase's fraction now reaches the coupled ghost cells, which were stale in the alpha solve.

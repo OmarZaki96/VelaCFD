@@ -67,6 +67,10 @@ struct NonConformalStitchLayout {
 // The layout of the mesh as it is now (empty without moving couples).
 NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh);
 
+// remapNonConformalFlux's fixedOrigs (per entry of before.origs): OpenFOAM 13
+// conforms a flux through copies of its patch fields, so where the original
+// patch's flux is fixedValue (a phase flux whose U is not assignable) the
+// conformed non-conformal part stays zero and the original part unscaled.
 // A face field (Uf): conformed on `before`, unconformed on `after`.
 template <class T>
 void remapNonConformalValues(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
@@ -98,7 +102,8 @@ std::vector<NonConformalPatchFaceMap> nonConformalMappedPatchMaps(const NonConfo
 
 // A volumetric flux (phi).
 void remapNonConformalFlux(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
-                           Array<scalar>& flux);
+                           Array<scalar>& flux,
+                           const std::vector<char>* fixedOrigs = nullptr);
 
 // The mesh flux: the new one (its original faces hold the swept volumes of
 // the whole faces) is unconformed on `after`; an old level (before ==

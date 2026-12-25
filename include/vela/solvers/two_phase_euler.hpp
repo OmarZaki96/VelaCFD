@@ -219,6 +219,18 @@ public:
         Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
         // OpenFOAM 13 with MRF zones: Sf . Uf (MovingPhaseModel::correctUf), and at the step start.
         Array<scalar> of13PhiUf, of13PhiUf0;
+        // OpenFOAM 13 on a moving mesh: the face velocity Uf.<phase> (its
+        // own field, mapped across the re-stitched couples) and at the
+        // step start.
+        Array<Vec3> of13Uf, of13Uf0;
+        // Boundary faces where U is movingWallVelocity or
+        // movingWallSlipVelocity (phaseSystem::correctBoundaryFlux leaves
+        // them), and the patch types it was built for.
+        Array<scalar> of13MovingWall;
+        std::vector<int> of13MovingWallSig;
+        // OpenFOAM 13: patches whose phase-flux patch field is the fixedValue
+        // made from a non-assignable U.
+        std::vector<label> of13PhiFixedPatches;
         Array<Vec3> U0B;
         bool hasAlpha0 = false;
         // Crank-Nicolson: the old-old levels (cells), each created as a copy
@@ -620,6 +632,20 @@ public:
     // The region's Courant numbers (OpenFOAM 13 correctCoNum; printed).
     void of13RegionCourant(scalar& mean, scalar& co) const { courant(mean, co); }
     void of13SolveAlphas();
+    // OpenFOAM 13 multiphaseEuler on a moving mesh (two_phase_euler_of13_motion.cpp):
+    // moveMesh and motionCorrector of the first outer corrector (divU0, the
+    // move, the phases' moving walls, phaseSystem::correctPhi), the face
+    // velocities (createUf, correctUf) and the mesh flux terms.
+    bool of13MovingSupported(std::string& why) const;
+    void of13InitUf();
+    void of13MoveMesh(bool finalIter);
+    void of13CorrectPhi(const Array<scalar>& divU0, bool finalIter);
+    void of13CorrectUf(int i);
+    // phi + meshPhi (fvc::absolute; phi itself on a static mesh).
+    fv::surfaceScalarField of13Absolute(const fv::surfaceScalarField& phi) const;
+    const Array<scalar>& of13MovingWallMask(Phase& ph) const;
+    void remapSolverStitchedFaceFields(const NonConformalStitchLayout& before,
+                                       const NonConformalStitchLayout& after) override;
     // sum_i interpolate(max(alpha_i, 0)) interpolate(rA_i) pPrimef_i.
     void of13AlphaDByAf(fv::surfaceScalarField& out);
     void of13ReferenceAlpha(const std::vector<int>& solve);
