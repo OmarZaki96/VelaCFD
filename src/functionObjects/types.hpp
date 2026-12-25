@@ -589,6 +589,8 @@ protected:
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<CellPointInterpolation::Weights> weights_;
     std::map<std::string, bool> headerWritten_;
+    void openStartFiles();
+    void writeEsiHeader(const std::string& f, std::ostream& os);
     std::set<std::string> laterFields_;  // made by other function objects
 };
 

@@ -627,6 +627,7 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         found_.assign(points_.size(), false);
         for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = parallel::sum(faces_[k] >= 0 ? 1LL : 0LL) > 0;
         if (log_) host.log() << "patchProbes " << name_ << ":\n\n";
+        openStartFiles();
         return;
     }
     locate(false);
@@ -654,6 +655,51 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         }
         host.log() << "\n";
     }
+    openStartFiles();
+}
+
+// OpenFOAM v1912/v2412 probes::read ends with prepare(): the file of every
+// field that exists then is opened (header written) under the start time,
+// whether or not a row is ever written (timeStart after the run, no
+// probes). Fields made later by other function objects open at a write.
+void Probes::openStartFiles() {
+    if (io::foundationDialect()) return;
+    for (const auto& f : fields_) {
+        if (laterFields_.count(f) || (!scalarField(f) && !vectorField(f))) continue;
+        DatFile& file = this->file(f, "", std::string());
+        if (!parallel::master()) continue;
+        writeEsiHeader(f, file.os());
+    }
+}
+
+void Probes::writeEsiHeader(const std::string& f, std::ostream& os) {
+    if (headerWritten_[f]) return;
+    const int P = host_.caseRef().control().writePrecision;
+    const int w = P + 7;
+    const bool esiLeft = io::v2412Dialect();
+    const std::size_t n = points_.size();
+    // Locations at writePrecision as OpenFOAM, but with no more digits
+    // than single precision holds (0.52 would print as 0.51999998).
+    const int Pl = std::is_same_v<scalar, double> ? P : std::min(P, std::numeric_limits<scalar>::digits10);
+    for (std::size_t k = 0; k < n; ++k) {
+        os << "# Probe " << k << " (" << fmtG(points_[k].x, Pl) << " " << fmtG(points_[k].y, Pl) << " "
+           << fmtG(points_[k].z, Pl) << ")";
+        if (!found_[k]) os << "  # Not Found";
+        os << "\n";
+    }
+    if (esiLeft) {
+        // v2412: one left-aligned "# Time" line, columns width P+7.
+        os << padRight("# Time", w);
+        for (std::size_t k = 0; k < n; ++k)
+            if (includeOutOfBounds_ || found_[k]) os << " " << padRight(std::to_string(k), w);
+        os << "\n";
+    } else {
+        os << "#" << padLeft("Probe", w - 1);
+        for (std::size_t k = 0; k < n; ++k) os << " " << padLeft(std::to_string(k), w);
+        os << "\n#" << padLeft("Time", w - 1) << "\n";
+    }
+    os.flush();
+    headerWritten_[f] = true;
 }
 
 void Probes::locate(bool newMesh) {
@@ -725,6 +771,9 @@ void Probes::write() {
     const int P = host_.caseRef().control().writePrecision;
     const int w = P + 7;
     const double vGreat = 1e300;
+    // OpenFOAM's probes::write is `if (size() && prepare())`: no probes, no
+    // output (beyond the files opened at the start).
+    if (points_.empty() && !io::foundationDialect()) return;
     for (const auto& f : fields_) {
         const fv::volScalarField* s = scalarField(f);
         const fv::volVectorField* v = s ? nullptr : vectorField(f);
@@ -780,29 +829,7 @@ void Probes::write() {
             os << std::endl;
             continue;
         }
-        if (!headerWritten_[f]) {
-            // Locations at writePrecision as OpenFOAM, but with no more digits
-            // than single precision holds (0.52 would print as 0.51999998).
-            const int Pl = std::is_same_v<scalar, double> ? P : std::min(P, std::numeric_limits<scalar>::digits10);
-            for (std::size_t k = 0; k < n; ++k) {
-                os << "# Probe " << k << " (" << fmtG(points_[k].x, Pl) << " " << fmtG(points_[k].y, Pl) << " "
-                   << fmtG(points_[k].z, Pl) << ")";
-                if (!found_[k]) os << "  # Not Found";
-                os << "\n";
-            }
-            if (esiLeft) {
-                // v2412: one left-aligned "# Time" line, columns width P+7.
-                os << padRight("# Time", w);
-                for (std::size_t k = 0; k < n; ++k)
-                    if (includeOutOfBounds_ || found_[k]) os << " " << padRight(std::to_string(k), w);
-                os << "\n";
-            } else {
-                os << "#" << padLeft("Probe", w - 1);
-                for (std::size_t k = 0; k < n; ++k) os << " " << padLeft(std::to_string(k), w);
-                os << "\n#" << padLeft("Time", w - 1) << "\n";
-            }
-            headerWritten_[f] = true;
-        }
+        writeEsiHeader(f, os);
         if (mode == 2) continue;
         if (esiLeft) {
             // probes::writeValues (v2412): setw(P+7) left-aligned, each value

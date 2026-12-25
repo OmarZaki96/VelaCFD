@@ -629,6 +629,55 @@ void CellPointInterpolation::constrain(std::vector<Vec3>& v) const {
     }
 }
 
+// The same constraints on symmetric tensors: OpenFOAM's transform(M, S) =
+// M & S & M^T with the matrix each constraint applies to vectors.
+namespace {
+SymmTensor transformSymm(const scalar m[3][3], const SymmTensor& s) {
+    const scalar S[3][3] = {{s.xx, s.xy, s.xz}, {s.xy, s.yy, s.yz}, {s.xz, s.yz, s.zz}};
+    scalar MS[3][3], R[3][3];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) MS[i][j] = m[i][0] * S[0][j] + m[i][1] * S[1][j] + m[i][2] * S[2][j];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) R[i][j] = MS[i][0] * m[j][0] + MS[i][1] * m[j][1] + MS[i][2] * m[j][2];
+    return SymmTensor(R[0][0], R[0][1], R[0][2], R[1][1], R[1][2], R[2][2]);
+}
+void outerMatrix(const Vec3& n, scalar a, scalar b, scalar m[3][3]) {
+    // a I + b n n
+    const scalar v[3] = {n.x, n.y, n.z};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) m[i][j] = (i == j ? a : scalar(0)) + b * v[i] * v[j];
+}
+}  // namespace
+
+void CellPointInterpolation::constrain(std::vector<SymmTensor>& v) const {
+    scalar m[3][3];
+    for (const PointOp& op : patchOps_) {
+        for (std::size_t i = 0; i < op.points.size(); ++i) {
+            SymmTensor& x = v[static_cast<std::size_t>(op.points[i])];
+            const Vec3& n = op.normals[i];
+            if (op.project) {
+                outerMatrix(n, 1, -1, m);
+                x = transformSymm(m, x);
+            } else {
+                outerMatrix(n, 1, -2, m);
+                x = (x + transformSymm(m, x)) / scalar(2);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < cornerPoints_.size(); ++i) {
+        SymmTensor& x = v[static_cast<std::size_t>(cornerPoints_[i])];
+        const Vec3& d = cornerDir_[i];
+        if (cornerRank_[i] == 1) {
+            outerMatrix(d, 1, -1, m);
+        } else if (cornerRank_[i] == 2) {
+            outerMatrix(d, 0, 1, m);
+        } else {
+            outerMatrix(d, 0, 0, m);
+        }
+        x = transformSymm(m, x);
+    }
+}
+
 template <class T>
 std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellValues,
                                                    const std::vector<T>& boundaryValues) const {
@@ -646,7 +695,7 @@ std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellVal
         out[static_cast<std::size_t>(p)] = v;
     }
     syncPoints(out);
-    if constexpr (std::is_same_v<T, Vec3>) constrain(out);
+    if constexpr (std::is_same_v<T, Vec3> || std::is_same_v<T, SymmTensor>) constrain(out);
     return out;
 }
 
@@ -659,6 +708,8 @@ template std::vector<scalar> CellPointInterpolation::pointValues(const std::vect
                                                                  const std::vector<scalar>&) const;
 template std::vector<Vec3> CellPointInterpolation::pointValues(const std::vector<Vec3>&,
                                                                const std::vector<Vec3>&) const;
+template std::vector<SymmTensor> CellPointInterpolation::pointValues(const std::vector<SymmTensor>&,
+                                                                     const std::vector<SymmTensor>&) const;
 template std::vector<scalar> CellPointInterpolation::pointValues(const fv::VolField<scalar>&) const;
 template std::vector<Vec3> CellPointInterpolation::pointValues(const fv::VolField<Vec3>&) const;
 

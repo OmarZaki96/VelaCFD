@@ -701,7 +701,8 @@ void Sets::buildSets() {
             double key;
             Vec3 x;
             label cell;
-            int priority;  // at a processor face: the entered cell wins
+            int priority;     // at a processor face: the entered cell wins
+            label face = -1;  // the mesh face the sample lies on (face sets)
         };
         std::vector<Sample> samples;
         if (set.type == "uniform" || set.type == "cloud") {
@@ -779,6 +780,7 @@ void Sets::buildSets() {
             if (unique.empty() || unique[0].t > 1e-10) {
                 const label c0 = findCells(host, std::vector<Vec3>{set.start})[0];
                 bool near = false;
+                label nearFace = -1;
                 const double small = 3.1622776601683794e-8 * mag(dir);
                 for (label f = 0; c0 >= 0 && f < mesh.nFaces() && !near; ++f) {
                     if (mesh.owner[static_cast<std::size_t>(f)] != c0 &&
@@ -790,9 +792,10 @@ void Sets::buildSets() {
                     double t0 = 0;
                     // In the face: a ray through the point along the normal.
                     near = intersectFace(mesh, geo, f, set.start - Sf / mag(Sf) * scalar(small), Sf / mag(Sf), t0);
+                    if (near) nearFace = f;
                 }
                 if (near) {
-                    if (set.type != "midPoint") samples.push_back({0.0, set.start, c0, 1});
+                    if (set.type != "midPoint") samples.push_back({0.0, set.start, c0, 1, nearFace});
                     if (set.type != "face" && !unique.empty()) {
                         const double tm = 0.5 * unique[0].t;
                         samples.push_back({tm, set.start + static_cast<scalar>(tm) * dir, c0, 1});
@@ -809,7 +812,7 @@ void Sets::buildSets() {
                 const label left = forward ? own : nbr;
                 const Vec3 x = set.start + static_cast<scalar>(unique[i].t) * dir;
                 if (set.type != "midPoint") {
-                    samples.push_back({unique[i].t, x, entered >= 0 ? entered : left, entered >= 0 ? 1 : 0});
+                    samples.push_back({unique[i].t, x, entered >= 0 ? entered : left, entered >= 0 ? 1 : 0, f});
                 }
                 if (set.type != "face" && entered >= 0 && i + 1 < unique.size()) {
                     const double tm = 0.5 * (unique[i].t + unique[i + 1].t);
@@ -858,22 +861,28 @@ void Sets::buildSets() {
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
         }
+        std::vector<label> sampleFaces;
         for (const Sample& s : samples) {
+            sampleFaces.push_back(s.face);
             set.keys.push_back(s.key);
             set.points.push_back(s.x);
             set.cells.push_back(s.cell);
             set.priority.push_back(s.priority);
             if (cellPoint_) set.weights.push_back(cellPoint_->weights(s.x, s.cell));
         }
-        if (cellPointFace_ && (set.type == "uniform" || set.type == "cloud")) {
+        const bool faceType = set.type == "face" || set.type == "midPoint" || set.type == "midPointAndFace";
+        if (cellPointFace_ && (set.type == "uniform" || set.type == "cloud" || faceType)) {
+            // interpolationCellPointFace::interpolate(x, cell, face): samples
+            // on a face (face sets) use that face's triangles.
             if (!faceSampler) faceSampler = std::make_unique<CellPointFaceSampler>(mesh);
             for (std::size_t k = 0; k < set.points.size(); ++k)
-                set.faceWeights.push_back(faceSampler->weights(set.points[k], set.cells[k], -1));
+                set.faceWeights.push_back(
+                    faceSampler->weights(set.points[k], set.cells[k], faceType ? sampleFaces[k] : -1));
         } else if (cellPointFace_ && firstBuild) {
             io::notices().approximated(file, scope + "/interpolationScheme",
                                        "sets: cellPointFace on a " + set.type +
                                            " set uses cellPoint interpolation (cellPointFace is implemented for "
-                                           "uniform and cloud sets)");
+                                           "uniform, cloud, face, midPoint and midPointAndFace sets)");
         }
         set.deviceCells.assign(set.cells);
         sets_.push_back(std::move(set));
@@ -891,14 +900,21 @@ void Sets::write() {
     if (disabled_) return;
     std::vector<const fv::volScalarField*> sf;
     std::vector<const fv::volVectorField*> vf;
-    std::vector<std::string> sNames, vNames;
+    std::vector<std::string> sNames, vNames, tNames;
+    // Symmetric-tensor fields of other function objects (turbulenceFields
+    // devReff, R): host values, 6 components (xx xy xz yy yz zz).
+    std::vector<const Host::HostSymmTensorField*> tf;
     for (const auto& f : fields_) {
+        const auto st = host_.functionObjectSymmTensors.find(f);
         if (const fv::volScalarField* s = scalarField(f)) {
             sf.push_back(s);
             sNames.push_back(f);
         } else if (const fv::volVectorField* v = vectorField(f)) {
             vf.push_back(v);
             vNames.push_back(f);
+        } else if (st != host_.functionObjectSymmTensors.end() && st->second.internal && st->second.boundary) {
+            tf.push_back(&st->second);
+            tNames.push_back(f);
         } else {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
                                   "sets: field " + f + " not found");
@@ -913,6 +929,20 @@ void Sets::write() {
     // cellPoint: host copies of the cell and point values.
     std::vector<std::vector<scalar>> sCells, sPoints;
     std::vector<std::vector<Vec3>> vCells, vPoints;
+    std::vector<std::vector<SymmTensor>> tCells, tBoundary, tPoints;
+    for (const auto* t : tf) {
+        auto pack = [](const std::vector<double>& v) {
+            std::vector<SymmTensor> out(v.size() / 6);
+            for (std::size_t i = 0; i < out.size(); ++i)
+                out[i] = SymmTensor(static_cast<scalar>(v[6 * i]), static_cast<scalar>(v[6 * i + 1]),
+                                    static_cast<scalar>(v[6 * i + 2]), static_cast<scalar>(v[6 * i + 3]),
+                                    static_cast<scalar>(v[6 * i + 4]), static_cast<scalar>(v[6 * i + 5]));
+            return out;
+        };
+        tCells.push_back(pack(*t->internal));
+        tBoundary.push_back(pack(*t->boundary));
+        if (cellPoint_) tPoints.push_back(cellPoint_->pointValues(tCells.back(), tBoundary.back()));
+    }
     if (cellPoint_) {
         for (const auto* f : sf) {
             sCells.push_back(f->internalToHost());
@@ -928,6 +958,7 @@ void Sets::write() {
     // faces of empty patches.
     std::vector<std::vector<scalar>> sFaces;
     std::vector<std::vector<Vec3>> vFaces;
+    std::vector<std::vector<SymmTensor>> tFaces;
     if (cellPointFace_ && cellPoint_) {
         const PolyMesh& pm = host_.polyMesh();
         const MeshGeometry& g = cellPoint_->geometry();
@@ -967,6 +998,23 @@ void Sets::write() {
         };
         for (std::size_t j = 0; j < sf.size(); ++j) sFaces.push_back(faces(*sf[j], sCells[j]));
         for (std::size_t j = 0; j < vf.size(); ++j) vFaces.push_back(faces(*vf[j], vCells[j]));
+        for (std::size_t j = 0; j < tf.size(); ++j) {
+            const auto& cells = tCells[j];
+            std::vector<SymmTensor> out(static_cast<std::size_t>(pm.nFaces()));
+            for (label f = 0; f < nInt; ++f) {
+                const std::size_t fs = static_cast<std::size_t>(f);
+                const auto w = static_cast<scalar>(lambda[fs]);
+                out[fs] = w * cells[static_cast<std::size_t>(pm.owner[fs])] +
+                          (scalar(1) - w) * cells[static_cast<std::size_t>(pm.neighbour[fs])];
+            }
+            for (const Patch& pp : pm.patches)
+                for (label k = 0; k < pp.size; ++k) {
+                    const std::size_t f = static_cast<std::size_t>(pp.start + k);
+                    out[f] = pp.type == "empty" ? cells[static_cast<std::size_t>(pm.owner[f])]
+                                                : tBoundary[j][f - static_cast<std::size_t>(nInt)];
+                }
+            tFaces.push_back(std::move(out));
+        }
     }
     auto cpfValue = [](const CellPointFaceWeights& q, label cell, const auto& cells, const auto& points,
                        const auto& faces) {
@@ -986,7 +1034,8 @@ void Sets::write() {
     std::vector<Ensemble> ens;
     for (const Set& set : sets_) {
         // Row per sample: key, priority, x, y, z, scalars..., vectors...
-        const std::size_t width = 5 + sf.size() + 3 * vf.size();
+        const std::size_t t0 = 5 + sf.size() + 3 * vf.size();  // first tensor column
+        const std::size_t width = t0 + 6 * tf.size();
         const label n = static_cast<label>(set.cells.size());
         std::vector<double> rows(static_cast<std::size_t>(n) * width, 0.0);
         for (label k = 0; k < n; ++k) {
@@ -1009,6 +1058,10 @@ void Sets::write() {
                     r[sf.size() + 3 * j + 1] = v.y;
                     r[sf.size() + 3 * j + 2] = v.z;
                 }
+                for (std::size_t j = 0; j < tf.size(); ++j) {
+                    const SymmTensor v = cpfValue(q, c, tCells[j], tPoints[j], tFaces[j]);
+                    for (int cc = 0; cc < 6; ++cc) r[t0 - 5 + 6 * j + static_cast<std::size_t>(cc)] = v[cc];
+                }
             }
         } else if (n > 0 && cellPoint_) {
             for (std::size_t j = 0; j < sf.size(); ++j) {
@@ -1025,6 +1078,14 @@ void Sets::write() {
                     r[0] = v.x;
                     r[1] = v.y;
                     r[2] = v.z;
+                }
+            }
+            for (std::size_t j = 0; j < tf.size(); ++j) {
+                for (label k = 0; k < n; ++k) {
+                    const SymmTensor v = CellPointInterpolation::interpolate(set.weights[static_cast<std::size_t>(k)],
+                                                                             tCells[j], tPoints[j]);
+                    double* r = rows.data() + static_cast<std::size_t>(k) * width + t0 + 6 * j;
+                    for (int c = 0; c < 6; ++c) r[c] = v[c];
                 }
             }
         } else if (n > 0) {
@@ -1044,6 +1105,13 @@ void Sets::write() {
                     r[0] = h[static_cast<std::size_t>(k)].x;
                     r[1] = h[static_cast<std::size_t>(k)].y;
                     r[2] = h[static_cast<std::size_t>(k)].z;
+                }
+            }
+            for (std::size_t j = 0; j < tf.size(); ++j) {
+                for (label k = 0; k < n; ++k) {
+                    const SymmTensor& v = tCells[j][static_cast<std::size_t>(set.cells[static_cast<std::size_t>(k)])];
+                    double* r = rows.data() + static_cast<std::size_t>(k) * width + t0 + 6 * j;
+                    for (int c = 0; c < 6; ++c) r[c] = v[c];
                 }
             }
         }
@@ -1078,11 +1146,14 @@ void Sets::write() {
         // OpenFOAM v2412 (sampledSets): results average/min/max/size(<set>,<field>)
         // of each field over the set, and (after all sets) over all sets.
         if (io::v2412Dialect()) {
-            const std::size_t nf = sf.size() + vf.size();
+            const std::size_t nf = sf.size() + vf.size() + tf.size();
             if (ens.empty()) ens.assign(nf, Ensemble{});
             for (std::size_t j = 0; j < nf; ++j) {
-                const std::size_t nc = j < sf.size() ? 1 : 3;
-                const std::size_t c0 = 5 + (j < sf.size() ? j : sf.size() + 3 * (j - sf.size()));
+                const std::size_t nsv = sf.size() + vf.size();
+                const std::size_t nc = j < sf.size() ? 1 : j < nsv ? 3 : 6;
+                const std::size_t c0 = j < sf.size() ? 5 + j
+                                       : j < nsv     ? 5 + sf.size() + 3 * (j - sf.size())
+                                                     : t0 + 6 * (j - nsv);
                 std::vector<double> sum(nc, 0.0), lo(nc, 1e300), hi(nc, -1e300);
                 for (std::size_t i : keep)
                     for (std::size_t c = 0; c < nc; ++c) {
@@ -1104,8 +1175,10 @@ void Sets::write() {
                 std::vector<double> avg = sum;
                 if (!keep.empty())
                     for (double& v : avg) v /= static_cast<double>(keep.size());
-                const std::string arg =
-                    "(" + set.name + "," + (j < sf.size() ? sNames[j] : vNames[j - sf.size()]) + ")";
+                const std::string& fname = j < sf.size() ? sNames[j]
+                                           : j < nsv     ? vNames[j - sf.size()]
+                                                         : tNames[j - nsv];
+                const std::string arg = "(" + set.name + "," + fname + ")";
                 namedResults_["average" + arg] = avg;
                 namedResults_["min" + arg] = lo;
                 namedResults_["max" + arg] = hi;
@@ -1182,15 +1255,18 @@ void Sets::write() {
             };
             if (!sNames.empty()) writeVtk(sNames, 5, 1);
             if (!vNames.empty()) writeVtk(vNames, 5 + sNames.size(), 3);
+            if (!tNames.empty()) writeVtk(tNames, t0, 6);
             continue;
         }
-        if (io::v2412Dialect() && !vtk_ && !sNames.empty() && !vNames.empty()) {
+        const int nTypes = int(!sNames.empty()) + int(!vNames.empty()) + int(!tNames.empty());
+        if (io::v2412Dialect() && !vtk_ && nTypes > 1) {
             // OpenFOAM v2412's raw writer: one file with every field of the
-            // set, the scalar fields first.
+            // set, by type (scalars, vectors, symmetric tensors).
             std::string fn = set.name;
             for (const auto& s : sNames) fn += "_" + s;
             for (const auto& v : vNames) fn += "_" + v;
-            writeFile(fn + ".xy", 5, sNames.size() + 3 * vNames.size());
+            for (const auto& t : tNames) fn += "_" + t;
+            writeFile(fn + ".xy", 5, width - 5);
             continue;
         }
         if (!sNames.empty()) {
@@ -1203,13 +1279,22 @@ void Sets::write() {
             for (const auto& v : vNames) fn += "_" + v;
             writeFile(fn + ".xy", 5 + sNames.size(), 3 * vNames.size());
         }
+        if (!tNames.empty()) {
+            std::string fn = set.name;
+            for (const auto& t : tNames) fn += "_" + t;
+            writeFile(fn + ".xy", t0, 6 * tNames.size());
+        }
     }
     for (std::size_t j = 0; j < ens.size(); ++j) {
         const Ensemble& e = ens[j];
         std::vector<double> avg = e.sum;
         if (e.n > 0)
             for (double& v : avg) v /= static_cast<double>(e.n);
-        const std::string arg = "(" + (j < sNames.size() ? sNames[j] : vNames[j - sNames.size()]) + ")";
+        const std::size_t nsv = sNames.size() + vNames.size();
+        const std::string& fname = j < sNames.size() ? sNames[j]
+                                   : j < nsv         ? vNames[j - sNames.size()]
+                                                     : tNames[j - nsv];
+        const std::string arg = "(" + fname + ")";
         namedResults_["average" + arg] = avg;
         namedResults_["min" + arg] = e.lo;
         namedResults_["max" + arg] = e.hi;
