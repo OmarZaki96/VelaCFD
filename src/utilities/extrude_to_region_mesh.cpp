@@ -1401,8 +1401,9 @@ int runExtrudeToRegionMesh(const std::vector<std::string>& argv) {
         const bool esi2412 = io::esiVersion() >= 2412;
         if (esi2412) {
             // (extrudeModel's DebugInfo: on in v2412's etc/controlDict.)
-            if (const io::Dictionary* ds =
-                    io::readDictionary((root / "system" / "controlDict").string(), po).findDict("DebugSwitches"))
+            // (Kept alive: findDict points into it.)
+            const io::Dictionary control2412 = io::readDictionary((root / "system" / "controlDict").string(), po);
+            if (const io::Dictionary* ds = control2412.findDict("DebugSwitches"))
                 if (ds->found("extrudeModel")) io::refuse(kTool, "DebugSwitches extrudeModel");
             io::Dictionary shown = coeffs;
             spaceDictEntries(shown, control.writeOptions(), false);

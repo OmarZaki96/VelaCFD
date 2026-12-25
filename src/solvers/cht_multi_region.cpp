@@ -5196,8 +5196,7 @@ struct FoundationExternalTemperatures::Impl {
     Array<scalar> kappaB;
 };
 
-FoundationExternalTemperatures::FoundationExternalTemperatures(BuoyantSolver& fluid)
-    : impl_(std::make_unique<Impl>()) {
+FoundationExternalTemperatures::FoundationExternalTemperatures(BuoyantSolver& fluid) : impl_(std::make_unique<Impl>()) {
     impl_->fluid = &fluid;
     const fv::FvContext& ctx = fluid.context();
     fv::volScalarField& T = fluid.thermo().T();
@@ -5210,7 +5209,8 @@ FoundationExternalTemperatures::FoundationExternalTemperatures(BuoyantSolver& fl
             io::refuse("externalTemperature", where + "qr on a single-region fluid (no radiative flux is coupled)");
         impl_->walls.push_back(readFoundationExternalWall(ctx, pd, patchi, where));
     }
-    if (!impl_->walls.empty()) impl_->kappaB.assign(std::vector<scalar>(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0));
+    if (!impl_->walls.empty())
+        impl_->kappaB.assign(std::vector<scalar>(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0));
 }
 
 FoundationExternalTemperatures::~FoundationExternalTemperatures() = default;

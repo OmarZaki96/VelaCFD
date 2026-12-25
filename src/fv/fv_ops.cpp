@@ -730,6 +730,37 @@ void desHybridScheme(const surfaceScalarField& phi, const VolField<T>& vf, const
         });
 }
 
+// CoBlended's face factor (OpenFOAM v1912 and v2412): 1 - clamp((Co - Co1)/
+// (Co2 - Co1), 0, 1), Co = deltaT deltaCoeffs |phi|/|Sf|, phi divided by
+// the linear interpolate of the registered rho when it is a mass flux.
+Array<scalar> coBlendedFactor(const surfaceScalarField& phi, const FvContext& ctx, const LocalBlendedScheme& d) {
+    const FvView v = ctx.view();
+    Array<scalar> bf(ctx.nFaces());
+    std::unique_ptr<SurfaceField<scalar>> rhof;
+    if (ctx.registry().massFlux(phi.name())) {
+        const VolField<scalar>* rho = ctx.registry().scalarField("rho");
+        if (!rho) throw std::runtime_error("CoBlended on the mass flux " + phi.name() + ": no field rho");
+        rhof = std::make_unique<SurfaceField<scalar>>(fvc::interpolate(*rho));
+    }
+    const scalar* pr = rhof ? rhof->values().data() : nullptr;
+    const scalar* pphi = phi.values().data();
+    const scalar* dc = v.m.deltaCoeffs;
+    const scalar* ms = v.m.magSf;
+    // (Solvers publish their time step to the registry every step.)
+    if (ctx.registry().timeName().empty())
+        throw std::runtime_error("CoBlended scheme: this solver does not publish its time step");
+    const scalar dt = static_cast<scalar>(ctx.registry().deltaT());
+    const scalar Co1 = d.Co1, dCo = d.Co2 - d.Co1;
+    scalar* pb = bf.data();
+    parallel_for(
+        ctx.nFaces(), VELA_LAMBDA(label f) {
+            const scalar u = pr ? pphi[f] / pr[f] : pphi[f];
+            const scalar x = (dt * dc[f] * (u < 0 ? -u : u) / ms[f] - Co1) / dCo;
+            pb[f] = scalar(1) - (x < 0 ? scalar(0) : (x > 1 ? scalar(1) : x));
+        });
+    return bf;
+}
+
 // cellCoBlended's factor of scheme1 (LocalBlendedScheme::cellCo).
 SurfaceField<scalar> cellCoBlendingFactor(const FvContext& ctx, const surfaceScalarField& phi,
                                           const LocalBlendedScheme& d) {
@@ -783,14 +814,23 @@ void localBlendedScheme(const surfaceScalarField& phi, const VolField<T>& vf, co
                         const GradScheme& gs, Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
     const LocalBlendedScheme& d = *s.local;
     const FvContext& ctx = vf.context();
-    const std::string bfName = vf.name() + "BlendingFactor";
+    Array<scalar> coBf;
+    const scalar* pb = nullptr;
     std::optional<SurfaceField<scalar>> coFactor;
-    if (d.cellCo) coFactor.emplace(cellCoBlendingFactor(ctx, phi, d));
-    const SurfaceField<scalar>* bf = coFactor ? &*coFactor : ctx.registry().surfaceScalar(bfName);
-    if (!bf)
-        throw std::runtime_error("localBlended scheme for " + vf.name() + ": face field " + bfName +
-                                 " not found (it is made by a stabilityBlendingFactor function object with result " +
-                                 bfName + ")");
+    if (s.kind == Interp::CoBlended) {
+        coBf = coBlendedFactor(phi, ctx, d);
+        pb = coBf.data();
+    } else {
+        const std::string bfName = vf.name() + "BlendingFactor";
+        if (d.cellCo) coFactor.emplace(cellCoBlendingFactor(ctx, phi, d));
+        const SurfaceField<scalar>* bf = coFactor ? &*coFactor : ctx.registry().surfaceScalar(bfName);
+        if (!bf)
+            throw std::runtime_error("localBlended scheme for " + vf.name() + ": face field " + bfName +
+                                     " not found (it is made by a stabilityBlendingFactor function object with "
+                                     "result " +
+                                     bfName + ")");
+        pb = bf->values().data();
+    }
     Array<scalar> w1, w2;
     std::unique_ptr<Array<T>> c1, c2;
     convectionScheme(phi, vf, d.scheme1, gs, w1, c1);
@@ -798,7 +838,6 @@ void localBlendedScheme(const surfaceScalarField& phi, const VolField<T>& vf, co
     const FvView v = ctx.view();
     w = Array<scalar>(ctx.nFaces());
     scalar* pw = w.data();
-    const scalar* pb = bf->values().data();
     const scalar* pw1 = w1.data();
     const scalar* pw2 = w2.data();
     parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = pb[f] * pw1[f] + (scalar(1) - pb[f]) * pw2[f]; });
@@ -849,7 +888,7 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         desHybridScheme(phi, vf, s, gs, w, corr);
         return;
     }
-    if (s.kind == Interp::localBlended) {
+    if (s.kind == Interp::localBlended || s.kind == Interp::CoBlended) {
         localBlendedScheme(phi, vf, s, gs, w, corr);
         return;
     }
@@ -931,6 +970,13 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         // tr(vf) by default (limitFuncs::magSqr).
         auto l = derivedField<scalar>(ctx, "magSqr(" + vf.name() + ")");
         magSqrField(vf, l);
+        // v2412: the result of a field function corrects its local
+        // boundary conditions, and the overset patch's initEvaluate then
+        // interpolates the result (GeometricField::correctLocalBoundaryConditions).
+        if (io::v2412Dialect()) {
+            const Overset* ov = ctx.overset();
+            if (ov && !ov->solving() && !ov->suppressed(l.name())) ov->interpolate(l.internal().data());
+        }
         // OpenFOAM's LimitedScheme takes fvc::grad of the limited field
         // itself: the scheme of grad(magSqr(U)) (the default, usually), not
         // grad(U)'s.
@@ -1124,6 +1170,17 @@ void gradZeroSnGradPatchKernel(const FvView v, label start, label n, const GradT
             const Vec3 nf = v.m.Sf[f] / v.m.magSf[f];
             const GradType<T>& gc = g[v.m.owner[f]];
             gb[bf] = gc + outerProduct(nf, T{} - dotGrad(nf, gc));
+        });
+}
+
+// OpenFOAM v2412 overset patches: the gradient's patch field is itself a
+// coupled overset field with unit weights, so its value is the cell's.
+template <class T>
+void gradCellValuePatchKernel(const FvView v, label start, label n, const GradType<T>* g, GradType<T>* gb) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            gb[f - v.m.nInternalFaces] = g[v.m.owner[f]];
         });
 }
 
@@ -1498,6 +1555,32 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     auto g = derivedField<GradType<T>>(ctx, "grad(" + vf.name() + ")");
     const T* vi = vf.internal().data();
     const T* vb = vf.boundary().data();
+    // v2412: the overset patch is coupled with weights 1, so its face
+    // value in the interpolation is the current cell value, not the
+    // stored patch value (stale after the mesh update's interpolation).
+    // Derived fields (magSqr(U) of the limiters, ...) have the overset
+    // patch too, since it is a constraint type: go by the mesh patch.
+    Array<T> vbOverset;
+    if (io::v2412Dialect() && ctx.overset()) {
+        const auto& mp = ctx.mesh().patches();
+        bool any = false;
+        for (label i = 0; i < vf.nPatches(); ++i) any = any || (vf.patchField(i).size() > 0 && mp[i].type == "overset");
+        if (any) {
+            vbOverset = vf.boundary().clone();
+            T* ob = vbOverset.data();
+            for (label i = 0; i < vf.nPatches(); ++i) {
+                const PatchField<T>& pf = vf.patchField(i);
+                if (pf.size() == 0 || mp[i].type != "overset") continue;
+                const label start = pf.start();
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label j) {
+                        const label f = start + j;
+                        ob[f - v.m.nInternalFaces] = vi[v.m.owner[f]];
+                    });
+            }
+            vb = vbOverset.data();
+        }
+    }
     if (s.kind == GradScheme::Kind::leastSquares) {
         lsGradKernel(v, vi, vb, g.internal().data());
     } else if (s.kind == GradScheme::Kind::gaussCubic) {
@@ -1614,6 +1697,10 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     std::unique_ptr<Array<T>> snb;
     for (label i = 0; i < g.nPatches(); ++i) {
         const PatchField<T>& pf = vf.patchField(i);
+        if (pf.size() > 0 && io::v2412Dialect() && pf.type() == "overset") {
+            gradCellValuePatchKernel<T>(v, pf.start(), pf.size(), g.internal().data(), g.boundary().data());
+            continue;
+        }
         if (pf.size() == 0 || pf.snGradFromValue() || pf.isEmpty()) continue;
         const std::string t = g.patchField(i).type();
         if (t == "symmetryPlane" || t == "symmetry" || t == "wedge") continue;
@@ -1685,7 +1772,14 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         g.boundary() = c.boundary().clone();
         return g;
     }
-    auto stored = std::make_shared<G>(gradUncached(vf, s));
+    // OpenFOAM v2606 updates a cached gradient in place (calcGrad(res,
+    // vsf)), which iterativeGauss does not override: an update of a bare
+    // iterativeGauss gradient after its first evaluation is the plain Gauss
+    // gradient. (cellMDLimited and the face limiters keep the iterations:
+    // they fall back to the full evaluation.)
+    GradScheme su = s;
+    if (it != cache.end() && io::esiVersion() >= 2606 && !s.cellLimited && !s.faceLimited) su.iterations = 0;
+    auto stored = std::make_shared<G>(gradUncached(vf, su));
     auto g = derivedField<GradType<T>>(ctx, stored->name());
     g.internal() = stored->internal().clone();
     g.boundary() = stored->boundary().clone();
@@ -1878,6 +1972,10 @@ template <class T>
 VolField<T> laplacian(const volScalarField& gamma, const VolField<T>& vf, const LaplacianScheme& s,
                       const GradScheme& gs) {
     return laplacianExplicit(gammaMagSfVol(gamma), vf, s, gs);
+}
+
+Array<scalar> coBlendedFactor(const surfaceScalarField& phi, const LocalBlendedScheme& d) {
+    return fv::coBlendedFactor(phi, phi.context(), d);
 }
 
 template <class T>

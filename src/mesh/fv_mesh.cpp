@@ -15,6 +15,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela {
 
@@ -441,6 +442,57 @@ void checkDeviceGeometry(const PolyMesh& moved, const std::vector<Vec3>& oldPoin
 }
 }  // namespace
 
+namespace {
+
+// OpenFOAM face::areaNormal: the triangles from each edge to the point
+// average, the centre point last in each.
+Vec3 ofFaceAreaNormal(const PolyMesh& m, label f) {
+    const label* v = m.face(f);
+    const label n = m.faceSize(f);
+    const auto& P = m.points;
+    auto tri = [](const Vec3& a, const Vec3& b, const Vec3& c) { return scalar(0.5) * cross(b - a, c - a); };
+    if (n == 3) return tri(P[v[0]], P[v[1]], P[v[2]]);
+    Vec3 c{};
+    for (label k = 0; k < n; ++k) c += P[v[k]];
+    c /= scalar(n);
+    Vec3 a{};
+    for (label k = 0; k < n; ++k) a += tri(P[v[k]], P[v[(k + 1) % n]], c);
+    return a;
+}
+
+}  // namespace
+
+// v2412 cyclicAMIFvPatch::movePoints with createAMIFaces: the owner side's
+// mesh fluxes scale by the split face's area over its geometric area (at
+// the new points), the neighbour's are minus their partner's.
+void scaleSplitAmiSweptVolumes(const PolyMesh& m, std::vector<scalar>& sv) {
+    for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
+        const Patch& p = m.patches[pi];
+        if (p.coupling.amiFaceAreas.empty() && !p.coupling.amiPartnerGlobal) continue;
+        label ni = -1;
+        for (std::size_t q = 0; q < m.patches.size(); ++q)
+            if (m.patches[q].name == p.coupling.neighbourPatch) ni = static_cast<label>(q);
+        if (ni < 0 || static_cast<label>(pi) > ni) continue;  // the owner side does both
+        const Patch& nb = m.patches[static_cast<std::size_t>(ni)];
+        for (label i = 0; i < p.size; ++i) {
+            const label f = p.start + i;
+            sv[f] *= mag(p.coupling.amiFaceAreas[i]) / mag(ofFaceAreaNormal(m, f));
+        }
+        if (p.coupling.amiPartnerGlobal) {
+            // The partners may be on other processes (collective).
+            const std::vector<scalar> mine(sv.begin() + p.start, sv.begin() + p.start + p.size);
+            const std::vector<scalar> all = parallel::allGathervOf(mine);
+            for (label j = 0; j < nb.size; ++j)
+                sv[nb.start + j] = -all[static_cast<std::size_t>(nb.coupling.amiPartner[j])];
+            continue;
+        }
+        for (label j = 0; j < nb.size; ++j) {
+            const label partner = nb.coupling.amiPartner[j];
+            sv[nb.start + j] = -sv[p.start + partner];
+        }
+    }
+}
+
 void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep,
                         const Couplings* couplings) {
     for (const Patch& p : moved.patches) {
@@ -468,6 +520,14 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
                                       sizeof(scalar) * V_.size());
         presetV0_ = false;
         if (V_.size() > 0) mem::copyBackendToBackend(V0_.data(), V_.data(), sizeof(scalar) * V_.size());
+        if (!topoOldV0_.empty()) {
+            // A topology change at the start of this step (v2412
+            // fvMesh::updateMesh: storeOldVol(oldCellVolumes)).
+            V0_.assign(topoOldV0_);
+            V00_.assign(topoOldV00_.empty() ? topoOldV0_ : topoOldV00_);
+            topoOldV0_.clear();
+            topoOldV00_.clear();
+        }
     }
     moving_ = true;
 
@@ -476,8 +536,10 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
     // couplings (built on the host). VELA_HOST_GEOMETRY=1 keeps the host
     // loops; VELA_CHECK_DEVICE_GEOMETRY=1 compares the two every move.
     static const bool hostOnly = envFlag("VELA_HOST_GEOMETRY");
-    const bool acmi =
-        std::any_of(moved.patches.begin(), moved.patches.end(), [](const Patch& p) { return p.type == "cyclicACMI"; });
+    // Split AMI faces (v2412 createAMIFaces) too: their areas are set.
+    const bool acmi = std::any_of(moved.patches.begin(), moved.patches.end(), [](const Patch& p) {
+        return p.type == "cyclicACMI" || !p.coupling.amiFaceAreas.empty();
+    });
     if (!hostOnly && !acmi && !boundaryCoupling_ && moveOnDevice(moved, oldPoints, couplings)) return;
 
     std::vector<scalar> sv;
@@ -489,6 +551,7 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
         geometry_ = deviceGeometry_->toHost();
     } else {
         sv = faceSweptVolumes(moved, oldPoints, moved.points);
+        scaleSplitAmiSweptVolumes(moved, sv);
         geometry_ = computeGeometry(moved);
         // The faces and their cells stay; coupled (AMI) faces change only
         // their donors and transforms, which build() uploads again.
@@ -581,6 +644,13 @@ bool FvMesh::moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoi
     uploadCouplings();
     geometryStale_ = true;
     return true;
+}
+
+std::vector<scalar> FvMesh::hostCellVolumes() const {
+    if (!geometryStale_) return geometry_.cellVolumes;
+    std::vector<scalar> v = V_.toHost();
+    v.resize(static_cast<std::size_t>(nCells_));
+    return v;
 }
 
 std::vector<Vec3> FvMesh::cellCentresAt(const Array<label>& cells) const {

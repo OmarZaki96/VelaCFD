@@ -17,9 +17,11 @@
 #include <type_traits>
 
 #include "chemistry_isat.hpp"
+#include "vela/core/case_local.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/fv/fv_context.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 
@@ -30,11 +32,11 @@ namespace vela::thermo {
 ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion, const std::string& phase, bool allowTdac) {
     ChemistrySettings s;
     const std::string sfx = phase.empty() ? std::string() : "." + phase;
-    const std::string cp = c.constantDir() + "/combustionProperties" + sfx;
-    if (combustion && !io::fileExists(cp)) return s;
+    const std::string cp = io::combustionPropertiesFile(c.constantDir(), sfx);
+    if (combustion && cp.empty()) return s;
     if (!combustion) return readChemistryProperties(c, s, phase);
     const io::Dictionary comb = io::readDictionary(cp, c.parseOptions());
-    const std::string model = comb.getOrDefault<std::string>("combustionModel", "none");
+    const std::string model = io::combustionModelName(comb, "none");
     if (model == "none") return s;
     if (!comb.getOrDefault<bool>("active", true)) {
         if (model == "PaSR" || model == "EDC") s.inactiveCombustionModel = model;
@@ -223,6 +225,21 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
 ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s, const std::string& phase) {
     const std::string ch = c.constantDir() + "/chemistryProperties" + (phase.empty() ? std::string() : "." + phase);
     const io::Dictionary d = io::readDictionary(ch, c.parseOptions());
+    // OpenFOAM 14: chemistry defaults to on, and there is no chemistryType
+    // (a chemistryModel `type`, standard, and the solver in its own
+    // dictionary such as ode). Not ported yet.
+    if (io::foundationDialect() && !d.found("chemistryType")) {
+        if (!d.getOrDefault<bool>("chemistry", true)) return s;
+        std::string solver = "(none named)";
+        for (const char* k : {"ode", "EulerImplicit"})
+            if (const io::Dictionary* sd = d.findDict(k)) {
+                solver = std::string(k) + (sd->found("solver") ? " " + sd->get<std::string>("solver") : "");
+                break;
+            }
+        io::refuse("chemistryType", ch + ": OpenFOAM 14 chemistry (chemistryModel " +
+                                        d.getOrDefault<std::string>("type", "standard") + ", solver " + solver +
+                                        ") is not supported yet; VelaCFD has OpenFOAM 13's EulerImplicit chemistry");
+    }
     s.on = d.get<bool>("chemistry");
     if (!s.on) return s;
     s.of13 = io::foundationCompressibleForms();
@@ -4125,7 +4142,12 @@ void Chemistry::finishHostChemistry(const std::vector<label>& cells) {
         if (f) failed = 1;
     };
     std::vector<std::thread> pool;
-    for (int t = 1; t < nt; ++t) pool.emplace_back(run);
+    CaseFrame* const frame = currentCaseFrame();
+    for (int t = 1; t < nt; ++t)
+        pool.emplace_back([&run, frame] {
+            const CaseFrameScope caseFrame(frame);  // the case's settings (vela ensemble)
+            run();
+        });
     run();
     for (std::thread& th : pool) th.join();
     // Back into the device arrays: per host cell its rates, time steps and work.

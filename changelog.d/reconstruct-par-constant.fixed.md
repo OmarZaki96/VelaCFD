@@ -1,1 +1,0 @@
-- `vela reconstructPar` on an OpenFOAM 13 case with no time to reconstruct selects `constant` with OpenFOAM 13's warning, as OpenFOAM 13 does, instead of stopping with "No times selected".

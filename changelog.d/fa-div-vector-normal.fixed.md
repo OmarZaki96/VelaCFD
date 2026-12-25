@@ -1,1 +1,0 @@
-- Finite-area convection of vectors now removes the normal component of the convected flux, as OpenFOAM's `fam::div` does; results on curved or bent films (liquidFilmFoam, velocityFilmShell) now match OpenFOAM.

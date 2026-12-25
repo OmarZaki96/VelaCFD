@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "vela/core/case_local.hpp"
 #include "vela/core/config.hpp"
 
 namespace vela {
@@ -28,7 +29,9 @@ void hostParallelFor(label n, const F& f, label minPerThread = 4096) {
         for (label i = 0; i < n; ++i) f(i);
         return;
     }
+    CaseFrame* const frame = currentCaseFrame();
     auto run = [&](label t) {
+        const CaseFrameScope caseFrame(frame);  // the case's settings (vela ensemble)
         // In 64 bits: n * t exceeds a 32-bit label on large meshes with many
         // threads (19.6M faces x thread 110 on a 128-thread host).
         const label b = static_cast<label>(static_cast<long long>(n) * t / nt);

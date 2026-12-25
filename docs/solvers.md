@@ -913,6 +913,61 @@ a refined `constant/polyMesh` and `cyclic` patches in decomposed runs,
 with `cyclic` patches, the function objects not listed above, and refinement in solvers other than
 `pimpleFoam`, `interFoam` and `rhoPimpleFoam`.
 
+## Point smoothing (OpenFOAM v2412)
+
+`motionSolver displacementPointSmoothing` (OpenFOAM v2412) runs in
+`moveDynamicMesh` and the solvers that move a mesh with a displacement
+solver. Each step the point displacement is smoothed `nPointSmootherIter`
+times on the geometry of the displaced points, the point conditions
+applied after each pass:
+
+- `pointSmoother laplacian`: a boundary point goes to the mean of the
+  centres of its boundary faces, an internal point to the mean of the
+  centres of its cells.
+- `pointSmoother geometricElementTransform` (`transformationParameter`):
+  each cell's points move towards their dual-cell centres plus the dual
+  normal, rescaled to the cell's mean edge length; boundary points the
+  same way within their faces.
+- `relaxationFactors` with a `meshQuality` dictionary (snappyHexMesh's
+  checks): the points of faces that fail the checks step down the list
+  of factors (each factor the share of the new displacement against the
+  previous step's points) until none fails or the last factor is reached.
+- `moveInternalFaces false` moves the boundary points only.
+
+Point patches: the mesh patches and the extra `meshPoint` patches of
+`constant/polyMesh/pointMesh/boundary` (as v2412's `surfaceMeshExtract
+-featureAngle` and `-extractZonePoints` write them). Point conditions:
+`slip`, `fixedValue`, `uniformFixedValue`, `zeroGradient`, `calculated`,
+and the two that pull a mesh onto its geometry:
+
+- `surfaceSlipDisplacement` with `projectMode nearest` and one
+  `triSurfaceMesh` OBJ surface in `constant/triSurface`: each patch point
+  goes to its nearest point on the surface (polygons are split into
+  triangles from their first point, as v2412 reads them).
+- `edgeSlipDisplacement` with an edgeMesh (`.eMesh`) in
+  `constant/triSurface`: each point goes to its nearest point on the
+  edges, the move limited to `|velocity| deltaT` a step.
+
+Both project at the start of each step and again after every smoothing
+pass (in patch order, so a feature-edge patch listed after the surface
+patches has the last word on its points).
+
+Gate v2412PointSmoothing (tests/solvers/v2412_point_smoothing_validation.sh):
+the v2412 badMove tutorial (laplacian, relaxation), a coarser
+faceZoneBlock (geometricElementTransform) and the pipe tutorial (surface
+and edge slip, plus a variant where the edge velocity limit binds) on
+stored v2412 meshes match the stored v2412 points to the last bit. The
+v2412 bendJunction tutorial (five OBJ surfaces, feature edges, 10
+laplacian passes) matches to the last bit too, but its 62,000-point mesh
+is too big to store.
+
+Not yet (refused with `[dynamicMesh]`): the equipotential and
+laplacianConstraint smoothers, `surfaceSlipDisplacement` with
+`fixedNormal`/`pointNormal`, `frozenPointsZone`, `scale`, STL or several
+surfaces, `edgeSlipDisplacement` from an extendedFeatureEdgeMesh or with
+`frozenPointsZone`, `pointAttraction` with this solver,
+`multiDisplacement`, 2-D meshes and decomposed runs.
+
 ## Layer addition and removal
 
 `pimpleFoam` and `compressibleInterDyMFoam` run `dynamicFvMesh dynamicMotionSolverTopoFvMesh` meshes

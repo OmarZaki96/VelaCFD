@@ -46,7 +46,7 @@ namespace vela::functionObjects {
 // C(f) = C/2 + Cm, C(r) = C/2 - Cm.
 class Forces : public FunctionObject {
 public:
-    Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs);
+    Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs, const std::string& logType = "");
     std::string type() const override { return coeffs_ ? "forceCoeffs" : "forces"; }
     void execute() override;
     bool supportsMeshChange() const override { return true; }
@@ -55,7 +55,7 @@ public:
 
     void write() override;
 
-private:
+protected:
     void setFaces();
     void createFields();
     void calculate();
@@ -118,6 +118,51 @@ private:
     std::vector<Vec3> fieldForceCells_, fieldForceFaces_, fieldMomentCells_, fieldMomentFaces_;
     std::unique_ptr<fv::volVectorField> forceField_, momentField_;
     io::DimensionSet forceDims_, momentDims_;
+};
+
+// propellerInfo (OpenFOAM v2412): the forces of the propeller patches as
+// open-water coefficients (J, KT, 10 KQ, eta0) per execution in
+// propellerPerformance.dat, and at write times the velocity on a sample
+// disk (rings r1..r2, nTheta points each, in the cylindrical system of the
+// rotation axis) as wake.dat, axialWake.dat and a vtk surface. URef may be
+// functionObjectValue of this object's own UzMean (the disk's mean axial
+// velocity of the same execution).
+class PropellerInfo : public Forces {
+public:
+    PropellerInfo(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "propellerInfo"; }
+    void execute() override;
+    void write() override;
+
+private:
+    Vec3 local(const Vec3& v) const;   // Cartesian components in (e1, e2, e3)
+    Vec3 global(const Vec3& v) const;  // the inverse, without the origin
+    void setDisk();
+    void findDiskCells();
+    std::vector<Vec3> diskU() const;
+    scalar meanOverDisk(const std::vector<scalar>& v) const;
+    scalar URef() const;
+    void writePerformance();
+    void writeWakeFiles(const std::vector<Vec3>& U, const std::vector<Vec3>& Ur, scalar URef);
+
+    scalar radius_ = 0, n_ = 0;
+    Vec3 origin_{}, e1_{}, e2_{}, e3_{};
+    std::unique_ptr<fv::Function1<scalar>> URefFn_;
+    std::string URefResult_;  // functionObjectValue of this object: the result's name
+    bool writePerformance_ = true, writeWake_ = true, errorOnNotFound_ = false;
+    std::string interpolation_ = "cell", surfaceWriter_;
+    bool surfaceAscii_ = false;
+    scalar nanValue_ = scalar(-1e300);
+    label nTheta_ = 0, nRadial_ = 0;
+    scalar r1_ = 0, r2_ = 0;
+    std::vector<Vec3> points_;
+    std::vector<std::vector<label>> faces_;
+    std::vector<label> cells_;
+    std::vector<char> mask_;
+    bool cellsFound_ = false;
+    bool writeToFile_ = true;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::map<std::string, scalar> resultsByName_;
 };
 
 // scalarTransport: a passive scalar s (field name `field`, default "s")
@@ -829,6 +874,22 @@ private:
 // PecletNo: the face Peclet number |phi| / (|Sf| nuEff_f deltaCoeff), with
 // nuEff linearly interpolated (surfaceScalarField "Pe"); compressible
 // solvers: the mass flux over muEff = mu + rho nut.
+// OpenFOAM v2412 ObukhovLength (atmospheric stability): fields
+// ObukhovLength and Ustar from nut, alphat, T and U (see obukhov_length.cpp).
+class ObukhovLength : public FunctionObject {
+public:
+    ObukhovLength(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "ObukhovLength"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string UName_, resultName1_, resultName2_;
+    scalar rhoRef_ = 1, kappa_ = 0.4, beta_ = 3e-3;
+    Vec3 g_{0, 0, 0};
+    std::unique_ptr<fv::volScalarField> L_, Ustar_;
+};
+
 class PecletNo : public FunctionObject {
 public:
     PecletNo(Host& host, std::string name, const io::Dictionary& dict);
@@ -859,6 +920,8 @@ public:
 
 private:
     void setCells();
+    void writeRegionFields() const;
+    bool writeFields_ = false;
     std::vector<std::string> fields_;
     std::string operation_, weightField_, region_;
     // OpenFOAM 13 cell selection (cellZone <name|all>): the header's
@@ -1058,6 +1121,8 @@ class StreamlinesOF13 : public FunctionObject {
 public:
     StreamlinesOF13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "streamlines"; }
+    // OpenFOAM 13 tracks at the start time too (functionObjectList::start).
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 
@@ -1073,6 +1138,10 @@ private:
     bool boundaryRandom_ = false;
     std::vector<label> seedPatches_;
     std::vector<std::string> missingSeedPatches_;
+    // A decomposed run: the tracks on the undecomposed mesh (decomposePar's
+    // addressing), as OpenFOAM 13 tracks across the processors.
+    struct Decomposed;
+    std::shared_ptr<Decomposed> decomposed_;
 };
 
 // surfaces: patch values of fields on `type patch` surfaces, written in
@@ -1096,6 +1165,7 @@ void writeEnsightSurfaceSeries(const std::filesystem::path& foDir, const std::st
                                bool meshChanged, EnsightSurfaceSeries& series, const std::vector<Vec3>& points,
                                const std::vector<label>& conn, const std::vector<label>& offsets,
                                const std::vector<VtpArray>& arrays, bool v2412);
+struct TopoIsoSurface;
 
 class Surfaces : public FunctionObject {
 public:
@@ -1115,6 +1185,12 @@ private:
         bool vtpAscii = false;       // vtk { format ascii; }
         bool ensightBinary = false;  // ensight { format binary; }
         bool ensightCollate = true;  // ensight { collateTimes; }
+        // v2412 surfaceWriter scale and transform (adjustSurface): rotate
+        // about rotationCentre and move by the origin, then scale.
+        double scale = 1;
+        bool rotate = false, translate = false;
+        Vec3 origin{}, centre{};
+        double R[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         bool written() const { return kind != None && kind != Unknown; }
         bool polyData() const { return kind == Vtk || kind == Ensight; }
     };
@@ -1141,6 +1217,14 @@ private:
         std::string isoField;
         double isoValue = 0, isoMergeTol = 1e-6;
         bool isoRegularise = true;
+        bool isoCell = false;  // isoSurfaceCell: the cell algorithm, cell values only
+        // v2412 isoSurface with isoMethod topo: the iso values, filter,
+        // snapping and the cells outside bounds (blocked).
+        bool isoTopo = false;
+        std::vector<double> isoValues;
+        int topoFilter = 0;
+        bool topoSnap = true;
+        std::vector<char> topoBlocked;
         // OpenFOAM 13 isoSurface: cutPolyIsoSurface of the iso field's
         // volPointInterpolation (as cutPlane), within isoZone if set.
         bool iso13 = false;
@@ -1161,12 +1245,20 @@ private:
         std::vector<scalar> cpW;
         std::vector<label> pifPointOffsets, pifPointFaces;
         std::vector<scalar> pifPointWeights;
+        // v2412 topological cuts with interpolate: per surface point (in
+        // cutPoints), the cellPoint weights in the cell of the first face
+        // using it (sampledSurface::sampleOnPoints).
+        std::vector<CellPointInterpolation::Weights> pointCellWeights;
     };
     std::vector<std::string> fields_;
     void build();
     void samplePatchInternal(Surface& s, const std::vector<label>& faces, const io::Dictionary& d);
     void buildTriSurface(const std::string& name, const io::Dictionary& d);
     void buildDistanceSurface(const std::string& name, const io::Dictionary& d);
+    void buildTopoDistanceSurface(const std::string& name, const io::Dictionary& d);
+    void fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate);
+    void buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const Vec3& point, const Vec3& normal,
+                               const std::string& file, const std::string& key);
     void cutIso(Surface& s);
     long long isoCuts_ = 0;
     std::vector<Surface> surfaces_;
@@ -1276,6 +1368,7 @@ private:
         io::DimensionSet dims;
     };
     std::vector<std::string> fields_;
+    bool patterns_ = false;  // fields has regular expressions
     std::string pattern_;
     std::vector<Result> results_;
 };
@@ -1293,6 +1386,7 @@ public:
             r.s.reset();
             r.v.reset();
         }
+        executed_ = false;
     }
 
 private:
@@ -1303,6 +1397,7 @@ private:
         io::DimensionSet dims;
     };
     std::vector<Result> results_;
+    bool executed_ = false;
 };
 
 // flux: interpolate(U) & Sf of a vector field.
@@ -1579,11 +1674,18 @@ public:
     void attachMesh() override;
 
 private:
+    void writeV2412(const std::vector<scalar>& x);
+
     std::string field_;
     int nBins_ = 1;
     double min_ = 0, max_ = 0;
     bool hasMin_ = false, hasMax_ = false;
     std::vector<scalar> volumes_;
+    // v2412: the histogram model (equalBinWidth, unequalBinWidth) and the
+    // unequalBinWidth ranges.
+    std::string model_;
+    std::vector<std::pair<double, double>> ranges_;
+    bool headerWritten_ = false;
 };
 
 // regionSizeDistribution: the regions of a phase fraction field (cells
@@ -1718,6 +1820,7 @@ private:
     DatFile* file_ = nullptr;
     // v2412 writeFields: <patch>_src.vtp / <nbr>_tgt.vtp with the weight
     // sums of each face, in postProcessing/<name>/<time>/.
+    bool writeToFile_ = true;
     bool writeFields_ = false;
     void writeWeightField(label patch, const std::vector<double>& weightSum, const std::string& side) const;
 };
@@ -1994,10 +2097,31 @@ private:
     std::vector<scalar> volumes_;
     // cylindrical true: angular momentum (and writePosition's cyl_* fields).
     bool cylindrical_ = false, writePosition_ = false;
+    bool writeMomentum_ = false;  // v2412: the momentum field
     CylindricalSystem cs_;
     Vec3 angular_{};
     std::vector<Vec3> cellCentres_, faceCentres_;
     void report();  // log lines and the row of the momentum file
+};
+
+// norm (OpenFOAM v2412): the field divided by a norm (L1: sum of |x| over
+// the cells; L2/Lp: |x| per value; max: the largest |x| of cells and
+// boundary faces; composite: a Function1 of time; divisorField: a scalar
+// field), each stabilised by SMALL as OpenFOAM's stabilise.
+class Norm : public FunctionObject {
+public:
+    Norm(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "norm"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string field_, result_, norm_, divisorField_;
+    double p_ = 2;
+    std::unique_ptr<fv::Function1<scalar>> divisor_;
+    std::unique_ptr<fv::volScalarField> s_;
+    std::unique_ptr<fv::volVectorField> v_;
+    io::DimensionSet dims_;
 };
 
 // abort: ends the run when its file appears (nextWrite, writeNow or
@@ -2090,10 +2214,12 @@ private:
     io::DimensionSet dims_;
 };
 
-// blendingFactor: the blending factor of a field's convection scheme. None
-// of VelaCFD's schemes is blended (localBlended, CoBlended, ... are refused
-// by the solvers), so, as OpenFOAM v1912 for such schemes, the factor is 0
-// and every cell counts as "scheme 1".
+// blendingFactor: the blending factor of a field's convection scheme. For
+// CoBlended, as OpenFOAM, 1 - the smallest face factor of each cell
+// (evaluated at execute, with that step's deltaT and flux), and the cells
+// below tolerance, above 1 - tolerance and between counted. For schemes
+// that do not blend, as OpenFOAM, the factor stays 0 and every cell counts
+// as "scheme 1". localBlended and DEShybrid are refused.
 class BlendingFactor : public FunctionObject {
 public:
     BlendingFactor(Host& host, std::string name, const io::Dictionary& dict);
@@ -2102,7 +2228,9 @@ public:
     void write() override;
 
 private:
-    std::string field_, scheme_;
+    std::string field_, scheme_, phiName_;
+    fv::DivScheme div_;  // CoBlended: the convection scheme
+    double tolerance_ = 1e-3;
     std::unique_ptr<fv::volScalarField> result_;
     io::DimensionSet dims_;
     bool headerWritten_ = false;
@@ -2497,6 +2625,9 @@ private:
     bool surfaceMode_ = false, surfacesReady_ = false;
     std::vector<std::string> surfaceNames_;
     std::string phiName_;
+    // cellZoneAndDirection: the faceZones it builds, and their directions.
+    std::vector<io::Zone> cellZoneParts_;
+    std::vector<Vec3> cellZoneDirs_;
 };
 
 // psi/rhoReactionThermoMoleFractions: X_<specie> = W Y_k / W_k with W the
@@ -2728,6 +2859,8 @@ public:
     enum class Kind { uniform, tr, multiply, reconstruct };
     FieldExpression13(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override;
+    // OpenFOAM 13 fieldExpression: executed and written at the start time.
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override;
     void write() override;
 
@@ -2961,6 +3094,7 @@ private:
     std::vector<std::vector<std::vector<scalar>>> sums_;
     std::vector<std::vector<std::pair<scalar, scalar>>> ranges_;
     std::vector<long long> nSamples_;
+    std::string cloudName_, patchName_;
 };
 
 // dsmcFields: at write times, UMean, translationalT, internalT, overallT

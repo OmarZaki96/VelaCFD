@@ -1,0 +1,1 @@
+- v2412 cases: `surfaceDisplacement` clips a point's move by its length and `displacementSBRStress` takes the displacement gradient after the boundary update, as OpenFOAM v2412 does; SnakeRiverCanyon matches v2412 (gate `moveDynamicMesh2412`).

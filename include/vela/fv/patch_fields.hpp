@@ -77,6 +77,12 @@ public:
     // Coupled patches (cyclic, ...): the patch faces are coupled internal
     // faces of the FvMesh, and these boundary faces are inactive copies.
     virtual bool coupled() const { return false; }
+    // OpenFOAM v2412 oversetFvPatchField fluxCorrection (massCorrection):
+    // true, with the zone it applies to (-1: all zones).
+    virtual bool oversetFluxCorrection(label& /*zone*/) const { return false; }
+    // OpenFOAM v2412 oversetFvPatchField setHoleCellValue: the value the
+    // hole (and special) cells take after each interpolation, or null.
+    virtual const T* oversetHoleCellValue() const { return nullptr; }
     // False if the condition prescribes the face value, so a derived field
     // (e.g. HbyA in the pressure equation) must take this field's boundary
     // value instead of its own (OpenFOAM's fvPatchField::assignable()).
@@ -404,10 +410,15 @@ public:
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
     // First coupled (internal) face of the patch.
     label coupledStart() const { return cstart_; }
+    // OpenFOAM v2412 cyclicAMI `useImplicit`: the pair's faces become
+    // matrix faces of the assembled equation (FvMatrix::solve).
+    bool useImplicit() const { return useImplicit_; }
+    void setUseImplicit(bool on) { useImplicit_ = on; }
 
 private:
     std::string typeName_;
     label cstart_ = 0;
+    bool useImplicit_ = false;
 };
 
 // Creates the condition named by spec.type (OpenFOAM type names).

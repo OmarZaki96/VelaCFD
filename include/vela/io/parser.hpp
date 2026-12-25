@@ -28,6 +28,15 @@
 
 namespace vela::io {
 
+// The precision OpenFOAM's streams have when a file is read (its
+// IOstream::precision): 6 until the case's Time exists, then controlDict's
+// writePrecision. #calc and #eval write their results, and the scalar
+// $variables in their expressions, at this precision. Vela sets it for
+// OpenFOAM Foundation cases once their controlDict is read (setStreamPrecision);
+// ParseOptions take it as their default evalPrecision.
+int streamPrecision();
+void setStreamPrecision(int precision);
+
 struct ParseOptions {
     // Case directory, used for $FOAM_CASE, <case>, <system>, <constant>.
     std::string caseDir;
@@ -39,7 +48,7 @@ struct ParseOptions {
     // Significant digits a scalar $variable has inside an #eval expression:
     // OpenFOAM writes it into the expression at the stream precision, which
     // is controlDict's writePrecision once the case's Time exists.
-    int evalPrecision = 6;
+    int evalPrecision = streamPrecision();
     // Keep $variables inside entry values as written, unexpanded (OpenFOAM
     // tools that read with function entries disabled, e.g. changeDictionary).
     bool keepVariables = false;

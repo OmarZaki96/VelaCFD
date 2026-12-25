@@ -225,14 +225,21 @@ public:
     // An incompressible model (no density field) takes the kinematic
     // sources even where the momentum sources are density-weighted
     // (interFoam: fvOptions(k) of the mixture's incompressible model).
+    // (None yet while the turbulence model is built: the v2412 wall
+    // distance equation asks for them.)
     void addSources(fv::fvScalarMatrix& eqn) override {
+        if (!s_.fvOptions_) return;
         if (s_.densityField())
             s_.fvOptions_->addSup(eqn);
         else
             s_.fvOptions_->addSupKinematic(eqn);
     }
-    void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
-    void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
+    void constrain(fv::fvScalarMatrix& eqn) override {
+        if (s_.fvOptions_) s_.fvOptions_->constrain(eqn);
+    }
+    void correctField(fv::volScalarField& psi) override {
+        if (s_.fvOptions_) s_.fvOptions_->correct(psi);
+    }
     void addSources(fv::FvMatrix<SymmTensor>& eqn) override {
         if (s_.densityField())
             s_.fvOptions_->addSup(eqn);
@@ -2282,6 +2289,7 @@ void IncompressibleSolver::writeFields() {
     writeRefinedMesh();
     writeLayerMesh();
     writeMeshToMeshMesh();
+    writeAmiMesh();
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
     writeExtraFiles(case_.dataDir() + "/" + time_->timeName());
     {

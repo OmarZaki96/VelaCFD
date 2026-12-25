@@ -189,7 +189,29 @@ void Dictionary::noteDefault(std::string_view key, const std::string& value) con
 
 // ---- Dictionary: lookup ---------------------------------------------------------------
 
+namespace {
+bool& typeDictFallbackFlag() {
+    static bool on = false;
+    return on;
+}
+constexpr std::string_view kCoeffs = "Coeffs";
+}  // namespace
+
+void setTypeDictFallback(bool on) { typeDictFallbackFlag() = on; }
+
 const Entry* Dictionary::findEntry(std::string_view key, bool recursive, bool patterns, bool mark) const {
+    if (const Entry* e = findEntryExact(key, recursive, patterns, mark)) return e;
+    // OpenFOAM 14's dictionary::typeDict: a model's coefficients are the
+    // sub-dictionary named by its type, or by its type with "Coeffs".
+    if (typeDictFallbackFlag() && key.size() > kCoeffs.size() &&
+        key.substr(key.size() - kCoeffs.size()) == kCoeffs) {
+        const Entry* t = findEntryExact(key.substr(0, key.size() - kCoeffs.size()), recursive, true, mark);
+        if (t && t->isDict()) return t;
+    }
+    return nullptr;
+}
+
+const Entry* Dictionary::findEntryExact(std::string_view key, bool recursive, bool patterns, bool mark) const {
     for (const Dictionary* d = this; d; d = recursive ? d->parent_ : nullptr) {
         auto it = d->index_.find(std::string(key));
         if (it != d->index_.end()) {
