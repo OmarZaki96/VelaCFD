@@ -3122,3 +3122,10 @@ title = "OpenFOAM 14 massSource of one phase in compressibleVoF (water injected 
 shard = "heat-b"
 script = "tests/multiphase/of14_compressible_vof_mass_source_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of14PropellerDisk"
+title = "OpenFOAM 14 propellerDisk fvModel (thrust and torque from a Kt/Kq table, rotation-speed adjustment from patch forces, incompressibleVoF) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/multiphase/of14_propeller_disk_validation.sh"
+estimate = 1

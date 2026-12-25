@@ -180,6 +180,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_topo.cpp
   src/fv/fv_option_mass_source.cpp
+  src/fv/fv_option_propeller_disk.cpp
   src/fv/fv_option_volume_blockage.cpp
   src/fv/fv_option_ou_force.cpp
   src/fv/fv_option_wave_damping.cpp

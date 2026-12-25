@@ -1211,6 +1211,7 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             o = makeEnergyOption(n, type, d, host_);
             if (!o) o = makeSourceOption(n, type, d, host_);
             if (!o) o = makeMassSourceOption(n, type, d, host_);
+            if (!o) o = makePropellerDiskOption(n, type, d, host_);
             if (!o) o = makeVolumeBlockageOption(n, type, d, host_);
             if (!o) o = makeOUForceOption(n, type, d, host_);
             if (!o) o = makeWaveDampingOption(n, type, d, host_);

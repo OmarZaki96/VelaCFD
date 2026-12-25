@@ -806,6 +806,29 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     optionsHost_->volumeSources = !compressible_;
     optionsHost_->writePrecision = case_.control().writePrecision;
     if (!compressible_) optionsHost_->deltaT = [this] { return double(time_->deltaT()); };
+    optionsHost_->patchForce = [this](const std::vector<std::string>& patches, const std::string& rhoName,
+                                      scalar rhoInf) {
+        std::string key = rhoName + std::to_string(rhoInf);
+        std::vector<label> ids;
+        const auto& pl = ctx_->patches();
+        for (const std::string& n : patches) {
+            label id = -1;
+            for (label i = 0; i < static_cast<label>(pl.size()); ++i)
+                if (pl[i].name == n) id = i;
+            if (id < 0) throw std::runtime_error("patch forces: no patch " + n);
+            ids.push_back(id);
+            key += "|" + n;
+        }
+        std::unique_ptr<functionObjects::PatchForces>& pf = optionForces_[key];
+        if (!pf) {
+            const fv::volScalarField* rho = rhoName == "rhoInf" ? nullptr : ctx_->registry().scalarField(rhoName);
+            if (!rho && rhoName == "rho") rho = forceDensityField();
+            pf = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), ids, rhoName, rhoInf, rho);
+        }
+        Vec3 F, M;
+        pf->compute(Vec3{}, F, M);
+        return F;
+    };
     // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
     // MRFProperties there).
     mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central");
@@ -2353,6 +2376,13 @@ std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot)
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(0, 1, -2)));
     extraWriteData(data);
+    // Fields the options write themselves (OpenFOAM 14 propellerDisk:force),
+    // unless the solver already wrote them.
+    for (auto& f : fvOptions_->writeData()) {
+        bool have = false;
+        for (const auto& d : data) have = have || d.name == f.name;
+        if (!have) data.push_back(std::move(f));
+    }
     if (snapshot) {
         snapshotExtraData(data);
     } else {

@@ -195,6 +195,15 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   "}\n";
         return true;
     }
+    if (type == "propellerDisk") {
+        // OpenFOAM 14 propellerDisk: every coefficient as it is.
+        const Dictionary& c = coeffsOf(o, type);
+        r.text +=
+            n + "\n{\ntype foundationPropellerDisk;\n" + selection(o) +
+            copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "propellerDiskCoeffs"}) +
+            "}\n";
+        return true;
+    }
     if (type == "rotorDisk") {
         const Dictionary& c = coeffsOf(o, type);
         const std::string U = c.getOrDefault<std::string>("U", "U");

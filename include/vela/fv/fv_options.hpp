@@ -77,6 +77,11 @@ struct OptionsHost {
     bool volumeSources = false;
     // The time step (incompressible solvers; OpenFOAM 13 OUForce).
     std::function<double()> deltaT = {};
+    // The force (pressure + viscous) of the fluid on named patches with the
+    // density field rhoName (OpenFOAM's forces::forceEff; OpenFOAM 14
+    // propellerDisk's adjustment). Empty when the solver offers none.
+    std::function<Vec3(const std::vector<std::string>& patches, const std::string& rhoName, scalar rhoInf)> patchForce =
+        {};
     // controlDict writePrecision (files options write themselves).
     int writePrecision = 6;
     // Two-phase VoF solvers (interFoam): the phase fractions and the phases'
@@ -486,6 +491,9 @@ std::unique_ptr<FvOption> makeWaveDampingOption(const std::string& name, const s
                                                 const io::Dictionary& dict, const OptionsHost& host);
 // OpenFOAM 13 massSource and volumeSource (types foundationMassSource,
 // foundationVolumeSource; null for other types).
+// type foundationPropellerDisk (OpenFOAM 14 propellerDisk fvModel).
+std::unique_ptr<FvOption> makePropellerDiskOption(const std::string& name, const std::string& type,
+                                                  const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeMassSourceOption(const std::string& name, const std::string& type,
                                                const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,

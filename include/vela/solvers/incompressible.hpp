@@ -950,6 +950,8 @@ protected:
     std::vector<std::unique_ptr<functionObjects::PatchForces>> bodyForces_;
     // Patch forces of sixDoFRigidBodyDisplacement point conditions, by patch.
     std::map<label, std::unique_ptr<functionObjects::PatchForces>> bcForces_;
+    // Forces on sets of patches for fvOptions (OpenFOAM 14 propellerDisk).
+    std::map<std::string, std::unique_ptr<functionObjects::PatchForces>> optionForces_;
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);

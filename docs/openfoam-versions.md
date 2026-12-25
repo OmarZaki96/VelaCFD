@@ -463,6 +463,18 @@ velocity under totalInternalEnergy); the mixture momentum, k and epsilon
 equations take the fields' `sources` values. T's condition must be
 explicit (uniformFixedValue). Gate `of14CompressibleVoFMassSource`.
 
+OpenFOAM 14's `propellerDisk` fvModel (the DTCHullProp tutorial) is an
+actuator disk over a cell zone: the thrust and torque follow the
+`propellerCurve` table of Kt and Kq at the advance ratio of the zone's
+mean normal velocity, corrected once for the disk's induced velocity, and
+spread over the cells outside the hub with the radial distribution
+r* sqrt(1 - r*). With `adjustment` the rotation speed n follows, after
+`startTime`, the balance of the `forces` resistance, `sfc` and the thrust
+(limited to `nFraction` of n per step); n is written as `propellerDisk:n`
+and read back on a restart, and the force density as
+`propellerDisk:force`. The curve must be a `table` (linear, clamped); a
+`phase` entry is refused. Gate `of14PropellerDisk`.
+
 The `atmosphericBoundaryLayer` field functions (`internalField` of U, k and
 epsilon), the `atmosphericBoundaryLayerVelocity`, `...TurbulentKineticEnergy`
 and `...TurbulentEpsilon` inlets and `nutAtmosphericBoundaryLayerWallFunction`
