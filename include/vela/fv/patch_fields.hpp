@@ -446,6 +446,12 @@ void setSingleRegionExternalTemperatureActive(bool active);
 // OpenFOAM 13 multiphaseEuler cases: multiphaseExternalTemperature and
 // alphatBoilingWallFunction patches.
 void setMultiphaseExternalTemperatureActive(bool active);
+// The wall boiling fvModel's alphat condition: OpenFOAM 13's
+// alphatBoilingWallFunction, renamed alphatPhaseChangeWallFunction in
+// OpenFOAM 14 (unchanged for one wall phase-change model).
+inline bool isWallBoilingAlphatType(const std::string& t) {
+    return t == "alphatBoilingWallFunction" || t == "alphatPhaseChangeWallFunction";
+}
 inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
 // The same with radiative fluxes (qr, qrNbr) in the energy balance.
 inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
