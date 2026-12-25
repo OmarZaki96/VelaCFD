@@ -1510,11 +1510,15 @@ class PhaseForces : public FunctionObject {
 public:
     PhaseForces(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "phaseForces"; }
-    void execute() override {}
+    // Computes the forces and publishes them, so that function objects
+    // after this one (graphs, probes) sample them, as in OpenFOAM.
+    void execute() override;
     void write() override;
 
 private:
     std::string phase_;
+    std::vector<io::FieldData> fields_;
+    std::vector<std::unique_ptr<fv::volVectorField>> published_;
 };
 
 // wallBoilingProperty (OpenFOAM 13 multiphaseEuler): one property of the

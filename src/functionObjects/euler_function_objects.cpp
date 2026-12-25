@@ -163,10 +163,44 @@ PhaseForces::PhaseForces(Host& host, std::string name, const io::Dictionary& dic
         throw std::runtime_error(dict.path() + ": phaseForces needs a reacting Euler case (reactingTwoPhaseEulerFoam)");
 }
 
+void PhaseForces::execute() {
+    fields_.clear();
+    host_.phaseForces(phase_, fields_);
+    const fv::FvContext& ctx = host_.context();
+    const auto& patches = ctx.patches();
+    const label nIF = ctx.nInternalFaces();
+    for (const io::FieldData& f : fields_) {
+        if (f.nComponents != 3) continue;
+        std::unique_ptr<fv::volVectorField>* slot = nullptr;
+        for (auto& p : published_)
+            if (p->name() == f.name) slot = &p;
+        if (!slot) {
+            published_.push_back(std::make_unique<fv::volVectorField>(ctx, f.name, Vec3{}, "calculated"));
+            slot = &published_.back();
+        }
+        fv::volVectorField& v = **slot;
+        const std::size_t nc = static_cast<std::size_t>(ctx.nCells());
+        const std::vector<double> in = f.internalValues(nc);
+        std::vector<Vec3> cells(nc);
+        for (std::size_t c = 0; c < nc; ++c) cells[c] = Vec3{in[3 * c], in[3 * c + 1], in[3 * c + 2]};
+        v.setInternal(cells);
+        std::vector<Vec3> faces(static_cast<std::size_t>(ctx.nBoundaryFaces()));
+        for (std::size_t p = 0; p < patches.size() && p < f.patches.size(); ++p) {
+            const std::size_t n = static_cast<std::size_t>(patches[p].size);
+            const std::vector<double> pv = f.patchValues(p, n);
+            if (pv.size() != 3 * n) continue;
+            const std::size_t b0 = static_cast<std::size_t>(patches[p].start - nIF);
+            for (std::size_t i = 0; i < n && b0 + i < faces.size(); ++i)
+                faces[b0 + i] = Vec3{pv[3 * i], pv[3 * i + 1], pv[3 * i + 2]};
+        }
+        v.boundary().assign(faces);
+        publish(v, &f.dimensions);
+    }
+}
+
 void PhaseForces::write() {
-    std::vector<io::FieldData> fields;
-    host_.phaseForces(phase_, fields);
-    for (const io::FieldData& f : fields) writeField(f);
+    if (fields_.empty()) host_.phaseForces(phase_, fields_);
+    for (const io::FieldData& f : fields_) writeField(f);
 }
 
 // ====================================================== wallBoilingProperty

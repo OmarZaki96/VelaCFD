@@ -2766,3 +2766,10 @@ title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr sett
 shard = "multiphase-a"
 script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of13SetsWedge"
+title = "OpenFOAM 13 cellPoint sets of a vector field next to wedge patches (swirling wedge pipe) against stored OpenFOAM 13 output"
+shard = "solvers-2"
+script = "tests/functionObjects/of13_sets_wedge_validation.sh"
+estimate = 1
