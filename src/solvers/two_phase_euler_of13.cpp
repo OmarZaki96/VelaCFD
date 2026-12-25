@@ -286,7 +286,7 @@ bool TwoPhaseEulerSolver::of13TurbulenceSupported(const Phase& ph) const {
     }
     // kineticTheory: two phases (the other is the continuous one).
     if (m == "kineticTheory") return phases_.size() == 2;
-    return m == "kOmegaSST" || m == "kOmegaSSTSato" || m == "kEpsilon" || m == "phasePressure";
+    return m == "kOmegaSST" || m == "kOmegaSSTSato" || m == "kEpsilon" || m == "RNGkEpsilon" || m == "phasePressure";
 }
 
 bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
@@ -334,10 +334,11 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
                 return no("the drag model");
             if (pr.vm[k] && pr.vmLamb[k]) return no("the Lamb virtual mass");
             if (pr.ht[k] && pr.htType[k] != 0) return no("the heat transfer model");
-            // lift: constantCoefficient, Tomiyama, wallDamped of those;
+            // lift: constantCoefficient, Tomiyama, SaffmanMei, wallDamped of
+            // the first two;
             // wall lubrication: Antal; turbulent dispersion: Burns.
             const ForceModel& L = pr.lift[k];
-            if (L.present && !(L.type == 0 || L.type == 1 || (L.type == 4 && (L.inner == 0 || L.inner == 1))))
+            if (L.present && !(L.type == 0 || L.type == 1 || L.type == 5 || (L.type == 4 && (L.inner == 0 || L.inner == 1))))
                 return no("the lift model");
             if (pr.wallLub[k].present && pr.wallLub[k].type != 0) return no("the wall lubrication model");
             if (pr.td[k].present && pr.td[k].type != 2) return no("the turbulent dispersion model");

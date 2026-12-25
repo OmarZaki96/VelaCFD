@@ -2065,12 +2065,20 @@ void KEpsilon::correct(bool finalIter) {
         // OpenFOAM 13: C1 G epsilon/k with G after the wall functions (v1912:
         // C1 GbyNu Cmu k).
         const bool of13 = foundation_ && !rng_;
+        // OpenFOAM 13 RNGkEpsilon: (C1 - R) G epsilon/k, G after the wall
+        // functions.
+        const bool rng13 = foundation_ && rng_;
         const scalar* gw = G.data();
         const scalar Cmu = Cmu_, eta0 = eta0_, beta = beta_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 if (of13) {
                     sup[c] = ((C1 * gw[c]) * ei[c]) / ki[c];
+                } else if (rng13) {
+                    const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
+                    const scalar eta3 = eta * (eta * eta);
+                    const scalar R = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
+                    sup[c] = (((C1 - R) * gw[c]) * ei[c]) / ki[c];
                 } else if (rng) {
                     const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
                     const scalar eta3 = eta * (eta * eta);

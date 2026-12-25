@@ -1968,6 +1968,35 @@ void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, 
             });
         return;
     }
+    if (t == 5) {
+        // OpenFOAM 13 SaffmanMei: Re = max(|Ur| d/nu_c, residualRe), Rew =
+        // |curl(U_c)| d^2/(nu_c + small), Cl = 3/(2 pi sqrt(Rew + small)) Cld.
+        const auto gUp = fv::fvc::gradShared(*pc.U, schemes_.grad("curl(" + pc.U->name() + ")"));
+        const fv::volTensorField& gU = *gUp;
+        const Tensor* gi = gU.internal().data();
+        const Tensor* gb = gU.boundary().data();
+        const scalar resRe = m.c2;
+        const scalar small = std::numeric_limits<scalar>::epsilon();
+        const scalar twoPi = scalar(2 * 3.14159265358979323846);
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label kk, bool b) {
+                const Tensor& G = b ? gb[kk] : gi[kk];
+                const scalar syz = scalar(0.5) * (G.yz - G.zy);
+                const scalar sxz = scalar(0.5) * (G.xz - G.zx);
+                const scalar sxy = scalar(0.5) * (G.xy - G.yx);
+                const Vec3 curl{scalar(2.0) * syz, scalar(2.0) * (-sxz), scalar(2.0) * sxy};
+                const scalar Re = maxS(magV(Ud(kk, b) - Uc(kk, b)) * dd(kk, b) / nu(kk, b), resRe);
+                const scalar Rew = (magV(curl) * sqrS(dd(kk, b))) / (nu(kk, b) + small);
+                const scalar q = std::sqrt(scalar(0.5) * (Rew / Re));
+                const scalar lo = Re - scalar(40) <= 0 ? scalar(1) : scalar(0);
+                const scalar hi = Re - scalar(40) > 0 ? scalar(1) : scalar(0);
+                const scalar Cld = (lo * scalar(6.46)) * ((scalar(1) - scalar(0.3314) * q) * std::exp(scalar(-0.1) * Re) +
+                                                         scalar(0.3314) * q) +
+                                   ((hi * scalar(6.46)) * scalar(0.0524)) * std::sqrt((scalar(0.5) * (Rew / Re)) * Re);
+                w(kk, b) = (scalar(3) / (twoPi * std::sqrt(Rew + small))) * Cld;
+            });
+        return;
+    }
     // LegendreMagnaudet and Moraga: |grad(U_c)| (fvc::grad).
     const auto gUp = fv::fvc::gradShared(*pc.U, schemes_.grad("grad(" + pc.U->name() + ")"));
     const fv::volTensorField& gU = *gUp;

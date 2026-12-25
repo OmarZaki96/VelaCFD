@@ -217,8 +217,10 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         }
     // Lift: constantCoefficient, Tomiyama, LegendreMagnaudet, Moraga,
     // wallDamped; wall lubrication: Antal, Frank, Tomiyama.
-    const std::vector<std::string> liftTypes = {"constantCoefficient", "Tomiyama", "LegendreMagnaudet", "Moraga",
-                                                "wallDamped"};
+    std::vector<std::string> liftTypes = {"constantCoefficient", "Tomiyama", "LegendreMagnaudet", "Moraga",
+                                          "wallDamped"};
+    // OpenFOAM 13 also has SaffmanMei.
+    if (io::foundationDialect()) liftTypes.push_back("SaffmanMei");
     const std::vector<std::string> wallTypes = {"Antal", "Frank", "Tomiyama"};
     for (int which = 0; which < 2; ++which) {
         const char* key = which == 0 ? "lift" : "wallLubrication";

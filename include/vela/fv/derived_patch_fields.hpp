@@ -1548,6 +1548,7 @@ public:
     Model model_;
     scalar coeff_ = 0;  // intensity, or mixing length
     scalar Cmu_ = 0.09;
+    scalar dictCmu_ = 0;  // OpenFOAM 13: the patch's own Cmu
     std::string sourceName_;  // U or k
 };
 

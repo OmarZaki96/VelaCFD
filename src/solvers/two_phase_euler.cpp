@@ -761,7 +761,8 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         const bool ras = t.simulationType == "RAS" &&
                          (t.model == "kEpsilon" || t.model == "kOmegaSST" || t.model == "kOmegaSSTSato" ||
                           t.model == "mixtureKEpsilon" || t.model == "phasePressure" || t.model == "kineticTheory" ||
-                          t.model == "LaheyKEpsilon" || t.model == "continuousGasKEpsilon");
+                          t.model == "LaheyKEpsilon" || t.model == "continuousGasKEpsilon" ||
+                          (t.model == "RNGkEpsilon" && io::foundationDialect()));
         const bool les = t.simulationType == "LES" &&
                          (t.model == "continuousGasKEqn" || t.model == "NicenoKEqn" || t.model == "Smagorinsky" ||
                           t.model == "SmagorinskyZhang" || t.model == "kEqn");
@@ -1089,7 +1090,7 @@ void TwoPhaseEulerSolver::readLiftModel(const std::string& src, const io::Dictio
                                         bool hasAspectRatio, const std::string& pair) {
     if (t == 0) m.c1 = entryValue(d, "Cl");
     if (t == 1 && !hasAspectRatio) throw std::runtime_error(src + ": Tomiyama lift: no aspect ratio model for " + pair);
-    if (t == 2) m.c2 = entryValue(d, "residualRe");
+    if (t == 2 || t == 5) m.c2 = entryValue(d, "residualRe");
     if (t != 4) return;
     const io::Dictionary* inner = d.findDict("lift");
     const io::Dictionary* damp = d.findDict("wallDamping");
@@ -1632,7 +1633,8 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
             const bool of13Sato = io::foundationDialect() && t.simulationType == "RAS" &&
                                   (t.model == "kOmegaSSTSato" || t.model == "mixtureKEpsilon") && nPhases() == 2;
             const bool of13PP = io::foundationDialect() && t.simulationType == "RAS" &&
-                                (t.model == "phasePressure" || (t.model == "kineticTheory" && nPhases() == 2));
+                                (t.model == "phasePressure" || (t.model == "kineticTheory" && nPhases() == 2) ||
+                                 t.model == "RNGkEpsilon");
             const bool of13Les = io::foundationDialect() && t.simulationType == "LES" &&
                                  (t.model == "continuousGasKEqn" || t.model == "NicenoKEqn") && nPhases() == 2;
             const bool ok = (t.simulationType == "RAS" && (t.model == "kEpsilon" || t.model == "kOmegaSST")) ||

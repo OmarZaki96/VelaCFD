@@ -1044,7 +1044,7 @@ edit("system/fvSolution", '    "e.*"', '    "kappai.*" { solver PBiCGStab; preco
 PYEOF
 }
 
-writeCasePB() {  # dir: keps with an OpenFOAM 13 population balance on the air
+writeCasePB() {  # dir: keps (RNG water) with an OpenFOAM 13 population balance on the air
     local c=$1
     writeCaseKEps "$c"
     python3 - "$c" <<'PYEOF'
@@ -1079,6 +1079,12 @@ for i, v in enumerate(fs):
     s = t.replace("object k.air", "object f%d.air" % i).replace("[0 2 -2 0 0 0 0]", "[0 0 0 0 0 0 0]").replace("3.75e-5", v)
     open(c + "/0/f%d.air" % i, "w").write(s)
 edit("system/fvSchemes", "    div(alphaRhoPhi,K) Gauss upwind;", '    div(alphaRhoPhi,K) Gauss upwind;\n    "div\\(alphaPhi.air,f.*\\)" Gauss upwind;')
+# RNGkEpsilon water, SaffmanMei lift and an OpenFOAM 13 mixing-length inlet
+# (its own Cmu 0.09, not the RNG model's 0.0845).
+edit("constant/momentumTransport.water", "model kEpsilon;", "model RNGkEpsilon;")
+edit("constant/momentumTransfer", "lift {}", "lift { air_dispersedIn_water { type SaffmanMei; residualRe 1e-3; } }")
+edit("0/epsilon.water", "inlet { type fixedValue; value uniform 1.5e-5; }",
+     "inlet { type turbulentMixingLengthDissipationRateInlet; mixingLength 0.01; k k.water; value uniform 1.5e-5; }")
 edit("system/fvSolution", '    "e.*"', '    "f.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; minIter 1; }\n'
      '    bubbles { nCorrectors 1; tolerance 1e-4; scale true; solveOnFinalIterOnly true; }\n    "e.*"')
 PYEOF
