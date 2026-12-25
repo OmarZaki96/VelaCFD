@@ -5002,19 +5002,24 @@ scalar unitCoefficient(const FvContext& ctx, label patchi, const io::Dictionary&
     return x;
 }
 
+// OpenFOAM 13: nut is the kinetic part alone (v1912: nut - nuFric) and
+// small is the machine epsilon.
 void jjSlipKernel(const FvMeshView m, label start, label n, scalar spec, scalar alphaMax, const scalar* alpha,
-                  const scalar* gs0, const scalar* nu, const scalar* nuFric, const scalar* Theta, scalar* vf) {
+                  const scalar* gs0, const scalar* nu, const scalar* nuFric, const scalar* Theta, scalar* vf,
+                  bool f13) {
+    const scalar sm = f13 ? std::numeric_limits<scalar>::epsilon() : jjSmall;
     parallel_for(
         n, VELA_LAMBDA(label i) {
-            const scalar c = jjPi * alpha[i] * gs0[i] * spec * std::sqrt(3 * Theta[i]) /
-                             maxS(6 * (nu[i] - nuFric[i]) * alphaMax, jjSmall);
+            const scalar nk = f13 ? nu[i] : nu[i] - nuFric[i];
+            const scalar c = jjPi * alpha[i] * gs0[i] * spec * std::sqrt(3 * Theta[i]) / maxS(6 * nk * alphaMax, sm);
             vf[i] = c / (c + m.deltaCoeffs[start + i]);
         });
 }
 
 void jjThetaKernel(const FvMeshView m, label start, label n, scalar e, scalar spec, scalar alphaMax,
                    const scalar* internal, const scalar* alpha, const Vec3* U, const scalar* gs0, const scalar* kappa,
-                   scalar* rv, scalar* rg, scalar* vf) {
+                   scalar* rv, scalar* rg, scalar* vf, bool f13) {
+    const scalar jjSm = f13 ? std::numeric_limits<scalar>::epsilon() : jjSmall;
     const bool elastic = e == scalar(1.0);
     const scalar e2 = scalar(1) - e * e;
     parallel_for(
@@ -5026,13 +5031,13 @@ void jjThetaKernel(const FvMeshView m, label start, label n, scalar e, scalar sp
                 rv[i] = scalar(2.0 / 3.0) * spec * u2 / e2;
                 rg[i] = 0;
                 const scalar c =
-                    jjPi * alpha[i] * gs0[i] * e2 * std::sqrt(3 * th) / maxS(4 * kappa[i] * alphaMax, jjSmall);
+                    jjPi * alpha[i] * gs0[i] * e2 * std::sqrt(3 * th) / maxS(4 * kappa[i] * alphaMax, jjSm);
                 vf[i] = c / (c + m.deltaCoeffs[f]);
             } else {
                 rv[i] = 0;
-                const scalar p0 = alpha[i] - jjSmall >= 0 ? scalar(1) : scalar(0);
+                const scalar p0 = alpha[i] - jjSm >= 0 ? scalar(1) : scalar(0);
                 rg[i] = p0 * jjPi * spec * alpha[i] * gs0[i] * std::sqrt(3 * th) * u2 /
-                        maxS(6 * kappa[i] * alphaMax, jjSmall);
+                        maxS(6 * kappa[i] * alphaMax, jjSm);
                 vf[i] = 0;
             }
         });
@@ -5073,7 +5078,8 @@ void JohnsonJacksonParticleSlipPatchField::updateCoeffs(const PatchUpdateArgs&) 
     const scalar* alpha = patchValues("alpha" + g);
     const scalar* theta = reg.scalarField(thetaName) ? patchValues(thetaName) : alpha;
     jjSlipKernel(ctx_.mesh().view(), start_, size_, specularity_, alphaMax_, alpha, patchValues("gs0" + g),
-                 patchValues("nut" + g), patchValues("nuFric" + g), theta, valueFraction_.data());
+                 patchValues("nut" + g), patchValues("nuFric" + g), theta, valueFraction_.data(),
+                 io::foundationCompressibleForms());
 }
 
 JohnsonJacksonParticleThetaPatchField::JohnsonJacksonParticleThetaPatchField(const FvContext& ctx, label patchi,
@@ -5100,7 +5106,7 @@ void JohnsonJacksonParticleThetaPatchField::updateCoeffs(const PatchUpdateArgs& 
     jjThetaKernel(ctx_.mesh().view(), start_, size_, restitution_, specularity_, alphaMax_,
                   static_cast<const scalar*>(args.internal), patchValues("alpha" + g), patchVectorValues("U" + g),
                   patchValues("gs0" + g), patchValues("kappa" + g), refValue().data(), refGrad().data(),
-                  valueFraction().data());
+                  valueFraction().data(), io::foundationCompressibleForms());
 }
 
 // ---------------------------------------------------------- instantiation

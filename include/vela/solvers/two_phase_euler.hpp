@@ -571,6 +571,8 @@ public:
     void of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const;
     void stepOf13(bool finalIter, const io::Dictionary* pimple);
     void of13SolveAlphas();
+    // sum_i interpolate(max(alpha_i, 0)) interpolate(rA_i) pPrimef_i.
+    void of13AlphaDByAf(fv::surfaceScalarField& out) const;
     void of13ReferenceAlpha(const std::vector<int>& solve);
     void of13Momentum(bool finalIter);
     void of13Energy(bool finalIter);
@@ -885,6 +887,10 @@ public:
     void mixtureCt2(fv::volScalarField& out);
     // The Lahey bubble-induced production, per cell.
     void mixtureBubbleG(Array<scalar>& out) const;
+    // OpenFOAM 13 mixtureKEpsilon: the pair of phases 0 (gas) and 1
+    // (liquid), with k the index of its (gas in liquid) models; nullptr
+    // without one.
+    const MPair* of13MixturePair(int& k) const;
     // continuousGasKEqn / NicenoKEqn of phase i: the k equation's coupling
     // source and the added viscosity of NicenoKEqn and SmagorinskyZhang
     // (cells and boundary faces).
@@ -1102,6 +1108,8 @@ private:
         io::FieldData kmData, epsmData;
         std::unique_ptr<fv::volScalarField> km, epsm, Ct2, rhom;
         std::unique_ptr<fv::surfaceScalarField> phim;
+        // OpenFOAM 13: epsilonm's epsilonmWallFunction patches.
+        std::vector<std::string> wallPatches;
     };
     MixtureTurbulence mixture_;
     std::array<scalar, 2> htResidualAlpha_{0, 0};
@@ -1249,6 +1257,10 @@ private:
     scalar of13MulesCorrRelax_ = scalar(0.5), of13VDotResidualAlpha_ = scalar(1e-4);
     fv::mules::Controls of13Mules_;
     std::vector<std::unique_ptr<fv::volScalarField>> of13Kd_;
+    // implicitPhasePressure: 1/As of each phase from the last pressure
+    // corrector (empty before the first), and the phase-pressure solver.
+    std::vector<std::unique_ptr<fv::volScalarField>> of13rAs_;
+    std::unique_ptr<linalg::LinearSolver> of13PPSolver_;
     bool alpha1OldEvaluated_ = false;
     std::unique_ptr<fv::surfaceScalarField> KdfU_, VmfU_;
     std::vector<Array<scalar>> dudtf_ = std::vector<Array<scalar>>(2);

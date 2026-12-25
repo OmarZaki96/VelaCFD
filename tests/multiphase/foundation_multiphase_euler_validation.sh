@@ -62,6 +62,30 @@
 # Eighth case (keps): the sst case with kEpsilon in both phases
 # (OpenFOAM 13's construction bound epsilon >= Cmu k^2/(nutMaxCoeff nu),
 # epsilon wall functions). Must-fail control: the water's C2 1.94.
+#
+# Ninth case (mixture): the keps case with mixtureKEpsilon in both phases
+# (OpenFOAM 13 form: km and epsilonm read, epsilonmWallFunction, the
+# liquid's model solving with the (air in water) dispersed drag and
+# virtual mass, epsilonm bounded with Cc2). Must-fail control: the water's
+# Cp 0.3.
+#
+# Tenth case (les): the keps case with LES, continuousGasKEqn in the air and
+# NicenoKEqn in the water (cubeRootVol delta, the (air in water) dispersed
+# drag in the bubble production). Must-fail control: the water's Cmub 0.66.
+#
+# Eleventh case (bed): a packed particle bed in air, fluidised from below
+# (phasePressure on the particles with the packing limit reached,
+# implicitPhasePressure, GidaspowErgunWenYu drag, continuous blending,
+# interstitialInletVelocity, no reference phase). The implicit alpha solve
+# is converged (minIter): OpenFOAM's one-iteration PBiCGStab stop is not
+# reproducible to round-off and exp(preAlphaExp alpha) amplifies it.
+# Must-fail control: the particles' g0 1010.
+#
+# Twelfth case (kt): the bed with kineticTheory on the particles
+# (JohnsonJacksonSchaeffer friction, Johnson-Jackson wall slip and granular
+# temperature conditions) and air as the reference phase (whose fraction is
+# not in the first step's mixture flux). Must-fail control: the restitution
+# coefficient e 0.808.
 # Must-fail control: the virtual-mass coefficient 1% higher.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -86,10 +110,19 @@ STORE="alpha.air U.air U.water p_rgh p T.air T.water"
 END4=0.002
 STORE_SST="alpha.air U.air U.water p_rgh T.air T.water k.air k.water omega.air omega.water nut.air nut.water"
 COMPARE_SST="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water omega.air omega.water nut.air nut.water"
+STORE_MIX="alpha.air U.air U.water p_rgh T.air T.water k.air k.water epsilon.air epsilon.water nut.air nut.water km epsilonm"
+COMPARE_MIX="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water epsilon.air epsilon.water nut.air nut.water km epsilonm"
+STORE_LES="alpha.air U.air U.water p_rgh T.air T.water k.air k.water nut.air nut.water"
+COMPARE_LES="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water nut.air nut.water"
 STORE_KEPS="alpha.air U.air U.water p_rgh T.air T.water k.air k.water epsilon.air epsilon.water nut.air nut.water"
 COMPARE_KEPS="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water epsilon.air epsilon.water nut.air nut.water"
 STORE_MASS="alpha.air U.air U.water p_rgh T.air T.water"
 COMPARE_MASS="alpha.air U.air U.water p_rgh T.air@300 T.water@350"
+STORE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles T.air"
+COMPARE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles@300 T.air@300"
+END_BED=0.0006
+STORE_KT="alpha.particles U.particles U.air p_rgh T.particles T.air Theta.particles nut.particles"
+COMPARE_KT="alpha.particles U.particles U.air p_rgh T.particles@300 T.air@300 Theta.particles nut.particles"
 STORE4="alpha.water alpha.oil alpha.mercury alpha.air U.water U.oil U.mercury U.air p_rgh p"
 
 header() {  # class object
@@ -610,6 +643,46 @@ for f in ("system/fvSchemes", "system/fvSolution"):
 PYEOF
 }
 
+writeCaseMixture() {  # dir
+    local c=$1
+    writeCaseKEps "$c"
+    python3 - "$c" <<'PYEOF'
+import sys
+c = sys.argv[1]
+def edit(path, fn):
+    p = c + "/" + path
+    s = open(p).read()
+    s2 = fn(s)
+    assert s2 != s, path
+    open(p, "w").write(s2)
+for ph in ("air", "water"):
+    edit("constant/momentumTransport." + ph, lambda s: s.replace("model kEpsilon;", "model mixtureKEpsilon;"))
+for n, src in (("km", "k.water"), ("epsilonm", "epsilon.water")):
+    s = open(c + "/0/" + src).read()
+    s = (s.replace("object " + src, "object " + n).replace("phi phi.water", "phi phim")
+          .replace("kqRWallFunction", "zeroGradient").replace("epsilonWallFunction", "epsilonmWallFunction"))
+    open(c + "/0/" + n, "w").write(s)
+open(c + "/constant/fvModels", "w").write("FoamFile { format ascii; class dictionary; object fvModels; }\n")
+edit("system/fvSchemes", lambda s: s.replace('    "div\\(alphaRhoPhi,(k|epsilon)\\)" Gauss upwind;',
+     '    "div\\(alphaRhoPhi,(k|epsilon)\\)" Gauss upwind;\n    "div\\(phim,(k|epsilon)m\\)" Gauss upwind;'))
+PYEOF
+}
+
+writeCaseLES() {  # dir
+    local c=$1
+    writeCaseKEps "$c"
+    python3 - "$c" <<'PYEOF'
+import os, sys
+c = sys.argv[1]
+for ph, model in (("air", "continuousGasKEqn"), ("water", "NicenoKEqn")):
+    open(c + "/constant/momentumTransport." + ph, "w").write(
+        "FoamFile { format ascii; class dictionary; object momentumTransport; }\n"
+        "simulationType LES; LES { model %s; turbulence on; delta cubeRootVol; cubeRootVolCoeffs {} }\n" % model)
+    os.remove(c + "/0/epsilon." + ph)
+open(c + "/constant/fvModels", "w").write("FoamFile { format ascii; class dictionary; object fvModels; }\n")
+PYEOF
+}
+
 writeCaseForces() {  # dir
     local c=$1
     writeCaseSST "$c"
@@ -673,6 +746,259 @@ EOF
     printf '\nsources { massSource { type uniformInletOutlet; uniformInletValue 320; } }\n' >> "$c/0/T.air"
 }
 
+writeCaseBed() {  # dir
+    local c=$1
+    mkdir -p "$c/constant" "$c/system" "$c/0"
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+convertToMeters 1;
+vertices
+(
+    (0 0 0) (0.15 0 0) (0.15 0.5 0) (0 0.5 0)
+    (0 0 0.025) (0.15 0 0.025) (0.15 0.5 0.025) (0 0.5 0.025)
+);
+blocks ( hex (0 1 2 3 4 5 6 7) (6 20 1) simpleGrading (1 1 1) );
+boundary
+(
+    inlet { type patch; faces ((1 5 4 0)); }
+    outlet { type patch; faces ((3 7 6 2)); }
+    walls { type wall; faces ((0 4 7 3) (2 6 5 1)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<EOF
+solver multiphaseEuler;
+startFrom startTime; startTime 0; stopAt endTime; endTime $END_BED; deltaT 2e-4;
+writeControl timeStep; writeInterval 3;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable no; adjustTimeStep no;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    default none;
+    div(phi,alpha) Gauss upwind;
+    div(phir,alpha) Gauss upwind;
+    div(alphaRhoPhi,U) Gauss upwind;
+    div(phi,U) Gauss upwind;
+    "div\(alphaRhoPhi,(h|e)\)" Gauss upwind;
+    div(alphaRhoPhi,K) Gauss upwind;
+    div(alphaRhoPhi,(p|rho)) Gauss upwind;
+    div((((alpha.air*rho.air)*nuEff.air)*dev2(T(grad(U.air))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear uncorrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default uncorrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "alpha.*"
+    {
+        nCorrectors 1; nSubCycles 3; implicitPhasePressure yes;
+        solver PBiCGStab; preconditioner DIC; tolerance 1e-14; relTol 0; minIter 6;
+    }
+    p_rgh { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }
+    p_rghFinal { $p_rgh; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
+    "e.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
+}
+PIMPLE
+{
+    nOuterCorrectors 3; nCorrectors 1; nNonOrthogonalCorrectors 0;
+    faceMomentum no; VmDdtCorrection no; dragCorrection no;
+}
+relaxationFactors { equations { ".*" 1; } }
+EOF
+    } > "$c/system/fvSolution"
+    { header uniformDimensionedVectorField g
+      echo "dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);"
+    } > "$c/constant/g"
+    { header dictionary phaseProperties
+      cat <<'EOF'
+phases (particles air);
+particles
+{
+    type purePhaseModel;
+    diameterModel constant;
+    constantCoeffs { d 3e-4; }
+    alphaMax 0.555;
+    residualAlpha 1e-6;
+}
+air { type purePhaseModel; diameterModel none; residualAlpha 0; }
+blending { default { type continuous; phase air; } }
+surfaceTension { particles_air { type constant; sigma 0; } }
+EOF
+    } > "$c/constant/phaseProperties"
+    { header dictionary momentumTransfer
+      cat <<'EOF'
+drag { particles_dispersedIn_air { type GidaspowErgunWenYu; } }
+virtualMass {}
+lift {}
+wallLubrication {}
+turbulentDispersion {}
+EOF
+    } > "$c/constant/momentumTransfer"
+    { header dictionary heatTransfer
+      echo "particles_dispersedIn_air { type RanzMarshall; residualAlpha 1e-4; }"
+    } > "$c/constant/heatTransfer"
+    { header dictionary momentumTransport.particles
+      echo "simulationType RAS;"
+      echo "RAS { model phasePressure; turbulence on; phasePressureCoeffs { preAlphaExp 500; expMax 1000; g0 1000; } }"
+    } > "$c/constant/momentumTransport.particles"
+    { header dictionary momentumTransport.air; echo "simulationType laminar;"; } > "$c/constant/momentumTransport.air"
+    { header dictionary physicalProperties.particles
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
+    equationOfState rhoConst; specie specie; energy sensibleInternalEnergy;
+}
+mixture
+{
+    specie { molWeight 100; }
+    equationOfState { rho 2500; }
+    thermodynamics { Cp 6000; hf 0; }
+    transport { mu 0; Pr 1; }
+}
+EOF
+    } > "$c/constant/physicalProperties.particles"
+    { header dictionary physicalProperties.air
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
+    equationOfState perfectGas; specie specie; energy sensibleInternalEnergy;
+}
+mixture
+{
+    specie { molWeight 28.9; }
+    thermodynamics { Cp 1007; hf 0; }
+    transport { mu 1.84e-05; Pr 0.7; }
+}
+EOF
+    } > "$c/constant/physicalProperties.air"
+
+    # The bed: particles near the packing limit below y = 0.2 with a small
+    # sideways variation, so the phase pressure acts from the first step.
+    local fb="frontAndBack { type empty; }"
+    local ap aa
+    ap=$(python3 -c '
+v=[]
+for j in range(20):
+    for i in range(6):
+        v.append(repr(0.548 + 0.003*(i%3)) if j < 8 else "0")
+print("nonuniform List<scalar> 120 (" + " ".join(v) + ")")')
+    aa=$(python3 -c '
+v=[]
+for j in range(20):
+    for i in range(6):
+        v.append(repr(1 - (0.548 + 0.003*(i%3))) if j < 8 else "1")
+print("nonuniform List<scalar> 120 (" + " ".join(v) + ")")')
+    { header volScalarField alpha.particles
+      echo "dimensions []; internalField $ap; boundaryField {"
+      echo "inlet { type zeroGradient; } outlet { type zeroGradient; } walls { type zeroGradient; } $fb }"
+    } > "$c/0/alpha.particles"
+    { header volScalarField alpha.air
+      echo "dimensions []; internalField $aa; boundaryField {"
+      echo "inlet { type zeroGradient; } outlet { type zeroGradient; } walls { type zeroGradient; } $fb }"
+    } > "$c/0/alpha.air"
+    { header volVectorField U.air
+      echo "dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0.25 0); boundaryField {"
+      echo "inlet { type interstitialInletVelocity; inletVelocity uniform (0 0.25 0); alpha alpha.air; value uniform (0 0.25 0); }"
+      echo "outlet { type pressureInletOutletVelocity; phi phi.air; value uniform (0 0.25 0); }"
+      echo "walls { type noSlip; } $fb }"
+    } > "$c/0/U.air"
+    { header volVectorField U.particles
+      echo "dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0); boundaryField {"
+      echo "inlet { type fixedValue; value uniform (0 0 0); } outlet { type fixedValue; value uniform (0 0 0); }"
+      echo "walls { type fixedValue; value uniform (0 0 0); } $fb }"
+    } > "$c/0/U.particles"
+    for ph in particles air; do
+        { header volScalarField "T.$ph"
+          echo "dimensions [0 0 0 1 0 0 0]; internalField uniform 300; boundaryField {"
+          if [ $ph = air ]; then
+              echo "inlet { type fixedValue; value uniform 300; }"
+              echo "outlet { type inletOutlet; phi phi.air; inletValue uniform 300; value uniform 300; }"
+          else
+              echo "inlet { type zeroGradient; } outlet { type zeroGradient; }"
+          fi
+          echo "walls { type zeroGradient; } $fb }"
+        } > "$c/0/T.$ph"
+    done
+    local f dm
+    for f in nut.particles alphat.particles; do
+        dm="[0 2 -1 0 0 0 0]"
+        [ $f = alphat.particles ] && dm="[1 -1 -1 0 0 0 0]"
+        { header volScalarField "$f"
+          echo "dimensions $dm; internalField uniform 0; boundaryField {"
+          echo "inlet { type calculated; value uniform 0; } outlet { type calculated; value uniform 0; }"
+          echo "walls { type calculated; value uniform 0; } $fb }"
+        } > "$c/0/$f"
+    done
+    { header volScalarField p
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 1e5; boundaryField {"
+      echo "inlet { type calculated; value uniform 1e5; } outlet { type calculated; value uniform 1e5; }"
+      echo "walls { type calculated; value uniform 1e5; } $fb }"
+    } > "$c/0/p"
+    { header volScalarField p_rgh
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 1e5; boundaryField {"
+      echo "inlet { type fixedFluxPressure; value uniform 1e5; }"
+      echo "outlet { type prghPressure; p uniform 1e5; value uniform 1e5; }"
+      echo "walls { type fixedFluxPressure; value uniform 1e5; } $fb }"
+    } > "$c/0/p_rgh"
+}
+
+writeCaseKT() {  # dir
+    local c=$1
+    writeCaseBed "$c"
+    python3 - "$c" <<'PYEOF'
+import sys
+c = sys.argv[1]
+def edit(f, a, b):
+    p = c + "/" + f
+    s = open(p).read()
+    assert a in s, (p, a)
+    open(p, "w").write(s.replace(a, b, 1))
+open(c + "/constant/momentumTransport.particles", "w").write(
+    "FoamFile { format ascii; class dictionary; object momentumTransport.particles; }\n"
+    "simulationType RAS;\n"
+    "RAS { model kineticTheory; turbulence on; kineticTheoryCoeffs {\n"
+    "    equilibrium off; e 0.8; alphaMinFriction 0.5; residualAlpha 1e-4;\n"
+    "    granularViscosityModel Gidaspow; granularConductivityModel Gidaspow;\n"
+    "    granularPressureModel Lun; frictionalStressModel JohnsonJacksonSchaeffer;\n"
+    "    radialModel SinclairJackson;\n"
+    "    JohnsonJacksonSchaefferCoeffs { Fr 0.05; eta 2; p 5; phi 28.5; alphaDeltaMin 0.01; } } }\n")
+edit("constant/phaseProperties", "phases (particles air);", "phases (particles air);\nreferencePhase air;")
+# (The packing limit of the tutorial: 0.555 makes the frictional pressure
+# of the 0.55 bed blow up.)
+edit("constant/phaseProperties", "alphaMax 0.555;", "alphaMax 0.62;")
+edit("0/U.particles", "walls { type fixedValue; value uniform (0 0 0); }",
+     "walls { type JohnsonJacksonParticleSlip; specularityCoefficient 0.01; value uniform (0 0 0); }")
+open(c + "/0/Theta.particles", "w").write(
+    "FoamFile { format ascii; class volScalarField; object Theta.particles; }\n"
+    "dimensions [0 2 -2 0 0 0 0]; internalField uniform 0; boundaryField {\n"
+    "inlet { type fixedValue; value uniform 1e-4; } outlet { type zeroGradient; }\n"
+    "walls { type JohnsonJacksonParticleTheta; restitutionCoefficient 0.8; specularityCoefficient 0.01;"
+    " value uniform 1e-4; }\n"
+    "frontAndBack { type empty; } }\n")
+edit("system/fvSchemes", "div(phi,U) Gauss upwind;",
+     "div(phi,U) Gauss upwind;\n    div(alphaRhoPhi.particles,Theta.particles) Gauss upwind;")
+# A converged granular temperature: it is ~1e-13 above the bed, where a
+# 1e-14 tolerance leaves solver noise in the kinetic viscosity.
+edit("system/fvSolution", '"e.*"',
+     '"Theta.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-30; relTol 0; minIter 1; maxIter 50; }\n    "e.*"')
+PYEOF
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     c=$WORK/case
@@ -707,6 +1033,22 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseKEps "$c"; mkdir -p "$REF/keps"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (keps)"; exit 1; }
     for f in $STORE_KEPS; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/keps/$f.gz"; done
+    c=$WORK/caseMixture
+    rm -rf "${c:?}"; writeCaseMixture "$c"; mkdir -p "$REF/mixture"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mixture)"; exit 1; }
+    for f in $STORE_MIX; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/mixture/$f.gz"; done
+    c=$WORK/caseLES
+    rm -rf "${c:?}"; writeCaseLES "$c"; mkdir -p "$REF/les"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (les)"; exit 1; }
+    for f in $STORE_LES; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/les/$f.gz"; done
+    c=$WORK/caseBed
+    rm -rf "${c:?}"; writeCaseBed "$c"; mkdir -p "$REF/bed"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (bed)"; exit 1; }
+    for f in $STORE_BED; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/bed/$f.gz"; done
+    c=$WORK/caseKT
+    rm -rf "${c:?}"; writeCaseKT "$c"; mkdir -p "$REF/kt"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (kt)"; exit 1; }
+    for f in $STORE_KT; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/kt/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -929,6 +1271,114 @@ if compareK "$ctlK" > "$ctlK/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the water's kEpsilon"; fail=1
 else
     echo "PASS must-fail control (keps C2 1.94)"
+fi
+
+# mixture.
+refX=$WORK/refMixture
+rm -rf "${refX:?}"; mkdir -p "$refX"
+for f in $STORE_MIX; do gunzip -c "$REF/mixture/$f.gz" > "$refX/$f"; done
+cX=$WORK/caseMixture
+rm -rf "${cX:?}"; writeCaseMixture "$cX"
+(cd "$cX" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (mixture)"; exit 1; }
+(cd "$cX" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (mixture)"; tail -20 "$cX/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cX/log.vela"; then
+    echo "FAIL: mixture ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cX/log.vela" | head -3; exit 1
+fi
+compareX() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refX" "$TOL" $COMPARE_MIX
+}
+if compareX "$cX"; then echo "PASS mixture"; else echo "FAIL mixture"; fail=1; fi
+ctlX=$WORK/controlMixture
+rm -rf "${ctlX:?}"; cp -r "$cX" "$ctlX"; rm -rf "${ctlX:?}/$END_TIME"
+sed -i 's/model mixtureKEpsilon;/model mixtureKEpsilon; mixtureKEpsilonCoeffs { Cp 0.3; }/' "$ctlX/constant/momentumTransport.water"
+grep -q "Cp 0.3;" "$ctlX/constant/momentumTransport.water" || { echo "control edit failed (mixture)"; exit 1; }
+(cd "$ctlX" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the mixture control"; exit 1; }
+if compareX "$ctlX" > "$ctlX/compare.log" 2>&1; then
+    cat "$ctlX/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the bubble production"; fail=1
+else
+    echo "PASS must-fail control (mixture Cp 0.3)"
+fi
+
+# les.
+refL=$WORK/refLES
+rm -rf "${refL:?}"; mkdir -p "$refL"
+for f in $STORE_LES; do gunzip -c "$REF/les/$f.gz" > "$refL/$f"; done
+cL=$WORK/caseLES
+rm -rf "${cL:?}"; writeCaseLES "$cL"
+(cd "$cL" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (les)"; exit 1; }
+(cd "$cL" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (les)"; tail -20 "$cL/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cL/log.vela"; then
+    echo "FAIL: les ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cL/log.vela" | head -3; exit 1
+fi
+compareL() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refL" "$TOL" $COMPARE_LES
+}
+if compareL "$cL"; then echo "PASS les"; else echo "FAIL les"; fail=1; fi
+ctlL=$WORK/controlLES
+rm -rf "${ctlL:?}"; cp -r "$cL" "$ctlL"; rm -rf "${ctlL:?}/$END_TIME"
+sed -i 's/cubeRootVolCoeffs {} }/cubeRootVolCoeffs {} NicenoKEqnCoeffs { Cmub 0.66; } }/' "$ctlL/constant/momentumTransport.water"
+grep -q "Cmub 0.66;" "$ctlL/constant/momentumTransport.water" || { echo "control edit failed (les)"; exit 1; }
+(cd "$ctlL" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the les control"; exit 1; }
+if compareL "$ctlL" > "$ctlL/compare.log" 2>&1; then
+    cat "$ctlL/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the water's NicenoKEqn"; fail=1
+else
+    echo "PASS must-fail control (les Cmub 0.66)"
+fi
+
+# bed.
+refB=$WORK/refBed
+rm -rf "${refB:?}"; mkdir -p "$refB"
+for f in $STORE_BED; do gunzip -c "$REF/bed/$f.gz" > "$refB/$f"; done
+cB=$WORK/caseBed
+rm -rf "${cB:?}"; writeCaseBed "$cB"
+(cd "$cB" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (bed)"; exit 1; }
+(cd "$cB" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (bed)"; tail -20 "$cB/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cB/log.vela"; then
+    echo "FAIL: bed ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cB/log.vela" | head -3; exit 1
+fi
+compareB() {  # dir
+    python3 "$FIELDS" "$1/$END_BED" "$refB" "$TOL" $COMPARE_BED
+}
+if compareB "$cB"; then echo "PASS bed"; else echo "FAIL bed"; fail=1; fi
+ctlB=$WORK/controlBed
+rm -rf "${ctlB:?}"; cp -r "$cB" "$ctlB"; rm -rf "${ctlB:?}/$END_BED"
+sed -i 's/g0 1000;/g0 1010;/' "$ctlB/constant/momentumTransport.particles"
+grep -q "g0 1010;" "$ctlB/constant/momentumTransport.particles" || { echo "control edit failed (bed)"; exit 1; }
+(cd "$ctlB" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the bed control"; exit 1; }
+if compareB "$ctlB" > "$ctlB/compare.log" 2>&1; then
+    cat "$ctlB/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the phase pressure"; fail=1
+else
+    echo "PASS must-fail control (bed g0 1010)"
+fi
+
+# kt.
+refT=$WORK/refKT
+rm -rf "${refT:?}"; mkdir -p "$refT"
+for f in $STORE_KT; do gunzip -c "$REF/kt/$f.gz" > "$refT/$f"; done
+cT=$WORK/caseKT
+rm -rf "${cT:?}"; writeCaseKT "$cT"
+(cd "$cT" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (kt)"; exit 1; }
+(cd "$cT" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (kt)"; tail -20 "$cT/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cT/log.vela"; then
+    echo "FAIL: kt ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cT/log.vela" | head -3; exit 1
+fi
+compareT() {  # dir
+    python3 "$FIELDS" "$1/$END_BED" "$refT" "$TOL" $COMPARE_KT
+}
+if compareT "$cT"; then echo "PASS kt"; else echo "FAIL kt"; fail=1; fi
+ctlT=$WORK/controlKT
+rm -rf "${ctlT:?}"; cp -r "$cT" "$ctlT"; rm -rf "${ctlT:?}/$END_BED"
+sed -i 's/ e 0.8;/ e 0.808;/' "$ctlT/constant/momentumTransport.particles"
+grep -q "e 0.808;" "$ctlT/constant/momentumTransport.particles" || { echo "control edit failed (kt)"; exit 1; }
+(cd "$ctlT" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the kt control"; exit 1; }
+if compareT "$ctlT" > "$ctlT/compare.log" 2>&1; then
+    cat "$ctlT/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the kinetic theory"; fail=1
+else
+    echo "PASS must-fail control (kt e 0.808)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }
