@@ -32,6 +32,7 @@
 
 #include "coupled_order13.hpp"
 #include "field_files.hpp"
+#include "par_hooks.hpp"
 #ifndef VELA_SINGLE_PRECISION
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
@@ -46,6 +47,7 @@
 #include "vela/io/writer.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/solvers/thermal_baffle.hpp"
 #include "vela/utilities/patch_entries.hpp"
 
 namespace vela::utilities {
@@ -81,6 +83,185 @@ void splitPatchDict(const io::Dictionary& d, io::Dictionary& info, io::Dictionar
 }
 
 double comp(const Vec3& v, int k) { return k == 0 ? v.x : k == 1 ? v.y : v.z; }
+
+// ------------------------------------------------- thermal baffle forms
+// controlDict `libs (thermalBaffleModels)` makes createBaffles build the
+// baffle conditions as their own classes: thermalBaffle1D writes its solid
+// on the owner side (the lower patch index of the pair), thermalBaffle (3-D)
+// its region model on the first patch naming the region, whose
+// construction extrudes and writes the region mesh.
+
+bool isThermalBaffle1D(const std::string& t) { return t.rfind("compressible::thermalBaffle1D", 0) == 0; }
+bool isThermalBaffle3D(const std::string& t) { return t == "compressible::thermalBaffle"; }
+
+std::string wordOf(const io::Dictionary& d, const std::string& key, const std::string& where) {
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e || !e->isStream() || e->stream().size() != 1)
+        throw std::runtime_error(where + ": entry " + key + " missing or not a single word");
+    return e->stream()[0].isNumber() ? e->stream()[0].text : e->stream()[0].text;
+}
+
+std::string numberText(double v, const io::WriteOptions& wo) {
+    std::string t;
+    io::appendScalar(t, v, wo.precision);
+    return t;
+}
+
+// A sub-dictionary entry (v1912: as `writeKeyword << dict << nl`).
+void setSubDict(io::Dictionary& out, const std::string& key, const io::Dictionary& d, bool v1912) {
+    out.set(v1912 ? std::string(1, io::kOldStyleDictMark) + key : key, d);
+}
+
+// The mixed entries a baffle writes before its own: refValue (= the value),
+// refGradient, valueFraction, v2412 source, then the value.
+void mixedBase(io::Dictionary& out, const io::PatchFieldData& pd, const std::vector<double>& v, double fraction,
+               bool v2412, label size, const io::WriteOptions& wo, const std::string& where) {
+    for (const char* k : {"refValue", "refGradient", "valueFraction"})
+        if (pd.dict.findEntry(k, false, false)) io::refuse(kTool, where + ": " + pd.type + " with " + k);
+    out.setText("type", pd.type);
+    out.setText("refValue", dictFieldText(v, 1, "scalar", wo));
+    const std::vector<double> zero(static_cast<std::size_t>(size), 0.0), frac(static_cast<std::size_t>(size), fraction);
+    out.setText("refGradient", dictFieldText(zero, 1, "scalar", wo));
+    out.setText("valueFraction", dictFieldText(frac, 1, "scalar", wo));
+    if (v2412) out.setText("source", dictFieldText(zero, 1, "scalar", wo));
+    out.setText("value", dictFieldText(v, 1, "scalar", wo));
+}
+
+void thermalBaffle1DForm(io::PatchFieldData& pd, bool owner, label size, bool v2412, const io::WriteOptions& wo,
+                         const std::string& where) {
+    if (pd.type != "compressible::thermalBaffle1D<hConstSolidThermoPhysics>")
+        io::refuse(kTool, where + ": " + pd.type + " (written form of hConstSolidThermoPhysics only)");
+    if (!pd.hasValue) io::refuse(kTool, where + ": " + pd.type + " without a value");
+    const io::Dictionary& d = pd.dict;
+    for (const char* k : {"offset", "offsets", "offsetMode", "distance", "sampleWorld", "sampleDatabase"})
+        if (d.findEntry(k, false, false)) io::refuse(kTool, where + ": " + pd.type + " with " + k);
+    const std::string mode = d.getOrDefault<std::string>("sampleMode", "nearestPatchFace");
+    if (mode != "nearestPatchFace") io::refuse(kTool, where + ": " + pd.type + " sampleMode " + mode);
+    io::Dictionary out;
+    mixedBase(out, pd,
+              pd.value.size() == 1 ? std::vector<double>(static_cast<std::size_t>(size), pd.value[0]) : pd.value, 0.0,
+              v2412, size, wo, where);
+    // mappedPatchBase.
+    out.setText("sampleMode", mode);
+    for (const char* k : {"sampleRegion", "samplePatch", "coupleGroup"})
+        if (const io::Entry* e = d.findEntry(k, false, false)) out.set(k, e->stream());
+    if (owner) {
+        for (const char* k : {"thickness", "qs"}) {
+            if (!d.findEntry(k, false, false)) throw std::runtime_error(where + ": " + pd.type + " needs " + k);
+            out.setText(k, dictFieldText(io::readPatchEntry(d, k, 1, static_cast<std::size_t>(size)), 1, "scalar", wo));
+        }
+        // The solid (hConst, rhoConst, constIso) in its write order.
+        const auto sub = [&](const char* name) -> const io::Dictionary& {
+            const io::Dictionary* s = d.findDict(name);
+            if (!s) throw std::runtime_error(where + ": " + pd.type + " needs the sub-dictionary " + name);
+            return *s;
+        };
+        const auto one = [&](const char* dict, std::initializer_list<const char*> keys) {
+            io::Dictionary o;
+            for (const char* k : keys) o.setText(k, numberText(sub(dict).get<double>(k), wo));
+            out.set(dict, o);
+        };
+        one("specie", {"molWeight"});
+        one("equationOfState", {"rho"});
+        one("thermodynamics", {"Cp", "Hf"});
+        one("transport", {"kappa"});
+    }
+    const std::vector<double> qrPrev = d.findEntry("qrPrevious", false, false)
+                                           ? io::readPatchEntry(d, "qrPrevious", 1, static_cast<std::size_t>(size))
+                                           : std::vector<double>(static_cast<std::size_t>(size), 0.0);
+    out.setText("qrPrevious", dictFieldText(qrPrev, 1, "scalar", wo));
+    out.setText("qr", d.getOrDefault<std::string>("qr", "none"));
+    out.setText("qrRelaxation", numberText(d.getOrDefault<double>("qrRelaxation", 1.0), wo));
+    pd.dict = std::move(out);
+    pd.typeInPlace = true;
+    pd.valueInPlace = true;
+}
+
+void thermalBaffle3DForm(io::PatchFieldData& pd, bool owner, label size, bool v2412, const io::WriteOptions& wo,
+                         const std::string& where) {
+    if (!pd.hasValue) io::refuse(kTool, where + ": " + pd.type + " without a value");
+    const io::Dictionary& d = pd.dict;
+    for (const char* k : {"thicknessLayers", "kappaLayers", "thicknessLayer", "kappaLayer", "logInterval",
+                          "writePrecision", "updateHeader", "writeToFile", "useUserTime", "verbose", "prefix", "field",
+                          "setAverage", "functions", "kappaValue", "alphaValue"})
+        if (d.findEntry(k, false, false)) io::refuse(kTool, where + ": " + pd.type + " with " + k);
+    io::Dictionary out;
+    mixedBase(out, pd,
+              pd.value.size() == 1 ? std::vector<double>(static_cast<std::size_t>(size), pd.value[0]) : pd.value, 1.0,
+              v2412, size, wo, where);
+    const std::string Tnbr = d.getOrDefault<std::string>("Tnbr", "T");
+    const std::string qrNbr = d.getOrDefault<std::string>("qrNbr", "none");
+    const std::string qr = d.getOrDefault<std::string>("qr", "none");
+    const bool inertia = d.getOrDefault<bool>("thermalInertia", false);
+    const std::string kMethod = wordOf(d, "kappaMethod", where);
+    const auto name = [&](const char* k) { return d.getOrDefault<std::string>(k, v2412 ? "" : "none"); };
+    if (v2412) {
+        if (Tnbr != "T") out.setText("Tnbr", Tnbr);
+        if (qrNbr != "none") out.setText("qrNbr", qrNbr);
+        if (qr != "none") out.setText("qr", qr);
+        out.setText("logInterval", "-1");
+        if (inertia) out.setText("thermalInertia", "true");
+        out.setText("writePrecision", std::to_string(wo.precision > 0 ? wo.precision : 6));
+        out.setText("updateHeader", "1");
+        out.setText("writeToFile", "0");
+        out.setText("useUserTime", "1");
+        out.setText("kappaMethod", kMethod);
+        for (const char* k : {"kappa", "alphaAni", "alpha"})
+            if (!name(k).empty()) out.setText(k, name(k));
+    } else {
+        out.setText("Tnbr", Tnbr);
+        out.setText("qrNbr", qrNbr);
+        out.setText("qr", qr);
+        out.setText("thermalInertia", inertia ? "true" : "false");
+        out.setText("thicknessLayers", "0()");
+        out.setText("kappaLayers", "0()");
+        out.setText("kappaMethod", kMethod);
+        for (const char* k : {"kappa", "alphaAni", "alpha"}) out.setText(k, name(k));
+    }
+    if (owner) {
+        const std::string model = wordOf(d, "extrudeModel", where);
+        out.setText("extrudeModel", model);
+        out.setText("nLayers", std::to_string(d.get<label>("nLayers")));
+        out.setText("expansionRatio", numberText(d.get<double>("expansionRatio"), wo));
+        out.setText("columnCells", wordOf(d, "columnCells", where));
+        const io::Dictionary* coeffs = d.findDict(model + "Coeffs");
+        if (!coeffs) throw std::runtime_error(where + ": " + pd.type + " needs " + model + "Coeffs");
+        setSubDict(out, model + "Coeffs", *coeffs, !v2412);
+        out.setText("region", wordOf(d, "region", where));
+        if (v2412 && !d.getOrDefault<bool>("internal", true)) out.setText("internal", "false");
+        out.setText("active", wordOf(d, "active", where));
+        for (const char* k : {"thermoType", "mixture", "radiation"}) {
+            const io::Dictionary* s = d.findDict(k);
+            if (!s) throw std::runtime_error(where + ": " + pd.type + " needs the sub-dictionary " + k);
+            setSubDict(out, k, *s, !v2412);
+        }
+    }
+    pd.dict = std::move(out);
+    pd.typeInPlace = true;
+    pd.valueInPlace = true;
+}
+
+// The log of the region model a thermalBaffle builds (extrude model,
+// thermo, radiation), as OpenFOAM prints it while constructing it.
+void thermalBaffleLog(const io::Dictionary& d, bool v2412, const std::string& where) {
+    const std::string model = wordOf(d, "extrudeModel", where);
+    const io::WriteOptions plain;
+    std::string coeffs, thermo;
+    io::writeDictionary(coeffs, d.subDict(model + "Coeffs"), 4, plain);
+    io::writeDictionary(thermo, d.subDict("thermoType"), 4, plain);
+    std::cout << "Selecting extrudeModel " << model << "\nSelected extrudeModel for " << model << " using coeffs \n{\n"
+              << coeffs << "}\n\n    Selecting region model functions\n    none\n\nThe thermal baffle is 3D"
+              << (v2412 ? "" : " ") << "\n\nSelecting thermodynamics package \n{\n"
+              << thermo << "}\n\n";
+    const io::Dictionary& rad = d.subDict("radiation");
+    const std::string rm = rad.getOrDefault<std::string>("radiationModel", "none");
+    std::cout << "Selecting radiationModel " << rm << "\n";
+    if (rm == "opaqueSolid") {
+        std::cout << "Selecting absorptionEmissionModel "
+                  << rad.getOrDefault<std::string>("absorptionEmissionModel", "none") << "\nSelecting scatterModel "
+                  << rad.getOrDefault<std::string>("scatterModel", "none") << "\n";
+    }
+}
 
 bool coupledType(const std::string& t) {
     return t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicSlip";
@@ -187,9 +368,11 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         const bool internalOnly = dict.getOrDefault<bool>("internalFacesOnly", false);
         if (internalOnly) std::cout << "Not converting faces on non-coupled patches.\n\n";
         const bool esi2412 = !foundation && !io::foundationDialect() && io::esiVersion() >= 2412;
-        // v2412: the fields per class (ReadFields, names sorted), then the
-        // zones, then the patches.
-        if (esi2412) {
+        // The ESI log (v1912 as v2412, but for its warning's wording): the
+        // fields per class (ReadFields, names sorted), then the zones, then
+        // the patches.
+        const bool esiLog = !foundation && !io::foundationDialect();
+        if (esiLog) {
             std::cout << "Reading geometric fields\n\n";
             if (writeFields) {
                 std::error_code fec;
@@ -245,7 +428,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     for (const std::string& k : info.keys())
                         if (k != "name") io::refuse(kTool, "settings for the existing patch " + name);
                     patchLines.push_back("Patch '" + name + "' already exists in the mesh");
-                } else if (esi2412) {
+                } else if (esiLog) {
                     patchLines.push_back("Patch '" + name +
                                          "' already exists.  Only moving patch faces - type will remain the same");
                 } else {
@@ -457,7 +640,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             if (type != "faceZone") zoneCount = sel.size();
             if (foundation)
                 zoneLines.push_back("Created zone '" + bname + "' with " + std::to_string(zoneCount) + " faces");
-            else if (esi2412) {
+            else if (esiLog) {
                 // (an existing zone of the baffle's name, else a new one)
                 std::size_t zi = 0;
                 while (zi < zoneNames2412.size() && zoneNames2412[zi] != bname) ++zi;
@@ -565,7 +748,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                               << patchNames[static_cast<std::size_t>(n)] << "'\n";
             }
             std::cout << "\n";
-        } else if (esi2412) {
+        } else if (esiLog) {
             for (const std::string& l : zoneLines) std::cout << l << "\n";
             for (const std::string& l : patchLines) std::cout << l << "\n";
             // The baffle patches (sorted), and whether any was empty before.
@@ -587,9 +770,11 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             }
             std::cout << ")\n\n";
             if (anyEmpty)
-                std::cout
-                    << "--> FOAM Warning : \n    From int main(int, char**)\n    in file createBaffles.C at line "
-                       "861\n    Setting field on boundary faces to zero.\nYou might have to edit these fields.\n";
+                std::cout << (esi2412 ? "--> FOAM Warning : \n    From int main(int, char**)\n    in file "
+                                        "createBaffles.C at line 861\n"
+                                      : "--> FOAM Warning : \n    From function int main(int, char**)\n    in file "
+                                        "createBaffles.C at line 867\n")
+                          << "    Setting field on boundary faces to zero.\nYou might have to edit these fields.\n";
         } else {
             std::cout << "Converted " << baffled.size() << " faces into boundary faces\n";
         }
@@ -721,6 +906,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         }
 
         // Fields of the start time.
+        struct BaffleRegion {
+            label patch;
+            std::string patchName, coupleGroup, region;
+            label nLayers;
+            scalar thickness;
+            bool internal;
+        };
+        std::vector<BaffleRegion> baffleRegions;
         const fs::path tdir = root / start.name / regionPath;
         std::vector<std::pair<std::string, io::FieldData>> fields;
         std::vector<label> sizes;
@@ -734,11 +927,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         auto refuseLibraryType = [&](const std::string& cls, const std::string& type, const std::string& where) {
             // (v2412 builds its own library types, e.g. the permeable
             // pressure/velocity ones, with their own written forms.)
-            if (esi2412 && libraryPatchType(cls, type, libNames) == LibraryPatchType::library)
+            if (esi2412 && libNames.empty() && libraryPatchType(cls, type, libNames) == LibraryPatchType::library)
                 io::refuse(kTool, where + ": patch type " + type + " (OpenFOAM v2412's own written form)");
             if (libNames.empty()) return;
+            // (Library types take their written form below, refused there
+            // where it is not decoded.)
+            if (isThermalBaffle1D(type) || isThermalBaffle3D(type)) return;
             const LibraryPatchType how = libraryPatchType(cls, type, libNames);
-            if (how == LibraryPatchType::library || how == LibraryPatchType::unknown)
+            if (how == LibraryPatchType::unknown)
                 io::refuse(kTool, where + ": patch type " + type + " with controlDict libs (its own written form)");
         };
         if (writeFields && fs::is_directory(tdir, ec)) {
@@ -790,7 +986,6 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                             refuseLibraryType(cls, nw.patchFields.subDict(name).getOrDefault<std::string>("type", ""),
                                               (tdir / file).string());
                 }
-                if (!foundation && !esi2412) std::cout << "Reading " << cls << ": " << name << "\n";
                 const std::string path = (tdir / file).string();
                 const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
                 const int nc = f.nComponents;
@@ -913,8 +1108,81 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                         if (e->isStream() && !e->stream().empty())
                             for (std::size_t q = 0; q < patchNames.size(); ++q)
                                 if (patchNames[q] == e->stream()[0].text) owner = p < q;
-                    writtenForm(pd, pi, nc, np.size, owner, wo, path + ": patch " + np.name, kTool);
+                    if (!(isThermalBaffle1D(pd.type) || isThermalBaffle3D(pd.type)))
+                        writtenForm(pd, pi, nc, np.size, owner, wo, path + ": patch " + np.name, kTool);
                     o.patches.push_back(std::move(pd));
+                }
+                if (!libNames.empty()) {
+                    // The thermal baffles (controlDict libs thermalBaffleModels).
+                    std::set<std::string> regions;
+                    std::vector<std::string> types;
+                    for (io::PatchFieldData& pd : o.patches) {
+                        types.push_back(pd.type);
+                        if (isThermalBaffle1D(pd.type) || isThermalBaffle3D(pd.type)) {
+                            if (foundation) io::refuse(kTool, path + ": " + pd.type + " (OpenFOAM 13 written form)");
+                            if (nc != 1) io::refuse(kTool, path + ": " + pd.type + " on a non-scalar field");
+                        }
+                    }
+                    for (std::size_t p = 0; p < o.patches.size(); ++p) {
+                        io::PatchFieldData& pd = o.patches[p];
+                        const std::string where = path + ": patch " + out.patches[p].name;
+                        const label size = out.patches[p].size;
+                        if (isThermalBaffle1D(pd.type)) {
+                            // Owner: the lower index of the pair (the other
+                            // patch of its coupleGroup).
+                            const std::string g = pd.dict.getOrDefault<std::string>("coupleGroup", "");
+                            label nbr = -1;
+                            for (std::size_t q = 0; q < infos.size(); ++q)
+                                if (q != p && !g.empty() &&
+                                    std::find(infos[q].groups.begin(), infos[q].groups.end(), g) !=
+                                        infos[q].groups.end())
+                                    nbr = static_cast<label>(q);
+                            if (nbr < 0) io::refuse(kTool, where + ": " + pd.type + " without its paired patch");
+                            thermalBaffle1DForm(pd, static_cast<label>(p) < nbr, size, esi2412, wo, where);
+                        } else if (isThermalBaffle3D(pd.type)) {
+                            const std::string region = pd.dict.getOrDefault<std::string>("region", "none");
+                            const bool owner = region != "none" && regions.insert(region).second;
+                            if (owner) {
+                                if (!overwrite)
+                                    io::refuse(kTool,
+                                               where + ": " + pd.type + " building its region without -overwrite");
+                                if (!regionPath.empty())
+                                    io::refuse(kTool, where + ": " + pd.type + " in a mesh region");
+                                const std::string model = wordOf(pd.dict, "extrudeModel", where);
+                                if (model != "linearNormal")
+                                    io::refuse(kTool, where + ": " + pd.type + " extrudeModel " + model);
+                                if (pd.dict.get<double>("expansionRatio") != 1.0 ||
+                                    pd.dict.getOrDefault<bool>("columnCells", false))
+                                    io::refuse(kTool, where + ": " + pd.type +
+                                                          " with expansionRatio other than 1 "
+                                                          "or columnCells");
+                                thermalBaffleLog(pd.dict, esi2412, where);
+                                const bool internal = pd.dict.getOrDefault<bool>("internal", true);
+                                const std::string g = infos[p].dict.getOrDefault<std::string>("coupleGroup", "");
+                                if (g.empty())
+                                    io::refuse(kTool, where + ": " + pd.type + " on a patch without coupleGroup");
+                                baffleRegions.push_back(
+                                    {static_cast<label>(p), out.patches[p].name, g, region,
+                                     pd.dict.get<label>("nLayers"),
+                                     static_cast<scalar>(
+                                         pd.dict.subDict("linearNormalCoeffs").get<double>("thickness")),
+                                     internal});
+                            }
+                            thermalBaffle3DForm(pd, owner, size, esi2412, wo, where);
+                        }
+                    }
+                    // The other library types; the baffles stay as made above.
+                    for (io::PatchFieldData& pd : o.patches)
+                        if (isThermalBaffle1D(pd.type) || isThermalBaffle3D(pd.type))
+                            pd.type =
+                                "\x01"
+                                "baffle";
+                    decomposeLibraryForms(o, path, out, wo, libNames, kTool);
+                    for (std::size_t p = 0; p < o.patches.size(); ++p)
+                        if (o.patches[p].type ==
+                            "\x01"
+                            "baffle")
+                            o.patches[p].type = types[p];
                 }
                 fields.emplace_back(name, std::move(o));
             }
@@ -944,6 +1212,34 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             if (foundation) std::cout << "\n";
         }
 
+        // The region meshes the thermal baffles build (v2412 internal
+        // baffles also give the fluid's slave patch the top offsets).
+        std::vector<std::pair<std::size_t, std::vector<Vec3>>> slaveOffsets;
+        for (const BaffleRegion& br : baffleRegions) {
+            label pm = -1;
+            for (std::size_t q = 0; q < out.patches.size(); ++q)
+                if (out.patches[q].name == br.patchName) pm = static_cast<label>(q);
+            std::vector<Vec3> offsets;
+            solvers::writeBaffleRegionMesh(out, pm, br.patchName, br.coupleGroup, root.string(), br.region, br.nLayers,
+                                           br.thickness, br.internal, wo.precision, &offsets);
+            if (offsets.empty()) continue;
+            const std::string sg = br.coupleGroup.substr(0, br.coupleGroup.find('_')) + "_slave";
+            std::vector<std::size_t> in;
+            for (std::size_t q = 0; q < ox.patches.size(); ++q)
+                if (std::find(ox.patches[q].groups.begin(), ox.patches[q].groups.end(), sg) !=
+                    ox.patches[q].groups.end())
+                    in.push_back(q);
+            if (in.size() != 1)
+                throw std::runtime_error("thermalBaffle: group " + sg + " on region " +
+                                         (regionPath.empty() ? std::string("region0") : regionPath.string()) +
+                                         " contains other than one patch");
+            for (Vec3& v : offsets) v = Vec3{-v.x, -v.y, -v.z};
+            ox.patches[in[0]].dict.setText("offsetMode", "nonuniform");
+            ox.patches[in[0]].dict.setText("offsets",
+                                           "@@VELA_SLAVE_OFFSETS_" + std::to_string(slaveOffsets.size()) + "@@");
+            slaveOffsets.emplace_back(in[0], std::move(offsets));
+        }
+
         // Write.
         fs::path outDir;
         std::string location, timeName;
@@ -959,6 +1255,18 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         std::cout << "Writing mesh to " << timeName << "\n";
         ox.topoChangeNote = foundation;  // (OpenFOAM 13's compact note)
         io::writePolyMesh(out, outDir.string(), wo, &ox, location);
+        if (!slaveOffsets.empty()) {
+            const std::string b = (outDir / "boundary").string();
+            std::string text = io::readFileContents(b);
+            for (std::size_t k = 0; k < slaveOffsets.size(); ++k) {
+                const std::string key = "@@VELA_SLAVE_OFFSETS_" + std::to_string(k) + "@@";
+                const auto at = text.find(key);
+                if (at != std::string::npos)
+                    text.replace(at, key.size(),
+                                 solvers::offsetsText(slaveOffsets[k].second, wo.precision > 0 ? wo.precision : 6));
+            }
+            io::writeFileContents(b, text, false);
+        }
         if (foundation) {
             // OpenFOAM 13's zone files; none for an empty list.
             const std::pair<std::vector<io::Zone>*, std::array<const char*, 3>> zl[] = {

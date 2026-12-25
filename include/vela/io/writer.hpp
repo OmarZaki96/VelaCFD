@@ -44,6 +44,12 @@ bool compressionSupported();
 void writeFileContents(const std::string& path, const std::string& content, bool compress);
 
 // Append a scalar in ASCII with the given precision (see WriteOptions).
+// A sub-dictionary keyword starting with this character is written as
+// OpenFOAM v1912's `os.writeKeyword(k) << dict << nl` (keyword padded to
+// 16 columns, a blank line after the closing brace); the character itself
+// is not written.
+inline constexpr char kOldStyleDictMark = '\x01';
+
 void appendScalar(std::string& out, double v, int precision);
 
 // Lists in OpenFOAM layout "N\n(\n...\n)\n" (ASCII) or "N\n(<bytes>)" (binary).

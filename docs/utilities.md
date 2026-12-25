@@ -1893,6 +1893,42 @@ logs with stored v2412 output for wall and cyclic/fan pairs and baffles
 into existing patches; all 8 createBaffles calls of the v2412 tutorials
 that run are identical.
 
+The log is the same in the v1912 dialect (the fields per class, the zone
+indices, the baffle patches), with v1912's wording of the empty-patch
+warning.
+
+With controlDict `libs (thermalBaffleModels)` (circuitBoardCooling) the
+patch fields are built as their own classes and written in their own form,
+as both OpenFOAM versions do:
+
+- `compressible::thermalBaffle1D<hConstSolidThermoPhysics>`: the mixed
+  entries (`refValue` = the value, `refGradient` 0, `valueFraction` 0,
+  v2412 `source` 0), the value, `sampleMode` and `coupleGroup`; on the
+  owner side (the lower patch index of the pair) `thickness`, `qs` and the
+  solid (`specie`, `equationOfState`, `thermodynamics`, `transport`); then
+  `qrPrevious`, `qr` and `qrRelaxation`.
+- `compressible::thermalBaffle`: the mixed entries with `valueFraction` 1
+  and the coupled-temperature entries (v1912 writes them all; v2412 only
+  those that differ from their defaults, plus its file-writer settings at
+  the controlDict `writePrecision`). The first patch naming the region
+  writes the region model (extrude model, `region`, `active`, `thermoType`,
+  `mixture`, `radiation`), prints the model's log and extrudes the region
+  mesh into `constant/<region>/polyMesh` (bottom in the master's group,
+  top in its `_slave` group). v2412 also names the fluid region and the
+  master patch on bottom and gives top the offsets bottom - top face
+  centres, and the fluid's slave patch their negatives. Only
+  `linearNormal` with `expansionRatio` 1, without `columnCells`, and with
+  `-overwrite`.
+- Wall functions and the other library types take their library form
+  (v2412: `blending stepwise`).
+
+The `createBafflesThermal` gate
+(`tests/utilities/create_baffles_thermal_validation.sh`) builds a synthetic
+case with both baffles and wall functions: v1912 (live) matches token for
+token with the same log, v2412 file for file against stored v2412 output.
+circuitBoardCooling's createBaffles step is identical to v2412's, and its
+whole Allrun runs with Vela alone.
+
 ## createZones
 
 ```bash

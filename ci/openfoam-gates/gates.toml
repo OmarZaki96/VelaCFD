@@ -703,6 +703,13 @@ script = "tests/utilities/create_baffles2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "createBafflesThermal"
+title = "createBaffles with thermalBaffleModels (thermalBaffle1D and thermalBaffle written forms, the region mesh, wall-function forms) against live v1912 and stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/create_baffles_thermal_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "refineMesh2412"
 title = "refineMesh on an OpenFOAM v2412 case (cellMap and refinedCells as v2412 labelIOLists, ASCII and binary) against stored v2412 output"
 shard = "utilities"
