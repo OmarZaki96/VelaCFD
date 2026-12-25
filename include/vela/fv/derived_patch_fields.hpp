@@ -374,6 +374,68 @@ private:
     scalar gamma_ = 1;
 };
 
+// A condition with a source on its face cells (OpenFOAM v2412's
+// boundarySourcePatch, read by the patchCellsSource fvOption): per face, a
+// rate per unit volume of the face cell.
+class BoundarySourcePatch {
+public:
+    virtual ~BoundarySourcePatch() = default;
+    virtual Array<scalar> patchSource() const = 0;
+};
+
+// speciesSorption (v2412): zeroGradient mass fraction of a specie adsorbed
+// by the patch (Langmuir equilibrium cEq = max kl X p/(1 + kl X p), X the
+// face cells' mole fraction, PseudoFirstOrder kinetics dfldp = kabs (cEq -
+// mass), mass += dfldp dt at every update, as OpenFOAM: once per equation
+// built on the field and at every evaluation after one). The source on the
+// face cells is -dfldp (thickness magSf rhoS) W 1e-3/V [kg/m3/s].
+class SpeciesSorptionPatchField : public MixedPatchField<scalar>, public BoundarySourcePatch {
+public:
+    SpeciesSorptionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    ~SpeciesSorptionPatchField() override;
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void evaluate(const scalar* internal, scalar* boundary) const override;
+    bool batchableEvaluate() const override { return false; }
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
+    Array<scalar> patchSource() const override;
+    const Array<scalar>& mass() const { return mass_; }
+    // Public: nvcc needs an extended __device__ lambda's enclosing function to be.
+    void update(const scalar* internal) const;
+
+private:
+
+    std::string fieldName_, pName_ = "p";
+    scalar kabs_ = 1, kl_ = 0, max_ = 1, rhoS_ = 0;
+    Array<scalar> thickness_;
+    Array<label> cells_;
+    mutable Array<scalar> dfldp_, mass_;
+    mutable bool updated_ = false;
+};
+
+// enthalpySorption (v2412): zeroGradient temperature of a patch whose
+// speciesSorption specie releases dhdt per kg (estimated -C Hvap, or
+// calculated from the enthalpyTable Function1 of the adsorbed mass); the
+// source on the face cells is (dhdt + Hs(p, T)) times the specie's source.
+class EnthalpySorptionPatchField : public MixedPatchField<scalar>, public BoundarySourcePatch {
+public:
+    EnthalpySorptionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override;
+    Array<scalar> patchSource() const override;
+
+private:
+    const SpeciesSorptionPatchField& specie() const;
+    void update() const;
+
+    bool calculated_ = true, includeHs_ = true;
+    scalar C_ = 0, Hvap_ = 0;
+    std::string speciesName_, pName_ = "p", TName_ = "T";
+    std::unique_ptr<Function1<scalar>> table_;
+    mutable std::vector<scalar> dhdt_;
+};
+
 // syringePressure: the pressure of a syringe of volume Vs(t) (piston area
 // Ap, speed Sp, accelerating over [tas, tae], decelerating over [tds, tde])
 // holding the gas mass ams, which changes with the patch flux:
@@ -1124,10 +1186,16 @@ private:
 // U = flowDir U*/kappa ln((z - zGround + z0)/z0), k = U*^2/sqrt(Cmu),
 // epsilon = U*^3/(kappa (z - zGround + z0)). flowDir, zDir, Uref and Zref
 // are Function1s of time, z0 and zGround patch values.
+// In a v2412 case, as v2412: no zGround; the ground is the lowest patch
+// point along zDir (over all processors) plus the patch values d, k and
+// epsilon carry the factor sqrt(C1 ln((z - ground + z0)/z0) + C2), and
+// with initABL (default true) the starting value is the profile, not the
+// file's value. atmBoundaryLayerInletOmega (v2412 only):
+// omega = U*/(kappa sqrt(Cmu) (z - ground + z0)).
 template <class T>
 class AtmBoundaryLayerInletPatchField : public MixedPatchField<T> {
 public:
-    enum class Quantity { velocity, k, epsilon };
+    enum class Quantity { velocity, k, epsilon, omega };
     AtmBoundaryLayerInletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, Quantity q);
     void updateCoeffs(const PatchUpdateArgs& args) override;
     // OpenFOAM 13 constructs it with valueFraction 1: before the first
@@ -1139,9 +1207,12 @@ private:
     Quantity q_;
     std::unique_ptr<Function1<Vec3>> flowDir_, zDir_;
     std::unique_ptr<Function1<scalar>> Uref_, Zref_;
-    scalar kappa_ = scalar(0.41), Cmu_ = scalar(0.09);
+    bool initialValueFromFile() const override { return !initProfile_ && MixedPatchField<T>::initialValueFromFile(); }
+    scalar kappa_ = scalar(0.41), Cmu_ = scalar(0.09), C1_ = 0, C2_ = 1;
+    bool v2412_ = false, initProfile_ = false;
     std::vector<double> z0_, zGround_;
     std::vector<Vec3> Cf_;
+    Vec3 ppMin_{};
     bool constant_ = false;
 };
 
@@ -1196,6 +1267,40 @@ public:
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
     std::unique_ptr<Function1<T>> gradient_;
+};
+
+// OpenFOAM v2412 atmTurbulentHeatFluxTemperature: fixed gradient
+// q/(Cp0 alphaEff + SMALL) (heatSource flux) or q/(A Cp0 alphaEff + SMALL)
+// (power, A the patch area), alphaEff the patch values of the registered
+// field `alphaEff`; Cp0 a Function1 of time, q a fixed patch field.
+// g = q/(c alphaEff + SMALL) (a free function: it holds a device lambda).
+void atmHeatFluxGradient(scalar* g, const scalar* q, const scalar* alphaEff, label n, scalar c);
+class AtmTurbulentHeatFluxTemperaturePatchField : public MixedPatchField<scalar> {
+public:
+    AtmTurbulentHeatFluxTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    bool power_ = true;
+    std::string alphaEffName_;
+    std::unique_ptr<Function1<scalar>> Cp0_;
+    Array<scalar> q_;
+    scalar area_ = 0;
+};
+
+// freestream with a freestreamBC sub-condition (v2412): inletOutlet whose
+// inlet value is, at every update, the sub-condition's evaluated value.
+// to[i] = from[i] on the device (a free function: it holds a device lambda).
+template <class T>
+void copyPatchSlice(const T* from, T* to, label n);
+
+template <class T>
+class FreestreamBCPatchField : public MixedPatchField<T> {
+public:
+    FreestreamBCPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    std::unique_ptr<PatchField<T>> inner_;
+    Array<T> work_;  // [nBoundaryFaces] the sub-condition's values
 };
 
 // fixedProfile: fixed value profile(d . Cf - origin), profile a Function1 of
@@ -1754,7 +1859,8 @@ public:
     bool temperature() const { return temperature_; }
     bool fluidOutput() const { return fluidOutput_; }
     bool userReference() const { return userRef_; }
-    scalar Tref() const { return Tref_; }
+    // The user reference temperature at the current time.
+    scalar Tref() const;
     // OpenFOAM 13's own coupling settings (the condition exchanges its
     // values itself, before the energy equation): commsDir, file,
     // initByExternal and log; commsDir() is empty without them.
@@ -1766,6 +1872,7 @@ public:
 private:
     bool temperature_ = false, fluidOutput_ = false, userRef_ = false;
     scalar Tref_ = 0;
+    std::shared_ptr<Function1<scalar>> TrefFn_;  // a time-varying Tref (v2412)
     std::string commsDir_, file_;
     bool initByExternal_ = false, logExchange_ = false;
 };
