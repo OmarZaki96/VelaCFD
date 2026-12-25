@@ -3218,6 +3218,113 @@ std::array<double, 3> barycentric(const D3& q, const D3& a, const D3& b, const D
     return {1 - v - w, v, w};
 }
 
+// Layered triangles larger than their cubes are split (edges longer than
+// two cubes at their midpoint, at the midpoint; conforming, so the welded
+// offset surface stays closed) before the offset: a vertex at a sharp
+// edge stops its layers, and a box face given as two triangles has only
+// such vertices, so without interior ones it would get none. Sheet and
+// zone triangles, and edges they share, stay whole. Split triangles keep
+// their index for the first piece; the others are appended.
+std::size_t splitForLayers(const mesher::Octree& tree, const std::vector<char>& layeredPatch,
+                           std::vector<Triangle>& tris) {
+    std::size_t nAdded = 0;
+    auto edgeLen = [](const D3& a, const D3& b) { return std::sqrt(dot(sub(a, b), sub(a, b))); };
+    auto finish = [](Triangle& t) {
+        for (int q = 0; q < 3; ++q) {
+            t.lo[q] = std::min({t.p[0][q], t.p[1][q], t.p[2][q]});
+            t.hi[q] = std::max({t.p[0][q], t.p[1][q], t.p[2][q]});
+        }
+    };
+    struct EdgeHash {
+        std::size_t operator()(const std::pair<D3, D3>& e) const {
+            std::size_t h = 1469598103934665603ull;
+            for (const D3* p : {&e.first, &e.second})
+                for (double x : *p) h = (h ^ std::hash<double>()(x)) * 1099511628211ull;
+            return h;
+        }
+    };
+    auto key = [](const D3& a, const D3& b) { return a < b ? std::make_pair(a, b) : std::make_pair(b, a); };
+    // Only triangles with an edge longer than its cube are looked at;
+    // each round halves those edges.
+    std::vector<char> cand(tris.size(), 0);
+    for (std::size_t t = 0; t < tris.size(); ++t)
+        cand[t] = tris[t].twin < 0 && !tris[t].zone && layeredPatch[static_cast<std::size_t>(tris[t].patch)];
+    for (int round = 0; round < 12; ++round) {
+        std::unordered_set<std::pair<D3, D3>, EdgeHash> split;
+        for (std::size_t t = 0; t < tris.size(); ++t) {
+            if (!cand[t]) continue;
+            bool any = false;
+            for (int k = 0; k < 3; ++k) {
+                const D3 &a = tris[t].p[k], &b = tris[t].p[(k + 1) % 3];
+                const long l = tree.findLeaf(mul(0.5, add(a, b)));
+                if (l < 0) continue;
+                if (edgeLen(a, b) > 2 * tree.cellSize(tree.leaves()[static_cast<std::size_t>(l)].level)) {
+                    split.insert(key(a, b));
+                    any = true;
+                }
+            }
+            cand[t] = any;
+        }
+        if (split.empty()) break;
+        // Edges that a sheet or zone triangle uses stay whole.
+        for (const Triangle& tr : tris)
+            if (tr.twin >= 0 || tr.zone)
+                for (int k = 0; k < 3; ++k) split.erase(key(tr.p[k], tr.p[(k + 1) % 3]));
+        if (split.empty()) break;
+        const std::size_t n0 = tris.size();
+        for (std::size_t t = 0; t < n0; ++t) {
+            const Triangle tr = tris[t];
+            std::array<bool, 3> cut{};
+            int nCut = 0;
+            for (int k = 0; k < 3; ++k) {
+                cut[static_cast<std::size_t>(k)] = split.count(key(tr.p[k], tr.p[(k + 1) % 3])) != 0;
+                nCut += cut[static_cast<std::size_t>(k)];
+            }
+            if (nCut == 0) continue;
+            std::vector<std::array<D3, 3>> pieces;
+            auto mid = [&](int k) { return mul(0.5, add(tr.p[k], tr.p[(k + 1) % 3])); };
+            if (nCut == 3) {
+                const D3 a = mid(0), b = mid(1), c = mid(2);
+                pieces = {{tr.p[0], a, c}, {a, tr.p[1], b}, {c, b, tr.p[2]}, {a, b, c}};
+            } else if (nCut == 1) {
+                int k = 0;
+                while (!cut[static_cast<std::size_t>(k)]) ++k;
+                const D3 m = mid(k);
+                const D3 &p0 = tr.p[k], &p1 = tr.p[(k + 1) % 3], &p2 = tr.p[(k + 2) % 3];
+                pieces = {{p0, m, p2}, {m, p1, p2}};
+            } else {
+                int k = 0;  // the edge not cut
+                while (cut[static_cast<std::size_t>(k)]) ++k;
+                // Edges k (p0 p1, whole), k+1 (p1 p2) and k+2 (p2 p0) cut.
+                const D3 &p0 = tr.p[k], &p1 = tr.p[(k + 1) % 3], &p2 = tr.p[(k + 2) % 3];
+                const D3 m1 = mid((k + 1) % 3), m2 = mid((k + 2) % 3);
+                pieces = {{m1, p2, m2}};
+                // The quad p0 p1 m1 m2 by its shorter diagonal.
+                if (edgeLen(p0, m1) <= edgeLen(p1, m2)) {
+                    pieces.push_back({p0, p1, m1});
+                    pieces.push_back({p0, m1, m2});
+                } else {
+                    pieces.push_back({p0, p1, m2});
+                    pieces.push_back({p1, m1, m2});
+                }
+            }
+            for (std::size_t i = 0; i < pieces.size(); ++i) {
+                Triangle c = tr;
+                for (int q = 0; q < 3; ++q) c.p[q] = pieces[i][static_cast<std::size_t>(q)];
+                finish(c);
+                if (i == 0)
+                    tris[t] = c;
+                else {
+                    tris.push_back(c);
+                    cand.push_back(cand[t]);
+                    ++nAdded;
+                }
+            }
+        }
+    }
+    return nAdded;
+}
+
 // Moves the layered triangles to the offset surface (layers grown from the
 // surface, docs/meshing.md). The side of each triangle that is fluid comes
 // from the cubes kept by the flood fill: per consistently oriented
@@ -3227,7 +3334,15 @@ std::array<double, 3> barycentric(const D3& q, const D3& a, const D3& b, const D
 void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, const std::vector<char>& layeredPatch,
                      const mesher::LayerSettings& ls, const mesher::OffsetSettings& os, std::vector<Triangle>& tris) {
     const std::size_t nTris = tris.size();
-    std::map<D3, int> index;
+    struct PointHash {
+        std::size_t operator()(const D3& p) const {
+            std::size_t h = 1469598103934665603ull;
+            for (double x : p) h = (h ^ std::hash<double>()(x)) * 1099511628211ull;
+            return h;
+        }
+    };
+    std::unordered_map<D3, int, PointHash> index;
+    index.reserve(nTris);
     std::vector<D3> points;
     std::vector<std::array<int, 3>> tv(nTris);
     for (std::size_t t = 0; t < nTris; ++t)
@@ -3246,7 +3361,15 @@ void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, 
                 parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(x)])];
         return x;
     };
-    std::map<std::pair<int, int>, std::vector<std::size_t>> edges;  // directed edge -> triangles
+    struct PairHash {
+        std::size_t operator()(const std::pair<int, int>& e) const {
+            return std::hash<long long>()((static_cast<long long>(e.first) << 32) ^ static_cast<unsigned>(e.second));
+        }
+    };
+    // Directed edge -> triangles (only the components it joins matter, not
+    // the order they are joined in).
+    std::unordered_map<std::pair<int, int>, std::vector<std::size_t>, PairHash> edges;
+    edges.reserve(3 * nTris);
     for (std::size_t t = 0; t < nTris; ++t)
         for (int k = 0; k < 3; ++k)
             edges[{tv[t][static_cast<std::size_t>(k)], tv[t][static_cast<std::size_t>((k + 1) % 3)]}].push_back(t);
@@ -3294,7 +3417,7 @@ void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, 
         }
         if (l < 0) continue;
         hTri[t] = tree.cellSize(tree.leaves()[static_cast<std::size_t>(l)].level);
-        if (!layeredPatch[static_cast<std::size_t>(tr.patch)]) continue;
+        if (!layeredPatch[static_cast<std::size_t>(tr.patch)] || tr.twin >= 0) continue;
         const int plus = stepsToKept(c, tr.normal, hTri[t]), minus = stepsToKept(c, mul(-1.0, tr.normal), hTri[t]);
         vote[root(static_cast<int>(t))] += (plus < minus) - (minus < plus);
     }
@@ -3308,7 +3431,7 @@ void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, 
     std::vector<std::array<int, 3>> oriented = tv;
     std::size_t nFlipped = 0, nNoSide = 0;
     for (std::size_t t = 0; t < nTris; ++t) {
-        if (!layeredPatch[static_cast<std::size_t>(tris[t].patch)] || hTri[t] <= 0) continue;
+        if (!layeredPatch[static_cast<std::size_t>(tris[t].patch)] || hTri[t] <= 0 || tris[t].twin >= 0) continue;
         const long v = vote[root(static_cast<int>(t))];
         if (v == 0) {
             ++nNoSide;
@@ -4757,6 +4880,9 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
         }
         // Thin sheets: triangles with a coincident reversed duplicate.
         std::vector<char> sheetPatchFlag(patchNames.size(), 0);
+        // Patches whose every triangle is double-sided (with surface-grown
+        // layers the others keep theirs; only the sheet triangles go bare).
+        std::vector<char> allSheetPatch(patchNames.size(), 0);
         {
             std::map<std::array<D3, 3>, std::vector<int>> byCorners;
             for (std::size_t t = 0; t < tris.size(); ++t) {
@@ -4776,6 +4902,15 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 sheetPatchFlag[static_cast<std::size_t>(a.patch)] = 1;
                 sheetPatchFlag[static_cast<std::size_t>(b.patch)] = 1;
                 ++nSheet;
+            }
+            {
+                std::vector<std::size_t> nTri(patchNames.size(), 0), nTwin(patchNames.size(), 0);
+                for (const Triangle& tr : tris) {
+                    ++nTri[static_cast<std::size_t>(tr.patch)];
+                    if (tr.twin >= 0) ++nTwin[static_cast<std::size_t>(tr.patch)];
+                }
+                for (std::size_t p = 0; p < patchNames.size(); ++p)
+                    allSheetPatch[p] = nTri[p] > 0 && nTwin[p] == nTri[p];
             }
             if (nSheet) {
                 std::size_t nPatches = 0;
@@ -4871,14 +5006,6 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 if (n > 0) nLayers = n;
             }
             ls.nLayers = std::max(nLayers, 1);
-            // Sheet walls get no layers (both sides would need them).
-            std::size_t nSheetPatches = 0;
-            for (std::size_t p = 0; p < layered.size(); ++p)
-                if (layered[p] && sheetPatchFlag[p]) {
-                    layered[p] = 0;
-                    ++nSheetPatches;
-                }
-            if (nSheetPatches) std::cout << "Layers: none on " << nSheetPatches << " patches with thin sheets\n";
             if (controls) {
                 ls.expansionRatio = controls->getOrDefault<double>("expansionRatio", ls.expansionRatio);
                 ls.finalLayerThickness = controls->getOrDefault<double>("finalLayerThickness", ls.finalLayerThickness);
@@ -4909,6 +5036,23 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 io::refuse(kTool, "layerMethod surface without cut cells (cutCells false)");
             // (Layers that match no patch, as a tutorial's "blade." on a
             // pipe, grow nothing: the mesh is cut as without layers.)
+            // Sheet walls get no layers (both sides would need them). Grown
+            // from the surface, that is decided per triangle, so a patch
+            // with a few double-sided triangles keeps layers on the rest.
+            const bool perTriangle = nLayers > 0 && method == "surface";
+            std::size_t nSheetPatches = 0, nPartSheet = 0;
+            for (std::size_t p = 0; p < layered.size(); ++p)
+                if (layered[p] && sheetPatchFlag[p]) {
+                    if (perTriangle && !allSheetPatch[p]) {
+                        ++nPartSheet;
+                        continue;
+                    }
+                    layered[p] = 0;
+                    ++nSheetPatches;
+                }
+            if (nSheetPatches) std::cout << "Layers: none on " << nSheetPatches << " patches with thin sheets\n";
+            if (nPartSheet)
+                std::cout << "Layers: none on the double-sided triangles of " << nPartSheet << " more patches\n";
             fromSurface = nLayers > 0 && method == "surface" &&
                           std::find(layered.begin(), layered.end(), char(1)) != layered.end();
         }
@@ -5607,6 +5751,10 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             // Layers grown from the surface: the core is meshed against the
             // offset surface, and the layers fill the gap to the real one.
             if (fromSurface) {
+                if (const std::size_t nSplit = splitForLayers(tree, layered, tris)) {
+                    std::cout << "Layers: " << nSplit << " triangles added splitting those larger than their cubes\n";
+                    gridPtr = std::make_unique<TriangleGrid>(tris, tlo, thi, binSize);
+                }
                 tris0 = tris;
                 offsetTriangles(tree, keep, layered, ls, os, tris);
                 grid0 = std::move(gridPtr);
