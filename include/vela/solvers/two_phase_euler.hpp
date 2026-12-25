@@ -1088,6 +1088,9 @@ private:
     /// ddt0(U) after each fvm::ddt(U) that comes before the phase's lazy
     /// first DUDt (which then advances ddt0(U) once more).
     std::vector<std::vector<Array<Vec3>>> cnZSnap_;
+    // Public through popBal13PcRate: nvcc needs an extended __device__
+    // lambda's enclosing function, and the types it names, to be.
+public:
     // OpenFOAM 13 populationBalanceModel with one velocity group: size
     // groups x = pi/6 dSph^3 (spherical shape), coalescence
     // AdachiStuartFokkink, breakup Kusters with Laakkonen daughters.
@@ -1192,6 +1195,8 @@ private:
     void popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S, bool kappa,
                               Array<scalar>& sc, Array<scalar>& ic) const;
     bool popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const;
+
+private:
     PopBal13 pb13_;
     // populationBalanceTwoPhaseSystem: one population balance with one
     // velocity group (the phase whose diameterModel is velocityGroup).
