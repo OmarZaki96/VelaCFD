@@ -4027,10 +4027,16 @@ void ChtMultiRegionSolver::directionalWallKappa(Region& r, label patchi) {
 
 fv::fvScalarMatrix ChtMultiRegionSolver::zoneHeatDiffusion(Region& r) {
     thermo::FluidThermo& th = *r.thermo;
-    if (!solidFoam_ || r.betav || implicitEnergy_ || io::foundationDialect() || parallel::active() || r.moved)
+    // OpenFOAM 14 zonalMixture solids (foamMultiRun / foamRun solid):
+    // -fvc::laplacian(kappa, T) - fvm::laplacianCorrection(kappa/Cv, e),
+    // the same matrix as v2606's heatDiffusion.
+    const bool foundation = io::foundationDialect() && th.settings().zonalZones;
+    if ((!solidFoam_ && !foundation) || (io::foundationDialect() && !foundation) || r.betav || implicitEnergy_ ||
+        parallel::active() || r.moved)
         io::refuse("thermophysicalProperties",
                    "region " + r.name +
-                       ": pureZoneMixture outside a serial solidFoam run without betavSolid or a moving mesh");
+                       ": zone mixtures outside a serial solidFoam or OpenFOAM 14 solid run without betavSolid "
+                       "or a moving mesh");
     fv::volScalarField& h = th.he();
     const fv::volScalarField& T = th.T();
     const auto& lap = r.schemes->laplacian("laplacian(alpha,h)");
@@ -4162,7 +4168,7 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     const label nLoops = implicitEnergy_ ? 1 : r.nCorr > 0 ? r.nCorr : r.nNonOrthCorr + 1;
     for (label nonOrth = 0; nonOrth < nLoops; ++nonOrth) {
         // solidFoam corrects the thermo after every energy solution.
-        if (solidFoam_ && nonOrth > 0) th.rho(*r.rho);
+        if ((solidFoam_ || io::foundationDialect()) && nonOrth > 0) th.rho(*r.rho);
         // The coupled condition and the energy coefficients are updated
         // when the equation is assembled (OpenFOAM updateCoeffs).
         updateCoupledTemperature(r);
@@ -4261,9 +4267,11 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
             r.firstResiduals.emplace(h.name(), perf.initialResidual);
         }
         r.options->correct(h);
-        if (solidFoam_) correctSolidThermo(r);
+        // solidFoam and OpenFOAM 13/14's solid module correct the thermo
+        // after each solution (non-orthogonal correctors see the new T).
+        if (solidFoam_ || io::foundationDialect()) correctSolidThermo(r);
     }
-    if (!solidFoam_) correctSolidThermo(r);
+    if (!solidFoam_ && !io::foundationDialect()) correctSolidThermo(r);
     r.options->checkApplied();
 }
 

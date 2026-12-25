@@ -658,6 +658,8 @@ struct ThermoSettings {
     // zoneProps (a cell in several zones: the last of them in the mesh's
     // zone order), filled from the case's cellZones.
     bool zoneMixture = false;
+    // OpenFOAM 14 zonalMixture rules (zones listed, no overlap, spanning).
+    bool zonalZones = false;
     std::vector<std::string> zoneNames;
     std::vector<ThermoProperties> zoneProps;
     std::vector<SymmTensor> zoneKappaTensor;  // constAnIso
