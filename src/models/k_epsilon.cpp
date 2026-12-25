@@ -1490,6 +1490,32 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         foundationCorrectWallDistance(moved ? *moved : pm, pg, nCorrectors13, out, &fvm.couplings(), skipWall);
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     else if (io::v2412Dialect() && !io::foundationDialect()) v2412WallDistBoundary(mc, out);
+    // OpenFOAM 13 non-conformal couples: the FvMesh has boundary faces after
+    // the PolyMesh's (the wave knows only the latter). They take the
+    // distance of their original PolyMesh face (that face's cell for an
+    // internal one), so arrays the size of the FvMesh boundary are complete.
+    const label nFvB = fvm.nFaces() - fvm.nInternalFaces();
+    const label nPolyB = pm.nFaces() - pm.nInternalFaces();
+    if (static_cast<label>(out.boundary.size()) == nPolyB && nFvB > nPolyB) {
+        const std::vector<label>& polyFace = fvm.polyFaces();
+        const label nIF = fvm.nInternalFaces();
+        const bool withBN = static_cast<label>(out.boundaryNormals.size()) == nPolyB;
+        out.boundary.resize(static_cast<std::size_t>(nFvB));
+        if (withBN) out.boundaryNormals.resize(static_cast<std::size_t>(nFvB));
+        for (label b = nPolyB; b < nFvB; ++b) {
+            const label pf = polyFace[static_cast<std::size_t>(nIF + b)];
+            const std::size_t i = static_cast<std::size_t>(b);
+            if (pf >= pm.nInternalFaces()) {
+                const std::size_t o = static_cast<std::size_t>(pf - pm.nInternalFaces());
+                out.boundary[i] = out.boundary[o];
+                if (withBN) out.boundaryNormals[i] = out.boundaryNormals[o];
+            } else {
+                const std::size_t c = static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pf)]);
+                out.boundary[i] = out.cells[c];
+                if (withBN) out.boundaryNormals[i] = c < out.normals.size() ? out.normals[c] : Vec3{};
+            }
+        }
+    }
     return out;
 }
 
