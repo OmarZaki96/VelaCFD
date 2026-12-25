@@ -753,6 +753,8 @@ void testBlockDIC() {
     std::printf("Block multicolour DIC/DILU:\n");
     auto p = makeProblem(16, true, 0, 10);
     label it[2] = {0, 0};
+    // Compared with the cell colouring, not the CPU's natural-order default.
+    setenv("VELA_NATURAL_DIC", "0", 1);
     for (int block = 0; block < 2; ++block) {
         if (block) setenv("VELA_BLOCK_DIC", "64", 1);
         SolverControls c;
@@ -765,6 +767,7 @@ void testBlockDIC() {
         it[block] = perf.nIterations;
         unsetenv("VELA_BLOCK_DIC");
     }
+    unsetenv("VELA_NATURAL_DIC");
     std::printf("  PCG DIC iterations: multicolour %ld, block %ld\n", long(it[0]), long(it[1]));
     CHECK(it[1] < it[0]);
     const BlockColoring& bc = p->addr.blockColoring(64);
