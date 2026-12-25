@@ -76,6 +76,12 @@ public:
     FoundationMassSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
         : FvOption(std::move(name), std::move(type), dict, host) {
         sel_.read(coeffs(), host);
+        // OpenFOAM 13 phase massSource (multiphaseEuler): the fields of the
+        // phase (U.<phase>, T.<phase>, ...) and its continuity, the density
+        // thermo:rho.<phase>.
+        phase_ = coeffs().getOrDefault<std::string>("phase", "");
+        const std::string sfx = phase_.empty() ? "" : "." + phase_;
+        if (!phase_.empty()) rhoName_ = "thermo:rho" + sfx;
         // volumeSource (incompressible solvers): a volumetric flow rate
         // (m3/s), the continuity source of the pressure equation.
         volume_ = type_ == "foundationVolumeSource";
@@ -85,10 +91,11 @@ public:
         readSources(host);
         std::vector<std::string> names;
         for (const auto& [f, s] : sources_) names.push_back(f);
-        if (sources_.count("T")) {
-            heName_ = energyName(host);
+        if (sources_.count("T" + sfx)) {
+            heName_ = energyName(host, phase_) + sfx;
             names.push_back(heName_);
         }
+        if (!rhoName_.empty()) names.push_back(rhoName_);
         setFieldNames(names);
     }
 
@@ -105,15 +112,15 @@ public:
         return true;
     }
 
-    void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label /*fieldi*/) override { add(eqn); }
-    void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label /*fieldi*/) override { add(eqn); }
-    void addSup(fvScalarMatrix& eqn, label) override {
-        if (!volume_) kinematic();
-        add(eqn);
+    void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label fieldi) override { add(eqn, fieldi); }
+    void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label fieldi) override { add(eqn, fieldi); }
+    void addSup(fvScalarMatrix& eqn, label fieldi) override {
+        if (!volume_ && phase_.empty()) kinematic();
+        add(eqn, fieldi);
     }
-    void addSup(fvVectorMatrix& eqn, label) override {
-        if (!volume_) kinematic();
-        add(eqn);
+    void addSup(fvVectorMatrix& eqn, label fieldi) override {
+        if (!volume_ && phase_.empty()) kinematic();
+        add(eqn, fieldi);
     }
 
 private:
@@ -121,8 +128,16 @@ private:
     std::unique_ptr<Function1<scalar>> mdot_;
     std::map<std::string, FieldSource> sources_;
     std::string heName_;
+    std::string phase_, rhoName_;
     bool continuityUsed_ = false;
     bool volume_ = false;
+
+    // The thermophysical model of the fields: the phase's (Euler-Euler) or
+    // the solver's.
+    const thermo::FluidThermo* phaseThermo() const {
+        if (!phase_.empty()) return host_.phaseThermo ? host_.phaseThermo(phase_) : nullptr;
+        return host_.thermo;
+    }
 
     [[noreturn]] void kinematic() const {
         io::refuse("fvModels", name() +
@@ -139,9 +154,9 @@ private:
         return s;
     }
 
-    static std::string energyName(const OptionsHost& host) {
+    static std::string energyName(const OptionsHost& host, const std::string& phase) {
         for (const char* f : {"physicalProperties", "thermophysicalProperties"}) {
-            const fs::path p = fs::path(host.dir("constant")) / f;
+            const fs::path p = fs::path(host.dir("constant")) / (phase.empty() ? std::string(f) : f + ("." + phase));
             if (!fs::exists(p)) continue;
             io::ParseOptions po;
             po.caseDir = host.caseDir;
@@ -165,7 +180,14 @@ private:
                 f = f.substr(0, f.size() - 5);
                 if (fs::exists(dir / f)) continue;
             }
-            if (f.find('.') != std::string::npos) continue;
+            // (a phase source reads the files of that phase, f.<phase>)
+            if (!phase_.empty()) {
+                const std::string sfx = "." + phase_;
+                if (f.size() <= sfx.size() || f.compare(f.size() - sfx.size(), sfx.size(), sfx) != 0) continue;
+                if (f.find('.') != f.size() - sfx.size()) continue;
+            } else if (f.find('.') != std::string::npos) {
+                continue;
+            }
             {
                 std::ifstream in(de.path());
                 std::stringstream ss;
@@ -187,9 +209,10 @@ private:
             }
             sources_[f] = readSource(*e, f, vec);
         }
-        if (!sources_.count("U"))
+        const std::string U = phase_.empty() ? "U" : "U." + phase_;
+        if (!sources_.count(U))
             io::refuse("fvModels", name() + ": massSource needs a `sources { " + name() + " { ... } }` entry in " +
-                                       (dir / "U").string());
+                                       (dir / U).string());
     }
 
     FieldSource readSource(const io::Dictionary& e, const std::string& field, bool vec) const {
@@ -253,8 +276,8 @@ private:
 
     std::vector<scalar> internalValues(const std::string& f) const {
         const volScalarField* p = host_.ctx.registry().scalarField(f);
-        if (!p && host_.thermo) {
-            const thermo::FluidThermo& th = *host_.thermo;
+        if (!p && phaseThermo()) {
+            const thermo::FluidThermo& th = *phaseThermo();
             for (label i = 0; i < th.nSpecies(); ++i)
                 if (th.Y(i).name() == f) p = &th.Y(i);
             if (f == th.T().name()) p = &th.T();
@@ -322,11 +345,12 @@ private:
     // he of the source: T's condition (or a given he) with the species'
     // source values, at the cell pressure.
     std::vector<scalar> heSourceValue(const std::vector<scalar>& S) const {
-        const FieldSource& Ts = source("T");
+        const std::string Tn = phase_.empty() ? "T" : "T." + phase_;
+        const FieldSource& Ts = source(Tn);
         if (Ts.energy) return std::vector<scalar>(S.size(), Ts.sValue->value(host_.time()));
-        const thermo::FluidThermo* th = host_.thermo;
+        const thermo::FluidThermo* th = phaseThermo();
         if (!th) io::refuse("fvModels", name() + ": the energy source needs the thermophysical model");
-        const std::vector<scalar> T = sourceValue("T", S);
+        const std::vector<scalar> T = sourceValue(Tn, S);
         const std::vector<scalar> p = internalValues(th->p().name());
         const auto& set = th->settings();
         std::vector<scalar> he(S.size());
@@ -349,15 +373,35 @@ private:
 public:
     // Public only because it holds extended __device__ lambdas (nvcc).
     template <class T>
-    void add(FvMatrix<T>& eqn) {
-        if (!continuityUsed_ && !volume_)
+    void add(FvMatrix<T>& eqn, label fieldi) {
+        // (the field the option matched: Euler-Euler phase equations may
+        // name their matrix field without the phase)
+        const std::string f = phase_.empty() || fieldi < 0 ? eqn.psi().name()
+                                                           : fieldNames()[static_cast<std::size_t>(fieldi)];
+        const std::vector<scalar> S = rates();
+        if constexpr (std::is_same_v<T, scalar>) {
+            if (!rhoName_.empty() && f == rhoName_) {
+                // The phase continuity (OpenFOAM fvTotalSource::addSource):
+                // the mass rate itself.
+                continuityUsed_ = true;
+                Array<label> cells;
+                cells.assign(sel_.cells);
+                Array<scalar> ds;
+                ds.assign(S);
+                const label* c = cells.data();
+                const scalar* a = ds.data();
+                scalar* src = eqn.source().data();
+                parallel_for(sel_.size(), VELA_LAMBDA(label i) { src[c[i]] += a[i]; });
+                return;
+            }
+        }
+        if (!continuityUsed_ && !volume_ && phase_.empty())
             io::refuse("fvModels", name() +
                                        ": massSource is supported in the multicomponentFluid solver with "
                                        "clouds only (its continuity source is not applied here)");
-        const std::string f = eqn.psi().name();
-        const std::vector<scalar> S = rates();
         const bool he = f == heName_;
-        const std::vector<scalar> ic = internalCoeff(he ? source("T") : source(f), S);
+        const std::vector<scalar> ic =
+            internalCoeff(he ? source(phase_.empty() ? std::string("T") : "T." + phase_) : source(f), S);
         std::vector<T> su(S.size());
         std::vector<scalar> sp(S.size());
         if constexpr (std::is_same_v<T, Vec3>) {

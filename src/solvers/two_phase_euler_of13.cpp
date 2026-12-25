@@ -278,7 +278,9 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     if (implicitPhasePressure_) return no("implicitPhasePressure");
     if (ctx_->nGhosts() > 0) return no("coupled patches or decomposed runs");
     if (meshMoving()) return no("a moving mesh");
-    if (!fvOptions_->empty()) return no("fvModels");
+    // fvModels: phase mass sources only (continuity, momentum and energy).
+    for (const auto& o : fvOptions_->options())
+        if (o->type() != "foundationMassSource") return no("fvModels");
     if (static_cast<int>(phases_.size()) > kOf13MaxPhases) return no("more than six phases");
     for (const Phase& ph : phases_) {
         if (ph.stationary) return no("stationary phases");
@@ -1273,6 +1275,8 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
                     S[c] += s[c];
                 });
         }
+        // + fvModels.source(alpha, rho, he)
+        if (!fvOptions_->empty()) addPhaseSources(*fvOptions_, M, hn);
         if (of13Debug()) {
             of13Dbg(log_, "eD" + std::to_string(i), M.ldu().diag().data(), nc);
             of13Dbg(log_, "eS" + std::to_string(i), M.source().data(), nc);
@@ -1895,6 +1899,8 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             const Array<scalar> keep = ph.contErr.clone();
             continuityErrors(i);
             phaseCompressibility(i, dc[I(i)], sc[I(i)], finalIter);
+            // pEqnComp_i -= fvModels.sourceProxy(alpha, rho, p_rgh)/rho
+            addOptionMassToPressure(i, sc[I(i)]);
             ph.contErr = keep.clone();
         }
         const Array<scalar> pRgh0 = p.internal().clone();

@@ -42,6 +42,12 @@
 # predicted in each energy corrector). Must-fail control: the air's
 # alphaInversion 0.11.
 #
+# Fifth case (mass): the column with an fvModels massSource of air (phase
+# air) in the cell holding a point of the water pocket: continuity, the
+# compressibility equation (pEqnComp -= source/rho), momentum and energy,
+# with uniformInletOutlet sources of U.air and T.air (the energy source is
+# the he of T's source value). Must-fail control: massFlowRate 1% higher.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
 #
@@ -64,6 +70,8 @@ STORE="alpha.air U.air U.water p_rgh p T.air T.water"
 END4=0.002
 STORE_SST="alpha.air U.air U.water p_rgh T.air T.water k.air k.water omega.air omega.water nut.air nut.water"
 COMPARE_SST="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water omega.air omega.water nut.air nut.water"
+STORE_MASS="alpha.air U.air U.water p_rgh T.air T.water"
+COMPARE_MASS="alpha.air U.air U.water p_rgh T.air@300 T.water@350"
 STORE4="alpha.water alpha.oil alpha.mercury alpha.air U.water U.oil U.mercury U.air p_rgh p"
 
 header() {  # class object
@@ -558,6 +566,23 @@ edit("system/fvSolution", lambda s: s.replace('    "e.*"', '    "(k|omega).*" { 
 PYEOF
 }
 
+writeCaseMass() {  # dir
+    local c=$1
+    writeCase "$c"
+    cat > "$c/constant/fvModels" <<'EOF'
+FoamFile { format ascii; class dictionary; object fvModels; }
+massSource
+{
+    type massSource;
+    phase air;
+    cellZone { type containsPoints; points ((0.0625 0.1125 0.0125)); }
+    massFlowRate 2e-4;
+}
+EOF
+    printf '\nsources { massSource { type uniformInletOutlet; uniformInletValue (0 -0.5 0); } }\n' >> "$c/0/U.air"
+    printf '\nsources { massSource { type uniformInletOutlet; uniformInletValue 320; } }\n' >> "$c/0/T.air"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     c=$WORK/case
@@ -576,6 +601,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseSST "$c"; mkdir -p "$REF/sst"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (sst)"; exit 1; }
     for f in $STORE_SST; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/sst/$f.gz"; done
+    c=$WORK/caseMass
+    rm -rf "${c:?}"; writeCaseMass "$c"; mkdir -p "$REF/mass"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mass)"; exit 1; }
+    for f in $STORE_MASS; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/mass/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -690,6 +719,33 @@ if compareS "$ctlS" > "$ctlS/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the turbulence stabilisation"; fail=1
 else
     echo "PASS must-fail control (air alphaInversion 0.1 -> 0.11)"
+fi
+
+# mass.
+refMs=$WORK/refMass
+rm -rf "${refMs:?}"; mkdir -p "$refMs"
+for f in $STORE_MASS; do gunzip -c "$REF/mass/$f.gz" > "$refMs/$f"; done
+cMs=$WORK/caseMass
+rm -rf "${cMs:?}"; writeCaseMass "$cMs"
+(cd "$cMs" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (mass)"; exit 1; }
+(cd "$cMs" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (mass)"; tail -20 "$cMs/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cMs/log.vela"; then
+    echo "FAIL: mass ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cMs/log.vela" | head -3; exit 1
+fi
+compareMs() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refMs" "$TOL" $COMPARE_MASS
+}
+if compareMs "$cMs"; then echo "PASS mass"; else echo "FAIL mass"; fail=1; fi
+ctlMs=$WORK/controlMass
+rm -rf "${ctlMs:?}"; cp -r "$cMs" "$ctlMs"; rm -rf "${ctlMs:?}/$END_TIME"
+sed -i 's/massFlowRate 2e-4;/massFlowRate 2.02e-4;/' "$ctlMs/constant/fvModels"
+grep -q "massFlowRate 2.02e-4" "$ctlMs/constant/fvModels" || { echo "control edit failed (mass)"; exit 1; }
+(cd "$ctlMs" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the mass control"; exit 1; }
+if compareMs "$ctlMs" > "$ctlMs/compare.log" 2>&1; then
+    cat "$ctlMs/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the mass source"; fail=1
+else
+    echo "PASS must-fail control (massFlowRate +1%)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

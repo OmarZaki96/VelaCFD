@@ -110,14 +110,15 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                                                    "scheme (others are not implemented yet)");
     }
     // fvOptions: the semi-implicit sources (other option types weight their
-    // sources by the phase fraction and density in ways not implemented).
+    // sources by the phase fraction and density in ways not implemented),
+    // and OpenFOAM 13's phase massSource.
     for (const auto& o : fvOptions_->options())
         if (o->type() != "scalarSemiImplicitSource" && o->type() != "vectorSemiImplicitSource" &&
-            o->type() != "limitTemperature")
+            o->type() != "limitTemperature" && !(o->type() == "foundationMassSource" && io::foundationDialect()))
             io::refuse("twoPhaseEulerFoamFvOptions", "fvOptions " + o->name() + ": type " + o->type() +
                                                          " in twoPhaseEulerFoam cases is not implemented yet "
                                                          "(scalarSemiImplicitSource, vectorSemiImplicitSource, "
-                                                         "limitTemperature with phase)");
+                                                         "limitTemperature with phase, OpenFOAM 13 massSource)");
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         faceMomentum_ = d->getOrDefault<bool>("faceMomentum", false);
         transonic_ = d->getOrDefault<bool>("transonic", false);
