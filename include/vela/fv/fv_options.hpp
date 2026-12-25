@@ -398,6 +398,13 @@ namespace options_detail {
 label findCell(const OptionsHost& host, const Vec3& pt);
 // "name [dims] value", "[dims] value" or "value": skips name and dimensions.
 Vec3 readDimensionedVector(const io::Dictionary& dict, const std::string& key);
+}  // namespace options_detail
+
+// A field an atmospheric option has read for the case (Cd, LAD, qPlant;
+// OpenFOAM registers them), or null.
+const VolField<scalar>* atmCaseField(const FieldRegistry& registry, const std::string& name);
+
+namespace options_detail {
 scalar readDimensionedScalar(const io::Dictionary& dict, const std::string& key);
 // Orthonormal axes (rows e1, e2, e3) of a coordinateSystem dictionary.
 void readCoordinateSystem(const io::Dictionary& dict, Vec3& origin, Vec3& e1, Vec3& e2, Vec3& e3);
@@ -449,6 +456,15 @@ std::unique_ptr<FvOption> makeVolumeBlockageOption(const std::string& name, cons
 // OpenFOAM 13 solidThermalEquilibrium (type foundationSolidThermalEquilibrium).
 std::unique_ptr<FvOption> makeSolidThermalEquilibriumOption(const std::string& name, const std::string& type,
                                                             const io::Dictionary& dict, const OptionsHost& host);
+// OpenFOAM v2412 atmospheric sources (atmCoriolisUSource, atmPlantCanopy*,
+// atmAmbientTurbSource, atmBuoyancyTurbSource, atmLengthScaleTurbSource);
+// null for other types and outside the v2412 forms.
+// OpenFOAM v2412 patchCellsSource (fv/sorption_patch_fields.cpp); null for
+// other types.
+std::unique_ptr<FvOption> makePatchCellsSourceOption(const std::string& name, const std::string& type,
+                                                     const io::Dictionary& dict, const OptionsHost& host);
+std::unique_ptr<FvOption> makeAtmOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
+                                        const OptionsHost& host);
 std::unique_ptr<FvOption> makeVoFTurbulenceDampingOption(const std::string& name, const std::string& type,
                                                          const io::Dictionary& dict, const OptionsHost& host);
 std::unique_ptr<FvOption> makeOUForceOption(const std::string& name, const std::string& type,

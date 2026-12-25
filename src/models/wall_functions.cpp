@@ -131,16 +131,21 @@ struct WallPoint {
     // wallPoint::update with FaceCellWave's propagation tolerance; with a
     // y+ cut-off (wallPointYPlus), points further than cutOff times the
     // wall's y* are not taken over.
-    bool update(const Vec3& pt, const WallPoint& w2, scalar yPlusCutOff) {
+    // With a direction (v2412 directionalMeshWave, directionalWallPointData)
+    // the candidates are compared by their distance with the component along
+    // it removed, the current one recomputed from its origin; the full
+    // distance is stored.
+    bool update(const Vec3& pt, const WallPoint& w2, scalar yPlusCutOff, const Vec3* dirn = nullptr) {
         const scalar tol = scalar(0.01);
-        const scalar dist2 = magSqr(pt - w2.origin);
+        auto inPlane = [dirn](Vec3 d) { return dirn ? d - *dirn * dot(d, *dirn) : d; };
+        const scalar dist2 = magSqr(inPlane(pt - w2.origin));
         if (valid()) {
-            const scalar diff = distSqr - dist2;
+            const scalar diff = (dirn ? magSqr(inPlane(pt - origin)) : distSqr) - dist2;
             if (diff < 0) return false;
             if (diff < kSmall || (distSqr > kSmall && diff / distSqr < tol)) return false;
         }
         if (yPlusCutOff > 0 && !(std::sqrt(dist2) / w2.data < yPlusCutOff)) return false;
-        distSqr = dist2;
+        distSqr = dirn ? magSqr(pt - w2.origin) : dist2;
         origin = w2.origin;
         normal = w2.normal;
         data = w2.data;
@@ -213,17 +218,17 @@ namespace {
 
 WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                               scalar yPlusCutOff, const std::vector<char>* skipWallFaces,
+                               scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction,
                                const ExtraWallSeeds* extraSeeds);
 
 }  // namespace
 
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                   const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                                  scalar yPlusCutOff, const std::vector<char>* skipWallFaces,
+                                  scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction,
                                   const ExtraWallSeeds* extraSeeds) {
     WallDistance d = meshWaveDistances(mesh, geom, correctWalls, couplings, withNormals, wallData, yPlusCutOff,
-                                       skipWallFaces, extraSeeds);
+                                       skipWallFaces, direction, extraSeeds);
     // OpenFOAM v2412 ends meshWave::correct with y.correctBoundaryConditions()
     // (and n's): the patches that are not walls are zeroGradient (symmetry
     // and wedge give the same for y), so they take their cells' distance
@@ -250,7 +255,7 @@ namespace {
 
 WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
-                               scalar yPlusCutOff, const std::vector<char>* skipWallFaces,
+                               scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction,
                                const ExtraWallSeeds* extraSeeds) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     // Extra seeds are faces nF.. (owned by their poly face's cell; only
@@ -347,7 +352,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             }
             for (const auto& [f, w] : sent) {
                 if (faceInfo[f].sameOrigin(w)) continue;
-                if (faceInfo[f].update(Cf[f], w, yPlusCutOff) && !faceChanged[f]) {
+                if (faceInfo[f].update(Cf[f], w, yPlusCutOff, direction) && !faceChanged[f]) {
                     faceChanged[f] = 1;
                     changedFaces.push_back(f);
                 }
@@ -373,7 +378,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             auto take = [&](label f, WallPoint y, WallPoint& x, Vec3 image = Vec3{0, 0, 0}) {
                 if (!y.valid()) return;
                 y.origin = (cy.R ? dot(*cy.R, y.origin) : y.origin) + t + image;
-                x.update(Cf[f], y, yPlusCutOff);
+                x.update(Cf[f], y, yPlusCutOff, direction);
             };
             const Couplings::SplitAmi* sp = nullptr;
             for (const auto& s : couplings->splitAmi)
@@ -419,7 +424,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             }
             for (const auto& [f, w] : received) {
                 if (faceInfo[f].sameOrigin(w)) continue;
-                if (faceInfo[f].update(Cf[f], w, yPlusCutOff) && !faceChanged[f]) {
+                if (faceInfo[f].update(Cf[f], w, yPlusCutOff, direction) && !faceChanged[f]) {
                     faceChanged[f] = 1;
                     changedFaces.push_back(f);
                 }
@@ -500,7 +505,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
                 w.normal = rNormal[s];
                 const label f = p.start + i;
                 if (faceInfo[f].sameOrigin(w)) continue;
-                if (faceInfo[f].update(Cf[f], w, yPlusCutOff) && !faceChanged[f]) {
+                if (faceInfo[f].update(Cf[f], w, yPlusCutOff, direction) && !faceChanged[f]) {
                     faceChanged[f] = 1;
                     changedFaces.push_back(f);
                 }
@@ -519,7 +524,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             const label cs[2] = {ownerOf(f), f < nIn ? mesh.neighbour[f] : label(-1)};
             for (label c : cs) {
                 if (c < 0 || cellInfo[c].sameOrigin(info)) continue;
-                if (cellInfo[c].update(C[c], info, yPlusCutOff) && !cellChanged[c]) {
+                if (cellInfo[c].update(C[c], info, yPlusCutOff, direction) && !cellChanged[c]) {
                     cellChanged[c] = 1;
                     changedCells.push_back(c);
                 }
@@ -533,7 +538,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
                 const label f = cFaces[k];
                 if (faceInfo[f].sameOrigin(info)) continue;
-                if (faceInfo[f].update(Cf[f], info, yPlusCutOff) && !faceChanged[f]) {
+                if (faceInfo[f].update(Cf[f], info, yPlusCutOff, direction) && !faceChanged[f]) {
                     faceChanged[f] = 1;
                     changedFaces.push_back(f);
                 }
@@ -574,7 +579,24 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // cell sets its value), then for the cells with a point on a wall
     // (correctBoundaryPointCells; the first wall point of a cell, in patch
     // point order, sets it).
-    if (!correctWalls) return d;
+    // OpenFOAM v2412's meshWave ends with y.correctBoundaryConditions(): the
+    // zeroGradient non-wall, non-coupled patches hold their cells' distance
+    // (seen in kOmegaSST's F2 on an inlet face beside a wall). v1912 keeps
+    // the wave's face distance there. Coupled patches keep the wave's.
+    const auto cellValuesOnPlainPatches = [&]() {
+        if (!io::v2412Dialect() || wallData || direction) return;
+        for (const Patch& p : mesh.patches) {
+            if (isWallPatchType(p.type) || p.type == "empty" || p.type.find("cyclic") != std::string::npos ||
+                p.type.find("processor") != std::string::npos || p.type.find("nonConformal") != std::string::npos ||
+                p.type == "overset")
+                continue;
+            for (label f = p.start; f < p.start + p.size; ++f) d.boundary[f - nIn] = d.cells[mesh.owner[f]];
+        }
+    };
+    if (!correctWalls) {
+        cellValuesOnPlainPatches();
+        return d;
+    }
     // Wall face groups: one per wall patch (v1912), or all wall faces as
     // one combined patch in patch order (v2412 cellDistFuncs::
     // useCombinedWallPatch: neighbours and point faces across patches).
@@ -687,6 +709,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
             }
         }
     }
+    cellValuesOnPlainPatches();
     return d;
 }
 

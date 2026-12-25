@@ -1,0 +1,1 @@
+- `vela PDRsetFields` runs on meshes with a PDRblockMesh outer region (outer cells take the default values, as OpenFOAM v2412 does), and v2412 cases get v2412's output forms: `patchNames` (ground, outer), `U` and `nut` in place of `Ubet` and `mut`, `wallPatch`/`cyclicMasterPatch` in PDRMeshDict and `minThresholdValue` on blow-off walls.

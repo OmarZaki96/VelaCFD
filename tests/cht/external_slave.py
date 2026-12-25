@@ -52,6 +52,9 @@ def use_master(action=""):
     tmp = lock + ".tmp"
     with open(tmp, "w") as f:
         f.write("action=%s\n" % action if action else "status=openfoam\n")
+    # The solver rewrites the lock file at the end (status=done), also when
+    # it runs as another user.
+    os.chmod(tmp, 0o666)
     os.replace(tmp, lock)
 
 

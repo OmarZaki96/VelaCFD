@@ -1,0 +1,2 @@
+- OpenFOAM v2412 patch functions: the `expression` PatchFunction1 as the `uniformValue` of `uniformFixedValue` (fields on the patch, `pos()`, variables averaged on other patches), and the `uniformMixed` condition (Function1 or expression value, gradient and value fraction). The v2412 TJunctionAverage tutorial matches v2412.
+- The v2412 `meshedSurface` sampled surface (v1912's `triSurfaceMesh`).
