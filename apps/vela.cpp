@@ -949,13 +949,9 @@ std::string applicationOf(const std::string& caseDir) {
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
     if (c.application.empty() || c.application == "foamRun") {
         if (module.empty()) throw std::runtime_error(caseDir + "/system/controlDict: foamRun needs a `solver` entry");
-        // OpenFOAM 14 rewrote XiFluid (unburnt and burnt phases with
-        // MULES, flame wrinkling off by default): OpenFOAM 13's XiFluid
-        // forms would give a different answer.
-        if (module == "XiFluid" && io::foundationBannerVersion(caseDir) >= 14)
-            io::refuse("foundationDialect",
-                       "OpenFOAM 14's XiFluid (two-phase unburnt/burnt rewrite) is not supported; Vela has "
-                       "OpenFOAM 13's XiFluid, which gives different results");
+        // OpenFOAM 14 rewrote XiFluid (unburnt and burnt gas thermos with
+        // MULES): the XiFluid solver takes its OpenFOAM 14 form for these
+        // cases and refuses the models it does not have yet.
         // Before foundationApplication, which reads case files (0/U, ...)
         // that may use the Foundation's syntax (values with units).
         io::setFoundationDialect(true);

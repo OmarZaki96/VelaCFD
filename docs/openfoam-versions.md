@@ -208,8 +208,11 @@ OpenFOAM 14 cases (`| Version:  14 |` in the banner of `system/controlDict`)
 are run with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: run
 with OpenFOAM 13 forms (controlDict header)` and an approximated notice is
 recorded, since results can differ where 14 changed a solver or a default.
-OpenFOAM 14's `XiFluid` (rewritten with unburnt and burnt phases) is
-refused. OpenFOAM 14's case syntax is read:
+OpenFOAM 14's `XiFluid` (rewritten with unburnt and burnt gas thermos) runs
+in its OpenFOAM 14 form, so far for laminar flow with uHomogeneous and
+bHomogeneous gases, the unstrained constant laminar flame speed,
+uniformConstant Xi and bXiIgnited ignition; other models are refused (see
+"XiFluid (OpenFOAM 14)" below). OpenFOAM 14's case syntax is read:
 
 - named dimension sets (`[velocity]`, `[turbulentViscosity]`,
   `[turbulentKineticEnergy]`, `[turbulentEpsilon]`, `[turbulentOmega]`,
@@ -928,6 +931,37 @@ Checked against OpenFOAM 13: SnakeRiverCanyon with tight solvers, 3 steps,
 1e-11 (with the tutorial's GAMG at 1e-8 the two codes' solver paths
 differ by 2 cm out of 50 m); gate foundationMovingMesh (SBRStress and
 Laplacian solvers on a box pressed onto a wavy terrain) 1e-15.
+
+### XiFluid (OpenFOAM 14)
+
+OpenFOAM 14's XiFluid holds two gas thermos, the unburnt gas
+(`physicalProperties.u`, `T.u`, `h.u`) and the burnt gas
+(`physicalProperties.b`, `T.b`, `h.b`), and their mixture by the regress
+variable b (c = 1 - b): rho = 1/(b/rho_u + c/rho_b), psi alike, mu = b mu_u
++ c mu_b. The momentum and pressure equations are isothermalFluid's with the
+mixture; the pressure corrector's `correctRho(p - p0)` adds psi dp to each
+gas's density. Each step's thermophysical predictor:
+
+- at ignition (bXiIgnited: the first step) the burnt gas takes h.b = h.u +
+  hf_u - hf_b;
+- b: an implicit predictor, upwind on alphaPhi.u = phi + phiSt (phiSt =
+  interpolate(rho_u Su Xi) nf), with the stabilising sink rho_u Su Xi mgbStab
+  max(bMin - b, 0), then OpenFOAM 14's MULES corrector with a density, the
+  `div(phi,b)` scheme's flux corrections of phi and phiSt limited together;
+- alphaPhi.u becomes the corrected b flux and alphaPhi.b = phi - alphaPhi.u;
+- h.u and h.b: ddt(b rho h) + div(alphaPhi, h) + the stabilisation where b
+  (or c) is below bMin + the kinetic energy and pressure work terms, with the
+  b equation's source moving enthalpy (h.u + hf_u - hf_b) from one gas to
+  the other;
+- the thermo correction (both gases, then the mixture).
+
+Supported so far: laminar flow, uHomogeneous/bHomogeneous gases, the
+`unstrained` laminar flame speed with the `constant` model, `uniformConstant`
+Xi and `bXiIgnited` ignition, Euler time stepping, serial runs. The
+1Dlaminar tutorial matches OpenFOAM 14 (its first step to round-off; later
+steps within OpenFOAM 14's own spread when its initial pressure is perturbed
+by 1e-15, since limitedLinear on the near-uniform temperatures amplifies
+round-off). Gate `of14XiFluid`.
 
 ### XiFluid (OpenFOAM 13)
 

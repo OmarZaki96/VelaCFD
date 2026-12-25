@@ -265,6 +265,16 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
         if (ts.species[i] == "fu") fuIndex_ = static_cast<label>(i);
         if (ts.species[i] == "egr") egrIndex_ = static_cast<label>(i);
     }
+    if (uThermo14_) {
+        // OpenFOAM 14 XiFluid (ubRhoThermo): isothermalFluid's pressure
+        // corrector as OpenFOAM 13's.
+        foundation14_ = true;
+        legacyPressure_ = false;
+        xiPressure_ = false;
+        alphatAtPredict_ = foundationStress_;
+        readFoundation14();
+        return;
+    }
     foundation13_ = io::foundationDialect();
     if (foundation13_) {
         if (engine_ || pdr)
@@ -1167,6 +1177,7 @@ const fv::volScalarField* XiSolver::findExtraScalarField(const std::string& name
 }
 
 void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
+    if (foundation14_) return;  // T.u, T.b and b come with the thermo
     if (foundation13_) {
         // OpenFOAM 13 writes Xi with the transport model, Su with the
         // linearEquilibrium and transport models.
@@ -1191,6 +1202,10 @@ void XiSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
 }
 
 void XiSolver::step() {
+    if (foundation14_) {
+        step14();
+        return;
+    }
     if (foundation13_) {
         step13();
         return;

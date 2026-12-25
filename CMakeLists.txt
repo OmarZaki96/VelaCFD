@@ -324,6 +324,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/fire.cpp
   src/solvers/pyrolysis.cpp
   src/solvers/xi.cpp
+  src/solvers/xi14.cpp
   src/solvers/pdr.cpp
   src/solvers/active_baffles.cpp
   src/thermo/chemistry.cpp

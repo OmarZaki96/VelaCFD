@@ -2479,3 +2479,10 @@ title = "OpenFOAM 14 surfaces field function (cylinder, sphere and plane inside 
 shard = "solvers-1"
 script = "tests/io/of14_surfaces_field_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of14XiFluid"
+title = "OpenFOAM 14 XiFluid (ubRhoThermo unburnt/burnt gases, bounded b predictor with MULES, h.u and h.b) on a 1-D laminar flame against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/solvers/of14_xifluid_validation.sh"
+estimate = 1

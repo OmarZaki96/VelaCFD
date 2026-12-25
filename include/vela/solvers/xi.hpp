@@ -122,6 +122,25 @@ public:
     void correctSu13(bool finalIter, const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
                      const fv::volScalarField& mgb, const fv::volVectorField& n, const fv::surfaceScalarField& nf);
 
+    // OpenFOAM 14 XiFluid (a Foundation 14 case): the ubRhoThermo of an
+    // unburnt and a burnt gas (CompressibleSolver's makeUbThermo14), the
+    // bounded implicit b predictor with a MULES corrector (burn), then the
+    // unburnt and burnt gas enthalpies h.u and h.b.
+    void readFoundation14();
+    void step14();
+    void thermophysicalPredictor14(bool finalIter);
+    void burn14(bool finalIter);
+    // HuSolve (unburnt) / HbSolve: stab is bStab or cStab, bSource the b
+    // equation's source.
+    void solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab, const Array<scalar>& bSource);
+    // fvmStab: stab (Euler ddt(rho, f) + upwind div(phi, f) -
+    // uncorrected laplacian(interpolate(D), f)), row by row.
+    fv::fvScalarMatrix stabMatrix14(const Array<scalar>& stab, const fv::volScalarField& D, fv::volScalarField& f,
+                                    const TimeLevels<scalar>& f0);
+    // ubRhoThermo's alphau = rho b/rho_u and alphab = rho c/rho_b, set
+    // when the thermo is corrected.
+    void updateAlphaUb14();
+
 protected:
     // Xi and Su besides the compressible fields (XiReactionRate).
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -160,6 +179,12 @@ protected:
     scalar shape13_ = 1, geta13_ = scalar(0.28), gin13_ = -1, sigmaExt13_ = 0;
     bool writeXi13_ = false, writeSu13_ = false;
     std::vector<Ignition13> ign13_;
+    // OpenFOAM 14 XiFluid.
+    bool foundation14_ = false, ignited14_ = false;
+    scalar bMin14_ = scalar(1e-3), mgbCoeff14_ = scalar(1e-3);
+    std::unique_ptr<fv::surfaceScalarField> alphaPhiu14_, alphaPhib14_;
+    Array<scalar> alphau14_, alphab14_;  // cells
+    TimeLevels<scalar> b0_14_, hu0_14_, hb0_14_;
 };
 
 // XiDyMFoam: XiFoam on a moving mesh.

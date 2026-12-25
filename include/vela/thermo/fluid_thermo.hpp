@@ -806,6 +806,16 @@ public:
     // boundary faces). Nothing for hePsiThermo (OpenFOAM correctRho).
     void correctRho(const Array<scalar>& deltaRhoCells, const Array<scalar>& deltaRhoBoundary, scalar rhoMin,
                     scalar rhoMax);
+    // OpenFOAM 14 XiFluid's ubRhoThermo: this thermo holds the mixture of an
+    // unburnt (u) and a burnt (b) gas thermo, mixed by the regress variable
+    // b: rho = 1/(b/rho_u + c/rho_b), psi likewise, mu and alpha = b x_u +
+    // c x_b (c = 1 - b). correct() corrects both gases, then the mixture;
+    // correctRho(dp) (the pressure change itself, not psi dp) corrects
+    // each gas by its own psi dp. This thermo's T is a copy of T.u; its he
+    // is not used.
+    void setUbMixture(FluidThermo& u, FluidThermo& b, const fv::volScalarField& bField);
+    bool ubMixture() const { return ubU_ != nullptr; }
+    void mixUb();
 
     // Updates the energy boundary coefficients from T (OpenFOAM's
     // fixedEnergy / gradientEnergy / mixedEnergy updateCoeffs): called
@@ -901,6 +911,10 @@ private:
     io::FieldData TuData_;
     std::unique_ptr<fv::volScalarField> Tu_, heu_;
     std::vector<int> heuKind_;
+    // ubRhoThermo (setUbMixture).
+    FluidThermo* ubU_ = nullptr;
+    FluidThermo* ubB_ = nullptr;
+    const fv::volScalarField* ubb_ = nullptr;
 };
 
 }  // namespace vela::thermo
