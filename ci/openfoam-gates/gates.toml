@@ -2271,6 +2271,13 @@ script = "tests/multiphase/ico_phase_change_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "icoReactingMovingV2412"
+title = "OpenFOAM v2412 icoReactingMultiphaseInterFoam on a moving mesh (alpha solve before the motion, ddtCorr without Uf, two outer correctors) against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/multiphase/ico_reacting_moving_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "interMRF"
 title = "MRF zones in the interFoam family"
 shard = "multiphase-a"
