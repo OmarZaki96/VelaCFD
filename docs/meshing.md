@@ -429,6 +429,67 @@ by exactly two cells (no hanging nodes left as non-conformal faces: a face
 with a hanging point is written as one polygon, as OpenFOAM's hexRef8
 writes it). The algorithm is our own.
 
+### Meshing time and memory
+
+motorBike (simpleFoam tutorial levels, layers on), background cubes of 1,
+0.8 and 0.5 m, peak resident memory, measured 2026-12-24 on a 4-core
+Intel Xeon cloud VM at 2.1 GHz with 15 GB RAM (CPU build).
+snappyHexMesh is OpenFOAM v1912's, serial; poly-hexcore on 1 and 4
+threads:
+
+| Background | snappyHexMesh cells | time | memory | poly-hexcore cells | time (1 / 4 threads) | memory (1 / 4 threads) |
+|---|---|---|---|---|---|---|
+| 1 m | 354k | 195 s | 0.79 GB | 435k | 31 / 21 s | 0.85 / 0.88 GB |
+| 0.8 m | 599k | 391 s | 1.22 GB | 719k | 52 / 33 s | 1.21 / 1.26 GB |
+| 0.5 m | 1.89M | 1481 s | 3.58 GB | 2.19M | 130 / 88 s | 2.81 / 2.92 GB |
+
+Poly-hexcore meshes 6 to 11 times faster on one thread, 9 to 17 times
+on four, and needs about the same memory per cell (1.3-1.9 kB). The
+mesh is the same, byte for byte, at any thread count. About a third of
+the time (building the cut cells and numbering them) still runs on one
+thread. `VELA_PHC_TIMING=1` prints each cut-cell stage's time and
+resident memory.
+
+### Flow results against snappyHexMesh
+
+Each tutorial was run to its normal end (or longer, where its
+`residualControl` stopped the two meshes at different points while a
+slow quantity still drifted) on its own snappyHexMesh mesh and on a
+poly-hexcore mesh with the same levels:
+
+| Tutorial | Compared | poly-hexcore against snappyHexMesh |
+|---|---|---|
+| motorBike (simpleFoam) | drag coefficient | +3.2% at the tutorial's levels, -1.2% with (6 6) (below) |
+| windAroundBuildings | building drag | -4.6%, -1.9% one level finer (below) |
+| rotorDisk | rotor lift, drag | +1.0%, -0.9% |
+| turbineSiting | flow speed at the two turbines (1500 iterations) | -1.0%, -0.1% |
+| injectorPipe | tracer flow through 3 planes | within the planes' own sampling error (both meshes miss the exact 0.005 kg/s by up to 5%) |
+| iglooWithFridges | air warming | 6.3 K against 7.6 K; one level finer moves snappyHexMesh's own result by 2 K |
+| rotatingFanInRoom | fan torque | within 1.7% |
+| mixerVessel2D membrane zone | flow through the sleeve | within about 1% |
+
+Running the flows found faults that mesh checks did not (patch names,
+layers on boxes, an inlet's area); the gate now checks what a case's
+`0/` files rely on.
+
+### When snappyHexMesh is still the better choice
+
+- **Thin parts and plates** thinner than the local cells: cut cells lose
+  their area (a warning names each patch more than 10% short). Refine
+  there, use `thinRefinement`, or wrap the part.
+- **Coarse meshes where drag matters:** poly-hexcore needs one more level
+  on the body than snappyHexMesh to reach the same accuracy (above);
+  snappyHexMesh's feature-edge snapping does more with fewer cells.
+- **Sharp edges at coarse levels:** with layers on, sharp edges are
+  rounded off and some area is lost at them.
+- **Rotational cyclic sectors** (annularCombustorTurbine) and **layers
+  added to an existing mesh** (`castellatedMesh false`): not supported.
+- **Zones whose edges meet a wall at a rim** (mixerVesselAMI): a few
+  skewed faces remain.
+
+Otherwise poly-hexcore is the faster route, and the extra level it needs
+is still cheaper to mesh than snappyHexMesh's mesh.
+
 ### Matching snappyHexMesh's accuracy
 
 motorBike (simpleFoam tutorial, velaSimple 300 iterations on 4 CPU

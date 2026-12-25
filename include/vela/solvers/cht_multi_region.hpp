@@ -46,6 +46,15 @@ public:
     virtual ~ChtMultiRegionSolver();
     int run();
     int postProcess(const std::vector<std::string>& times);
+    // OpenFOAM 13 meshToMesh topology changer in a foamMultiRun fluid
+    // region: at a swap run() returns and the whole solver is rebuilt (the
+    // fluid on the new mesh from its mapped fields, the other regions from
+    // snapshots of their current state, since their couples with the fluid
+    // are stitched again); the rebuilt solver continues the time step.
+    // (shared: the driver holds it where the type is incomplete)
+    struct ResumeState;
+    std::shared_ptr<ResumeState> takeResumeState();
+    void resume(std::shared_ptr<ResumeState> state);
 
     struct Region;
     struct Coupling;
@@ -149,6 +158,11 @@ private:
     // OpenFOAM 13 steady foamMultiRun: all regions' residualControl met.
     bool foamMultiRunConverged(const std::vector<Region*>& order);
     std::map<std::string, io::Dictionary> regionFvSolution_;  // fluid regions' fvSolution (read once)
+    // At a meshToMesh swap of a fluid region (after the time increment):
+    // the state the rebuilt solver starts from. True if so: run() returns.
+    bool swapRegionMeshes();
+    std::shared_ptr<ResumeState> resumeOut_;
+    bool resuming_ = false;
     // A stop the external program asked for (v1912 Time::stopAt): writeNow
     // and noWriteNow end the run after the next time step (written or not),
     // nextWrite at the next write time; the function objects still execute
