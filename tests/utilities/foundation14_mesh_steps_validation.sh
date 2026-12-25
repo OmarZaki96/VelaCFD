@@ -26,6 +26,9 @@
 #    plane blended in turn, and a functionalFixedValue patch cut by a
 #    cylinder): the decomposed internal field and the patch integral
 #    within 1e-12.
+#  - patch lengths scaled with the points (make_foundation14_mesh_steps_case.py's
+#    scaledPatches case: convertToMeters with mapped offset/distance and a
+#    cyclic separation);
 #  - the coded field function (make_foundation14_mesh_steps_case.py's coded
 #    case: velocity and temperature from the cell and face centres with
 #    OpenFOAM 14's named dimensions) on a mesh whose length is a #calc of
@@ -89,6 +92,11 @@ regionRefineOut() {  # case dir, out file: the refined solid region's mesh and h
     sed -n '/^Create time/,$p' "$1/log.refineMesh" | grep -v '^ExecutionTime' > "$1/refineMesh.log"
     python3 "$HERE/case_bundle.py" "$1" "$2" constant/solid/polyMesh refineMesh.log \
         processor0/constant/solid/polyMesh processor1/constant/solid/polyMesh
+}
+makeScaled() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.scaledPatches('$1')"; }
+scaledOut() {  # case dir, out file: blockMesh's boundary file
+    (cd "$1" && "${V[@]}" blockMesh > log.blockMesh 2>&1) || return 1
+    python3 "$HERE/case_bundle.py" "$1" "$2" constant/polyMesh/boundary
 }
 makeAbl() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.abl('$1')"; }
 makeSurfaces() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.surfaces('$1')"; }
@@ -200,6 +208,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "$WORK/regionRefine"; makeRegionRefine "$WORK/regionRefine"
     regionRefineOut "$WORK/regionRefine" "$WORK/out/regionRefine"
     gzip -9n -c "$WORK/out/regionRefine" > "$REF/regionRefine.gz"
+    rm -rf "$WORK/scaled"; makeScaled "$WORK/scaled"; scaledOut "$WORK/scaled" "$WORK/out/scaled"
+    gzip -9n -c "$WORK/out/scaled" > "$REF/scaled.gz"
     echo "reference written to $REF"
     exit 0
 fi
@@ -274,6 +284,13 @@ if cmp -s <(gunzip -c "$REF/regionRefine.gz") "$WORK/out/regionRefine"; then
     echo "PASS refineMesh -region, hexRef8 in a hemisphere zone (binary)"
 else
     echo "FAIL refineMesh -region, hexRef8 in a hemisphere zone (binary)"; fail=1
+fi
+rm -rf "$WORK/scaled"; makeScaled "$WORK/scaled"
+scaledOut "$WORK/scaled" "$WORK/out/scaled" || { echo "vela failed on the scaled case"; tail -n 5 "$WORK"/scaled/log.*; exit 1; }
+if cmp -s <(gunzip -c "$REF/scaled.gz") "$WORK/out/scaled"; then
+    echo "PASS patch lengths scaled with the points (mapped offset and distance, cyclic separation)"
+else
+    echo "FAIL patch lengths scaled with the points"; fail=1
 fi
 if compareValues abl "$WORK/out/abl"; then echo "PASS atmospheric boundary layer functions and Lagrangian cloud"; else echo "FAIL atmospheric boundary layer functions and Lagrangian cloud"; fail=1; fi
 rm -rf "$WORK/ablControl"; makeAbl "$WORK/ablControl"

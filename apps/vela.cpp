@@ -1100,6 +1100,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
             // of a solver module.
             io::setFoundationDialect(true);
         }
+        // (OpenFOAM 14 cases are read in the Foundation dialect from the
+        // start; its legacy applications keep their own equations, as on an
+        // OpenFOAM 13 case.)
+        if (io::foundationVersion() >= 14 && foundationLibraryOnlyApp(app)) io::setFoundationLibraryOnly(true);
         selectEsiVersion(o.caseDir, out);
         // v2412 merged rhoCentralDyMFoam into rhoCentralFoam (the same
         // algorithm, plus LTS on a static mesh): a moving mesh runs as

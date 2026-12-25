@@ -327,6 +327,30 @@ def regionRefine(root):
           "numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n")
 
 
+def scaledPatches(root):
+    """A block (4 x 4 x 2 cells) with `convertToMeters 0.01`: a mapped
+    inlet with an offset, a mapped outlet with a normal distance and a
+    translational cyclic pair with its separation (OpenFOAM 14 scales those
+    lengths with the points)."""
+    write(root, "system/controlDict", "dictionary", "controlDict",
+          "startFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 1;\ndeltaT 1;\n"
+          "writeControl timeStep;\nwriteInterval 1;\nwriteFormat ascii;\nwritePrecision 12;\n")
+    write(root, "system/blockMeshDict", "dictionary", "blockMeshDict",
+          "convertToMeters 0.01;\n"
+          "vertices\n(\n"
+          "    (0 0 0) (4 0 0) (4 4 0) (0 4 0) (0 0 1) (4 0 1) (4 4 1) (0 4 1)\n);\n"
+          "blocks\n(\n    hex (0 1 2 3 4 5 6 7) (4 4 2) simpleGrading (1 1 1)\n);\n"
+          "boundary\n(\n"
+          "    inlet { type mappedInternal; offset (1.5 0 0); faces ((0 4 7 3)); }\n"
+          "    outlet { type mappedInternal; offsetMode normal; distance 0.75; faces ((1 2 6 5)); }\n"
+          "    lower { type cyclic; neighbourPatch upper; transformType translational;\n"
+          "        separation (0 -4 0); faces ((0 1 5 4)); }\n"
+          "    upper { type cyclic; neighbourPatch lower; transformType translational;\n"
+          "        separation (0 4 0); faces ((3 7 6 2)); }\n"
+          "    walls { type wall; faces ((0 3 2 1) (4 5 6 7)); }\n"
+          ");\n")
+
+
 def abl(root):
     """A 2-D-ish box (6 x 4 x 8 cells, 20 m high) with OpenFOAM 14's
     atmospheric boundary layer field functions for U, k and epsilon (the

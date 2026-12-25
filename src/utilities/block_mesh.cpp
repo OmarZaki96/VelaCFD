@@ -3648,6 +3648,21 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         // digits (IOstream::minPrecision(10)).
         io::WriteOptions mwo = wo;
         if (g_esi2412) mwo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
+        // OpenFOAM 14 builds the patches with the mesh's length unit
+        // (units::setLength(scaleFactor)): their lengths, a mapped patch's
+        // offset or distance and a cyclic's rotation centre or separation,
+        // are written scaled like the points.
+        if (io::foundationVersion() >= 14 && scale != 1)
+            for (auto& pe : extras.patches)
+                for (const char* k : {"offset", "distance", "rotationCentre", "separation", "separationVector"})
+                    if (const io::Entry* e = pe.dict.findEntry(k, false, false); e && !e->isDict()) {
+                        io::TokenList t = e->stream();
+                        for (io::Token& v : t)
+                            if (v.isScalar() || v.isLabel())
+                                v = io::Token::makeScalar(
+                                    (v.isScalar() ? v.scalarValue : static_cast<double>(v.labelValue)) * scale);
+                        pe.dict.set(k, std::move(t));
+                    }
         io::writePolyMesh(mesh, outDir.string(), mwo, &extras, location);
         if (ordered && !of13) {
             // The topology change writes every zone file.

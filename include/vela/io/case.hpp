@@ -79,6 +79,10 @@ bool foundationDialect();
 // OpenFOAM 13's libraries (geometry, number reading, fvModels and
 // fvConstraints files) without the solver modules' forms.
 void setFoundationLegacy(bool on);
+// An OpenFOAM 14 case run by a legacy application that keeps its own
+// (v1912-like) equations (rhoPorousSimpleFoam, ...): the case is read in
+// the Foundation dialect, but the solver forms are not the modules'.
+void setFoundationLibraryOnly(bool on);
 bool foundationLegacy();
 // True for an OpenFOAM Foundation case (controlDict with the Foundation's
 // banner, application foamRun/foamMultiRun or a `solver` entry): utilities
