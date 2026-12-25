@@ -1207,7 +1207,9 @@ void BuoyantPimpleSolver::step() {
         // OpenFOAM 13 parcel::solve clears the carrier equations before
         // cloud::solve, which returns at once after the first iteration
         // (outerCorrectors off): the later iterations have no cloud source.
-        if (outer == 2) clearParcelCloudSource();
+        // OpenFOAM 14's cloud fvModel does not call solve after the first
+        // iteration, so the first iteration's source stays for all of them.
+        if (outer == 2 && io::foundationVersion() < 14) clearParcelCloudSource();
         foundationTransportPredict(outer == 1);
         outerCorrector(final, !turbFinalOnly || final);
     }

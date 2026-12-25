@@ -745,7 +745,10 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         if (o.found(k)) o.lookupStream(k);
                     r.phaseTurbulenceStabilisation.emplace_back(o.get<std::string>("phase"),
                                                                 o.get<double>("alphaInversion"));
-                } else if (type == "parcelCloud") {
+                                } else if (type == "parcelCloud" || type == "dynamicParcelCloud") {
+                    // OpenFOAM 14's dynamicParcelCloud is OpenFOAM 13's
+                    // parcelCloud (same equations without mass or number
+                    // sources, which Cloud13 refuses).
                     for (const char* k : {"type", "libs", "executeControl", "writeControl"})
                         if (o.found(k)) o.lookupStream(k);
                     r.parcelClouds.push_back(n);

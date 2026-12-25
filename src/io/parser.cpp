@@ -828,8 +828,8 @@ std::string expandIncludeTemplate(const std::string& directive, const std::strin
         return entryName + "\n{\ntype clouds;\nlibs (\"liblagrangianParcel.so\");\n" + text + "}\n";
     }
     if (directive == "includeModel" && positional.empty() &&
-        (name == "parcelCloud" || name == "kinematicParcelCloud" || name == "particleCloud" ||
-         name == "kinematicParticleCloud")) {
+        (name == "parcelCloud" || name == "dynamicParcelCloud" || name == "kinematicParcelCloud" ||
+         name == "particleCloud" || name == "kinematicParticleCloud")) {
         // OpenFOAM 13 etc/caseDicts/fvModels/Lagrangian/<name>: the cloud
         // fvModel, named by the `name` argument (else the file's name).
         std::string entry = name;
