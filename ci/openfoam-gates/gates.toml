@@ -2135,7 +2135,7 @@ name = "generalBC"
 title = "General boundary conditions (uniformNormalFixedValue, fixedProfile, matchedFlowRateOutletVelocity, ...) against OpenFOAM"
 shard = "solvers-1"
 script = "tests/solvers/general_bc_validation.sh"
-estimate = 90
+estimate = 150
 
 [[gate]]
 name = "turbulentInflow"

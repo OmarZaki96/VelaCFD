@@ -400,6 +400,10 @@ ListFile readListText(const std::string& text, const std::string& path) {
         const std::size_t no = static_cast<std::size_t>(c.label());
         readElements(c, off, no, binary, false);
         f.offsets = off.l;
+        // An empty compact field can be its empty list alone ("0()"): the
+        // block OpenFOAM v2412 writes for a processor without particles in
+        // a collated file.
+        if (no == 0 && c.peek() == '\0') return f;
         const std::size_t nv = static_cast<std::size_t>(c.label());
         readElements(c, f, nv, binary, false);
         if (!f.offsets.empty() && static_cast<std::size_t>(f.offsets.back()) != elements(f))

@@ -3423,7 +3423,10 @@ FixedMeanPatchField<T>::FixedMeanPatchField(const FvContext& ctx, label patchi, 
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs meanValue");
     meanValue_ = Function1<T>::New("meanValue", d);
     area_ = patchArea(ctx, patchi);
-    evaluateAtStart_ = !outletInlet && spec.value.empty();
+    // OpenFOAM evaluates when the dictionary has no value entry. A processor
+    // without faces reads an empty list, which is still a value entry, so
+    // every processor takes the same path (the mean is a reduction).
+    evaluateAtStart_ = !outletInlet && !d.found("value");
 }
 
 template <class T>
