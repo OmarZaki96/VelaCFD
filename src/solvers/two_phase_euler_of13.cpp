@@ -34,6 +34,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/fv/mules.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
@@ -182,6 +183,89 @@ void of13Dbg(std::ostream& log, const std::string& name, const T* x, label n) {
 
 // ============================================================== selection
 
+void TwoPhaseEulerSolver::of13ReadTurbulenceStabilisation() {
+    for (const auto& [name, aInv] : io::foundationFvOptions(case_.dir(), case_.region()).phaseTurbulenceStabilisation) {
+        bool found = false;
+        for (Phase& ph : phases_)
+            if (ph.name == name) {
+                ph.of13AlphaInversion = static_cast<scalar>(aInv);
+                found = true;
+            }
+        if (!found)
+            io::refuse("phaseTurbulenceStabilisation", "fvModels phaseTurbulenceStabilisation: no phase " + name);
+    }
+}
+
+void TwoPhaseEulerSolver::of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const {
+    // phaseTurbulenceStabilisation::addAlphaRhoSup for k, epsilon and omega
+    // of the phase: rate_j = alpha_j min(epsilon_j/k_j, 1/deltaT) over the
+    // other moving phases, c = max(alphaInversion - alpha, 0) rho;
+    // eqn += c sum(rate_j psi_j) - fvm::Sp(c sum(rate_j), psi).
+    const Phase& ph = phases_[static_cast<std::size_t>(i)];
+    if (ph.of13AlphaInversion < 0) return;
+    const std::string& n = eqn.psi().name();
+    int kind = -1;
+    if (n == "k." + ph.name) kind = 0;
+    else if (n == "epsilon." + ph.name) kind = 1;
+    else if (n == "omega." + ph.name) kind = 2;
+    if (kind < 0) return;
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    Array<scalar> rate, psiRate;
+    zeroedArrayS(rate, nc);
+    zeroedArrayS(psiRate, nc);
+    const scalar rdt = static_cast<scalar>(1.0 / time_->deltaT());
+    for (int j = 0; j < nPhases(); ++j) {
+        if (j == i) continue;
+        const Phase& po = phases_[static_cast<std::size_t>(j)];
+        if (po.stationary) continue;
+        const models::IncompressibleMomentumTransport* t = po.turbulence.get();
+        const fv::volScalarField* k = t ? t->findField("k") : nullptr;
+        const auto* sst = dynamic_cast<const models::KOmegaSST*>(t);
+        const fv::volScalarField* eps = t ? t->findField("epsilon") : nullptr;
+        if (!k || (!sst && !eps) || (kind == 2 && !sst))
+            io::refuse("phaseTurbulenceStabilisation",
+                       "phaseTurbulenceStabilisation of " + ph.name + " with the momentum transport model of " +
+                           po.name + " (kOmegaSST-based models, or kEpsilon-based ones for k and epsilon)");
+        const scalar* a = po.alpha->internal().data();
+        const scalar* kk = k->internal().data();
+        const scalar* om = sst ? sst->omega().internal().data() : nullptr;
+        const scalar* ep = eps ? eps->internal().data() : nullptr;
+        const scalar bs = sst ? sst->betaStar() : scalar(0);
+        scalar* r = rate.data();
+        scalar* pr = psiRate.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                // kOmegaSST::epsilon() = betaStar k omega.
+                const scalar e = om ? bs * kk[c] * om[c] : ep[c];
+                const scalar x = a[c] * minS(e / kk[c], rdt);
+                const scalar psi = kind == 0 ? kk[c] : kind == 1 ? e : om[c];
+                r[c] += x;
+                pr[c] += x * psi;
+            });
+    }
+    const scalar* a = ph.alpha->internal().data();
+    const scalar* rho = ph.thermo->rhoField()->internal().data();
+    const scalar aInv = ph.of13AlphaInversion;
+    scalar* r = rate.data();
+    scalar* pr = psiRate.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar co = maxS(aInv - a[c], scalar(0)) * rho[c];
+            pr[c] = co * pr[c];
+            r[c] = co * r[c];
+        });
+    eqn.addSource(psiRate, 1);
+    eqn.addSp(rate);
+}
+
+bool TwoPhaseEulerSolver::of13TurbulenceSupported(const Phase& ph) const {
+    // RAS models whose OpenFOAM 13 form has been checked on this path.
+    if (!ph.turbProps || ph.turbProps->simulationType != "RAS") return false;
+    const std::string& m = ph.turbProps->model;
+    return m == "kOmegaSST" || m == "kOmegaSSTSato";
+}
+
 bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     const auto no = [&](const std::string& w) {
         why = w;
@@ -200,7 +284,8 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
         if (ph.stationary) return no("stationary phases");
         if (ph.iate || ph.velocityGroup || ph.linearTsub) return no("the diameter model of " + ph.name);
         if (ph.multiComponent || ph.reactingPhase) return no("multi-component phases");
-        if (ph.turbProps && ph.turbProps->simulationType != "laminar") return no("phase turbulence models");
+        if (ph.turbProps && ph.turbProps->simulationType != "laminar" && !of13TurbulenceSupported(ph))
+            return no("phase turbulence models");
     }
     for (const MPair& pr : mpairs_) {
         for (int k = 0; k < 2; ++k) {
@@ -1096,7 +1181,9 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
                 });
         }
         {
-            // + divq: - fvm::laplacian(alpha (kappa/Cpv), he) (unityLewisFourier).
+            // + divq: - fvm::laplacian(alpha (kappa/Cpv), he) (unityLewisFourier),
+            // - fvm::laplacian(alpha (kappa/Cpv + alphat), he)
+            // (unityLewisEddyDiffusivity).
             fv::volScalarField kap = calculated(ctx, "kappa");
             phaseKappa(i, kap);
             fv::volScalarField gam = calculated(ctx, "(" + ph.alpha->name() + "*alphahe)");
@@ -1105,7 +1192,14 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
                 const SP kk = rd(kap);
                 const SP cv = rd(*cpv[I(i)]);
                 const SW o = wr(gam);
-                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b) * (kk(k, b) / cv(k, b)); });
+                if (ph.alphat) {
+                    const SP at = rd(*ph.alphat);
+                    cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) {
+                        o(k, b) = a(k, b) * (kk(k, b) / cv(k, b) + at(k, b));
+                    });
+                } else {
+                    cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b) * (kk(k, b) / cv(k, b)); });
+                }
             }
             const auto gf = fv::fvc::interpolate(gam);
             fv::fvScalarMatrix L = fv::fvm::laplacian(
@@ -2088,10 +2182,23 @@ void TwoPhaseEulerSolver::stepOf13(bool finalIter, const io::Dictionary* pimple)
     for (int i = 0; i < np; ++i) continuityErrors(i);
     of13Momentum(finalIter);
     const label nE = std::max<label>(1, pimple ? pimple->getOrDefault<label>("nEnergyCorrectors", 1) : 1);
-    for (label e = 0; e < nE; ++e) of13Energy(finalIter);
+    for (label e = 0; e < nE; ++e) {
+        // predictThermophysicalTransport: eddyDiffusivity alphat = rho nut/Prt.
+        for (int i = 0; i < np; ++i)
+            if (phases_[static_cast<std::size_t>(i)].turbulence) correctEnergyTransport(i);
+        of13Energy(finalIter);
+    }
     of13Pressure(finalIter, pimple);
     for (int i = 0; i < np; ++i) updateKineticEnergy(i);
     updateDpdt();
+    // momentumTransportCorrector and thermophysicalTransportCorrector when
+    // pimple.correctTransport(): on the final outer corrector unless
+    // transportCorrectionFinal (turbOnFinalIterOnly) is off.
+    const bool corrFinal = pimple ? (pimple->found("transportCorrectionFinal")
+                                         ? pimple->getOrDefault<bool>("transportCorrectionFinal", true)
+                                         : pimple->getOrDefault<bool>("turbOnFinalIterOnly", true))
+                                  : true;
+    if (!corrFinal || finalIter) correctPhaseTurbulence(finalIter);
 }
 
 // alphaContactAngle (OpenFOAM 13): contactAngleProperties { <phase> {

@@ -35,6 +35,13 @@
 #
 # Third case: see writeCaseMRF. Must-fail control: omega 1% higher.
 #
+# Fourth case (sst): the column with phase turbulence, kOmegaSST in the air
+# and kOmegaSSTSato in the water, both with fvModels
+# phaseTurbulenceStabilisation (alphaInversion 0.1), wall functions on the
+# walls and the turbulent heat flux (unityLewisEddyDiffusivity, alphat
+# predicted in each energy corrector). Must-fail control: the air's
+# alphaInversion 0.11.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
 #
@@ -55,6 +62,8 @@ END_TIME=0.02
 COMPARE="alpha.air U.air U.water p_rgh p T.air@300 T.water@350"
 STORE="alpha.air U.air U.water p_rgh p T.air T.water"
 END4=0.002
+STORE_SST="alpha.air U.air U.water p_rgh T.air T.water k.air k.water omega.air omega.water nut.air nut.water"
+COMPARE_SST="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water omega.air omega.water nut.air nut.water"
 STORE4="alpha.water alpha.oil alpha.mercury alpha.air U.water U.oil U.mercury U.air p_rgh p"
 
 header() {  # class object
@@ -508,6 +517,47 @@ edit("0/p_rgh", lambda s: re.sub(r"atmosphere \{[^}]*\}", "rotor { type fixedFlu
 PYEOF
 }
 
+writeCaseSST() {  # dir
+    local c=$1
+    writeCase "$c"
+    python3 - "$c" <<'PYEOF'
+import sys
+c = sys.argv[1]
+def edit(path, fn):
+    p = c + "/" + path
+    s = open(p).read()
+    s2 = fn(s)
+    assert s2 != s, path
+    open(p, "w").write(s2)
+def write(path, text):
+    open(c + "/" + path, "w").write(text)
+def field(cls, name, dims, value, inlet, outlet, walls):
+    return ("FoamFile { format ascii; class %s; object %s; }\n" % (cls, name) +
+            "dimensions %s; internalField uniform %s; boundaryField {\n" % (dims, value) +
+            "inlet { %s } outlet { %s } walls { %s } frontAndBack { type empty; } }\n" % (inlet, outlet, walls))
+for ph, model in (("air", "kOmegaSST"), ("water", "kOmegaSSTSato")):
+    write("constant/momentumTransport." + ph,
+          "FoamFile { format ascii; class dictionary; object momentumTransport; }\n"
+          "simulationType RAS; RAS { model %s; turbulence on; }\n" % model)
+    io = "type inletOutlet; phi phi.%s; inletValue uniform %s; value uniform %s;"
+    write("0/k." + ph, field("volScalarField", "k." + ph, "[0 2 -2 0 0 0 0]", "3.75e-5",
+          "type fixedValue; value uniform 3.75e-5;", io % (ph, "3.75e-5", "3.75e-5"),
+          "type kqRWallFunction; value uniform 3.75e-5;"))
+    write("0/omega." + ph, field("volScalarField", "omega." + ph, "[0 0 -1 0 0 0 0]", "4.4", "type fixedValue; value uniform 4.4;",
+          io % (ph, "4.4", "4.4"), "type omegaWallFunction; value uniform 4.4;"))
+    write("0/nut." + ph, field("volScalarField", "nut." + ph, "[0 2 -1 0 0 0 0]", "1e-8", "type calculated; value uniform 1e-8;",
+          "type calculated; value uniform 1e-8;", "type nutkWallFunction; value uniform 1e-8;"))
+    write("0/alphat." + ph, field("volScalarField", "alphat." + ph, "[1 -1 -1 0 0 0 0]", "0", "type calculated; value uniform 0;",
+          "type calculated; value uniform 0;", "type compressible::alphatWallFunction; Prt 0.85; value uniform 0;"))
+write("constant/fvModels", "FoamFile { format ascii; class dictionary; object fvModels; }\n"
+      "stabAir { type phaseTurbulenceStabilisation; libs (\"libmultiphaseEulerFvModels.so\"); phase air; alphaInversion 0.1; }\n"
+      "stabWater { type phaseTurbulenceStabilisation; libs (\"libmultiphaseEulerFvModels.so\"); phase water; alphaInversion 0.1; }\n")
+edit("system/fvSchemes", lambda s: s.replace('    div((((alpha*rho)*nuEff)', '    "div\\(alphaRhoPhi,(k|omega)\\)" Gauss upwind;\n    div((((alpha*rho)*nuEff)')
+     .rstrip() + "\nwallDist { method meshWave; }\n")
+edit("system/fvSolution", lambda s: s.replace('    "e.*"', '    "(k|omega).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }\n    "e.*"'))
+PYEOF
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     c=$WORK/case
@@ -522,6 +572,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseMRF "$c"; mkdir -p "$REF/mrf"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrf)"; exit 1; }
     for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mrf/$f.gz"; done
+    c=$WORK/caseSST
+    rm -rf "${c:?}"; writeCaseSST "$c"; mkdir -p "$REF/sst"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (sst)"; exit 1; }
+    for f in $STORE_SST; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/sst/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -609,6 +663,33 @@ if compareM "$ctlM" > "$ctlM/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the rotation"; fail=1
 else
     echo "PASS must-fail control (omega +1%)"
+fi
+
+# sst.
+refS=$WORK/refSST
+rm -rf "${refS:?}"; mkdir -p "$refS"
+for f in $STORE_SST; do gunzip -c "$REF/sst/$f.gz" > "$refS/$f"; done
+cS=$WORK/caseSST
+rm -rf "${cS:?}"; writeCaseSST "$cS"
+(cd "$cS" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (sst)"; exit 1; }
+(cd "$cS" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (sst)"; tail -20 "$cS/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cS/log.vela"; then
+    echo "FAIL: sst ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cS/log.vela" | head -3; exit 1
+fi
+compareS() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refS" "$TOL" $COMPARE_SST
+}
+if compareS "$cS"; then echo "PASS sst"; else echo "FAIL sst"; fail=1; fi
+ctlS=$WORK/controlSST
+rm -rf "${ctlS:?}"; cp -r "$cS" "$ctlS"; rm -rf "${ctlS:?}/$END_TIME"
+sed -i 's/phase air; alphaInversion 0.1;/phase air; alphaInversion 0.11;/' "$ctlS/constant/fvModels"
+grep -q "alphaInversion 0.11" "$ctlS/constant/fvModels" || { echo "control edit failed (sst)"; exit 1; }
+(cd "$ctlS" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the sst control"; exit 1; }
+if compareS "$ctlS" > "$ctlS/compare.log" 2>&1; then
+    cat "$ctlS/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the turbulence stabilisation"; fail=1
+else
+    echo "PASS must-fail control (air alphaInversion 0.1 -> 0.11)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

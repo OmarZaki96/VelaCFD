@@ -566,6 +566,12 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "phaseTurbulenceStabilisation") {
+                    // OpenFOAM 13 multiphaseEuler: only its solver applies them.
+                    for (const char* k : {"type", "libs"})
+                        if (o.found(k)) o.lookupStream(k);
+                    r.phaseTurbulenceStabilisation.emplace_back(o.get<std::string>("phase"),
+                                                                o.get<double>("alphaInversion"));
                 } else if (type == "parcelCloud") {
                     for (const char* k : {"type", "libs", "executeControl", "writeControl"})
                         if (o.found(k)) o.lookupStream(k);

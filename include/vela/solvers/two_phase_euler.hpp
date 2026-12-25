@@ -129,6 +129,9 @@ public:
     struct Phase {
         std::string name;
         scalar residualAlpha = 0, alphaMax = 1;
+        // OpenFOAM 13 fvModels phaseTurbulenceStabilisation: alphaInversion
+        // (negative: none).
+        scalar of13AlphaInversion = -1;
         // reactingEulerFoam: pressureWorkAlphaLimit of the phase's thermo
         // (the pressure work fades out below it; 0: off).
         scalar pressureWorkAlphaLimit = 0;
@@ -517,6 +520,9 @@ public:
     // equations, cellPressureCorrector with the implicit drag and virtual
     // mass coupling), selected for Foundation cases whose models it covers.
     bool of13Supported(std::string& why) const;
+    bool of13TurbulenceSupported(const Phase& ph) const;
+    void of13ReadTurbulenceStabilisation();
+    void of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const;
     void stepOf13(bool finalIter, const io::Dictionary* pimple);
     void of13SolveAlphas();
     void of13ReferenceAlpha(const std::vector<int>& solve);

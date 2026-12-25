@@ -154,6 +154,7 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     // covered, else v1912 reactingMultiphaseEulerFoam's (approximated).
     if (io::foundationDialect() && reacting_) {
         std::string why;
+        of13ReadTurbulenceStabilisation();
         if (of13Supported(why)) {
             of13_ = true;
             of13ReadControls();
@@ -1512,7 +1513,11 @@ public:
     double deltaT0() const override { return s_.time_->deltaT0(); }
     long long timeIndex() const override { return s_.time_->timeIndex(); }
     // fvOptions(alpha, rho, k): the semi-implicit sources are plain.
-    void addSources(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->addSup(eqn); }
+    // OpenFOAM 13: also phaseTurbulenceStabilisation.
+    void addSources(fv::fvScalarMatrix& eqn) override {
+        s_.fvOptions_->addSup(eqn);
+        if (s_.of13_) s_.of13TurbulenceStabilisation(i_, eqn);
+    }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
     const fv::volScalarField* rho() const override { return ph().alphaRho.get(); }
@@ -1569,8 +1574,12 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         for (const Phase& ph : phases_) {
             const io::TurbulenceProperties& t = *ph.turbProps;
             if (t.simulationType == "laminar" || !t.turbulence) continue;
+            // OpenFOAM 13 multiphaseEuler also has the two-phase kOmegaSSTSato.
+            const bool of13Sato = io::foundationDialect() && t.simulationType == "RAS" &&
+                                  t.model == "kOmegaSSTSato" && nPhases() == 2;
             const bool ok = (t.simulationType == "RAS" && (t.model == "kEpsilon" || t.model == "kOmegaSST")) ||
-                            (t.simulationType == "LES" && (t.model == "Smagorinsky" || t.model == "kEqn"));
+                            (t.simulationType == "LES" && (t.model == "Smagorinsky" || t.model == "kEqn")) ||
+                            of13Sato;
             if (!ok)
                 io::refuse("reactingMultiphaseEulerFoamTurbulence",
                            ph.name + ": " + t.simulationType + " model " + t.model +
