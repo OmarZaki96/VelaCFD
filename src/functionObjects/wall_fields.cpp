@@ -149,6 +149,12 @@ MinMax patchStats(const std::vector<Vec3>& s, label b0, label n) {
 
 WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
+    // OpenFOAM 13's multiphaseEuler wallHeatFlux of one phase (phase <name>:
+    // the phase's thermophysical transport, field wallHeatFlux.<name>).
+    if (kind_ == Kind::wallHeatFlux && dict.found("phase"))
+        io::refuse("functionObjects", dict.path() + "/phase: wallHeatFlux of the phase " +
+                                          dict.get<std::string>("phase") +
+                                          " (the heat flux of one phase of a multiphase solver)");
     multiphase_ = kind_ == Kind::wallHeatFlux && !host.thermo() && host.context().registry().boundaryKappaEff() &&
                   host.findScalarField("T");
     if (host.compressible() && !host.thermo() && !multiphase_) {

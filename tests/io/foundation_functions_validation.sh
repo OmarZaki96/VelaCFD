@@ -12,9 +12,13 @@
 #   - a coded function object reads max(T).value(), the volume-weighted
 #     mean of T, and calls Time::writeAndEnd() once the mixing quality
 #     passes 0.8: the run ends there and writes only uniform/time.
+#   - volFieldValue of T: cellMinMag and cellMax (#includeFunc) and maxMag
+#     and min with writeLocation (the location and the cell of the extreme
+#     value, the first such cell), written every time step.
 # A 30x10 channel with a skewed uniform flow, tight solver tolerances; T at
-# every write time, the time directories written and the logged mixing
-# quality.
+# every write time, the time directories written, the logged mixing
+# quality and the volFieldValue tables (headers, locations and cells
+# exactly, values within TOL).
 # Must-fail control: D 0.01 -> 0.0101.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -69,6 +73,18 @@ EOF
     { header dictionary functions
       cat <<EOF
 #includeFunc scalarTransport(T, diffusivity=constant, D = $2)
+#includeFunc cellMinMag(T)
+#includeFunc cellMax(T)
+located
+{
+    type volFieldValue; libs ("libfieldFunctionObjects.so");
+    cellZone all; operation maxMag; fields (T); writeLocation yes; writeFields false;
+}
+lowest
+{
+    type volFieldValue; libs ("libfieldFunctionObjects.so");
+    cellZone all; operation min; fields (T); writeLocation yes; writeFields false;
+}
 
 mixingQualityCheck
 {
@@ -162,6 +178,8 @@ summary() {  # dir log
     grep '^mixingQuality' "$2"
 }
 
+VOLVALUES="cellMinMag(T) cellMax(T) located lowest"
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     setUp "$WORK/ref" 0.01
@@ -170,9 +188,38 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for t in $(cd "$WORK/ref" && ls -d [0-9]*); do
         [ -f "$WORK/ref/$t/T" ] && [ "$t" != 0 ] && gzip -9 -c "$WORK/ref/$t/T" > "$REF/T.$t.gz"
     done
+    for v in $VOLVALUES; do gzip -9 -c "$WORK/ref/postProcessing/$v/0/volFieldValue.dat" > "$REF/$v.dat.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
+
+# The volFieldValue tables: headers, locations and cells exactly, numbers
+# within TOL.
+compareTable() {  # vela-file reference.gz
+    python3 - "$1" "$2" "$TOL" <<'PY'
+import gzip, re, sys
+a = open(sys.argv[1]).read().splitlines()
+b = gzip.open(sys.argv[2], "rt").read().splitlines()
+tol = float(sys.argv[3])
+if len(a) != len(b):
+    sys.exit("%s: %d lines, OpenFOAM 13 %d" % (sys.argv[1], len(a), len(b)))
+d = 0.0
+for x, y in zip(a, b):
+    if x.startswith("#") or y.startswith("#"):
+        if x != y: sys.exit("header differs:\n%s\n%s" % (x, y))
+        continue
+    tx, ty = re.findall(r"[^\s()]+", x), re.findall(r"[^\s()]+", y)
+    if len(tx) != len(ty): sys.exit("row differs:\n%s\n%s" % (x, y))
+    for p, q in zip(tx, ty):
+        if re.fullmatch(r"-?\d+", q) and not re.fullmatch(r"-?\d+", p): sys.exit("row differs:\n%s\n%s" % (x, y))
+        if re.fullmatch(r"-?\d+", q):
+            if p != q: sys.exit("cell differs:\n%s\n%s" % (x, y))
+        else:
+            d = max(d, abs(float(p) - float(q)))
+print("%s: %d rows, largest difference %.3g" % (sys.argv[1].split("/postProcessing/")[1], len(a), d))
+sys.exit(0 if d < tol else 1)
+PY
+}
 
 runVela() {  # dir
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
@@ -188,6 +235,9 @@ check() {  # dir
         rm -rf "$WORK/reference/$t"; mkdir -p "$WORK/reference/$t"
         gunzip -c "$f" > "$WORK/reference/$t/T"
         python3 "$FIELDS" "$1/$t" "$WORK/reference/$t" "$TOL" T || ok=1
+    done
+    for v in $VOLVALUES; do
+        compareTable "$1/postProcessing/$v/0/volFieldValue.dat" "$REF/$v.dat.gz" || ok=1
     done
     summary "$1" "$1/log.vela" > "$1/summary.txt"
     python3 - "$1/summary.txt" "$REF/summary.txt" "$TOL" <<'PY' || ok=1

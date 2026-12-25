@@ -1048,9 +1048,13 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
     static const char* ops[] = {
         "none", "sum", "sumMag",      "average",         "volAverage",         "volIntegrate",        "min",
         "max",  "CoV", "weightedSum", "weightedAverage", "weightedVolAverage", "weightedVolIntegrate"};
-    if (std::find(std::begin(ops), std::end(ops), operation_) == std::end(ops)) {
+    // OpenFOAM 13/14 also have minMag and maxMag (the extreme magnitude).
+    const bool magOp = operation_ == "minMag" || operation_ == "maxMag";
+    if (std::find(std::begin(ops), std::end(ops), operation_) == std::end(ops) &&
+        !(magOp && io::foundationDialect())) {
         throw std::runtime_error(dict.path() + ": operation " + operation_ + " is not implemented");
     }
+    writeLocation_ = io::foundationDialect() && dict.getOrDefault<bool>("writeLocation", false);
     if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
     // OpenFOAM v2412's postOperation (none, mag, sqrt): only the default.
     if (const std::string post = dict.getOrDefault<std::string>("postOperation", "none"); post != "none") {
@@ -1058,7 +1062,10 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
     }
     // OpenFOAM v1912's initialise() ends its (otherwise empty) report with
     // two newlines.
-    if (log_) {
+    // OpenFOAM 13/14 log only when asked (or under postProcess) and report
+    // the selection when read.
+    if (io::foundationDialect()) log_ = dict.getOrDefault<bool>("log", host.postProcessing());
+    if (log_ && !io::foundationDialect()) {
         if (!weightField_.empty()) host.log() << "    weight field = " << weightField_;
         host.log() << "\n\n";
     }
@@ -1071,6 +1078,16 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
     double v = 0;
     for (label c : cells_) v += V[static_cast<std::size_t>(c)];
     volume_ = parallel::sum(static_cast<scalar>(v));
+    if (io::foundationDialect()) {
+        std::ostream& log = host.log();
+        log << "volFieldValue " << this->name() << " read:\n";
+        log << "    number of cells = " << nCells_ << "\n";
+        if (nCells_) log << "    volume = " << host.num(volume_) << "\n";
+        log << "    operation = " << operation_ << "\n";
+        if (!weightField_.empty()) log << "    weight field = " << weightField_ << "\n";
+        if (scaleFactor_ != 1.0) log << "    scale factor = " << host.num(scaleFactor_);
+        log << "\n";
+    }
 }
 
 void VolFieldValue::setCells() {
@@ -1156,7 +1173,15 @@ void VolFieldValue::write() {
         std::string column, field;
         int n;
         double v[3];
+        // OpenFOAM 13/14 min/max of a scalar and minMag/maxMag: the cell
+        // where the extreme is (the first such cell on its processor).
+        bool located = false;
+        Vec3 cc{};
+        long long cell = -1;
+        int proc = -1;
     };
+    const bool magOp = operation_ == "minMag" || operation_ == "maxMag";
+    const auto& C = host_.context().mesh().hostGeometry().cellCentres;
     std::vector<Out> outs;
     for (const auto& f : fields_) {
         std::vector<double> x;
@@ -1173,6 +1198,46 @@ void VolFieldValue::write() {
             continue;
         }
         Out o{operation_ + "(" + f + ")", f, n, {0, 0, 0}};
+        if (io::foundationDialect() && (magOp || (n == 1 && (operation_ == "min" || operation_ == "max")))) {
+            const bool mn = operation_ == "min" || operation_ == "minMag";
+            auto value = [&](label i) {
+                const std::size_t k = static_cast<std::size_t>(i) * static_cast<std::size_t>(n);
+                if (!magOp) return x[k];
+                double m2 = 0;
+                for (int c = 0; c < n; ++c) m2 += x[k + static_cast<std::size_t>(c)] * x[k + static_cast<std::size_t>(c)];
+                return std::sqrt(m2);
+            };
+            double r = mn ? 1e300 : -1e300;  // vGreat for an empty zone
+            label at = -1;
+            for (label i : cells_) {
+                const double v = value(i) * scaleFactor_;
+                if (at < 0 || (mn ? v < r : v > r)) {
+                    r = v;
+                    at = i;
+                }
+            }
+            o.n = 1;
+            o.located = true;
+            const int nProc = parallel::nRanks();
+            // The extreme over the processors; a tie keeps the later one.
+            std::vector<scalar> all = parallel::allGatherv(std::vector<scalar>{static_cast<scalar>(r)});
+            int best = 0;
+            for (int q = 1; q < static_cast<int>(all.size()); ++q)
+                if (!(mn ? all[static_cast<std::size_t>(best)] < all[static_cast<std::size_t>(q)]
+                         : all[static_cast<std::size_t>(best)] > all[static_cast<std::size_t>(q)]))
+                    best = q;
+            if (all.size() <= 1) best = 0;
+            Vec3 cc = at >= 0 ? C[static_cast<std::size_t>(at)] : Vec3{};
+            std::vector<scalar> loc = parallel::allGatherv(
+                std::vector<scalar>{cc.x, cc.y, cc.z, static_cast<scalar>(at)});
+            const std::size_t b = static_cast<std::size_t>(best) * 4;
+            o.v[0] = all[static_cast<std::size_t>(best)];
+            o.cc = Vec3{loc[b], loc[b + 1], loc[b + 2]};
+            o.cell = static_cast<long long>(loc[b + 3]);
+            o.proc = nProc > 1 ? best : -1;
+            outs.push_back(o);
+            continue;
+        }
         for (int c = 0; c < n; ++c) {
             auto at = [&](label i) { return x[static_cast<std::size_t>(i) * static_cast<std::size_t>(n) + c]; };
             if (operation_ == "min" || operation_ == "max") {
@@ -1240,7 +1305,14 @@ void VolFieldValue::write() {
         file.headerValue("Volume", file.fmt(volume_));
         if (!weightField_.empty()) file.headerValue("Weight field", weightField_);
         std::vector<std::string> cols;
-        for (const auto& o : outs) cols.push_back(o.column);
+        for (const auto& o : outs) {
+            cols.push_back(o.column);
+            if (writeLocation_ && o.located) {
+                cols.push_back("location");
+                cols.push_back("cell");
+                if (parallel::nRanks() > 1) cols.push_back("processor");
+            }
+        }
         file.columnsUnpadded(cols);
         headerWritten_ = true;
     }
@@ -1259,15 +1331,28 @@ void VolFieldValue::write() {
         } else {
             file << Vec3(static_cast<scalar>(o.v[0]), static_cast<scalar>(o.v[1]), static_cast<scalar>(o.v[2]));
         }
+        if (writeLocation_ && o.located) {
+            file << o.cc;
+            file.os() << "\t" << o.cell;
+            if (o.proc >= 0) file.os() << "\t" << o.proc;
+        }
         if (log_) {
-            // OpenFOAM v1912: "    <operation>(<region name>) of <field> = <value>".
+            // OpenFOAM v1912: "    <operation>(<region name>) of <field> = <value>";
+            // OpenFOAM 13/14 add " at location <cc> in cell <celli>" (and
+            // " on processor <proci>") where the result has a cell.
             std::ostream& log = host_.log();
             log << "    " << operation_ << "(" << region_.substr(region_.find(' ') + 1) << ") of " << o.field << " = ";
             if (o.n == 1) {
-                log << host_.num(o.v[0]) << "\n";
+                log << host_.num(o.v[0]);
             } else {
-                log << "(" << host_.num(o.v[0]) << " " << host_.num(o.v[1]) << " " << host_.num(o.v[2]) << ")\n";
+                log << "(" << host_.num(o.v[0]) << " " << host_.num(o.v[1]) << " " << host_.num(o.v[2]) << ")";
             }
+            if (o.located && o.cell >= 0) {
+                log << " at location (" << host_.num(o.cc.x) << " " << host_.num(o.cc.y) << " " << host_.num(o.cc.z)
+                    << ") in cell " << o.cell;
+            }
+            if (o.located && o.proc >= 0) log << " on processor " << o.proc;
+            log << "\n";
         }
     }
     file.endRow();

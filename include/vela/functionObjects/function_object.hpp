@@ -300,6 +300,10 @@ public:
         // The region's case (its zones, constant/<region>); the primary's
         // when null.
         const io::Case* cs = nullptr;
+        // The region's own solves of this time step (a solid region's
+        // energy); the primary's when unset.
+        std::function<const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>*()>
+            performance;
     };
     RegionHost(Host& primary, Region r) : p_(primary), r_(std::move(r)) {}
     // Function object types that only read the region's fields and write
@@ -343,6 +347,8 @@ public:
     void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { p_.logSolve(perf); }
     const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
         const override {
+        if (r_.performance)
+            if (const auto* m = r_.performance()) return *m;
         return p_.solverPerformance();
     }
     std::string postProcessingDir() const override { return p_.postProcessingDir(); }

@@ -345,6 +345,7 @@ private:
     bool writeResidualFields_ = false;
     bool residualsInitialised_ = false;
     std::vector<std::string> residualFields_;  // registered "initialResidual:<field>" names
+    std::vector<std::string> userFields_;  // as listed
     std::vector<std::string> fields_;
     bool headerWritten_ = false;
     std::vector<std::string> columnFields_;  // fields in the header
@@ -922,6 +923,7 @@ private:
     double scaleFactor_ = 1, volume_ = 0;
     long long nCells_ = 0;
     bool headerWritten_ = false;
+    bool writeLocation_ = false;
 };
 
 // writeObjects: writes the listed fields at write times (those the solver
@@ -2674,6 +2676,7 @@ public:
     ~SpecieFlux13() override;
     std::string type() const override { return type_; }
     void execute() override;
+    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
 
 private:
@@ -2759,6 +2762,7 @@ class CutLayerAverage13 : public FunctionObject {
 public:
     CutLayerAverage13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "cutLayerAverage"; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 

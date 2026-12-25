@@ -9,6 +9,7 @@
 #include <ostream>
 
 #include "types.hpp"
+#include "vela/utilities/foam_hash.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -17,6 +18,7 @@ namespace vela::functionObjects {
 SolverInfo::SolverInfo(Host& host, std::string name, const io::Dictionary& dict, bool residualsOnly)
     : FunctionObject(host, std::move(name), dict), residualsOnly_(residualsOnly) {
     fields_ = dict.get<std::vector<std::string>>("fields");
+    userFields_ = fields_;
     writeResidualFields_ = dict.getOrDefault<bool>("writeResidualFields", false);
     // The Foundation's residuals keeps the list as given. OpenFOAM v1912
     // keeps the selection in a hash set; VelaCFD writes the fields in sorted
@@ -142,18 +144,27 @@ void SolverInfo::write() {
         // pattern selects every solved field it matches, in sorted order
         // (OpenFOAM's solverFieldSelection against the solver performance
         // dictionary).
+        // v1912 iterates the selection as a hash set (128 buckets, filled in
+        // the listed order, each entry's matches in sorted order); v2412
+        // sorts it.
         std::vector<std::string> selected;
-        for (const auto& name : fields_) {
+        for (const auto& name : userFields_) {
             if (!isPattern(name)) {
-                selected.push_back(name);
+                if (perf.count(name)) selected.push_back(name);
                 continue;
             }
             const std::regex re(name);
             for (const auto& kv : perf)
                 if (std::regex_match(kv.first, re)) selected.push_back(kv.first);
         }
-        std::sort(selected.begin(), selected.end());
-        selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
+        if (io::v2412Dialect()) {
+            std::sort(selected.begin(), selected.end());
+            selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
+        } else {
+            utilities::FoamHashOrder order(128);
+            for (const auto& n : selected) order.insert(n);
+            selected = order.keys();
+        }
         std::vector<std::string> cols;
         for (const auto& name : selected) {
             auto it = perf.find(name);

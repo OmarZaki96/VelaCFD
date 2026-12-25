@@ -109,6 +109,8 @@ public:
                                                                 const std::string& where);
     void updateHumidityWall(Region& r, Coupling& c);
     void solveSolid(Region& r, bool finalIter);
+    void recordSolidPerformance(Region& r, linalg::SolverPerformance perf);
+    IncompressibleSolver* functionObjectSolver(Region& r);
     void correctSolidThermo(Region& r);  // thermo.correct() and the Min/max T line
     fv::volSymmTensorField anisotropicAlpha(Region& r);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);

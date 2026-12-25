@@ -244,6 +244,9 @@ struct ChtMultiRegionSolver::Region {
     // Solid regions: the initial residual of each field's first solution in
     // the current time step (OpenFOAM's solverPerformanceDict first()).
     std::map<std::string, scalar> firstResiduals;
+    // This time step's solves of a solid region, by field (OpenFOAM 13's
+    // solid energy is e), for its residuals function objects.
+    std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> performance;
     bool finalIter = false;  // final outer corrector of a transient step (the *Final solvers)
     bool steadyDdt = false;  // solid with ddt steadyState in a transient run: no ddt term
     // solidFoam: energy solutions per outer corrector (PIMPLE nCorrectors;
@@ -2443,6 +2446,9 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         // after an OpenFOAM 13 mesh swap: the mapped values stay until the
         // conditions are next updated.
         if (rp->euler || carried) continue;
+        // OpenFOAM 13 likewise: the coupled walls keep the file's values
+        // until their first update (start-time function objects see them).
+        if (io::foundationDialect()) continue;
         updateCoupledTemperature(*rp, false);
         rp->temperature().correctBoundaryConditions();
     }
@@ -2462,8 +2468,11 @@ void ChtMultiRegionSolver::createFunctionObjects() {
     const io::Dictionary* fos = case_->control().dict.findDict("functions");
     if (!fos) return;
     Region* firstFluid = nullptr;
+    // (A compressibleVoF region hosts them too when there is no fluid.)
     for (auto& r : regions_)
         if (r->fluid && !firstFluid) firstFluid = r.get();
+    for (auto& r : regions_)
+        if (r->vof && !firstFluid) firstFluid = r.get();
     std::map<std::string, io::Dictionary> regionFunctions;
     const auto addTo = [&](const std::string& region, const std::string& name, std::unique_ptr<io::Dictionary> d) {
         auto [it, inserted] = regionFunctions.try_emplace(region, "controlDict");
@@ -2488,7 +2497,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
         if (!rp)
             io::refuse("functionObjectRegion",
                        "functions/" + e->keyword() + ": region " + region + " is not a region of this case");
-        if (rp->fluid) {
+        if (rp->fluid || rp->vof) {
             auto copy = std::make_unique<io::Dictionary>(d);
             copy->remove("region");
             addTo(region, e->keyword(), std::move(copy));
@@ -2504,8 +2513,8 @@ void ChtMultiRegionSolver::createFunctionObjects() {
         regionEntries.insert(e->keyword());
     }
     for (auto& r : regions_) {
-        if (!r->fluid) continue;
-        r->fluid->regionHostHook = [this](functionObjects::Host& primary,
+        if (!r->fluid && !r->vof) continue;
+        functionObjectSolver(*r)->regionHostHook = [this](functionObjects::Host& primary,
                                           const std::string& region) -> functionObjects::Host* {
             for (auto& o : regions_) {
                 if (o->name != region || !o->solid || !o->cs) continue;
@@ -2520,10 +2529,13 @@ void ChtMultiRegionSolver::createFunctionObjects() {
                     Region* sr = o.get();
                     rr.scalar = [sr](const std::string& n) -> const fv::volScalarField* {
                         if (sr->thermo && n == sr->thermo->T().name()) return &sr->thermo->T();
+                        // OpenFOAM 13 solids' energy e (VelaCFD's h).
+                        if (sr->thermo && io::foundationDialect() && n == "e") return &sr->thermo->he();
                         if (sr->p && n == sr->p->name()) return sr->p;
                         if (sr->rho && n == sr->rho->name()) return sr->rho.get();
                         return nullptr;
                     };
+                    rr.performance = [sr]() { return &sr->performance; };
                     h = std::make_unique<functionObjects::RegionHost>(primary, std::move(rr));
                 }
                 return h.get();
@@ -2533,7 +2545,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
     }
     for (auto& [region, dict] : regionFunctions) {
         for (auto& r : regions_)
-            if (r->name == region) r->fluid->startFunctionObjects(dict);
+            if (r->name == region) functionObjectSolver(*r)->startFunctionObjects(dict);
     }
     for (const io::Entry* e : fos->entries()) {
         if (!e->isDict()) continue;
@@ -3922,6 +3934,21 @@ void ChtMultiRegionSolver::moveSolidMesh(Region& r, bool finalIter) {
     parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { mp[f] = v.active(f) != 0 ? sv[f] * rDt : scalar(0); });
 }
 
+// The solver that runs a region's function objects: its fluid solver
+// (buoyant or OpenFOAM 13 compressibleVoF), none for solids and films.
+IncompressibleSolver* ChtMultiRegionSolver::functionObjectSolver(Region& r) {
+    if (r.fluid) return r.fluid;
+    if (r.vof) return r.vof.get();
+    return nullptr;
+}
+
+// A solid solve for the region's residuals function objects (OpenFOAM 13
+// names the solid energy e).
+void ChtMultiRegionSolver::recordSolidPerformance(Region& r, linalg::SolverPerformance perf) {
+    if (io::foundationDialect() && perf.fieldName == "h") perf.fieldName = "e";
+    r.performance[perf.fieldName].push_back({perf});
+}
+
 void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     thermo::FluidThermo& th = *r.thermo;
     fv::volScalarField& h = th.he();
@@ -4030,6 +4057,7 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
         for (const auto& perf : E.solve(r.linearSolver(solverName))) {
             log_ << perf.str(std::max(1, case_->control().writePrecision)) << "\n";
             r.firstResiduals.emplace(h.name(), perf.initialResidual);
+            recordSolidPerformance(r, perf);
         }
         r.options->correct(h);
         if (solidFoam_) correctSolidThermo(r);
@@ -4377,7 +4405,10 @@ int ChtMultiRegionSolver::run() {
         }
         for (auto& rp : regions_)
             if (rp->euler) rp->euler->beginStep();
-        for (auto& rp : regions_) rp->firstResiduals.clear();
+        for (auto& rp : regions_) {
+            rp->firstResiduals.clear();
+            rp->performance.clear();
+        }
         for (label outer = 0; outer < nOuter; ++outer) {
             const bool finalIter = outer == nOuter - 1;
             for (auto& rp : regions_) {
@@ -4572,6 +4603,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
             if (r->vof) r->vof->beginStepStage();
             if (r->simple) r->simple->clearSolverRecords();
             r->firstResiduals.clear();
+            r->performance.clear();
         }
         for (label outer = 0; outer < nOuter; ++outer) {
             const bool finalIter = outer == nOuter - 1;
@@ -4635,14 +4667,14 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuSeconds() - cpu0_, 0);
         log_ << buf;
         for (Region* r : order)
-            if (r->fluid) r->fluid->executeFunctionObjects();
+            if (IncompressibleSolver* s = functionObjectSolver(*r)) s->executeFunctionObjects();
         if (converged) {
             log_ << "\nPIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
             break;
         }
     }
     for (Region* r : order)
-        if (r->fluid) r->fluid->endFunctionObjects();
+        if (IncompressibleSolver* s = functionObjectSolver(*r)) s->endFunctionObjects();
     log_ << "End\n\n" << std::flush;
     // Notices recorded during the run (a linear-solver fallback, say).
     io::notices().print(std::cerr, io::notices().showAll());
@@ -5434,7 +5466,12 @@ void ChtMultiRegionSolver::solveCoupledEnergy(bool finalIter) {
             mem::copyBackendToBackend(he.internal().data(), x.data() + cellOff[i],
                                       sizeof(scalar) * static_cast<std::size_t>(nc));
         he.correctBoundaryConditions();
-        if (blocks[i].region->solid) blocks[i].region->firstResiduals.emplace(he.name(), perf.initialResidual);
+        if (blocks[i].region->solid) {
+            blocks[i].region->firstResiduals.emplace(he.name(), perf.initialResidual);
+            linalg::SolverPerformance p = perf;
+            p.fieldName = he.name();
+            recordSolidPerformance(*blocks[i].region, p);
+        }
     }
     // correctThermos.H: the fluids, then the solids.
     for (std::size_t i = 0; i < nB; ++i)
