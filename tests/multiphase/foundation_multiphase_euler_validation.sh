@@ -1118,6 +1118,31 @@ writeCasePBPrince() {  # dir: pbLehr with PrinceBlanch coalescence (all three me
     grep -q "PrinceBlanch" "$c/constant/phaseProperties" || { echo "case edit failed (pbPrince)"; exit 1; }
 }
 
+writeCasePBMass() {  # dir: pbLehr with a massSource of air (size groups from `sources`, one from fDefault)
+    local c=$1
+    writeCasePBLehr "$c"
+    python3 - "$c" <<'PYEOF'
+import os, sys
+c = sys.argv[1]
+def addsrc(f, body):
+    p = c + "/0/" + f
+    s = open(p).read().rstrip()
+    open(p, "w").write(s + "\nsources { massSource { " + body + " } }\n")
+addsrc("U.air", "type uniformFixedValue; uniformValue (0 0.1 0);")
+addsrc("T.air", "type uniformFixedValue; uniformValue 300;")
+addsrc("k.air", "type internal;")
+addsrc("epsilon.air", "type internal;")
+for i in (0, 1, 2, 3, 5):
+    addsrc("f%d.air" % i, "type uniformFixedValue; uniformValue %s;" % ("1" if i == 2 else "0"))
+s = open(c + "/0/f4.air").read().replace("object f4.air", "object fDefault.air")
+open(c + "/0/fDefault.air", "w").write(s)
+os.remove(c + "/0/f4.air")
+addsrc("fDefault.air", "type uniformFixedValue; uniformValue 0;")
+p = c + "/constant/fvModels"
+open(p, "a").write("massSource { type massSource; phase air; cellZone all; massFlowRate 1e-4; }\n")
+PYEOF
+}
+
 writeCaseFace() {  # dir
     local c=$1
     writeCaseKT "$c"
@@ -1195,6 +1220,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCasePBPrince "$c"; mkdir -p "$REF/pbPrince"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pbPrince)"; exit 1; }
     for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pbPrince/$f.gz"; done
+    c=$WORK/casePBM
+    rm -rf "${c:?}"; writeCasePBMass "$c"; mkdir -p "$REF/pbMass"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pbMass)"; exit 1; }
+    for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pbMass/$f.gz"; done
     c=$WORK/caseIATE
     rm -rf "${c:?}"; writeCaseIATE "$c"; mkdir -p "$REF/iate"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (iate)"; exit 1; }
@@ -1683,6 +1712,30 @@ if comparePBP "$ctlPBP" > "$ctlPBP/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the PrinceBlanch coalescence"; fail=1
 else
     echo "PASS must-fail control (pbPrince C1 0.055)"
+fi
+
+# pbMass: a massSource of the velocity-group phase.
+refPBM=$WORK/refPBM
+rm -rf "${refPBM:?}"; mkdir -p "$refPBM"
+for f in $STORE_PB; do gunzip -c "$REF/pbMass/$f.gz" > "$refPBM/$f"; done
+cPBM=$WORK/casePBM
+rm -rf "${cPBM:?}"; writeCasePBMass "$cPBM"
+(cd "$cPBM" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (pbMass)"; exit 1; }
+(cd "$cPBM" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (pbMass)"; tail -20 "$cPBM/log.vela"; exit 1; }
+comparePBM() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refPBM" "$TOL" $STORE_PB
+}
+if comparePBM "$cPBM"; then echo "PASS pbMass"; else echo "FAIL pbMass"; fail=1; fi
+ctlPBM=$WORK/controlPBM
+rm -rf "${ctlPBM:?}"; cp -r "$cPBM" "$ctlPBM"; rm -rf "${ctlPBM:?}/$END_TIME"
+sed -i 's/uniformValue 1; } }/uniformValue 0.9; } }/' "$ctlPBM/0/f2.air"
+grep -q "uniformValue 0.9;" "$ctlPBM/0/f2.air" || { echo "control edit failed (pbMass)"; exit 1; }
+(cd "$ctlPBM" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the pbMass control"; exit 1; }
+if comparePBM "$ctlPBM" > "$ctlPBM/compare.log" 2>&1; then
+    cat "$ctlPBM/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the size groups' source values"; fail=1
+else
+    echo "PASS must-fail control (pbMass f2 source value 0.9)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

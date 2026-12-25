@@ -588,11 +588,24 @@ void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
     const label nc = ctx.nCells();
     const std::size_t n = pb.x.size();
     Phase& ph = phases_[static_cast<std::size_t>(pb.phase)];
+    // fvModels on the phase: mass sources only (their size-group values
+    // from the fields' `sources`); the continuity part S/V enters the
+    // dilatation error.
+    Array<scalar> massS;
+    bool hasMass = false;
     if (fvOptions_ && !fvOptions_->options().empty())
-        for (const auto& o : fvOptions_->options())
-            if (o->isActive() && (o->applyToField(ph.alpha->name()) >= 0 || o->applyToField("thermo:rho." + ph.name) >= 0))
-                io::refuse("populationBalance", "fvModels on the velocity group phase " + ph.name +
+        for (const auto& o : fvOptions_->options()) {
+            if (!o->isActive()) continue;
+            const bool onPhase =
+                o->applyToField(ph.alpha->name()) >= 0 || o->applyToField("thermo:rho." + ph.name) >= 0;
+            if (!onPhase) continue;
+            if (o->type() != "foundationMassSource")
+                io::refuse("populationBalance", "fvModels " + o->type() + " on the velocity group phase " + ph.name +
                                                     " (OpenFOAM 13's population balance model sources)");
+            if (!hasMass) zeroedArrayS(massS, nc);
+            hasMass = true;
+            o->addMassSource(massS.data());
+        }
     if (!ph.hasAlpha0) {
         ph.alpha0 = ph.alpha->internal().clone();
         ph.alpha0B = ph.alpha->boundary().clone();
@@ -620,6 +633,11 @@ void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
                 e[c] = ((-(A + d1[c])) / r[c] + C) + d2[c];
                 dd[c] = C + d2[c];
             });
+        if (hasMass) {
+            const scalar* ms = massS.data();
+            const scalar* V = v.m.V;
+            parallel_for(nc, VELA_LAMBDA(label c) { dd[c] = dd[c] - (ms[c] / V[c]) / r[c]; });
+        }
     }
     const scalar* er = pb.expansion.data();
     const std::vector<scalar>& x = pb.x;
@@ -736,6 +754,20 @@ void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
             M.addSuSp(suspA);
             M.addSource(su, 1);
             M.addSp(rhsSp);
+            if (hasMass) {
+                // fvModels.source(alpha, rho, f)/rho.
+                fv::fvScalarMatrix Mo(f);
+                fvOptions_->addSup(Mo);
+                scalar* md = M.ldu().diag().data();
+                scalar* ms = M.source().data();
+                const scalar* od = Mo.ldu().diag().data();
+                const scalar* os = Mo.source().data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        md[c] += od[c] / r[c];
+                        ms[c] += os[c] / r[c];
+                    });
+            }
             const double relax = fv::relaxFactor(case_.fvSolution(), "equations", fn, finalIter);
             if (relax > 0) M.relax(static_cast<scalar>(relax));
             const auto res = M.solve(linearSolver(finalIter ? fn + "Final" : fn));
