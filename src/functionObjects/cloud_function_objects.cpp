@@ -840,7 +840,7 @@ std::vector<io::FieldData> IcoUncoupledKinematicCloud::writeData() const {
 
 namespace {
 std::map<std::pair<const Host*, std::string>, KinematicParticleCloud*>& particleClouds() {
-    static std::map<std::pair<const Host*, std::string>, KinematicParticleCloud*> m;
+    static thread_local std::map<std::pair<const Host*, std::string>, KinematicParticleCloud*> m;
     return m;
 }
 }  // namespace

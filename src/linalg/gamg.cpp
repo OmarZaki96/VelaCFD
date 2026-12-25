@@ -2626,7 +2626,7 @@ struct SharedHierarchy {
     std::weak_ptr<GAMGHierarchy> h;
 };
 std::vector<SharedHierarchy>& sharedHierarchies() {
-    static std::vector<SharedHierarchy> v;
+    static thread_local std::vector<SharedHierarchy> v;
     return v;
 }
 // VELA_GAMG_SHARE=0: one hierarchy per solver, as before.

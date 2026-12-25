@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 #include "ncc/stitcher.hpp"
+#include "vela/core/case_local.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 
@@ -1406,10 +1407,8 @@ std::vector<std::pair<label, scalar>> acmiFaceScales(const PolyMesh& mesh, const
 }
 
 namespace {
-bool& acmiScaleFlag() {
-    static bool on = false;
-    return on;
-}
+CaseLocal<bool> acmiScaleValue(false);  // per case (vela ensemble)
+bool& acmiScaleFlag() { return acmiScaleValue.get(); }
 }  // namespace
 
 void allowAcmiScale(bool on) { acmiScaleFlag() = on; }
