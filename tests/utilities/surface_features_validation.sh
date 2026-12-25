@@ -38,11 +38,13 @@ CASES=$(cd "$WORK/cases" && for c in *; do grep -q surfaces "$c/system/surfaceFe
 
 outputs() {  # case dir -> output files, relative
     (cd "$1" && find constant/extendedFeatureEdgeMesh constant/geometry -type f \
-        \( -name '*.extendedFeatureEdgeMesh' -o -name '*.eMesh' -o -name '*_edgeMesh.obj' \) | sort)
+        \( -name '*.extendedFeatureEdgeMesh' -o -name '*.eMesh' -o -name '*.obj' -o -name '*PointCloseness' \
+        -o -name '*.vtk' \) ! -path 'constant/geometry/*.obj' | sort)
 }
 body() {  # file -> data after the header (OBJ: without the date line)
     case $1 in
-        *.obj) grep -av '^# Wavefront OBJ file written' "$1" ;;
+        *.obj) grep -av '^# Wavefront OBJ file written' "$1" || true ;;
+        *.vtk) cat "$1" ;;
         *) sed '1,/^}/d' "$1" ;;
     esac
 }
