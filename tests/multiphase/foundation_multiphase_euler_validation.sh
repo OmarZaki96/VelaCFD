@@ -48,6 +48,13 @@
 # with uniformInletOutlet sources of U.air and T.air (the energy source is
 # the he of T's source value). Must-fail control: massFlowRate 1% higher.
 #
+# Sixth case (forces): the sst case with interfacial forces on air
+# dispersed in water: a wallDamped Tomiyama lift (constant aspect ratio,
+# cosine damping with zeroInNearWallCells), Antal wall lubrication and
+# Burns turbulent dispersion (momentumTransferSystem::Fs into the pressure
+# corrector's explicit force fluxes). Must-fail control: Burns sigma 1%
+# higher.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
 #
@@ -566,6 +573,23 @@ edit("system/fvSolution", lambda s: s.replace('    "e.*"', '    "(k|omega).*" { 
 PYEOF
 }
 
+writeCaseForces() {  # dir
+    local c=$1
+    writeCaseSST "$c"
+    python3 - "$c/constant/momentumTransfer" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s2 = (s.replace("lift {}", "lift { air_dispersedIn_water { type wallDamped;"
+                " lift { type Tomiyama; aspectRatio { type constant; E0 1; } }"
+                " wallDamping { type cosine; Cd 1.0; zeroInNearWallCells yes; } } }")
+       .replace("wallLubrication {}", "wallLubrication { air_dispersedIn_water { type Antal; Cw1 -0.01; Cw2 0.05; } }")
+       .replace("turbulentDispersion {}", "turbulentDispersion { air_dispersedIn_water { type Burns; sigma 0.7; } }"))
+assert s2.count("air_dispersedIn_water {") >= 3 + s.count("air_dispersedIn_water {"), p
+open(p, "w").write(s2)
+PYEOF
+}
+
 writeCaseMass() {  # dir
     local c=$1
     writeCase "$c"
@@ -601,6 +625,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseSST "$c"; mkdir -p "$REF/sst"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (sst)"; exit 1; }
     for f in $STORE_SST; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/sst/$f.gz"; done
+    c=$WORK/caseForces
+    rm -rf "${c:?}"; writeCaseForces "$c"; mkdir -p "$REF/forces"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (forces)"; exit 1; }
+    for f in $STORE_SST; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/forces/$f.gz"; done
     c=$WORK/caseMass
     rm -rf "${c:?}"; writeCaseMass "$c"; mkdir -p "$REF/mass"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mass)"; exit 1; }
@@ -719,6 +747,33 @@ if compareS "$ctlS" > "$ctlS/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the turbulence stabilisation"; fail=1
 else
     echo "PASS must-fail control (air alphaInversion 0.1 -> 0.11)"
+fi
+
+# forces.
+refF=$WORK/refForces
+rm -rf "${refF:?}"; mkdir -p "$refF"
+for f in $STORE_SST; do gunzip -c "$REF/forces/$f.gz" > "$refF/$f"; done
+cF=$WORK/caseForces
+rm -rf "${cF:?}"; writeCaseForces "$cF"
+(cd "$cF" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (forces)"; exit 1; }
+(cd "$cF" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (forces)"; tail -20 "$cF/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cF/log.vela"; then
+    echo "FAIL: forces ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cF/log.vela" | head -3; exit 1
+fi
+compareF() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refF" "$TOL" $COMPARE_SST
+}
+if compareF "$cF"; then echo "PASS forces"; else echo "FAIL forces"; fail=1; fi
+ctlF=$WORK/controlForces
+rm -rf "${ctlF:?}"; cp -r "$cF" "$ctlF"; rm -rf "${ctlF:?}/$END_TIME"
+sed -i 's/type Burns; sigma 0.7;/type Burns; sigma 0.707;/' "$ctlF/constant/momentumTransfer"
+grep -q "sigma 0.707" "$ctlF/constant/momentumTransfer" || { echo "control edit failed (forces)"; exit 1; }
+(cd "$ctlF" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the forces control"; exit 1; }
+if compareF "$ctlF" > "$ctlF/compare.log" 2>&1; then
+    cat "$ctlF/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the turbulent dispersion"; fail=1
+else
+    echo "PASS must-fail control (Burns sigma +1%)"
 fi
 
 # mass.

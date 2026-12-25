@@ -279,6 +279,10 @@ public:
         int type = 0;
         scalar c1 = 0, c2 = 0, c3 = 0, c4 = 0;
         int inner = 0, damping = 0;
+        // OpenFOAM 13 wall damping: zeroWallDist (the damping's distance
+        // starts there) and zeroInNearWallCells.
+        scalar zeroWallDist = 0;
+        bool zeroNearWall = false;
     };
     void phaseDiameter(int i, fv::volScalarField& d) const;
     void phaseNu(int i, fv::volScalarField& nu) const;
@@ -522,6 +526,14 @@ public:
     bool of13Supported(std::string& why) const;
     bool of13TurbulenceSupported(const Phase& ph) const;
     void of13ReadTurbulenceStabilisation();
+    // OpenFOAM 13 momentumTransferSystem::Fs: adds the flux of the blended
+    // lift and wall-lubrication forces and the turbulent dispersion
+    // (Df snGrad(alpha_k/max(alpha_a + alpha_b, residualAlpha_k)) magSf) of
+    // every pair to the phases' explicit force fluxes Fg (faces).
+    void of13ForceFluxes(std::vector<Array<scalar>>& Fg);
+    // The blended turbulent dispersion D of a pair (OpenFOAM 13 models;
+    // zero on the boundary faces where either phase's flux is fixed).
+    void of13TurbulentDispersion(const MPair& pr, fv::volScalarField& D);
     void of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const;
     void stepOf13(bool finalIter, const io::Dictionary* pimple);
     void of13SolveAlphas();

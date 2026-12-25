@@ -1068,7 +1068,13 @@ void TwoPhaseEulerSolver::readLiftModel(const std::string& src, const io::Dictio
     if (m.damping < 0)
         io::refuse("wallDampingModel",
                    src + ": wall damping model " + dt + " is not implemented (none, linear, cosine, sine)");
-    if (m.damping > 0) m.c4 = entryValue(*damp, "Cd");
+    if (m.damping > 0) {
+        m.c4 = entryValue(*damp, "Cd");
+        if (io::foundationDialect()) {
+            m.zeroWallDist = static_cast<scalar>(damp->getOrDefault<double>("zeroWallDist", 0));
+            m.zeroNearWall = damp->getOrDefault<bool>("zeroInNearWallCells", false);
+        }
+    }
 }
 
 void TwoPhaseEulerSolver::initFields() {
