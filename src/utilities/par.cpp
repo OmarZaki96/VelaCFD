@@ -1982,6 +1982,24 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
     return true;
 }
 
+// OpenFOAM 13 -copyZero: the start time directory, every region's fields
+// in it too, copied undecomposed to each existing processor directory.
+void copyStartTimeToProcessors(const std::string& caseDir) {
+    const io::ControlDict control = io::readControlDict(caseDir);
+    const std::string t = io::startTimeDir(caseDir, control).name;
+    const fs::path root(caseDir), tdir = root / t;
+    std::error_code ec;
+    if (!fs::is_directory(tdir, ec)) return;
+    for (int p = 0;; ++p) {
+        const fs::path proc = root / ("processor" + std::to_string(p));
+        if (!fs::is_directory(proc, ec)) break;
+        std::cout << "Processor " << p << ": copying \"" << fs::absolute(tdir).lexically_normal().string()
+                  << "\"\n to \"" << fs::absolute(proc).lexically_normal().string() << "\"\n";
+        fs::remove_all(proc / t, ec);
+        copyDir(tdir, proc / t);
+    }
+}
+
 int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
     if (!io::foundationDialect()) {
         if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
@@ -1994,19 +2012,7 @@ int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
     std::vector<std::string> args;
     for (const std::string& x : argv) args.push_back(x == "-copyZero" ? "-noFields" : x);
     if (const int rc = runRegionPasses(args, a, true); rc != 0) return rc;
-    const io::ControlDict control = io::readControlDict(a.caseDir);
-    const std::string t = io::startTimeDir(a.caseDir, control).name;
-    const fs::path root(a.caseDir), tdir = root / t;
-    std::error_code ec;
-    if (!fs::is_directory(tdir, ec)) return 0;
-    for (int p = 0;; ++p) {
-        const fs::path proc = root / ("processor" + std::to_string(p));
-        if (!fs::is_directory(proc, ec)) break;
-        std::cout << "Processor " << p << ": copying \"" << fs::absolute(tdir).lexically_normal().string()
-                  << "\"\n to \"" << fs::absolute(proc).lexically_normal().string() << "\"\n";
-        fs::remove_all(proc / t, ec);
-        copyDir(tdir, proc / t);
-    }
+    copyStartTimeToProcessors(a.caseDir);
     std::cout << "\nEnd\n\n";
     return 0;
 }
@@ -2226,6 +2232,17 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
     try {
         if (!parseArgs(argv, a, "decomposePar", true)) return 0;
         if (a.allRegions && !hooks) return decomposeAllRegions(argv, a);
+        if (a.fieldsOnly && a.copyZero && !hooks && a.region.empty() && io::foundationDialect()) {
+            // OpenFOAM 13 -fields -copyZero: no field is decomposed; the
+            // start time is copied to the processors' existing meshes.
+            std::error_code ec;
+            if (!fs::is_directory(fs::path(a.caseDir) / "processor0", ec))
+                throw std::runtime_error("Specified -fields, but the case is not decomposed");
+            std::cout << "Create time\n\n";
+            copyStartTimeToProcessors(a.caseDir);
+            std::cout << "\nEnd\n\n";
+            return 0;
+        }
         const fs::path root(a.caseDir);
         // A region's files: constant/<region>/polyMesh, <time>/<region>.
         const fs::path rdir = a.region.empty() ? fs::path() : fs::path(a.region);
