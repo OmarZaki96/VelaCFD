@@ -19,6 +19,7 @@
 //    empty.
 #include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/set_waves.hpp"
+#include "vela/utilities/per_processor.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1901,7 +1902,7 @@ std::vector<std::string> changedMoveUpdateZones(const PolyMesh& mesh, const io::
 
 int runCreateZones(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region;
-    bool clear = false;
+    bool clear = false, parallelRun = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -1918,7 +1919,9 @@ int runCreateZones(const std::vector<std::string>& argv) {
                              "Generate cell, face and point zones from system/createZonesDict, as OpenFOAM 13's\n"
                              "createZones does.\n";
                 return 0;
-            } else if (s == "-mesh" || s == "-fvMesh" || s == "-zonesGenerator" || s == "-parallel") {
+            } else if (s == "-parallel") {
+                parallelRun = true;
+            } else if (s == "-mesh" || s == "-fvMesh" || s == "-zonesGenerator") {
                 io::refuse(kTool, s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela createZones -help)");
@@ -1939,6 +1942,35 @@ int runCreateZones(const std::vector<std::string>& argv) {
                 dictPath = (shown.is_absolute() ? shown : fs::path(caseDir) / shown).string();
             else
                 dictPath = (fs::path(caseDir) / "system" / region / shown).string();
+        }
+        // -parallel: each processor's zones from its own cells, faces and
+        // points, as OpenFOAM's createZones -parallel makes them. That is
+        // the decomposition of the serial zones for the generators that
+        // look at one element at a time; those that walk or count across
+        // the mesh (orient, flip, plane regions, face from cells,
+        // containsPoints, surface orientation, ...) are refused.
+        if (parallelRun) {
+            static const std::set<std::string> local = {
+                "box",       "sphere", "cylinder",     "annulus",       "hemisphere",     "truncatedCone",
+                "patch",     "patchCells", "nearPatchCells", "normal",  "point",          "cell",
+                "union",     "intersection", "difference", "invert",    "remove",         "clear",
+                "write",     "set",    "insideSurface", "points",       "cellZone",       "faceZone", "pointZone",
+                "triSurface", "triSurfaceMesh"};
+            std::function<void(const io::Dictionary&)> scan = [&](const io::Dictionary& d) {
+                for (const io::Entry* e : d.entries()) {
+                    if (!e->isDict()) continue;
+                    const io::Dictionary& g = e->dict();
+                    if (const io::Entry* t = g.findEntry("type"); t && !t->isDict()) {
+                        const std::string type = g.get<std::string>("type");
+                        if (!local.count(type))
+                            io::refuse(kTool, "-parallel with zone generator " + e->keyword() + " of type " + type);
+                    }
+                    scan(g);
+                }
+            };
+            scan(io::readDictionary(dictPath));
+            std::vector<std::string> args = argv;
+            return runPerProcessor(kTool, args, runCreateZones);
         }
         // OpenFOAM 13 runs without a system/controlDict (tutorials that keep
         // a controlDict.orig): default write options then.

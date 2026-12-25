@@ -9,6 +9,7 @@
 // the polyFaces of the non-conformal patches (and, with -fields, the fields).
 #include "vela/utilities/create_non_conformal_couples.hpp"
 
+#include <fstream>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -30,6 +31,10 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/io/file_handler.hpp"
+#include "vela/utilities/foam_hash.hpp"
+#include "vela/utilities/per_processor.hpp"
+#include "vela/utilities/reconstruct_par_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -931,6 +936,282 @@ void pointNormals(Region& rg) {
 
 }  // namespace
 
+// -parallel (OpenFOAM 14): the processor meshes merged into one (a scratch
+// case, as reconstructParMesh merges them) and coupled there as a serial run
+// does, which gives OpenFOAM's report (its couplings and statistics are of
+// the whole couple). Each processor mesh is then kept as it is with the new
+// patches added: the couples' sides and error patches after its own
+// patches, its processor patches, then a nonConformalProcessorCyclic patch
+// for every other processor that holds faces of the other side of a couple
+// (OpenFOAM's order: owner side to higher processors, neighbour side to
+// higher, neighbour side to lower, owner side to lower). Its polyFaces get
+// each coupling whose own side's face is on the processor: on the couple's
+// side patch when the other side's face is there too, else on the patch
+// through to the other side's processor, in the serial couplings' order.
+int createNonConformalCouplesParallel(const std::vector<std::string>& argv) {
+    if (launcherRank() != 0) return 0;
+    std::string caseDir = ".";
+    std::vector<std::string> serial;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        const std::string& a = argv[i];
+        if (a == "-parallel") continue;
+        if (a == "-case" && i + 1 < argv.size()) {
+            caseDir = argv[++i];
+            continue;
+        }
+        if (a == "-region" || a == "-mesh" || a == "-fields" || a == "-noOverwrite")
+            io::refuse(kTool, "-parallel with " + a);
+        serial.push_back(a);
+    }
+    fs::path work;
+    try {
+        fs::path root = fs::absolute(caseDir).lexically_normal();
+        if (root.filename().empty()) root = root.parent_path();
+        const io::ControlDict control = io::readControlDict(root.string());
+        if (io::foundationVersion() < 14) io::refuse(kTool, "-parallel in an OpenFOAM 13 case");
+        if (io::fileHandler::hasCollated(root.string())) io::refuse(kTool, "-parallel with collated processor data");
+        label nProcs = 0;
+        while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
+        if (nProcs == 0) throw std::runtime_error("-parallel: no processor directories in " + root.string());
+        const auto procMesh = [&](const fs::path& c, label p) {
+            return c / ("processor" + std::to_string(p)) / "constant" / "polyMesh";
+        };
+        for (label p = 0; p < nProcs; ++p)
+            if (fs::exists(procMesh(root, p).parent_path() / "fvMesh"))
+                io::refuse(kTool, "-parallel on processor meshes that already have polyFaces");
+        // The merged case.
+        work = root / ".velacreateNonConformalCouplesParallel";
+        const fs::path merged = work / "merged";
+        fs::remove_all(work);
+        fs::create_directories(merged / "constant");
+        fs::copy(root / "system", merged / "system", fs::copy_options::recursive);
+        for (const auto& e : fs::directory_iterator(root / "constant")) {
+            const std::string n = e.path().filename().string();
+            if (n == "polyMesh" || n == "fvMesh") continue;
+            fs::copy(e.path(), merged / "constant" / n, fs::copy_options::recursive);
+        }
+        {
+            // The merged mesh is written in binary: the merge keeps every
+            // point (its tolerance is finer than any ASCII precision).
+            std::ofstream cd(merged / "system/controlDict", std::ios::app);
+            cd << "\nwriteFormat     binary;\n";
+        }
+        for (label p = 0; p < nProcs; ++p) {
+            fs::create_directories(procMesh(merged, p));
+            fs::copy(procMesh(root, p), procMesh(merged, p), fs::copy_options::recursive);
+        }
+        {
+            std::ostringstream sink;
+            std::streambuf* old = std::cout.rdbuf(sink.rdbuf());
+            int rc = 0;
+            try {
+                rc = runReconstructParMesh({"-case", merged.string(), "-constant"});
+            } catch (...) {
+                std::cout.rdbuf(old);
+                throw;
+            }
+            std::cout.rdbuf(old);
+            if (rc != 0) throw std::runtime_error("-parallel: merging the processor meshes failed");
+        }
+        // Each merged face's processor and face there.
+        std::vector<label> faceProc, faceLocal;
+        for (label p = 0; p < nProcs; ++p) {
+            const std::vector<label> fa = io::readSetLabels((procMesh(merged, p) / "faceProcAddressing").string());
+            for (std::size_t f = 0; f < fa.size(); ++f) {
+                const label g = std::abs(fa[f]) - 1;
+                if (g < 0) continue;
+                if (static_cast<std::size_t>(g) >= faceProc.size()) faceProc.resize(g + 1, -1), faceLocal.resize(g + 1, -1);
+                // (A processor face is on two processors; only the boundary
+                // faces of the original patches are looked up.)
+                if (faceProc[static_cast<std::size_t>(g)] < 0) {
+                    faceProc[static_cast<std::size_t>(g)] = p;
+                    faceLocal[static_cast<std::size_t>(g)] = static_cast<label>(f);
+                }
+            }
+        }
+        for (label p = 0; p < nProcs; ++p) fs::remove_all(merged / ("processor" + std::to_string(p)));
+        std::vector<std::string> sargs = {"-case", merged.string()};
+        sargs.insert(sargs.end(), serial.begin(), serial.end());
+        const int rc = runCreateNonConformalCouples(sargs);
+        if (rc != 0) {
+            fs::remove_all(work);
+            return rc;
+        }
+        // The serial run's new patches and polyFaces.
+        io::MeshExtras mx;
+        const PolyMesh mm = io::readPolyMesh((merged / "constant/polyMesh").string(), &mx);
+        const auto ncFaces = readNonConformalPolyFaces((merged / "constant/fvMesh/polyFaces").string());
+        std::vector<io::PatchInfo> newInfos;
+        for (std::size_t q = 0; q < mx.patches.size(); ++q) {
+            const std::string& t = mx.patches[q].type;
+            if (t == "nonConformalCyclic" || t == "nonConformalError") newInfos.push_back(mx.patches[q]);
+            else if (t.rfind("nonConformal", 0) == 0) io::refuse(kTool, "-parallel with " + t + " patches");
+        }
+        // The couples: owner side first, as the serial run adds them.
+        struct Pair {
+            std::string name[2], orig[2];
+        };
+        std::vector<Pair> pairs;
+        for (const io::PatchInfo& in : newInfos) {
+            if (in.type != "nonConformalCyclic") continue;
+            const std::string nbr = in.dict.get<std::string>("neighbourPatch");
+            bool seen = false;
+            for (const Pair& pr : pairs) seen = seen || pr.name[1] == in.name;
+            if (seen) continue;
+            Pair pr;
+            pr.name[0] = in.name;
+            pr.name[1] = nbr;
+            pr.orig[0] = in.dict.get<std::string>("originalPatch");
+            for (const io::PatchInfo& o : newInfos)
+                if (o.name == nbr) pr.orig[1] = o.dict.get<std::string>("originalPatch");
+            pairs.push_back(pr);
+        }
+        // Per processor: its mesh, and which original patches it has faces of.
+        std::vector<PolyMesh> meshes(static_cast<std::size_t>(nProcs));
+        std::vector<io::MeshExtras> extras(static_cast<std::size_t>(nProcs));
+        for (label p = 0; p < nProcs; ++p)
+            meshes[static_cast<std::size_t>(p)] = io::readPolyMesh(procMesh(root, p).string(), &extras[static_cast<std::size_t>(p)]);
+        auto has = [&](label p, const std::string& patch) {
+            for (const Patch& pp : meshes[static_cast<std::size_t>(p)].patches)
+                if (pp.name == patch) return pp.size > 0;
+            return false;
+        };
+        io::WriteOptions mwo = control.writeOptions();
+        mwo.precision = std::max(10, mwo.precision);
+        mwo.pointsMinPrecision = 0;
+        for (label p = 0; p < nProcs; ++p) {
+            PolyMesh& mesh = meshes[static_cast<std::size_t>(p)];
+            io::MeshExtras& ex = extras[static_cast<std::size_t>(p)];
+            const label nF = mesh.nFaces();
+            std::size_t nOwn = 0;
+            while (nOwn < mesh.patches.size() && mesh.patches[nOwn].type != "processor" &&
+                   mesh.patches[nOwn].type != "processorCyclic")
+                ++nOwn;
+            const label ncStart = nOwn < mesh.patches.size() ? mesh.patches[nOwn].start : nF;
+            std::vector<Patch> patches(mesh.patches.begin(), mesh.patches.begin() + static_cast<std::ptrdiff_t>(nOwn));
+            std::vector<io::PatchInfo> infos(ex.patches.begin(), ex.patches.begin() + static_cast<std::ptrdiff_t>(nOwn));
+            for (const io::PatchInfo& in : newInfos) {
+                Patch np;
+                np.name = in.name;
+                np.type = in.type;
+                np.start = ncStart;
+                np.size = 0;
+                patches.push_back(np);
+                infos.push_back(in);
+            }
+            for (std::size_t q = nOwn; q < mesh.patches.size(); ++q) {
+                patches.push_back(mesh.patches[q]);
+                infos.push_back(ex.patches[q]);
+            }
+            // The poly faces of each new patch on this processor.
+            std::map<std::string, std::vector<label>> faces;
+            for (const Pair& pr : pairs) {
+                const auto a = ncFaces.find(pr.name[0]), b = ncFaces.find(pr.name[1]);
+                if (a == ncFaces.end() || b == ncFaces.end() || a->second.size() != b->second.size())
+                    throw std::runtime_error("-parallel: the couple " + pr.name[0] + " has unmatched faces");
+                const std::vector<label>* side[2] = {&a->second, &b->second};
+                // procBoundary<p>to<q>through<name>: the side's faces on p
+                // whose other side is on q.
+                auto procName = [&](label q, int s) {
+                    return "procBoundary" + std::to_string(p) + "to" + std::to_string(q) + "through" + pr.name[s];
+                };
+                for (int s = 0; s < 2; ++s)
+                    for (std::size_t k = 0; k < side[s]->size(); ++k) {
+                        const auto g = static_cast<std::size_t>((*side[s])[k]);
+                        const auto go = static_cast<std::size_t>((*side[1 - s])[k]);
+                        if (g >= faceProc.size() || go >= faceProc.size() || faceProc[g] < 0 || faceProc[go] < 0)
+                            throw std::runtime_error("-parallel: a coupled face is on no processor");
+                        if (faceProc[g] != p) continue;
+                        const label q = faceProc[go];
+                        faces[q == p ? pr.name[s] : procName(q, s)].push_back(faceLocal[g]);
+                    }
+                const bool hasSide[2] = {has(p, pr.orig[0]), has(p, pr.orig[1])};
+                auto append = [&](int s, bool higher) {
+                    if (!hasSide[s]) return;
+                    for (label q = 0; q < nProcs; ++q) {
+                        if (!(higher ? q > p : q < p) || !has(q, pr.orig[1 - s])) continue;
+                        Patch np;
+                        np.name = procName(q, s);
+                        np.type = "nonConformalProcessorCyclic";
+                        np.start = nF;
+                        np.size = 0;
+                        io::PatchInfo in;
+                        in.name = np.name;
+                        in.type = np.type;
+                        const std::string& tagName = p < q ? pr.name[s] : pr.name[1 - s];
+                        const std::vector<std::pair<std::string, std::string>> e = {
+                            {"type", np.type},
+                            {"matchTolerance", "0.0001"},
+                            {"myProcNo", std::to_string(p)},
+                            {"neighbProcNo", std::to_string(q)},
+                            {"referPatch", pr.name[s]},
+                            {"tag", std::to_string(foamStringHash(tagName) % 32768u)},
+                            {"originalPatch", pr.orig[s]}};
+                        for (const auto& [k2, v] : e) in.dict.set(k2, io::TokenList{io::Token::makeWord(v)});
+                        in.constructed = true;
+                        patches.push_back(np);
+                        infos.push_back(in);
+                    }
+                };
+                append(0, true);
+                append(1, true);
+                append(1, false);
+                append(0, false);
+            }
+            for (const auto& [n, f] : faces) {
+                bool known = false;
+                for (const Patch& pp : patches) known = known || pp.name == n;
+                if (!known) throw std::runtime_error("-parallel: coupled faces of processor " + std::to_string(p) +
+                                                     " on no patch (" + n + ")");
+            }
+            mesh.patches = patches;
+            ex.patches = infos;
+            ex.topoChangeNote = true;
+            const fs::path outDir = procMesh(root, p);
+            const std::string location = "constant/polyMesh";
+            io::writePolyMesh(mesh, outDir.string(), mwo, &ex, location);
+            // OpenFOAM 14 writes the changed mesh without the decomposition's
+            // addressing.
+            for (const char* n : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing",
+                                  "boundaryProcAddressing"}) {
+                std::error_code ec;
+                fs::remove(outDir / n, ec);
+                fs::remove(outDir / (std::string(n) + ".gz"), ec);
+            }
+            const std::pair<const std::vector<io::Zone>*, std::array<const char*, 3>> zl[] = {
+                {&ex.cellZones, {"cellZones", "cellZoneList", "cellLabels"}},
+                {&ex.faceZones, {"faceZones", "faceZoneList", "faceLabels"}},
+                {&ex.pointZones, {"pointZones", "pointZoneList", "pointLabels"}}};
+            for (const auto& [zs, n] : zl)
+                if (!zs->empty()) io::writeZones(*zs, (outDir / n[0]).string(), n[1], n[2], mwo, location, true);
+            std::vector<PolyFacesPatch> pf;
+            for (const Patch& pp : patches) {
+                std::string type;
+                for (const io::PatchInfo& in : ex.patches)
+                    if (in.name == pp.name) type = in.type;
+                PolyFacesPatch e{pp.name, type.empty() ? pp.type : type, nullptr};
+                if (auto it = faces.find(pp.name); it != faces.end()) e.faces = &it->second;
+                else if (type == "nonConformalCyclic" || type == "nonConformalProcessorCyclic") {
+                    static const std::vector<label> none;
+                    e.faces = &none;
+                }
+                pf.push_back(e);
+            }
+            fs::create_directories(outDir.parent_path() / "fvMesh");
+            io::writeFileContents((outDir.parent_path() / "fvMesh/polyFaces").string(),
+                                  polyFacesText(pf, "constant/fvMesh", mwo), mwo.compress);
+        }
+        fs::remove_all(work);
+        std::cout << "Finalising parallel run\n";
+    } catch (const std::exception& e) {
+        std::error_code ec;
+        if (!work.empty()) fs::remove_all(work, ec);
+        std::cerr << "--> VelaCFD FATAL ERROR (vela createNonConformalCouples):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    return 0;
+}
+
 int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, dictPath, meshName;
     bool overwrite = true, fields = false;
@@ -949,6 +1230,8 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
             } else if (s == "-mesh" && i + 1 < argv.size()) {
                 meshName = argv[++i];
             } else if (s == "-overwrite") {
+            } else if (s == "-parallel") {
+                return createNonConformalCouplesParallel(argv);
             } else if (s == "-fields") {
                 fields = true;
             } else if (s == "-noOverwrite") {

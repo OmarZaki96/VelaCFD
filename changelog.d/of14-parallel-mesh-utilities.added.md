@@ -1,0 +1,2 @@
+- `vela createNonConformalCouples -parallel` for OpenFOAM 14 cases: the processor meshes keep their own faces and get OpenFOAM 14's couple, error and `nonConformalProcessorCyclic` patches and `polyFaces` (mixerVessel's 8 processor meshes are identical to OpenFOAM 14's).
+- `vela createZones -parallel`: each processor mesh gets its own zones, as OpenFOAM 13/14 make them, for the zone generators that only look at local geometry; other generators are refused.

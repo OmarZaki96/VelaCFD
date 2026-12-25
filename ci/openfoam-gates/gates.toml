@@ -984,6 +984,13 @@ script = "tests/utilities/foundation14_mesh_steps_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundation14ParallelMesh"
+title = "OpenFOAM 14 createNonConformalCouples -parallel and createZones -parallel on decomposed meshes against stored OpenFOAM 14 output"
+shard = "utilities"
+script = "tests/utilities/foundation14_parallel_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationParticleTracks"
 title = "OpenFOAM 13 particleTracks and steadyParticleTracks (system dictionaries, barycentric positions, raw tracks.xy) against stored OpenFOAM 13 output"
 shard = "utilities"

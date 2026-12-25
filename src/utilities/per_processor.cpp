@@ -165,7 +165,9 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     fs::remove_all(work);
     if (rank == 0) {
         std::cout << "Finalising parallel run\n";
-        io::notices().approximated((root / "system").string(), "-parallel",
+        // (createZones reports no counts: its log is every processor's.)
+        if (tool != "createZones")
+            io::notices().approximated((root / "system").string(), "-parallel",
                                    tool +
                                        " ran on each processor mesh on its own; the report above is "
                                        "processor 0's (OpenFOAM reports the totals of all processors)");

@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# OpenFOAM 14's createNonConformalCouples -parallel and createZones
+# -parallel on decomposed meshes, against the files and logs OpenFOAM 14
+# wrote (stored gzipped in tests/utilities/data/foundation14ParallelMesh;
+# CI has no OpenFOAM 14):
+#  - createNonConformalCouples -parallel on the curved (two-patch form) and
+#    dict (two couples from createNonConformalCouplesDict) cases of
+#    make_create_non_conformal_couples13_cases.py, given OpenFOAM 14's
+#    banner and decomposed on 4 processors before the couples are made:
+#    each processor's boundary (its patches, the couples' sides and error
+#    patches, its processor patches, then its nonConformalProcessorCyclic
+#    patches), polyFaces and mesh files, and the log.
+#  - createZones -parallel on a decomposed box (a box cell zone, a sphere's
+#    faces as a face zone, a cylinder's points as a point zone): each
+#    processor's zone files and the log.
+# From their FoamFile line on, the files must be identical, and so must the
+# logs from "Create time" on (the intersection's cpu time cut, and the
+# openness statistics, which OpenFOAM 14 sums differently in parallel).
+# Must-fail control: the curved case with the right side shifted 0.15
+# instead of 0.1 must FAIL. MAKE_REFERENCE=1 with OpenFOAM 14 sourced
+# rewrites the reference.
+#
+# Usage: tests/utilities/foundation14_parallel_mesh_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "foundation14_parallel_mesh_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: foundation14_parallel_mesh_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/foundation14ParallelMesh"
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+
+V=("$BUILD/vela")
+[ "${MAKE_REFERENCE:-}" = 1 ] && V=()
+
+BANNER='/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  14
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/'
+
+header() {  # object
+    printf '%s\nFoamFile\n{\n    format      ascii;\n    class       dictionary;\n    location    "system";\n    object      %s;\n}\n\n' "$BANNER" "$1"
+}
+
+nccCase() {  # case dir: the 13 maker's case made OpenFOAM 14's, on 4 processors
+    local c=$1 f
+    f=$(cat "$c/system/controlDict")
+    { printf '%s\n' "$BANNER"; printf '%s\n' "$f"; } > "$c/system/controlDict"
+    { header decomposeParDict
+      printf 'numberOfSubdomains 4;\n\ndecomposer      hierarchical;\n\nhierarchicalCoeffs\n{\n    n               (2 2 1);\n    order           xyz;\n}\n'
+    } > "$c/system/decomposeParDict"
+    rm -rf "$c/0"
+}
+
+zonesCase() {  # case dir
+    local c=$1
+    mkdir -p "$c/system" "$c/constant"
+    { header controlDict
+      printf 'application     foamRun;\nsolver          incompressibleFluid;\nstartFrom       startTime;\nstartTime       0;\nstopAt          endTime;\nendTime         1;\ndeltaT          1;\nwriteControl    timeStep;\nwriteInterval   1;\nwriteFormat     ascii;\nwritePrecision  6;\n'
+    } > "$c/system/controlDict"
+    { header blockMeshDict
+      printf 'vertices\n(\n    (0 0 0) (1 0 0) (1 1 0) (0 1 0)\n    (0 0 0.5) (1 0 0.5) (1 1 0.5) (0 1 0.5)\n);\n\nblocks\n(\n    hex (0 1 2 3 4 5 6 7) (12 10 6) simpleGrading (1 1 1)\n);\n\nboundary\n(\n    walls\n    {\n        type wall;\n        faces\n        (\n            (0 3 2 1) (4 5 6 7) (0 1 5 4) (1 2 6 5) (2 3 7 6) (3 0 4 7)\n        );\n    }\n);\n'
+    } > "$c/system/blockMeshDict"
+    { header decomposeParDict
+      printf 'numberOfSubdomains 3;\n\ndecomposer      hierarchical;\n\nhierarchicalCoeffs\n{\n    n               (3 1 1);\n    order           xyz;\n}\n'
+    } > "$c/system/decomposeParDict"
+    { header createZonesDict
+      printf 'box\n{\n    type        box;\n    zoneType    cell;\n    box         (0.2 0.1 0) (0.75 0.6 0.3);\n}\n\nball\n{\n    type        sphere;\n    zoneType    face;\n    centre      (0.5 0.5 0.25);\n    radius      0.3;\n}\n\nrod\n{\n    type        cylinder;\n    zoneType    point;\n    point1      (0.1 0.5 0);\n    point2      (0.9 0.5 0.5);\n    radius      0.2;\n}\n'
+    } > "$c/system/createZonesDict"
+}
+
+run() {  # case dir, out dir, kind (ncc|zones)
+    local c=$1 o=$2 k=$3 args=() n
+    mkdir -p "$o"
+    (cd "$c" && "${V[@]}" blockMesh > log.blockMesh 2>&1 < /dev/null)
+    (cd "$c" && "${V[@]}" decomposePar > log.decomposePar 2>&1 < /dev/null)
+    n=$(ls -d "$c"/processor* | wc -l)
+    if [ "$k" = ncc ]; then
+        while IFS= read -r -d '' a; do args+=("$a"); done < "$c/args"
+        (cd "$c" && $MPIRUN -np "$n" "${V[@]}" createNonConformalCouples -parallel "${args[@]}" > log.run 2>&1 < /dev/null)
+    else
+        (cd "$c" && $MPIRUN -np "$n" "${V[@]}" createZones -parallel > log.run 2>&1 < /dev/null)
+    fi
+    python3 "$HERE/case_bundle.py" "$c" "$o/files" $(cd "$c" && ls -d processor*)
+    # (Vela's own notices, on stderr, are not OpenFOAM's log. The
+    # intersection's openness/error/depth/angle and the stitcher's cell
+    # openness and volume fraction lines are left out: OpenFOAM 14 sums
+    # them per processor in parallel, and its values differ from its own
+    # serial run's, which Vela's equal; the couplings and coverage stay.)
+    sed -n '/^Create time/,$p' "$c/log.run" | grep -v '^--> VelaCFD notice' |
+        grep -v -e 'openness/error/depth/angle = ' -e 'Cell min/average/max ' |
+        sed 's/ couplings calculated in .*/ couplings calculated/' > "$o/log"
+}
+
+make() {  # out dir, curved shift
+    rm -rf "$1"
+    python3 "$HERE/make_create_non_conformal_couples13_cases.py" "$1/ncc" "$2"
+    mv "$1/ncc/curved" "$1/curved"
+    mv "$1/ncc/dict" "$1/dict"
+    rm -rf "$1/ncc"
+    nccCase "$1/curved"
+    nccCase "$1/dict"
+    zonesCase "$1/zones"
+}
+
+CASES="curved:ncc dict:ncc zones:zones"
+make "$WORK/cases" 0.1
+
+if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+    command -v createNonConformalCouples >/dev/null || { echo "OpenFOAM 14 is not sourced"; exit 1; }
+    rm -rf "${REF:?}"
+    mkdir -p "$REF"
+    for ck in $CASES; do
+        run "$WORK/cases/${ck%%:*}" "$WORK/out/${ck%%:*}" "${ck##*:}"
+        gzip -9n -c "$WORK/out/${ck%%:*}/files" > "$REF/${ck%%:*}.files.gz"
+        gzip -9n -c "$WORK/out/${ck%%:*}/log" > "$REF/${ck%%:*}.log.gz"
+    done
+    echo "reference written to $REF"
+    exit 0
+fi
+
+compare() {  # out dir, case -> 0 when files and log match
+    local r=0 s
+    for s in files log; do
+        if cmp -s <(gunzip -c "$REF/$2.$s.gz") "$1/$s"; then
+            echo "  $2 $s identical"
+        else
+            echo "  $2 $s differs from OpenFOAM 14's"; r=1
+        fi
+    done
+    return $r
+}
+
+fail=0
+for ck in $CASES; do
+    k=${ck%%:*}
+    run "$WORK/cases/$k" "$WORK/out/$k" "${ck##*:}" || { echo "vela failed on $k"; tail -n 5 "$WORK/cases/$k"/log.*; exit 1; }
+    if compare "$WORK/out/$k" "$k"; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi
+done
+
+echo "== must-fail control (curved case, right side shifted 0.15)"
+make "$WORK/control" 0.15
+run "$WORK/control/curved" "$WORK/out-control" ncc > /dev/null 2>&1 || true
+if compare "$WORK/out-control" curved > "$WORK/control.log"; then
+    echo "FAIL: the shifted case matched OpenFOAM 14's reference"; fail=1
+else
+    echo "PASS control (differs, as it must)"
+fi
+exit $fail
