@@ -203,6 +203,7 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     // OpenFOAM 13 isothermalFluid: netForce from the initial fields (steady
     // runs too).
     if (io::foundationCompressibleForms() && !nonBuoyant_) netForce_ = std::make_unique<fv::volVectorField>(pRghForce());
+    setUpWaveZeta();
     reportNotices(false);
     mem::synchronize();
 }
@@ -210,6 +211,50 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
 BuoyantSolver::~BuoyantSolver() {
     for (auto& c : conditionCouplings_) c->end();
     if (qrRegistered_) ctx_->registry().remove("qr");
+    if (waveZeta_) ctx_->registry().remove("zeta");
+}
+
+void BuoyantSolver::setUpWaveZeta() {
+    std::vector<fv::WaveSurfacePressurePatchField*> wave;
+    for (label i = 0; i < p_->nPatches(); ++i)
+        if (auto* w = dynamic_cast<fv::WaveSurfacePressurePatchField*>(&p_->patchField(i))) wave.push_back(w);
+    if (wave.empty()) return;
+    const fv::FvContext& ctx = *ctx_;
+    waveZetaFromFile_ = case_.hasField("zeta", startTimeName_);
+    if (waveZetaFromFile_) {
+        waveZetaData_ = case_.readField("zeta", startTimeName_);
+        waveZeta_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, waveZetaData_));
+    } else {
+        waveZeta_ = std::make_unique<fv::volVectorField>(ctx, "zeta", Vec3{0, 0, 0}, "calculated");
+    }
+    const std::vector<Vec3> zb = waveZeta_->boundary().toHost();
+    for (fv::WaveSurfacePressurePatchField* w : wave) {
+        if (w->zetaName() != "zeta")
+            io::refuse("waveSurfacePressureZeta", "waveSurfacePressure on patch " + ctx.patches()[w->patchIndex()].name +
+                                                      " names the field " + w->zetaName() + "; only zeta is supported");
+        const label b0 = w->boundaryStart();
+        w->setZeta(std::vector<Vec3>(zb.begin() + b0, zb.begin() + b0 + w->size()));
+    }
+    ctx_->registry().add(*waveZeta_);
+}
+
+void BuoyantSolver::syncWaveZeta() {
+    if (!waveZeta_) return;
+    Array<Vec3>& zb = waveZeta_->boundary();
+    for (label i = 0; i < p_->nPatches(); ++i) {
+        if (const auto* w = dynamic_cast<const fv::WaveSurfacePressurePatchField*>(&p_->patchField(i))) {
+            const Vec3* src = w->zeta().data();
+            Vec3* dst = zb.data() + w->boundaryStart();
+            parallel_for(w->size(), VELA_LAMBDA(label k) { dst[k] = src[k]; });
+        }
+    }
+}
+
+void BuoyantSolver::addWriteData(std::vector<io::FieldData>& data) const {
+    addSpeciesWriteData(data);
+    if (waveZeta_)
+        data.push_back(waveZetaFromFile_ ? toFieldData(*waveZeta_, waveZetaData_)
+                                         : toFieldData(*waveZeta_, dimensions(0, 1, 0), "calculated"));
 }
 
 namespace {
@@ -1141,6 +1186,7 @@ void BuoyantPimpleSolver::step() {
         outerCorrector(final, !turbFinalOnly || final);
     }
     rhoFromThermo();
+    syncWaveZeta();
 }
 
 int BuoyantPimpleSolver::run() {

@@ -65,7 +65,7 @@ public:
     // EEqn.H: rho (U.g) on the right-hand side.
     void addEnergySource(fv::fvScalarMatrix& E) override;
     // Qdot and kappa of a fluid region with species.
-    void addWriteData(std::vector<io::FieldData>& data) const override { addSpeciesWriteData(data); }
+    void addWriteData(std::vector<io::FieldData>& data) const override;
     // OpenFOAM 13 fluid's hydrostaticInitialisation (PIMPLE
     // hydrostaticInitialisation yes): ph_rgh from "0", nHydrostaticCorrectors
     // solves of laplacian(rhof, ph_rgh) == div(phig) with p and rho updated
@@ -126,6 +126,14 @@ protected:
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
+    // zeta of waveSurfacePressure conditions on p_rgh (OpenFOAM 13/14
+    // isothermalFluid): a registered field (surfaceFieldValue samples it),
+    // read if present, written, its patch values from the conditions.
+    std::unique_ptr<fv::volVectorField> waveZeta_;
+    io::FieldData waveZetaData_;
+    bool waveZetaFromFile_ = false;
+    void setUpWaveZeta();
+    void syncWaveZeta();
     std::unique_ptr<FoundationExternalTemperatures> externalTemperatures_;
     // OpenFOAM 13 externalCoupledTemperature conditions that exchange their
     // values themselves (one per commsDir and file), before the energy
