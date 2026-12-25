@@ -35,6 +35,8 @@
 #include "vela/fv/function1.hpp"
 #include "vela/lagrangian/random13.hpp"
 #include "vela/lagrangian/tracking.hpp"
+#include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/shared_points.hpp"
 
 namespace vela {
 struct PolyMesh;
@@ -129,7 +131,7 @@ private:
                         // 3 + patch: on a boundary face, -1 to be removed
     };
     struct PatchVelocity {
-        int type = 0;  // 0 escape, 1 rebound, 2 stick
+        int type = 0;  // 0 escape, 1 rebound, 2 stick, 3 processor
         scalar e = 1, mu = 0;
     };
     struct Injection {
@@ -140,6 +142,7 @@ private:
         Random13 global, local, globalStart, localStart;
         long long timeIndex = -1;
         std::vector<scalar> faceSumArea;
+        std::vector<scalar> procSumArea;  // cumulative patch area over the processors
         std::vector<std::vector<scalar>> faceTriSumArea;
         bool carrierU = true;
         Vec3 U{};
@@ -207,6 +210,15 @@ private:
     std::vector<std::vector<label>> pointCells_;
     std::vector<std::vector<scalar>> pointCellWeights_;
     std::vector<label> pointAccumulating_;
+    // Decomposed runs: the processor patches (LagrangianMesh processor
+    // patches move the particles to the neighbour) and the points shared
+    // with other processors (the accumulation's syncPointList).
+    std::vector<parallel::ProcessorPatch> procPatches_;
+    std::vector<int> procPatchOf_;  // per mesh patch: index in procPatches_, -1
+    std::unique_ptr<parallel::SharedPoints> shared_;
+    std::vector<char> pointShared_;
+    void crossProcessors();
+    void setupParallel(const io::Case& c);
     scalar maxTimeStepFraction_ = 1, maxCellLengthScaleFraction_ = 1;
     int nCorrectors_ = 0;
     bool UcCellPoint_ = true;

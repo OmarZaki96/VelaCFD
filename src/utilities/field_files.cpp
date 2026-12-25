@@ -1082,6 +1082,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             if (k.how == Key::ifDiff && ts.size() == 1 && ts[0].text == k.def) continue;
             out.set(k.key, ts);
         }
+        if (io::foundationDialect() && t == "freestreamPressure") {
+            // OpenFOAM 13 writes its supersonic Switch (as read, default false).
+            const io::Entry* e = d.findEntry("supersonic", false, false);
+            out.setText("supersonic",
+                        e && e->isStream() && e->stream().size() == 1 ? e->stream()[0].text : std::string("false"));
+        }
         if (!form.value) {
             d = std::move(out);
             pd.hasValue = false;
