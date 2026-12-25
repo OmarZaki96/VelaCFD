@@ -882,32 +882,34 @@ struct PointInterp13 {
 
 // symmetryPlanePolyPatch::n(): the average of the unit face normals
 // (face::area: half the sum of (p[i+1] - p[i]) ^ (average - p[i])).
+// A face's unit normal as OpenFOAM's face::area gives it (zero if degenerate).
+Vec3 unitFaceNormal13(const PolyMesh& m, label f) {
+    const label nv = m.faceSize(f);
+    const label* fv = m.face(f);
+    auto P = [&](label i) { return m.points[static_cast<std::size_t>(fv[i])]; };
+    Vec3 a;
+    if (nv == 3) {
+        a = scalar(1.0 / 2.0) * lg::crossOF(P(1) - P(0), P(2) - P(0));
+    } else {
+        Vec3 avg{};
+        for (label i = 0; i < nv; ++i) avg += P(i);
+        avg /= static_cast<scalar>(nv);
+        Vec3 sum{};
+        for (label i = 0; i < nv; ++i) sum += lg::crossOF(P(i == nv - 1 ? 0 : i + 1) - P(i), avg - P(i));
+        a = scalar(1.0 / 2.0) * sum;
+    }
+    const double mg = std::sqrt(lg::dotOF(a, a));
+    if (mg > 0)
+        a /= static_cast<scalar>(mg);
+    else
+        a = Vec3{};
+    return a;
+}
+
 Vec3 symmetryPlaneNormal(const SampleMesh& sm, const Patch& pp) {
     const PolyMesh& m = sm.mesh;
     Vec3 n{};
-    for (label k = 0; k < pp.size; ++k) {
-        const label f = pp.start + k;
-        const label nv = m.faceSize(f);
-        const label* fv = m.face(f);
-        auto P = [&](label i) { return m.points[static_cast<std::size_t>(fv[i])]; };
-        Vec3 a;
-        if (nv == 3) {
-            a = scalar(1.0 / 2.0) * lg::crossOF(P(1) - P(0), P(2) - P(0));
-        } else {
-            Vec3 avg{};
-            for (label i = 0; i < nv; ++i) avg += P(i);
-            avg /= static_cast<scalar>(nv);
-            Vec3 sum{};
-            for (label i = 0; i < nv; ++i) sum += lg::crossOF(P(i == nv - 1 ? 0 : i + 1) - P(i), avg - P(i));
-            a = scalar(1.0 / 2.0) * sum;
-        }
-        const double mg = std::sqrt(lg::dotOF(a, a));
-        if (mg > 0)
-            a /= static_cast<scalar>(mg);
-        else
-            a = Vec3{};
-        n += a;
-    }
+    for (label k = 0; k < pp.size; ++k) n += unitFaceNormal13(m, pp.start + k);
     n /= static_cast<scalar>(pp.size);
     return n;
 }
@@ -968,10 +970,12 @@ void constrainVectorPoints(const SampleMesh& sm, std::vector<std::vector<scalar>
         if (pp.size == 0) continue;
         // A translational cyclic has no point constraint in OpenFOAM 13.
         const bool translational = pp.type == "cyclic" && pp.coupling.transform != "rotational";
-        if (pp.type == "symmetry" || pp.type == "wedge" || (pp.type.rfind("cyclic", 0) == 0 && !translational) ||
-            pp.type == "processor" || pp.type == "processorCyclic")
+        if (pp.type == "symmetry" || (pp.type.rfind("cyclic", 0) == 0 && !translational) || pp.type == "processor" ||
+            pp.type == "processorCyclic")
             refuse("cellPoint sets of vector fields next to " + pp.type + " patches");
-        if (pp.type != "symmetryPlane") continue;
+        const bool wedge = pp.type == "wedge";
+        if (pp.type != "symmetryPlane" && !wedge) continue;
+        // symmetryPlane n() and wedge n(): the mean of the unit face normals.
         const Vec3 n = symmetryPlaneNormal(sm, pp);
         // Patch points in first-use order, and the edges used once.
         std::vector<label> pts;
@@ -985,6 +989,31 @@ void constrainVectorPoints(const SampleMesh& sm, std::vector<std::vector<scalar>
                 if (seen.insert(a).second) pts.push_back(a);
                 ++edges[{std::min(a, b), std::max(a, b)}];
             }
+        }
+        // wedgePointPatchField::evaluate: (I - nHat nHat) & v on every
+        // patch point, nHat the point normal of the patch's first point
+        // (its faces' unit normals summed, divided by the magnitude + vSmall).
+        Vec3 nHat{};
+        if (wedge) {
+            const label p0 = pts.front();
+            Vec3 sum{};
+            for (label k = 0; k < pp.size; ++k) {
+                const label f = pp.start + k;
+                const label nv = m.faceSize(f);
+                bool uses = false;
+                for (label i = 0; i < nv && !uses; ++i) uses = m.face(f)[i] == p0;
+                if (uses) sum += unitFaceNormal13(m, f);
+            }
+            nHat = sum / static_cast<scalar>(std::sqrt(lg::dotOF(sum, sum)) + 1e-300);
+        }
+        const double W[9] = {1 - double(nHat.x) * nHat.x, 0 - double(nHat.x) * nHat.y, 0 - double(nHat.x) * nHat.z,
+                             0 - double(nHat.y) * nHat.x, 1 - double(nHat.y) * nHat.y, 0 - double(nHat.y) * nHat.z,
+                             0 - double(nHat.z) * nHat.x, 0 - double(nHat.z) * nHat.y, 1 - double(nHat.z) * nHat.z};
+        if (wedge) {
+            // Wedge points take no corner constraint (pointConstraints
+            // leaves wedge and empty patches out).
+            for (label p : pts) transform(W, p);
+            continue;
         }
         for (label p : pts) {
             double x = c[0][static_cast<std::size_t>(p)], y = c[1][static_cast<std::size_t>(p)],
