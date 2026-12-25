@@ -639,6 +639,7 @@ void testGamgSharedHierarchy() {
     c.solver = "GAMG";
     c.smoother = "DIC";
     c.tolerance = test::tol(1e-10, 1e-5);
+    c.sequentialFallback = false;  // the bare GAMGSolver, not the divergence fallback wrapper
     auto run = [&](LinearSolver& s, const LduMatrix& A) {
         Array<scalar> x(std::vector<scalar>(p->h.n, 0)), b(p->b);
         const SolverPerformance perf = s.solve(A, x.span(), b.cspan());
@@ -696,6 +697,49 @@ void testSequentialFallback() {
     run("PCG", "DIC", seq.nIterations, out);
     CHECK(!out.converged);
     unsetenv("VELA_DIC_SEQUENTIAL_FALLBACK");
+    // GAMG (multicolour Gauss-Seidel smoothing) that diverges is repeated by
+    // PCG (symmetric) or PBiCGStab (asymmetric) with the sequential
+    // factorisation, under the same controls. A weakened diagonal makes the
+    // Gauss-Seidel cycle diverge. A capped GAMG solve that still reduces the
+    // residual stays GAMG (fixed cycle counts are deliberate).
+    auto weakDiag = [](label n, scalar conv) {
+        auto q = makeProblem(n, true, conv);
+        for (auto& d : q->h.diag) d *= scalar(0.55);
+        q->h.upload(q->A);
+        auto bd = q->h.mul(std::vector<double>(q->xExact.begin(), q->xExact.end()));
+        q->b.assign(bd.begin(), bd.end());
+        return q;
+    };
+    auto gamgRun = [&](Problem& prob, const char* solver, const char* pc, label maxIter, SolverPerformance& perf) {
+        SolverControls c;
+        c.solver = solver;
+        if (std::string(solver) == "GAMG") {
+            c.smoother = "GaussSeidel";
+        } else {
+            c.preconditioner = pc;
+        }
+        c.tolerance = tol;
+        c.maxIter = maxIter;
+        return solveAndCheck(prob, c, false, perf);
+    };
+    SolverPerformance g, k;
+    for (scalar conv : {scalar(0), scalar(0.5)}) {
+        auto w = weakDiag(10, conv);
+        const char* kry = conv > 0 ? "PBiCGStab" : "PCG";
+        const char* seqPc = conv > 0 ? "sequentialDILU" : "sequentialDIC";
+        setenv("VELA_DIC_SEQUENTIAL_FALLBACK", "0", 1);
+        gamgRun(*w, "GAMG", "", 40, g);
+        unsetenv("VELA_DIC_SEQUENTIAL_FALLBACK");
+        std::printf("  weakened diagonal (conv %g): GAMG alone final %.3e from %.3e\n", double(conv),
+                    double(g.finalResidual), double(g.initialResidual));
+        CHECK(!(g.finalResidual <= g.initialResidual));
+        const double eg = gamgRun(*w, "GAMG", "", 40, g);
+        const double ek = gamgRun(*w, kry, seqPc, 40, k);
+        CHECK(eg == ek);
+        CHECK(g.nIterations == k.nIterations && g.solverName == "GAMG");
+    }
+    const double e2 = gamgRun(*p, "GAMG", "", 2, g);
+    CHECK(g.nIterations == 2 && e2 > tol);
     // Asymmetric: PBiCGStab with sequential DILU.
     auto a = makeProblem(12, true, 0.5);
     SolverControls c;

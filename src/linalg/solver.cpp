@@ -268,14 +268,30 @@ private:
         return guesses_[d];
     }
     bool stalled(const SolverPerformance& p) const {
-        return !p.converged && !p.singular && controls_.maxIter > 0 && p.nIterations >= controls_.maxIter;
+        const bool atMax = !p.converged && !p.singular && controls_.maxIter > 0 && p.nIterations >= controls_.maxIter;
+        // GAMG only when the cycle diverged: a fixed cycle count (tolerance 0,
+        // maxIter n) is a deliberate setting and stays GAMG.
+        if (controls_.solver == "GAMG")
+            return atMax && !(p.finalResidual <= p.initialResidual);
+        return atMax;
     }
     SolverPerformance retry(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, const SolverPerformance& first) {
-        const std::string pre = factorisationPreconditioner(controls_.preconditioner)
+        // GAMG: VelaCFD smooths with multicolour Gauss-Seidel where OpenFOAM
+        // runs a DILU/DIC smoother, and on strongly asymmetric matrices
+        // (transonic p of OpenFOAM 14 squareBend) the cycle can diverge
+        // where OpenFOAM's converges: a solve that ends at maxIter with a
+        // residual above its initial one is repeated by the Krylov solver
+        // OpenFOAM pairs with the matrix, with the sequential factorisation.
+        const bool gamg = controls_.solver == "GAMG";
+        const std::string pre = gamg ? (A.asymmetric() ? "DILU" : "DIC")
+                                : factorisationPreconditioner(controls_.preconditioner)
                                     ? controls_.preconditioner
                                     : controls_.smallMeshPreconditioner;
+        if (gamg && sequential_ && sequentialAsym_ != A.asymmetric()) sequential_.reset();
         if (!sequential_) {
             SolverControls g = controls_;
+            if (gamg) g.solver = A.asymmetric() ? "PBiCGStab" : "PCG";
+            sequentialAsym_ = A.asymmetric();
             g.preconditioner = pre == "DILU" ? "sequentialDILU" : "sequentialDIC";
             g.smallMeshPreconditioner.clear();
             g.gamgMinCells = 0;
@@ -286,14 +302,22 @@ private:
         SolverPerformance out = sequential_->solve(A, x, b);
         io::notices().approximated(
             controls_.noticeFile, controls_.noticeKey.empty() ? "solver" : controls_.noticeKey + "/solver",
-            first.solverName + " stopped at maxIter " + std::to_string(static_cast<long long>(controls_.maxIter)) +
-                " without converging (VelaCFD's " + pre +
-                " is multicolour, weaker than OpenFOAM's): such solves are repeated with OpenFOAM's sequential " + pre +
-                " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)");
+            gamg ? first.solverName + " diverged in " +
+                       std::to_string(static_cast<long long>(controls_.maxIter)) +
+                       " cycles (VelaCFD's GAMG smooths with multicolour Gauss-Seidel, weaker than "
+                       "OpenFOAM's " +
+                       controls_.smoother + " smoother): such solves are repeated with " +
+                       (A.asymmetric() ? "PBiCGStab" : "PCG") + " and OpenFOAM's sequential " + pre +
+                       " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)"
+                 : first.solverName + " stopped at maxIter " +
+                       std::to_string(static_cast<long long>(controls_.maxIter)) + " without converging (VelaCFD's " +
+                       pre + " is multicolour, weaker than OpenFOAM's): such solves are repeated with OpenFOAM's sequential " +
+                       pre + " (one thread; VELA_DIC_SEQUENTIAL_FALLBACK=0: never)");
         out.solverName = first.solverName;
         return out;
     }
     std::unique_ptr<LinearSolver> primary_, sequential_;
+    bool sequentialAsym_ = false;
     std::vector<Array<scalar>> guesses_;
 };
 
@@ -307,6 +331,9 @@ bool wantsSequentialFallback(const SolverControls& c) {
 #endif
     const bool krylov =
         c.solver == "PCG" || c.solver == "PPCG" || c.solver == "PPCR" || c.solver == "PBiCGStab" || c.solver == "PBiCG";
+    if (c.solver == "GAMG")
+        return c.smoother == "DILU" || c.smoother == "DIC" || c.smoother == "DICGaussSeidel" ||
+               c.smoother == "GaussSeidel" || c.smoother == "symGaussSeidel";
     return krylov &&
            (factorisationPreconditioner(c.preconditioner) || factorisationPreconditioner(c.smallMeshPreconditioner));
 }

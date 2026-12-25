@@ -278,13 +278,19 @@ void Notices::report(std::ostream& log) {
                                              "-strict turns these into errors");
 }
 
-void Notices::printSummary(std::ostream& os) const {
+void Notices::printSummary(std::ostream& os) {
+    // Notices raised later in the run (a solve repeated with another
+    // solver, say) would otherwise only be counted.
+    if (printed_ < notices_.size()) {
+        os << std::flush;
+        print(std::cerr, showAll_);
+    }
     std::size_t c[4] = {0, 0, 0, 0};
     for (const auto& x : notices_)
         if (!x.quiet) ++c[static_cast<int>(x.kind)];
     if (c[0] + c[1] + c[3] == 0) return;
     os << "Notices: " << c[0] << " ignored, " << c[1] << " approximated, " << c[3]
-       << " unread (listed above, after setup and after the first iteration)\n";
+       << " unread (listed above)\n";
 }
 
 std::size_t Notices::strictCount() const {

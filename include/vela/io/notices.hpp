@@ -99,7 +99,9 @@ public:
     // notices; otherwise they are only counted. Returns the number printed.
     std::size_t print(std::ostream& os, bool all);
     // One-line summary of everything recorded (for the end of the log).
-    void printSummary(std::ostream& os) const;
+    // Prints notices raised after the last report (to stderr, as report
+    // does), then the counts.
+    void printSummary(std::ostream& os);
 
     // Number of notices that `-strict` turns into an error (ignored and
     // loud unread).
