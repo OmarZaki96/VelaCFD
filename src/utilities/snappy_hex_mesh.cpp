@@ -11270,7 +11270,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     // Binary format only changes the header (the value is a
                     // plain dictionary entry).
                     std::ostringstream ls;
-                    ls << ofHeader("uniformDimensionedScalarField", location0, "level0Edge", wo);
+                    ls << ofHeader(io::level0EdgeClass(), location0, "level0Edge", wo);
                     ls.precision(control.writePrecision);
                     ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n\n"
                        << io::fileFooter();

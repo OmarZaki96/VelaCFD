@@ -1014,7 +1014,7 @@ void orderCyclics13(PolyMesh& m, const io::MeshExtras& extras) {
 // one left, with the zone's own coordinates (or the dictionary's).
 int runRefineMesh13(const std::vector<std::string>& argv) {
     gGeometry13 = true;
-    std::string caseDir = ".", dictArg;
+    std::string caseDir = ".", dictArg, region;
     bool overwrite = true, deprecatedOverwrite = false, all = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -1029,8 +1029,10 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 deprecatedOverwrite = true;
             } else if (s == "-all") {
                 all = true;
+            } else if (s == "-region" && i + 1 < argv.size()) {
+                region = argv[++i];
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela refineMesh [-case <dir>] [-dict <file>] [-all] [-noOverwrite]\n"
+                std::cout << "Usage: vela refineMesh [-case <dir>] [-dict <file>] [-all] [-region <name>] [-noOverwrite]\n"
                              "Split cells in one or more directions, as OpenFOAM 13's refineMesh does.\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
@@ -1040,6 +1042,8 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             }
         }
         const fs::path root(caseDir);
+        const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
+        const std::string meshLoc = (fs::path("constant") / regionPath / "polyMesh").string();
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;
@@ -1049,13 +1053,14 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             if (!e.is_directory()) continue;
             const std::string n = e.path().filename().string();
             if (n == "constant" || n == "system") continue;
-            if (fs::exists(e.path() / "polyMesh" / "points", ec) || fs::exists(e.path() / "polyMesh" / "faces", ec))
+            if (fs::exists(e.path() / regionPath / "polyMesh" / "points", ec) ||
+                fs::exists(e.path() / regionPath / "polyMesh" / "faces", ec))
                 io::refuse(kTool, "a mesh in time directory " + n);
         }
         std::cout << "Create time\n\n";
         printTimeDefaults(caseDir);
-        std::cout << "Create mesh for time = " << start.name << "\n\n";
-        const std::string pmDir = io::polyMeshDir(caseDir, "");
+        std::cout << "Create mesh " << (region.empty() ? "" : region + " ") << "for time = " << start.name << "\n\n";
+        const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         // Cyclics are refined only by hexRef8 (its 2:1 rule and new faces
@@ -1276,7 +1281,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                     // vectorIOFields <instance>/<name>, in the order listed.
                     std::vector<std::vector<D3>> fieldDirs;
                     for (const std::string& wn : words) {
-                        const fs::path fp = root / start.name / wn;
+                        const fs::path fp = root / start.name / regionPath / wn;
                         std::string resolved;
                         io::Lexer lx(io::readFileContents(fp.string(), &resolved), resolved);
                         io::FileHeader h;
@@ -1393,7 +1398,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             // systemDict("refineMeshDict"): -dict names a file in system/
             // when it is a plain name, else a path from the case.
             std::string shown = "refineMeshDict";
-            fs::path dictPath = root / "system" / "refineMeshDict";
+            fs::path dictPath = root / "system" / regionPath / "refineMeshDict";
             if (!dictArg.empty()) {
                 const fs::path given(dictArg);
                 const fs::path probe = given.is_absolute() ? given : root / given;
@@ -1440,7 +1445,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 LabelHashOrder h(cap, 1);
                 for (label c : cells) h.insert(c);
                 const std::vector<label> toc = h.order();
-                std::cout << "Refining " << toc.size() << " cells in set \"constant/polyMesh/sets/" << setName
+                std::cout << "Refining " << toc.size() << " cells in set \"" << meshLoc << "/sets/" << setName
                           << "\"\n";
                 refineCells(toc, d, coordsOf(d));
             } else if (d.found("zone")) {
@@ -1479,17 +1484,19 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         std::string location;
         if (overwrite) {
             outDir = pmDir;
-            location = "constant/polyMesh";
+            location = meshLoc;
         } else {
             const std::string outTime = io::timeName(start.value + control.deltaT, control);
-            outDir = root / outTime / "polyMesh";
-            location = outTime + "/polyMesh";
+            outDir = root / outTime / regionPath / "polyMesh";
+            location = (fs::path(outTime) / regionPath / "polyMesh").string();
         }
         extras.topoChangeNote = true;
         std::cout << "Writing mesh to \"" << location << "\"\n";
         io::writePolyMesh(mesh, outDir.string(), wo, &extras, location);
         if (hexRef) {
-            std::cout << "Writing hexRef8 refinement level files to \"" << location << "\"\n";
+            // (OpenFOAM 14 writes them with the mesh, as a mesh object.)
+            if (io::foundationVersion() < 14)
+                std::cout << "Writing hexRef8 refinement level files to \"" << location << "\"\n";
             writeHexRefinementData(hexOld, mesh, *hexRef, hexCellMids, outDir.string(), location, wo,
                                    control.writePrecision, kTool);
         }

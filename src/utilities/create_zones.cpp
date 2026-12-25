@@ -1025,6 +1025,18 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
             return dot(dv, dv) <= r2;
         });
     }
+    if (type == "hemisphere") {
+        // OpenFOAM 14 zoneGenerators::hemisphere: inside the sphere and on
+        // the side of the centre that (axis - centre) points to (axis is
+        // read as a point).
+        const Vec3 ce = vec(d, "centre"), ax = vec(d, "axis");
+        const double r = d.get<double>("radius"), r2 = r * r;
+        const Vec3 dir = ax - ce;
+        return volumeGenerate(d, c, [&](const Vec3& q) {
+            const Vec3 dv = q - ce;
+            return dot(dv, dv) <= r2 && dot(dv, dir) >= 0;
+        });
+    }
     if (type == "cylinder" || type == "annulus") {
         const Vec3 p1 = vec(d, "point1"), p2 = vec(d, "point2");
         const Vec3 ax = p2 - p1;
@@ -1124,7 +1136,7 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
     if (type == "surface") return surfaceGenerate(d, c);
     if (type == "cylinderHeadPoints") return cylinderHeadGenerate(d, c);
     io::refuse(kTool, d.path() + ": zone generator " + type +
-                          " (box, sphere, cylinder, annulus, containsPoints, lookup, face, patch, normal, plane, "
+                          " (box, sphere, hemisphere, cylinder, annulus, containsPoints, lookup, face, patch, normal, plane, "
                           "point, union, intersection, remove, "
                           "difference, surface and cylinderHeadPoints are supported)");
     return {};

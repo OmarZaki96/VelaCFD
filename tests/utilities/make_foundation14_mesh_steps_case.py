@@ -306,6 +306,23 @@ def features(root):
         f.write("\n".join(lines) + "\n")
 
 
+def regionRefine(root):
+    """A solid region block (8 x 6 x 5 cells, binary files) refined by
+    hexRef8 in an OpenFOAM 14 hemisphere zone: refineMesh -region."""
+    write(root, "system/controlDict", "dictionary", "controlDict",
+          "startFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 1;\ndeltaT 1;\n"
+          "writeControl timeStep;\nwriteInterval 1;\nwriteFormat binary;\nwritePrecision 10;\n")
+    write(root, "system/solid/blockMeshDict", "dictionary", "blockMeshDict",
+          "convertToMeters 0.01;\n"
+          "vertices\n(\n    (0 0 0) (4 0 0) (4 3 0) (0 3 0)\n    (0 0 2.5) (4 0 2.5) (4 3 2.5) (0 3 2.5)\n);\n"
+          "blocks\n(\n    hex (0 1 2 3 4 5 6 7) (8 6 5) simpleGrading (1 1.5 1)\n);\n"
+          "boundary\n(\n    walls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)); }\n);\n")
+    write(root, "system/solid/refineMeshDict", "dictionary", "refineMeshDict",
+          "hexRef8 yes;\n"
+          "zones\n{\n    cap\n    {\n        type hemisphere;\n        centre (0.021 0.013 0.012);\n"
+          "        radius 0.011;\n        axis (0.021 0.03 0.015);\n    }\n}\n")
+
+
 def abl(root):
     """A 2-D-ish box (6 x 4 x 8 cells, 20 m high) with OpenFOAM 14's
     atmospheric boundary layer field functions for U, k and epsilon (the

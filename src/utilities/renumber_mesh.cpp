@@ -871,7 +871,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 const fs::path f = fs::path(pmDir) / n;
                 if (!fs::exists(f, ec) && !fs::exists(f.string() + ".gz", ec)) continue;
                 const std::string cls = fieldClass(f.string());
-                const std::string want = std::strcmp(n, "level0Edge") == 0          ? "uniformDimensionedScalarField"
+                const std::string want = std::strcmp(n, "level0Edge") == 0          ? io::level0EdgeClass()
                                          : std::strcmp(n, "refinementHistory") == 0 ? "refinementHistory"
                                                                                     : "labelList";
                 if (cls != want) continue;
@@ -914,7 +914,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 }
                 if ((of13 || esi2412) && level0Edge) {
                     std::ostringstream ls;
-                    ls << io::fileHeader("uniformDimensionedScalarField", location, "level0Edge", wo);
+                    ls << io::fileHeader(io::level0EdgeClass(), location, "level0Edge", wo);
                     ls.precision(control.writePrecision);
                     ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << *level0Edge << ";\n\n"
                        << io::fileFooter();

@@ -139,7 +139,8 @@ void writeHexRefinementData(const PolyMesh& mesh, const PolyMesh& refined, const
         // (v2412 writes the history and level0Edge in the binary
         // format when asked: the split entries as text, their child
         // lists and the visible cells as binary label lists.)
-        const bool bin = wo.binary && !io::foundationDialect() && io::esiVersion() >= 2412;
+        // OpenFOAM 14 the same (13 always text).
+        const bool bin = wo.binary && (io::foundationDialect() ? io::foundationVersion() >= 14 : io::esiVersion() >= 2412);
         const io::WriteOptions& ho = bin ? wo : ascii;
         const auto binaryList = [](std::ostringstream& o, const std::vector<label>& v) {
             o << "\n" << v.size() << "\n";
@@ -176,7 +177,7 @@ void writeHexRefinementData(const PolyMesh& mesh, const PolyMesh& refined, const
         }
         std::ofstream((outDir / "refinementHistory").string()) << os.str();
         std::ostringstream ls;
-        ls << io::fileHeader("uniformDimensionedScalarField", location, "level0Edge", ho);
+        ls << io::fileHeader(io::level0EdgeClass(), location, "level0Edge", ho);
         ls.precision(writePrecision);
         ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n"
            << (io::foundationDialect() || io::esiVersion() >= 2412 ? "\n" : "") << io::fileFooter();

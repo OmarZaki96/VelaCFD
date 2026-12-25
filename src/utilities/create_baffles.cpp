@@ -410,6 +410,9 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 for (const Patch& pt : mesh.patches)
                     if (pt.size > 0 && isCoupledPatchType(pt.type))
                         io::refuse(kTool, "baffle " + bname + ": surface selection on a mesh with coupled patches");
+#ifdef VELA_SINGLE_PRECISION
+                io::refuse(kTool, "surface selections in single-precision builds");
+#else
                 const SurfaceLine line = searchableSurfaceLine(bd, caseDir);
                 for (label f = 0; f < nInternal; ++f) {
                     const Vec3& a = geo.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
@@ -418,6 +421,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     const auto n = line(a, b);
                     if (n) sel.emplace_back(f, dot(*n, b - a) < 0);
                 }
+#endif
             } else {
                 io::refuse(kTool, "baffle " + bname + ": selection type " + type +
                                       (type == "searchableSurface" ? " " + bd.get<std::string>("surface") : ""));

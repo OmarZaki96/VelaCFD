@@ -96,6 +96,12 @@ int foundationBannerVersion(const std::string& caseDir);
 // utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
 void setFoundationVersion(int version);
 int foundationVersion();
+// hexRef8's level0Edge file class: OpenFOAM 14 keeps it as a
+// localUniformDimensionedScalarField, earlier releases (and ESI) as a
+// uniformDimensionedScalarField.
+inline const char* level0EdgeClass() {
+    return foundationVersion() >= 14 ? "localUniformDimensionedScalarField" : "uniformDimensionedScalarField";
+}
 
 // The combustion-model file of <constantDir> (suffix ".<phase>" or empty):
 // combustionProperties, else in the Foundation dialect OpenFOAM 14's

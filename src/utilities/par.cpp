@@ -2798,7 +2798,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                        pick(pointLevel, pm.pointAddr, "pointLevel"), opts);
                 }
                 if (hasLevel0) {
-                    std::string l0 = io::fileHeader("uniformDimensionedScalarField", loc, "level0Edge", opts);
+                    std::string l0 = io::fileHeader(io::level0EdgeClass(), loc, "level0Edge", opts);
                     l0 += "dimensions      " + level0Dims + ";\nvalue           ";
                     io::appendScalar(l0, level0Value, opts.boundaryPrecision);
                     l0 += ";\n\n";

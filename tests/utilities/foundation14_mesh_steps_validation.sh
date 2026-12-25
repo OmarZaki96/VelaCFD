@@ -81,6 +81,13 @@ featuresOut() {  # case dir, out file: the classification and the extended edge 
     { sed -n '/^Final feature set/,/multiply connected/p' "$1/log.surfaceFeatures"
       sed '1,/^}/d' "$1/constant/extendedFeatureEdgeMesh/strip.extendedFeatureEdgeMesh"; } > "$2"
 }
+makeRegionRefine() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.regionRefine('$1')"; }
+regionRefineOut() {  # case dir, out file: the refined solid region's mesh and hexRef8 files (binary)
+    (cd "$1" && "${V[@]}" blockMesh -region solid > log.blockMesh 2>&1 &&
+        "${V[@]}" refineMesh -region solid > log.refineMesh 2>&1) || return 1
+    sed -n '/^Create time/,$p' "$1/log.refineMesh" | grep -v '^ExecutionTime' > "$1/refineMesh.log"
+    python3 "$HERE/case_bundle.py" "$1" "$2" constant/solid/polyMesh refineMesh.log
+}
 makeAbl() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.abl('$1')"; }
 makeSurfaces() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.surfaces('$1')"; }
 fieldValues() {  # case dir, out file, "fields", patch, field: the internal fields per processor, then the patch integral (patch - for none)
@@ -188,6 +195,9 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     gzip -9n -c "$WORK/out/abl" > "$REF/abl.gz"
     rm -rf "$WORK/features"; makeFeatures "$WORK/features"; featuresOut "$WORK/features" "$WORK/out/features"
     gzip -9n -c "$WORK/out/features" > "$REF/features.gz"
+    rm -rf "$WORK/regionRefine"; makeRegionRefine "$WORK/regionRefine"
+    regionRefineOut "$WORK/regionRefine" "$WORK/out/regionRefine"
+    gzip -9n -c "$WORK/out/regionRefine" > "$REF/regionRefine.gz"
     echo "reference written to $REF"
     exit 0
 fi
@@ -254,6 +264,14 @@ if cmp -s <(gunzip -c "$REF/features.gz") "$WORK/out/features"; then
     echo "PASS surfaceFeatures nonManifoldEdges no, region edge flat tolerance"
 else
     echo "FAIL surfaceFeatures nonManifoldEdges no, region edge flat tolerance"; fail=1
+fi
+rm -rf "$WORK/regionRefine"; makeRegionRefine "$WORK/regionRefine"
+regionRefineOut "$WORK/regionRefine" "$WORK/out/regionRefine" ||
+    { echo "vela failed on the regionRefine case"; tail -n 5 "$WORK"/regionRefine/log.*; exit 1; }
+if cmp -s <(gunzip -c "$REF/regionRefine.gz") "$WORK/out/regionRefine"; then
+    echo "PASS refineMesh -region, hexRef8 in a hemisphere zone (binary)"
+else
+    echo "FAIL refineMesh -region, hexRef8 in a hemisphere zone (binary)"; fail=1
 fi
 if compareValues abl "$WORK/out/abl"; then echo "PASS atmospheric boundary layer functions and Lagrangian cloud"; else echo "FAIL atmospheric boundary layer functions and Lagrangian cloud"; fail=1; fi
 rm -rf "$WORK/ablControl"; makeAbl "$WORK/ablControl"
