@@ -5642,6 +5642,27 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             }
             f.name = ph.phi->name();
             data.push_back(std::move(f));
+            // OpenFOAM 13/14 MovingPhaseModel: alphaRhoPhi.<phase> is
+            // AUTO_WRITE (calculated; OpenFOAM 14 zeroFixedValue where the
+            // phase's flux is held at zero).
+            if (of13_ && ph.alphaRhoPhi) {
+                io::FieldData r = toFieldData(*ph.alphaRhoPhi, dimensions(1, 0, -1));
+                const std::size_t pi = static_cast<std::size_t>(&ph - phases_.data());
+                if (pi < of14ZeroFluxB_.size() && of14ZeroFluxB_[pi].size() > 0) {
+                    const std::vector<scalar> z = of14ZeroFluxB_[pi].toHost();
+                    for (label p = 0; p < ph.U->nPatches() && static_cast<std::size_t>(p) < r.patches.size(); ++p) {
+                        const fv::PatchField<Vec3>& pf = ph.U->patchField(p);
+                        if (pf.size() == 0 || z[static_cast<std::size_t>(pf.boundaryStart())] == 0) continue;
+                        io::PatchFieldData& pd = r.patches[static_cast<std::size_t>(p)];
+                        pd.type = "zeroFixedValue";
+                        pd.dict = io::Dictionary();
+                        pd.dict.setText("type", "zeroFixedValue");
+                        pd.hasValue = false;
+                        pd.value.clear();
+                    }
+                }
+                data.push_back(std::move(r));
+            }
         }
         data.push_back(ph.thermo->TwriteData());
         if (ph.multiComponent)

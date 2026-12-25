@@ -1065,6 +1065,14 @@ print("nonuniform List<scalar> 120 (" + " ".join(v) + ")")')
     } > "$c/0/p_rgh"
 }
 
+STORE_BED14="$STORE_BED alphaRhoPhi.particles alphaRhoPhi.air alpha.map"
+writeCaseBed14() {  # dir [banner version]: the bed as an OpenFOAM 14 case, with a phaseMap function object
+    writeCaseBed "$1"; banner14 "$1" "${2:-14}"
+    { header dictionary functions
+      echo 'phaseMap { type phaseMap; libs ("libmultiphaseEulerFunctionObjects.so"); writeControl writeTime; }'
+    } > "$1/system/functions"
+}
+
 banner14() {  # dir: an OpenFOAM 14 banner on the controlDict (Vela then takes 14's forms)
     local d=$1/system/controlDict t
     t=$(cat "$d")
@@ -1353,9 +1361,9 @@ writeCaseFace() {  # dir
 if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
     # OpenFOAM 14 sourced: the bed with an OpenFOAM 14 banner.
     c=$WORK/caseBed14
-    rm -rf "${c:?}"; writeCaseBed "$c"; banner14 "$c"; mkdir -p "$REF/bed14"
+    rm -rf "${c:?}"; writeCaseBed14 "$c"; mkdir -p "$REF/bed14"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (bed14)"; exit 1; }
-    for f in $STORE_BED; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/bed14/$f.gz"; done
+    for f in $STORE_BED14; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/bed14/$f.gz"; done
     echo "OpenFOAM 14 reference written to $REF/bed14 ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -1915,9 +1923,9 @@ fi
 # Must-fail control: the same case with an OpenFOAM 13 banner.
 refB14=$WORK/refBed14
 rm -rf "${refB14:?}"; mkdir -p "$refB14"
-for f in $STORE_BED; do gunzip -c "$REF/bed14/$f.gz" > "$refB14/$f"; done
+for f in $STORE_BED14; do gunzip -c "$REF/bed14/$f.gz" > "$refB14/$f"; done
 cB14=$WORK/caseBed14
-rm -rf "${cB14:?}"; writeCaseBed "$cB14"; banner14 "$cB14"
+rm -rf "${cB14:?}"; writeCaseBed14 "$cB14"
 (cd "$cB14" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (bed14)"; exit 1; }
 (cd "$cB14" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (bed14)"; tail -20 "$cB14/log.vela"; exit 1; }
 if grep "\[approximated\]" "$cB14/log.vela" | grep -vq "OpenFOAM 14 case is run with OpenFOAM 13"; then
@@ -1927,9 +1935,25 @@ compareB14() {  # dir
     python3 "$FIELDS" "$1/$END_BED" "$refB14" "$TOL" $COMPARE_BED &&
         python3 "$FIELDS" "$1/$END_BED" "$refB14" 1e-12 alpha.particles alpha.air
 }
-if compareB14 "$cB14"; then echo "PASS bed14"; else echo "FAIL bed14"; fail=1; fi
+if compareB14 "$cB14" && python3 "$FIELDS" "$cB14/$END_BED" "$refB14" "$TOL" alphaRhoPhi.particles alphaRhoPhi.air alpha.map; then
+    echo "PASS bed14"
+else
+    echo "FAIL bed14"; fail=1
+fi
+# The written alphaRhoPhi and alpha.map files: OpenFOAM 14's boundary types
+# (zeroFixedValue where the particles' flux is held at zero) and layout.
+layout14() {  # file
+    sed -n '/^boundaryField/,$p' "$1" | sed -E 's/[-+]?[0-9]+(\.[0-9]*)?([eE][-+]?[0-9]+)?/N/g'
+}
+for f in alphaRhoPhi.particles alphaRhoPhi.air alpha.map; do
+    if diff <(layout14 "$cB14/$END_BED/$f") <(layout14 "$refB14/$f") > /dev/null; then
+        echo "PASS bed14 $f boundary layout"
+    else
+        echo "FAIL bed14 $f boundary layout"; diff <(layout14 "$cB14/$END_BED/$f") <(layout14 "$refB14/$f") | head -10; fail=1
+    fi
+done
 ctlB14=$WORK/controlBed14
-rm -rf "${ctlB14:?}"; writeCaseBed "$ctlB14"; banner14 "$ctlB14" 13
+rm -rf "${ctlB14:?}"; writeCaseBed14 "$ctlB14" 13
 (cd "$ctlB14" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
     { echo "vela failed for the bed14 control"; exit 1; }
 if compareB14 "$ctlB14" > "$ctlB14/compare.log" 2>&1; then
