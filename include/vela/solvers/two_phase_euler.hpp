@@ -1449,6 +1449,8 @@ private:
     // with the per-patch flags they were built from.
     std::vector<char> of13AlphaFixedSig_, of13UFixedSig_;
     std::vector<Array<scalar>> of13FixedB_, of13UFixed_;
+    // OpenFOAM 14: per phase, 1 on boundary faces where its flux is fixed at 0.
+    std::vector<Array<scalar>> of14ZeroFluxB_;
     Array<scalar> of13AllFixedB_;
     bool of13MulesCorr_ = false, of13Clip_ = true, of13DragCorrection_ = false, of13VmDdtCorrection_ = false;
     // OpenFOAM 13 pressureReference: when every phase is incompressible and

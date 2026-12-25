@@ -320,6 +320,15 @@ void setFoundationLegacy(bool on) {
 bool foundationLegacy() { return foundationLegacyFlag(); }
 
 namespace {
+int& foundationVersionValue() {
+    static int v = 0;
+    return v;
+}
+}  // namespace
+void setFoundationVersion(int v) { foundationVersionValue() = v; }
+int foundationVersion() { return foundationVersionValue(); }
+
+namespace {
 CaseLocal<bool> steadyCorrectorsFlagValue(false);  // per case (vela ensemble)
 bool& steadyCorrectorsFlag() { return steadyCorrectorsFlagValue.get(); }
 }  // namespace
@@ -1059,7 +1068,11 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
     if (viscosityModel != "Newtonian")
         refuse("momentumTransport", t.file + ": " + t.simulationType + "/viscosityModel " + viscosityModel +
                                         " (generalised Newtonian) is not supported; only Newtonian");
-    if (const Dictionary* c = sub.findDict(t.model + "Coeffs")) t.coeffs = *c;
+    // OpenFOAM 14 (dictionary::optionalTypeDict): the model's coefficients
+    // in a sub-dictionary named by the model, else <model>Coeffs.
+    const Dictionary* c = foundationDialect() ? sub.findDict(t.model) : nullptr;
+    if (!c) c = sub.findDict(t.model + "Coeffs");
+    if (c) t.coeffs = *c;
     if (foundationDialect()) foundationThermophysicalTransport(t);
     return t;
 }
