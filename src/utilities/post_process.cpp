@@ -289,6 +289,7 @@ public:
         polyMesh_ = &case_.readMesh();
         mesh_ = std::make_unique<FvMesh>(*polyMesh_);
         ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+        ctx_->registry().setPolyMesh(polyMesh_);
         ctx_->registry().setSchemes(&schemes_);
         ctx_->registry().setPolyMesh(polyMesh_);  // point interpolation (pointLinear grads, cellPoint)
         const io::Dictionary* ddt = schemesDict_.findDict("ddtSchemes");

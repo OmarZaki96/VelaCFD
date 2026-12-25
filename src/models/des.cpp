@@ -69,7 +69,7 @@ VELA_HD inline scalar iddesLength(scalar lRAS, scalar lLES, scalar psi, scalar y
 // scale.
 VELA_HD inline scalar saPsi(const SpalartAllmaras::Coeffs& c, const SpalartAllmarasDES::DesCoeffs& d, scalar f1,
                             scalar f2, scalar ft2) {
-    if (!d.lowReCorrection) return 1;
+    if (!d.lowReCorrection) return d.psiUncorrected;
     return std::sqrt(minS(scalar(100), (1 - c.Cb1 / (c.Cw1 * sqr(c.kappa) * d.fwStar) * (ft2 + (1 - ft2) * f2)) /
                                            maxS(detail::kSmall, f1 * maxS(scalar(1e-10), 1 - ft2))));
 }
@@ -204,6 +204,9 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
     d_.Cd1 = delayed ? (sigma2412 ? coeff(c, "Cd1Sigma", scalar(10)) : coeff(c, "Cd1", scalar(8))) : scalar(8);
     d_.Cd2 = delayed ? coeff(c, "Cd2", scalar(3)) : scalar(3);
     d_.mode = mode;
+    // v2412 SpalartAllmarasDES::psi starts at zero: lowReCorrection false
+    // leaves psi = 0 (v1912: 1).
+    if (io::v2412Dialect()) d_.psiUncorrected = 0;
     if (mode == DesMode::IDDES) d_.iddes = readIddes(c, {8, 3, 3.55, 1.63});
     if (io::v2412Dialect()) {
         // v2412 (SpalartAllmarasBase): the trip term is a switch, off by

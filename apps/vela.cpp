@@ -1096,6 +1096,20 @@ int runCase(const apps::Options& o, std::ostream& out) {
             io::setFoundationDialect(true);
         }
         selectEsiVersion(o.caseDir, out);
+        // v2412 merged rhoCentralDyMFoam into rhoCentralFoam (the same
+        // algorithm, plus LTS on a static mesh): a moving mesh runs as
+        // rhoCentralDyMFoam.
+        if (app == "rhoCentralFoam" && io::v2412Dialect()) {
+            const std::filesystem::path dm = std::filesystem::path(o.caseDir) / "constant" / "dynamicMeshDict";
+            if (std::filesystem::exists(dm)) {
+                io::ParseOptions po;
+                po.caseDir = o.caseDir;
+                const io::Dictionary d = io::readDynamicMeshDict(dm.string(), po);
+                std::string type = "staticFvMesh";
+                d.readIfPresent("dynamicFvMesh", type);
+                if (type != "staticFvMesh") app = "rhoCentralDyMFoam";
+            }
+        }
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).
         platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);

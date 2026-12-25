@@ -185,7 +185,7 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
     if (const io::Entry* fe = dict.findEntry("fvOptions"); fe && fe->isDict() && fe->dict().entries().empty()) {
         fe->markUsed();
     } else if (fe && fe->isDict()) {
-        if (host.compressible() || !host.optionsHost())
+        if (!host.optionsHost())
             io::refuse("scalarTransportFvOptions",
                        "functions/" + name_ + ": fvOptions sources of scalarTransport in this solver");
         fe->markUsed();

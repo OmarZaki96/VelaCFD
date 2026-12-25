@@ -771,6 +771,37 @@ void desHybridScheme(const surfaceScalarField& phi, const VolField<T>& vf, const
         });
 }
 
+// CoBlended's face factor (OpenFOAM v1912 and v2412): 1 - clamp((Co - Co1)/
+// (Co2 - Co1), 0, 1), Co = deltaT deltaCoeffs |phi|/|Sf|, phi divided by
+// the linear interpolate of the registered rho when it is a mass flux.
+Array<scalar> coBlendedFactor(const surfaceScalarField& phi, const FvContext& ctx, const LocalBlendedScheme& d) {
+    const FvView v = ctx.view();
+    Array<scalar> bf(ctx.nFaces());
+    std::unique_ptr<SurfaceField<scalar>> rhof;
+    if (ctx.registry().massFlux(phi.name())) {
+        const VolField<scalar>* rho = ctx.registry().scalarField("rho");
+        if (!rho) throw std::runtime_error("CoBlended on the mass flux " + phi.name() + ": no field rho");
+        rhof = std::make_unique<SurfaceField<scalar>>(fvc::interpolate(*rho));
+    }
+    const scalar* pr = rhof ? rhof->values().data() : nullptr;
+    const scalar* pphi = phi.values().data();
+    const scalar* dc = v.m.deltaCoeffs;
+    const scalar* ms = v.m.magSf;
+    // (Solvers publish their time step to the registry every step.)
+    if (ctx.registry().timeName().empty())
+        throw std::runtime_error("CoBlended scheme: this solver does not publish its time step");
+    const scalar dt = static_cast<scalar>(ctx.registry().deltaT());
+    const scalar Co1 = d.Co1, dCo = d.Co2 - d.Co1;
+    scalar* pb = bf.data();
+    parallel_for(
+        ctx.nFaces(), VELA_LAMBDA(label f) {
+            const scalar u = pr ? pphi[f] / pr[f] : pphi[f];
+            const scalar x = (dt * dc[f] * (u < 0 ? -u : u) / ms[f] - Co1) / dCo;
+            pb[f] = scalar(1) - (x < 0 ? scalar(0) : (x > 1 ? scalar(1) : x));
+        });
+    return bf;
+}
+
 // cellCoBlended's factor of scheme1 (LocalBlendedScheme::cellCo).
 SurfaceField<scalar> cellCoBlendingFactor(const FvContext& ctx, const surfaceScalarField& phi,
                                           const LocalBlendedScheme& d) {
@@ -824,14 +855,23 @@ void localBlendedScheme(const surfaceScalarField& phi, const VolField<T>& vf, co
                         const GradScheme& gs, Array<scalar>& w, std::unique_ptr<Array<T>>& corr) {
     const LocalBlendedScheme& d = *s.local;
     const FvContext& ctx = vf.context();
-    const std::string bfName = vf.name() + "BlendingFactor";
+    Array<scalar> coBf;
+    const scalar* pb = nullptr;
     std::optional<SurfaceField<scalar>> coFactor;
-    if (d.cellCo) coFactor.emplace(cellCoBlendingFactor(ctx, phi, d));
-    const SurfaceField<scalar>* bf = coFactor ? &*coFactor : ctx.registry().surfaceScalar(bfName);
-    if (!bf)
-        throw std::runtime_error("localBlended scheme for " + vf.name() + ": face field " + bfName +
-                                 " not found (it is made by a stabilityBlendingFactor function object with result " +
-                                 bfName + ")");
+    if (s.kind == Interp::CoBlended) {
+        coBf = coBlendedFactor(phi, ctx, d);
+        pb = coBf.data();
+    } else {
+        const std::string bfName = vf.name() + "BlendingFactor";
+        if (d.cellCo) coFactor.emplace(cellCoBlendingFactor(ctx, phi, d));
+        const SurfaceField<scalar>* bf = coFactor ? &*coFactor : ctx.registry().surfaceScalar(bfName);
+        if (!bf)
+            throw std::runtime_error("localBlended scheme for " + vf.name() + ": face field " + bfName +
+                                     " not found (it is made by a stabilityBlendingFactor function object with "
+                                     "result " +
+                                     bfName + ")");
+        pb = bf->values().data();
+    }
     Array<scalar> w1, w2;
     std::unique_ptr<Array<T>> c1, c2;
     convectionScheme(phi, vf, d.scheme1, gs, w1, c1);
@@ -839,7 +879,6 @@ void localBlendedScheme(const surfaceScalarField& phi, const VolField<T>& vf, co
     const FvView v = ctx.view();
     w = Array<scalar>(ctx.nFaces());
     scalar* pw = w.data();
-    const scalar* pb = bf->values().data();
     const scalar* pw1 = w1.data();
     const scalar* pw2 = w2.data();
     parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pw[f] = pb[f] * pw1[f] + (scalar(1) - pb[f]) * pw2[f]; });
@@ -890,7 +929,7 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         desHybridScheme(phi, vf, s, gs, w, corr);
         return;
     }
-    if (s.kind == Interp::localBlended) {
+    if (s.kind == Interp::localBlended || s.kind == Interp::CoBlended) {
         localBlendedScheme(phi, vf, s, gs, w, corr);
         return;
     }
@@ -1930,6 +1969,10 @@ template <class T>
 VolField<T> laplacian(const volScalarField& gamma, const VolField<T>& vf, const LaplacianScheme& s,
                       const GradScheme& gs) {
     return laplacianExplicit(gammaMagSfVol(gamma), vf, s, gs);
+}
+
+Array<scalar> coBlendedFactor(const surfaceScalarField& phi, const LocalBlendedScheme& d) {
+    return fv::coBlendedFactor(phi, phi.context(), d);
 }
 
 template <class T>
