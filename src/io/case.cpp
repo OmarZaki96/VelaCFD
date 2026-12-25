@@ -317,6 +317,15 @@ void setFoundationLegacy(bool on) {
 bool foundationLegacy() { return foundationLegacyFlag(); }
 
 namespace {
+int& foundationVersionValue() {
+    static int v = 0;
+    return v;
+}
+}  // namespace
+void setFoundationVersion(int v) { foundationVersionValue() = v; }
+int foundationVersion() { return foundationVersionValue(); }
+
+namespace {
 bool& steadyCorrectorsFlag() {
     static bool on = false;
     return on;

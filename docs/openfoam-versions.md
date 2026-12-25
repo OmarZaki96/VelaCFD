@@ -246,8 +246,15 @@ refused. OpenFOAM 14's case syntax is read:
   `combustionProperties` and `combustionModel`).
 
 OpenFOAM 14's chemistry (`chemistryProperties` without `chemistryType`, the
-solver in its own dictionary such as `ode { solver seulex; }`) is refused:
-VelaCFD has OpenFOAM 13's EulerImplicit chemistry.
+solver in its own dictionary such as `ode { solver seulex; }`, an optional
+`type standard`) is OpenFOAM 13's chemistryModel with the ode solver, and is
+run as that; `reduction` (DAC) is read as in 13. ISAT `tabulation` is
+refused for OpenFOAM 14 cases. Gate `foundationChemistry13` (run `of14`)
+checks it against stored OpenFOAM 14 results.
+
+`waveAlpha` and `waveVelocity` as an `internalField` (the field functions
+that replace OpenFOAM 13's setWaves) are read, and so are those conditions
+without a `value` entry, which OpenFOAM 14 starts from the cell values.
 
 Gate `of14CaseSyntax` checks the syntax on a small channel against stored
 OpenFOAM 14 results.

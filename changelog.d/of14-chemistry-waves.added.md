@@ -1,0 +1,2 @@
+- OpenFOAM 14 chemistry: `chemistryProperties` without `chemistryType`, with the ODE solver in `ode { solver seulex; }`, runs as OpenFOAM 13's chemistryModel (counterFlowFlame2D, its GRI and LTS variants, nc7h16 match OpenFOAM 14). ISAT tabulation stays refused for OpenFOAM 14 cases.
+- OpenFOAM 14 `waveAlpha` and `waveVelocity` field functions as an `internalField`, and those boundary conditions without a `value` entry, which start from the cell values (waveSubSurface matches OpenFOAM 14).

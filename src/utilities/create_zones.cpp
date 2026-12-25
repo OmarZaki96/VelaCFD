@@ -1116,6 +1116,15 @@ void registerZonalInternalField() {
             start = it->start;
             size = it->size;
         }
+        const std::string fType = spec.found("type") ? spec.get<std::string>("type") : "";
+        if (fType == "waveAlpha" || fType == "waveVelocity") {
+            if (!patch.empty())
+                io::refuse("fieldFunction", path + ": " + fType + " as a patch value function is not supported");
+            const std::string timeName = region.empty() ? file.parent_path().filename().string()
+                                                        : file.parent_path().parent_path().filename().string();
+            values = waveFieldFunctionValues(caseDir.string(), region, timeName, spec, nComp, mesh);
+            return;
+        }
         const std::vector<double> def = readValue(spec, "defaultValue");
         values.resize(static_cast<std::size_t>(size) * nc);
         for (std::size_t i = 0; i < values.size(); ++i) values[i] = def[i % nc];

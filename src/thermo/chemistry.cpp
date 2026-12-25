@@ -113,12 +113,23 @@ void markAllUsed(const io::Dictionary& d) {
 namespace {
 // OpenFOAM 13's chemistryProperties (chemistryModel with EulerImplicit; no
 // Treact, no equilibriumRateLimiter).
-ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::string& ch, ChemistrySettings s) {
-    const io::Dictionary& type = d.subDict("chemistryType");
-    const std::string method = type.getOrDefault<std::string>("method", "chemistryModel");
-    if (method != "chemistryModel")
-        io::refuse("chemistryType",
-                   ch + ": OpenFOAM 13 chemistry method " + method + " is not supported yet (chemistryModel)");
+// OpenFOAM 14 (of14): no chemistryType; the model is the dictionary's
+// `type` (standard) and the ODE solver's settings are in `ode`. OpenFOAM
+// 14's standard model is OpenFOAM 13's chemistryModel with the ode solver.
+ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::string& ch, ChemistrySettings s,
+                                            bool of14 = false) {
+    if (of14) {
+        const std::string type = d.getOrDefault<std::string>("type", "standard");
+        if (type != "standard")
+            io::refuse("chemistryType",
+                       ch + ": OpenFOAM 14 chemistryModel type " + type + " is not supported yet (standard)");
+    } else {
+        const io::Dictionary& type = d.subDict("chemistryType");
+        const std::string method = type.getOrDefault<std::string>("method", "chemistryModel");
+        if (method != "chemistryModel")
+            io::refuse("chemistryType",
+                       ch + ": OpenFOAM 13 chemistry method " + method + " is not supported yet (chemistryModel)");
+    }
     if (s.solver != "EulerImplicit" && s.solver != "ode")
         io::refuse("chemistryType", ch + ": OpenFOAM 13 chemistry solver " + s.solver +
                                         " is not supported yet (EulerImplicit, ode; OpenFOAM 13 integrates mass "
@@ -157,6 +168,7 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
         const std::string tm = tab.get<std::string>("method");
         if (tm != "none" && tm != "ISAT")
             io::refuse("tabulation", ch + ": tabulation method " + tm + " is not supported (none, ISAT)");
+        if (tm == "ISAT" && of14) io::refuse("tabulation", ch + ": OpenFOAM 14 ISAT tabulation is not supported yet");
         if (tm == "ISAT") {
             // VelaCFD's own ISAT, as for v1912: results agree with OpenFOAM
             // 13's to about the tolerance, not to round-off.
@@ -200,10 +212,11 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
         if (d.found("odeCoeffs")) markAllUsed(d.subDict("odeCoeffs"));  // (unread with EulerImplicit)
     } else {
         // OpenFOAM 13 ODESolver: absTol defaults to SMALL (DBL_EPSILON).
-        const io::Dictionary& oc = d.subDict("odeCoeffs");
+        const io::Dictionary& oc = d.subDict(of14 ? "ode" : "odeCoeffs");
         s.odeSolver = oc.get<std::string>("solver");
         if (s.odeSolver != "seulex")
-            io::refuse("odeCoeffs", ch + ": OpenFOAM 13 ODE solver " + s.odeSolver + " is not supported yet (seulex)");
+            io::refuse(of14 ? "ode" : "odeCoeffs", ch + ": OpenFOAM " + (of14 ? "14" : "13") + " ODE solver " +
+                                                       s.odeSolver + " is not supported yet (seulex)");
         s.absTol = static_cast<scalar>(
             oc.getOrDefault<double>("absTol", static_cast<double>(std::numeric_limits<scalar>::epsilon())));
         s.relTol = static_cast<scalar>(oc.getOrDefault<double>("relTol", 1e-4));
@@ -225,19 +238,21 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
     const std::string ch = c.constantDir() + "/chemistryProperties" + (phase.empty() ? std::string() : "." + phase);
     const io::Dictionary d = io::readDictionary(ch, c.parseOptions());
     // OpenFOAM 14: chemistry defaults to on, and there is no chemistryType
-    // (a chemistryModel `type`, standard, and the solver in its own
-    // dictionary such as ode). Not ported yet.
+    // (a chemistryModel `type`, standard, and the ODE solver's settings in
+    // `ode`): OpenFOAM 13's chemistryModel with the ode solver.
     if (io::foundationDialect() && !d.found("chemistryType")) {
-        if (!d.getOrDefault<bool>("chemistry", true)) return s;
-        std::string solver = "(none named)";
-        for (const char* k : {"ode", "EulerImplicit"})
-            if (const io::Dictionary* sd = d.findDict(k)) {
-                solver = std::string(k) + (sd->found("solver") ? " " + sd->get<std::string>("solver") : "");
-                break;
-            }
-        io::refuse("chemistryType", ch + ": OpenFOAM 14 chemistry (chemistryModel " +
-                                        d.getOrDefault<std::string>("type", "standard") + ", solver " + solver +
-                                        ") is not supported yet; VelaCFD has OpenFOAM 13's EulerImplicit chemistry");
+        s.on = d.getOrDefault<bool>("chemistry", true);
+        if (!s.on) return s;
+        if (!d.found("ode")) {
+            std::string other = "(none)";
+            for (const io::Entry* e : d.entries())
+                if (e->isDict()) other = e->keyword();
+            io::refuse("chemistryType", ch + ": OpenFOAM 14 chemistry without an `ode` dictionary (found " + other +
+                                            ") is not supported yet");
+        }
+        s.of13 = io::foundationCompressibleForms();
+        s.solver = "ode";
+        return readChemistryProperties13(d, ch, s, true);
     }
     s.on = d.get<bool>("chemistry");
     if (!s.on) return s;
