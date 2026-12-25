@@ -352,13 +352,18 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 if (abl) {
                     // OpenFOAM 13's atmBoundaryLayerInlet* with the layer's
                     // parameters and OpenFOAM 14's profile (velaOpenFOAM14).
-                    const fs::path props =
-                        fs::path(path).parent_path().parent_path() / "constant" / "atmosphericBoundaryLayerProperties";
+                    // OpenFOAM reads non-mesh constant files from the case's own
+                    // constant, also in a decomposed run (processorN has none).
+                    fs::path caseRoot = fs::path(path).parent_path().parent_path();
+                    if (!fs::exists(caseRoot / "constant" / "atmosphericBoundaryLayerProperties") &&
+                        fs::weakly_canonical(fs::absolute(caseRoot)).filename().string().rfind("processor", 0) == 0)
+                        caseRoot = fs::weakly_canonical(fs::absolute(caseRoot)).parent_path();
+                    const fs::path props = caseRoot / "constant" / "atmosphericBoundaryLayerProperties";
                     if (!fs::exists(props))
                         refuse("fieldFunction",
                                ctx + ": boundaryField/" + k + ": " + pType + " needs " + props.string());
                     ParseOptions po;
-                    po.caseDir = fs::path(path).parent_path().parent_path().string();
+                    po.caseDir = caseRoot.string();
                     const Dictionary ablDict = readDictionary(props.string(), po);
                     for (const char* key :
                          {"flowDir", "zDir", "Uref", "Zref", "kappa", "Cmu", "Ulower", "kLower", "epsilonLower"})

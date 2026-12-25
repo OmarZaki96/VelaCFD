@@ -1528,7 +1528,13 @@ std::vector<double> atmosphericBoundaryLayerValues(const std::string& caseDir, c
     if (nComp != (isU ? 3 : 1)) io::refuse("fieldFunction", path + ": " + type + " on a field of the wrong type");
     io::ParseOptions popts;
     popts.caseDir = caseDir;
-    const fs::path file = fs::path(caseDir) / "constant" / region / "atmosphericBoundaryLayerProperties";
+    fs::path file = fs::path(caseDir) / "constant" / region / "atmosphericBoundaryLayerProperties";
+    // Decomposed run: OpenFOAM reads it from the case's own constant.
+    if (!fs::exists(file)) {
+        const fs::path c = fs::weakly_canonical(fs::absolute(caseDir));
+        if (c.filename().string().rfind("processor", 0) == 0)
+            file = c.parent_path() / "constant" / region / "atmosphericBoundaryLayerProperties";
+    }
     if (!fs::exists(file)) io::refuse("fieldFunction", path + ": " + type + " needs " + file.string());
     const io::Dictionary d = io::readDictionary(file.string(), popts);
     const std::string where = file.string();

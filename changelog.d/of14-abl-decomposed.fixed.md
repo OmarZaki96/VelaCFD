@@ -1,0 +1,1 @@
+- OpenFOAM 14 atmospheric boundary layer patch types and field functions in a decomposed run now read `atmosphericBoundaryLayerProperties` from the case's own `constant`, as OpenFOAM does. Before, they looked in `processorN/constant` and stopped (turbineSiting).
