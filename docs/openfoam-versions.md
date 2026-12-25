@@ -1643,6 +1643,28 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   (`fam::div`) removes the normal component of the convected flux, as
   OpenFOAM (v1912 and v2412) does; this matters on curved or bent films
   and also changes liquidFilmFoam results on such meshes.
+  values when the film bounds `h`, as v2412. Refused: turbulent films,
+  injection models, the plain `contactAngle` force, film pressure input
+  `p` and decomposed runs. The tutorials match v2412 to round-off
+  (filmPanel0's inletOutlet side patch picks its branch from the sign of
+  v2412's round-off noise in `h`, so `pf` differs there by up to 6e-4).
+- **surfactantFoam, sphereSurfactantFoam and liquidFilmFoam on v2412
+  cases**: the v2412 file layout (`system/finite-area/faSchemes|faSolution`,
+  area and edge fields read from and written to `<time>/finite-area/`, the
+  volume fields `Cvf`, `H` and `U` in `<time>`), chosen by the files
+  present. With the v2412 banner the area mesh geometry follows v2412: the
+  point area normals use the "face dual method" (each face adds, at each of
+  its points, two half-edge triangle normals around its point average,
+  weighted by the inverse squared side lengths) and the skew correction
+  vectors are always kept (v1912 drops them below a skewness of 0.1). The
+  planeTransport and sphereTransport tutorials match v2412 to round-off.
+  The v2412 `surfaceCourantNumber` function object runs in these solvers:
+  `0.5 deltaT sum|phis|/S` per face, its min, max and mean in
+  `postProcessing/<name>/<startTime>/surfaceCourantNumber.dat` and the
+  field (`result`, zeroGradient patches) at its write times; a `cache`
+  sub-dictionary of `faSolution` is read (v2412 recalculates a cached area
+  gradient whenever its field changed, so it changes nothing). The
+  liquidFilmFoam cylinder tutorial matches v2412.
 
 ## Where newer releases compute something else
 

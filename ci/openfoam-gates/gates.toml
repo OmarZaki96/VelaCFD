@@ -2292,6 +2292,13 @@ script = "tests/io/foundation_stack_plume_flow_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "v2412FiniteArea"
+title = "surfactantFoam on a v2412 case (finite-area/ file layout, v2412 point area normals and skew correction on a bent area mesh) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/v2412_finite_area_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "mapFields2412"
 title = "mapFields without -consistent on OpenFOAM v2412 cases (volume fields, mixed patch, a Lagrangian cloud) against stored v2412 output"
 shard = "utilities"
