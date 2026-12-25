@@ -19,6 +19,7 @@
 #include "vela/core/fill.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -79,8 +80,12 @@ Array<scalar> updatableFaces(const fv::volScalarField& f) {
 MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::ostream& log)
     : InterSolver(caseDir, log, [] {
           DeferSetup d;
-          // An incompressible mixture: a closed domain needs pRefCell.
-          d.pressureReference = true;
+          // An incompressible mixture: a closed domain needs pRefCell
+          // (v1912). OpenFOAM 13's incompressibleMultiphaseVoF builds its
+          // pressureReference with pRefRequired false: p_rgh has no level
+          // set and p is not shifted.
+          d.pressureReference = !io::foundationDialect();
+          d.noPressureReference = io::foundationDialect();
           d.mrf = MRFUse::full;
           // v1912 multiphaseInterFoam runs on a dynamicFvMesh (its
           // tutorial mixerVesselAMI2D names the multiphaseInterDyMFoam of

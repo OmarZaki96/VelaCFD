@@ -462,6 +462,7 @@ protected:
     std::vector<label> cells_;  // -1 where this processor does not hold the point
     std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
+    bool includeOutOfBounds_ = true;  // v2412: columns of probes found nowhere
     Array<label> deviceCells_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<CellPointInterpolation::Weights> weights_;
@@ -964,6 +965,35 @@ private:
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
     bool vtk_ = false;  // setFormat vtk (else raw)
+};
+
+// interfaceHeight (OpenFOAM v2006+): along a line through each location in
+// the gravity (or given) direction, the integral of alpha (liquid true) or
+// 1 - alpha over a midPointAndFace sample set, interpolated with
+// interpolationScheme (cell or cellPoint): height.dat (hB above the
+// boundary, hL above the location) and position.dat (the interface point).
+// As OpenFOAM, the file entries (writePrecision, writeToFile, useUserTime)
+// are not read.
+class InterfaceHeight : public FunctionObject {
+public:
+    InterfaceHeight(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "interfaceHeight"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Sample {
+        Vec3 x;
+        label cell = -1, segment = 0;
+    };
+    std::vector<Sample> lineSamples(const Vec3& start, const Vec3& end) const;
+    std::string alphaName_ = "alpha";
+    bool liquid_ = true, cellPointScheme_ = true;
+    std::vector<Vec3> locations_;
+    Vec3 gHat_{};
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    MeshGeometry geo_;
+    scalar boundsMag_ = 0;
 };
 
 // sets in OpenFOAM 13's form (sets_of13.cpp): particle-tracked line sets,

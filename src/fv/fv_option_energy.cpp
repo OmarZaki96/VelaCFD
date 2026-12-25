@@ -57,7 +57,7 @@ std::string energyFieldName(const OptionsHost& host, const std::string& who, con
     fs::path f = fs::path(host.dir("constant")) /
                  (phase.empty() ? "thermophysicalProperties" : "thermophysicalProperties." + phase);
     // OpenFOAM Foundation: constant/physicalProperties(.<phase>).
-    if (!fs::exists(f) && io::foundationDialect())
+    if (!fs::exists(f) && (io::foundationDialect() || io::foundationLegacy()))
         f = fs::path(host.dir("constant")) / (phase.empty() ? "physicalProperties" : "physicalProperties." + phase);
     if (!fs::exists(f))
         io::refuse("fvOptions", phase.empty() ? who + " acts on the energy equation of the compressible solvers"

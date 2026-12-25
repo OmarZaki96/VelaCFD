@@ -1613,7 +1613,12 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         // OpenFOAM 13's constructors do bound their fields (omega >=
         // k/(nutMaxCoeff nu)), with nut left as read.
         if (io::foundationDialect()) ph.turbulence->constructionBounds();
-        if (reacting_) createPhaseAlphat(i);
+        if (reacting_) {
+            createPhaseAlphat(i);
+        } else if (case_.hasField("alphat." + ph.name, startTimeName_)) {
+            createPhaseAlphat(i);
+            ph.alphatWriteOnly = ph.alphat != nullptr;
+        }
         // The Johnson-Jackson wall conditions read the kinetic theory's
         // alphaMax.
         if (auto* kt = dynamic_cast<models::KineticTheory*>(ph.turbulence.get())) {
@@ -1922,7 +1927,7 @@ void TwoPhaseEulerSolver::multiPhaseHeatFlux(int i, fv::FixedMultiPhaseHeatFluxP
         const scalar* Tw = th.T().boundary().data();
         const scalar* Tc = th.T().internal().data();
         const scalar* at = th.alpha().boundary().data();
-        const scalar* atur = ph.alphat ? ph.alphat->boundary().data() : nullptr;
+        const scalar* atur = ph.alphat && !ph.alphatWriteOnly ? ph.alphat->boundary().data() : nullptr;
         if (atur) {
             parallel_for(
                 n, VELA_LAMBDA(label k) {
@@ -3353,7 +3358,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             const auto af = fv::fvc::interpolate(*ph.alpha);
             const fv::volScalarField ae = [&] {
                 if (!ph.turbulence) return th.alphahe();
-                if (ph.alphat) return th.alphaEff(*ph.alphat);
+                if (ph.alphat && !ph.alphatWriteOnly) return th.alphaEff(*ph.alphat);
                 fv::volScalarField mut = calculated(ctx, "mut");
                 phaseMut(i, mut);
                 return th.alphaEff(mut);

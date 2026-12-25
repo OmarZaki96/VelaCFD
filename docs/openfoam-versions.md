@@ -18,8 +18,11 @@ the release yourself. Foundation cases (`foamRun`) keep their own forms.
 Some v2412-only keywords (interIsoFoam's `reconstructionScheme`, the v2412
 adjoint dictionaries) also select v2412's forms.
 
-v2412 formulas applied so far: `nutUBlendedWallFunction` bounds its
-log-law term, `log(max(E y+, 1 + 1e-4))`; `setFlow` vortex2D face flux;
+v2412 formulas applied so far: interFoam, interIsoFoam and overInterDyMFoam with `density variable` in turbulenceProperties run the turbulence model in its phase form, density-weighted by the mixture density and convected by `rhoPhi`, and, as v2412 does, without validating it first, so the first step sees `nut` as read (gate `interDensityV2412`); interFoam's phase-permeable walls, `prghPermeableAlphaTotalPressure` on `p_rgh` (set by the pressure equation: total pressure where the phase fraction is below `alphaMin`, the fixed-flux gradient elsewhere) and `permeableAlphaPressureInletOutletVelocity` on `U` (a wall to the phase, an inlet-outlet to the rest), as in the damBreakPermeable tutorial (gate `permeableV2412`); the near-wall distance of wall functions takes the faces of all wall patches together, so a cell in the corner between two wall patches sees both; `nutUBlendedWallFunction` bounds its
+log-law term, `log(max(E y+, 1 + 1e-4))`; `inletOutlet` and `outletInlet`
+without a `value` entry start from the cell values (v1912: from
+`inletValue`/`outletValue`), which sets the first flux of compressible
+solvers through the boundary density; `setFlow` vortex2D face flux;
 the volumetric B-spline product order of adjoint shape optimisation;
 particle tracking (a new particle is located from its cell's centre
 starting in the tet a trial track goes furthest in, tet faces are hit only
@@ -1224,9 +1227,20 @@ unit on `constant` values and `table` with `format csv`; arguments of
 mesh-motion functions are read in the user time unit, and
 `$<file>!<path>` takes an entry from another dictionary file (relative to
 the one being read). The tutorial matches OpenFOAM 13 to about 1e-7 over
-its first 10 CAD (gate `foundationEngineRegions`: 4e-11). Refused: a
-`topoChanger` (the `meshToMesh` swap at 100 CAD) in a foamMultiRun region,
-and `thermalInertia` on intersection walls.
+its first 10 CAD (gate `foundationEngineRegions`: 4e-11). The fluid
+region's `meshToMesh` topology changer (the swap at 100 CAD) rebuilds the
+multi-region solver on the new fluid mesh: cells and patches are mapped by
+the overlaps of the poly meshes (not the stitched geometry of the
+couples), new cells that overlap nothing take the cells of the nearest
+covered ones by OpenFOAM's stabilisation wave, and the faces of couples
+between regions keep the values of their original faces (conformed,
+mapped, unconformed on the new stitch) without the conditions being
+evaluated. The first steps after the swap match OpenFOAM 13 to about
+1e-4; the exhaust blowdown that follows is round-off chaotic (OpenFOAM 13
+against itself with a pressure tolerance of 1e-13 instead of 1e-14
+differs by 11% in U at 101.5 CAD, VelaCFD by 5%). Refused:
+`thermalInertia` on intersection walls, a swap in a case with more than
+one fluid region.
 
 `incompressibleFluid` with `adjustTimeStep` takes OpenFOAM 13 foamRun's
 time step: maxCo (no default) and maxDeltaT (no default) limit it once the
@@ -1632,6 +1646,28 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   (`fam::div`) removes the normal component of the convected flux, as
   OpenFOAM (v1912 and v2412) does; this matters on curved or bent films
   and also changes liquidFilmFoam results on such meshes.
+  values when the film bounds `h`, as v2412. Refused: turbulent films,
+  injection models, the plain `contactAngle` force, film pressure input
+  `p` and decomposed runs. The tutorials match v2412 to round-off
+  (filmPanel0's inletOutlet side patch picks its branch from the sign of
+  v2412's round-off noise in `h`, so `pf` differs there by up to 6e-4).
+- **surfactantFoam, sphereSurfactantFoam and liquidFilmFoam on v2412
+  cases**: the v2412 file layout (`system/finite-area/faSchemes|faSolution`,
+  area and edge fields read from and written to `<time>/finite-area/`, the
+  volume fields `Cvf`, `H` and `U` in `<time>`), chosen by the files
+  present. With the v2412 banner the area mesh geometry follows v2412: the
+  point area normals use the "face dual method" (each face adds, at each of
+  its points, two half-edge triangle normals around its point average,
+  weighted by the inverse squared side lengths) and the skew correction
+  vectors are always kept (v1912 drops them below a skewness of 0.1). The
+  planeTransport and sphereTransport tutorials match v2412 to round-off.
+  The v2412 `surfaceCourantNumber` function object runs in these solvers:
+  `0.5 deltaT sum|phis|/S` per face, its min, max and mean in
+  `postProcessing/<name>/<startTime>/surfaceCourantNumber.dat` and the
+  field (`result`, zeroGradient patches) at its write times; a `cache`
+  sub-dictionary of `faSolution` is read (v2412 recalculates a cached area
+  gradient whenever its field changed, so it changes nothing). The
+  liquidFilmFoam cylinder tutorial matches v2412.
 
 ## Where newer releases compute something else
 
