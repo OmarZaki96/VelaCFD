@@ -159,6 +159,14 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     for (const auto& o : fvOptions_->options()) {
         if (o->type() == "foundationVoFTurbulenceDamping" && io::foundationDialect()) {
             vofDamping_ = true;
+        } else if (o->type() == "foundationMassSource" && io::foundationDialect()) {
+            // OpenFOAM 14 massSource of one phase.
+            const auto* ps = dynamic_cast<const fv::VoFPhaseSource*>(o.get());
+            if (!ps || ps->phaseFraction().empty())
+                io::refuse("compressibleVoF", o->name() +
+                                                  ": a massSource in compressibleVoF needs a `phase` (the mixture "
+                                                  "source is not supported)");
+            phaseMass_ = true;
         } else if (o->type() == "explicitPorositySource" && io::foundationDialect()) {
             // OpenFOAM 13 porosityForce (fvModels.source(rho, U)): the
             // mixture rho and rho nu = alpha1 mu1 + alpha2 mu2.
@@ -207,12 +215,17 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     // stabilisation and refuses any other fvModel.
     bool otherModels = false;
     for (const auto& o : fvOptions_->options())
-        otherModels = otherModels ||
-                      (o->type() != "explicitPorositySource" && o->type() != "foundationVoFTurbulenceDamping");
+        otherModels =
+            otherModels || (o->type() != "explicitPorositySource" && o->type() != "foundationVoFTurbulenceDamping" &&
+                            o->type() != "foundationMassSource");
     if (foundation_ && !twoPhaseTransport && otherModels)
         io::refuse("compressibleVoF",
                    "fvModels in OpenFOAM Foundation compressibleVoF cases are not implemented yet "
-                   "(except VoFTurbulenceDamping and porosityForce)");
+                   "(except VoFTurbulenceDamping, porosityForce and a phase massSource)");
+    if (phaseMass_ && (porosity_ || twoPhaseTransport || dym_ || movingMesh || isoAdvector))
+        io::refuse("compressibleVoF",
+                   "a phase massSource together with porosityForce, twoPhaseTransport, a moving mesh or "
+                   "isoAdvector is not supported yet");
     readGravity();
     foundationVoF_ = foundation_;
     // OpenFOAM Foundation compressibleVoF keeps its static-mesh forms on a
@@ -289,7 +302,10 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         if (film_ && !film_->transfersMass() && film_->phaseChange())
             io::refuse("compressibleInterFilmFoam", "surface film phase change is not supported");
     }
-    if (porosity_) fvOptions_->setDensity(rho_.get(), mu_.get());
+    if (porosity_ || phaseMass_) fvOptions_->setDensity(rho_.get(), mu_.get());
+    if (phaseMass_ && (film_ || filmTransfer_.active || cavitation_.model >= 0 || vofCloud_))
+        io::refuse("compressibleVoF",
+                   "a phase massSource together with a film, VoFCavitation or clouds is not supported yet");
     if (vofDamping_) {
         // OpenFOAM 13 compressible::VoFTurbulenceDamping: the density-weighted
         // turbulence equations take alpha_i rho_i nu_i^2 of the phases.
@@ -730,7 +746,7 @@ bool CompressibleInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, 
     // OpenFOAM 13 compressibleVoF::divergent(): without a compressible
     // phase (or an fvModel adding to a phase density) the phase-fraction
     // equation has no sources and no divergence term at all.
-    if (foundation_ && cavitation_.model < 0 && !filmTransfer_.active && !vofCloud_) {
+    if (foundation_ && cavitation_.model < 0 && !filmTransfer_.active && !vofCloud_ && !phaseMass_) {
         const auto incompressible = [](const thermo::FluidThermo& t) {
             using P = thermo::ThermoProperties;
             const int e = t.properties().eos;
@@ -764,9 +780,10 @@ bool CompressibleInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, 
                 });
         } else {
         // OpenFOAM 13 alphaSuSp: Su and Sp start from the fvModels' terms.
-        const bool cav = cavitation_.model >= 0 || filmTransfer_.active;
+        const bool cav = cavitation_.model >= 0 || filmTransfer_.active || phaseMass_;
         if (cavitation_.model >= 0) cavitationAlphaSuSp(Su, Sp);
         if (filmTransfer_.active) filmTransferAlphaSuSp(Su, Sp);
+        if (phaseMass_) phaseMassAlphaSuSp(Su, Sp, false);
         const scalar res = vDotResidualAlpha_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
@@ -1317,9 +1334,10 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
     // OpenFOAM 13: p_rghEqnIncomp == sum_i sourceProxy(alpha_i, rho_i, p_rgh)/rho_i.
     Array<scalar> srcD, srcS;
-    const bool cavP = foundation_ && (cavitation_.model >= 0 || filmTransfer_.active);
+    const bool cavP = foundation_ && (cavitation_.model >= 0 || filmTransfer_.active || phaseMass_);
     if (foundation_ && cavitation_.model >= 0) cavitationPressureSource(srcD, srcS);
     if (foundation_ && filmTransfer_.active) filmTransferPressureSource(srcD, srcS);
+    if (foundation_ && phaseMass_) phaseMassPressureSource(srcD, srcS, false);
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         // p_rghEqnIncomp = div(phiHbyA) - laplacian(rAUf, p_rgh), then the
@@ -2175,9 +2193,10 @@ void CompressibleInterSolver::foundationPrePredictor() {
     const scalar* d2i = d2.internal().data();
     // - fvModels().source(alpha_i, rho_i) & rho_i
     Array<scalar> S1, S2;
-    const bool cav = cavitation_.model >= 0 || filmTransfer_.active;
+    const bool cav = cavitation_.model >= 0 || filmTransfer_.active || phaseMass_;
     if (cavitation_.model >= 0) cavitationContinuity(S1, S2);
     if (filmTransfer_.active) filmTransferContinuity(S1, S2);
+    if (phaseMass_) phaseMassRates(S1, S2);
     const scalar* s1 = S1.data();
     const scalar* s2 = S2.data();
     parallel_for(
@@ -2269,6 +2288,11 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
     if (filmTransfer_.active) {
         filmTransferEnergy(eSourceA, eSourceRhs);
         filmTransferWork(sourceWork);
+    }
+    // massSource of one phase: explicit (no diagonal).
+    if (phaseMass_) {
+        phaseMassEnergy(eSourceRhs);
+        phaseMassWork(sourceWork);
     }
     // Cv_i (ddt(alpha_i, rho_i, T) + div(alphaRhoPhi_i, T) - Sp(contErr_i, T))
     const auto phaseMatrix = [&](int phase) {
@@ -2420,7 +2444,9 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
                 scalar* w = porosityWork.data();
                 parallel_for(nc, VELA_LAMBDA(label c) { w[c] = -dot(u[c], pu[c]); });
             }
-            const scalar* sw = porosity_ ? porosityWork.data() : filmTransfer_.active ? sourceWork.data() : nullptr;
+            const scalar* sw = porosity_                              ? porosityWork.data()
+                               : (filmTransfer_.active || phaseMass_) ? sourceWork.data()
+                                                                      : nullptr;
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar ddtK = moving ? rDt * (r[c] * k[c] - r0[c] * k0[c] * v.m.V0[c] / v.m.V[c])
@@ -2444,7 +2470,7 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
         }
     }
     // == (e1Source & e1) + (e2Source & e2)
-    if (filmTransfer_.active) {
+    if (filmTransfer_.active || phaseMass_) {
         scalar* S = M.source().data();
         const scalar* m = eSourceRhs.data();
         parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * m[c]; });

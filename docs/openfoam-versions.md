@@ -454,6 +454,15 @@ the p_rgh equation's continuity, of the turbulence equations (their
 `physicalProperties.<phase>`, of the momentum equation with the `sources`
 entry of U. Gate `of14PhaseScalarTransport`.
 
+OpenFOAM 14 `massSource` fvModels with a `phase` in compressibleVoF cases
+inject that phase: S_i = V_i/V_zone massFlowRate enters the phase's
+continuity error, the alpha equation (alpha2/rho1 S/V), the p_rgh equation
+(S/rho_i) and the energy equation (S times the phase's internal energy at
+the T `sources` value and the cell pressure, with the work of the injected
+velocity under totalInternalEnergy); the mixture momentum, k and epsilon
+equations take the fields' `sources` values. T's condition must be
+explicit (uniformFixedValue). Gate `of14CompressibleVoFMassSource`.
+
 The `atmosphericBoundaryLayer` field functions (`internalField` of U, k and
 epsilon), the `atmosphericBoundaryLayerVelocity`, `...TurbulentKineticEnergy`
 and `...TurbulentEpsilon` inlets and `nutAtmosphericBoundaryLayerWallFunction`

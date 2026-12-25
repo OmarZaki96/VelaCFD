@@ -91,12 +91,17 @@ public:
         // OpenFOAM 14 phase volumeSource (incompressibleVoF): a source of the
         // phase's fraction and of the mixture's continuity; the momentum
         // equation takes it times the phase's density.
+        // OpenFOAM 14 phase massSource (compressibleVoF): a source of the
+        // phase's continuity; the mixture's momentum, energy and turbulence
+        // equations take it mass-weighted (the solver adds the phase terms).
         if (const io::Entry* pe = coeffs().findEntry("phase")) {
-            if (!volume_)
-                io::refuse("fvModels", name_ + ": massSource of one phase is not supported yet (volumeSource is)");
+            if (!volume_ && host.volumeSources)
+                io::refuse("fvModels", name_ +
+                                           ": massSource of one phase is supported in compressibleVoF "
+                                           "(incompressibleVoF takes volumeSource)");
             phase_ = io::toString(pe->stream());
             alphaName_ = coeffs().getOrDefault<std::string>("alpha", "alpha." + phase_);
-            rhoPhase_ = phaseDensity(host, phase_);
+            if (volume_) rhoPhase_ = phaseDensity(host, phase_);
         }
         readSources(host);
         std::vector<std::string> names;
@@ -135,12 +140,41 @@ public:
         Sp.assign(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(0)));
     }
     bool phaseContinuity(Array<scalar>& S) override {
-        if (phase_.empty()) return false;
+        if (phase_.empty() || !volume_) return false;
         const label nc = host_.ctx.nCells();
         const std::vector<scalar> s = rates();
         std::vector<scalar> o(static_cast<std::size_t>(nc), scalar(0));
         for (std::size_t i = 0; i < s.size(); ++i) o[sel_.cells[i]] = s[i];
         S.assign(o);
+        return true;
+    }
+    bool phaseMass(Array<scalar>& S, Array<scalar>& T, Array<Vec3>& U) override {
+        if (phase_.empty() || volume_) return false;
+        const label nc = host_.ctx.nCells();
+        const std::vector<scalar> s = rates();
+        // The energy source takes he(T of the condition): a condition with
+        // an implicit part (inletOutlet, internal) is not supported here.
+        for (const scalar c : internalCoeff(source("T"), s))
+            if (c != 0)
+                io::refuse("fvModels", name() + ": the " + source("T").type +
+                                           " source condition of T of a phase massSource is not supported "
+                                           "(uniformFixedValue is)");
+        if (source("T").energy)
+            io::refuse("fvModels", name() + ": an energy source condition of a phase massSource is not supported");
+        const std::vector<scalar> Ts = sourceValue("T", s);
+        const std::vector<Vec3> Us = vectorValue("U", s);
+        std::vector<scalar> o(static_cast<std::size_t>(nc), scalar(0)), ot(static_cast<std::size_t>(nc), scalar(0));
+        std::vector<Vec3> ou(static_cast<std::size_t>(nc), Vec3{});
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            const auto c = static_cast<std::size_t>(sel_.cells[i]);
+            o[c] = s[i];
+            ot[c] = Ts[i];
+            ou[c] = Us[i];
+        }
+        S.assign(o);
+        T.assign(ot);
+        U.assign(ou);
+        continuityUsed_ = true;
         return true;
     }
 
@@ -480,7 +514,7 @@ public:
         if constexpr (std::is_same_v<T, Vec3>) {
             // A phase source in the mixture momentum equation: rho_phase
             // times the volumetric source (OpenFOAM's eqn += rhoi*volEqn).
-            if (!phase_.empty())
+            if (!phase_.empty() && volume_)
                 for (std::size_t i = 0; i < S.size(); ++i) {
                     su[i] = rhoPhase_ * su[i];
                     sp[i] = rhoPhase_ * sp[i];

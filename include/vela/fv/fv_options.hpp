@@ -291,6 +291,10 @@ public:
     // The volumetric rate (m3/s per cell) the source adds to the mixture's
     // continuity (the p_rgh equation); false for none.
     virtual bool phaseContinuity(Array<scalar>& /*S*/) { return false; }
+    // A mass source of the phase (OpenFOAM 14 massSource with `phase`, in
+    // compressibleVoF): S_i (kg/s per cell, zero outside its zone) and the
+    // temperature and velocity of the mass it adds, per cell. false for none.
+    virtual bool phaseMass(Array<scalar>& /*S*/, Array<scalar>& /*T*/, Array<Vec3>& /*U*/) { return false; }
 };
 
 class FvOptions {

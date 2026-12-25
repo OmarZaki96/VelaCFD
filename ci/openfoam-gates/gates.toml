@@ -3115,3 +3115,10 @@ title = "OpenFOAM 13/14 phaseScalarTransport function object (tracers in both ph
 shard = "heat-b"
 script = "tests/multiphase/of14_phase_scalar_transport_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of14CompressibleVoFMassSource"
+title = "OpenFOAM 14 massSource of one phase in compressibleVoF (water injected with its own T, U, k and epsilon) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/multiphase/of14_compressible_vof_mass_source_validation.sh"
+estimate = 1
