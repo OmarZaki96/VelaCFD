@@ -165,6 +165,14 @@ public:
         // The files' data (patch types for writing); alpha.<phase> may have
         // none (alpha2 = 1 - alpha1).
         io::FieldData alphaData, UData;
+        // OpenFOAM 13 alphaContactAngle: per patch, the angles (radians)
+        // against each other phase (contactAngleProperties).
+        struct Of13Theta {
+            std::string other;
+            scalar theta0 = 0, uTheta = 0, thetaA = 0, thetaR = 0;
+            bool dynamic = false;
+        };
+        std::vector<std::vector<Of13Theta>> of13Theta;
         bool alphaFromFile = false;
         std::unique_ptr<fv::surfaceScalarField> phi, alphaPhi, alphaRhoPhi;
         // 1 on the boundary faces where phi is a fixed value (U fixed,
@@ -474,8 +482,13 @@ public:
     // K = -div(nHatfv & Sf) of the pair's interface (no contact angles).
     void pairCurvature(int i, int j, fv::volScalarField& K) const;
     void pairNHatf(int i, int j, fv::surfaceScalarField& nf) const;
+    // OpenFOAM 13 correctContactAngle on the boundary faces of nHatfv . Sf.
+    void of13ContactAngle(int i, int j, fv::surfaceScalarField& nf) const;
+    void of13ReadContactAngles();
     // Adds interface compression of pair (i, j) to mphir (= -phir).
     void interfaceCompression(int i, int j, scalar cAlpha, fv::surfaceScalarField& mphir) const;
+    // OpenFOAM 13 phaseSystem::solve compression flux of phase i against j.
+    void of13Compression(int i, int j, fv::surfaceScalarField& alphaPhi) const;
     void correctPressureMultiphaseN(const std::vector<PhaseTransfer>& pt, bool finalIter);
     // PIMPLE partialElimination (MomentumTransferPhaseSystem): the
     // velocities and fluxes (pU) or fluxes (pUf) from the implicit drag

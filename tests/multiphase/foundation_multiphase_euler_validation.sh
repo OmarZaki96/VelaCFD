@@ -26,6 +26,13 @@
 # makes both codes pick sides by round-off.
 # Must-fail control: a virtual-mass coefficient 1% higher must not match.
 #
+# Second case (fourPhase): four isothermal phases (water, oil, mercury, air)
+# in a 2-D tank of 16 x 16 cells, segregated drag only, interface
+# compression and constant surface tension on every pair (phaseSystem::solve
+# compression flux, surface tension in the pressure corrector), walls with a
+# 90 degree contact angle, no reference phase; 20 steps of 0.1 ms.
+# Must-fail control: the air-water surface tension 1% higher.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
 #
@@ -45,6 +52,8 @@ TOL=${VELA_OF13_EULER_TOL:-1e-8}
 END_TIME=0.02
 COMPARE="alpha.air U.air U.water p_rgh p T.air@300 T.water@350"
 STORE="alpha.air U.air U.water p_rgh p T.air T.water"
+END4=0.002
+STORE4="alpha.water alpha.oil alpha.mercury alpha.air U.water U.oil U.mercury U.air p_rgh p"
 
 header() {  # class object
     echo "FoamFile { format ascii; class $1; object $2; }"
@@ -281,12 +290,188 @@ print("nonuniform List<scalar> 120 (" + " ".join(v) + ")")')
     } > "$c/0/p_rgh"
 }
 
+writeCase4() {  # dir
+    local c=$1 ph
+    mkdir -p "$c/constant" "$c/system" "$c/0"
+    { header dictionary blockMeshDict
+      cat <<'EOF'
+convertToMeters 1;
+vertices
+(
+    (0 0 0) (0.1 0 0) (0.1 0.1 0) (0 0.1 0)
+    (0 0 0.01) (0.1 0 0.01) (0.1 0.1 0.01) (0 0.1 0.01)
+);
+blocks ( hex (0 1 2 3 4 5 6 7) (16 16 1) simpleGrading (1 1 1) );
+boundary
+(
+    walls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0)); }
+    atmosphere { type patch; faces ((3 7 6 2)); }
+    defaultFaces { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF
+    } > "$c/system/blockMeshDict"
+    { header dictionary controlDict
+      cat <<'EOF'
+solver multiphaseEuler;
+startFrom startTime; startTime 0; stopAt endTime; endTime 0.002; deltaT 0.0001;
+writeControl timeStep; writeInterval 20;
+writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6;
+runTimeModifiable no; adjustTimeStep no;
+EOF
+    } > "$c/system/controlDict"
+    { header dictionary fvSchemes
+      cat <<'EOF'
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes
+{
+    div(phi,alpha) Gauss vanLeer;
+    div(phir,alpha,alpha) Gauss vanLeer;
+    div(alphaRhoPhi,U) Gauss upwind;
+    div(phi,U) Gauss upwind;
+    "div\(alphaRhoPhi,(h|e)\)" Gauss upwind;
+    div(alphaRhoPhi,K) Gauss upwind;
+    div(alphaRhoPhi,(p|rho)) Gauss upwind;
+    div((((alpha*rho)*nuEff)*dev2(T(grad(U))))) Gauss linear;
+}
+laplacianSchemes { default Gauss linear uncorrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default uncorrected; }
+EOF
+    } > "$c/system/fvSchemes"
+    { header dictionary fvSolution
+      cat <<'EOF'
+solvers
+{
+    "alpha.*" { nCorrectors 1; nSubCycles 3; }
+    p_rgh { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 2000; }
+    p_rghFinal { $p_rgh; }
+    "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; minIter 1; }
+}
+PIMPLE
+{
+    nOuterCorrectors 1; nCorrectors 3; nNonOrthogonalCorrectors 0;
+    faceMomentum no; VmDdtCorrection no; dragCorrection yes;
+}
+relaxationFactors { equations { ".*" 1; } }
+EOF
+    } > "$c/system/fvSolution"
+    { header dictionary fvConstraints
+      echo "limitp { type limitPressure; min 1e4; }"
+    } > "$c/system/fvConstraints"
+    { header uniformDimensionedVectorField g
+      echo "dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);"
+    } > "$c/constant/g"
+    { header dictionary phaseProperties
+      echo "phases (water oil mercury air);"
+      for ph in water oil mercury air; do
+          echo "$ph { type pureIsothermalPhaseModel; diameterModel none; residualAlpha 1e-3; }"
+      done
+      cat <<'EOF'
+blending { default { type segregated; } }
+surfaceTension
+{
+    air_water { type constant; sigma 0.07; }
+    air_oil { type constant; sigma 0.032; }
+    air_mercury { type constant; sigma 0.486; }
+    water_oil { type constant; sigma 0.03; }
+    water_mercury { type constant; sigma 0.415; }
+    oil_mercury { type constant; sigma 0.4; }
+}
+interfaceCompression
+{
+    air_water 1; air_oil 1; air_mercury 1; water_oil 1; water_mercury 1; oil_mercury 1;
+}
+EOF
+    } > "$c/constant/phaseProperties"
+    { header dictionary momentumTransfer
+      cat <<'EOF'
+drag
+{
+    air_segregatedWith_water { type segregated; m 0.1; n 8; }
+    air_segregatedWith_oil { type segregated; m 0.1; n 8; }
+    air_segregatedWith_mercury { type segregated; m 0.1; n 8; }
+    water_segregatedWith_oil { type segregated; m 0.1; n 8; }
+    water_segregatedWith_mercury { type segregated; m 0.1; n 8; }
+    oil_segregatedWith_mercury { type segregated; m 0.1; n 8; }
+}
+virtualMass {}
+lift {}
+wallLubrication {}
+turbulentDispersion {}
+EOF
+    } > "$c/constant/momentumTransfer"
+    local rho mu
+    for ph in water oil mercury air; do
+        { header dictionary "momentumTransport.$ph"; echo "simulationType laminar;"; } > "$c/constant/momentumTransport.$ph"
+        case $ph in
+            water) rho="equationOfState rhoConst; specie specie; energy sensibleInternalEnergy; } mixture { specie { molWeight 18; } equationOfState { rho 1000; }"; mu=1e-3 ;;
+            oil) rho="equationOfState rhoConst; specie specie; energy sensibleInternalEnergy; } mixture { specie { molWeight 160; } equationOfState { rho 500; }"; mu=5e-4 ;;
+            mercury) rho="equationOfState rhoConst; specie specie; energy sensibleInternalEnergy; } mixture { specie { molWeight 200; } equationOfState { rho 13529; }"; mu=1.1e-3 ;;
+            air) rho="equationOfState perfectGas; specie specie; energy sensibleInternalEnergy; } mixture { specie { molWeight 28.9; }"; mu=1.84e-5 ;;
+        esac
+        { header dictionary "physicalProperties.$ph"
+          echo "thermoType { type heRhoThermo; mixture pureMixture; transport const; thermo hConst; $rho"
+          echo "thermodynamics { Cp 4195; hf 0; } transport { mu $mu; Pr 1; } }"
+        } > "$c/constant/physicalProperties.$ph"
+    done
+
+    # Fractions (cells i fastest, 6.25 mm cells): water in the left column
+    # (x < 0.04, y < 0.06), oil above it (x < 0.04, 0.06 < y < 0.08), mercury
+    # on the floor to the right (x > 0.07, y < 0.03), air elsewhere.
+    local fb="defaultFaces { type empty; }"
+    for ph in water oil mercury air; do
+        local field
+        field=$(python3 -c '
+import sys
+ph=sys.argv[1]; v=[]
+for j in range(16):
+    for i in range(16):
+        x=(i+0.5)*0.00625; y=(j+0.5)*0.00625
+        p="water" if x<0.04 and y<0.06 else "oil" if x<0.04 and y<0.08 else "mercury" if x>0.07 and y<0.03 else "air"
+        v.append("1" if p==ph else "0")
+print("nonuniform List<scalar> 256 (" + " ".join(v) + ")")' $ph)
+        { header volScalarField "alpha.$ph"
+          echo "dimensions []; internalField $field; boundaryField {"
+          local others="" o
+          for o in water oil mercury air; do [ $o != $ph ] && others="$others $o { theta0 90; }"; done
+          echo "walls { type alphaContactAngle; contactAngleProperties {$others } value uniform 0; }"
+          local inv=0
+          [ $ph = air ] && inv=1
+          echo "atmosphere { type inletOutlet; phi phi.$ph; inletValue uniform $inv; value uniform $inv; } $fb }"
+        } > "$c/0/alpha.$ph"
+        { header volVectorField "U.$ph"
+          echo "dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0); boundaryField {"
+          echo "walls { type noSlip; }"
+          echo "atmosphere { type pressureInletOutletVelocity; phi phi.$ph; value uniform (0 0 0); } $fb }"
+        } > "$c/0/U.$ph"
+        { header volScalarField "T.$ph"
+          echo "dimensions [0 0 0 1 0 0 0]; internalField uniform 300; boundaryField {"
+          echo "walls { type zeroGradient; }"
+          echo "atmosphere { type inletOutlet; phi phi.$ph; inletValue uniform 300; value uniform 300; } $fb }"
+        } > "$c/0/T.$ph"
+    done
+    { header volScalarField p
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 1e5; boundaryField {"
+      echo "walls { type calculated; value uniform 1e5; } atmosphere { type calculated; value uniform 1e5; } $fb }"
+    } > "$c/0/p"
+    { header volScalarField p_rgh
+      echo "dimensions [1 -1 -2 0 0 0 0]; internalField uniform 1e5; boundaryField {"
+      echo "walls { type fixedFluxPressure; value uniform 1e5; }"
+      echo "atmosphere { type prghTotalPressure; p0 uniform 1e5; U U.air; phi phi.air; rho rho.air; value uniform 1e5; } $fb }"
+    } > "$c/0/p_rgh"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     c=$WORK/case
     rm -rf "${c:?}"; writeCase "$c"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
     for f in $STORE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/$f.gz"; done
+    c=$WORK/case4
+    rm -rf "${c:?}"; writeCase4 "$c"; mkdir -p "$REF/fourPhase"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (fourPhase)"; exit 1; }
+    for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/fourPhase/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -320,6 +505,33 @@ if compare "$ctl" > "$ctl/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the virtual mass"; fail=1
 else
     echo "PASS must-fail control (Cvm +1%)"
+fi
+
+# fourPhase.
+ref4=$WORK/ref4
+rm -rf "${ref4:?}"; mkdir -p "$ref4"
+for f in $STORE4; do gunzip -c "$REF/fourPhase/$f.gz" > "$ref4/$f"; done
+c4=$WORK/case4
+rm -rf "${c4:?}"; writeCase4 "$c4"
+(cd "$c4" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (fourPhase)"; exit 1; }
+(cd "$c4" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (fourPhase)"; tail -20 "$c4/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$c4/log.vela"; then
+    echo "FAIL: fourPhase ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$c4/log.vela" | head -3; exit 1
+fi
+compare4() {  # dir
+    python3 "$FIELDS" "$1/$END4" "$ref4" "$TOL" $STORE4
+}
+if compare4 "$c4"; then echo "PASS fourPhase"; else echo "FAIL fourPhase"; fail=1; fi
+ctl4=$WORK/control4
+rm -rf "${ctl4:?}"; cp -r "$c4" "$ctl4"; rm -rf "${ctl4:?}/$END4"
+sed -i 's/air_water { type constant; sigma 0.07; }/air_water { type constant; sigma 0.0707; }/' "$ctl4/constant/phaseProperties"
+grep -q "sigma 0.0707" "$ctl4/constant/phaseProperties" || { echo "control edit failed (fourPhase)"; exit 1; }
+(cd "$ctl4" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the fourPhase control"; exit 1; }
+if compare4 "$ctl4" > "$ctl4/compare.log" 2>&1; then
+    cat "$ctl4/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the surface tension"; fail=1
+else
+    echo "PASS must-fail control (air-water sigma +1%)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

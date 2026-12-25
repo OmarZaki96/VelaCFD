@@ -480,6 +480,7 @@ void TwoPhaseEulerSolver::pairCurvature(int i, int j, fv::volScalarField& K) con
     const fv::FvContext& ctx = *ctx_;
     fv::surfaceScalarField nf(ctx, "nHatf", scalar(0));
     pairNHatf(i, j, nf);
+    if (of13_) of13ContactAngle(i, j, nf);
     const auto divN = fv::fvc::div(nf);
     const SP d = rd(divN);
     const SW k = wr(K);

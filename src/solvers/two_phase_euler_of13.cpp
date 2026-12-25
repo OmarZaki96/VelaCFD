@@ -212,7 +212,6 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
                 return no("lift, wall lubrication or turbulent dispersion");
             if (pr.aspect[k].type >= 0) return no("aspect ratio models");
         }
-        if (pr.hasCAlpha) return no("interface compression");
     }
     for (int m = 0; m < 3; ++m) {
         const MBlending& bl = mblending_[static_cast<std::size_t>(m)];
@@ -485,6 +484,63 @@ void TwoPhaseEulerSolver::of13ReferenceAlpha(const std::vector<int>& solve) {
     }
 }
 
+// phaseSystem::solve interface compression of phase i against phase j:
+// phirc = min(cAlpha phic, max(phic)) nHatf(i, j), phic = (|phi| + |phi_i -
+// phi_j|)/|Sf| (max over every face), then
+// alphaPhi_i += flux(-flux(-phirc, alpha_j), alpha_i), both with the
+// div(phir,alpha_j,alpha_i) scheme. Internal faces.
+void TwoPhaseEulerSolver::of13Compression(int i, int j, fv::surfaceScalarField& alphaPhi) const {
+    const MPair* pr = nullptr;
+    for (const MPair& q : mpairs_)
+        if ((q.a == i && q.b == j) || (q.a == j && q.b == i)) pr = &q;
+    if (!pr || !pr->hasCAlpha) return;
+    const scalar cAlpha = pr->cAlpha;
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nf = ctx.nFaces();
+    const label ni = ctx.nInternalFaces();
+    const Phase& pi = phases_[static_cast<std::size_t>(i)];
+    const Phase& pj = phases_[static_cast<std::size_t>(j)];
+    fv::surfaceScalarField nh(ctx, "nHatf", scalar(0));
+    pairNHatf(i, j, nh);
+    Array<scalar> phic(nf);
+    scalar* pc = phic.data();
+    const scalar* ph = phi_->values().data();
+    const scalar* phI = pi.phi->values().data();
+    const scalar* phJ = pj.phi->values().data();
+    parallel_for(
+        nf, VELA_LAMBDA(label f) {
+            pc[f] = v.active(f) != 0 ? (absS(ph[f]) + absS(phI[f] - phJ[f])) / v.m.magSf[f] : scalar(0);
+        });
+    const scalar mx = parallel::max(
+        parallel_max<scalar>(nf, VELA_LAMBDA(label f) { return v.active(f) != 0 ? pc[f] : scalar(0); }, scalar(0)));
+    // -phirc, then the inner flux.
+    fv::surfaceScalarField mphirc(ctx, "phirc", scalar(0));
+    {
+        scalar* o = mphirc.values().data();
+        const scalar* n = nh.values().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? -(minS(cAlpha * pc[f], mx) * n[f]) : scalar(0); });
+    }
+    const fv::volScalarField& ai = *pi.alpha;
+    const fv::volScalarField& aj = *pj.alpha;
+    const fv::DivScheme ds = schemes_.div("div(phir," + aj.name() + "," + ai.name() + ")");
+    const auto ajf = fv::fvc::interpolate(mphirc, aj, ds.interp, schemes_.grad("grad(" + aj.name() + ")"));
+    fv::surfaceScalarField phiC(ctx, "phiC", scalar(0));
+    {
+        scalar* o = phiC.values().data();
+        const scalar* m = mphirc.values().data();
+        const scalar* x = ajf.values().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? -(m[f] * x[f]) : scalar(0); });
+    }
+    const auto aif = fv::fvc::interpolate(phiC, ai, ds.interp, schemes_.grad("grad(" + ai.name() + ")"));
+    scalar* o = alphaPhi.values().data();
+    const scalar* c = phiC.values().data();
+    const scalar* x = aif.values().data();
+    parallel_for(ni, VELA_LAMBDA(label f) { o[f] += c[f] * x[f]; });
+}
+
 void TwoPhaseEulerSolver::of13SolveAlphas() {
     // phaseSystem::solve (no stationary phases, no implicit phase pressure,
     // a static mesh): the phases other than the reference one by MULES with
@@ -693,6 +749,11 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                         }
                         o[f] = f < ni ? p[f] * x[f] : p[f] * ab[f - ni];
                     });
+                // Interface compression with every other phase of a pair with
+                // a cAlpha (internal faces: correctInflowOutflow resets the
+                // boundary to phi_i alpha_i).
+                for (int j = 0; j < np; ++j)
+                    if (j != i) of13Compression(i, j, alphaPhis.back());
                 if (boundedPredictor) {
                     alphaPhiBDs.emplace_back(ctx, "alphaPhiBD." + ph.name, scalar(0));
                     upwindFlux(*ph.phi, a, alphaPhiBDs.back());
@@ -1450,11 +1511,16 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             const scalar* x = maf.values().data();
             const scalar* d = drf.values().data();
             const Vec3 g = g_;
+            // Surface tension of the pairs with interfaceCompression entries.
+            Array<scalar> st;
+            const bool hasSt = surfaceTensionFlux(i, st);
+            const scalar* sp = hasSt ? st.data() : nullptr;
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
                     if (v.active(f) == 0) return;
                     const scalar ghs = gh[f] * sg[f] * v.m.magSf[f];
-                    o[f] = a[f] * ghs - x[f] * d[f] * dot(g, v.m.Sf[f]);
+                    const scalar fs = sp ? sp[f] * v.m.magSf[f] : scalar(0);
+                    o[f] = a[f] * (ghs - fs) - x[f] * d[f] * dot(g, v.m.Sf[f]);
                 });
         }
         std::vector<const scalar*> xa(I(n)), xg(I(n));
@@ -1993,11 +2059,139 @@ void TwoPhaseEulerSolver::stepOf13(bool finalIter, const io::Dictionary* pimple)
     updateDpdt();
 }
 
+// alphaContactAngle (OpenFOAM 13): contactAngleProperties { <phase> {
+// theta0 [deg]; [uTheta; thetaA; thetaR;] } ... }.
+void TwoPhaseEulerSolver::of13ReadContactAngles() {
+    const scalar deg = scalar(M_PI / 180.0);
+    for (Phase& ph : phases_) {
+        ph.of13Theta.assign(static_cast<std::size_t>(ph.alpha->nPatches()), {});
+        for (label p = 0; p < ph.alpha->nPatches(); ++p) {
+            if (ph.alpha->patchField(p).type() != "alphaContactAngle") continue;
+            const io::PatchFieldData& pd = ph.alphaData.patches.at(static_cast<std::size_t>(p));
+            const io::Dictionary* cd = pd.dict.findDict("contactAngleProperties");
+            if (!cd)
+                throw std::runtime_error(ph.alpha->name() + ": patch " + pd.name +
+                                         ": alphaContactAngle needs contactAngleProperties");
+            for (const std::string& o : cd->keys()) {
+                const io::Dictionary& d = cd->subDict(o);
+                Phase::Of13Theta th;
+                th.other = o;
+                th.theta0 = d.get<scalar>("theta0") * deg;
+                th.dynamic = d.findEntry("uTheta") != nullptr;
+                if (th.dynamic) {
+                    th.uTheta = d.get<scalar>("uTheta");
+                    th.thetaA = d.get<scalar>("thetaA") * deg;
+                    th.thetaR = d.get<scalar>("thetaR") * deg;
+                }
+                ph.of13Theta[static_cast<std::size_t>(p)].push_back(th);
+            }
+        }
+    }
+}
+
+// correctContactAngle: on patches where both fractions are alphaContactAngle,
+// the angle of phase i against j (or j's against i, reversed: pi - theta),
+// dynamic from phase i's wall slip velocity; nHatp = a n + b nHatp,
+// normalised with deltaN. nf holds nHatfv . Sf; the boundary nHatfv is
+// rebuilt from the same face gradients.
+void TwoPhaseEulerSolver::of13ContactAngle(int i, int j, fv::surfaceScalarField& nf) const {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const Phase& pi = phases_[static_cast<std::size_t>(i)];
+    const Phase& pj = phases_[static_cast<std::size_t>(j)];
+    if (pi.of13Theta.empty() || pj.of13Theta.empty()) return;
+    bool any = false;
+    for (std::size_t p = 0; p < pi.of13Theta.size(); ++p)
+        any = any || pi.alpha->patchField(static_cast<label>(p)).type() == "alphaContactAngle";
+    if (!any) return;
+    const fv::volScalarField& ai = *pi.alpha;
+    const fv::volScalarField& aj = *pj.alpha;
+    const auto gi = fv::fvc::interpolate(fv::fvc::grad(ai, schemes_.grad("grad(" + ai.name() + ")")));
+    const auto gj = fv::fvc::interpolate(fv::fvc::grad(aj, schemes_.grad("grad(" + aj.name() + ")")));
+    const auto aif = fv::fvc::interpolate(ai);
+    const auto ajf = fv::fvc::interpolate(aj);
+    const Vec3* gip = gi.values().data();
+    const Vec3* gjp = gj.values().data();
+    const scalar* aip = aif.values().data();
+    const scalar* ajp = ajf.values().data();
+    const scalar dN = deltaN_;
+    scalar* o = nf.values().data();
+    for (std::size_t p = 0; p < pi.of13Theta.size(); ++p) {
+        const bool ci = ai.patchField(static_cast<label>(p)).type() == "alphaContactAngle";
+        const bool cj = aj.patchField(static_cast<label>(p)).type() == "alphaContactAngle";
+        if (!ci && !cj) continue;
+        const std::string& pn = ctx.patches()[p].name;
+        if (ci != cj)
+            throw std::runtime_error("alphaContactAngle boundary condition specified on patch " + pn + " for " +
+                                     (ci ? ai.name() : aj.name()) + " but not for " + (ci ? aj.name() : ai.name()));
+        const Phase::Of13Theta* a = nullptr;
+        const Phase::Of13Theta* b = nullptr;
+        for (const auto& t : pi.of13Theta[p])
+            if (t.other == pj.name) a = &t;
+        for (const auto& t : pj.of13Theta[p])
+            if (t.other == pi.name) b = &t;
+        if (!a && !b)
+            throw std::runtime_error("Neither alphaContactAngle boundary condition specified on patch " + pn +
+                                     " for " + ai.name() + " and " + aj.name() +
+                                     " contains properties for the other phase");
+        Phase::Of13Theta tp;
+        if (a) {
+            tp = *a;
+        } else {
+            tp = *b;
+            tp.theta0 = scalar(M_PI) - b->theta0;
+            tp.thetaA = scalar(M_PI) - b->thetaA;
+            tp.thetaR = scalar(M_PI) - b->thetaR;
+        }
+        if (a && b) {
+            const bool same = std::fabs(a->theta0 - (scalar(M_PI) - b->theta0)) < scalar(1e-12) && a->dynamic == b->dynamic &&
+                              (!a->dynamic || (a->uTheta == b->uTheta &&
+                                               std::fabs(a->thetaA - (scalar(M_PI) - b->thetaA)) < scalar(1e-12) &&
+                                               std::fabs(a->thetaR - (scalar(M_PI) - b->thetaR)) < scalar(1e-12)));
+            if (!same)
+                throw std::runtime_error("The alphaContactAngle boundary conditions specified on patch " + pn + " for " +
+                                         ai.name() + " and " + aj.name() + " contain inconsistent properties");
+        }
+        const label start = ctx.patches()[p].start, nInt = v.m.nInternalFaces;
+        const label n = ctx.patches()[p].size;
+        const Vec3* Ui = pi.U->internal().data();
+        const Vec3* Ub = pi.U->boundary().data();
+        const scalar theta0 = tp.theta0, thetaA = tp.thetaA, thetaR = tp.thetaR, uTheta = tp.uTheta;
+        const bool dynamic = tp.dynamic;
+        parallel_for(
+            n, VELA_LAMBDA(label k) {
+                const label f = start + k;
+                if (v.active(f) == 0) return;
+                const Vec3 g = ajp[f] * gip[f] - aip[f] * gjp[f];
+                Vec3 nP = g / (magV(g) + dN);
+                const Vec3 Af = v.m.Sf[f] / v.m.magSf[f];
+                scalar theta = theta0;
+                if (dynamic) {
+                    Vec3 uw = Ui[v.m.owner[f]] - Ub[f - nInt];
+                    uw = uw - dot(Af, uw) * Af;
+                    Vec3 nw = nP - dot(Af, nP) * Af;
+                    nw = nw / (magV(nw) + kSmallValue);
+                    theta += (thetaA - thetaR) * std::tanh(dot(nw, uw) / uTheta);
+                }
+                const scalar a12 = dot(nP, Af);
+                const scalar b1 = std::cos(theta);
+                const scalar b2 = std::cos(std::acos(a12) - theta);
+                const scalar det = scalar(1) - a12 * a12;
+                const scalar aa = (b1 - a12 * b2) / det;
+                const scalar bb = (b2 - a12 * b1) / det;
+                nP = aa * Af + bb * nP;
+                nP = nP / (magV(nP) + dN);
+                o[f] = dot(nP, v.m.Sf[f]);
+            });
+    }
+}
+
 void TwoPhaseEulerSolver::of13ReadControls() {
     // phaseProperties referencePhase; the alpha controls (nAlphaSubCycles |
     // nSubCycles, nAlphaCorr | nCorrectors, MULESCorr, MULESCorrRelax,
     // vDotResidualAlpha, clip, MULES); PIMPLE dragCorrection and
     // VmDdtCorrection.
+    of13ReadContactAngles();
     of13Reference_ = -1;
     if (const io::Entry* e = referencePhaseEntry_) {
         e->markUsed();
