@@ -283,6 +283,7 @@ void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
 template <class T>
 void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
     fromFile_ = coeffsSinceEval_ = mapped_ = false;
+    if (freeCalculated_) return;
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
     T* b = boundary + this->bstart_;
@@ -786,6 +787,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestream",
             "freestreamVelocity",
             "MRFFreestreamVelocity (OpenFOAM Foundation)",
+            "MRFslip (OpenFOAM Foundation)",
             "freestreamPressure",
             "prghPressure",
             "prghTotalPressure",
@@ -1697,6 +1699,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "turbulentDigitalFilterInlet")
             return std::make_unique<TurbulentDigitalFilterInletPatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
+        if (t == "MRFslip" && io::foundationDialect()) return std::make_unique<MrfSlipPatchField>(ctx, patchi, spec);
         if (t == "MRFFreestreamVelocity" && io::foundationDialect())
             return std::make_unique<MrfFreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "fluxCorrectedVelocity") return std::make_unique<FluxCorrectedVelocityPatchField>(ctx, patchi, spec);
