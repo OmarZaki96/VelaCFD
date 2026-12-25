@@ -1,1 +1,0 @@
-- OpenFOAM 13 `*LookupTableInjection`: the injected parcels' `origId`s start after one id per table entry, as OpenFOAM 13 takes an id for the particle that locates each position.

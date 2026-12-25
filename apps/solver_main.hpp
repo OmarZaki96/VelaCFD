@@ -315,6 +315,7 @@ int runSolver(const Options& o, const char* name, std::ostream& out = std::cout)
             // rebuilt solver continues the time step (its set-up is not logged).
             std::ostream log(out.rdbuf());
             auto solver = std::make_unique<Solver>(o.caseDir, log);
+            solver->releaseSetupMemory();
             int rc = solver->run();
             while (auto state = solver->takeResumeState()) {
                 solver.reset();
@@ -322,6 +323,7 @@ int runSolver(const Options& o, const char* name, std::ostream& out = std::cout)
                 solver = std::make_unique<Solver>(o.caseDir, log);
                 log.rdbuf(out.rdbuf());
                 solver->resume(std::move(state));
+                solver->releaseSetupMemory();
                 rc = solver->run();
             }
             solver.reset();

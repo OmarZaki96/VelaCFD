@@ -1,1 +1,0 @@
-- `turbulenceFields` `nut` with a laminar model no longer crashes: it writes OpenFOAM's zero, calculated field.

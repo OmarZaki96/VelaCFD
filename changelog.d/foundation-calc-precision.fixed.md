@@ -1,1 +1,0 @@
-- OpenFOAM Foundation cases: `#calc` results in fields and other files read after the `controlDict` are written at the case's `writePrecision`, as OpenFOAM does, not at 6 digits.

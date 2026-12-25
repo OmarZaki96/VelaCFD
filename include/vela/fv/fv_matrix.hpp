@@ -138,18 +138,10 @@ private:
     // this += a * o in one kernel.
     void axpy(scalar a, const FvMatrix& o);
 
-    // OpenFOAM v2412 implicit cyclicAMI (`useImplicit true` on the
-    // field's cyclicAMI patches): the coupling, or null.
-    const FvContext::ImplicitAmi* implicitAmi() const;
-
     VolField<T>* psi_;
     linalg::LduMatrix A_;
     Array<T> source_, internalCoeffs_, boundaryCoeffs_;
     std::unique_ptr<Array<T>> faceFluxCorrection_;
-    // Set by a solve with the implicit cyclicAMI coupling: flux() then
-    // gives the neighbour-side faces the owner side's overlap coefficients
-    // (OpenFOAM's mapped internalCoeffs/boundaryCoeffs).
-    const FvContext::ImplicitAmi* implicitSolved_ = nullptr;
     bool plainSolve_ = false;
 };
 

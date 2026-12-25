@@ -1,1 +1,0 @@
-- OpenFOAM v2412 overset: `rhoUf` in overRhoPimpleDyMFoam and overBuoyantPimpleDyMFoam (movingBox was 5e-5 off) and the written `p` of overInterDyMFoam (1e-3 off at the acceptors) now follow v2412's acceptor interpolation. The `oversetV2412` gate also compares `p` and `rhoUf`.

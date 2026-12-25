@@ -283,6 +283,7 @@ void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
 template <class T>
 void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
     fromFile_ = coeffsSinceEval_ = mapped_ = false;
+    if (freeCalculated_) return;
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
     T* b = boundary + this->bstart_;
@@ -786,6 +787,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestream",
             "freestreamVelocity",
             "MRFFreestreamVelocity (OpenFOAM Foundation)",
+            "MRFslip (OpenFOAM Foundation)",
             "freestreamPressure",
             "prghPressure",
             "prghTotalPressure",
@@ -1029,26 +1031,17 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "activeBaffleVelocity" || t == "activePressureForceBaffleVelocity") {
             io::refuse("jumpCyclic", "patch " + p.name + ": boundary condition " + t + " is not implemented");
         }
-        auto cpf = std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
+        auto f = std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
         if (spec.dict && spec.dict->template getOrDefault<bool>("useImplicit", false)) {
-            // OpenFOAM v2412 (lduPrimitiveMeshAssembly); v1912 has no such
-            // keyword.
-            if (!io::v2412Dialect() || io::foundationDialect())
-                io::refuse("cyclicAMI", "patch " + p.name + ": useImplicit outside OpenFOAM v2412 cases");
             if (p.type != "cyclicAMI")
-                io::refuse("cyclicAMI", "patch " + p.name + ": useImplicit on a " + p.type + " patch");
-            if (FieldTraits<T>::nComponents != 1)
-                io::refuse("cyclicAMI", "patch " + p.name + ": useImplicit on a " +
-                                            rankName(FieldTraits<T>::nComponents) +
-                                            " field (OpenFOAM v2412 assembles scalar matrices only)");
-            if (p.coupling.lowWeightCorrection > 0)
-                io::refuse("cyclicAMI", "patch " + p.name + ": useImplicit with lowWeightCorrection");
-            if (!ctx.mesh().couplings().patchNeighbProc.empty())
-                for (int np : ctx.mesh().couplings().patchNeighbProc)
-                    if (np >= 0) io::refuse("cyclicAMI", "patch " + p.name + ": useImplicit in a decomposed run");
-            cpf->setUseImplicit(true);
+                io::refuse("useImplicit", "patch " + p.name + ": useImplicit true on a " + p.type + " patch");
+            if constexpr (!std::is_same_v<T, scalar>) {
+                io::refuse("useImplicit", "patch " + p.name + ": useImplicit true for a " +
+                                              rankName(FieldTraits<T>::nComponents) + " field (scalar fields only)");
+            }
+            f->setUseImplicit(true);
         }
-        return cpf;
+        return f;
     }
     if (t == "cyclic") {
         throw std::runtime_error("patch " + p.name + ": cyclic condition on a patch of type " + p.type +
@@ -1711,6 +1704,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<TurbulentDigitalFilterInletPatchField>(ctx, patchi, spec);
         }
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
+        if (t == "MRFslip" && io::foundationDialect()) return std::make_unique<MrfSlipPatchField>(ctx, patchi, spec);
         if (t == "MRFFreestreamVelocity" && io::foundationDialect())
             return std::make_unique<MrfFreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "fluxCorrectedVelocity") return std::make_unique<FluxCorrectedVelocityPatchField>(ctx, patchi, spec);

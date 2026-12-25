@@ -1,1 +1,0 @@
-- `vela selectCells` (and the new snappyRefineMesh) test surface edges only against the mesh faces near them, and the cell cutter builds OpenFOAM's edge numbering without hash sets.
