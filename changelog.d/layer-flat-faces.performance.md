@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh` wall layers keep faces in flat arrays and read the input faces in place, instead of a small vector per face held twice. motorBike at 4.8M cells: peak memory 5.76 to 5.12 GB, meshing 181 to 166 s, same mesh.
