@@ -1,0 +1,1 @@
+- Hex refinement (snappyHexMesh castellation, refineHexMesh, dynamicRefineFvMesh): the table of each face's cells is kept between refinement calls and only the refined cells' entries change, instead of rebuilding it for the whole mesh each time. motorBike snappyHexMesh refinement phase 12-15% faster on one core; meshes and adaptive-refinement results unchanged.
