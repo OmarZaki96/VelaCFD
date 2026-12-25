@@ -312,7 +312,8 @@ constexpr int kMaxIncludeDepth = 64;
 
 class Parser {
 public:
-    Parser(const ParseOptions& opts, int depth) : opts_(opts), depth_(depth) {}
+    Parser(const ParseOptions& opts, int depth, std::string topDir = "")
+        : opts_(opts), depth_(depth), topDir_(std::move(topDir)) {}
 
     void parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDir, char closing);
 
@@ -351,6 +352,13 @@ private:
 
     const ParseOptions& opts_;
     int depth_;
+    // The directory of the top-level file, which file-scoped variables
+    // ($<file>!<keyword>) are relative to inside included files (OpenFOAM
+    // 13: the top dictionary's path); empty when not known.
+    std::string topDir_;
+    std::string topDirFor(const Lexer& lx) const {
+        return depth_ == 0 ? std::filesystem::path(lx.sourceName()).parent_path().string() : topDir_;
+    }
     Dictionary::MergeMode mode_ = Dictionary::MergeMode::Merge;
     // OpenFOAM v2412 conditionals: the #if/#ifeq branches being read.
     int conditions_ = 0;
@@ -1369,9 +1377,10 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
             // 13), relative to the directory of the dictionary being read.
             std::optional<Dictionary> other;
             if (const std::size_t mark = name.find('!'); mark != std::string::npos && mark > 0 && !braced) {
-                if (depth_ != 0) lx.error("#calc: $" + name + ": a file-scoped variable inside an included file");
+                if (depth_ != 0 && topDir_.empty())
+                    lx.error("#calc: $" + name + ": a file-scoped variable inside an included file");
                 std::filesystem::path file(name.substr(0, mark));
-                if (file.is_relative()) file = std::filesystem::path(lx.sourceName()).parent_path() / file;
+                if (file.is_relative()) file = std::filesystem::path(topDirFor(lx)) / file;
                 if (std::filesystem::path(lx.sourceName()).lexically_normal() == file.lexically_normal())
                     lx.error("Attempt to re-read current dictionary " + file.string() + " for keyword " + name);
                 ParseOptions sub = opts_;
@@ -1820,9 +1829,10 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
     // $<file>!<scoped keyword>: an entry of another dictionary file, relative
     // to the directory of the dictionary being read (OpenFOAM 13).
     if (const std::size_t mark = name.find('!'); mark != std::string::npos && mark > 0) {
-        if (depth_ != 0) lx.error("$" + name + ": a file-scoped variable inside an included file is not supported");
+        if (depth_ != 0 && topDir_.empty())
+            lx.error("$" + name + ": a file-scoped variable inside an included file is not supported");
         std::filesystem::path file(name.substr(0, mark));
-        if (file.is_relative()) file = std::filesystem::path(lx.sourceName()).parent_path() / file;
+        if (file.is_relative()) file = std::filesystem::path(topDirFor(lx)) / file;
         if (std::filesystem::path(lx.sourceName()).lexically_normal() == file.lexically_normal())
             lx.error("Attempt to re-read current dictionary " + file.string() + " for keyword " + name);
         ParseOptions sub = opts_;
@@ -1961,7 +1971,7 @@ void Parser::includeFile(Lexer& lx, Dictionary& dict, const std::string& path, b
     FileHeader h;
     readHeader(sub, h);  // included files may carry their own header
     const std::vector<std::string> before = dict.keys();
-    Parser p(opts_, depth_ + 1);
+    Parser p(opts_, depth_ + 1, topDirFor(lx));
     p.mode_ = mode_;
     p.parseEntries(sub, dict, fs::path(resolved).parent_path().string(), 0);
     // Sub-dictionaries added by the include record the file they came from
@@ -2061,7 +2071,7 @@ bool Parser::includeFunction(Lexer& lx, Dictionary& dict, std::string call, cons
     }
     Dictionary file;
     {
-        Parser p(opts_, depth_ + 1);
+        Parser p(opts_, depth_ + 1, topDirFor(lx));
         if (!path.empty()) {
             std::string resolved;
             std::string content = readFileContents(path, &resolved);  // (before resolved is copied)
@@ -2087,7 +2097,7 @@ bool Parser::includeFunction(Lexer& lx, Dictionary& dict, std::string call, cons
     }
     for (const auto& [k, v] : named) {
         Lexer sub(k + " " + v + ";", "<#includeFunc " + key + ">");
-        Parser p(opts_, depth_ + 1);
+        Parser p(opts_, depth_ + 1, topDirFor(lx));
         p.mode_ = Dictionary::MergeMode::Overwrite;
         p.parseEntries(sub, func, fileDir, 0);
     }
@@ -2150,7 +2160,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
                 added.push_back(key);
             }
             Lexer sub(text, lx.sourceName());
-            Parser p(opts_, depth_ + 1);
+            Parser p(opts_, depth_ + 1, topDirFor(lx));
             p.mode_ = mode_;
             p.parseEntries(sub, dict, fileDir, 0);
         }
@@ -2163,7 +2173,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         if (opts_.foundation && opts_.etcDirs.empty()) {
             if (const char* builtin = builtinEtcFile(name, true); builtin && name.rfind("caseDicts/mesh/", 0) == 0) {
                 Lexer sub(builtin, "<builtin etc/" + name + ">");
-                Parser p(opts_, depth_ + 1);
+                Parser p(opts_, depth_ + 1, topDirFor(lx));
                 p.mode_ = mode_;
                 p.parseEntries(sub, dict, fileDir, 0);
                 return;
@@ -2192,7 +2202,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         if (!builtin && (of13 || name.rfind("caseDicts/functions/", 0) == 0)) builtin = foundationEtcConfig(name);
         if (builtin) {
             Lexer sub(builtin, "<builtin etc/" + name + ">");
-            Parser p(opts_, depth_ + 1);
+            Parser p(opts_, depth_ + 1, topDirFor(lx));
             p.mode_ = mode_;
             p.parseEntries(sub, dict, fileDir, 0);
             return;
@@ -2218,7 +2228,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             if (!error.empty()) lx.error(error);
             if (!text.empty()) {
                 Lexer sub(text, "<#" + d + rest + ">");
-                Parser p(opts_, depth_ + 1);
+                Parser p(opts_, depth_ + 1, topDirFor(lx));
                 p.mode_ = mode_;
                 p.parseEntries(sub, dict, fileDir, 0);
                 return;
@@ -2228,7 +2238,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         }
         if (const std::string text = expandIncludeTemplate(d, rest); !text.empty()) {
             Lexer sub(text, "<#" + d + rest + ">");
-            Parser p(opts_, depth_ + 1);
+            Parser p(opts_, depth_ + 1, topDirFor(lx));
             p.mode_ = mode_;
             p.parseEntries(sub, dict, fileDir, 0);
             return;
@@ -2259,7 +2269,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             if (!error.empty()) lx.error(error);
             if (!text.empty()) {
                 Lexer sub(text, "<#" + d + rest + ">");
-                Parser p(opts_, depth_ + 1);
+                Parser p(opts_, depth_ + 1, topDirFor(lx));
                 p.mode_ = mode_;
                 p.parseEntries(sub, dict, fileDir, 0);
                 return;

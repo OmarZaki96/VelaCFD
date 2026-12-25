@@ -518,7 +518,9 @@ namespace {
 // controlDict's cacheTemporaryObjects names: OpenFOAM keeps those
 // temporaries (an fvModel's <model><field>Su) for function objects.
 bool cachedTemporaryObject(const std::string& caseDir, const std::string& name) {
-    const fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    // (OpenFOAM 13 reads controlDict.orig when there is no controlDict)
+    if (!fs::exists(p)) p += ".orig";
     if (!fs::exists(p)) return false;
     ParseOptions po;
     const Dictionary d = readDictionary(p.string(), po);

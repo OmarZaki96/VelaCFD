@@ -2552,7 +2552,12 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
             }
             // pointBoundaryMesh is in libOpenFOAM; drivenLinearMotion in
             // meshTools, which blockMesh and topoSet link.
+            // MULES: in libfiniteVolume, which these OpenFOAM 13 utilities
+            // link (damBreakPorousBaffle merges damBreakLaminar's switch).
+            static const std::set<std::string> finiteVolumeTools = {"createBaffles", "setFields"};
             const bool known = registered.count(e->keyword()) || e->keyword() == "pointBoundaryMesh" ||
+                               (e->keyword() == "MULES" && io::foundationDialect() &&
+                                finiteVolumeTools.count(tool)) ||
                                (e->keyword() == "drivenLinearMotion" &&
                                 (std::string(tool) == "blockMesh" || std::string(tool) == "topoSet"));
             if (e->isDict() || !known)
