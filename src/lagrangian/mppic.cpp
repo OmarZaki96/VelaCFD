@@ -9,6 +9,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "buckets.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/tensor.hpp"
 #include "vela/io/case.hpp"
@@ -28,20 +29,6 @@ constexpr scalar kPi = scalar(3.14159265358979323846);
 // KinematicParcel::volume and mass.
 VELA_HD inline scalar volumeOf(scalar d) { return kPi / scalar(6) * (d * d * d); }
 VELA_HD inline scalar massOf(scalar np, scalar rho, scalar d) { return np * (rho * volumeOf(d)); }
-
-// Entries by target (CSR), each target's entries in the given order.
-void targetLists(const std::vector<label>& targetOf, label nTargets, std::vector<label>& off, std::vector<label>& list,
-                 const std::vector<label>& entryOf) {
-    off.assign(static_cast<std::size_t>(nTargets) + 1, 0);
-    for (label c : targetOf) ++off[static_cast<std::size_t>(c) + 1];
-    for (label c = 0; c < nTargets; ++c) off[static_cast<std::size_t>(c) + 1] += off[static_cast<std::size_t>(c)];
-    std::vector<label> fill(off.begin(), off.end() - 1);
-    list.assign(targetOf.size(), 0);
-    for (std::size_t k = 0; k < targetOf.size(); ++k)
-        list[static_cast<std::size_t>(fill[static_cast<std::size_t>(targetOf[k])]++)] = entryOf[k];
-}
-
-void assignOrDummy(Array<label>& a, const std::vector<label>& v) { a.assign(v.empty() ? std::vector<label>{0} : v); }
 
 int timeScaleKind(const io::Dictionary& d, const std::string& rel, scalar& alphaPacked, scalar& a) {
     const std::string type = d.get<std::string>("type");
@@ -275,37 +262,25 @@ void MPPIC::copy(AvgField<T>& to, const AvgField<T>& from) const {
 }
 
 void MPPIC::buildLists(const ParcelArrays& P) {
+    // The parcels of each cell, and the face-triangle point entries of each
+    // point, in entry order (device counting sort).
     const label n = P.size();
     const label nc = mesh_.mesh().nCells;
-    std::vector<label> cellOf(static_cast<std::size_t>(n)), entries(static_cast<std::size_t>(n)), off, list;
-    {
-        const auto st = P.state.toHost();
-        for (label i = 0; i < n; ++i) {
-            cellOf[static_cast<std::size_t>(i)] = st[static_cast<std::size_t>(i)].cell;
-            entries[static_cast<std::size_t>(i)] = i;
-        }
-    }
-    targetLists(cellOf, nc, off, list, entries);
-    cellOff_.assign(off);
-    assignOrDummy(cellList_, list);
+    const TrackState* st = P.state.data();
+    detail::deviceBuckets(
+        n, nc, VELA_LAMBDA(label e) { return st[e].cell; }, cellOff_, cellList_, bucketFill_, bucketTot_);
     tri_.resize(n > 0 ? 3 * n : 3);
     if (n > 0) {
         const TrackMeshView m = mesh_.view();
-        const TrackState* st = P.state.data();
         label* tri = tri_.data();
         parallel_for(n, VELA_LAMBDA(label i) { faceTriIs(m, st[i].cell, st[i].tetFace, st[i].tetPt, tri + 3 * i); });
     }
     if (!dual_) return;
     // A parcel adds to its three face-triangle points, in that order.
-    const auto th = tri_.toHost();
-    std::vector<label> ptOf(static_cast<std::size_t>(3 * n)), ent(static_cast<std::size_t>(3 * n));
-    for (label e = 0; e < 3 * n; ++e) {
-        ptOf[static_cast<std::size_t>(e)] = th[static_cast<std::size_t>(e)];
-        ent[static_cast<std::size_t>(e)] = e;
-    }
-    targetLists(ptOf, mesh_.mesh().nPoints(), off, list, ent);
-    ptOff_.assign(off);
-    assignOrDummy(ptList_, list);
+    const label* tri = tri_.data();
+    detail::deviceBuckets(
+        3 * n, mesh_.mesh().nPoints(), VELA_LAMBDA(label e) { return tri[e]; }, ptOff_, ptList_, bucketFill_,
+        bucketTot_);
 }
 
 template <class T>
