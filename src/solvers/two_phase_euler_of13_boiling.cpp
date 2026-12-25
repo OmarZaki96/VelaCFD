@@ -126,6 +126,31 @@ VELA_HD inline scalar jayAlphat13(scalar E, scalar kappa, scalar Cmu, scalar Prt
     return alphaw * maxS(1 / alphaByAlphaEff - 1, scalar(0));
 }
 
+// The same with y+ given (the nut wall function's own yPlus()).
+VELA_HD inline scalar jayAlphatYPlus13(scalar E, scalar kappa, scalar Prt, scalar rhow, scalar nuw, scalar kappaW,
+                                       scalar CpW, scalar yPlus) {
+    const scalar alphaw = kappaW / CpW;
+    const scalar Pr = rhow * nuw / alphaw;
+    const scalar Prat = Pr / Prt;
+    const scalar P = jayP13(Prat);
+    scalar ypt = 11;
+    for (int i = 0; i < 10; ++i) {
+        const scalar f = ypt - (std::log(E * ypt) / kappa + P) / Prat;
+        const scalar df = 1 - 1 / (ypt * kappa * Prat);
+        const scalar dypt = -f / df;
+        ypt += dypt;
+        if (ypt < wbVSmall()) {
+            ypt = 0;
+            break;
+        }
+        if (absS(dypt) < scalar(0.01)) break;
+    }
+    if (!(yPlus > ypt)) return 0;
+    const scalar Tplus = Prt * (std::log(E * yPlus) / kappa + P);
+    const scalar alphaByAlphaEff = Tplus / Pr / yPlus;
+    return alphaw * maxS(1 / alphaByAlphaEff - 1, scalar(0));
+}
+
 // partitioningModel::wetFraction.
 VELA_HD inline scalar wetFraction13(int type, scalar aCrit, scalar a0, scalar a1, scalar a) {
     switch (type) {
@@ -324,7 +349,9 @@ void TwoPhaseEulerSolver::of13PressureImplicitPhaseChange(int i, Array<scalar>& 
         if (!pc.pressureImplicit || (pc.p1 != i && pc.p2 != i)) continue;
         if (D.size() != nc) zeroedArrayS(D, nc);
         if (S.size() != nc) zeroedArrayS(S, nc);
-        const scalar s = pc.p1 == i ? scalar(-1) : scalar(1);
+        // multiphaseEulerCavitation adds correction(Sp(c - v, p_rgh)) to both
+        // phases' equations, unsigned.
+        const scalar s = pc.kind == 4 ? scalar(1) : pc.p1 == i ? scalar(-1) : scalar(1);
         const scalar* dd = pc.dmDotdp.data();
         const scalar* pr = p_->internal().data();
         const scalar* r = phases_[static_cast<std::size_t>(i)].thermo->rhoField()->internal().data();
@@ -337,6 +364,46 @@ void TwoPhaseEulerSolver::of13PressureImplicitPhaseChange(int i, Array<scalar>& 
                 const scalar x = diag * pr[c] / V;
                 d[c] -= diag / r[c];
                 o[c] -= (V * x) / r[c];
+            });
+    }
+}
+
+void TwoPhaseEulerSolver::of13JayatillekeAlphat(int i) {
+    // compressible::alphatJayatillekeWallFunction::alphat: E and kappa of
+    // the nut wall function, nuw = the laminar nu of the face, alphaw =
+    // kappa/Cp of the face (the thermo's stored values), y+ = nutw.yPlus().
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
+    auto* ev = dynamic_cast<models::EddyViscosity*>(ph.turbulence.get());
+    if (!ev)
+        io::refuse("bc", "alphat." + ph.name + ": compressible::alphatJayatillekeWallFunction needs an eddy-viscosity "
+                                               "turbulence model of the phase");
+    // The wall function's nu(patchi) and y+ take the thermo's current mu/rho
+    // (the model's own nu field is from its last correct()).
+    if (ph.nu) phaseNu(i, *ph.nu);
+    ev->correctViscosity();
+    of13ReadNutWalls(i);
+    of13NeedsBoundaryCp_ = true;
+    of13StoreBoundaryCpKappa(i);
+    const label nb = ctx_->nBoundaryFaces();
+    Array<scalar> yp(nb);
+    const thermo::FluidThermo& th = *ph.thermo;
+    const scalar* rb = th.rhoField()->boundary().data();
+    const scalar* mub = th.mu().boundary().data();
+    const scalar* cpb = ph.of13CpB.data();
+    const scalar* kb = ph.of13KappaB.data();
+    scalar* ab = ph.alphat->boundary().data();
+    for (const auto& [patchi, Prt] : ph.of13JayWalls) {
+        if (!ev->wallFunctionYPlus(patchi, yp.data()))
+            io::refuse("bc", "alphat." + ph.name + " patch " + ctx_->patches()[patchi].name +
+                                 ": compressible::alphatJayatillekeWallFunction needs a nut wall function there");
+        const auto& w = ph.of13NutWall[static_cast<std::size_t>(patchi)];
+        const scalar kappa = w[1], E = w[2], prt = Prt;
+        const label b0 = ph.alphat->patchField(patchi).boundaryStart();
+        const scalar* y = yp.data();
+        parallel_for(
+            ph.alphat->patchField(patchi).size(), VELA_LAMBDA(label j) {
+                const label b = b0 + j;
+                ab[b] = jayAlphatYPlus13(E, kappa, prt, rb[b], mub[b] / rb[b], kb[b], cpb[b], y[b]);
             });
     }
 }
@@ -915,6 +982,39 @@ void TwoPhaseEulerSolver::of13WallBoilingWrite(const Of13PhaseChange& pc, std::v
     }
     (void)patches;
     data.push_back(std::move(d));
+}
+
+bool TwoPhaseEulerSolver::phaseYPlusPatch(const std::string& phase, label patchi, scalar* out) const {
+    // OpenFOAM 13 yPlus(phase=...): nutWallFunction::yPlus() on wall-function
+    // patches, else y sqrt(nuEff |snGrad(U)|)/nu with the momentum transport
+    // model's near-wall distance.
+    for (const Phase& ph : phases_) {
+        if (ph.name != phase) continue;
+        if (patchi < 0) return of13_;
+        const auto* ev = dynamic_cast<const models::EddyViscosity*>(ph.turbulence.get());
+        if (!ev) io::refuse("functionObjects", "yPlus(phase=" + phase + "): the phase has no eddy-viscosity model");
+        if (ev->wallFunctionYPlus(patchi, out)) return true;
+        const fv::FvView v = ctx_->view();
+        const label nInt = v.m.nInternalFaces;
+        const auto& pf = ph.U->patchField(patchi);
+        const label b0 = pf.boundaryStart();
+        const scalar* y = ev->wallData().y.data();
+        const Vec3* Ui = ph.U->internal().data();
+        const Vec3* Ub = ph.U->boundary().data();
+        const scalar* nutB = ev->nut().boundary().data();
+        const scalar* rb = ph.thermo->rhoField()->boundary().data();
+        const scalar* mub = ph.thermo->mu().boundary().data();
+        parallel_for(
+            pf.size(), VELA_LAMBDA(label j) {
+                const label b = b0 + j;
+                const label f = nInt + b;
+                const scalar nu = mub[b] / rb[b];
+                const scalar magGradU = mag(Ub[b] - Ui[v.m.owner[f]]) * v.m.deltaCoeffs[f];
+                out[b] = y[b] * std::sqrt((nu + nutB[b]) * magGradU) / nu;
+            });
+        return true;
+    }
+    return false;
 }
 
 bool TwoPhaseEulerSolver::wallBoilingPropertyField(const std::string& property, io::FieldData& out) const {

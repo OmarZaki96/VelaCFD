@@ -297,6 +297,14 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
             n + "\n{\ntype foundationPhaseChange;\nmodel " + type + ";\n" + copyExcept(c, {"type", "libs"}) + "}\n";
         return true;
     }
+    if (type == "multiphaseEuler::cavitation") {
+        // OpenFOAM 13 multiphaseEuler cavitation (its `model` is the
+        // cavitation model): the Euler solver reads it.
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationPhaseChange;\nmodel cavitation;\ncavitationModel " +
+                  c.get<std::string>("model") + ";\n" + copyExcept(c, {"type", "libs", "model"}) + "}\n";
+        return true;
+    }
     if (type == "fixedValue") {
         // One typed fixed-value constraint per field.
         const Dictionary& c = coeffsOf(o, type);

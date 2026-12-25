@@ -191,6 +191,10 @@ public:
     // wallBoilingProperty (OpenFOAM 13 multiphaseEuler): the property field
     // of the case's wallBoiling fvModel; false if there is none.
     virtual bool wallBoilingProperty(const std::string& /*property*/, io::FieldData& /*out*/) const { return false; }
+    // yPlus(phase=...) (OpenFOAM 13 multiphaseEuler): the y+ of that phase
+    // on one wall patch, into the boundary-face array out; false if the
+    // solver has no such phase.
+    virtual bool phaseYPlus(const std::string& /*phase*/, label /*patchi*/, scalar* /*out*/) const { return false; }
     // The population balance of that name (reacting Euler solvers), for
     // sizeDistribution; false if there is none.
     virtual bool populationBalance(const std::string& /*name*/, PopulationBalanceView& /*out*/) const { return false; }

@@ -9,3 +9,5 @@
 - `system/functions` (OpenFOAM Foundation's function object file) is read as Foundation syntax, so `#includeFunc` calls with dictionary arguments such as `cellZone={...}` work.
 - OpenFOAM 13 EulerImplicit chemistry sized its per-cell work space one temperature-pressure vector short, writing past the end of the buffer in the last cells (seen as a heap corruption on a 96-cell reacting case).
 - OpenFOAM 13 multiphaseEuler: the phase species (`<specie>.<phase>`) are visible to function objects, so `sets`/`graph` output carries their columns (titaniaSynthesis was missing TiCl4, O2 and Cl2).
+- OpenFOAM 13 cases: `volFieldValue`, `surfaceFieldValue` and `yPlus` write the start-time row (and `0/yPlus`) as OpenFOAM 13 does.
+- OpenFOAM 13 multiphaseEuler: the virtual-mass substantive derivative is only built for phases in a pair with virtual mass, so cases without a `div(phi.<phase>,U.<phase>)` scheme run.

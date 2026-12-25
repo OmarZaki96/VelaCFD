@@ -806,6 +806,7 @@ std::vector<std::string> availableTypes() {
                                   "LambVector",
                                   "layerAverage (OpenFOAM 13)",
                                   "cutLayerAverage (OpenFOAM 13)",
+                                  "patchCutLayerAverage (OpenFOAM 13)",
                                   "power (OpenFOAM 13)",
                                   "limitFields",
                                   "patchProbes",
@@ -933,6 +934,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "Qdot") return std::make_unique<Qdot13>(host, name, dict);
     if (type == "layerAverage") return std::make_unique<LayerAverage13>(host, name, dict);
     if (type == "cutLayerAverage") return std::make_unique<CutLayerAverage13>(host, name, dict);
+    if (type == "patchCutLayerAverage") return std::make_unique<PatchCutLayerAverage13>(host, name, dict);
     if (type == "power") return std::make_unique<Power13>(host, name, dict);
     if (type == "uniform")
         return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::uniform);

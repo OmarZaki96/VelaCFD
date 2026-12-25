@@ -61,6 +61,14 @@
 # (polynomial (1 4): ceil(1 + 4 Co) sub-cycles). Must-fail controls:
 # implicitPhasePressure off; polynomial (1 0) (one sub-cycle).
 #
+# Case cav: the sst case with OpenFOAM 13's Kunz cavitation between the
+# water and the air (the liquid listed after the vapour in phases, so the
+# interface's phase order reverses the coefficients), pSat inside the
+# column's hydrostatic range, limitPressure with a max, Spalding's law on
+# the water walls, the Jayatilleke thermal wall function on both phases and
+# the yPlus(phase=water) and patchCutLayerAverage function objects.
+# Must-fail controls: Cv 1.01; the water's Jayatilleke Prt 0.9.
+#
 # Seventh case (wedge): the forces case on a 5 degree axisymmetric wedge
 # (an annulus about the column's axis): the wedge values of the momentum
 # H, HbyA and force fields, which carry no flux through the wedge patches.
@@ -133,6 +141,8 @@ STORE="alpha.air U.air U.water p_rgh p T.air T.water"
 END4=0.002
 STORE_SST="alpha.air U.air U.water p_rgh T.air T.water k.air k.water omega.air omega.water nut.air nut.water"
 COMPARE_SST="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water omega.air omega.water nut.air nut.water"
+STORE_CAV="alpha.air U.air U.water p_rgh T.air T.water k.air k.water omega.air omega.water nut.air nut.water alphat.air alphat.water"
+COMPARE_CAV="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water omega.air omega.water nut.air nut.water alphat.air alphat.water"
 STORE_MIX="alpha.air U.air U.water p_rgh T.air T.water k.air k.water epsilon.air epsilon.water nut.air nut.water km epsilonm"
 COMPARE_MIX="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water epsilon.air epsilon.water nut.air nut.water km epsilonm"
 STORE_LES="alpha.air U.air U.water p_rgh T.air T.water k.air k.water nut.air nut.water"
@@ -754,6 +764,39 @@ open(p, "w").write(s)
 PYEOF
 }
 
+writeCaseCav() {  # dir: sst with Kunz cavitation between the water and the air
+    local c=$1
+    writeCaseSST "$c"
+    python3 - "$c" <<'PYEOF'
+import re, sys
+c = sys.argv[1]
+def edit(path, fn):
+    p = c + "/" + path
+    s = open(p).read()
+    s2 = fn(s)
+    assert s2 != s, path
+    open(p, "w").write(s2)
+# Spalding's law on the water walls (its y+ iterated from the wall nut),
+# the Jayatilleke thermal wall function on both phases.
+edit("0/nut.water", lambda s: s.replace("nutkWallFunction", "nutUSpaldingWallFunction"))
+for ph in ("air", "water"):
+    edit("0/alphat." + ph, lambda s: s.replace("compressible::alphatWallFunction",
+                                               "compressible::alphatJayatillekeWallFunction"))
+# The liquid listed second in phases: its index is above the vapour's.
+edit("constant/fvModels", lambda s: s + "cavitation\n{\n    type multiphaseEuler::cavitation;\n"
+     "    libs (\"libmultiphaseEulerFvModels.so\");\n    phases (water air);\n    energySemiImplicit no;\n"
+     "    model Kunz;\n    pSat 1.02e5;\n    UInf 10;\n    tInf 1;\n    Cc 1;\n    Cv 1;\n}\n")
+edit("system/fvConstraints", lambda s: s.replace("limitp { type limitPressure; min 1e4; }",
+                                                 "limitp { type limitPressure; min 1e4; max 1.03e5; }"))
+edit("system/controlDict", lambda s: s + "functions\n{\n"
+     "    yPlusWater { type yPlus; libs (\"libfieldFunctionObjects.so\"); phase water; "
+     "executeControl writeTime; writeControl writeTime; }\n"
+     "    wallPressure { type patchCutLayerAverage; libs (\"libfieldFunctionObjects.so\"); patch walls; "
+     "direction (0 1 0); nPoints 8; fields (p U.water); axis default; setFormat raw; "
+     "writeControl writeTime; }\n}\n")
+PYEOF
+}
+
 writeCaseWedge() {  # dir
     local c=$1
     writeCaseForces "$c"
@@ -1287,6 +1330,12 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseIppTd "$c"; mkdir -p "$REF/ipptd"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (ipptd)"; exit 1; }
     for f in $STORE_SST; do gzip -9 -n -c "$c/$END_IPP/$f" > "$REF/ipptd/$f.gz"; done
+    c=$WORK/refCav
+    rm -rf "${c:?}"; writeCaseCav "$c"; mkdir -p "$REF/cav"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (cav)"; exit 1; }
+    for f in $STORE_CAV; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/cav/$f.gz"; done
+    gzip -9 -n -c "$c/postProcessing/yPlusWater/0/yPlus.water.dat" > "$REF/cav/yPlus.water.dat.gz"
+    gzip -9 -n -c "$c/postProcessing/wallPressure/$END_TIME/patchCutLayerAverage.xy" > "$REF/cav/patchCutLayerAverage.xy.gz"
     c=$WORK/caseMass
     rm -rf "${c:?}"; writeCaseMass "$c"; mkdir -p "$REF/mass"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mass)"; exit 1; }
@@ -1544,6 +1593,78 @@ for ctl in noipp nsub; do
         echo "must-fail control PASSED: the comparison cannot see the change (ipptd $ctl)"; fail=1
     else
         echo "PASS must-fail control (ipptd $ctl)"
+    fi
+done
+
+# cav.
+refC=$WORK/refCav
+rm -rf "${refC:?}"; mkdir -p "$refC"
+for f in $STORE_CAV yPlus.water.dat patchCutLayerAverage.xy; do gunzip -c "$REF/cav/$f.gz" > "$refC/$f"; done
+cC=$WORK/caseCav
+rm -rf "${cC:?}"; writeCaseCav "$cC"
+cp -r "$cF/constant/polyMesh" "$cC/constant/"
+(cd "$cC" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (cav)"; tail -20 "$cC/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cC/log.vela"; then
+    echo "FAIL: cav ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cC/log.vela" | head -3; exit 1
+fi
+compareC() {  # dir: the fields, the water's y+ rows and the wall graph
+    python3 "$FIELDS" "$1/$END_TIME" "$refC" "$TOL" $COMPARE_CAV &&
+        python3 - "$refC" "$1/postProcessing" "$TOL" <<'PYEOF'
+import sys
+ref, out, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+def rows(p):
+    return [l.split() for l in open(p) if l.strip() and not l.startswith("#")]
+ok = True
+for name, path in (("yPlus.water.dat", "yPlusWater/0/yPlus.water.dat"),
+                   ("patchCutLayerAverage.xy", "wallPressure/0.02/patchCutLayerAverage.xy")):
+    a, b = rows(ref + "/" + name), rows(out + "/" + path)
+    m = 0.0 if len(a) == len(b) and all(len(x) == len(y) for x, y in zip(a, b)) else float("inf")
+    for x, y in zip(a, b):
+        for u, v in zip(x, y):
+            try:
+                fu, fv = float(u), float(v)
+            except ValueError:
+                m = m if u == v else float("inf")
+                continue
+            m = max(m, abs(fu - fv) / max(abs(fu), 1e-30))
+    print("  %s: max rel diff %.2e" % (name, m))
+    ok = ok and m <= tol
+# The wall values of the Jayatilleke alphat (the walls carry no heat flux
+# here, so nothing inside sees them).
+import re
+def walls(p):
+    t = open(p).read()
+    t = t[t.index("walls", t.index("boundaryField")):]
+    m = re.search(r"value\s+nonuniform\s+List<scalar>\s*(\d+)\s*\(([^)]*)\)", t)
+    if m:
+        return [float(x) for x in m.group(2).split()]
+    return [float(re.search(r"value\s+uniform\s+([^;\s]+)", t).group(1))]
+for f in ("alphat.air", "alphat.water"):
+    a, b = walls(ref + "/" + f), walls(out + "/../0.02/" + f)
+    m = max(abs(x - y) for x, y in zip(a, b)) / max(max(abs(x) for x in a), 1e-30) if len(a) == len(b) else float("inf")
+    print("  %s walls: max rel diff %.2e" % (f, m))
+    ok = ok and m <= tol
+sys.exit(0 if ok else 1)
+PYEOF
+}
+if compareC "$cC"; then echo "PASS cav"; else echo "FAIL cav"; fail=1; fi
+for ctl in cv prt; do
+    d=$WORK/controlCav_$ctl
+    rm -rf "${d:?}"; writeCaseCav "$d"
+    cp -r "$cF/constant/polyMesh" "$d/constant/"
+    if [ $ctl = cv ]; then
+        sed -i 's/    Cv 1;/    Cv 1.01;/' "$d/constant/fvModels"
+        grep -q "Cv 1.01;" "$d/constant/fvModels" || { echo "control edit failed (cav $ctl)"; exit 1; }
+    else
+        sed -i 's/alphatJayatillekeWallFunction; Prt 0.85;/alphatJayatillekeWallFunction; Prt 0.9;/' "$d/0/alphat.water"
+        grep -q "Prt 0.9;" "$d/0/alphat.water" || { echo "control edit failed (cav $ctl)"; exit 1; }
+    fi
+    (cd "$d" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the cav control ($ctl)"; exit 1; }
+    if compareC "$d" > "$d/compare.log" 2>&1; then
+        cat "$d/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see the change (cav $ctl)"; fail=1
+    else
+        echo "PASS must-fail control (cav $ctl)"
     fi
 done
 

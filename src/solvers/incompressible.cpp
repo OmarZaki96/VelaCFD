@@ -365,6 +365,9 @@ public:
     bool wallBoilingProperty(const std::string& property, io::FieldData& out) const override {
         return s().wallBoilingPropertyField(property, out);
     }
+    bool phaseYPlus(const std::string& phase, label patchi, scalar* out) const override {
+        return s().phaseYPlusPatch(phase, patchi, out);
+    }
     bool populationBalance(const std::string& name, functionObjects::PopulationBalanceView& out) const override {
         return s().populationBalanceView(name, out);
     }
