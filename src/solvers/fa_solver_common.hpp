@@ -101,7 +101,6 @@ inline bool finiteAreaSubdir(const io::Case& c) {
            (io::esiVersion() >= 2412 || !io::fileExists(sys + "faSchemes"));
 }
 
-
 // Reads system/<name> (system/finite-area/<name> in the v2412 layout)
 // into `d` (a member, so the unread scan can see it).
 inline void readSystemDict(const io::Case& c, const char* name, io::Dictionary& d) {
