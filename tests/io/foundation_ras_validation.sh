@@ -23,13 +23,15 @@
 # A backward-facing step (2-D, 1040 cells graded towards the lower wall) as
 # pitzDailySteady: SIMPLE, bounded limitedLinear, uniform initial fields,
 # five iterations with tight solver tolerances, with kEpsilon (U, p, k,
-# epsilon, nut), with kOmegaSST (U, p, k, omega, nut) and with realizableKE.
+# epsilon, nut), with kOmegaSST (U, p, k, omega, nut), with realizableKE and
+# with SpalartAllmaras (nut = new nuTilda times the fv1 of the nuTilda before
+# the solve in OpenFOAM 13; v1912 recomputes fv1).
 # The *Bounded variants set nutMaxCoeff 10, so the bound holds everywhere at
 # the start: OpenFOAM 13's `omega = max(omega, ...)` (and epsilon's) also
 # assigns the patch values of the conditions that take an assignment (the
 # outlet's inletOutlet here, which blends), and nut there follows them.
 # Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
-# 0.0751, realizableKE A0 4 -> 4.0001.
+# 0.0751, realizableKE A0 4 -> 4.0001, SpalartAllmaras Cb1 0.1355 -> 0.13551.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -66,7 +68,11 @@ model() {  # variant
 }
 
 names() {  # variant
-    case "$(model "$1")" in kEpsilon | realizableKE) echo "U p k epsilon nut" ;; *) echo "U p k omega nut" ;; esac
+    case "$(model "$1")" in
+        kEpsilon | realizableKE) echo "U p k epsilon nut" ;;
+        SpalartAllmaras) echo "U p nuTilda nut" ;;
+        *) echo "U p k omega nut" ;;
+    esac
 }
 
 # The bounded variants keep nut near its 1e-4 cap, so round-off of 1e-13
@@ -131,6 +137,7 @@ divSchemes
     div(phi,k) bounded Gauss limitedLinear 1;
     div(phi,epsilon) bounded Gauss limitedLinear 1;
     div(phi,omega) bounded Gauss limitedLinear 1;
+    div(phi,nuTilda) bounded Gauss limitedLinear 1;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }
 laplacianSchemes { default Gauss linear corrected; }
@@ -144,7 +151,7 @@ EOF
 solvers
 {
     p { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "(U|k|epsilon|omega)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|k|epsilon|omega|nuTilda)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
 SIMPLE { nNonOrthogonalCorrectors 0; consistent yes; }
 relaxationFactors { equations { U 0.9; ".*" 0.9; } }
@@ -167,11 +174,20 @@ EOF
     field "$c/0/omega" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 440.15' \
         'type fixedValue; value uniform 440.15;' 'type inletOutlet; inletValue uniform 440.15; value uniform 440.15;' \
         'type omegaWallFunction; value uniform 440.15;'
-    field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
-        'type calculated; value uniform 0;' 'type nutkWallFunction; value uniform 0;'
+    if [ "$m" = SpalartAllmaras ]; then
+        # Low-Reynolds-number walls (no k for nutkWallFunction).
+        field "$c/0/nuTilda" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 3e-5' \
+            'type fixedValue; value uniform 3e-5;' 'type inletOutlet; inletValue uniform 3e-5; value uniform 3e-5;' \
+            'type fixedValue; value uniform 0;'
+        field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
+            'type calculated; value uniform 0;' 'type fixedValue; value uniform 0;'
+    else
+        field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
+            'type calculated; value uniform 0;' 'type nutkWallFunction; value uniform 0;'
+    fi
 }
 
-MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded realizableKE"
+MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded realizableKE SpalartAllmaras"
 coeffs() {  # variant control
     case "$(model "$1"):$2" in
         kEpsilon:0) echo "C1 1.44;" ;;
@@ -180,6 +196,8 @@ coeffs() {  # variant control
         kOmegaSST:1) echo "beta1 0.0751;" ;;
         realizableKE:0) echo "A0 4;" ;;
         realizableKE:1) echo "A0 4.0001;" ;;
+        SpalartAllmaras:0) echo "Cb1 0.1355;" ;;
+        SpalartAllmaras:1) echo "Cb1 0.13551;" ;;
     esac
 }
 

@@ -1142,8 +1142,11 @@ public:
 
     // Public for nvcc (device lambdas).
     // nut = nuTilda fv1(chi) on cells and boundary faces, then the nut wall
-    // functions.
-    void correctNut();
+    // functions. With `fv1` given, nut = nuTilda fv1 (OpenFOAM 13 and 14
+    // keep the fv1 of the nuTilda before the solve, see correct()).
+    void correctNut(const fv::volScalarField* fv1 = nullptr);
+    // fv1(chi) of the current nuTilda on cells and boundary faces.
+    fv::volScalarField fv1Field() const;
     // Wall distance of the cells.
     const Array<scalar>& yCells() const { return y_; }
     // Wall distance of the boundary faces (OpenFOAM's wallDist y boundary

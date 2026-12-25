@@ -1376,7 +1376,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationRAS"
-title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, wall functions, stress form) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, kOmegaSST, realizableKE, Spalart-Allmaras, wall functions, stress form) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_ras_validation.sh"
 estimate = 1
