@@ -9,7 +9,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 |---|---|---|
 | `vela setFields` | setFields | done |
 | `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch; random on v2412 cases) |
-| `vela mapFields` | mapFields | done (`-consistent`; v2412 mapFieldsDict with patchMap, no cuttingPatches; clouds) |
+| `vela mapFields` | mapFields | done (`-consistent`; v1912 mapFieldsDict with patchMap and cuttingPatches; v2412 mapFieldsDict with patchMap, no cuttingPatches; clouds) |
 | `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight; OpenFOAM 13 clouds) |
 | `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
 | `vela checkMesh` | checkMesh | done (default, -allGeometry, -allTopology, -parallel per processor) |
@@ -752,6 +752,23 @@ the target case.
   mapped (fixedValue too); the others keep their entries.
 - A field the target time lacks is created with the source's patch types.
 
+Without `-consistent` on v1912 cases (system/mapFieldsDict, meshToMesh0):
+
+- Cells are mapped as with `-consistent`. Only the volume fields the
+  target time (or an earlier one) already has are mapped, scalar fields
+  first, then vector and tensor fields.
+- A `patchMap` (target patch, source patch) pair gives each target face
+  the value of the nearest face of the source patch; a later pair for the
+  same target patch replaces an earlier one.
+- A `cuttingPatches` patch takes, at each face centre, the source cell
+  value (`mapNearest`) or the cellPoint interpolation in that cell
+  (`interpolate`, `cellPointInterpolate`); the cell is found by
+  meshToMesh0's walk from the previous face's cell, so on a face between
+  two equally near source centres the same cell as OpenFOAM is taken.
+  Faces outside the source keep their values; mixed cutting patches are
+  refused.
+- Every other patch keeps its values. The log is v1912's.
+
 Without `-consistent` on OpenFOAM v2412 cases (the target's controlDict
 banner), Vela maps as v2412's mapFields does with a system/mapFieldsDict
 whose `patchMap` and `cuttingPatches` are empty, and prints its log:
@@ -767,8 +784,8 @@ whose `patchMap` and `cuttingPatches` are empty, and prints its log:
   places it. Its label, scalar, vector and tensor fields and field-fields
   are copied for the parcels found.
 
-Not supported yet (stop with `unsupported`): mapping without
-`-consistent` on v1912 cases, non-empty `patchMap` or `cuttingPatches`,
+Not supported yet (stop with `unsupported`): non-empty v2412 `patchMap`
+or `cuttingPatches` in this form,
 `cellPointInterpolate` without `-consistent`, more than one cloud, binary
 clouds, a parcel no track reaches, `-subtract`, regions and decomposed
 source or target cases.

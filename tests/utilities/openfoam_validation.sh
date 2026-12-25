@@ -29,7 +29,7 @@
 #                 channel395 (cyclics, zones) and a sheared 3D box; then
 #                 `vela reconstructPar` against reconstructPar on the
 #                 OpenFOAM-decomposed cavity
-#   map           `vela mapFields -consistent` against mapFields (every
+#   map           `vela mapFields` (-consistent, and with mapFieldsDict) against mapFields (every
 #                 written field, compare_trees.py) for the three map
 #                 methods: a cavity solved on a strongly graded mesh onto
 #                 a uniform one, onto a larger one (cells outside the
@@ -1237,9 +1237,24 @@ if selected map; then
         echo "     (map_box3D skipped: run with the decompose section)"
     fi
 
-    rc=0
-    (cd "$M/tgt" && "$BUILD/vela" mapFields ../src >log.refused 2>&1) || rc=$?
-    if [ $rc = 2 ]; then echo "ok   map_nonConsistentRefused"; else echo "FAIL map_nonConsistentRefused (exit $rc)"; fail=1; fi
+    # Without -consistent (system/mapFieldsDict): a smaller cavity inside
+    # the source whose lid patch is called "lid" (patchMap (lid movingWall))
+    # and whose fixedWalls hold values (cuttingPatches (fixedWalls): faces
+    # inside the source, on its internal faces, so the cell walk decides).
+    cavity_variant "$M/sub" "17 23 1" "1 1 1" 0.08
+    (
+        cd "$M/sub"
+        sed -i 's/movingWall/lid/' system/blockMeshDict 0/U 0/p
+        blockMesh >log.blockMesh 2>&1
+        foamDictionary -entry boundaryField.fixedWalls -set "{ type fixedValue; value uniform (0 0 0); }" 0/U >/dev/null
+        foamDictionary -entry boundaryField.fixedWalls -set "{ type fixedValue; value uniform 0; }" 0/p >/dev/null
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object mapFieldsDict; }' \
+            'patchMap (lid movingWall);' 'cuttingPatches (fixedWalls);' > system/mapFieldsDict
+    )
+    for m in interpolate mapNearest cellPointInterpolate; do
+        map_pair "map_subMesh_$m" "$M/sub" pass ../map-cases/src -sourceTime latestTime -mapMethod $m
+    done
+    map_pair map_subMesh_control "$M/sub" fail ../map-cases/src -sourceTime latestTime
 fi
 
 # ---------------------------------------------------------------- checkMesh

@@ -169,6 +169,8 @@ public:
     }
 
     const std::vector<label>& faces(label c) const { return cellFaces_[c]; }
+    // Whether cell c holds x (points on its faces included).
+    bool contains(const Vec3& x, label c) const { return inside(x, c); }
 
 private:
     bool inside(const Vec3& x, label c) const {
@@ -455,6 +457,42 @@ std::string quotedPath(const fs::path& p) {
     return "\"" + s + "\"";
 }
 
+// system/mapFieldsDict of the target: patchMap (target patch, source patch)
+// pairs and the cuttingPatches list.
+void readMapFieldsDict(const fs::path& tgt, std::vector<std::pair<std::string, std::string>>& patchMap,
+                       std::vector<std::string>& cuttingPatches) {
+    const io::Dictionary mfd = io::readDictionary((tgt / "system" / "mapFieldsDict").string());
+    for (const char* key : {"patchMap", "cuttingPatches"}) {
+        const io::Entry* e = mfd.findEntry(key, false, false);
+        if (!e) throw std::runtime_error(std::string("system/mapFieldsDict: keyword ") + key + " is undefined");
+        if (!e->isStream()) throw std::runtime_error(std::string("system/mapFieldsDict: ") + key + " is not a list");
+        std::vector<std::string> words;
+        for (const io::Token& t : e->stream())
+            if (!t.isPunct('(') && !t.isPunct(')') && !(t.isLabel() && t.text == "0")) {
+                if (!t.isStringOrWord())
+                    throw std::runtime_error(std::string("system/mapFieldsDict: ") + key + ": expected words");
+                words.push_back(t.text);
+            }
+        if (std::string(key) == "cuttingPatches") {
+            for (const std::string& w : words)
+                if (std::find(cuttingPatches.begin(), cuttingPatches.end(), w) == cuttingPatches.end())
+                    cuttingPatches.push_back(w);
+            continue;
+        }
+        if (words.size() % 2) throw std::runtime_error("system/mapFieldsDict: patchMap needs (target source) pairs");
+        // A HashTable<word>: a repeated target patch keeps its last source.
+        for (std::size_t i = 0; i < words.size(); i += 2) {
+            bool replaced = false;
+            for (auto& [t, s] : patchMap)
+                if (t == words[i]) {
+                    s = words[i + 1];
+                    replaced = true;
+                }
+            if (!replaced) patchMap.emplace_back(words[i], words[i + 1]);
+        }
+    }
+}
+
 int mapSubMesh2412(const std::string& caseDir, const std::string& source, const std::string& sourceTime,
                    const std::string& method, bool methodGiven) {
     if (method != "interpolate" && method != "mapNearest")
@@ -480,34 +518,10 @@ int mapSubMesh2412(const std::string& caseDir, const std::string& source, const 
 
     // system/mapFieldsDict: patchMap (target patch, source patch) pairs;
     // cuttingPatches must be empty.
-    const io::Dictionary mfd = io::readDictionary((tgt / "system" / "mapFieldsDict").string());
     std::vector<std::pair<std::string, std::string>> patchMap;
-    for (const char* key : {"patchMap", "cuttingPatches"}) {
-        const io::Entry* e = mfd.findEntry(key, false, false);
-        if (!e) throw std::runtime_error(std::string("system/mapFieldsDict: keyword ") + key + " is undefined");
-        if (!e->isStream()) throw std::runtime_error(std::string("system/mapFieldsDict: ") + key + " is not a list");
-        std::vector<std::string> words;
-        for (const io::Token& t : e->stream())
-            if (!t.isPunct('(') && !t.isPunct(')') && !(t.isLabel() && t.text == "0")) {
-                if (!t.isStringOrWord())
-                    throw std::runtime_error(std::string("system/mapFieldsDict: ") + key + ": expected words");
-                words.push_back(t.text);
-            }
-        if (words.empty()) continue;
-        if (std::string(key) == "cuttingPatches")
-            io::refuse("mapFields", "mapFieldsDict cuttingPatches entries (not ported yet)");
-        if (words.size() % 2) throw std::runtime_error("system/mapFieldsDict: patchMap needs (target source) pairs");
-        // A HashTable<word>: a repeated target patch keeps its last source.
-        for (std::size_t i = 0; i < words.size(); i += 2) {
-            bool replaced = false;
-            for (auto& [t, s] : patchMap)
-                if (t == words[i]) {
-                    s = words[i + 1];
-                    replaced = true;
-                }
-            if (!replaced) patchMap.emplace_back(words[i], words[i + 1]);
-        }
-    }
+    std::vector<std::string> cuttingPatches;
+    readMapFieldsDict(tgt, patchMap, cuttingPatches);
+    if (!cuttingPatches.empty()) io::refuse("mapFields", "mapFieldsDict cuttingPatches entries (not ported yet)");
 
     std::string sTime;
     if (sourceTime.empty()) {
@@ -902,11 +916,23 @@ int runMapFields(const std::vector<std::string>& argv) {
         const fs::path src = fs::absolute(fs::path(a.source)).lexically_normal();
         if (!a.consistent && !io::foundationDialect() && io::esiVersion() >= 2412)
             return mapSubMesh2412(a.caseDir, a.source, a.sourceTime, a.method, a.methodGiven);
-        if (!a.consistent) {
+        // v1912 without -consistent (meshToMesh0 with system/mapFieldsDict):
+        // cells as with -consistent; only the patchMap patches take the
+        // nearest source patch face values, cuttingPatches the source cell
+        // value (mapNearest) or the cellPoint interpolation (interpolate,
+        // cellPointInterpolate) at the face centre; other patches are
+        // untouched and only fields the target already has are mapped.
+        const bool subMesh = !a.consistent;
+        if (subMesh && io::foundationDialect()) {
             io::refuse("mapFields",
-                       "mapping without -consistent (system/mapFieldsDict patchMap and cuttingPatches) is not "
-                       "supported yet; pass -consistent when the source and target have the same patches");
+                       "mapping without -consistent (system/mapFieldsDict patchMap and cuttingPatches) in "
+                       "OpenFOAM Foundation cases is not supported yet; pass -consistent when the source and "
+                       "target have the same patches");
         }
+        const bool esiLog = !io::foundationDialect();
+        std::vector<std::pair<std::string, std::string>> patchMap;
+        std::vector<std::string> cuttingPatches;
+        if (subMesh) readMapFieldsDict(fs::absolute(fs::path(a.caseDir)).lexically_normal(), patchMap, cuttingPatches);
 
         const io::ControlDict srcControl = io::readControlDict(src.string());
         const io::ControlDict tgtControl = io::readControlDict(a.caseDir);
@@ -940,12 +966,40 @@ int runMapFields(const std::vector<std::string>& argv) {
             }
             return {};
         };
-        std::cout << "Source: " << src.string() << "\nTarget: " << a.caseDir << "\n\nSource time: " << sTime
-                  << "\nTarget time: " << tTime << "\nCreate meshes\n\n";
+        if (esiLog) {
+            // OpenFOAM.com: root and case of each, each Time's switch
+            // overrides, the mapping method when given.
+            fs::path tgt = fs::absolute(fs::path(a.caseDir)).lexically_normal();
+            if (tgt.filename().empty()) tgt = tgt.parent_path();
+            fs::path s0 = src;
+            if (s0.filename().empty()) s0 = s0.parent_path();
+            std::cout << "Source: " << quotedPath(s0.parent_path()) << " \"" << s0.filename().string() << "\"\n";
+            std::cout << "Target: " << quotedPath(tgt.parent_path()) << " \"" << tgt.filename().string() << "\"\n";
+            if (a.methodGiven) std::cout << "Mapping method: " << a.method << "\n";
+            std::cout << "\nCreate databases as time\n";
+            printOptimisationSwitches(srcControl, "mapFields");
+            printOptimisationSwitches(tgtControl, "mapFields");
+            std::cout << "\nSource time: " << sTime << "\nTarget time: " << tTime << "\nCreate meshes\n\n";
+        } else {
+            std::cout << "Source: " << src.string() << "\nTarget: " << a.caseDir << "\n\nSource time: " << sTime
+                      << "\nTarget time: " << tTime << "\nCreate meshes\n\n";
+        }
         const MeshData S = readMesh(src.string());
         const MeshData T = readMesh(a.caseDir);
         std::cout << "Source mesh size: " << S.mesh.nCells << "\tTarget mesh size: " << T.mesh.nCells << "\n\n";
-        std::cout << "Consistently creating and mapping fields for time " << sTime << "\n\n";
+        if (esiLog) std::cout << "\n";
+        std::cout << (subMesh ? "Mapping fields for time " : "Consistently creating and mapping fields for time ")
+                  << sTime << "\n\n";
+        // meshToMesh0: a cutting patch the target lacks is warned about.
+        std::vector<bool> cutting(T.mesh.patches.size(), false);
+        for (const std::string& c : cuttingPatches) {
+            bool found = false;
+            for (std::size_t q = 0; q < T.mesh.patches.size(); ++q)
+                if (T.mesh.patches[q].name == c) cutting[q] = found = true;
+            if (!found)
+                std::cerr << "--> FOAM Warning : \n    From function Foam::meshToMesh0::meshToMesh0(...)\n"
+                          << "    Cannot find cutting-patch " << c << " in destination mesh\n";
+        }
 
         // Addressing: containing source cell of each target cell centre.
         const CellLocator locate(S);
@@ -953,20 +1007,82 @@ int runMapFields(const std::vector<std::string>& argv) {
         for (label c = 0; c < T.mesh.nCells; ++c) cellOf[c] = locate.find(T.geo.cellCentres[c]);
         std::unique_ptr<functionObjects::CellPointInterpolation> cellPoint;
         std::vector<functionObjects::CellPointInterpolation::Weights> cpw;
-        if (a.method == "cellPointInterpolate") {
+        const bool anyCutting = std::find(cutting.begin(), cutting.end(), true) != cutting.end();
+        if (a.method == "cellPointInterpolate" || (anyCutting && a.method != "mapNearest")) {
             cellPoint = std::make_unique<functionObjects::CellPointInterpolation>(S.mesh);
+        }
+        if (a.method == "cellPointInterpolate") {
             for (label c = 0; c < T.mesh.nCells; ++c)
                 cpw.push_back(cellOf[c] >= 0 ? cellPoint->weights(T.geo.cellCentres[c], cellOf[c])
                                              : functionObjects::CellPointInterpolation::Weights{});
         }
-        // Patch addressing: nearest source face of the same-named patch.
+        // Patch addressing: nearest source face of the same-named patch
+        // (-consistent) or of the patchMap source patch.
         std::vector<std::vector<label>> faceOf(T.mesh.patches.size());
         std::vector<label> srcPatch(T.mesh.patches.size(), -1);
+        // Cutting patches: source cell of each face centre (and its
+        // cellPoint weights).
+        std::vector<std::vector<label>> cutCell(T.mesh.patches.size());
+        std::vector<std::vector<functionObjects::CellPointInterpolation::Weights>> cutW(T.mesh.patches.size());
         for (std::size_t q = 0; q < T.mesh.patches.size(); ++q) {
             const Patch& tp = T.mesh.patches[q];
-            for (std::size_t r = 0; r < S.mesh.patches.size(); ++r)
-                if (S.mesh.patches[r].name == tp.name) srcPatch[q] = static_cast<label>(r);
+            if (subMesh && cutting[q]) {
+                // meshToMesh0::cellAddresses: from the previous face's cell
+                // (cell 0 first), walk to the face neighbour whose centre is
+                // nearer by more than SMALL (relative), until none is; that
+                // cell if it holds the point (a point on a face is in both
+                // cells: on a face between two equally near centres the
+                // walk decides), else a face neighbour, a neighbour's
+                // neighbour, then any cell.
+                label cur = 0;
+                const label nInt = S.mesh.nInternalFaces();
+                auto nbrs = [&](label c) {
+                    std::vector<label> n;
+                    for (label f : locate.faces(c))
+                        if (f < nInt) n.push_back(S.mesh.owner[f] == c ? S.mesh.neighbour[f] : S.mesh.owner[f]);
+                    return n;
+                };
+                for (label i = 0; i < tp.size; ++i) {
+                    const Vec3& x = T.geo.faceCentres[tp.start + i];
+                    double d2 = magSqr(S.geo.cellCentres[cur] - x);
+                    for (bool closer = true; closer;) {
+                        closer = false;
+                        for (label n : nbrs(cur)) {
+                            const double dn = magSqr(S.geo.cellCentres[n] - x);
+                            if (dn < (1 - 1e-15) * d2) {
+                                cur = n;
+                                d2 = dn;
+                                closer = true;
+                            }
+                        }
+                    }
+                    label c = -1;
+                    if (locate.contains(x, cur)) c = cur;
+                    for (label n : nbrs(cur))
+                        if (c < 0 && locate.contains(x, n)) c = n;
+                    for (label n : nbrs(cur))
+                        for (label m : nbrs(n))
+                            if (c < 0 && locate.contains(x, m)) c = m;
+                    if (c < 0) c = locate.find(x);
+                    cutCell[q].push_back(c);
+                    if (cellPoint)
+                        cutW[q].push_back(c >= 0 ? cellPoint->weights(x, c)
+                                                 : functionObjects::CellPointInterpolation::Weights{});
+                }
+                continue;
+            }
+            std::string from = tp.name;
+            if (subMesh) {
+                from.clear();
+                for (const auto& [t, s2] : patchMap)
+                    if (t == tp.name) from = s2;
+            }
+            for (std::size_t r = 0; r < S.mesh.patches.size() && !from.empty(); ++r)
+                if (S.mesh.patches[r].name == from) srcPatch[q] = static_cast<label>(r);
             if (srcPatch[q] < 0 || tp.type == "empty") continue;
+            if (subMesh && S.mesh.patches[srcPatch[q]].size == 0)
+                std::cerr << "--> FOAM Warning : \n    From function void Foam::meshToMesh0::calcAddressing()\n"
+                          << "    Source patch " << from << " has no faces. Not performing mapping for it.\n";
             const Patch& sp = S.mesh.patches[srcPatch[q]];
             if (sp.size == 0) continue;
             for (label i = 0; i < tp.size; ++i) {
@@ -989,7 +1105,21 @@ int runMapFields(const std::vector<std::string>& argv) {
         std::error_code ec;
         fs::create_directories(tdir, ec);
         const label sInt = S.mesh.nInternalFaces();
-        for (const auto& [name, cls] : volFieldsIn(sdir)) {
+        const auto srcFields = volFieldsIn(sdir);
+        std::vector<std::pair<std::string, std::string>> fieldOrder;
+        if (esiLog) {
+            // MapVolFields per type (scalar, vector, sphericalTensor,
+            // symmTensor, tensor), each in IOobjectList order.
+            const std::vector<std::string> objects = foamHeadedFiles(sdir);
+            for (const char* cls : {"volScalarField", "volVectorField", "volSphericalTensorField", "volSymmTensorField",
+                                    "volTensorField"})
+                for (const std::string& n : foamClassFieldOrder(objects, srcFields, cls))
+                    fieldOrder.emplace_back(n, cls);
+        } else {
+            for (const auto& nc : srcFields) fieldOrder.push_back(nc);
+        }
+        for (const auto& [name, cls] : fieldOrder) {
+            if (subMesh && targetField(name).empty()) continue;
             const io::FieldData sf = io::readField((sdir / name).string(), &S.extras.patches, &S.sizes, S.mesh.nCells);
             const int nc = sf.nComponents;
             const auto sc = sf.internalValues(static_cast<std::size_t>(S.mesh.nCells));
@@ -1029,7 +1159,7 @@ int runMapFields(const std::vector<std::string>& argv) {
             }
             std::vector<double> cells = tf.internalValues(static_cast<std::size_t>(T.mesh.nCells));
             std::vector<double> pointVals;
-            if (cellPoint) {
+            if (cellPoint && (a.method == "cellPointInterpolate" || anyCutting)) {
                 // Component by component.
                 pointVals.assign(static_cast<std::size_t>(S.mesh.nPoints()) * nc, 0.0);
                 std::vector<scalar> cv(static_cast<std::size_t>(S.mesh.nCells)), bv(sb.size() / nc);
@@ -1090,6 +1220,28 @@ int runMapFields(const std::vector<std::string>& argv) {
             tf.internalUniform = false;
             for (std::size_t q = 0; q < T.mesh.patches.size(); ++q) {
                 io::PatchFieldData& pd = tf.patches[q];
+                if (!cutCell[q].empty() && pd.hasValue) {
+                    if (pd.dict.findEntry("refValue", false, false))
+                        io::refuse("mapFields", "a cutting patch of a mixed type (" + name + " " + pd.name + ")");
+                    std::vector<double> v = tf.patchValues(q, static_cast<std::size_t>(T.mesh.patches[q].size));
+                    for (std::size_t i = 0; i < cutCell[q].size(); ++i) {
+                        const label c = cutCell[q][i];
+                        if (c < 0) continue;
+                        for (int k = 0; k < nc; ++k) {
+                            double x = sc[static_cast<std::size_t>(c) * nc + k];
+                            if (a.method != "mapNearest") {
+                                const auto& w = cutW[q][i];
+                                x = w.w[0] * x + w.w[1] * pointVals[static_cast<std::size_t>(w.p[0]) * nc + k] +
+                                    w.w[2] * pointVals[static_cast<std::size_t>(w.p[1]) * nc + k] +
+                                    w.w[3] * pointVals[static_cast<std::size_t>(w.p[2]) * nc + k];
+                            }
+                            v[i * nc + k] = x;
+                        }
+                    }
+                    pd.value = std::move(v);
+                    pd.valueUniform = false;
+                    continue;
+                }
                 if (!pd.hasValue || faceOf[q].empty()) continue;
                 pd.value.clear();
                 for (label sfc : faceOf[q])
@@ -1099,7 +1251,7 @@ int runMapFields(const std::vector<std::string>& argv) {
             std::cout << "    interpolating " << name << "\n";
             io::writeField((tdir / name).string(), tf, tTime, opts);
         }
-        std::cout << "\nEnd\n";
+        std::cout << (esiLog ? "\nEnd\n\n" : "\nEnd\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela mapFields):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

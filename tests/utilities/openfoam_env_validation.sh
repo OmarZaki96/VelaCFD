@@ -13,8 +13,8 @@
 #            its last time against the same Allrun run by OpenFOAM v1912's
 #            applications (with this environment's RunFunctions: Debian's
 #            OpenFOAM package has none), within 1e-8 of their largest
-#            value (cavityClipped's mapFields between different patches is
-#            refused so far and that case not compared); every log written
+#            value (cavityClipped included: mapFields between different
+#            patches); every log written
 #            by VelaCFD. Then its Allclean (foamCleanTutorials, removeCase)
 #            must give back the tutorial's files.
 #   parallel a cavity copy with an Allrun of runApplication blockMesh,
@@ -97,12 +97,7 @@ velaEnv "$WORK/vela" ./Allrun > "$WORK/vela/allrun.out" 2>&1 || { echo "Allrun f
 for log in $(cd "$WORK/vela" && find . -name 'log.*' | sort); do
     grep -q "^Build  *:" "$WORK/vela/$log" && { echo "  $log: written by OpenFOAM"; fail=1; }
 done
-# cavityClipped's mapFields maps between different patches (mapFieldsDict
-# patchMap and cuttingPatches), which VelaCFD refuses so far: its icoFoam
-# then starts from the unmapped 0.5 fields and is not compared.
-grep -q "mapping without -consistent" "$WORK/vela/cavityClipped/log.mapFields" ||
-    { echo "  cavityClipped's mapFields is no longer refused: compare cavityClipped too"; fail=1; }
-cases="cavity cavityFine cavityGrade cavityHighRe"
+cases="cavity cavityFine cavityGrade cavityHighRe cavityClipped"
 lastTime() { ls "$1" | grep -E '^[0-9.e+-]+$' | sort -g | tail -n 1; }
 checkCavity() {
     local ok=0 c t
