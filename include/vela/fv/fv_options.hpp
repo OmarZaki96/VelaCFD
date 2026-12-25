@@ -288,6 +288,9 @@ public:
     virtual const std::string& phaseFraction() const = 0;
     virtual void correctVoF() = 0;
     virtual void phaseSuSp(Array<scalar>& Su, Array<scalar>& Sp) = 0;
+    // The volumetric rate (m3/s per cell) the source adds to the mixture's
+    // continuity (the p_rgh equation); false for none.
+    virtual bool phaseContinuity(Array<scalar>& /*S*/) { return false; }
 };
 
 class FvOptions {

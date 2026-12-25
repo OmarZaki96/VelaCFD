@@ -386,6 +386,13 @@ PhaseScalarTransport::PhaseScalarTransport(Host& host, std::string name, const i
     s_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data_));
     publish(*s_);
     alpha0_ = alpha->internal().clone();
+    // fvModels.source(alpha, s) of the case's models: not implemented.
+    if (const fv::FvOptions* co = host.caseOptions())
+        for (const auto& o : co->options())
+            for (const std::string& f : o->fieldNames())
+                if (f == fieldName_)
+                    io::refuse("functionObjects", dict.path() + ": phaseScalarTransport of " + fieldName_ +
+                                                      " with the fvModel " + o->name() + " acting on it");
 }
 
 void PhaseScalarTransport::execute() {
@@ -426,13 +433,6 @@ void PhaseScalarTransport::execute() {
                        residualAlpha_, rDt, n);
         M.addSp(sp);
         M.addSource(su);
-        if (fv::FvOptions* co = host_.caseOptions()) {
-            // == fvModels.source(alpha, s): the case's sources on s times alpha.
-            fv::fvScalarMatrix S(s);
-            co->addSup(S);
-            scaleByCells(S, alpha);
-            M += S;
-        }
         if (gamma)
             M -= fv::fvm::laplacian(
                 *gamma, s, schemes.laplacian("laplacian(" + alphaPhiName_ + "," + Dname + "," + schemesField_ + ")"),

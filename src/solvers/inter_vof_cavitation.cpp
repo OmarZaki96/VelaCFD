@@ -246,6 +246,19 @@ void InterSolver::vofCavitationPressureSource(Array<scalar>& diag, Array<scalar>
 }
 
 void InterSolver::addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) {
+    if (foundationVoF_ && fvOptions_) {
+        // OpenFOAM 14 fvModels().sourceProxy(alpha_i, p_rgh) of phase volume
+        // sources: the volumetric rate on the right-hand side (this matrix is
+        // its negative).
+        for (const auto& o : fvOptions_->options()) {
+            auto* ps = dynamic_cast<fv::VoFPhaseSource*>(o.get());
+            Array<scalar> Sv;
+            if (!ps || !ps->phaseContinuity(Sv)) continue;
+            scalar* S = pEqn.source().data();
+            const scalar* sv = Sv.data();
+            parallel_for(ctx_->nCells(), VELA_LAMBDA(label i) { S[i] -= sv[i]; });
+        }
+    }
     if (vofCavitation_.model < 0) return;
     // OpenFOAM's div(phiHbyA) - laplacian(rAUf, p_rgh) == sources, cached
     // before the non-orthogonal loop; this matrix is its negative.

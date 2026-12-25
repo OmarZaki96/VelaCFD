@@ -229,9 +229,9 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         return true;
     }
     if (type == "volumeSource") {
-        // OpenFOAM 13 volumeSource: the incompressible massSource.
+        // OpenFOAM 13 volumeSource: the incompressible massSource (with
+        // `phase`: one phase of incompressibleVoF).
         const Dictionary& c = coeffsOf(o, type);
-        if (c.found("phase")) return false;
         r.text +=
             n + "\n{\ntype foundationVolumeSource;\n" + selection(o) +
             copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "volumeSourceCoeffs"}) +

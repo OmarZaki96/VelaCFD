@@ -3111,7 +3111,7 @@ estimate = 1
 
 [[gate]]
 name = "of14PhaseScalarTransport"
-title = "OpenFOAM 13/14 phaseScalarTransport function object (tracers in both phases of incompressibleVoF) against stored OpenFOAM 14 results"
+title = "OpenFOAM 13/14 phaseScalarTransport function object (tracers in both phases) and OpenFOAM 14 phase volumeSource (incompressibleVoF) against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/multiphase/of14_phase_scalar_transport_validation.sh"
 estimate = 1

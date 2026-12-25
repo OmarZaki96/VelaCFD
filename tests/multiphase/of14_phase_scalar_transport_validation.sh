@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
 # Validation gate of the OpenFOAM 13/14 phaseScalarTransport function object
-# (incompressibleVoF) against stored OpenFOAM 14 results: a falling water
-# column in a closed 2-D box carries a tracer in each phase,
+# and of OpenFOAM 14's phase volumeSource fvModel (incompressibleVoF) against
+# stored OpenFOAM 14 results. phaseScalarTransport: a falling water
+# column in a 2-D box open at the top carries a tracer in each phase,
 # tracer.water with the default viscosity diffusivity and residualAlpha,
 # tracer.air with a constant diffusivity and residualAlpha 1e-6 (the air
 # flux is phi - alphaPhi.water). Both come from #includeFunc, so the
@@ -13,7 +14,12 @@
 # blockMesh's (stored). The vanLeer tracer convection amplifies round-off,
 # so the linear solvers run in OpenFOAM's sequential order
 # (VELA_NATURAL_DIC=1, one thread).
-# Must-fail control: the air tracer's D 1e-4 -> 1.01e-4.
+# volumeSource: the same box with water injected into the air above the
+# column at 1e-5 m3/s with a velocity (`sources` entry of U), which makes the
+# flow divergent (alpha source, p_rgh source, rho_water times the momentum
+# source).
+# Must-fail controls: the air tracer's D 1e-4 -> 1.01e-4; the injection rate
+# 1e-5 -> 1.01e-5.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 14 sourced rewrites the stored reference.
 #
@@ -32,6 +38,7 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_PHASE_SCALAR_TOL:-1e-8}
 END=0.01
 NAMES="alpha.water tracer.water tracer.air alphaTracer.water alphaTracer.air"
+INJNAMES="alpha.water U p_rgh"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -45,14 +52,14 @@ header() {
     printf 'FoamFile { format ascii; class %s; object %s; }\n' "$1" "$2"
 }
 
-field() {  # file class dims internal wall-condition
+field() {  # file class dims internal wall-condition atmosphere-condition
     { header "$2" "$(basename "$1")"
       printf 'dimensions %s;\ninternalField %s;\nboundaryField\n{\n' "$3" "$4"
-      printf '    walls { %s }\n    frontAndBack { type empty; }\n}\n' "$5"
+      printf '    walls { %s }\n    atmosphere { %s }\n    frontAndBack { type empty; }\n}\n' "$5" "$6"
     } > "$1"
 }
 
-setUp() {  # dir D-air
+setUp() {  # dir D-air [injection-rate]
     local c=$1
     rm -rf "${c:?}"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
@@ -62,7 +69,8 @@ vertices ( (0 0 0) (0.1 0 0) (0.1 0.1 0) (0 0.1 0) (0 0 0.002) (0.1 0 0.002) (0.
 blocks ( hex (0 1 2 3 4 5 6 7) (20 20 1) simpleGrading (1 1 1) );
 boundary
 (
-    walls { type wall; faces ((3 7 6 2) (0 4 7 3) (2 6 5 1) (1 5 4 0)); }
+    walls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0)); }
+    atmosphere { type patch; faces ((3 7 6 2)); }
     frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
 );
 EOF
@@ -120,7 +128,6 @@ solvers
 PIMPLE
 {
     momentumPredictor no; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0;
-    pRefCell 0; pRefValue 0;
 }
 EOF
     } > "$c/system/fvSolution"
@@ -132,11 +139,25 @@ EOF
     { header uniformDimensionedVectorField g; echo 'dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);'; } \
         > "$c/constant/g"
     { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
-    field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type noSlip;'
-    field "$c/0/p_rgh" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 0' 'type fixedFluxPressure; value uniform 0;'
-    field "$c/0/alpha.water" volScalarField '[0 0 0 0 0 0 0]' 'uniform 0' 'type zeroGradient;'
-    field "$c/0/tracer.water" volScalarField '[0 0 0 0 0 0 0]' 'uniform 0' 'type zeroGradient;'
-    field "$c/0/tracer.air" volScalarField '[0 0 0 0 0 0 0]' 'uniform 0' 'type zeroGradient;'
+    field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)' 'type noSlip;' \
+        'type pressureInletOutletVelocity; value uniform (0 0 0);'
+    if [ -n "${3:-}" ]; then
+        { header dictionary fvModels
+          printf 'injection\n{\n    type volumeSource;\n    phase water;\n'
+          printf '    cellZone { type containsPoints; points ((0.075 0.085 0.001)); }\n'
+          printf '    volumetricFlowRate %s;\n}\n' "$3"
+        } > "$c/constant/fvModels"
+        printf 'sources { injection { type uniformFixedValue; uniformValue (-0.5 -0.2 0); } }\n' >> "$c/0/U"
+        rm -f "$c/system/functions"  # no tracers (they would need sources entries)
+    fi
+    field "$c/0/p_rgh" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 0' 'type fixedFluxPressure; value uniform 0;' \
+        'type prghTotalPressure; p0 uniform 0; value uniform 0;'
+    field "$c/0/alpha.water" volScalarField '[0 0 0 0 0 0 0]' 'uniform 0' 'type zeroGradient;' \
+        'type inletOutlet; inletValue uniform 0; value uniform 0;'
+    field "$c/0/tracer.water" volScalarField '[0 0 0 0 0 0 0]' 'uniform 0' 'type zeroGradient;' \
+        'type inletOutlet; inletValue uniform 0; value uniform 0;'
+    field "$c/0/tracer.air" volScalarField '[0 0 0 0 0 0 0]' 'uniform 0' 'type zeroGradient;' \
+        'type inletOutlet; inletValue uniform 0; value uniform 0;'
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -146,6 +167,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         foamRun > log.foamRun 2>&1) || { tail -n 20 "$WORK"/ref/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
     gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
+    setUp "$WORK/refInjection" 1e-4 1e-5
+    (cd "$WORK/refInjection" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1 &&
+        foamRun > log.foamRun 2>&1) || { tail -n 20 "$WORK"/refInjection/log.*; echo "OpenFOAM failed (injection)"; exit 1; }
+    mkdir -p "$REF/injection"
+    for f in $INJNAMES; do gzip -9 -n -c "$WORK/refInjection/$END/$f" > "$REF/injection/$f.gz"; done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -182,5 +208,26 @@ else
     echo "PASS must-fail control (D 1e-4 -> 1.01e-4)"
 fi
 
-[ "$fail" = 0 ] && echo "== OpenFOAM 14 phaseScalarTransport validation: PASS" ||
-    { echo "== OpenFOAM 14 phaseScalarTransport validation: FAIL"; exit 1; }
+ri="$WORK/reference-injection/$END"
+rm -rf "${WORK:?}/reference-injection"; mkdir -p "$ri"
+for f in $INJNAMES; do gunzip -c "$REF/injection/$f.gz" > "$ri/$f"; done
+setUp "$WORK/injection" 1e-4 1e-5
+runVela "$WORK/injection"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/injection/$END" "$ri" "$TOL" $INJNAMES; then
+    echo "PASS phase volumeSource (water injected into the air)"
+else
+    echo "FAIL phase volumeSource (water injected into the air)"; fail=1
+fi
+setUp "$WORK/injectionControl" 1e-4 1.01e-5
+runVela "$WORK/injectionControl"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/injectionControl/$END" "$ri" "$TOL" $INJNAMES > "$WORK/injectionControl/compare.log" 2>&1; then
+    cat "$WORK/injectionControl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the injection rate"; fail=1
+else
+    echo "PASS must-fail control (injection 1e-5 -> 1.01e-5)"
+fi
+
+[ "$fail" = 0 ] && echo "== OpenFOAM 14 phaseScalarTransport and phase volumeSource validation: PASS" ||
+    { echo "== OpenFOAM 14 phaseScalarTransport and phase volumeSource validation: FAIL"; exit 1; }

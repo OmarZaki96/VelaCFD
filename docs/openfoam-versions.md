@@ -444,7 +444,15 @@ div(alphaPhi, s) - laplacian(alpha_f D_f, s) = 0, with OpenFOAM's
 the alpha solve. `diffusivity` is `none`, `constant` (`D`) or `viscosity`
 (`alphal` times the mixture viscosity plus `alphat` times nut), and the
 product `alpha<Field>` is written beside the tracer. `solveAlphaPhi` and
-compressible VoF are refused. Gate `of14PhaseScalarTransport`.
+compressible VoF are refused, and so are case fvModels acting on the tracer.
+
+A `volumeSource` fvModel with `phase` (OpenFOAM 14 incompressibleVoF) injects
+that phase: S = V_i/V_zone times `volumetricFlowRate` per cell is a source
+of the phase fraction (so the flow is divergent, as with VoFCavitation), of
+the p_rgh equation's continuity, of the turbulence equations (their
+`sources` entries) and, times the phase's `rho` from
+`physicalProperties.<phase>`, of the momentum equation with the `sources`
+entry of U. Gate `of14PhaseScalarTransport`.
 
 The `atmosphericBoundaryLayer` field functions (`internalField` of U, k and
 epsilon), the `atmosphericBoundaryLayerVelocity`, `...TurbulentKineticEnergy`
