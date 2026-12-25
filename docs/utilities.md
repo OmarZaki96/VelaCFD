@@ -597,6 +597,16 @@ arrive from the old processors, each in its old order), so the pressure
 reference cell and the solution match a v1912 run; faces and points keep
 decomposePar's order. Under `mpirun ... -parallel` the master does the work.
 
+With `-overwrite` the redistributed meshes replace the processor meshes in
+`constant` and the fields of the time read are rewritten there; when the
+new count is smaller, the processors past it keep an empty mesh and empty
+fields, as OpenFOAM writes them (their `procAddressing` excepted: Vela
+writes the cell, face, point and boundary ProcAddressing lists, which its
+`-reconstruct` reads). A solver or utility then runs on the first
+processors when `system/decomposeParDict` asks for as many as there are
+ranks, as OpenFOAM does. `-region <name>` redistributes or reconstructs one
+region (`constant/<name>/polyMesh`, `<time>/<name>`), v1912 and v2412.
+
 OpenFOAM v2412 cases: `-decompose` writes what v2412's decomposePar
 writes (its patch field forms and processorCyclic patches), plus empty
 zone files and `procAddressing` in v2412's layout (every sub-list on one
@@ -618,7 +628,7 @@ processor are left out. Gate `reconstructParClouds2412`, case
 
 Refused: no mode flag on an undecomposed case (v1912 then decomposes into a new time
 and writes empty meshes to the other processors), `-allRegions`,
-`-dry-run`, scotch (outside v2412 cases) and other graph methods,
+`-dry-run`, `-decompose -region`, `-cellDist -region`, scotch (outside v2412 cases) and other graph methods,
 compressed files, Lagrangian clouds (outside v2412 cases)
 and patch types whose written form is not decoded.
 
@@ -637,7 +647,10 @@ runs the v1912 tutorial mesh/parallel/cavity step by step under mpirun in
 both codes (method simple, writePrecision 17, solvers to 1e-14, shortened
 runs): decomposition, renumberMesh -parallel CuthillMcKee and random (with
 writeMaps), icoFoam, redistribution 2 -> 5 processors with `-cellDist`,
-icoFoam on 5 and `-reconstruct`. Processor meshes, addressing and
+icoFoam on 5 and `-reconstruct`; then 5 -> 3 processors in place
+(`-overwrite`), icoFoam on 3 ranks of 5 processor directories and
+`-reconstruct -latestTime`, and a region 6 -> 4 in place and back
+(`-region`). Processor meshes, addressing and
 renumbered fields are compared file by file, solution fields to 1e-8
 (1e-14 in practice), the redistributed and reconstructed ones matched by
 cell and face centre; a must-fail control changes nu by 0.1%.

@@ -1187,7 +1187,7 @@ estimate = 1
 
 [[gate]]
 name = "redistributePar"
-title = "v1912 tutorial mesh/parallel/cavity step by step: renumberMesh -parallel, redistributePar 2 -> 5 processors and -reconstruct"
+title = "v1912 tutorial mesh/parallel/cavity step by step: renumberMesh -parallel, redistributePar 2 -> 5 processors and -reconstruct; 5 -> 3 in place (-overwrite) and a region (-region)"
 shard = "heat-a"
 script = "tests/parallel/redistribute_par_validation.sh"
 estimate = 1

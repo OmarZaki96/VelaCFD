@@ -1461,8 +1461,14 @@ int main(int argc, char** argv) {
         }
         return utilities::runSubsetMesh(args);
     }
-    if (argc > 1 && std::string(argv[1]) == "changeDictionary")
-        return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "changeDictionary") {
+        // -parallel: each processor's files changed on their own, as
+        // OpenFOAM's changeDictionary -parallel does.
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end())
+            return perProcessor("changeDictionary", args, utilities::runChangeDictionary);
+        return utilities::runChangeDictionary(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "createZones")
         return utilities::runCreateZones(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles") {

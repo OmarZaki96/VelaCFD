@@ -262,8 +262,12 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
     if (nProcs == 0) throw std::runtime_error("-parallel: no processor directories in " + root.string());
     const fs::path meshRel =
         region.empty() ? fs::path("constant/polyMesh") : fs::path("constant") / region / "polyMesh";
-    // Decomposed fields of this mesh (other than decomposePar -copyZero's
-    // copies of the undecomposed files) are not carried through yet.
+    // Decomposed fields of this mesh (other than copies of the undecomposed
+    // files: decomposePar -copyZero's, or restore0Dir -processor's of
+    // <time>.orig) are not carried through yet. The copies go into the
+    // merged case, so that fields the utility writes from them (a region's
+    // fields from splitMeshRegions) are decomposed with its meshes.
+    std::vector<fs::path> copies;  // (relative to a processor directory)
     for (const auto& e : fs::directory_iterator(root / "processor0")) {
         if (hooks.keepDecomposedFields) break;
         const std::string t = e.path().filename().string();
@@ -272,10 +276,17 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         if (!fs::is_directory(d)) continue;
         for (const auto& f : fs::directory_iterator(d)) {
             if (!f.is_regular_file()) continue;
-            const fs::path rel = fs::relative(f.path(), root / "processor0");
-            if (fileText(f.path()) != fileText(root / rel))
+            const fs::path rel = f.path().lexically_relative(root / "processor0");
+            const std::string text = fileText(f.path());
+            const fs::path orig = fs::path(t + ".orig") / f.path().lexically_relative(e.path());
+            bool copy = text == fileText(root / rel) || text == fileText(root / orig);
+            for (label p = 1; p < nProcs && copy; ++p)
+                copy = fileText(root / ("processor" + std::to_string(p)) / rel) == text;
+            if (!copy)
                 io::refuse(tool, "-parallel with decomposed fields (" + ("processor0" / rel).string() +
-                                     "); only decomposePar -copyZero copies are kept as they are");
+                                     "); only copies of the undecomposed files (decomposePar -copyZero, "
+                                     "restore0Dir -processor) are kept as they are");
+            copies.push_back(rel);
         }
     }
     const fs::path work = root / (".vela" + tool + "Parallel");
@@ -285,12 +296,20 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
     fs::create_directories(merged);
     fs::copy(root / "system", merged / "system", fs::copy_options::recursive);
     fs::create_directories(merged / "constant");
-    for (const auto& e : fs::recursive_directory_iterator(root / "constant")) {
-        const fs::path rel = fs::relative(e.path(), root);
+    for (auto it = fs::recursive_directory_iterator(root / "constant"); it != fs::recursive_directory_iterator();
+         ++it) {
+        const auto& e = *it;
+        // (Lexically: fs::relative would follow a symbolic link.)
+        const fs::path rel = e.path().lexically_relative(root);
         if (rel == meshRel ||
             std::mismatch(meshRel.begin(), meshRel.end(), rel.begin(), rel.end()).first == meshRel.end())
             continue;
-        if (e.is_directory())
+        if (e.is_symlink()) {
+            // Kept a link (tutorials link one region's files to another's).
+            fs::create_directories((merged / rel).parent_path());
+            fs::copy_symlink(e.path(), merged / rel);
+            if (e.is_directory()) it.disable_recursion_pending();
+        } else if (e.is_directory())
             fs::create_directories(merged / rel);
         else if (e.is_regular_file())
             fs::copy_file(e.path(), merged / rel, fs::copy_options::overwrite_existing);
@@ -347,7 +366,22 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
     if (static_cast<label>(cellProc.size()) != nCellsIn ||
         std::find(cellProc.begin(), cellProc.end(), -1) != cellProc.end())
         throw std::runtime_error("-parallel: the processors' cellProcAddressing does not cover the mesh");
+    for (const fs::path& rel : copies) {
+        fs::create_directories((merged / rel).parent_path());
+        fs::copy_file(root / "processor0" / rel, merged / rel, fs::copy_options::overwrite_existing);
+    }
     const std::map<fs::path, fs::file_time_type> before = meshDirs(merged);
+    const auto timeFiles = [](const fs::path& c) {
+        std::map<fs::path, fs::file_time_type> out;
+        for (const auto& e : fs::directory_iterator(c)) {
+            if (!e.is_directory() || !isTimeName(e.path().filename().string())) continue;
+            for (const auto& f : fs::recursive_directory_iterator(e.path()))
+                if (f.is_regular_file() && f.path().parent_path().filename() != "polyMesh")
+                    out[f.path().lexically_relative(c)] = fs::last_write_time(f.path());
+        }
+        return out;
+    };
+    const std::map<fs::path, fs::file_time_type> fieldsBefore = timeFiles(merged);
     io::notices().approximated((root / "system").string(), "-parallel",
                                tool +
                                    " ran on the processor meshes merged into one, and each mesh it wrote was "
@@ -359,6 +393,15 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
     if (rc != 0) {
         fs::remove_all(work);
         return rc;
+    }
+    // Field files the utility wrote (new or changed), by region.
+    std::map<std::string, std::vector<fs::path>> newFields;
+    for (const auto& [rel, stamp] : timeFiles(merged)) {
+        const auto it = fieldsBefore.find(rel);
+        if (it != fieldsBefore.end() && it->second == stamp) continue;
+        const fs::path dir = rel.parent_path().lexically_relative(*rel.begin());
+        if (std::distance(dir.begin(), dir.end()) > 1 || dir.filename() == "uniform") continue;
+        newFields[dir == "." ? std::string() : dir.string()].push_back(rel);
     }
     // Each mesh the utility wrote, decomposed as its parent cells are.
     std::size_t k = 0;
@@ -415,8 +458,31 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
                               false);
         std::vector<std::string> dargs = {"-case", sp.string()};
         if (!outRegion.empty()) dargs.insert(dargs.end(), {"-region", outRegion});
+        // The fields the utility wrote for this mesh go with it.
+        std::set<std::string> fieldTimes;
+        const auto nf = newFields.find(outRegion);
+        if (nf != newFields.end())
+            for (const fs::path& f : nf->second) {
+                fs::create_directories((sp / f).parent_path());
+                fs::copy_file(merged / f, sp / f, fs::copy_options::overwrite_existing);
+                fieldTimes.insert(f.begin()->string());
+            }
+        if (!fieldTimes.empty()) {
+            std::string list;
+            for (const std::string& t : fieldTimes) list += (list.empty() ? "" : ",") + t;
+            dargs.insert(dargs.end(), {"-time", list});
+        }
         if (quietly([&] { return runDecomposePar(dargs); }) != 0)
             throw std::runtime_error("-parallel: decomposing " + rel.string() + " failed");
+        if (nf != newFields.end())
+            for (label p = 0; p < nProcs; ++p)
+                for (const fs::path& f : nf->second) {
+                    const fs::path from = sp / ("processor" + std::to_string(p)) / f;
+                    if (!fs::exists(from)) continue;
+                    const fs::path to = root / ("processor" + std::to_string(p)) / f;
+                    fs::create_directories(to.parent_path());
+                    fs::copy_file(from, to, fs::copy_options::overwrite_existing);
+                }
         for (label p = 0; p < nProcs; ++p) {
             const fs::path from = sp / ("processor" + std::to_string(p)) / spMesh.lexically_relative(sp);
             const fs::path to = root / ("processor" + std::to_string(p)) / rel;

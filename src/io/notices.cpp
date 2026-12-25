@@ -495,6 +495,19 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         if (nProc == 0)
             refuse("parallel",
                    "-parallel was given but the case has no processor* directories; run decomposePar first");
+        // More processor directories than ranks: OpenFOAM runs on the
+        // first ones when decomposeParDict asks for that many (a case
+        // redistributed to fewer processors keeps empty ones).
+        if (nProc > parallel::nRanks() && fileHandler::settings().roots.empty()) {
+            int dictN = 0;
+            try {
+                const fs::path d = c / "system" / "decomposeParDict";
+                if (fs::exists(d)) dictN = readDictionary(d.string()).get<int>("numberOfSubdomains");
+            } catch (const std::exception&) {
+                dictN = 0;
+            }
+            if (dictN == parallel::nRanks()) nProc = dictN;
+        }
         if (nProc != parallel::nRanks())
             refuse("parallel", "the case is decomposed into " + std::to_string(nProc) + " processor directories but " +
                                    std::to_string(parallel::nRanks()) +
