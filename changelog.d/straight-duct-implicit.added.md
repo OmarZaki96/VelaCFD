@@ -1,0 +1,1 @@
+- Validation gate for the porousSimpleFoam straightDuctImplicit tutorial: its whole Allrun (foamyHexMesh, both collapseEdges steps, porousSimpleFoam) against OpenFOAM v1912, with VelaCFD's foamyHexMesh making the mesh for both codes.

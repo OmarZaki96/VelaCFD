@@ -139,6 +139,11 @@ public:
         std::shared_ptr<const void> grad;
     };
     std::map<std::string, CachedGrad>& gradCache() { return gradCache_; }
+    // OpenFOAM's rule exactly: a cached gradient outlives mesh motion until
+    // its field changes (adjointOptimisationFoam, whose design update moves
+    // the mesh between iterations). Otherwise a moving mesh recomputes.
+    void setGradCacheAcrossMotion(bool b) { gradCacheAcrossMotion_ = b; }
+    bool gradCacheAcrossMotion() const { return gradCacheAcrossMotion_; }
 
     void setTime(double t) { time_ = t; }
     double time() const { return time_; }
@@ -386,6 +391,7 @@ public:
 
 private:
     std::set<std::string> cachedNames_;
+    bool gradCacheAcrossMotion_ = false;
     std::map<std::string, CachedGrad> gradCache_;
     RegionPatchValuesFn regionPatchValues_;
     MappedFluxFn mappedFlux_;

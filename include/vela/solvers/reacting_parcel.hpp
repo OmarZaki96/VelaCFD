@@ -121,7 +121,9 @@ private:
     Array<scalar> Cp13_;
     // Film phase change: Srho and Sh per cell, V Srho, and the cloud's plus
     // the film's Srho (pEqn).
-    Array<scalar> filmSrho_, filmSh_, filmSrcV_, SrhoAll_;
+    Array<scalar> filmSrho_, filmSh_, filmSrcV_, SrhoAll_, filmWallMass_;
+    Array<label> filmFacesB_;  // evolveCloud: the film faces (boundary numbering)
+    Array<Vec3> filmUw_;
     // OpenFOAM 13 massSource fvModels: mass rate per cell (kg/s), and the
     // clouds' continuity source plus it.
     Array<scalar> massSrc_, massAll_;
