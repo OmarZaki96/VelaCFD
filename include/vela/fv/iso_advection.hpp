@@ -115,9 +115,9 @@ public:
     // alpha (interpolated as advect() does, alphaB as advect() takes it):
     // per cell |isoface area|/V where the isosurface at iso cuts the cell
     // (calcSubCell status 0), else 0 (kineticGasEvaporation's
-    // interfaceArea).
+    // interfaceArea). cut, when given, marks the cut cells.
     std::vector<scalar> isoFaceAreaDensity(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
-                                           scalar iso);
+                                           scalar iso, std::vector<char>* cut = nullptr);
 
     // gradAlphaNormal: grad(alpha) of the cells and of the boundary faces
     // (index f - nInternalFaces; non-coupled patches), set before each

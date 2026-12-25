@@ -2257,6 +2257,13 @@ script = "tests/multiphase/ico_reacting_v2412_validation.sh"
 estimate = 30
 
 [[gate]]
+name = "icoPhaseChangeV2412"
+title = "OpenFOAM v2412 icoReactingMultiphaseInterFoam interface models (interfaceOxideRate with a timeVaryingMassSorption wall, kineticGasEvaporation, diffusionGasEvaporation, includeVolChange, addDiffusion) against stored v2412 references"
+shard = "multiphase-a"
+script = "tests/multiphase/ico_phase_change_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "interMRF"
 title = "MRF zones in the interFoam family"
 shard = "multiphase-a"

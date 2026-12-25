@@ -17,6 +17,7 @@
 #include "euler_io.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -299,26 +300,57 @@ void IcoReactingMultiphaseInterSolver::readPhaseSystem() {
             throw std::runtime_error(file + ": massTransferModel: an ordered pair (from to to) is expected");
         if (!seenMass.emplace(std::make_pair(p.first, p.second), true).second) continue;
         const std::string t = p.dict.get<std::string>("type");
-        const bool kinetic = t == "kineticGasEvaporation" && io::v2412Dialect();
-        if (t != "Lee" && !kinetic)
-            io::refuse("phaseProperties", file + ": massTransferModel type " + t +
-                                              " is not implemented yet (Lee is; kineticGasEvaporation in "
-                                              "OpenFOAM v2412 cases)");
+        const bool v2412Model =
+            t == "interfaceOxideRate" || t == "kineticGasEvaporation" || t == "diffusionGasEvaporation";
+        if (t != "Lee" && !(v2412Model && io::v2412Dialect()))
+            io::refuse("phaseProperties",
+                       file + ": massTransferModel type " + t +
+                           " is not implemented yet (Lee is; OpenFOAM v2412 cases also have interfaceOxideRate, "
+                           "kineticGasEvaporation and diffusionGasEvaporation)");
+        const bool kinetic = t == "kineticGasEvaporation";
         const std::string variable = p.dict.getOrDefault<std::string>("variable", "temperature");
         if (variable != "temperature")
-            io::refuse("phaseProperties", file + ": massTransferModel variable " + variable +
-                                              " (Lee acts on the temperature only in OpenFOAM v1912)");
+            io::refuse("phaseProperties",
+                       file + ": massTransferModel variable " + variable + " (the models act on the temperature only)");
         MassTransfer m;
         m.from = index(p.first);
         m.to = index(p.second);
         m.kinetic = kinetic;
-        m.C = dimensionedEntry(p.dict, "C");
-        m.Tactivate = dimensionedEntry(p.dict, "Tactivate");
-        if (kinetic) {
+        const auto nonNegative = [&](const char* key) {
+            const scalar x = static_cast<scalar>(p.dict.get<double>(key));
+            if (x < 0) throw std::runtime_error(file + ": massTransferModel " + t + ": " + key + " must be >= 0");
+            return x;
+        };
+        if (t == "Lee") {
+            m.C = dimensionedEntry(p.dict, "C");
+            m.Tactivate = dimensionedEntry(p.dict, "Tactivate");
+            m.alphaMin = static_cast<scalar>(p.dict.getOrDefault<double>("alphaMin", 0));
+        } else if (kinetic) {
+            m.model = MassModel::kineticGasEvaporation;
+            m.C = dimensionedEntry(p.dict, "C");
+            m.Tactivate = dimensionedEntry(p.dict, "Tactivate");
             m.isoAlpha = static_cast<scalar>(p.dict.getOrDefault<double>("isoAlpha", 0.5));
             if (p.dict.found("Mv")) (void)dimensionedEntry(p.dict, "Mv");  // replaced by the "to" thermo's W
+        } else if (t == "interfaceOxideRate") {
+            m.model = MassModel::interfaceOxideRate;
+            m.C = nonNegative("C");
+            m.Tliquidus = nonNegative("Tliquidus");
+            m.Tsolidus = nonNegative("Tsolidus");
+            m.oxideCrit = nonNegative("oxideCrit");
+            m.isoAlpha = static_cast<scalar>(p.dict.getOrDefault<double>("isoAlpha", 0.5));
         } else {
-            m.alphaMin = static_cast<scalar>(p.dict.getOrDefault<double>("alphaMin", 0));
+            m.model = MassModel::diffusionGasEvaporation;
+            m.C = dimensionedEntry(p.dict, "C");
+            m.Tactivate = p.dict.found("Tactivate") ? dimensionedEntry(p.dict, "Tactivate") : scalar(0);
+            m.isoAlpha = static_cast<scalar>(p.dict.getOrDefault<double>("isoAlpha", 0.5));
+            const io::Dictionary& sd = p.dict.subDict("saturationPressure");
+            const std::string st = sd.get<std::string>("type");
+            if (st != "Antoine")
+                io::refuse("phaseProperties", file + ": diffusionGasEvaporation saturationPressure type " + st +
+                                                  " is not implemented yet (Antoine is)");
+            m.antoineA = dimensionedEntry(sd, "A");
+            m.antoineB = dimensionedEntry(sd, "B");
+            m.antoineC = dimensionedEntry(sd, "C");
         }
         // interfaceCompositionModel: includeVolChange (default true); with
         // any model false v2412 leaves volTransfer out of the p_rgh equation.
@@ -328,7 +360,9 @@ void IcoReactingMultiphaseInterSolver::readPhaseSystem() {
                                               ": massTransferModel includeVolChange false is only "
                                               "implemented for OpenFOAM v2412 cases");
         m.species = p.dict.getOrDefault<std::string>("species", "none");
-        if (p.dict.found("Le")) (void)dimensionedEntry(p.dict, "Le");
+        if (p.dict.found("Le")) m.Le = dimensionedEntry(p.dict, "Le");
+        if (m.model == MassModel::diffusionGasEvaporation && m.species == "none")
+            throw std::runtime_error(file + ": massTransferModel " + t + " needs a species");
         massTransfer_.push_back(std::move(m));
     }
     for (std::size_t a = 0; a < massTransfer_.size(); ++a)
@@ -430,6 +464,16 @@ void IcoReactingMultiphaseInterSolver::readThermos() {
                                    " (Ydefault is not supported yet)");
                 Yd.push_back(case_.readField(fn, startTimeName_));
             }
+        }
+        if (addDiffusion_.size() <= k) {
+            addDiffusion_.resize(k + 1, 0);
+            Sct_.resize(k + 1, scalar(1));
+        }
+        if (multi && io::v2412Dialect()) {
+            // v2412 MultiComponentPhaseModel: a turbulent diffusion step of
+            // the species after their MULES solve.
+            addDiffusion_[k] = ts.dict.getOrDefault<bool>("addDiffusion", false) ? 1 : 0;
+            Sct_[k] = static_cast<scalar>(ts.dict.getOrDefault<double>("Sct", 1.0));
         }
         io::FieldData td = Tdata_;
         td.name = "T." + name;
@@ -1049,15 +1093,24 @@ void IcoReactingMultiphaseInterSolver::solveFluid() {
     Array<scalar> sum(nf);
     scalar* sm = sum.data();
     parallel_for(nf, VELA_LAMBDA(label f) { sm[f] = 0; });
+    // timeVaryingMassSorption phase fraction conditions follow the
+    // sub-steps' old times and time step.
+    const auto eachSorption = [&](const auto& fn) {
+        for (Phase& ph : phases_)
+            for (label pi = 0; pi < static_cast<label>(ctx_->patches().size()); ++pi)
+                if (auto* ms = dynamic_cast<fv::TimeVaryingMassSorptionPatchField*>(&ph.alpha->patchField(pi))) fn(*ms);
+    };
     for (label k = 0; k < nSub; ++k) {
         for (std::size_t i = 0; i < phases_.size(); ++i) {
             alphaStep_[i] = phases_[i].alpha->internal().clone();
         }
+        eachSorption([&](fv::TimeVaryingMassSorptionPatchField& ms) { ms.beginSubStep(dts); });
         solveAlphasPass(dts, 1);
         const scalar* rp = rhoPhi_->values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { sm[f] += w * rp[f]; });
     }
     rhoPhi_->values() = std::move(sum);
+    eachSorption([](fv::TimeVaryingMassSorptionPatchField& ms) { ms.endSubCycle(); });
     alphaStep_[0] = stepOld0.clone();
 }
 
@@ -1390,6 +1443,41 @@ void IcoReactingMultiphaseInterSolver::solvePhaseSpecies(label k) {
                                  nullptr, Sps[static_cast<std::size_t>(i)].data(),
                                  Sus[static_cast<std::size_t>(i)].data());
         log_ << "MULES: Solving for " << Yi.name() << "\n";
+        if (addDiffusion_[static_cast<std::size_t>(k)] != 0) {
+            // v2412 addDiffusion: fvm::ddt(Yi) - fvc::ddt(Yi)
+            // - fvm::laplacian(alpha nut/Sct, Yi), solver diffusion<Yi>.
+            const fv::volScalarField* nut = turbulence_->findField("nut");
+            fv::volScalarField gamma = calculated(ctx, "((" + alpha1.name() + "*nut)|Sct)");
+            {
+                const scalar Sct = Sct_[static_cast<std::size_t>(k)];
+                scalar* gi = gamma.internal().data();
+                scalar* gb = gamma.boundary().data();
+                const scalar* ai = alpha1.internal().data();
+                const scalar* ab = alpha1.boundary().data();
+                const scalar* ti = nut ? nut->internal().data() : nullptr;
+                const scalar* tb = nut ? nut->boundary().data() : nullptr;
+                parallel_for(nc, VELA_LAMBDA(label c) { gi[c] = ti ? ai[c] * ti[c] / Sct : scalar(0); });
+                parallel_for(nb, VELA_LAMBDA(label b) { gb[b] = tb ? ab[b] * tb[b] / Sct : scalar(0); });
+            }
+            const std::string lname = "laplacian(" + gamma.name() + "," + Yi.name() + ")";
+            const fv::GradScheme gradY = schemes_.grad("grad(" + Yi.name() + ")");
+            fv::fvScalarMatrix M = fv::fvm::laplacian(gamma, Yi, schemes_.laplacian(lname), gradY);
+            M.negate();
+            {
+                scalar* D = M.ldu().diag().data();
+                scalar* S = M.source().data();
+                const scalar* y = Yi.internal().data();
+                const scalar* yo = y0.data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar V = v.m.V[c];
+                        D[c] = rDt * V + D[c];
+                        S[c] = (rDt * yo[c] * V + V * (rDt * (y[c] - yo[c]))) + S[c];
+                    });
+            }
+            logSolve(M.solve(linearSolver("diffusion" + Yi.name())));
+            Yi.correctBoundaryConditions();
+        }
         const scalar* x = Yi.internal().data();
         const scalar* xb = Yi.boundary().data();
         parallel_for(nc, VELA_LAMBDA(label cc) { ytc[cc] += x[cc]; });
@@ -1493,16 +1581,12 @@ void IcoReactingMultiphaseInterSolver::leeRate(std::size_t mi, const Array<scala
     }
 }
 
-void IcoReactingMultiphaseInterSolver::kineticInterface(std::size_t mi) {
-    // kineticGasEvaporation::updateInterface: cutCellIso of the point
-    // values of alpha_from (volPointInterpolation) at isoAlpha;
-    // interfaceArea = |isoface area|/V in the cut cells. Then
-    // htc = 2|C|/(2 - |C|) L rhov/sqrt(2 pi Tact^3 R/Mv), L = |Hc_from -
-    // Hc_to|, rhov = rho_to (C > 0) or rho_from.
-    MassTransfer& m = massTransfer_[mi];
+std::vector<scalar> IcoReactingMultiphaseInterSolver::interfaceAreaV2412(label k, scalar iso, std::vector<char>* cut) {
+    // cutCellIso of the point values of alpha_k (volPointInterpolation) at
+    // iso: |isoface area|/V in the cut cells.
     if (parallel::nRanks() > 1)
         io::refuse("phaseProperties",
-                   "massTransferModel kineticGasEvaporation in decomposed runs is not "
+                   "the v2412 interface mass transfer models in decomposed runs are not "
                    "implemented yet");
     const PolyMesh& pm = polyMeshRef();
     if (!isoCut_) {
@@ -1515,7 +1599,7 @@ void IcoReactingMultiphaseInterSolver::kineticInterface(std::size_t mi) {
         isoCutTimeIndex_ = time_->timeIndex();
     }
     const fv::FvContext& ctx = *ctx_;
-    fv::volScalarField& af = *phases_[static_cast<std::size_t>(m.from)].alpha;
+    fv::volScalarField& af = *phases_[static_cast<std::size_t>(k)].alpha;
     const std::vector<label>& pf = ctx.mesh().polyFaces();
     const label nIntP = pm.nInternalFaces(), nIntFv = ctx.nInternalFaces(), nc = ctx.nCells();
     std::vector<scalar> alpha = af.internalToHost();
@@ -1530,7 +1614,18 @@ void IcoReactingMultiphaseInterSolver::kineticInterface(std::size_t mi) {
             alphaB[b] = full[static_cast<std::size_t>(nc + i - nIntP)];
         }
     }
-    const std::vector<scalar> area = isoCut_->isoFaceAreaDensity(alpha, alphaB, m.isoAlpha);
+    return isoCut_->isoFaceAreaDensity(alpha, alphaB, iso, cut);
+}
+
+void IcoReactingMultiphaseInterSolver::kineticInterface(std::size_t mi) {
+    // kineticGasEvaporation::updateInterface: cutCellIso of the point
+    // values of alpha_from (volPointInterpolation) at isoAlpha;
+    // interfaceArea = |isoface area|/V in the cut cells. Then
+    // htc = 2|C|/(2 - |C|) L rhov/sqrt(2 pi Tact^3 R/Mv), L = |Hc_from -
+    // Hc_to|, rhov = rho_to (C > 0) or rho_from.
+    MassTransfer& m = massTransfer_[mi];
+    const std::vector<scalar> area = interfaceAreaV2412(m.from, m.isoAlpha);
+    const label nc = ctx_->nCells();
     const scalar pi = scalar(3.14159265358979323846);
     const scalar R = scalar(6.0221417930e+23) * scalar(1.38065e-23);
     const scalar Ta = m.Tactivate;
@@ -1542,6 +1637,162 @@ void IcoReactingMultiphaseInterSolver::kineticInterface(std::size_t mi) {
     std::vector<scalar> ha(static_cast<std::size_t>(nc));
     for (std::size_t c = 0; c < ha.size(); ++c) ha[c] = coef * rho[c] * area[c];
     m.htcArea = Array<scalar>(ha);
+}
+
+std::vector<Vec3> IcoReactingMultiphaseInterSolver::nVolHatV2412(label a, label b) const {
+    // gradAlphaf = clamp(alpha_b) grad(clamp(alpha_a)) - clamp(alpha_a)
+    // grad(clamp(alpha_b)); n = gradAlphaf/(|gradAlphaf| + 1e-8/cbrt(average V)).
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const auto clamped = [&](label k) {
+        const fv::volScalarField& al = *phases_[static_cast<std::size_t>(k)].alpha;
+        fv::volScalarField f = calculated(ctx, al.name());
+        std::vector<scalar> ci = al.internalToHost(), cb = al.boundaryToHost();
+        for (scalar& x : ci) x = clamp01(x);
+        for (scalar& x : cb) x = clamp01(x);
+        ci.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()), scalar(0));
+        f.internal() = Array<scalar>(ci);
+        f.boundary() = Array<scalar>(cb);
+        return f;
+    };
+    const fv::volScalarField A = clamped(a), B = clamped(b);
+    const std::vector<Vec3> gA = fv::fvc::grad(A, schemes_.grad("grad(" + A.name() + ")")).internalToHost();
+    const std::vector<Vec3> gB = fv::fvc::grad(B, schemes_.grad("grad(" + B.name() + ")")).internalToHost();
+    const std::vector<scalar> av = A.internalToHost(), bv = B.internalToHost();
+    const std::vector<scalar> V = ctx.mesh().hostCellVolumes();
+    scalar sumV = 0;
+    for (label c = 0; c < nc; ++c) sumV += V[static_cast<std::size_t>(c)];
+    const scalar deltaN = scalar(1e-8) / std::cbrt(sumV / static_cast<scalar>(nc));
+    (void)nb;
+    std::vector<Vec3> n(static_cast<std::size_t>(nc));
+    for (std::size_t c = 0; c < n.size(); ++c) {
+        const Vec3 g = bv[c] * gA[c] - av[c] * gB[c];
+        n[c] = g / (mag(g) + deltaN);
+    }
+    return n;
+}
+
+void IcoReactingMultiphaseInterSolver::interfaceKexpV2412(std::size_t mi, Array<scalar>& cells,
+                                                          Array<scalar>& boundary) {
+    MassTransfer& m = massTransfer_[mi];
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const std::size_t ncs = static_cast<std::size_t>(nc);
+    std::vector<scalar> out(static_cast<std::size_t>(ctx.nCellsWithGhosts()), scalar(0));
+    std::vector<char> isCut;
+    const std::vector<scalar> cut = interfaceAreaV2412(m.from, m.isoAlpha, &isCut);
+    const std::vector<scalar> T = T_->internalToHost();
+    const std::vector<scalar> rhoTo = states_[static_cast<std::size_t>(m.to)].rho->internalToHost();
+    switch (m.model) {
+        case MassModel::interfaceOxideRate: {
+            // mDot = C Salpha Soxide ST, Salpha = 1 in the cut cells,
+            // Soxide = max((oxideCrit - alpha_to)/oxideCrit, 0),
+            // ST = exp(1 - 1/max((T - Tsol)/(Tliq - Tsol), 1e-6)), plus
+            // rho_to source() in the cells of timeVaryingMassSorption
+            // patches of alpha_to.
+            const fv::volScalarField& to = *phases_[static_cast<std::size_t>(m.to)].alpha;
+            const std::vector<scalar> at = to.internalToHost();
+            for (std::size_t c = 0; c < ncs; ++c) {
+                const scalar Sa = isCut[c] != 0 ? scalar(1) : scalar(0);
+                const scalar So = std::max((m.oxideCrit - at[c]) / m.oxideCrit, scalar(0));
+                const scalar ST = std::exp(
+                    scalar(1) - scalar(1) / std::max((T[c] - m.Tsolidus) / (m.Tliquidus - m.Tsolidus), scalar(1e-6)));
+                out[c] = m.C * Sa * So * ST;
+            }
+            const PolyMesh& pm = polyMeshRef();
+            for (label pi = 0; pi < static_cast<label>(ctx.patches().size()); ++pi) {
+                const auto* ms = dynamic_cast<const fv::TimeVaryingMassSorptionPatchField*>(&to.patchField(pi));
+                if (!ms) continue;
+                const Patch& patch = ctx.patches()[static_cast<std::size_t>(pi)];
+                const auto pp = std::find_if(pm.patches.begin(), pm.patches.end(),
+                                             [&](const Patch& q) { return q.name == patch.name; });
+                if (pp == pm.patches.end() || pp->size != patch.size)
+                    throw std::logic_error("interfaceOxideRate: patch " + patch.name + " not found in the mesh");
+                Array<scalar> src(patch.size);
+                ms->source(to.internal().data(), src.data());
+                const std::vector<scalar> sh = src.toHost();
+                for (label i = 0; i < patch.size; ++i) {
+                    const std::size_t c = static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pp->start + i)]);
+                    out[c] += rhoTo[c] * sh[static_cast<std::size_t>(i)];
+                }
+            }
+            break;
+        }
+        case MassModel::diffusionGasEvaporation: {
+            // XvSat = pSat(T)/p, YvSat = XvSat Wv/(XvSat Wv + (1 - XvSat) W);
+            // Ygm = max(from YvSat + to Yv, 0); mDot = -pos(T - Tact) C rho_to
+            // Dto (grad(Ygm) . nVolHatfv(to, from)) interfaceArea/(1 - YvSat).
+            PhaseState& st = states_[static_cast<std::size_t>(m.to)];
+            const thermo::FluidThermo& th = *st.thermo;
+            const thermo::ThermoSettings& ts = th.settings();
+            const std::string spName = m.species.substr(0, m.species.find('.'));
+            label vi = -1;
+            for (std::size_t i = 0; i < ts.species.size(); ++i)
+                if (ts.species[i] == spName) vi = static_cast<label>(i);
+            const thermo::ThermoProperties& vp = ts.speciesProps[static_cast<std::size_t>(vi)];
+            const scalar Wv = static_cast<scalar>(vp.W);
+            const fv::FvView v = ctx.view();
+            const thermo::FluidThermo::MixtureView mv = th.mixtureView();
+            Array<scalar> WcA(nc), WbA(nb);
+            {
+                scalar* wc = WcA.data();
+                scalar* wb = WbA.data();
+                parallel_for(nc, VELA_LAMBDA(label c) { wc[c] = mv.cell(c).W; });
+                parallel_for(
+                    nb,
+                    VELA_LAMBDA(label b) { wb[b] = v.active(v.m.nInternalFaces + b) != 0 ? mv.face(b).W : scalar(1); });
+            }
+            const std::vector<scalar> Wc = WcA.toHost(), Wb = WbA.toHost();
+            const std::vector<scalar> pc = pStatic_->internalToHost(), pb = pStatic_->boundaryToHost();
+            const std::vector<scalar> Tb = T_->boundaryToHost();
+            const fv::volScalarField& af = *phases_[static_cast<std::size_t>(m.from)].alpha;
+            const fv::volScalarField& at = *phases_[static_cast<std::size_t>(m.to)].alpha;
+            const fv::volScalarField& Yv = th.Y(vi);
+            const std::vector<scalar> afc = af.internalToHost(), afb = af.boundaryToHost();
+            const std::vector<scalar> atc = at.internalToHost(), atb = at.boundaryToHost();
+            const std::vector<scalar> yc = Yv.internalToHost(), yb = Yv.boundaryToHost();
+            const scalar A = m.antoineA, B = m.antoineB, Cc = m.antoineC;
+            const auto yvSat = [&](scalar Tx, scalar px, scalar W) {
+                const scalar XvSat = std::exp(A + B / (Cc + Tx)) / px;
+                return XvSat * (Wv / (XvSat * Wv + (1 - XvSat) * W));
+            };
+            std::vector<scalar> ysC(ncs), gC(static_cast<std::size_t>(ctx.nCellsWithGhosts()), scalar(0)),
+                gB(static_cast<std::size_t>(nb), scalar(0));
+            for (std::size_t c = 0; c < ncs; ++c) {
+                ysC[c] = yvSat(T[c], pc[c], Wc[c]);
+                gC[c] = std::max(afc[c] * ysC[c] + atc[c] * yc[c], scalar(0));
+            }
+            const std::vector<char> activeB = [&] {
+                std::vector<char> a(static_cast<std::size_t>(nb), 1);
+                for (const Patch& p : ctx.patches())
+                    if (p.type == "empty")
+                        for (label i = 0; i < p.size; ++i)
+                            a[static_cast<std::size_t>(p.start - ctx.nInternalFaces() + i)] = 0;
+                return a;
+            }();
+            for (std::size_t b = 0; b < gB.size(); ++b)
+                if (activeB[b]) gB[b] = std::max(afb[b] * yvSat(Tb[b], pb[b], Wb[b]) + atb[b] * yb[b], scalar(0));
+            fv::volScalarField Ygm = calculated(ctx, "Ygm");
+            Ygm.internal() = Array<scalar>(gC);
+            Ygm.boundary() = Array<scalar>(gB);
+            const std::vector<Vec3> gradY = fv::fvc::grad(Ygm, schemes_.grad("grad(Ygm)")).internalToHost();
+            const std::vector<Vec3> nHat = nVolHatV2412(m.to, m.from);
+            for (std::size_t c = 0; c < ncs; ++c) {
+                const scalar area = cut[c];
+                const scalar D = vp.alphah(pc[c], T[c]) / vp.rho(pc[c], T[c]) / m.Le;
+                const scalar g = dot(gradY[c], nHat[c]);
+                out[c] = -posS(T[c] - m.Tactivate) * m.C * rhoTo[c] * D * g * area / (1 - ysC[c]);
+            }
+            break;
+        }
+        case MassModel::lee:
+        case MassModel::kineticGasEvaporation:
+            break;
+    }
+    cells = Array<scalar>(out);
+    boundary = Array<scalar>(static_cast<std::size_t>(nb));
+    scalar* bo = boundary.data();
+    parallel_for(nb, VELA_LAMBDA(label b) { bo[b] = 0; });
 }
 
 void IcoReactingMultiphaseInterSolver::correctMassSourcesV2412() {
@@ -1567,6 +1818,8 @@ void IcoReactingMultiphaseInterSolver::correctMassSourcesV2412() {
                     o[c] = h[c] * (dT > 0 ? dT : scalar(0));
                 });
             parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = 0; });
+        } else if (m.model != MassModel::lee) {
+            interfaceKexpV2412(mi, kc, kb);
         } else {
             leeRate(mi, T_->internal(), T_->boundary(), kc, kb);
         }
@@ -1614,6 +1867,11 @@ Array<scalar> IcoReactingMultiphaseInterSolver::heatTransferV2412(Array<scalar>&
                     parallel_for(nc, VELA_LAMBDA(label c) { d[c] -= x[c]; });
                 else
                     parallel_for(nc, VELA_LAMBDA(label c) { d[c] += x[c]; });
+                if (m.model == MassModel::interfaceOxideRate || m.model == MassModel::diffusionGasEvaporation) {
+                    // No KSp, KSu: Su += dmdt.
+                    parallel_for(nc, VELA_LAMBDA(label c) { pSu[c] += x[c]; });
+                    continue;
+                }
                 const scalar Ta = m.Tactivate, C = m.C;
                 const bool positive = C > 0;
                 if (m.kinetic) {

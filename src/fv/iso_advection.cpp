@@ -996,11 +996,16 @@ void IsoAdvection::meshMoved() {
 }
 
 std::vector<scalar> IsoAdvection::isoFaceAreaDensity(const std::vector<scalar>& alpha,
-                                                     const std::vector<scalar>& alphaB, scalar iso) {
+                                                     const std::vector<scalar>& alphaB, scalar iso,
+                                                     std::vector<char>* cut) {
     cutter_->ap = interp_->pointValues(alpha, alphaB);
     std::vector<scalar> out(sz(mesh_.nCells), scalar(0));
+    if (cut) cut->assign(sz(mesh_.nCells), 0);
     for (label c = 0; c < mesh_.nCells; ++c)
-        if (cutter_->calcSubCell(c, iso) == 0) out[sz(c)] = mag(cutter_->isoArea) / geo_.cellVolumes[sz(c)];
+        if (cutter_->calcSubCell(c, iso) == 0) {
+            out[sz(c)] = mag(cutter_->isoArea) / geo_.cellVolumes[sz(c)];
+            if (cut) (*cut)[sz(c)] = 1;
+        }
     return out;
 }
 
