@@ -39,7 +39,10 @@ MeshedSurface readMeshedStl(const std::string& raw, const std::string& file, con
 // strtold numbers), POLYGONS, TRIANGLE_STRIPS (split as OpenFOAM does),
 // LINES (ignored); POINT_DATA/CELL_DATA arrays are skipped. All faces go to
 // one zone "zone0" (region fields are not read: refused).
-MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, const char* tool);
+// readRegions: a CELL_DATA field named region (or STLSolidLabeling) gives
+// the polygons' zones (unnamed); otherwise such a field is refused.
+MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, const char* tool,
+                            bool readRegions = false);
 // precision: IOstream::defaultPrecision (Time sets it to writePrecision).
 void writeMeshedObj(const std::string& path, const MeshedSurface& s, int precision = 6);
 // STLsurfaceFormat::writeAscii: "solid <zone>" per zone (empty ones too),
