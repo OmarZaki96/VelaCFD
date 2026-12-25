@@ -256,17 +256,19 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         return f;
     }
 
-    if (const Dictionary* spec = d.findDict("internalField")) {
+    const Dictionary* internalSpec = d.findDict("internalField");
+    if (const Dictionary* spec = internalSpec) {
         // OpenFOAM 14: a field function sets the internal values.
         const std::string type = spec->found("type") ? spec->get<std::string>("type") : "";
-        if (!internalFieldFunction() || type != "zonal")
+        if (!internalFieldFunction() || (type != "zonal" && type != "waveAlpha" && type != "waveVelocity"))
             refuse("fieldFunction", ctx + ": internalField of type '" + type +
-                                        "' (an OpenFOAM 14 field function) is not supported; only zonal is");
+                                        "' (an OpenFOAM 14 field function) is not supported; only zonal, "
+                                        "waveAlpha and waveVelocity are");
         internalFieldFunction()(path, *spec, f.nComponents, "", f.internal);
         f.internalUniform = false;
         if (nValues >= 0 &&
             f.internal.size() != static_cast<std::size_t>(nValues) * static_cast<std::size_t>(f.nComponents))
-            throw ParseError(ctx + ": the zonal internalField was evaluated on a mesh with " +
+            throw ParseError(ctx + ": the " + type + " internalField was evaluated on a mesh with " +
                              std::to_string(f.internal.size() / static_cast<std::size_t>(f.nComponents)) +
                              " cells but the mesh has " + std::to_string(nValues));
     } else {
@@ -428,7 +430,18 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
             if (!constraintFieldFits(p.type, pi.type))
                 throw ParseError(ctx + ": boundaryField/" + pi.name + ": patch type '" + pi.type +
                                  "' not constraint type '" + p.type + "' (OpenFOAM stops here)");
-            if (pd->found("value")) {
+            const Entry* ve = pd->findEntry("value");
+            // `value $internalField;` (setConstraintTypes) of a field whose
+            // internal values come from an OpenFOAM 14 field function: a
+            // dictionary, which coupled patches never read.
+            if (ve && ve->isDict() &&
+                (pi.type.rfind("nonConformal", 0) == 0 || pi.type.rfind("cyclic", 0) == 0 ||
+                 pi.type.rfind("processor", 0) == 0) &&
+                internalSpec) {
+                ve->markUsed();
+                ve = nullptr;
+            }
+            if (ve) {
                 TokenStream ts(pd->lookupStream("value"), ctx + ": boundaryField/" + pi.name + "/value");
                 readFieldValue(ts, f.nComponents, p.valueUniform, p.value);
                 ts.expectEnd();
