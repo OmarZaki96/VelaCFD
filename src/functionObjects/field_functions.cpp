@@ -1892,7 +1892,7 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         // prime2Mean needs the mean.
         if (it.prime2Mean) it.mean = true;
         it.meanName = it.field + "Mean";
-        it.prime2MeanName = it.prime2MeanName;
+        it.prime2MeanName = it.field + "Prime2Mean";
         // OpenFOAM 13/14: IOobject::groupName(member + ext, group), so
         // U.air averages to UMean.air.
         if (const std::size_t dot = it.field.rfind('.');
