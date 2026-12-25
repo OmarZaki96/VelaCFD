@@ -2620,6 +2620,9 @@ public:
     std::string type() const override { return "Qdot"; }
     void execute() override {}
     void write() override;
+
+private:
+    std::string field_ = "Qdot";
 };
 
 // extractEulerianParticles: particles of a phase crossing a faceZone,

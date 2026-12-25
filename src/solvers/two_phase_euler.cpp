@@ -220,6 +220,7 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
 TwoPhaseEulerSolver::~TwoPhaseEulerSolver() {
     for (const Phase& ph : phases_) {
         if (ph.alpha) ctx_->registry().remove(ph.alpha->name());
+        if (ph.QdotField) ctx_->registry().remove(ph.QdotField->name());
         if (ph.U) ctx_->registry().remove(ph.U->name());
         if (ph.phi) ctx_->registry().remove(ph.phi->name());
         if (reacting_) ctx_->registry().remove("thermo:rho." + ph.name);
@@ -1220,10 +1221,18 @@ void TwoPhaseEulerSolver::initFields() {
                 if (!ph.chemistry)
                     io::refuse("combustionModel",
                                "phase " + ph.name + ": combustionModel " + cm + " with the chemistry off");
+                // (OpenFOAM 13: PaSR:kappa.<phase>)
                 ph.combustionKappa = std::make_unique<fv::volScalarField>(
-                    ctx, cm + "<rhoReactionThermo>:kappa." + ph.name, scalar(0), "calculated");
+                    ctx,
+                    cm + (io::foundationDialect() ? std::string(":kappa.") : "<rhoReactionThermo>:kappa.") + ph.name,
+                    scalar(0), "calculated");
             }
             zeroedArrayS(ph.Qdot, nc);
+            if (io::foundationDialect()) {
+                // the combustion model's Qdot, for the Qdot function object
+                ph.QdotField = std::make_unique<fv::volScalarField>(ctx, "Qdot." + ph.name, scalar(0), "calculated");
+                ctx_->registry().add(*ph.QdotField);
+            }
         }
         ph.K = std::make_unique<fv::volScalarField>(calculated(ctx, "K." + ph.name));
         zeroedArrayS(ph.contErr, nc);
@@ -1352,7 +1361,10 @@ void TwoPhaseEulerSolver::phaseDiameter(int i, fv::volScalarField& d) const {
         cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = x(k, b); });
         return;
     }
-    if (ctorDiameters_ && reacting_) {
+    if ((ctorDiameters_ && reacting_) || (of13_ && !diametersCorrected_)) {
+        // (OpenFOAM 13's isothermal d is d0 until the first fluid.correct()
+        // too: the first outer corrector's fvModels.correct() comes before
+        // it)
         // The reacting isothermal model stores d (NO_READ, initialised to
         // d0) and sets d0 (p0/p)^(1/3) only at the first fluid.correct(): the
         // constructor's interface temperature sees d0, also on a restart
@@ -4681,6 +4693,7 @@ void TwoPhaseEulerSolver::updateDpdt() {
 void TwoPhaseEulerSolver::correctDiameters() {
     // fluid.correct(): isothermal d = d0 (p0/p)^(1/3), kept until the next
     // outer corrector (the turbulence after the pressure corrector sees it).
+    diametersCorrected_ = true;
     for (Phase& ph : phases_) {
         if (ph.linearTsub) {
             correctLinearTsubDiameter(static_cast<int>(&ph - phases_.data()));

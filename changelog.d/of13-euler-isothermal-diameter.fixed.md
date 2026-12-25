@@ -1,0 +1,1 @@
+- OpenFOAM 13 `multiphaseEuler`: an `isothermal` bubble diameter is `d0` until the first `fluid.correct()`, as in OpenFOAM 13, so the first outer corrector's phase change uses it. Cases away from `p0` (bubbleColumnEvaporatingReacting runs at 10 bar) no longer differ from the first step.

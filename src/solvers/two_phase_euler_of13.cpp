@@ -288,7 +288,15 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     for (const Phase& ph : phases_) {
         if (ph.stationary) return no("stationary phases");
         if (ph.iate || ph.velocityGroup || ph.linearTsub) return no("the diameter model of " + ph.name);
-        if (ph.reactingPhase) return no("reacting phases");
+        if (ph.reactingPhase) {
+            // laminar, or PaSR with a laminar phase or a phase model with an
+            // epsilon field
+            const std::string& cm = ph.chem.combustionModel;
+            if (!ph.chemistry) return no("reacting phases with the chemistry off");
+            if (cm != "laminar" && cm != "PaSR") return no("the combustion model " + cm);
+            if (cm == "PaSR" && ph.turbulence && !ph.turbulence->findField("epsilon"))
+                return no("PaSR with a phase turbulence model without epsilon");
+        }
         if (ph.turbProps && ph.turbProps->simulationType != "laminar" && !of13TurbulenceSupported(ph))
             return no("phase turbulence models");
     }
@@ -1267,10 +1275,15 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
             }
             const scalar* dp = dpw.empty() ? nullptr : dpw.data();
             const scalar* dpdt = enthalpy && th.dpdt() ? dpdt_.data() : nullptr;
+            // + alpha Qdot of a reacting phase (the combustion model's).
+            const scalar* qd = ph.chemistry ? ph.Qdot.data() : nullptr;
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
-                    S[c] += V * (a[c] * r[c] * dot(u[c], g));
+                    if (qd)
+                        S[c] += V * (a[c] * r[c] * dot(u[c], g) + a[c] * qd[c]);
+                    else
+                        S[c] += V * (a[c] * r[c] * dot(u[c], g));
                     scalar pw = 0;
                     if (dp)
                         pw = dp[c] + (rDt[c] * (a[c] - a0[c]) - ce[c] / r[c]) * p[c];
@@ -2230,6 +2243,8 @@ void TwoPhaseEulerSolver::of13Composition(bool finalIter) {
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells();
     const RDt rt = rdt();
+    // fluid.correctReactions() first.
+    of13CorrectReactions();
     bool any = false;
     for (int i = 0; i < nPhases(); ++i) {
         Phase& ph = phases_[static_cast<std::size_t>(i)];
@@ -2298,6 +2313,18 @@ void TwoPhaseEulerSolver::of13Composition(bool finalIter) {
                         S[c] += V * (dv * y[c] / V);
                     });
             }
+            if (ph.chemistry) {
+                // == alpha R(Yi): the reaction rate, kappa-scaled by PaSR.
+                scalar* S = M.source().data();
+                const scalar* a = ph.alpha->internal().data();
+                const scalar* rr = ph.chemistry->RR(k);
+                const scalar* kp = ph.combustionKappa ? ph.combustionKappa->internal().data() : nullptr;
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar R = kp ? kp[c] * rr[c] : rr[c];
+                        S[c] += v.m.V[c] * (a[c] * R);
+                    });
+            }
             if (!fvOptions_->empty()) addPhaseSources(*fvOptions_, M, yn);
             if (!of13Pc_.empty()) of13PhaseChangeSpecies(i, k, M);
             const double relax = fv::relaxFactor(case_.fvSolution(), "equations", yn, finalIter);
@@ -2313,6 +2340,59 @@ void TwoPhaseEulerSolver::of13Composition(bool finalIter) {
     for (int i = 0; i < nPhases(); ++i)
         if (phases_[static_cast<std::size_t>(i)].multiComponent) of13NormaliseY(i);
     profileMark("composition");
+}
+
+void TwoPhaseEulerSolver::of13CorrectReactions() {
+    // ReactingPhaseModel::correctReactions: reaction->correct(). laminar
+    // integrates the chemistry once per time step (its first call), over
+    // min(deltaT, maxIntegrationTime), from the step's state (T, Y, and the
+    // old-time rho and p); PaSR then kappa = tc/(tc + tk), tk = Cmix
+    // sqrt(max(nuEff/(epsilon + small), 0)), 1 where tk <= small, with the
+    // phase's nuEff = nut + mu/rho. Qdot = (kappa) chemistry Qdot.
+    const label nc = ctx_->nCells();
+    const scalar small = std::numeric_limits<scalar>::epsilon();  // OpenFOAM 13 small
+    for (int i = 0; i < nPhases(); ++i) {
+        Phase& ph = phases_[static_cast<std::size_t>(i)];
+        if (!ph.chemistry) continue;
+        if (ph.of13ChemTimeIndex != time_->timeIndex()) {
+            ph.of13ChemTimeIndex = time_->timeIndex();
+            const scalar mt = ph.chem.maxIntegrationTime >= 0 ? static_cast<scalar>(ph.chem.maxIntegrationTime)
+                                                              : std::numeric_limits<scalar>::max() / 10;
+            const scalar dt = static_cast<scalar>(time_->deltaT());
+            // (p's old time is the step's starting p: nothing has changed it
+            // yet in this step)
+            ph.chemistry->solveFoundation(dt < mt ? dt : mt, nullptr, ph.rho0.data(), pStatic_->internal().data());
+        }
+        if (ph.combustionKappa) {
+            const thermo::FluidThermo& th = *ph.thermo;
+            const fv::volScalarField* epsF = ph.turbulence ? ph.turbulence->findField("epsilon") : nullptr;
+            const fv::volScalarField* nutF = ph.turbulence ? ph.turbulence->findField("nut") : nullptr;
+            const scalar* eps = epsF ? epsF->internal().data() : nullptr;
+            const scalar* nut = nutF ? nutF->internal().data() : nullptr;
+            const scalar* mu = th.mu().internal().data();
+            const scalar* rho = th.rhoField()->internal().data();
+            Array<scalar> tc(nc);
+            ph.chemistry->tc(tc.data());
+            const scalar* ptc = tc.data();
+            scalar* kap = ph.combustionKappa->internal().data();
+            const scalar Cmix = ph.chem.Cmix;
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar nuEff = nut ? nut[c] + mu[c] / rho[c] : mu[c] / rho[c];
+                    scalar x = nuEff / ((eps ? eps[c] : scalar(0)) + small);
+                    x = x > 0 ? x : scalar(0);
+                    const scalar tk = Cmix * std::sqrt(x);
+                    kap[c] = tk > small ? ptc[c] / (ptc[c] + tk) : scalar(1);
+                });
+        }
+        scalar* q = ph.Qdot.data();
+        ph.chemistry->Qdot(q);
+        if (ph.combustionKappa) {
+            const scalar* kap = ph.combustionKappa->internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { q[c] = kap[c] * q[c]; });
+        }
+        if (ph.QdotField) ph.QdotField->setInternal(ph.Qdot);
+    }
 }
 
 void TwoPhaseEulerSolver::of13NormaliseY(int i) {

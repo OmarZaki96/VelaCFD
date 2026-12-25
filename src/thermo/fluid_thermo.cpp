@@ -262,7 +262,15 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         mixture = "multiComponentMixture";
         if (s.dict.found("defaultSpecie") && !s.dict.found("inertSpecie"))
             s.dict.setText("inertSpecie", s.dict.get<std::string>("defaultSpecie"));
-        const std::filesystem::path cpf = std::filesystem::path(source).parent_path() / "chemistryProperties";
+        // (a phase's: chemistryProperties.<phase> next to physicalProperties.<phase>)
+        std::string phaseSuffix;
+        {
+            const std::string fn = std::filesystem::path(source).filename().string();
+            const std::size_t dot = fn.find('.');
+            if (dot != std::string::npos) phaseSuffix = fn.substr(dot);
+        }
+        const std::filesystem::path cpf =
+            std::filesystem::path(source).parent_path() / ("chemistryProperties" + phaseSuffix);
         std::error_code ec;
         if (cp && std::filesystem::is_regular_file(cpf, ec)) {
             foundationChem = io::readDictionary(cpf.string(), cp->parseOptions());

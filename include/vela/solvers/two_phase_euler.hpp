@@ -240,6 +240,11 @@ public:
         // release kappa Qdot of the last correctThermo. reactionDone: a
         // correctThermo has run (the rates start at zero).
         bool reactingPhase = false, reactionDone = false;
+        // OpenFOAM 13 laminar::correct: the time index of the last chemistry
+        // integration.
+        long long of13ChemTimeIndex = -1;
+        // OpenFOAM 13: Qdot.<phase>, registered for the Qdot function object.
+        std::unique_ptr<fv::volScalarField> QdotField;
         thermo::ChemistrySettings chem;
         std::unique_ptr<thermo::Chemistry> chemistry;
         std::unique_ptr<fv::volScalarField> combustionKappa;
@@ -617,6 +622,7 @@ public:
     // multi-component phases, then normaliseY.
     void of13Composition(bool finalIter);
     void of13NormaliseY(int i);
+    void of13CorrectReactions();
     bool of13PhaseChangeMass(int i, Array<scalar>& m) const;
     void of13PhaseChangeMomentum(int i, fv::fvVectorMatrix& M) const;
     void of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) const;
@@ -961,6 +967,9 @@ private:
     // p_rgh's old level: OpenFOAM stores it the first time the pressure
     // equation asks for it, after p_rgh = p - rho gh of the first corrector.
     Array<scalar> pRghOld_;
+    // The first fluid.correct() has set the isothermal diameters (before
+    // it OpenFOAM 13's isothermal d is its d0).
+    bool diametersCorrected_ = false;
     // Crank-Nicolson (twoPhaseEulerFoam): the ddt scheme is CrankNicolson,
     // and the old-old levels of p_rgh and p.
     bool cn_ = false;

@@ -13,6 +13,7 @@
 #     linear blending, the interface temperature Ts by nIter Newton steps,
 #     the specie sources Su + fvm::Sp(Sp, Yi) and mDot = sum s (Su + Sp Y);
 #   - Henry's law in a multi-component liquid, several transferring species;
+#   - a reacting gas: chemistry once per step, R(Yi) and Qdot (laminar);
 #   - the energy sources at Ts with the specie's own enthalpy, mDot from
 #     the mass fractions just solved, the latent heat split by
 #     H2/(H1 + H2); the Cp and conductivity of the last thermo correct.
@@ -31,8 +32,13 @@
 # air; rPolynomial species mixed by their coefficients) and Henry's law
 # for the air in the liquid (Yf = k Y_air,gas rho_gas/rho_liquid):
 # transfer of two species in one model, per-specie energy sources.
+# Case reacting: as linear, with a reacting gas (reactingPhaseModel: CO,
+# CO2, H2 added, the water-gas shift reaction CO + H2O = CO2 + H2 by
+# EulerImplicit chemistry, combustion model laminar): the reaction rates in
+# the species equations and alpha Qdot in the energy.
 # Must-fail controls: Lewis number 1.05 (linear), nIter 1 (antoine),
-# Henry constant 0.018 for 0.015 (henry).
+# Henry constant 0.018 for 0.015 (henry), rate constant A 1.1e11 for 1e11
+# (reacting).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
@@ -340,6 +346,86 @@ print('nonuniform List<scalar> 128 (' + ' '.join(v) + ')')"
       echo "outlet { type prghPressure; p uniform 1e5; value uniform 1e5; }"
       echo "walls { type fixedFluxPressure; value uniform 1e5; } $fb }"
     } > "$c/0/p_rgh"
+    if [ -n "${REACT:-}" ]; then
+        # reacting: the gas reacts (water-gas shift).
+        python3 - "$c/constant/phaseProperties" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace("    type multicomponentPhaseModel;\n    diameterModel isothermal;",
+              "    type reactingPhaseModel;\n    diameterModel isothermal;", 1)
+open(p, "w").write(s)
+PYEOF
+        grep -q "type reactingPhaseModel" "$c/constant/phaseProperties" || { echo "reacting edit failed"; exit 1; }
+        sed -i 's/^species (air H2O);/species (air H2O CO CO2 H2);/' "$c/constant/physicalProperties.gas"
+        # NASA polynomial coefficients of CO, CO2 and H2 (GRI-Mech 3.0, public data).
+        cat >> "$c/constant/physicalProperties.gas" <<'EOF'
+CO
+{
+    specie { molWeight 28.0106; }
+    thermodynamics
+    {
+        Tlow 200; Thigh 3500; Tcommon 1000;
+        highCpCoeffs (2.71518561 0.00206252743 -9.98825771e-07 2.30053008e-10 -2.03647716e-14 -14151.8724 7.81868772);
+        lowCpCoeffs (3.57953347 -0.00061035368 1.01681433e-06 9.07005884e-10 -9.04424499e-13 -14344.086 3.50840928);
+    }
+    transport { As 1.67212e-06; Ts 170.672; }
+}
+CO2
+{
+    specie { molWeight 44.01; }
+    thermodynamics
+    {
+        Tlow 200; Thigh 3500; Tcommon 1000;
+        highCpCoeffs (3.85746029 0.00441437026 -2.21481404e-06 5.23490188e-10 -4.72084164e-14 -48759.166 2.27163806);
+        lowCpCoeffs (2.35677352 0.00898459677 -7.12356269e-06 2.45919022e-09 -1.43699548e-13 -48371.9697 9.90105222);
+    }
+    transport { As 1.67212e-06; Ts 170.672; }
+}
+H2
+{
+    specie { molWeight 2.01594; }
+    thermodynamics
+    {
+        Tlow 200; Thigh 3500; Tcommon 1000;
+        highCpCoeffs (3.3372792 -4.94024731e-05 4.99456778e-07 -1.79566394e-10 2.00255376e-14 -950.158922 -3.20502331);
+        lowCpCoeffs (2.34433112 0.00798052075 -1.9478151e-05 2.01572094e-08 -7.37611761e-12 -917.935173 0.683010238);
+    }
+    transport { As 1.67212e-06; Ts 170.672; }
+}
+EOF
+        { header dictionary chemistryProperties.gas
+          cat <<EOF
+chemistryType { solver EulerImplicit; }
+chemistry on;
+initialChemicalTimeStep 1e-07;
+EulerImplicitCoeffs { cTauChem 1; }
+reactions
+{
+    waterGasShift
+    {
+        type reversibleArrhenius;
+        reaction "CO^0.93 + H2O^0.24 = CO2^0.69 + H2^1";
+        A $REACT; beta 0.86; Ta 1e4;
+    }
+}
+EOF
+        } > "$c/constant/chemistryProperties.gas"
+        { header dictionary combustionProperties.gas; echo "combustionModel laminar;"; } \
+            > "$c/constant/combustionProperties.gas"
+        { header volScalarField CO.gas
+          echo "dimensions []; internalField uniform 0.1; boundaryField {"
+          echo "inlet { type fixedValue; value uniform 0.1; }"
+          echo "outlet { type inletOutlet; phi phi.gas; inletValue uniform 0.1; value uniform 0.1; }"
+          echo "walls { type zeroGradient; } $fb }"
+        } > "$c/0/CO.gas"
+        { header volScalarField Ydefault.gas
+          echo "dimensions []; internalField uniform 0; boundaryField {"
+          echo "inlet { type fixedValue; value uniform 0; }"
+          echo "outlet { type inletOutlet; phi phi.gas; inletValue uniform 0; value uniform 0; }"
+          echo "walls { type zeroGradient; } $fb }"
+        } > "$c/0/Ydefault.gas"
+    fi
     [ -n "${HENRY:-}" ] || return 0
     # henry: a multi-component liquid with dissolved air.
     sed -i 's/    type purePhaseModel;/    type multicomponentPhaseModel;/' "$c/constant/phaseProperties"
@@ -399,15 +485,25 @@ ANTOINE="pSat { type Antoine; A 23.196; B -3816.44; C -46.13; }"
 writeLinear() { writeCase "$1" yes "$ARDEN" 1 "${2:-1}" "type Frossling; Le 1;" heatAndDiffusiveMassTransfer; }
 writeAntoine() { writeCase "$1" no "$ANTOINE" "${2:-2}" 1 "type Frossling; Le 0.9;" default; }
 writeHenry() { HENRY=${2:-0.015} writeCase "$1" yes "$ARDEN" 1 1 "type Frossling; Le 1;" heatAndDiffusiveMassTransfer; }
+writeReacting() { REACT=${2:-1e11} writeCase "$1" yes "$ARDEN" 1 1 "type Frossling; Le 1;" heatAndDiffusiveMassTransfer; }
 writeKind() {  # kind dir
-    case $1 in linear) writeLinear "$2" ;; antoine) writeAntoine "$2" ;; henry) writeHenry "$2" ;; esac
+    case $1 in
+        linear) writeLinear "$2" ;; antoine) writeAntoine "$2" ;; henry) writeHenry "$2" ;;
+        reacting) writeReacting "$2" ;;
+    esac
 }
-storeOf() { if [ "$1" = henry ]; then echo "$STORE air.liquid"; else echo "$STORE"; fi; }
-compareOf() { if [ "$1" = henry ]; then echo "$COMPARE air.liquid"; else echo "$COMPARE"; fi; }
+storeOf() {
+    case $1 in henry) echo "$STORE air.liquid" ;; reacting) echo "$STORE CO.gas CO2.gas H2.gas" ;; *) echo "$STORE" ;; esac
+}
+compareOf() {
+    case $1 in
+        henry) echo "$COMPARE air.liquid" ;; reacting) echo "$COMPARE CO.gas CO2.gas H2.gas" ;; *) echo "$COMPARE" ;;
+    esac
+}
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
-    for k in linear antoine henry; do
+    for k in linear antoine henry reacting; do
         c=$WORK/$k
         rm -rf "${c:?}"
         writeKind $k "$c"
@@ -420,7 +516,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
 fi
 
 fail=0
-for k in linear antoine henry; do
+for k in linear antoine henry reacting; do
     ref=$WORK/ref-$k
     rm -rf "${ref:?}"; mkdir -p "$ref"
     for f in $(storeOf $k); do gunzip -c "$REF/$k/$f.gz" > "$ref/$f"; done
@@ -443,9 +539,12 @@ for k in linear antoine henry; do
     elif [ $k = antoine ]; then
         writeAntoine "$ctl" 1; what="nIter 1"
         grep -q "nIter 1;" "$ctl/constant/fvModels" || { echo "control edit failed ($k)"; exit 1; }
-    else
+    elif [ $k = henry ]; then
         writeHenry "$ctl" 0.018; what="Henry constant 0.018"
         grep -q "k (0.018)" "$ctl/constant/fvModels" || { echo "control edit failed ($k)"; exit 1; }
+    else
+        writeReacting "$ctl" 1.1e11; what="rate constant A 1.1e11"
+        grep -q "A 1.1e11;" "$ctl/constant/chemistryProperties.gas" || { echo "control edit failed ($k)"; exit 1; }
     fi
     cp -r "$c/constant/polyMesh" "$ctl/constant/"
     (cd "$ctl" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the $k control"; exit 1; }
