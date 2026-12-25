@@ -100,6 +100,11 @@ struct StitchResult {
     // And the neighbour region's original (poly) face of each stitched face,
     // in that region's numbering.
     std::vector<std::vector<int>> nbrPolyFaces;
+    // A processor's nonConformalMappedWall patches (decomposed stitch): its
+    // faces are in blocks by the processor of the neighbour face's cell, and
+    // this is where each processor's block starts (OpenFOAM 13's
+    // procOffsets); empty elsewhere.
+    std::vector<std::vector<int>> procOffsets;
     // The mesh faces whose area or centre the stitch changes (original
     // patch faces and faces at their edges), with the new geometry.
     std::vector<int> changedFaces;

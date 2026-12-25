@@ -9,7 +9,10 @@
 # processors) and between the regions (nonConformalMappedWall, every
 # processor stitching the whole region and keeping its own faces), stitched
 # again after the move, with kEpsilon wall functions on the stitched walls
-# (their patch values carried over to the new stitch). One step of 0.01 s
+# (their patch values carried over to the new stitch), and each
+# processor's 0.01/<region>/fvMesh/polyFaces as OpenFOAM 13 writes it (its
+# couples between regions in blocks by the neighbour cell's processor, with
+# procOffsets). One step of 0.01 s
 # (stored case: the tutorial's meshes after its Allrun mesh steps,
 # decomposed by OpenFOAM 13). epsilon and nut are left out: OpenFOAM 13's
 # own decomposed run differs from its serial run by 5e-4 there, and a 1e-15
@@ -60,6 +63,13 @@ run() {  # dir [rpm]
 
 compare() {  # dir: 0 when every processor's fields match
     local ok=0
+    for g in "$WORK"/ref/processor*/*/polyFaces; do
+        local rel=${g#"$WORK/ref/"} p r
+        p=${rel%%/*}
+        r=$(basename "$(dirname "$rel")")
+        cmp -s <(sed -n '/^dimensions/,$p' "$1/$p/0.01/$r/fvMesh/polyFaces" 2>/dev/null) <(sed -n '/^dimensions/,$p' "$g") ||
+            { echo "  $p/0.01/$r/fvMesh/polyFaces differs from OpenFOAM 13's"; ok=1; }
+    done
     for p in 0 1 2 3; do
         python3 "$FIELDS" "$1/processor$p/0.01/fluid" "$WORK/ref/processor$p/fluid" "$TOL" U p k T || ok=1
         for r in roller solid; do

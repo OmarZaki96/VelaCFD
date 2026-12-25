@@ -23,6 +23,9 @@ struct PolyFacesPatch {
     std::string name;
     std::string type;                           // the patch's type
     const std::vector<label>* faces = nullptr;  // non-conformal patches: their poly faces
+    // A processor's nonConformalMappedWall patch: where each neighbour
+    // processor's block starts (procOffsets); null or empty for none.
+    const std::vector<label>* procOffsets = nullptr;
 };
 
 // The file's text, patches in boundary order.
@@ -36,9 +39,8 @@ std::string polyFacesText(const std::vector<PolyFacesPatch>& patches, const std:
 std::string stitchedPolyFacesText(const FvMesh& mesh, const std::string& location, const io::WriteOptions& opts);
 
 // Writes it as <dataDir>/<rel>/fvMesh/polyFaces (rel: the time, and the
-// region of a foamMultiRun region). Serial runs only: a processor's file
-// (its processor patches and the processor blocks of the couples between
-// regions) is not written yet.
+// region of a foamMultiRun region; in a decomposed run, the processor's
+// file).
 void writeStitchedPolyFaces(const FvMesh& mesh, const std::string& dataDir, const std::string& rel,
                             const io::WriteOptions& opts);
 

@@ -51,6 +51,8 @@ struct DecomposedNcc {
     // its stitch then depends on the other regions' points and is made
     // again at every computeGeometry.
     bool mapped = false;
+    // The polyMesh directories it was read from (whole mesh, processor's).
+    std::string globalDir, localDir;
 };
 
 // Whether a processor mesh has non-conformal couples (nonConformalCyclic,

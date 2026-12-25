@@ -110,6 +110,42 @@ bool isDecomposedNccGlobal(const PolyMesh& mesh) {
     return false;
 }
 
+namespace {
+// The context of the region on the other side of a couple between regions:
+// the registered one, else made from the polyMesh directories next to this
+// region's (OpenFOAM 13 orders a processor's stitched faces by the
+// processor of their neighbour faces' cells, so both regions' processors
+// are needed at the first stitch, before every region is built). Every
+// processor calls it at the same point (it has collectives).
+std::shared_ptr<DecomposedNcc> neighbourRegionNcc(const DecomposedNcc& ctx, const std::string& nbrRegion) {
+    if (auto n = regionDecomposedNcc(nbrRegion)) return n;
+    const std::string tail = "/" + ctx.region + "/polyMesh";
+    auto swapRegion = [&](const std::string& dir) {
+        if (ctx.region.empty() || dir.size() < tail.size() || dir.compare(dir.size() - tail.size(), tail.size(), tail))
+            throw std::runtime_error("nonConformalMappedWall couples of region " + ctx.region + ": no mesh of region " +
+                                     nbrRegion + " beside " + dir);
+        return dir.substr(0, dir.size() - tail.size()) + "/" + nbrRegion + "/polyMesh";
+    };
+    const std::string gdir = swapRegion(ctx.globalDir), ldir = swapRegion(ctx.localDir);
+    auto n = makeDecomposedNcc(io::readPolyMesh(ldir), gdir, ldir);
+    n->region = nbrRegion;
+    registerRegionDecomposedNcc(n);
+    return n;
+}
+
+// The processor of the neighbour face's cell of each stitched face of a
+// couple between regions (whole-mesh stitch order).
+std::vector<int> mappedNeighbourRanks(const DecomposedNcc& ctx, const ncc::StitchResult& S, std::size_t P) {
+    const Patch& gp = ctx.global.patches[P];
+    const std::shared_ptr<DecomposedNcc> nbr = neighbourRegionNcc(ctx, gp.coupling.neighbourRegion);
+    const auto& nbrFaces = S.nbrPolyFaces[P];
+    std::vector<int> rn(nbrFaces.size());
+    for (std::size_t k = 0; k < nbrFaces.size(); ++k)
+        rn[k] = nbr->cellRank[static_cast<std::size_t>(nbr->global.owner[static_cast<std::size_t>(nbrFaces[k])])];
+    return rn;
+}
+}  // namespace
+
 std::vector<label> nonConformalMappedPartners(const std::string& region, const std::string& patch,
                                               const std::vector<int>& nbrCounts) {
     const std::shared_ptr<DecomposedNcc> ctxp = regionDecomposedNcc(region);
@@ -120,29 +156,45 @@ std::vector<label> nonConformalMappedPartners(const std::string& region, const s
     const label P = findPatch(G, patch);
     if (P < 0 || G.patches[static_cast<std::size_t>(P)].type != "nonConformalMappedWall")
         throw std::runtime_error("nonConformalMappedWall patch " + patch + " not in region " + region);
-    const Patch& gp = G.patches[static_cast<std::size_t>(P)];
-    const std::shared_ptr<DecomposedNcc> nbr = regionDecomposedNcc(gp.coupling.neighbourRegion);
-    if (!nbr)
-        throw std::runtime_error("nonConformalMappedWall patch " + patch + ": no decomposed mesh of region " +
-                                 gp.coupling.neighbourRegion);
     const ncc::StitchResult& S = *ctx.globalGeometry.stitch;
     const auto& faces = S.polyFaces[static_cast<std::size_t>(P)];
     const auto& nbrFaces = S.nbrPolyFaces[static_cast<std::size_t>(P)];
     if (faces.size() != nbrFaces.size()) throw std::logic_error("nonConformalMappedPartners: face lists");
-    const PolyMesh& NG = nbr->global;
-    std::vector<label> offset(nbrCounts.size() + 1, 0);
-    for (std::size_t r = 0; r < nbrCounts.size(); ++r) offset[r + 1] = offset[r] + nbrCounts[r];
-    std::vector<label> seen(nbrCounts.size(), 0), out;
-    const int me = myRank();
+    const std::vector<int> rnOf = mappedNeighbourRanks(ctx, S, static_cast<std::size_t>(P));
+    const std::size_t nr = nbrCounts.size();
+    // Each processor lists its stitched faces in blocks by the processor of
+    // the other side (stable): count the pairs of every (side, other side).
+    std::vector<std::vector<label>> cnt(nr, std::vector<label>(nr, 0));
+    std::vector<int> roOf(faces.size());
     for (std::size_t k = 0; k < faces.size(); ++k) {
-        const int ro = ctx.cellRank[static_cast<std::size_t>(G.owner[static_cast<std::size_t>(faces[k])])];
-        const int rn = nbr->cellRank[static_cast<std::size_t>(NG.owner[static_cast<std::size_t>(nbrFaces[k])])];
-        const label at = seen[static_cast<std::size_t>(rn)]++;
-        if (at >= nbrCounts[static_cast<std::size_t>(rn)])
-            throw std::logic_error("nonConformalMappedPartners: more faces than processor " + std::to_string(rn) +
-                                   " holds");
-        if (ro == me) out.push_back(offset[static_cast<std::size_t>(rn)] + at);
+        roOf[k] = ctx.cellRank[static_cast<std::size_t>(G.owner[static_cast<std::size_t>(faces[k])])];
+        ++cnt[static_cast<std::size_t>(rnOf[k])][static_cast<std::size_t>(roOf[k])];
     }
+    std::vector<std::vector<label>> start(nr, std::vector<label>(nr, 0));
+    label offset = 0;
+    for (std::size_t rn = 0; rn < nr; ++rn) {
+        label total = 0;
+        for (std::size_t ro = 0; ro < nr; ++ro) {
+            start[rn][ro] = offset + total;
+            total += cnt[rn][ro];
+        }
+        // (a moving couple's list has placeholders after its faces)
+        if (total > nbrCounts[rn])
+            throw std::logic_error("nonConformalMappedPartners: processor " + std::to_string(rn) + " holds " +
+                                   std::to_string(nbrCounts[rn]) + " faces, the stitch " + std::to_string(total));
+        offset += nbrCounts[rn];
+    }
+    const int me = myRank();
+    std::vector<std::pair<int, label>> mine;
+    for (std::size_t k = 0; k < faces.size(); ++k) {
+        const auto rn = static_cast<std::size_t>(rnOf[k]), ro = static_cast<std::size_t>(roOf[k]);
+        const label at = start[rn][ro]++;
+        if (roOf[k] == me) mine.emplace_back(rnOf[k], at);
+    }
+    std::stable_sort(mine.begin(), mine.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<label> out;
+    out.reserve(mine.size());
+    for (const auto& m : mine) out.push_back(m.second);
     return out;
 }
 
@@ -157,6 +209,8 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const st
         throw std::runtime_error("non-conformal couples in a decomposed run need the undecomposed mesh " +
                                  globalPolyMeshDir);
     ctx->global = io::readPolyMesh(globalPolyMeshDir);
+    ctx->globalDir = globalPolyMeshDir;
+    ctx->localDir = localPolyMeshDir;
     for (const Patch& p : ctx->global.patches) ctx->mapped = ctx->mapped || p.type == "nonConformalMappedWall";
     ctx->cellAddr = io::readSetLabels(localPolyMeshDir + "/cellProcAddressing");
     ctx->pointAddr = io::readSetLabels(localPolyMeshDir + "/pointProcAddressing");
@@ -255,6 +309,7 @@ void stitchDecomposed(DecomposedNcc& ctx, const PolyMesh& mesh, MeshGeometry& g)
     // neighbour region's processors: nonConformalMappedPartners).
     R->pairOrigSize.assign(np, -1);
     R->nbrPolyFaces.assign(np, {});
+    R->procOffsets.assign(np, {});
     for (std::size_t P = 0; P < G.patches.size(); ++P) {
         const Patch& gp = G.patches[P];
         if (gp.type != "nonConformalMappedWall") continue;
@@ -263,9 +318,21 @@ void stitchDecomposed(DecomposedNcc& ctx, const PolyMesh& mesh, MeshGeometry& g)
             throw std::runtime_error("nonConformalMappedWall patch " + gp.name +
                                      ": not on this processor's mesh (decompose with OpenFOAM 13's decomposePar)");
         const auto& faces = S.polyFaces[P];
-        for (std::size_t k = 0; k < faces.size(); ++k) {
+        // (OpenFOAM 13's order: in blocks by the processor of the other
+        // side's cell, stable)
+        const std::vector<int> rnOf = mappedNeighbourRanks(ctx, S, P);
+        std::vector<std::size_t> order;
+        for (std::size_t k = 0; k < faces.size(); ++k)
+            if (rankOf(faces[k]) == me) order.push_back(k);
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return rnOf[a] < rnOf[b]; });
+        {
+            std::vector<int>& off = R->procOffsets[static_cast<std::size_t>(lp)];
+            off.assign(static_cast<std::size_t>(nRanks()), 0);
+            for (const std::size_t k : order)
+                for (int r = rnOf[k] + 1; r < nRanks(); ++r) ++off[static_cast<std::size_t>(r)];
+        }
+        for (const std::size_t k : order) {
             const label f = faces[k];
-            if (rankOf(f) != me) continue;
             const label lf = ctx.localFace[static_cast<std::size_t>(f)];
             if (lf < 0) throw std::logic_error("stitchDecomposed: original face not on its owner's processor");
             R->polyFaces[static_cast<std::size_t>(lp)].push_back(static_cast<int>(lf));

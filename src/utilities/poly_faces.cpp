@@ -14,7 +14,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/mesh/fv_mesh.hpp"
-#include "vela/parallel/comm.hpp"
+#include "../mesh/ncc/stitcher.hpp"
 
 namespace vela::utilities {
 
@@ -49,6 +49,32 @@ std::string polyFacesText(const std::vector<PolyFacesPatch>& patches, const std:
         for (label x : v) out += std::to_string(x) + "\n";
         return out + ")\n;";
     };
+    // A List<label> entry (List::writeEntry): N{v} when every value is the
+    // same, else N(...), the values in a column past ten.
+    auto list = [&](const std::vector<label>& v) {
+        auto raw = [](label x) {
+            const std::int32_t y = static_cast<std::int32_t>(x);
+            return std::string(reinterpret_cast<const char*>(&y), sizeof y);
+        };
+        bool uniform = v.size() > 1;
+        for (label x : v) uniform = uniform && x == v[0];
+        std::string out = "List<label> ";
+        if (uniform)
+            return out + std::to_string(v.size()) + "{" + (opts.binary ? raw(v[0]) : std::to_string(v[0])) + "}";
+        if (opts.binary) {
+            out += std::to_string(v.size()) + "(";
+            for (label x : v) out += raw(x);
+            return out + ")";
+        }
+        if (v.size() <= 10) {
+            out += std::to_string(v.size()) + "(";
+            for (std::size_t i = 0; i < v.size(); ++i) out += (i ? " " : "") + std::to_string(v[i]);
+            return out + ")";
+        }
+        out += "\n" + std::to_string(v.size()) + "\n(\n";
+        for (label x : v) out += std::to_string(x) + "\n";
+        return out + ")\n";
+    };
     const std::vector<label> none;
     for (const PolyFacesPatch& p : patches) {
         text += "    " + p.name + "\n    {\n";
@@ -63,8 +89,9 @@ std::string polyFacesText(const std::vector<PolyFacesPatch>& patches, const std:
         text += p.type == "nonConformalMappedWall"
                     ? std::string("        type            nonConformalMappedPolyFaces;\n")
                     : "        type            nonConformalPolyFaces;\n        patchType       " + p.type + ";\n";
-        text += "        size            " + std::to_string(v.size()) + ";\n        value           " + labels(v) +
-                "\n    }\n";
+        text += "        size            " + std::to_string(v.size()) + ";\n";
+        if (p.procOffsets && !p.procOffsets->empty()) text += "        procOffsets     " + list(*p.procOffsets) + ";\n";
+        text += "        value           " + labels(v) + "\n    }\n";
     }
     return text + "}\n" + io::fileFooter();
 }
@@ -77,6 +104,8 @@ std::string stitchedPolyFacesText(const FvMesh& mesh, const std::string& locatio
     const Couplings& cp = mesh.couplings();
     const std::vector<label>& polyFace = mesh.polyFaces();
     std::vector<std::vector<label>> faces(patches.size());
+    std::vector<std::vector<label>> offsets(patches.size());
+    const ncc::StitchResult* st = mesh.stitchResult();
     std::vector<PolyFacesPatch> out;
     for (std::size_t pi = 0; pi < patches.size(); ++pi) {
         const Patch& p = patches[pi];
@@ -91,6 +120,10 @@ std::string stitchedPolyFacesText(const FvMesh& mesh, const std::string& locatio
                 v.push_back(ghosts ? cp.ghostFace[static_cast<std::size_t>(cp.patchGhostStart[pi] + k)]
                                    : polyFace[static_cast<std::size_t>(p.start + k)]);
             e.faces = &v;
+            if (st && st->procOffsets.size() > pi && !st->procOffsets[pi].empty()) {
+                offsets[pi].assign(st->procOffsets[pi].begin(), st->procOffsets[pi].end());
+                e.procOffsets = &offsets[pi];
+            }
         }
         out.push_back(e);
     }
@@ -99,7 +132,6 @@ std::string stitchedPolyFacesText(const FvMesh& mesh, const std::string& locatio
 
 void writeStitchedPolyFaces(const FvMesh& mesh, const std::string& dataDir, const std::string& rel,
                             const io::WriteOptions& opts) {
-    if (parallel::nRanks() > 1) return;
     const std::string text = stitchedPolyFacesText(mesh, rel + "/fvMesh", opts);
     if (text.empty()) return;
     io::writeFileContents(dataDir + "/" + rel + "/fvMesh/polyFaces", text, opts.compress);
