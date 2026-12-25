@@ -325,6 +325,14 @@ bool& steadyCorrectorsFlag() {
 void setFoundationSteadyCorrectors(bool on) { steadyCorrectorsFlag() = on; }
 bool foundationSteadyCorrectors() { return steadyCorrectorsFlag() && foundationCompressibleForms(); }
 namespace {
+bool& isothermalFlag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+void setFoundationIsothermal(bool on) { isothermalFlag() = on; }
+bool foundationIsothermal() { return isothermalFlag() && foundationDialect(); }
+namespace {
 int& esiVersionFlag() {
     static int v = 0;
     return v;
@@ -403,6 +411,42 @@ int esiBannerVersion(const std::string& caseDir) {
     for (; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 6; ++i, ++digits)
         n = 10 * n + (text[i] - '0');
     return digits == 4 ? n : 0;
+}
+std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix) {
+    const std::string old = constantDir + "/combustionProperties" + suffix;
+    if (fileExists(old)) return old;
+    const std::string renamed = constantDir + "/reactionProperties" + suffix;
+    if (foundationFlag() && fileExists(renamed)) return renamed;
+    return std::string();
+}
+
+std::string combustionModelName(const Dictionary& d, const std::string& fallback) {
+    if (d.found("combustionModel")) return d.get<std::string>("combustionModel");
+    if (foundationFlag() && d.found("reactionModel")) return d.get<std::string>("reactionModel");
+    return fallback;
+}
+
+int foundationBannerVersion(const std::string& caseDir) {
+    std::string text;
+    try {
+        text = readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return 0;
+    }
+    // Only the banner comment before FoamFile, and only the Foundation's.
+    const std::size_t end = text.find("FoamFile");
+    const std::size_t site = text.find("openfoam.org");
+    const std::size_t v = text.find("Version:");
+    if (site == std::string::npos || v == std::string::npos ||
+        (end != std::string::npos && (v > end || site > end)))
+        return 0;
+    std::size_t i = v + 8;
+    while (i < text.size() && text[i] == ' ') ++i;
+    int n = 0, digits = 0;
+    for (; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 3; ++i, ++digits)
+        n = 10 * n + (text[i] - '0');
+    // "dev" and other non-numbers: 0.
+    return digits >= 1 && digits <= 2 ? n : 0;
 }
 namespace {
 bool& v2412Flag() {

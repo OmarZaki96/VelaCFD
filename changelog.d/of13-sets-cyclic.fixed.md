@@ -1,0 +1,1 @@
+- OpenFOAM 13 `sets` with cellPoint interpolation next to translational cyclic patches: matched points take the weights and values of both sides, as OpenFOAM 13's volPointInterpolation does, instead of being refused. The incompressibleFluid planarPoiseuille tutorial now runs and matches OpenFOAM 13.

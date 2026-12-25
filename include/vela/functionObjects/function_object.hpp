@@ -519,7 +519,9 @@ class FunctionObjectList {
 public:
     // Reads controlDict `functions` (a dictionary, or absent). Unknown types
     // and disabled entries are reported and skipped, as OpenFOAM does.
-    FunctionObjectList(Host& host, const io::Dictionary& controlDict);
+    // start: OpenFOAM 13 functionObjectList::start (execute and write the
+    // executeAtStart ones once); foamPostProcess does not call it.
+    FunctionObjectList(Host& host, const io::Dictionary& controlDict, bool start = true);
     ~FunctionObjectList();
 
     bool empty() const { return items_.empty(); }

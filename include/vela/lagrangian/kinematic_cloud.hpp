@@ -269,6 +269,7 @@ struct ParcelArrays {
     // Appends the parcels k of o with keepHost[k] != 0, in order, on the
     // device (as download, HostParcels::append and upload; keep = 1).
     void appendKept(const ParcelArrays& o, const std::vector<label>& keepHost);
+    void keepOnly(const std::vector<label>& keepHost);  // drops the others, in order
 };
 
 // A Function1 of time as the injection models read it: constant, or a
