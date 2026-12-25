@@ -3129,3 +3129,10 @@ title = "OpenFOAM 14 propellerDisk fvModel (thrust and torque from a Kt/Kq table
 shard = "heat-b"
 script = "tests/multiphase/of14_propeller_disk_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of14PotentialFoam"
+title = "OpenFOAM 14 potentialFoam (phi always written), coded function object with mesh().boundary().findIndex, and foamPostProcess -func streamFunction against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_potential_foam_validation.sh"
+estimate = 1
