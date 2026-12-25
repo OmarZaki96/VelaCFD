@@ -88,8 +88,9 @@ private:
 // substitutions over the faces, as OpenFOAM's DICPreconditioner and
 // DILUPreconditioner do. One block runs SequentialDILUPreconditioner in
 // face order (fvSolution's sequentialDIC); several blocks
-// (VELA_NATURAL_DIC_BLOCKS) sweep index ranges in parallel. Opt-in for CPU builds (VELA_NATURAL_DIC=1, see
-// docs/numerics.md): it converges like OpenFOAM's (on structured meshes
+// (VELA_NATURAL_DIC_BLOCKS) sweep index ranges in parallel. The CPU default
+// (VELA_NATURAL_DIC=0 turns it off, see docs/numerics.md): it converges like
+// OpenFOAM's (on structured meshes
 // the multicolour order is red-black, which takes up to ~4x the PCG
 // iterations), but every sweep is serial.
 class NaturalDILUPreconditioner final : public Preconditioner {
@@ -123,9 +124,15 @@ private:
     SequentialDILUPreconditioner serial_{true};
 };
 
-// VELA_NATURAL_DIC set (and not 0): DIC/DILU use NaturalDILUPreconditioner
-// where it is usable.
-bool naturalDICRequested();
+// CPU builds: DIC/DILU and Gauss-Seidel smoothing of a matrix of nCells
+// cells use OpenFOAM's natural (sequential) order below naturalDICCells()
+// cells (25000; VELA_NATURAL_DIC_CELLS), the threaded multicolour order
+// above; VELA_NATURAL_DIC=1 or 0 forces one order for every size. Always
+// false on GPU builds.
+bool naturalDICRequested(label nCells);
+label naturalDICCells();
+// VELA_NATURAL_DIC=1 (natural order for every matrix size).
+bool naturalDICForced();
 // VELA_NATURAL_DIC_BLOCKS: unset or 0 = one serial sweep; "threads" = one
 // block per OpenMP thread; "nN" = N blocks; a number = blocks of that many
 // cells.

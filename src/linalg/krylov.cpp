@@ -157,7 +157,7 @@ void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool fo
 }
 
 // Gauss-Seidel sweep in natural cell order (OpenFOAM's order), one cell
-// after another on the host: VELA_NATURAL_DIC=1 on CPU builds. Converges
+// after another on the host: the CPU default (VELA_NATURAL_DIC=0 turns it off). Converges
 // like OpenFOAM's GaussSeidel/symGaussSeidel; the default colour order
 // needs about twice the sweeps on structured meshes.
 void naturalSweepComponents(const LduMatrix& A, const Components& C, bool forward) {
@@ -1101,6 +1101,12 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
             precon_->precondition(y, cspan(p));
             A.Amul(Ay, cspan(y));
             const scalar rA0AyA = gdot(cspan(r0), cspan(Ay));
+            // Breakdown (the residual has underflowed, e.g. a round-off
+            // right-hand side in single precision): stop instead of NaN.
+            if (std::abs(rA0AyA) < detail::vSmall) {
+                perf.singular = true;
+                break;
+            }
             alpha = rA0rA / rA0AyA;
 
             // s = r - alpha*Ay, with fused residual of s
@@ -1462,7 +1468,7 @@ void SmoothSolver::gsSolve(LduMatrix* mutableA, const LduMatrix& A, const std::v
     bool fallback = controls_.sequentialFallback && controls_.maxIter > 0;
     if (const char* e = std::getenv("VELA_DIC_SEQUENTIAL_FALLBACK"); e && std::string(e) == "0") fallback = false;
 #if !defined(VELA_ENABLE_CUDA)
-    if (naturalDICRequested()) fallback = false;  // already natural order
+    if (naturalDICRequested(A.nCells())) fallback = false;  // already natural order
 #endif
     // Components with their own diagonal need a matrix whose diagonal can be
     // set (solveComponents); otherwise only the matrix's own diagonal.
@@ -1576,7 +1582,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
 #if defined(VELA_ENABLE_CUDA)
     const bool natural = forceNatural;
 #else
-    const bool natural = forceNatural || naturalDICRequested();
+    const bool natural = forceNatural || naturalDICRequested(n);
 #endif
     const bool permute = !natural && detail::colourOrderedSmoother(n) && ev && A.addressing().nHalo() == 0;
     PermBuffers B;
