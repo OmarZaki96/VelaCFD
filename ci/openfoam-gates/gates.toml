@@ -1355,7 +1355,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationIsothermalFilm"
-title = "OpenFOAM 13 isothermalFilm solver (film panel and incline, gravitational contact angle) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 isothermalFilm solver (film panel and incline, gravitational contact angle; serial and decomposed) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_isothermal_film_validation.sh"
 estimate = 1
@@ -1509,9 +1509,23 @@ estimate = 1
 
 [[gate]]
 name = "foundationFilmClouds"
-title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun, serial and decomposed, against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_film_clouds_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "foundationVoFFilm"
+title = "OpenFOAM 13 VoFFilmTransfer and filmVoFTransfer between a compressibleVoF region and a film in foamMultiRun against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_vof_film_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "foundationVoFClouds"
+title = "OpenFOAM 13 VoFClouds (a thermoCloud in a compressibleVoF region) with filmCloudTransfer and filmVoFTransfer in foamMultiRun against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_vof_clouds_validation.sh"
 estimate = 2
 
 [[gate]]

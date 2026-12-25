@@ -1786,7 +1786,9 @@ FlowRateOutletVelocityPatchField::FlowRateOutletVelocityPatchField(const FvConte
         throw std::runtime_error("patch " + pn + ": flowRateOutletVelocity needs volumetricFlowRate or massFlowRate");
     }
     d.found("rhoOutlet");  // only used with massFlowRate
-    fileValue_ = !spec.value.empty();
+    // The file's value entry, also an empty list (a processor without faces of
+    // the patch): every processor must agree, the update takes part in sums.
+    fileValue_ = d.found("value");
     area_ = patchArea(ctx, patchi);
 }
 

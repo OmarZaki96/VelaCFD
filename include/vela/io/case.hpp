@@ -137,6 +137,12 @@ struct FoundationOptions {
     // OpenFOAM Foundation compressibleVoF applies them.
     std::vector<std::pair<std::string, std::string>> vofCavitation;
     std::vector<std::string> vofCavitationTypes;  // the type of each vofCavitation entry
+    // fvModels `VoFFilmTransfer` of a foamMultiRun compressibleVoF region:
+    // entry name, file (the region solver applies it with its film).
+    std::vector<std::pair<std::string, std::string>> vofFilmTransfer;
+    // fvModels `VoFClouds` of a foamMultiRun compressibleVoF region: entry
+    // name, file.
+    std::vector<std::pair<std::string, std::string>> vofClouds;
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;
