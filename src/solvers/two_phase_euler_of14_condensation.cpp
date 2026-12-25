@@ -23,6 +23,7 @@
 #include "euler_jayatilleke.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/ras.hpp"
@@ -294,6 +295,191 @@ void TwoPhaseEulerSolver::of14WallCondensationWrite(const Of13PhaseChange& pc, s
         if (ctx_->nBoundaryFaces() > 0) parallel_for(ctx_->nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = 0; });
         data.push_back(toFieldData(f, io::DimensionSet{{1, -3, -1, 0, 0, 0, 0}}, "calculated"));
     }
+}
+
+// --------------------------------------------- phaseSurfaceCondensation
+// Condensation of one specie of the first phase (vapour) on the surface of
+// a stationary solid phase, per cell, at the surface temperature
+// Ts = (Hs Ts + Hv Tv + q)/max(Hs + Hv, rootVSmall):
+//   mDot = max((1 - f) mDot - f alpha_v/(1 - alpha_s) W_i/W K D
+//              ln(max(1 - x, 1e-3)/max(1 - x_sat(Ts), 1e-3)), 0),
+//   q = mDot L(Ts),
+// K the vapour side's diffusive mass transfer coefficient of the
+// (vapour, solid) interface, D = rho Dm of the specie, f the field
+// relaxation factor of <name>:mDot. The vapour's energy gains q and the
+// solid's loses it; the phase change itself takes all the latent heat from
+// the vapour (Lfraction 0).
+void TwoPhaseEulerSolver::of14ReadSurfaceCondensation(Of13PhaseChange& pc, const io::Dictionary& d,
+                                                      const std::string& src) {
+    if (io::foundationVersion() < 14) io::refuse("fvModel", src + ": phaseSurfaceCondensation is an OpenFOAM 14 model");
+    const auto phaseOf = [&](const std::string& n) {
+        for (int i = 0; i < nPhases(); ++i)
+            if (phases_[static_cast<std::size_t>(i)].name == n) return i;
+        throw std::runtime_error(src + ": unknown phase " + n);
+    };
+    Phase& V = phases_[static_cast<std::size_t>(pc.p1)];
+    Phase& L = phases_[static_cast<std::size_t>(pc.p2)];
+    if (!V.multiComponent) throw std::runtime_error(src + ": phase " + V.name + " must be multi-component");
+    if (L.multiComponent)
+        io::refuse("fvModel", src + ": phaseSurfaceCondensation into a multi-component liquid is not implemented");
+    auto wb = std::make_unique<Of13WallBoiling>();
+    wb->solid = phaseOf(d.get<std::string>("phase"));
+    if (wb->solid == pc.p1 || wb->solid == pc.p2)
+        throw std::runtime_error(src + ": phase " + d.get<std::string>("phase") +
+                                 " is one of the phase change's phases");
+    const std::string specie = d.get<std::string>("specie");
+    pc.species = {specie};
+    wb->specie = of13PhaseChangeSpecie(pc, 0, specie);
+    if (d.getOrDefault<bool>("specieSemiImplicit", false))
+        io::refuse("fvModel", src + ": specieSemiImplicit yes is not implemented");
+    const io::Dictionary& ps = d.subDict("saturationPressure");
+    const std::string satType = ps.get<std::string>("type");
+    if (satType != "ArdenBuck")
+        io::refuse("fvModel", src + ": saturationPressure " + satType + " is not implemented (ArdenBuck)");
+    if (V.fickDm.empty())
+        io::refuse("fvModel", src + ": phase " + V.name + " needs FickianEddyDiffusivity (mass diffusivity D)");
+    // The (vapour, solid) interface: its heat transfer (Hs) and diffusive
+    // mass transfer.
+    for (std::size_t q = 0; q < mpairs_.size(); ++q) {
+        const MPair& pr = mpairs_[q];
+        if ((pr.a == pc.p1 && pr.b == wb->solid) || (pr.a == wb->solid && pr.b == pc.p1))
+            wb->lsPair = static_cast<int>(q);
+    }
+    if (wb->lsPair < 0 || !mpairs_[static_cast<std::size_t>(wb->lsPair)].htSided)
+        throw std::runtime_error(src +
+                                 ": no two-resistance heat transfer models found that provide a heat transfer "
+                                 "coefficient between phases " +
+                                 V.name + " and " + phases_[static_cast<std::size_t>(wb->solid)].name);
+    pc.dmPair = wb->lsPair;
+    const MPair& pr = mpairs_[static_cast<std::size_t>(pc.dmPair)];
+    const io::Dictionary& dm = d.subDict("diffusiveMassTransfer");
+    bool any = false;
+    for (const io::Entry* e : dm.entries()) {
+        if (!e->isDict()) continue;
+        const std::string& key = e->keyword();
+        const std::size_t at = key.find("_dispersedIn_"), in = key.rfind("_inThe_");
+        if (at == std::string::npos || in == std::string::npos || in < at)
+            io::refuse("diffusiveMassTransferModel", src + ": diffusiveMassTransfer: " + key +
+                                                         " is not implemented (<a>_dispersedIn_<b>_inThe_<c> entries)");
+        const int disp = phaseOf(key.substr(0, at));
+        const int cont = phaseOf(key.substr(at + 13, in - at - 13));
+        const int inThe = phaseOf(key.substr(in + 7));
+        if (!((disp == pr.a && cont == pr.b) || (disp == pr.b && cont == pr.a)))
+            throw std::runtime_error(src + ": " + key + " is not an interface of phases " + V.name + " and " +
+                                     phases_[static_cast<std::size_t>(wb->solid)].name);
+        if (inThe != pc.p1)
+            io::refuse("diffusiveMassTransferModel",
+                       src + ": diffusiveMassTransfer: " + key + ": only the " + V.name + " side is implemented");
+        e->markUsed();
+        const io::Dictionary& m = e->dict();
+        const std::string type = m.get<std::string>("type");
+        const int k = disp == pr.a ? 0 : 1;
+        Of13PhaseChange::Side& sd = pc.side[0];
+        if (type == "spherical") {
+            sd.dmt[k] = 1;
+        } else if (type == "Frossling") {
+            sd.dmt[k] = 2;
+            sd.dmtLe[k] = static_cast<scalar>(m.get<double>("Le"));
+        } else {
+            io::refuse("diffusiveMassTransferModel", src + ": diffusiveMassTransfer: model " + type + " for " + key +
+                                                         " is not implemented (spherical, Frossling)");
+        }
+        any = true;
+    }
+    if (!any) throw std::runtime_error(src + ": no diffusive mass transfer model for the " + V.name + " side");
+    {
+        const io::Dictionary raw = io::readDictionary(case_.constantDir() + "/phaseProperties", case_.parseOptions());
+        const io::Dictionary* bd = raw.findDict("blending");
+        if (!bd) throw std::runtime_error(src + ": phaseProperties: blending not found");
+        const io::Dictionary* b = nullptr;
+        if (const io::Entry* be = dm.findEntry("blending")) {
+            b = be->isDict() ? &be->dict() : bd->findDict(dm.get<std::string>("blending"));
+            if (!b) throw std::runtime_error(src + ": blending " + dm.get<std::string>("blending") + " not found");
+        } else {
+            b = bd->findDict("default");
+            if (!b) throw std::runtime_error(src + ": phaseProperties: no default blending");
+        }
+        const std::string type = b->get<std::string>("type");
+        MBlending bl;
+        if (type == "none") {
+            bl.none = true;
+            bl.continuous = phaseOf(b->get<std::string>("continuousPhase"));
+        } else if (type == "linear") {
+            // A "none" limit: the phase is never continuous (f = 0 with
+            // both limits 1).
+            const auto value = [&](const std::string& k) {
+                const io::Entry* e = b->findEntry(k);
+                if (!e || !e->isStream()) throw std::runtime_error(b->sourceName() + ": " + k + " not found");
+                for (const auto& t : e->stream())
+                    if (t.isWord("none")) return scalar(1);
+                return static_cast<scalar>(b->get<double>(k));
+            };
+            for (const Phase& ph : phases_) {
+                bl.full.push_back(value("minFullyContinuousAlpha." + ph.name));
+                bl.part.push_back(value("minPartlyContinuousAlpha." + ph.name));
+            }
+        } else {
+            io::refuse("blendingMethod", src + ": blending type " + type + " is not implemented (linear, none)");
+        }
+        pc.blending = bl;
+    }
+    const double rf = fv::relaxFactor(case_.fvSolution(), "fields", pc.name + ":mDot", false);
+    if (rf <= 0)
+        throw std::runtime_error(case_.fvSolution().sourceName() + ": cannot find the field relaxation factor for '" +
+                                 pc.name + ":mDot' (relaxationFactors/fields)");
+    pc.relax = static_cast<scalar>(rf);
+    zeroedArrayS(wb->cQe, ctx_->nCells());  // q, not read
+    pc.wb = std::move(wb);
+}
+
+void TwoPhaseEulerSolver::of14CorrectSurfaceCondensation(Of13PhaseChange& pc) {
+    log_ << "phaseSurfaceCondensation: " << pc.name << "\n";
+    Of13WallBoiling& wb = *pc.wb;
+    const label nc = ctx_->nCells();
+    Phase& V = phases_[static_cast<std::size_t>(pc.p1)];
+    const Phase& L = phases_[static_cast<std::size_t>(pc.p2)];
+    const Phase& S = phases_[static_cast<std::size_t>(wb.solid)];
+    const MPair& vs = mpairs_[static_cast<std::size_t>(wb.lsPair)];
+    Array<scalar> HV, HS, K;
+    of13SideHeatTransfer(vs, pc.p1, scalar(-1), HV);
+    of13SideHeatTransfer(vs, wb.solid, scalar(-1), HS);
+    of13MassDiffusionK(pc, 0, K);
+    if (!V.fickDmValid) of14FickianDm(pc.p1);
+    const thermo::FluidThermo& tV = *V.thermo;
+    const thermo::FluidThermo::MixtureView mvV = tV.mixtureView();
+    const thermo::FluidThermo::MixtureView mvL = L.thermo->mixtureView();
+    const label sp = wb.specie;
+    const thermo::ThermoProperties spV = tV.settings().speciesProps[static_cast<std::size_t>(sp)];
+    const scalar Wi = spV.W;
+    const scalar* p = tV.p().internal().data();
+    const scalar* TV = tV.T().internal().data();
+    const scalar* TS = S.thermo->T().internal().data();
+    const scalar* aV = V.alpha->internal().data();
+    const scalar* aS = S.alpha->internal().data();
+    const scalar* rV = tV.rhoField()->internal().data();
+    const scalar* dmV = V.fickDm[static_cast<std::size_t>(sp)]->internal().data();
+    const scalar* Y = tV.Y(sp).internal().data();
+    const scalar* hv = HV.data();
+    const scalar* hs = HS.data();
+    const scalar* kk = K.data();
+    scalar* md = pc.mDot.data();
+    scalar* q = wb.cQe.data();
+    const scalar f = pc.relax;
+    const scalar rootVSmall = std::sqrt(std::numeric_limits<scalar>::min());
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar Tsurf = (hs[c] * TS[c] + hv[c] * TV[c] + q[c]) / maxS(hs[c] + hv[c], rootVSmall);
+            const scalar xw = ardenBuckPSat(Tsurf) / p[c];
+            const scalar Lh = mvL.cell(c).Ha(p[c], Tsurf) - spV.Ha(p[c], Tsurf);
+            const scalar freeSurf = aV[c] / (1 - aS[c]);
+            const scalar W = mvV.cell(c).W;
+            const scalar xc = Y[c] / Wi * W;
+            const scalar D = rV[c] * dmV[c];
+            const scalar r1 = maxS(1 - xc, scalar(0.001)), r2 = maxS(1 - xw, scalar(0.001));
+            const scalar m = (1 - f) * md[c] - f * freeSurf * Wi / W * kk[c] * D * std::log(r1 / r2);
+            md[c] = maxS(m, scalar(0));
+            q[c] = md[c] * Lh;
+        });
 }
 
 }  // namespace vela::solvers

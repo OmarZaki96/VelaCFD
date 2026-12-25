@@ -2,21 +2,25 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate of OpenFOAM 14's multiphaseEuler wallCondensation fvModel
-# with FickianEddyDiffusivity (Fuller binary diffusion) in the gas phase: the
-# condensation rate of H2O on the walls whose alphat is
+# Validation gate of OpenFOAM 14's multiphaseEuler condensation fvModels with
+# FickianEddyDiffusivity (Fuller binary diffusion) in the gas phase:
+# wallCondensation (the condensation rate of H2O on the walls whose alphat is
 # alphatPhaseChangeWallFunction, the alphat it gives both phases, the latent
-# heat (all of it to the vapour) and the mass and specie sources, next to a
-# massDiffusionLimitedPhaseChange model.
+# heat, all of it to the vapour, and the mass and specie sources) and
+# phaseSurfaceCondensation (condensation on a stationary solid phase at the
+# surface temperature, with its diffusive mass transfer and the heat it moves
+# from the solid to the vapour), next to massDiffusionLimitedPhaseChange, and
+# OpenFOAM 14's meanInletOutlet species outlets.
 #
-# The case is OpenFOAM 14's multiphaseEuler/wallCondensation tutorial
-# (stored in tests/multiphase/data/of14WallCondensation/case.tgz with its
-# mesh), 2 steps of 1e-4 s, every linear solver converged (tolerance 1e-15,
-# relTol 0) and upwind convection, without its function objects. The fields
-# at 2e-4 s are compared with what OpenFOAM 14 computed for the same case,
-# stored gzipped next to it. Checks: the fields and wallCondensation:mDot
-# (with its patch entries condensing, alphatLiquid and alphatVapour) match;
-# the same case without the wallCondensation model must FAIL.
+# The cases are OpenFOAM 14's multiphaseEuler/wallCondensation and
+# multiphaseEuler/condenser tutorials (stored in
+# tests/multiphase/data/of14WallCondensation/<case>/case.tgz with their
+# meshes), 2 steps of 1e-4 s, every linear solver converged (tolerance 1e-15,
+# relTol 0) and upwind convection, without their function objects. The fields
+# at 2e-4 s are compared with what OpenFOAM 14 computed for the same cases,
+# stored gzipped next to them. Checks: the fields and the models' mDot (and
+# the condensing walls' condensing, alphatLiquid and alphatVapour) match; each
+# case without its condensation model must FAIL.
 #
 # Usage: tests/multiphase/of14_euler_wall_condensation_validation.sh <build-dir> [work-dir]
 
@@ -33,72 +37,103 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=1e-7
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export VELA_SOLVER_SELECTION=exact VELA_NATURAL_DIC=1 OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
-CMP="T.gas T.liquid U.gas U.liquid alpha.gas H2O.gas p alphat.gas alphat.liquid nut.gas k.gas wallCondensation:mDot"
+declare -A CMP=(
+    [wallCondensation]="T.gas T.liquid U.gas U.liquid alpha.gas H2O.gas p alphat.gas alphat.liquid nut.gas k.gas wallCondensation:mDot"
+    [condenser]="T.gas T.solid U.gas alpha.gas H2O.gas p alphat.gas wallCondensation:mDot solidCondensation:mDot")
+declare -A MODEL=([wallCondensation]=wallCondensation [condenser]=solidCondensation)
 END=0.0002
 
-ref="$WORK/ref"
-rm -rf "${ref:?}"
-mkdir -p "$ref"
-for f in $CMP; do gunzip -c "$REF/$f.gz" > "$ref/$f"; done
+makeCase() {  # <case> <dir>
+    rm -rf "${2:?}"
+    mkdir -p "$2"
+    tar -xzf "$REF/$1/case.tgz" -C "$2"
+}
 
-makeCase() {  # <dir>
-    rm -rf "${1:?}"
-    mkdir -p "$1"
-    tar -xzf "$REF/case.tgz" -C "$1"
+# wallEntries <vela file> <reference file>: the condensing walls' entries.
+wallEntries() {
+    python3 - "$1" "$2" <<'PY'
+import re, sys
+def walls(p):
+    s = open(p).read()
+    out = {}
+    for m in re.finditer(r"\n    (\w+)\n    \{([^}]*)\}", s):
+        b = m.group(2)
+        if "wallCondensationPhaseChangeRate" not in b:
+            continue
+        e = {}
+        for key in ("condensing", "alphatLiquid", "alphatVapour"):
+            k = re.search(key + r"\s+(uniform\s+(\S+);|nonuniform\s+List<scalar>\s*(\d+)\s*\(([^)]*)\))", b)
+            if not k:
+                sys.exit("no " + key + " on " + m.group(1) + " in " + p)
+            e[key] = [float(k.group(2))] if k.group(2) is not None else [float(x) for x in k.group(4).split()]
+        out[m.group(1)] = e
+    return out
+a, b = walls(sys.argv[1]), walls(sys.argv[2])
+if not b or sorted(a) != sorted(b):
+    sys.exit("  condensing walls %s, OpenFOAM %s  FAILED" % (sorted(a), sorted(b)))
+ok = True
+for w in sorted(b):
+    for key in ("condensing", "alphatLiquid", "alphatVapour"):
+        x, y = a[w][key], b[w][key]
+        if len(x) == 1 and len(y) > 1:
+            x = x * len(y)
+        if len(y) == 1 and len(x) > 1:
+            y = y * len(x)
+        if len(x) != len(y):
+            print("  %s %s: %d values, OpenFOAM %d  FAILED" % (w, key, len(x), len(y)))
+            ok = False
+            continue
+        d = max(abs(u - v) for u, v in zip(x, y)) / max(max(abs(v) for v in y), 1e-300)
+        good = d <= 1e-7
+        ok = ok and good
+        print("  %s %-12s rel %.3g %s" % (w, key, d, "ok" if good else "FAILED"))
+sys.exit(0 if ok else 1)
+PY
+}
+
+# dropModel <fvModels file> <model name>
+dropModel() {
+    python3 - "$1" "$2" <<'PY'
+import re, sys
+p, name = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s2 = re.sub(r"\n" + name + r"\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}", "\n", s, count=1)
+if s2 == s:
+    sys.exit("control: no " + name + " entry in " + p)
+open(p, "w").write(s2)
+PY
 }
 
 fail=0
-c="$WORK/wallCondensation"
-makeCase "$c"
-(cd "$c" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed in $c"; tail -20 "$c/log.vela"; exit 1; }
-grep -q "^wallCondensation: wallCondensation" "$c/log.vela" || { echo "  log does not name wallCondensation  FAILED"; fail=1; }
-echo "== wallCondensation: fields at $END against OpenFOAM 14"
-python3 "$FIELDS" "$c/$END" "$ref" $TOL $CMP || fail=1
-# The wall patch's entries of the rate field.
-for k in condensing alphatLiquid alphatVapour; do
-    python3 - "$c/$END/wallCondensation:mDot" "$ref/wallCondensation:mDot" "$k" <<'PY' || fail=1
-import re, sys
-def entry(p, key):
-    s = open(p).read()
-    b = s[s.index("wall_cooled"):]
-    b = b[:b.index("}")]
-    m = re.search(key + r"\s+(uniform\s+(\S+);|nonuniform\s+List<scalar>\s*(\d+)\s*\(([^)]*)\))", b)
-    if not m:
-        sys.exit("no " + key + " in " + p)
-    if m.group(2) is not None:
-        return [float(m.group(2))]
-    return [float(x) for x in m.group(4).split()]
-a, b, key = entry(sys.argv[1], sys.argv[3]), entry(sys.argv[2], sys.argv[3]), sys.argv[3]
-if len(a) != len(b):
-    sys.exit("  wall_cooled %s: %d values, OpenFOAM %d  FAILED" % (key, len(a), len(b)))
-scale = max(max(abs(x) for x in b), 1e-300)
-d = max(abs(x - y) for x, y in zip(a, b)) / scale
-ok = d <= 1e-7
-print("  wall_cooled %-12s rel %.3g %s" % (key, d, "ok" if ok else "FAILED"))
-sys.exit(0 if ok else 1)
-PY
+for n in wallCondensation condenser; do
+    ref="$WORK/$n.ref"
+    rm -rf "${ref:?}"
+    mkdir -p "$ref"
+    for f in ${CMP[$n]}; do gunzip -c "$REF/$n/$f.gz" > "$ref/$f"; done
+    c="$WORK/$n"
+    makeCase "$n" "$c"
+    (cd "$c" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed in $c"; tail -20 "$c/log.vela"; exit 1; }
+    grep -q "^wallCondensation: wallCondensation" "$c/log.vela" || { echo "  log does not name wallCondensation  FAILED"; fail=1; }
+    echo "== $n: fields at $END against OpenFOAM 14"
+    python3 "$FIELDS" "$c/$END" "$ref" $TOL ${CMP[$n]} || fail=1
+    wallEntries "$c/$END/wallCondensation:mDot" "$ref/wallCondensation:mDot" || fail=1
+    # Must-fail control: the same case without its condensation model (the
+    # wall model's walls back to plain Jayatilleke alphat).
+    cc="$WORK/$n.control"
+    makeCase "$n" "$cc"
+    dropModel "$cc/constant/fvModels" "${MODEL[$n]}"
+    if [ "${MODEL[$n]}" = wallCondensation ]; then
+        for f in alphat.gas alphat.liquid; do
+            sed -i 's/alphatPhaseChangeWallFunction;/compressible::alphatJayatillekeWallFunction;/' "$cc/0/$f"
+        done
+    fi
+    (cd "$cc" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the $n control"; tail -20 "$cc/log.vela"; exit 1; }
+    if python3 "$FIELDS" "$cc/$END" "$ref" $TOL T.gas H2O.gas U.gas p > /dev/null; then
+        echo "  $n control without ${MODEL[$n]}: the fields match the reference  FAILED"
+        fail=1
+    else
+        echo "PASS must-fail control ($n without ${MODEL[$n]})"
+    fi
 done
 
-# Must-fail control: the same case without the wallCondensation model.
-cc="$WORK/control"
-makeCase "$cc"
-python3 - "$cc/constant/fvModels" <<'PY'
-import re, sys
-p = sys.argv[1]
-s = open(p).read()
-s2 = re.sub(r"\nwallCondensation\s*\{(?:[^{}]|\{[^{}]*\})*\}", "\n", s, count=1)
-if s2 == s:
-    sys.exit("control: no wallCondensation entry in " + p)
-open(p, "w").write(s2)
-PY
-for f in alphat.gas alphat.liquid; do
-    sed -i 's/alphatPhaseChangeWallFunction;/compressible::alphatJayatillekeWallFunction;/' "$cc/0/$f"
-done
-(cd "$cc" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the control"; tail -20 "$cc/log.vela"; exit 1; }
-if python3 "$FIELDS" "$cc/$END" "$ref" $TOL ${CMP% wallCondensation:mDot} > /dev/null; then
-    echo "  control without wallCondensation: the fields match the reference  FAILED"; fail=1
-else
-    echo "PASS must-fail control (no wallCondensation model)"
-fi
-
-[ $fail -eq 0 ] && echo "OpenFOAM 14 wallCondensation: match OpenFOAM 14" || { echo "OpenFOAM 14 wallCondensation: FAILED"; exit 1; }
+[ $fail -eq 0 ] && echo "OpenFOAM 14 condensation models: match OpenFOAM 14" || { echo "OpenFOAM 14 condensation models: FAILED"; exit 1; }

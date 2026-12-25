@@ -163,6 +163,15 @@ private:
     Array<scalar> sum_, part_;
 };
 
+// OpenFOAM 14 meanInletOutlet (scalars): inletOutlet whose inlet value is
+// the area-weighted mean of the patch's cell values, clipped to [0, 1], at
+// each update; it starts from its "value" (valueFraction 0).
+class MeanInletOutletPatchField : public MixedPatchField<scalar> {
+public:
+    MeanInletOutletPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+};
+
 // OpenFOAM 13's specieTransfer conditions (multicomponentFluid membrane):
 // semiPermeableBaffleMassFraction sets mixed coefficients so that
 // convection and diffusion together carry the specie flux phiYp through

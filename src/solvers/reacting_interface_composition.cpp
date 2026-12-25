@@ -876,7 +876,7 @@ void TwoPhaseEulerSolver::of13MassDiffusionK(const Of13PhaseChange& pc, int side
     // Sh/d^2 with Sh = 2 + 0.552 sqrt(Re) cbrt(Le Pr).
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
-    const MPair& pr = mpairs_[static_cast<std::size_t>(pc.mpair)];
+    const MPair& pr = mpairs_[static_cast<std::size_t>(pc.dmPair >= 0 ? pc.dmPair : pc.mpair)];
     const Of13PhaseChange::Side& sd = pc.side[side];
     fv::volScalarField F1 = calculated(ctx, "f1D2");
     fv::volScalarField F2 = calculated(ctx, "f2D1");
@@ -1137,7 +1137,7 @@ void TwoPhaseEulerSolver::of13PhaseChangeSpecies(int i, label k, fv::fvScalarMat
     const label nc = ctx_->nCells();
     const std::string& name = phases_[static_cast<std::size_t>(i)].thermo->settings().species[k];
     for (const Of13PhaseChange& pc : of13Pc_) {
-        if (pc.kind == 3 || pc.kind == 6) {
+        if (pc.kind == 3 || pc.kind == 6 || pc.kind == 7) {
             // phaseChange::addSup(Yi): s mDot(specie) for the model's species
             // (wallCondensation: its one specie at the stored rate).
             if (pc.p1 != i && pc.p2 != i) continue;
