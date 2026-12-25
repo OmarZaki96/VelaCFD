@@ -471,15 +471,6 @@ void FilmIbm::correct(const AreaField<P3>& Us, double t) {
             for (std::size_t j = 0; j < slots.size(); ++j) uExtend += weights[i][j] * Us.internal[slots[j]];
             ustar_.internal[f] = hw[i] * uForcing + (1 - hw[i]) * uExtend;
         }
-        std::size_t count = 0, smin = std::numeric_limits<std::size_t>::max(), smax = 0, ssum = 0;
-        for (const auto& [f, donors] : stencil)
-            if (!donors.empty()) {
-                ++count;
-                smin = std::min(smin, donors.size());
-                smax = std::max(smax, donors.size());
-                ssum += donors.size();
-            }
-        (void)count;
     }
     if (!hasOld_) {
         ustar_.oldInternal = ustar_.internal;
