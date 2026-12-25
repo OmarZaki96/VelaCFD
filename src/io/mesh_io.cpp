@@ -778,8 +778,11 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         // (v2412 mappedPatch adds its own group, mappedWall "wall" then
         // "mappedPatch", when read.)
         std::vector<std::string> add;
-        // (OpenFOAM 14's processor patches are in no group.)
-        const bool proc14 = foundationVersion() >= 14 && (type == "processor" || type == "processorCyclic");
+        // (OpenFOAM 14's processor patches are in no group when a utility
+        // makes them, as decomposePar does; read back from a boundary file
+        // they get their type's group like any constraint patch.)
+        const bool proc14 = foundationVersion() >= 14 && (type == "processor" || type == "processorCyclic") &&
+                            (info->constructed || !info->dict.found("nFaces"));
         if (ownGroup.count(type) && !proc14) add.push_back(type);
         const bool esi24 = !foundationDialect() && esiVersion() >= 2412;
         const bool readGroups = esi24 && !(info && info->constructed);

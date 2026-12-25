@@ -785,6 +785,10 @@ private:
 //  cylindrical       (OpenFOAM Foundation) a vector field in the local
 //                    (radial, tangential, axial) frame about origin/axis at
 //                    each cell and face centre, or back (toCartesian)
+//  log, pow          (OpenFOAM v2412+) scale log(max(<field>, clip)) + offset
+//                    and scale pow(<field>, n) + offset of a scalar field;
+//                    checkDimensions false keeps the field's dimensions
+//                    (log) or raises them to n (pow)
 class FieldOperation : public FunctionObject {
 public:
     enum class Kind {
@@ -802,7 +806,9 @@ public:
         lambVector,
         MachNo,
         derivedFields,
-        cylindrical
+        cylindrical,
+        log,
+        pow
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }
@@ -832,6 +838,9 @@ private:
     double rhoRef_ = 1;              // derivedFields
     Vec3 origin_{}, axis_{0, 0, 1};  // cylindrical
     bool toCartesian_ = false;       // cylindrical
+    // log, pow: scale f(<field>) + offset (log: of max(<field>, clip))
+    double scale_ = 1, offset_ = 0, clip_ = 0, n_ = 1;
+    bool checkDimensions_ = true;
     bool done_ = false;              // results made and published
 };
 
@@ -1369,6 +1378,32 @@ private:
     bool patterns_ = false;  // fields has regular expressions
     std::string pattern_;
     std::vector<Result> results_;
+};
+
+// relativeVelocity (v2606): U minus the frame velocity Omega x (C - origin)
+// in rotating cells, a background value elsewhere; zeroGradient walls.
+class RelativeVelocity : public FunctionObject {
+public:
+    RelativeVelocity(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "relativeVelocity"; }
+    void execute() override;
+    void write() override;
+
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override { result_.reset(); }
+
+private:
+    struct Spec {
+        Vec3 origin, omega;
+        std::string zone;  // empty: every cell
+    };
+    enum class Background { zero, specified, copy } background_ = Background::zero;
+    bool mrf_ = false;
+    Vec3 refVelocity_{};
+    std::string UName_, resultName_;
+    std::vector<Spec> specs_;
+    std::unique_ptr<fv::volVectorField> result_;
+    io::DimensionSet dims_;
 };
 
 class SurfaceInterpolate : public FunctionObject {

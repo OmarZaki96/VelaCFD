@@ -235,7 +235,7 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
     static const char* names[] = {
         "mag",        "magSqr",           "components",       "add",      "subtract",   "grad",   "div",
         "Lambda2",    "writeCellCentres", "writeCellVolumes", "flowType", "lambVector", "MachNo", "derivedFields",
-        "cylindrical"};
+        "cylindrical", "log",              "pow"};
     type_ = names[static_cast<int>(kind)];
     // v2412 renamed lambVector LambVector (the type names the result).
     if (kind == Kind::lambVector && dict.getOrDefault<std::string>("type", type_) == "LambVector") type_ = "LambVector";
@@ -293,6 +293,21 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
         case Kind::cellCentres:
         case Kind::cellVolumes:
             break;
+        case Kind::log:
+        case Kind::pow:
+            fields_ = {dict.get<std::string>("field")};
+            resultName_ = dict.getOrDefault<std::string>("result", type_ + "(" + fields_[0] + ")");
+            checkDimensions_ = dict.getOrDefault<bool>("checkDimensions", true);
+            scale_ = dict.getOrDefault<double>("scale", 1.0);
+            offset_ = dict.getOrDefault<double>("offset", 0.0);
+            if (kind == Kind::log) {
+                // (OpenFOAM: SMALL, and no less than it)
+                clip_ = dict.getOrDefault<double>("clip", 1e-15);
+                if (clip_ < 1e-15) throw std::runtime_error(dict.path() + ": clip must be at least 1e-15");
+            } else {
+                n_ = dict.get<double>("n");
+            }
+            break;
         case Kind::cylindrical:
             fields_ = {dict.get<std::string>("field")};
             origin_ = dict.get<Vec3>("origin");
@@ -336,6 +351,24 @@ void FieldOperation::execute() {
             results_.push_back(std::move(r));
         };
         switch (kind_) {
+            case Kind::log:
+            case Kind::pow: {
+                if (!scalarField(fields_[0]))
+                    throw std::runtime_error("function object " + name_ + ": scalar field " + fields_[0] +
+                                             " not found");
+                const io::DimensionSet d = dimensionsOf(fields_[0]);
+                io::DimensionSet out = d;
+                if (kind_ == Kind::pow)
+                    for (double& e : out.exponents) e *= n_;
+                // (with dimension checking, log needs a dimensionless field
+                // and the offset a dimensionless result)
+                if (checkDimensions_ && !(kind_ == Kind::pow ? out : d).dimensionless())
+                    throw std::runtime_error("function object " + name_ + ": " + type_ + " of " + fields_[0] +
+                                             " " + d.toString() +
+                                             ": dimensions are not dimensionless (checkDimensions false allows it)");
+                scalarResult(resultName_, out, "calculated");
+                break;
+            }
             case Kind::mag:
             case Kind::magSqr: {
                 if (!scalarField(fields_[0]) && !vectorField(fields_[0]) &&
@@ -434,6 +467,23 @@ void FieldOperation::execute() {
     const FvMeshView m = ctx.mesh().view();
     const label nInt = ctx.nInternalFaces();
     switch (kind_) {
+        case Kind::log:
+        case Kind::pow: {
+            const fv::volScalarField& x = *scalarField(fields_[0]);
+            fv::volScalarField& r = *results_[0].s;
+            const auto f = [&](scalar v) -> scalar {
+                const double y = kind_ == Kind::log ? std::log(std::max(static_cast<double>(v), clip_))
+                                                    : std::pow(static_cast<double>(v), n_);
+                return static_cast<scalar>(scale_ * y + offset_);
+            };
+            std::vector<scalar> in(x.internal().size()), bd(x.boundary().size());
+            const std::vector<scalar> xi = x.internal().toHost(), xb = x.boundary().toHost();
+            for (std::size_t i = 0; i < in.size(); ++i) in[i] = f(xi[i]);
+            for (std::size_t i = 0; i < bd.size(); ++i) bd[i] = f(xb[i]);
+            r.setInternal(in);
+            r.boundary().assign(bd);
+            break;
+        }
         case Kind::mag:
         case Kind::magSqr: {
             const bool sq = kind_ == Kind::magSqr;
@@ -978,11 +1028,12 @@ void TurbulenceFields::write() {
 PecletNo::PecletNo(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     resultName_ = dict.getOrDefault<std::string>("result", "Pe");
-    const std::string phi = dict.getOrDefault<std::string>("phi", "phi");
+    // (OpenFOAM's fieldExpression `field`, default phi)
+    const std::string phi = dict.getOrDefault<std::string>("field", dict.getOrDefault<std::string>("phi", "phi"));
     if (phi != host.phi().name()) throw std::runtime_error(dict.path() + ": phi " + phi + " is not the flux here");
-    if (!host.compressible()) {
-        io::notices().ignored(dict, "rho", "PecletNo: volumetric flux (incompressible solver), rho not used");
-    } else if (dict.getOrDefault<std::string>("rho", "rho") != "rho") {
+    // rho is read always and used only with a mass flux, as in OpenFOAM.
+    const std::string rhoName = dict.getOrDefault<std::string>("rho", "rho");
+    if (host.compressible() && rhoName != "rho") {
         throw std::runtime_error(dict.path() + ": rho " + dict.get<std::string>("rho") + " (the density field is rho)");
     }
 }

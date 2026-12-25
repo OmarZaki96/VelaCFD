@@ -821,6 +821,7 @@ std::vector<std::string> availableTypes() {
                                   "power (OpenFOAM 13)",
                                   "limitFields",
                                   "patchProbes",
+                                  "log (v2412)",
                                   "mag",
                                   "magSqr",
                                   "cylindrical",
@@ -833,6 +834,8 @@ std::vector<std::string> availableTypes() {
                                   "norm",
                                   "particleDistribution",
                                   "pointHistory",
+                                  "pow (v2412)",
+                                  "relativeVelocity (v2606)",
                                   "pressure",
                                   "probes",
                                   "processorField",
@@ -982,6 +985,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "ddt") return std::make_unique<TimeDerivative>(host, name, dict, false);
     if (type == "ddt2") return std::make_unique<TimeDerivative>(host, name, dict, true);
     if (type == "zeroGradient") return std::make_unique<ZeroGradient>(host, name, dict);
+    if (type == "relativeVelocity" && !io::foundationDialect() && io::esiVersion() >= 2412)
+        return std::make_unique<RelativeVelocity>(host, name, dict);
     if (type == "surfaceInterpolate") return std::make_unique<SurfaceInterpolate>(host, name, dict);
     if (type == "flux") return std::make_unique<Flux>(host, name, dict);
     if (type == "filmFlux") return std::make_unique<FilmFlux>(host, name, dict);
@@ -1040,6 +1045,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "mag") return std::make_unique<FieldOperation>(host, name, dict, FO::mag);
     if (type == "cylindrical") return std::make_unique<FieldOperation>(host, name, dict, FO::cylindrical);
     if (type == "magSqr") return std::make_unique<FieldOperation>(host, name, dict, FO::magSqr);
+    if (type == "log" && !io::foundationDialect() && io::esiVersion() >= 2412)
+        return std::make_unique<FieldOperation>(host, name, dict, FO::log);
+    if (type == "pow" && !io::foundationDialect() && io::esiVersion() >= 2412)
+        return std::make_unique<FieldOperation>(host, name, dict, FO::pow);
     if (type == "components") return std::make_unique<FieldOperation>(host, name, dict, FO::components);
     if (type == "add") return std::make_unique<FieldOperation>(host, name, dict, FO::add);
     if (type == "subtract") return std::make_unique<FieldOperation>(host, name, dict, FO::subtract);

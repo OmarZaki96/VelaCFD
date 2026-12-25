@@ -60,6 +60,14 @@ public:
     // named `name`, or of the only zone when name is empty. False when there
     // is no such zone.
     bool zoneOmega(const std::string& name, double t, Vec3& Omega) const;
+    // Each active zone's cells (host copy), origin and angular velocity at
+    // time t, in MRFProperties order.
+    struct Frame {
+        std::string name;
+        std::vector<label> cells;
+        Vec3 origin, Omega;
+    };
+    std::vector<Frame> frames(double t) const;
 
     struct Zone;
 
