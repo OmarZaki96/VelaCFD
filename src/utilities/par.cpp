@@ -2495,7 +2495,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // redistributePar raises the precision before writing.
         // OpenFOAM 13 raises the default precision to at least 10 when it
         // writes the processor meshes, before the fields (not with -fields).
-        if (of13 && !load && opts.precision > 0) opts.precision = std::max(opts.precision, 10);
+        // (OpenFOAM 14: IOstream::highPrecision(), 11.)
+        if (of13 && !load && opts.precision > 0)
+            opts.precision = std::max(opts.precision, io::foundationVersion() >= 14 ? 11 : 10);
+        opts.pointsFullPrecision14 = false;
         // (v2412: IOstream::minPrecision(10) before each processor mesh is
         // written, so its boundary entries too.)
         if (esi24) opts.boundaryPrecision = std::max(opts.precision > 0 ? opts.precision : 6, 10);
@@ -3923,7 +3926,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         // OpenFOAM 13 writes the complete mesh (domainDecomposition::
         // writeComplete) at each time before the fields, raising the
         // default precision to at least 10 for everything after.
-        if (of13 && opts.precision > 0) opts.precision = std::max(opts.precision, 10);
+        if (of13 && opts.precision > 0)
+            opts.precision = std::max(opts.precision, io::foundationVersion() >= 14 ? 11 : 10);
         // Times: those of processor0.
         const fs::path p0 = procDir(0);
         std::vector<std::string> times;

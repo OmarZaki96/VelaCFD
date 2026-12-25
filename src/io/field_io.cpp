@@ -259,14 +259,15 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     if (const Dictionary* spec = d.findDict("internalField")) {
         // OpenFOAM 14: a field function sets the internal values.
         const std::string type = spec->found("type") ? spec->get<std::string>("type") : "";
-        if (!internalFieldFunction() || type != "zonal")
+        if (!internalFieldFunction() || (type != "zonal" && type != "waveAlpha" && type != "waveVelocity"))
             refuse("fieldFunction", ctx + ": internalField of type '" + type +
-                                        "' (an OpenFOAM 14 field function) is not supported; only zonal is");
+                                        "' (an OpenFOAM 14 field function) is not supported; only zonal, "
+                                        "waveAlpha and waveVelocity are");
         internalFieldFunction()(path, *spec, f.nComponents, "", f.internal);
         f.internalUniform = false;
         if (nValues >= 0 &&
             f.internal.size() != static_cast<std::size_t>(nValues) * static_cast<std::size_t>(f.nComponents))
-            throw ParseError(ctx + ": the zonal internalField was evaluated on a mesh with " +
+            throw ParseError(ctx + ": the internalField function was evaluated on a mesh with " +
                              std::to_string(f.internal.size() / static_cast<std::size_t>(f.nComponents)) +
                              " cells but the mesh has " + std::to_string(nValues));
     } else {

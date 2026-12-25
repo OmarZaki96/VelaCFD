@@ -791,6 +791,37 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         if (!c.empty()) return fill(c);
         return io::readPatchEntry(d, k, nc, static_cast<std::size_t>(size));
     };
+    // OpenFOAM 14's waveAlpha and waveVelocity (fixedValueInletOutlet):
+    // type, libs (a sized list), value (the patch-internal values when the
+    // file has none), phi if not "phi", liquid if false.
+    if (io::foundationVersion() >= 14 && (pd.type == "waveAlpha" || pd.type == "waveVelocity")) {
+        io::Dictionary out;
+        out.setText("type", pd.type);
+        if (const io::Entry* e = d.findEntry("libs", false, false); e && e->isStream()) {
+            std::vector<std::string> libs;
+            for (const io::Token& t : e->stream())
+                if (t.isStringOrWord()) libs.push_back(t.text);
+            io::TokenList t{io::Token::makeLabel(static_cast<std::int64_t>(libs.size())), io::Token::makePunct('(')};
+            for (const std::string& l : libs) t.push_back(io::Token::makeString(l));
+            t.push_back(io::Token::makePunct(')'));
+            out.set("libs", t);
+        }
+        if (const io::Entry* v = d.findEntry("value", false, false)) {
+            out.set("value", v->stream());
+        } else {
+            pd.value = pi;
+            pd.valueUniform = false;
+            // (as text: the writer writes the list in the file's format)
+            io::WriteOptions ao = wo;
+            ao.binary = false;
+            out.setText("value", size > 0 ? entryText(pd.value, nc, ltype, ao) : listText(pd.value, nc, ltype, ao));
+        }
+        if (has("phi") && d.get<std::string>("phi") != "phi") out.setText("phi", d.get<std::string>("phi"));
+        if (pd.type == "waveAlpha" && has("liquid") && !d.get<bool>("liquid")) out.setText("liquid", "false");
+        d = std::move(out);
+        pd.hasValue = true;
+        return;
+    }
     auto reorder = [&](const std::vector<std::string>& first, const std::vector<std::string>& last,
                        const std::vector<std::string>& drop) {
         io::Dictionary out;
@@ -1016,7 +1047,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             }
             if (io::foundationVersion() >= 14 && t == "pressureInletOutletVelocity" &&
                 std::string(k.key) == "tangentialVelocity" && e->isStream() && !e->stream().empty() &&
-                e->stream()[0].isWord("uniform")) {
+                (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform"))) {
                 // (OpenFOAM 14 writes a uniform tangential velocity as read.)
                 out.set(k.key, e->stream());
                 continue;
@@ -2213,19 +2244,33 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
             // OpenFOAM 14 evaluates it without a value: the patch-internal
             // velocity, reduced to its normal part on faces where that part
             // points into the domain (U.n < 0).
+            // On those faces the tangential part of tangentialVelocity(t)
+            // is added.
+            std::vector<double> tv(3, 0.0);
             if (pd.dict.findEntry("tangentialVelocity", false, false))
-                io::refuse(tool, path + ": patch " + mp.name +
-                                     ": pressureInletOutletVelocity with a tangentialVelocity and no value");
+                tv = evaluateFunction1(pd.dict, "tangentialVelocity", 3, tool, path + ": patch " + mp.name);
             if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
-            std::vector<double> v(pi);
+            std::vector<double> v(pi), rv(pi.size());
             for (label i = 0; i < mp.size; ++i) {
                 const Vec3 a = geo->faceAreas[mp.start + i];
                 const double m = double(mag(a)) + 1e-300;
                 const double nn[3] = {double(a.x) / m, double(a.y) / m, double(a.z) / m};
                 double* u = &v[static_cast<std::size_t>(i) * 3];
+                double* r = &rv[static_cast<std::size_t>(i) * 3];
                 const double un = nn[0] * u[0] + nn[1] * u[1] + nn[2] * u[2];
+                const double tn = nn[0] * tv[0] + nn[1] * tv[1] + nn[2] * tv[2];
+                for (int k = 0; k < 3; ++k) r[k] = tv[k] - tn * nn[k];
                 if (un < 0)
-                    for (int k = 0; k < 3; ++k) u[k] = un * nn[k];
+                    for (int k = 0; k < 3; ++k) u[k] = un * nn[k] + r[k];
+            }
+            // (The tangential velocity it writes is that tangential part,
+            // face by face, once mapped.)
+            if (pd.dict.findEntry("tangentialVelocity", false, false)) {
+                io::WriteOptions ao = wo;
+                ao.binary = false;
+                ao.precision = 0;  // (exact: written at the file's precision)
+                pd.dict.setText("tangentialVelocity", mp.size > 0 ? entryText(rv, 3, "vector", ao)
+                                                                  : listText(rv, 3, "vector", ao));
             }
             pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
             pd.value = v;

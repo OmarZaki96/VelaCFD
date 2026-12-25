@@ -232,7 +232,10 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
         const PolyMesh mesh = io::readPolyMesh(meshDir, &extras, false);
         if (fs::exists(fs::path(meshDir) / "cellLevel") || fs::exists(fs::path(meshDir) / "pointLevel"))
             io::refuse(kTool, "hexRef8 refinement data (cellLevel/pointLevel)");
-        if (of13 && (!extras.cellZones.empty() || !extras.faceZones.empty() || !extras.pointZones.empty()))
+        // (OpenFOAM 14 leaves the zone files as they were: the original
+        // cells, faces and points.)
+        if (of13 && io::foundationVersion() < 14 &&
+            (!extras.cellZones.empty() || !extras.faceZones.empty() || !extras.pointZones.empty()))
             io::refuse(kTool, "zones in an OpenFOAM 13 case (the mirrored mesh drops them)");
         const std::vector<PPoint> oldPts = readMeshPointsDouble(meshDir);
         const label nOldPoints = mesh.nPoints(), nOldFaces = mesh.nFaces(), nOldInternal = mesh.nInternalFaces();

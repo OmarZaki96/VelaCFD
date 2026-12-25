@@ -18,6 +18,7 @@
 //  - the zone lists are written in OpenFOAM 13's form, those that are not
 //    empty.
 #include "vela/utilities/create_zones.hpp"
+#include "vela/utilities/set_waves.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1104,6 +1105,23 @@ void registerZonalInternalField() {
         if (!fs::is_directory(caseDir / "constant", ec)) {
             region = file.parent_path().filename().string();
             caseDir = caseDir.parent_path();
+        }
+        // (OpenFOAM 14's wave field functions: the waves at the file's time.)
+        const std::string type = spec.getOrDefault<std::string>("type", "zonal");
+        if (type != "zonal") {
+            if (!patch.empty()) io::refuse("fieldFunction", path + ": a " + type + " patch value function");
+            double t = 0;
+            try {
+                t = std::stod(file.parent_path().filename().string() == region && !region.empty()
+                                  ? file.parent_path().parent_path().filename().string()
+                                  : file.parent_path().filename().string());
+            } catch (const std::exception&) {
+                io::refuse("fieldFunction", path + ": a " + type + " field outside a time directory");
+            }
+            const std::string liquid = spec.found("liquid") ? spec.lookupStream("liquid").front().text : "";
+            if (!evaluateWaveFieldFunction(caseDir.string(), region, t, type, liquid, nComp, values))
+                io::refuse("fieldFunction", path + ": internalField of type '" + type + "'");
+            return;
         }
         const fs::path meshDir = caseDir / "constant" / region / "polyMesh";
         io::MeshExtras extras;

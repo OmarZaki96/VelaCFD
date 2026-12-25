@@ -86,8 +86,10 @@ void writeLabels(const fs::path& path, const std::string& location, const std::v
         io::appendLabelIOList(s, v.data(), v.size(), wo);  // (v2412: UList::writeList's layout)
     else if (!wo.binary && v.size() > 1 && std::all_of(v.begin(), v.end(), [&](label x) { return x == v[0]; }))
         s += std::to_string(v.size()) + "{" + std::to_string(v[0]) + "}\n";  // OpenFOAM's uniform list
-    else
+    else {
+        if (io::foundationVersion() >= 14 && !wo.binary) s += '\n';  // (OpenFOAM 14: a blank line first)
         io::appendLabelList(s, v.data(), v.size(), wo);
+    }
     s += io::fileFooter();
     io::writeFileContents(path.string(), s, wo.compress);
 }
@@ -518,20 +520,27 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
             const fs::path meshDir = root / "constant" / rname / "polyMesh";
             const std::string location = "constant/" + rname + "/polyMesh";
             fs::create_directories(meshDir);
+            // (OpenFOAM 14 writes the region meshes with the older note form.)
+            if (io::foundationVersion() >= 14) sub.extras.topoChangeNote = true;
             io::writePolyMesh(sub.mesh, meshDir.string(), wo, &sub.extras, location);
             if (sub.extras.cellZones.empty())
                 io::writeZones({}, (meshDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
-            if (sub.extras.faceZones.empty())
+            // (OpenFOAM 14 writes neither empty face/point zone files nor the
+            // addressing back to the base mesh.)
+            const bool of14 = io::foundationVersion() >= 14;
+            if (sub.extras.faceZones.empty() && !of14)
                 io::writeZones({}, (meshDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
-            if (sub.extras.pointZones.empty())
+            if (sub.extras.pointZones.empty() && !of14)
                 io::writeZones({}, (meshDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
-            writeLabels(meshDir / "pointRegionAddressing", location, sub.pointMap, wo);
+            if (!of14) writeLabels(meshDir / "pointRegionAddressing", location, sub.pointMap, wo);
             std::vector<label> faceAddr, boundaryAddr;
             for (const SubsetFace& nf : sub.faces) faceAddr.push_back(nf.flip ? -(nf.orig + 1) : nf.orig + 1);
             for (const SubsetPatch& sp : sub.patches) boundaryAddr.push_back(sp.orig);
-            writeLabels(meshDir / "faceRegionAddressing", location, faceAddr, wo);
-            writeLabels(meshDir / "cellRegionAddressing", location, sub.cellMap, wo);
-            writeLabels(meshDir / "boundaryRegionAddressing", location, boundaryAddr, wo);
+            if (!of14) {
+                writeLabels(meshDir / "faceRegionAddressing", location, faceAddr, wo);
+                writeLabels(meshDir / "cellRegionAddressing", location, sub.cellMap, wo);
+                writeLabels(meshDir / "boundaryRegionAddressing", location, boundaryAddr, wo);
+            }
 
             // A region without its own system/<region> files gets empty ones.
             const fs::path sysDir = root / "system" / rname;

@@ -23,6 +23,9 @@ struct WriteOptions {
     // with at least 10 digits from most utilities (blockMesh, createPatch,
     // decomposePar) but at writePrecision from subsetMesh.
     int pointsMinPrecision = 10;
+    // OpenFOAM 14 writes mesh points at full precision (15 digits), except
+    // where it writes them at the stream's precision (processor meshes).
+    bool pointsFullPrecision14 = true;
     // Significant digits of scalars in polyMesh boundary entries (offsets,
     // transforms); 0 = an OpenFOAM stream's default 6.
     int boundaryPrecision = 0;

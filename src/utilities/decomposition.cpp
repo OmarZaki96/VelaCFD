@@ -840,9 +840,11 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 patch.type = np.type;
                 info.name = np.name;
                 info.type = np.type;
-                // (OpenFOAM 13 writes the word list with its type.)
-                info.dict.setText("inGroups",
-                                  std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
+                // (OpenFOAM 13 writes the word list with its type; OpenFOAM
+                // 14 puts processor patches in no group.)
+                if (io::foundationVersion() < 14)
+                    info.dict.setText("inGroups",
+                                      std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
                 info.dict.setText("matchTolerance", "0.0001");
                 if (!io::foundationDialect()) {
                     // (OpenFOAM 13 writes no transform for processor
