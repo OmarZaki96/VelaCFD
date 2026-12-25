@@ -2031,12 +2031,16 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
     frictionalStressModel = model("frictionalStressModel", {"JohnsonJackson", "Schaeffer", "JohnsonJacksonSchaeffer"});
     if (viscosityModel == 2 || conductivityModel == 2) {
         // HrenyaSinclair: L from HrenyaSinclairCoeffs (or the coefficients).
-        const io::Dictionary* hd = coeffs.findDict("HrenyaSinclairCoeffs");
+        const io::Dictionary* hd = f13 ? coeffs.findDict("HrenyaSinclair") : nullptr;  // OpenFOAM 14
+        if (!hd) hd = coeffs.findDict("HrenyaSinclairCoeffs");
         L = num(hd ? *hd : coeffs, "L");
     }
     static const char* const fricNames[] = {"JohnsonJacksonCoeffs", "SchaefferCoeffs", "JohnsonJacksonSchaefferCoeffs"};
     const char* fricName = fricNames[frictionalStressModel];
-    const io::Dictionary* jd = coeffs.findDict(fricName);
+    // OpenFOAM 14 names the dictionary by the model (optionalTypeDict).
+    const std::string fricType = std::string(fricName).substr(0, std::string(fricName).size() - 6);
+    const io::Dictionary* jd = f13 ? coeffs.findDict(fricType) : nullptr;
+    if (!jd) jd = coeffs.findDict(fricName);
     const io::Dictionary& j = jd ? *jd : coeffs;
     if (frictionalStressModel != 1) {
         Fr = num(j, "Fr");
