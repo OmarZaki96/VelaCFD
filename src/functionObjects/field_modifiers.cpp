@@ -2718,7 +2718,8 @@ LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionar
         sent = false;
         for (const auto& pp : procs)
             for (label i = 0; i < pp.size; ++i)
-                if (const label l = got[sz(pp.ghostStart + i)]; l >= 0) walk(pp.start + i, mesh.owner[sz(pp.start + i)], l);
+                if (const label l = got[sz(pp.ghostStart + i)]; l >= 0)
+                    walk(pp.start + i, mesh.owner[sz(pp.start + i)], l);
     }
     if (parallel::nRanks() > 1) nLayers_ = static_cast<label>(parallel::max(static_cast<scalar>(nLayers_)));
     if (nLayers_ == 0) io::refuse("functionObjects", dict.path() + ": layerAverage found no layers");

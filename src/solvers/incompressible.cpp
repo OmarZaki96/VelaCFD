@@ -1409,7 +1409,21 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
     if (U_ && phi_ && case_.hasField("ddtCorrDdt0(" + U_->name() + ")", t) && case_.hasField(fluxCorr, t)) {
         std::vector<Vec3> c, b;
         readCellFieldValues<Vec3>(*ctx_, case_.readField("ddtCorrDdt0(" + U_->name() + ")", t), c, b);
-        cnCorrU_.assign(c);
+        // With coupled patches the cell array also holds the ghost cells'
+        // values (read by the correction on processor and cyclic faces).
+        if (ctx_->nGhosts() > 0) {
+            fv::volVectorField g(*ctx_, "ddtCorrDdt0(" + U_->name() + ")", Vec3{}, "calculated");
+            std::vector<Vec3> all(static_cast<std::size_t>(ctx_->nCellsWithGhosts()), Vec3{});
+            std::copy(c.begin(),
+                      c.begin() + std::min<std::ptrdiff_t>(static_cast<std::ptrdiff_t>(c.size()),
+                                                           static_cast<std::ptrdiff_t>(ctx_->nCells())),
+                      all.begin());
+            g.internal().assign(all);
+            g.updateGhosts();
+            cnCorrU_ = g.internal().clone();
+        } else {
+            cnCorrU_.assign(c);
+        }
         cnCorrUB_.assign(b);
         if (meshDynamic()) {
             cnCorrUf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(fluxCorr, t)));
@@ -1509,7 +1523,9 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     // D(phi) stays zero until the third step; U's old-old level is the
     // initial field.
     const fv::volVectorField& U = *U_;
-    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
+    // Cells with the ghost cells of coupled patches: the correction reads
+    // the neighbour's value on processor and cyclic faces.
+    const label nc = ctx_->nCellsWithGhosts(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
     if (cnCorrIndex_ != U.timeIndex()) {
         ++cnCorrSteps_;
         cnCorrIndex_ = U.timeIndex();

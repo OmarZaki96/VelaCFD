@@ -878,6 +878,13 @@ script = "tests/multiphase/foundation_prgh_cyclic_validation.sh"
 estimate = 2
 
 [[gate]]
+name = "foundationVoFDecomposed"
+title = "OpenFOAM 13 incompressibleVoF decomposed on 3 processes (Crank-Nicolson ddt, interfaceHeight) against stored OpenFOAM 13 parallel results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_vof_decomposed_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "foundationDriftFlux"
 title = "OpenFOAM 13 incompressibleDriftFlux (settling channel, laminar and buoyantKEpsilon) against stored OpenFOAM 13 results"
 shard = "multiphase-a"

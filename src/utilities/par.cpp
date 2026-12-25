@@ -418,8 +418,7 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             for (std::string t; std::getline(ss, t, ',');)
                 if (!t.empty()) set.insert(t);
             a.existingTimes = set;
-        }
-        else if (s == "-fields" && !decompose) {
+        } else if (s == "-fields" && !decompose) {
             std::string v = value();
             for (char& ch : v)
                 if (ch == '(' || ch == ')') ch = ' ';
@@ -2999,7 +2998,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 po.caseDir = a.caseDir;
                 io::FieldData f =
                     io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues, po);
-                if (path.size() > 5 && path.compare(path.size() - 5, 5, ".orig") == 0) f.name = name;  // (the object read)
+                if (path.size() > 5 && path.compare(path.size() - 5, 5, ".orig") == 0)
+                    f.name = name;  // (the object read)
                 if (esi24 && !hooks) codedPatchLog2412(f, path, -1, codedSeen, root, tool);
                 if (internalCls) {
                     // A DimensionedField: its cells' values per processor.
@@ -3390,10 +3390,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                         // processor: the cell across; processorCyclic: this side's
                                         // own cell, as v1912 decomposePar writes (OpenFOAM 13: the
                                         // cell across the cyclic).
-                                        const label c = pp.type == "processor" || of13 ||
-                                                                (hooks && hooks->procCyclicNeighbour)
-                                                            ? pf.otherCell
-                                                            : mesh.owner[pf.orig];
+                                        const label c =
+                                            pp.type == "processor" || of13 || (hooks && hooks->procCyclicNeighbour)
+                                                ? pf.otherCell
+                                                : mesh.owner[pf.orig];
                                         for (int k = 0; k < nc; ++k) pd.value.push_back(internal[c * nc + k]);
                                     } else if (pp.type == "processor") {
                                         const double s = pf.flip && flipFlux ? -1.0 : 1.0;

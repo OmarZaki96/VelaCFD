@@ -374,30 +374,30 @@ void removeDict(io::Dictionary& d, const io::Dictionary& ref) {
 void setEntry(io::Dictionary& dict, const std::string& dictPart, const std::string& key, const std::string& valueText,
               bool overwrite) {
     const std::string text = key + ' ' + valueText + ';';
-        if (text.find('$') != std::string::npos || text.find('#') != std::string::npos)
-            io::refuse(kTool, "values with $variables or #directives are not supported yet");
-        io::Dictionary parsed = io::parseDictionary(text, "<value>");
-        const std::vector<const io::Entry*> pe = parsed.entries();
-        if (pe.size() != 1) throw std::runtime_error("cannot read the value '" + text + "'");
-        io::Dictionary& d = lookupScopedDict(dict, dictPart);
-        const io::Entry& ne = *pe[0];
-        std::unique_ptr<io::Entry> copy =
-            ne.isDict() ? std::make_unique<io::Entry>(ne.keyword(), ne.isPattern(),
-                                                      std::make_unique<io::Dictionary>(ne.dict()))
-                        : std::make_unique<io::Entry>(ne.keyword(), ne.isPattern(), ne.stream());
-        copy->setQuoted(ne.quoted());
-        if (overwrite) {
-            // A dictionary matched (patterns too) is emptied so that
-            // the merge replaces it.
-            if (io::Entry* m = d.findEntry(ne.keyword(), false, true); m && m->isDict()) m->dict().clear();
-            d.add(std::move(copy), io::Dictionary::MergeMode::Merge);
-        } else {
-            if (d.findEntry(ne.keyword(), false, false))
-                std::cerr << "--> FOAM Warning : Attempt to add entry " << ne.keyword()
-                          << " which already exists in dictionary\n";
-            else
-                d.add(std::move(copy), io::Dictionary::MergeMode::Protect);
-        }
+    if (text.find('$') != std::string::npos || text.find('#') != std::string::npos)
+        io::refuse(kTool, "values with $variables or #directives are not supported yet");
+    io::Dictionary parsed = io::parseDictionary(text, "<value>");
+    const std::vector<const io::Entry*> pe = parsed.entries();
+    if (pe.size() != 1) throw std::runtime_error("cannot read the value '" + text + "'");
+    io::Dictionary& d = lookupScopedDict(dict, dictPart);
+    const io::Entry& ne = *pe[0];
+    std::unique_ptr<io::Entry> copy =
+        ne.isDict()
+            ? std::make_unique<io::Entry>(ne.keyword(), ne.isPattern(), std::make_unique<io::Dictionary>(ne.dict()))
+            : std::make_unique<io::Entry>(ne.keyword(), ne.isPattern(), ne.stream());
+    copy->setQuoted(ne.quoted());
+    if (overwrite) {
+        // A dictionary matched (patterns too) is emptied so that
+        // the merge replaces it.
+        if (io::Entry* m = d.findEntry(ne.keyword(), false, true); m && m->isDict()) m->dict().clear();
+        d.add(std::move(copy), io::Dictionary::MergeMode::Merge);
+    } else {
+        if (d.findEntry(ne.keyword(), false, false))
+            std::cerr << "--> FOAM Warning : Attempt to add entry " << ne.keyword()
+                      << " which already exists in dictionary\n";
+        else
+            d.add(std::move(copy), io::Dictionary::MergeMode::Protect);
+    }
 }
 
 // A file that is a bare list of named dictionaries after its header (a
