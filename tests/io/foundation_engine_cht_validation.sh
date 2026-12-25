@@ -31,6 +31,12 @@
 # per finite volume face, and the inlet's csv table and the outlet's table
 # with units in OpenFOAM 13's written forms. Must-fail control: (1 4 1).
 #
+# And reconstructPar -allRegions of a step that OpenFOAM 13 ran in parallel
+# on those processors (stored): the fluid's processor meshes changed topology
+# (the meshToMesh swap), so the complete mesh is rebuilt from them; meshes,
+# poly faces and fields against OpenFOAM 13's reconstruction. Must-fail
+# control: without the processors' new meshes.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
 # (from the stored case).
 #
@@ -70,6 +76,28 @@ decomposedFiles() {
         echo "processor$i/0/fluid/U"
         echo "processor$i/0/fluid/p"
     done
+}
+
+# The parallel step: the processor files kept, and the reconstruction compared.
+parallelRunFiles() {
+    for i in 0 1 2 3; do
+        echo "processor$i/0.05/uniform"
+        echo "processor$i/0.05/fluid/polyMesh"
+        echo "processor$i/0.05/fluid/U"
+        echo "processor$i/0.05/fluid/p"
+        for r in $REGIONS; do
+            echo "processor$i/0.05/$r/T"
+            echo "processor$i/0.05/$r/fvMesh"
+        done
+        for r in piston intakeValve exhaustValve; do echo "processor$i/0.05/$r/polyMesh"; done
+    done
+}
+parallelReconstructedFiles() {
+    for r in $REGIONS; do
+        echo "0.05/$r/T"
+        echo "0.05/$r/fvMesh/polyFaces"
+    done
+    for f in U p polyMesh/boundary polyMesh/faces polyMesh/owner polyMesh/cellProc; do echo "0.05/fluid/$f"; done
 }
 
 reconstructedFiles() {
@@ -135,7 +163,21 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/refd/reconstructed" && reconstructPar -allRegions -withZero > log.reconstructPar 2>&1) ||
         { tail -n 20 "$WORK/refd/reconstructed/log.reconstructPar"; echo "OpenFOAM reconstructPar failed"; exit 1; }
     # shellcheck disable=SC2046
-    (cd "$WORK/refd" && tar -cf - $(decomposedFiles) $(reconstructedFiles)) | gzip -9 -n > "$DATA/decomposed.tar.gz"
+    (cd "$WORK/refd" && tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - $(decomposedFiles) $(reconstructedFiles)) | gzip -9 -n > "$DATA/decomposed.tar.gz"
+    # One step run in parallel, then reconstructed.
+    setUpDecomposed "$WORK/refp" "(2 2 1)"
+    sed -i -e 's/^endTime .*/endTime         0.05;/' -e 's/^writeInterval .*/writeInterval   1;/' \
+        "$WORK/refp/system/controlDict"
+    (cd "$WORK/refp" && decomposePar -allRegions > log.decomposePar 2>&1 &&
+        decomposePar -mesh 0 -region fluid > log.decomposePar.mesh 2>&1 &&
+        mpirun -np 4 foamMultiRun -parallel > log.foamMultiRun 2>&1) ||
+        { tail -n 20 "$WORK/refp/log.foamMultiRun"; echo "OpenFOAM parallel run failed"; exit 1; }
+    # shellcheck disable=SC2046
+    (cd "$WORK/refp" && tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - $(parallelRunFiles)) | gzip -9 -n > "$DATA/parallelRun.tar.gz"
+    (cd "$WORK/refp" && reconstructPar -allRegions > log.reconstructPar 2>&1) ||
+        { tail -n 20 "$WORK/refp/log.reconstructPar"; echo "OpenFOAM reconstructPar failed"; exit 1; }
+    # shellcheck disable=SC2046
+    (cd "$WORK/refp" && tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - $(parallelReconstructedFiles)) | gzip -9 -n > "$DATA/parallelReconstructed.tar.gz"
     echo "reference written to $DATA (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -225,6 +267,35 @@ if compareReconstructed "$WORK/recControl" > /dev/null; then
     echo "must-fail control PASSED: the reconstruction comparison cannot see the order"; fail=1
 else
     echo "PASS must-fail control (mapped walls owner flipped)"
+fi
+# The parallel step reconstructed (on Vela's decomposition of the case).
+rm -rf "$WORK/refp"
+mkdir -p "$WORK/refp"
+gunzip -c "$DATA/parallelReconstructed.tar.gz" | tar -xf - -C "$WORK/refp"
+parallelCase() {  # dir [drop the fluid's new processor meshes]
+    cp -r "$WORK/dec" "$1"
+    rm -rf "$1/0"
+    gunzip -c "$DATA/parallelRun.tar.gz" | tar -xf - -C "$1"
+    if [ -n "${2:-}" ]; then for i in 0 1 2 3; do rm -rf "$1/processor$i/0.05/fluid/polyMesh"; done; fi
+    (cd "$1" && "$BUILD/vela" reconstructPar -allRegions > log.reconstructPar 2>&1)
+}
+compareParallel() {  # dir
+    local f
+    for f in $(parallelReconstructedFiles); do
+        [ -f "$1/$f" ] || { echo "missing $f"; return 1; }
+        cmp -s <(body "$1/$f") <(body "$WORK/refp/$f") || { echo "differs: $f"; return 1; }
+    done
+}
+if parallelCase "$WORK/par" && compareParallel "$WORK/par"; then
+    echo "PASS reconstructPar -allRegions of a parallel step (meshToMesh)"
+else
+    tail -n 5 "$WORK/par/log.reconstructPar"
+    echo "FAIL reconstructPar -allRegions of a parallel step (meshToMesh)"; fail=1
+fi
+if parallelCase "$WORK/parControl" drop > /dev/null 2>&1 && compareParallel "$WORK/parControl" > /dev/null; then
+    echo "must-fail control PASSED: the parallel step comparison cannot see the processors' meshes"; fail=1
+else
+    echo "PASS must-fail control (without the processors' new meshes)"
 fi
 setUpDecomposed "$WORK/decControl" "(1 4 1)"
 decomposeVela "$WORK/decControl"
