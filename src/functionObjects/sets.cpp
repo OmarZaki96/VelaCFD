@@ -36,6 +36,16 @@
 
 namespace vela::functionObjects {
 
+namespace {
+// cellPoint interpolation, with OpenFOAM 13/14's point weights at
+// non-conformal couples in Foundation cases.
+std::unique_ptr<CellPointInterpolation> makeCellPoint(const Host& host, const PolyMesh& mesh) {
+    auto cp = std::make_unique<CellPointInterpolation>(mesh);
+    if (io::foundationDialect()) cp->foundationNonConformal(host.context().mesh());
+    return cp;
+}
+}  // namespace
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -609,7 +619,7 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
     }
     if (interp == "cellPoint") {
         cellPointScheme_ = true;
-        cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+        cellPoint_ = makeCellPoint(host, host.polyMesh());
         if (cellPoint_->coupledPoints()) {
             io::notices().approximated(file, scope + "/interpolationScheme",
                                        "sets: cellPoint point values next to coupled patches (other than translational "
@@ -650,7 +660,7 @@ void Sets::releaseMesh() {
 
 void Sets::attachMesh() {
     // OpenFOAM samples the sets again on the changed mesh.
-    if (cellPointScheme_) cellPoint_ = std::make_unique<CellPointInterpolation>(host_.polyMesh());
+    if (cellPointScheme_) cellPoint_ = makeCellPoint(host_, host_.polyMesh());
     buildSets();
 }
 
@@ -1088,7 +1098,7 @@ InterfaceHeight::InterfaceHeight(Host& host, std::string name, const io::Diction
     }
     const PolyMesh& mesh = host.polyMesh();
     if (cellPointScheme_) {
-        cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+        cellPoint_ = makeCellPoint(host, mesh);
         geo_ = cellPoint_->geometry();
     } else {
         geo_ = computeGeometry(mesh);
@@ -1578,7 +1588,7 @@ void Surfaces::build() {
             s.type = type;
             s.onCells = true;
             if (interpolate) {
-                if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+                if (!cellPoint_) cellPoint_ = makeCellPoint(host, mesh);
                 s.interpolate = true;
             }
             setCut13(s, std::move(cut), cellPoint_.get());
@@ -1647,7 +1657,7 @@ void Surfaces::build() {
                             file, scope + "/interpolationScheme",
                             "surfaces: point values are interpolated with cellPoint, not " + scheme);
                     }
-                    if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+                    if (!cellPoint_) cellPoint_ = makeCellPoint(host, host.polyMesh());
                 }
                 if (regularise && parallel::nRanks() > 1) {
                     io::notices().approximated(file, key + "/regularise",
@@ -1787,7 +1797,7 @@ void Surfaces::build() {
                 s.interpolate = true;
                 s.edgePoints = std::move(edgePoints);
                 s.cutPoints = std::move(cutPoints);
-                if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+                if (!cellPoint_) cellPoint_ = makeCellPoint(host, host.polyMesh());
                 if (scheme != "cellPoint") {
                     io::notices().approximated(file, scope + "/interpolationScheme",
                                                "surfaces: point values are interpolated with cellPoint, not " + scheme);
@@ -1829,7 +1839,7 @@ void Surfaces::build() {
             if (s.interpolate && scheme != "cellPoint")
                 io::refuse("functionObjects",
                            key + ": isoSurface with interpolationScheme " + scheme + " (cellPoint is supported)");
-            if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+            if (!cellPoint_) cellPoint_ = makeCellPoint(host, host.polyMesh());
             surfaces_.push_back(std::move(s));
             continue;
         }
@@ -1867,7 +1877,7 @@ void Surfaces::build() {
                                            "surfaces: isoSurface regularisation does not snap points on processor "
                                            "boundaries, nor across them");
             }
-            if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+            if (!cellPoint_) cellPoint_ = makeCellPoint(host, host.polyMesh());
             surfaces_.push_back(std::move(s));
             continue;
         }
@@ -1892,7 +1902,7 @@ void Surfaces::build() {
                                        "surfaces: point values are interpolated with cellPoint, not " + scheme);
         }
         if (s.interpolate && !cellPoint_) {
-            cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+            cellPoint_ = makeCellPoint(host, host.polyMesh());
             if (cellPoint_->coupledPoints()) {
                 io::notices().approximated(file, scope + "/surfaces/" + e->keyword() + "/interpolate",
                                            "surfaces: point values next to coupled patches (other than translational "

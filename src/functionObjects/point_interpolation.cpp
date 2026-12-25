@@ -624,6 +624,129 @@ void CellPointInterpolation::constrain(std::vector<Vec3>& v) const {
     }
 }
 
+void CellPointInterpolation::foundationNonConformal(const FvMesh& fvm) {
+    const PolyMesh& mesh = mesh_;
+    const Couplings& cp = fvm.couplings();
+    if (cp.ghostOwnGeometry.empty() || parallel::nRanks() > 1) return;
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const label nPoints = mesh.nPoints(), nInt = mesh.nInternalFaces();
+    const MeshGeometry& fg = fvm.hostGeometry();
+
+    // Per poly boundary face: its stitched parts (ghosts), and its patch.
+    std::vector<std::vector<label>> parts(sz(mesh.nFaces() - nInt));
+    for (label g = 0; g < cp.nGhosts; ++g) {
+        if (!cp.ghostOwnGeometry[sz(g)] || (!cp.ghostPlaceholder.empty() && cp.ghostPlaceholder[sz(g)])) continue;
+        parts[sz(cp.ghostFace[sz(g)] - nInt)].push_back(g);
+    }
+    std::vector<label> facePatch(sz(mesh.nFaces() - nInt), -1);
+    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+        const Patch& p = mesh.patches[pi];
+        for (label f = p.start; f < p.start + p.size; ++f) facePatch[sz(f - nInt)] = static_cast<label>(pi);
+    }
+    // The points of faces with stitched parts, and the boundary faces and
+    // cells around every point.
+    std::vector<char> touched(sz(nPoints), 0);
+    std::vector<std::vector<label>> pFaces(sz(nPoints)), pCells(sz(nPoints));
+    bool any = false;
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        const label* v = mesh.face(f);
+        for (label i = 0; i < mesh.faceSize(f); ++i) {
+            const label p = v[i];
+            pCells[sz(p)].push_back(mesh.owner[sz(f)]);
+            if (f < nInt) {
+                pCells[sz(p)].push_back(mesh.neighbour[sz(f)]);
+                continue;
+            }
+            pFaces[sz(p)].push_back(f);
+            if (!parts[sz(f - nInt)].empty()) touched[sz(p)] = 1, any = true;
+        }
+    }
+    if (!any) return;
+    for (std::size_t g = 0; g < parts.size(); ++g)
+        for (label k : parts[g])
+            if (cp.ghostTransform[sz(k)] >= 0) return;  // rotational couples: not done
+
+    const auto mag = [](const Vec3& a) { return std::sqrt(static_cast<double>(magSqr(a))); };
+    // The poly face's own area (OpenFOAM's polyMesh magFaceAreas; the
+    // stitched geometry replaces it in geo_): triangles about the average
+    // of its points.
+    const auto polyFaceArea = [&](label f) {
+        const label n = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        Vec3 c{0, 0, 0};
+        for (label i = 0; i < n; ++i) c = c + mesh.points[sz(v[i])];
+        c = c / static_cast<scalar>(n);
+        Vec3 a{0, 0, 0};
+        for (label i = 0; i < n; ++i) {
+            const Vec3 e0 = mesh.points[sz(v[i])] - c, e1 = mesh.points[sz(v[(i + 1) % n])] - c;
+            a = a + Vec3{e0.y * e1.z - e0.z * e1.y, e0.z * e1.x - e0.x * e1.z, e0.x * e1.y - e0.y * e1.x};
+        }
+        return 0.5 * mag(a);
+    };
+    const double rootSmall = 1.4901161193847656e-08;  // sqrt(DBL_EPSILON)
+    std::vector<label> offsets{0}, sources;
+    std::vector<scalar> weights;
+    for (label p = 0; p < nPoints; ++p) {
+        if (!touched[sz(p)]) {
+            for (label i = pointOffsets_[sz(p)]; i < pointOffsets_[sz(p) + 1]; ++i) {
+                sources.push_back(pointSources_[sz(i)]);
+                weights.push_back(pointWeights_[sz(i)]);
+            }
+            offsets.push_back(static_cast<label>(sources.size()));
+            continue;
+        }
+        const Vec3 x = mesh.points[sz(p)];
+        // Boundary factor: the largest uncoupled share of the point's
+        // non-coupled poly faces (empty faces have no fv face: 0).
+        auto uncoupledShare = [&](label f) -> double {
+            const label pi = facePatch[sz(f - nInt)];
+            const Patch& pp = mesh.patches[sz(pi)];
+            if (pp.type == "empty") return 0;
+            const double polyArea = polyFaceArea(f);
+            const label fvFace = fvm.patches()[sz(pi)].start + (f - pp.start);
+            return mag(fg.faceAreas[sz(fvFace)]) / polyArea;
+        };
+        double fp = 0;
+        for (label f : pFaces[sz(p)]) {
+            const Patch& pp = mesh.patches[sz(facePatch[sz(f - nInt)])];
+            if (isCoupledPatchType(pp.type)) continue;
+            fp = std::max(fp, uncoupledShare(f));
+        }
+        std::vector<std::pair<label, double>> raw;
+        double sum = 0;
+        if (fp <= 1 - rootSmall) {
+            auto& cs = pCells[sz(p)];
+            std::sort(cs.begin(), cs.end());
+            cs.erase(std::unique(cs.begin(), cs.end()), cs.end());
+            for (label c : cs) raw.emplace_back(c, (1 - fp) / mag(x - geo_.cellCentres[sz(c)]));
+        }
+        for (label f : pFaces[sz(p)]) {
+            const label pi = facePatch[sz(f - nInt)];
+            const Patch& pp = mesh.patches[sz(pi)];
+            if (isCoupledPatchType(pp.type) || pp.type == "empty") continue;
+            const double polyArea = polyFaceArea(f);
+            for (label g : parts[sz(f - nInt)]) {
+                const Vec3 C = fg.cellCentres[sz(mesh.owner[sz(f)])] + cp.delta[sz(g)];
+                const double a = mag(cp.ghostSf[sz(g)]) / polyArea;
+                raw.emplace_back(cp.donorCells[sz(cp.donorOffsets[sz(g)])], (1 - fp) * a / mag(x - C));
+            }
+            const label fvFace = fvm.patches()[sz(pi)].start + (f - pp.start);
+            const double a = mag(fg.faceAreas[sz(fvFace)]) / polyArea;
+            raw.emplace_back(-(f - nInt) - 1, fp * a / mag(x - fg.faceCentres[sz(fvFace)]));
+        }
+        for (const auto& r : raw) sum += r.second;
+        for (const auto& [k, w] : raw) {
+            if (w == 0) continue;
+            sources.push_back(k);
+            weights.push_back(static_cast<scalar>(w / sum));
+        }
+        offsets.push_back(static_cast<label>(sources.size()));
+    }
+    pointOffsets_ = std::move(offsets);
+    pointSources_ = std::move(sources);
+    pointWeights_ = std::move(weights);
+}
+
 template <class T>
 std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellValues,
                                                    const std::vector<T>& boundaryValues) const {

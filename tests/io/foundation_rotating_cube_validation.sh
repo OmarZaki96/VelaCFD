@@ -28,10 +28,14 @@
 # U, p_rgh, alpha.water and phi are compared cell by cell matched by
 # position (compare_refined.py) at 0.02 and 0.04 s.
 # Must-fail control: omega -60 -> -60.06 rpm.
-# Surfaces (MAKE_SURFACE_REFERENCE=1 with OpenFOAM 13 sourced rewrites it):
-# the same run with the tutorial's patchSurface(patch=cube) function, whose
-# surface is cut again after each mesh change and after the step's motion;
-# its 0.04 s VTK file must be identical to OpenFOAM 13's.
+# Surfaces (MAKE_SURFACE_REFERENCE=1 with OpenFOAM 13 sourced rewrites them):
+# the same run with the tutorial's patchSurface(patch=cube) and
+# isoSurface(alpha.water 0.5) functions, cut again after each mesh change
+# and after the step's motion; their 0.04 s VTK files must be identical to
+# OpenFOAM 13's (the iso surface's points within 1e-4, all but 1%:
+# compare_vtk_surfaces.py). The iso surface crosses the couple: its point
+# values there weigh the cells on both sides by the coupled share of each
+# original face.
 # Decomposed (skipped where mpirun is missing): the same case on 3
 # processors (simple (3 1 1), cutting through the couple and the refined
 # region), split by vela decomposePar, run with mpirun vela -parallel, each
@@ -91,14 +95,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
 fi
 
 addSurfaces() {  # dir
-    printf '\nfunctions\n{\n    #includeFunc patchSurface(patch=cube)\n}\n' >> "$1/system/controlDict"
+    printf '\nfunctions\n{\n    #includeFunc patchSurface(patch=cube)\n    #includeFunc isoSurface(isoField=alpha.water, isoValue=0.5)\n}\n' >> "$1/system/controlDict"
 }
-SURFACE="postProcessing/patchSurface(patch=cube)/0.04/patch.vtk"
+SURFACES="patchSurface:postProcessing/patchSurface(patch=cube)/0.04/patch.vtk isoSurface:postProcessing/isoSurface(isoField=alpha.water,isoValue=0.5)/0.04/isoSurface.vtk"
 if [ "${MAKE_SURFACE_REFERENCE:-}" = 1 ]; then
     setUp "$WORK/sref"; addSurfaces "$WORK/sref"
     (cd "$WORK/sref" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; tail -n 20 "$WORK/sref/log.foamRun"; exit 1; }
-    gzip -9 -n -c "$WORK/sref/$SURFACE" > "$DATA/patchSurface.vtk.gz"
-    echo "surface reference written to $DATA/patchSurface.vtk.gz"
+    for s in $SURFACES; do gzip -9 -n -c "$WORK/sref/${s#*:}" > "$DATA/${s%%:*}.vtk.gz"; done
+    echo "surface references written to $DATA"
     exit 0
 fi
 
@@ -142,11 +146,24 @@ fi
 setUp "$WORK/surfaces"
 addSurfaces "$WORK/surfaces"
 runVela "$WORK/surfaces"
-if gunzip -c "$DATA/patchSurface.vtk.gz" | cmp -s - "$WORK/surfaces/$SURFACE"; then
-    echo "PASS rotatingCube patchSurface on the refined moving mesh"
-else
-    echo "FAIL rotatingCube patchSurface differs from OpenFOAM 13's"; fail=1
-fi
+gunzip -c "$DATA/isoSurface.vtk.gz" > "$WORK/surfaces/isoSurface.ref.vtk"
+for s in $SURFACES; do
+    if [ "${s%%:*}" = isoSurface ]; then
+        # Points where the mesh's y = 0 plane holds alpha.water 0.5 to the
+        # last bit are cut by round-off (the inlet's faces): a few may move.
+        if python3 "$HERE/compare_vtk_surfaces.py" "$WORK/surfaces/isoSurface.ref.vtk" "$WORK/surfaces/${s#*:}" 1e-4 0.01; then
+            echo "PASS rotatingCube isoSurface on the refined moving mesh"
+        else
+            echo "FAIL rotatingCube isoSurface differs from OpenFOAM 13's"; fail=1
+        fi
+        continue
+    fi
+    if gunzip -c "$DATA/${s%%:*}.vtk.gz" | cmp -s - "$WORK/surfaces/${s#*:}"; then
+        echo "PASS rotatingCube ${s%%:*} on the refined moving mesh"
+    else
+        echo "FAIL rotatingCube ${s%%:*} differs from OpenFOAM 13's"; fail=1
+    fi
+done
 
 setUp "$WORK/control"
 sed -i 's/omega           -60 \[rpm\];/omega           -60.06 [rpm];/' "$WORK/control/constant/dynamicMeshDict"
