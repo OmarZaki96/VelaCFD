@@ -46,6 +46,15 @@ public:
     virtual ~ChtMultiRegionSolver();
     int run();
     int postProcess(const std::vector<std::string>& times);
+    // OpenFOAM 13 meshToMesh topology changer in a foamMultiRun fluid
+    // region: at a swap run() returns and the whole solver is rebuilt (the
+    // fluid on the new mesh from its mapped fields, the other regions from
+    // snapshots of their current state, since their couples with the fluid
+    // are stitched again); the rebuilt solver continues the time step.
+    // (shared: the driver holds it where the type is incomplete)
+    struct ResumeState;
+    std::shared_ptr<ResumeState> takeResumeState();
+    void resume(std::shared_ptr<ResumeState> state);
 
     struct Region;
     struct Coupling;
@@ -57,6 +66,8 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r, bool externalWalls = true);
+    // OpenFOAM 13 mapped `method intersection`: the overlaps of a coupling.
+    void intersectCoupling(Region& r, Coupling& c);
     // SIMPLE/PIMPLE energyCoupling: the extra energy-only loops of a step.
     void energyCouplingLoops(const io::Dictionary& d, bool finalIter);
     void updateTwoPhaseCoupling(Region& r, Coupling& c);
@@ -76,6 +87,21 @@ public:
     void evolveRegionCloud(Region& r);
     std::vector<std::shared_ptr<FilmSurfaceLink>> filmLinks_;
     const scalar* wallDensity(Region& r);
+    // The fluid side of a film surface (a fluid or a compressibleVoF region).
+    fv::volVectorField& filmNbrU(Region& b);
+    const scalar* filmNbrRhoB(Region& b);
+    const scalar* filmNbrMuB(Region& b);
+    const scalar* filmNbrRhoThermoB(Region& b);
+    // OpenFOAM 13 VoFFilmTransfer/filmVoFTransfer between a compressibleVoF
+    // region and a film: the transfer rates (fvModels.correct, once per
+    // step), and before each stage of a region the other side's current
+    // rates (the models evaluate them when the equations are assembled).
+    void correctVoFFilmTransfer(Region& r);
+    void refreshVoFFilmTransfer(Region& r);
+    // Decomposed runs whose film surface faces and fluid faces are on
+    // different processors: the other region's coupling values, exchanged
+    // (collectively) before each of region r's stages (all regions: null).
+    void refreshFilmLinkCaches(Region* r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
     cht_detail::ExternalWall parseFoundationExternalWall(Region& r, label patchi);
     cht_detail::LumpedMassWall parseLumpedMassWall(Region& r, label patchi);
@@ -103,6 +129,8 @@ private:
     bool transient_;
     bool twoPhaseEuler_ = false;
     bool solidFoam_ = false;
+    void moveRegions(bool finalIter);
+    bool movingRegions_ = false;      // OpenFOAM 13: some region has a mover
     std::unique_ptr<io::Case> case_;  // the case root: controlDict, fvSolution
     std::unique_ptr<RunTime> time_;
     std::vector<std::unique_ptr<Region>> regions_;
@@ -130,6 +158,11 @@ private:
     // OpenFOAM 13 steady foamMultiRun: all regions' residualControl met.
     bool foamMultiRunConverged(const std::vector<Region*>& order);
     std::map<std::string, io::Dictionary> regionFvSolution_;  // fluid regions' fvSolution (read once)
+    // At a meshToMesh swap of a fluid region (after the time increment):
+    // the state the rebuilt solver starts from. True if so: run() returns.
+    bool swapRegionMeshes();
+    std::shared_ptr<ResumeState> resumeOut_;
+    bool resuming_ = false;
     // A stop the external program asked for (v1912 Time::stopAt): writeNow
     // and noWriteNow end the run after the next time step (written or not),
     // nextWrite at the next write time; the function objects still execute

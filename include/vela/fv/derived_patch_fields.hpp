@@ -1173,6 +1173,24 @@ public:
 
     std::string fieldName_, phiName_;
     label outlet_ = -1;
+
+private:
+    // OpenFOAM v2412's form: an `outlets` dictionary of outlet patches,
+    // each with optional offset, fraction and timeDelay (Function1s of
+    // time), and an optional uniformValue added to their sum. Evaluated
+    // once per time step.
+    struct Outlet {
+        label patch = -1;
+        std::unique_ptr<Function1<T>> offset;
+        std::unique_ptr<Function1<scalar>> fraction, timeDelay;
+        std::vector<double> mapTime;
+        std::vector<T> mapField;
+    };
+    std::vector<Outlet> outlets_;
+    std::unique_ptr<Function1<T>> uniformValue_;
+    label timeIndex_ = -1;
+    void updateOutlets();
+    T outletAverage(label patch, const T* boundary, bool& byFlux) const;
 };
 
 // scaledFixedValue: the value of another fixed-value condition (the
@@ -1205,6 +1223,9 @@ public:
                          const PatchFieldSpec<T>& spec, std::string typeName)
         : MixedPatchField<T>(ctx, patchi, kind, spec, std::move(typeName)) {}
     void setHook(Hook h) { hook_ = std::move(h); }
+    // As OpenFOAM 13 (mixed and mappedValue read `value`): the file's value
+    // until the first update; another region may read it before that.
+    bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override {
         if (hook_) hook_(*this, args);
         MixedPatchField<T>::updateCoeffs(args);

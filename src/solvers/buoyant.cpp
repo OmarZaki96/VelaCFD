@@ -7,12 +7,15 @@
 #include "vela/solvers/buoyant.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <ostream>
 
 #include "vela/core/exec.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/field_io.hpp"
@@ -20,7 +23,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/external_coupled.hpp"
-#include "vela/fv/derived_patch_fields.hpp"
+#include "vela/solvers/steady_residual_notice.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
@@ -68,15 +71,38 @@ const std::string& allowSingleRegionExternalTemperature(const std::string& caseD
 }
 }  // namespace
 
+bool BuoyantSolver::foundationNonBuoyantRegion(const std::string& caseDir, const std::string& region) {
+    // OpenFOAM 13's fluid module is buoyant only when the region has a
+    // p_rgh field (buoyancy::New): without one it solves p and ignores g.
+    if (region.empty() || !io::foundationDialect()) return false;
+    namespace fs = std::filesystem;
+    for (const auto& e : fs::directory_iterator(caseDir)) {
+        if (!e.is_directory()) continue;
+        const std::string t = e.path().filename().string();
+        char* end = nullptr;
+        std::strtod(t.c_str(), &end);
+        if (t.empty() || *end != '\0') continue;
+        const fs::path d = e.path() / region;
+        if (fs::exists(d / "p_rgh") || fs::exists(d / "p_rgh.orig") || fs::exists(d / "p_rgh.gz")) return false;
+    }
+    return true;
+}
+
 BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                              const std::string& region, bool movingMesh, bool overset, bool reacting)
     // Crank-Nicolson: validated for buoyantPimpleFoam itself (a static
     // single-region mesh, no reactions).
-    : CompressibleSolver(allowSingleRegionExternalTemperature(caseDir, region), log, algorithm, true, region,
-                         !overset, movingMesh, false, overset, false,
-                         algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting, reacting),
-      reacting_(reacting) {
+    : CompressibleSolver(allowSingleRegionExternalTemperature(caseDir, region), log, algorithm,
+                         !foundationNonBuoyantRegion(caseDir, region), region, !overset, movingMesh, false, overset,
+                         false, algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting,
+                         reacting),
+      reacting_(reacting),
+      nonBuoyant_(!buoyant_) {
     fv::setSingleRegionExternalTemperatureActive(false);
+    if (nonBuoyant_ && (algorithm != "PIMPLE" || reacting))
+        io::refuse("foundationDialect", "region " + region +
+                                            ": a fluid region without p_rgh (OpenFOAM 13 solves p without "
+                                            "buoyancy) is supported in transient foamMultiRun cases only");
     if (region.empty() && io::foundationDialect()) {
         externalTemperatures_ = std::make_unique<FoundationExternalTemperatures>(*this);
         if (externalTemperatures_->empty()) externalTemperatures_.reset();
@@ -135,7 +161,12 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
         else
             setupQdot();  // zero, written as v1912 does
     }
-    readGravity();
+    // Without buoyancy OpenFOAM 13 ignores g, and needs no g file (gh = 0
+    // here: rho (U.g) and the buoyancy terms vanish).
+    if (nonBuoyant_)
+        g_ = Vec3{};
+    else
+        readGravity();
     makeGh();
     // OpenFOAM Foundation: p = p_rgh + rho gh + pRef, pRef from constant/pRef.
     if (io::foundationDialect()) {
@@ -148,7 +179,7 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     }
     // OpenFOAM 13 fluid: hydrostaticInitialisation, else force p_rgh to be
     // consistent with p.
-    if (!foundationHydrostaticInitialisation()) pRghFromP();
+    if (!nonBuoyant_ && !foundationHydrostaticInitialisation()) pRghFromP();
     // buoyantPimpleFoam: p takes the reference level when p_rgh has no
     // fixed level (p_rgh keeps its values).
     // (Not OpenFOAM 13 with a compressible thermo: no reference level.)
@@ -171,7 +202,8 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
         pt0_.ensure0(pt_->internal(), pt_->boundary());
     // OpenFOAM 13 isothermalFluid: netForce from the initial fields (steady
     // runs too).
-    if (io::foundationCompressibleForms()) netForce_ = std::make_unique<fv::volVectorField>(pRghForce());
+    if (io::foundationCompressibleForms() && !nonBuoyant_)
+        netForce_ = std::make_unique<fv::volVectorField>(pRghForce());
     reportNotices(false);
     mem::synchronize();
 }
@@ -476,6 +508,8 @@ std::string CompressibleSolver::hydrostaticPressure(const functionObjects::Hydro
 
 void BuoyantSolver::addEnergySource(fv::fvScalarMatrix& E) {
     if (reacting_) {  // reactingFoam's EEqn.H: == Qdot
+        // OpenFOAM 13 multicomponentFluid with buoyancy: + rho*(U & g).
+        if (io::foundationCompressibleForms()) addBuoyancyEnergySource(E);
         addQdot(E);
         return;
     }
@@ -513,6 +547,16 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
     const scalar compressibility = domainIntegrate(ctx, psi.internal().data());
     const bool compressible = compressibility > kSmall;
 
+    // OpenFOAM 13 runs a steady fluid case through its PIMPLE loop:
+    // isothermalFluid::correctBuoyantPressure takes rho from the thermo
+    // (relaxed) before the solution, steady or not.
+    const bool foundationSteady = !tr && io::foundationCompressibleForms();
+    if (foundationSteady) {
+        rhoFromThermo();
+        const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), false);
+        if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
+            relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
+    }
     // Transient: rho = thermo.rho(); psip0 = psi*p before the solution.
     std::unique_ptr<fv::volScalarField> psip0;
     if (tr) {
@@ -719,6 +763,7 @@ void CompressibleSolver::correctPressurePRgh(fv::fvVectorMatrix& UEqn, const Pre
             Vec3* nf0 = netForce_->internal().data();
             const Vec3* rn = rec.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { nf0[c] = a < 1 ? nf0[c] + a * (rn[c] - nf0[c]) : rn[c]; });
+            // U takes the relaxed force.
             mem::copyBackendToBackend(rec.internal().data(), netForce_->internal().data(), nc * sizeof(Vec3));
         }
         {
@@ -884,6 +929,8 @@ void BuoyantSimpleSolver::iteratePressure() {
 int BuoyantSimpleSolver::run() {
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
+    SteadyResidualHistory residualHistory;
+    bool met = false, stopped = false;
     while (time_->running()) {
         storePrevIterRho();
         time_->increment();
@@ -897,18 +944,24 @@ int BuoyantSimpleSolver::run() {
         if (time_->writeTime()) writeFieldsRho();
         logExecutionTime();
         const bool done = converged();
+        residualHistory.record(algorithmDict().findDict("residualControl"), residuals_);
+        met = done;
         if (done) {
             log_ << "\nSIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
             time_->forceWrite();
             writeFieldsRho();
         }
         executeFunctionObjects();
-        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) break;
+        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) {
+            stopped = !done;
+            break;
+        }
         if (nIterations_ == 1) reportNotices(true);
         if (done) break;
     }
     endFunctionObjects();
     reportNotices(true);
+    if (!met && !stopped) residualHistory.report(log_, "system/fvSolution SIMPLE");
     logTimingSummary();
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;
@@ -942,6 +995,8 @@ void BuoyantPimpleSolver::beginStep() {
 }
 
 void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
+    if (nonBuoyant_)
+        io::refuse("foundationDialect", "a fluid region without p_rgh runs with OpenFOAM 13's foamMultiRun forms only");
     outerCorrectorBeforePressure(final);
     outerCorrectorPressure(final, turbulence);
 }
@@ -974,7 +1029,8 @@ void BuoyantPimpleSolver::outerCorrectorPressure(bool final, bool turbulence) {
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     PressureCorrectorOptions o;
     o.transient = true;
-    o.reactingBuoyant = reacting_;
+    // OpenFOAM 13 multicomponentFluid runs isothermalFluid::correctBuoyantPressure.
+    o.reactingBuoyant = reacting_ && !io::foundationCompressibleForms();
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     o.finalOuter = final;
@@ -988,12 +1044,31 @@ void BuoyantPimpleSolver::outerCorrectorPressure(bool final, bool turbulence) {
     stageUEqn_.reset();
 }
 
+void BuoyantPimpleSolver::foundationMoveMesh(bool final) {
+    if (!meshMoving()) return;
+    const io::Dictionary& d = algorithmDict();
+    if (d.getOrDefault<bool>("moveMeshOuterCorrectors", false))
+        io::refuse("dynamicMesh", "moveMeshOuterCorrectors in a foamMultiRun region");
+    // fluid::preSolve: divrhoU = div(absolute(phi)) on the mesh before the
+    // move, for correctPhi.
+    // (After a meshToMesh swap the rebuilt solver has the divrhoU of the
+    // old mesh, mapped.)
+    const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
+    if (correctPhi && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
+    moveMesh(correctPhi, final);
+    topoChanged_ = false;
+}
+
 void BuoyantSolver::foundationMomentum(bool final) {
     const io::Dictionary& d = algorithmDict();
     storePrevIterRho();
     stageUEqn_ = assembleMomentumRho(final);
     if (d.getOrDefault<bool>("momentumPredictor", true)) {
-        solveMomentumPRgh(*stageUEqn_, final);
+        // No buoyancy: UEqn == -grad(p), as the single-region fluid.
+        if (nonBuoyant_)
+            solveMomentum(*stageUEqn_, final);
+        else
+            solveMomentumPRgh(*stageUEqn_, final);
         updateK();
     }
 }
@@ -1019,12 +1094,16 @@ void BuoyantSolver::foundationPressure(bool final, bool turbulence) {
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     o.Smass = regionCloudRhoSource();  // fvModels.source(psi, p_rgh, rho)
     o.finalOuter = final;
+    if (nonBuoyant_) o.consistent = d.getOrDefault<bool>("consistent", false);
     // Steady: OpenFOAM 13's SIMPLE mode runs the nCorrectors correctors
     // too (v1912's SIMPLE applications one).
     const label n = transient_ || io::foundationSteadyCorrectors() ? nCorr : 1;
     for (label corr = 1; corr <= n; ++corr) {
         o.finalCorrector = corr == n;
-        correctPressureBuoyant(*stageUEqn_, o);
+        if (nonBuoyant_)
+            correctPressureRho(*stageUEqn_, o);
+        else
+            correctPressureBuoyant(*stageUEqn_, o);
     }
     if (turbulence) correctTurbulence(final);
     stageUEqn_.reset();

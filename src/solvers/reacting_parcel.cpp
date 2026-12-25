@@ -126,7 +126,9 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         if (cloudName() == "reactingCloud1") cloudName() = foundationNames[0];
     }
     foundationStress_ = foundation_;
-    alphatAtPredict_ = foundation_;  // OpenFOAM 13: alphat predicted at the step's start
+    // OpenFOAM 13: thermophysicalTransport->predict() sets alphat at the
+    // start of the PIMPLE iteration (from the previous nut).
+    alphatAtPredict_ = foundation_;
     flowMassSources_ = false;  // foundationStep sets the mass sources itself
     if (parcelFoam && !foundation_) {
         makeGh();
@@ -378,11 +380,21 @@ void ReactingParcelSolver::evolveCloud() {
             cloud_->attachFilm(names);
             filmAttached_ = true;
         }
-        const std::vector<Vec3> Ub = U_->boundary().toHost();
-        std::vector<Vec3> Uw(filmFaces.size());
-        for (std::size_t k = 0; k < filmFaces.size(); ++k)
-            Uw[k] = Ub[static_cast<std::size_t>(filmFaces[k] - ctx.nInternalFaces())];
-        cloud_->setFilmState(film_->primaryPatchDelta(), Uw);
+        // The wall velocity of the film's faces only (gathered on the device).
+        const label nf = static_cast<label>(filmFaces.size());
+        if (filmFacesB_.size() != nf) {
+            std::vector<label> bf(filmFaces.size());
+            for (std::size_t k = 0; k < filmFaces.size(); ++k) bf[k] = filmFaces[k] - ctx.nInternalFaces();
+            filmFacesB_.assign(bf);
+            filmUw_ = Array<Vec3>(nf);
+        }
+        {
+            const label* bf = filmFacesB_.data();
+            const Vec3* Ub = U_->boundary().data();
+            Vec3* o = filmUw_.data();
+            parallel_for(nf, VELA_LAMBDA(label k) { o[k] = Ub[bf[k]]; });
+        }
+        cloud_->setFilmState(film_->primaryPatchDelta(), filmUw_.toHost());
         if (film_->injection()) {
             // SurfaceFilmModel::inject: the film's ejected parcels.
             const SurfaceFilm::Ejection e = film_->primaryPatchEjection();
@@ -746,6 +758,11 @@ void ReactingParcelSolver::updateFilmSources() {
     // thermoSingleLayer::Srho() and Sh() of the film's last step (cells,
     // per unit volume and time).
     if (!film_->phaseChange()) return;
+    // Serial: on the device.
+    if (film_->primarySourcesDevice(time_->deltaT(), filmSrho_, filmSh_, filmWallMass_)) {
+        setWallMassTransfer(filmWallMass_);
+        return;
+    }
     {
         // primaryMassTrans on the film's primary patch for the film wall
         // functions (nutkFilmWallFunction, alphatFilmWallFunction).

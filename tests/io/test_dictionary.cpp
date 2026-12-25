@@ -238,6 +238,15 @@ boundaryField
     CHECK(probe.get<std::string>("type") == "probes" && probe.get<std::string>("field") == "U");
     CHECK(probe.get<int>("interval") == 5 && probe.lookupStream("fields").size() == 4);
     CHECK(fn.subDict("Q").get<std::string>("type") == "Q" && fn.subDict("Q").get<std::string>("field") == "U");
+    // A relative "$<file>!<keyword>" in the template is from the template's
+    // directory (OpenFOAM 13 cylinder: forceCoeffsIncompressible's
+    // magUInf $../0/U!Uinlet).
+    std::filesystem::create_directories(tmp / "case/0");
+    writeText(tmp / "case/0/Uref", "Uinlet 3;\n");
+    writeText(tmp / "case/system/myForce", "myForce { type probes; magUInf $../0/Uref!Uinlet; }\n");
+    writeText(tmp / "case/system/funcs2", "functions\n{\n    #includeFunc myForce\n}\n");
+    CHECK(readDictionary(tmp / "case/system/funcs2", po).subDict("functions").subDict("myForce").get<int>("magUInf") ==
+          3);
     const Dictionary& bf = d.subDict("boundaryField");
     CHECK(bf.subDict("empty").get<std::string>("type") == "empty");
     CHECK(bf.subDict("cyclic").get<std::string>("type") == "cyclic");
@@ -272,6 +281,15 @@ boundaryField
     CHECK(readDictionary(tmp / "case/system/calc", po).get<int>("b") == 2);
     writeText(tmp / "case/system/recursive", "#include \"recursive\"\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/recursive", po); }, "too deep"));
+    // Inside a value: the file's tokens go in place (OpenFOAM 13
+    // engine2Valve2D: "times ( #include "$FOAM_CASE/constant/meshTimes" );").
+    writeText(tmp / "case/system/times", "FoamFile { class dictionary; object times; }\n0\n100 // c\n$last\n");
+    writeText(tmp / "case/system/inList",
+              "last 720;\ntimes ( #include \"$FOAM_CASE/system/times\" #includeIfPresent \"nope\" 800 );\n");
+    const auto times = readDictionary(tmp / "case/system/inList", po).get<std::vector<double>>("times");
+    CHECK(times.size() == 4 && times[1] == 100 && times[2] == 720 && times[3] == 800);
+    writeText(tmp / "case/system/inListMissing", "times ( #include \"nope\" );\n");
+    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/inListMissing", po); }, "nope"));
     writeText(tmp / "case/system/missingInclude", "#include \"nope\"\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/missingInclude", po); }, "nope"));
 
@@ -527,6 +545,13 @@ static void testFoundationUnits() {
     CHECK(std::abs(d.get<double>("Ea") / (48.4 * 4.184e6) - 1) < 1e-14);
     CHECK(d.get<double>("W") == 16);
     CHECK(d.get<double>("t") == 7200);
+    // OpenFOAM 13 writes a unit conversion as [dimensions : exponents : multiplier].
+    double f = 0;
+    CHECK(unitFactor("0 0 1 0 0 0 0 : : 0.0027777777777777779", f) && f == 0.0027777777777777779);
+    CHECK(unitFactor("1 -1 -2 0 0 0 0 : 0 1 : 100000", f) && f == 100000);
+    CHECK(unitFactor("0 0 1 0 0 0 0", f) && f == 1);
+    CHECK(!unitFactor("0 0 1 0 0 0 0 : 2", f));
+    CHECK(!unitFactor("0 0 1 : : 2", f));
 }
 
 static void run() {

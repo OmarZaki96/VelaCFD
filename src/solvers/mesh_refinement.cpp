@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -863,6 +864,7 @@ void assembleDecomposed(const PolyMesh& m, const io::MeshExtras& ex, const std::
 // ---- set-up -------------------------------------------------------------------------
 
 void IncompressibleSolver::createRefinement() {
+    const bool movingV2412 = motion_ && motion_->refining();
     if (io::caseOverlay()) {
         refinement_ = carriedRefinement();
         if (motion_ && refinement_ && !refinement_->points0.empty()) {
@@ -911,6 +913,19 @@ void IncompressibleSolver::createRefinement() {
             if (e->keyword() != "topoChanger") io::markAllUsed(*e);
     }
     auto r = std::make_shared<MeshRefinement>();
+    if (movingV2412) {
+        // The motion solvers read (and check) their own copy.
+        const std::function<void(const io::Dictionary&)> touch = [&](const io::Dictionary& d) {
+            for (const io::Entry* e : d.entries()) {
+                d.findEntry(e->keyword());
+                if (e->isDict()) touch(*d.findDict(e->keyword()));
+            }
+        };
+        touch(*dict->findDict("solvers"));
+        if (parallel::active())
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh with mesh motion in a decomposed run is not supported yet");
+        r->points0 = meshPoints0_;
+    }
     const io::Dictionary* sub = moving ? dict->findDict("topoChanger") : dict->findDict("dynamicRefineFvMeshCoeffs");
     if (moving) {
         sub->findEntry("type");
@@ -950,6 +965,8 @@ void IncompressibleSolver::createRefinement() {
     const bool distributed = parallel::active();
     const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
     const bool restart = io::fileExists(timeMesh + "/faces");
+    if (restart && moving)
+        io::refuse("dynamicMesh", "restarting a dynamicRefineFvMesh run with mesh motion is not supported yet");
     // The engine starts from constant/polyMesh and replays a restart's
     // refinement onto it, although the case itself reads the mesh of the
     // start time (its faces instance).
@@ -1214,8 +1231,14 @@ bool IncompressibleSolver::refineMesh() {
     std::vector<std::unique_ptr<PolyMesh>> meshes;
     std::vector<HexRefinementMap> maps;
     std::vector<std::vector<scalar>> oldVolumes;
-    // A moving mesh is refined at its current points.
-    if (motion_) refinement_->engine->hex().setPoints(movedMesh_->points);
+    // A moving mesh is refined at its current points (v2412's
+    // dynamicRefineFvMesh with motion solvers: before the motion of this
+    // time step).
+    const bool movingV2412 = motion_ && motion_->refining();
+    if (movingV2412)
+        refinement_->engine->hex().setPoints(polyMesh_->points);
+    else if (motion_)
+        refinement_->engine->hex().setPoints(movedMesh_->points);
     meshes.push_back(std::make_unique<PolyMesh>(refinement_->engine->hex().mesh()));
     const auto geometry = [](const PolyMesh& m, std::vector<Vec3>& cc, std::vector<Vec3>& fc) {
         MeshGeometry g = computeGeometry(m);
@@ -1231,7 +1254,46 @@ bool IncompressibleSolver::refineMesh() {
         },
         log_, dist ? &candidates : nullptr);
     if (!changed) return false;
-    if (motion_ && motion_->bodyMotion()) {
+    if (movingV2412) {
+        // points0MotionSolver::updateMesh, per change: a kept point keeps
+        // its initial point; a new one is its master's initial point plus
+        // its offset from the master, scaled by the bounding-box spans of
+        // the initial and current points.
+        std::vector<Vec3> p0 = std::move(refinement_->points0);
+        for (std::size_t i = 0; i < maps.size(); ++i) {
+            const HexRefinementMap& m = maps[i];
+            const std::vector<Vec3>& pts = meshes[i + 1]->points;
+            const auto span = [](const std::vector<Vec3>& p) {
+                Vec3 lo{std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max(),
+                        std::numeric_limits<scalar>::max()};
+                Vec3 hi{-lo.x, -lo.y, -lo.z};
+                for (const Vec3& x : p) {
+                    lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
+                    hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+                }
+                return hi - lo;
+            };
+            const Vec3 s0 = span(p0), s1 = span(pts);
+            const Vec3 scale{s0.x / s1.x, s0.y / s1.y, s0.z / s1.z};
+            std::vector<label> reverse(p0.size(), -1);
+            for (std::size_t q = 0; q < m.pointMap.size(); ++q)
+                if (m.pointMap[q] >= 0 && reverse[static_cast<std::size_t>(m.pointMap[q])] < 0)
+                    reverse[static_cast<std::size_t>(m.pointMap[q])] = static_cast<label>(q);
+            std::vector<Vec3> n(pts.size());
+            for (std::size_t q = 0; q < n.size(); ++q) {
+                if (m.pointMap[q] >= 0) {
+                    n[q] = p0[static_cast<std::size_t>(m.pointMap[q])];
+                    continue;
+                }
+                const label old = q < m.pointMaster.size() ? m.pointMaster[q] : label(-1);
+                if (old < 0) throw std::runtime_error("dynamicRefineFvMesh: a new point without a master point");
+                const Vec3 d = pts[q] - pts[static_cast<std::size_t>(reverse[static_cast<std::size_t>(old)])];
+                n[q] = p0[static_cast<std::size_t>(old)] + Vec3{scale.x * d.x, scale.y * d.y, scale.z * d.z};
+            }
+            p0 = std::move(n);
+        }
+        refinement_->points0 = std::move(p0);
+    } else if (motion_ && motion_->bodyMotion()) {
         // OpenFOAM's rigidBodyMeshMotion::topoChange (the body's motion of
         // the previous step), and the body state for the rebuilt solver.
         if (!bodyMotion_) throw std::logic_error("refineMesh: a body motion before its first move");
@@ -1387,6 +1449,9 @@ void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
         const fv::PatchField<T>& pf = f.patchField(i);
         if (pf.isEmpty() || pf.coupled() || pf.size() == 0 || !d.patches[i].hasValue) continue;
         const std::vector<double> v = d.patchValues(static_cast<std::size_t>(i), static_cast<std::size_t>(pf.size()));
+        // A patch the new mesh's stitch filled (a nonConformalError patch,
+        // stored with no faces) keeps the values the stitch gave it.
+        if (v.size() < static_cast<std::size_t>(pf.size()) * (std::is_same_v<T, scalar> ? 1 : 3)) continue;
         for (label k = 0; k < pf.size(); ++k) {
             if constexpr (std::is_same_v<T, scalar>) {
                 b[pf.boundaryStart() + k] = static_cast<scalar>(v[k]);
@@ -1478,8 +1543,10 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
             restoreBoundaryValues(const_cast<fv::volVectorField&>(*v), case_.readField(name, time_->timeName()));
         }
     }
+    restoreMappedWallValues(st->mappedWalls);
     restoreOldTimeLevels(st->oldTimeLevels);
-    if (st->meshToMesh && Uf_.size() == ctx_->view().m.nFaces) {
+    // (A compressible solver made rhoUf from the mapped rhoU.)
+    if (st->meshToMesh && !compressible_ && Uf_.size() == ctx_->view().m.nFaces) {
         // OpenFOAM 13's meshToMesh: Uf is the interpolate of the mapped U
         // (its mapped boundary values).
         const fv::FvView v = ctx_->view();
@@ -1566,6 +1633,10 @@ void IncompressibleSolver::writeRefinedMesh() const {
         }
         refinement_->meshWritten = true;
     }
+    // The motion's initial points, mapped through the refinements (v2412
+    // writes them with the mesh).
+    if (!refinement_->points0.empty())
+        io::writePoints(refinement_->points0, tdir + "/polyMesh", tname + "/polyMesh", opts, "points0");
     if (refinement_->controls.dumpLevel) {
         // dumpLevel: the refinement level as a cell field.
         fv::volScalarField level(*ctx_, "cellLevel", scalar(0), "calculated");

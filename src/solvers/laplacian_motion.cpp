@@ -238,7 +238,9 @@ std::vector<label> patchPoints(const PolyMesh& mesh, const Patch& p) {
 Vec3 unit(const Vec3& v) { return v / mag(v); }
 
 bool isConstraintType(const std::string& t) {
-    return t == "empty" || t == "internal" || t == "wedge" || t == "symmetryPlane" || t == "symmetry";
+    // (OpenFOAM 13's non-conformal patches have no poly faces, so no points)
+    return t == "empty" || t == "internal" || t == "wedge" || t == "symmetryPlane" || t == "symmetry" ||
+           t == "nonConformalError" || t == "nonConformalCyclic";
 }
 
 // Values of point and cell fields: scalars, or vectors.
@@ -322,6 +324,19 @@ struct Diffusivity {
 // edges farther than that from their origin (OpenFOAM's pointDist).
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
                                           const std::vector<Vec3>* points, double maxDist) {
+    std::vector<label> seeds;
+    for (const Patch& p : mesh.patches) {
+        if (std::find(patches.begin(), patches.end(), p.name) == patches.end()) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label* v = mesh.face(f);
+            for (label k = 0; k < mesh.faceSize(f); ++k) seeds.push_back(v[k]);
+        }
+    }
+    return pointEdgeWaveDistance(mesh, seeds, points ? *points : mesh.points, maxDist, kGreat);
+}
+
+std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<label>& seeds,
+                                          const std::vector<Vec3>& X, double maxDist, scalar unreached) {
     const double maxDistSqr = maxDist > 0 ? maxDist * maxDist : 1e300;
     const label nP = mesh.nPoints();
     std::vector<std::pair<label, label>> edges;
@@ -366,22 +381,15 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
         }
     };
-    const std::vector<Vec3>& X = points ? *points : mesh.points;
     std::vector<Info> pInfo(static_cast<std::size_t>(nP)), eInfo(edges.size());
     std::vector<char> pChanged(static_cast<std::size_t>(nP), 0), eChanged(edges.size(), 0);
     std::vector<label> changedPoints, changedEdges;
-    for (const Patch& p : mesh.patches) {
-        if (std::find(patches.begin(), patches.end(), p.name) == patches.end()) continue;
-        for (label f = p.start; f < p.start + p.size; ++f) {
-            const label* v = mesh.face(f);
-            for (label k = 0; k < mesh.faceSize(f); ++k) {
-                if (pChanged[v[k]]) continue;
-                pInfo[v[k]].origin = X[v[k]];
-                pInfo[v[k]].distSqr = 0;
-                pChanged[v[k]] = 1;
-                changedPoints.push_back(v[k]);
-            }
-        }
+    for (label q : seeds) {
+        if (pChanged[q]) continue;
+        pInfo[q].origin = X[q];
+        pInfo[q].distSqr = 0;
+        pChanged[q] = 1;
+        changedPoints.push_back(q);
     }
     for (label iter = 0; iter <= nP && !changedPoints.empty(); ++iter) {
         for (label p : changedPoints) {
@@ -410,7 +418,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         changedEdges.clear();
     }
     std::vector<scalar> d(static_cast<std::size_t>(nP));
-    for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() ? std::sqrt(pInfo[i].distSqr) : kGreat;
+    for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() ? std::sqrt(pInfo[i].distSqr) : unreached;
     return d;
 }
 
@@ -916,9 +924,10 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
     }
     // A rebuilt solver (layer change) reads it from the case overlay.
     const io::CaseOverlay* overlay = io::caseOverlay();
-    const std::string path = overlay && overlay->time.name == startTime
-                                 ? overlay->fieldDir + "/" + pointName_
-                                 : c.dataDir() + "/" + startTime + "/" + pointName_;
+    const std::string path =
+        overlay && overlay->time.name == startTime
+            ? overlay->fieldDir + "/" + pointName_
+            : c.dataDir() + "/" + startTime + (c.region().empty() ? "" : "/" + c.region()) + "/" + pointName_;
     pointData_ = presetPointData
                      ? *presetPointData
                      : io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
@@ -1236,7 +1245,9 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         // The cell field: cellMotion where the points are fixed; OpenFOAM's
         // fv fixedNormalSlip (constructed without n) acts as slip.
         specs[i].type = pp.fixed() ? "fixedValue" : pp.slipLike() ? "slip" : "zeroGradient";
-        if (pp.fixed()) specs[i].value.assign(static_cast<std::size_t>(patches[i].size), T{});
+        // (the finite-volume patch: couples between regions have stitched
+        // faces but no poly faces)
+        if (pp.fixed()) specs[i].value.assign(static_cast<std::size_t>(ctx.patches()[i].size), T{});
     }
     if constexpr (kVector) {
         std::vector<label> lumped;
@@ -1602,7 +1613,7 @@ const std::vector<Vec3>& LaplacianMotionImpl<T>::interpolatedValues(UniformInter
         pts.push_back(patchPoints(mesh, p));
         sizes.push_back(static_cast<label>(pts.back().size()));
     }
-    const std::string path = c.dataDir() + "/" + dir + "/" + u.field;
+    const std::string path = c.dataDir() + "/" + dir + (c.region().empty() ? "" : "/" + c.region()) + "/" + u.field;
     const io::FieldData fd = io::readField(path, &patches, &sizes, mesh.nPoints(), c.parseOptions());
     if (fd.nComponents != 3) throw std::runtime_error(path + ": expected a pointVectorField");
     const std::vector<double> v = fd.internalValues(static_cast<std::size_t>(mesh.nPoints()));
@@ -2589,9 +2600,10 @@ std::vector<std::size_t> overriddenCoupledPatches(const PolyMesh& mesh, const io
                                                   const std::string& startTime, const std::string& pointName) {
     std::vector<std::size_t> out;
     const io::CaseOverlay* overlay = io::caseOverlay();
-    const std::string path = overlay && overlay->time.name == startTime
-                                 ? overlay->fieldDir + "/" + pointName
-                                 : c.dataDir() + "/" + startTime + "/" + pointName;
+    const std::string path =
+        overlay && overlay->time.name == startTime
+            ? overlay->fieldDir + "/" + pointName
+            : c.dataDir() + "/" + startTime + (c.region().empty() ? "" : "/" + c.region()) + "/" + pointName;
     std::vector<label> sizes;
     for (const Patch& p : mesh.patches) sizes.push_back(static_cast<label>(patchPoints(mesh, p).size()));
     const io::FieldData f = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
@@ -2762,7 +2774,7 @@ std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, 
                                                       const std::vector<Vec3>& points0, const io::Case& c,
                                                       const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
-    if (s != "engine") {
+    if (s != "engine" && s != "multiValveEngine") {
         const bool velocity = s == "velocityLaplacian" || s == "velocityComponentLaplacian";
         const bool component = s == "displacementComponentLaplacian" || s == "velocityComponentLaplacian";
         std::string pointName = velocity ? "pointMotionU" : "pointDisplacement";
@@ -2793,6 +2805,7 @@ std::unique_ptr<LaplacianMotion> newLaplacianMotion(const fv::FvContext& ctx, co
                                                     const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
     if (s == "engine") return EngineMotion::New(mesh, motion);
+    if (s == "multiValveEngine") return newMultiValveEngineMotion(mesh, motion, c.meshExtras(), c.userTimeScale());
     const bool sbd = s == "solidBodyDisplacementLaplacian";
     const bool sbr = s == "displacementSBRStress";
     const bool displacement = sbd || sbr || s == "displacementLaplacian" || s == "displacementComponentLaplacian";

@@ -31,6 +31,8 @@
 #     equation is solved (ignited) are compared over all 14 steps. The heat
 #     release is small: OpenFOAM 13 keeps hau at the reset, so the unburnt
 #     temperature of the burnt cells drops by the heat of combustion.
+#   - lean: stratified with OpenFOAM 13's leanInhomogeneousMixture (species
+#     ft and b; fu = b ft + (1 - b) fres(ft) as v1912's inhomogeneousMixture).
 # A closed 2-D box (symmetry planes), ignition in its corner, two PIMPLE outer
 # iterations per step, tight solver tolerances. ha and hau are upwind in the
 # multivariate scheme div(phi,ft_b_ha_hau), and Xi, k and epsilon are upwind:
@@ -40,7 +42,7 @@
 # exactly 1, its gradient is a sum of face areas, and the flame normal
 # grad(b)/|grad(b)| there is the round-off of the face areas.
 # Must-fail controls: ignition strength 2 -> 2.002 (homogeneous),
-# RaviPetersen TRef 300 -> 300.3 (stratified), initial egr 0.05 -> 0.0505 and
+# RaviPetersen TRef 300 -> 300.3 (stratified, lean), initial egr 0.05 -> 0.0505 and
 # combustion duration 4.3e-5 -> 3.3e-5 (reset a step earlier) (multicycle).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -79,6 +81,7 @@ names() {  # case
     case $1 in
         homogeneous) echo "U p T Tu b Xi k epsilon nut alphat" ;;
         stratified) echo "U p T Tu b ft fu alphat rho" ;;
+        lean) echo "U p T Tu b ft alphat rho" ;;
         *) echo "U p T Tu b ft fu egr Xi k epsilon nut alphat rho" ;;
     esac
 }
@@ -175,7 +178,7 @@ EOF
 
     local strength=2 tref=300 egr0=0.05 combustion=4.3e-05
     if [ "$ctl" = 1 ] && [ "$k" = homogeneous ]; then strength=2.002; fi
-    if [ "$ctl" = 1 ] && [ "$k" = stratified ]; then tref=300.3; fi
+    if [ "$ctl" = 1 ] && { [ "$k" = stratified ] || [ "$k" = lean ]; }; then tref=300.3; fi
     if [ "$ctl" = 1 ] && [ "$k" = multicycle ]; then egr0=0.0505; fi
     if [ "$ctl" = 2 ] && [ "$k" = multicycle ]; then combustion=3.3e-05; fi
     if [ "$k" = multicycle ]; then
@@ -276,11 +279,13 @@ EOF
           echo 'simulationType RAS; RAS { model LaunderSharmaKE; turbulence on; printCoeffs off; }'
         } > "$c/constant/momentumTransport"
     else
+        local mixture=inhomogeneousMixture
+        [ "$k" = lean ] && mixture=leanInhomogeneousMixture
         { header dictionary physicalProperties
           cat <<EOF
 thermoType
 {
-    type heheuPsiThermo; mixture inhomogeneousMixture; transport const; thermo hConst;
+    type heheuPsiThermo; mixture $mixture; transport const; thermo hConst;
     equationOfState perfectGas; specie specie; energy absoluteEnthalpy;
 }
 stoichiometricAirFuelMassRatio 15.675;
@@ -327,7 +332,7 @@ EOF
         ft=$(python3 -c 'n=24
 print("nonuniform List<scalar> %d(%s)" % (n*n, " ".join("%.17g" % (0.05 + 0.025*(i + 0.5)/n) for j in range(n) for i in range(n))))')
         field "$c/0/ft" volScalarField '[0 0 0 0 0 0 0]' "$ft"
-        field "$c/0/fu" volScalarField '[0 0 0 0 0 0 0]' "$ft"
+        [ "$k" = lean ] || field "$c/0/fu" volScalarField '[0 0 0 0 0 0 0]' "$ft"
     fi
     field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' 'uniform (0 0 0)'
     field "$c/0/p" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 100000'
@@ -341,7 +346,7 @@ print("nonuniform List<scalar> %d(%s)" % (n*n, " ".join("%.17g" % (0.05 + 0.025*
     field "$c/0/alphat" volScalarField '[1 -1 -1 0 0 0 0]' 'uniform 0'
 }
 
-CASES="homogeneous stratified multicycle"
+CASES=${VELA_XIFLUID_CASES:-homogeneous stratified multicycle lean}
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"

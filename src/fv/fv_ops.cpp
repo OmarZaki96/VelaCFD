@@ -150,7 +150,7 @@ void lsGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
 }
 
 template <class T>
-void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradType<T>* g) {
+void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, scalar small, GradType<T>* g) {
     constexpr int nc = FieldTraits<T>::nComponents;
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
@@ -192,9 +192,11 @@ void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradTyp
                 const T ext = dotGrad(v.m.Cf[f] - v.m.C[c], G);
                 for (int d = 0; d < nc; ++d) {
                     const scalar e = FieldTraits<T>::cmpt(ext, d);
-                    if (e > mx[d] + scalar(1e-300))
+                    // cellLimitedGrad::limitFaceCmpt (minmod): extrapolations
+                    // within small of zero are not limited
+                    if (e > small)
                         lim[d] = minS(lim[d], mx[d] / e);
-                    else if (e < mn[d] - scalar(1e-300))
+                    else if (e < -small)
                         lim[d] = minS(lim[d], mn[d] / e);
                 }
             }
@@ -378,8 +380,12 @@ VELA_HD inline scalar tvdLimiter(Interp kind, scalar r, scalar k) {
         case Interp::Minmod:
             return maxS(minS(minS(r, 1), 2), 0);
         case Interp::vanAlbada:
-            // van Albada: (r^2 + r)/(r^2 + 1), not clipped at r < 0 (as OpenFOAM).
+            // van Albada: (r^2 + r)/(r^2 + 1), not clipped at r < 0 (as OpenFOAM v1912).
             return r * (r + 1) / (r * r + 1);
+        case Interp::vanAlbadaClipped: {
+            const scalar rc = maxS(r, 0);
+            return rc * (rc + 1) / (rc * rc + 1);
+        }
         case Interp::SuperBee:
             return maxS(maxS(minS(2 * r, 1), minS(r, 2)), 0);
         case Interp::UMIST:
@@ -925,7 +931,11 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         // tr(vf) by default (limitFuncs::magSqr).
         auto l = derivedField<scalar>(ctx, "magSqr(" + vf.name() + ")");
         magSqrField(vf, l);
-        const auto g = fvc::grad(l, gs);
+        // OpenFOAM's LimitedScheme takes fvc::grad of the limited field
+        // itself: the scheme of grad(magSqr(U)) (the default, usually), not
+        // grad(U)'s.
+        const FvSchemes* sc = ctx.registry().schemes();
+        const auto g = fvc::grad(l, sc ? sc->grad("grad(" + l.name() + ")") : gs);
         tvdWeightsScalar(v, pphi, l.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
     } else {
         throw std::runtime_error("TVD schemes are implemented for scalar, vector and symmTensor fields");
@@ -1573,7 +1583,12 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
         if (s.limitCoeff >= smallNum) cellMDLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
         interp();
     } else if (s.cellLimited) {
-        cellLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+        // OpenFOAM's small: DBL_EPSILON in OpenFOAM 13, SMALL (1e-15) in
+        // the ESI versions (FLT_EPSILON / 1e-6 in single precision).
+        const scalar small = io::foundationDialect()
+                                 ? std::numeric_limits<scalar>::epsilon()
+                                 : (sizeof(scalar) == sizeof(double) ? scalar(1e-15) : scalar(1e-6));
+        cellLimitKernel(v, vi, vb, s.limitCoeff, small, g.internal().data());
         interp();
     }
     // Coupled patches: the gradient across the coupling (OpenFOAM evaluates
@@ -1654,7 +1669,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     const std::string name = "grad(" + vf.name() + ")";
     if (!reg.cached(name)) return gradUncached(vf, s);
     auto& cache = reg.gradCache();
-    if (ctx.mesh().moving()) {
+    if (ctx.mesh().moving() && !reg.gradCacheAcrossMotion()) {
         cache.erase(name);
         return gradUncached(vf, s);
     }
@@ -2341,7 +2356,11 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     // one unless the restart's <field>_0 was read. (A registry without a time
     // index, 0: backward once two levels exist.)
     const long long ti = psi.context().registry().timeIndex();
-    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2))) {
+    // OpenFOAM 13: Euler only for the field's first ddt of the first step
+    // (see VolField::markBackwardDdt).
+    const bool seen = s.kind == DdtScheme::Kind::backward && io::foundationDialect() && psi.backwardDdtSeen();
+    if (s.kind == DdtScheme::Kind::backward) psi.markBackwardDdt();
+    if (s.kind == DdtScheme::Kind::backward && (ti >= 2 || (ti == 0 && psi.nOldTimes() >= 2) || seen)) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
         const scalar c00 = dt * dt / (dt0 * (dt + dt0));

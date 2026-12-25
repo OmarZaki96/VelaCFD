@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <regex>
 #include <sstream>
@@ -315,6 +316,9 @@ private:
     bool includeFunction(Lexer& lx, Dictionary& dict, std::string call, const std::string& fileDir);
     void includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional);
     std::string expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const;
+    // OpenFOAM 13 "$<file>!<keys>": an entry of another dictionary file
+    // (relative to this file's directory), keys separated by '/'.
+    const Entry* findInFile(Lexer& lx, const std::string& name, const std::string& fileDir);
     void warn(const std::string& msg) const {
         if (opts_.warnings) opts_.warnings->push_back(msg);
     }
@@ -360,7 +364,9 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}",
                 // "${_${FOAM_EXECUTABLE}}").
                 const std::string name = resolveName(lx, tok.text, dict);
-                const Entry* e = dict.findScoped(name, true, false);
+                const Entry* e = name.find('!') != std::string::npos && name[0] != '!'
+                                     ? findInFile(lx, name, fileDir)
+                                     : dict.findScoped(name, true, false);
                 if (!e) {
                     // As OpenFOAM: an unknown "$name;" entry is skipped.
                     warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring undefined $" + tok.text);
@@ -976,6 +982,12 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
 // SI ("1 [mm]" is 0.001, "1500 [rpm]" is 157.08 rad/s). Returns false when
 // the text is not a unit expression (a dimension set "[0 2 -1 0 0]" is
 // accepted with factor 1, as it only states the dimensions).
+// The user-time unit (setUserTimeUnit): name and seconds.
+std::pair<std::string, double>& userTimeUnit() {
+    static std::pair<std::string, double> u;
+    return u;
+}
+
 class UnitParser {
 public:
     explicit UnitParser(std::string s) : s_(std::move(s)) {}
@@ -983,14 +995,28 @@ public:
         try {
             skip();
             if (pos_ < s_.size() && (std::isdigit(static_cast<unsigned char>(s_[pos_])) || s_[pos_] == '-')) {
-                // a dimension set: numbers only
-                std::istringstream is(s_);
-                double x;
-                int n = 0;
-                while (is >> x) ++n;
-                if (!is.eof() || (n != 5 && n != 7)) return false;
+                // a dimension set: numbers only. OpenFOAM 13 writes a unit
+                // conversion as [dimensions : dimensionless exponents :
+                // multiplier] (the middle part empty when they are 0).
+                const std::size_t c1 = s_.find(':');
+                const std::size_t c2 = c1 == std::string::npos ? c1 : s_.find(':', c1 + 1);
+                if (c1 != std::string::npos && c2 == std::string::npos) return false;
+                const auto count = [](const std::string& t, double* last) {
+                    std::istringstream is(t);
+                    double x;
+                    int n = 0;
+                    while (is >> x) {
+                        ++n;
+                        if (last) *last = x;
+                    }
+                    return is.eof() ? n : -1;
+                };
+                const int n = count(s_.substr(0, c1), nullptr);
+                if (n != 5 && n != 7) return false;
                 f = 1;
-                return true;
+                if (c1 == std::string::npos) return true;
+                const int m = count(s_.substr(c1 + 1, c2 - c1 - 1), nullptr);
+                return (m == 0 || m == 2) && count(s_.substr(c2 + 1), &f) == 1;
             }
             f = product();
             skip();
@@ -1067,6 +1093,7 @@ private:
             {"hr", 3600},      {"cSt", 1e-6},     {"cP", 1e-3}};
         for (const auto& [n, f] : named)
             if (u == n) return f;
+        if (!userTimeUnit().first.empty() && u == userTimeUnit().first) return userTimeUnit().second;
         static const std::pair<const char*, double> prefixes[] = {{"k", 1e3},  {"M", 1e6},  {"G", 1e9}, {"c", 1e-2},
                                                                   {"m", 1e-3}, {"u", 1e-6}, {"n", 1e-9}};
         for (const auto& [p, f] : prefixes)
@@ -1231,6 +1258,38 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
         }
         if (t.isDirective() && t.text == "calc") {
             for (Token& o : calcDirective(lx, t, ctx)) out.push_back(std::move(o));
+            continue;
+        }
+        if (t.isDirective() && (t.text == "include" || t.text == "includeIfPresent" || t.text == "sinclude")) {
+            // Inside a value (a list read from a file, "times ( #include
+            // "$FOAM_CASE/constant/meshTimes" );"): OpenFOAM inserts the
+            // file's tokens there.
+            Token n;
+            if (!lx.next(n) || !(n.isStringOrWord() || n.isVariable())) lx.error("#" + t.text + " expects a file name");
+            const std::string raw = n.isVariable() ? "$" + n.text : n.text;
+            const std::string path = expandPath(lx, raw, fs::path(lx.sourceName()).parent_path().string());
+            if (!fileExists(path)) {
+                if (t.text != "include") continue;
+                lx.error("cannot find included file " + path);
+            }
+            std::string resolved;
+            Lexer sub(readFileContents(path, &resolved), resolved);
+            FileHeader h;
+            readHeader(sub, h);
+            for (Token o; sub.next(o);) {
+                if (o.isDirective())
+                    sub.error("unexpected directive #" + o.text + " in a file included inside an entry");
+                if (o.isVariable()) {
+                    if (opts_.keepVariables) {
+                        out.push_back(std::move(o));
+                        continue;
+                    }
+                    o.text = resolveName(sub, o.text, ctx);
+                    expandVariable(sub, o, ctx, out);
+                    continue;
+                }
+                out.push_back(std::move(o));
+            }
             continue;
         }
         if (t.isDirective()) {
@@ -1667,7 +1726,8 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         if (!fileExists(file)) lx.error("undefined variable $" + name + ": cannot find file " + file);
         if (depth_ >= kMaxIncludeDepth) lx.error("$" + name + ": nesting too deep");
         std::string resolved;
-        Lexer sub(readFileContents(file, &resolved), resolved);
+        std::string content = readFileContents(file, &resolved);  // (before resolved is copied)
+        Lexer sub(std::move(content), resolved);
         FileHeader h;
         readHeader(sub, h);
         Dictionary other;
@@ -1757,6 +1817,19 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         return;
     }
     lx.error("undefined variable $" + name);
+}
+
+const Entry* Parser::findInFile(Lexer& lx, const std::string& name, const std::string& fileDir) {
+    const std::size_t bang = name.find('!');
+    const std::string file = expandPath(lx, name.substr(0, bang), fileDir);
+    // (the files stay parsed: the entries found are used after this call)
+    static thread_local std::map<std::string, Dictionary> files;
+    auto it = files.find(file);
+    if (it == files.end()) {
+        if (!fs::exists(file)) lx.error("$" + name + ": cannot find file " + file);
+        it = files.emplace(file, readDictionary(file, opts_)).first;
+    }
+    return it->second.findScoped(name.substr(bang + 1), false, false);
 }
 
 std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const {
@@ -1966,7 +2039,8 @@ bool Parser::includeFunction(Lexer& lx, Dictionary& dict, std::string call, cons
         Parser p(opts_, depth_ + 1);
         if (!path.empty()) {
             std::string resolved;
-            Lexer sub(readFileContents(path, &resolved), resolved);
+            std::string content = readFileContents(path, &resolved);  // (before resolved is copied)
+            Lexer sub(std::move(content), resolved);
             FileHeader h;
             readHeader(sub, h);
             p.parseEntries(sub, file, fs::path(resolved).parent_path().string(), 0);
@@ -2274,6 +2348,11 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 }
 
 }  // namespace
+
+bool unitFactor(const std::string& text, double& factor) { return UnitParser(text).parse(factor); }
+
+void setUserTimeUnit(const std::string& name, double seconds) { userTimeUnit() = {name, seconds}; }
+double userTimeUnitSeconds() { return userTimeUnit().first.empty() ? 1.0 : userTimeUnit().second; }
 
 void parseDictionaryBody(Lexer& lexer, Dictionary& dict, const ParseOptions& opts, const std::string& fileDir,
                          char closing) {

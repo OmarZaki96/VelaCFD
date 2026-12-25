@@ -41,7 +41,7 @@ std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec
     return sv;
 }
 
-MeshGeometry computeGeometry(const PolyMesh& mesh) {
+MeshGeometry computePolyGeometry(const PolyMesh& mesh) {
     const label nF = mesh.nFaces();
     const label nC = mesh.nCells;
     MeshGeometry g;
@@ -114,6 +114,12 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
         }
         g.cellVolumes[c] *= scalar(1) / scalar(3);
     }
+    return g;
+}
+
+MeshGeometry computeGeometry(const PolyMesh& mesh) {
+    MeshGeometry g = computePolyGeometry(mesh);
+    stitchNonConformalCouples(mesh, g);
     return g;
 }
 

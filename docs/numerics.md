@@ -552,17 +552,27 @@ It matters on some steady cases. On the v2412 tutorial
 `heatTransfer/buoyantSimpleFoam/comfortHotRoom`, the first iteration solves
 k and epsilon from residual 1 with one PBiCGStab iteration (relTol 0.1).
 With the multicolour DILU that partial solution differs enough from
-OpenFOAM's to put the run in another steady state (after 3000 iterations, U
-max 1.78 or 0.90 instead of 0.756 and nut up to 16 times OpenFOAM's, with k
-and epsilon residuals stalled near 1e-3). With `sequentialDILU` for k and
-epsilon only, the run reaches v2412's state, as v2412 itself does
-decomposed on 4 ranks (gate `v2412ComfortHotRoom`).
+OpenFOAM's to send the run on a long detour: at the tutorial's end time
+(3000 iterations) it is still far from v2412's state (U max 1.78 instead of
+0.756, nut up to 16 times OpenFOAM's, k and epsilon residuals near 1e-3).
+It is not a second steady state. Run on, the multicolour order reaches
+v2412's state by about 6000 iterations, and v2412 itself, started from the
+multicolour run's iteration 3000, moves back at the same rate. Neither
+order meets the case's residualControl (1e-6) by iteration 3000. Vela then
+prints a notice at the end of the run that lists the fields above their
+targets, and which of them are no longer falling. With `sequentialDILU` for
+k and epsilon only, the run follows v2412's faster path and reaches its
+state within the 3000 iterations, as v2412 itself does decomposed on 4
+ranks (gate `v2412ComfortHotRoom`).
 
 It is not a general switch to OpenFOAM's results. In v1912's
 coalChemistryFoam case with local time stepping (the `coal` gate's `lts`
 case), `sequentialDILU` on the p solve makes the coal cloud's
 devolatilisation leave v1912's at the fourth iteration, while the
-multicolour order matches to 1e-12. The cause is not known yet.
+multicolour order matches to 1e-12. The clouds there are chaotic in
+round-off, in v1912 itself: a change of the initial T in its last digit
+changes the result the same way in 10 of 20 v1912 runs. Either order is
+then as close to OpenFOAM as OpenFOAM is to itself.
 
 ### Cached gradients (`cache`)
 
@@ -596,13 +606,33 @@ On large meshes with several threads the parallel multicolour sweeps win
 (cavity 400x400 on 4 threads: 42 s against 56 s). A matrix whose faces are
 not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
 ignore the switch. Results differ from the default within the solver
-tolerances.
+tolerances. It runs the same code as the fvSolution name `sequentialDIC`,
+so the two give identical results on CPU builds; `sequentialDILU` sweeps
+forward in neighbour order, as OpenFOAM's DILU does, which rounds slightly
+differently.
 
 The same switch runs the `GaussSeidel` and `symGaussSeidel` sweeps of
 `smoothSolver` in natural cell order, one cell after another, as OpenFOAM
 does. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
 U, k and epsilon solves then take OpenFOAM's sweep counts (Ux 326 against
 605 in 20 steps; OpenFOAM 326).
+
+`VELA_NATURAL_DIC_BLOCKS` runs the DIC/DILU factorisation (not the Gauss-Seidel sweeps) in parallel: the cells
+are split into contiguous index ranges (`threads`: one per OpenMP thread;
+`n8`: 8 ranges whatever the thread count; a number: ranges of that many
+cells), each range is factorised and swept in face order, and the faces
+between ranges are left out, as processor faces are in a decomposed
+OpenFOAM run. A few large ranges keep most of the natural order's gain;
+many small ones lose it. With one range per thread on 4 threads, PCG with
+DIC on p against the multicolour order: pitzDaily 2.2x faster (158
+against 290 iterations), bump2D (aspect ratio 166k) 10x (65 against 944),
+pitzDaily pimple at 196k cells 1.6x, where the serial natural order was
+0.7x, turbulentFlatPlate (210k cells, aspect ratio 20k) 2.1x, damBreak at
+145k cells 1.6x, hotRoom at 108k cells 1.2x. With `threads` the
+factorisation depends on the thread count (so do the parallel sums of
+every solver already); `n8` gives the same factorisation at any thread
+count and was 1.2x to 4.4x faster than the multicolour order on the same
+cases.
 
 ### GAMG on meshes with scattered cell numbers
 
@@ -717,6 +747,16 @@ These change iteration counts slightly but not the converged solution:
    precision, so the answer still meets the tolerance; iteration counts
    are usually unchanged (pitzDaily at 12k and 1M cells: identical). Off by
    default and ignored in single-precision builds.
+   GAMG solvers and GAMG preconditioners with the same hierarchy settings
+   (smoother, sweeps, agglomeration, coarsest level, mixed precision) on
+   the same matrix structure, such as `p_rgh`, `p_rghFinal` and `pcorr`,
+   share one hierarchy: each solve updates it from its own matrix and
+   starts its V-cycles from zero, so the results are unchanged and the
+   coarse matrices and work vectors are kept once (on a 353k-cell
+   interFoam wave case, 1.13 GB peak instead of 1.44 GB together with the
+   cuts below). `VELA_GAMG_SHARE=0` gives every solver its own. Levels
+   smoothed by DIC alone keep no colour-ordered copy of their
+   coefficients, which only Gauss-Seidel sweeps read.
    `krylovAcceleration yes;` in a GAMG solver entry (or
    `VELA_KRYLOV_ACCELERATION=1` for every GAMG entry) is a VelaCFD
    extension that solves symmetric matrices with PCG preconditioned by
@@ -749,7 +789,12 @@ These change iteration counts slightly but not the converged solution:
    less than 5%. Smaller or looser systems, asymmetric ones, and any setting
    the entry gives itself keep OpenFOAM's iteration path, so such cases
    give the same bits as `solverSelection exact`. A switch is reported as
-   a notice. The default is `auto`; `solverSelection exact;` (or
+   a notice. CPU builds never switch `krylovAcceleration` on by
+   themselves (`VELA_AUTO_KRYLOV_MIN_CELLS` or the entry still can): on 4
+   CPU threads plain GAMG was as fast or faster on every case measured,
+   1.66x on turbulentFlatPlate (210k cells, aspect ratio 20k, relTol
+   0.01), 1.40x on simpleFoam motorBike (354k), 1.30x on pimpleFoam
+   pitzDaily (12k) and 1.10x at 196k, with the same residuals. The default is `auto`; `solverSelection exact;` (or
    `VELA_SOLVER_SELECTION=exact`) keeps OpenFOAM's iteration path on every
    system. The OpenFOAM validation gates pin `exact` and the
    `solverSelection` gate checks that `auto` converges to OpenFOAM's

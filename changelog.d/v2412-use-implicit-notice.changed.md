@@ -1,0 +1,1 @@
+- `useImplicit true` on a coupled patch condition (v2412's implicit cyclicAMI/cyclic assembly) is now reported as approximated: the coupling runs through the patch interface, as with `useImplicit false`. It used to be reported only as an unread keyword.

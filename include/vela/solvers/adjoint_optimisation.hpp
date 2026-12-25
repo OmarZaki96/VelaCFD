@@ -153,6 +153,10 @@ private:
     // consistent, nNonOrthogonalCorrectors); the primal one is
     // SimpleSolver::solutionControls_.
     const io::Dictionary* adjointControls_ = nullptr;
+    label primalSolveCount_ = 0;
+    // The cached gradients of the instantaneous fields while the mean
+    // fields stand in for them (v1912 caches grad(U), not grad(UMean)).
+    std::map<std::string, fv::FieldRegistry::CachedGrad> instGradCache_;
     std::vector<Objective> objectives_;
     std::string atcModel_;
     Array<scalar> atcLimiter_;

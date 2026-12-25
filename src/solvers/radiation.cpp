@@ -16,6 +16,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -477,6 +478,13 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
         const std::string t = pf.type();
         if (t != "MarshakRadiation" && t != "MarshakRadiationFixedTemperature") continue;
         const std::string& pname = patches[static_cast<std::size_t>(i)].name;
+        // The wall temperature's field name (OpenFOAM 13 and v2412 read it,
+        // default T; v1912 always takes T).
+        if (const io::Entry* te = Gdata_.patches[static_cast<std::size_t>(i)].dict.findEntry("T")) {
+            te->markUsed();
+            const std::string tn = Gdata_.patches[static_cast<std::size_t>(i)].dict.get<std::string>("T");
+            if (tn != "T") io::refuse("radiation", "G, patch " + pname + ": " + t + " T " + tn + " (T is supported)");
+        }
         Wall w;
         w.patch = i;
         const io::Dictionary* pd =
@@ -734,9 +742,10 @@ std::vector<RayGeometry> fvDOMRays(int nD, int nPhi, int nTheta) {
             const double theta = (2 * n - 1) * dTheta / 2.0;
             for (int m = 1; m <= 4 * nPhi; ++m) add(theta, (2 * m - 1) * dPhi / 2.0, dTheta, dPhi);
         }
-    } else if (nD == 2 && io::foundationDialect()) {
-        // OpenFOAM 13 (2-D): the 3-D formulas with one polar division
-        // (dTheta = pi, theta = pi/2): each ray's solid angle is 2 dPhi.
+    } else if (nD == 2 && (io::foundationDialect() || io::v2412Dialect())) {
+        // 2-D in OpenFOAM v2412 and 13: the 3-D formulas with one polar
+        // division (dTheta = pi, theta = pi/2): each ray's solid angle is
+        // 2 dPhi (v1912 below uses dPhi).
         const double dTheta = pi, dPhi = pi / (2.0 * nPhi);
         for (int m = 1; m <= 4 * nPhi; ++m) add(dTheta / 2.0, (2 * m - 1) * dPhi / 2.0, dTheta, dPhi);
     } else {

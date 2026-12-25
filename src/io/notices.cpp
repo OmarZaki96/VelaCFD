@@ -381,7 +381,7 @@ bool knownLibraries(const Entry& e) {
 }
 
 void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
-                      bool interfaceTracking, bool meshToMesh) {
+                      bool interfaceTracking, bool /*meshToMesh: the solver refuses swaps itself*/) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
@@ -390,7 +390,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     // (v9+) fvModels/fvConstraints files use other type names and keywords.
     // A Foundation case's are translated where an fvOptions equivalent exists
     // (foundationFvOptions); the others are refused.
-    if (foundationDialect()) {
+    if (foundationDialect() || foundationLegacy()) {
         const FoundationOptions fo = foundationFvOptions(caseDir);
         // `bound` on p: compressibleVoF bounds p after each pressure solve.
         const bool vof = control.getOrDefault<std::string>("solver", "") == "compressibleVoF";
@@ -419,7 +419,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
                                    "a different answer");
     }
     for (const char* f : {"constant/fvModels", "system/fvModels", "constant/fvConstraints", "system/fvConstraints"}) {
-        if (foundationDialect()) break;
+        if (foundationDialect() || foundationLegacy()) break;
         const fs::path p = c / f;
         if (!fs::exists(p)) continue;
         const auto names = activeEntries(p.string(), po);
@@ -433,14 +433,15 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
 
     // Solvers that v1912 builds on a static mesh (createMesh.H) never read
     // dynamicMeshDict: PDRFoam (the file is for PDRFoamAutoRefine), the
-    // SIMPLE solvers, potentialFoam, icoFoam and pisoFoam (a case such as
-    // lumpedPointMotion/building keeps the file for its later transient run).
+    // SIMPLE solvers, potentialFoam, icoFoam, pisoFoam (a case such as
+    // lumpedPointMotion/building keeps the file for its later transient run),
+    // DPMFoam and MPPICFoam (v2412's MPPICDyMFoam/column runs MPPICFoam).
     std::string application;
     control.readIfPresent("application", application);
     static const std::set<std::string> staticMeshApps{"PDRFoam",           "simpleFoam",    "porousSimpleFoam",
                                                       "SRFSimpleFoam",     "rhoSimpleFoam", "rhoPorousSimpleFoam",
                                                       "buoyantSimpleFoam", "potentialFoam", "icoFoam",
-                                                      "pisoFoam"};
+                                                      "pisoFoam",          "DPMFoam",       "MPPICFoam"};
     const bool staticApp = staticMeshApps.count(application) > 0;
     if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && !staticApp) {
         const Dictionary d = readDynamicMeshDict(p.string(), po);
@@ -452,12 +453,12 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // nothing to balance.
         // A refiner kept with a motion (readDynamicMeshDict) is read by
         // solvers that both move and refine meshes.
-        // A solver that swaps meshes but does not refine them takes only the
-        // meshToMesh topology changer.
-        const Dictionary* topo = d.findDict("topoChanger");
-        const bool meshSwap = meshToMesh && topo && topo->getOrDefault<std::string>("type", "") == "meshToMesh";
-        const bool movingRefiner =
-            d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh && (refiningMesh || meshSwap);
+        // The meshToMesh topology changer: the solver refuses it where it
+        // does not swap meshes.
+        std::string topoType;
+        if (const Dictionary* topo = d.findDict("topoChanger")) topo->readIfPresent("type", topoType);
+        const bool movingRefiner = d.found("topoChanger") && type == "dynamicMotionSolverFvMesh" && movingMesh &&
+                                   (refiningMesh || topoType == "meshToMesh");
         const bool orgMotion = d.found("mover") || (d.found("topoChanger") && !movingRefiner);
         if (!orgMotion && d.found("distributor")) {
             if (const Entry* e = d.findEntry("distributor")) e->markUsed();

@@ -55,7 +55,9 @@ fixes and the GPU paths are still to come. What is implemented:
 The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL;
 `box`, `sphere`, `cylinder` (or `searchableBox`, `searchableSphere`,
 `searchableCylinder`) and `searchableSurfaceCollection` of those, scaled
-and placed by `transform { origin e1 e3 }`, one region per instance: walls,
+and placed by `transform { origin e1 e3 }`, with OpenFOAM's region names
+(`mergeSubRegions true`: one per instance, `<instance>_<index>`, e.g.
+`twoFridgeFreezers_seal_0`; otherwise `<instance>_region0`): walls,
 triangulated to a third of the finest cube, when listed under refinement
 surfaces; a box otherwise is a refinement region), `domain { min max cellSize patches { zMin { name ground; type wall; } } }` (cellSize h, or (hx hy hz)
 for box-shaped cells: meshed as cubes in coordinates stretched per axis and
@@ -364,6 +366,30 @@ Skewed faces on the box's sides: a baffle ending on a side of the domain
 box cuts small faces there; they join a neighbouring face of their own
 patch like any skewed wall face (opposite_walls now passes checkMesh).
 
+Flow results against snappyHexMesh (2026-12-24, same Vela solver on both
+meshes, each tutorial to its normal end):
+
+| Tutorial | Result | snappyHexMesh | poly-hexcore |
+|---|---|---|---|
+| rotorDisk | rotor lift / drag | 1237 / -130.6 | 1249 / -129.4 (+1.0%, -0.9%) |
+| rotorDisk | inlet pressure | 0.2846 | 0.2847 |
+| turbineSiting | disk 1 / disk 2 mean Ux (m/s) | 15.48 / 9.74 | 15.34 / 9.39 (-0.9%, -3.6%) |
+| injectorPipe | tracer through planes 0.25 / 0.45 / 0.55 | 5.08 / 4.80 / 5.06 e-3 | 5.21 / 5.01 / 5.04 e-3 |
+| injectorPipe | entrainment inlet suction | 28.0 Pa | 29.6 Pa |
+| iglooWithFridges | mean air warming over 265 K | 7.6 K | 6.3 K |
+| simpleCarSolarPanel | (50 steps only) peak speed | 0.1087 | 0.1099 |
+
+The igloo is mesh sensitive: one more fridge level moves snappyHexMesh's
+warming from 7.6 to 9.7 K. These runs found and fixed: side faces round the
+foot of a body standing on the domain's side took the body's patch;
+`searchableSurfaceCollection` regions were not named as OpenFOAM names them;
+ground faces that layers lift a little were given a nearby wall's patch;
+boxes had only corner points, so no layers grew on them; pipe walls beside
+the inlet disc that closes them took the inlet's patch (injectorPipe's air
+inlet 82% too large, now 3% short); a layers entry that matches no patch still switched
+off sharp edges. Inlet discs closing thin-walled pipes are still up to 13%
+short at their rims.
+
 Known limits (11 of the 40 tutorials surveyed on 2026-12-24 fail a check):
 
 - **Skewed wall triangles** (motorBike variants 2-23 faces, mixerVesselAMI
@@ -402,6 +428,67 @@ the volume, polyhedra only where the geometry needs them, every face shared
 by exactly two cells (no hanging nodes left as non-conformal faces: a face
 with a hanging point is written as one polygon, as OpenFOAM's hexRef8
 writes it). The algorithm is our own.
+
+### Meshing time and memory
+
+motorBike (simpleFoam tutorial levels, layers on), background cubes of 1,
+0.8 and 0.5 m, peak resident memory, measured 2026-12-24 on a 4-core
+Intel Xeon cloud VM at 2.1 GHz with 15 GB RAM (CPU build).
+snappyHexMesh is OpenFOAM v1912's, serial; poly-hexcore on 1 and 4
+threads:
+
+| Background | snappyHexMesh cells | time | memory | poly-hexcore cells | time (1 / 4 threads) | memory (1 / 4 threads) |
+|---|---|---|---|---|---|---|
+| 1 m | 354k | 195 s | 0.79 GB | 435k | 31 / 21 s | 0.85 / 0.88 GB |
+| 0.8 m | 599k | 391 s | 1.22 GB | 719k | 52 / 33 s | 1.21 / 1.26 GB |
+| 0.5 m | 1.89M | 1481 s | 3.58 GB | 2.19M | 130 / 88 s | 2.81 / 2.92 GB |
+
+Poly-hexcore meshes 6 to 11 times faster on one thread, 9 to 17 times
+on four, and needs about the same memory per cell (1.3-1.9 kB). The
+mesh is the same, byte for byte, at any thread count. About a third of
+the time (building the cut cells and numbering them) still runs on one
+thread. `VELA_PHC_TIMING=1` prints each cut-cell stage's time and
+resident memory.
+
+### Flow results against snappyHexMesh
+
+Each tutorial was run to its normal end (or longer, where its
+`residualControl` stopped the two meshes at different points while a
+slow quantity still drifted) on its own snappyHexMesh mesh and on a
+poly-hexcore mesh with the same levels:
+
+| Tutorial | Compared | poly-hexcore against snappyHexMesh |
+|---|---|---|
+| motorBike (simpleFoam) | drag coefficient | +3.2% at the tutorial's levels, -1.2% with (6 6) (below) |
+| windAroundBuildings | building drag | -4.6%, -1.9% one level finer (below) |
+| rotorDisk | rotor lift, drag | +1.0%, -0.9% |
+| turbineSiting | flow speed at the two turbines (1500 iterations) | -1.0%, -0.1% |
+| injectorPipe | tracer flow through 3 planes | within the planes' own sampling error (both meshes miss the exact 0.005 kg/s by up to 5%) |
+| iglooWithFridges | air warming | 6.3 K against 7.6 K; one level finer moves snappyHexMesh's own result by 2 K |
+| rotatingFanInRoom | fan torque | within 1.7% |
+| mixerVessel2D membrane zone | flow through the sleeve | within about 1% |
+
+Running the flows found faults that mesh checks did not (patch names,
+layers on boxes, an inlet's area); the gate now checks what a case's
+`0/` files rely on.
+
+### When snappyHexMesh is still the better choice
+
+- **Thin parts and plates** thinner than the local cells: cut cells lose
+  their area (a warning names each patch more than 10% short). Refine
+  there, use `thinRefinement`, or wrap the part.
+- **Coarse meshes where drag matters:** poly-hexcore needs one more level
+  on the body than snappyHexMesh to reach the same accuracy (above);
+  snappyHexMesh's feature-edge snapping does more with fewer cells.
+- **Sharp edges at coarse levels:** with layers on, sharp edges are
+  rounded off and some area is lost at them.
+- **Rotational cyclic sectors** (annularCombustorTurbine) and **layers
+  added to an existing mesh** (`castellatedMesh false`): not supported.
+- **Zones whose edges meet a wall at a rim** (mixerVesselAMI): a few
+  skewed faces remain.
+
+Otherwise poly-hexcore is the faster route, and the extra level it needs
+is still cheaper to mesh than snappyHexMesh's mesh.
 
 ### Matching snappyHexMesh's accuracy
 

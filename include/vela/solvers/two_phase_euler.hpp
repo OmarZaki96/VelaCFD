@@ -209,6 +209,9 @@ public:
         // (alphat.<phase>; alphatWallFunction faces with their own Prt).
         io::FieldData alphatData;
         std::unique_ptr<fv::volScalarField> alphat;
+        // twoPhaseEulerFoam: the energy equation takes mut, but the
+        // EddyDiffusivity still updates and writes alphat.<phase>.
+        bool alphatWriteOnly = false;
         scalar Prt = 1;
         // multiComponentPhaseModel: the turbulent Schmidt number and the
         // inert specie (-1: none; the mass fractions are then normalised).
@@ -576,6 +579,13 @@ public:
     // (pEqnComp_i & p_rgh) of the parts from phaseCompressibility.
     Array<scalar> compressibilityApply(int i, const Array<scalar>& diag, const Array<scalar>& source) const;
     void updateKineticEnergy(int i);
+    // OpenFOAM v2412's reactingEulerFoam keeps each phase's K: built from U
+    // (boundary included) at its first use in the energy equation, then
+    // only its cell values follow U, and its old level is the previous
+    // step's K (v1912 rebuilds K at every use).
+    bool k2412() const;
+    void createK2412(int i);
+    std::vector<bool> k2412Created_;
     // DDtU.H.
     void lazyFirstKinematics();
     // u0: the old velocity to use instead of U's (a Crank-Nicolson restart's

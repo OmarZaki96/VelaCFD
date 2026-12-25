@@ -19,6 +19,7 @@
 // and the pressure, with OpenFOAM's Jacobian). Each cell is one GPU thread,
 // with its work arrays in a global scratch buffer.
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -97,6 +98,9 @@ struct ReactionData {
     scalar Y = 0, W = 0, Tcommon = 0;
     scalar lo[7] = {0, 0, 0, 0, 0, 0, 0};
     scalar hi[7] = {0, 0, 0, 0, 0, 0, 0};
+    // OpenFOAM 13: the rates are evaluated at the temperature clipped to
+    // [TlowR, ThighR] (the reaction's Tlow/Thigh, else the reactions file's).
+    scalar TlowR = 0, ThighR = scalar(1) / std::numeric_limits<scalar>::epsilon();
 };
 
 // The parsed mechanism: the reactions and the third-body efficiencies.
@@ -155,6 +159,11 @@ struct ChemistrySettings {
     int maxGrowth = 10, maxNumNewDim = 0;
     double maxDepthFactor = 2;
     bool growPoints = true;
+    // OpenFOAM 13's chemistryModel (a Foundation case with OpenFOAM 13's
+    // forms): mass-fraction EulerImplicit from the old-time state, with the
+    // fast or exact jacobian (chemistryProperties `jacobian`).
+    bool of13 = false;
+    bool exactJacobian = false;
 };
 
 // Reads constant/chemistryProperties and combustionProperties; refuses
@@ -171,7 +180,7 @@ ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s
 // Parses the reactions of a foamChemistryFile (its "reactions" dictionary)
 // against the species and their thermo; refuses unsupported reaction types.
 Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<std::string>& species,
-                        const std::vector<ThermoProperties>& thermo);
+                        const std::vector<ThermoProperties>& thermo, bool of13 = false);
 
 namespace isat {
 class Table;
@@ -202,6 +211,11 @@ public:
     // The same with a time span per cell (EDC: the residence time of the
     // fine structures).
     void solve(const scalar* deltaTCells);
+    // OpenFOAM 13's chemistryModel::solve (settings of13): from the
+    // old-time T, p and Y (the current Y and T, which the caller has not
+    // changed since the time step began), with rho0 the solver's old-time
+    // density and p0 the old-time pressure: RR_i = rho0 (Y_i - Y0_i)/deltaT.
+    void solveFoundation(scalar deltaT, const scalar* deltaTCells, const scalar* rho0, const scalar* p0);
     // The return value of v1912's StandardChemistryModel::solve after the
     // last solve: the smallest chemical time step over the reacting cells
     // (before the deltaTChemMax clamp), GREAT if none reacted.
@@ -212,7 +226,10 @@ public:
     scalar minDeltaTChem() const;
     // Chemical time scale per cell (StandardChemistryModel::tc): nReaction
     // sum(c) / sum over reactions and products of stoich pf cf; SMALL
-    // without chemistry.
+    // without chemistry. With settings of13, OpenFOAM 13's chemistryModel::tc:
+    // sum(c) sum_r (wf + wr) / sum_r (wf^2 + wr^2), wf = sum over products
+    // of stoich omegaf, wr = sum over reactants of stoich omegar (vGreat
+    // when nothing reacts).
     void tc(scalar* out) const;
     bool on() const { return settings_.on; }
     // Reaction rate of specie i [kg/m^3/s], one value per cell.
@@ -291,6 +308,11 @@ private:
     std::vector<scalar> W_;
     // TDAC
     void solveTdac(scalar deltaTUniform, const scalar* deltaTCells);
+    // OpenFOAM 13 chemistryModel with reduction and/or tabulation: each cell
+    // on the host, in cell order, from the old-time Y, T and the given
+    // density and pressure (host copies).
+    void solveTdac13(scalar deltaTUniform, const std::vector<scalar>& deltaTCells, const std::vector<scalar>& rho0,
+                     const std::vector<scalar>& p0);
     std::vector<scalar> hostEfficiencies_;
     std::vector<ThermoProperties> hostSpecies_;
     std::vector<int> initialSet_;  // species indices, ascending

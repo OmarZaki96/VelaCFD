@@ -30,10 +30,16 @@
 
 namespace vela::thermo {
 
+// OpenFOAM 13's thermophysical library: Foundation cases, and legacy
+// applications run on them.
+namespace {
+bool of13Thermo() { return io::foundationDialect() || io::foundationLegacy(); }
+}  // namespace
+
 double universalGasConstant() {
     // OpenFOAM Foundation (13) has no NA in etc/controlDict: its built-in
     // default 6.02214e+23 applies (v1912's file gives 6.0221417930e+23).
-    return 1e3 * ((io::foundationDialect() ? kAvogadroFoundation : kAvogadro) * kBoltzmann);
+    return 1e3 * ((of13Thermo() ? kAvogadroFoundation : kAvogadro) * kBoltzmann);
 }
 
 namespace {
@@ -227,7 +233,7 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
     }
     io::Dictionary d = io::readDictionary(s.file, c.parseOptions());
     io::notices().watch(d, s.file, thermoRules);
-    if (io::foundationDialect()) {
+    if (of13Thermo()) {
         if (std::optional<io::Dictionary> solid = foundationSolidThermo(d, s.file))
             return parseThermoSettings(std::move(*solid), s.file, &c, constMultiComponent);
     }
@@ -254,11 +260,11 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     // (v1912: reactingMixture with a foamChemistryFile).
     io::Dictionary foundationChem;
     bool foundationReacting = false;
-    if (io::foundationDialect() && mixture == "coefficientWilkeMulticomponentMixture") {
+    if (of13Thermo() && mixture == "coefficientWilkeMulticomponentMixture") {
         s.wilke = true;
         mixture = "multicomponentMixture";
     }
-    if (io::foundationDialect() && mixture == "multicomponentMixture") {
+    if (of13Thermo() && mixture == "multicomponentMixture") {
         mixture = "multiComponentMixture";
         if (s.dict.found("defaultSpecie") && !s.dict.found("inertSpecie"))
             s.dict.setText("inertSpecie", s.dict.get<std::string>("defaultSpecie"));
@@ -325,11 +331,15 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     const bool premixed = s.type == "heheuPsiThermo";
     const bool singleStep = mixture == "singleStepReactingMixture";
     const bool multi = !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture" || singleStep);
-    const bool egr13 = premixed && mixture == "inhomogeneousEGRMixture" && io::foundationDialect();
-    if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture" && !egr13)
+    const bool egr13 = premixed && mixture == "inhomogeneousEGRMixture" && of13Thermo();
+    // OpenFOAM 13's leanInhomogeneousMixture is v1912's inhomogeneousMixture:
+    // species {ft, b}, the fuel fraction fu = b ft + (1 - b) fres(ft).
+    const bool lean13 = premixed && mixture == "leanInhomogeneousMixture" && of13Thermo();
+    if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture" && !egr13 && !lean13)
         refuseModel("mixture", mixture + " with heheuPsiThermo",
-                    io::foundationDialect() ? "homogeneousMixture, inhomogeneousMixture, inhomogeneousEGRMixture"
-                                            : "homogeneousMixture, inhomogeneousMixture");
+                    of13Thermo() ? "homogeneousMixture, inhomogeneousMixture, "
+                                   "leanInhomogeneousMixture, inhomogeneousEGRMixture"
+                                 : "homogeneousMixture, inhomogeneousMixture");
     if (!premixed && mixture != "pureMixture" && !multi)
         refuseModel("mixture", mixture,
                     "pureMixture, multiComponentMixture, reactingMixture, singleStepReactingMixture");
@@ -340,7 +350,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // `<liquid> { ... }` dictionary overriding its coefficients).
         const std::string props = word(tt, "properties");
         if (props != "liquid") refuseModel("properties", props, "liquid");
-        const bool v1912 = !io::foundationDialect();
+        const bool v1912 = !of13Thermo();
         if (s.type != "heRhoThermo" || mixture != "pureMixture")
             refuseModel("thermoType", s.type + " " + mixture + " with properties liquid", "heRhoThermo pureMixture");
         const std::string energy = word(tt, "energy");
@@ -468,13 +478,13 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     // internal energy: e = Cv (T - Tref) + esRef (Boussinesq adds no energy
     // and Cp = Cv), the same functions as the eConst thermo here.
     if (eos == "Boussinesq" || eos == "adiabaticPerfectFluid") {
-        const bool ok = eos == "Boussinesq"
-                            ? ((transport == "const" && thermo == "hConst") ||
-                               (transport == "sutherland" && (thermo == "hConst" || thermo == "janaf")) ||
-                               (io::foundationDialect() && transport == "const" && thermo == "eConst" &&
-                                energy == "sensibleInternalEnergy"))
-                            : (transport == "const" &&
-                               (thermo == "hConst" || (thermo == "eConst" && energy == "sensibleInternalEnergy")));
+        const bool ok =
+            eos == "Boussinesq"
+                ? ((transport == "const" && thermo == "hConst") ||
+                   (transport == "sutherland" && (thermo == "hConst" || thermo == "janaf")) ||
+                   (of13Thermo() && transport == "const" && thermo == "eConst" && energy == "sensibleInternalEnergy"))
+                : (transport == "const" &&
+                   (thermo == "hConst" || (thermo == "eConst" && energy == "sensibleInternalEnergy")));
         // icoReactingMultiphaseInterFoam's multi-component phases (icoForm)
         // take Boussinesq species too.
         if (!icoForm && (!ok || multi || s.type != "heRhoThermo"))
@@ -604,13 +614,15 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 p.heRef = static_cast<scalar>(td.found(fnd) ? td.get<double>(fnd) : td.getOrDefault<double>(esi, 0.0));
             } else if ((thermo == "hConst" || thermo == "eConst") &&
                        (td.found("Href") || td.found("Eref") || td.found("hsRef") || td.found("esRef"))) {
-                if (!io::foundationDialect() && !io::v2412Dialect())
+                if (!of13Thermo() && !io::v2412Dialect())
                     throw std::runtime_error(td.sourceName() + ": " + thermo + ": a sensible reference needs Tref");
                 p.Tref = static_cast<scalar>(kTstd);
-                p.heRef = static_cast<scalar>(td.found(h ? "hsRef" : "esRef")
-                                                  ? td.get<double>(h ? "hsRef" : "esRef")
-                                                  : td.getOrDefault<double>(h ? "Hsref" : "Esref", 0.0));
-            } else if ((thermo == "hConst" || thermo == "eConst") && (io::foundationDialect() || io::v2412Dialect())) {
+                const char* fnd = h ? "hsRef" : "esRef";
+                const char* esi = h ? "Href" : "Eref";
+                p.heRef = static_cast<scalar>(td.found(fnd)   ? td.get<double>(fnd)
+                                              : td.found(esi) ? td.get<double>(esi)
+                                                              : td.getOrDefault<double>(h ? "Hsref" : "Esref", 0.0));
+            } else if ((thermo == "hConst" || thermo == "eConst") && (of13Thermo() || io::v2412Dialect())) {
                 // OpenFOAM Foundation and v2412: Tref defaults to Tstd.
                 p.Tref = static_cast<scalar>(kTstd);
             }
@@ -652,7 +664,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             p.Ts = static_cast<scalar>(tr.get<double>("Ts"));
             // OpenFOAM Foundation tutorials give a Pr that sutherland (its
             // Eucken conductivity) does not read, in OpenFOAM 13 either.
-            if (io::foundationDialect())
+            if (of13Thermo())
                 if (const io::Entry* pr = tr.findEntry("Pr")) pr->markUsed();
         }
         p.energy = energy == "sensibleEnthalpy"   ? ThermoProperties::sensibleEnthalpy
@@ -668,7 +680,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // OpenFOAM 13's inhomogeneousMixture transports fu as well: species
         // {ft, fu, b}, mixture(ft, fu); its inhomogeneousEGRMixture also the
         // exhaust gas fraction: {ft, fu, b, egr}, mixture(ft, fu, egr).
-        const bool fu13 = !homo && io::foundationDialect();
+        const bool fu13 = !homo && !lean13 && of13Thermo();
         s.premixed = homo    ? homogeneousMixture
                      : egr13 ? inhomogeneousEGRMixture
                      : fu13  ? inhomogeneousFuMixture
@@ -684,7 +696,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         if (!homo) s.stoicRatio = static_cast<scalar>(dimensionedValue(s.dict, "stoichiometricAirFuelMassRatio"));
         // OpenFOAM 13's XiFluid tutorials also give the inhomogeneous
         // mixture reactants and products, which it does not read.
-        if (!homo && io::foundationDialect()) {
+        if (!homo && of13Thermo()) {
             const std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
                 for (const io::Entry* e : d.entries()) {
                     e->markUsed();
@@ -1567,21 +1579,34 @@ void FluidThermo::updateEnergyBoundaries() {
         // Cpv(pw, Tw) * dT/dn, with dT/dn = T's gradient (zeroGradient: 0)
         // or, for mixed, refGrad, + deltaCoeffs*(he(pw, Tw) - he(pw, Tw,
         // faceCells)): the same temperature with the face cells'
-        // composition (zero for a pure mixture).
+        // composition (zero for a pure mixture). OpenFOAM 13 evaluates the
+        // face cells' energy at the cells' own pressure (BasicThermo::he(T,
+        // cells) takes p of the cells), so an equation of state whose energy
+        // depends on p (rhoConst, Boussinesq, ...) adds deltaCoeffs*(he(pw, Tw)
+        // - he(pc, Tw)) even for a pure mixture; v1912 and v2412 pass pw.
         scalar* rg = mp.refGrad().data();
         const bool mixed = kind == heMixed;
         const scalar* Trg = Tp.refGrad().data();
         const FvMeshView m = ctx_.mesh().view();
         const label s0 = mp.start();
         const bool multi = mv.n > 0;
+        // OpenFOAM 13: the face cells' energy at their own pressure.
+        const scalar* pfc = io::foundationDialect() ? p_.internal().data() : nullptr;
         if (multi)
             parallel_for(
                 mp.size(), VELA_LAMBDA(label k) {
-                    const label b = b0 + k, f = s0 + k;
+                    const label b = b0 + k, f = s0 + k, c = m.owner[f];
                     const ThermoProperties tf = mv.face(b);
                     scalar g = tf.Cpv(pb[b], Tb[b]) * Trg[k];
-                    g += m.deltaCoeffs[f] * (tf.HE(pb[b], Tb[b]) - mv.cell(m.owner[f]).HE(pb[b], Tb[b]));
+                    g += m.deltaCoeffs[f] * (tf.HE(pb[b], Tb[b]) - mv.cell(c).HE(pfc ? pfc[c] : pb[b], Tb[b]));
                     rg[k] = g;
+                });
+        else if (pfc)
+            forThermoFaces(
+                mv, b0, mp.size(), VELA_LAMBDA(label b, const ThermoProperties& tf) {
+                    const label k = b - b0, f = s0 + k;
+                    rg[k] = tf.Cpv(pb[b], Tb[b]) * Trg[k] +
+                            m.deltaCoeffs[f] * (tf.HE(pb[b], Tb[b]) - tf.HE(pfc[m.owner[f]], Tb[b]));
                 });
         else
             forThermoFaces(

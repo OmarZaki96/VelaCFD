@@ -50,6 +50,13 @@ set(VELA_HOST_SOURCES
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
   src/mesh/coupling.cpp
+  src/mesh/ncc_mesh_phi.cpp
+  src/mesh/ncc_remap.cpp
+  src/mesh/ncc/ncc_mesh.cpp
+  src/mesh/ncc/patch_intersection.cpp
+  src/mesh/ncc/polygon_triangulate.cpp
+  src/mesh/ncc/stitcher.cpp
+  src/mesh/ncc/tri_intersect.cpp
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
   src/mesh/hex_refinement.cpp
@@ -204,6 +211,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
+  src/solvers/steady_residual_notice.cpp
   src/solvers/srf.cpp
   src/solvers/adjoint_optimisation.cpp
   src/solvers/adjoint_turbulence.cpp
@@ -227,6 +235,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/lumped_point_movement.cpp
   src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
+  src/solvers/multi_valve_engine_motion.cpp
   src/solvers/engine.cpp
   src/solvers/interface_tracking.cpp
   src/solvers/interface_tracking_fa.cpp
@@ -244,6 +253,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
+  src/solvers/compressible_vof_film_transfer.cpp
+  src/solvers/compressible_vof_clouds.cpp
   src/solvers/inter_vof_cavitation.cpp
   src/solvers/inter_phase_transport.cpp
   src/solvers/compressible_inter_iso.cpp

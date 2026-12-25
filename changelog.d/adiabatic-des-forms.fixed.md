@@ -1,0 +1,3 @@
+- rhoPimpleAdiabaticFoam cases accept pressureInletOutletVelocity velocity patches. In the pressure corrector, HbyA takes that patch's directionMixed assignment (the tangential reference on inflow faces), as in OpenFOAM.
+- rhoPimpleAdiabaticFoam no longer validates the turbulence model at start-up, because OpenFOAM's application never does: nut keeps its read values until the first turbulence correction, so the Spalding wall function iterates from the read wall nut.
+- Spalart-Allmaras DES models (DES, DDES, IDDES) take nuEff with the current thermo viscosity at the start of each correction, as OpenFOAM's nuEff() does. Compressible cases used the viscosity of the previous correction in the shielding function.

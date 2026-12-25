@@ -10,6 +10,7 @@
 #include "vela/fv/vol_field.hpp"
 #include "vela/mesh/device_geometry.hpp"
 #include "vela/parallel/ami_halo.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
 namespace vela::fv {
@@ -68,6 +69,8 @@ void FvContext::buildAddressing() {
         for (label g : cp.rawWeightGhosts) raw[static_cast<std::size_t>(g)] = 1;
         const bool shares = !cp.uncoveredGhosts.empty() || !cp.rawWeightGhosts.empty();
         for (label g = 0; g < cp.nGhosts; ++g) {
+            // The placeholders of moving non-conformal couples: no entries.
+            if (!cp.ghostPlaceholder.empty() && cp.ghostPlaceholder[static_cast<std::size_t>(g)]) continue;
             const label row = o[nPI + g];
             const label d0 = cp.donorOffsets[g], d1 = cp.donorOffsets[g + 1];
             if (d0 == d1) {
@@ -167,6 +170,10 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
                 total += 1;
             }
         }
+        // Decomposed runs: of the whole mesh (a processor may hold no empty
+        // faces, and every processor must solve the same components).
+        for (int d = 0; d < 3; ++d) sum[d] = double(parallel::sum(scalar(sum[d])));
+        total = double(parallel::sum(scalar(total)));
         for (int d = 0; d < 3; ++d) solveDir_[d] = !(total > 0 && sum[d] > 0.1 * total);
     }
 

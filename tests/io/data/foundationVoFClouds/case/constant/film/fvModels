@@ -1,0 +1,22 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "constant";
+    object      fvModels;
+}
+
+filmCloudTransfer
+{
+    type    filmCloudTransfer;
+}
+
+filmVoFTransfer
+{
+    type    filmVoFTransfer;
+
+    deltaFactorToVoF  0.05;
+    alphaToVoF        0.15;
+
+    transferRateCoeff 0.1;
+}
