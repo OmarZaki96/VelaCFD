@@ -9,7 +9,9 @@ each processor gets processor and processorCyclic faces. Fields as the
 decomposed OpenFOAM 13 tutorials have them: U only as U.orig (top
 pressureInletOutletVelocity with a tangentialVelocity, bottom
 outletPhaseMeanVelocity without a value), alpha.water.orig beside
-alpha.water, p_rgh; a setFieldsDict box for setFields -parallel.
+alpha.water, p_rgh, p (a uniformTotalPressure table in [bar]), Ub (a
+turbulentBL flowRateInletVelocity); a setFieldsDict box for setFields
+-parallel.
 """
 import os
 import sys
@@ -67,6 +69,19 @@ def main(root):
             "[0 0 0 0 0 0 0]", "uniform 0",
             [("top", ["type inletOutlet", "inletValue uniform 0", "value uniform 0"]),
              ("bottom", ["type zeroGradient"])] + cyc))
+    # A table in units (OpenFOAM 13 writes it in SI, without the units) and
+    # a turbulentBL profile (its default exponent written).
+    write(f"{root}/0/p", "volScalarField", "0", field(
+        "[1 -1 -2 0 0 0 0]", "uniform 100000",
+        [("top", ["type uniformTotalPressure",
+                  "p0 { type table; units ([s] [bar]); values ((0 1) (1 1.5)); outOfBounds clamp; }",
+                  "value uniform 100000"]),
+         ("bottom", ["type zeroGradient"])] + cyc))
+    write(f"{root}/0/Ub", "volVectorField", "0", field(
+        "[0 1 -1 0 0 0 0]", "uniform (0 0 0)",
+        [("top", ["type zeroGradient"]),
+         ("bottom", ["type flowRateInletVelocity", "volumetricFlowRate 0.1", "profile turbulentBL",
+                     "value uniform (0 0 0)"])] + cyc))
     write(f"{root}/0/p_rgh", "volScalarField", "0", field(
         "[1 -1 -2 0 0 0 0]", "uniform 0",
         [("top", ["type fixedValue", "value uniform 0"]), ("bottom", ["type fixedFluxPressure", "value uniform 0"])]

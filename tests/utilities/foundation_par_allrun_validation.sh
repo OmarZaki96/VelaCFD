@@ -9,7 +9,9 @@
 #  - decomposePar: processorCyclic patches and their values (the cell
 #    across the cyclic), U only as U.orig (decomposed as U),
 #    outletPhaseMeanVelocity without a value, the tangentialVelocity
-#    Function1 of pressureInletOutletVelocity;
+#    Function1 of pressureInletOutletVelocity, a table in units (written in
+#    SI), turbulentBL's default exponent; decomposePar -mesh <name> beside
+#    the decomposed case;
 #  - setFields -parallel on 2 processes (internal fields: VelaCFD leaves
 #    the processor patch values to the solver's start);
 #  - foamDictionary -set "entry0/...=..., ..." on polyMesh/boundary (a file
@@ -52,6 +54,10 @@ steps() {  # case dir, out dir
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
     (cd "$c" && "${V[@]}" decomposePar > log.decompose 2>&1)
     python3 "$HERE/case_bundle.py" "$c" "$o/decompose" processor0 processor1
+    # -mesh <name>: constant/meshes/<name> decomposed beside the case's mesh.
+    mkdir -p "$c/constant/meshes/m1" && cp -r "$c/constant/polyMesh" "$c/constant/meshes/m1/"
+    (cd "$c" && "${V[@]}" decomposePar -mesh m1 > log.decomposeMesh 2>&1)
+    python3 "$HERE/case_bundle.py" "$c" "$o/decomposeMesh" processor0/constant/meshes processor1/constant/meshes
     (cd "$c" && mpirun -np 2 "${V[@]}" setFields -parallel > log.setFields 2>&1)
     internals "$c" > "$o/setFields"
     (cd "$c" && "${V[@]}" foamDictionary -set "entry0/bottom/type=wall, entry0/top/inGroups=List<word> 1(inlet)" \
@@ -75,7 +81,7 @@ steps() {  # case dir, out dir
         && "${V[@]}" foamDictionary system/queryDict -entry times \
         && "${V[@]}" foamDictionary system/queryDict -writePrecision 4 -entry stroke -value) > "$o/noExpand" 2> "$c/log.noExpand"
 }
-STEPS="decompose setFields foamDictionary rename merge noExpand"
+STEPS="decompose decomposeMesh setFields foamDictionary rename merge noExpand"
 
 rm -rf "$WORK/case"
 python3 "$HERE/make_foundation_par_allrun_case.py" "$WORK/case"
