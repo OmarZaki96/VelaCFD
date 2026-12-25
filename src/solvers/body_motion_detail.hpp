@@ -6,15 +6,17 @@
 // rigidBodyMotion): 3-vector and 3x3 algebra in double precision,
 // quaternions, and the mesh points that follow a body.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "vela/core/tensor.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
-#include "vela/core/tensor.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/solvers/body_motion.hpp"
@@ -222,6 +224,55 @@ inline V quaternionTransform13(const std::array<double, 4>& q, const V& u) {
     return {aw * b[0] + w * av[0] + (av[1] * b[2] - av[2] * b[1]),
             aw * b[1] + w * av[1] + (av[2] * b[0] - av[0] * b[2]),
             aw * b[2] + w * av[2] + (av[0] * b[1] - av[1] * b[0])};
+}
+
+// OpenFOAM's quaternion arithmetic (w, x, y, z), as OpenFOAM 14's point
+// movers use it.
+inline std::array<double, 4> ofQmul(const std::array<double, 4>& a, const std::array<double, 4>& b) {
+    const V av{a[1], a[2], a[3]}, bv{b[1], b[2], b[3]};
+    const V c = vcross(av, bv);
+    return {a[0] * b[0] - (av[0] * bv[0] + av[1] * bv[1] + av[2] * bv[2]), a[0] * bv[0] + b[0] * av[0] + c[0],
+            a[0] * bv[1] + b[0] * av[1] + c[1], a[0] * bv[2] + b[0] * av[2] + c[2]};
+}
+// quaternion::transform: (mulq0v(u)*conjugate(q)).v().
+inline V ofQtransform(const std::array<double, 4>& q, const V& u) {
+    const V qv{q[1], q[2], q[3]};
+    const V c = vcross(qv, u);
+    const std::array<double, 4> m{-(qv[0] * u[0] + qv[1] * u[1] + qv[2] * u[2]), q[0] * u[0] + c[0], q[0] * u[1] + c[1],
+                                  q[0] * u[2] + c[2]};
+    const std::array<double, 4> r = ofQmul(m, {q[0], -q[1], -q[2], -q[3]});
+    return {r[1], r[2], r[3]};
+}
+// OpenFOAM 14 multiRigidBody: a point's weights from its body weights w_b
+// (bodies, then the exterior, in w on entry): w_b/(1 - w_b)^0.62, limited by
+// 1/(1 + their sum), the exterior taking the rest; and the weighted average
+// of the septernions (r, t) (septernion::average: the sign test, normalised).
+inline void of14Average(std::vector<double>& w, const std::vector<std::array<double, 4>>& r, const std::vector<V>& t,
+                        std::array<double, 4>& sr, V& st) {
+    const double small = std::numeric_limits<double>::epsilon();
+    const std::size_t nb = w.size() - 1;
+    double sumw = 1;
+    for (std::size_t j = 0; j <= nb; ++j) {
+        w[j] = w[j] / std::pow(std::max(1 - w[j], small), 0.62);
+        sumw += w[j];
+    }
+    const double lambda = 1 / sumw;
+    sumw = 0;
+    for (std::size_t j = 0; j < nb; ++j) {
+        w[j] = lambda * w[j];
+        sumw += w[j];
+    }
+    w[nb] = 1 - sumw;
+    st = vscale(w[0], t[0]);
+    sr = {w[0] * r[0][0], w[0] * r[0][1], w[0] * r[0][2], w[0] * r[0][3]};
+    for (std::size_t j = 1; j <= nb; ++j) {
+        st = vadd(st, vscale(w[j], t[j]));
+        const double d = sr[0] * r[j][0] + (sr[1] * r[j][1] + sr[2] * r[j][2] + sr[3] * r[j][3]);
+        const double sg = d > 0 ? 1.0 : -1.0;
+        for (int c = 0; c < 4; ++c) sr[c] += sg * (w[j] * r[j][c]);
+    }
+    const double mq = std::sqrt(sr[0] * sr[0] + (sr[1] * sr[1] + sr[2] * sr[2] + sr[3] * sr[3]));
+    for (double& c : sr) c /= mq;
 }
 
 inline V readV(const io::Dictionary& d, const std::string& key, const V& def) {

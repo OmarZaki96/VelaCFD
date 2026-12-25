@@ -804,23 +804,8 @@ void RigidBodyMotion::solveStep(double dt, const std::vector<Vec3>& fluidForce, 
 }
 
 namespace {
-// OpenFOAM's quaternion arithmetic (w, x, y, z) for the OpenFOAM 14 average.
 using Q = std::array<double, 4>;
-Q qmul(const Q& a, const Q& b) {
-    const V av{a[1], a[2], a[3]}, bv{b[1], b[2], b[3]};
-    const V c = vcross(av, bv);
-    return {a[0] * b[0] - (av[0] * bv[0] + av[1] * bv[1] + av[2] * bv[2]), a[0] * bv[0] + b[0] * av[0] + c[0],
-            a[0] * bv[1] + b[0] * av[1] + c[1], a[0] * bv[2] + b[0] * av[2] + c[2]};
-}
-// quaternion::transform: (mulq0v(u)*conjugate(q)).v().
-V qtransform(const Q& q, const V& u) {
-    const V qv{q[1], q[2], q[3]};
-    const V c = vcross(qv, u);
-    const Q m{-(qv[0] * u[0] + qv[1] * u[1] + qv[2] * u[2]), q[0] * u[0] + c[0], q[0] * u[1] + c[1],
-              q[0] * u[2] + c[2]};
-    const Q r = qmul(m, Q{q[0], -q[1], -q[2], -q[3]});
-    return {r[1], r[2], r[3]};
-}
+V qtransform(const Q& q, const V& u) { return ofQtransform(q, u); }
 }  // namespace
 
 void RigidBodyMotion::updatePoints() {
@@ -885,32 +870,9 @@ void RigidBodyMotion::transforms14(std::vector<Q>& r, std::vector<V>& t) const {
 void RigidBodyMotion::average14(const std::vector<const std::vector<double>*>& scales, std::size_t i,
                                 const std::vector<Q>& r, const std::vector<V>& t, std::vector<double>& w, Q& sr,
                                 V& st) {
-    const double small = std::numeric_limits<double>::epsilon();
-    const std::size_t nb = scales.size() - 1;
-    w.resize(nb + 1);
-    double sumw = 1;
-    for (std::size_t j = 0; j <= nb; ++j) {
-        const double wb = (*scales[j])[i];
-        w[j] = wb / std::pow(std::max(1 - wb, small), 0.62);
-        sumw += w[j];
-    }
-    const double lambda = 1 / sumw;
-    sumw = 0;
-    for (std::size_t j = 0; j < nb; ++j) {
-        w[j] = lambda * w[j];
-        sumw += w[j];
-    }
-    w[nb] = 1 - sumw;
-    st = vscale(w[0], t[0]);
-    sr = Q{w[0] * r[0][0], w[0] * r[0][1], w[0] * r[0][2], w[0] * r[0][3]};
-    for (std::size_t j = 1; j <= nb; ++j) {
-        st = vadd(st, vscale(w[j], t[j]));
-        const double d = sr[0] * r[j][0] + (sr[1] * r[j][1] + sr[2] * r[j][2] + sr[3] * r[j][3]);
-        const double sg = d > 0 ? 1.0 : -1.0;
-        for (int c = 0; c < 4; ++c) sr[c] += sg * (w[j] * r[j][c]);
-    }
-    const double mq = std::sqrt(sr[0] * sr[0] + (sr[1] * sr[1] + sr[2] * sr[2] + sr[3] * sr[3]));
-    for (double& c : sr) c /= mq;
+    w.resize(scales.size());
+    for (std::size_t j = 0; j < scales.size(); ++j) w[j] = (*scales[j])[i];
+    of14Average(w, r, t, sr, st);
 }
 
 std::vector<const std::vector<double>*> RigidBodyMotion::scales14() const {

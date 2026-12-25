@@ -34,10 +34,16 @@
 # Version 14, `type rigidBodyMotion` with an `exterior` body, no
 # pointDisplacement): OpenFOAM 14's multiRigidBody point motion, whose
 # weights w/(1 - w)^0.62 of the body and the exterior are averaged.
+# A seventh case moves the box with OpenFOAM 14's sixDoFRigidBodyMotion
+# point mover (symplectic, a line and an axis constraint through a centre of
+# rotation below and beside the centre of mass, an axial angular spring): the body and
+# a still exterior averaged per point, and the weight's moment taken at the
+# state the solve starts from; the sixDoFRigidBodyMotionState is compared.
 # Must-fail control: the cuboid mass 15 -> 15.03 kg (density 500 -> 501).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference;
-# MAKE_REFERENCE14=1 with OpenFOAM 14 sourced the OpenFOAM 14 case's (of14/).
+# MAKE_REFERENCE14=1 with OpenFOAM 14 sourced the OpenFOAM 14 cases' (of14/,
+# of14sixDoF/).
 #
 # Usage: tests/io/of13_floating_body_validation.sh <build-dir> [work-dir]
 
@@ -255,7 +261,7 @@ EOF
             "$c/constant/dynamicMeshDict"
         return 0
     fi
-    if [ "${3:-}" = of14 ]; then
+    if [ "${3:-}" = of14 ] || [ "${3:-}" = of14sixDoF ]; then
         # The banner tells OpenFOAM 14 cases apart.
         { printf '/*  =========  | Website:  https://openfoam.org\n    Version:  14\n*/\n'
           cat "$c/system/controlDict"; } > "$c/system/controlDict.14"
@@ -285,6 +291,45 @@ mover
             patches (floatingObject);
             innerDistance 0.05;
             outerDistance 0.35;
+        }
+    }
+}
+EOF
+        } > "$c/constant/dynamicMeshDict"
+        [ "${3:-}" = of14sixDoF ] || return 0
+        # One body solve per step (moving the mesh in later outer correctors
+        # would start each solve from the last one's state, where the
+        # weight's moment arm hardly differs).
+        sed -i 's/moveMeshOuterCorrectors yes;/moveMeshOuterCorrectors no;/' "$c/system/fvSolution"
+        { header dictionary dynamicMeshDict
+          cat <<EOF
+mover
+{
+    type sixDoFRigidBodyMotion;
+    libs ("libsixDoFRigidBodyMotion_pointMeshMovers.so");
+    patches (floatingObject);
+    innerDistance 0.05;
+    outerDistance 0.35;
+    mass $2;
+    centreOfMass (0.5 0.45 0.35);
+    momentOfInertia (0.36 0.425 0.1625);
+    angularMomentum (0 0.02 0);
+    report on;
+    solver { type symplectic; }
+    constraints
+    {
+        zLine { sixDoFRigidBodyMotionConstraint line; centreOfRotation (0.45 0.45 0.25); direction (0 0 1); }
+        yAxis { sixDoFRigidBodyMotionConstraint axis; axis (0 1 0); }
+    }
+    restraints
+    {
+        axial
+        {
+            sixDoFRigidBodyMotionRestraint linearAxialAngularSpring;
+            axis (0 1 0);
+            stiffness 7;
+            damping 0.5;
+            referenceOrientation (1 0 0 0 1 0 0 0 1);
         }
     }
 }
@@ -344,15 +389,21 @@ EOF
 }
 
 if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
-    rm -rf "${REF:?}/of14"; mkdir -p "$REF/of14"
-    setUp "$WORK/ref-of14" 15 of14
-    (cd "$WORK/ref-of14" && blockMesh > log.blockMesh 2>&1 && subsetMesh -noFields -overwrite > log.subsetMesh 2>&1 &&
-        setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
-        { echo "OpenFOAM failed"; tail -n 30 "$WORK/ref-of14"/log.*; exit 1; }
-    for f in $NAMES14; do gzip -9 -n -c "$WORK/ref-of14/$END/$f" > "$REF/of14/$f.gz"; done
-    cp "$WORK/ref-of14/$END/uniform/rigidBodyMotionState" "$REF/of14/rigidBodyMotionState"
-    gzip -9 -n -c "$WORK/ref-of14/$END/polyMesh/points" > "$REF/of14/movedPoints.gz"
-    echo "OpenFOAM 14 reference written to $REF/of14 ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    for v in of14 of14sixDoF; do
+        rm -rf "${REF:?}/$v"; mkdir -p "$REF/$v"
+        setUp "$WORK/ref-$v" 15 $v
+        (cd "$WORK/ref-$v" && blockMesh > log.blockMesh 2>&1 && subsetMesh -noFields -overwrite > log.subsetMesh 2>&1 &&
+            setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
+            { echo "OpenFOAM failed"; tail -n 30 "$WORK/ref-$v"/log.*; exit 1; }
+        for f in $NAMES14; do gzip -9 -n -c "$WORK/ref-$v/$END/$f" > "$REF/$v/$f.gz"; done
+        if [ $v = of14 ]; then
+            cp "$WORK/ref-$v/$END/uniform/rigidBodyMotionState" "$REF/$v/rigidBodyMotionState"
+        else
+            cp "$WORK/ref-$v/$END/uniform/sixDoFRigidBodyMotionState" "$REF/$v/sixDoFRigidBodyMotionState"
+        fi
+        gzip -9 -n -c "$WORK/ref-$v/$END/polyMesh/points" > "$REF/$v/movedPoints.gz"
+    done
+    echo "OpenFOAM 14 references written to $REF/of14, of14sixDoF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
@@ -398,6 +449,27 @@ def read(f):
     s = open(f).read(); out = {}
     for k in ("q", "qDot", "qDdot"):
         m = re.search(r"\n%s\s+\d+\s*\(([^)]*)\)" % k, s)
+        out[k] = [float(x) for x in m.group(1).split()]
+    return out
+a, b, tol = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3])
+ok = True
+for k in a:
+    d = max(abs(x - y) for x, y in zip(a[k], b[k]))
+    r = max(abs(y) for y in b[k])
+    bad = d > tol * max(r, 1e-300)
+    ok &= not bad
+    print("  body %s: max |diff| = %.3e (max |ref| = %.3e)%s" % (k, d, r, "  FAILED" if bad else ""))
+sys.exit(0 if ok else 1)
+EOF
+}
+
+compareSixDoFState() {  # vela-state ref-state
+    python3 - "$1" "$2" "$TOL" <<'EOF'
+import re, sys
+def read(f):
+    s = open(f).read(); out = {}
+    for k in ("centreOfRotation", "orientation", "velocity", "acceleration", "angularMomentum", "torque"):
+        m = re.search(r"\n%s\s*\(([^)]*)\)" % k, s)
         out[k] = [float(x) for x in m.group(1).split()]
     return out
 a, b, tol = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3])
@@ -504,6 +576,22 @@ if python3 "$FIELDS" "$WORK/of14/$END" "$r" "$TOL" $NAMES14 &&
     echo "PASS OpenFOAM 14 floating body (multiRigidBody points, exterior)"
 else
     echo "FAIL OpenFOAM 14 floating body (multiRigidBody points, exterior)"; fail=1
+fi
+
+r="$WORK/reference-of14sixDoF/$END"
+rm -rf "$WORK/reference-of14sixDoF"; mkdir -p "$r/polyMesh"
+for f in $NAMES14; do gunzip -c "$REF/of14sixDoF/$f.gz" > "$r/$f"; done
+gunzip -c "$REF/of14sixDoF/movedPoints.gz" > "$r/polyMesh/points"
+setUp "$WORK/of14sixDoF" 15 of14sixDoF
+runVela "$WORK/of14sixDoF"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/of14sixDoF/$END" "$r" "$TOL" $NAMES14 &&
+    comparePoints "$WORK/of14sixDoF/$END/polyMesh/points" "$r/polyMesh/points" &&
+    compareSixDoFState "$WORK/of14sixDoF/$END/uniform/sixDoFRigidBodyMotionState" \
+        "$REF/of14sixDoF/sixDoFRigidBodyMotionState"; then
+    echo "PASS OpenFOAM 14 sixDoF body (point mover, weight moment)"
+else
+    echo "FAIL OpenFOAM 14 sixDoF body (point mover, weight moment)"; fail=1
 fi
 
 r="$WORK/reference/$END"
