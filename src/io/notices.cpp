@@ -390,7 +390,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     // (v9+) fvModels/fvConstraints files use other type names and keywords.
     // A Foundation case's are translated where an fvOptions equivalent exists
     // (foundationFvOptions); the others are refused.
-    if (foundationDialect()) {
+    if (foundationDialect() || foundationLegacy()) {
         const FoundationOptions fo = foundationFvOptions(caseDir);
         // `bound` on p: compressibleVoF bounds p after each pressure solve.
         const bool vof = control.getOrDefault<std::string>("solver", "") == "compressibleVoF";
@@ -419,7 +419,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
                                    "a different answer");
     }
     for (const char* f : {"constant/fvModels", "system/fvModels", "constant/fvConstraints", "system/fvConstraints"}) {
-        if (foundationDialect()) break;
+        if (foundationDialect() || foundationLegacy()) break;
         const fs::path p = c / f;
         if (!fs::exists(p)) continue;
         const auto names = activeEntries(p.string(), po);

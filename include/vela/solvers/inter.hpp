@@ -209,8 +209,13 @@ protected:
         // MRF zones as the derived application applies them (none: the
         // application never reads MRFProperties, so MRF zones are refused).
         MRFUse mrf = MRFUse::none;
+        // No reference level even when no boundary fixes the pressure
+        // (OpenFOAM 13's incompressibleMultiphaseVoF).
+        bool noPressureReference = false;
         // It adds and removes cell layers (dynamicMotionSolverTopoFvMesh).
         bool layerChanges = false;
+        // OpenFOAM 13 non-conformal couples are stitched again at each move.
+        bool stitchMovingCouples = false;
         // A region of a multi-region case (its files under the region's
         // directories; the multi-region solver drives the time loop).
         std::string region = {};
@@ -317,6 +322,10 @@ protected:
     // number of the step's start (ceil of the value, at least 1).
     std::unique_ptr<fv::Function1<scalar>> nAlphaSubCyclesFn_;
     long long nAlphaSubCyclesIndex_ = -1;
+    // The interface Courant number of the step's start (before the mesh
+    // moves), at time index stepAlphaCoIndex_.
+    double stepAlphaCo_ = 0;
+    long long stepAlphaCoIndex_ = -1;
     void updateAlphaSubCycles();
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;

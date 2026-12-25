@@ -303,6 +303,18 @@ void setFoundationDialect(bool on) {
     setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+namespace {
+bool& foundationLegacyFlag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+void setFoundationLegacy(bool on) {
+    foundationLegacyFlag() = on;
+    setFoundationGeometry(on);
+    setStrtodScalars(on);
+}
+bool foundationLegacy() { return foundationLegacyFlag(); }
 
 namespace {
 bool& steadyCorrectorsFlag() {
@@ -1104,7 +1116,7 @@ void Case::reloadSystem() {
         }
     }
     // ... and limit the pressure through an fvConstraint (limitPressure).
-    if (foundationDialect()) {
+    if (foundationDialect() || foundationLegacy()) {
         const FoundationOptions fo = foundationFvOptions(dir_, region_);
         // The algorithm of the run: with both dictionaries (OpenFOAM 13
         // tutorials keep a SIMPLE one in transient cases) a steadyState

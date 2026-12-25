@@ -165,7 +165,8 @@ struct WallDistance {
 // exceeds it (OpenFOAM wallDistData<wallPointYPlus>, used by vanDriest).
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
                                   const Couplings* couplings = nullptr, bool withNormals = false,
-                                  const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
+                                  const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0,
+                                  const std::vector<char>* skipWallFaces = nullptr);
 
 // OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
 // distance to the nearest point of the triangulated wall faces (cells);
@@ -179,8 +180,10 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
 // replacing the distance of every cell and boundary face it reaches with
 // the exact distance to that polygon. Takes a wave without correctWalls.
 // No transfer across coupled patches.
+// skipWallFaces (per face, both waves): wall faces that seed nothing
+// (OpenFOAM 13 wallDist minFaceFraction on non-conformal walls).
 void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
-                                   const Couplings* ncc = nullptr);
+                                   const Couplings* ncc = nullptr, const std::vector<char>* skipWallFaces = nullptr);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
