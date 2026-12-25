@@ -320,7 +320,8 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     if (static_cast<int>(phases_.size()) > kOf13MaxPhases) return no("more than six phases");
     for (const Phase& ph : phases_) {
         if (ph.stationary) return no("stationary phases");
-        if (ph.iate || ph.velocityGroup || ph.linearTsub) return no("the diameter model of " + ph.name);
+        if ((ph.iate && phases_.size() != 2) || ph.velocityGroup || ph.linearTsub)
+            return no("the diameter model of " + ph.name);
         if (ph.multiComponent || ph.reactingPhase) return no("multi-component phases");
         if (ph.turbProps && ph.turbProps->simulationType != "laminar" && !of13TurbulenceSupported(ph))
             return no("phase turbulence models");
@@ -2625,6 +2626,8 @@ void TwoPhaseEulerSolver::stepOf13(bool finalIter, const io::Dictionary* pimple)
     const int np = nPhases();
     of13SolveAlphas();
     correctDiameters();
+    for (int i = 0; i < np; ++i)
+        if (phases_[static_cast<std::size_t>(i)].iate) correctIATEOf13(i, finalIter);
     for (int i = 0; i < np; ++i) continuityErrors(i);
     of13Momentum(finalIter);
     const label nE = std::max<label>(1, pimple ? pimple->getOrDefault<label>("nEnergyCorrectors", 1) : 1);

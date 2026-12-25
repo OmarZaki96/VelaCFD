@@ -169,6 +169,12 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             foundationMultiphaseEulerNotices(why);
         }
     }
+    // (The IATE diameter model of a multiphase system: OpenFOAM 13's steps only.)
+    if (multiphaseSystem_ && !of13_)
+        for (const Phase& ph : phases_)
+            if (ph.iate)
+                io::refuse("diameterModel", ph.name + ": the IATE diameter model in a multiphase system runs on "
+                                                      "OpenFOAM 13's multiphaseEuler steps only (two phases)");
     if (cn_) {
         // Crank-Nicolson: laminar phases (fvm and fvc ddt terms in the
         // momentum, energy, species, continuity and pressure equations and
@@ -605,7 +611,7 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
                                             ": diameterModel linearTsub with interface composition phase change is "
                                             "not implemented (v1912 takes Tsat from whichever species saturation "
                                             "model registered first)");
-    } else if (dm == "IATE" && !multiphaseSystem_) {
+    } else if (dm == "IATE" && (!multiphaseSystem_ || io::foundationDialect())) {
         const io::Dictionary* c = d.findDict("IATECoeffs");
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": IATECoeffs not found");
         ph.iate = true;

@@ -563,6 +563,8 @@ public:
     // IATE: the kappai equation and the diameter (fluid.correct()).
     void correctIATE(int i, bool finalIter);
     void correctIATEReacting(int i, bool finalIter);
+    // OpenFOAM 13 IATE (multiphaseEuler).
+    void correctIATEOf13(int i, bool finalIter);
     void iateDsm(int i, fv::volScalarField& d) const;
     void iateSource(int i, Array<scalar>& R) const;
     // reactingTwoPhaseEulerFoam's population balance (velocityGroup
