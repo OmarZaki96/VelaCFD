@@ -157,8 +157,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     // OpenFOAM 13 multiphaseEuler: its own algorithm where the models are
     // covered, else v1912 reactingMultiphaseEulerFoam's (approximated).
     // (VELA_V1912_FORMS keeps v1912's steps for Foundation cases.)
+    std::string of13Why;
     if (io::foundationCompressibleForms() && reacting_) {
-        std::string why;
+        std::string& why = of13Why;
         of13ReadTurbulenceStabilisation();
         if (of13Supported(why)) {
             of13_ = true;
@@ -175,7 +176,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     // (The IATE diameter model of a multiphase system: OpenFOAM 13's steps only.)
     if (pb13_.on && !of13_)
         io::refuse("populationBalance", "the OpenFOAM 13 population balance runs on OpenFOAM 13's multiphaseEuler "
-                                        "steps only");
+                                        "steps only" +
+                                            (of13Why.empty() ? std::string() : ", which this case cannot use (" +
+                                                                                    of13Why + ")"));
     if (multiphaseSystem_ && !of13_)
         for (const Phase& ph : phases_)
             if (ph.iate)
@@ -674,12 +677,18 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         // OpenFOAM 13: sizeGroups ({ dSph d; } ...), spherical shape.
         const io::Dictionary* c = d.findDict("velocityGroupCoeffs");
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": velocityGroupCoeffs not found");
-        if (pb13_.phase >= 0)
-            io::refuse("populationBalance", d.sourceName() + ": " + ph.name +
-                                                ": more than one velocity group is not implemented (OpenFOAM 13)");
         ph.velocityGroup = true;
-        pb13_.phase = static_cast<int>(&ph - phases_.data());
-        pb13_.name = c->get<std::string>("populationBalance");
+        const int me = static_cast<int>(&ph - phases_.data());
+        const std::string bal = c->get<std::string>("populationBalance");
+        if (pb13_.phase < 0) {
+            pb13_.phase = me;
+            pb13_.name = bal;
+        } else if (bal != pb13_.name) {
+            io::refuse("populationBalance", d.sourceName() + ": " + ph.name + ": population balance " + bal +
+                                                ": exactly one population balance is implemented (OpenFOAM 13)");
+        }
+        pb13_.vgs.push_back(me);
+        pb13_.vgBegin.push_back(pb13_.x.size());
         const std::string shape = c->getOrDefault<std::string>("shapeModel", "spherical");
         if (shape != "spherical")
             io::refuse("shapeModel", d.sourceName() + ": " + ph.name + ": shapeModel " + shape +
@@ -689,12 +698,14 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
             if (g.dict.found("value"))
                 throw std::runtime_error(d.sourceName() + ": " + ph.name +
                                          ": a 'value' entry should not be specified for a size group");
+            const scalar xs = static_cast<scalar>(3.14159265358979323846 / 6) * (ds * ds * ds);
+            if (!pb13_.x.empty() && pb13_.x.back() >= xs)
+                throw std::runtime_error(d.sourceName() + ": " + ph.name +
+                                         ": Size groups must be specified in order of their representative size");
             pb13_.dSph.push_back(ds);
-            pb13_.x.push_back(static_cast<scalar>(3.14159265358979323846 / 6) * (ds * ds * ds));
+            pb13_.x.push_back(xs);
+            pb13_.gph.push_back(me);
         }
-        if (pb13_.dSph.size() < 3)
-            throw std::runtime_error(d.sourceName() + ": population balance " + pb13_.name +
-                                     " requires a minimum number of three sizeGroups to be specified.");
     } else if (dm == "velocityGroup" && popBal_.on) {
         // The phase's size groups x = formFactor d^3, in increasing size
         // across all the velocity groups (phase order).
@@ -1153,7 +1164,7 @@ void TwoPhaseEulerSolver::initFields() {
             ph.dIate = std::make_unique<fv::volScalarField>(calculated(ctx, "d." + ph.name));
             iateDsm(static_cast<int>(i), *ph.dIate);
         }
-        if (ph.velocityGroup && pb13_.on) initPopBal13();
+        if (ph.velocityGroup && pb13_.on && static_cast<int>(i) == pb13_.vgs.back()) initPopBal13();
         if (ph.velocityGroup && !pb13_.on)
             for (std::size_t g = 0; g < popBal_.vgs.size(); ++g)
                 if (popBal_.vgs[g].phase == static_cast<int>(i)) initPopulationBalance(static_cast<int>(g));
@@ -1272,6 +1283,9 @@ void TwoPhaseEulerSolver::initFields() {
         zeroedArrayS(ph.contErr, nc);
         ph.DDtU = Array<Vec3>(nc);
     }
+    // populationBalanceModel's constructor ends with correct(): the
+    // mixture fields of several velocity groups from the start values.
+    if (pb13_.on) popBal13Mixture();
     (void)nf;
     (void)ni;
     (void)v;
@@ -1631,7 +1645,8 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
             if (t.simulationType == "laminar" || !t.turbulence) continue;
             // OpenFOAM 13 multiphaseEuler also has the two-phase kOmegaSSTSato.
             const bool of13Sato = io::foundationDialect() && t.simulationType == "RAS" &&
-                                  (t.model == "kOmegaSSTSato" || t.model == "mixtureKEpsilon") && nPhases() == 2;
+                                  ((t.model == "kOmegaSSTSato" && (nPhases() == 2 || io::foundationCompressibleForms())) ||
+                                   (t.model == "mixtureKEpsilon" && nPhases() == 2));
             const bool of13PP = io::foundationDialect() && t.simulationType == "RAS" &&
                                 (t.model == "phasePressure" || (t.model == "kineticTheory" && nPhases() == 2) ||
                                  t.model == "RNGkEpsilon");
@@ -1666,8 +1681,13 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         // OpenFOAM 13's constructors do bound their fields (omega >=
         // k/(nutMaxCoeff nu)), with nut left as read.
         if (io::foundationDialect()) ph.turbulence->constructionBounds();
-        if (reacting_) {
+        // (OpenFOAM 13's isothermal phases have no thermophysical transport:
+        // alphat is neither read nor written.)
+        const bool skipAlphat = io::foundationDialect() && ph.isothermalPhase &&
+                                !case_.hasField("alphat." + ph.name, startTimeName_);
+        if (reacting_ && !skipAlphat) {
             createPhaseAlphat(i);
+        } else if (skipAlphat) {
         } else if (case_.hasField("alphat." + ph.name, startTimeName_)) {
             createPhaseAlphat(i);
             ph.alphatWriteOnly = ph.alphat != nullptr;
@@ -1712,7 +1732,7 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
     }
     // kOmegaSSTSato (the liquid): Sato's bubble-induced viscosity from the
     // other phase's diameter, fraction and velocity.
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < nPhases(); ++i) {
         auto* m = dynamic_cast<models::KOmegaSSTSato*>(phases_[static_cast<std::size_t>(i)].turbulence.get());
         if (!m) continue;
         m->nutExtra = [this, i](fv::volScalarField& extra) { nicenoNutExtra(i, extra); };
@@ -1865,6 +1885,28 @@ void TwoPhaseEulerSolver::nicenoNutExtra(int i, fv::volScalarField& extra) const
                         : niceno ? niceno->Cmub()
                         : lahey  ? lahey->Cmub()
                                  : dynamic_cast<const models::SmagorinskyZhang&>(*ph.turbulence).Cmub();
+    if (sato && nPhases() > 2) {
+        // OpenFOAM 13 kOmegaSSTSato: the sum over every other moving phase
+        // (in phase order).
+        {
+            const SW o = wr(extra);
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = 0; });
+        }
+        for (int j = 0; j < nPhases(); ++j) {
+            const Phase& pj = phases_[static_cast<std::size_t>(j)];
+            if (j == i || pj.stationary) continue;
+            fv::volScalarField d = calculated(ctx, "d");
+            phaseDiameter(j, d);
+            const SP dd = rd(d);
+            const SP ao = rd(*pj.alpha);
+            const VP U = rd(*ph.U);
+            const VP Uo = rd(*pj.U);
+            const SW o = wr(extra);
+            cellsAndFaces(
+                ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) + dd(k, b) * ao(k, b) * magV(U(k, b) - Uo(k, b)); });
+        }
+        return;
+    }
     fv::volScalarField d = calculated(ctx, "d");
     phaseDiameter(1 - i, d);
     const SP dd = rd(d);
@@ -2829,11 +2871,27 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
 }
 
 bool TwoPhaseEulerSolver::phaseOptionMass(int i, Array<scalar>& m) {
-    if (fvOptions_->empty()) return false;
+    // OpenFOAM 13 with several velocity groups: + the population balance's
+    // interfacial mass transfer dmdt of the phase (phaseSystem::
+    // correctContinuityError and compressibilityEqns take both).
+    const Array<scalar>* pbDmdt = nullptr;
+    if (of13_ && pb13_.on && static_cast<std::size_t>(i) < pb13_.dmdt.size() &&
+        !pb13_.dmdt[static_cast<std::size_t>(i)].empty())
+        pbDmdt = &pb13_.dmdt[static_cast<std::size_t>(i)];
+    const auto addDmdt = [&](bool have) {
+        if (!pbDmdt) return have;
+        const label nc = ctx_->nCells();
+        if (!have) zeroedArrayS(m, nc);
+        scalar* o = m.data();
+        const scalar* d = pbDmdt->data();
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] + d[c]; });
+        return true;
+    };
+    if (fvOptions_->empty()) return addDmdt(false);
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     fv::volScalarField& rho = const_cast<fv::volScalarField&>(*ph.thermo->rhoField());
     fv::fvScalarMatrix M(rho);
-    if (!addPhaseSources(*fvOptions_, M, "thermo:rho." + ph.name)) return false;
+    if (!addPhaseSources(*fvOptions_, M, "thermo:rho." + ph.name)) return addDmdt(false);
     // OpenFOAM's (M & rho) of the option matrix (its sources on the
     // left-hand side; Vela's options add theirs to the right-hand side).
     const label nc = ctx_->nCells();
@@ -2844,7 +2902,7 @@ bool TwoPhaseEulerSolver::phaseOptionMass(int i, Array<scalar>& m) {
     const scalar* r = rho.internal().data();
     scalar* o = m.data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (S[c] - D[c] * r[c]) / v.m.V[c]; });
-    return true;
+    return addDmdt(true);
 }
 
 void TwoPhaseEulerSolver::addOptionMassToPressure(int i, Array<scalar>& s) {
@@ -2875,7 +2933,9 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
 
     // fvm::ddt(alpha, rho, U) + fvm::div(alphaRhoPhi, U) - fvm::Sp(contErr, U)
     const fv::DivScheme ds = schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + un + ")");
-    auto M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*ph.alphaRhoPhi, U, ds, gs));
+    // linearUpwind names its own gradient scheme (e.g. "limited").
+    const fv::GradScheme dg = ds.interp.gradName.empty() ? gs : schemes_.grad(ds.interp.gradName);
+    auto M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*ph.alphaRhoPhi, U, ds, dg));
     {
         scalar* D = M->ldu().diag().data();
         Vec3* S = M->source().data();
@@ -3041,7 +3101,8 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
     // corrector instead.)
     if (!of13_) {
         const fv::DivScheme dsp = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
-        fv::fvVectorMatrix B = fv::fvm::div(*ph.phi, U, dsp, gs);
+        const fv::GradScheme dgp = dsp.interp.gradName.empty() ? gs : schemes_.grad(dsp.interp.gradName);
+        fv::fvVectorMatrix B = fv::fvm::div(*ph.phi, U, dsp, dgp);
         const auto divPhi = fv::fvc::div(*ph.phi);
         // faceMomentum: UgradU_i carries + MRF.DDt(U) (Omega x U).
         Array<Vec3> accU;
@@ -3223,7 +3284,9 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
         }
         *M += B;
     }
-    // == fvOptions(alpha, rho, U)
+    // == populationBalanceSystem::momentumTransfer() (OpenFOAM 13) +
+    // fvOptions(alpha, rho, U)
+    if (of13_ && pb13_.on) addPopBal13Momentum(i, *M);
     if (!fvOptions_->empty()) addPhaseSources(*fvOptions_, *M, un);
     const double relax = fv::relaxFactor(case_.fvSolution(), "equations", un, finalIter);
     if (relax > 0) M->relax(static_cast<scalar>(relax));
@@ -4556,7 +4619,8 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
             for (label k = 0; k < ph.thermo->nSpecies(); ++k) ph.thermo->Y(k).storeOldTime();
         if (ph.kappai) ph.kappai->storeOldTime();
         if (ph.velocityGroup && pb13_.on)
-            for (auto& f : pb13_.f) f->storeOldTime();
+            for (std::size_t g = 0; g < pb13_.f.size(); ++g)
+                if (pb13_.gph[g] == static_cast<int>(&ph - phases_.data())) pb13_.f[g]->storeOldTime();
         if (ph.hasAlpha0) {
             ph.alpha0 = ph.alpha->internal().clone();
             ph.alpha0B = ph.alpha->boundary().clone();
@@ -5093,6 +5157,8 @@ const fv::volScalarField* TwoPhaseEulerSolver::findExtraScalarField(const std::s
         if (ph.velocityGroup && pb13_.on)
             for (const auto& f : pb13_.f)
                 if (name == f->name()) return f.get();
+        if (pb13_.alphas && name == pb13_.alphas->name()) return pb13_.alphas.get();
+        if (pb13_.dsm && name == pb13_.dsm->name()) return pb13_.dsm.get();
         if (popBal_.alphas && name == popBal_.alphas->name()) return popBal_.alphas.get();
         if (popBal_.dsm && name == popBal_.dsm->name()) return popBal_.dsm.get();
         if (ph.turbulence) {
@@ -5313,7 +5379,9 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         }
         if (ph.velocityGroup && pb13_.on) {
             // OpenFOAM 13: the size groups f<i>.<phase> and d.<phase>.
-            for (std::size_t g = 0; g < pb13_.f.size(); ++g) data.push_back(toFieldData(*pb13_.f[g], pb13_.fData[g]));
+            for (std::size_t g = 0; g < pb13_.f.size(); ++g)
+                if (pb13_.gph[g] == static_cast<int>(&ph - phases_.data()))
+                    data.push_back(toFieldData(*pb13_.f[g], pb13_.fData[g]));
             data.push_back(toFieldData(*ph.dIate, dimensions(0, 1, 0), "calculated"));
         } else if (ph.velocityGroup) {
             // f.<phase>.<balance> (as read), its size groups and the Sauter
@@ -5334,6 +5402,11 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         fv::volScalarField f = calculated(*ctx_, "pDmdt." + m.name);
         if (!m.m.empty()) f.setInternal(m.m);
         data.push_back(toFieldData(f, dimensions(1, -3, -1), "calculated"));
+    }
+    if (pb13_.alphas) {
+        data.push_back(toFieldData(*pb13_.alphas, dimensions(0, 0, 0), "calculated"));
+        data.push_back(toFieldData(*pb13_.dsm, dimensions(0, 1, 0), "calculated"));
+        data.push_back(toFieldData(*pb13_.U, dimensions(0, 1, -1), "calculated"));
     }
     if (popBal_.alphas) {
         data.push_back(toFieldData(*popBal_.alphas, dimensions(0, 0, 0), "calculated"));

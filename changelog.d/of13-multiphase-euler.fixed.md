@@ -2,3 +2,6 @@
 - Foundation multiphaseEuler cases run with `VELA_V1912_FORMS` keep v1912's reactingMultiphaseEulerFoam steps again.
 - OpenFOAM 13 multiphaseEuler uses the Final pressure solver on the last corrector of every outer iteration, as OpenFOAM 13's pisoControl does, not only the last outer iteration.
 - OpenFOAM 13 cases: `turbulentMixingLengthDissipationRateInlet` uses its own `Cmu` (default 0.09), as OpenFOAM 13 does, instead of the turbulence model's (0.0845 for RNGkEpsilon).
+- Euler-Euler momentum convection with `linearUpwind <grad scheme>` now uses the named gradient scheme (for example `limited`), not `grad(U)`'s.
+- OpenFOAM 13 `mappedInternal` inlets sample the lower-numbered cell when the sample point lies on a face between two cells, as OpenFOAM 13's cell search does (bubblePipe's recycled inlet sat exactly on a cell face).
+- OpenFOAM 13 `phaseTurbulenceStabilisation` skips another phase whose fractions equal this phase's in every cell, as OpenFOAM 13 does (it compares the fraction values).

@@ -218,10 +218,20 @@ void TwoPhaseEulerSolver::of13TurbulenceStabilisation(int i, fv::fvScalarMatrix&
     zeroedArrayS(rate, nc);
     zeroedArrayS(psiRate, nc);
     const scalar rdt = static_cast<scalar>(1.0 / time_->deltaT());
+    const scalar* ai = ph.alpha->internal().data();
     for (int j = 0; j < nPhases(); ++j) {
         if (j == i) continue;
         const Phase& po = phases_[static_cast<std::size_t>(j)];
         if (po.stationary) continue;
+        // OpenFOAM 13 tests `movingPhases[phasei] != phase_`, which compares
+        // the two phases' fraction values (UList::operator!=), not the
+        // phases: another phase whose cell fractions all equal this one's is
+        // skipped.
+        {
+            const scalar* aj = po.alpha->internal().data();
+            const label nDiff = parallel_sum<label>(nc, VELA_LAMBDA(label c) { return ai[c] != aj[c] ? 1 : 0; });
+            if (nDiff == 0) continue;
+        }
         const models::IncompressibleMomentumTransport* t = po.turbulence.get();
         const fv::volScalarField* k = t ? t->findField("k") : nullptr;
         const auto* sst = dynamic_cast<const models::KOmegaSST*>(t);
@@ -340,7 +350,8 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
                 return no("the lift model");
             if (pr.wallLub[k].present && pr.wallLub[k].type != 0) return no("the wall lubrication model");
             if (pr.td[k].present && pr.td[k].type != 2) return no("the turbulent dispersion model");
-            if (pr.aspect[k].type > 0) return no("aspect ratio models");
+            // aspect ratio: constant or Wellek (the Tomiyama lift's).
+            if (pr.aspect[k].type > 0 && pr.aspect[k].type != 3) return no("aspect ratio models");
         }
     }
     for (int m = 0; m < 3; ++m) {
@@ -736,7 +747,8 @@ void TwoPhaseEulerSolver::of13DUDt(int i, fv::volScalarField& A, fv::volVectorFi
     const std::string un = U.name();
     const fv::GradScheme gs = schemes_.grad("grad(" + un + ")");
     const fv::DivScheme ds = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
-    fv::fvVectorMatrix M = fv::fvm::div(*ph.phi, U, ds, gs);
+    const fv::GradScheme dg = ds.interp.gradName.empty() ? gs : schemes_.grad(ds.interp.gradName);
+    fv::fvVectorMatrix M = fv::fvm::div(*ph.phi, U, ds, dg);
     const auto divPhi = fv::fvc::div(*ph.phi);
     const RDt rDt = rdt();
     {

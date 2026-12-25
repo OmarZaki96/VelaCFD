@@ -95,17 +95,20 @@ scalar faceDistanceSqr(const PolyMesh& mesh, const MeshGeometry& g, label f, con
 }
 
 label findContainingCell(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<std::vector<label>>& cellFaces,
-                         const Vec3& x) {
+                         const Vec3& x, bool lowest) {
     const label n = mesh.nCells;
     std::vector<std::pair<scalar, label>> d(static_cast<std::size_t>(n));
     for (label c = 0; c < n; ++c) d[static_cast<std::size_t>(c)] = {magSqr(g.cellCentres[c] - x), c};
     const std::size_t k = std::min<std::size_t>(64, d.size());
     std::partial_sort(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(k), d.end());
+    label found = -1;
     for (std::size_t i = 0; i < k; ++i) {
         const label c = d[i].second;
-        if (insideCell(mesh, g, cellFaces[static_cast<std::size_t>(c)], c, x)) return c;
+        if (!insideCell(mesh, g, cellFaces[static_cast<std::size_t>(c)], c, x)) continue;
+        if (!lowest) return c;
+        if (found < 0 || c < found) found = c;
     }
-    return -1;
+    return found;
 }
 
 std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
@@ -245,7 +248,7 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
         std::vector<scalar> dist(x.size(), std::numeric_limits<scalar>::max());
         m.sampleCells.assign(x.size(), -1);
         for (std::size_t i = 0; i < x.size(); ++i) {
-            m.sampleCells[i] = m.samplesFaces ? findFace(x[i], dist[i]) : findContainingCell(mesh, g, cellFaces, x[i]);
+            m.sampleCells[i] = m.samplesFaces ? findFace(x[i], dist[i]) : findContainingCell(mesh, g, cellFaces, x[i], m.lowestCell);
         }
         m.sendProcs.clear();
         m.sendOffsets.clear();
@@ -298,7 +301,7 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
                 if (m.samplesFaces) {
                     c = findFace(q, d2[k]);
                 } else if (inBox(q)) {
-                    c = findContainingCell(mesh, g, cellFaces, q);
+                    c = findContainingCell(mesh, g, cellFaces, q, m.lowestCell);
                 }
             }
             cellOf[k] = c;

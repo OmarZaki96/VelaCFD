@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <typeinfo>
@@ -1347,6 +1348,64 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
     }
 }
 
+// OpenFOAM's Poisson patch distance: laplacian(yPsi) == -1 with yPsi
+// fixedValue 0 on the walls and zeroGradient elsewhere (constraint patches
+// keep their types), then y = sqrt(|grad(yPsi)|^2 + 2 yPsi) - |grad(yPsi)|
+// and n = -grad(yPsi)/max(|grad(yPsi)|, small), cells and boundary faces.
+WallDistance poissonWallDistance(const ModelContext& mc, bool withNormals) {
+    const fv::FvContext& ctx = mc.U.context();
+    const FvMeshView m = ctx.view().m;
+    const label nc = m.nCells, nIF = m.nInternalFaces, nb = m.nFaces - nIF;
+    const auto& patches = ctx.patches();
+    fv::volScalarField yPsi(ctx, "yPsi", scalar(0), "zeroGradient");
+    for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+        if (!isWallPatchType(patches[pi].type)) continue;
+        fv::PatchFieldSpec<scalar> spec;
+        spec.type = "fixedValue";
+        spec.fieldName = "yPsi";
+        spec.value.push_back(0);
+        yPsi.setPatchField(static_cast<label>(pi), fv::makePatchField<scalar>(ctx, static_cast<label>(pi), spec));
+    }
+    const fv::GradScheme gs = mc.schemes.grad("grad(yPsi)");
+    const fv::LaplacianScheme ls = mc.schemes.laplacian("laplacian(yPsi)");
+    {
+        fv::fvScalarMatrix eqn = fv::fvm::laplacian(scalar(1), yPsi, ls, gs);
+        const Array<scalar> minusOne(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(-1)));
+        eqn = std::move(eqn) == minusOne;
+        const auto perf = eqn.solve(mc.services.linearSolver("yPsi"));
+        mc.services.logSolve(perf);
+    }
+    const auto g = fv::fvc::grad(yPsi, gs);
+    mem::synchronize();
+    WallDistance out;
+    out.cells.resize(static_cast<std::size_t>(nc));
+    out.boundary.assign(static_cast<std::size_t>(nb), scalar(0));
+    const scalar small = std::numeric_limits<scalar>::epsilon();
+    if (withNormals) {
+        out.normals.resize(static_cast<std::size_t>(nc));
+        out.boundaryNormals.assign(static_cast<std::size_t>(nb), Vec3{});
+    }
+    const scalar* yc = yPsi.internal().data();
+    const scalar* yb = yPsi.boundary().data();
+    const Vec3* gc = g.internal().data();
+    const Vec3* gb = g.boundary().data();
+    for (label c = 0; c < nc; ++c) {
+        const scalar mg = mag(gc[c]);
+        out.cells[static_cast<std::size_t>(c)] = std::sqrt(magSqr(gc[c]) + scalar(2) * yc[c]) - mg;
+        if (withNormals) out.normals[static_cast<std::size_t>(c)] = -gc[c] / std::max(mg, small);
+    }
+    for (const auto& p : patches) {
+        if (p.type == "empty") continue;
+        for (label i = 0; i < p.size; ++i) {
+            const label b = p.start - nIF + i;
+            const scalar mg = mag(gb[b]);
+            out.boundary[static_cast<std::size_t>(b)] = std::sqrt(magSqr(gb[b]) + scalar(2) * yb[b]) - mg;
+            if (withNormals) out.boundaryNormals[static_cast<std::size_t>(b)] = -gb[b] / std::max(mg, small);
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 namespace {
@@ -1431,9 +1490,13 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
             (void)wd->getOrDefault<bool>("nRequired", false);
             return out;
 #endif
+        } else if (method == "Poisson") {
+            if (!io::foundationDialect()) io::refuse(model, "wallDist method Poisson outside OpenFOAM 13 cases");
+            (void)wd->getOrDefault<bool>("nRequired", false);
+            return poissonWallDistance(mc, withNormals);
         } else if (method != "meshWave") {
             throw std::runtime_error(model + ": wallDist method " + method +
-                                     " is not implemented (use meshWave or advectionDiffusion)");
+                                     " is not implemented (use meshWave, advectionDiffusion or Poisson)");
         }
         correctWalls = predictor->getOrDefault<bool>("correctWalls", true);
         if (of13) nCorrectors13 = predictor->getOrDefault<label>("nCorrectors", 2);

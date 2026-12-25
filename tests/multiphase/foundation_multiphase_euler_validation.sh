@@ -98,6 +98,12 @@
 # critical Weber number so that it acts). Must-fail control: Cti 0.0935.
 # Must-fail control: the virtual-mass coefficient 1% higher.
 #
+# Population-balance cases (pb, pbLehr, pbPrince, pbMass): see their writers.
+# pbTwo: pbLehr split into two isothermal velocity groups (air1 with the
+# three smallest size groups, air2 with the rest, equal fractions at the
+# start, which OpenFOAM 13's phaseTurbulenceStabilisation then treats as one
+# phase); 3 steps. Must-fail control: air2's first size group 2.6 mm.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
 #
@@ -132,6 +138,8 @@ STORE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles T.air"
 COMPARE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles@300 T.air@300"
 END_BED=0.0006
 STORE_PB="alpha.air U.air U.water p_rgh d.air f1.air f2.air f3.air f4.air f5.air k.water epsilon.water"
+STORE_PB2="alpha.air1 alpha.air2 U.air1 U.air2 U.water p_rgh d.air1 d.air2 f1.air1 f2.air1 f3.air2 f4.air2 k.air1 k.air2 k.water epsilon.water"
+END_PB2=0.015
 STORE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
 COMPARE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
 STORE_KT="alpha.particles U.particles U.air p_rgh T.particles T.air Theta.particles nut.particles"
@@ -1143,6 +1151,79 @@ open(p, "a").write("massSource { type massSource; phase air; cellZone all; massF
 PYEOF
 }
 
+writeCasePBTwo() {  # dir: pbLehr split into two velocity groups (air1: groups 0-2, air2: 3-5), isothermal
+    local c=$1
+    writeCasePBLehr "$c"
+    python3 - "$c" <<'PYEOF'
+import os, re, sys
+c = sys.argv[1]
+AIR = re.compile(r"(?<![A-Za-z0-9])air(?![A-Za-z0-9])")
+ENTRY = re.compile(r"([A-Za-z_]*(?<![A-Za-z0-9])air(?![A-Za-z0-9])[A-Za-z_]*) (\{[^{}]*\})")
+def rd(f): return open(c + "/" + f).read()
+def wr(f, s): open(c + "/" + f, "w").write(s)
+def sub2(s, n): return AIR.sub(n, s).replace("stabAir", "stabA" + n[1:])
+def dupEntries(s):
+    # Every pair entry "<pair naming air> { ... }", once for air1 and once for air2.
+    return ENTRY.sub(lambda m: sub2(m.group(0), "air1") + " " + sub2(m.group(0), "air2"), s)
+def dupLines(s, skip=()):
+    # Every other line naming the air phase, once for each.
+    out = []
+    for l in s.split("\n"):
+        if AIR.search(l) and not any(k in l for k in skip):
+            out += [sub2(l, "air1"), sub2(l, "air2")]
+        else:
+            out.append(l)
+    return "\n".join(out)
+pp = rd("constant/phaseProperties")
+i = pp.index("\nair\n{"); j = pp.index("\n}\n", i) + 3
+block = pp[i + 1:j]
+d = re.findall(r"\{ dSph ([^;]*); \}", block)
+assert len(d) == 6
+def group(name, ds):
+    b = block.replace("air\n{", name + "\n{", 1)
+    return re.sub(r"sizeGroups \(.*\);", "sizeGroups (" + " ".join("{ dSph %s; }" % x for x in ds) + ");", b)
+pp = pp[:i + 1] + group("air1", d[:3]) + group("air2", d[3:]) + pp[j:]
+pp = pp.replace("phases (air water);", "phases (air1 air2 water);").replace("purePhaseModel", "pureIsothermalPhaseModel")
+pp = dupEntries(pp)
+wr("constant/phaseProperties", dupLines(pp, skip=("phases (", "surfaceTension")))
+for f in ("constant/momentumTransfer", "constant/heatTransfer"):
+    wr(f, dupLines(dupEntries(rd(f)), skip=("_",)))
+for f in ("constant/fvModels", "system/fvSchemes"):
+    wr(f, dupLines(rd(f)))
+wr("0/p_rgh", AIR.sub("air1", rd("0/p_rgh")))
+for f in ("physicalProperties", "momentumTransport"):
+    for n in ("air1", "air2"):
+        wr("constant/%s.%s" % (f, n), AIR.sub(n, rd("constant/%s.air" % f)))
+    os.remove(c + "/constant/%s.air" % f)
+half = lambda m: repr(float(m.group(0)) / 2)
+num = r"-?\d+(\.\d+)?([eE][-+]?\d+)?"
+for f in sorted(os.listdir(c + "/0")):
+    if not f.endswith(".air"):
+        continue
+    s = rd("0/" + f)
+    base = f[:-4]
+    if base.startswith("f"):
+        k = int(base[1:])
+        n = "air1" if k < 3 else "air2"
+        # f renormalised within its group (0.05 0.15 0.3 | 0.3 0.15 0.05 -> 0.1 0.3 0.6 | 0.6 0.3 0.1)
+        s = re.sub(r"uniform (" + num + ")", lambda m: "uniform " + repr(float(m.group(1)) * 2), s)
+        wr("0/%s.%s" % (base, n), AIR.sub(n, s))
+    else:
+        for n in ("air1", "air2"):
+            t = AIR.sub(n, s)
+            if base == "alpha":
+                h, sep, rest = t.partition("internalField")
+                m = re.match(r"(\s*nonuniform List<scalar> \d+ \()([^)]*)\)", rest)
+                rest = m.group(1) + " ".join(repr(float(v) / 2) for v in m.group(2).split()) + ")" + rest[m.end():]
+                rest = re.sub(r"uniform (" + num + ")", lambda m: "uniform " + repr(float(m.group(1)) / 2), rest)
+                t = h + sep + rest
+            wr("0/%s.%s" % (base, n), t)
+    os.remove(c + "/0/" + f)
+PYEOF
+    sed -i "s/endTime $END_TIME;/endTime $END_PB2;/; s/writeInterval 4;/writeInterval 3;/" "$c/system/controlDict"
+    grep -q "endTime $END_PB2;" "$c/system/controlDict" || { echo "case edit failed (pbTwo)"; exit 1; }
+}
+
 writeCaseFace() {  # dir
     local c=$1
     writeCaseKT "$c"
@@ -1224,6 +1305,9 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCasePBMass "$c"; mkdir -p "$REF/pbMass"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pbMass)"; exit 1; }
     for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pbMass/$f.gz"; done
+    rm -rf "${c:?}"; writeCasePBTwo "$c"; mkdir -p "$REF/pbTwo"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pbTwo)"; exit 1; }
+    for f in $STORE_PB2; do gzip -9 -n -c "$c/$END_PB2/$f" > "$REF/pbTwo/$f.gz"; done
     c=$WORK/caseIATE
     rm -rf "${c:?}"; writeCaseIATE "$c"; mkdir -p "$REF/iate"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (iate)"; exit 1; }
@@ -1736,6 +1820,31 @@ if comparePBM "$ctlPBM" > "$ctlPBM/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the size groups' source values"; fail=1
 else
     echo "PASS must-fail control (pbMass f2 source value 0.9)"
+fi
+
+# pbTwo: two velocity groups (mass, momentum and expansion moved between
+# them by the population balance's interface tables).
+refPB2=$WORK/refPB2
+rm -rf "${refPB2:?}"; mkdir -p "$refPB2"
+for f in $STORE_PB2; do gunzip -c "$REF/pbTwo/$f.gz" > "$refPB2/$f"; done
+cPB2=$WORK/casePB2
+rm -rf "${cPB2:?}"; writeCasePBTwo "$cPB2"
+(cd "$cPB2" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (pbTwo)"; exit 1; }
+(cd "$cPB2" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (pbTwo)"; tail -20 "$cPB2/log.vela"; exit 1; }
+comparePB2() {  # dir
+    python3 "$FIELDS" "$1/$END_PB2" "$refPB2" "$TOL" $STORE_PB2
+}
+if comparePB2 "$cPB2"; then echo "PASS pbTwo"; else echo "FAIL pbTwo"; fail=1; fi
+ctlPB2=$WORK/controlPB2
+rm -rf "${ctlPB2:?}"; cp -r "$cPB2" "$ctlPB2"; rm -rf "${ctlPB2:?}/$END_PB2"
+sed -i 's/{ dSph 2.5e-3; }/{ dSph 2.6e-3; }/' "$ctlPB2/constant/phaseProperties"
+grep -q "dSph 2.6e-3;" "$ctlPB2/constant/phaseProperties" || { echo "control edit failed (pbTwo)"; exit 1; }
+(cd "$ctlPB2" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the pbTwo control"; exit 1; }
+if comparePB2 "$ctlPB2" > "$ctlPB2/compare.log" 2>&1; then
+    cat "$ctlPB2/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the second velocity group's sizes"; fail=1
+else
+    echo "PASS must-fail control (pbTwo first air2 group 2.6 mm)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

@@ -23,6 +23,8 @@ LaplacianScheme FvSchemes::laplacian(const std::string& term) const {
     return parseLaplacianScheme(entry("laplacianSchemes", term));
 }
 SnGradScheme FvSchemes::snGrad(const std::string& term) const {
+    // OpenFOAM 13 fvSchemes: no snGradSchemes reads as { default corrected; }.
+    if (io::foundationDialect() && !dict_->findDict("snGradSchemes")) return parseSnGradScheme("corrected");
     return parseSnGradScheme(entry("snGradSchemes", term));
 }
 DdtScheme FvSchemes::ddt(const std::string& term) const {

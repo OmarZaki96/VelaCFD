@@ -472,6 +472,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
                                                    ": a mappedInternal patch sampling another region is not supported yet");
                 readMapping(d, p.size, p.mapping);
                 p.mapping.sampleMode = "nearestCell";
+                p.mapping.lowestCell = true;
                 // offsetMode direction: face centre + offset.
                 if (p.mapping.offsetMode == "direction") p.mapping.offsetMode = "uniform";
                 if (p.mapping.offsetMode == "none") {

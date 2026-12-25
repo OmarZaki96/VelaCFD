@@ -585,6 +585,9 @@ public:
     void correctPopBal13(bool finalIter);
     void popBal13Sources();
     void popBal13Diameter();
+    int popBal13Group(int phase) const;
+    void popBal13Mixture();
+    void addPopBal13Momentum(int i, fv::fvVectorMatrix& M) const;
     // The population balance's mass transfer into phase i (sum of its pairs'
     // pDmdt, + for the pair's first phase); false when it has none.
     bool popBalPhaseDmdt(int i, Array<scalar>& dmdt) const;
@@ -822,8 +825,28 @@ private:
     struct PopBal13 {
         bool on = false;
         std::string name;
-        int phase = -1, cont = -1;
+        int phase = -1, cont = -1;  // phase: the first velocity group's
         std::vector<scalar> dSph, x;
+        // The velocity groups (their phases, in phase order) and each size
+        // group's phase; the groups of velocity group g are
+        // [vgBegin[g], vgBegin[g + 1]).
+        std::vector<int> vgs, gph;
+        std::vector<std::size_t> vgBegin;
+        // Interfaces of two velocity groups (a < b, phaseInterface order):
+        // the mass transfer rates into phase a of coalescence and breakup
+        // (dmdtf) and of the expansion across the groups' boundary.
+        struct Iface {
+            int a = -1, b = -1;
+            Array<scalar> dmdtf, expansion;
+        };
+        std::vector<Iface> ifaces;
+        // populationBalanceSystem::dmdts() per phase (empty: none), as of
+        // the last solve.
+        std::vector<Array<scalar>> dmdt;
+        // More than one velocity group: alphas = sum max(alpha, ra), the
+        // Sauter mean diameter and the mean velocity, from the last correct.
+        std::unique_ptr<fv::volScalarField> alphas, dsm;
+        std::unique_ptr<fv::volVectorField> U;
         std::vector<std::unique_ptr<fv::volScalarField>> f;
         std::vector<io::FieldData> fData;
         // Coalescence models in the order given (their rates are summed):
@@ -846,7 +869,7 @@ private:
         std::vector<std::vector<double>> delta;
         std::vector<std::pair<std::size_t, std::size_t>> binaryPairs;
         std::vector<Array<scalar>> Su, Sp;  // per group, cell values
-        Array<scalar> expansion, dilErr;
+        std::vector<Array<scalar>> expansion, dilErr;  // per phase
         long counter = 0;
     };
     PopBal13 pb13_;
