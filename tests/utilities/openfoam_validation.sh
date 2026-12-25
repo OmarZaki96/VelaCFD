@@ -87,7 +87,9 @@
 #   createZeroDirectory  `vela createZeroDirectory` against
 #                 createZeroDirectory: log, 0/ fields and rewritten boundary
 #                 files for the three tutorials (meshes stood in by boundary
-#                 files), laminar/RAS models, selectors, -parallel, failures
+#                 files), laminar/RAS models, selectors, -parallel, failures;
+#                 VelaCFD's own templates (no OpenFOAM installation) must
+#                 give the same files
 #   patchSummary  `vela patchSummary` against patchSummary: the log on every
 #                 fourth blockMesh tutorial and on cavity variants (patch
 #                 groups, -expand, time options, region, -parallel, .gz and
@@ -10137,6 +10139,15 @@ if selected createZeroDirectory; then
             return
         fi
         if [ $vrc -ne 0 ]; then echo "FAIL $name: vela createZeroDirectory failed: $(tail -1 "$dir.vela/log.czd")"; fail=1; return; fi
+        # VelaCFD's own templates (no OpenFOAM installation): the same files.
+        rm -rf "$dir.velab" && cp -r "$dir" "$dir.velab"
+        if ! (cd "$dir.velab" && WM_PROJECT_DIR=$dir.velab/noOpenFOAM "$BUILD/vela" createZeroDirectory "$@" \
+            >log.czd 2>&1); then
+            echo "FAIL $name: vela createZeroDirectory with its own templates failed: $(tail -1 "$dir.velab/log.czd")"
+            fail=1; return
+        fi
+        if ! diff -r -x log.czd "$dir.vela" "$dir.velab" >/dev/null; then
+            echo "FAIL $name: VelaCFD's own templates give other files"; fail=1; return; fi
         if ! diff <(sed -n '/^Create time/,$p' "$dir.of/log.czd") "$dir.vela/log.czd" >/dev/null; then
             echo "FAIL $name: logs differ"; fail=1; return; fi
         local f n=0

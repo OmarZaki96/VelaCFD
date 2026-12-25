@@ -4542,9 +4542,15 @@ vela createZeroDirectory [-case <dir>] [-templateDir <dir>] [-parallel]
 
 Writes the `0/` fields the case's solver and turbulence model need, from
 `system/[<region>/]caseProperties` and OpenFOAM's case set-up templates,
-as OpenFOAM v1912's createZeroDirectory does. The templates are
-OpenFOAM's own files: `$WM_PROJECT_DIR/etc/caseDicts/createZeroDirectoryTemplates`
-or `-templateDir` (VelaCFD does not ship them; without either it refuses).
+as OpenFOAM's createZeroDirectory does. The templates are an OpenFOAM
+installation's files (`$WM_PROJECT_DIR/etc/caseDicts/createZeroDirectoryTemplates`)
+or `-templateDir`; without an installation that has them, VelaCFD uses its
+own templates, which hold the same settings (the solvers icoFoam,
+simpleFoam, pimpleFoam, pisoFoam, rhoPimpleFoam and chtMultiRegionFoam;
+laminar, kEpsilon, kOmega and kOmegaSST; v2412's
+turbulentTemperatureRadCoupledMixed thermal coupling in the v2412 dialect,
+v1912's turbulentTemperatureCoupledBaffleMixed otherwise) and give the same
+files.
 
 - Fields: `solvers/<application>` (`fluidFields`, `solidFields` for the
   solid regions of `constant/regionProperties` when `multiRegion`), plus

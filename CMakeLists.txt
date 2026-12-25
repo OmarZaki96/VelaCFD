@@ -523,6 +523,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_dictionary.cpp
   src/utilities/foam_list.cpp
   src/utilities/create_zero_directory.cpp
+  src/utilities/create_zero_directory_templates.cpp
   src/utilities/chemkin_to_foam.cpp
   src/utilities/pdr_block_mesh.cpp
   src/utilities/create_box_turb.cpp

@@ -719,7 +719,7 @@ void printHelp() {
         << "  foamListTimes    list (or remove) the time directories of a case\n"
         << "  foamListRegions  list the regions of constant/regionProperties\n"
         << "  patchSummary     the boundary condition types of the fields on each patch\n"
-        << "  createZeroDirectory  0/ fields from system/caseProperties and OpenFOAM's templates\n"
+        << "  createZeroDirectory  0/ fields from system/caseProperties and case set-up templates\n"
         << "  chemkinToFoam    convert CHEMKIN III mechanism/thermo files to OpenFOAM format\n"
         << "  PDRblockMesh     rectilinear polyMesh from system/PDRblockMeshDict\n"
         << "  createBoxTurb    isotropic turbulence box (U, k, div(U)) from constant/createBoxTurbDict\n"
