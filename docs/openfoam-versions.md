@@ -18,8 +18,11 @@ the release yourself. Foundation cases (`foamRun`) keep their own forms.
 Some v2412-only keywords (interIsoFoam's `reconstructionScheme`, the v2412
 adjoint dictionaries) also select v2412's forms.
 
-v2412 formulas applied so far: `nutUBlendedWallFunction` bounds its
-log-law term, `log(max(E y+, 1 + 1e-4))`; `setFlow` vortex2D face flux;
+v2412 formulas applied so far: interFoam, interIsoFoam and overInterDyMFoam with `density variable` in turbulenceProperties run the turbulence model in its phase form, density-weighted by the mixture density and convected by `rhoPhi`, and, as v2412 does, without validating it first, so the first step sees `nut` as read (gate `interDensityV2412`); interFoam's phase-permeable walls, `prghPermeableAlphaTotalPressure` on `p_rgh` (set by the pressure equation: total pressure where the phase fraction is below `alphaMin`, the fixed-flux gradient elsewhere) and `permeableAlphaPressureInletOutletVelocity` on `U` (a wall to the phase, an inlet-outlet to the rest), as in the damBreakPermeable tutorial (gate `permeableV2412`); the near-wall distance of wall functions takes the faces of all wall patches together, so a cell in the corner between two wall patches sees both; `nutUBlendedWallFunction` bounds its
+log-law term, `log(max(E y+, 1 + 1e-4))`; `inletOutlet` and `outletInlet`
+without a `value` entry start from the cell values (v1912: from
+`inletValue`/`outletValue`), which sets the first flux of compressible
+solvers through the boundary density; `setFlow` vortex2D face flux;
 the volumetric B-spline product order of adjoint shape optimisation;
 particle tracking (a new particle is located from its cell's centre
 starting in the tet a trial track goes furthest in, tet faces are hit only

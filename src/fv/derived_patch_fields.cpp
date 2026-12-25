@@ -706,6 +706,127 @@ void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
                        static_cast<scalar>(r.ghRef()), refValue().data());
 }
 
+// ------------------------------------- prghPermeableAlphaTotalPressure
+namespace {
+PatchFieldSpec<scalar> permeablePressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    const char* type = "prghPermeableAlphaTotalPressure";
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
+    const label n = ctx.patches()[patchi].size;
+    if (!d.found("p")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs p");
+    // The dictionary constructor's coefficients: refValue 1, refGrad 0,
+    // valueFraction 0; the value is the file's, else refValue.
+    s.refValue.assign(n, scalar(1));
+    s.refGradient.assign(n, scalar(0));
+    s.valueFraction.assign(n, scalar(0));
+    if (s.value.empty()) s.value.assign(n, scalar(1));
+    return s;
+}
+
+// valueFraction = 1 - pos(alpha - alphaMin) (OpenFOAM pos: x >= 0).
+void permeableAlphaFractionKernel(label n, const scalar* alpha, scalar alphaMin, scalar* vf) {
+    parallel_for(n, VELA_LAMBDA(label i) { vf[i] = scalar(1) - (alpha[i] - alphaMin >= 0 ? scalar(1) : scalar(0)); });
+}
+}  // namespace
+
+PrghPermeableAlphaTotalPressurePatchField::PrghPermeableAlphaTotalPressurePatchField(const FvContext& ctx, label patchi,
+                                                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, permeablePressureSpec(ctx, patchi, spec),
+                              "prghPermeableAlphaTotalPressure") {
+    const io::Dictionary& d = *spec.dict;
+    toDevice(p0_, readPatchValues<scalar>(d, "p", size_), size_);
+    phiName_ = word(d, "phi", "phi");
+    rhoName_ = word(d, "rho", "rho");
+    UName_ = word(d, "U", "U");
+    alphaName_ = word(d, "alpha", "none");
+    alphaMin_ = d.getOrDefault<double>("alphaMin", 1.0);
+}
+
+void PrghPermeableAlphaTotalPressurePatchField::updateSnGrad() {
+    if (size_ == 0) return;
+    const FieldRegistry& r = ctx_.registry();
+    if (!r.hasGravity())
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": " + type() +
+                                 " needs a solver with gravity (p_rgh)");
+    const PatchUpdateArgs none{};
+    prghTotalPressureKernel(ctx_.mesh().view(), start_, size_, p0_.data(), patchValues(rhoName_),
+                            patchFlux(none, phiName_), patchVectorValues(UName_), r.gravity(),
+                            static_cast<scalar>(r.ghRef()), refValue().data());
+    if (alphaName_ != "none")
+        permeableAlphaFractionKernel(size_, patchValues(alphaName_), static_cast<scalar>(alphaMin_),
+                                     valueFraction().data());
+}
+
+// ------------------------------ permeableAlphaPressureInletOutletVelocity
+namespace {
+PatchFieldSpec<Vec3> permeableVelocitySpec(const FvContext& ctx, label patchi, PatchFieldSpec<Vec3> s) {
+    const char* type = "permeableAlphaPressureInletOutletVelocity";
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
+    const label n = ctx.patches()[patchi].size;
+    if (s.value.empty() && n > 0 && !d.found("value"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs value");
+    s.refValue.assign(n, Vec3{0, 0, 0});
+    s.refGradient.assign(n, Vec3{0, 0, 0});
+    s.valueFraction.assign(n, scalar(1));
+    return s;
+}
+}  // namespace
+
+PermeableAlphaPressureInletOutletVelocityPatchField::PermeableAlphaPressureInletOutletVelocityPatchField(
+    const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, permeableVelocitySpec(ctx, patchi, spec),
+                            "permeableAlphaPressureInletOutletVelocity") {
+    const io::Dictionary& d = *spec.dict;
+    phiName_ = word(d, "phi", "phi");
+    rhoName_ = word(d, "rho", "rho");
+    alphaName_ = word(d, "alpha", "none");
+    alphaMin_ = d.getOrDefault<double>("alphaMin", 1.0);
+}
+
+void PermeableAlphaPressureInletOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    const FieldRegistry& r = ctx_.registry();
+    if (!args.phiBoundary && !r.surfaceScalar(phiName_)) return;  // no flux yet: keeps its coefficients
+    const bool mass = r.massFlux(phiName_);
+    const scalar* rho = mass ? patchValues(rhoName_) : nullptr;
+    const scalar* alpha = alphaName_ != "none" ? patchValues(alphaName_) : nullptr;
+    const scalar* phi = patchFlux(args, phiName_);
+    const FvMeshView m = ctx_.mesh().view();
+    const label s0 = start_;
+    const scalar aMin = static_cast<scalar>(alphaMin_);
+    Vec3* rv = refValue().data();
+    scalar* vf = valueFraction().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = s0 + i;
+            const Vec3 n = m.Sf[f] / m.magSf[f];
+            const scalar un = rho ? phi[i] / (rho[i] * m.magSf[f]) : phi[i] / m.magSf[f];
+            Vec3 ref = un * n;
+            scalar w = phi[i] < 0 ? scalar(1) : scalar(0);
+            if (alpha) {
+                const scalar cut = alpha[i] - aMin >= 0 ? scalar(1) : scalar(0);
+                w = cut > w ? cut : w;
+                if (w == scalar(1)) ref = Vec3{0, 0, 0};
+            }
+            rv[i] = ref;
+            vf[i] = w;
+        });
+}
+
+void PermeableAlphaPressureInletOutletVelocityPatchField::assign(const Vec3* values, Vec3* boundary) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_, b0 = bstart_;
+    const scalar* vf = valueFraction().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 n = m.Sf[f] / m.magSf[f];
+            const Vec3 a = values[b0 + i];
+            const Vec3 b = n * dot(n, a);
+            // lerp(a, b, t) = (1 - t) a + t b (OpenFOAM's MathFunctions lerp).
+            boundary[b0 + i] = (scalar(1) - vf[i]) * a + vf[i] * b;
+        });
+}
+
 // --------------------------------------------------------- copiedFixedValue
 namespace {
 PatchFieldSpec<scalar> needValueSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, const char* type) {

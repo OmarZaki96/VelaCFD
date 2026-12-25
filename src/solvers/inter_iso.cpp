@@ -96,7 +96,8 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     initFields();
     readPorosity();
     startTimeIndex_ = time_->timeIndex();
-    createTurbulence();
+    readTurbulenceDensity();
+    createTurbulence(nullptr, !rhoVariable_);
     setupCorrectPhiAndMotion();
     if (isoControls_.v2412 && parallel::nRanks() > 1)
         io::refuse("isoAdvectionV2412",
