@@ -155,5 +155,38 @@ def sweep(root):
           "defaultPatch { name walls; type wall; }\n")
 
 
+def surfaces(root):
+    """A unit cube (10 x 10 x 10 cells) with OpenFOAM 14's surfaces field
+    function: the internal field cut by a sphere, a cylinder, a box and a
+    plane (later surfaces blend over earlier ones), and a patch value from
+    functionalFixedValue with a cylinder that cuts the patch faces."""
+    write(root, "system/controlDict", "dictionary", "controlDict",
+          "startFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 1;\ndeltaT 1;\n"
+          "writeControl timeStep;\nwriteInterval 1;\nwriteFormat ascii;\nwritePrecision 15;\n")
+    write(root, "system/blockMeshDict", "dictionary", "blockMeshDict",
+          "vertices\n(\n    (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)\n);\n"
+          "blocks\n(\n    hex (0 1 2 3 4 5 6 7) (10 10 10) simpleGrading (1 1 1)\n);\n"
+          "boundary\n(\n"
+          "    left { type patch; faces ((0 4 7 3)); }\n"
+          "    walls { type wall; faces ((1 2 6 5) (0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)); }\n"
+          ");\n")
+    write(root, "system/decomposeParDict", "dictionary", "decomposeParDict",
+          "numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n")
+    write(root, "0/a", "volScalarField", "a",
+          "dimensions [];\n"
+          "internalField\n{\n    type surfaces;\n    defaultValue 1;\n    surfaces\n    {\n"
+          "        ball { type sphere; centre (0.43 0.52 0.48); radius 0.27; value 0; }\n"
+          "        rod { type cylinder; point1 (0.1 0.13 0.2); point2 (0.9 0.8 0.75); radius 0.11; value 3; }\n"
+          "        brick { type box; min (0.62 0.05 0.33); max (0.97 0.41 0.86); value 5; }\n"
+          "        top { type plane; point (0 0.83 0); normal (0.1 -1 0.2); value 7; }\n"
+          "    }\n}\n"
+          "boundaryField\n{\n"
+          "    left\n    {\n        type functionalFixedValue;\n        value\n        {\n"
+          "            type surfaces;\n            defaultValue 0;\n            surfaces\n            {\n"
+          "                jet { type cylinder; point1 (-0.01 0.47 0.53); point2 (0.01 0.47 0.53); radius 0.23; value 1; }\n"
+          "            }\n        }\n    }\n"
+          "    walls { type zeroGradient; }\n}\n")
+
+
 if __name__ == "__main__":
     main()
