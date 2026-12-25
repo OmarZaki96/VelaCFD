@@ -77,11 +77,20 @@
 #                  13's volPointInterpolation sums the weights and weighted
 #                  values of matched cyclic points over both sides (and takes
 #                  the larger boundary factor), and puts no constraint on them.
+#   hullWall       incompressibleVoF floatingObject (rigidBodyMotion cuboid)
+#                  with an interfaceCompression alpha.water condition on the
+#                  body whose file value is 0 where the body is in water
+#                  (as setFields leaves it), 2 steps, natural-order DILU:
+#                  OpenFOAM 13 evaluates interfaceCompression,
+#                  pos0(alpha_P - 0.5), when the field is read, so the first
+#                  rigid-body solve already sees water density on the wet
+#                  faces (the file value was kept until the first update).
 # Must-fail controls: T3A nu x1.01, diffuserIntake Cv 717 -> 724,
 # ductSecondaryFlow nu x1.01, pitzDaily mu x1.01, lockExchange sludge rho
 # 1000 -> 1001, launderSharma nu x1.01, motorBikeSA nu x1.01,
 # elipsekkLOmega nu x1.01, oscillatingBox rho 1000 -> 1001, movingBox
-# amplitude 0.05 -> 0.051, planarPoiseuille nu x1.01.
+# amplitude 0.05 -> 0.051, planarPoiseuille nu x1.01, hullWall water rho
+# 998.2 -> 1008.
 #
 # Usage: tests/io/of13_tutorial_gaps2_validation.sh <build-dir> [work-dir]
 
@@ -96,7 +105,7 @@ WORK=$(cd "$WORK" && pwd)
 DATA="$HERE/data/of13TutorialGaps2"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_GAPS_TOL:-1e-7}
-CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma motorBikeSA elipsekkLOmega oscillatingBox movingBox planarPoiseuille}
+CASES=${VELA_OF13_GAPS_CASES:-T3A diffuserIntake ductSecondaryFlow pitzDaily lockExchange launderSharma motorBikeSA elipsekkLOmega oscillatingBox movingBox planarPoiseuille hullWall}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -124,6 +133,7 @@ control() {  # case dir: the must-fail change
         motorBikeSA) sed -i 's/ 1.5e-05;/ 1.515e-05;/' "$2/constant/physicalProperties" ;;
         planarPoiseuille) sed -i 's/ 0\.1; / 0.101; /' "$2/constant/physicalProperties" ;;
         oscillatingBox) sed -i 's/rho  *1000;/rho 1001;/' "$2/constant/physicalProperties" ;;
+        hullWall) sed -i 's/^rho  *998\.2;/rho 1008;/' "$2/constant/physicalProperties.water" ;;
         movingBox) sed -i 's/(0 -0\.05 0)/(0 -0.051 0)/' "$2/0/pointDisplacement" ;;
         elipsekkLOmega) sed -i 's/ 1\.86e-05;/ 1.8786e-05;/' "$2/constant/physicalProperties" ;;
     esac
@@ -168,7 +178,11 @@ solverArgs() { true; }
 
 run() {  # case dir
     # shellcheck disable=SC2046
-    (cd "$2" && VELA_SOLVER_SELECTION=exact "$BUILD/vela" -case . $(solverArgs "${1%-control}") > log.vela 2>&1) ||
+    # hullWall: OpenFOAM's natural-order DIC/DILU (the default multicolour
+    # factorisation stops elsewhere within the tolerance).
+    local natural=0
+    [ "${1%-control}" = hullWall ] && natural=1
+    (cd "$2" && VELA_NATURAL_DIC=$natural VELA_SOLVER_SELECTION=exact "$BUILD/vela" -case . $(solverArgs "${1%-control}") > log.vela 2>&1) ||
         { echo "FAIL: $1 did not run"; tail -20 "$2/log.vela"; return 1; }
 }
 

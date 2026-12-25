@@ -893,7 +893,7 @@ void VariableHeightFlowRatePatchField::updateCoeffs(const PatchUpdateArgs& args)
 // ------------------------------------ interfaceCompression (OpenFOAM 13)
 namespace {
 PatchFieldSpec<scalar> interfaceCompressionSpec(PatchFieldSpec<scalar> s) {
-    // fixedValue: the file's value until the first update.
+    // fixedValue; the value is set from the cells on construction.
     s.refValue = s.value.empty() ? std::vector<scalar>{scalar(0)} : s.value;
     s.refGradient = {scalar(0)};
     s.valueFraction = {scalar(1)};

@@ -649,11 +649,12 @@ private:
 // set in updateCoeffs. Keywords: lowerBound, upperBound, phi (default phi).
 // OpenFOAM 13 interfaceCompression (alpha): fixed value, set at each update
 // to pos0(alpha_P - 0.5) from the face cells (0 or 1, so the face flux of
-// a phase at a wall is either all or nothing).
+// a phase at a wall is either all or nothing). OpenFOAM 13 evaluates it when
+// the field is read, so the file's "value" is never used.
 class InterfaceCompressionPatchField : public MixedPatchField<scalar> {
 public:
     InterfaceCompressionPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
-    bool initialValueFromFile() const override { return true; }
+    bool updateOnConstruction() const override { return true; }
     bool fixesValue() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 };
