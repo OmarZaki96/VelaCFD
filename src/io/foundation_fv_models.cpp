@@ -280,6 +280,14 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   copyExcept(c, {"type", "libs", "phaseLimitStabilisationCoeffs"}) + "}\n";
         return true;
     }
+    if (type == "heatTransferLimitedPhaseChange") {
+        // OpenFOAM 13 multiphaseEuler phase change: the Euler solver reads
+        // the model (foundationPhaseChange options add nothing themselves).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text +=
+            n + "\n{\ntype foundationPhaseChange;\nmodel " + type + ";\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
     if (type == "fixedValue") {
         // One typed fixed-value constraint per field.
         const Dictionary& c = coeffsOf(o, type);
@@ -523,7 +531,46 @@ Dictionary readFoundationPhaseProperties(const std::string& constantDir, const P
     const std::string ht = constantDir + "/heatTransfer";
     if (fileExists(ht)) {
         const Dictionary h = readDictionary(ht, po);
-        text += "heatTransfer\n" + table(h, ht, false);
+        // Two-resistance (sided) models, a_dispersedIn_b_inThe_c: the model
+        // of phase c's side, v1912's heatTransfer.<c> tables.
+        std::string plain;
+        std::vector<std::pair<std::string, std::string>> sides;  // phase, table body
+        // (the copies are what the solver reads; the file's entries count
+        // as read)
+        std::function<void(const Entry&)> markAll = [&](const Entry& x) {
+            x.markUsed();
+            if (x.isDict())
+                for (const Entry* c : x.dict().entries()) markAll(*c);
+        };
+        for (const Entry* e : h.entries()) {
+            if (e->keyword() == "blending") continue;
+            markAll(*e);
+            const std::string& key = e->keyword();
+            const std::size_t at = key.rfind("_inThe_");
+            const std::string side = at == std::string::npos ? std::string() : key.substr(at + 7);
+            if (at == std::string::npos || std::find(phases.begin(), phases.end(), side) == phases.end()) {
+                e->markUsed();
+                plain += entryText(*e);
+                continue;
+            }
+            std::string* body = nullptr;
+            for (auto& [ph, b] : sides)
+                if (ph == side) body = &b;
+            if (!body) {
+                sides.emplace_back(side, "");
+                body = &sides.back().second;
+            }
+            e->markUsed();
+            if (!e->isDict()) refuse("foundationDialect", ht + ": " + key + " must be a dictionary");
+            *body += key.substr(0, at) + "\n{\n" + e->dict().toString() + "}\n";
+        }
+        if (h.findEntry("blending")) plain += entryText(*h.findEntry("blending"));
+        const Dictionary hp = parseDictionary(plain, ht, po);
+        text += "heatTransfer\n" + table(hp, ht, false);
+        for (const auto& [ph, b] : sides) {
+            const Dictionary hs = parseDictionary(b, ht, po);
+            text += "heatTransfer." + ph + "\n" + table(hs, ht + " (" + ph + " side)", false);
+        }
         modelBlending("heatTransfer", h, ht);
     } else {
         text += "heatTransfer ();\n";

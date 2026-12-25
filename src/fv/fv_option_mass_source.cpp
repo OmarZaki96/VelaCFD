@@ -17,7 +17,7 @@
 // turbulentMixingLengthFrequency (k^0.5/(Cmu^0.25 L)); the energy takes T's
 // condition (he of the source temperature and the species' source values
 // at the cell pressure) or uniformInletOutletEnergyTemperature /
-// uniformFixedEnergyTemperature (uniformInletHe / uniformFixedHe).
+// uniformFixedEnergyTemperature (uniformInletHe / uniformHe).
 
 #include <cmath>
 #include <filesystem>
@@ -240,7 +240,7 @@ private:
             s.sValue = Function1<scalar>::New("uniformInletHe", e);
             s.energy = true;
         } else if (s.type == "uniformFixedEnergyTemperature") {
-            s.sValue = Function1<scalar>::New("uniformFixedHe", e);
+            s.sValue = Function1<scalar>::New("uniformHe", e);
             s.energy = true;
         } else {
             io::refuse("fvModels", name() + ": the " + s.type + " source condition of " + field +

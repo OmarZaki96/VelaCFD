@@ -412,6 +412,17 @@ public:
         int htType[2] = {0, 0};
         scalar htNu[2] = {0, 0};
         scalar htResidualAlpha[2] = {0, 0};
+        // OpenFOAM 13 two-resistance heat transfer (a_dispersedIn_b_inThe_c):
+        // htSide[s][k], s the side (0 phase a, 1 phase b), k the dispersed
+        // phase (0 a in b, 1 b in a); the same model types as ht (3:
+        // OpenFOAM 13's spherical, with the dispersed phase's conductivity).
+        struct SideHt {
+            bool present = false;
+            int type = 0;
+            scalar Nu = 0, residualAlpha = 0;
+        };
+        SideHt htSide[2][2];
+        bool htSided = false;
         scalar sigma = 0;
         // interfaceCompression entry (cAlpha): the surface tension enters
         // the pressure equation only for pairs that have one.
@@ -538,6 +549,35 @@ public:
     void of13SegregatedDrag(const MPair& pr, fv::volScalarField& K) const;
     void of13VirtualMass(const MPair& pr, fv::volScalarField& K) const;
     void of13HeatTransfer(const MPair& pr, Array<scalar>& H) const;
+    // OpenFOAM 13 two-resistance heat transfer: the blended K of side
+    // phase `phase` of a sided pair (residualAlpha < 0: the models' own).
+    void of13SideHeatTransfer(const MPair& pr, int phase, scalar residualAlpha, Array<scalar>& K) const;
+    // OpenFOAM 13 phase change fvModels (heatTransferLimitedPhaseChange):
+    // read, mDot updated at the start of each outer corrector and before
+    // each pressure equation, and their sources: the mass of phase i (+=
+    // into m, false without any), the momentum (massTransfer: the other
+    // phase's velocity for mass gained, an implicit sink for mass lost) and
+    // the energy (phaseChange: hs(p, Tchange), the latent heat by
+    // Lfraction, optionally semi-implicit).
+    struct Of13PhaseChange {
+        std::string name;
+        int p1 = 0, p2 = 0;  // the `phases` pair (mDot > 0: from p1 to p2)
+        int mpair = -1;
+        bool semiImplicit = false;
+        scalar relax = 1;
+        int satType = 0;  // 0 constant (Tsat), 2 table (satX, satY)
+        scalar Tsat = 0;
+        Array<scalar> satX, satY;
+        Array<scalar> mDot;
+    };
+    void of13ReadPhaseChange();
+    void of13CorrectMDot(Of13PhaseChange& pc);
+    void of13CorrectPhaseChange();
+    bool of13PhaseChangeMass(int i, Array<scalar>& m) const;
+    void of13PhaseChangeMomentum(int i, fv::fvVectorMatrix& M) const;
+    void of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) const;
+    void of13PhaseChangeH(const Of13PhaseChange& pc, scalar residualAlpha, Array<scalar>& H1, Array<scalar>& H2) const;
+    std::vector<Of13PhaseChange> of13Pc_;
     // The DUDt matrices' A and H of a phase (fvm::ddt(U) + fvm::div(phi, U)
     // - fvm::Sp(div(phi), U)), cells and boundary faces.
     void of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H) const;

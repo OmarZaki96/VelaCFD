@@ -114,7 +114,8 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     // and OpenFOAM 13's phase massSource.
     for (const auto& o : fvOptions_->options())
         if (o->type() != "scalarSemiImplicitSource" && o->type() != "vectorSemiImplicitSource" &&
-            o->type() != "limitTemperature" && !(o->type() == "foundationMassSource" && io::foundationDialect()))
+            o->type() != "limitTemperature" &&
+            !((o->type() == "foundationMassSource" || o->type() == "foundationPhaseChange") && io::foundationDialect()))
             io::refuse("twoPhaseEulerFoamFvOptions", "fvOptions " + o->name() + ": type " + o->type() +
                                                          " in twoPhaseEulerFoam cases is not implemented yet "
                                                          "(scalarSemiImplicitSource, vectorSemiImplicitSource, "
@@ -163,6 +164,11 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             foundationMultiphaseEulerNotices(why);
         }
     }
+    if (!of13_)
+        for (const auto& o : fvOptions_->options())
+            if (o->type() == "foundationPhaseChange")
+                io::refuse("fvModels",
+                           "fvModels/" + o->name() + ": phase change runs only in OpenFOAM 13's multiphaseEuler forms");
     if (cn_) {
         // Crank-Nicolson: laminar phases (fvm and fvc ddt terms in the
         // momentum, energy, species, continuity and pressure equations and
@@ -2731,7 +2737,10 @@ bool TwoPhaseEulerSolver::phaseOptionMass(int i, Array<scalar>& m) {
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     fv::volScalarField& rho = const_cast<fv::volScalarField&>(*ph.thermo->rhoField());
     fv::fvScalarMatrix M(rho);
-    if (!addPhaseSources(*fvOptions_, M, "thermo:rho." + ph.name)) return false;
+    if (!addPhaseSources(*fvOptions_, M, "thermo:rho." + ph.name)) {
+        m = Array<scalar>();
+        return of13PhaseChangeMass(i, m);
+    }
     // OpenFOAM's (M & rho) of the option matrix (its sources on the
     // left-hand side; Vela's options add theirs to the right-hand side).
     const label nc = ctx_->nCells();
@@ -2742,6 +2751,7 @@ bool TwoPhaseEulerSolver::phaseOptionMass(int i, Array<scalar>& m) {
     const scalar* r = rho.internal().data();
     scalar* o = m.data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (S[c] - D[c] * r[c]) / v.m.V[c]; });
+    of13PhaseChangeMass(i, m);
     return true;
 }
 
@@ -3112,6 +3122,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
     }
     // == fvOptions(alpha, rho, U)
     if (!fvOptions_->empty()) addPhaseSources(*fvOptions_, *M, un);
+    if (!of13Pc_.empty()) of13PhaseChangeMomentum(i, *M);
     const double relax = fv::relaxFactor(case_.fvSolution(), "equations", un, finalIter);
     if (relax > 0) M->relax(static_cast<scalar>(relax));
     if (faceMomentum_) U.correctBoundaryConditions();
@@ -4830,6 +4841,16 @@ void TwoPhaseEulerSolver::setDeltaT(bool initial, scalar co) {
             time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
         return;
     }
+    if (of13_) {
+        // OpenFOAM 13 foamRun adjustDeltaT: min(deltaTFactor deltaT,
+        // min(maxDeltaT, maxCo/CoNum deltaT)), without v1912's 1 + 0.1 cap.
+        const double fac = c.dict.getOrDefault<double>("deltaTFactor", 1.2);
+        double lim = maxDeltaT;
+        if (co > 1e-15) lim = std::min(lim, maxCo / co * dt);
+        time_->setDeltaT(std::min(fac * dt, lim));
+        log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+        return;
+    }
     const double maxFact = maxCo / (co + 1e-15);
     const double fact = std::min(std::min(maxFact, 1.0 + 0.1 * maxFact), 1.2);
     time_->setDeltaT(std::min(fact * dt, maxDeltaT));
@@ -5224,6 +5245,20 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         data.push_back(toFieldData(*mixture_.rhom, dimensions(1, -3, 0), "calculated"));
     }
     data.push_back(toFieldData(*pStatic_, pData_));
+    for (const Of13PhaseChange& pc : of13Pc_) {
+        // OpenFOAM 13's <name>:mDot (volScalarField::Internal, AUTO_WRITE).
+        const std::vector<scalar> h = pc.mDot.toHost();
+        io::FieldData d;
+        d.name = pc.name + ":mDot";
+        d.className = "volScalarField::Internal";
+        d.nComponents = 1;
+        d.dimensions = dimensions(1, -3, -1);
+        d.internalUniform = true;
+        for (std::size_t c = 1; c < h.size() && d.internalUniform; ++c) d.internalUniform = h[c] == h[0];
+        for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(h.size(), 1) : h.size()); ++c)
+            d.internal.push_back(double(h[c]));
+        data.push_back(std::move(d));
+    }
     if (thermalPhaseChange_)
         for (const PcPair& pr : pcPairs_) {
             // iDmdt is a field of the thermal system only (the interface

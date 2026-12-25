@@ -927,6 +927,13 @@ script = "tests/multiphase/foundation_multiphase_euler_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13EulerPhaseChange"
+title = "OpenFOAM 13 multiphaseEuler heatTransferLimitedPhaseChange (mDot, mass, momentum and energy sources) and two-resistance heat transfer against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_phase_change_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13Waves"
 title = "OpenFOAM 13 wave conditions, wave damping fvModels and incompressibleVoF step forms against stored OpenFOAM 13 results"
 shard = "multiphase-a"

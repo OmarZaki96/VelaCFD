@@ -1487,8 +1487,8 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
                                         scalar* o) const {
     // RanzMarshall: 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2 with
     // Nu = 2 + 0.6 sqrt(Re) cbrt(Pr), Pr = nu_c Cp_c rho_c/kappa_c;
-    // spherical: 60 max(alpha_d, residualAlpha) kappa_c/d^2; constantNu:
-    // 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2.
+    // spherical: 60 max(alpha_d, residualAlpha) kappa_c/d^2 (type 3, OpenFOAM
+    // 13's: kappa_d); constantNu: 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2.
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
     const Phase& pd = phases_[static_cast<std::size_t>(disp)];
@@ -1498,7 +1498,7 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
     fv::volScalarField cpc = calculated(ctx, "Cp");
     fv::volScalarField kc = calculated(ctx, "kappa");
     phaseDiameter(disp, d);
-    phaseKappa(cont, kc);
+    phaseKappa(type == 3 ? disp : cont, kc);
     if (type == 0) {
         phaseNu(cont, nuc);
         phaseCp(cont, cpc, cpv);
@@ -1513,7 +1513,7 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
     const Vec3* Uc = pc.U->internal().data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
-            if (type == 1) {
+            if (type == 1 || type == 3) {
                 o[c] = scalar(60.0) * maxS(ad[c], resA) * ka[c] / sqrS(dd[c]);
             } else if (type == 2) {
                 o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu0 / sqrS(dd[c]);
