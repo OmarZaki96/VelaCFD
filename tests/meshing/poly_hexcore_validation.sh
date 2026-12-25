@@ -544,5 +544,44 @@ ledge_check edgeRefinement 1 pass
 ledge_check cornerSplit 0 pass
 ledge_check control_noSharpEdges 0 fail straight
 
+# skewRefinement: the propeller tip's thin blade edge leaves a skewed wall
+# face at this level (checkMesh's skewness above 4); with skewRefinement
+# the cubes next to it are refined and the cut redone, and checkMesh
+# passes. The control (the default, off) must keep the skewed face.
+skew_check() {  # name levels(default|N) expect(pass|fail)
+    local name=$1 dir=$WORK/$1 res
+    rm -rf "${dir:?}" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    if [ -z "$TUT" ] || [ ! -f "$TUT/resources/geometry/propellerTip.obj.gz" ]; then
+        echo "FAIL $name: propellerTip.obj.gz not found (set FOAM_TUTORIALS)"; fail=1; return
+    fi
+    gunzip -c "$TUT/resources/geometry/propellerTip.obj.gz" >"$dir/constant/triSurface/tip.obj"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }' \
+        'application simpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;' \
+        'writeControl timeStep; writeInterval 1; writeFormat binary; writePrecision 8;' >"$dir/system/controlDict"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }' \
+        'ddtSchemes { default steadyState; } gradSchemes { default Gauss linear; }' \
+        'divSchemes { default none; } laplacianSchemes { default Gauss linear corrected; }' \
+        'interpolationSchemes { default linear; } snGradSchemes { default corrected; }' >"$dir/system/fvSchemes"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }' >"$dir/system/fvSolution"
+    local sr=""
+    [ "$2" != default ] && sr="skewRefinement { levels $2; }"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { tip.obj { type triSurfaceMesh; name body; } }' \
+        'domain { min (-0.172173912 -0.110243192 -0.172175382); max (0.172173912 0.0982431917 0.172180282); cellSize 0.00812159583; }' \
+        'locationInMesh (-0.169168921 -0.106847552 -0.168359044);' \
+        "refinement { surfaces { body { level (2 2); patchInfo { type wall; } } } resolveFeatureAngle 30; nCellsBetweenLevels 3; $sr }" \
+        'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    if grep -q "^Mesh OK\." "$dir/log.checkMesh"; then res=ok; else res="bad: $(grep -m1 -E 'skew' "$dir/log.checkMesh" | tr -s ' ')"; fi
+    case "$3:$res" in
+        pass:ok) echo "ok   $name" ;;
+        fail:bad*) echo "ok   $name (must-fail control failed as it should: ${res#bad: })" ;;
+        *) echo "FAIL $name: $res"; fail=1 ;;
+    esac
+}
+skew_check skewRefinement 4 pass
+skew_check control_noSkewRefinement default fail
+
 if [ $fail = 0 ]; then echo "== all polyHexcoreMesh checks passed"; else echo "== polyHexcoreMesh checks FAILED"; fi
 exit $fail

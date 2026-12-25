@@ -5239,6 +5239,17 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
         // as a ledge narrower than the cube): a wall face turned by more
         // than edgeRefinement's angle from the surface under it marks its
         // cube, which is refined once and the cut redone, up to `levels` times.
+        // Cells left with a skewed face (checkMesh's measure above 4, such
+        // as parts smaller than the cubes) mark their cubes, which are
+        // refined once and the cut redone, up to `levels` times. Off by
+        // default: on the tutorials it cleared most skewed faces (LES
+        // motorBike 23 to 0) but meshed up to 4x slower, and simpleFoam's
+        // motorBike went from 2 to 3 (docs/meshing.md).
+        int skewLevels = 0;
+        if (const io::Dictionary* sr = refinement.findDict("skewRefinement")) {
+            skewLevels = static_cast<int>(sr->getOrDefault<double>("levels", 4.0));
+            if (skewLevels < 0) throw std::runtime_error("skewRefinement: levels >= 0");
+        }
         int edgeLevels = 0;
         double edgeCos = std::cos(30.0 * M_PI / 180.0);
         if (const io::Dictionary* er = refinement.findDict("edgeRefinement")) {
@@ -6140,7 +6151,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             mesh.validate();
             // One redo for thin parts; one per edgeRefinement level for
             // sharp edges (each finds the faces still cut across an edge).
-            if (!cutCellsOn || thinPass >= std::max(1, edgeLevels)) break;
+            if (!cutCellsOn || thinPass >= std::max({1, edgeLevels, skewLevels})) break;
             // Surface points next to the fluid with no wall within half a
             // cube: the cubes they are in are refined thinLevels times over,
             // and the cut redone once.
@@ -6311,7 +6322,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             // the refinement costs coverage) and names the setting when
             // many faces are cut across an edge.
             const bool edgeWarn = edgeLevels == 0 && thinPass == 0 && !(addLayersOn && nLayers > 0);
-            if (edgeLevels > 0 || edgeWarn) {
+            if ((edgeLevels > 0 && thinPass < edgeLevels) || edgeWarn) {
                 std::vector<label> wallFaces;
                 for (const Patch& pp : mesh.patches) {
                     const auto pi = static_cast<label>(&pp - mesh.patches.data());
@@ -6392,19 +6403,26 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                              "refinement { thinRefinement { levels 2; } } refines there (docs/meshing.md)\n";
                 lost.clear();
             }
-            if (lost.empty() && edgeLost.empty()) break;
+            // Skewed cells (skewRefinement).
+            std::vector<D3> skewAt;
+            if (thinPass < skewLevels) skewAt = skewedCellCentres(mesh, 4.0);
+            if (!skewAt.empty())
+                std::cout << "Skewed faces: " << skewAt.size() << " cells next to them; refining there\n";
+            if (lost.empty() && edgeLost.empty() && skewAt.empty()) break;
             if (!lost.empty())
                 std::cout << "Thin parts: " << nThinPatches << " patch(es) lost more than " << 100 * thinFraction
                           << "% of their area in the cut; refining there\n";
             if (!edgeLost.empty())
                 std::cout << "Sharp edges: " << edgeLost.size() << " wall faces cut across an edge; refining there\n";
             std::sort(lost.begin(), lost.end());
-            for (int k = 0; k < std::max(lost.empty() ? 0 : thinLevels, edgeLost.empty() ? 0 : 1); ++k) {
+            for (int k = 0;
+                 k < std::max({lost.empty() ? 0 : thinLevels, edgeLost.empty() ? 0 : 1, skewAt.empty() ? 0 : 1}); ++k) {
                 std::vector<char> flags(tree.size(), 0);
                 std::size_t nFlag = 0;
                 std::vector<D3> marks;
                 if (k < thinLevels) marks.insert(marks.end(), lost.begin(), lost.end());
                 if (k == 0) marks.insert(marks.end(), edgeLost.begin(), edgeLost.end());
+                if (k == 0) marks.insert(marks.end(), skewAt.begin(), skewAt.end());
                 for (const D3& q : marks) {
                     const long lq = tree.findLeaf(q);
                     if (lq < 0 || flags[static_cast<std::size_t>(lq)] ||
@@ -7405,6 +7423,13 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 }
                 zones->patches.push_back(std::move(info));
             }
+        }
+        if (cutCellsOn && skewLevels == 0) {
+            const std::size_t nSkew = skewedCellCentres(mesh, 4.0).size();
+            if (nSkew)
+                std::cout << "Note: " << nSkew
+                          << " cells next to skewed faces (often parts smaller than the cubes): "
+                             "refinement { skewRefinement { levels 4; } } refines there and recuts (docs/meshing.md)\n";
         }
         return mesh;
     }

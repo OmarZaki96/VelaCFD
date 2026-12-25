@@ -72,7 +72,10 @@ holds n cubes, measured from the surface across to the facing one as
 snappyHexMesh's small-gap refinement; a max above 12 means 12;
 `thinRefinement { levels 2; minLostFraction 0.1; }` refines where the cut lost surface, below;
 `edgeRefinement { levels 1; angle 30; }` refines the cubes where a wall face came out turned more than
-`angle` from the surface under it, a sharp edge cut across, and redoes the cut, `levels` times),
+`angle` from the surface under it, a sharp edge cut across, and redoes the cut, `levels` times;
+`skewRefinement { levels 4; }` refines the cubes next to cells left with a skewed face (checkMesh's
+skewness above 4, mostly parts smaller than the cubes) and redoes the cut, up to `levels` times;
+off by default, and the mesher prints a note naming it when the finished mesh has such faces),
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
 `layers { <surface, patch or quoted patch regex> { nSurfaceLayers n; } }` (one n for all) and
@@ -412,7 +415,14 @@ inlet 82% too large, now 3% short); a layers entry that matches no patch still s
 off sharp edges. Inlet discs closing thin-walled pipes are still up to 13%
 short at their rims.
 
-Known limits (11 of the 40 tutorials surveyed on 2026-12-24 fail a check):
+Known limits (11 of the 40 tutorials surveyed on 2026-12-24 fail a check;
+with `skewRefinement { levels 4; }` on every case, 32 of 42 pass instead
+of 29: both propeller cases and LES motorBike (23 skewed faces to none)
+pass, adjoint motorBike goes from 2 to 1, but simpleFoam's motorBike from
+2 to 3, and meshing takes up to 4x longer (LES motorBike 149 to 582 s),
+so it is off by default. On the 7 distinct tutorial surfaces of the
+robustness sweep that kept skewed faces, it clears all of them for
+0.01-0.7% more cells):
 
 - **Skewed wall triangles** (motorBike variants 2-23 faces, mixerVesselAMI
   2): tiny cut triangles whose every merge makes a concave cell. These
