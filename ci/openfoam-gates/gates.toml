@@ -1319,6 +1319,13 @@ script = "tests/heatTransfer/v2606_hot_room_thermal_shell_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2606MultiAreaThermalShell"
+title = "OpenFOAM v2606 thermal shells on named area meshes (makeFaMesh -allAreas, per-area dictionaries, faOptions.<area> and fields) on our own two-shell room case against stored v2606 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2606_multi_area_thermal_shell_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"

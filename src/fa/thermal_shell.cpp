@@ -90,15 +90,25 @@ public:
     std::vector<ShellOption> list;
 };
 
-std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string& dataDir) {
+std::string ThermalShell::areaName(const io::Dictionary& dict) {
+    const std::string a = dict.getOrDefault<std::string>("area", "region0");
+    return a == "region0" ? std::string() : a;
+}
+
+std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string& dataDir, const std::string& area) {
     auto r = std::make_shared<ThermalShellOptions>();
     // As v2412 (v2606 looks under finite-area/ first): constant/, then
-    // system/.
+    // system/. A named area (v2606) has only faOptions.<area> under
+    // finite-area/.
     const bool v2606 = io::esiVersion() >= 2606;
     std::vector<std::string> candidates;
-    if (v2606) candidates = {"constant/finite-area/faOptions", "system/finite-area/faOptions"};
-    candidates.push_back("constant/faOptions");
-    candidates.push_back("system/faOptions");
+    if (!area.empty()) {
+        candidates = {"constant/finite-area/faOptions." + area, "system/finite-area/faOptions." + area};
+    } else {
+        if (v2606) candidates = {"constant/finite-area/faOptions", "system/finite-area/faOptions"};
+        candidates.push_back("constant/faOptions");
+        candidates.push_back("system/faOptions");
+    }
     std::string path;
     for (const std::string& c : candidates)
         if (io::fileExists(dataDir + "/" + c)) {
@@ -171,7 +181,7 @@ std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string
 }
 
 struct ThermalShell::Impl {
-    std::string where, region, qrName;
+    std::string where, region, qrName, area;
     bool active = true;
     std::unique_ptr<FaMesh> mesh;
     io::Dictionary faSchemes, faSolution;
@@ -201,8 +211,10 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
     s.active = dict.get<bool>("active");
     const std::string model = dict.get<std::string>("thermalShellModel");
     if (model != "thermalShell") io::refuse(kApp, where + ": thermalShellModel " + model + " (thermalShell only)");
-    if (dict.found("area") && dict.get<std::string>("area") != "region0")
-        io::refuse(kApp, where + ": area " + dict.get<std::string>("area") + " (the default area mesh only)");
+    s.area = areaName(dict);
+    if (!s.area.empty() && io::esiVersion() < 2606)
+        io::refuse(kApp, where + ": area " + s.area + " (named area meshes: v2606 cases only)");
+    const std::string areaSub = s.area.empty() ? std::string() : "/" + s.area;
     s.qrName = dict.getOrDefault<std::string>("qr", "none");
     if (s.qrName == "none") s.qrName.clear();
     const double thickness = dict.getOrDefault<double>("thickness", 0);
@@ -213,10 +225,10 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
         s.kappa = th.get<double>("kappa");
         for (const char* k : {"W", "Hf", "emissivity"}) (void)th.getOrDefault<double>(k, 0);
     }
-    s.mesh = std::make_unique<FaMesh>(FaMesh::read(dataDir));
+    s.mesh = std::make_unique<FaMesh>(FaMesh::read(dataDir, false, s.area));
     const FaMesh& m = *s.mesh;
     for (const char* name : {"faSchemes", "faSolution"}) {
-        const std::string path = dataDir + "/system/finite-area/" + name;
+        const std::string path = dataDir + "/system/finite-area" + areaSub + "/" + name;
         io::Dictionary& d = std::string(name) == "faSchemes" ? s.faSchemes : s.faSolution;
         d = io::readDictionary(path, po);
         io::notices().watch(d, path);
@@ -262,7 +274,7 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
     s.controls = faSolverControls(s.faSolution, TN);
     s.relax = equationRelaxation(s.faSolution, TN);
 
-    const std::string fdir = startTime + "/finite-area";
+    const std::string fdir = startTime + "/finite-area" + areaSub;
     s.T = readAreaField<double>(dataDir, fdir, TN, m);
     s.h = readAreaField<double>(dataDir, fdir, hN, m);
     if (thickness > 0) {
@@ -366,11 +378,12 @@ void ThermalShell::Impl::solveEnergy(const Inputs& in) {
 
 void ThermalShell::write(const std::string& timeDir, const std::string& timeName, int precision) const {
     const Impl& s = *d_;
-    const std::string dir = timeDir + "/finite-area";
+    const std::string areaSub = s.area.empty() ? std::string() : "/" + s.area;
+    const std::string dir = timeDir + "/finite-area" + areaSub;
     std::filesystem::create_directories(dir);
     io::WriteOptions opts = s.writeOpts;
     opts.precision = precision;
-    const std::string loc = timeName + "/finite-area";
+    const std::string loc = timeName + "/finite-area" + areaSub;
     io::writeField(dir + "/" + s.T.name, areaFieldData(s.T), loc, opts);
     io::writeField(dir + "/" + s.h.name, areaFieldData(s.h), loc, opts);
 }

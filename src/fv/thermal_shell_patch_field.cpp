@@ -79,11 +79,14 @@ void ThermalShellPatchField::construct() {
     if (reg.dataDir().empty())
         io::refuse("thermalShell", s_->where + ": this solver does not provide the case to the shell");
     if (!reg.boundaryKappaEff()) io::refuse("thermalShell", s_->where + ": needs a compressible thermophysical model");
-    std::shared_ptr<SharedOptions> opts = std::dynamic_pointer_cast<SharedOptions>(reg.object("faOptions"));
+    // One faOptions list per area mesh (v2606: faOptions.<area>).
+    const std::string area = fa::ThermalShell::areaName(*s_->dict);
+    const std::string optsKey = area.empty() ? std::string("faOptions") : "faOptions." + area;
+    std::shared_ptr<SharedOptions> opts = std::dynamic_pointer_cast<SharedOptions>(reg.object(optsKey));
     if (!opts) {
         opts = std::make_shared<SharedOptions>();
-        opts->options = fa::ThermalShell::readOptions(reg.dataDir());
-        reg.storeObject("faOptions", opts);
+        opts->options = fa::ThermalShell::readOptions(reg.dataDir(), area);
+        reg.storeObject(optsKey, opts);
     }
     s_->shell =
         std::make_unique<fa::ThermalShell>(reg.dataDir(), reg.startTimeName(), *s_->dict, s_->where, opts->options);
@@ -106,9 +109,10 @@ void ThermalShellPatchField::construct() {
         s_->bface[i] = f - nInt;
         s_->local[i] = (f >= start_ && f < start_ + size_) ? f - start_ : -1;
     }
-    // v2412 registers only the first shell's fields, so only that one is
-    // written.
-    if (!reg.object("thermalShell:written")) reg.storeObject("thermalShell:written", s_);
+    // v2412 registers only the first shell's fields (of each area mesh), so
+    // only that one is written.
+    const std::string writtenKey = "thermalShell:written" + (area.empty() ? std::string() : ":" + area);
+    if (!reg.object(writtenKey)) reg.storeObject(writtenKey, s_);
 }
 
 void ThermalShellPatchField::updateCoeffs(const PatchUpdateArgs& args) {

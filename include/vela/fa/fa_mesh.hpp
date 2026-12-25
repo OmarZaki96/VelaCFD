@@ -55,7 +55,10 @@ public:
            const std::vector<char>* polySharedPoints = nullptr);
     // Reads <case>/constant/faMesh/{faceLabels,faBoundary} (v2412 cases:
     // constant/finite-area/faMesh) for the mesh in <case>/constant/polyMesh.
-    static FaMesh read(const std::string& caseDir, bool emptyEdges = false);
+    // `area`: a named area mesh (v2606 multi-area cases,
+    // constant/finite-area/<area>/faMesh); empty or "region0" for the
+    // default one.
+    static FaMesh read(const std::string& caseDir, bool emptyEdges = false, const std::string& area = "");
 
     label nFaces() const { return static_cast<label>(faces.size()); }
     label nEdges() const { return static_cast<label>(edges.size()); }
