@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `coupledTemperature` walls are written as OpenFOAM writes them: `refValue`, `refGradient`, `valueFraction` and `value` first, then the condition's own entries (OpenFOAM 14's `h` with a dimensioned `kappa` and typed layer lists).

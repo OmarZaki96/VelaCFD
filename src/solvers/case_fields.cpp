@@ -241,6 +241,88 @@ void writeV2412ExternalWall(io::PatchFieldData& pd, const fv::MixedPatchField<sc
     pd.dict = std::move(out);
 }
 
+namespace {
+// "uniform x" or "nonuniform List<scalar> N(...)" (the writer reformats the
+// numbers at the write precision).
+std::string scalarListText(const std::vector<scalar>& v) {
+    char buf[64];
+    bool same = true;
+    for (std::size_t k = 1; k < v.size(); ++k) same = same && v[k] == v[0];
+    if (v.empty() || same) {
+        std::snprintf(buf, sizeof(buf), "%.17g", v.empty() ? 0.0 : static_cast<double>(v[0]));
+        return std::string("uniform ") + buf;
+    }
+    std::string t = "nonuniform List<scalar> " + std::to_string(v.size()) + "(";
+    for (std::size_t k = 0; k < v.size(); ++k) {
+        std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", static_cast<double>(v[k]));
+        t += buf;
+    }
+    return t + ")";
+}
+
+// OpenFOAM 13/14 coupledTemperature: type, refValue, refGradient,
+// valueFraction, value, then the condition's own entries (OpenFOAM 14's
+// `h` with kappa as a dimensioned value and its layer lists typed).
+void writeCoupledTemperatureEntries(io::PatchFieldData& pd, const fv::MixedPatchField<scalar>& m) {
+    io::Dictionary own;
+    for (const io::Entry* e : pd.dict.entries()) {
+        const std::string& k = e->keyword();
+        if (k == "type" || k == "value" || k == "refValue" || k == "refGradient" || k == "valueFraction") continue;
+        if (e->isDict())
+            own.set(k, e->dict());
+        else
+            own.set(k, e->stream());
+    }
+    if (io::foundationVersion() >= 14) {
+        if (io::Dictionary* h = own.findDict("h")) {
+            if (const io::Entry* e = h->findEntry("kappa"); e && !e->isDict()) {
+                const auto& ts = e->stream();
+                int nNum = 0, nOther = 0;
+                double v = 0;
+                for (const io::Token& t : ts) {
+                    if (t.type == io::Token::Type::Scalar || t.type == io::Token::Type::Label) {
+                        ++nNum;
+                        v = t.type == io::Token::Type::Scalar ? t.scalarValue : static_cast<double>(t.labelValue);
+                    } else if (!t.isPunct(';')) {
+                        ++nOther;
+                    }
+                }
+                if (nNum == 1 && nOther == 0) {
+                    char buf[64];
+                    std::snprintf(buf, sizeof(buf), "%.17g", v);
+                    h->setText("kappa", std::string("[1 1 -3 -1 0 0 0] ") + buf);
+                }
+            }
+            for (const char* key : {"thicknessLayers", "kappaLayers"}) {
+                if (!h->found(key)) continue;
+                const std::vector<double> v = h->get<std::vector<double>>(key);
+                std::vector<scalar> sv(v.begin(), v.end());
+                std::string t = scalarListText(sv);
+                if (t.rfind("uniform ", 0) == 0 || sv.size() == 1) {
+                    char buf[64];
+                    t = "List<scalar> " + std::to_string(sv.size()) + "(";
+                    for (std::size_t k = 0; k < sv.size(); ++k) {
+                        std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", static_cast<double>(sv[k]));
+                        t += buf;
+                    }
+                    t += ")";
+                } else {
+                    t = t.substr(std::string("nonuniform ").size());
+                }
+                h->setText(key, t);
+            }
+        }
+    }
+    io::Dictionary d;
+    d.setText("type", pd.type);
+    d.setText("refValue", scalarListText(m.refValue().toHost()));
+    d.setText("refGradient", scalarListText(m.refGrad().toHost()));
+    d.setText("valueFraction", scalarListText(m.valueFraction().toHost()));
+    pd.dict = std::move(d);
+    pd.trailing = std::move(own);
+}
+}  // namespace
+
 template <class T>
 io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& original) {
     io::FieldData out = original;
@@ -289,6 +371,12 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
             if (pd.type == "externalWallHeatFluxTemperature" && io::v2412Dialect() && !io::foundationDialect())
                 if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf))
                     writeV2412ExternalWall(pd, *m);
+            // OpenFOAM 13/14 coupledTemperature writes its mixed coefficients
+            // and value first (mixedFvPatchField::write), then its own entries.
+            if (pd.type == "coupledTemperature" && io::foundationDialect()) {
+                if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf))
+                    writeCoupledTemperatureEntries(pd, *m);
+            }
         }
         // Gradient set by the solver (fixedFluxPressure; fixedGradient set by
         // humidityTemperatureCoupledMixed) is written back.
