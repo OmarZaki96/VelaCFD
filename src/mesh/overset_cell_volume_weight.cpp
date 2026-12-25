@@ -29,8 +29,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
+#include <unordered_map>
 
+#include "vela/core/host_parallel.hpp"
 #include "vela/mesh/overset.hpp"
 
 namespace vela::overset {
@@ -430,7 +433,11 @@ bool forCellTets(const SubMesh& s, label c, F&& f) {
 
 // Overlap volume of cell a (of A) and cell b (of B); with a threshold,
 // stops as soon as the sum exceeds it and returns true.
-scalar overlap(const SubMesh& A, label a, const SubMesh& B, label b, scalar threshold, bool& exceeded) {
+// maxPartial (without a threshold): the largest of the running sums at the
+// points where a threshold would be tested, so that one full evaluation
+// answers both the thresholded test and the volume exactly.
+scalar overlap(const SubMesh& A, label a, const SubMesh& B, label b, scalar threshold, bool& exceeded,
+               scalar* maxPartial = nullptr) {
     const Box bbB = cellBox(B, b);
     SumVolume sum;
     exceeded = false;
@@ -450,6 +457,7 @@ scalar overlap(const SubMesh& A, label a, const SubMesh& B, label b, scalar thre
             if (!pb.overlaps(pyrA)) return false;
             if (!tetBox(tb).overlaps(tab)) return false;
             tetTetOverlap(ta, tb, sum);
+            if (maxPartial) *maxPartial = std::max(*maxPartial, sum.vol);
             if (threshold >= 0 && sum.vol > threshold) {
                 exceeded = true;
                 return true;
@@ -601,6 +609,32 @@ private:
         }
     }
 
+    // The walk asks for the same (src, tgt) pairs twice: setNextCells tests
+    // a neighbour's overlap with the cells just visited, and that
+    // neighbour's own walk then takes the volumes. One full evaluation
+    // serves both (the same sums in the same order).
+    struct PairOverlap {
+        scalar vol, maxPartial;
+    };
+    mutable std::unordered_map<std::uint64_t, PairOverlap> pairs_;
+    static std::uint64_t pairKey(label s, label t) {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(s)) << 32) | static_cast<std::uint32_t>(t);
+    }
+    bool intersectCached(label s, label t) const {
+        PairOverlap o{0, 0};
+        bool ex = false;
+        o.vol = overlap(src_, s, tgt_, t, -1, ex, &o.maxPartial);
+        pairs_[pairKey(s, t)] = o;
+        return o.maxPartial > kMapTolerance * src_.geom.cellVolumes[s];
+    }
+    scalar interVolCached(label s, label t) const {
+        const auto it = pairs_.find(pairKey(s, t));
+        if (it == pairs_.end()) return interVol(src_, s, tgt_, t);
+        const scalar v = it->second.vol;
+        pairs_.erase(it);
+        return v;
+    }
+
     void walk(ZoneMap& r, label srcCell, label tgtCell, label startSeed) {
         std::vector<label> nbrTgt, visited;
         std::vector<label> seedCells(static_cast<std::size_t>(src_.nCells()), -1);
@@ -615,7 +649,7 @@ private:
                 tgtCell = nbrTgt.back();
                 nbrTgt.pop_back();
                 visited.push_back(tgtCell);
-                const scalar vol = interVol(src_, srcCell, tgt_, tgtCell);
+                const scalar vol = interVolCached(srcCell, tgtCell);
                 if (vol / srcVol[srcCell] > kMapTolerance) {
                     r.srcToTgt[srcCell].push_back(tgtCell);
                     r.srcToTgtW[srcCell].push_back(vol);
@@ -637,7 +671,7 @@ private:
             const label cs = src_.cellCells[k];
             if (!mapFlag_[cs] || seedCells[cs] != -1) continue;
             for (label ct : visited) {
-                if (intersect(src_, cs, tgt_, ct)) {
+                if (intersectCached(cs, ct)) {
                     seedCells[cs] = ct;
                     if (!set) {
                         srcCell = cs;
@@ -740,13 +774,25 @@ CellCellStencil cellVolumeWeight(const PolyMesh& m, const MeshGeometry& g, const
             }
         }
     };
-    for (label a = 0; a + 1 < nZones; ++a) {
-        for (label b = a + 1; b < nZones; ++b) {
+    // The zone pairs map independently (on host threads); they combine in
+    // OpenFOAM's pair order.
+    std::vector<std::pair<label, label>> zonePairs;
+    for (label a = 0; a + 1 < nZones; ++a)
+        for (label b = a + 1; b < nZones; ++b) zonePairs.emplace_back(a, b);
+    std::vector<ZoneMap> zoneMaps(zonePairs.size());
+    hostParallelFor(
+        static_cast<label>(zonePairs.size()),
+        [&](label i) {
+            const auto [a, b] = zonePairs[static_cast<std::size_t>(i)];
             Mapper mapper(parts[a], parts[b]);
-            const ZoneMap zm = mapper.calculate();
-            combine(parts[a], a, parts[b], b, zm.srcToTgt, zm.srcToTgtW);
-            combine(parts[b], b, parts[a], a, zm.tgtToSrc, zm.tgtToSrcW);
-        }
+            zoneMaps[static_cast<std::size_t>(i)] = mapper.calculate();
+        },
+        1);
+    for (std::size_t i = 0; i < zonePairs.size(); ++i) {
+        const auto [a, b] = zonePairs[i];
+        const ZoneMap& zm = zoneMaps[i];
+        combine(parts[a], a, parts[b], b, zm.srcToTgt, zm.srcToTgtW);
+        combine(parts[b], b, parts[a], a, zm.tgtToSrc, zm.tgtToSrcW);
     }
 
     // Overset-patch cells: interpolated if the donors cover enough of them.

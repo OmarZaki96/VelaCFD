@@ -55,10 +55,13 @@ const std::vector<UnreadRule> controlDictRules = {
     {"functions/*/resetOnOutput", L::quiet},
 };
 const std::vector<UnreadRule> fvSchemesRules = {
-    {"*Schemes", L::quiet},      {"*Schemes/*", L::quiet},       {"wallDist", L::quiet},
+    {"*Schemes", L::quiet},
+    {"*Schemes/*", L::quiet},
+    {"wallDist", L::quiet},
     // OpenFOAM 13 patch distance settings (waves tutorials).
     {"patchDist", L::quiet},
-    {"fluxRequired", L::silent}, {"fluxRequired/**", L::silent},
+    {"fluxRequired", L::silent},
+    {"fluxRequired/**", L::silent},
 };
 const std::vector<UnreadRule> fvSolutionRules = {
     {"solvers/*", L::quiet},
@@ -441,6 +444,24 @@ bool& v2412Flag() { return v2412FlagValue.get(); }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
+int bannerVersion(const std::string& path) {
+    std::ifstream in(path);
+    std::string line;
+    for (int n = 0; n < 20 && std::getline(in, line); ++n) {
+        const auto k = line.find("Version:");
+        if (k == std::string::npos) continue;
+        std::size_t i = k + 8;
+        while (i < line.size() && line[i] == ' ') ++i;
+        if (i + 5 > line.size() || line[i] != 'v') return 0;
+        int v = 0;
+        for (std::size_t j = i + 1; j < i + 5; ++j) {
+            if (!std::isdigit(static_cast<unsigned char>(line[j]))) return 0;
+            v = 10 * v + (line[j] - '0');
+        }
+        return v;
+    }
+    return 0;
+}
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
     return foundationFlag() && !v1912;
@@ -566,8 +587,7 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                                   (foundationDialect() && cachedTemporaryObject(caseDir, n + fe->keyword() + "Su")
                                        ? "foundationSuName " + n + fe->keyword() + "Su;\n"
                                        : "") +
-                                  "sources\n{\n" +
-                                  fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
+                                  "sources\n{\n" + fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
                     }
                 } else if (type == "meanVelocityForce" || type == "limitTemperature") {
                     r.text +=
@@ -680,7 +700,13 @@ const CaseOverlay* caseOverlay() { return overlaySlot().get(); }
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     if (caseOverlay()) return caseOverlay()->time;
     const auto times = listTimes(caseDir);
-    if (times.empty()) throw ParseError(caseDir + ": no time directories found");
+    if (times.empty()) {
+        // OpenFOAM starts at controlDict's startTime with no time directory
+        // (cases whose motion or fields need nothing from it, e.g. a coded
+        // motion solver in moveDynamicMesh).
+        if (!startTimeOverride().empty()) throw ParseError(caseDir + ": no time directory " + startTimeOverride());
+        return TimeDir{c.startTime, timeName(c.startTime, c)};
+    }
     if (!startTimeOverride().empty()) {
         for (const auto& t : times)
             if (t.name == startTimeOverride()) return t;

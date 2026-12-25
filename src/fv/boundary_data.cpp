@@ -1,7 +1,5 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
-#include "vela/io/case.hpp"
-#include "vela/lagrangian/random13.hpp"
 #include "vela/fv/boundary_data.hpp"
 
 #include <algorithm>
@@ -11,8 +9,10 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "vela/io/case.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/random.hpp"
+#include "vela/lagrangian/random13.hpp"
 
 namespace vela::fv::boundary_data {
 

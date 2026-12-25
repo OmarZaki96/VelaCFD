@@ -224,8 +224,8 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
                                   const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
                                   scalar yPlusCutOff, const std::vector<char>* skipWallFaces, const Vec3* direction) {
-    WallDistance d =
-        meshWaveDistances(mesh, geom, correctWalls, couplings, withNormals, wallData, yPlusCutOff, skipWallFaces, direction);
+    WallDistance d = meshWaveDistances(mesh, geom, correctWalls, couplings, withNormals, wallData, yPlusCutOff,
+                                       skipWallFaces, direction);
     // OpenFOAM v2412 ends meshWave::correct with y.correctBoundaryConditions()
     // (and n's): the patches that are not walls are zeroGradient (symmetry
     // and wedge give the same for y), so they take their cells' distance

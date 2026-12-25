@@ -473,8 +473,9 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             // centres moved by the offset (mappedInternalPatchBase).
             if (info.type == "mappedInternal") {
                 if (d.found("neighbourRegion"))
-                    refuse("mappedSampleMode", d.sourceName() + ": " + d.path() +
-                                                   ": a mappedInternal patch sampling another region is not supported yet");
+                    refuse("mappedSampleMode",
+                           d.sourceName() + ": " + d.path() +
+                               ": a mappedInternal patch sampling another region is not supported yet");
                 readMapping(d, p.size, p.mapping);
                 p.mapping.sampleMode = "nearestCell";
                 // offsetMode direction: face centre + offset.

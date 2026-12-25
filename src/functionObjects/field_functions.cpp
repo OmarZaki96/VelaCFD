@@ -1170,8 +1170,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                     std::vector<label> faces =
                         utilities::generateFaceZone(host.polyMesh(), extras, zd, host.caseRef().dir(), type);
                     const std::size_t n = faces.size();
-                    generatedZone_ = std::make_unique<io::Zone>(io::Zone{
-                        zd.getOrDefault<std::string>("name", k), "faceZone", std::move(faces), std::vector<bool>(n, false), true});
+                    generatedZone_ =
+                        std::make_unique<io::Zone>(io::Zone{zd.getOrDefault<std::string>("name", k), "faceZone",
+                                                            std::move(faces), std::vector<bool>(n, false), true});
                     foundationRegion = generatedZone_->name;
                 } else {
                     foundationRegion = dict.get<std::string>(k);
@@ -1239,8 +1240,8 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                   (patches_.size() > 1 ? regionName : host.context().patches()[static_cast<std::size_t>(patch_)].name);
         of13_ = !foundationRegion.empty();
         if (of13_) {
-            static const std::vector<std::string> ops13 = {"sum",           "sumMag", "orientedSum", "average",
-                                                           "areaAverage", "areaIntegrate", "min", "max"};
+            static const std::vector<std::string> ops13 = {"sum",         "sumMag",        "orientedSum", "average",
+                                                           "areaAverage", "areaIntegrate", "min",         "max"};
             if (std::find(ops13.begin(), ops13.end(), operation_) == ops13.end())
                 io::refuse("surfaceFieldValue", "OpenFOAM 13 operation " + operation_ +
                                                     " (sum, sumMag, orientedSum, average, areaAverage, "
@@ -1269,6 +1270,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         if (weightField_ == "none") weightField_.clear();
     }
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
+    // writeTotalArea: an OpenFOAM 2.x keyword that v1912, v2412 and
+    // OpenFOAM 13 all ignore (the oscillatingBox tutorials still set it).
+    if (const io::Entry* e = dict.findEntry("writeTotalArea")) e->markUsed();
     if (dict.getOrDefault<bool>("writeFields", false)) {
         io::notices().ignored(file, scope + "/writeFields", "surfaceFieldValue does not write surface files");
         io::notices().ignored(dict, "surfaceFormat", "surfaceFieldValue does not write surface files");
@@ -2250,7 +2254,8 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
             reg.add(*it.sPrime2);
         }
         if (it.vPrime2Diag) {
-            host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(), it.vPrime2Off.get()};
+            host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(),
+                                                                              it.vPrime2Off.get()};
             host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
         }
     }

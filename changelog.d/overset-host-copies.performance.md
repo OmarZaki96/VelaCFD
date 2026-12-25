@@ -1,0 +1,1 @@
+- Moving meshes without couplings and overset meshes keep their face addressing and the GAMG face-area weights on the device between moves: overset simpleRotor (v2412) copies 13% less per step, results identical.
