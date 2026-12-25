@@ -5574,6 +5574,28 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
                 }
                 data.push_back(std::move(r));
             }
+            // OpenFOAM 13/14 with MRF zones: Uf.<phase> (AUTO_WRITE) =
+            // interpolate(U) with its normal part from the absolute flux
+            // (MovingPhaseModel::correctUf).
+            if (of13_ && !mrf_->empty() && ph.of13PhiUf.size() == ctx_->nFaces()) {
+                const fv::SurfaceField<Vec3> Ui = fv::fvc::interpolateDefault(*ph.U);
+                const fv::FvView v = ctx_->view();
+                const Vec3* ui = Ui.values().data();
+                const scalar* pu = ph.of13PhiUf.data();
+                Array<Vec3> uf(ctx_->nFaces());
+                Vec3* o = uf.data();
+                parallel_for(
+                    ctx_->nFaces(), VELA_LAMBDA(label f) {
+                        const scalar m = v.m.magSf[f];
+                        if (m > 0) {
+                            const Vec3 n = v.m.Sf[f] / m;
+                            o[f] = ui[f] + n * (pu[f] / m - dot(n, ui[f]));
+                        } else {
+                            o[f] = ui[f];
+                        }
+                    });
+                data.push_back(toFieldData(*ctx_, "Uf." + ph.name, uf, dimensions(0, 1, -1)));
+            }
         }
         data.push_back(ph.thermo->TwriteData());
         if (ph.multiComponent)
