@@ -1690,6 +1690,13 @@ script = "tests/io/of14_oscillating_inlet_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14MovingCone"
+title = "OpenFOAM 14 incompressibleFluid movingCone (velocityComponentLaplacian on a wedge mesh; wedge transforms kept from the first mesh while the points move) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_moving_cone_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14FloatingWaves"
 title = "OpenFOAM 14 floatingObjectWaves on a coarse mesh (rigid body with exterior motion, waveForcing, wave field functions; the tet decomposition kept while the points move) against stored OpenFOAM 14 results"
 shard = "heat-b"

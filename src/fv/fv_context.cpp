@@ -148,7 +148,7 @@ void FvContext::buildAddressing() {
     }
 }
 
-FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
+FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh), wedgeCacheTopology_(mesh.topologyVersion()) {
     autoGraphHint(mesh.view().nCells);
     buildAddressing();
 
@@ -205,7 +205,13 @@ void FvContext::meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo) {
     lsInvDd_ = Array<scalar>();
     detail::invalidateGraphs();
     ++meshMoves_;
-    wedgeCache_.clear();
+    // OpenFOAM computes a wedge's transforms in wedgePolyPatch::calcGeometry,
+    // which runs when the mesh (and its topology) is built, not when its
+    // points move: a moving wedge keeps the transforms of its first mesh.
+    if (mesh_.topologyVersion() != wedgeCacheTopology_) {
+        wedgeCache_.clear();
+        wedgeCacheTopology_ = mesh_.topologyVersion();
+    }
 }
 
 label FvContext::patchIndex(const std::string& name) const {

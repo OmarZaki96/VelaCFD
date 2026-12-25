@@ -510,6 +510,7 @@ private:
     bool solveDir_[3] = {true, true, true};
     mutable FieldRegistry registry_;
     mutable std::map<label, std::pair<Tensor, Tensor>> wedgeCache_;
+    std::uint64_t wedgeCacheTopology_ = 0;  // the mesh topology the wedge transforms belong to
     struct GhostPin {
         std::size_t offset = 0;  // bytes from the array start
         Array<unsigned char> values;
