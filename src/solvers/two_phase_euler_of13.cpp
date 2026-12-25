@@ -257,8 +257,26 @@ void TwoPhaseEulerSolver::of13TurbulenceStabilisation(int i, fv::fvScalarMatrix&
 
 bool TwoPhaseEulerSolver::of13TurbulenceSupported(const Phase& ph) const {
     // RAS models whose OpenFOAM 13 form has been checked on this path.
-    if (!ph.turbProps || ph.turbProps->simulationType != "RAS") return false;
+    if (!ph.turbProps) return false;
     const std::string& m = ph.turbProps->model;
+    if (ph.turbProps->simulationType == "LES") {
+        // kEqn, and the two-phase continuousGasKEqn and NicenoKEqn (with
+        // the other phase's dispersed drag).
+        if (m == "kEqn") return true;
+        int k = 0;
+        const MPair* pr = phases_.size() == 2 ? of13MixturePair(k) : nullptr;
+        if (!pr) return false;
+        if (m == "continuousGasKEqn") return true;
+        return m == "NicenoKEqn" && pr->drag[&ph == &phases_[1] ? k : 1 - k];
+    }
+    if (ph.turbProps->simulationType != "RAS") return false;
+    if (m == "mixtureKEpsilon") {
+        // Two phases, the gas first, with the (gas in liquid) drag and
+        // constant virtual mass.
+        int k = 0;
+        const MPair* pr = phases_.size() == 2 && mixture_.on ? of13MixturePair(k) : nullptr;
+        return pr && pr->drag[k] && pr->vm[k] && !pr->vmLamb[k] && !pr->dragM[k].swarm;
+    }
     return m == "kOmegaSST" || m == "kOmegaSSTSato" || m == "kEpsilon";
 }
 

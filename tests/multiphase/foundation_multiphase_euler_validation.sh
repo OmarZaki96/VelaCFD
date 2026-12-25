@@ -62,6 +62,16 @@
 # Eighth case (keps): the sst case with kEpsilon in both phases
 # (OpenFOAM 13's construction bound epsilon >= Cmu k^2/(nutMaxCoeff nu),
 # epsilon wall functions). Must-fail control: the water's C2 1.94.
+#
+# Ninth case (mixture): the keps case with mixtureKEpsilon in both phases
+# (OpenFOAM 13 form: km and epsilonm read, epsilonmWallFunction, the
+# liquid's model solving with the (air in water) dispersed drag and
+# virtual mass, epsilonm bounded with Cc2). Must-fail control: the water's
+# Cp 0.3.
+#
+# Tenth case (les): the keps case with LES, continuousGasKEqn in the air and
+# NicenoKEqn in the water (cubeRootVol delta, the (air in water) dispersed
+# drag in the bubble production). Must-fail control: the water's Cmub 0.66.
 # Must-fail control: the virtual-mass coefficient 1% higher.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -86,6 +96,10 @@ STORE="alpha.air U.air U.water p_rgh p T.air T.water"
 END4=0.002
 STORE_SST="alpha.air U.air U.water p_rgh T.air T.water k.air k.water omega.air omega.water nut.air nut.water"
 COMPARE_SST="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water omega.air omega.water nut.air nut.water"
+STORE_MIX="alpha.air U.air U.water p_rgh T.air T.water k.air k.water epsilon.air epsilon.water nut.air nut.water km epsilonm"
+COMPARE_MIX="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water epsilon.air epsilon.water nut.air nut.water km epsilonm"
+STORE_LES="alpha.air U.air U.water p_rgh T.air T.water k.air k.water nut.air nut.water"
+COMPARE_LES="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water nut.air nut.water"
 STORE_KEPS="alpha.air U.air U.water p_rgh T.air T.water k.air k.water epsilon.air epsilon.water nut.air nut.water"
 COMPARE_KEPS="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water epsilon.air epsilon.water nut.air nut.water"
 STORE_MASS="alpha.air U.air U.water p_rgh T.air T.water"
@@ -610,6 +624,46 @@ for f in ("system/fvSchemes", "system/fvSolution"):
 PYEOF
 }
 
+writeCaseMixture() {  # dir
+    local c=$1
+    writeCaseKEps "$c"
+    python3 - "$c" <<'PYEOF'
+import sys
+c = sys.argv[1]
+def edit(path, fn):
+    p = c + "/" + path
+    s = open(p).read()
+    s2 = fn(s)
+    assert s2 != s, path
+    open(p, "w").write(s2)
+for ph in ("air", "water"):
+    edit("constant/momentumTransport." + ph, lambda s: s.replace("model kEpsilon;", "model mixtureKEpsilon;"))
+for n, src in (("km", "k.water"), ("epsilonm", "epsilon.water")):
+    s = open(c + "/0/" + src).read()
+    s = (s.replace("object " + src, "object " + n).replace("phi phi.water", "phi phim")
+          .replace("kqRWallFunction", "zeroGradient").replace("epsilonWallFunction", "epsilonmWallFunction"))
+    open(c + "/0/" + n, "w").write(s)
+open(c + "/constant/fvModels", "w").write("FoamFile { format ascii; class dictionary; object fvModels; }\n")
+edit("system/fvSchemes", lambda s: s.replace('    "div\\(alphaRhoPhi,(k|epsilon)\\)" Gauss upwind;',
+     '    "div\\(alphaRhoPhi,(k|epsilon)\\)" Gauss upwind;\n    "div\\(phim,(k|epsilon)m\\)" Gauss upwind;'))
+PYEOF
+}
+
+writeCaseLES() {  # dir
+    local c=$1
+    writeCaseKEps "$c"
+    python3 - "$c" <<'PYEOF'
+import os, sys
+c = sys.argv[1]
+for ph, model in (("air", "continuousGasKEqn"), ("water", "NicenoKEqn")):
+    open(c + "/constant/momentumTransport." + ph, "w").write(
+        "FoamFile { format ascii; class dictionary; object momentumTransport; }\n"
+        "simulationType LES; LES { model %s; turbulence on; delta cubeRootVol; cubeRootVolCoeffs {} }\n" % model)
+    os.remove(c + "/0/epsilon." + ph)
+open(c + "/constant/fvModels", "w").write("FoamFile { format ascii; class dictionary; object fvModels; }\n")
+PYEOF
+}
+
 writeCaseForces() {  # dir
     local c=$1
     writeCaseSST "$c"
@@ -707,6 +761,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseKEps "$c"; mkdir -p "$REF/keps"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (keps)"; exit 1; }
     for f in $STORE_KEPS; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/keps/$f.gz"; done
+    c=$WORK/caseMixture
+    rm -rf "${c:?}"; writeCaseMixture "$c"; mkdir -p "$REF/mixture"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mixture)"; exit 1; }
+    for f in $STORE_MIX; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/mixture/$f.gz"; done
+    c=$WORK/caseLES
+    rm -rf "${c:?}"; writeCaseLES "$c"; mkdir -p "$REF/les"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (les)"; exit 1; }
+    for f in $STORE_LES; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/les/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -929,6 +991,60 @@ if compareK "$ctlK" > "$ctlK/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the water's kEpsilon"; fail=1
 else
     echo "PASS must-fail control (keps C2 1.94)"
+fi
+
+# mixture.
+refX=$WORK/refMixture
+rm -rf "${refX:?}"; mkdir -p "$refX"
+for f in $STORE_MIX; do gunzip -c "$REF/mixture/$f.gz" > "$refX/$f"; done
+cX=$WORK/caseMixture
+rm -rf "${cX:?}"; writeCaseMixture "$cX"
+(cd "$cX" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (mixture)"; exit 1; }
+(cd "$cX" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (mixture)"; tail -20 "$cX/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cX/log.vela"; then
+    echo "FAIL: mixture ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cX/log.vela" | head -3; exit 1
+fi
+compareX() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refX" "$TOL" $COMPARE_MIX
+}
+if compareX "$cX"; then echo "PASS mixture"; else echo "FAIL mixture"; fail=1; fi
+ctlX=$WORK/controlMixture
+rm -rf "${ctlX:?}"; cp -r "$cX" "$ctlX"; rm -rf "${ctlX:?}/$END_TIME"
+sed -i 's/model mixtureKEpsilon;/model mixtureKEpsilon; mixtureKEpsilonCoeffs { Cp 0.3; }/' "$ctlX/constant/momentumTransport.water"
+grep -q "Cp 0.3;" "$ctlX/constant/momentumTransport.water" || { echo "control edit failed (mixture)"; exit 1; }
+(cd "$ctlX" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the mixture control"; exit 1; }
+if compareX "$ctlX" > "$ctlX/compare.log" 2>&1; then
+    cat "$ctlX/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the bubble production"; fail=1
+else
+    echo "PASS must-fail control (mixture Cp 0.3)"
+fi
+
+# les.
+refL=$WORK/refLES
+rm -rf "${refL:?}"; mkdir -p "$refL"
+for f in $STORE_LES; do gunzip -c "$REF/les/$f.gz" > "$refL/$f"; done
+cL=$WORK/caseLES
+rm -rf "${cL:?}"; writeCaseLES "$cL"
+(cd "$cL" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (les)"; exit 1; }
+(cd "$cL" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (les)"; tail -20 "$cL/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cL/log.vela"; then
+    echo "FAIL: les ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cL/log.vela" | head -3; exit 1
+fi
+compareL() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refL" "$TOL" $COMPARE_LES
+}
+if compareL "$cL"; then echo "PASS les"; else echo "FAIL les"; fail=1; fi
+ctlL=$WORK/controlLES
+rm -rf "${ctlL:?}"; cp -r "$cL" "$ctlL"; rm -rf "${ctlL:?}/$END_TIME"
+sed -i 's/cubeRootVolCoeffs {} }/cubeRootVolCoeffs {} NicenoKEqnCoeffs { Cmub 0.66; } }/' "$ctlL/constant/momentumTransport.water"
+grep -q "Cmub 0.66;" "$ctlL/constant/momentumTransport.water" || { echo "control edit failed (les)"; exit 1; }
+(cd "$ctlL" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the les control"; exit 1; }
+if compareL "$ctlL" > "$ctlL/compare.log" 2>&1; then
+    cat "$ctlL/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the water's NicenoKEqn"; fail=1
+else
+    echo "PASS must-fail control (les Cmub 0.66)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

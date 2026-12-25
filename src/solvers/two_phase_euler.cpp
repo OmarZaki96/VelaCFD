@@ -160,6 +160,11 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             of13_ = true;
             of13ReadControls();
         } else {
+            if (mixture_.on)
+                io::refuse("mixtureKEpsilon",
+                           "OpenFOAM 13's mixtureKEpsilon runs on OpenFOAM 13's multiphaseEuler steps only, which "
+                           "this case cannot use (" +
+                               why + ")");
             foundationMultiphaseEulerNotices(why);
         }
     }
@@ -1583,10 +1588,12 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
             if (t.simulationType == "laminar" || !t.turbulence) continue;
             // OpenFOAM 13 multiphaseEuler also has the two-phase kOmegaSSTSato.
             const bool of13Sato = io::foundationDialect() && t.simulationType == "RAS" &&
-                                  t.model == "kOmegaSSTSato" && nPhases() == 2;
+                                  (t.model == "kOmegaSSTSato" || t.model == "mixtureKEpsilon") && nPhases() == 2;
+            const bool of13Les = io::foundationDialect() && t.simulationType == "LES" &&
+                                 (t.model == "continuousGasKEqn" || t.model == "NicenoKEqn") && nPhases() == 2;
             const bool ok = (t.simulationType == "RAS" && (t.model == "kEpsilon" || t.model == "kOmegaSST")) ||
                             (t.simulationType == "LES" && (t.model == "Smagorinsky" || t.model == "kEqn")) ||
-                            of13Sato;
+                            of13Sato || of13Les;
             if (!ok)
                 io::refuse("reactingMultiphaseEulerFoamTurbulence",
                            ph.name + ": " + t.simulationType + " model " + t.model +
@@ -1641,7 +1648,8 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         if (!po.turbulence || !po.turbulence->findField("k"))
             io::refuse(m->type(), m->type() + " of " + phases_[static_cast<std::size_t>(i)].name +
                                       " needs a model with k in the other phase (" + po.name + ")");
-        if (m->niceno() && !drag_[static_cast<std::size_t>(1 - i)].present)
+        // (OpenFOAM 13's phase systems check theirs in of13Supported.)
+        if (m->niceno() && !multiphaseSystem_ && !drag_[static_cast<std::size_t>(1 - i)].present)
             io::refuse(m->type(), "NicenoKEqn of " + phases_[static_cast<std::size_t>(i)].name + " needs the (" +
                                       po.name + " in " + phases_[static_cast<std::size_t>(i)].name + ") drag model");
         m->kSource = [this, i](Array<scalar>& su, Array<scalar>& sp) { phaseKEqnSource(i, su, sp); };
@@ -1690,12 +1698,41 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
     if (isMixture(phases_[0]) || isMixture(phases_[1])) {
         if (!isMixture(phases_[0]) || !isMixture(phases_[1]))
             io::refuse("mixtureKEpsilon", "mixtureKEpsilon must be the model of both phases");
-        if (!drag_[0].present || !vmPresent_[0])
+        // (OpenFOAM 13's phase systems check theirs in of13Supported.)
+        if (!multiphaseSystem_ && (!drag_[0].present || !vmPresent_[0]))
             io::refuse("mixtureKEpsilon", "mixtureKEpsilon needs the (" + phases_[0].name + " in " + phases_[1].name +
                                               ") drag and virtual mass models");
         MixtureTurbulence& mx = mixture_;
         mx.on = true;
         const fv::FvContext& ctx = *ctx_;
+        if (io::foundationDialect()) {
+            // OpenFOAM 13 reads km and epsilonm (MUST_READ) with their own
+            // conditions; epsilonmWallFunction is a fixed value that sets
+            // the wall cells' values in the matrix.
+            mx.phim = std::make_unique<fv::surfaceScalarField>(ctx, "phim", scalar(0));
+            ctx_->registry().add(*mx.phim);
+            for (int f = 0; f < 2; ++f) {
+                const std::string n = f == 0 ? "km" : "epsilonm";
+                if (!case_.hasField(n, startTimeName_))
+                    io::refuse("mixtureKEpsilon", "OpenFOAM 13's mixtureKEpsilon reads " + n + " (missing)");
+                io::FieldData& data = f == 0 ? mx.kmData : mx.epsmData;
+                data = case_.readField(n, startTimeName_);
+                for (auto& pt : data.patches) {
+                    if (f == 1 && pt.type == "epsilonmWallFunction") {
+                        pt.type = "fixedValue";
+                        pt.dict.setText("type", pt.type);
+                        mx.wallPatches.push_back(pt.name);
+                    }
+                    if (pt.type != "fixedValue" && pt.type != "zeroGradient" && pt.type != "inletOutlet" &&
+                        pt.type != "calculated" && pt.type != "empty" && pt.type != "symmetry" &&
+                        pt.type != "symmetryPlane" && pt.type != "wedge")
+                        io::refuse("mixtureKEpsilon", "patch " + pt.name + ": boundary condition " + pt.type +
+                                                          " of " + n + " is not implemented");
+                }
+                (f == 0 ? mx.km : mx.epsm) = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, data));
+            }
+            return;
+        }
         // v1912 builds km and epsilonm from the liquid's k and epsilon (a
         // start-time km or epsilonm file is not read): the liquid's patch
         // types, a fixed value where epsilon's patch is fixed-value based

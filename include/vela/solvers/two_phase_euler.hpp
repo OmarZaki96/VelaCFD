@@ -725,6 +725,10 @@ public:
     void mixtureCt2(fv::volScalarField& out);
     // The Lahey bubble-induced production, per cell.
     void mixtureBubbleG(Array<scalar>& out) const;
+    // OpenFOAM 13 mixtureKEpsilon: the pair of phases 0 (gas) and 1
+    // (liquid), with k the index of its (gas in liquid) models; nullptr
+    // without one.
+    const MPair* of13MixturePair(int& k) const;
     // continuousGasKEqn / NicenoKEqn of phase i: the k equation's coupling
     // source and the added viscosity of NicenoKEqn and SmagorinskyZhang
     // (cells and boundary faces).
@@ -939,6 +943,8 @@ private:
         io::FieldData kmData, epsmData;
         std::unique_ptr<fv::volScalarField> km, epsm, Ct2, rhom;
         std::unique_ptr<fv::surfaceScalarField> phim;
+        // OpenFOAM 13: epsilonm's epsilonmWallFunction patches.
+        std::vector<std::string> wallPatches;
     };
     MixtureTurbulence mixture_;
     std::array<scalar, 2> htResidualAlpha_{0, 0};

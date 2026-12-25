@@ -1814,6 +1814,8 @@ MixtureKEpsilon::MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& c
     C2_ = coeff(coeffs, "C2", C2_);
     C3_ = coeff(coeffs, "C3", C2_);
     Cp_ = coeff(coeffs, "Cp", Cp_);
+    alphap_ = coeff(coeffs, "alphap", alphap_);
+    correctNutBounds13_ = false;
     sigmak_ = coeff(coeffs, "sigmak", sigmak_);
     sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
 }
@@ -1945,7 +1947,7 @@ void KEpsilon::boundEpsilon13() {
 
 void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {
     const fv::FvView v = k_.context().view();
-    if (foundation_ && !extra) boundEpsilon13();
+    if (foundation_ && !extra && correctNutBounds13_) boundEpsilon13();
     const scalar Cmu = Cmu_;
     const scalar* ki = k_.internal().data();
     const scalar* kb = k_.boundary().data();
