@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 cases: `fieldAverage` names the averages of a phase field as OpenFOAM does (`UMean.air`, `UPrime2Mean.air`, not `U.airMean`).
