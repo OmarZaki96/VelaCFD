@@ -203,7 +203,7 @@ void IncompressibleSolver::updateStaticPressure(bool setReferenceLevel) {
         parallel_for(nc, VELA_LAMBDA(label i) { pi[i] = qi[i] + ri[i] * gi[i] + pRef; });
         parallel_for(nb, VELA_LAMBDA(label i) { pb[i] = qb[i] + rb[i] * gb[i] + pRef; });
     }
-    if (setReferenceLevel && p_->needReference()) {
+    if (setReferenceLevel && !setup_.noPressureReference && p_->needReference()) {
         const scalar shift = pRefValue_ - cellValue(*pStatic_, pRefCell_);
         parallel_for(nc, VELA_LAMBDA(label i) { pi[i] += shift; });
         parallel_for(nb, VELA_LAMBDA(label i) { pb[i] += shift; });

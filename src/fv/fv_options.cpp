@@ -949,7 +949,7 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
     }
     io::ParseOptions po;
     po.caseDir = host.caseDir;
-    if (file.empty() && io::foundationDialect()) {
+    if (file.empty() && (io::foundationDialect() || io::foundationLegacy())) {
         // OpenFOAM Foundation fvModels/fvConstraints, translated.
         const io::FoundationOptions fo = io::foundationFvOptions(host.caseDir, host.region);
         if (!fo.untranslated.empty())

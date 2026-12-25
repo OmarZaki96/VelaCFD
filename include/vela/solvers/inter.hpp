@@ -56,6 +56,8 @@ public:
     // Access for tests.
     const fv::volScalarField& alpha1() const { return *alpha1_; }
     const fv::volScalarField& rho() const { return *rho_; }
+    // The mixture's laminar dynamic viscosity (where the solver forms one).
+    const fv::volScalarField* mixtureMu() const { return mu_.get(); }
     // Static pressure p = p_rgh + rho g.h (p() is p_rgh).
     const fv::volScalarField& pStatic() const { return *pStatic_; }
     const fv::surfaceScalarField& rhoPhi() const { return *rhoPhi_; }
@@ -251,8 +253,13 @@ protected:
         MRFUse mrf = MRFUse::none;
         // dynamicOversetFvMesh (overCompressibleInterDyMFoam).
         bool overset = false;
+        // No reference level even when no boundary fixes the pressure
+        // (OpenFOAM 13's incompressibleMultiphaseVoF).
+        bool noPressureReference = false;
         // It adds and removes cell layers (dynamicMotionSolverTopoFvMesh).
         bool layerChanges = false;
+        // OpenFOAM 13 non-conformal couples are stitched again at each move.
+        bool stitchMovingCouples = false;
         // A region of a multi-region case (its files under the region's
         // directories; the multi-region solver drives the time loop).
         std::string region = {};
@@ -359,6 +366,10 @@ protected:
     // number of the step's start (ceil of the value, at least 1).
     std::unique_ptr<fv::Function1<scalar>> nAlphaSubCyclesFn_;
     long long nAlphaSubCyclesIndex_ = -1;
+    // The interface Courant number of the step's start (before the mesh
+    // moves), at time index stepAlphaCoIndex_.
+    double stepAlphaCo_ = 0;
+    long long stepAlphaCoIndex_ = -1;
     void updateAlphaSubCycles();
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;

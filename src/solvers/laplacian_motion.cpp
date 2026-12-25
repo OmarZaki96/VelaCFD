@@ -240,7 +240,9 @@ std::vector<label> patchPoints(const PolyMesh& mesh, const Patch& p) {
 Vec3 unit(const Vec3& v) { return v / mag(v); }
 
 bool isConstraintType(const std::string& t) {
-    return t == "empty" || t == "internal" || t == "wedge" || t == "symmetryPlane" || t == "symmetry";
+    // (OpenFOAM 13's non-conformal patches have no poly faces, so no points)
+    return t == "empty" || t == "internal" || t == "wedge" || t == "symmetryPlane" || t == "symmetry" ||
+           t == "nonConformalError" || t == "nonConformalCyclic";
 }
 
 // Values of point and cell fields: scalars, or vectors.
@@ -925,9 +927,10 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
     }
     // A rebuilt solver (layer change) reads it from the case overlay.
     const io::CaseOverlay* overlay = io::caseOverlay();
-    const std::string path = overlay && overlay->time.name == startTime
-                                 ? overlay->fieldDir + "/" + pointName_
-                                 : c.dataDir() + "/" + startTime + "/" + pointName_;
+    const std::string path =
+        overlay && overlay->time.name == startTime
+            ? overlay->fieldDir + "/" + pointName_
+            : c.dataDir() + "/" + startTime + (c.region().empty() ? "" : "/" + c.region()) + "/" + pointName_;
     pointData_ = presetPointData
                      ? *presetPointData
                      : io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
@@ -1246,7 +1249,9 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         // The cell field: cellMotion where the points are fixed; OpenFOAM's
         // fv fixedNormalSlip (constructed without n) acts as slip.
         specs[i].type = pp.fixed() ? "fixedValue" : pp.slipLike() ? "slip" : "zeroGradient";
-        if (pp.fixed()) specs[i].value.assign(static_cast<std::size_t>(patches[i].size), T{});
+        // (the finite-volume patch: couples between regions have stitched
+        // faces but no poly faces)
+        if (pp.fixed()) specs[i].value.assign(static_cast<std::size_t>(ctx.patches()[i].size), T{});
     }
     if constexpr (kVector) {
         std::vector<label> lumped;
@@ -1612,7 +1617,7 @@ const std::vector<Vec3>& LaplacianMotionImpl<T>::interpolatedValues(UniformInter
         pts.push_back(patchPoints(mesh, p));
         sizes.push_back(static_cast<label>(pts.back().size()));
     }
-    const std::string path = c.dataDir() + "/" + dir + "/" + u.field;
+    const std::string path = c.dataDir() + "/" + dir + (c.region().empty() ? "" : "/" + c.region()) + "/" + u.field;
     const io::FieldData fd = io::readField(path, &patches, &sizes, mesh.nPoints(), c.parseOptions());
     if (fd.nComponents != 3) throw std::runtime_error(path + ": expected a pointVectorField");
     const std::vector<double> v = fd.internalValues(static_cast<std::size_t>(mesh.nPoints()));
@@ -2614,9 +2619,10 @@ std::vector<std::size_t> overriddenCoupledPatches(const PolyMesh& mesh, const io
                                                   const std::string& startTime, const std::string& pointName) {
     std::vector<std::size_t> out;
     const io::CaseOverlay* overlay = io::caseOverlay();
-    const std::string path = overlay && overlay->time.name == startTime
-                                 ? overlay->fieldDir + "/" + pointName
-                                 : c.dataDir() + "/" + startTime + "/" + pointName;
+    const std::string path =
+        overlay && overlay->time.name == startTime
+            ? overlay->fieldDir + "/" + pointName
+            : c.dataDir() + "/" + startTime + (c.region().empty() ? "" : "/" + c.region()) + "/" + pointName;
     std::vector<label> sizes;
     for (const Patch& p : mesh.patches) sizes.push_back(static_cast<label>(patchPoints(mesh, p).size()));
     const io::FieldData f = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());

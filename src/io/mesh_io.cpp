@@ -349,7 +349,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     // when it stitches the mesh. VelaCFD does the same (vela/mesh/ncc, as
     // the geometry is computed) on static meshes, with or without a
     // transform (rotational or translational), and on moving meshes in the solvers that allow it
-    // (incompressibleFluid, fluid: stitched again at
+    // (incompressibleFluid, fluid, incompressibleVoF: stitched again at
     // every move); elsewhere it couples the original patches as a
     // cyclicAMI pair instead: an approximation of OpenFOAM 13's
     // conservative face intersection.
@@ -389,7 +389,8 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
         notices().approximated(
             (fs::path(dir) / "boundary").string(), "nonConformalCyclic",
             "OpenFOAM 13 non-conformal couples on moving meshes (other than in "
-            "incompressibleFluid / pimpleFoam and fluid) or across processors run as cyclicAMI pairs of their "
+            "incompressibleFluid / pimpleFoam, fluid and incompressibleVoF) or across processors run as "
+            "cyclicAMI pairs of their "
             "original patches (AMI weights, not "
             "OpenFOAM 13's stitched faces): results differ from OpenFOAM 13");
     if (stitchable) nonConformal.clear();

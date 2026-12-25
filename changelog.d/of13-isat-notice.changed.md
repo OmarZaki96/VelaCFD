@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases with ISAT tabulation now print an "approximated" notice: VelaCFD runs them with its own table, whose retrieve/grow/add decisions differ from OpenFOAM 13's, so fields agree to about the ISAT tolerance.

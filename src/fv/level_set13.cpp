@@ -295,7 +295,7 @@ T valueOf(const R<T>& r) {
 
 P3 toP(const Vec3& v) { return P3{double(v.x), double(v.y), double(v.z)}; }
 
-WaveMesh::WaveMesh(const PolyMesh& m, const MeshGeometry& g, bool tets) : mesh(m), geo(g) {
+WaveMesh::WaveMesh(const PolyMesh& m, const MeshGeometry& g, bool tets) : mesh(m), geo(&g) {
     if (tets) {
         base = functionObjects::tetBasePointsOF13(m, g);
         for (label f = 0; f < m.nFaces(); ++f)
@@ -322,7 +322,7 @@ std::vector<double> cellFraction(const WaveMesh& wm, const std::vector<label>& c
         [&](label i) {
             const auto ui = static_cast<std::size_t>(i);
             const label c = cells[ui];
-            const P C = toP(wm.geo.cellCentres[static_cast<std::size_t>(c)]);
+            const P C = toP(wm.geo->cellCentres[static_cast<std::size_t>(c)]);
             double v = 0, r = 0;
             wm.forTets(c, [&](label a, label b, label d) {
                 const std::array<P, 4> tet{C, wm.points[static_cast<std::size_t>(a)],
@@ -351,7 +351,7 @@ std::vector<P> cellAverage(const WaveMesh& wm, const std::vector<label>& cells, 
         [&](label i) {
             const auto ui = static_cast<std::size_t>(i);
             const label c = cells[ui];
-            const P C = toP(wm.geo.cellCentres[static_cast<std::size_t>(c)]);
+            const P C = toP(wm.geo->cellCentres[static_cast<std::size_t>(c)]);
             double v = 0;
             P r{0, 0, 0};
             wm.forTets(c, [&](label a, label b, label d) {
@@ -399,7 +399,7 @@ std::vector<double> faceFraction(const WaveMesh& wm, const Patch& pp, const std:
         const label f = pp.start + i;
         const label* fv = wm.mesh.face(f);
         const label n = wm.mesh.faceSize(f);
-        const P Cf = toP(wm.geo.faceCentres[static_cast<std::size_t>(f)]);
+        const P Cf = toP(wm.geo->faceCentres[static_cast<std::size_t>(f)]);
         double a = 0, r = 0;
         for (label e = 0; e < n; ++e) {
             const auto p0 = static_cast<std::size_t>(fv[e]), p1 = static_cast<std::size_t>(fv[(e + 1) % n]);
@@ -424,7 +424,7 @@ std::vector<P> faceAverage(const WaveMesh& wm, const Patch& pp, const std::vecto
         const label f = pp.start + i;
         const label* fv = wm.mesh.face(f);
         const label n = wm.mesh.faceSize(f);
-        const P Cf = toP(wm.geo.faceCentres[static_cast<std::size_t>(f)]);
+        const P Cf = toP(wm.geo->faceCentres[static_cast<std::size_t>(f)]);
         double a = 0;
         P r{0, 0, 0};
         for (label e = 0; e < n; ++e) {

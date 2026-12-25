@@ -120,15 +120,15 @@ void IncompressibleSolver::createMeshMotion(double t0) {
     motion_ = setup_.engineMesh ? fv::MeshMotion::Engine(case_.dir())
                                 : fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras(), setup_.region);
     if (!motion_) return;
-    // foamMultiRun regions: one mover, no topology changer (a mesh swap
-    // rebuilds a solver, which the multi-region driver cannot do for one
-    // region yet).
+    // foamMultiRun regions: one mover; of the topology changers only
+    // meshToMesh (the multi-region solver is rebuilt at a swap).
     if (!setup_.region.empty() && (motion_->multi() || motion_->list()))
         io::refuse("dynamicMesh",
                    "region " + setup_.region + ": moving region meshes with more than one mover are not supported yet");
-    if (!setup_.region.empty() && (motion_->topoChanger() || motion_->meshToMesh()))
+    if (!setup_.region.empty() && motion_->topoChanger())
         io::refuse("dynamicMesh", "region " + setup_.region +
-                                      ": a topoChanger (meshToMesh) in a foamMultiRun region is not supported yet");
+                                      ": a topoChanger other than meshToMesh in a foamMultiRun region is not "
+                                      "supported yet");
     if (motion_->overset() != setup_.overset) {
         io::refuse("dynamicMesh", motion_->overset()
                                       ? "constant/dynamicMeshDict: dynamicOversetFvMesh needs an overset solver "
@@ -1041,10 +1041,10 @@ std::unique_ptr<NonConformalMeshPhiCorrection> IncompressibleSolver::meshPhiCorr
 // face velocity and the fluxes at every level.
 void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayout& before,
                                                    const NonConformalStitchLayout& after, double deltaT) {
-    if (setup_.pressureName != "p" || !setup_.stitchMovingCouples)
+    if (!setup_.stitchMovingCouples)
         io::refuse("nonConformalCyclic",
                    "OpenFOAM 13 non-conformal couples on moving meshes are supported in "
-                   "incompressibleFluid and fluid only");
+                   "incompressibleFluid, fluid and incompressibleVoF only");
     const label nf = ctx_->nFaces();
     if (meshPhiPrev_.size() == nf) remapNonConformalMeshFlux(&before, after, meshPhiPrev_);
     {
@@ -1108,7 +1108,8 @@ void IncompressibleSolver::stitchedFaceVelocity(const NonConformalStitchLayout& 
     // topology changer (meshToMesh) runs: then preSolve stores rhoU = rho*U
     // every step and rhoUf is the interpolate of it.
     std::unique_ptr<fv::volVectorField> rhoU;
-    if (compressible_) {
+    // (compressibleVoF keeps the velocity Uf: re-interpolated from U.)
+    if (momentumUf_) {
         const fv::volScalarField* rho = meshToMesh_ ? ctx_->registry().scalarField("rho") : nullptr;
         if (!rho) return;
         rhoU = std::make_unique<fv::volVectorField>(*ctx_, "rhoU", Vec3{}, "calculated");
