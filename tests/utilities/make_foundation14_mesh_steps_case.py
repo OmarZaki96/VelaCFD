@@ -111,5 +111,49 @@ def main():
           "}\n")
 
 
+def sweep(root):
+    """A case of OpenFOAM 14 sweep faces: a quarter torus swept along its
+    minor arcs (rotation fraction 1), a second one listing the major arcs
+    first (fraction 0, the transposed layout) and a cube-to-ball block."""
+    write(root, "system/controlDict", "dictionary", "controlDict",
+          "startFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 1;\ndeltaT 1;\n"
+          "writeControl timeStep;\nwriteInterval 1;\nwriteFormat ascii;\nwritePrecision 8;\n")
+    s = 0.6154797086703874  # (degrees: 35.26438968, the half angle of a cube edge seen from the centre)
+    # A #calc value is kept to the last digit; #neg writes it at the stream
+    # precision first (OpenFOAM 14).
+    write(root, "system/blockMeshDict", "dictionary", "blockMeshDict",
+          "zB #calc \"sqrt(26.0)\";\n"
+          "yB #calc \"1.0 + 1.234567e-7\";\n"
+          "vertices\n(\n"
+          "    (2 0 0) (3 -1 0) (4 0 0) (3 1 0) (5 0 3) (5 -1 2) (5 0 1) (5 1 2)\n"
+          "    (2 0 $zB) (3 #neg $yB $zB) (4 0 $zB) (3 $yB $zB) (5 0 8) (5 #neg $yB 7) (5 0 6) (5 $yB 7)\n"
+          "    (8 -1 0) (8 1 0) (8 1 2) (8 -1 2) (10 -1 0) (10 1 0) (10 1 2) (10 -1 2)\n"
+          ");\n"
+          "blocks\n(\n"
+          "    hex (0 1 2 3 4 5 6 7) (5 5 9) simpleGrading (1 1 1)\n"
+          "    hex (8 9 10 11 12 13 14 15) (4 6 7) simpleGrading (1 1 1)\n"
+          "    hex (16 17 18 19 20 21 22 23) (6 5 7) simpleGrading (1 1 1)\n"
+          ");\n"
+          "edges\n(\n"
+          "    arc 0 1 90 (0 0 1)\n    arc 1 2 90 (0 0 1)\n    arc 2 3 90 (0 0 1)\n    arc 3 0 90 (0 0 1)\n"
+          "    arc 4 5 90 (1 0 0)\n    arc 5 6 90 (1 0 0)\n    arc 6 7 90 (1 0 0)\n    arc 7 4 90 (1 0 0)\n"
+          "    arc 0 4 90 (0 1 0)\n    arc 1 5 90 (0 1 0)\n    arc 2 6 90 (0 1 0)\n    arc 3 7 90 (0 1 0)\n"
+          "    arc 8 9 90 (0 0 1)\n    arc 9 10 90 (0 0 1)\n    arc 10 11 90 (0 0 1)\n    arc 11 8 90 (0 0 1)\n"
+          "    arc 12 13 90 (1 0 0)\n    arc 13 14 90 (1 0 0)\n    arc 14 15 90 (1 0 0)\n    arc 15 12 90 (1 0 0)\n"
+          "    arc 8 12 90 (0 1 0)\n    arc 9 13 90 (0 1 0)\n    arc 10 14 90 (0 1 0)\n    arc 11 15 90 (0 1 0)\n"
+          + "".join("    arc %d %d %.16g (%s)\n" % (a, b, 2 * s * 57.29577951308232, d) for a, b, d in (
+              (16, 17, "1 0 -1"), (17, 18, "1 1 0"), (18, 19, "1 0 1"), (19, 16, "1 -1 0"),
+              (20, 21, "1 0 1"), (21, 22, "1 -1 0"), (22, 23, "1 0 -1"), (23, 20, "1 1 0"),
+              (16, 20, "0 -1 1"), (17, 21, "0 -1 -1"), (18, 22, "0 1 -1"), (19, 23, "0 1 1"))) +
+          ");\n"
+          "faces\n(\n"
+          "    sweep (0 1 5 4) 1\n    sweep (1 2 6 5) 1\n    sweep (2 3 7 6) 1\n    sweep (3 0 4 7) 1\n"
+          "    sweep (9 13 12 8) 0\n    sweep (10 14 13 9) 0\n    sweep (11 15 14 10) 0\n    sweep (8 12 15 11) 0\n"
+          "    sweep (16 17 18 19) 0.5\n    sweep (16 17 21 20) 1\n    sweep (17 18 22 21) 1\n"
+          "    sweep (18 19 23 22) 0.5\n    sweep (19 16 20 23) 1\n    sweep (20 21 22 23) 1\n"
+          ");\n"
+          "defaultPatch { name walls; type wall; }\n")
+
+
 if __name__ == "__main__":
     main()

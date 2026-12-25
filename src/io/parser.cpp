@@ -1225,8 +1225,13 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             if (v.size() != 1 || !v[0].isNumber()) lx.error("#neg: a number expected");
             if (v[0].type == Token::Type::Label)
                 out.push_back(Token::makeLabel(-v[0].labelValue, t.line));
-            else
-                out.push_back(Token::makeScalar(-v[0].scalarValue, t.line));
+            else {
+                // (OpenFOAM writes the value as text at the stream precision
+                // and negates the text.)
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v[0].scalarValue);
+                out.push_back(Token::makeScalar(-std::strtod(buf, nullptr), t.line));
+            }
             continue;
         }
         if (t.isDirective() && t.text == "calc") {
@@ -1391,7 +1396,8 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
     }
     std::string value;
     try {
-        value = evaluateCalc(expr, opts_.evalPrecision);
+        // OpenFOAM 14 hands the value on as a token, not as text: all digits.
+        value = evaluateCalc(expr, foundationDialect() && foundationVersion() >= 14 ? 17 : opts_.evalPrecision);
     } catch (const std::exception& ex) {
         lx.error(ex.what());
     }

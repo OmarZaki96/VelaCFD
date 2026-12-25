@@ -1079,9 +1079,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
     try {
         // An OpenFOAM 14 case: its own syntax (values with units, ...) is
         // read from the first file on, the controlDict and what it includes.
-        if (io::foundationBannerVersion(o.caseDir) >= 14) {
+        if (const int v = io::foundationBannerVersion(o.caseDir); v >= 14) {
             io::setFoundationDialect(true);
             io::setTypeDictFallback(true);
+            io::setFoundationVersion(v);
         }
         if (app.empty()) {
             app = applicationOf(o.caseDir);
