@@ -995,7 +995,7 @@ int runRedistributePar(const std::vector<std::string>& argv) {
         char** argv0 = nullptr;
         if (parallel::init(argc0, argv0, true) && parallel::nRanks() > 1) {
             int rc = 0;
-            if (parallel::myRank() == 0) rc = redistributeParWork(argv);
+            if (parallel::myRank() == 0) rc = parallel::runAlone([&] { return redistributeParWork(argv); });
             parallel::barrier();
             return rc;
         }
