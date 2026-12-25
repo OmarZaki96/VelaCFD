@@ -445,7 +445,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     allowAcmiScale(setup.acmiScale);
     const io::ControlDict& control = case_.control();
     io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh, setup.interfaceTracking,
-                         setup.meshToMesh);
+                         setup.meshToMesh, algorithm == "potentialFlow");
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     functionsModule_ = io::foundationDialect() && control.dict.getOrDefault<std::string>("solver", "") == "functions";
     if (functionsModule_ && control.dict.found("subSolverTime") &&
