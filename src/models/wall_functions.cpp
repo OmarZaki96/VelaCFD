@@ -679,6 +679,16 @@ void EddyViscosity::meshMoved() {
         nuEff_.updateGhosts();
     }
     if (wall_.y.size() == 0) return;
+    nearWallStale_ = true;
+    if (!deferNearWall_) updateNearWallDistance();
+    // cyclicACMI: the overlap of the moved patches, so the weights of the
+    // nonOverlapPatch wall functions and the cells they constrain.
+    if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
+}
+
+void EddyViscosity::updateNearWallDistance() {
+    if (!nearWallStale_) return;
+    nearWallStale_ = false;
     const FvMesh& fm = U_.context().mesh();
     const PolyMesh& moved = movedPolyMesh() ? *movedPolyMesh() : polyMesh_;
     // The distances depend on the centres of the wall faces' cells only

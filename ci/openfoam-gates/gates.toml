@@ -1872,6 +1872,13 @@ script = "tests/finiteArea/finite_area_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "adjointMotorBike"
+title = "adjointOptimisationFoam motorBike sensitivity maps and shape optimisation against OpenFOAM"
+shard = "solvers-1"
+script = "tests/adjoint/adjoint_motorbike_validation.sh"
+estimate = 240
+
+[[gate]]
 name = "adjointUtilities"
 title = "Adjoint optimisation utilities (writeMorpherCPs, writeActiveDesignVariables, computeSensitivities) against OpenFOAM"
 shard = "solvers-2"
