@@ -684,6 +684,9 @@ public:
     void of13CorrectReactions();
     bool of13PhaseChangeMass(int i, Array<scalar>& m) const;
     void of13PhaseChangeMomentum(int i, fv::fvVectorMatrix& M) const;
+    // massTransfer::addSup(alpha, rho, field) for a phase's turbulence
+    // field (k, epsilon, omega): posPart(S) field_other + fvm::Sp(negPart(S), field).
+    void of13PhaseChangeTurbulence(int i, fv::fvScalarMatrix& M) const;
     void of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) const;
     void of13PhaseChangeH(const Of13PhaseChange& pc, scalar residualAlpha, Array<scalar>& H1, Array<scalar>& H2) const;
     // The saturation temperature of the model at n pressures (constant or

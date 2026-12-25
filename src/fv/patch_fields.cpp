@@ -232,6 +232,7 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
                                     std::string typeName)
     : MixedPatchField(ctx, patchi, kind, spec) {
     typeName_ = std::move(typeName);
+    coeffSnGrad_ = typeName_ == "multiphaseExternalTemperature";
 }
 
 template <class T>
@@ -1334,8 +1335,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                 spec.valueFraction = {scalar(1)};
             }
             if (spec.dict)
-                for (const char* k : {"Q", "q", "h", "Ta", "thicknessLayers", "kappaLayers", "relaxation",
-                                      "emissivity"})
+                for (const char* k : {"Q", "q", "h", "Ta", "thicknessLayers", "kappaLayers", "relaxation", "emissivity",
+                                      "refValue", "refGradient", "valueFraction"})
                     if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
             return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
         } else {

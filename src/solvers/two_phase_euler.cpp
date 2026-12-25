@@ -163,6 +163,8 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
         of13ReadTurbulenceStabilisation();
         if (of13Supported(why)) {
             of13_ = true;
+            // OpenFOAM 13's heThermo keeps Cp and kappa from correct().
+            for (Phase& ph : phases_) ph.thermo->setStoreCpKappa(true);
             of13ReadControls();
             of13ReadExternalWalls();
         } else {
@@ -1181,6 +1183,9 @@ void TwoPhaseEulerSolver::initFields() {
         ctx_->registry().add(*ph.phi);
         ph.alphaPhi = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi." + ph.name, scalar(0));
         ph.alphaRhoPhi = std::make_unique<fv::surfaceScalarField>(ctx, "alphaRhoPhi." + ph.name, scalar(0));
+        // (function objects read them: surfaceFieldValue weightField)
+        ctx_->registry().add(*ph.alphaPhi);
+        ctx_->registry().add(*ph.alphaRhoPhi);
 
         thermo::ThermoSettings s = thermo::readThermophysicalProperties(case_, ph.name);
         if (s.type != "heRhoThermo")
@@ -1308,6 +1313,10 @@ void TwoPhaseEulerSolver::initFields() {
             // OpenFOAM Foundation names the phase density rho.<phase>.
             if (io::foundationDialect()) ctx_->registry().add("rho." + ph.name, *ph.thermo->rhoField());
             ctx_->registry().add("T." + ph.name, ph.thermo->T());
+            // OpenFOAM 13's energy field h.<phase> / e.<phase> (function
+            // objects read it).
+            if (io::foundationDialect())
+                ctx_->registry().add(thermo::energyName(ph.thermo->properties()) + "." + ph.name, ph.thermo->he());
         }
         for (int i = 0; i < nPhases(); ++i) {
             fv::volScalarField& T = phases_[static_cast<std::size_t>(i)].thermo->T();
@@ -1580,7 +1589,10 @@ public:
     // OpenFOAM 13: also phaseTurbulenceStabilisation.
     void addSources(fv::fvScalarMatrix& eqn) override {
         s_.fvOptions_->addSup(eqn);
-        if (s_.of13_) s_.of13TurbulenceStabilisation(i_, eqn);
+        if (s_.of13_) {
+            s_.of13TurbulenceStabilisation(i_, eqn);
+            s_.of13PhaseChangeTurbulence(i_, eqn);
+        }
     }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
@@ -2848,7 +2860,9 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
 
     // fvm::ddt(alpha, rho, U) + fvm::div(alphaRhoPhi, U) - fvm::Sp(contErr, U)
     const fv::DivScheme ds = schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + un + ")");
-    auto M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*ph.alphaRhoPhi, U, ds, gs));
+    // linearUpwind's gradient is the one the scheme names.
+    const fv::GradScheme dg = ds.interp.gradName.empty() ? gs : schemes_.grad(ds.interp.gradName);
+    auto M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*ph.alphaRhoPhi, U, ds, dg));
     {
         scalar* D = M->ldu().diag().data();
         Vec3* S = M->source().data();
@@ -4811,6 +4825,7 @@ void TwoPhaseEulerSolver::createPhaseAlphat(int i) {
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
         } else if (io::foundationDialect() && pd.type == "alphatBoilingWallFunction") {
             // OpenFOAM 13: the wallBoiling fvModel's alphat of this phase.
+            if (const io::Entry* e = pd.dict.findEntry("libs")) e->markUsed();
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
         } else if (pd.type.find("alphat") != std::string::npos && !(ph.isothermalPhase && io::foundationDialect())) {
@@ -4863,15 +4878,17 @@ void TwoPhaseEulerSolver::correctPhaseTurbulence(bool final) {
         ph.turbulence->correctViscosity();
         if (!mixture_.on) {
             if (!ph.turbulence->frozen()) ph.turbulence->correct(final);
-            // EddyDiffusivity::correctNut updates alphat with nut.
-            correctEnergyTransport(i);
+            // v1912: EddyDiffusivity::correctNut updates alphat with nut.
+            // OpenFOAM 13 updates alphat only in predict(), before the
+            // energy equations, so the written alphat lags nut.
+            if (!of13_) correctEnergyTransport(i);
         }
     }
     if (mixture_.on) {
         correctMixtureKEpsilon(final);
         // Only the liquid's correctNut runs (the gas's nut is set from it),
         // so the gas's alphat waits for the next energy corrector.
-        correctEnergyTransport(1);
+        if (!of13_) correctEnergyTransport(1);
     }
     profileMark("turbulence");
 }

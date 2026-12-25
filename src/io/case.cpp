@@ -898,7 +898,16 @@ namespace {
 // laminar kappa/Cp. Other models are refused. Applies to the Foundation
 // layout only (momentumTransport or thermophysicalTransport present).
 void foundationThermophysicalTransport(TurbulenceProperties& t) {
-    const std::string file = (fs::path(t.file).parent_path() / "thermophysicalTransport").string();
+    // A phase's momentumTransport.<phase> pairs with thermophysicalTransport.<phase>.
+    std::string group;
+    {
+        const std::string name = fs::path(t.file).filename().string();
+        for (const char* base : {"momentumTransport", "turbulenceProperties"}) {
+            const std::string b(base);
+            if (name.rfind(b, 0) == 0 && name.size() > b.size() && name[b.size()] == '.') group = name.substr(b.size());
+        }
+    }
+    const std::string file = (fs::path(t.file).parent_path() / ("thermophysicalTransport" + group)).string();
     const bool turbulent = t.simulationType == "RAS" || t.simulationType == "LES";
     // A case that still has v1912's turbulenceProperties (and no
     // thermophysicalTransport) keeps v1912's Prt.
@@ -915,6 +924,11 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         const std::string type = turbulent ? t.simulationType : std::string("laminar");
         std::string model = turbulent ? "eddyDiffusivity" : "Fourier";
         const Dictionary* sub = d.findDict(type);
+        // OpenFOAM reads only the sub-dictionary of the momentum transport's
+        // simulationType; the others stay unread.
+        for (const char* other : {"laminar", "RAS", "LES"})
+            if (type != other)
+                if (const Entry* e = d.findEntry(other)) markAllUsed(*e);
         if (sub) {
             sub->readIfPresent("model", model);
             sub->readIfPresent("Prt", prt);

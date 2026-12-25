@@ -108,7 +108,7 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         // Other conditions use these keywords with their own meaning (e.g.
         // surfaceNormalFixedValue's scalar refValue) and read them themselves.
         if (s.type == "mixed" || s.type == "exprMixed" || s.type == "externalCoupled" ||
-            s.type == "externalCoupledTemperature") {
+            s.type == "externalCoupledTemperature" || s.type == "multiphaseExternalTemperature") {
             s.refValue = patchEntry<T>(pd.dict, "refValue", n);
             s.refGradient = patchEntry<T>(pd.dict, "refGradient", n);
             if (pd.dict.found("valueFraction")) s.valueFraction = patchEntry<scalar>(pd.dict, "valueFraction", n);

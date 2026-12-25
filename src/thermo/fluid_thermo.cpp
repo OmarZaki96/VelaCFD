@@ -1294,22 +1294,31 @@ void FluidThermo::calculate(bool updateCellT) {
         if (static_cast<label>(storedCpv_.size()) != nc) storedCpv_ = Array<scalar>(nc);
         scalar* o = storedCpv_.data();
         forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.Cpv(pc[c], Tc[c]); });
-        if (multiComponent()) {
-            // OpenFOAM 13 also keeps Cp_ and kappa_ (cells and boundary)
-            // from correct(): later changes of the mass fractions do not
-            // reach them.
-            Cp(storedCpCells_, storedCpBoundary_);
-            const label nb = ctx_.nBoundaryFaces();
-            storedKappaCells_ = storedCpCells_.clone();
-            storedKappaBoundary_ = storedCpBoundary_.clone();
-            scalar* kc = storedKappaCells_.data();
-            scalar* kb = storedKappaBoundary_.data();
-            const scalar* ac = alpha_->internal().data();
-            const scalar* ab = alpha_->boundary().data();
-            parallel_for(nc, VELA_LAMBDA(label c) { kc[c] = kc[c] * ac[c]; });
-            if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { kb[b] = kb[b] * ab[b]; });
-        }
+        if (multiComponent() || storeCpKappa_) storeCpKappa();
     }
+}
+
+void FluidThermo::setStoreCpKappa(bool on) {
+    storeCpKappa_ = on;
+    if (on) storeCpKappa();
+}
+
+void FluidThermo::storeCpKappa() {
+    // OpenFOAM 13 also keeps Cp_ and kappa_ (cells and boundary)
+    // from correct(): later changes of the mass fractions, of p and
+    // of the boundary T (a wall condition updated by the next
+    // energy matrix) do not reach them.
+    Cp(storedCpCells_, storedCpBoundary_);
+    const label nc = ctx_.nCells();
+    const label nb = ctx_.nBoundaryFaces();
+    storedKappaCells_ = storedCpCells_.clone();
+    storedKappaBoundary_ = storedCpBoundary_.clone();
+    scalar* kc = storedKappaCells_.data();
+    scalar* kb = storedKappaBoundary_.data();
+    const scalar* ac = alpha_->internal().data();
+    const scalar* ab = alpha_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { kc[c] = kc[c] * ac[c]; });
+    if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { kb[b] = kb[b] * ab[b]; });
 }
 
 void FluidThermo::correct() { calculate(true); }

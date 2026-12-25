@@ -948,6 +948,13 @@ script = "tests/multiphase/of13_euler_evaporation_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13EulerWallBoiling"
+title = "OpenFOAM 13 multiphaseEuler wallBoiling fvModel (Lavieville, LemmertChawla, TolubinskiKostanchuk, KocamustafaogullariIshii; alphatBoilingWallFunction), multiphaseExternalTemperature walls, phase thermophysicalTransport files and tabulated properties against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_wall_boiling_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13Waves"
 title = "OpenFOAM 13 wave conditions, wave damping fvModels and incompressibleVoF step forms against stored OpenFOAM 13 results"
 shard = "multiphase-a"

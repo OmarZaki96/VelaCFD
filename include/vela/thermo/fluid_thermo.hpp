@@ -885,8 +885,12 @@ public:
     // Foundation thermo stores Cp_ and Cv_ there); empty outside the
     // Foundation dialect, where Cpv follows the current mass fractions.
     const Array<scalar>& storedCpv() const { return storedCpv_; }
-    // Multi-component Foundation mixtures: Cp and kappa (= Cp alpha) of the
-    // last correct(), cells and boundary faces (empty otherwise).
+    // Multi-component Foundation mixtures (and any Foundation thermo with
+    // setStoreCpKappa(true)): Cp and kappa (= Cp alpha) of the last
+    // correct(), cells and boundary faces (empty otherwise).
+    // Turning it on stores them from the current state (storeCpKappa()).
+    void setStoreCpKappa(bool on);
+    void storeCpKappa();
     const Array<scalar>& storedCpCells() const { return storedCpCells_; }
     const Array<scalar>& storedCpBoundary() const { return storedCpBoundary_; }
     const Array<scalar>& storedKappaCells() const { return storedKappaCells_; }
@@ -946,6 +950,7 @@ private:
     io::FieldData Tdata_;
     std::unique_ptr<fv::volScalarField> T_, he_, psi_, mu_, alpha_, rho_;
     bool unscaledAlphat_ = false;
+    bool storeCpKappa_ = false;
     Array<scalar> storedCpv_;
     Array<scalar> storedCpCells_, storedCpBoundary_, storedKappaCells_, storedKappaBoundary_;
     // Multi-component mixtures: mass fractions, their file data, the

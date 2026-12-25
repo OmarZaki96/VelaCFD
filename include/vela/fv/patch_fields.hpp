@@ -232,7 +232,11 @@ public:
     // inletOutlet and outletInlet (and freestream) start from the file's
     // "value" entry, as OpenFOAM's: the flux that selects the inflow faces
     // is not known until the first update.
-    bool initialValueFromFile() const override { return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet; }
+    // OpenFOAM 13's multiphaseExternalTemperature (externalTemperature)
+    // also starts from the file's value, with the file's coefficients.
+    bool initialValueFromFile() const override {
+        return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet || coeffSnGrad_;
+    }
     void valueLoadedFromFile() const override { fromFile_ = initialValueFromFile(); }
     // v2412 inletOutlet and outletInlet without a "value" entry start from
     // the cell values (extrapolateInternal), v1912's from inletValue
@@ -263,6 +267,9 @@ public:
     // refGradient), as OpenFOAM's mixed snGrad (an outlet's stored value
     // at the first step is not its gradient).
     bool snGradFromValue() const override {
+        // (multiphaseExternalTemperature: OpenFOAM's mixed snGrad, from the
+        // coefficients the solver sets)
+        if (coeffSnGrad_) return false;
         if (fluxSeen_ && (fromFile_ || coeffsSinceEval_)) return false;
         // Read from a file and not updated yet: OpenFOAM's dictionary
         // constructors set valueFraction 0 and refGradient 0, so the snGrad
@@ -316,6 +323,7 @@ private:
     Kind kind_;
     // inletOutlet/outletInlet holding the file's value (not yet evaluated).
     mutable bool fromFile_ = false;
+    bool coeffSnGrad_ = false;
     // updateCoeffs changed the valueFraction after the last evaluation: the
     // stored value is stale, and OpenFOAM's mixed snGrad (always from the
     // coefficients) differs from (value - cell)*deltaCoeffs, e.g. at a face
