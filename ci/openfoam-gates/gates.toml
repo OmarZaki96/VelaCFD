@@ -2924,6 +2924,13 @@ script = "tests/lagrangian/foundation_stack_plume_cloud_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "foundation14StackPlumeCloud"
+title = "OpenFOAM 14 dynamicParcelCloud (patchInjection, gravity, SchillerNaumann drag, turbulent dispersion, stick walls) on a stackPlume flow, with the cloud's momentum source in every PIMPLE iteration, against stored OpenFOAM 14 results"
+shard = "solvers-2"
+script = "tests/lagrangian/foundation14_stack_plume_cloud_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "foundationStackPlumeFlow"
 title = "OpenFOAM 13 stackPlume flow (atmospheric inlet, freestream outlet, buoyantKEpsilon, stack inlet) against stored OpenFOAM 13 results"
 shard = "heat-b"
