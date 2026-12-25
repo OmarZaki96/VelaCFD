@@ -86,8 +86,25 @@ public:
     // Per face of a patch: the phase's fraction, effective conductivity
     // Cp (alpha + alphat) and face-cell temperature (two-phase coupled walls).
     void wallPhaseData(int phase, label patch, Array<scalar>& alpha, Array<scalar>& kappaEff, Array<scalar>& Tc) const;
+    // The same in OpenFOAM 13's forms (multiphaseCoupledTemperature): alpha,
+    // kappaEff = kappa + Cp alphat (the thermo's stored kappa and Cp; a
+    // laminar phase: kappa) and the face-cell T.
+    void wallPhaseData13(int phase, label patch, Array<scalar>& alpha, Array<scalar>& kappaEff,
+                         Array<scalar>& Tc) const;
     int phaseIndex(const std::string& name) const;
     thermo::FluidThermo& phaseThermo(int i) { return *phases_[static_cast<std::size_t>(i)].thermo; }
+    // OpenFOAM 13 multiphaseEuler (of13()): the stages of one outer
+    // corrector, as foamMultiRun calls them across regions: fvModels
+    // correct, prePredictor, momentumPredictor, thermophysicalPredictor
+    // (the region's nEnergyCorrectors), pressureCorrector and the transport
+    // correctors.
+    bool of13() const { return of13_; }
+    void of13StageModels();
+    void of13StagePre(bool finalIter);
+    void of13StageMomentum(bool finalIter);
+    void of13StageEnergy(bool finalIter);
+    void of13StagePressure(bool finalIter);
+    void of13StageTransport(bool finalIter);
     // Writes the fields of the current time (multi-region runs).
     void writeRegionFields() { writeFields(); }
 
@@ -570,6 +587,9 @@ public:
     void of13TurbulentDispersion(const MPair& pr, fv::volScalarField& D);
     void of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const;
     void stepOf13(bool finalIter, const io::Dictionary* pimple);
+    const io::Dictionary* of13Pimple() const;
+    // The region's Courant numbers (OpenFOAM 13 correctCoNum; printed).
+    void of13RegionCourant(scalar& mean, scalar& co) const { courant(mean, co); }
     void of13SolveAlphas();
     // sum_i interpolate(max(alpha_i, 0)) interpolate(rA_i) pPrimef_i.
     void of13AlphaDByAf(fv::surfaceScalarField& out) const;

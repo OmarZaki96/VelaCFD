@@ -2500,9 +2500,10 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                         });
                 }
             }
-            // OpenFOAM 13: the Final solver on the last corrector of the
-            // last outer iteration only.
-            const bool finalInner = finalIter && finalCorr && finalNonOrth;
+            // OpenFOAM 13 pisoControl: the Final solver on the last
+            // non-orthogonal corrector of the last PISO corrector, in every
+            // outer iteration (isFinal: finalIter || finalPisoIter).
+            const bool finalInner = finalCorr && finalNonOrth;
             profileMark("pressure assembly");
             if (of13PRefCell_ >= 0) M.setReference(of13PRefCell_, of13PRefValue_);
             logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
@@ -2973,23 +2974,44 @@ void TwoPhaseEulerSolver::of13NormaliseY(int i) {
 
 // ============================================================== step
 
-void TwoPhaseEulerSolver::stepOf13(bool finalIter, const io::Dictionary* pimple) {
+void TwoPhaseEulerSolver::stepOf13(bool finalIter, const io::Dictionary*) {
     // prePredictor (phaseSystem::solve, fluid.correct(): the diameters, the
     // continuity errors), momentumPredictor, thermophysicalPredictor
     // (nEnergyCorrectors), pressureCorrector, correctKinematics.
-    const int np = nPhases();
+    of13StageModels();
+    of13StagePre(finalIter);
+    of13StageMomentum(finalIter);
+    of13StageEnergy(finalIter);
+    of13StagePressure(finalIter);
+    of13StageTransport(finalIter);
+}
+
+const io::Dictionary* TwoPhaseEulerSolver::of13Pimple() const { return case_.fvSolution().findDict(algorithm_); }
+
+void TwoPhaseEulerSolver::of13StageModels() {
+    // fvModels.correct(): the phase change rates.
+    of13CorrectPhaseChange();
+}
+
+void TwoPhaseEulerSolver::of13StagePre(bool finalIter) {
+    const io::Dictionary* pimple = of13Pimple();
     if (pimple && pimple->getOrDefault<bool>("momentumPredictor", false))
         io::refuse("multiphaseEulerMomentumPredictor",
                    "system/fvSolution: PIMPLE: momentumPredictor yes is not implemented in OpenFOAM 13's "
                    "multiphaseEuler forms");
-    // fvModels.correct(): the phase change rates.
-    of13CorrectPhaseChange();
     of13SolveAlphas();
     correctDiameters();
-    for (int i = 0; i < np; ++i)
+    // IATE: the interfacial area concentration after the diameters.
+    for (int i = 0; i < nPhases(); ++i)
         if (phases_[static_cast<std::size_t>(i)].iate) correctIATEOf13(i, finalIter);
-    for (int i = 0; i < np; ++i) continuityErrors(i);
-    of13Momentum(finalIter);
+    for (int i = 0; i < nPhases(); ++i) continuityErrors(i);
+}
+
+void TwoPhaseEulerSolver::of13StageMomentum(bool finalIter) { of13Momentum(finalIter); }
+
+void TwoPhaseEulerSolver::of13StageEnergy(bool finalIter) {
+    const io::Dictionary* pimple = of13Pimple();
+    const int np = nPhases();
     const label nE = std::max<label>(1, pimple ? pimple->getOrDefault<label>("nEnergyCorrectors", 1) : 1);
     for (label e = 0; e < nE; ++e) {
         // predictThermophysicalTransport: eddyDiffusivity alphat = rho nut/Prt.
@@ -2998,12 +3020,19 @@ void TwoPhaseEulerSolver::stepOf13(bool finalIter, const io::Dictionary* pimple)
         of13Composition(finalIter);
         of13Energy(finalIter);
     }
-    of13Pressure(finalIter, pimple);
-    for (int i = 0; i < np; ++i) updateKineticEnergy(i);
+}
+
+void TwoPhaseEulerSolver::of13StagePressure(bool finalIter) {
+    of13Pressure(finalIter, of13Pimple());
+    for (int i = 0; i < nPhases(); ++i) updateKineticEnergy(i);
     updateDpdt();
+}
+
+void TwoPhaseEulerSolver::of13StageTransport(bool finalIter) {
     // momentumTransportCorrector and thermophysicalTransportCorrector when
     // pimple.correctTransport(): on the final outer corrector unless
     // transportCorrectionFinal (turbOnFinalIterOnly) is off.
+    const io::Dictionary* pimple = of13Pimple();
     const bool corrFinal = pimple ? (pimple->found("transportCorrectionFinal")
                                          ? pimple->getOrDefault<bool>("transportCorrectionFinal", true)
                                          : pimple->getOrDefault<bool>("turbOnFinalIterOnly", true))

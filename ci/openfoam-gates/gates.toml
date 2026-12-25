@@ -58,6 +58,13 @@ script = "tests/cht/foundation_multi_run_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "foundationEulerRegion"
+title = "OpenFOAM 13 multiphaseEuler region beside a solid (foamMultiRun, multiphaseCoupledTemperature)"
+shard = "heat-b"
+script = "tests/cht/foundation_euler_region_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationVoFRegion"
 title = "OpenFOAM 13 compressibleVoF region beside a solid (foamMultiRun)"
 shard = "heat-b"

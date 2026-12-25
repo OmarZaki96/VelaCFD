@@ -459,9 +459,12 @@ inline const char* twoPhaseCoupledTemperatureType() {
 // pyrolysis region; the fire solver turns it on and sets the coefficients).
 void setFilmPyrolysisCouplingActive(bool active);
 inline const char* filmPyrolysisTemperatureType() { return "filmPyrolysisRadiativeCoupledMixed"; }
+// OpenFOAM 13's multiphaseCoupledTemperature: each phase temperature of a
+// multiphaseEuler region against a coupledTemperature wall of a solid.
+inline const char* multiphaseCoupledTemperatureType() { return "multiphaseCoupledTemperature"; }
 inline bool isCoupledTemperatureType(const std::string& t) {
     return t == coupledTemperatureType() || t == radCoupledTemperatureType() || t == humidityCoupledTemperatureType() ||
-           t == twoPhaseCoupledTemperatureType();
+           t == twoPhaseCoupledTemperatureType() || t == multiphaseCoupledTemperatureType();
 }
 
 }  // namespace vela::fv
