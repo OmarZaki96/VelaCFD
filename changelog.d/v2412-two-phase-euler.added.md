@@ -1,1 +1,0 @@
-- twoPhaseEulerFoam cases with a v2412 controlDict banner give the second phase's internal-energy equation its own pressure work, `p ddt(alpha2)`, as v2412 does (v1912 used `p ddt(alpha1)` in both phases). bubbleColumnIATE and injection now agree with v2412 to round-off where both phases are present.

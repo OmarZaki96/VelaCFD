@@ -1,2 +1,0 @@
-- OpenFOAM 13 multicomponentFluid: the conditions of the species that are not solved (the inert specie) are evaluated every step, as OpenFOAM 13 does.
-- OpenFOAM 13 `createBaffles`: mapped baffles with a `neighbourPatch` are written in OpenFOAM 13's form (`neighbourRegion`, `neighbourPatch`, `transformType`, group `mapped`).

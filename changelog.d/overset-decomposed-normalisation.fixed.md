@@ -1,0 +1,1 @@
+- Overset solvers in decomposed runs: hole rows with a zero diagonal take OpenFOAM v2412's normalisation walk across processor faces (was refused). Decomposed hotCylinder matches OpenFOAM serial to 1e-10 on 2 and 4 processors.

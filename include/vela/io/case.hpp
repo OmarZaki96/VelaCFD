@@ -157,6 +157,9 @@ struct FoundationOptions {
     // fvConstraints `bound` (Foam::bound(field, min)): field, min. Only
     // OpenFOAM Foundation compressibleVoF (p) applies them.
     std::vector<std::pair<std::string, double>> bounds;
+    // fvModels `phaseTurbulenceStabilisation` (OpenFOAM 13 multiphaseEuler):
+    // phase, alphaInversion. Only that solver applies them.
+    std::vector<std::pair<std::string, double>> phaseTurbulenceStabilisation;
     // fvModels `compressible::VoFCavitation`: entry name, file. Only
     // OpenFOAM Foundation compressibleVoF applies them.
     std::vector<std::pair<std::string, std::string>> vofCavitation;

@@ -1,1 +1,0 @@
-- `vela setFields` on OpenFOAM 13 cases with `defaultValues`/`zones` now writes OpenFOAM 13's log (`Zone:` lines, `::Internal`/`::Boundary` messages, its warnings and optional-entry lines), selects zones with every createZones generator, and skips empty patches; short vector lists in OpenFOAM 13 files are written on one line (gate `setFields13`).

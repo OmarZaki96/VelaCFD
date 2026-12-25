@@ -102,6 +102,18 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
              const scalar* Sp = nullptr, const scalar* Su = nullptr, const scalar* rho = nullptr,
              Array<scalar>* lambdaOut = nullptr);
 
+// OpenFOAM 13 CMULES::limitCorr(controls, rho = 1, psi, phiBD, phiCorr, Sp,
+// psiMax, psiMin) (Controls::foundation): limits phiCorr in place, psi
+// holding the predicted solution; phiBD is the flux of the outflow test on
+// boundary faces. psiMaxCells: a per-cell maximum (null: psiMax).
+void limitCorrector(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phiBD, surfaceScalarField& phiCorr,
+                    scalar psiMax, scalar psiMin, const Controls& c, const scalar* Sp = nullptr,
+                    const scalar* psiMaxCells = nullptr);
+// OpenFOAM 13 MULES::correct(rho = 1, psi, phiCorr, Sp), unlimited:
+// psi = ((rDeltaT - Sp) psi - surfaceIntegrate(phiCorr))/(rDeltaT - Sp),
+// then the boundary conditions.
+void correctUnlimited(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phiCorr,
+                      const scalar* Sp = nullptr);
 // Explicit form, OpenFOAM's MULES::explicitSolve(rho = 1, psi, phi, phiPsi,
 // psiMax, psiMin) with psi.oldTime() = psi0: replaces phiPsi by the limited
 // flux phiBD + lambda (phiPsi - phiBD) and sets
@@ -124,6 +136,14 @@ void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, c
                surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
                const scalar* psiMaxCells = nullptr, const scalar* rDeltaTc = nullptr, const scalar* Sp = nullptr,
                const scalar* Su = nullptr);
+
+// OpenFOAM 13 MULES::limit(rDeltaT, rho = 1, psi, phiBD, psiPhi, Sp, Su,
+// psiMax, psiMin, returnCorr = true) with psi.oldTime() = psi0: phiBD given
+// on every face (boundary faces included, so the boundary correction
+// psiPhi - phiBD is limited too); psiPhi becomes lambda (psiPhi - phiBD).
+void limitCorrBD(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiBD,
+                 surfaceScalarField& psiPhi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* Sp,
+                 const scalar* Su);
 
 // OpenFOAM's MULES::limiter (rho = 1, Sp = Su = 0) with a given bounded
 // flux phiBD (all faces, boundary ones included) and correction phiCorr,

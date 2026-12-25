@@ -1186,7 +1186,7 @@ void gradCellValuePatchKernel(const FvView v, label start, label n, const GradTy
 
 template <class T>
 VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, const LaplacianScheme& s,
-                              const GradScheme& gs) {
+                              const GradScheme& gs, const Array<T>* extraFlux = nullptr) {
     vf.updateGhosts();
     const FvContext& ctx = vf.context();
     const FvView v = ctx.view();
@@ -1197,7 +1197,12 @@ VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, c
     overrideSnGrad(vf, sn.data());
     T* ps = sn.data();
     const scalar* pg = gms.data();
-    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { ps[f] = pg[f] * ps[f]; });
+    if (extraFlux) {
+        const T* pe = extraFlux->data();
+        parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { ps[f] = pg[f] * ps[f] + pe[f]; });
+    } else {
+        parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { ps[f] = pg[f] * ps[f]; });
+    }
     auto out = derivedField<T>(ctx, "laplacian(" + vf.name() + ")");
     surfaceSumKernel(v, sn.data(), 1, true, false, out.internal().data());
     out.correctBoundaryConditions();
@@ -1974,6 +1979,20 @@ VolField<T> laplacian(const volScalarField& gamma, const VolField<T>& vf, const 
     return laplacianExplicit(gammaMagSfVol(gamma), vf, s, gs);
 }
 
+volScalarField laplacian(const Array<SymmTensor>& gammaFaces, const volScalarField& vf, const LaplacianScheme& s,
+                         const GradScheme& gs) {
+    vf.updateGhosts();
+    const FvContext& ctx = vf.context();
+    const FvView v = ctx.view();
+    Array<scalar> gms(ctx.nFaces());
+    Array<Vec3> corrV(ctx.nFaces());
+    anisotropicGammaKernel(v, gammaFaces.data(), gms.data(), corrV.data());
+    const auto g = fvc::grad(vf, gs);
+    Array<scalar> flux(ctx.nFaces());
+    tangentialFluxKernel<scalar>(v, corrV.data(), g.internal().data(), g.boundary().data(), flux.data());
+    return laplacianExplicit(gms, vf, s, gs, &flux);
+}
+
 Array<scalar> coBlendedFactor(const surfaceScalarField& phi, const LocalBlendedScheme& d) {
     return fv::coBlendedFactor(phi, phi.context(), d);
 }
@@ -2084,6 +2103,20 @@ FvMatrix<T> laplacian(const VolField<SymmTensor>& gamma, VolField<T>& psi, const
     const auto g = fvc::grad(psi, gs);
     Array<T> flux(ctx.nFaces());
     tangentialFluxKernel<T>(v, corrV.data(), g.internal().data(), g.boundary().data(), flux.data());
+    return laplacianImplicit(gms, psi, s, gs, &flux);
+}
+
+fvScalarMatrix laplacian(const Array<SymmTensor>& gammaFaces, volScalarField& psi, const LaplacianScheme& s,
+                         const GradScheme& gs) {
+    psi.updateGhosts();
+    const FvContext& ctx = psi.context();
+    const FvView v = ctx.view();
+    Array<scalar> gms(ctx.nFaces());
+    Array<Vec3> corrV(ctx.nFaces());
+    anisotropicGammaKernel(v, gammaFaces.data(), gms.data(), corrV.data());
+    const auto g = fvc::grad(psi, gs);
+    Array<scalar> flux(ctx.nFaces());
+    tangentialFluxKernel<scalar>(v, corrV.data(), g.internal().data(), g.boundary().data(), flux.data());
     return laplacianImplicit(gms, psi, s, gs, &flux);
 }
 

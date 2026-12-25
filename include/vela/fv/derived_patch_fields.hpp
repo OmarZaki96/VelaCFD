@@ -1567,6 +1567,21 @@ private:
     std::string zone_;
 };
 
+// MRFslip (OpenFOAM 13): fixed value from the face cells' velocity made
+// relative to the MRF zone (MRFZoneName, or the only zone), its normal
+// component removed ((u + (I - 2 n n) & u)/2) and made absolute again;
+// zero, or the file's value, before the first update.
+class MrfSlipPatchField : public MixedPatchField<Vec3> {
+public:
+    MrfSlipPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return fromFile_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string zone_;
+    bool fromFile_ = false;
+};
+
 // freestreamPressure: mixed condition blending from zero gradient where the
 // flow enters to fixed value (freestreamValue) where it leaves, by the
 // direction of the face velocity of U (which must be freestreamVelocity on

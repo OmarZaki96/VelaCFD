@@ -1,1 +1,0 @@
-- Finite-area convection of a vector (`fam::div(phi, Us)`, liquidFilmFoam and faSavageHutterFoam) now takes the normal part of the explicit divergence off the source, as OpenFOAM v1912 and v2412 do. Before, velocities on curved area meshes drifted from OpenFOAM's near steep flow fronts.

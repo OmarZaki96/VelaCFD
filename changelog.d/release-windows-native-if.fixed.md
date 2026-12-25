@@ -1,1 +1,0 @@
-- The Windows release check now also runs in a `windows_only` run, which it skipped before because the other release jobs are skipped there.

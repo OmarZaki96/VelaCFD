@@ -658,6 +658,12 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiKernelCorr") {
                     // OpenFOAM 14 XiFluid's ignition-kernel correction.
                     r.bXiKernelCorr.emplace_back(n, p.string());
+                } else if (type == "phaseTurbulenceStabilisation") {
+                    // OpenFOAM 13 multiphaseEuler: only its solver applies them.
+                    for (const char* k : {"type", "libs"})
+                        if (o.found(k)) o.lookupStream(k);
+                    r.phaseTurbulenceStabilisation.emplace_back(o.get<std::string>("phase"),
+                                                                o.get<double>("alphaInversion"));
                 } else if (type == "parcelCloud") {
                     for (const char* k : {"type", "libs", "executeControl", "writeControl"})
                         if (o.found(k)) o.lookupStream(k);
@@ -835,7 +841,9 @@ namespace {
 // - the alpha solver entries nCorrectors and nSubCycles are v1912's
 //   nAlphaCorr and nAlphaSubCycles (1 when absent, InterSolver), MULES { nIter extremaCoeff } its
 //   nLimiterIter and extremaCoeff.
-void translateFoundationVoF(Dictionary& schemes, Dictionary& solution) {
+// keepMules (multiphaseEuler): the MULES sub-dictionary stays as well, for
+// OpenFOAM 13's own steps (fv::mules::readFoundationControls).
+void translateFoundationVoF(Dictionary& schemes, Dictionary& solution, bool keepMules) {
     Dictionary* solvers = solution.findDict("solvers");
     if (!solvers) return;
     std::vector<Dictionary*> alpha;
@@ -880,11 +888,12 @@ void translateFoundationVoF(Dictionary& schemes, Dictionary& solution) {
         if (!cAlpha.empty() && !d->found("cAlpha")) d->setText("cAlpha", cAlpha);
         if (const Dictionary* m = d->findDict("MULES")) {
             const Dictionary mules = *m;
-            d->remove("MULES");
+            if (!keepMules) d->remove("MULES");
             for (const Entry* e : mules.entries()) {
                 if (!e->isStream()) continue;
                 const std::string k = e->keyword() == "nIter" ? "nLimiterIter" : e->keyword();
                 if (k == "tolerance" || k == "globalBounds") {
+                    if (keepMules) continue;
                     notices().approximated(solution.sourceName(), "solvers/" + k,
                                            "MULES " + k +
                                                " (OpenFOAM Foundation) is not used: the limiter runs "
@@ -1182,7 +1191,7 @@ void Case::reloadSystem() {
         // (VELA_V1912_FORMS keeps v1912's compression for incompressibleVoF.)
         if (module != "compressibleVoF" && module != "incompressibleDriftFlux" &&
             (module != "incompressibleVoF" || !foundationCompressibleForms()))
-            translateFoundationVoF(fvSchemes_, fvSolution_);
+            translateFoundationVoF(fvSchemes_, fvSolution_, module == "multiphaseEuler");
         // Foundation solids solve the internal energy e, the v1912 solids
         // (as VelaCFD's) the enthalpy h: the same equation with a constant
         // density, so the e settings serve for h.

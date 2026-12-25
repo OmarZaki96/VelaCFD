@@ -193,6 +193,28 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
 - **AMIWeights `writeFields true`**: the weight sums of each face of both
   sides as `<patch>_src.vtp` / `<patch>_tgt.vtp` in
   `postProcessing/<name>/<time>/` (serial runs), as v2412.
+- **propellerInfo** function object (v2412 only): the forces of the
+  propeller patches as J, KT, 10 KQ and eta0 in `propellerPerformance.dat`
+  each execution, and at write times the velocity on a sample disk
+  (`sampleDisk` rings r1..r2 about `axis`, angles from `alphaAxis`) in
+  `wake.dat`, `axialWake.dat` and a vtk disk
+  (`surfaces/<time>/disk.vtp`). As v2412: the disk's cells are found once,
+  at the first execution, and kept while the mesh moves; the
+  `interpolationScheme` read is the object's own (`cell` by default), not
+  the one inside `sampleDisk`; velocities on the disk are written as
+  cylindrical (r, angle, axial) triples. For a disk from the centre (r1 0)
+  v2412's wake files take each ring's values from the next ring and read
+  past the last point; Vela writes the rows that exist. `rotationMode MRF`
+  is refused (gate `propellerInfo2412`).
+- **cyclicAMI `useImplicit true`** (scalar fields, v2412 only): the
+  equation is solved as one matrix in which each AMI overlap (source face
+  i, target face j) is a face between their cells with coefficient
+  w_ij times the source face's coefficient, faces in upper-triangular
+  order, as v2412's lduPrimitiveMeshAssembly builds it; the flux on the
+  target side is the sum over those faces. Converged answers equal the
+  explicit coupling; the solver's path differs. Refused by name:
+  decomposed runs, GAMG (solver or preconditioner), non-symmetric
+  equations and vector fields (gate `implicitAMI2412`).
 - **SpalartAllmarasDES / DDES / IDDES**: v2412 builds them on its
   Spalart-Allmaras base, where the ft2 trip term is the switch `ft2`
   (default off; v1912 always has it), and `turbulenceFields` can write the
@@ -217,6 +239,47 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   refused).
 - **interfaceTrackingFvMesh**: the v2412 finite-area layout
   (`constant/finite-area/faMesh`, area fields in `<time>/finite-area`).
+- **Mesh motion**: `surfaceDisplacement` clips each point's move to the
+  length of `deltaT*velocity` (v1912: each component to that component),
+  and `displacementSBRStress` updates the cellMotion boundary values before
+  it takes the gradient of the cell displacement (v1912 uses the previous
+  solve's values). Gate `moveDynamicMesh2412` (SnakeRiverCanyon).
+- **dynamicMotionSolverFvMeshAMI** (pimpleFoam, a solidBody motion, one
+  cyclicAMI pair; the mixerVesselAMI2D-topologyChange tutorial): at every
+  update, the first included, the AMI of the original faces at the new
+  points splits the pair's faces 1-to-1: each face with more than one
+  overlap gets a copy per further overlap (same points and cell), the
+  copies after the original faces. As in v2412, a source face's area is
+  its original's at the old points times the AMI weight, the target's the
+  opposite; the face centres stay those of the points (v2412 reads
+  `moveFaceCentres` only from a mesh that it wrote with `createAMIFaces`);
+  the cells keep the volumes and centres the copies give them (v2412
+  builds the cell geometry before it sets the split areas, so the cells
+  next to the AMI come out larger); V0 is the previous mesh's volumes;
+  the mesh fluxes of the source side scale by the split area over the
+  face's geometric area and the target's are the opposite of their
+  partner's; U is interpolated to Uf before CorrectPhi. The mesh is
+  written at write times with `createAMIFaces`, `srcSize`, `tgtSize` and
+  `moveFaceCentres 0`. The tutorial's first steps match v2412 to 1e-11.
+  Decomposed runs follow v2412's distributed AMI: the AMI of the pair
+  gathered over the processors splits each processor's own faces (its
+  originals, then its copies), and a face's partner may sit on another
+  processor (one-donor halo; the target side's mesh fluxes come from the
+  gathered source side). The tutorial on 2 and 4 processors matches
+  v2412's decomposed runs to 2e-11 over 10 steps. The gathered pair is
+  walked in the undecomposed face order (from faceProcAddressing), so each
+  processor's split is the serial run's split restricted to it (v2412's
+  distributed AMI orders some faces' overlaps differently, which only
+  permutes the copies of those faces). `vela reconstructPar` puts the
+  split processor meshes together as the serial run splits them and
+  reconstructs the fields onto that mesh (v2412's reconstructPar stops on
+  the missing pointProcAddressing, and its reconstructParMesh aborts on
+  such a case); the reconstructed 2- and 4-processor runs match the serial
+  v2412 run, mesh and AMI face values included.
+  A restart from such a mesh, other motion solvers,
+  cyclicACMI or periodic AMI, `lowWeightCorrection` and faces that
+  overlap nothing are refused. Gate `amiTopology2412` (a 2-D annulus, 5
+  steps, 1e-13; the same case without the split fails it).
 
 Gate `ami2412` (stored v2412 results of an annular-sector case with a
 curved non-conformal AMI and corner wall cells) checks the first two; the
@@ -1770,7 +1833,30 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   notice on a static mesh (v2412 stops there). The movingCone tutorial
   matches v2412 to 8e-13 over its 600 steps (gate
   `v2412SolidMovingCone`), and with its mesh held still to 1e-13 with
-  PIMPLE, SIMPLE and a `betavSolid`.
+  PIMPLE, SIMPLE and a `betavSolid`. A steady run ends, as OpenFOAM's
+  `simpleControl`, after the first iteration in which the first initial
+  residual of every field named in `SIMPLE` `residualControl` is below its
+  tolerance (that iteration is written).
+- **Multi-material solids (OpenFOAM v2606 `pureZoneMixture`)** in solidFoam:
+  `thermoType { type heSolidThermo; mixture pureZoneMixture; ... }` with one
+  sub-dictionary of `mixture` per cellZone (and `none` for cells in no
+  zone; a later zone wins where zones overlap), isotropic or `constAnIso`
+  transport. The energy equation is v2606's: `fvm::laplacian(alpha, h) -
+  fvc::laplacian(alpha, h) + fvc::laplacian(kappa, T)`, anisotropic solids
+  with face tensors whose normal part is the harmonic mean of the two cells'
+  `n & aniAlpha & n` (times Cp for kappa). Its boundary flux follows the
+  walls' just-updated coefficients, as OpenFOAM's. Walls with
+  `externalWallHeatFluxTemperature` take `kappaMethod
+  directionalSolidThermo` (`alphaAni aniAlpha`, the conductivity along the
+  wall normal) and `h`/`q` as constant PatchFunction1s. Serial runs on a
+  static mesh without `betavSolid`; refused otherwise. The v2606
+  multiSolidWithAnisoConduction tutorial matches v2606 to 5e-15 with tight
+  linear solves (its GAMG solves stop at slightly different points, so
+  SIMPLE converges one iteration later), and gate `v2606MultiSolidAniso`
+  (four materials with different Cp on skewed blocks) to 5e-15 and the
+  same converged iteration. A case needs a v2412-or-later banner in
+  `system/controlDict` (the tutorials have one) so `hConst` takes v2412's
+  `Tref` default of Tstd.
 
 - **acousticFoam** (the acoustic pressure wave equation
   `d2dt2(pa) - c0^2 laplacian(pa) = 0`, `c0` from
@@ -2032,6 +2118,28 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   sub-dictionary of `faSolution` is read (v2412 recalculates a cached area
   gradient whenever its field changed, so it changes nothing). The
   liquidFilmFoam cylinder tutorial matches v2412.
+- **Immersed moving bodies on a film (OpenFOAM v2606
+  `kinematicThinFilmIBM`)**: `liquidFilmModel kinematicThinFilmIBM` reads
+  the bodies from `constant/regionFaIBMProperties`, one sub-dictionary per
+  body with a closed `surface` (Wavefront OBJ, `<constant>/...`), a
+  `solidBodyMotionFunction` and optional `solveType` (`direct`, the
+  default, or `invDistance`) and `stencilRadiusFactor` (1.5). Each step
+  the bodies move, film faces whose centres lie inside a body take its
+  velocity, the faces next to them a blend of the body velocity at the
+  nearest surface point and the film velocity interpolated from the film
+  faces within the stencil radius of a point outside it, and the momentum
+  equation gets v2606's forcing `(UEqn(Ustar) - rhs) & Ustar` on those
+  faces. Writes `Ustar` under `<time>/finite-area/` and `faceType` (the
+  last body's 0 film, 1 forcing, 2 inside) in the time directory, as
+  v2606. v2606's `sine` and `cosine` Function1s are integrable (it takes
+  the other wave form at the two ends, without the 1/(2 pi frequency)
+  factor), which `rotatingMotion` uses; earlier releases refuse them there.
+  The windshield tutorial matches v2606 to the 6 written digits over its
+  first 500 steps, and gate `filmIbmV2606` (two bodies, sine and constant
+  rotation, both stencil weightings, rain absorbed by the film) to 5e-11.
+  `makeFaMesh` matches `polyMeshPatches` against patch groups too, as
+  OpenFOAM does (the tutorial lists the group `wall`). Refused: decomposed
+  runs, surfaces with line elements and paths not under the case.
 
 ## Where newer releases compute something else
 
