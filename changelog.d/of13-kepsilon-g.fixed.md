@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases can cache `kEpsilon:G` (controlDict `cacheTemporaryObjects`) and write it with `writeObjects`, as `tmp<kEpsilon:G>` after the wall functions, as OpenFOAM 13 does (pitzDailySteady and pitzDailySteadyMappedToPart).

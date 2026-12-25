@@ -498,6 +498,9 @@ protected:
     // OpenFOAM 13's mixtureKEpsilon::correctNut does not bound epsilon.
     bool correctNutBounds13_ = true;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
+    // OpenFOAM 13 <model>:G after the wall functions, kept for function
+    // objects (controlDict cacheTemporaryObjects, writeObjects).
+    std::unique_ptr<fv::volScalarField> cachedG_;
     bool rng_ = false;
     // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
     // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), Gcoef = Cg Cmu k (g & grad(rho))
