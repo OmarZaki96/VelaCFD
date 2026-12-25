@@ -18,9 +18,12 @@
 #     interpolate(rho)*flux(HbyA); 3 iterations;
 #   - adjoint: adjointShapeOptimisationFoam (OpenFOAM 13's name), RAS
 #     kEpsilon, adjoint outlet conditions; 3 iterations.
+#   - porous14: the porous case with OpenFOAM 14's banner, against OpenFOAM
+#     14 (the legacy application's own energy equation, fvc::div(phi, Ekp)).
 # Must-fail control: lap with DT x 1.001.
 #
-# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored OpenFOAM 13
+# references; MAKE_REFERENCE=14 with OpenFOAM 14 sourced rewrites porous14's.
 #
 # Usage: tests/io/foundation_legacy_apps_validation.sh <build-dir> [work-dir]
 
@@ -37,18 +40,18 @@ FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_LEGACY_TOL:-1e-9}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-# setUp <dir> <case> [DT]: writes the case (every file with OpenFOAM 13's
-# banner, which is what marks the case as an OpenFOAM 13 one).
+# setUp <dir> <case> [DT] [version]: writes the case (every file with
+# OpenFOAM 13's banner, or 14's, which is what marks the case's release).
 setUp() {
     rm -rf "$1"
-    python3 - "$1" "$2" "${3:-0.5}" <<'PY'
+    python3 - "$1" "$2" "${3:-0.5}" "${4:-13}" <<'PY'
 import os, sys
-d, case, dt = sys.argv[1], sys.argv[2], sys.argv[3]
+d, case, dt, ver = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 BANNER = ("/*--------------------------------*- C++ -*----------------------------------*\\\n"
           "  =========                 |\n"
           "  \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox\n"
           "   \\\\    /   O peration     | Website:  https://openfoam.org\n"
-          "    \\\\  /    A nd           | Version:  13\n"
+          "    \\\\  /    A nd           | Version:  %s\n" % ver +
           "     \\\\/     M anipulation  |\n"
           "\\*---------------------------------------------------------------------------*/\n")
 def w(rel, cls, body):
@@ -224,15 +227,24 @@ relaxationFactors
 PY
 }
 
-declare -A APP=([lap]=laplacianFoam [porous]=rhoPorousSimpleFoam [adjoint]=adjointShapeOptimisationFoam)
-declare -A END=([lap]=0.03 [porous]=3 [adjoint]=3)
-declare -A FLD=([lap]="T gradTx gradTy gradTz" [porous]="U p T k epsilon nut alphat rho" [adjoint]="U p Ua pa k epsilon nut")
-CASES="lap porous adjoint"
+declare -A APP=([lap]=laplacianFoam [porous]=rhoPorousSimpleFoam [porous14]=rhoPorousSimpleFoam
+                [adjoint]=adjointShapeOptimisationFoam)
+declare -A END=([lap]=0.03 [porous]=3 [porous14]=3 [adjoint]=3)
+declare -A FLD=([lap]="T gradTx gradTy gradTz" [porous]="U p T k epsilon nut alphat rho"
+                [porous14]="U p T k epsilon nut alphat rho" [adjoint]="U p Ua pa k epsilon nut")
+CASES="lap porous porous14 adjoint"
 
-if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
-    for c in $CASES; do
-        setUp "$WORK/ref/$c" "$c"
+# setUpCase <dir> <case> [DT]: porous14 is the porous case with 14's banner.
+setUpCase() {
+    if [ "$2" = porous14 ]; then setUp "$1" porous "${3:-0.5}" 14; else setUp "$1" "$2" "${3:-0.5}"; fi
+}
+
+if [ "${MAKE_REFERENCE:-}" = 1 ] || [ "${MAKE_REFERENCE:-}" = 14 ]; then
+    if [ "$MAKE_REFERENCE" = 14 ]; then MADE="porous14"; else MADE="lap porous adjoint"; fi
+    mkdir -p "$REF"
+    for c in $MADE; do
+        rm -rf "${REF:?}/${c:?}"
+        setUpCase "$WORK/ref/$c" "$c"
         (cd "$WORK/ref/$c" && blockMesh > log.blockMesh 2>&1 && "${APP[$c]}" > log.run 2>&1) ||
             { echo "OpenFOAM failed on $c"; exit 1; }
         mkdir -p "$REF/$c"
@@ -256,7 +268,7 @@ reference() {  # case
 
 fail=0
 for c in $CASES; do
-    setUp "$WORK/$c" "$c"
+    setUpCase "$WORK/$c" "$c"
     runVela "$WORK/$c" "$c"
     r=$(reference "$c")
     # shellcheck disable=SC2086

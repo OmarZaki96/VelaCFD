@@ -4137,6 +4137,10 @@ int RhoPimpleSolver::run() {
 
 RhoPorousSimpleSolver::RhoPorousSimpleSolver(const std::string& caseDir, std::ostream& log)
     : RhoSimpleSolver(caseDir, log) {
+    // OpenFOAM 13/14 run this as a legacy application with its own energy
+    // equation, fvc::div(phi, Ekp) for e as in v1912, not the fluid module's
+    // pressure work (OpenFOAM 14 cases come here in the Foundation dialect).
+    foundationPressureWork_ = false;
     // IOporosityModelList: constant/porosityProperties (optional).
     const std::string path = optionsHost_->dir("constant") + "/porosityProperties";
     porosityHost_ = std::make_unique<fv::OptionsHost>(*optionsHost_);
@@ -4298,10 +4302,12 @@ void RhoPorousSimpleSolver::correctPressurePorous(fv::fvVectorMatrix& UEqn, labe
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
     }
-    // phiHbyA = flux(rho*HbyA) (v1912); OpenFOAM 13's legacy
-    // rhoPorousSimpleFoam: interpolate(rho)*flux(HbyA).
+    // phiHbyA = flux(rho*HbyA) (v1912); OpenFOAM 13's and 14's legacy
+    // rhoPorousSimpleFoam: interpolate(rho)*flux(HbyA). (An OpenFOAM 14 case
+    // is read in the Foundation dialect, from its first file, rather than as
+    // a legacy one; either way this is the legacy application.)
     fv::surfaceScalarField phiHbyA(ctx, "phiHbyA", scalar(0));
-    if (io::foundationLegacy()) {
+    if (io::foundationLegacy() || io::foundationDialect()) {
         const fv::surfaceScalarField fl = fv::fvc::flux(HbyA);
         const fv::surfaceScalarField rf = fv::fvc::interpolate(*rho_);
         const scalar* a = fl.values().data();

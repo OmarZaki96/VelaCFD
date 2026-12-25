@@ -1679,7 +1679,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationLegacyApps"
-title = "OpenFOAM 13 legacy applications (laplacianFoam on warped faces, rhoPorousSimpleFoam with fvConstraints, adjointShapeOptimisationFoam) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 legacy applications (laplacianFoam on warped faces, rhoPorousSimpleFoam with fvConstraints, adjointShapeOptimisationFoam) against stored OpenFOAM 13 results, and rhoPorousSimpleFoam on an OpenFOAM 14 case against OpenFOAM 14"
 shard = "heat-b"
 script = "tests/io/foundation_legacy_apps_validation.sh"
 estimate = 1

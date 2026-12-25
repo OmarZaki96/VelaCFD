@@ -1,0 +1,1 @@
+- OpenFOAM 14 rhoPorousSimpleFoam cases (the legacy application) run with the application's own energy equation, `fvc::div(phi, Ekp)`, and flux, `interpolate(rho)*flux(HbyA)`, instead of stopping on a missing `div(phi,K)` scheme. The angledDuctExplicit and angledDuctImplicit tutorials match OpenFOAM 14.
