@@ -306,6 +306,9 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         for (const std::string& k : f.boundaryField.keys()) {
             Dictionary* pd = f.boundaryField.findDict(k);
             if (!pd || !pd->found("type") || pd->get<std::string>("type") != "functionalFixedValue") continue;
+            // Values Vela wrote (a restart, the refiner's rebuilt case): read
+            // as they are.
+            if (pd->found("value") && !pd->findDict("value")) continue;
             const Dictionary* spec = pd->findDict("value");
             const std::string type = spec && spec->found("type") ? spec->get<std::string>("type") : "";
             if (!spec || (type != "zonal" && type != "surfaces") || !internalFieldFunction())

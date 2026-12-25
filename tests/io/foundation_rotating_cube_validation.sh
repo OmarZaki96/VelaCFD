@@ -28,6 +28,10 @@
 # U, p_rgh, alpha.water and phi are compared cell by cell matched by
 # position (compare_refined.py) at 0.02 and 0.04 s.
 # Must-fail control: omega -60 -> -60.06 rpm.
+# Surfaces (MAKE_SURFACE_REFERENCE=1 with OpenFOAM 13 sourced rewrites it):
+# the same run with the tutorial's patchSurface(patch=cube) function, whose
+# surface is cut again after each mesh change and after the step's motion;
+# its 0.04 s VTK file must be identical to OpenFOAM 13's.
 # Decomposed (skipped where mpirun is missing): the same case on 3
 # processors (simple (3 1 1), cutting through the couple and the refined
 # region), split by vela decomposePar, run with mpirun vela -parallel, each
@@ -86,6 +90,18 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     exit 0
 fi
 
+addSurfaces() {  # dir
+    printf '\nfunctions\n{\n    #includeFunc patchSurface(patch=cube)\n}\n' >> "$1/system/controlDict"
+}
+SURFACE="postProcessing/patchSurface(patch=cube)/0.04/patch.vtk"
+if [ "${MAKE_SURFACE_REFERENCE:-}" = 1 ]; then
+    setUp "$WORK/sref"; addSurfaces "$WORK/sref"
+    (cd "$WORK/sref" && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; tail -n 20 "$WORK/sref/log.foamRun"; exit 1; }
+    gzip -9 -n -c "$WORK/sref/$SURFACE" > "$DATA/patchSurface.vtk.gz"
+    echo "surface reference written to $DATA/patchSurface.vtk.gz"
+    exit 0
+fi
+
 r="$WORK/reference"
 rm -rf "$r"; mkdir -p "$r/constant"
 for t in $TIMES; do
@@ -121,6 +137,15 @@ if compareAll "$WORK/case"; then
     echo "PASS rotatingCube ($(wc -l < "$REF/changes.txt") mesh changes)"
 else
     echo "FAIL rotatingCube"; fail=1
+fi
+
+setUp "$WORK/surfaces"
+addSurfaces "$WORK/surfaces"
+runVela "$WORK/surfaces"
+if gunzip -c "$DATA/patchSurface.vtk.gz" | cmp -s - "$WORK/surfaces/$SURFACE"; then
+    echo "PASS rotatingCube patchSurface on the refined moving mesh"
+else
+    echo "FAIL rotatingCube patchSurface differs from OpenFOAM 13's"; fail=1
 fi
 
 setUp "$WORK/control"

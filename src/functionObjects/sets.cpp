@@ -3010,6 +3010,18 @@ void Surfaces::writeSymmTensor(const std::string& field, const Host::HostSymmTen
     }
 }
 
+void Surfaces::releaseMesh() {
+    surfaces_.clear();
+    cellPoint_.reset();
+    tetBasePtIs_.clear();
+}
+
+void Surfaces::attachMesh() {
+    build();
+    // A moving mesh cuts them again at the write, after this step's motion.
+    builtAt_ = -1;
+}
+
 void Surfaces::write() {
     if (host_.meshMoving() && builtAt_ != host_.timeIndex() && (!disabled_ || noFormat_)) {
         // invariant surfaces (sampledSurface::invariant) keep the geometry

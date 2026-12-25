@@ -1159,6 +1159,11 @@ public:
     void write() override;
     // OpenFOAM 13 sampledSurfaces writes at the start too (executeAtStart).
     bool foundationExecuteAtStart() const override { return true; }
+    // A topology change (refinement) cuts every surface again on the new
+    // mesh, invariant ones too (sampledSurface::topoChange clears them).
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override;
+    void attachMesh() override;
 
 private:
     // A surface's writer: the function object's surfaceFormat, or the
