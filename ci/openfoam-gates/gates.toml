@@ -1404,7 +1404,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationRegionNcc"
-title = "OpenFOAM 13 non-conformal couples between regions (nonConformalMappedWall, partly overlapping faces, static and sliding with kEpsilon) in foamMultiRun against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 non-conformal couples between regions (nonConformalMappedWall, partly overlapping faces, static, sliding with kEpsilon, and across a fluid meshToMesh swap) in foamMultiRun against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_region_ncc_validation.sh"
 estimate = 1
@@ -2297,6 +2297,13 @@ title = "OpenFOAM 13 stackPlume flow (atmospheric inlet, freestream outlet, buoy
 shard = "heat-b"
 script = "tests/io/foundation_stack_plume_flow_validation.sh"
 estimate = 3
+
+[[gate]]
+name = "v2412FiniteArea"
+title = "surfactantFoam on a v2412 case (finite-area/ file layout, v2412 point area normals and skew correction on a bent area mesh) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/v2412_finite_area_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "mapFields2412"

@@ -1543,6 +1543,7 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
             restoreBoundaryValues(const_cast<fv::volVectorField&>(*v), case_.readField(name, time_->timeName()));
         }
     }
+    restoreMappedWallValues(st->mappedWalls);
     restoreOldTimeLevels(st->oldTimeLevels);
     // (A compressible solver made rhoUf from the mapped rhoU.)
     if (st->meshToMesh && !compressible_ && Uf_.size() == ctx_->view().m.nFaces) {

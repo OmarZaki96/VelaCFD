@@ -115,34 +115,30 @@ void FaMesh::calcPointNormals() {
     const std::size_t np = points.size();
     pointNormals.assign(np, P3{0, 0, 0});
     if (io::v2412Dialect()) {
-        // v2412 faMesh::calcPointAreaNormals ("face dual method"): per face
-        // corner, the inverse-distance-squared weighted area normals of the
-        // two triangles (corner, half edge, face centre).
-        if (parallel::active()) unsupported("v2412 point normals in a decomposed run");
-        for (const FaPatch& p : patches)
-            if (p.type == "wedge") unsupported("v2412 point normals with a wedge patch");
-        const auto weighted = [](const P3& a, const P3& b) {
-            const double s = 2 * magSqr(a) * magSqr(b);
+        // v2412 faMesh::calcPointAreaNormals ("face dual method"): every
+        // face adds, at each of its points, the normals of the two
+        // triangles (point, half of each adjacent edge, the face's point
+        // average), each divided by twice the product of its squared sides.
+        auto weighted = [](const P3& a, const P3& b) {
+            const double s = 2 * dot(a, a) * dot(b, b);
             return s < kRootVSmall ? P3{0, 0, 0} : cross(a, b) / s;
         };
         for (const std::vector<label>& f : faces) {
             const std::size_t n = f.size();
-            P3 centre{0, 0, 0};
-            for (label q : f) centre += points[static_cast<std::size_t>(q)];
-            centre = centre / static_cast<double>(n);
+            P3 c{0, 0, 0};
+            for (label q : f) c += points[static_cast<std::size_t>(q)];
+            c = c / static_cast<double>(n);
             for (std::size_t i = 0; i < n; ++i) {
                 const P3& base = points[static_cast<std::size_t>(f[i])];
                 const P3& right = points[static_cast<std::size_t>(f[(i + 1) % n])];
                 const P3& left = points[static_cast<std::size_t>(f[(i + n - 1) % n])];
-                const P3 mid = centre - base;
+                const P3 mid = c - base;
                 pointNormals[static_cast<std::size_t>(f[i])] +=
                     weighted(0.5 * (right - base), mid) + weighted(mid, 0.5 * (left - base));
             }
         }
-        for (P3& v : pointNormals) {
-            const double m = mag(v);
-            v = m < kRootVSmall ? P3{0, 0, 0} : v / m;
-        }
+        if (parallel::active()) syncPointNormals();
+        for (P3& n : pointNormals) n = n / mag(n);
         return;
     }
     std::vector<char> internal(np, 1);
@@ -378,11 +374,24 @@ void FaMesh::calcGeometry() {
 
     // Skew correction vectors (v1912 edgeInterpolation; kept only when the
     // largest |skewCorr|/lPN of this processor's internal edges reaches 0.1,
-    // a per-processor decision in v1912).
-    {
-        // v2412 (built without FA_SKEW_CORRECTION) keeps them always, and
-        // leaves an edge's vector at zero when |d x e|^2 < SMALL.
-        const bool v2412 = io::v2412Dialect();
+    // a per-processor decision in v1912). v2412 always keeps them (its
+    // threshold is compiled out), leaving zero where |d x e|^2 < SMALL.
+    if (io::v2412Dialect()) {
+        std::vector<P3> sc(ne, P3{0, 0, 0});
+        auto corr = [&](std::size_t e, const P3& P, const P3& N) {
+            const P3& Sp = points[static_cast<std::size_t>(edges[e][0])];
+            const P3 d = N - P, ev = vec(e), de = cross(d, ev);
+            const double alpha = dot(de, de);
+            if (alpha < kSmall) return;
+            const double beta = -dot(cross(d, Sp - P), de) / alpha;
+            sc[e] = Ce[e] - (Sp + beta * ev);
+        };
+        for (std::size_t e = 0; e < ni; ++e)
+            corr(e, Cf[static_cast<std::size_t>(owner[e])], Cf[static_cast<std::size_t>(neighbour[e])]);
+        for (std::size_t e = ni; e < ne; ++e)
+            if (coupled(e)) corr(e, Cf[static_cast<std::size_t>(owner[e])], nbrCf[e]);
+        skewCorr = std::move(sc);
+    } else {
         std::vector<P3> sc(ne, P3{0, 0, 0});
         double skewCoeff = 0;
         for (std::size_t e = 0; e < ni; ++e) {
@@ -618,8 +627,7 @@ FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
     // to tell; constant/faMesh wins when both exist with v1912 banners).
     {
         const fs::path v2412Dir = fs::path(caseDir) / "constant" / "finite-area" / "faMesh";
-        if (fs::exists(v2412Dir / "faceLabels") &&
-            (io::esiVersion() >= 2412 || !fs::exists(faDir / "faceLabels")))
+        if (fs::exists(v2412Dir / "faceLabels") && (io::esiVersion() >= 2412 || !fs::exists(faDir / "faceLabels")))
             faDir = v2412Dir;
     }
     if (!fs::exists(faDir / "faceLabels"))
