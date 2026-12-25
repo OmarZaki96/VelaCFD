@@ -543,8 +543,10 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
 void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
     if (reacting_) {
         const std::string t = d.get<std::string>("type");
+        // (OpenFOAM 13: multicomponentPhaseModel, multicomponentIsothermalPhaseModel)
         const bool mc =
-            t == "multiComponentPhaseModel" || t == "reactingPhaseModel" || t == "multiComponentIsothermalPhaseModel";
+            t == "multiComponentPhaseModel" || t == "reactingPhaseModel" || t == "multiComponentIsothermalPhaseModel" ||
+            (io::foundationDialect() && (t == "multicomponentPhaseModel" || t == "multicomponentIsothermalPhaseModel"));
         ph.stationary = t == "pureStationaryIsothermalPhaseModel";
         if (t == "pureStationaryPhaseModel")
             io::refuse("reactingPhaseModel",
@@ -563,12 +565,14 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
                                                  " needs a reactingMultiphaseEulerFoam case (v1912's two-phase "
                                                  "solver builds a momentum equation for every phase)");
         ph.isothermalPhase = t == "pureIsothermalPhaseModel" || t == "multiComponentIsothermalPhaseModel" ||
-                             t == "pureStationaryIsothermalPhaseModel";
+                             t == "multicomponentIsothermalPhaseModel" || t == "pureStationaryIsothermalPhaseModel";
         ph.multiComponent = mc;
         ph.reactingPhase = t == "reactingPhaseModel";
         // Sct: the turbulent Schmidt number of multi-component phases; pure
         // phases have no species to diffuse and do not read it.
-        if (ph.multiComponent)
+        // (OpenFOAM 13's phases diffuse species through their
+        // thermophysical transport model instead.)
+        if (ph.multiComponent && !io::foundationDialect())
             ph.Sct = entryValue(d, "Sct");
         else
             (void)d.findEntry("Sct");
@@ -1159,6 +1163,7 @@ void TwoPhaseEulerSolver::initFields() {
         // species' dictionaries (bubbleColumnEvaporating's liquid has them).
         if (s.species.empty()) {
             (void)s.dict.findEntry("inertSpecie");
+            (void)s.dict.findEntry("defaultSpecie");
             if (s.dict.findEntry("species"))
                 for (const std::string& n : s.dict.get<std::vector<std::string>>("species"))
                     if (const io::Entry* e = s.dict.findEntry(n)) {
@@ -1481,6 +1486,12 @@ void TwoPhaseEulerSolver::phaseNu(int i, fv::volScalarField& nu) const {
 
 void TwoPhaseEulerSolver::phaseCp(int i, fv::volScalarField& cp, bool cpv) const {
     const thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(i)].thermo;
+    if (!cpv && of13_ && !th.storedCpCells().empty()) {
+        // OpenFOAM 13: the Cp of the last thermo correct().
+        cp.internal() = th.storedCpCells().clone();
+        cp.boundary() = th.storedCpBoundary().clone();
+        return;
+    }
     // The mixture at the local composition (multi-component phases).
     const thermo::FluidThermo::MixtureView mv = th.mixtureView();
     const SP p = rd(*pStatic_);
@@ -1494,9 +1505,14 @@ void TwoPhaseEulerSolver::phaseCp(int i, fv::volScalarField& cp, bool cpv) const
 }
 
 void TwoPhaseEulerSolver::phaseKappa(int i, fv::volScalarField& kappa) const {
-    // heThermo::kappa(): Cp alpha.
-    phaseCp(i, kappa, false);
+    // heThermo::kappa(): Cp alpha (OpenFOAM 13: the stored kappa).
     const thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(i)].thermo;
+    if (of13_ && !th.storedKappaCells().empty()) {
+        kappa.internal() = th.storedKappaCells().clone();
+        kappa.boundary() = th.storedKappaBoundary().clone();
+        return;
+    }
+    phaseCp(i, kappa, false);
     const SP al = rd(th.alpha());
     const SW o = wr(kappa);
     cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) * al(k, b); });
@@ -5246,18 +5262,27 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
     }
     data.push_back(toFieldData(*pStatic_, pData_));
     for (const Of13PhaseChange& pc : of13Pc_) {
-        // OpenFOAM 13's <name>:mDot (volScalarField::Internal, AUTO_WRITE).
-        const std::vector<scalar> h = pc.mDot.toHost();
-        io::FieldData d;
-        d.name = pc.name + ":mDot";
-        d.className = "volScalarField::Internal";
-        d.nComponents = 1;
-        d.dimensions = dimensions(1, -3, -1);
-        d.internalUniform = true;
-        for (std::size_t c = 1; c < h.size() && d.internalUniform; ++c) d.internalUniform = h[c] == h[0];
-        for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(h.size(), 1) : h.size()); ++c)
-            d.internal.push_back(double(h[c]));
-        data.push_back(std::move(d));
+        // OpenFOAM 13's <name>:mDot and (massDiffusionLimitedPhaseChange)
+        // <name>:Ts, volScalarField::Internal, AUTO_WRITE.
+        const auto internalField = [&](const Array<scalar>& a, const std::string& n, const io::DimensionSet& dims) {
+            const std::vector<scalar> h = a.toHost();
+            io::FieldData d;
+            d.name = n;
+            d.className = "volScalarField::Internal";
+            d.nComponents = 1;
+            d.dimensions = dims;
+            d.internalUniform = true;
+            for (std::size_t c = 1; c < h.size() && d.internalUniform; ++c) d.internalUniform = h[c] == h[0];
+            for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(h.size(), 1) : h.size()); ++c)
+                d.internal.push_back(double(h[c]));
+            data.push_back(std::move(d));
+        };
+        if (pc.kind == 1) {
+            io::DimensionSet K;
+            K.exponents[3] = 1;
+            internalField(pc.Ts, pc.name + ":Ts", K);
+        }
+        internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
     }
     if (thermalPhaseChange_)
         for (const PcPair& pr : pcPairs_) {

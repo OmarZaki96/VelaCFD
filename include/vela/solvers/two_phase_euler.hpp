@@ -569,10 +569,46 @@ public:
         scalar Tsat = 0;
         Array<scalar> satX, satY;
         Array<scalar> mDot;
+        // massDiffusionLimitedPhaseChange (kind 1): the interface
+        // temperature Ts, nIter, and per side (0: p1, 1: p2) the saturated
+        // interface composition of one specie (index in that phase's thermo,
+        // -1 for none), its Lewis number and vapour pressure, the diffusive
+        // mass transfer models of that side (a in b, b in a: type 0 none,
+        // 1 spherical, 2 Frossling, with Le) under their blending, and the
+        // specie sources Su + Sp Y.
+        int kind = 0;
+        label nIter = 1;
+        Array<scalar> Ts;
+        int pressureIndex = 0;
+        MBlending blending;
+        std::string specieName;
+        struct Side {
+            label specie = -1;
+            scalar Le = 1;
+            std::array<scalar, 8> sat{};  // SatModel: type A B C D E F p
+            int dmt[2] = {0, 0};
+            scalar dmtLe[2] = {1, 1};
+            Array<scalar> Su, Sp;
+        } side[2];
     };
     void of13ReadPhaseChange();
     void of13CorrectMDot(Of13PhaseChange& pc);
     void of13CorrectPhaseChange();
+    void of13CorrectMassDiffusion(Of13PhaseChange& pc);
+    void of13MassDiffusionMDot(Of13PhaseChange& pc) const;
+    void of13MassDiffusionRate(const Of13PhaseChange& pc, Array<scalar>& out) const;
+    void of13MassDiffusionK(const Of13PhaseChange& pc, int side, Array<scalar>& K) const;
+    void of13PressurePhaseChange();
+    void of13ReadMassDiffusion(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
+    bool of13ReadPhaseChangeField(const std::string& name, Array<scalar>& out) const;
+    void of13PhaseChangeSpecies(int i, label k, fv::fvScalarMatrix& M) const;
+    // The index of the phase change specie in the thermo of side `side`
+    // (0: p1, 1: p2), -1 for a pure phase or none.
+    label of13PhaseChangeSpecie(const Of13PhaseChange& pc, int side) const;
+    // OpenFOAM 13 compositionPredictor: the species equations of the
+    // multi-component phases, then normaliseY.
+    void of13Composition(bool finalIter);
+    void of13NormaliseY(int i);
     bool of13PhaseChangeMass(int i, Array<scalar>& m) const;
     void of13PhaseChangeMomentum(int i, fv::fvVectorMatrix& M) const;
     void of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) const;

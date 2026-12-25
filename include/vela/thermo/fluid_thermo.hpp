@@ -830,6 +830,12 @@ public:
     // Foundation thermo stores Cp_ and Cv_ there); empty outside the
     // Foundation dialect, where Cpv follows the current mass fractions.
     const Array<scalar>& storedCpv() const { return storedCpv_; }
+    // Multi-component Foundation mixtures: Cp and kappa (= Cp alpha) of the
+    // last correct(), cells and boundary faces (empty otherwise).
+    const Array<scalar>& storedCpCells() const { return storedCpCells_; }
+    const Array<scalar>& storedCpBoundary() const { return storedCpBoundary_; }
+    const Array<scalar>& storedKappaCells() const { return storedKappaCells_; }
+    const Array<scalar>& storedKappaBoundary() const { return storedKappaBoundary_; }
     // Cp at the boundary faces' p and T (all boundary faces).
     Array<scalar> CpBoundary() const;
     // Cp (alpha + alphat) at the boundary faces (OpenFOAM kappaEff(patchi));
@@ -886,6 +892,7 @@ private:
     std::unique_ptr<fv::volScalarField> T_, he_, psi_, mu_, alpha_, rho_;
     bool unscaledAlphat_ = false;
     Array<scalar> storedCpv_;
+    Array<scalar> storedCpCells_, storedCpBoundary_, storedKappaCells_, storedKappaBoundary_;
     // Multi-component mixtures: mass fractions, their file data, the
     // species properties and the device arrays of the Y value pointers.
     std::vector<std::unique_ptr<fv::volScalarField>> Y_;
