@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 multiphaseEuler cases with MRF zones write each phase's `Uf.<phase>`, as OpenFOAM does (read back on a restart).

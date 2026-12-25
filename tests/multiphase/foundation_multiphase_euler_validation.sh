@@ -157,6 +157,7 @@ COMPARE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles@300 T
 END_BED=0.0006
 PSD_FILES="f0.air f1.air f2.air f3.air f4.air f5.air"
 STORE_PB="alpha.air U.air U.water p_rgh d.air f1.air f2.air f3.air f4.air f5.air k.water epsilon.water"
+STORE_UF="Uf.air Uf.water Uf.oil Uf.mercury"
 STORE_PB2="alpha.air1 alpha.air2 U.air1 U.air2 U.water p_rgh d.air1 d.air2 f1.air1 f2.air1 f3.air2 f4.air2 k.air1 k.air2 k.water epsilon.water dragForce.water liftForce.water virtualMassForce.water"
 END_PB2=0.015
 STORE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
@@ -1413,7 +1414,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     c=$WORK/caseMRF
     rm -rf "${c:?}"; writeCaseMRF "$c"; mkdir -p "$REF/mrf"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrf)"; exit 1; }
-    for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mrf/$f.gz"; done
+    for f in $STORE4 $STORE_UF; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mrf/$f.gz"; done
     c=$WORK/caseMRFslip
     rm -rf "${c:?}"; writeCaseMRFslip "$c"; mkdir -p "$REF/mrfslip"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrfslip)"; exit 1; }
@@ -1575,7 +1576,7 @@ fi
 # mrf.
 refM=$WORK/refMRF
 rm -rf "${refM:?}"; mkdir -p "$refM"
-for f in $STORE4; do gunzip -c "$REF/mrf/$f.gz" > "$refM/$f"; done
+for f in $STORE4 $STORE_UF; do gunzip -c "$REF/mrf/$f.gz" > "$refM/$f"; done
 cM=$WORK/caseMRF
 rm -rf "${cM:?}"; writeCaseMRF "$cM"
 (cd "$cM" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (mrf)"; exit 1; }
@@ -1583,8 +1584,8 @@ rm -rf "${cM:?}"; writeCaseMRF "$cM"
 if grep -q "\[approximated\]" "$cM/log.vela"; then
     echo "FAIL: mrf ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cM/log.vela" | head -3; exit 1
 fi
-compareM() {  # dir
-    python3 "$FIELDS" "$1/$END4" "$refM" "$TOL" $STORE4
+compareM() {  # dir (with MRF zones OpenFOAM 13 also writes each phase's Uf)
+    python3 "$FIELDS" "$1/$END4" "$refM" "$TOL" $STORE4 $STORE_UF
 }
 if compareM "$cM"; then echo "PASS mrf"; else echo "FAIL mrf"; fail=1; fi
 ctlM=$WORK/controlMRF
