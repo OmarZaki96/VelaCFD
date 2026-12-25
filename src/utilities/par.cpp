@@ -2438,9 +2438,20 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         std::vector<std::vector<label>> ncPolyFaces;
         if (nonConformal) {
             const fs::path pf = fs::path(io::polyMeshDir(a.caseDir, a.region)).parent_path() / "fvMesh/polyFaces";
-            if (!io::fileExists(pf.string()))
-                throw std::runtime_error(pf.string() + ": missing (the non-conformal couples' poly faces)");
-            auto byName = readNonConformalPolyFaces(pf.string());
+            // (No file: a mesh as createNonConformalCouples leaves it without
+            // fvMesh/polyFaces, its couples not stitched yet; OpenFOAM 13
+            // stitches them when the mesh is read.)
+            std::map<std::string, std::vector<label>> byName;
+            if (io::fileExists(pf.string())) {
+                byName = readNonConformalPolyFaces(pf.string());
+            } else {
+                for (const Patch& p : mesh.patches)
+                    if (p.type.rfind("nonConformal", 0) == 0 && p.size != 0)
+                        throw std::runtime_error(pf.string() + ": missing (the non-conformal couples' poly faces)");
+                const std::vector<std::vector<label>> st = stitchedNonConformalPolyFaces(mesh);
+                for (std::size_t q = 0; q < st.size(); ++q)
+                    if (!st[q].empty()) byName[mesh.patches[q].name] = st[q];
+            }
             ncPolyFaces.resize(mesh.patches.size());
             for (std::size_t q = 0; q < mesh.patches.size(); ++q)
                 if (auto it = byName.find(mesh.patches[q].name); it != byName.end()) ncPolyFaces[q] = it->second;

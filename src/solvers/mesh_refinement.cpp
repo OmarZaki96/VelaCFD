@@ -644,8 +644,15 @@ void distributeChange(const PolyMesh& current, MeshRefinement::Distribution& d,
             e.pointZones.clear();
             return e;
         }();
+        // (Non-conformal couples: the refined whole mesh's stitch gives
+        // the processor couple patches.)
+        bool nonConformal = false;
+        for (const Patch& p : meshes[i + 1]->patches) nonConformal = nonConformal || p.type == "nonConformalCyclic";
+        const std::vector<std::vector<label>> ncPolyFaces =
+            nonConformal ? utilities::stitchedNonConformalPolyFaces(*meshes[i + 1]) : std::vector<std::vector<label>>{};
         std::vector<utilities::ProcMesh> procs =
-            utilities::splitMesh(*meshes[i + 1], i + 1 == maps.size() ? d.globalExtras : noZones, cellProc, nProcs);
+            utilities::splitMesh(*meshes[i + 1], i + 1 == maps.size() ? d.globalExtras : noZones, cellProc, nProcs,
+                                 nonConformal ? &ncPolyFaces : nullptr);
         utilities::ProcMesh& pm = procs[static_cast<std::size_t>(rank)];
         std::vector<label> nFace;
         std::vector<char> nFlip;

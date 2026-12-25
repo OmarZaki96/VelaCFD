@@ -54,4 +54,9 @@ struct ProcMesh {
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
                                 int nProcs, const std::vector<std::vector<label>>* ncPolyFaces = nullptr);
 
+// The poly faces of the non-conformal patches (by patch index) of a whole
+// mesh whose couples are not stitched yet (no fvMesh/polyFaces): the stitch
+// of the mesh at its points, as OpenFOAM 13's fvMesh makes it on reading.
+std::vector<std::vector<label>> stitchedNonConformalPolyFaces(const PolyMesh& mesh);
+
 }  // namespace vela::utilities

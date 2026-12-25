@@ -34,6 +34,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "../mesh/ncc/stitcher.hpp"
 #include "field_files.hpp"
 
 #ifdef VELA_HAVE_SCOTCH
@@ -615,6 +616,15 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
                "method " + methodName +
                    " is not supported yet (simple, hierarchical, manual and scotch are). Use scotch or hierarchical "
                    "with coeffs { n (nx ny nz); } for a geometric split.");
+}
+
+std::vector<std::vector<label>> stitchedNonConformalPolyFaces(const PolyMesh& mesh) {
+    std::vector<std::vector<label>> out(mesh.patches.size());
+    const MeshGeometry g = computeGeometry(mesh);
+    if (!g.stitch) return out;
+    for (std::size_t q = 0; q < out.size() && q < g.stitch->polyFaces.size(); ++q)
+        out[q].assign(g.stitch->polyFaces[q].begin(), g.stitch->polyFaces[q].end());
+    return out;
 }
 
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,

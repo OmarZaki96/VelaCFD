@@ -675,6 +675,9 @@ PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patch
         if (spec.dict->found("psi") && word(*spec.dict, "psi", "none") != "none")
             throw std::runtime_error("patch " + patchName(ctx, patchi) +
                                      ": prghEntrainmentPressure with psi (high-speed form) is not implemented yet");
+        // (OpenFOAM 13 writes its dynamicPressure parent's gamma too: with
+        // psi none it is not read.)
+        if (spec.dict->found("gamma")) spec.dict->findEntry("gamma")->markUsed();
     }
     if (total) {
         UName_ = word(*spec.dict, "U", "U");
