@@ -131,6 +131,7 @@ COMPARE_MASS="alpha.air U.air U.water p_rgh T.air@300 T.water@350"
 STORE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles T.air"
 COMPARE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles@300 T.air@300"
 END_BED=0.0006
+STORE_PB="alpha.air U.air U.water p_rgh d.air f1.air f2.air f3.air f4.air f5.air k.water epsilon.water"
 STORE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
 COMPARE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
 STORE_KT="alpha.particles U.particles U.air p_rgh T.particles T.air Theta.particles nut.particles"
@@ -1043,6 +1044,46 @@ edit("system/fvSolution", '    "e.*"', '    "kappai.*" { solver PBiCGStab; preco
 PYEOF
 }
 
+writeCasePB() {  # dir: keps with an OpenFOAM 13 population balance on the air
+    local c=$1
+    writeCaseKEps "$c"
+    python3 - "$c" <<'PYEOF'
+import sys
+c = sys.argv[1]
+def edit(f, a, b):
+    p = c + "/" + f
+    s = open(p).read()
+    assert a in s, (p, a)
+    open(p, "w").write(s.replace(a, b, 1))
+dSph = ["1e-3", "1.5e-3", "2e-3", "2.5e-3", "3e-3", "3.5e-3"]
+fs = ["0.05", "0.15", "0.3", "0.3", "0.15", "0.05"]
+edit("constant/phaseProperties", "phases (air water);", "phases (air water);\npopulationBalances (bubbles);")
+edit("constant/phaseProperties", "    diameterModel isothermal;\n    isothermalCoeffs { d0 4e-3; p0 1e5; }",
+     "    diameterModel velocityGroup;\n    velocityGroupCoeffs\n    {\n        populationBalance bubbles;\n"
+     "        shapeModel spherical;\n        sizeGroups (" + " ".join("{ dSph %s; }" % d for d in dSph) + ");\n    }")
+edit("constant/phaseProperties", "blending\n{", "populationBalanceCoeffs\n{\n    bubbles\n    {\n"
+     "        continuousPhase water;\n        coalescenceModels ( AdachiStuartFokkink {} );\n"
+     "        binaryBreakupModels ();\n        breakupModels\n        (\n            Kusters\n            {\n"
+     "                daughterSizeDistributionModel Laakkonen;\n                C4 2;\n                B 1e-8;\n"
+     "                dP 2.5e-7;\n                Df 2.4;\n            }\n        );\n    }\n}\nblending\n{")
+# A 2% air background, so no cell starts empty: f in cells that fill from
+# nothing is f-flux over a 1e-6 alpha and turns alpha round-off into 1e-9.
+import re
+p = c + "/0/alpha.air"
+s = open(p).read()
+m = re.search(r"List<scalar> \d+ \(([^)]*)\)", s)
+s = s[:m.start(1)] + " ".join("0.02" if v == "0" else v for v in m.group(1).split()) + s[m.end(1):]
+open(p, "w").write(s)
+t = open(c + "/0/k.air").read().replace("kqRWallFunction", "zeroGradient")
+for i, v in enumerate(fs):
+    s = t.replace("object k.air", "object f%d.air" % i).replace("[0 2 -2 0 0 0 0]", "[0 0 0 0 0 0 0]").replace("3.75e-5", v)
+    open(c + "/0/f%d.air" % i, "w").write(s)
+edit("system/fvSchemes", "    div(alphaRhoPhi,K) Gauss upwind;", '    div(alphaRhoPhi,K) Gauss upwind;\n    "div\\(alphaPhi.air,f.*\\)" Gauss upwind;')
+edit("system/fvSolution", '    "e.*"', '    "f.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; minIter 1; }\n'
+     '    bubbles { nCorrectors 1; tolerance 1e-4; scale true; solveOnFinalIterOnly true; }\n    "e.*"')
+PYEOF
+}
+
 writeCaseFace() {  # dir
     local c=$1
     writeCaseKT "$c"
@@ -1108,6 +1149,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseFace "$c"; mkdir -p "$REF/face"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (face)"; exit 1; }
     for f in $STORE_KT; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/face/$f.gz"; done
+    c=$WORK/casePB
+    rm -rf "${c:?}"; writeCasePB "$c"; mkdir -p "$REF/pb"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pb)"; exit 1; }
+    for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pb/$f.gz"; done
     c=$WORK/caseIATE
     rm -rf "${c:?}"; writeCaseIATE "$c"; mkdir -p "$REF/iate"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (iate)"; exit 1; }
@@ -1520,6 +1565,34 @@ if compareI "$ctlI" > "$ctlI/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the IATE break-up"; fail=1
 else
     echo "PASS must-fail control (iate Cti 0.0935)"
+fi
+
+# pb: OpenFOAM 13 population balance (AdachiStuartFokkink, Kusters with
+# Laakkonen daughters) on the air.
+refPB=$WORK/refPB
+rm -rf "${refPB:?}"; mkdir -p "$refPB"
+for f in $STORE_PB; do gunzip -c "$REF/pb/$f.gz" > "$refPB/$f"; done
+cPB=$WORK/casePB
+rm -rf "${cPB:?}"; writeCasePB "$cPB"
+(cd "$cPB" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (pb)"; exit 1; }
+(cd "$cPB" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (pb)"; tail -20 "$cPB/log.vela"; exit 1; }
+if grep -q "\\[approximated\\]" "$cPB/log.vela"; then
+    echo "FAIL: pb ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cPB/log.vela" | head -3; exit 1
+fi
+comparePB() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refPB" "$TOL" $STORE_PB
+}
+if comparePB "$cPB"; then echo "PASS pb"; else echo "FAIL pb"; fail=1; fi
+ctlPB=$WORK/controlPB
+rm -rf "${ctlPB:?}"; cp -r "$cPB" "$ctlPB"; rm -rf "${ctlPB:?}/$END_TIME"
+sed -i 's/B 1e-8;/B 1.1e-8;/' "$ctlPB/constant/phaseProperties"
+grep -q "B 1.1e-8;" "$ctlPB/constant/phaseProperties" || { echo "control edit failed (pb)"; exit 1; }
+(cd "$ctlPB" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the pb control"; exit 1; }
+if comparePB "$ctlPB" > "$ctlPB/compare.log" 2>&1; then
+    cat "$ctlPB/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the breakup"; fail=1
+else
+    echo "PASS must-fail control (pb Kusters B +10%)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

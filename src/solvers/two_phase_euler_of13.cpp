@@ -311,7 +311,6 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     if (popBal_.on || thermalPhaseChange_ || !deposition_.empty()) return no("mass transfer");
     if (implicitPhasePressure_)
         for (const MPair& pr : mpairs_)
-            if (pr.td[0].present || pr.td[1].present) return no("implicitPhasePressure with turbulent dispersion");
     if (ctx_->nGhosts() > 0) return no("coupled patches or decomposed runs");
     if (meshMoving()) return no("a moving mesh");
     // fvModels: phase mass sources only (continuity, momentum and energy).
@@ -320,7 +319,7 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     if (static_cast<int>(phases_.size()) > kOf13MaxPhases) return no("more than six phases");
     for (const Phase& ph : phases_) {
         if (ph.stationary) return no("stationary phases");
-        if ((ph.iate && phases_.size() != 2) || ph.velocityGroup || ph.linearTsub)
+        if ((ph.iate && phases_.size() != 2) || (ph.velocityGroup && !pb13_.on) || ph.linearTsub)
             return no("the diameter model of " + ph.name);
         if (ph.multiComponent || ph.reactingPhase) return no("multi-component phases");
         if (ph.turbProps && ph.turbProps->simulationType != "laminar" && !of13TurbulenceSupported(ph))
@@ -858,9 +857,10 @@ void TwoPhaseEulerSolver::of13Compression(int i, int j, fv::surfaceScalarField& 
     parallel_for(ni, VELA_LAMBDA(label f) { o[f] += c[f] * x[f]; });
 }
 
-void TwoPhaseEulerSolver::of13AlphaDByAf(fv::surfaceScalarField& out) const {
+void TwoPhaseEulerSolver::of13AlphaDByAf(fv::surfaceScalarField& out) {
     // momentumTransferSystem::alphaDByAf: the phase pressure of each phase
-    // with one (the turbulent dispersion's part is refused).
+    // with one, then each turbulent dispersion's alpha1f alpha2f/max(alpha1f
+    // + alpha2f, residualAlpha1) interpolate(max(rAs1, rAs2) D).
     const fv::FvContext& ctx = *ctx_;
     const label nf = ctx.nFaces();
     scalar* o = out.values().data();
@@ -889,6 +889,46 @@ void TwoPhaseEulerSolver::of13AlphaDByAf(fv::surfaceScalarField& out) const {
         parallel_for(
             nf, VELA_LAMBDA(label f) {
                 const scalar t = x[f] * y[f] * z[f];
+                o[f] = f0 ? t : o[f] + t;
+            });
+        first = false;
+    }
+    for (const MPair& pr : mpairs_) {
+        if (!pr.td[0].present && !pr.td[1].present) continue;
+        fv::volScalarField D = calculated(ctx, "D");
+        of13TurbulentDispersion(pr, D);
+        const Phase& p1 = phases_[static_cast<std::size_t>(pr.a)];
+        const Phase& p2 = phases_[static_cast<std::size_t>(pr.b)];
+        fv::volScalarField m1 = calculated(ctx, p1.alpha->name());
+        fv::volScalarField m2 = calculated(ctx, p2.alpha->name());
+        fv::volScalarField rD = calculated(ctx, "rAsD");
+        {
+            const SP a1 = rd(*p1.alpha);
+            const SP a2 = rd(*p2.alpha);
+            const SP r1 = rd(*of13rAs_[static_cast<std::size_t>(pr.a)]);
+            const SP r2 = rd(*of13rAs_[static_cast<std::size_t>(pr.b)]);
+            const SP dd = rd(D);
+            const SW w1 = wr(m1);
+            const SW w2 = wr(m2);
+            const SW w3 = wr(rD);
+            cellsAndFaces(
+                ctx, VELA_LAMBDA(label k, bool b) {
+                    w1(k, b) = maxS(a1(k, b), scalar(0));
+                    w2(k, b) = maxS(a2(k, b), scalar(0));
+                    w3(k, b) = maxS(r1(k, b), r2(k, b)) * dd(k, b);
+                });
+        }
+        const fv::surfaceScalarField a1f = fv::fvc::interpolate(m1);
+        const fv::surfaceScalarField a2f = fv::fvc::interpolate(m2);
+        const fv::surfaceScalarField rDf = fv::fvc::interpolate(rD);
+        const scalar* x = a1f.values().data();
+        const scalar* y = a2f.values().data();
+        const scalar* z = rDf.values().data();
+        const scalar ra1 = p1.residualAlpha;
+        const bool f0 = first;
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                const scalar t = x[f] * y[f] / maxS(x[f] + y[f], ra1) * z[f];
                 o[f] = f0 ? t : o[f] + t;
             });
         first = false;
@@ -2626,7 +2666,11 @@ void TwoPhaseEulerSolver::stepOf13(bool finalIter, const io::Dictionary* pimple)
     // (nEnergyCorrectors), pressureCorrector, correctKinematics.
     const int np = nPhases();
     of13SolveAlphas();
+    // populationBalanceSystem::solve(), then fluid.correct() (the velocity
+    // group's correct with the other diameters).
+    if (pb13_.on) solvePopBal13(finalIter);
     correctDiameters();
+    if (pb13_.on) correctPopBal13(finalIter);
     for (int i = 0; i < np; ++i)
         if (phases_[static_cast<std::size_t>(i)].iate) correctIATEOf13(i, finalIter);
     for (int i = 0; i < np; ++i) continuityErrors(i);

@@ -61,9 +61,12 @@ std::vector<NamedDict> namedDictList(const io::Dictionary& d, const std::string&
     ++i;
     while (i < t.size() && !t[i].isPunct(')')) {
         NamedDict n;
-        if (i + 1 >= t.size() || !t[i].isWord() || !t[i + 1].isPunct('{')) bad();
-        n.name = t[i].text;
-        ++i;
+        // A named dictionary, or (OpenFOAM 13 sizeGroups) an unnamed one.
+        if (!t[i].isPunct('{')) {
+            if (i + 1 >= t.size() || !t[i].isWord() || !t[i + 1].isPunct('{')) bad();
+            n.name = t[i].text;
+            ++i;
+        }
         std::size_t depth = 0, j = i;
         std::string text;
         for (; j < t.size(); ++j) {
@@ -170,6 +173,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
         }
     }
     // (The IATE diameter model of a multiphase system: OpenFOAM 13's steps only.)
+    if (pb13_.on && !of13_)
+        io::refuse("populationBalance", "the OpenFOAM 13 population balance runs on OpenFOAM 13's multiphaseEuler "
+                                        "steps only");
     if (multiphaseSystem_ && !of13_)
         for (const Phase& ph : phases_)
             if (ph.iate)
@@ -313,6 +319,8 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
                 partialElimination_ = d->getOrDefault<bool>("partialElimination", false);
         }
     }
+    // OpenFOAM 13 population balances (velocityGroup diameters).
+    pb13_.on = io::foundationDialect() && pp.found("populationBalances");
     const auto names = pp.get<std::vector<std::string>>("phases");
     if (multiphaseSystem_) {
         if (names.size() < 2) throw std::runtime_error(file + ": phases must name at least two phases");
@@ -347,6 +355,7 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
         readInterfacialModels(pp);
     if (reacting_) readPhaseTransfer(pp, file);
     if (popBal_.on) readPopulationBalance(pp);
+    if (pb13_.on) readPopBal13(pp);
 }
 
 void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
@@ -661,6 +670,31 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
                                              "turbulentBreakUp, dummy)");
             }
         }
+    } else if (dm == "velocityGroup" && pb13_.on) {
+        // OpenFOAM 13: sizeGroups ({ dSph d; } ...), spherical shape.
+        const io::Dictionary* c = d.findDict("velocityGroupCoeffs");
+        if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": velocityGroupCoeffs not found");
+        if (pb13_.phase >= 0)
+            io::refuse("populationBalance", d.sourceName() + ": " + ph.name +
+                                                ": more than one velocity group is not implemented (OpenFOAM 13)");
+        ph.velocityGroup = true;
+        pb13_.phase = static_cast<int>(&ph - phases_.data());
+        pb13_.name = c->get<std::string>("populationBalance");
+        const std::string shape = c->getOrDefault<std::string>("shapeModel", "spherical");
+        if (shape != "spherical")
+            io::refuse("shapeModel", d.sourceName() + ": " + ph.name + ": shapeModel " + shape +
+                                         " is not implemented (spherical)");
+        for (const NamedDict& g : namedDictList(*c, "sizeGroups")) {
+            const scalar ds = entryValue(g.dict, "dSph");
+            if (g.dict.found("value"))
+                throw std::runtime_error(d.sourceName() + ": " + ph.name +
+                                         ": a 'value' entry should not be specified for a size group");
+            pb13_.dSph.push_back(ds);
+            pb13_.x.push_back(static_cast<scalar>(3.14159265358979323846 / 6) * (ds * ds * ds));
+        }
+        if (pb13_.dSph.size() < 3)
+            throw std::runtime_error(d.sourceName() + ": population balance " + pb13_.name +
+                                     " requires a minimum number of three sizeGroups to be specified.");
     } else if (dm == "velocityGroup" && popBal_.on) {
         // The phase's size groups x = formFactor d^3, in increasing size
         // across all the velocity groups (phase order).
@@ -1118,7 +1152,8 @@ void TwoPhaseEulerSolver::initFields() {
             ph.dIate = std::make_unique<fv::volScalarField>(calculated(ctx, "d." + ph.name));
             iateDsm(static_cast<int>(i), *ph.dIate);
         }
-        if (ph.velocityGroup)
+        if (ph.velocityGroup && pb13_.on) initPopBal13();
+        if (ph.velocityGroup && !pb13_.on)
             for (std::size_t g = 0; g < popBal_.vgs.size(); ++g)
                 if (popBal_.vgs[g].phase == static_cast<int>(i)) initPopulationBalance(static_cast<int>(g));
         if (ph.stationary) {
@@ -4518,6 +4553,8 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
         if (ph.multiComponent)
             for (label k = 0; k < ph.thermo->nSpecies(); ++k) ph.thermo->Y(k).storeOldTime();
         if (ph.kappai) ph.kappai->storeOldTime();
+        if (ph.velocityGroup && pb13_.on)
+            for (auto& f : pb13_.f) f->storeOldTime();
         if (ph.hasAlpha0) {
             ph.alpha0 = ph.alpha->internal().clone();
             ph.alpha0B = ph.alpha->boundary().clone();
@@ -4735,7 +4772,7 @@ void TwoPhaseEulerSolver::correctDiameters() {
             correctLinearTsubDiameter(static_cast<int>(&ph - phases_.data()));
             continue;
         }
-        if (!ph.isothermal || ph.iate) continue;
+        if (!ph.isothermal || ph.iate || ph.velocityGroup) continue;
         ph.dStored.reset();
         auto d = std::make_unique<fv::volScalarField>(calculated(*ctx_, "d." + ph.name));
         phaseDiameter(static_cast<int>(&ph - phases_.data()), *d);
@@ -5051,6 +5088,9 @@ const fv::volScalarField* TwoPhaseEulerSolver::findExtraScalarField(const std::s
         if (ph.velocityGroup)
             for (const PopulationBalance::Group& g : popBal_.groups)
                 if (g.f && name == g.f->name()) return g.f.get();
+        if (ph.velocityGroup && pb13_.on)
+            for (const auto& f : pb13_.f)
+                if (name == f->name()) return f.get();
         if (popBal_.alphas && name == popBal_.alphas->name()) return popBal_.alphas.get();
         if (popBal_.dsm && name == popBal_.dsm->name()) return popBal_.dsm.get();
         if (ph.turbulence) {
@@ -5269,7 +5309,11 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             data.push_back(toFieldData(*ph.kappai, ph.kappaiData));
             data.push_back(toFieldData(*ph.dIate, dimensions(0, 1, 0), "calculated"));
         }
-        if (ph.velocityGroup) {
+        if (ph.velocityGroup && pb13_.on) {
+            // OpenFOAM 13: the size groups f<i>.<phase> and d.<phase>.
+            for (std::size_t g = 0; g < pb13_.f.size(); ++g) data.push_back(toFieldData(*pb13_.f[g], pb13_.fData[g]));
+            data.push_back(toFieldData(*ph.dIate, dimensions(0, 1, 0), "calculated"));
+        } else if (ph.velocityGroup) {
             // f.<phase>.<balance> (as read), its size groups and the Sauter
             // diameter.
             const int pi = static_cast<int>(&ph - phases_.data());

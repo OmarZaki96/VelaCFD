@@ -541,7 +541,7 @@ public:
     void stepOf13(bool finalIter, const io::Dictionary* pimple);
     void of13SolveAlphas();
     // sum_i interpolate(max(alpha_i, 0)) interpolate(rA_i) pPrimef_i.
-    void of13AlphaDByAf(fv::surfaceScalarField& out) const;
+    void of13AlphaDByAf(fv::surfaceScalarField& out);
     void of13ReferenceAlpha(const std::vector<int>& solve);
     void of13Momentum(bool finalIter);
     void of13Energy(bool finalIter);
@@ -575,6 +575,16 @@ public:
     void solvePopulationBalance(bool finalIter);
     void popBalSources();
     void popBalSauterDiameter(int vg);
+    // OpenFOAM 13's populationBalanceModel (multiphaseEuler, one velocity
+    // group; reacting_population_balance_of13.cpp): read, fields, the
+    // size-group equations after the phase fractions, and the velocity
+    // group's correct (scale, Sauter diameter).
+    void readPopBal13(const io::Dictionary& pp);
+    void initPopBal13();
+    void solvePopBal13(bool finalIter);
+    void correctPopBal13(bool finalIter);
+    void popBal13Sources();
+    void popBal13Diameter();
     // The population balance's mass transfer into phase i (sum of its pairs'
     // pDmdt, + for the pair's first phase); false when it has none.
     bool popBalPhaseDmdt(int i, Array<scalar>& dmdt) const;
@@ -806,6 +816,27 @@ private:
     /// ddt0(U) after each fvm::ddt(U) that comes before the phase's lazy
     /// first DUDt (which then advances ddt0(U) once more).
     std::vector<std::vector<Array<Vec3>>> cnZSnap_;
+    // OpenFOAM 13 populationBalanceModel with one velocity group: size
+    // groups x = pi/6 dSph^3 (spherical shape), coalescence
+    // AdachiStuartFokkink, breakup Kusters with Laakkonen daughters.
+    struct PopBal13 {
+        bool on = false;
+        std::string name;
+        int phase = -1, cont = -1;
+        std::vector<scalar> dSph, x;
+        std::vector<std::unique_ptr<fv::volScalarField>> f;
+        std::vector<io::FieldData> fData;
+        bool adachi = false;
+        struct Kusters {
+            scalar B = 0, dP = 0, kc = 1, Df = 0, C4 = 18.25;
+            std::vector<std::vector<scalar>> nik;  // nik[k][i], i <= k
+        };
+        std::vector<Kusters> kusters;
+        std::vector<Array<scalar>> Su, Sp;  // per group, cell values
+        Array<scalar> expansion, dilErr;
+        long counter = 0;
+    };
+    PopBal13 pb13_;
     // populationBalanceTwoPhaseSystem: one population balance with one
     // velocity group (the phase whose diameterModel is velocityGroup).
     struct PopulationBalance {

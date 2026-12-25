@@ -281,6 +281,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/reacting_iate.cpp
   src/solvers/reacting_phase_forces.cpp
   src/solvers/reacting_population_balance.cpp
+  src/solvers/reacting_population_balance_of13.cpp
   src/solvers/reacting_phase_transfer.cpp
   src/solvers/reacting_species.cpp
   src/solvers/reacting_interface_composition.cpp

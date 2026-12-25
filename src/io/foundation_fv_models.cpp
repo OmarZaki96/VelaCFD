@@ -417,7 +417,7 @@ Dictionary readFoundationPhaseProperties(const std::string& constantDir, const P
     if (!foundationDialect() || pp.found("type")) return pp;
     macroNames.clear();
     const auto phases = pp.get<std::vector<std::string>>("phases");
-    for (const char* k : {"populationBalances", "phaseTransfer"})
+    for (const char* k : {"phaseTransfer"})
         if (pp.found(k))
             refuse("foundationDialect", file + ": " + k +
                                             " (OpenFOAM Foundation multiphaseEuler) is not supported yet in the "
