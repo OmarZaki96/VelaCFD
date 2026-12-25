@@ -2865,6 +2865,7 @@ private:
     std::vector<std::vector<std::vector<scalar>>> sums_;
     std::vector<std::vector<std::pair<scalar, scalar>>> ranges_;
     std::vector<long long> nSamples_;
+    std::string cloudName_, patchName_;
 };
 
 // dsmcFields: at write times, UMean, translationalT, internalT, overallT

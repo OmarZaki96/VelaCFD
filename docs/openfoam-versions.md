@@ -7,6 +7,9 @@ modules), and the syntax of ESI v2506–v2606 and OpenFOAM 14 cases. This
 page lists what is translated, and where newer releases compute something
 different from v1912.
 
+Which v1912 and v2412 tutorials match, run or are refused, with the reason
+for each, is listed in [tutorial compatibility](tutorial-compatibility.md).
+
 ## Which release's formulas a run follows
 
 Where v2412 computes something differently from v1912, a solver run follows

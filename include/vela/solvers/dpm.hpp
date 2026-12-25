@@ -68,6 +68,8 @@ protected:
     void updateCloudFunctionFields();
     std::vector<std::unique_ptr<fv::volScalarField>> cloudFnCells_;
     std::vector<std::unique_ptr<fv::surfaceScalarField>> cloudFnFaces_;
+    Array<label> cloudFnPolyFace_;  // ctx.mesh().polyFaces() on the device
+    std::uint64_t cloudFnPolyFaceVer_ = 0;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override {
         if (cloud_) return {cloud_.get()};
         return {};
