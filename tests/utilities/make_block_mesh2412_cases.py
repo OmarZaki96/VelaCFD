@@ -564,6 +564,49 @@ def centre_vtk(shift):
 
 
 
+COUPLE = HEADER % "blockMeshDict" + """scale 1;
+
+vertices
+(
+    (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1)
+    (0 -1 0) (1 -1 0) (1 0 0) (0 0 0) (0 -1 0.1) (1 -1 0.1) (1 0 0.1) (0 0 0.1)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (5 4 1) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (3 2 1) simpleGrading (1 1 1)
+);
+
+boundary
+(
+    upperBottom
+    {
+        type            cyclicAMI;
+        inGroups        (pair);
+        coupleGroup     pair;
+        faces           ((0 4 5 1));
+    }
+    walls
+    {
+        type wall;
+        faces           ((3 7 6 2) (0 3 7 4) (1 5 6 2) (8 11 15 12) (9 13 14 10) (8 9 13 12));
+    }
+    lowerTop
+    {
+        type            cyclicAMI;
+        inGroups        (pair);
+        coupleGroup     pair;
+        faces           ((11 15 14 10));
+    }
+    frontAndBack
+    {
+        type empty;
+        faces           ((0 1 2 3) (4 5 6 7) (8 9 10 11) (12 13 14 15));
+    }
+);
+"""
+
 CASES = {
     "arcs": (CONTROL, ARCS),
     "wedge": (CONTROL.replace("binary;", "ascii;"), WEDGE),
@@ -574,6 +617,7 @@ CASES = {
     "trisurf": (CONTROL, TRISURF),
     "merge": (CONTROL, MERGE),
     "pipe": (CONTROL, PIPE),
+    "couple": (CONTROL, COUPLE),
 }
 
 

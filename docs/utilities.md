@@ -8,7 +8,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | Utility | OpenFOAM | Status |
 |---|---|---|
 | `vela setFields` | setFields | done |
-| `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
+| `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch; random on v2412 cases) |
 | `vela mapFields` | mapFields | done (`-consistent`; v2412 mapFieldsDict with patchMap, no cuttingPatches; clouds) |
 | `vela mapFieldsPar` | mapFieldsPar | done (`-consistent`, cellVolumeWeight; OpenFOAM 13 clouds) |
 | `vela PDRsetFields` | PDRsetFields | done (dictionary obstacle files) |
@@ -431,7 +431,8 @@ printed again for every processor database), simple and hierarchical
 coefficients from `<method>Coeffs`, then `coeffs`, then the dictionary
 itself, v2412's coordinate rotation, typed empty field lists, long lists in
 the `\nN\n(` form (ASCII and binary) and zone files with v2412's `meta`
-names. `-region`, `-allRegions`, `-copyUniform` and `-no-sets` are
+names. Method `random` (with `agglom`) draws as v2412 does, and a `cellDist`
+field in the time directory is left out. `-region`, `-allRegions`, `-copyUniform` and `-no-sets` are
 accepted; a region reads `system/<region>/decomposeParDict`, where an entry
 for it under `regions` sets its method, coefficients and the number of
 domains its method splits into (the mesh still gets every processor).

@@ -183,6 +183,15 @@ std::string emptyListText(const char* type, bool binary) {
     return binary ? "nonuniform 0" : "nonuniform 0()";
 }
 
+void setFieldEntry(io::Dictionary& d, const std::string& key, const std::vector<double>& v, int nc, const char* type,
+                   const io::WriteOptions& opts, bool uniformOk) {
+    if (uniformOk && !v.empty() && allSame(v, nc)) {
+        d.setText(key, entryText(v, nc, type, opts));
+        return;
+    }
+    setListEntry(d, key, v, nc, type, opts);
+}
+
 std::string dictFieldText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts) {
     if (v.empty()) return emptyListText(type, opts.binary);
     if (!opts.binary) return entryText(v, nc, type, opts);
@@ -777,7 +786,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.hasValue = true;
         pd.valueUniform = false;
         pd.value = std::move(v);
-        d.setText("value", size > 0 ? entryText(pd.value, nc, ltype, wo) : listText(pd.value, nc, ltype, wo));
+        setFieldEntry(d, "value", pd.value, nc, ltype, wo, size > 0);
     };
     auto fill = [&](const std::vector<double>& c) {
         std::vector<double> v;
@@ -1362,7 +1371,10 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         reorder({"type", "U", "phi", "rho", "psi", "gamma", "p0", "value"}, last, {"readerType", "hasHeaderLine"});
     } else if (t == "prghPressure" || t == "prghTotalPressure") {
         if (!has("value")) setValue(entryValues(t == "prghPressure" ? "p" : "p0"));
-    } else if (t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure") {
+    } else if ((t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure") &&
+               !(has("gradient") && has("value"))) {
+        // Read with both entries as they are; else the constructor
+        // extrapolates the internal values with a zero gradient.
         d.setText("gradient",
                   size > 0 ? entryText(std::vector<double>(static_cast<std::size_t>(size * nc), 0.0), nc, ltype, wo)
                            : listText({}, nc, ltype, wo));
@@ -1396,7 +1408,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         if (!io::foundationDialect() && io::esiVersion() >= 2412) {
             // v2412's mixed also writes its source term (zero, never read).
             const std::vector<double> zero(static_cast<std::size_t>(size) * static_cast<std::size_t>(nc), 0.0);
-            d.setText("source", size > 0 ? entryText(zero, nc, ltype, wo) : listText(zero, nc, ltype, wo));
+            setFieldEntry(d, "source", zero, nc, ltype, wo, size > 0);
             reorder({"type", "refValue", "refGradient", "valueFraction", "source"}, {"value"}, {});
         }
     } else if (t == "inletOutlet" || t == "outletInlet") {

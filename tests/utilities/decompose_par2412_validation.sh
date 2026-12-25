@@ -18,6 +18,8 @@
 # must be identical, and -cellDist's 0/cellDist and
 # constant/cellDecomposition too.
 # "overset": an overset back patch (libs overset, a pointMesh/boundary).
+# "flux": binary, fixedFluxPressure patches, a 0/cellDist field. "random":
+# method random.
 # Must-fail control: one vertex of "cyclic" moved by 0.01 must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
 #
@@ -34,7 +36,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region regions collated coded overset"
+CASES="cyclic zones region regions collated coded overset flux random"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
@@ -84,6 +86,39 @@ with open(d + "/extra/pointMesh/boundary", "w") as f:
             f.write("        inGroups        1(%s);\n" % g)
         f.write("    }\n")
     f.write(")\n")
+EOF
+
+# "flux": "zones" (binary) without -cellDist and with a 0/cellDist field
+# (v2412 leaves it out), p's bottom a fixedFluxPressure with only a value
+# (written back as the cells' values with a zero gradient) and its front
+# one with a nonuniform gradient and value (kept as they are).
+fx="$WORK/cases/flux"
+cp -r "$WORK/cases/zones" "$fx"
+: > "$fx/args"
+cat > "$fx/post.py" << 'EOF'
+import re
+b = open("constant/polyMesh/boundary").read()
+n = int(re.search(r"\n    front\n    \{[^}]*nFaces\s+(\d+);", b).group(1))
+p = open("0/p").read()
+grad = "nonuniform List<scalar> %d(%s)" % (n, " ".join("%g" % (0.1 * i - 0.3) for i in range(n)))
+val = "nonuniform List<scalar> %d(%s)" % (n, " ".join("%g" % (1.5 + 0.01 * i) for i in range(n)))
+p, k1 = re.subn(r"    bottom \{ type zeroGradient; \}", "    bottom { type fixedFluxPressure; value uniform 0; }", p)
+p, k2 = re.subn(r"    front \{ type zeroGradient; \}",
+                "    front { type fixedFluxPressure; gradient %s; value %s; }" % (grad, val), p)
+assert k1 == 1 and k2 == 1
+open("0/p", "w").write(p)
+open("0/cellDist", "w").write(re.sub(r"object\s+p;", "object      cellDist;", open("0/p").read()))
+EOF
+
+# "random": "cyclic" with method random (agglom 2) on 3 processors and no
+# constraints (its cyclics split into processorCyclic patches).
+rd="$WORK/cases/random"
+cp -r "$WORK/cases/cyclic" "$rd"
+python3 - "$rd/system/decomposeParDict" << 'EOF'
+import sys
+t = open(sys.argv[1]).read()
+k = t.index("numberOfSubdomains")
+open(sys.argv[1], "w").write(t[:k] + "numberOfSubdomains 3;\nmethod          random;\nrandomCoeffs { agglom 2; }\n")
 EOF
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then

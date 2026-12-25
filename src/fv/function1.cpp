@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -450,7 +451,8 @@ private:
 // <system>/ expand; a relative name is relative to the case (OpenFOAM's
 // working directory): the directory above constant/ or system/ (also for the
 // dictionaries of a region, constant/<region>/...), else two levels above the
-// dictionary the entry is in.
+// dictionary the entry is in; a processor directory's files are the
+// complete case's.
 std::string caseFile(std::string file, const io::Dictionary& owner) {
     std::string src = owner.sourceName();
     std::size_t top = std::string::npos;
@@ -473,6 +475,15 @@ std::string caseFile(std::string file, const io::Dictionary& owner) {
                                                          k != std::string::npos &&
                                                          std::filesystem::exists(src.substr(0, k) + "/constant"))
             src = src.substr(0, k);
+    }
+    // A decomposed run's processor directory: OpenFOAM's FOAM_CASE (and
+    // its working directory) is the complete case above it.
+    {
+        const std::size_t k = src.find_last_of('/');
+        const std::string last = k == std::string::npos ? src : src.substr(k + 1);
+        if (last.rfind("processor", 0) == 0 && last.size() > 9 &&
+            std::isdigit(static_cast<unsigned char>(last[last.rfind("processors", 0) == 0 ? 10 : 9])))
+            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
     }
     if (file.rfind("$FOAM_CASE/", 0) == 0 || file.rfind("<case>/", 0) == 0) {
         file = file.substr(file.find('/') + 1);

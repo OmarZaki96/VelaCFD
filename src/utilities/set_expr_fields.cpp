@@ -379,7 +379,7 @@ int runSetExprFields(const std::vector<std::string>& argv) {
                             pd.valueUniform = false;
                             pd.value = result.patches[p];
                             if (pd.valueInPlace)
-                                pd.dict.setText("value", entryText(pd.value, nc, nc == 1 ? "scalar" : "vector", wo));
+                                setFieldEntry(pd.dict, "value", pd.value, nc, nc == 1 ? "scalar" : "vector", wo);
                         } else if (!create && !keptTypes().count(pd.type) && !writesNoValue(pd)) {
                             io::refuse(kTool, "patch " + mp.name + " of type " + pd.type +
                                                   " (how OpenFOAM assigns it is not decoded)");

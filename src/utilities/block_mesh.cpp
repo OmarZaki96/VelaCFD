@@ -3618,6 +3618,24 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             outPatches.push_back(op);
             io::Dictionary pd = patches[pi].dict;
             if (of13) pd.remove("faces");  // (OpenFOAM 13 drops the faces of generic patches)
+            if (!of13 && (op.type == "cyclicAMI" || op.type == "cyclicACMI") && pd.found("coupleGroup") &&
+                !pd.found("neighbourPatch")) {
+                // cyclicAMIPolyPatch::neighbPatchName: the other patch of
+                // the coupleGroup patch group (which must hold two).
+                const std::string group = pd.get<std::string>("coupleGroup");
+                std::vector<std::string> members;
+                for (const PatchSpec& q : patches) {
+                    std::vector<std::string> g;
+                    if (const io::Entry* e = q.dict.findEntry("inGroups", false, false))
+                        for (const io::Token& t : e->stream())
+                            if (t.isWord()) g.push_back(t.text);
+                    if (std::find(g.begin(), g.end(), group) != g.end()) members.push_back(q.name);
+                }
+                if (members.size() != 2 || std::find(members.begin(), members.end(), op.name) == members.end())
+                    io::refuse("blockMesh", "patch " + op.name + ": coupleGroup " + group +
+                                                " not on exactly two patches (with this one)");
+                pd.setText("neighbourPatch", members[0] == op.name ? members[1] : members[0]);
+            }
             extras.patches.push_back(
                 patchEntry(patches[pi].name, pd, "blockMesh", overset, region.empty() ? "region0" : region));
         }

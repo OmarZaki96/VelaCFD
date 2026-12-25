@@ -39,6 +39,7 @@
 
 #include "field_files.hpp"
 #include "tri_surface_io.hpp"
+#include "vela/lagrangian/random.hpp"
 #include "vela/utilities/topo_sources.hpp"
 
 #ifdef VELA_HAVE_SCOTCH
@@ -864,6 +865,31 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
         }
         return proc;
     }
+    if (methodName == "random" && esi2412) {
+        // randomDecomp::randomMap: Random(0), each cell (or run of agglom
+        // cells) Random::position<label>(0, n - 1) = min(label(r*n), n - 1).
+        const io::Dictionary* c = methodCoeffs(dict, methodName);
+        const label agglom = c ? c->getOrDefault<label>("agglom", 0) : 0;
+        lagrangian::CloudRandom rnd(0);
+        auto draw = [&] {
+            const label v = static_cast<label>(rnd.sample01() * static_cast<double>(nProcs));
+            return std::min<label>(v, nProcs - 1);
+        };
+        label cached = 0, repeat = 0;
+        for (label i = 0; i < nCells; ++i) {
+            if (agglom > 1) {
+                if (!repeat) {
+                    cached = draw();
+                    repeat = agglom;
+                }
+                --repeat;
+                proc[i] = cached;
+            } else {
+                proc[i] = draw();
+            }
+        }
+        return proc;
+    }
     if (methodName == "scotch") {
 #ifdef VELA_HAVE_SCOTCH
         if (esi2412) return scotchCells2412(dict, mesh, nProcs);
@@ -874,10 +900,10 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
                    "use hierarchical with coeffs { n (nx ny nz); } instead");
 #endif
     }
-    io::refuse("decomposePar",
-               "method " + methodName +
-                   " is not supported yet (simple, hierarchical, manual and scotch are). Use scotch or hierarchical "
-                   "with coeffs { n (nx ny nz); } for a geometric split.");
+    io::refuse("decomposePar", "method " + methodName +
+                                   " is not supported yet (simple, hierarchical, manual, scotch and v2412's random "
+                                   "are). Use scotch or hierarchical "
+                                   "with coeffs { n (nx ny nz); } for a geometric split.");
 }
 
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
@@ -1041,8 +1067,29 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                                               mesh.patches[q].name,
                                           "nonConformalProcessorCyclic", n, q});
                 }
-            for (auto& [k, v] : L.procCyclic) {
-                if (k.first != n) continue;
+            // ESI's domainDecomposition::processInterCyclics: toward a
+            // higher processor the sub-patches of owner cyclics (lower
+            // index than their neighbour) come first, then the others; toward
+            // a lower one the other way round (each group in patch order).
+            std::vector<std::pair<label, label>> keys;
+            for (const auto& [k, v] : L.procCyclic)
+                if (k.first == n) keys.push_back(k);
+            if (!io::foundationDialect()) {
+                auto ownerCyclic = [&](label q) {
+                    for (std::size_t r = 0; r < mesh.patches.size(); ++r)
+                        if (mesh.patches[r].name == mesh.patches[static_cast<std::size_t>(q)].coupling.neighbourPatch)
+                            return q < static_cast<label>(r);
+                    return true;
+                };
+                std::stable_sort(keys.begin(), keys.end(), [&](const auto& a, const auto& b) {
+                    const bool oa = ownerCyclic(a.second), ob = ownerCyclic(b.second);
+                    if (oa != ob) return (p < n) ? oa : ob;
+                    return a.second < b.second;
+                });
+            }
+            for (const auto& key : keys) {
+                auto& k = key;
+                auto& v = L.procCyclic.at(key);
                 const label start = static_cast<label>(pm.faces.size());
                 pm.faces.insert(pm.faces.end(), v.begin(), v.end());
                 ranges.push_back({start, static_cast<label>(v.size())});

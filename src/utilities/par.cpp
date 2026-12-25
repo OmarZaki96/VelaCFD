@@ -2828,6 +2828,55 @@ ParHooks::MeshesWritten gPlainMeshesWritten;
 
 void setPlainDecomposeMeshesWritten(ParHooks::MeshesWritten f) { gPlainMeshesWritten = std::move(f); }
 
+// ESI's fixedFluxPressure mapping constructor (decomposePar maps every
+// patch field) evaluates the value from the gradient on the processor mesh:
+// patchInternalField() + gradient*(nf & delta()), with the processor mesh's
+// geometry (its cell centres sum the faces in its own order).
+void evaluateFixedFluxPressure(io::FieldData& f, const std::vector<double>& internal, const PolyMesh& mesh,
+                               const std::vector<ProcMesh>& procs, const io::WriteOptions& wo,
+                               std::vector<std::unique_ptr<MeshGeometry>>& geometry) {
+    if (f.nComponents != 1 || procs.empty()) return;
+    for (std::size_t p = 0; p < f.patches.size() && p < mesh.patches.size(); ++p) {
+        io::PatchFieldData& pd = f.patches[p];
+        const Patch& mp = mesh.patches[p];
+        if ((pd.type != "fixedFluxPressure" && pd.type != "fixedFluxExtrapolatedPressure") || mp.size == 0 ||
+            !pd.dict.findEntry("gradient", false, false))
+            continue;
+        const std::vector<double> g = io::readPatchEntry(pd.dict, "gradient", 1, static_cast<std::size_t>(mp.size));
+        std::vector<double> v(static_cast<std::size_t>(mp.size));
+        geometry.resize(procs.size());
+        for (std::size_t q = 0; q < procs.size(); ++q) {
+            const ProcMesh& pm = procs[q];
+            for (std::size_t pp = 0; pp < pm.patchAddr.size(); ++pp) {
+                if (pm.patchAddr[pp] != static_cast<label>(p)) continue;
+                if (!geometry[q]) geometry[q] = std::make_unique<MeshGeometry>(computeGeometry(pm.mesh));
+                const MeshGeometry& geo = *geometry[q];
+                const Patch& qp = pm.mesh.patches[pp];
+                for (label k = 0; k < qp.size; ++k) {
+                    const label face = qp.start + k;
+                    const label i = pm.faces[static_cast<std::size_t>(face)].orig - mp.start;
+                    const label own = pm.mesh.owner[static_cast<std::size_t>(face)];
+                    const Vec3& sf = geo.faceAreas[static_cast<std::size_t>(face)];
+                    const scalar magSf = mag(sf);
+                    const Vec3 nf(sf.x / magSf, sf.y / magSf, sf.z / magSf);
+                    const Vec3 d = geo.faceCentres[static_cast<std::size_t>(face)] -
+                                   geo.cellCentres[static_cast<std::size_t>(own)];
+                    // fvPatch::delta() of a non-coupled patch: nf*(nf & (Cf - C)).
+                    const scalar dn = nf.x * d.x + nf.y * d.y + nf.z * d.z;
+                    const Vec3 delta(nf.x * dn, nf.y * dn, nf.z * dn);
+                    v[static_cast<std::size_t>(i)] =
+                        internal[static_cast<std::size_t>(pm.cellAddr[static_cast<std::size_t>(own)])] +
+                        g[static_cast<std::size_t>(i)] * (nf.x * delta.x + nf.y * delta.y + nf.z * delta.z);
+                }
+            }
+        }
+        pd.hasValue = true;
+        pd.valueUniform = false;
+        pd.value = v;
+        setFieldEntry(pd.dict, "value", v, 1, "scalar", wo);
+    }
+}
+
 int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
     Args a;
     const char* tool = hooks ? hooks->tool : "decomposePar";
@@ -3117,6 +3166,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         if (hooks && hooks->minPrecision > 0 && opts.precision > 0)
             opts.precision = std::max(opts.precision, hooks->minPrecision);
         std::vector<ProcMesh> procs;
+        std::vector<std::unique_ptr<MeshGeometry>> procGeometry;  // fixedFluxPressure values
         bool groupsWarned = false;
         if (load) {
             const fs::path cellProcFile = fs::path(io::polyMeshDir(a.caseDir, a.region)) / "cellProc";
@@ -3257,6 +3307,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 stale(hasPointLevel, pointLevel, mesh.points.size(), "pointLevel");
             }
             procs = splitMesh(mesh, extras, cellProc, nProcs, nonConformal ? &ncPolyFaces : nullptr);
+            procGeometry.clear();
             std::string cellDistLog;
             if (a.cellDist) {
                 const io::WriteOptions o = asciiOpts(control);
@@ -3675,6 +3726,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     patchGroupWarnings(extras.patches);
                 }
                 if (a.cellDist && name == "cellDist") continue;  // written by this run
+                // v2412 decomposePar leaves out a cellDist field always.
+                if (esi24 && name == "cellDist") continue;
                 if (io::foundationDialect() && name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0) {
                     // OpenFOAM 13 lists <name>.orig as <name> and reads the
                     // .orig file only when <name> is missing.
@@ -3799,6 +3852,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     const auto original = f.internalValues(static_cast<std::size_t>(mesh.nCells));
                     rewritePatchesAsRead(f, original, f.nComponents, mesh, opts, path, tool, f.name);
                     decomposeLibraryForms(f, path, mesh, opts, libNames, tool);
+                    if (!io::foundationDialect()) {
+                        evaluateFixedFluxPressure(f, original, mesh, procs, opts, procGeometry);
+                    }
                     // genericPatchField (v2412) writes its other entries as
                     // primitiveEntry does: every token separated by a space.
                     if (esi24)
@@ -4092,8 +4148,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                      : nc == 3 ? "vector"
                                                      : nc == 6 ? "symmTensor"
                                                                : "tensor";
-                                    pd.dict.setText("value", pp.size > 0 ? entryText(pd.value, nc, lt, opts)
-                                                                         : emptyListText(lt, opts.binary));
+                                    if (pp.size > 0)
+                                        setFieldEntry(pd.dict, "value", pd.value, nc, lt, opts);
+                                    else
+                                        pd.dict.setText("value", emptyListText(lt, opts.binary));
                                 }
                                 if (hooks && hooks->procPatch) hooks->procPatch(pd, src, p, pp.size, opts);
                             }

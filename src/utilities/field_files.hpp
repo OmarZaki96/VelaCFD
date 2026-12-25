@@ -45,6 +45,11 @@ void setListEntry(io::Dictionary& d, const std::string& key, const std::vector<d
 bool allSame(const std::vector<double>& v, int nc);
 // "uniform X" when all tuples are equal, else listText (as OpenFOAM writes).
 std::string entryText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
+// Sets a patch field entry from values: "uniform x" when every value is the
+// same (and uniformOk), else a nonuniform list, as a binary compound when the
+// case writes binary (list text in binary form can't be read back as text).
+void setFieldEntry(io::Dictionary& d, const std::string& key, const std::vector<double>& v, int nc, const char* type,
+                   const io::WriteOptions& opts, bool uniformOk = true);
 // A Field entry as text a Dictionary can hold (setText): entryText, empty
 // lists without their type ("nonuniform 0()", binary "nonuniform 0"), and
 // in binary mode lists as ASCII at 17 digits (the writer renders the

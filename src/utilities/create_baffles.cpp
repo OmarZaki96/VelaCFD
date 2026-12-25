@@ -889,8 +889,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                             pd.hasValue = true;
                             pd.valueUniform = false;
                             pd.value.assign(static_cast<std::size_t>(np.size * nc), 0.0);
-                            pd.dict.setText("value", np.size > 0 ? entryText(pd.value, nc, ltype, wo)
-                                                                 : listText(pd.value, nc, ltype, wo));
+                            setFieldEntry(pd.dict, "value", pd.value, nc, ltype, wo, np.size > 0);
                         }
                     }
                     bool owner = true;

@@ -435,7 +435,7 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
                             io::readPatchEntry(pd.dict, le.key, le.nc, static_cast<std::size_t>(op.size));
                         if (full.size() != static_cast<std::size_t>(op.size) * static_cast<std::size_t>(le.nc))
                             io::refuse(kTool, path + ": patch " + op.name + ": entry " + le.key + " size");
-                        pd.dict.setText(le.key, entryText(mapped(full, le.nc), le.nc, le.type, to));
+                        setFieldEntry(pd.dict, le.key, mapped(full, le.nc), le.nc, le.type, to);
                     }
                     if (pd.dict.found("value")) {
                         const std::size_t n = static_cast<std::size_t>(op.size) * static_cast<std::size_t>(nc);
@@ -446,7 +446,7 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
                         if (full.size() != n) io::refuse(kTool, path + ": patch " + op.name + ": value size");
                         const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
                         const std::vector<double> v = mapped(full, nc);
-                        pd.dict.setText("value", entryText(v, nc, ltype, to));
+                        setFieldEntry(pd.dict, "value", v, nc, ltype, to);
                         pd.value = v;
                         pd.valueUniform = false;
                     }

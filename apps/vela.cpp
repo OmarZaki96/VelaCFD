@@ -994,6 +994,8 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
 int runCase(const apps::Options& o, std::ostream& out) {
     std::string app = o.solver;
     try {
+        // (-solver: set before the controlDict is read, which may use it.)
+        if (!app.empty()) platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
         if (app.empty()) {
             app = applicationOf(o.caseDir);
         } else if (app == "dsmcFoam" || app == "dsmcInitialise" || app == "mdFoam" || app == "mdEquilibrationFoam") {

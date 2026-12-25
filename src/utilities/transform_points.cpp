@@ -216,7 +216,7 @@ io::FieldData rotatedField(const std::string& path, const std::string& name, Fie
                     full.clear();
                     for (label i = 0; i < mp.size; ++i) full.insert(full.end(), pd.value.begin(), pd.value.end());
                 }
-                pd.dict.setText("value", mp.size > 0 ? entryText(full, nc, lt, wo) : listText(full, nc, lt, wo));
+                setFieldEntry(pd.dict, "value", full, nc, lt, wo, mp.size > 0);
             }
         }
     }

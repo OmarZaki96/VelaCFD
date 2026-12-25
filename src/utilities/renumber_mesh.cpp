@@ -725,7 +725,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                                 pd.hasValue = true;
                                 pd.valueUniform = false;
                                 pd.value = pi;
-                                od.setText("value", mp.size > 0 ? entryText(pi, nc, lt, wo) : listText(pi, nc, lt, wo));
+                                setFieldEntry(od, "value", pi, nc, lt, wo, mp.size > 0);
                             } else if (const io::Entry* v = pd.dict.findEntry("value", false, false)) {
                                 od.set("value", v->stream());
                             }
