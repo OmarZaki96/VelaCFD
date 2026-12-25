@@ -228,6 +228,43 @@ def coded(root):
           "    walls { type zeroGradient; }\n}\n")
 
 
+def zones(root):
+    """A box (4 x 8 x 2 cells) periodic in y through a cyclic, with an
+    OpenFOAM 14 createZonesDict whose plane zones come from #codeDict code
+    in a #codeBlock (reading blockMeshDict values), a plane zone that cuts
+    across the cyclic, a cellFaces zone looked up by name, and print."""
+    write(root, "system/controlDict", "dictionary", "controlDict",
+          "startFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 1;\ndeltaT 1;\n"
+          "writeControl timeStep;\nwriteInterval 1;\nwriteFormat ascii;\nwritePrecision 15;\n")
+    write(root, "system/blockMeshDict", "dictionary", "blockMeshDict",
+          "height 3.2;\nnPlanes 3;\n"
+          "vertices\n(\n    (0 0 0) (1 0 0) (1 $height 0) (0 $height 0)\n"
+          "    (0 0 0.5) (1 0 0.5) (1 $height 0.5) (0 $height 0.5)\n);\n"
+          "blocks\n(\n    hex (0 1 2 3 4 5 6 7) (4 8 2) simpleGrading (1 1.5 1)\n);\n"
+          "boundary\n(\n"
+          "    bottom { type cyclic; neighbourPatch top; faces ((0 1 5 4)); }\n"
+          "    top { type cyclic; neighbourPatch bottom; faces ((3 7 6 2)); }\n"
+          "    walls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 3 2 1) (4 5 6 7)); }\n"
+          ");\n")
+    write(root, "system/createZonesDict", "dictionary", "createZonesDict",
+          "#codeBlock\n\n"
+          "planes\n{\n    type union;\n\n    #codeDict\n    {\n        code\n        #{\n"
+          "            const label n = $<label>blockMeshDict!nPlanes;\n"
+          "            for (label i = 0; i < n; i++)\n            {\n"
+          "                const scalar y = scalar(2*i + 1)/(2*n)*$<scalar>blockMeshDict!height;\n"
+          "                dict.set\n                (\n                    word(\"plane\" + name(i)),\n"
+          "                    dictionary::entries\n                    (\n"
+          "                        \"type\", \"plane\",\n"
+          "                        \"point\", vector(0, y, 0),\n"
+          "                        \"normal\", vector(0, 1, 0.1*i)\n"
+          "                    )\n                );\n            }\n        #};\n    }\n}\n\n"
+          "#endCodeBlock\n\n"
+          "seam\n{\n    type plane;\n    point (0 0.05 0);\n    normal (0 1 0);\n}\n\n"
+          "lower\n{\n    type box;\n    zoneType cell;\n    box (-1 -1 -1) (0.6 1.5 1);\n}\n\n"
+          "lowerFaces\n{\n    type face;\n    cellFaces outerInternal;\n    lower;\n}\n\n"
+          "print;\n")
+
+
 def abl(root):
     """A 2-D-ish box (6 x 4 x 8 cells, 20 m high) with OpenFOAM 14's
     atmospheric boundary layer field functions for U, k and epsilon (the

@@ -333,7 +333,8 @@ private:
     TokenList calcDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
     // #codeStream { code ...; }: parses the dictionary (inside `parent`, so
     // $variables resolve outwards), runs the code and returns its output.
-    std::string codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir);
+    std::string codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir,
+                           bool dictOutput = false);
     std::string expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx,
                                     const std::string& fileDir);
     std::vector<Token> evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx);
@@ -1594,7 +1595,8 @@ std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const
     return out;
 }
 
-std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir) {
+std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir,
+                               bool dictOutput) {
     Token open;
     if (!lx.next(open) || !open.isPunct('{')) lx.error("#codeStream: expected '{'");
     Dictionary& sub = parent.set("\x01codeStream", Dictionary()).dict();
@@ -1644,6 +1646,7 @@ std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, c
         r.where = src + ":" + std::to_string(at.line);
         r.caseDir = caseDir.empty() ? std::string(".") : caseDir;
         r.precision = opts_.evalPrecision;
+        r.dictOutput = dictOutput;
         text = runCodeStream(r);
     } catch (const ParseError&) {
         parent.remove("\x01codeStream");
@@ -2308,6 +2311,19 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             mode_ = Dictionary::MergeMode::Merge;
         else
             lx.error("unknown #inputMode " + m);
+        return;
+    }
+    if (d == "codeDict") {
+        // OpenFOAM 14: the code sets entries of `dict`, which become entries
+        // of this dictionary.
+        const std::string text = codeStream(lx, dict, tok, fileDir, true);
+        Lexer olx(text, lx.sourceName() + " (#codeDict output)");
+        parseEntries(olx, dict, fileDir, 0);
+        return;
+    }
+    if (d == "codeBlock" || d == "endCodeBlock") {
+        // OpenFOAM 14 compiles the #codeDict/#codeStream entries between
+        // these into one library; here each is compiled on its own.
         return;
     }
     if (d == "codeStream") {

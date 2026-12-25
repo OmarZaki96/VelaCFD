@@ -74,6 +74,7 @@ steps() {  # case dir, out dir
 STEPS="blockMesh mirrorMesh splitMeshRegions decomposePar"
 makeSweep() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.sweep('$1')"; }
 makeCoded() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.coded('$1')"; }
+makeZones() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.zones('$1')"; }
 makeAbl() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.abl('$1')"; }
 makeSurfaces() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.surfaces('$1')"; }
 fieldValues() {  # case dir, out file, "fields", patch, field: the internal fields per processor, then the patch integral (patch - for none)
@@ -151,6 +152,10 @@ print(f"  {sys.argv[3]}: max |diff| {d:.2e}")
 sys.exit(0 if ok and d <= 1e-12 else 1)
 PY
 }
+zonesMesh() {  # case dir, out dir
+    mkdir -p "$2"; (cd "$1" && "${V[@]}" blockMesh > log.blockMesh 2>&1 && "${V[@]}" createZones > log.createZones 2>&1) || return 1
+    python3 "$HERE/case_bundle.py" "$1" "$2/zones" constant/polyMesh
+}
 sweepMesh() {  # case dir, out dir
     mkdir -p "$2"; (cd "$1" && "${V[@]}" blockMesh > log.blockMesh 2>&1)
     python3 "$HERE/case_bundle.py" "$1" "$2/sweep" constant/polyMesh
@@ -167,6 +172,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for s in $STEPS; do gzip -9n -c "$WORK/out/$s" > "$REF/$s.gz"; done
     rm -rf "$WORK/sweep"; makeSweep "$WORK/sweep"; sweepMesh "$WORK/sweep" "$WORK/out"
     gzip -9n -c "$WORK/out/sweep" > "$REF/sweep.gz"
+    rm -rf "$WORK/zones"; makeZones "$WORK/zones"; zonesMesh "$WORK/zones" "$WORK/out"
+    gzip -9n -c "$WORK/out/zones" > "$REF/zones.gz"
     rm -rf "$WORK/surfaces"; makeSurfaces "$WORK/surfaces"; surfacesValues "$WORK/surfaces" "$WORK/out/surfaces"
     gzip -9n -c "$WORK/out/surfaces" > "$REF/surfaces.gz"
     rm -rf "$WORK/coded"; makeCoded "$WORK/coded"; codedValues "$WORK/coded" "$WORK/out/coded"
@@ -189,8 +196,8 @@ compare() {  # out dir -> 0 when every step matches
     return $r
 }
 
-compareSweep() {  # bundle -> 0 when topology identical, points within 1e-12
-    python3 - "$REF/sweep.gz" "$1" <<'PY'
+compareSweep() {  # bundle [reference name] -> 0 when topology identical, points within 1e-12
+    python3 - "$REF/${2:-sweep}.gz" "$1" <<'PY'
 import gzip, re, sys
 def files(text):
     out, name = {}, None
@@ -222,6 +229,9 @@ if compare "$WORK/out"; then echo "PASS"; else echo "FAIL"; fail=1; fi
 rm -rf "$WORK/sweep"; makeSweep "$WORK/sweep"
 sweepMesh "$WORK/sweep" "$WORK/out" || { echo "vela blockMesh failed on the sweep case"; tail -5 "$WORK/sweep/log.blockMesh"; exit 1; }
 if compareSweep "$WORK/out/sweep"; then echo "PASS sweep faces"; else echo "FAIL sweep faces"; fail=1; fi
+rm -rf "$WORK/zones"; makeZones "$WORK/zones"
+zonesMesh "$WORK/zones" "$WORK/out" || { echo "vela failed on the zones case"; tail -n 5 "$WORK"/zones/log.*; exit 1; }
+if compareSweep "$WORK/out/zones" zones; then echo "PASS createZones #codeDict, print and plane zones across a cyclic"; else echo "FAIL createZones #codeDict, print and plane zones across a cyclic"; fail=1; fi
 rm -rf "$WORK/surfaces"; makeSurfaces "$WORK/surfaces"
 surfacesValues "$WORK/surfaces" "$WORK/out/surfaces" || { echo "vela failed on the surfaces case"; tail -5 "$WORK"/surfaces/log.*; exit 1; }
 if compareValues surfaces "$WORK/out/surfaces"; then echo "PASS surfaces field function"; else echo "FAIL surfaces field function"; fail=1; fi

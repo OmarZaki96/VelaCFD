@@ -115,6 +115,26 @@ bool hasCoupled(const PolyMesh& m) {
 
 ZoneSet generate(const std::string& name, const io::Dictionary& dict, const std::string& type, Ctx& c);
 
+// The face each cyclic (or cyclicSlip) face is coupled to, matched in order
+// with the neighbour patch's faces; -1 elsewhere. Other couplings are
+// refused (`what` names the selection for the message).
+std::vector<label> cyclicPartners(const PolyMesh& m, const std::string& what) {
+    std::vector<label> partner(static_cast<std::size_t>(m.nFaces()), -1);
+    for (const Patch& p : m.patches) {
+        if (p.type == "cyclic" || p.type == "cyclicSlip") {
+            const auto it = std::find_if(m.patches.begin(), m.patches.end(),
+                                         [&](const Patch& q) { return q.name == p.coupling.neighbourPatch; });
+            if (it == m.patches.end() || it->size != p.size)
+                throw std::runtime_error(what + ": cyclic " + p.name + " has no matching neighbour patch");
+            for (label i = 0; i < p.size; ++i) partner[static_cast<std::size_t>(p.start + i)] = it->start + i;
+        } else if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "processor" ||
+                   p.type == "processorCyclic" || p.type == "nonConformalCyclic") {
+            io::refuse(kTool, what + " on a mesh with " + p.type + " patches");
+        }
+    }
+    return partner;
+}
+
 // zoneGeneratorList(mesh, dict): the entries of `dict` that are generators
 // (dictionaries; empty entries `<zone>;` look a zone up).
 struct Sub {
@@ -427,8 +447,7 @@ ZoneSet faceGenerate(const io::Dictionary& d, Ctx& c) {
                 for (label x : *zs.cells)
                     for (label f : c.cellFaces[static_cast<std::size_t>(x)]) sel[static_cast<std::size_t>(f)] = 1;
             } else {
-                if (hasCoupled(m))
-                    io::refuse(kTool, d.path() + ": cellFaces " + mode + " on a mesh with coupled patches");
+                const std::vector<label> partner = cyclicPartners(m, d.path() + ": cellFaces " + mode);
                 for (label f = 0; f < m.nInternalFaces(); ++f) {
                     const bool o = in[static_cast<std::size_t>(m.owner[f])];
                     const bool n = in[static_cast<std::size_t>(m.neighbour[f])];
@@ -442,9 +461,25 @@ ZoneSet faceGenerate(const io::Dictionary& d, Ctx& c) {
                         flip[static_cast<std::size_t>(f)] = 1;
                     }
                 }
-                if (mode == "outer")
-                    for (label f = m.nInternalFaces(); f < m.nFaces(); ++f)
-                        if (in[static_cast<std::size_t>(m.owner[f])]) sel[static_cast<std::size_t>(f)] = 1;
+                for (label f = m.nInternalFaces(); f < m.nFaces(); ++f) {
+                    const auto fi = static_cast<std::size_t>(f);
+                    const bool o = in[static_cast<std::size_t>(m.owner[f])];
+                    if (partner[fi] < 0) {
+                        if (mode == "outer" && o) sel[fi] = 1;
+                        continue;
+                    }
+                    // (a cyclic face: the cell across the couple)
+                    const bool n = in[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(partner[fi])])];
+                    if (mode == "inner") {
+                        if (o && n) sel[fi] = 1;
+                    } else if (o && !n) {
+                        sel[fi] = 1;
+                        flip[fi] = 0;
+                    } else if (!o && n) {
+                        sel[fi] = 1;
+                        flip[fi] = 1;
+                    }
+                }
             }
         }
         if (zs.faces)
@@ -515,7 +550,10 @@ label findCell(const Ctx& c, const Vec3& p) {
 // region whose area-weighted centre is nearest the point.
 ZoneSet planeGenerate(const io::Dictionary& d, Ctx& c) {
     const PolyMesh& m = *c.mesh;
-    if (hasCoupled(m)) io::refuse(kTool, d.path() + ": plane zones on a mesh with coupled patches");
+    // Cyclic patches (faces matched in order with the neighbour patch's)
+    // take the neighbour cell's centre across the couple, moved by the
+    // translation between the two faces; other couplings are refused.
+    const std::vector<label> partner = cyclicPartners(m, d.path() + ": plane zones");
     const Vec3 pt = vec(d, "point"), nrm = vec(d, "normal");
     const std::string inc = d.getOrDefault<std::string>("include", "all");
     if (inc != "all" && inc != "closest") throw std::runtime_error(d.path() + ": include must be all or closest");
@@ -526,6 +564,29 @@ ZoneSet planeGenerate(const io::Dictionary& d, Ctx& c) {
     for (label f = 0; f < m.nInternalFaces(); ++f)
         if (above[static_cast<std::size_t>(m.owner[f])] != above[static_cast<std::size_t>(m.neighbour[f])])
             faces.push_back(f);
+    bool coupledFaces = false;
+    {
+        std::vector<char> on(static_cast<std::size_t>(m.nFaces()), 0);
+        for (label fl = m.nInternalFaces(); fl < m.nFaces(); ++fl) {
+            const auto f = static_cast<std::size_t>(fl);
+            if (partner[f] < 0) continue;
+            const auto g = static_cast<std::size_t>(partner[f]);
+            const Vec3 &af = c.geo->faceAreas[f], &ag = c.geo->faceAreas[g];
+            const double cosA = dot(af, ag) / std::sqrt(dot(af, af) * dot(ag, ag));
+            if (cosA > -1 + 1e-6) io::refuse(kTool, d.path() + ": plane zones across a rotational cyclic");
+            // (the neighbour cell's centre moved across the couple)
+            const Vec3 nbr = c.geo->cellCentres[static_cast<std::size_t>(m.owner[g])] +
+                             (c.geo->faceCentres[f] - c.geo->faceCentres[g]);
+            if (above[static_cast<std::size_t>(m.owner[f])] != (dot(nbr - pt, nrm) > 0)) on[f] = on[g] = 1;
+        }
+        for (label f = m.nInternalFaces(); f < m.nFaces(); ++f)
+            if (on[static_cast<std::size_t>(f)]) {
+                faces.push_back(f);
+                coupledFaces = true;
+            }
+    }
+    if (inc == "closest" && coupledFaces)
+        io::refuse(kTool, d.path() + ": include closest with plane faces on cyclic patches");
     if (inc == "closest" && !faces.empty()) {
         // Edge-connected regions, numbered by their first face.
         std::vector<label> parent(faces.size());
@@ -1761,6 +1822,22 @@ void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io:
             // moveUpdate: zones that follow a moving mesh (static here).
             sd.findEntry("moveUpdate");
             zs = generate(key, sd, sd.found("type") ? sd.get<std::string>("type") : key, c);
+        } else if (e->stream().empty() && key == "print") {
+            // OpenFOAM 14's print generator (`print;`): the zones made so far,
+            // in the log only.
+            std::map<std::string, std::array<long, 3>> sizes;  // points, faces, cells
+            for (const io::Zone& z : extras.pointZones) sizes[z.name][0] = long(z.labels.size());
+            for (const io::Zone& z : extras.faceZones) sizes[z.name][1] = long(z.labels.size());
+            for (const io::Zone& z : extras.cellZones) sizes[z.name][2] = long(z.labels.size());
+            for (const auto& [name, n] : sizes) {
+                std::string what;
+                if (n[0]) what += " " + std::to_string(n[0]) + " points";
+                if (n[1]) what += (what.empty() ? "" : " and") + std::string(" ") + std::to_string(n[1]) + " faces";
+                if (n[2]) what += (what.empty() ? "" : " and") + std::string(" ") + std::to_string(n[2]) + " cells";
+                std::cout << "Zone '" << name << "' has" << (what.empty() ? std::string(" 0 cells") : what) << "\n";
+            }
+            std::cout << "\n";
+            continue;
         } else if (e->stream().empty()) {
             io::refuse(kTool, dictPath + ": a top-level generator entry without a dictionary (" + key + ";)");
         } else {

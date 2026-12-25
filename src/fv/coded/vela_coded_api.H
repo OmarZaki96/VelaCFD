@@ -2558,6 +2558,42 @@ void addEntries(dictionaryEntryList& l, const K& k, const V& v, const R&... rest
     addEntries(l, rest...);
 }
 
+// OpenFOAM 14's #codeDict: the entries the code sets on `dict`, written
+// out in order as dictionary entries (a later set of a keyword replaces it).
+inline word name(const label i) { return std::to_string(i); }
+class codeDictEntries {
+public:
+    void set(const word& key, const dictionaryEntryList& e) {
+        std::string t = "\n{\n";
+        for (const auto& [k, v] : e.kv) t += "    " + k + " " + v + ";\n";
+        put(key, t + "}\n");
+    }
+    template <class V>
+    void set(const word& key, const V& v) {
+        put(key, " " + entryValueText(v) + ";\n");
+    }
+    template <class V>
+    void add(const word& key, const V& v) {
+        set(key, v);
+    }
+    void write(Ostream& os) const {
+        std::string t;
+        for (const auto& [k, v] : e_) t += k + v;
+        os << t.c_str();
+    }
+
+private:
+    void put(const word& key, const std::string& text) {
+        for (auto& kv : e_)
+            if (kv.first == key) {
+                kv.second = text;
+                return;
+            }
+        e_.emplace_back(key, text);
+    }
+    std::vector<std::pair<std::string, std::string>> e_;
+};
+
 class dictionary {
 public:
     template <class... A>
