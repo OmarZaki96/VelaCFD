@@ -1140,6 +1140,11 @@ private:
     std::unique_ptr<Function1<Vec3>> flowDir_, zDir_;
     std::unique_ptr<Function1<scalar>> Uref_, Zref_;
     scalar kappa_ = scalar(0.41), Cmu_ = scalar(0.09);
+    // OpenFOAM 14's atmosphericBoundaryLayer* conditions: U from
+    // max(z - zGround + z0, z0), and with Ulower the offsets (Ulower added
+    // to U; kLower and epsilonLower below the ground).
+    bool of14_ = false, offset_ = false;
+    scalar Ulower_ = 0, kLower_ = 0, epsilonLower_ = 0;
     std::vector<double> z0_, zGround_;
     std::vector<Vec3> Cf_;
     bool constant_ = false;

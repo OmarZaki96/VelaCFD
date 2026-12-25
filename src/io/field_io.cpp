@@ -218,6 +218,30 @@ InternalFieldFunction& internalFieldFunction() {
     static InternalFieldFunction f;
     return f;
 }
+
+// "nonuniform List<type> n(...)" of values with nc components each.
+std::string listText(const std::vector<double>& v, int nComponents) {
+    const auto nc = static_cast<std::size_t>(nComponents);
+    std::ostringstream os;
+    os.precision(17);
+    os << "nonuniform List<"
+       << (nc == 1   ? "scalar"
+           : nc == 3 ? "vector"
+           : nc == 6 ? "symmTensor"
+                     : "tensor")
+       << "> " << v.size() / nc << "(";
+    for (std::size_t i = 0; i < v.size(); i += nc) {
+        if (nc == 1) {
+            os << v[i] << ' ';
+            continue;
+        }
+        os << '(';
+        for (std::size_t c = 0; c < nc; ++c) os << (c ? " " : "") << v[i + c];
+        os << ") ";
+    }
+    os << ")";
+    return os.str();
+}
 }  // namespace
 
 void setInternalFieldFunction(InternalFieldFunction f) { internalFieldFunction() = std::move(f); }
@@ -259,10 +283,11 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     if (const Dictionary* spec = d.findDict("internalField")) {
         // OpenFOAM 14: a field function sets the internal values.
         const std::string type = spec->found("type") ? spec->get<std::string>("type") : "";
-        if (!internalFieldFunction() || (type != "zonal" && type != "waveAlpha" && type != "waveVelocity"))
+        if (!internalFieldFunction() || (type != "zonal" && type != "waveAlpha" && type != "waveVelocity" &&
+                                         type != "coded" && type.rfind("atmosphericBoundaryLayer", 0) != 0))
             refuse("fieldFunction", ctx + ": internalField of type '" + type +
-                                        "' (an OpenFOAM 14 field function) is not supported; only zonal, waveAlpha "
-                                        "and waveVelocity are");
+                                        "' (an OpenFOAM 14 field function) is not supported; only zonal, waveAlpha, "
+                                        "waveVelocity, coded and the atmosphericBoundaryLayer ones are");
         internalFieldFunction()(path, *spec, f.nComponents, "", f.internal);
         f.internalUniform = false;
         if (nValues >= 0 &&
@@ -298,39 +323,78 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     }
 
     f.boundaryField = d.subDict("boundaryField");
-    // OpenFOAM 14's functionalFixedValue with a zonal value function: the
-    // function is evaluated once here, on the patch faces (a zonal value
-    // does not change in time), and the patch is read as fixedValue.
+    // OpenFOAM 14's functionalFixedValue with a zonal or coded value
+    // function: the function is evaluated once here, on the patch faces
+    // (neither changes in time: a coded function with update code is
+    // refused), and the patch is read as fixedValue.
     if (foundationDialect()) {
         for (const std::string& k : f.boundaryField.keys()) {
             Dictionary* pd = f.boundaryField.findDict(k);
-            if (!pd || !pd->found("type") || pd->get<std::string>("type") != "functionalFixedValue") continue;
+            if (!pd || !pd->found("type")) continue;
+            const std::string pType = pd->get<std::string>("type");
+            // OpenFOAM 14's atmospheric boundary layer conditions: inletOutlet
+            // with the layer's profile as the inlet value (and the value when
+            // none is given); the nut wall function is nutkAtmRoughWallFunction
+            // with the layer's z0.
+            const bool abl = pType == "atmosphericBoundaryLayerVelocity" ||
+                             pType == "atmosphericBoundaryLayerTurbulentKineticEnergy" ||
+                             pType == "atmosphericBoundaryLayerTurbulentEpsilon";
+            if ((abl || pType == "nutAtmosphericBoundaryLayerWallFunction") && internalFieldFunction()) {
+                if (looksLikePattern(k))
+                    refuse("fieldFunction", ctx + ": boundaryField/" + k + ": " + pType +
+                                                " under a patch-name pattern is not supported");
+                if (const Entry* e = pd->findEntry("libs")) e->markUsed();
+                if (abl) {
+                    // OpenFOAM 13's atmBoundaryLayerInlet* with the layer's
+                    // parameters and OpenFOAM 14's profile (velaOpenFOAM14).
+                    const fs::path props =
+                        fs::path(path).parent_path().parent_path() / "constant" / "atmosphericBoundaryLayerProperties";
+                    if (!fs::exists(props))
+                        refuse("fieldFunction",
+                               ctx + ": boundaryField/" + k + ": " + pType + " needs " + props.string());
+                    ParseOptions po;
+                    po.caseDir = fs::path(path).parent_path().parent_path().string();
+                    const Dictionary ablDict = readDictionary(props.string(), po);
+                    for (const char* key :
+                         {"flowDir", "zDir", "Uref", "Zref", "kappa", "Cmu", "Ulower", "kLower", "epsilonLower"})
+                        if (const Entry* e = ablDict.findEntry(key)) pd->set(key, e->stream());
+                    // z0 and zGround: constant Function2s, as uniform values.
+                    Dictionary spec(*pd);
+                    for (const char* key : {"z0", "zGround"}) {
+                        spec.setText("type",
+                                     key[1] == '0' ? "atmosphericBoundaryLayerZ0" : "atmosphericBoundaryLayerZGround");
+                        std::vector<double> v;
+                        internalFieldFunction()(path, spec, 1, k, v);
+                        pd->setText(key, listText(v, 1));
+                    }
+                    pd->setText("type", pType == "atmosphericBoundaryLayerVelocity" ? "atmBoundaryLayerInletVelocity"
+                                        : pType == "atmosphericBoundaryLayerTurbulentKineticEnergy"
+                                            ? "atmBoundaryLayerInletK"
+                                            : "atmBoundaryLayerInletEpsilon");
+                    pd->setText("velaOpenFOAM14", "true");
+                } else {
+                    Dictionary spec(*pd);
+                    spec.setText("type", "atmosphericBoundaryLayerZ0");
+                    std::vector<double> v;
+                    internalFieldFunction()(path, spec, 1, k, v);
+                    pd->setText("type", "nutkAtmRoughWallFunction");
+                    pd->setText("z0", listText(v, 1));
+                }
+                continue;
+            }
+            if (pType != "functionalFixedValue") continue;
             const Dictionary* spec = pd->findDict("value");
             const std::string type = spec && spec->found("type") ? spec->get<std::string>("type") : "";
-            if (!spec || type != "zonal" || !internalFieldFunction())
-                refuse("fieldFunction", ctx + ": boundaryField/" + k + ": functionalFixedValue with a value function of type '" +
-                                            type + "' is not supported; only zonal is");
+            if (!spec || (type != "zonal" && type != "coded") || !internalFieldFunction())
+                refuse("fieldFunction", ctx + ": boundaryField/" + k +
+                                            ": functionalFixedValue with a value function of type '" + type +
+                                            "' is not supported; only zonal and coded are");
             if (looksLikePattern(k))
                 refuse("fieldFunction", ctx + ": boundaryField/" + k +
                                             ": functionalFixedValue under a patch-name pattern is not supported");
             std::vector<double> v;
             internalFieldFunction()(path, *spec, f.nComponents, k, v);
-            const auto nc = static_cast<std::size_t>(f.nComponents);
-            std::ostringstream os;
-            os.precision(17);
-            os << "nonuniform List<" << (nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor")
-               << "> " << v.size() / nc << "(";
-            for (std::size_t i = 0; i < v.size(); i += nc) {
-                if (nc == 1) {
-                    os << v[i] << ' ';
-                    continue;
-                }
-                os << '(';
-                for (std::size_t c = 0; c < nc; ++c) os << (c ? " " : "") << v[i + c];
-                os << ") ";
-            }
-            os << ")";
-            pd->setText("value", os.str());
+            pd->setText("value", listText(v, f.nComponents));
         }
     }
     for (const Entry* e : d.entries()) {

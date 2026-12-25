@@ -223,8 +223,8 @@ refused. OpenFOAM 14's case syntax is read:
   OpenFOAM writes them once its Time exists (OpenFOAM 13 cases too);
 - `internalField { type zonal; defaultValue ...; zones { ... } }`: the zone
   generators (`box`, `cylinder`, `lookup`, ...) are run on the case mesh;
-  other field functions (`coded`, `surfaces`, wave and atmospheric
-  functions) are refused;
+  the `surfaces` field function is refused (`coded`, wave and atmospheric
+  functions are read, below);
 - `functionalFixedValue` patches with a `zonal` value (evaluated once, when
   the field is read; written back as `fixedValue`);
 - the renamed turbulence inlets `turbulentKineticEnergy`,
@@ -255,6 +255,21 @@ checks it against stored OpenFOAM 14 results.
 `waveAlpha` and `waveVelocity` as an `internalField` (the field functions
 that replace OpenFOAM 13's setWaves) are read, and so are those conditions
 without a `value` entry, which OpenFOAM 14 starts from the cell values.
+A `coded` field function (`evaluate #{ ... #}` with `field`, `C`, `t` and
+the named dimensions such as `velocity(1, 0, 0)`) is compiled like other
+coded entries and evaluated once, on the cells or, as the value of
+`functionalFixedValue`, on the patch faces; one with `update` code is
+refused. `$name` in coded code is expanded from the dictionary, as
+OpenFOAM does. Gates `of14Wave` and `of14CodedField`.
+
+The `atmosphericBoundaryLayer` field functions (`internalField` of U, k and
+epsilon), the `atmosphericBoundaryLayerVelocity`, `...TurbulentKineticEnergy`
+and `...TurbulentEpsilon` inlets and `nutAtmosphericBoundaryLayerWallFunction`
+read `constant/atmosphericBoundaryLayerProperties` (`z0` and `zGround` as
+constants). The inlets run as OpenFOAM 13's `atmBoundaryLayerInlet*` with
+OpenFOAM 14's profile: U from `max(z - zGround + z0, z0)` and, with
+`Ulower`, `Ulower` added to U and `kLower`/`epsilonLower` below the ground.
+Gate `of14Atmospheric`.
 
 Gate `of14CaseSyntax` checks the syntax on a small channel against stored
 OpenFOAM 14 results.

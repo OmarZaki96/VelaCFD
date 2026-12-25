@@ -2458,3 +2458,17 @@ title = "OpenFOAM 14 waveAlpha and waveVelocity field functions and value-less w
 shard = "solvers-1"
 script = "tests/solvers/of14_wave_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of14CodedField"
+title = "OpenFOAM 14 coded field functions (internalField and functionalFixedValue, named dimensions, $variables in the code) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_coded_field_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14Atmospheric"
+title = "OpenFOAM 14 atmospheric boundary layer (field functions, atmosphericBoundaryLayer* inlets with Ulower offsets, nutAtmosphericBoundaryLayerWallFunction) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_atmospheric_validation.sh"
+estimate = 1

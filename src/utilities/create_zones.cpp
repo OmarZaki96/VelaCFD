@@ -33,6 +33,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "../fv/coded/coded_library.hpp"
 #include "field_files.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
@@ -1084,6 +1085,148 @@ bool writeOptionalEntries(const std::string& caseDir) {
     return is && is->getOrDefault<double>("writeOptionalEntries", 0) != 0;
 }
 
+namespace {
+// OpenFOAM 14's coded field function: `evaluate` compiled and run once on
+// the cell centres (or the patch's face centres) at the field's time.
+std::vector<double> codedFieldFunctionValues(const std::string& caseDir, const std::string& path,
+                                             const io::Dictionary& spec, int nComp, const PolyMesh& mesh, label start,
+                                             label size, bool onPatch) {
+    if (nComp != 1 && nComp != 3)
+        io::refuse("fieldFunction",
+                   path + ": a coded field function of this type is not supported (scalar and vector are)");
+    namespace coded = fv::coded;
+    coded::Source src;
+    src.kind = coded::Source::Kind::fieldFunction;
+    if (!spec.readIfPresent("name", src.name)) src.name = fs::path(path).filename().string();
+    for (char& ch : src.name)
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') ch = '_';
+    src.fieldType = nComp == 1 ? "scalar" : "vector";
+    src.code = coded::codeEntry(spec, "evaluate");
+    src.codeInclude = coded::codeEntry(spec, "codeInclude");
+    src.localCode = coded::codeEntry(spec, "localCode");
+    if (src.code.empty()) io::refuse("fieldFunction", path + ": coded field function without evaluate code");
+    if (!coded::codeEntry(spec, "update").empty())
+        io::refuse("fieldFunction",
+                   path + ": coded field function with update code (a field changing in time) is not supported");
+    io::notices().ignored(spec, "codeOptions",
+                          "VelaCFD compiles the code against its own interface header; compiler options for OpenFOAM "
+                          "libraries do not apply");
+    io::notices().ignored(spec, "codeLibs", "VelaCFD does not link OpenFOAM libraries into coded code");
+    src.where = path + (onPatch ? " (patch value)" : " (internalField)");
+    src.caseDir = caseDir;
+    const coded::EntryFunction entry = coded::load(src, std::cout);
+    const MeshGeometry geo = computeGeometry(mesh);
+    const auto n = static_cast<std::size_t>(size);
+    std::vector<double> C(3 * n), psi(n * static_cast<std::size_t>(nComp), 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3 x = onPatch ? geo.faceCentres[static_cast<std::size_t>(start) + i] : geo.cellCentres[i];
+        C[3 * i] = x.x;
+        C[3 * i + 1] = x.y;
+        C[3 * i + 2] = x.z;
+    }
+    VelaCodedContext c{};
+    c.kind = VELA_CODED_FIELD_FUNCTION;
+    c.nComponents = nComp;
+    c.nCells = static_cast<long>(n);
+    c.C = C.data();
+    c.psi = psi.data();
+    // The field's time directory (<case>/<time>/<field> or .../<region>/...).
+    const fs::path file(path);
+    const fs::path timeDir = fs::is_directory(file.parent_path().parent_path() / "constant")
+                                 ? file.parent_path()
+                                 : file.parent_path().parent_path();
+    double t = 0;
+    try {
+        t = std::stod(timeDir.filename().string());
+    } catch (const std::exception&) {
+        t = 0;  // constant/: the start time
+    }
+    coded::run(entry, c, src.where, t, 0, 0, 0, timeDir.filename().string());
+    return psi;
+}
+}  // namespace
+
+namespace {
+// A Function2 of OpenFOAM 14's atmosphericBoundaryLayerProperties (z0,
+// zGround): constant values only.
+double ablConstant(const io::Dictionary& d, const std::string& key, const std::string& where) {
+    const io::Entry* e = d.findEntry(key);
+    if (!e) io::refuse("fieldFunction", where + ": " + key + " is missing");
+    std::vector<io::Token> t(e->stream().begin(), e->stream().end());
+    if (t.size() == 2 && t[0].isWord() && (t[0].text == "constant" || t[0].text == "uniform") && t[1].isNumber())
+        return t[1].number();
+    if (t.size() == 1 && t[0].isNumber()) return t[0].number();
+    io::refuse("fieldFunction", where + ": " + key + " is not a constant (only constant Function2s are supported)");
+    return 0;
+}
+
+// OpenFOAM 14's atmospheric boundary layer (constant/
+// atmosphericBoundaryLayerProperties): U, k, epsilon or z0 at the cell
+// centres or a patch's face centres.
+std::vector<double> atmosphericBoundaryLayerValues(const std::string& caseDir, const std::string& region,
+                                                   const std::string& path, const io::Dictionary& spec,
+                                                   const std::string& type, int nComp, const PolyMesh& mesh,
+                                                   label start, label size, bool onPatch) {
+    if (const io::Entry* e = spec.findEntry("libs")) e->markUsed();
+    const bool isU = type == "atmosphericBoundaryLayerVelocity";
+    const bool isK = type == "atmosphericBoundaryLayerTurbulentKineticEnergy";
+    const bool isEps = type == "atmosphericBoundaryLayerTurbulentEpsilon";
+    const bool isZ0 = type == "atmosphericBoundaryLayerZ0";  // the nut wall function's z0
+    const bool isZGround = type == "atmosphericBoundaryLayerZGround";
+    if (!isU && !isK && !isEps && !isZ0 && !isZGround)
+        io::refuse("fieldFunction", path + ": field function " + type + " is not supported");
+    if (nComp != (isU ? 3 : 1)) io::refuse("fieldFunction", path + ": " + type + " on a field of the wrong type");
+    io::ParseOptions popts;
+    popts.caseDir = caseDir;
+    const fs::path file = fs::path(caseDir) / "constant" / region / "atmosphericBoundaryLayerProperties";
+    if (!fs::exists(file)) io::refuse("fieldFunction", path + ": " + type + " needs " + file.string());
+    const io::Dictionary d = io::readDictionary(file.string(), popts);
+    const std::string where = file.string();
+    const auto unit = [&](const char* key) {
+        const std::vector<double> v = d.get<std::vector<double>>(key);
+        if (v.size() != 3) throw std::runtime_error(where + ": " + key + " must be a vector");
+        const double m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (m < 1e-15) throw std::runtime_error(where + ": magnitude of " + key + " must be greater than zero");
+        return std::array<double, 3>{v[0] / m, v[1] / m, v[2] / m};
+    };
+    const std::array<double, 3> flowDir = unit("flowDir"), zDir = unit("zDir");
+    const double kappa = d.getOrDefault<double>("kappa", 0.41);
+    const double Cmu = d.getOrDefault<double>("Cmu", 0.09);
+    const double Uref = d.get<double>("Uref");
+    const double Zref = d.get<double>("Zref");
+    const double z0 = ablConstant(d, "z0", where);
+    const double zGround = ablConstant(d, "zGround", where);
+    const bool offset = d.found("Ulower");
+    const double Ulower = d.getOrDefault<double>("Ulower", 0);
+    const double kLower = d.getOrDefault<double>("kLower", 0);
+    const double epsilonLower = d.getOrDefault<double>("epsilonLower", 0);
+    const double Ustar = kappa * Uref / std::log((Zref + z0) / z0);
+    const MeshGeometry geo = computeGeometry(mesh);
+    const auto n = static_cast<std::size_t>(size);
+    std::vector<double> v(n * static_cast<std::size_t>(nComp));
+    for (std::size_t i = 0; i < n; ++i) {
+        const Vec3 x = onPatch ? geo.faceCentres[static_cast<std::size_t>(start) + i] : geo.cellCentres[i];
+        const double z = zDir[0] * x.x + zDir[1] * x.y + zDir[2] * x.z;
+        const double zmg = z - zGround;
+        if (isU) {
+            // flowDir*Un (+ flowDir*Ulower), as OpenFOAM 14 forms it.
+            const double Un = (Ustar / kappa) * std::log(std::max(z - zGround + z0, z0) / z0);
+            for (std::size_t k = 0; k < 3; ++k)
+                v[3 * i + k] = offset ? flowDir[k] * Un + flowDir[k] * Ulower : flowDir[k] * Un;
+        } else if (isK) {
+            const double kv = Ustar * Ustar / std::sqrt(Cmu);
+            v[i] = offset ? (zmg >= 0 ? kv : kLower) : kv;
+        } else if (isEps) {
+            const double ev = Ustar * Ustar * Ustar / (kappa * (zmg + z0));
+            v[i] = offset ? (zmg >= 0 ? ev : epsilonLower) : ev;
+        } else {
+            v[i] = isZ0 ? z0 : zGround;
+        }
+    }
+    return v;
+}
+}  // namespace
+
 void registerZonalInternalField() {
     io::setInternalFieldFunction([](const std::string& path, const io::Dictionary& spec, int nComp,
                                     const std::string& patch, std::vector<double>& values) {
@@ -1123,6 +1266,15 @@ void registerZonalInternalField() {
             const std::string timeName = region.empty() ? file.parent_path().filename().string()
                                                         : file.parent_path().parent_path().filename().string();
             values = waveFieldFunctionValues(caseDir.string(), region, timeName, spec, nComp, mesh);
+            return;
+        }
+        if (fType.rfind("atmosphericBoundaryLayer", 0) == 0) {
+            values = atmosphericBoundaryLayerValues(caseDir.string(), region, path, spec, fType, nComp, mesh, start,
+                                                    size, !patch.empty());
+            return;
+        }
+        if (fType == "coded") {
+            values = codedFieldFunctionValues(caseDir.string(), path, spec, nComp, mesh, start, size, !patch.empty());
             return;
         }
         const std::vector<double> def = readValue(spec, "defaultValue");

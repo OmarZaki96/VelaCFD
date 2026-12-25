@@ -2621,6 +2621,91 @@ private:
     objectRegistry db_;
 };
 }  // namespace Foam
+namespace Foam {
+// OpenFOAM 14's named dimensions (namespace dimensions): a dimension set
+// that makes dimensioned values, velocity(1, 0, 0) or rate(2).
+struct namedDimension : dimensionSet {
+    using dimensionSet::dimensionSet;
+    dimensioned<scalar> operator()(scalar v) const { return dimensioned<scalar>(*this, v); }
+    dimensioned<vector> operator()(scalar x, scalar y, scalar z) const {
+        return dimensioned<vector>(*this, vector(x, y, z));
+    }
+};
+namespace dimensions {
+inline const namedDimension dimless(0, 0, 0), mass(1, 0, 0), length(0, 1, 0), time(0, 0, 1), temperature(0, 0, 0, 1),
+    moles(0, 0, 0, 0, 1), current(0, 0, 0, 0, 0, 1), luminousIntensity(0, 0, 0, 0, 0, 0, 1), area(0, 2, 0),
+    volume(0, 3, 0), rate(0, 0, -1), velocity(0, 1, -1), momentum(1, 1, -1), acceleration(0, 1, -2), density(1, -3, 0),
+    momentumDensity(1, -2, -1), force(1, 1, -2), energy(1, 2, -2), energyDensity(1, -1, -2), specificEnergy(0, 2, -2),
+    kineticEnergy(0, 2, -2), power(1, 2, -3), powerDensity(1, -1, -3), specificPower(0, 2, -3), pressure(1, -1, -2),
+    compressibility(0, -2, 2), kinematicViscosity(0, 2, -1), dynamicViscosity(1, -1, -1),
+    thermalConductivity(1, 1, -3, -1), heatTransferCoefficient(1, 0, -3, -1), specificHeatCapacity(0, 2, -2, -1),
+    turbulentKineticEnergy(0, 2, -2), turbulentDissipationRate(0, 2, -3), turbulentSpecificDissipationRate(0, 0, -1),
+    turbulentViscosity(0, 2, -1), volumetricFlux(0, 3, -1), massFlux(1, 0, -1), massFlowRate(1, 0, -1),
+    volumetricFlowRate(0, 3, -1);
+}  // namespace dimensions
+
+// The field of an OpenFOAM 14 coded field function (OpenFOAM's
+// DimensionedField): values at the locations C, set by the code.
+template <class T>
+class codedDimensionedField : public Field<T> {
+public:
+    using Field<T>::Field;
+    Field<T>& primitiveFieldRef() { return *this; }
+    const Field<T>& primitiveField() const { return *this; }
+    Field<T>& ref() { return *this; }
+    codedDimensionedField& operator=(const Field<T>& v) {
+        Field<T>::operator=(v);
+        return *this;
+    }
+    codedDimensionedField& operator=(const tmp<Field<T>>& v) { return *this = v(); }
+    codedDimensionedField& operator=(const T& v) {
+        Field<T>::operator=(v);
+        return *this;
+    }
+    codedDimensionedField& operator=(const dimensioned<T>& v) { return *this = v.value(); }
+};
+}  // namespace Foam
+
+// OpenFOAM 14 coded field function: f(field, C, t) on c->nCells locations,
+// the field read from and written to c->psi.
+template <class T, class F>
+int velaCodedFieldFunctionRun(VelaCodedContext* c, F f) {
+    if (c->abiVersion != VELA_CODED_ABI) return 2;
+    Foam::detail::context() = c;
+    try {
+        const auto n = static_cast<Foam::label>(c->nCells);
+        Foam::codedDimensionedField<T> field(n);
+        Foam::Field<Foam::vector> C(n);
+        for (Foam::label i = 0; i < n; ++i) {
+            C[i] = Foam::vector(c->C[3 * i], c->C[3 * i + 1], c->C[3 * i + 2]);
+            if constexpr (std::is_same_v<T, Foam::scalar>)
+                field[i] = c->psi[i];
+            else
+                field[i] = Foam::vector(c->psi[3 * i], c->psi[3 * i + 1], c->psi[3 * i + 2]);
+        }
+        const Foam::dimensionedScalar t("t", Foam::dimensions::time, static_cast<Foam::scalar>(c->time));
+        f(field, C, t);
+        if (field.size() != n) throw std::runtime_error("the code changed the size of the field");
+        for (Foam::label i = 0; i < n; ++i) {
+            if constexpr (std::is_same_v<T, Foam::scalar>) {
+                c->psi[i] = field[i];
+            } else {
+                c->psi[3 * i] = field[i].x();
+                c->psi[3 * i + 1] = field[i].y();
+                c->psi[3 * i + 2] = field[i].z();
+            }
+        }
+        Foam::Info.flush();
+        Foam::Pout.flush();
+    } catch (const std::exception& e) {
+        std::snprintf(c->error, static_cast<std::size_t>(c->errorSize), "%s", e.what());
+        Foam::detail::context() = nullptr;
+        return 1;
+    }
+    Foam::detail::context() = nullptr;
+    return 0;
+}
+
 // Coded Function1: value(x) with x = c->time, written to c->value
 // (nComponents values).
 template <class T, class F>
