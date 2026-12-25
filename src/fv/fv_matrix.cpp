@@ -14,6 +14,7 @@
 #include "vela/core/memory.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -369,7 +370,7 @@ void addVolSource(const FvView v, T* source, const T* su, scalar coeff) {
 
 template <class T>
 void relaxKernel(const FvView v, const linalg::LduMatrixView A, scalar* D, T* S, const T* psi, const T* ic,
-                 scalar alpha) {
+                 scalar alpha, const scalar* coupledOff) {
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             const scalar D0 = D[c];
@@ -397,6 +398,13 @@ void relaxKernel(const FvView v, const linalg::LduMatrixView A, scalar* D, T* S,
                     const label bf = fc - v.m.nInternalFaces;
                     bMax += v.boundaryActive[bf] * cmptMaxMag(ic[bf]);
                     bMin += v.boundaryActive[bf] * cmptMin(ic[bf]);
+                    // v2412 overset patches are coupled: their boundary
+                    // coefficient (that of the zero neighbour, the
+                    // diagonal's magnitude) counts as off-diagonal.
+                    if (coupledOff && coupledOff[bf] != 0) {
+                        const scalar a = FieldTraits<T>::cmpt(ic[bf], 0);
+                        sumOff += a < 0 ? -a : a;
+                    }
                 }
             }
             scalar Dn = D0 + bMax;
@@ -627,8 +635,22 @@ void FvMatrix<T>::addSuSp(const Array<scalar>& susp) {
 template <class T>
 void FvMatrix<T>::relax(scalar alpha) {
     if (alpha <= 0) return;
+    Array<scalar> coupledOff;
+    if (io::v2412Dialect() && context().overset()) {
+        for (label i = 0; i < psi_->nPatches(); ++i) {
+            const PatchField<T>& pf = psi_->patchField(i);
+            if (pf.size() == 0 || pf.type() != "overset") continue;
+            if (coupledOff.size() == 0) {
+                coupledOff = Array<scalar>(context().nBoundaryFaces());
+                scalar* z = coupledOff.data();
+                parallel_for(coupledOff.size(), VELA_LAMBDA(label k) { z[k] = 0; });
+            }
+            scalar* c = coupledOff.data() + pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { c[k] = 1; });
+        }
+    }
     relaxKernel(context().view(), A_.view(), A_.diag().data(), source_.data(), psi_->internal().data(),
-                internalCoeffs_.data(), alpha);
+                internalCoeffs_.data(), alpha, coupledOff.size() ? coupledOff.data() : nullptr);
 }
 
 template <class T>
@@ -798,7 +820,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
     // as it is, and nothing is logged).
     if (solver.controls().maxIter == 0) return {};
     const FvContext& ctx = context();
-    if (const Overset* ov = ctx.overset()) {
+    if (const Overset* ov = plainSolve_ ? nullptr : ctx.overset()) {
         for (label i = 0; i < psi_->nPatches(); ++i) {
             if (psi_->patchField(i).type() == "overset") return solveOverset(solver, su, *ov);
         }
@@ -1005,6 +1027,81 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
 }
 
 template <class T>
+void FvMatrix<T>::setOversetFluxCorrection(linalg::LduMatrix& M, const Overset& ov, label zone,
+                                           const linalg::LinearSolver& solver) const {
+    if (!io::v2412Dialect() || ov.distributed())
+        io::refuse("overset", "overset fluxCorrection: only OpenFOAM v2412 cases on one processor");
+    if (solver.controls().solver != "PBiCGStab")
+        io::refuse("overset",
+                   "overset fluxCorrection: only the PBiCGStab solver (OpenFOAM v2412 does not support "
+                   "GAMG with it)");
+    const std::vector<label>& ct = ov.stencil().cellTypes;
+    const std::vector<label>& zid = ov.zoneID();
+    const std::vector<label>& own = ov.owners();
+    const std::vector<label>& nei = ov.neighbours();
+    auto spanToHost = [](Span<const scalar> x) {
+        std::vector<scalar> h(static_cast<std::size_t>(x.size()));
+        if (!h.empty()) mem::copyBackendToHost(h.data(), x.data(), h.size() * sizeof(scalar));
+        return h;
+    };
+    const std::vector<scalar> up = spanToHost(std::as_const(A_).upper());
+    const std::vector<scalar> lo = spanToHost(std::as_const(A_).lower());
+    std::vector<label> fo, fn;
+    std::vector<scalar> fu, fl;
+    scalar offDiag = 0;
+    for (std::size_t f = 0; f < nei.size(); ++f) {
+        const label o = own[f], nb = nei[f];
+        const bool ownCalc = ct[o] == overset::calculated && ct[nb] == overset::interpolated;
+        const bool neiCalc = ct[o] == overset::interpolated && ct[nb] == overset::calculated;
+        if (!(ownCalc || neiCalc) || (zone != -1 && zid[o] != zone)) continue;
+        // massIn += sign*(u psi_nei - l psi_own); sign -1 if the owner is
+        // the interpolated cell.
+        const scalar sg = neiCalc ? scalar(-1) : scalar(1);
+        fo.push_back(o);
+        fn.push_back(nb);
+        fu.push_back(sg * up[f]);
+        fl.push_back(sg * lo[f]);
+        offDiag += neiCalc ? lo[f] : up[f];
+    }
+    std::vector<label> cells;
+    for (std::size_t c = 0; c < ct.size(); ++c)
+        if (ct[c] == overset::interpolated && (zone == -1 || zid[c] == zone)) cells.push_back(static_cast<label>(c));
+    struct Fringe {
+        Array<label> o, n, cells;
+        Array<scalar> u, l;
+        scalar offDiag;
+    };
+    auto fr = std::make_shared<Fringe>();
+    fr->o.assign(fo);
+    fr->n.assign(fn);
+    fr->u.assign(fu);
+    fr->l.assign(fl);
+    fr->cells.assign(cells);
+    fr->offDiag = offDiag;
+    M.setPsiAdjust([fr](scalar* psi) {
+        const label nf = static_cast<label>(fr->o.size()), ncl = static_cast<label>(fr->cells.size());
+        const label* po = fr->o.data();
+        const label* pn = fr->n.data();
+        const scalar* pu = fr->u.data();
+        const scalar* pl = fr->l.data();
+        const scalar massIn =
+            parallel_sum_global<scalar>(nf, VELA_LAMBDA(label i) { return pu[i] * psi[pn[i]] - pl[i] * psi[po[i]]; });
+        const scalar corr = -massIn / fr->offDiag;
+        const label* pc = fr->cells.data();
+        parallel_for(ncl, VELA_LAMBDA(label i) { psi[pc[i]] += corr; });
+    });
+}
+
+namespace {
+// Whether any |norm| < SMALL (x^2 < 1e-30), reduced on the backend.
+bool anyTinyNorm(label n, const scalar* nm) {
+    return parallel_max<scalar>(
+               n, VELA_LAMBDA(label c) { return nm[c] * nm[c] < scalar(1e-30) ? scalar(1) : scalar(0); }, scalar(0)) >
+           0;
+}
+}  // namespace
+
+template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearSolver& solver, const Array<T>* su,
                                                                  const Overset& ov) {
     const FvContext& ctx = context();
@@ -1016,10 +1113,10 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     Array<scalar> norm(n);
     oversetNorm(v, A_.diag().data(), internalCoeffs_.data(), norm.data());
     {
-        std::vector<scalar> h = norm.toHost();
-        bool zero = false;
-        for (scalar x : h) zero = zero || x * x < scalar(1e-30);
+        // Any |norm| < SMALL: checked on the device (one number back).
+        const bool zero = anyTinyNorm(n, norm.data());
         if (zero || ov.distributed()) {
+            std::vector<scalar> h = norm.toHost();
             ov.stabiliseNorm(h);
             norm.assign(h);
         }
@@ -1056,6 +1153,20 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
                           ov.entryUpper().data(), norm.data(), ov.factor().data(), dMod.data(), u.data(), l.data());
     }
 
+    // v2412 fluxCorrection on the overset patch: after every matrix product
+    // the solver's vector is shifted in the interpolated cells of the zone
+    // by -massIn/offDiag, massIn the net flux (original upper/lower) through
+    // the internal faces between calculated and interpolated cells.
+    if constexpr (nc == 1) {
+        label zone = -1;
+        bool fc = false;
+        for (label i = 0; i < psi_->nPatches() && !fc; ++i) {
+            const auto& pf = psi_->patchField(i);
+            if (pf.size() > 0 && pf.type() == "overset") fc = pf.oversetFluxCorrection(zone);
+        }
+        if (fc) setOversetFluxCorrection(M, ov, zone, solver);
+    }
+
     static const char* names3[] = {"x", "y", "z"};
     std::vector<linalg::SolverPerformance> perfs;
     for (int d = 0; d < nc; ++d) {
@@ -1073,6 +1184,12 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     ov.setSolving(true);
     psi_->correctBoundaryConditions();
     ov.setSolving(false);
+    // OpenFOAM v2412 (oversetFvMeshBase::solveOverset): a hole cell next
+    // to a calculated cell takes that cell's value, in internal-face order
+    // (decomposed: this processor's internal faces, not its processor faces).
+    if constexpr (nc == 1 || nc == 3) {
+        if (io::v2412Dialect() && ov.copyHoleNeighbours(psi_->internal().data())) psi_->updateGhosts();
+    }
     return perfs;
 }
 

@@ -1072,7 +1072,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
         precon_->update(A);
         A.cacheRowValues();
         copy(r0, cspan(r));
-        if (precon_->deviceResident() && pbicgstabOnDevice()) {
+        if (precon_->deviceResident() && pbicgstabOnDevice() && !A.hasPsiAdjust()) {
             solveOnDevice(A, x, nf, perf);
             perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
             return perf;

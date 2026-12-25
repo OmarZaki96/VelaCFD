@@ -3284,8 +3284,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                                        : mesh.nPoints();
                 io::ParseOptions po;
                 po.caseDir = a.caseDir;
-                io::FieldData f =
-                    io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues, po);
+                io::FieldData f = io::readField(path, &extras.patches,
+                                                kind == FieldKind::point ? nullptr : &sizes, nValues, po);
                 if (esi24 && !hooks) codedPatchLog2412(f, path, -1, codedSeen, root, tool);
                 if (internalCls) {
                     // A DimensionedField: its cells' values per processor.
@@ -3313,6 +3313,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     // themselves (their written form): only point
                     // uniformFixedValue (fvMotionSolvers) is decoded.
                     for (std::size_t q = 0; q < f.patches.size(); ++q) {
+                        if (q >= mesh.patches.size()) break;  // meshPoint patches: as read
                         if (kind == FieldKind::point && f.patches[q].type == "uniformFixedValue" &&
                             !f.patches[q].hasValue && mesh.patches[q].type != "empty" &&
                             libraryPatchType(cls, "uniformFixedValue", libNames) == LibraryPatchType::library) {
