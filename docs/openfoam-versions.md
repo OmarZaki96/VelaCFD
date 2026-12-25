@@ -176,6 +176,19 @@ anisotropic transport (`...AnIso`) or `pureZoneMixture`, the log says
 `solid heat diffusion follows v2412, not v2606` and an approximated notice
 is recorded.
 
+v2606 renamed the thermal shell's fields (`compressible::thermalShell`):
+the shell fields carry no region suffix unless `suffixing` asks for one
+(`default` or a true switch gives `_<region>`, any other word is the suffix
+itself), and the entries `Ts`, `h` and `qs` name them (defaults `Ts`, `h`,
+`qs` plus the suffix). The gas temperature is `Tprimary` (default `T`; the
+old `T` entry is still read). The faOptions `externalHeatFluxSource` and
+`contactHeatFluxSource` name the shell temperature `Ts` (old name `T`), and
+v2606 looks for the faOptions file in `constant/finite-area/`, then
+`system/finite-area/`, before the v2412 places `constant/faOptions` and
+`system/faOptions`. VelaCFD reads all of these on v2606 cases. Several area
+meshes (`area <name>`, as in `hotRoomWithThermalShell.multi-area`) are still
+refused.
+
 OpenFOAM 14 cases (`| Version:  14 |` in the banner of `system/controlDict`)
 are run with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: run
 with OpenFOAM 13 forms (controlDict header)` and an approximated notice is

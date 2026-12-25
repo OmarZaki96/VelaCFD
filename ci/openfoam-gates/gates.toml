@@ -1165,6 +1165,13 @@ script = "tests/heatTransfer/v2412_hot_room_thermal_shell_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2606HotRoomThermalShell"
+title = "OpenFOAM v2606 thermal shell names (no region suffix, Tprimary, h entry, faOptions in system/finite-area, suffixing) on the hotRoomWithThermalShell gate case against stored v2606 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2606_hot_room_thermal_shell_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"

@@ -10,9 +10,11 @@
 #include "vela/fa/fa_io.hpp"
 #include "vela/fa/fa_operators.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
 
 namespace vela::fa {
@@ -43,9 +45,35 @@ double equationRelaxation(const io::Dictionary& faSolution, const std::string& f
     return 0;
 }
 
+// v2606's suffix hint (regionFaModel and fa::option `suffixing`, looked up in
+// <model>Coeffs, then in the dictionary): a switch that is false names the
+// fields without a suffix, a true one or "default" with "_<region>", any
+// other word is the suffix itself. Without the entry: no suffix.
+std::string suffixHint(const io::Dictionary& dict, const std::string& coeffsName, const std::string& region) {
+    std::string hint;
+    const io::Dictionary* coeffs = dict.findDict(coeffsName);
+    if (coeffs && coeffs->found("suffixing"))
+        hint = coeffs->get<std::string>("suffixing");
+    else if (dict.found("suffixing"))
+        hint = dict.get<std::string>("suffixing");
+    else
+        return "";
+    bool on = false;
+    if (hint == "0" || hint == "1" || io::parseSwitch(hint, on)) return (on || hint == "1") ? "_" + region : "";
+    return hint == "default" ? "_" + region : hint;
+}
+
+// A word entry that v2606 renamed: the new key, else the old one (v2606
+// still reads it), else the default.
+std::string renamedWord(const io::Dictionary& d, const char* key, const char* oldKey, const std::string& deflt) {
+    if (d.found(key)) return d.get<std::string>(key);
+    if (oldKey && d.found(oldKey)) return d.get<std::string>(oldKey);
+    return deflt;
+}
+
 }  // namespace
 
-// One fa::option of system/faOptions.
+// One fa::option of the case's faOptions.
 struct ShellOption {
     enum class Kind { power, flux, coefficient, contact } kind{};
     std::string name, region, field;
@@ -64,8 +92,20 @@ public:
 
 std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string& dataDir) {
     auto r = std::make_shared<ThermalShellOptions>();
-    const std::string path = dataDir + "/system/faOptions";
-    if (!io::fileExists(path)) return r;
+    // As v2412 (v2606 looks under finite-area/ first): constant/, then
+    // system/.
+    const bool v2606 = io::esiVersion() >= 2606;
+    std::vector<std::string> candidates;
+    if (v2606) candidates = {"constant/finite-area/faOptions", "system/finite-area/faOptions"};
+    candidates.push_back("constant/faOptions");
+    candidates.push_back("system/faOptions");
+    std::string path;
+    for (const std::string& c : candidates)
+        if (io::fileExists(dataDir + "/" + c)) {
+            path = dataDir + "/" + c;
+            break;
+        }
+    if (path.empty()) return r;
     io::ParseOptions po;
     po.caseDir = dataDir;
     r->dict = io::readDictionary(path, po);
@@ -85,8 +125,13 @@ std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string
         if (sel != "all") io::refuse(kApp, where + ": selectionMode " + sel + " (all only)");
         for (const char* key : {"timeStart", "duration"})
             if (o.found(key)) io::refuse(kApp, where + ": " + key + " (time-limited options)");
+        // The shell temperature the option acts on: v2412 `T` (default T,
+        // never the shell's Ts_<region>, so such an option is refused
+        // below); v2606 `Ts` (old name T), default "Ts" + suffix.
+        const std::string defaultTs =
+            v2606 ? "Ts" + suffixHint(o, type + "Coeffs", s.region) : std::string("T");
         if (type == "externalHeatFluxSource") {
-            s.field = o.getOrDefault<std::string>("T", "T");
+            s.field = v2606 ? renamedWord(o, "Ts", "T", defaultTs) : o.getOrDefault<std::string>("T", "T");
             s.emissivity = o.getOrDefault<double>("emissivity", 0);
             const std::string mode = o.get<std::string>("mode");
             if (mode == "power") {
@@ -104,8 +149,8 @@ std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string
             }
         } else if (type == "contactHeatFluxSource") {
             s.kind = ShellOption::Kind::contact;
-            s.field = o.getOrDefault<std::string>("T", "T");
-            const std::string Tp = o.get<std::string>("Tprimary");
+            s.field = v2606 ? renamedWord(o, "Ts", "T", defaultTs) : o.getOrDefault<std::string>("T", "T");
+            const std::string Tp = v2606 ? o.getOrDefault<std::string>("Tprimary", "T") : o.get<std::string>("Tprimary");
             if (Tp != "T") io::refuse(kApp, where + ": Tprimary " + Tp + " (the gas temperature T)");
             const std::string km = o.get<std::string>("kappaMethod");
             if (km != "fluidThermo") io::refuse(kApp, where + ": kappaMethod " + km + " (fluidThermo only)");
@@ -190,7 +235,15 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
         s.writeOpts.binary = cd.getOrDefault<std::string>("writeFormat", "ascii") == "binary";
         s.writeOpts.compress = cd.getOrDefault<bool>("writeCompression", false);
     }
-    const std::string TN = "Ts_" + s.region, hN = "h_" + s.region;
+    // Field names: v2412 Ts_<region>, h_<region>, qs_<region>; v2606 the
+    // entries Ts, h, qs, by default "Ts", "h", "qs" + the suffix hint.
+    std::string TN = "Ts_" + s.region, hN = "h_" + s.region, qsN = "qs_" + s.region;
+    if (io::esiVersion() >= 2606) {
+        const std::string sfx = suffixHint(dict, model + "Coeffs", s.region);
+        TN = dict.getOrDefault<std::string>("Ts", "Ts" + sfx);
+        hN = dict.getOrDefault<std::string>("h", "h" + sfx);
+        qsN = dict.getOrDefault<std::string>("qs", "qs" + sfx);
+    }
     {
         const std::string t = "ddt(((Cps*rhos)*" + hN + ")," + TN + ")";
         const std::string v = faScheme(s.faSchemes, "ddtSchemes", t);
@@ -218,8 +271,8 @@ ThermalShell::ThermalShell(const std::string& dataDir, const std::string& startT
         for (auto& b : s.h.bf) std::fill(b.value.begin(), b.value.end(), thickness);
     }
     s.qs.assign(static_cast<std::size_t>(m.nFaces()), 0.0);
-    if (io::fileExists(dataDir + "/" + fdir + "/qs_" + s.region))
-        s.qs = readAreaField<double>(dataDir, fdir, "qs_" + s.region, m).internal;
+    if (io::fileExists(dataDir + "/" + fdir + "/" + qsN))
+        s.qs = readAreaField<double>(dataDir, fdir, qsN, m).internal;
     for (const ShellOption& o : s.options->list)
         if (o.region == s.region && o.field != TN)
             io::refuse(kApp, "faOptions " + o.name + ": field " + o.field + " (the shell temperature " + TN + ")");

@@ -58,14 +58,15 @@ ThermalShellPatchField::ThermalShellPatchField(const FvContext& ctx, label patch
     s_->dict = spec.dict;
     s_->where = "patch " + ctx.patches()[static_cast<std::size_t>(patchi)].name + " (compressible::thermalShell)";
     if (!spec.dict) throw std::runtime_error(s_->where + ": no dictionary");
-    // v2606 names the shell's area fields without the region suffix (Ts,
-    // hs; its `suffixing` entry) and drops the T entry: not ported, so its
-    // cases are refused rather than read with v2412's names.
+    // The gas temperature: v2412 `T` (required); v2606 `Tprimary` (old
+    // name T), default T.
+    std::string T;
     if (io::esiVersion() >= 2606)
-        io::refuse("thermalShell", s_->where + ": the v2606 thermal shell (area fields without the region suffix) "
-                                              "is not supported yet; v2412's is");
-    const std::string T = spec.dict->get<std::string>("T");
-    if (T != "T") io::refuse("thermalShell", s_->where + ": T " + T + " (the gas temperature T)");
+        T = spec.dict->found("Tprimary") ? spec.dict->get<std::string>("Tprimary")
+                                         : spec.dict->getOrDefault<std::string>("T", "T");
+    else
+        T = spec.dict->get<std::string>("T");
+    if (T != "T") io::refuse("thermalShell", s_->where + ": gas temperature " + T + " (T only)");
     if (parallel::active()) io::refuse("thermalShell", s_->where + ": decomposed runs");
 }
 
