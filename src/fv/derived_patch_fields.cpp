@@ -2462,15 +2462,13 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     phiName_ = word(d, "phi", "phi");
     UName_ = word(d, "U", "U");
     const std::string property = word(d, "property", "massFraction");
-    if (property != "massFraction")
-        io::refuse("semiPermeableBaffleMassFraction", where + " with property " + property);
+    if (property != "massFraction") io::refuse("semiPermeableBaffleMassFraction", where + " with property " + property);
     phiYp_.resize(size_);
     if (c_ == scalar(0)) return;
     if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
     const auto& patches = ctx.patches();
     const Patch& p = patches[patchi];
-    if (p.type != "mappedWall" && p.type != "mappedPatch")
-        throw std::runtime_error(where + " needs a mapped patch");
+    if (p.type != "mappedWall" && p.type != "mappedPatch") throw std::runtime_error(where + " needs a mapped patch");
     const PatchMapping& mp = p.mapping;
     if (!mp.sampleRegion.empty() && mp.sampleRegion != "region0")
         io::refuse("semiPermeableBaffleMassFraction", where + " sampling another region (" + mp.sampleRegion + ")");
@@ -2506,8 +2504,8 @@ const Array<scalar>& SpecieTransferMassFraction13PatchField::phiYp(const scalar*
         return phiYp_;
     }
     const Array<scalar> D = needBoundaryArray(ctx_, patchi_, "DEff", "semiPermeableBaffleMassFraction")(0);
-    specieTransferPhiYpKernel(ctx_.mesh().view(), start_, bstart_, ctx_.nInternalFaces(), size_, c_,
-                              nbrFaces_.data(), D.data(), Y, phiYp_.data());
+    specieTransferPhiYpKernel(ctx_.mesh().view(), start_, bstart_, ctx_.nInternalFaces(), size_, c_, nbrFaces_.data(),
+                              D.data(), Y, phiYp_.data());
     return phiYp_;
 }
 
@@ -2531,8 +2529,8 @@ void SpecieTransferMassFraction13PatchField::updateCoeffs(const PatchUpdateArgs&
     patchSnGrad(ctx_, *Y, patchi_, sg.data());
     const Array<scalar> D = needBoundaryArray(ctx_, patchi_, "DEff", "semiPermeableBaffleMassFraction")(0);
     const Array<scalar>& phiY = phiYp(static_cast<const scalar*>(args.internal));
-    specieTransferYCoeffKernel(ctx_.mesh().view(), start_, bstart_, size_, phip, uPhip.data(), D.data(),
-                               phiY.data(), sg.data(), static_cast<const scalar*>(args.boundary), refValue().data(),
+    specieTransferYCoeffKernel(ctx_.mesh().view(), start_, bstart_, size_, phip, uPhip.data(), D.data(), phiY.data(),
+                               sg.data(), static_cast<const scalar*>(args.boundary), refValue().data(),
                                refGrad().data(), valueFraction().data());
 }
 
@@ -2581,7 +2579,7 @@ void SpecieTransferVelocity13PatchField::valueInternalCoeffs(Vec3* out) const {
 }
 
 void SpecieTransferVelocity13PatchField::valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary,
-                                                            Vec3* out) const {
+                                                             Vec3* out) const {
     if (size_ == 0) return;
     const scalar* phi = flux();
     const label b0 = bstart_, s0 = start_;

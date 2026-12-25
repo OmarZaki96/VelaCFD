@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <functional>
+
 #include "vela/core/config.hpp"
 #include "vela/core/memory.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
@@ -112,7 +114,7 @@ public:
     void cacheRowValues() const;
     // cacheRowValues() plus the colour-ordered (sliced ELLPACK) copy of the
     // coefficients used by multicolour Gauss-Seidel sweeps, see
-    // Coloring::ellSrc. Builds the colouring if needed (not while a graph
+    // Coloring::ellStart. Builds the colouring if needed (not while a graph
     // is recorded). sweepValues() is null until then.
     void cacheSweepValues() const;
     const scalar* sweepValues() const { return ellValuesValid_ ? ellValues_.data() : nullptr; }
@@ -130,6 +132,11 @@ public:
 
     // y = A x
     void Amul(Span<scalar> y, Span<const scalar> x) const;
+    // OpenFOAM v2412 overset fluxCorrection: oversetFvPatchField's
+    // updateInterfaceMatrix changes the multiplied vector in place after
+    // every product (Amul, residual). Set only by the overset solve.
+    void setPsiAdjust(std::function<void(scalar*)> f) { psiAdjust_ = std::move(f); }
+    bool hasPsiAdjust() const { return static_cast<bool>(psiAdjust_); }
     // y = A^T x
     void Tmul(Span<scalar> y, Span<const scalar> x) const;
     // r = b - A x
@@ -161,6 +168,7 @@ public:
     bool noNorm() const { return noNorm_; }
 
 private:
+    std::function<void(scalar*)> psiAdjust_;
     const LduAddressing* addr_ = nullptr;
     const scalar* normShift_ = nullptr;
     const scalar* sumAInterfaces_ = nullptr;

@@ -157,6 +157,9 @@ private:
 // solver's initial points, kept across rebuilds (layer_topology.cpp).
 struct LayerTopology;
 struct MeshToMeshChanger;
+// dynamicMotionSolverFvMeshAMI: the original mesh and the motion's
+// reference points, kept across rebuilds (mesh_refinement.cpp).
+struct AmiTopology;
 
 struct ResumeState {
     ResumeState();
@@ -165,6 +168,7 @@ struct ResumeState {
     std::shared_ptr<MeshRefinement> refinement;
     std::shared_ptr<LayerTopology> layers;
     std::shared_ptr<MeshToMeshChanger> meshToMesh;
+    std::shared_ptr<AmiTopology> amiTopology;
     std::shared_ptr<const io::CaseOverlay> overlay;
     long long nIterations = 0;
     scalar cumulativeContErr = 0;
@@ -357,6 +361,9 @@ public:
     void mppicImplicitPacking(lagrangian::ImplicitPackingData& d, const fv::volScalarField& rhoc,
                               const std::string& cloudName);
     virtual int run() = 0;
+    // Frees what only the set-up needed before the time loop starts: the
+    // mesh's host copy of its geometry (FvMesh::releaseHostGeometry).
+    void releaseSetupMemory();
 
     // Public only because it holds extended __device__ lambdas (nvcc
     // refuses those in private or protected member functions).
@@ -427,6 +434,10 @@ public:
     // reads constant/g and constant/hRef; gh = g.C - ghRef and ghf.
     void readGravity();
     void makeGh(bool log = true);
+    // Overset v2412: gh = (g & C) - ghRef gets one acceptor pass once the
+    // stencil exists (seen on rigidBodyHull, whose hull and propeller
+    // meshes are each other's donors: a second pass moves p there).
+    virtual void ghAcceptorPasses(scalar* /*ghCells*/) {}
     // Radiation is not implemented: refuses a constant/radiationProperties
     // that switches a model on.
     void refuseRadiation();
@@ -684,6 +695,13 @@ public:
     bool meshToMeshActive() const { return meshToMesh_ != nullptr; }
     // Writes the swapped mesh at the first write time after a swap.
     void writeMeshToMeshMesh() const;
+    // ---- split cyclicAMI faces (v2412 dynamicMotionSolverFvMeshAMI) ----
+    void createAmiTopology();
+    // Start of a time step: the AMI of the original faces at the new
+    // points, the mesh with the faces split 1-to-1 (at the current points).
+    // True: run() must return (the solver is rebuilt as for refinement).
+    bool changeAmiTopology();
+    void writeAmiMesh() const;
     // Fields of the snapshot a rebuilt solver starts from (the written
     // fields plus solver state that is not written, e.g. interFoam's rAU).
     virtual void snapshotExtraData(std::vector<io::FieldData>& /*data*/) const {}
@@ -918,6 +936,8 @@ protected:
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
     // Velocities bodies publish (sixDoF CofGvelocity) for drivenLinearMotion.
     std::map<std::string, Vec3> publishedVelocities_;
+    // v2412 cOfGdisplacement: each body's summed centre-of-rotation moves.
+    std::map<std::string, Vec3> publishedDisplacements_;
     functionObjects::Host& functionObjectHost();
     void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
@@ -947,6 +967,9 @@ protected:
     // A face velocity Uf kept on a static mesh too (v2412
     // compressibleInterIsoFoam: createUf.H, ddtCorr(U, Uf), written).
     bool staticUf_ = false;
+    // The p_rgh flux correction on a moving mesh takes the old relative
+    // flux (fvc::ddtCorr(U, phi)), not the old Uf (fvc::ddtCorr(U, phi, Uf)).
+    bool ddtCorrOldPhiOnMovingMesh_ = false;
     bool writeFaceVelocity_ = true;  // Uf/rhoUf written (not by rhoCentralDyMFoam)
     Array<scalar> meshPhi_;          // swept volume / deltaT per face
     // fvc::meshPhi(U) with a Crank-Nicolson ddt(U) (OpenFOAM's
@@ -994,6 +1017,7 @@ protected:
     std::shared_ptr<MeshRefinement> refinement_;
     std::shared_ptr<LayerTopology> layers_;
     std::shared_ptr<MeshToMeshChanger> meshToMesh_;
+    std::shared_ptr<AmiTopology> amiTopo_;
     bool topoChanged_ = false;
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;
@@ -1360,6 +1384,7 @@ public:
     void solveMomentumOverset(fv::fvVectorMatrix& UEqn, bool finalIter);
     // localMin(cellMask) on the faces.
     Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    Array<scalar> courantMaskV2412(const Array<scalar>& mask, const Array<scalar>& interp) const;
     // overPimpleDyMFoam's CourantNo.H: |phi| masked by localMin(cellMask);
     // the per-cell sum is a field whose boundary evaluation interpolates the
     // interpolated cells.
@@ -1372,6 +1397,10 @@ private:
     std::shared_ptr<fv::Overset> overset_;
     Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_, courantMask_;
     bool masksSet_ = false;
+    // v2412: cellMask.oldTime() is first asked for after the first step's
+    // setCellMask, so that step's old mask is the new one.
+    bool oldMaskIsNew_ = false;
+    bool courantStencilLive_ = true;
     bool adjustFringe_ = false;
     // The last corrector's H, rAU, HbyA and phiHbyA, written as OpenFOAM
     // does at write times.

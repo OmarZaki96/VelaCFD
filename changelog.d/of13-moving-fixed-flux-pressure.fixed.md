@@ -1,1 +1,0 @@
-- OpenFOAM 13 `fluid` and `XiFluid` cases on moving meshes set the `fixedFluxPressure` and `fixedFluxExtrapolatedPressure` gradients from the absolute flux, before it is made relative to the mesh, as OpenFOAM 13 does (v1912 and v2412 cases keep the relative flux). On a moving piston the old order put the full piston speed into the cells next to it.

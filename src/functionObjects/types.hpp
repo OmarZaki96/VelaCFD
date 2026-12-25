@@ -46,7 +46,7 @@ namespace vela::functionObjects {
 // C(f) = C/2 + Cm, C(r) = C/2 - Cm.
 class Forces : public FunctionObject {
 public:
-    Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs);
+    Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs, const std::string& logType = "");
     std::string type() const override { return coeffs_ ? "forceCoeffs" : "forces"; }
     void execute() override;
     bool supportsMeshChange() const override { return true; }
@@ -55,7 +55,7 @@ public:
 
     void write() override;
 
-private:
+protected:
     void setFaces();
     void createFields();
     void calculate();
@@ -118,6 +118,51 @@ private:
     std::vector<Vec3> fieldForceCells_, fieldForceFaces_, fieldMomentCells_, fieldMomentFaces_;
     std::unique_ptr<fv::volVectorField> forceField_, momentField_;
     io::DimensionSet forceDims_, momentDims_;
+};
+
+// propellerInfo (OpenFOAM v2412): the forces of the propeller patches as
+// open-water coefficients (J, KT, 10 KQ, eta0) per execution in
+// propellerPerformance.dat, and at write times the velocity on a sample
+// disk (rings r1..r2, nTheta points each, in the cylindrical system of the
+// rotation axis) as wake.dat, axialWake.dat and a vtk surface. URef may be
+// functionObjectValue of this object's own UzMean (the disk's mean axial
+// velocity of the same execution).
+class PropellerInfo : public Forces {
+public:
+    PropellerInfo(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "propellerInfo"; }
+    void execute() override;
+    void write() override;
+
+private:
+    Vec3 local(const Vec3& v) const;   // Cartesian components in (e1, e2, e3)
+    Vec3 global(const Vec3& v) const;  // the inverse, without the origin
+    void setDisk();
+    void findDiskCells();
+    std::vector<Vec3> diskU() const;
+    scalar meanOverDisk(const std::vector<scalar>& v) const;
+    scalar URef() const;
+    void writePerformance();
+    void writeWakeFiles(const std::vector<Vec3>& U, const std::vector<Vec3>& Ur, scalar URef);
+
+    scalar radius_ = 0, n_ = 0;
+    Vec3 origin_{}, e1_{}, e2_{}, e3_{};
+    std::unique_ptr<fv::Function1<scalar>> URefFn_;
+    std::string URefResult_;  // functionObjectValue of this object: the result's name
+    bool writePerformance_ = true, writeWake_ = true, errorOnNotFound_ = false;
+    std::string interpolation_ = "cell", surfaceWriter_;
+    bool surfaceAscii_ = false;
+    scalar nanValue_ = scalar(-1e300);
+    label nTheta_ = 0, nRadial_ = 0;
+    scalar r1_ = 0, r2_ = 0;
+    std::vector<Vec3> points_;
+    std::vector<std::vector<label>> faces_;
+    std::vector<label> cells_;
+    std::vector<char> mask_;
+    bool cellsFound_ = false;
+    bool writeToFile_ = true;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::map<std::string, scalar> resultsByName_;
 };
 
 // scalarTransport: a passive scalar s (field name `field`, default "s")
@@ -1789,6 +1834,7 @@ private:
     DatFile* file_ = nullptr;
     // v2412 writeFields: <patch>_src.vtp / <nbr>_tgt.vtp with the weight
     // sums of each face, in postProcessing/<name>/<time>/.
+    bool writeToFile_ = true;
     bool writeFields_ = false;
     void writeWeightField(label patch, const std::vector<double>& weightSum, const std::string& side) const;
 };
@@ -2270,6 +2316,10 @@ private:
     std::vector<std::int32_t> faces_, faceOffsets_;  // polyhedra: face streams, end offsets (-1 other cells)
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<std::pair<std::string, std::string>> series_;  // time, file
+    // OpenFOAM v2412 `regions` in a multi-region case: one vtkWrite per
+    // region (vtkWriteRegion), all writing to postProcessing/<group>/<region>
+    // and the group's <case>-regions files.
+    std::string region_, group_;
     // `selection`: the written mesh is this subset of the cells.
     std::unique_ptr<utilities::MeshSubset> sub_;
     void makeSubset(const io::Dictionary& selection);

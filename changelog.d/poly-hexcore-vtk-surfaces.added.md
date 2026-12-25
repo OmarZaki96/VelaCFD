@@ -1,1 +1,0 @@
-- `vela polyHexcoreMesh` reads legacy VTK surfaces (ASCII polydata, as snappyHexMesh does), with a CELL_DATA `region` field giving patch regions; a VTK file with lines only is refused with a message.

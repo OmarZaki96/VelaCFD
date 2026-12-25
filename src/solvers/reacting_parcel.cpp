@@ -154,10 +154,10 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
              : (coal || simpleCoal_) ? "\nConstructing coal cloud\n"
                                      : "\nConstructing reacting cloud\n");
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(
-        spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
+        spray                    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
         : simple && !foundation_ ? std::string("reactingCloud1")
-        : coal   ? std::string("coalCloud1")
-                 : cloudName(),
+        : coal                   ? std::string("coalCloud1")
+                                 : cloudName(),
         case_, *trackMesh_, g_, log_, "", false,
         spray                           ? lagrangian::CloudKind::reacting
         : parcelFoam && heterogeneous() ? lagrangian::CloudKind::heterogeneous

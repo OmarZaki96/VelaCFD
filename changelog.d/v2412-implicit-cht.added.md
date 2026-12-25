@@ -1,2 +1,0 @@
-- OpenFOAM v2412 implicit region coupling: `useImplicit true` on `compressible::turbulentTemperatureRadCoupledMixed` walls (or `coupledEnergyField true`) solves the energies of all regions of chtMultiRegionFoam and chtMultiRegionSimpleFoam as one matrix, as v2412's `fvMatrixAssembly`. Matches v2412 on the 2DImplicitCyclic, cpuCabinet and snappyMultiRegionHeaterImplicit tutorials. Gate `v2412ImplicitCyclic`.
-- Fluid regions of multi-region cases accept plain `cyclic` patches (2DImplicitCyclic).
