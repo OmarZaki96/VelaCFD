@@ -236,6 +236,10 @@ public:
         const std::vector<double>* boundary = nullptr;
     };
     std::map<std::string, HostSymmTensorField> functionObjectSymmTensors;
+    // The v2412 geometricVoF reconstructionScheme of a VoF solver (the
+    // `interface` sampled surface): per interface cell (ascending) the
+    // points of its interface face; empty without one.
+    std::function<void(std::vector<label>& cells, std::vector<std::vector<Vec3>>& faces)> reconstructedInterface;
     // Symmetric-tensor fields kept on the device as their diagonal (xx yy zz)
     // and off-diagonal (xy xz yz) vectors (fieldAverage's <field>Prime2Mean).
     struct DeviceSymmTensorField {

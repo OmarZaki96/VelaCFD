@@ -1330,7 +1330,9 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
             f.translate = static_cast<double>(dot(f.origin, f.origin)) > rootVSmall;
         }
     }
-    if (format == "vtk") {
+    // (v2412 also selects its vtk writer as "vtp", which reads its
+    // formatOptions from the vtp sub-dictionary.)
+    if (format == "vtk" || (format == "vtp" && !io::foundationDialect() && io::esiVersion() >= 2412)) {
         f.kind = Format::Vtk;
         const std::string fmt = opts.getOrDefault<std::string>("format", "binary");
         if (fmt != "ascii" && fmt != "binary")
@@ -2029,6 +2031,27 @@ void Surfaces::build() {
                     file, scope + "/surfaces/" + e->keyword() + "/isoMethod",
                     "surfaces: isoSurface isoMethod " + method + " is cut with the point algorithm");
             }
+        }
+        if (type == "interface" && !io::foundationDialect()) {
+            // v2412 sampledInterface (geometricVoF): the interface of the
+            // solver's reconstructionScheme, one PLIC face per interface
+            // cell, taken anew at every write; cell values (v2412 has no
+            // point interpolation for it). Its cell-zone subset is made but
+            // not used: the surface covers the whole mesh.
+            const std::string key = scope + "/surfaces/" + e->keyword();
+            if (d.getOrDefault<bool>("interpolate", false))
+                io::refuse("functionObjects",
+                           key +
+                               "/interpolate: interface surface with interpolate true (not implemented in OpenFOAM "
+                               "v2412)");
+            for (const char* k : {"zone", "zones", "exposedPatchName"}) d.findEntry(k);
+            Surface s;
+            s.name = e->keyword();
+            s.onCells = true;
+            s.iso = true;
+            s.isoInterface = true;
+            surfaces_.push_back(std::move(s));
+            continue;
         }
         if (type == "isoSurface") {
             // v1912 sampledIsoSurface (point algorithm): cut at every write
@@ -3292,6 +3315,47 @@ void Surfaces::cutIso(Surface& s) {
     s.cutSourceStart.clear();
     s.cutSources.clear();
     s.faces = Array<label>();
+    if (s.isoInterface) {
+        if (!host_.reconstructedInterface)
+            io::refuse("functionObjects", "functions/" + name_ + "/surfaces/" + s.name +
+                                              ": an interface surface needs a solver with a v2412 "
+                                              "reconstructionScheme (interIsoFoam, compressibleInterIsoFoam)");
+        std::vector<label> cells;
+        std::vector<std::vector<Vec3>> faces;
+        host_.reconstructedInterface(cells, faces);
+        s.faces.assign(cells);
+        for (const std::vector<Vec3>& fp : faces) {
+            const label start = static_cast<label>(s.geomPoints.size());
+            for (std::size_t k = 0; k < fp.size(); ++k) {
+                s.geomPoints.push_back(fp[k]);
+                s.conn.push_back(start + static_cast<label>(k));
+            }
+            s.offsets.push_back(static_cast<label>(s.conn.size()));
+            // face::centre: triangles directly, else the area-weighted
+            // centres of the triangles about the points' average.
+            const std::size_t n = fp.size();
+            Vec3 c{};
+            if (n == 3) {
+                c = (fp[0] + fp[1] + fp[2]) * scalar(1.0 / 3.0);
+            } else if (n > 0) {
+                Vec3 mid{};
+                for (const Vec3& q : fp) mid = mid + q;
+                mid = mid / static_cast<scalar>(n);
+                scalar sumA = 0;
+                Vec3 sumAc{};
+                for (std::size_t k = 0; k < n; ++k) {
+                    const Vec3& next = fp[(k + 1) % n];
+                    const Vec3 ttc = fp[k] + next + mid;
+                    const scalar ta = mag(cross(fp[k] - mid, next - mid));
+                    sumA += ta;
+                    sumAc = sumAc + ta * ttc;
+                }
+                c = static_cast<double>(sumA) > 1e-300 ? sumAc / (scalar(3) * sumA) : mid;
+            }
+            s.centres.push_back(c);
+        }
+        return;
+    }
     const fv::volScalarField* f = scalarField(s.isoField);
     if (!f) {
         io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/surfaces/" + s.name + "/isoField",
@@ -3451,9 +3515,10 @@ void Surfaces::writeSymmTensor(const std::string& field, const Host::HostSymmTen
         const fs::path path = dir / (field + "_" + s.name + ".raw");
         std::ofstream os(path);
         const std::size_t m = faces.size();
-        os << "# " << field << "  FACE_DATA " << m << "\n# x  y  z  ";
+        const bool v24 = io::v2412Dialect();
+        os << "# " << field << "  FACE_DATA " << m << (v24 ? "\n# x y z  " : "\n# x  y  z  ");
         const char* comp[6] = {"xx", "xy", "xz", "yy", "yz", "zz"};
-        for (int c = 0; c < 6; ++c) os << field << "_" << comp[c] << (c < 5 ? "  " : "\n");
+        for (int c = 0; c < 6; ++c) os << field << "_" << comp[c] << (c < 5 ? (v24 ? " " : "  ") : "\n");
         for (std::size_t i = 0; i < m; ++i)
             for (std::size_t c = 0; c < width; ++c)
                 os << fmtG(rows[i * width + c], precision) << (c + 1 < width ? " " : "\n");
@@ -3773,11 +3838,22 @@ void Surfaces::write() {
             const fs::path path = dir / (field + "_" + s.name + ".raw");
             std::ofstream os(path);
             const std::size_t m = rows.size() / width;
-            os << "# " << field << (s.interpolate ? "  POINT_DATA " : "  FACE_DATA ") << m << "\n# x  y  z  ";
-            if (nc == 1) {
-                os << field << "\n";
+            os << "# " << field << (s.interpolate ? "  POINT_DATA " : "  FACE_DATA ") << m << "\n";
+            if (io::v2412Dialect()) {
+                // (v2412: "# x y z", two spaces, the names one space apart)
+                os << "# x y z  ";
+                if (nc == 1) {
+                    os << field << "\n";
+                } else {
+                    os << field << "_x " << field << "_y " << field << "_z\n";
+                }
             } else {
-                os << field << "_x  " << field << "_y  " << field << "_z\n";
+                os << "# x  y  z  ";
+                if (nc == 1) {
+                    os << field << "\n";
+                } else {
+                    os << field << "_x  " << field << "_y  " << field << "_z\n";
+                }
             }
             for (std::size_t i = 0; i < m; ++i) {
                 for (std::size_t c = 0; c < width; ++c)

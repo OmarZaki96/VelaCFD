@@ -2229,6 +2229,13 @@ script = "tests/multiphase/inter_iso_v2412_validation.sh"
 estimate = 6
 
 [[gate]]
+name = "interfaceSurface2412"
+title = "interface sampled surface, vtp format and raw headers (interIsoFoam, OpenFOAM v2412)"
+shard = "multiphase-b"
+script = "tests/multiphase/interface_surface2412_validation.sh"
+estimate = 40
+
+[[gate]]
 name = "interDensityV2412"
 title = "OpenFOAM v2412 interFoam with density variable turbulence (damBreak RAS, rho-weighted k-epsilon) against stored v2412 references"
 shard = "multiphase-b"

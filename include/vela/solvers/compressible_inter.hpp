@@ -312,6 +312,7 @@ public:
     // compressibleInterIsoFoam.
     void readIsoAlphaControls();
     fv::IsoAdvection::Controls isoControls_;
+    long long interfaceSurfaceStep_ = -1;  // time step of the interface surface's reconstruction
     bool writeIsoFields_ = false;  // v2412 writeFields
     std::unique_ptr<fv::IsoAdvection> isoAdv_;
     Array<scalar> isoStepAlpha_, isoStepAlphaB_;

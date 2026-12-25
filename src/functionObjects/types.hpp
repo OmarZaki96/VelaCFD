@@ -1165,6 +1165,8 @@ private:
         std::vector<CutEdgePoint> cutSources;
         // isoSurface: cut anew from the iso field at every write.
         bool iso = false;
+        // v2412 interface: the VoF solver's reconstructed interface.
+        bool isoInterface = false;
         std::string isoField;
         double isoValue = 0, isoMergeTol = 1e-6;
         bool isoRegularise = true;

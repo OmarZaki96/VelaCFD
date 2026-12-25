@@ -67,6 +67,7 @@ protected:
 
 private:
     fv::IsoAdvection::Controls isoControls_;
+    long long interfaceSurfaceStep_ = -1;  // time step of the interface surface's reconstruction
     std::unique_ptr<fv::IsoAdvection> iso_;
     // Outer-corrector start values (prevIter).
     Array<scalar> alphaPrev_, alphaPrevB_, phiPrev_;

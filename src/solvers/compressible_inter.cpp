@@ -16,6 +16,7 @@
 #include "../functionObjects/point_interpolation.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
+#include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -300,6 +301,23 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     if (isoAdvector) {
         refuseIsoContactAngle(isoControls_, *alpha1_);
         isoAdv_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
+        // The `interface` sampled surface (v2412 reconstructionScheme).
+        if (isoControls_.v2412)
+            functionObjectHost().reconstructedInterface = [this](std::vector<label>& cells,
+                                                                 std::vector<std::vector<Vec3>>& faces) {
+                // v2412 reconstructs again, once per time step, from the alpha of
+                // the end of the step (reconstructionSchemes::alreadyReconstructed).
+                if (interfaceSurfaceStep_ != time_->timeIndex()) {
+                    interfaceSurfaceStep_ = time_->timeIndex();
+                    mem::synchronize();
+                    std::vector<scalar> a = alpha1_->internalToHost();
+                    a.resize(static_cast<std::size_t>(ctx_->nCells()));
+                    std::vector<Vec3> u = U_->internalToHost();
+                    u.resize(static_cast<std::size_t>(ctx_->nCells()));
+                    isoAdv_->reconstructV2412(a, alpha1_->boundaryToHost(), u, time_->deltaT());
+                }
+                isoAdv_->interfaceSurface(cells, faces);
+            };
         // createUf.H: Uf (read if present, else interpolate(U)), kept and
         // written on the static mesh for ddtCorr(U, Uf).
         staticUf_ = true;

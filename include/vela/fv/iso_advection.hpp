@@ -131,6 +131,18 @@ public:
     // interfaceNormal/interfaceCentre fields, written with writeFields).
     const std::vector<Vec3>& interfaceNormal() const { return interfaceNormal_; }
     const std::vector<Vec3>& interfaceCentre() const { return interfaceCentre_; }
+    // v2412 reconstructionSchemes::surface() (the `interface` sampled
+    // surface): in each cell of the last reconstruction with an interface
+    // (ascending), the cell cut by the plane through interfaceCentre with
+    // normal -interfaceNormal (cutCellPLIC); the face's points in the order
+    // of their angle about its centre (cutCell::calcIsoFacePointsFromEdges).
+    void interfaceSurface(std::vector<label>& cells, std::vector<std::vector<Vec3>>& faces) const;
+    // v2412 reconstructionSchemes::reconstruct outside the advection (the
+    // `interface` surface reconstructs once more, from the alpha at the
+    // end of the step): interfaceNormal/interfaceCentre and plicRDF's
+    // planes, which the next step's reconstruction starts from.
+    void reconstructV2412(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                          const std::vector<Vec3>& U, scalar dt);
     // plicRDF: the reconstructed distance function of the last
     // reconstruction (cells; boundary faces, index f - nInternalFaces),
     // OpenFOAM's RDF field (written at every write time). Empty before.
@@ -189,6 +201,7 @@ private:
     // stencil, polyDegree1 fit in the geometric directions).
     Vec3 lsGradient(label c, const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB);
     void buildStencil();
+    bool cutSurfaceCell(label c, const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB);
     // A PLIC plane with normal n (any length) cutting cell c into the
     // volume fraction a1: its area vector (pointing into the fluid, as
     // OpenFOAM's normal_) and centre, zero when the cell is not cut.

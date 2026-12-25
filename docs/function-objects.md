@@ -521,7 +521,7 @@ true` a plane or cuttingPlane is kept for `surfaceFieldValue`
 (`regionType functionObjectSurface`, `fluxSummary` `mode
 functionObjectSurface`, `fieldAverage` `subRegion`); a `store` given
 beside `surfaces` is every surface's default. A surface with `enabled
-false` is skipped (not sampled, not written), as v1912. `sampledTriSurfaceMesh`
+false` is skipped (not sampled, not written), as v1912. In the OpenFOAM v2412 dialect `type interface` (v2412's geometricVoF sampledInterface, for interIsoFoam and compressibleInterIsoFoam) samples the reconstructed free surface: one polygon per interface cell, cut from that cell's plane and its corners ordered by angle about the cut's centre, as v2412; at each write the interface is first reconstructed again from the end-of-step alpha, as v2412 does (with plicRDF these are the planes the next step starts from). Values are cell values (`interpolate true` is refused, as v2412 has no point sampling for it). `surfaceFormat vtp` is v2412's name for `vtk` (XML PolyData). In the v2412 dialect raw headers separate the column names by one space (`# x y z  p`, `U_x U_y U_z`), as v2412. `sampledTriSurfaceMesh`
 (v2412: `meshedSurface`; `surface <file>` in `constant/triSurface`, STL or OBJ, `source cells` or
 `insideCells`) samples a triangulated surface with the cell value of each
 triangle, faces sorted by region: with `source cells` the cell is, as in

@@ -1025,6 +1025,66 @@ scalar IsoAdvection::netFlux(const std::vector<scalar>& dVf, label cell) const {
     return dV;
 }
 
+// The cut of surface cell c by the reconstruction (plicRDF: its plane;
+// gradAlpha: a plane normal to the least-squares gradient; else the
+// isosurface of the point values), left in the cutter; false when the cell
+// has no interface.
+bool IsoAdvection::cutSurfaceCell(label c, const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB) {
+    Cutter& cut = *cutter_;
+    constexpr label maxIter = 100;
+    if (controls_.plicRDF) {
+        // The planes of the reconstruction (the cut is not redone).
+        if (mag(rdfNormal_[sz(c)]) == 0) return false;
+        cut.isoArea = scalar(-1) * rdfNormal_[sz(c)];
+        cut.isoCentre = rdfCentre_[sz(c)];
+        cut.isoValue = 0;
+    } else if (controls_.plicGradAlpha) {
+        // A plane normal to the least-squares gradient: the point
+        // values are the distances (x_point - C) . n.
+        Vec3 n = lsGradient(c, alpha, alphaB);
+        const scalar mn = mag(n);
+        if (mn == 0) return false;
+        n = n / mn;
+        cut.plicN = n;
+        const Vec3 C = geo_.cellCentres[sz(c)];
+        for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
+            const label pt = cellPoints_[sz(k)];
+            cut.ap[sz(pt)] = dot(mesh_.points[sz(pt)] - C, n);
+        }
+    } else if (controls_.gradAlphaNormal) {
+        // Signed distances from the plane through the cell centre
+        // normal to the smoothed gradient (the other cells' points keep
+        // their last values, as OpenFOAM's ap_).
+        const Vec3 C = geo_.cellCentres[sz(c)], n = cellN_[sz(c)];
+        for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
+            const label pt = cellPoints_[sz(k)];
+            cut.ap[sz(pt)] = dot(mesh_.points[sz(pt)] - C, n);
+        }
+    }
+    if (!controls_.plicRDF && cut.vofCutCell(c, alpha[sz(c)], controls_.isoFaceTol, maxIter) != 0) return false;
+    return true;
+}
+
+void IsoAdvection::reconstructV2412(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                                    const std::vector<Vec3>& U, scalar dt) {
+    if (!controls_.v2412) return;
+    if (controls_.plicGradAlpha || controls_.plicRDF) {
+        cutter_->ap.resize(mesh_.points.size(), scalar(0));
+        if (controls_.plicRDF) reconstructPlicRdf(alpha, alphaB, U, dt);
+    } else {
+        cutter_->ap = interp_->pointValues(alpha, alphaB);
+    }
+    interfaceNormal_.assign(sz(mesh_.nCells), Vec3{});
+    interfaceCentre_.assign(sz(mesh_.nCells), Vec3{});
+    const scalar tol = controls_.surfCellTol;
+    for (label c = 0; c < mesh_.nCells; ++c) {
+        if (!(tol < alpha[sz(c)] && alpha[sz(c)] < 1 - tol)) continue;
+        if (!cutSurfaceCell(c, alpha, alphaB)) continue;
+        interfaceNormal_[sz(c)] = scalar(-1) * cutter_->isoArea;
+        interfaceCentre_[sz(c)] = cutter_->isoCentre;
+    }
+}
+
 label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
                                        const std::vector<Vec3>& U, const std::vector<Vec3>& UB,
                                        const std::vector<scalar>& phi, scalar dt, std::vector<scalar>& dVf,
@@ -1033,7 +1093,6 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
     const bool v2412 = controls_.v2412;
     const std::vector<Vec3> Up = interp_->pointValues(U, UB);
     const scalar tol = controls_.surfCellTol;
-    constexpr label maxIter = 100;
     label nSurfaceCells = 0;
     struct BoundaryFace {
         label f;
@@ -1054,36 +1113,7 @@ label IsoAdvection::timeIntegratedFlux(const std::vector<scalar>& alpha, const s
             ++nSurfaceCells;
             checkBounding[sz(c)] = 1;
         }
-        if (controls_.plicRDF) {
-            // The planes of the reconstruction (the cut is not redone).
-            if (mag(rdfNormal_[sz(c)]) == 0) continue;
-            cut.isoArea = scalar(-1) * rdfNormal_[sz(c)];
-            cut.isoCentre = rdfCentre_[sz(c)];
-            cut.isoValue = 0;
-        } else if (controls_.plicGradAlpha) {
-            // A plane normal to the least-squares gradient: the point
-            // values are the distances (x_point - C) . n.
-            Vec3 n = lsGradient(c, alpha, alphaB);
-            const scalar mn = mag(n);
-            if (mn == 0) continue;
-            n = n / mn;
-            cut.plicN = n;
-            const Vec3 C = geo_.cellCentres[sz(c)];
-            for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
-                const label pt = cellPoints_[sz(k)];
-                cut.ap[sz(pt)] = dot(mesh_.points[sz(pt)] - C, n);
-            }
-        } else if (controls_.gradAlphaNormal) {
-            // Signed distances from the plane through the cell centre
-            // normal to the smoothed gradient (the other cells' points keep
-            // their last values, as OpenFOAM's ap_).
-            const Vec3 C = geo_.cellCentres[sz(c)], n = cellN_[sz(c)];
-            for (label k = cellPointOffsets_[sz(c)]; k < cellPointOffsets_[sz(c) + 1]; ++k) {
-                const label pt = cellPoints_[sz(k)];
-                cut.ap[sz(pt)] = dot(mesh_.points[sz(pt)] - C, n);
-            }
-        }
-        if (!controls_.plicRDF && cut.vofCutCell(c, alpha[sz(c)], controls_.isoFaceTol, maxIter) != 0) continue;
+        if (!cutSurfaceCell(c, alpha, alphaB)) continue;
         if (v2412) {
             ++nSurfaceCells;
             surfCells->push_back(c);
@@ -1650,6 +1680,63 @@ void IsoAdvection::mapAlphaField(std::vector<scalar>& alpha) {
         alpha[sz(c)] = cut.vof;
     }
     cut.plic = plic;
+}
+
+void IsoAdvection::interfaceSurface(std::vector<label>& cells, std::vector<std::vector<Vec3>>& faces) const {
+    cells.clear();
+    faces.clear();
+    if (interfaceNormal_.size() != sz(mesh_.nCells)) return;
+    Cutter& cut = *cutter_;
+    const bool plic = cut.plic;
+    const Vec3 plicN = cut.plicN;
+    cut.plic = true;
+    for (label c = 0; c < mesh_.nCells; ++c) {
+        const Vec3& a = interfaceNormal_[sz(c)];
+        const scalar ma = mag(a);
+        if (ma == 0) continue;
+        const Vec3 n = scalar(-1) * a / ma;
+        cut.plicN = n;
+        cut.calcSubCell2412(c, dot(interfaceCentre_[sz(c)] - geo_.cellCentres[sz(c)], n));
+        std::vector<Vec3> pts;
+        // The cut face's area and centre (faceArea_, faceCentre_ of
+        // cutCellPLIC; zero when the cell was not cut).
+        const Vec3 faceArea = scalar(-1) * cut.isoArea;
+        const Vec3 faceCentre = cut.isoCentre;
+        const scalar mfa = mag(faceArea);
+        if (cut.status == 0 && mfa >= kVSmall && !cut.edges2.empty() && !cut.edges2[0].empty()) {
+            const Vec3 zhat = faceArea / mfa;
+            Vec3 xhat = cut.edges2[0][0] - faceCentre;
+            xhat = xhat - dot(xhat, zhat) * zhat;
+            const scalar mx = mag(xhat);
+            if (mx > 0) {
+                xhat = xhat / mx;
+                Vec3 yhat = cross(zhat, xhat);
+                const scalar my = mag(yhat);
+                if (my > 0) {
+                    // normalised(), then normalise() again, as v2412 does
+                    // (the second pass can move the last bit).
+                    yhat = yhat / my;
+                    yhat = normalised(yhat);
+                    std::vector<Vec3> unsorted;
+                    std::vector<scalar> angles;
+                    for (const auto& e : cut.edges2)
+                        for (const Vec3& q : e) {
+                            unsorted.push_back(q);
+                            angles.push_back(std::atan2(dot(q - faceCentre, yhat), dot(q - faceCentre, xhat)));
+                        }
+                    const std::vector<label> order = sortedOrder(angles);
+                    pts.push_back(unsorted[sz(order[0])]);
+                    for (std::size_t k = 1; k < order.size(); ++k)
+                        if (std::abs(angles[sz(order[k])] - angles[sz(order[k - 1])]) > scalar(1e-8))
+                            pts.push_back(unsorted[sz(order[k])]);
+                }
+            }
+        }
+        cells.push_back(c);
+        faces.push_back(std::move(pts));
+    }
+    cut.plic = plic;
+    cut.plicN = plicN;
 }
 
 void IsoAdvection::initPlicRdf(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB) {
