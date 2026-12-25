@@ -2589,9 +2589,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     // versions have none), also when a legacy-application
                     // case does not mark the dialect.
                     const double deg = c.number();
-                    cv = std::make_unique<Curve>(makeArcAngle13(verts[static_cast<std::size_t>(a)],
-                                                                verts[static_cast<std::size_t>(b)], deg, c.vec(),
-                                                                c.where));
+                    cv = std::make_unique<Curve>(makeArcAngle13(
+                        verts[static_cast<std::size_t>(a)], verts[static_cast<std::size_t>(b)], deg, c.vec(), c.where));
                 } else if (kind == "arc") {
                     const Vec3 m = c.vec();
                     cv = std::make_unique<Curve>(g_esi2412

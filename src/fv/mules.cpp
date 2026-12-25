@@ -10,6 +10,7 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/io/case.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv::mules {
@@ -33,7 +34,9 @@ VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
 VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
 
 // Boundary face kinds for the limiter.
-enum : int { kOther = 0, kFixesValue = 1, kWedge = 2, kSkip = 3 };
+// kOverset: OpenFOAM v2412's overset patch, a coupled patch with a zero
+// neighbour value (bounds include 0, lambda limited both ways).
+enum : int { kOther = 0, kFixesValue = 1, kWedge = 2, kSkip = 3, kOverset = 4 };
 
 Array<int> boundaryKinds(const volScalarField& psi) {
     const FvContext& ctx = psi.context();
@@ -50,6 +53,8 @@ Array<int> boundaryKinds(const volScalarField& psi) {
         // their boundary copies are skipped like empty faces.
         if (pf.isEmpty() || pf.coupled()) {
             kind = kSkip;
+        } else if (pf.type() == "overset" && io::v2412Dialect()) {
+            kind = kOverset;
         } else if (patches[i].type == "wedge") {
             kind = kWedge;
         } else if (pf.fixesValue()) {
@@ -134,6 +139,9 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                         if (kind == kFixesValue) {
                             mx = maxS(mx, A.psiB[b]);
                             mn = minS(mn, A.psiB[b]);
+                        } else if (kind == kOverset) {
+                            mx = maxS(mx, scalar(0));
+                            mn = minS(mn, scalar(0));
                         } else if (boundaryDeltaExtrema > 0) {
                             const scalar extrema = boundaryDeltaExtrema * (pMx - A.psiMin);
                             mx += extrema;
@@ -291,6 +299,11 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                     // operator= is a no-op: wedge faces keep lambda = 1 and
                     // skip the outflow limiting.
                     if (kind == kWedge) return;
+                    if (kind == kOverset) {
+                        const label o = v.m.owner[f];
+                        lam[f] = minS(lam[f], pcorr[f] > 0 ? lp[o] : lm[o]);
+                        return;
+                    }
                     // Corrector form: outflow faces of non-coupled patches.
                     if (corrector && phi[f] + pcorr[f] > kSmallSqr) {
                         const label o = v.m.owner[f];
