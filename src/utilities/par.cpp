@@ -1983,9 +1983,32 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
 }
 
 int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
-    if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
-    if (!io::foundationDialect()) return decomposeAllRegions2412(argv);
-    return runRegionPasses(argv, a, true);
+    if (!io::foundationDialect()) {
+        if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
+        return decomposeAllRegions2412(argv);
+    }
+    if (!a.copyZero) return runRegionPasses(argv, a, true);
+    // OpenFOAM 13 -allRegions -copyZero: every region's mesh (and with
+    // -cellProc its <start time>/<region>/cellProc), then the whole start
+    // time directory copied, undecomposed, to every processor.
+    std::vector<std::string> args;
+    for (const std::string& x : argv) args.push_back(x == "-copyZero" ? "-noFields" : x);
+    if (const int rc = runRegionPasses(args, a, true); rc != 0) return rc;
+    const io::ControlDict control = io::readControlDict(a.caseDir);
+    const std::string t = io::startTimeDir(a.caseDir, control).name;
+    const fs::path root(a.caseDir), tdir = root / t;
+    std::error_code ec;
+    if (!fs::is_directory(tdir, ec)) return 0;
+    for (int p = 0;; ++p) {
+        const fs::path proc = root / ("processor" + std::to_string(p));
+        if (!fs::is_directory(proc, ec)) break;
+        std::cout << "Processor " << p << ": copying \"" << fs::absolute(tdir).lexically_normal().string()
+                  << "\"\n to \"" << fs::absolute(proc).lexically_normal().string() << "\"\n";
+        fs::remove_all(proc / t, ec);
+        copyDir(tdir, proc / t);
+    }
+    std::cout << "\nEnd\n\n";
+    return 0;
 }
 
 // OpenFOAM v2412 reconstructPar -allRegions: one run over the regions of
@@ -2307,8 +2330,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                              std::to_string(n) + " domains\ninstead of " + std::to_string(nProcs) +
                                              " domains as specified in decomposeParDict");
             }
-            if (!a.region.empty() && (a.copyZero || a.cellProc))
-                io::refuse(tool, "-copyZero and -cellProc with regions");
+            if (!a.region.empty() && a.copyZero) io::refuse(tool, "-copyZero with -region");
             if (fs::is_directory(fs::path(io::polyMeshDir(a.caseDir, a.region)).parent_path() / "lagrangian", ec))
                 io::refuse(tool, "lagrangian clouds in an OpenFOAM 13 case are not supported yet");
         } else if (esi24) {

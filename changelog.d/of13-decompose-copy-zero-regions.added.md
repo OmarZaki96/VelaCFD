@@ -1,0 +1,1 @@
+- `vela decomposePar -allRegions -copyZero [-cellProc]` works in OpenFOAM 13 cases. Each region's mesh is decomposed, and the start time is copied undecomposed to every processor, as OpenFOAM 13 does. `-cellProc` with `-region` is accepted.

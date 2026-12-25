@@ -14,7 +14,9 @@
 # decomposePar -allRegions -noFields followed by decomposePar -fields
 # -allRegions (fields onto the existing decomposition; the heater's patch
 # "wall" clashes with the wall group, so OpenFOAM 13 warns at the first
-# field it reads).
+# field it reads), and last decomposePar -allRegions -copyZero -cellProc
+# (each region's cellProc, then the start time copied undecomposed to every
+# processor; files only).
 #
 # After each step the written files (from their FoamFile line on) and the
 # log from "Create time" on (cpu time of the decomposition taken out) must
@@ -67,8 +69,12 @@ steps() {  # case dir, out dir
     python3 "$HERE/case_bundle.py" "$c" "$o/fields" .
     logBody "$c" log.noFields > "$o/noFields.log"
     logBody "$c" log.fields > "$o/fields.log"
+    rm -rf "$c"/processor*
+    (cd "$c" && "${V[@]}" decomposePar -allRegions -copyZero -cellProc > log.copyZero 2>&1)
+    python3 "$HERE/case_bundle.py" "$c" "$o/copyZero" .
+    find "$c/0" -name cellProc -delete
 }
-STEPS="decompose decompose.log reconstruct reconstruct.log latest.log region region.log fields noFields.log fields.log"
+STEPS="decompose decompose.log reconstruct reconstruct.log latest.log region region.log fields noFields.log fields.log copyZero"
 
 rm -rf "$WORK/cases"
 python3 "$HERE/make_foundation_par_region_cases.py" "$WORK/cases"
