@@ -633,6 +633,22 @@ writeCaseMRFslip() {  # dir: mrf with the rotor walls slipping in the rotating f
     grep -q "MRFslip" "$c/0/U.water" || { echo "case edit failed (mrfslip)"; exit 1; }
 }
 
+writeCaseMulesCorr() {  # dir: fourPhase with the semi-implicit MULESCorr alpha algorithm
+    local c=$1
+    writeCase4 "$c"
+    python3 - "$c/system/fvSolution" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+a = '"alpha.*" { nCorrectors 1; nSubCycles 3; }'
+assert a in s, p
+s = s.replace(a, '"alpha.*" { nCorrectors 3; nSubCycles 3; MULESCorr yes; MULESCorrRelax 0.5;'
+              ' MULES { nIter 1; globalBounds yes; } solver smoothSolver; smoother symGaussSeidel;'
+              ' tolerance 1e-15; relTol 0; minIter 6; }')
+open(p, "w").write(s)
+PYEOF
+}
+
 writeCaseSST() {  # dir
     local c=$1
     writeCase "$c"
@@ -1411,6 +1427,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCase4 "$c"; addPhaseMap "$c"; mkdir -p "$REF/fourPhase"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (fourPhase)"; exit 1; }
     for f in $STORE4 alpha.map; do gzip -9 -n -c "$c/$END4/$f" > "$REF/fourPhase/$f.gz"; done
+    c=$WORK/caseMulesCorr
+    rm -rf "${c:?}"; writeCaseMulesCorr "$c"; mkdir -p "$REF/mulesCorr"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mulesCorr)"; exit 1; }
+    for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mulesCorr/$f.gz"; done
     c=$WORK/caseMRF
     rm -rf "${c:?}"; writeCaseMRF "$c"; mkdir -p "$REF/mrf"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrf)"; exit 1; }
@@ -1571,6 +1591,31 @@ if compare4 "$ctl4" > "$ctl4/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the surface tension"; fail=1
 else
     echo "PASS must-fail control (air-water sigma +1%)"
+fi
+
+# mulesCorr: fourPhase with MULESCorr (implicit upwind predictor, limited
+# corrections relaxed by MULESCorrRelax).
+refMc=$WORK/refMulesCorr
+rm -rf "${refMc:?}"; mkdir -p "$refMc"
+for f in $STORE4; do gunzip -c "$REF/mulesCorr/$f.gz" > "$refMc/$f"; done
+cMc=$WORK/caseMulesCorr
+rm -rf "${cMc:?}"; writeCaseMulesCorr "$cMc"
+(cd "$cMc" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (mulesCorr)"; exit 1; }
+(cd "$cMc" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (mulesCorr)"; tail -20 "$cMc/log.vela"; exit 1; }
+compareMc() {  # dir
+    python3 "$FIELDS" "$1/$END4" "$refMc" "$TOL" $STORE4
+}
+if compareMc "$cMc"; then echo "PASS mulesCorr"; else echo "FAIL mulesCorr"; fail=1; fi
+ctlMc=$WORK/controlMulesCorr
+rm -rf "${ctlMc:?}"; cp -r "$cMc" "$ctlMc"; rm -rf "${ctlMc:?}/$END4"
+sed -i 's/MULESCorrRelax 0.5;/MULESCorrRelax 0.6;/' "$ctlMc/system/fvSolution"
+grep -q "MULESCorrRelax 0.6" "$ctlMc/system/fvSolution" || { echo "control edit failed (mulesCorr)"; exit 1; }
+(cd "$ctlMc" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the mulesCorr control"; exit 1; }
+if compareMc "$ctlMc" > "$ctlMc/compare.log" 2>&1; then
+    cat "$ctlMc/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the relaxation"; fail=1
+else
+    echo "PASS must-fail control (MULESCorrRelax 0.6)"
 fi
 
 # mrf.

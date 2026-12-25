@@ -1591,6 +1591,8 @@ void TwoPhaseEulerSolver::of13SolveAlphas(bool finalIter) {
                 const scalar* x = alphaPhiPreds[I(i)].values().data();
                 const bool firstSub = sub == 1;
                 parallel_for(nf, VELA_LAMBDA(label f) { o[f] = firstSub ? x[f] : o[f] + x[f]; });
+                // OpenFOAM 14: the phase flux's zeroFixedValue faces ignore it.
+                zeroFixedFlux(i, alphaPhiSum[I(i)]);
             }
         }
         for (label acorr = 0; acorr < nAlphaCorr_; ++acorr) {
@@ -1802,8 +1804,18 @@ void TwoPhaseEulerSolver::of13SolveAlphas(bool finalIter) {
                     const auto fl = M.flux();
                     const scalar* x = fl.values().data();
                     scalar* o = alphaPhis[I(i)].values().data();
-                    parallel_for(nf, VELA_LAMBDA(label f) { o[f] += x[f]; });
-                    zeroFixedFlux(i, alphaPhis[I(i)]);
+                    if (of13MulesCorr_ && of14 && nb > 0 && of14ZeroFluxB_.size() == I(np)) {
+                        // OpenFOAM 14: += leaves the correction set by == on
+                        // the zeroFixedValue faces as it is.
+                        const scalar* z = of14ZeroFluxB_[I(i)].data();
+                        parallel_for(
+                            nf, VELA_LAMBDA(label f) {
+                                if (f < ni || z[f - ni] == 0) o[f] += x[f];
+                            });
+                    } else {
+                        parallel_for(nf, VELA_LAMBDA(label f) { o[f] += x[f]; });
+                        zeroFixedFlux(i, alphaPhis[I(i)]);
+                    }
                 }
             }
             for (int i : solve) reportFraction(phases_[I(i)], " fraction, min, max = ");
@@ -1858,6 +1870,7 @@ void TwoPhaseEulerSolver::of13SolveAlphas(bool finalIter) {
                             o[f] += inc;
                             pr[f] += inc;
                         });
+                    zeroFixedFlux(i, alphaPhiSum[I(i)]);
                 }
             } else if (acorr == nAlphaCorr_ - 1) {
                 for (int i : mv) {
