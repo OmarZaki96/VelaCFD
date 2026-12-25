@@ -2334,6 +2334,13 @@ script = "tests/utilities/mesh_tidy2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13TutorialGaps2"
+title = "OpenFOAM 13 rules of T3A (kOmegaSSTLM order, bound on patches, kMin), diffuserIntake (shockFluid energy from old fields, vanAlbada clip) ductSecondaryFlow (meanVelocityForce boundary values, adjustPhi over cyclics) and fluid pitzDaily (backward first-step rule, LES kMin) lockExchange (harmonic rhoConst mixing), launderSharma (boundEpsilon), motorBikeSA (nearWallDist), elipsekkLOmega (kkLOmega fTaul and nutl), potentialFreeSurfaceOscillatingBox (isothermalFluid without energy, waveSurfacePressure with rho), potentialFreeSurfaceMovingOscillatingBox (single-region isothermalFluid mesh motion), planarPoiseuille (cellPoint sets across cyclics) and a floating body with interfaceCompression walls (evaluated on read) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/of13_tutorial_gaps2_validation.sh"
+estimate = 40
+
+[[gate]]
 name = "foundationZeroDimensional"
 title = "OpenFOAM 13 zeroDimensionalFixedPressure and adjustTimeStepToChemistry in a one-cell reactor against stored OpenFOAM 13 results"
 shard = "heat-b"

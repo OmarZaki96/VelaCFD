@@ -12,7 +12,9 @@
 //   0.5 (kl + ktL)/(sqrt(S2) + omegaMin)), alphaTEff = fv CmuStd sqrt(ktS)
 //   lambdaEff, and the bypass (Rbp) and natural (Rnat) transition rates.
 // The omega, kl and kt equations follow, then nut = nuts + nutl from the
-// fields at the start of the step. All field work runs in device kernels.
+// fields at the start of the step. OpenFOAM 13 differs in fTaul and the
+// natural-transition part of nutl (see kkPoint). All field work runs in
+// device kernels.
 #include <cmath>
 #include <stdexcept>
 
@@ -41,8 +43,8 @@ struct KkPoint {
 
 VELA_HD inline scalar fvFn(const KkLOmega::Coeffs& c, scalar Ret) { return 1.0 - std::exp(-std::sqrt(Ret) / c.Av); }
 
-VELA_HD inline KkPoint kkPoint(const KkLOmega::Coeffs& c, scalar kt, scalar kl, scalar omega, scalar nu, scalar y,
-                               const Tensor& g) {
+VELA_HD inline KkPoint kkPoint(const KkLOmega::Coeffs& c, bool of13, scalar kt, scalar kl, scalar omega, scalar nu,
+                               scalar y, const Tensor& g) {
     KkPoint p;
     const scalar lambdaT = std::sqrt(kt) / (omega + c.omegaMin);
     const scalar lambdaEff = minS(c.Clambda * y, lambdaT);
@@ -59,11 +61,17 @@ VELA_HD inline KkPoint kkPoint(const KkLOmega::Coeffs& c, scalar kt, scalar kl, 
     const scalar nuts = fv * fINT * Cmu * std::sqrt(ktS) * lambdaEff;
     const scalar ktL = kt - ktS;
     const scalar ReOmega = sqr(y) * Omega / nu;
-    const scalar fTaul = scalar(1) - std::exp(-c.CtauL * ktL / sqr(lambdaEff * Omega + c.rootVSmall));
+    // OpenFOAM 13: fTaul adds ROOTVSMALL to (lambdaEff Omega)^2, not inside
+    // the square, and the natural-transition term of nutl uses lambdaEff/Clambda
+    // in place of y: C12 BetaTS ((lambdaEff/Clambda)^2 Omega)^2/nu.
+    const scalar fTaul =
+        scalar(1) - std::exp(-c.CtauL * ktL /
+                             (of13 ? sqr(lambdaEff * Omega) + c.rootVSmall : sqr(lambdaEff * Omega + c.rootVSmall)));
     const scalar BetaTS = scalar(1) - std::exp(-sqr(maxS(ReOmega - c.CtsCrit, scalar(0))) / c.Ats);
-    const scalar nutl = minS(c.C11 * fTaul * Omega * sqr(lambdaEff) * std::sqrt(ktL) * lambdaEff / nu +
-                                 c.C12 * BetaTS * ReOmega * sqr(y) * Omega,
-                             scalar(0.5) * (kl + ktL) / (sqrtS2 + c.omegaMin));
+    const scalar natural = of13 ? sqr(sqr(lambdaEff / c.Clambda) * Omega) / nu : ReOmega * sqr(y) * Omega;
+    const scalar nutl =
+        minS(c.C11 * fTaul * Omega * sqr(lambdaEff) * std::sqrt(ktL) * lambdaEff / nu + c.C12 * BetaTS * natural,
+             scalar(0.5) * (kl + ktL) / (sqrtS2 + c.omegaMin));
     p.nut = nuts + nutl;
     p.alphaT = fv * c.CmuStd * std::sqrt(ktS) * lambdaEff;
     p.Pkt = nuts * S2;
@@ -160,6 +168,7 @@ void KkLOmega::modelTerms(const fv::volTensorField& gradU, fv::volScalarField& a
                           Array<scalar>& omegaSp, Array<scalar>& omegaSuSp, Array<scalar>& omegaWall) const {
     const fv::FvView v = kt_.context().view();
     const Coeffs c = c_;
+    const bool of13 = io::foundationDialect();
     const scalar nu0 = nu_;
     const scalar* vc = nuCells();
     const scalar* vf = nuFaces();
@@ -187,7 +196,7 @@ void KkLOmega::modelTerms(const fv::volTensorField& gradU, fv::volScalarField& a
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label i) {
             const scalar kt = kti[i], kl = kli[i], omega = oi[i], y = yc[i];
-            const KkPoint p = kkPoint(c, kt, kl, omega, vc ? vc[i] : nu0, y, gi[i]);
+            const KkPoint p = kkPoint(c, of13, kt, kl, omega, vc ? vc[i] : nu0, y, gi[i]);
             ni[i] = p.nut;
             ai[i] = p.alphaT;
             pkt[i] = p.Pkt;
@@ -207,7 +216,7 @@ void KkLOmega::modelTerms(const fv::volTensorField& gradU, fv::volScalarField& a
                 ab[b] = 0;
                 return;
             }
-            const KkPoint p = kkPoint(c, ktb[b], klb[b], ob[b], vf ? vf[b] : nu0, yb[b], gb[b]);
+            const KkPoint p = kkPoint(c, of13, ktb[b], klb[b], ob[b], vf ? vf[b] : nu0, yb[b], gb[b]);
             nb[b] = p.nut;
             ab[b] = p.alphaT;
         });

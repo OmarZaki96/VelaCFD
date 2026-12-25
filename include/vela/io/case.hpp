@@ -103,6 +103,10 @@ int esiVersion();
 // a notice.
 void setFoundationSteadyCorrectors(bool on);
 bool foundationSteadyCorrectors();
+// The OpenFOAM Foundation isothermalFluid module: no energy equation (the
+// thermo is corrected with the energy as read).
+void setFoundationIsothermal(bool on);
+bool foundationIsothermal();
 // v2412's rules apply where v2412 computes something differently from
 // v1912: for a case whose banner names v2412 or later (esiVersion(), not a
 // Foundation case), or that uses a keyword only v2412 has (interIsoFoam's
