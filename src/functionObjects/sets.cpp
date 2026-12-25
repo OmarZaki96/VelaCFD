@@ -1908,7 +1908,12 @@ void Surfaces::build() {
         for (label i : selectPatches(d.get<std::vector<std::string>>("patches"))) {
             const auto& p = ctx.patches()[static_cast<std::size_t>(i)];
             if (p.type == "empty" || p.type == "processor") continue;
-            for (label f = 0; f < p.size; ++f) {
+            // The poly patch's faces (sampledPatch): the stitched couples of
+            // OpenFOAM 13 non-conformal meshes have none (their faces exist
+            // only in the finite-volume mesh), and an original patch's poly
+            // face i is its finite-volume face i.
+            const label nPoly = host.polyMesh().patches[static_cast<std::size_t>(i)].size;
+            for (label f = 0; f < std::min(p.size, nPoly); ++f) {
                 faces.push_back(p.start - ctx.nInternalFaces() + f);
                 s.centres.push_back(geo.faceCentres[static_cast<std::size_t>(p.start + f)]);
             }
