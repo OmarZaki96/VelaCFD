@@ -667,8 +667,11 @@ public:
     TriangleGrid(const std::vector<Triangle>& tris, const D3& lo, const D3& hi, double cell) : tris_(tris), lo_(lo) {
         for (int k = 0; k < 3; ++k) n_[k] = std::max(1, static_cast<int>(std::ceil((hi[k] - lo[k]) / cell)));
         h_ = cell;
-        bins_.resize(static_cast<std::size_t>(n_[0]) * static_cast<std::size_t>(n_[1]) *
-                     static_cast<std::size_t>(n_[2]));
+        // Only the bins a triangle meets are stored (a dense list per bin
+        // over the domain took 24 bytes a bin: 240 MB on motorBike, twice
+        // over with layers): (bin, triangle) pairs, sorted by bin into one
+        // list, and a hash table from bin to its range.
+        std::vector<std::pair<std::uint64_t, int>> pairs;
         for (std::size_t t = 0; t < tris.size(); ++t) {
             // Triangles more than a bin beyond the grid are never found.
             bool beyond = false;
@@ -698,8 +701,31 @@ public:
                             }
                             if (!triBoxOverlap(ql, qh, tris[t].p[0], tris[t].p[1], tris[t].p[2])) continue;
                         }
-                        bins_[bin(i, j, k)].push_back(static_cast<int>(t));
+                        pairs.emplace_back(bin(i, j, k), static_cast<int>(t));
                     }
+        }
+        std::stable_sort(pairs.begin(), pairs.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+        tri_.resize(pairs.size());
+        std::size_t nKeys = 0;
+        for (std::size_t q = 0; q < pairs.size(); ++q) {
+            tri_[q] = pairs[q].second;
+            nKeys += q == 0 || pairs[q].first != pairs[q - 1].first;
+        }
+        std::size_t cap = 16;
+        while (cap < 2 * nKeys) cap *= 2;
+        mask_ = cap - 1;
+        key_.assign(cap, kEmpty);
+        begin_.assign(cap, 0);
+        end_.assign(cap, 0);
+        for (std::size_t q = 0; q < pairs.size();) {
+            std::size_t r = q;
+            while (r < pairs.size() && pairs[r].first == pairs[q].first) ++r;
+            std::size_t h = slot(pairs[q].first);
+            while (key_[h] != kEmpty) h = (h + 1) & mask_;
+            key_[h] = pairs[q].first;
+            begin_[h] = q;
+            end_[h] = r;
+            q = r;
         }
     }
     // Triangles overlapping the box, in increasing order. Safe to call
@@ -710,8 +736,15 @@ public:
         range(lo, hi, a, b);
         for (int k = a[2]; k <= b[2]; ++k)
             for (int j = a[1]; j <= b[1]; ++j)
-                for (int i = a[0]; i <= b[0]; ++i)
-                    for (int t : bins_[bin(i, j, k)]) out.push_back(t);
+                for (int i = a[0]; i <= b[0]; ++i) {
+                    const std::uint64_t key = bin(i, j, k);
+                    for (std::size_t h = slot(key); key_[h] != kEmpty; h = (h + 1) & mask_)
+                        if (key_[h] == key) {
+                            out.insert(out.end(), tri_.begin() + static_cast<std::ptrdiff_t>(begin_[h]),
+                                       tri_.begin() + static_cast<std::ptrdiff_t>(end_[h]));
+                            break;
+                        }
+                }
         std::sort(out.begin(), out.end());
         out.erase(std::unique(out.begin(), out.end()), out.end());
         std::size_t n = 0;
@@ -736,6 +769,10 @@ public:
     }
 
 private:
+    static constexpr std::uint64_t kEmpty = ~std::uint64_t{0};
+    std::size_t slot(std::uint64_t key) const {
+        return static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ULL) >> 17) & mask_;
+    }
     std::size_t bin(int i, int j, int k) const {
         return static_cast<std::size_t>(i) +
                static_cast<std::size_t>(n_[0]) *
@@ -751,7 +788,10 @@ private:
     D3 lo_;
     double h_ = 1;
     std::array<int, 3> n_{};
-    std::vector<std::vector<int>> bins_;
+    std::vector<int> tri_;  // triangles of every stored bin, bin after bin
+    std::vector<std::uint64_t> key_;
+    std::vector<std::size_t> begin_, end_;
+    std::size_t mask_ = 0;
 };
 
 struct RefinementBox {
@@ -992,7 +1032,15 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     auto stage = [&](const char* name) {
         if (!timing) return;
         const auto t = std::chrono::steady_clock::now();
-        std::cerr << "  [cut cells] " << name << " " << std::chrono::duration<double>(t - tPrev).count() << " s\n";
+        long rssKb = 0;  // resident memory (Linux)
+        if (std::FILE* f = std::fopen("/proc/self/status", "r")) {
+            char line[256];
+            while (std::fgets(line, sizeof line, f))
+                if (std::sscanf(line, "VmRSS: %ld", &rssKb) == 1) break;
+            std::fclose(f);
+        }
+        std::cerr << "  [cut cells] " << name << " " << std::chrono::duration<double>(t - tPrev).count() << " s, "
+                  << rssKb / 1024 << " MB resident\n";
         tPrev = t;
     };
     using mesher::Lattice;
@@ -2175,6 +2223,23 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 }
         }
     {
+        // The uncut neighbours of each uncut cell, from the octree, in
+        // parallel (the flood below only reads them).
+        std::vector<std::vector<label>> uncutNbr(static_cast<std::size_t>(nAll));
+#pragma omp parallel
+        {
+            std::vector<mesher::Octree::Piece> pcsHere;
+#pragma omp for schedule(dynamic, 1024)
+            for (long long cc = 0; cc < static_cast<long long>(nAll); ++cc) {
+                const auto c = static_cast<std::size_t>(cc);
+                const auto l = static_cast<std::size_t>(cellLeaf[c]);
+                if (cut[l]) continue;
+                tree.facePieces(l, pcsHere);
+                for (const auto& pc : pcsHere)
+                    if (pc.nbr >= 0 && !cut[static_cast<std::size_t>(pc.nbr)])
+                        uncutNbr[c].push_back(cellOfLeaf[static_cast<std::size_t>(pc.nbr)]);
+            }
+        }
         std::vector<char> reached(static_cast<std::size_t>(nAll), 0);
         std::vector<label> stack{seedCell};
         reached[static_cast<std::size_t>(seedCell)] = 1;
@@ -2203,10 +2268,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             }
             // An uncut cell: uncut neighbours from the octree, cut ones
             // through its registered runs.
-            tree.facePieces(l, pcs);
-            for (const auto& pc : pcs)
-                if (pc.nbr >= 0 && !cut[static_cast<std::size_t>(pc.nbr)])
-                    visit(cellOfLeaf[static_cast<std::size_t>(pc.nbr)]);
+            for (label o : uncutNbr[static_cast<std::size_t>(c)]) visit(o);
             for (std::size_t k = runBegin[static_cast<std::size_t>(c)]; k < runBegin[static_cast<std::size_t>(c) + 1];
                  ++k) {
                 const auto it = runCells.find(uncutRuns[k]);
@@ -2240,7 +2302,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             if (!out.empty()) return;
         }
     };
-    auto wallPatch = [&](const std::vector<label>& v, std::size_t leaf) -> label {
+    auto wallPatch = [&](const std::vector<label>& v, std::size_t leaf, std::vector<int>& hits) -> label {
         D3 c{0, 0, 0}, n{0, 0, 0};
         for (label p : v) c = add(c, points[static_cast<std::size_t>(p)]);
         c = mul(1.0 / static_cast<double>(v.size()), c);
@@ -2298,7 +2360,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
         return patch;
     };
-    auto sheetPatch = [&](const std::vector<label>& v, std::size_t leaf) -> label {
+    auto sheetPatch = [&](const std::vector<label>& v, std::size_t leaf, std::vector<int>& hits) -> label {
         D3 c{0, 0, 0}, n{0, 0, 0};
         for (label p : v) c = add(c, points[static_cast<std::size_t>(p)]);
         c = mul(1.0 / static_cast<double>(v.size()), c);
@@ -2318,7 +2380,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 tBest = t;
             }
         }
-        if (tBest < 0) return wallPatch(v, leaf);
+        if (tBest < 0) return wallPatch(v, leaf, hits);
         const Triangle& tr = tris[static_cast<std::size_t>(tBest)];
         // The wall's normal points out of its cell, into the sheet.
         return dot(tr.normal, n) < 0 ? tr.patch : tris[static_cast<std::size_t>(tr.twin)].patch;
@@ -2328,6 +2390,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         label own, nei, patch;
     };
     std::vector<OutFace> out;
+    std::vector<std::vector<label>> blockWp(kBlock);
     for (label c = 0; c < nAll; ++c) {
         if (static_cast<std::size_t>(c) % kBlock == 0) {
             const auto c0 = static_cast<std::size_t>(c), c1 = std::min(static_cast<std::size_t>(nAll), c0 + kBlock);
@@ -2335,6 +2398,16 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             for (long long ci = static_cast<long long>(c0); ci < static_cast<long long>(c1); ++ci) {
                 const auto q = static_cast<std::size_t>(ci);
                 const auto l = static_cast<std::size_t>(cellLeaf[q]);
+                // Patches of a cut cell's walls, looked up here in parallel.
+                if (newCell[q] >= 0 && cut[l]) {
+                    thread_local std::vector<int> hitsHere;
+                    auto& wp = blockWp[q - c0];
+                    wp.clear();
+                    for (const CellFace& f : cellFaces[q])
+                        if (f.wall)
+                            wp.push_back(f.sheet ? sheetPatch(f.v, f.leaf, hitsHere)
+                                                 : wallPatch(f.v, f.leaf, hitsHere));
+                }
                 if (newCell[q] >= 0 && !cut[l]) {
                     tree.facePieces(l, blockPcs[q - c0]);
                     // Ids of points already numbered, looked up here in
@@ -2386,9 +2459,13 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 continue;
             }
         }
+        std::size_t wallAt = 0;
+        const auto& blockWall = blockWp[static_cast<std::size_t>(c) % kBlock];
         for (CellFace& f : facesOf(c)) {
             if (f.wall) {
-                const label wp = f.sheet ? sheetPatch(f.v, f.leaf) : wallPatch(f.v, f.leaf);
+                const label wp = cut[static_cast<std::size_t>(cellLeaf[static_cast<std::size_t>(c)])]
+                                     ? blockWall[wallAt++]
+                                     : (f.sheet ? sheetPatch(f.v, f.leaf, hits) : wallPatch(f.v, f.leaf, hits));
                 out.push_back({std::move(f.v), nc, -1, wp});
                 ++stats.wallFaces;
                 continue;
@@ -2404,7 +2481,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 // wall; anything else unmatched is a fault of the cut.
                 bool on = true;
                 for (label q : f.v) on = on && pointOn[static_cast<std::size_t>(q)];
-                const label wp = wallPatch(f.v, f.leaf);
+                const label wp = wallPatch(f.v, f.leaf, hits);
                 out.push_back({std::move(f.v), nc, -1, wp});
                 ++(on ? stats.wallFaces : stats.unmatched);
                 continue;
@@ -3660,11 +3737,36 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
         // cell under one): the two cells merge when the merged cell is
         // valid as above (positive pyramids, no face more skewed than it
         // was or than checkMesh allows).
+        // Every internal face's skewness first, in parallel (the geometry
+        // does not change within a pass, so the values are the ones the
+        // loop below would compute).
+        std::vector<double> siPre;
+        if (internalToo) {
+#pragma omp parallel for schedule(dynamic, 4096)
+            for (long long ff = 0; ff < static_cast<long long>(nF); ++ff) geom(static_cast<std::size_t>(ff));
+#pragma omp parallel for schedule(dynamic, 1024)
+            for (long long cc = 0; cc < static_cast<long long>(nC); ++cc) {
+                const auto c = static_cast<std::size_t>(cc);
+                if (cDone[c]) continue;
+                std::vector<std::pair<std::size_t, label>> fs;
+                for (std::size_t k : facesOf(c)) fs.emplace_back(k, static_cast<label>(c));
+                double v;
+                centreOf(fs, ccv[c], v);
+                cDone[c] = 1;
+            }
+            siPre.resize(nInt);
+#pragma omp parallel for schedule(dynamic, 4096)
+            for (long long ii = 0; ii < static_cast<long long>(nInt); ++ii) {
+                const auto i = static_cast<std::size_t>(ii);
+                siPre[i] = intSkew(i, ccv[static_cast<std::size_t>(m.owner[i])],
+                                   ccv[static_cast<std::size_t>(m.neighbour[i])]);
+            }
+        }
         if (internalToo)
             for (std::size_t i = 0; i < nInt; ++i) {
                 const label c = m.owner[i], n = m.neighbour[i];
                 if (touched[static_cast<std::size_t>(c)] || touched[static_cast<std::size_t>(n)]) continue;
-                const double si = intSkew(i, CC(static_cast<std::size_t>(c)), CC(static_cast<std::size_t>(n)));
+                const double si = siPre[i];
                 if (si <= 4) continue;
                 // Merged cell of group g valid: positive pyramids, no face
                 // more skewed than before or than 4. Returns face i's new
