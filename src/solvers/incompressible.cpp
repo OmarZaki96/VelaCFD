@@ -2278,6 +2278,7 @@ void IncompressibleSolver::writeFields() {
     writeRefinedMesh();
     writeLayerMesh();
     writeMeshToMeshMesh();
+    writeAmiMesh();
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
     writeExtraFiles(case_.dataDir() + "/" + time_->timeName());
     {

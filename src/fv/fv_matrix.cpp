@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/fv_matrix.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 #include "vela/core/distributed.hpp"
@@ -813,6 +815,200 @@ void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const
     *out = ax.toHost();
 }
 
+namespace {
+
+// OpenFOAM v2412 cyclicAMI `useImplicit` (lduPrimitiveMeshAssembly with
+// cyclicAMIFvPatchField::manipulateMatrix): every overlap of an owner-side
+// (source) face i with a target face j becomes a matrix face between their
+// cells with coefficient w_ij a_i (a_i the source face's coefficient), in
+// both rows, and the two patches leave the interfaces. The source rows are
+// those of the explicit coupling; the target rows take the source sides'
+// coefficients, so the equation is conservative across the interface.
+struct ImplicitAmi {
+    // Per overlap: source and target ghosts (coupled faces), cells and
+    // the face coefficient w_ij a_i.
+    std::vector<label> srcGhost, tgtGhost, srcCell, tgtCell;
+    std::vector<scalar> a;
+    std::vector<char> implicitGhost;  // per ghost: on an implicit patch
+    bool empty() const { return a.empty(); }
+};
+
+template <class T>
+ImplicitAmi implicitAmiPairs(const VolField<T>& psi, const linalg::LduMatrix& A) {
+    ImplicitAmi out;
+    if constexpr (!std::is_same_v<T, scalar>) {
+        return out;
+    } else {
+        const FvContext& ctx = psi.context();
+        const FvMesh& mesh = ctx.mesh();
+        const Couplings& cp = mesh.couplings();
+        const auto& patches = mesh.patches();
+        std::vector<char> implicitPatch(patches.size(), 0);
+        bool any = false;
+        for (label i = 0; i < psi.nPatches(); ++i) {
+            const auto* f = dynamic_cast<const CoupledPatchField<scalar>*>(&psi.patchField(i));
+            if (f && f->useImplicit()) implicitPatch[static_cast<std::size_t>(i)] = 1, any = true;
+        }
+        if (!any) return out;
+        if (dist::active())
+            io::refuse("useImplicit", "field " + psi.name() + ": cyclicAMI useImplicit true in a decomposed run");
+        out.implicitGhost.assign(static_cast<std::size_t>(cp.nGhosts), 0);
+        const std::vector<scalar> up = [&] {
+            Array<scalar> u(A.addressing().nCoeffs());
+            linalg::copy(u.span(), A.upper());
+            return u.toHost();
+        }();
+        const label nTwo = A.nFaces();
+        const label nPolyIn = mesh.nPolyInternalFaces();
+        if (nTwo != nPolyIn) throw std::logic_error("useImplicit: unexpected coupled face numbering");
+        std::unordered_map<label, label> ghostOfFace;  // polyMesh face -> ghost
+        for (label g = 0; g < cp.nGhosts; ++g) ghostOfFace[cp.ghostFace[static_cast<std::size_t>(g)]] = g;
+        // The cell of each coupled face: the row of its interface entries.
+        const linalg::InterfaceAddressing& ifc = A.addressing().interfaces();
+        std::vector<label> ghostCell(static_cast<std::size_t>(cp.nGhosts), -1);
+        for (std::size_t e = 0; e < ifc.row.size(); ++e)
+            if (ifc.coeff[e] < cp.nGhosts) ghostCell[static_cast<std::size_t>(ifc.coeff[e])] = ifc.row[e];
+        for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+            if (!implicitPatch[pi]) continue;
+            const Patch& p = patches[pi];
+            label nbr = -1;
+            for (std::size_t q = 0; q < patches.size(); ++q)
+                if (patches[q].name == p.coupling.neighbourPatch) nbr = static_cast<label>(q);
+            if (nbr < 0 || !implicitPatch[static_cast<std::size_t>(nbr)])
+                io::refuse("useImplicit", "field " + psi.name() + ", patch " + p.name +
+                                              ": useImplicit true on one side of the cyclicAMI pair only");
+            const label g0 = cp.patchGhostStart[pi];
+            for (label k = 0; k < p.size; ++k) out.implicitGhost[static_cast<std::size_t>(g0 + k)] = 1;
+            if (static_cast<label>(pi) > nbr) continue;  // the owner (source) side makes the pairs
+            const Patch& q = patches[static_cast<std::size_t>(nbr)];
+            const label gq = cp.patchGhostStart[static_cast<std::size_t>(nbr)];
+            for (label k = 0; k < p.size; ++k) {
+                const label g = g0 + k;
+                const scalar ai = up[static_cast<std::size_t>(nTwo + g)];
+                const label cs = ghostCell[static_cast<std::size_t>(g)];
+                for (label d = cp.donorOffsets[static_cast<std::size_t>(g)];
+                     d < cp.donorOffsets[static_cast<std::size_t>(g) + 1]; ++d) {
+                    const label tf = cp.donorFaces[static_cast<std::size_t>(d)];
+                    if (tf < 0)
+                        io::refuse("useImplicit", "patch " + p.name +
+                                                      ": useImplicit true with faces below "
+                                                      "lowWeightCorrection");
+                    out.srcGhost.push_back(g);
+                    const auto it = ghostOfFace.find(tf);
+                    if (it == ghostOfFace.end() || it->second < gq || it->second >= gq + q.size)
+                        throw std::logic_error("useImplicit: AMI donor face not on the neighbour patch");
+                    out.tgtGhost.push_back(it->second);
+                    out.srcCell.push_back(cs);
+                    out.tgtCell.push_back(cp.donorCells[static_cast<std::size_t>(d)]);
+                    out.a.push_back(cp.donorWeights[static_cast<std::size_t>(d)] * ai);
+                }
+            }
+        }
+        return out;
+    }
+}
+
+// The solve of an equation with implicitly coupled cyclicAMI pairs: the
+// matrix of v2412's assembly (the mesh's faces and one face per overlap,
+// in upper-triangular order, which the preconditioners see), the
+// remaining coupled patches as interfaces.
+std::vector<linalg::SolverPerformance> solveImplicitAmi(FvMatrix<scalar>& M, linalg::LinearSolver& solver,
+                                                        const Array<scalar>* su, const ImplicitAmi& im) {
+    const FvContext& ctx = M.context();
+    const FvView v = ctx.view();
+    const label n = ctx.nCells();
+    const linalg::LduMatrix& A0 = std::as_const(M).ldu();
+    if (A0.asymmetric())
+        io::refuse("useImplicit", "field " + M.psi().name() +
+                                      ": cyclicAMI useImplicit true in an asymmetric equation (laplacian-type "
+                                      "equations only)");
+    linalg::SolverControls controls = solver.controls();
+    // PCG's GAMG preconditioner of small systems (VELA_PCG_GAMG) is not
+    // used below gamgMinCells.
+    if (controls.preconditioner == "GAMG" && !controls.smallMeshPreconditioner.empty() && n < controls.gamgMinCells)
+        controls.preconditioner = controls.smallMeshPreconditioner;
+    if (controls.solver == "GAMG" || controls.preconditioner == "GAMG")
+        io::refuse("useImplicit", "field " + M.psi().name() + ": GAMG with cyclicAMI useImplicit true");
+    const linalg::LduAddressing& a0 = A0.addressing();
+    const label nTwo = a0.nFaces();
+    // The system with the boundary coefficients (as the explicit solve).
+    Array<scalar> dD(n), bD(n);
+    componentSystem(v, A0.diag().data(), M.source().data(), M.internalCoeffs().data(), M.boundaryCoeffs().data(),
+                    su ? su->data() : nullptr, 0, dD.data(), bD.data());
+    std::vector<scalar> d = dD.toHost();
+    const std::vector<scalar> up = [&] {
+        Array<scalar> u(a0.nCoeffs());
+        linalg::copy(u.span(), A0.upper());
+        return u.toHost();
+    }();
+    // The explicit coupling of the implicit patches leaves the diagonal
+    // (negSumDiag put -coefficient * share there) and the interfaces.
+    const linalg::InterfaceAddressing& ifc = a0.interfaces();
+    linalg::InterfaceAddressing keep;
+    keep.nCoeffs = ifc.nCoeffs;
+    for (std::size_t e = 0; e < ifc.row.size(); ++e) {
+        const label g = ifc.coeff[e];
+        const scalar w = ifc.weight.empty() ? scalar(1) : ifc.weight[e];
+        const scalar share = ifc.diagShare.empty() ? w : ifc.diagShare[e];
+        if (g < static_cast<label>(im.implicitGhost.size()) && im.implicitGhost[static_cast<std::size_t>(g)]) {
+            d[static_cast<std::size_t>(ifc.row[e])] += up[static_cast<std::size_t>(nTwo + g)] * share;
+            continue;
+        }
+        keep.row.push_back(ifc.row[e]);
+        keep.col.push_back(ifc.col[e]);
+        keep.coeff.push_back(g);
+        keep.weight.push_back(w);
+        keep.diagShare.push_back(share);
+    }
+    // One face per overlap; both cells' diagonals take -w_ij a_i.
+    std::vector<label> lo(a0.hostLower()), upA(a0.hostUpper());
+    std::vector<scalar> fc(up.begin(), up.begin() + nTwo);
+    for (std::size_t k = 0; k < im.a.size(); ++k) {
+        const label s = im.srcCell[k], t = im.tgtCell[k];
+        lo.push_back(std::min(s, t));
+        upA.push_back(std::max(s, t));
+        fc.push_back(im.a[k]);
+        d[static_cast<std::size_t>(s)] -= im.a[k];
+        d[static_cast<std::size_t>(t)] -= im.a[k];
+    }
+    std::vector<label> order(lo.size());
+    for (std::size_t k = 0; k < order.size(); ++k) order[k] = static_cast<label>(k);
+    std::stable_sort(order.begin(), order.end(), [&](label x, label y) {
+        const std::size_t i = static_cast<std::size_t>(x), j = static_cast<std::size_t>(y);
+        return lo[i] != lo[j] ? lo[i] < lo[j] : upA[i] < upA[j];
+    });
+    std::vector<label> slo(lo.size()), sup(lo.size());
+    const label nF = static_cast<label>(lo.size());
+    if (keep.row.empty()) keep = linalg::InterfaceAddressing{};
+    const label nIfc = keep.nCoeffs;
+    std::vector<scalar> U(static_cast<std::size_t>(nF + nIfc), 0);
+    for (std::size_t k = 0; k < order.size(); ++k) {
+        const std::size_t o = static_cast<std::size_t>(order[k]);
+        slo[k] = lo[o];
+        sup[k] = upA[o];
+        U[k] = fc[o];
+    }
+    for (label g = 0; g < nIfc; ++g) U[static_cast<std::size_t>(nF + g)] = up[static_cast<std::size_t>(nTwo + g)];
+    const linalg::LduAddressing addr(n, slo, sup, std::move(keep));
+    linalg::LduMatrix A(addr);
+    {
+        Array<scalar> dA(d), uA(U);
+        linalg::copy(A.diag(), dA.cspan());
+        linalg::copy(A.upper(), uA.cspan());
+    }
+    Array<scalar> x(n);
+    extractComponent(M.psi().internal().data(), x.data(), n, 0);
+    // A solver of its own: its caches belong to this addressing.
+    auto own = linalg::makeSolver(controls);
+    linalg::SolverPerformance perf = own->solve(A, x.span(), bD.cspan());
+    perf.fieldName = M.psi().name();
+    insertComponent(M.psi().internal().data(), x.data(), n, 0);
+    M.psi().correctBoundaryConditions();
+    return {perf};
+}
+
+}  // namespace
+
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
     // OpenFOAM fvMatrix::solveSegregatedOrCoupled: maxIter 0 skips the
@@ -824,6 +1020,9 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         for (label i = 0; i < psi_->nPatches(); ++i) {
             if (psi_->patchField(i).type() == "overset") return solveOverset(solver, su, *ov);
         }
+    }
+    if constexpr (std::is_same_v<T, scalar>) {
+        if (ImplicitAmi im = implicitAmiPairs(*psi_, A_); !im.empty()) return solveImplicitAmi(*this, solver, su, im);
     }
     const FvView v = ctx.view();
     const label n = ctx.nCells();
@@ -1150,7 +1349,12 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     // to a calculated cell takes that cell's value, in internal-face order
     // (decomposed: this processor's internal faces, not its processor faces).
     if constexpr (nc == 1 || nc == 3) {
-        if (io::v2412Dialect() && ov.copyHoleNeighbours(psi_->internal().data())) psi_->updateGhosts();
+        if (io::v2412Dialect()) {
+            // Every process exchanges (the halo is collective), also one
+            // without such hole cells.
+            const bool copied = ov.copyHoleNeighbours(psi_->internal().data());
+            if (copied || ov.distributed()) psi_->updateGhosts();
+        }
     }
     return perfs;
 }
@@ -1262,6 +1466,38 @@ SurfaceField<T> FvMatrix<T>::flux() const {
     SurfaceField<T> out(context(), "flux(" + psi_->name() + ")");
     fluxKernel(context().view(), A_.view(), psi_->internal().data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
                faceFluxCorrection_ ? faceFluxCorrection_->data() : nullptr, out.values().data());
+    if constexpr (std::is_same_v<T, scalar>) {
+        // useImplicit cyclicAMI: a target face's flux is the sum over its
+        // overlaps of w_ij a_i (psi_source - psi_target) (fvMatrix::flux's
+        // mapContributions); source faces keep the explicit form, which is
+        // the same.
+        const ImplicitAmi im = implicitAmiPairs(*psi_, A_);
+        if (!im.empty()) {
+            const label n = context().nCells();
+            const label nPolyIn = context().mesh().nPolyInternalFaces();
+            const std::vector<scalar> x = psi_->internal().toHost();
+            std::vector<scalar> phi = out.values().toHost();
+            const std::vector<scalar> up = [&] {
+                Array<scalar> u(A_.addressing().nCoeffs());
+                linalg::copy(u.span(), std::as_const(A_).upper());
+                return u.toHost();
+            }();
+            const label nTwo = A_.nFaces();
+            std::vector<char> done(im.implicitGhost.size(), 0);
+            for (std::size_t k = 0; k < im.a.size(); ++k) {
+                const std::size_t g = static_cast<std::size_t>(im.tgtGhost[k]);
+                const std::size_t f = static_cast<std::size_t>(nPolyIn) + g;
+                const scalar xt = x[static_cast<std::size_t>(im.tgtCell[k])];
+                if (!done[g]) {
+                    // take the explicit coupling out (symmetric: a (ghost - own))
+                    phi[f] -= up[static_cast<std::size_t>(nTwo) + g] * (x[static_cast<std::size_t>(n) + g] - xt);
+                    done[g] = 1;
+                }
+                phi[f] += im.a[k] * (x[static_cast<std::size_t>(im.srcCell[k])] - xt);
+            }
+            out.values().assign(phi);
+        }
+    }
     return out;
 }
 

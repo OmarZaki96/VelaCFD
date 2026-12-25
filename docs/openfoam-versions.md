@@ -193,6 +193,28 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
 - **AMIWeights `writeFields true`**: the weight sums of each face of both
   sides as `<patch>_src.vtp` / `<patch>_tgt.vtp` in
   `postProcessing/<name>/<time>/` (serial runs), as v2412.
+- **propellerInfo** function object (v2412 only): the forces of the
+  propeller patches as J, KT, 10 KQ and eta0 in `propellerPerformance.dat`
+  each execution, and at write times the velocity on a sample disk
+  (`sampleDisk` rings r1..r2 about `axis`, angles from `alphaAxis`) in
+  `wake.dat`, `axialWake.dat` and a vtk disk
+  (`surfaces/<time>/disk.vtp`). As v2412: the disk's cells are found once,
+  at the first execution, and kept while the mesh moves; the
+  `interpolationScheme` read is the object's own (`cell` by default), not
+  the one inside `sampleDisk`; velocities on the disk are written as
+  cylindrical (r, angle, axial) triples. For a disk from the centre (r1 0)
+  v2412's wake files take each ring's values from the next ring and read
+  past the last point; Vela writes the rows that exist. `rotationMode MRF`
+  is refused (gate `propellerInfo2412`).
+- **cyclicAMI `useImplicit true`** (scalar fields, v2412 only): the
+  equation is solved as one matrix in which each AMI overlap (source face
+  i, target face j) is a face between their cells with coefficient
+  w_ij times the source face's coefficient, faces in upper-triangular
+  order, as v2412's lduPrimitiveMeshAssembly builds it; the flux on the
+  target side is the sum over those faces. Converged answers equal the
+  explicit coupling; the solver's path differs. Refused by name:
+  decomposed runs, GAMG (solver or preconditioner), non-symmetric
+  equations and vector fields (gate `implicitAMI2412`).
 - **SpalartAllmarasDES / DDES / IDDES**: v2412 builds them on its
   Spalart-Allmaras base, where the ft2 trip term is the switch `ft2`
   (default off; v1912 always has it), and `turbulenceFields` can write the
@@ -217,6 +239,47 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   refused).
 - **interfaceTrackingFvMesh**: the v2412 finite-area layout
   (`constant/finite-area/faMesh`, area fields in `<time>/finite-area`).
+- **Mesh motion**: `surfaceDisplacement` clips each point's move to the
+  length of `deltaT*velocity` (v1912: each component to that component),
+  and `displacementSBRStress` updates the cellMotion boundary values before
+  it takes the gradient of the cell displacement (v1912 uses the previous
+  solve's values). Gate `moveDynamicMesh2412` (SnakeRiverCanyon).
+- **dynamicMotionSolverFvMeshAMI** (pimpleFoam, a solidBody motion, one
+  cyclicAMI pair; the mixerVesselAMI2D-topologyChange tutorial): at every
+  update, the first included, the AMI of the original faces at the new
+  points splits the pair's faces 1-to-1: each face with more than one
+  overlap gets a copy per further overlap (same points and cell), the
+  copies after the original faces. As in v2412, a source face's area is
+  its original's at the old points times the AMI weight, the target's the
+  opposite; the face centres stay those of the points (v2412 reads
+  `moveFaceCentres` only from a mesh that it wrote with `createAMIFaces`);
+  the cells keep the volumes and centres the copies give them (v2412
+  builds the cell geometry before it sets the split areas, so the cells
+  next to the AMI come out larger); V0 is the previous mesh's volumes;
+  the mesh fluxes of the source side scale by the split area over the
+  face's geometric area and the target's are the opposite of their
+  partner's; U is interpolated to Uf before CorrectPhi. The mesh is
+  written at write times with `createAMIFaces`, `srcSize`, `tgtSize` and
+  `moveFaceCentres 0`. The tutorial's first steps match v2412 to 1e-11.
+  Decomposed runs follow v2412's distributed AMI: the AMI of the pair
+  gathered over the processors splits each processor's own faces (its
+  originals, then its copies), and a face's partner may sit on another
+  processor (one-donor halo; the target side's mesh fluxes come from the
+  gathered source side). The tutorial on 2 and 4 processors matches
+  v2412's decomposed runs to 2e-11 over 10 steps. The gathered pair is
+  walked in the undecomposed face order (from faceProcAddressing), so each
+  processor's split is the serial run's split restricted to it (v2412's
+  distributed AMI orders some faces' overlaps differently, which only
+  permutes the copies of those faces). `vela reconstructPar` puts the
+  split processor meshes together as the serial run splits them and
+  reconstructs the fields onto that mesh (v2412's reconstructPar stops on
+  the missing pointProcAddressing, and its reconstructParMesh aborts on
+  such a case); the reconstructed 2- and 4-processor runs match the serial
+  v2412 run, mesh and AMI face values included.
+  A restart from such a mesh, other motion solvers,
+  cyclicACMI or periodic AMI, `lowWeightCorrection` and faces that
+  overlap nothing are refused. Gate `amiTopology2412` (a 2-D annulus, 5
+  steps, 1e-13; the same case without the split fails it).
 
 Gate `ami2412` (stored v2412 results of an annular-sector case with a
 curved non-conformal AMI and corner wall cells) checks the first two; the

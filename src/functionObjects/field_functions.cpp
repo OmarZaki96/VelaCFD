@@ -2309,7 +2309,9 @@ void FieldAverage::write() {
 
 VelocityGradientField::VelocityGradientField(Host& host, std::string name, const io::Dictionary& dict, bool Q)
     : FunctionObject(host, std::move(name), dict), Q_(Q) {
-    UName_ = dict.getOrDefault<std::string>(Q ? "U" : "field", host.U().name());
+    // Q: v1912 names the velocity `U`, v2412 (a fieldExpression there)
+    // `field`.
+    UName_ = dict.getOrDefault<std::string>(Q && !io::v2412Dialect() ? "U" : "field", host.U().name());
     if (!Q && dict.found("U")) UName_ = dict.get<std::string>("U");
     resultName_ = dict.getOrDefault<std::string>("result", Q ? "Q" : "vorticity");
     if (UName_ != host.U().name()) {

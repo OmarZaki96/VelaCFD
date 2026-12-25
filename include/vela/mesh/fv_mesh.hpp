@@ -116,6 +116,11 @@ struct GhostView {
 // (like empty faces); they only carry the patch values for output. Boundary
 // face indices (f - nInternalFaces) are the same as in the PolyMesh, so
 // boundary-face arrays need no remapping; patches() starts are shifted.
+// Mesh fluxes (swept volumes, polyMesh numbering) of split cyclicAMI
+// faces (PatchCoupling::amiFaceAreas): OpenFOAM v2412's
+// cyclicAMIFvPatch::movePoints scaling.
+void scaleSplitAmiSweptVolumes(const PolyMesh& mesh, std::vector<scalar>& sweptVolumes);
+
 class FvMesh {
 public:
     explicit FvMesh(const PolyMesh& mesh);
@@ -213,6 +218,13 @@ public:
     // A restart that brings the volumes before the last move (OpenFOAM's
     // V0): the first move makes them the old-old volumes.
     void presetOldVolumes(const std::vector<scalar>& V0);
+    // A mesh rebuilt by a topology change that keeps the cells (v2412
+    // createAMIFaces): the next new-step movePoints takes these as V0 (and
+    // V00) instead of the current volumes, as OpenFOAM maps the old ones.
+    void presetTopoChangeOldVolumes(std::vector<scalar> V0, std::vector<scalar> V00) {
+        topoOldV0_ = std::move(V0);
+        topoOldV00_ = std::move(V00);
+    }
     // Volume swept by each face in the last movePoints (zero before).
     const Array<scalar>& sweptVolumes() const { return sweptVolumes_; }
     // Face centres before the last movePoints (host, this face numbering).
@@ -280,6 +292,7 @@ private:
     Array<scalar> bcWeights_, bcOwnerWeight_;
     bool moving_ = false;
     bool presetV0_ = false;
+    std::vector<scalar> topoOldV0_, topoOldV00_;
     Array<label> cellFaceOffsets_, cellFaces_;
     Array<label> donorOffsets_, donorCells_, ghostTransform_, donorTransform_;
     Array<scalar> donorWeights_;
