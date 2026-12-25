@@ -259,7 +259,7 @@ bool TwoPhaseEulerSolver::of13TurbulenceSupported(const Phase& ph) const {
     // RAS models whose OpenFOAM 13 form has been checked on this path.
     if (!ph.turbProps || ph.turbProps->simulationType != "RAS") return false;
     const std::string& m = ph.turbProps->model;
-    return m == "kOmegaSST" || m == "kOmegaSSTSato";
+    return m == "kOmegaSST" || m == "kOmegaSSTSato" || m == "kEpsilon";
 }
 
 bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {

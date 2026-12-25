@@ -2,3 +2,4 @@
 - OpenFOAM 13 multiphaseEuler: fvModels `massSource` with a `phase` (continuity, compressibility equation, momentum and energy sources from the fields' `sources` conditions), and the MULES `globalBounds` setting.
 - OpenFOAM 13 multiphaseEuler: lift (constantCoefficient, Tomiyama, wallDamped with `zeroWallDist` and `zeroInNearWallCells`), Antal wall lubrication and Burns turbulent dispersion, as OpenFOAM 13's explicit force fluxes in the pressure corrector.
 - OpenFOAM 13 multiphaseEuler on axisymmetric wedge meshes and the Grossetete tutorial: IshiiZuber drag, isothermal phases keep their alphat wall conditions as values, the kOmegaSST construction bound on phase omega, OpenFOAM 13's machine-epsilon SMALL in the ddt coupling coefficient, and wedge values of the momentum and force temporaries (gate case `wedge`).
+- OpenFOAM 13 multiphaseEuler: per-phase kEpsilon (construction bound of epsilon), validated in the of13MultiphaseEuler gate (case keps).

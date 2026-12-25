@@ -442,6 +442,9 @@ public:
     void correctNutPlus(const fv::volScalarField* extra);
     // OpenFOAM 13 boundEpsilon (public: holds device lambdas).
     void boundEpsilon13();
+    void constructionBounds() override {
+        if (foundation_) boundEpsilon13();
+    }
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);

@@ -58,6 +58,10 @@
 # Seventh case (wedge): the forces case on a 5 degree axisymmetric wedge
 # (an annulus about the column's axis): the wedge values of the momentum
 # H, HbyA and force fields, which carry no flux through the wedge patches.
+#
+# Eighth case (keps): the sst case with kEpsilon in both phases
+# (OpenFOAM 13's construction bound epsilon >= Cmu k^2/(nutMaxCoeff nu),
+# epsilon wall functions). Must-fail control: the water's C2 1.94.
 # Must-fail control: the virtual-mass coefficient 1% higher.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -82,6 +86,8 @@ STORE="alpha.air U.air U.water p_rgh p T.air T.water"
 END4=0.002
 STORE_SST="alpha.air U.air U.water p_rgh T.air T.water k.air k.water omega.air omega.water nut.air nut.water"
 COMPARE_SST="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water omega.air omega.water nut.air nut.water"
+STORE_KEPS="alpha.air U.air U.water p_rgh T.air T.water k.air k.water epsilon.air epsilon.water nut.air nut.water"
+COMPARE_KEPS="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water epsilon.air epsilon.water nut.air nut.water"
 STORE_MASS="alpha.air U.air U.water p_rgh T.air T.water"
 COMPARE_MASS="alpha.air U.air U.water p_rgh T.air@300 T.water@350"
 STORE4="alpha.water alpha.oil alpha.mercury alpha.air U.water U.oil U.mercury U.air p_rgh p"
@@ -578,6 +584,32 @@ edit("system/fvSolution", lambda s: s.replace('    "e.*"', '    "(k|omega).*" { 
 PYEOF
 }
 
+writeCaseKEps() {  # dir
+    local c=$1
+    writeCaseSST "$c"
+    python3 - "$c" <<'PYEOF'
+import os, sys
+c = sys.argv[1]
+for ph in ("air", "water"):
+    p = c + "/constant/momentumTransport." + ph
+    s = open(p).read()
+    s2 = s.replace("model kOmegaSST;", "model kEpsilon;").replace("model kOmegaSSTSato;", "model kEpsilon;")
+    assert s2 != s, p
+    open(p, "w").write(s2)
+    s = open(c + "/0/omega." + ph).read()
+    s = (s.replace("omega." + ph, "epsilon." + ph).replace("[0 0 -1 0 0 0 0]", "[0 2 -3 0 0 0 0]")
+          .replace("omegaWallFunction", "epsilonWallFunction").replace("4.4", "1.5e-5"))
+    open(c + "/0/epsilon." + ph, "w").write(s)
+    os.remove(c + "/0/omega." + ph)
+for f in ("system/fvSchemes", "system/fvSolution"):
+    p = c + "/" + f
+    s = open(p).read()
+    s2 = s.replace("(k|omega)", "(k|epsilon)")
+    assert s2 != s, p
+    open(p, "w").write(s2)
+PYEOF
+}
+
 writeCaseForces() {  # dir
     local c=$1
     writeCaseSST "$c"
@@ -671,6 +703,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseWedge "$c"; mkdir -p "$REF/wedge"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (wedge)"; exit 1; }
     for f in $STORE_SST; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/wedge/$f.gz"; done
+    c=$WORK/caseKEps
+    rm -rf "${c:?}"; writeCaseKEps "$c"; mkdir -p "$REF/keps"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (keps)"; exit 1; }
+    for f in $STORE_KEPS; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/keps/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -866,6 +902,33 @@ if compareW "$ctlW" > "$ctlW/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the virtual mass"; fail=1
 else
     echo "PASS must-fail control (wedge Cvm +1%)"
+fi
+
+# keps.
+refK=$WORK/refKEps
+rm -rf "${refK:?}"; mkdir -p "$refK"
+for f in $STORE_KEPS; do gunzip -c "$REF/keps/$f.gz" > "$refK/$f"; done
+cK=$WORK/caseKEps
+rm -rf "${cK:?}"; writeCaseKEps "$cK"
+(cd "$cK" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (keps)"; exit 1; }
+(cd "$cK" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (keps)"; tail -20 "$cK/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cK/log.vela"; then
+    echo "FAIL: keps ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cK/log.vela" | head -3; exit 1
+fi
+compareK() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refK" "$TOL" $COMPARE_KEPS
+}
+if compareK "$cK"; then echo "PASS keps"; else echo "FAIL keps"; fail=1; fi
+ctlK=$WORK/controlKEps
+rm -rf "${ctlK:?}"; cp -r "$cK" "$ctlK"; rm -rf "${ctlK:?}/$END_TIME"
+sed -i 's/model kEpsilon;/model kEpsilon; kEpsilonCoeffs { C2 1.94; }/' "$ctlK/constant/momentumTransport.water"
+grep -q "C2 1.94;" "$ctlK/constant/momentumTransport.water" || { echo "control edit failed (keps)"; exit 1; }
+(cd "$ctlK" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the keps control"; exit 1; }
+if compareK "$ctlK" > "$ctlK/compare.log" 2>&1; then
+    cat "$ctlK/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the water's kEpsilon"; fail=1
+else
+    echo "PASS must-fail control (keps C2 1.94)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }
