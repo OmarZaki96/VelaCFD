@@ -35,6 +35,7 @@
 #ifndef VELA_SINGLE_PRECISION
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
+#include "searchable_surface_line.hpp"
 #include "tri_surface_io.hpp"
 #endif
 #include "vela/io/case.hpp"
@@ -385,6 +386,21 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     sel.emplace_back(f, d < 0);
                 }
 #endif
+            } else if (foundation && type == "surface") {
+                // OpenFOAM 13 searchableSurfaceSelection: the internal faces
+                // whose owner-to-neighbour centre segment hits the surface,
+                // flipped when the surface normal there opposes the segment.
+                for (const Patch& pt : mesh.patches)
+                    if (pt.size > 0 && isCoupledPatchType(pt.type))
+                        io::refuse(kTool, "baffle " + bname + ": surface selection on a mesh with coupled patches");
+                const SurfaceLine line = searchableSurfaceLine(bd, caseDir);
+                for (label f = 0; f < nInternal; ++f) {
+                    const Vec3& a = geo.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                    const Vec3& b =
+                        geo.cellCentres[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
+                    const auto n = line(a, b);
+                    if (n) sel.emplace_back(f, dot(*n, b - a) < 0);
+                }
             } else {
                 io::refuse(kTool, "baffle " + bname + ": selection type " + type +
                                       (type == "searchableSurface" ? " " + bd.get<std::string>("surface") : ""));
