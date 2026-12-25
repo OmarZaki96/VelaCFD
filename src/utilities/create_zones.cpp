@@ -30,6 +30,7 @@
 #include <numeric>
 #include <optional>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -1147,6 +1148,299 @@ std::vector<double> codedFieldFunctionValues(const std::string& caseDir, const s
 }  // namespace
 
 namespace {
+namespace surfaces14 {
+// OpenFOAM 14's "surfaces" field function: the default value, then for each
+// surface in turn the field is blended towards the surface's value by the
+// fraction of each cell (or patch face) inside it,
+// field += insideFraction*(value - field).
+//
+// The fraction is the volume below the zero level of the points' signed
+// distances (negative inside), cut on the mesh edges as OpenFOAM's cutPoly
+// does it: each cell's cut faces and the cut polygons through the cell,
+// pyramids on the average of the cell's face centres.
+struct D3 {
+    double x = 0, y = 0, z = 0;
+};
+D3 operator+(D3 a, D3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+D3 operator-(D3 a, D3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+D3 operator*(double s, D3 a) { return {s * a.x, s * a.y, s * a.z}; }
+double dot3(D3 a, D3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+D3 cross3(D3 a, D3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+double mag3(D3 a) { return std::sqrt(dot3(a, a)); }
+D3 d3(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
+
+// A searchable surface: cylinder, sphere or plane, as OpenFOAM 14's
+// searchableSurfaces findNearest and getVolumeType.
+struct InsideSurface {
+    enum class Kind { cylinder, sphere, plane } kind = Kind::sphere;
+    D3 p1, p2, unitDir, centre, normal;
+    double magDir = 0, radius = 0;
+
+    double signedDistance(D3 s) const {
+        constexpr double rootVSmall = 1e-150;
+        D3 hit;
+        bool inside = false;
+        if (kind == Kind::sphere) {
+            const D3 n = s - centre;
+            const double magN = mag3(n);
+            hit = magN < rootVSmall ? centre + D3{radius, 0, 0} : centre + (radius / magN) * n;
+            inside = dot3(n, n) <= radius * radius;
+        } else if (kind == Kind::plane) {
+            const double sd = dot3(s - centre, normal);
+            hit = s - sd * normal;
+            inside = sd < 0;
+        } else {
+            D3 v = s - p1;
+            const double parallel = dot3(v, unitDir);
+            v = v - parallel * unitDir;
+            const double magV = mag3(v);
+            v = magV < rootVSmall ? D3{} : (1 / magV) * v;
+            if (parallel <= 0) {
+                hit = p1 + std::min(magV, radius) * v;
+            } else if (parallel >= magDir) {
+                hit = p2 + std::min(magV, radius) * v;
+            } else {
+                D3 cylPt;
+                if (magV < rootVSmall) {
+                    D3 e1 = cross3(D3{1, 0, 0}, unitDir);
+                    if (mag3(e1) < 1e-15) e1 = cross3(D3{0, 1, 0}, unitDir);
+                    e1 = (1 / mag3(e1)) * e1;
+                    cylPt = s + radius * e1;
+                } else {
+                    cylPt = s + (radius - magV) * v;
+                }
+                const D3 endPt = (parallel < 0.5 * magDir ? p1 : p2) + std::min(magV, radius) * v;
+                const D3 a = s - cylPt, b = s - endPt;
+                hit = dot3(a, a) < dot3(b, b) ? cylPt : endPt;
+            }
+            // getVolumeType: inside between the caps and within the radius.
+            D3 w = s - p1;
+            const double par = dot3(w, unitDir);
+            w = w - par * unitDir;
+            inside = !(par < 0) && !(par > magDir) && !(mag3(w) > radius);
+        }
+        const double d = mag3(s - hit);
+        return inside ? -d : d;
+    }
+};
+
+InsideSurface readInsideSurface(const io::Dictionary& d, const std::string& where) {
+    const std::string type = d.get<std::string>("type");
+    const auto vec = [&](const char* key) { return d3(d.get<Vec3>(key)); };
+    InsideSurface s;
+    if (type == "sphere") {
+        s.kind = InsideSurface::Kind::sphere;
+        s.centre = vec("centre");
+        s.radius = d.get<double>("radius");
+    } else if (type == "cylinder") {
+        s.kind = InsideSurface::Kind::cylinder;
+        s.p1 = vec("point1");
+        s.p2 = vec("point2");
+        s.magDir = mag3(s.p2 - s.p1);
+        s.unitDir = (1 / s.magDir) * (s.p2 - s.p1);
+        s.radius = d.get<double>("radius");
+    } else if (type == "plane") {
+        s.kind = InsideSurface::Kind::plane;
+        if (d.found("planeType") && d.get<std::string>("planeType") != "pointAndNormal")
+            io::refuse("fieldFunction", where + ": plane surface with planeType " + d.get<std::string>("planeType") +
+                                            " is not supported");
+        const io::Dictionary* pn = d.findDict("pointAndNormalDict");
+        const io::Dictionary& src = pn ? *pn : d;
+        s.centre = d3(src.found("point") ? src.get<Vec3>("point") : src.get<Vec3>("basePoint"));
+        const D3 n = d3(src.found("normal") ? src.get<Vec3>("normal") : src.get<Vec3>("normalVector"));
+        s.normal = (1 / mag3(n)) * n;
+    } else {
+        io::refuse("fieldFunction", where + ": surface type " + type +
+                                        " in a surfaces field function is not supported; only cylinder, sphere "
+                                        "and plane are");
+    }
+    return s;
+}
+
+// Below-zero parts of face f (OpenFOAM's FaceCutValues sub-faces), as the
+// vector area of their triangles round the average of the face's points.
+D3 faceCutArea(const PolyMesh& m, label f, const std::vector<double>& a, const D3& fullArea) {
+    const label n = m.faceSize(f);
+    const label* fp = m.face(f);
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    bool anyBelow = false, anyAbove = false;
+    for (label k = 0; k < n; ++k) (a[sz(fp[k])] < 0 ? anyBelow : anyAbove) = true;
+    if (!anyAbove) return fullArea;
+    if (!anyBelow) return D3{};
+    D3 avg;
+    for (label k = 0; k < n; ++k) avg = avg + d3(m.points[sz(fp[k])]);
+    avg = (1.0 / double(n)) * avg;
+    const auto cutPt = [&](label i, label j) {
+        const double ai = a[sz(fp[i])], aj = a[sz(fp[j])];
+        const double l = (0 - ai) / (aj - ai);
+        return (1 - l) * d3(m.points[sz(fp[i])]) + l * d3(m.points[sz(fp[j])]);
+    };
+    label k0 = 0;
+    while (a[sz(fp[k0])] < 0) ++k0;
+    D3 area;
+    std::vector<D3> piece;
+    const auto close = [&]() {
+        for (std::size_t i = 0; i < piece.size(); ++i) {
+            const D3 p0 = piece[i], p1 = piece[(i + 1) % piece.size()];
+            area = area + 0.5 * cross3(p1 - p0, avg - p0);
+        }
+        piece.clear();
+    };
+    for (label i = 0; i < n; ++i) {
+        const label k = (k0 + i) % n, k1 = (k + 1) % n;
+        const bool b = a[sz(fp[k])] < 0, b1 = a[sz(fp[k1])] < 0;
+        if (b) piece.push_back(d3(m.points[sz(fp[k])]));
+        if (b != b1) {
+            piece.push_back(cutPt(k, k1));
+            if (b) close();
+        }
+    }
+    return area;
+}
+
+// Fraction of each cell below the zero level of the point values a.
+std::vector<double> cellInsideFraction(const PolyMesh& m, const MeshGeometry& geo, const std::vector<double>& a) {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    std::vector<std::vector<label>> cellFaces(sz(m.nCells));
+    for (label f = 0; f < m.nFaces(); ++f) cellFaces[sz(m.owner[sz(f)])].push_back(f);
+    for (label f = 0; f < m.nInternalFaces(); ++f) cellFaces[sz(m.neighbour[sz(f)])].push_back(f);
+    std::vector<D3> fCut(sz(m.nFaces()));
+    std::vector<char> faceCut(sz(m.nFaces()), 0);
+    for (label f = 0; f < m.nFaces(); ++f) {
+        fCut[sz(f)] = faceCutArea(m, f, a, d3(geo.faceAreas[sz(f)]));
+        const label n = m.faceSize(f);
+        const label* fp = m.face(f);
+        for (label k = 0; k < n; ++k)
+            if ((a[sz(fp[k])] < 0) != (a[sz(fp[(k + 1) % n])] < 0)) faceCut[sz(f)] = 1;
+    }
+    const auto key = [](label p, label q) { return p < q ? std::make_pair(p, q) : std::make_pair(q, p); };
+    std::vector<double> frac(sz(m.nCells));
+    for (label c = 0; c < m.nCells; ++c) {
+        const std::vector<label>& cf = cellFaces[sz(c)];
+        bool cut = false;
+        for (const label f : cf) cut = cut || faceCut[sz(f)];
+        if (!cut) {
+            frac[sz(c)] = a[sz(m.face(cf[0])[0])] < 0 ? 1.0 : 0.0;
+            continue;
+        }
+        D3 cPAvg;
+        for (const label f : cf) cPAvg = cPAvg + d3(geo.faceCentres[sz(f)]);
+        cPAvg = (1.0 / double(cf.size())) * cPAvg;
+        double V = 0;
+        // Oriented cut segments (mesh edge -> mesh edge), from each face's
+        // cuts: entering below to leaving below on owned faces, reversed on
+        // neighboured ones, so the cut polygons point out of the region below.
+        std::map<std::pair<label, label>, std::pair<label, label>> next;
+        std::vector<std::pair<label, label>> starts;
+        for (const label f : cf) {
+            const bool owns = m.owner[sz(f)] == c;
+            V += (owns ? 1 : -1) * dot3(fCut[sz(f)], d3(geo.faceCentres[sz(f)]) - cPAvg) / 3;
+            if (!faceCut[sz(f)]) continue;
+            const label n = m.faceSize(f);
+            const label* fp = m.face(f);
+            label k0 = 0;
+            while (a[sz(fp[k0])] < 0) ++k0;
+            std::pair<label, label> enter{-1, -1};
+            for (label i = 0; i < n; ++i) {
+                const label k = (k0 + i) % n, k1 = (k + 1) % n;
+                if ((a[sz(fp[k])] < 0) == (a[sz(fp[k1])] < 0)) continue;
+                const auto e = key(fp[k], fp[k1]);
+                if (enter.first < 0) {
+                    enter = e;
+                } else {
+                    if (owns)
+                        next[enter] = e;
+                    else
+                        next[e] = enter;
+                    starts.push_back(owns ? enter : e);
+                    enter = {-1, -1};
+                }
+            }
+        }
+        const auto edgePt = [&](const std::pair<label, label>& e) {
+            const double a0 = a[sz(e.first)], a1 = a[sz(e.second)];
+            const double l = (0 - a0) / (a1 - a0);
+            return (1 - l) * d3(m.points[sz(e.first)]) + l * d3(m.points[sz(e.second)]);
+        };
+        std::vector<std::vector<D3>> loops;
+        std::set<std::pair<label, label>> used;
+        D3 cutAvg;
+        std::size_t nPts = 0;
+        for (const auto& s0 : starts) {
+            if (used.count(s0)) continue;
+            std::vector<D3> loop;
+            auto e = s0;
+            while (!used.count(e)) {
+                used.insert(e);
+                const auto it = next.find(e);
+                if (it == next.end()) break;
+                e = it->second;
+                loop.push_back(edgePt(e));
+            }
+            for (const D3& p : loop) cutAvg = cutAvg + p;
+            nPts += loop.size();
+            loops.push_back(std::move(loop));
+        }
+        if (nPts) cutAvg = (1.0 / double(nPts)) * cutAvg;
+        D3 A;  // the cut area
+        std::vector<std::pair<D3, D3>> tris;
+        for (const auto& loop : loops)
+            for (std::size_t i = 0; i < loop.size(); ++i) {
+                const D3 p0 = loop[i], p1 = loop[(i + 1) % loop.size()];
+                const D3 t = 0.5 * cross3(p1 - p0, cutAvg - p0);
+                A = A + t;
+                tris.push_back({t, (1.0 / 3) * (p0 + p1 + cutAvg)});
+            }
+        const double AA = dot3(A, A);
+        D3 centre = cutAvg;
+        if (AA > 1e-300) {
+            centre = D3{};
+            for (const auto& [t, x] : tris) centre = centre + (dot3(A, t) / AA) * x;
+        }
+        V += dot3(A, centre - cPAvg) / 3;
+        frac[sz(c)] = V / double(geo.cellVolumes[sz(c)]);
+    }
+    return frac;
+}
+
+std::vector<double> surfacesFieldFunctionValues(
+    const std::string& path, const io::Dictionary& spec, int nComp, const PolyMesh& mesh, label start, label size,
+    bool onPatch, const std::function<std::vector<double>(const io::Dictionary&, const std::string&)>& readValue) {
+    const auto nc = static_cast<std::size_t>(nComp);
+    const auto n = static_cast<std::size_t>(size);
+    const std::vector<double> def = readValue(spec, "defaultValue");
+    std::vector<double> v(n * nc);
+    for (std::size_t i = 0; i < v.size(); ++i) v[i] = def[i % nc];
+    const io::Dictionary* surfaces = spec.findDict("surfaces");
+    if (!surfaces) throw std::runtime_error(path + ": surfaces field function without a surfaces dictionary");
+    const MeshGeometry geo = computeGeometry(mesh);
+    for (const io::Entry* e : surfaces->entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& sd = e->dict();
+        const InsideSurface s = readInsideSurface(sd, path + ": surfaces/" + e->keyword());
+        const std::vector<double> val = readValue(sd, "value");
+        std::vector<double> dist(static_cast<std::size_t>(mesh.nPoints()));
+        for (std::size_t p = 0; p < dist.size(); ++p) dist[p] = s.signedDistance(d3(mesh.points[p]));
+        std::vector<double> frac;
+        if (onPatch) {
+            frac.resize(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                const label f = start + static_cast<label>(i);
+                const D3 full = d3(geo.faceAreas[static_cast<std::size_t>(f)]);
+                frac[i] = mag3(faceCutArea(mesh, f, dist, full)) / mag3(full);
+            }
+        } else {
+            frac = cellInsideFraction(mesh, geo, dist);
+        }
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t k = 0; k < nc; ++k) v[i * nc + k] += frac[i] * (val[k] - v[i * nc + k]);
+    }
+    return v;
+}
+}  // namespace surfaces14
+}  // namespace
+
+namespace {
 // A Function2 of OpenFOAM 14's atmosphericBoundaryLayerProperties (z0,
 // zGround): constant values only.
 double ablConstant(const io::Dictionary& d, const std::string& key, const std::string& where) {
@@ -1275,6 +1569,11 @@ void registerZonalInternalField() {
         }
         if (fType == "coded") {
             values = codedFieldFunctionValues(caseDir.string(), path, spec, nComp, mesh, start, size, !patch.empty());
+            return;
+        }
+        if (fType == "surfaces") {
+            values = surfaces14::surfacesFieldFunctionValues(path, spec, nComp, mesh, start, size, !patch.empty(),
+                                                             readValue);
             return;
         }
         const std::vector<double> def = readValue(spec, "defaultValue");

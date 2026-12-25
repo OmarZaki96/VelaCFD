@@ -283,11 +283,12 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     if (const Dictionary* spec = d.findDict("internalField")) {
         // OpenFOAM 14: a field function sets the internal values.
         const std::string type = spec->found("type") ? spec->get<std::string>("type") : "";
-        if (!internalFieldFunction() || (type != "zonal" && type != "waveAlpha" && type != "waveVelocity" &&
-                                         type != "coded" && type.rfind("atmosphericBoundaryLayer", 0) != 0))
+        if (!internalFieldFunction() ||
+            (type != "zonal" && type != "waveAlpha" && type != "waveVelocity" && type != "coded" &&
+             type != "surfaces" && type.rfind("atmosphericBoundaryLayer", 0) != 0))
             refuse("fieldFunction", ctx + ": internalField of type '" + type +
                                         "' (an OpenFOAM 14 field function) is not supported; only zonal, waveAlpha, "
-                                        "waveVelocity, coded and the atmosphericBoundaryLayer ones are");
+                                        "waveVelocity, coded, surfaces and the atmosphericBoundaryLayer ones are");
         internalFieldFunction()(path, *spec, f.nComponents, "", f.internal);
         f.internalUniform = false;
         if (nValues >= 0 &&
@@ -385,10 +386,10 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
             if (pType != "functionalFixedValue") continue;
             const Dictionary* spec = pd->findDict("value");
             const std::string type = spec && spec->found("type") ? spec->get<std::string>("type") : "";
-            if (!spec || (type != "zonal" && type != "coded") || !internalFieldFunction())
+            if (!spec || (type != "zonal" && type != "coded" && type != "surfaces") || !internalFieldFunction())
                 refuse("fieldFunction", ctx + ": boundaryField/" + k +
                                             ": functionalFixedValue with a value function of type '" + type +
-                                            "' is not supported; only zonal and coded are");
+                                            "' is not supported; only zonal, coded and surfaces are");
             if (looksLikePattern(k))
                 refuse("fieldFunction", ctx + ": boundaryField/" + k +
                                             ": functionalFixedValue under a patch-name pattern is not supported");

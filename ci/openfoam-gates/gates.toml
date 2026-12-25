@@ -2472,3 +2472,10 @@ title = "OpenFOAM 14 atmospheric boundary layer (field functions, atmosphericBou
 shard = "solvers-1"
 script = "tests/io/of14_atmospheric_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of14SurfacesField"
+title = "OpenFOAM 14 surfaces field function (cylinder, sphere and plane inside fractions, internalField and functionalFixedValue) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_surfaces_field_validation.sh"
+estimate = 1

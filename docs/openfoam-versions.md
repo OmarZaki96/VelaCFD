@@ -223,8 +223,8 @@ refused. OpenFOAM 14's case syntax is read:
   OpenFOAM writes them once its Time exists (OpenFOAM 13 cases too);
 - `internalField { type zonal; defaultValue ...; zones { ... } }`: the zone
   generators (`box`, `cylinder`, `lookup`, ...) are run on the case mesh;
-  the `surfaces` field function is refused (`coded`, wave and atmospheric
-  functions are read, below);
+  the `coded`, `surfaces`, wave and atmospheric field functions are read
+  too (below);
 - `functionalFixedValue` patches with a `zonal` value (evaluated once, when
   the field is read; written back as `fixedValue`);
 - the renamed turbulence inlets `turbulentKineticEnergy`,
@@ -270,6 +270,14 @@ constants). The inlets run as OpenFOAM 13's `atmBoundaryLayerInlet*` with
 OpenFOAM 14's profile: U from `max(z - zGround + z0, z0)` and, with
 `Ulower`, `Ulower` added to U and `kLower`/`epsilonLower` below the ground.
 Gate `of14Atmospheric`.
+
+A `surfaces` field function starts from `defaultValue` and, for each
+cylinder, sphere or plane in turn, blends the field towards the surface's
+`value` by the fraction of each cell inside it (of each face, for a
+`functionalFixedValue` patch). The fraction is OpenFOAM 14's: the cell cut
+on its edges at the zero level of the points' signed distances to the
+surface. Other surface types (box, triSurface) are refused. Gate
+`of14SurfacesField`.
 
 Gate `of14CaseSyntax` checks the syntax on a small channel against stored
 OpenFOAM 14 results.
