@@ -836,6 +836,13 @@ script = "tests/fv/v2412_grad_schemes_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2606GradSchemes"
+title = "OpenFOAM v2606 gradient-scheme change (cellLimited over iterativeGauss is cellLimited Gauss linear; a cached iterativeGauss gradient iterates only when first computed) against stored v2606 results"
+shard = "multiphase-b"
+script = "tests/fv/v2606_grad_schemes_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "coded"
 title = "Coded conditions and sources validation against OpenFOAM"
 shard = "multiphase-b"
@@ -1169,6 +1176,13 @@ name = "v2412HotRoomThermalShell"
 title = "OpenFOAM v2412 hotRoomWithThermalShell (finite-area thermal shell, faOptions heat flux sources) against stored v2412 results"
 shard = "heat-a"
 script = "tests/heatTransfer/v2412_hot_room_thermal_shell_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2606HotRoomThermalShell"
+title = "OpenFOAM v2606 thermal shell names (no region suffix, Tprimary, h entry, faOptions in system/finite-area, suffixing) on the hotRoomWithThermalShell gate case against stored v2606 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2606_hot_room_thermal_shell_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2423,3 +2437,10 @@ title = "smoothSolver fallback (PBiCGStab DILU, then natural order) for divergin
 shard = "solvers-2"
 script = "tests/solvers/gauss_seidel_fallback_validation.sh"
 estimate = 30
+
+[[gate]]
+name = "of14CaseSyntax"
+title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_case_syntax_validation.sh"
+estimate = 1

@@ -851,6 +851,20 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t = isConstraintPatchType(p.type) ? p.type : "zeroGradient";
         spec.type = t;
     }
+    // OpenFOAM 14 renamed the turbulence inlet conditions (the old names
+    // stay as aliases); the conditions are unchanged.
+    if (io::foundationDialect()) {
+        if (t == "turbulentKineticEnergy")
+            t = "turbulentIntensityKineticEnergyInlet";
+        else if (t == "turbulentEpsilon")
+            t = "turbulentMixingLengthDissipationRateInlet";
+        else if (t == "turbulentOmega")
+            t = "turbulentMixingLengthFrequencyInlet";
+        // Its value function was evaluated when the field was read.
+        else if (t == "functionalFixedValue")
+            t = "fixedValue";
+        spec.type = t;
+    }
     // OpenFOAM Foundation's coupledTemperature: v1912's radiative coupled
     // condition (kappa from the region's own model, qr/qrNbr none by default).
     if (t == "coupledTemperature" && io::foundationDialect()) {

@@ -1533,6 +1533,8 @@ public:
     Model model_;
     scalar coeff_ = 0;  // intensity, or mixing length
     scalar Cmu_ = 0.09;
+    // OpenFOAM Foundation cases: the condition's own Cmu (default 0.09).
+    bool dictCmu_ = false;
     std::string sourceName_;  // U or k
 };
 

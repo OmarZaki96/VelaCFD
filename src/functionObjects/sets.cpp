@@ -1502,7 +1502,10 @@ void Surfaces::build() {
             const std::string key = scope + "/surfaces/" + e->keyword();
             // OpenFOAM 13 plane(dict): planeEquation, embeddedPoints or
             // pointAndNormal, read from <planeType>Dict if present.
-            const std::string planeType = d.get<std::string>("planeType");
+            // (OpenFOAM 14: planeType defaults to pointAndNormal.)
+            const std::string planeType =
+                io::foundationDialect() ? d.getOrDefault<std::string>("planeType", "pointAndNormal")
+                                        : d.get<std::string>("planeType");
             const io::Dictionary& pd = d.findDict(planeType + "Dict") ? d.subDict(planeType + "Dict") : d;
             double nv[3], pt[3];
             const auto readVec = [&](std::initializer_list<const char*> keys, double* out) {

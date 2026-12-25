@@ -4411,15 +4411,20 @@ TurbulentInletPatchField::TurbulentInletPatchField(const FvContext& ctx, label p
             throw std::runtime_error("patch " + patchName(ctx, patchi) + ": mixingLength must be positive");
         sourceName_ = word(d, "k", "k");
         // Older cases give Cmu here; OpenFOAM v1912 takes it from the
-        // turbulence model's coefficients instead (updateCoeffs).
-        d.getOrDefault<double>("Cmu", 0.09);
+        // turbulence model's coefficients instead (updateCoeffs). The
+        // Foundation's condition (OpenFOAM 13, 14) reads its own.
+        const double cmu = d.getOrDefault<double>("Cmu", 0.09);
+        if (io::foundationDialect()) {
+            dictCmu_ = true;
+            Cmu_ = static_cast<scalar>(cmu);
+        }
     }
 }
 
 void TurbulentInletPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0) return;
     const bool velocity = model_ == Model::intensityK;
-    Cmu_ = static_cast<scalar>(ctx_.registry().turbulenceCmu());
+    if (!dictCmu_) Cmu_ = static_cast<scalar>(ctx_.registry().turbulenceCmu());
     turbulentInletKernel(size_, static_cast<int>(model_), coeff_, Cmu_, velocity ? nullptr : patchValues(sourceName_),
                          velocity ? patchVectorValues(sourceName_) : nullptr, refValue().data());
     MixedPatchField<scalar>::updateCoeffs(args);  // valueFraction from the flux

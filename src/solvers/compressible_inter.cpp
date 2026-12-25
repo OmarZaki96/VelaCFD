@@ -389,6 +389,20 @@ void CompressibleInterSolver::readThermo() {
     pStatic_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, pData_));
     ctx_->registry().add(*pStatic_);
     ctx_->registry().add(*T_);
+    if (foundation_) {
+        // OpenFOAM 13 and 14 build each phase's thermo from the case's
+        // T.<phase> (its first density comes from it) and only then set it
+        // to T; v2412 and v1912 write T.<phase> from T. VelaCFD starts each
+        // phase from T, so a T.<phase> that differs is refused.
+        for (const std::string& ph : {phase1_, phase2_}) {
+            if (!case_.hasField("T." + ph, startTimeName_)) continue;
+            const io::FieldData tp = case_.readField("T." + ph, startTimeName_);
+            if (!io::sameValues(tp, Tdata_, static_cast<std::size_t>(ctx_->nCells())))
+                io::refuse("compressibleVoF", startTimeName_ + "/T." + ph +
+                                         " differs from T: OpenFOAM 13 and 14 start the phase's density from "
+                                         "T." + ph + ", VelaCFD starts it from T");
+        }
+    }
     const auto makeThermo = [&](const std::string& phase) {
         thermo::ThermoSettings s = thermo::readThermophysicalProperties(case_, phase);
         if (s.type != "heRhoThermo")

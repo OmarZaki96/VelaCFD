@@ -9,6 +9,7 @@
 #include "vela/core/memory.hpp"
 #include "vela/fa/thermal_shell.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
@@ -57,8 +58,15 @@ ThermalShellPatchField::ThermalShellPatchField(const FvContext& ctx, label patch
     s_->dict = spec.dict;
     s_->where = "patch " + ctx.patches()[static_cast<std::size_t>(patchi)].name + " (compressible::thermalShell)";
     if (!spec.dict) throw std::runtime_error(s_->where + ": no dictionary");
-    const std::string T = spec.dict->get<std::string>("T");
-    if (T != "T") io::refuse("thermalShell", s_->where + ": T " + T + " (the gas temperature T)");
+    // The gas temperature: v2412 `T` (required); v2606 `Tprimary` (old
+    // name T), default T.
+    std::string T;
+    if (io::esiVersion() >= 2606)
+        T = spec.dict->found("Tprimary") ? spec.dict->get<std::string>("Tprimary")
+                                         : spec.dict->getOrDefault<std::string>("T", "T");
+    else
+        T = spec.dict->get<std::string>("T");
+    if (T != "T") io::refuse("thermalShell", s_->where + ": gas temperature " + T + " (T only)");
     if (parallel::active()) io::refuse("thermalShell", s_->where + ": decomposed runs");
 }
 
