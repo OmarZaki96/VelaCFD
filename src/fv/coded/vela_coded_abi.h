@@ -27,7 +27,8 @@ enum VelaCodedKind {
     // coded Function1: value(x) of the argument x into value[0..nComponents)
     VELA_CODED_FUNCTION1 = 11,  // value(x), x = time for a time Function1
     // coded PatchFunction1: value(x) on the patch (nFaces values)
-    VELA_CODED_PATCH_FUNCTION1 = 12
+    VELA_CODED_PATCH_FUNCTION1 = 12,
+    VELA_CODED_MOTION = 13  // coded motion solver: curPoints()
 };
 
 struct VelaCodedContext {
@@ -172,6 +173,12 @@ struct VelaCodedContext {
     // grad(<name>) scheme of fvSchemes, its patches taken as calculated.
     int (*gradValues)(void* host, const char* name, int nComponents, const double* cells, const double* boundary,
                       const double** gradCells, const double** gradBoundary);
+    // Coded motion solver: the initial points (3 per point) and the
+    // current ones; curPoints() writes the new points.
+    long nPoints;
+    const double* points0;
+    const double* points;
+    double* newPoints;
 };
 }
-#define VELA_CODED_ABI 9
+#define VELA_CODED_ABI 10

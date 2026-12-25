@@ -845,6 +845,83 @@ template <class T>
                              " fields, not " + rankName(FieldTraits<T>::nComponents) + " fields");
 }
 
+// overset: zero gradient. OpenFOAM v2412's oversetFvPatchField is a
+// coupled patch with a zero neighbour: no convection through it, and its
+// laplacian coefficients those of a zero value on the face; v1912's acts
+// as zero gradient.
+template <class T>
+class OversetPatchField : public MixedPatchField<T> {
+public:
+    OversetPatchField(const FvContext& ctx, label patchi, typename MixedPatchField<T>::Kind kind,
+                      const PatchFieldSpec<T>& spec, const std::string& type)
+        : MixedPatchField<T>(ctx, patchi, kind, spec, type) {
+        if (spec.dict) {
+            const io::Dictionary& d = *spec.dict;
+            if (d.found("fluxCorrection"))
+                fluxCorrection_ = d.template get<bool>("fluxCorrection");
+            else if (d.found("massCorrection"))
+                fluxCorrection_ = d.template get<bool>("massCorrection");
+            if (d.found("zone")) zone_ = d.template get<label>("zone");
+            if (d.found("setHoleCellValue") && d.template get<bool>("setHoleCellValue")) {
+                if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+                    holeValue_ = d.template get<T>("holeCellValue");
+                    setHole_ = true;
+                } else {
+                    io::refuse("overset", "overset setHoleCellValue: only scalar and vector fields");
+                }
+            }
+        }
+        if (fluxCorrection_ && FieldTraits<T>::nComponents != 1)
+            io::refuse("overset", "overset fluxCorrection: only scalar fields");
+    }
+    bool oversetFluxCorrection(label& zone) const override {
+        zone = zone_;
+        return fluxCorrection_;
+    }
+    const T* oversetHoleCellValue() const override { return setHole_ ? &holeValue_ : nullptr; }
+
+private:
+    bool fluxCorrection_ = false;
+    label zone_ = -1;
+    bool setHole_ = false;
+    T holeValue_{};
+
+public:
+    void valueInternalCoeffs(T* out) const override {
+        if (io::v2412Dialect()) {
+            zeroPatch(this->bstart_, this->size_, out);
+        } else {
+            MixedPatchField<T>::valueInternalCoeffs(out);
+        }
+    }
+    void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override {
+        if (io::v2412Dialect()) {
+            zeroPatch(this->bstart_, this->size_, out);
+        } else {
+            MixedPatchField<T>::valueBoundaryCoeffs(internal, boundary, out);
+        }
+    }
+    // v2412 laplacian: coupledFvPatchField's -deltaCoeffs on the diagonal,
+    // with the (zero) neighbour value as the boundary side.
+    void gradientInternalCoeffs(T* out) const override {
+        if (!io::v2412Dialect()) {
+            MixedPatchField<T>::gradientInternalCoeffs(out);
+            return;
+        }
+        const FvMeshView m = this->ctx_.mesh().view();
+        const label start = this->start_;
+        T* o = out + this->bstart_;
+        parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(-m.deltaCoeffs[start + i]); });
+    }
+    void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override {
+        if (io::v2412Dialect()) {
+            zeroPatch(this->bstart_, this->size_, out);
+        } else {
+            MixedPatchField<T>::gradientBoundaryCoeffs(internal, boundary, out);
+        }
+    }
+};
+
 }  // namespace
 
 template <class T>
@@ -957,7 +1034,17 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "activeBaffleVelocity" || t == "activePressureForceBaffleVelocity") {
             io::refuse("jumpCyclic", "patch " + p.name + ": boundary condition " + t + " is not implemented");
         }
-        return std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
+        auto f = std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
+        if (spec.dict && spec.dict->template getOrDefault<bool>("useImplicit", false)) {
+            if (p.type != "cyclicAMI")
+                io::refuse("useImplicit", "patch " + p.name + ": useImplicit true on a " + p.type + " patch");
+            if constexpr (!std::is_same_v<T, scalar>) {
+                io::refuse("useImplicit", "patch " + p.name + ": useImplicit true for a " +
+                                              rankName(FieldTraits<T>::nComponents) + " field (scalar fields only)");
+            }
+            f->setUseImplicit(true);
+        }
+        return f;
     }
     if (t == "cyclic") {
         throw std::runtime_error("patch " + p.name + ": cyclic condition on a patch of type " + p.type +
@@ -1197,7 +1284,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             throw std::runtime_error("patch " + p.name + ": overset condition on a patch of type " + p.type +
                                      " (the mesh patch must be of type overset)");
         }
-        return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
+        return std::make_unique<OversetPatchField<T>>(ctx, patchi, K::zeroGradient, spec, t);
     }
     if (t == "fixedGradient") return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec);
     // fixedFluxPressure: the gradient is set by the pressure solver each

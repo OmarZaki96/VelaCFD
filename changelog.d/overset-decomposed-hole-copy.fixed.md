@@ -1,0 +1,1 @@
+- Overset (v2412) in decomposed runs: the ghost exchange after hole cells copy their live neighbour's value runs on every processor; a processor without such cells skipped it, so decomposed rotatingSquare stopped with an MPI error in step 2.

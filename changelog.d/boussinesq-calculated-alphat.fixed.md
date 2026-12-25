@@ -1,1 +1,0 @@
-- buoyantBoussinesqSimpleFoam and buoyantBoussinesqPimpleFoam: `calculated` alphat patches now take nut/Prt each iteration, as in OpenFOAM, rather than keeping the value from the file. This changed the heat flux through such a patch wherever the temperature jumps there.
