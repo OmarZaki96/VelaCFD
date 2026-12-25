@@ -1021,6 +1021,8 @@ class StreamlinesOF13 : public FunctionObject {
 public:
     StreamlinesOF13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "streamlines"; }
+    // OpenFOAM 13 tracks at the start time too (functionObjectList::start).
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 
@@ -1036,6 +1038,10 @@ private:
     bool boundaryRandom_ = false;
     std::vector<label> seedPatches_;
     std::vector<std::string> missingSeedPatches_;
+    // A decomposed run: the tracks on the undecomposed mesh (decomposePar's
+    // addressing), as OpenFOAM 13 tracks across the processors.
+    struct Decomposed;
+    std::shared_ptr<Decomposed> decomposed_;
 };
 
 // surfaces: patch values of fields on `type patch` surfaces, written in
@@ -2597,6 +2603,8 @@ public:
     enum class Kind { uniform, tr, multiply, reconstruct };
     FieldExpression13(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override;
+    // OpenFOAM 13 fieldExpression: executed and written at the start time.
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override;
     void write() override;
 
