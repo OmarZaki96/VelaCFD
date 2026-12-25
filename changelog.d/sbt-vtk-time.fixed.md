@@ -1,1 +1,0 @@
-- The surfaceSplitByTopology baffles gate no longer fails when OpenFOAM and VelaCFD write their VTK files in different seconds: the write time in the legacy VTK header is masked, and everything else is still compared byte for byte.

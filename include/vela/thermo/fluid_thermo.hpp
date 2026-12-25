@@ -707,6 +707,16 @@ struct ThermoSettings {
     // conditions, as v1912).
     bool anisotropic = false;
     SymmTensor kappaTensor;
+    // OpenFOAM v2606 pureZoneMixture (heSolidThermo): one set of properties
+    // per cellZone (the mixture's sub-dictionary of the zone's name; cells
+    // in no zone take "none"). zoneOfCell holds each cell's index into
+    // zoneProps (a cell in several zones: the last of them in the mesh's
+    // zone order), filled from the case's cellZones.
+    bool zoneMixture = false;
+    std::vector<std::string> zoneNames;
+    std::vector<ThermoProperties> zoneProps;
+    std::vector<SymmTensor> zoneKappaTensor;  // constAnIso
+    std::vector<int> zoneOfCell;
     std::string file;
     io::Dictionary dict;
 };
@@ -752,6 +762,12 @@ public:
 
     const ThermoSettings& settings() const { return settings_; }
     const ThermoProperties& properties() const { return settings_.props; }
+    // pureZoneMixture: the zone (index into settings().zoneProps) of each
+    // cell and boundary face, and the zones' constAnIso tensors.
+    bool zoneMixture() const { return settings_.zoneMixture; }
+    const Array<int>& zoneOfCells() const { return zoneCell_; }
+    const Array<int>& zoneOfBoundaryFaces() const { return zoneFace_; }
+    const Array<SymmTensor>& zoneKappaTensors() const { return zoneKappaDev_; }
     bool psiThermo() const { return settings_.type == "hePsiThermo" || unburnt(); }
     // heheuPsiThermo (XiFoam): also the unburnt-gas state Tu, heu.
     bool unburnt() const { return settings_.type == "heheuPsiThermo"; }
@@ -811,6 +827,11 @@ public:
         // forThermoCells/forThermoFaces (thermo/thermo_kernels.hpp); null
         // for mixtures.
         const ThermoProperties* pureDev = nullptr;
+        // pureZoneMixture: per-zone properties and each cell's and boundary
+        // face's (its cell's) zone.
+        const ThermoProperties* zones = nullptr;
+        const int* zoneC = nullptr;
+        const int* zoneB = nullptr;
         VELA_HD ThermoProperties at(const scalar* const* Y, label i) const {
             if (premixed == homogeneousMixture) return homogeneousMix(species, Y[0][i]);
             if (premixed == inhomogeneousMixture) return inhomogeneousMix(species, stoic, Y[0][i], Y[1][i]);
@@ -819,8 +840,8 @@ public:
                 return inhomogeneousMixEGR(species, stoic, Y[0][i], Y[1][i], Y[3][i]);
             return n ? mixSpecies(species, n, Y, i) : pure;
         }
-        VELA_HD ThermoProperties cell(label c) const { return at(Yc, c); }
-        VELA_HD ThermoProperties face(label b) const { return at(Yb, b); }
+        VELA_HD ThermoProperties cell(label c) const { return zones ? zones[zoneC[c]] : at(Yc, c); }
+        VELA_HD ThermoProperties face(label b) const { return zones ? zones[zoneB[b]] : at(Yb, b); }
         // The unburnt gas (OpenFOAM cellReactants / patchFaceReactants):
         // homogeneous the reactants, inhomogeneous mixture(ft, 1), EGR
         // mixture(ft, ft, egr).
@@ -955,6 +976,11 @@ private:
     std::vector<io::FieldData> Ydata_;
     Array<ThermoProperties> speciesDev_;
     Array<ThermoProperties> pureDev_;  // settings_.props (pure mixtures)
+    // pureZoneMixture: settings_.zoneProps and the zone of each cell and
+    // boundary face, and the zones' constAnIso conductivities.
+    Array<ThermoProperties> zonesDev_;
+    Array<int> zoneCell_, zoneFace_;
+    Array<SymmTensor> zoneKappaDev_;
     Array<const scalar*> YcPtr_, YbPtr_;
     // Energy patch kinds, per patch: 0 = other, 1 = fixedEnergy,
     // 2 = gradientEnergy, 3 = mixedEnergy.

@@ -1,1 +1,0 @@
-- `volFieldValue` accepts OpenFOAM v2412's `postOperation none`; `mag` and `sqrt` are refused by name.

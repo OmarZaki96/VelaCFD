@@ -1,1 +1,0 @@
-- Overset cellVolumeWeight stencil: each cell-pair overlap is computed once for both the seed test and the volume, and the zone pairs are mapped on separate host threads (about half the stencil time on two-rotor cases; same stencil).

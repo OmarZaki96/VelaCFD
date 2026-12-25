@@ -1,1 +1,0 @@
-- `entrainmentPressure` without a `value` entry now starts from `p0`, as OpenFOAM 13 does (incompressibleFluid/ballValve); before, it was an error.

@@ -116,6 +116,9 @@ public:
     // validate() for a model rebuilt on a refined mesh from mapped fields:
     // OpenFOAM validates once, on the starting mesh, and maps nut after.
     virtual void validateMapped() { validate(); }
+    // OpenFOAM 13's constructor bounds (kOmegaSST's boundOmega), for
+    // solvers that never call validate() (multiphaseEuler's phase models).
+    virtual void constructionBounds() {}
     // Update the model (solve transport equations) after the pressure
     // corrector, as OpenFOAM turbulence->correct(). `finalIter` selects the
     // "<field>Final" solver and relaxation settings in PIMPLE.

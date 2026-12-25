@@ -1,1 +1,0 @@
-- OpenFOAM v2412 probe files: for v2412 cases `probes` (and `thermoCoupleProbes`) write v2412's layout, one left-aligned `# Time` header line and left-aligned columns of width writePrecision + 7, and read `includeOutOfBounds` (false leaves out probes outside the mesh); gate `probesV2412` compares the files byte for byte with v2412's.

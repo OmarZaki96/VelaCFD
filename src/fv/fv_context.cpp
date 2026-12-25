@@ -39,7 +39,6 @@ void copyBoundaryCorrVecs(const FvMesh& mesh, Array<Vec3>& k) {
 }  // namespace
 
 void FvContext::buildAddressing() {
-    ++addressingBuilds_;
     const FvMesh& mesh = mesh_;
     // LDU addressing from the device owner/neighbour lists: the polyMesh
     // internal faces are two-sided faces, the coupled faces one-sided
@@ -145,106 +144,6 @@ void FvContext::buildAddressing() {
         if (v.nInternalFaces > 0) gamgFaceAreaWeights(v.Sf, v.nInternalFaces, a.data(), am.data());
         ldu_->setFaceAreas(std::move(a), std::move(am));
     }
-}
-
-const FvContext::ImplicitAmi& FvContext::implicitAmi(const std::vector<label>& ownerPatches) const {
-    auto& slot = implicitAmi_[ownerPatches];
-    if (slot.second && slot.first == addressingBuilds_) return *slot.second;
-    const FvMesh& mesh = mesh_;
-    const Couplings& cp = mesh.couplings();
-    const label nPI = mesh.nPolyInternalFaces();
-    const std::vector<label>& o = hostOwner_;
-    const auto& patches = mesh.patches();
-    // Ghost of each polyMesh boundary face of a coupled patch.
-    std::map<label, label> ghostOfFace;
-    for (label g = 0; g < cp.nGhosts; ++g) ghostOfFace[cp.ghostFace[static_cast<std::size_t>(g)]] = g;
-    // Neighbour-side ghosts.
-    std::vector<char> nbrSide(static_cast<std::size_t>(cp.nGhosts), 0);
-    for (label op : ownerPatches) {
-        const std::string& nn = patches[static_cast<std::size_t>(op)].coupling.neighbourPatch;
-        label np = -1;
-        for (std::size_t i = 0; i < patches.size(); ++i)
-            if (patches[i].name == nn) np = static_cast<label>(i);
-        if (np < 0 || cp.patchGhostStart.at(static_cast<std::size_t>(np)) < 0)
-            throw std::runtime_error("implicit cyclicAMI: neighbour patch " + nn + " is not coupled");
-        const label g0 = cp.patchGhostStart[static_cast<std::size_t>(np)];
-        for (label i = 0; i < patches[static_cast<std::size_t>(np)].size; ++i)
-            nbrSide[static_cast<std::size_t>(g0 + i)] = 1;
-    }
-    auto out = std::make_unique<ImplicitAmi>();
-    std::vector<label> hFace, hOff{0}, hOF, hOC;
-    std::vector<scalar> hW;
-    linalg::InterfaceAddressing ifc;
-    ifc.nCoeffs = cp.nGhosts;
-    std::vector<char> uncovered(static_cast<std::size_t>(cp.nGhosts), 0);
-    for (label g : cp.uncoveredGhosts) uncovered[static_cast<std::size_t>(g)] = 1;
-    std::vector<char> raw(static_cast<std::size_t>(cp.nGhosts), 0);
-    for (label g : cp.rawWeightGhosts) raw[static_cast<std::size_t>(g)] = 1;
-    auto push = [&](label coeff, label row, label col, scalar w, scalar share) {
-        ifc.coeff.push_back(coeff);
-        ifc.row.push_back(row);
-        ifc.col.push_back(col);
-        ifc.weight.push_back(w);
-        ifc.diagShare.push_back(share);
-    };
-    for (label g = 0; g < cp.nGhosts; ++g) {
-        const label row = o[static_cast<std::size_t>(nPI + g)];
-        const label d0 = cp.donorOffsets[static_cast<std::size_t>(g)],
-                    d1 = cp.donorOffsets[static_cast<std::size_t>(g + 1)];
-        if (nbrSide[static_cast<std::size_t>(g)]) {
-            // The overlaps of this face, from the owner side's entries.
-            hFace.push_back(nPI + g);
-            for (label k = d0; k < d1; ++k) {
-                const label of = cp.donorFaces[static_cast<std::size_t>(k)];
-                const auto it = ghostOfFace.find(of);
-                if (of < 0 || it == ghostOfFace.end())
-                    throw std::runtime_error("implicit cyclicAMI: a neighbour-side overlap without its owner face");
-                const label go = it->second;
-                scalar w = -1;
-                for (label q = cp.donorOffsets[static_cast<std::size_t>(go)];
-                     q < cp.donorOffsets[static_cast<std::size_t>(go + 1)]; ++q)
-                    if (cp.donorFaces[static_cast<std::size_t>(q)] == cp.ghostFace[static_cast<std::size_t>(g)])
-                        w = cp.donorWeights[static_cast<std::size_t>(q)];
-                if (w < 0) throw std::runtime_error("implicit cyclicAMI: overlap missing on the owner side");
-                const label ocell = o[static_cast<std::size_t>(nPI + go)];
-                push(go, row, ocell, w, w);
-                hOF.push_back(nPI + go);
-                hOC.push_back(ocell);
-                hW.push_back(w);
-            }
-            hOff.push_back(static_cast<label>(hOF.size()));
-            continue;
-        }
-        if (d0 == d1) push(g, row, mesh.nCells() + g, 1, 1);
-        scalar wSum = 0;
-        if (raw[static_cast<std::size_t>(g)])
-            for (label k = d0; k < d1; ++k) wSum += cp.donorWeights[static_cast<std::size_t>(k)];
-        for (label k = d0; k < d1; ++k) {
-            const scalar w = cp.donorWeights[static_cast<std::size_t>(k)];
-            push(g, row, cp.donorCells[static_cast<std::size_t>(k)], w,
-                 uncovered[static_cast<std::size_t>(g)] ? scalar(1)
-                 : wSum > 0                             ? w / wSum
-                                                        : w);
-        }
-    }
-    if (!faceAddressing_) {
-        std::vector<label> lo(hostOwner_.begin(), hostOwner_.begin() + nPI);
-        std::vector<label> up(hostNeighbour_.begin(), hostNeighbour_.begin() + nPI);
-        out->ldu = std::make_unique<linalg::LduAddressing>(
-            linalg::LduAddressing::withInterfaces(linalg::LduAddressing(mesh.nCells(), lo, up), std::move(ifc)));
-    } else {
-        out->ldu = std::make_unique<linalg::LduAddressing>(
-            linalg::LduAddressing::withInterfaces(*faceAddressing_, std::move(ifc)));
-    }
-    out->nFaces = static_cast<label>(hFace.size());
-    out->face.assign(hFace);
-    out->offsets.assign(hOff);
-    out->ownerFace.assign(hOF);
-    out->ownerCell.assign(hOC);
-    out->weight.assign(hW);
-    slot.first = addressingBuilds_;
-    slot.second = std::move(out);
-    return *slot.second;
 }
 
 FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {

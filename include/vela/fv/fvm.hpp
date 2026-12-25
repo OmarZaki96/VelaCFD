@@ -32,6 +32,11 @@ template <class T>
 FvMatrix<T> laplacian(const VolField<SymmTensor>& gamma, VolField<T>& psi, const LaplacianScheme& scheme = {},
                       const GradScheme& gradScheme = {});
 
+// The same with the diffusivity given on the faces (a surfaceSymmTensorField:
+// nFaces values, boundary faces after the internal ones).
+fvScalarMatrix laplacian(const Array<SymmTensor>& gammaFaces, volScalarField& psi, const LaplacianScheme& scheme = {},
+                         const GradScheme& gradScheme = {});
+
 // laplacian(gamma, psi) with a tensor diffusivity (OpenFOAM's generic Gauss
 // laplacian): the face-normal part of Sf & gamma is implicit, the rest
 // explicit through interpolate(grad(psi.component(0))) with cmptGradScheme.

@@ -60,6 +60,8 @@ public:
     // named `name`, or of the only zone when name is empty. False when there
     // is no such zone.
     bool zoneOmega(const std::string& name, double t, Vec3& Omega) const;
+    // The same zone's angular velocity and origin.
+    bool zoneFrame(const std::string& name, double t, Vec3& Omega, Vec3& origin) const;
 
     struct Zone;
 

@@ -1,2 +1,0 @@
-- Solver runs follow OpenFOAM v2412's formulas where v2412 differs from v1912 when the case's `system/controlDict` banner names v2412 or later. The log then says `OpenFOAM v2412 forms (controlDict header)`. Other cases keep v1912's behaviour, and `VELA_OPENFOAM_DIALECT=v1912|v2412` overrides the detection.
-- In v2412 mode, `nutUBlendedWallFunction` bounds its log-law term as v2412 does (`log(max(E y+, 1 + 1e-4))`). simpleFoam/backwardFacingStep2D now matches v2412.

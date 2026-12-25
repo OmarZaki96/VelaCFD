@@ -1,1 +1,0 @@
-- Coupled region walls with `thicknessLayers` in cases written by OpenFOAM v2412 take v2412's form: the layers in series with the neighbour's conductance and the neighbour's cell temperature as reference (externalCoupledHeater now matches v2412).

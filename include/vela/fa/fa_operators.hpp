@@ -172,6 +172,35 @@ struct FaMatrix {
         for (std::size_t i = 0; i < h.size(); ++i) h[i] = h[i] / m.S[i];
         return h;
     }
+    // operator&(faMatrix, psi): (A psi - b)/S with the boundary
+    // coefficients (OpenFOAM's operation order).
+    std::vector<T> residualPerArea() const {
+        const FaMesh& m = *psi->mesh;
+        const std::size_t ni = upper.size();
+        const std::size_t ne = static_cast<std::size_t>(m.nEdges());
+        std::vector<T> r(diag.size(), zeroValue<T>());
+        for (int c = 0; c < nComponents<T>(); ++c) {
+            std::vector<double> bd = diag;
+            for (std::size_t e = ni; e < ne; ++e)
+                bd[static_cast<std::size_t>(m.owner[e])] += component(internalCoeffs[e - ni], c);
+            for (std::size_t i = 0; i < r.size(); ++i) component(r[i], c) = -bd[i] * component(psi->internal[i], c);
+        }
+        std::vector<T> lh(diag.size(), zeroValue<T>());
+        for (std::size_t e = 0; e < ni; ++e) {
+            const std::size_t l = static_cast<std::size_t>(m.owner[e]);
+            const std::size_t u = static_cast<std::size_t>(m.neighbour[e]);
+            lh[u] = lh[u] - lower[e] * psi->internal[l];
+            lh[l] = lh[l] - upper[e] * psi->internal[u];
+        }
+        for (std::size_t i = 0; i < r.size(); ++i) r[i] = r[i] + (lh[i] + source[i]);
+        for (std::size_t e = ni; e < ne; ++e) {
+            const std::size_t c = static_cast<std::size_t>(m.owner[e]);
+            r[c] = r[c] + (m.coupled(e) ? cmptMultiply(boundaryCoeffs[e - ni], psi->boundaryValue(e))
+                                        : boundaryCoeffs[e - ni]);
+        }
+        for (std::size_t i = 0; i < r.size(); ++i) r[i] = r[i] / (-m.S[i]);
+        return r;
+    }
     // faMatrix::flux() (no face-flux correction): upper psi_N - lower psi_P
     // inside, internalCoeffs psi_P - boundaryCoeffs on the boundary.
     EdgeField<T> flux() const {

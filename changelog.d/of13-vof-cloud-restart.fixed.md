@@ -1,1 +1,0 @@
-- OpenFOAM 13 compressibleVoF runs with clouds and a film now restart from OpenFOAM 13's own written state as OpenFOAM 13 does: clouds read its barycentric `positions` and its injection and film-transfer counts, and write them in its format; `vDot` is read and written; film and VoF coupling conditions keep their written value until their first update.

@@ -1,2 +1,0 @@
-- `vela foamPostProcess` is OpenFOAM 13's foamPostProcess: function objects on existing times with OpenFOAM 13's log forms, and OpenFOAM 13's `sets` function object (`lineUniform`, `lineFace`, `lineCell`, `lineCellFace`; cell and cellPoint interpolation; raw files), identical to OpenFOAM 13 on synthetic cases and the plateHole tutorial.
-- `vela foamPostProcess` writes OpenFOAM 13's `probes` file form, and the OpenFOAM 13 `zeroInletOutlet` boundary condition is read; the roomResidenceTime tutorial's probes are identical to OpenFOAM 13.

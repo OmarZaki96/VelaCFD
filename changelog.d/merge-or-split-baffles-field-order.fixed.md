@@ -1,1 +1,0 @@
-- `vela mergeOrSplitBaffles` lists the fields it reads grouped by type, in OpenFOAM's order.

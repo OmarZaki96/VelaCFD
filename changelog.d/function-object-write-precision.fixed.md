@@ -1,1 +1,0 @@
-- A function object's `writePrecision` now sets the precision of its tables (it was the case's), `surfaceInterpolate` skips listed fields that do not exist, as OpenFOAM, and the volFieldValue/surfaceFieldValue `CoV` of a zero mean is 0 (OpenFOAM divides by mean + ROOTVSMALL), not nan.
