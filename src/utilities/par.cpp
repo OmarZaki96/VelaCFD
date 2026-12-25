@@ -3275,6 +3275,15 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     pd.name = pp.name;
                     pd.type = io::isConstraintPatchType(pp.type) ? pp.type : "zeroGradient";
                     pd.dict.setText("type", pd.type);
+                    // (v2412's overset patch writes its value: the cells'
+                    // values, as evaluated without oversetInterpolation.)
+                    if (esi24 && pp.type == "overset") {
+                        pd.hasValue = true;
+                        pd.valueUniform = false;
+                        for (label k = 0; k < pp.size; ++k)
+                            pd.value.push_back(static_cast<double>(cellProc[static_cast<std::size_t>(
+                                mesh.owner[static_cast<std::size_t>(pp.start + k)])]));
+                    }
                     f.patches.push_back(std::move(pd));
                 }
                 std::error_code e2;
@@ -3381,7 +3390,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (!io::foundationDialect())
                     writeLabelList(pmDir / "boundaryProcAddressing", "labelList", "boundaryProcAddressing", loc,
                                    pm.patchAddr, opts);
-                if (hasPointBoundary)
+                // (v2412 writes it only when it differs from the poly
+                // patches: when there are extra meshPoint patches.)
+                if (hasPointBoundary && !extraPointPatches.empty())
                     writePointBoundary2412(pmDir / "pointMesh", loc + "/pointMesh", pm, extraPointPatches,
                                            std::max(control.writePrecision, 10), opts, tool);
                 // v2412 constructs each processor's Time (printing the

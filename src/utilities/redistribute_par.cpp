@@ -749,7 +749,11 @@ void decomposeLibraryForms(io::FieldData& f, const std::string& path, const Poly
         if (libraryPatchType(f.className, pd.type, libs) != LibraryPatchType::library) continue;
         if (internal.empty()) internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
         const Patch& mp = mesh.patches[p];
-        if (pd.type == "kqRWallFunction" || pd.type == "overset" || pd.type == "freeSurfaceVelocity") {
+        // (v2412's oversetFvPatchField keeps a value it is given.)
+        const bool oversetValue = pd.type == "overset" && pd.hasValue && pd.dict.findEntry("value", false, false) &&
+                                  !io::foundationDialect() && io::esiVersion() >= 2412;
+        if ((pd.type == "kqRWallFunction" || pd.type == "overset" || pd.type == "freeSurfaceVelocity") &&
+            !oversetValue) {
             // zeroGradient's dictionary constructor: value = the cells' values.
             pd.value.clear();
             for (label i = 0; i < mp.size; ++i)

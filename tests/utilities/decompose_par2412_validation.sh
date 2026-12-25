@@ -17,6 +17,7 @@
 # file under processor*/ (from the FoamFile line; links by their target)
 # must be identical, and -cellDist's 0/cellDist and
 # constant/cellDecomposition too.
+# "overset": an overset back patch (libs overset, a pointMesh/boundary).
 # Must-fail control: one vertex of "cyclic" moved by 0.01 must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
 #
@@ -33,7 +34,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region regions collated coded"
+CASES="cyclic zones region regions collated coded overset"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
@@ -47,6 +48,42 @@ u, n = re.subn(r"    front \{ type fixedValue; value uniform \(1 0 0\); \}\n",
                "        name frontU;\n        code #{ operator==(vector(1, 0, 0)); #};\n    }\n", u)
 assert n == 1
 open(sys.argv[1], "w").write(u)
+EOF
+
+# "overset": "cyclic" (no cloud, no area mesh) with its back patch an
+# overset patch (first, as overset wants) and libs (overset), -cellDist,
+# and a constant/polyMesh/pointMesh/boundary of the mesh's own patches:
+# v2412 writes no processor pointMesh/boundary for it, and its overset
+# patch fields keep a given value (else the cells' values).
+ov="$WORK/cases/overset"
+cp -r "$WORK/cases/cyclic" "$ov"
+rm -rf "$ov/post.py" "$ov/faMesh" "$ov/system/finite-area" "$ov/0/finite-area"
+echo "-cellDist" > "$ov/args"
+printf '\nlibs (overset);\n' >> "$ov/system/controlDict"
+python3 - "$ov" << 'EOF'
+import re, sys, os
+d = sys.argv[1]
+b = open(d + "/system/blockMeshDict").read()
+line = re.search(r"\n    back \{ type patch;[^\n]*\n", b).group(0)
+b = b.replace(line, "\n", 1).replace("\n    left {", line.replace("type patch;", "type overset;") + "    left {", 1)
+open(d + "/system/blockMeshDict", "w").write(b)
+for name, new in (("T", "back { type overset; }"), ("U", "back { type overset; }"),
+                  ("p", "back { type overset; value uniform 0; }")):
+    t = open(d + "/0/" + name).read()
+    t, n = re.subn(r"    back \{ type [^\n]*\n", "    " + new + "\n", t)
+    assert n == 1
+    open(d + "/0/" + name, "w").write(t)
+os.makedirs(d + "/extra/pointMesh")
+with open(d + "/extra/pointMesh/boundary", "w") as f:
+    f.write("FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       pointBoundaryMesh;\n"
+            "    location    \"constant/polyMesh/pointMesh\";\n    object      boundary;\n}\n\n6\n(\n")
+    for n, t, g in (("back", "patch", "overset"), ("left", "cyclic", "cyclic"), ("right", "cyclic", "cyclic"),
+                    ("bottom", "wall", "wall"), ("top", "wall", "wall"), ("front", "patch", "")):
+        f.write("    %s\n    {\n        type            %s;\n" % (n, t))
+        if g:
+            f.write("        inGroups        1(%s);\n" % g)
+        f.write("    }\n")
+    f.write(")\n")
 EOF
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
