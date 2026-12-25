@@ -2486,6 +2486,8 @@ title = "isoSurfaceCell sampled surfaces (v2412 porousDamBreak form) under -stri
 shard = "multiphase-a"
 script = "tests/solvers/v2412_iso_surface_cell_validation.sh"
 estimate = 8
+
+[[gate]]
 name = "probesV2412"
 title = "v2412 probe file layout (left-aligned columns, includeOutOfBounds) vs stored v2412 files"
 shard = "solvers-2"
