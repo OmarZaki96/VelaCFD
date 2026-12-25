@@ -150,6 +150,18 @@ void LimitFields::write() {
 
 // ============================================================== reference
 
+namespace {
+// A scalar or vector entry as its components.
+std::vector<double> numbers(const io::Dictionary& dict, const std::string& key) {
+    try {
+        const Vec3 v = dict.get<Vec3>(key);
+        return {v.x, v.y, v.z};
+    } catch (const std::exception&) {
+        return {dict.get<double>(key)};
+    }
+}
+}  // namespace
+
 Reference::Reference(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     field_ = dict.get<std::string>("field");
@@ -167,7 +179,39 @@ Reference::Reference(Host& host, std::string name, const io::Dictionary& dict)
         cell_ = findCells(host, {position_})[0];
         if (cellPoint_ && cell_ >= 0) weights_ = cellPoint_->weights(position_, cell_);
     }
-    if (dict.findEntry("refValue") && !(sample_ && dict.getOrDefault<std::string>("refValue", "") == "sample")) {
+    if (io::v2412Dialect()) {
+        // OpenFOAM v2412: refValue is a Function1 of time (sample,
+        // functionObjectValue or a constant), read from this dictionary.
+        if (const io::Entry* rv = dict.findEntry("refValue")) {
+            rv->markUsed();
+            std::string kind;
+            if (!rv->isDict()) {
+                try {
+                    kind = dict.get<std::string>("refValue");
+                } catch (const std::exception&) {
+                    kind.clear();  // a number or a vector
+                }
+            }
+            if (kind == "sample") {
+                if (!sample_) throw std::runtime_error(dict.path() + ": refValue sample needs a position");
+                refKind_ = RefKind::Sample;
+            } else if (kind == "functionObjectValue") {
+                refKind_ = RefKind::FunctionObject;
+                refObject_ = dict.get<std::string>("functionObject");
+                refResult_ = dict.get<std::string>("functionObjectResult");
+                if (dict.findEntry("defaultValue")) {
+                    refDefault_ = true;
+                    refDefaultValue_ = numbers(dict, "defaultValue");
+                }
+            } else {
+                refKind_ = RefKind::Constant;
+                refConstant_ = numbers(dict, "refValue");
+            }
+        } else {
+            throw std::runtime_error(dict.path() + ": refValue: keyword not found (OpenFOAM v2412 needs it)");
+        }
+        if (log_) host.log() << "reference " << name_ << "\n    field: " << field_ << "\n\n";
+    } else if (dict.findEntry("refValue") && !(sample_ && dict.getOrDefault<std::string>("refValue", "") == "sample")) {
         io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/refValue",
                               "reference: OpenFOAM v1912 subtracts the value sampled at `position`, or zero without "
                               "one, whatever refValue says");
@@ -211,7 +255,41 @@ void Reference::compute(const fv::VolField<T>& f, std::unique_ptr<fv::VolField<T
         publish(*out, &dims_);
     }
     T ref{};
-    if (sample_) {
+    if (refKind_ != RefKind::V1912) {
+        std::vector<double> v;
+        if (refKind_ == RefKind::Sample) {
+            const T x = sampleValue(f);
+            if constexpr (std::is_same_v<T, Vec3>)
+                v = {x.x, x.y, x.z};
+            else
+                v = {static_cast<double>(x)};
+        } else if (refKind_ == RefKind::Constant) {
+            v = refConstant_;
+        } else {
+            const auto it = host_.functionObjectsByName.find(refObject_);
+            const std::map<std::string, std::vector<double>>* results =
+                it != host_.functionObjectsByName.end() ? &it->second->namedResults() : nullptr;
+            const auto r = results ? results->find(refResult_) : decltype(results->end()){};
+            if (results && r != results->end())
+                v = r->second;
+            else if (refDefault_)
+                v = refDefaultValue_;
+            else
+                throw std::runtime_error("function object " + name_ + ": result " + refResult_ +
+                                         " not found in function object " + refObject_);
+        }
+        if constexpr (std::is_same_v<T, Vec3>) {
+            if (v.size() != 3) throw std::runtime_error("function object " + name_ + ": refValue is not a vector");
+            ref = Vec3(static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2]));
+            if (log_)
+                host_.log() << "    Reference value: (" << host_.num(ref.x) << " " << host_.num(ref.y) << " "
+                            << host_.num(ref.z) << ")\n";
+        } else {
+            if (v.size() != 1) throw std::runtime_error("function object " + name_ + ": refValue is not a scalar");
+            ref = static_cast<scalar>(v[0]);
+            if (log_) host_.log() << "    Reference value: " << host_.num(ref) << "\n";
+        }
+    } else if (sample_) {
         ref = sampleValue(f);
         if (log_) {
             if constexpr (std::is_same_v<T, Vec3>) {
@@ -250,7 +328,7 @@ void Reference::write() {
     if (log_) host_.log() << "    functionObjects::reference " << name_ << " writing field: " << result_ << "\n";
     if (scalarResult_) writeField(solvers::toFieldData(*scalarResult_, dims_, "calculated"));
     if (vectorResult_) writeField(solvers::toFieldData(*vectorResult_, dims_, "calculated"));
-    if (log_) host_.log() << "\n";
+    if (log_ && refKind_ == RefKind::V1912) host_.log() << "\n";
 }
 
 // =================================================== hydrostaticPressure
@@ -2404,6 +2482,11 @@ void ValueAverage::execute() {
             }
             m[c] = (1 - beta) * m[c] + beta * v;
         }
+        double d2 = 0;
+        for (std::size_t c = 0; c < m.size(); ++c) d2 += (m[c] - r->second[c]) * (m[c] - r->second[c]);
+        if (deltas_.size() != fields_.size()) deltas_.assign(fields_.size(), 0.0);
+        deltas_[k] = std::sqrt(d2);
+        namedResults_[fields_[k] + "Mean"] = m;
         found[k] = true;
     }
     std::ostream& log = host_.log();
@@ -2417,6 +2500,8 @@ void ValueAverage::execute() {
                 log << host_.num(m[0]);
             else
                 log << "(" << host_.num(m[0]) << " " << host_.num(m[1]) << " " << host_.num(m[2]) << ")";
+            // OpenFOAM v2412: ", delta: |mean - current|".
+            if (io::v2412Dialect()) log << ", delta: " << host_.num(deltas_[k]);
             log << "\n";
         }
         bool missing = false;

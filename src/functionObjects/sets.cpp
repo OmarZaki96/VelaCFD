@@ -978,6 +978,11 @@ void Sets::write() {
         if (q.mode == 0) v = v + static_cast<scalar>(q.phi[3]) * cells[static_cast<std::size_t>(cell)];
         return v;
     };
+    struct Ensemble {
+        std::vector<double> sum, lo, hi;
+        std::size_t n = 0;
+    };
+    std::vector<Ensemble> ens;
     for (const Set& set : sets_) {
         // Row per sample: key, priority, x, y, z, scalars..., vectors...
         const std::size_t width = 5 + sf.size() + 3 * vf.size();
@@ -1069,6 +1074,43 @@ void Sets::write() {
             if (!keep.empty() && std::abs(rows[i * width] - rows[keep.back() * width]) <= 1e-10) continue;
             keep.push_back(i);
         }
+        // OpenFOAM v2412 (sampledSets): results average/min/max/size(<set>,<field>)
+        // of each field over the set, and (after all sets) over all sets.
+        if (io::v2412Dialect()) {
+            const std::size_t nf = sf.size() + vf.size();
+            if (ens.empty()) ens.assign(nf, Ensemble{});
+            for (std::size_t j = 0; j < nf; ++j) {
+                const std::size_t nc = j < sf.size() ? 1 : 3;
+                const std::size_t c0 = 5 + (j < sf.size() ? j : sf.size() + 3 * (j - sf.size()));
+                std::vector<double> sum(nc, 0.0), lo(nc, 1e300), hi(nc, -1e300);
+                for (std::size_t i : keep)
+                    for (std::size_t c = 0; c < nc; ++c) {
+                        const double v = rows[i * width + c0 + c];
+                        sum[c] += v;
+                        lo[c] = std::min(lo[c], v);
+                        hi[c] = std::max(hi[c], v);
+                    }
+                Ensemble& e = ens[j];
+                if (e.sum.empty())
+                    e = Ensemble{std::vector<double>(nc, 0.0), std::vector<double>(nc, 1e300),
+                                 std::vector<double>(nc, -1e300), 0};
+                for (std::size_t c = 0; c < nc; ++c) {
+                    e.sum[c] += sum[c];
+                    e.lo[c] = std::min(e.lo[c], lo[c]);
+                    e.hi[c] = std::max(e.hi[c], hi[c]);
+                }
+                e.n += keep.size();
+                std::vector<double> avg = sum;
+                if (!keep.empty())
+                    for (double& v : avg) v /= static_cast<double>(keep.size());
+                const std::string arg =
+                    "(" + set.name + "," + (j < sf.size() ? sNames[j] : vNames[j - sf.size()]) + ")";
+                namedResults_["average" + arg] = avg;
+                namedResults_["min" + arg] = lo;
+                namedResults_["max" + arg] = hi;
+                namedResults_["size" + arg] = {static_cast<double>(keep.size())};
+            }
+        }
         if (!parallel::master()) continue;
         // Axis coordinate(s).
         std::vector<std::vector<double>> coords;
@@ -1141,6 +1183,15 @@ void Sets::write() {
             if (!vNames.empty()) writeVtk(vNames, 5 + sNames.size(), 3);
             continue;
         }
+        if (io::v2412Dialect() && !vtk_ && !sNames.empty() && !vNames.empty()) {
+            // OpenFOAM v2412's raw writer: one file with every field of the
+            // set, the scalar fields first.
+            std::string fn = set.name;
+            for (const auto& s : sNames) fn += "_" + s;
+            for (const auto& v : vNames) fn += "_" + v;
+            writeFile(fn + ".xy", 5, sNames.size() + 3 * vNames.size());
+            continue;
+        }
         if (!sNames.empty()) {
             std::string fn = set.name;
             for (const auto& s : sNames) fn += "_" + s;
@@ -1151,6 +1202,17 @@ void Sets::write() {
             for (const auto& v : vNames) fn += "_" + v;
             writeFile(fn + ".xy", 5 + sNames.size(), 3 * vNames.size());
         }
+    }
+    for (std::size_t j = 0; j < ens.size(); ++j) {
+        const Ensemble& e = ens[j];
+        std::vector<double> avg = e.sum;
+        if (e.n > 0)
+            for (double& v : avg) v /= static_cast<double>(e.n);
+        const std::string arg = "(" + (j < sNames.size() ? sNames[j] : vNames[j - sNames.size()]) + ")";
+        namedResults_["average" + arg] = avg;
+        namedResults_["min" + arg] = e.lo;
+        namedResults_["max" + arg] = e.hi;
+        namedResults_["size" + arg] = {static_cast<double>(e.n)};
     }
 }
 

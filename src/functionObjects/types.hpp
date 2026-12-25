@@ -2133,6 +2133,12 @@ private:
     std::unique_ptr<fv::volScalarField> scalarResult_;
     std::unique_ptr<fv::volVectorField> vectorResult_;
     io::DimensionSet dims_;
+    // OpenFOAM v2412 refValue (a Function1); V1912: the v1912 rule.
+    enum class RefKind { V1912, Sample, FunctionObject, Constant };
+    RefKind refKind_ = RefKind::V1912;
+    std::string refObject_, refResult_;
+    bool refDefault_ = false;
+    std::vector<double> refDefaultValue_, refConstant_;
 };
 
 // hydrostaticPressure (initialisationFunctionObjects): reads ph_rgh and, at
@@ -2568,6 +2574,7 @@ private:
     std::string source_;
     std::vector<std::string> fields_;
     std::vector<std::vector<double>> means_;
+    std::vector<double> deltas_;  // |mean - current| per field (v2412 log)
     double window_ = -1, Dt_ = 0;
     bool headerWritten_ = false;
 };
