@@ -5677,8 +5677,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     std::cout << "\nReconstructing point fields\n\n    (no point fields)\n";
                 if (!a.noFields) std::cout << "\n";
                 if (!a.noLagrangian) reconstructClouds();
-                if (fs::is_directory(pt / "uniform", ec) && !a.region.empty())
-                    io::refuse(tool, "uniform files of a region");
+                // (A region's uniform directory, processor0/<time>/<region>/
+                // uniform, is copied into <time>/<region> as the case's is.)
                 if (fs::is_directory(pt / "uniform", ec)) {
                     std::cout << "Collecting uniform files\n";
                     // reconstructUniform copies the directory into the time
