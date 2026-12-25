@@ -270,6 +270,10 @@ public:
         std::unique_ptr<fv::volScalarField> QdotField;
         thermo::ChemistrySettings chem;
         std::unique_ptr<thermo::Chemistry> chemistry;
+        // phaseSurfaceArrhenius: per surface phase of the mechanism the
+        // phase index and its area per unit volume (set before each solve).
+        std::vector<int> chemSurfPhase;
+        std::vector<Array<scalar>> chemSurfAv;
         std::unique_ptr<fv::volScalarField> combustionKappa;
         Array<scalar> Qdot;
         Array<scalar> alphatWallPrt;
@@ -809,7 +813,10 @@ public:
     void popBal13Diameter();
     void popBal13Shape(std::size_t b, std::size_t e, bool finalIter);
     void popBal13PhaseChangeSources();
-    void popBal13CollisionDiameters();
+    // OpenFOAM 13 phase.diameter().Av(): 6 alpha/d (constant diameter) or
+    // alpha sum_i f_i a_i/x_i (velocity group).
+    void of13PhaseAv(int phase, Array<scalar>& out) const;
+    void popBal13CollisionDiameters(std::size_t only = static_cast<std::size_t>(-1));
     int popBal13Group(int phase) const;
     void popBal13Mixture();
     void addPopBal13Momentum(int i, fv::fvVectorMatrix& M) const;
@@ -1099,6 +1106,16 @@ private:
         // (uniformFixedValueSurfaceAreaVolumeRatio: eta_i uniformValue).
         struct PcSource {
             std::size_t pc = 0;
+            // The size groups' source: distributionSizeGroup (eta_i) or
+            // interfacialGrowthSizeGroup (growth: the surface-weighted moving
+            // of volume between neighbouring groups); kappa's:
+            // uniformFixedValueSurfaceAreaVolumeRatio (kappaValue) or
+            // ParkRogakSurfaceAreaVolumeRatio (parkRogak, with growth).
+            bool growth = false, parkRogak = false;
+            // growth: the weight normalisation W (OpenFOAM 13's stored
+            // <phase>:<model>:w, computed at its first use in a time step).
+            mutable Array<scalar> W;
+            mutable long long wTimeIndex = -1;
             std::vector<scalar> eta;
             std::vector<std::shared_ptr<fv::Function1<scalar>>> kappaValue;
         };
@@ -1132,6 +1149,11 @@ private:
     };
     // The phase-change rate S (kg/m^3/s, + into the phase) of model q of
     // pcSources for phase p (empty when the model does not touch it).
+    // interfacialGrowthSizeGroup (q = 2) of size group i: the source and
+    // internal coefficients of f_i's equation (kappa: of kappa_i's, with
+    // ParkRogakSurfaceAreaVolumeRatio values), from the current f.
+    void popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S, bool kappa,
+                              Array<scalar>& sc, Array<scalar>& ic) const;
     bool popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const;
     PopBal13 pb13_;
     // populationBalanceTwoPhaseSystem: one population balance with one

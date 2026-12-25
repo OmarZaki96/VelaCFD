@@ -454,12 +454,14 @@ void TwoPhaseEulerSolver::popBal13Diameter() {
     }
 }
 
-void TwoPhaseEulerSolver::popBal13CollisionDiameters() {
-    // fractal::dColl(): 6/kappa (x kappa^3/(36 pi alphaC))^(1/Df).
+void TwoPhaseEulerSolver::popBal13CollisionDiameters(std::size_t only) {
+    // fractal::dColl(): 6/kappa (x kappa^3/(36 pi alphaC))^(1/Df), of every
+    // group or of group `only`.
     PopBal13& pb = pb13_;
     const label nc = ctx_->nCells();
     const scalar pi36 = static_cast<scalar>(36 * kPi);
     for (std::size_t i = 0; i < pb.x.size(); ++i) {
+        if (only != static_cast<std::size_t>(-1) && i != only) continue;
         const scalar* k = pb.kappa[i]->internal().data();
         scalar* o = pb.dColl[i].data();
         const scalar xi = pb.x[i], aC = pb.alphaC[i], rDf = scalar(1) / pb.Df[i];
@@ -1228,6 +1230,22 @@ void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
                 // coefficient 0), divided by rho.
                 Array<scalar> S;
                 if (!popBal13PcRate(q, pb.gph[i], S)) continue;
+                if (q.growth) {
+                    // S sourceCoeff + Sp(S internalCoeff, f_i), over rho.
+                    Array<scalar> gsc, gic;
+                    popBal13GrowthCoeffs(q, i, S, false, gsc, gic);
+                    const scalar* Sd = S.data();
+                    const scalar* a1 = gsc.data();
+                    const scalar* a2 = gic.data();
+                    scalar* md = M.ldu().diag().data();
+                    scalar* ms = M.source().data();
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c) {
+                            ms[c] += (v.m.V[c] * (Sd[c] * a1[c])) / r[c];
+                            md[c] -= (v.m.V[c] * (Sd[c] * a2[c])) / r[c];
+                        });
+                    continue;
+                }
                 const scalar* sc = S.data();
                 const scalar eta = q.eta[i];
                 scalar* ms = M.source().data();
@@ -1467,6 +1485,21 @@ void TwoPhaseEulerSolver::popBal13Shape(std::size_t b, std::size_t e, bool final
         for (const PopBal13::PcSource& q : pb.pcSources) {
             Array<scalar> S;
             if (!popBal13PcRate(q, pb.gph[i], S)) continue;
+            if (q.growth) {
+                Array<scalar> gsc, gic;
+                popBal13GrowthCoeffs(q, i, S, true, gsc, gic);
+                const scalar* Sd = S.data();
+                const scalar* a1 = gsc.data();
+                const scalar* a2 = gic.data();
+                scalar* md = M.ldu().diag().data();
+                scalar* ms = M.source().data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        ms[c] += (v.m.V[c] * (Sd[c] * a1[c])) / r[c];
+                        md[c] -= (v.m.V[c] * (Sd[c] * a2[c])) / r[c];
+                    });
+                continue;
+            }
             const scalar* sc = S.data();
             const scalar val = q.eta[i] * static_cast<scalar>(q.kappaValue[i]->value(time_->value()));
             scalar* ms = M.source().data();
@@ -1507,8 +1540,10 @@ void TwoPhaseEulerSolver::popBal13Shape(std::size_t b, std::size_t e, bool final
                 });
             kap.correctBoundaryConditions();
         }
+        // Then the collisional diameter of this group (the next groups'
+        // sources, ParkRogak's, see it updated).
+        popBal13CollisionDiameters(i);
     }
-    popBal13CollisionDiameters();
 }
 
 void TwoPhaseEulerSolver::correctPopBal13(bool finalIter) {
@@ -1569,6 +1604,96 @@ void TwoPhaseEulerSolver::correctPopBal13(bool finalIter) {
     popBal13Mixture();
 }
 
+void TwoPhaseEulerSolver::popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S,
+                                               bool kappa, Array<scalar>& sc, Array<scalar>& ic) const {
+    // growthSizeGroupFvScalarFieldSource with q = 2: w_j = x_j^(q/3)/W,
+    // W = sum_k f_k x_k^(q/3 - 1) over the velocity group (one here), from
+    // the f of its first use in the time step (then stored).
+    const PopBal13& pb = pb13_;
+    const label nc = ctx_->nCells();
+    const std::size_t n = pb.x.size();
+    const scalar e1 = scalar(2) / 3, e0 = scalar(2) / 3 - 1;
+    Array<scalar>& W = q.W;
+    if (q.wTimeIndex != time_->timeIndex() || W.size() != nc) {
+        q.wTimeIndex = time_->timeIndex();
+        W = Array<scalar>(nc);
+        scalar* w = W.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { w[c] = 0; });
+        for (std::size_t k = 0; k < n; ++k) {
+            const scalar* f = pb.f[k]->internal().data();
+            const scalar xp = std::pow(pb.x[k], e0);
+            parallel_for(nc, VELA_LAMBDA(label c) { w[c] = w[c] + f[c] * xp; });
+        }
+    }
+    const scalar* Wd = W.data();
+    const scalar* Sd = S.data();
+    const scalar xi = pb.x[i];
+    const bool lo = i != 0, hi = i != n - 1;
+    const scalar xm = lo ? pb.x[i - 1] : scalar(1), xp = hi ? pb.x[i + 1] : scalar(1);
+    const scalar pi = std::pow(xi, e1), pm = std::pow(xm, e1), pp = std::pow(xp, e1);
+    const scalar* fm = lo ? pb.f[i - 1]->internal().data() : nullptr;
+    const scalar* fp = hi ? pb.f[i + 1]->internal().data() : nullptr;
+    const scalar* fi = pb.f[i]->internal().data();
+    const scalar rm = xi / xm, rp = xi / xp, dm = xi - xm, dp = xp - xi;
+    // ParkRogakSurfaceAreaVolumeRatio value(deltai) of kappa_i from group j.
+    Array<scalar> vm, vp;
+    if (kappa) {
+        const auto value = [&](std::size_t j, Array<scalar>& out) {
+            out = Array<scalar>(nc);
+            scalar* o = out.data();
+            const scalar* kj = pb.kappa[j]->internal().data();
+            const scalar* dj = pb.dColl[j].data();
+            const scalar xj = pb.x[j], dv = xi - xj, Dfj = pb.Df[j], Dfi = pb.Df[i], aCi = pb.alphaC[i];
+            const scalar c23dv = (scalar(2) / scalar(3)) * dv;
+            const scalar np0 = (6 * xi) / scalar(M_PI);
+            const scalar rDfi = 1 / Dfi, c2Df3 = (2 * Dfi) / 3;
+            if (!q.parkRogak) {
+                // interfacialGrowthSurfaceAreaVolumeRatio: kappa_j itself.
+                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = kj[c]; });
+                return;
+            }
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar a = kj[c] * xj;
+                    const scalar da1 = c23dv * (kj[c] + Dfj * (1 / dj[c] - kj[c] / 6));
+                    const scalar dpp = 6 / kj[c] + (6 * (dv * a - xj * da1)) / (a * a);
+                    const scalar npp = np0 / (dpp * dpp * dpp);
+                    const scalar dc = dpp * std::pow(npp / aCi, rDfi);
+                    const scalar da2 = dv * (4 / dpp + c2Df3 * (1 / dc - 1 / dpp));
+                    o[c] = (a + scalar(0.5) * da1 + scalar(0.5) * da2) / xi;
+                });
+        };
+        if (lo) value(i - 1, vm);
+        if (hi) value(i + 1, vp);
+    }
+    const scalar* vmd = kappa && lo ? vm.data() : nullptr;
+    const scalar* vpd = kappa && hi ? vp.data() : nullptr;
+    sc = Array<scalar>(nc);
+    ic = Array<scalar>(nc);
+    scalar* o1 = sc.data();
+    scalar* o2 = ic.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar ps = Sd[c] >= 0 ? scalar(1) : scalar(0), ng = Sd[c] < 0 ? scalar(1) : scalar(0);
+            const scalar wi = pi / Wd[c];
+            scalar inC = lo ? (ng * wi) / dm : (ng * wi) / xi;
+            if (hi)
+                inC = inC - (ps * wi) / dp;
+            else
+                inC = inC + (ps * wi) / xi;
+            scalar first = 0, second = 0;
+            if (lo) first = ((fm[c] * (pm / Wd[c])) * rm) / dm;
+            if (hi) second = (((-fp[c]) * (pp / Wd[c])) * rp) / dp;
+            if (kappa) {
+                inC = inC * fi[c];
+                if (lo) first = first * vmd[c];
+                if (hi) second = second * vpd[c];
+            }
+            o1[c] = !lo ? ng * second : !hi ? ps * first : ps * first + ng * second;
+            o2[c] = inC;
+        });
+}
+
 bool TwoPhaseEulerSolver::popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const {
     const Of13PhaseChange& pc = of13Pc_[q.pc];
     if (pc.p1 != p && pc.p2 != p) return false;
@@ -1614,9 +1739,38 @@ void TwoPhaseEulerSolver::popBal13PhaseChangeSources() {
                     throw std::runtime_error(where + ": no source condition for fvModel " + pc.name);
                 const io::Dictionary& sd = e->dict();
                 const std::string type = sd.get<std::string>("type");
-                if (type != "distributionSizeGroup")
-                    io::refuse("populationBalance",
-                               where + ": type " + type + " is not implemented (distributionSizeGroup)");
+                if (type != "distributionSizeGroup" && type != "interfacialGrowthSizeGroup")
+                    io::refuse("populationBalance", where + ": type " + type +
+                                                        " is not implemented (distributionSizeGroup, "
+                                                        "interfacialGrowthSizeGroup)");
+                const bool growth = type == "interfacialGrowthSizeGroup";
+                if (i != gb && growth != q.growth)
+                    io::refuse("populationBalance", where + ": size groups of one velocity group with different "
+                                                            "source types");
+                q.growth = growth;
+                if (growth) {
+                    if (pb.vgs.size() != 1)
+                        io::refuse("populationBalance",
+                                   where + ": interfacialGrowthSizeGroup with more than one velocity group");
+                    for (const io::Entry* x : sd.entries()) x->markUsed();
+                    if (pb.fractal) {
+                        const io::FieldData& kd = pb.kappaData[i];
+                        const std::string kw = startTimeName_ + "/" + kd.name + ": sources/" + pc.name;
+                        const io::Dictionary* ks = kd.extra.findDict("sources");
+                        const io::Entry* ke = ks ? ks->findEntry(pc.name) : nullptr;
+                        if (!ke || !ke->isDict())
+                            throw std::runtime_error(kw + ": no source condition for fvModel " + pc.name);
+                        const std::string kt = ke->dict().get<std::string>("type");
+                        if (kt != "ParkRogakSurfaceAreaVolumeRatio" && kt != "interfacialGrowthSurfaceAreaVolumeRatio")
+                            io::refuse("populationBalance",
+                                       kw + ": type " + kt + " with interfacialGrowthSizeGroup is not implemented "
+                                                            "(ParkRogakSurfaceAreaVolumeRatio, "
+                                                            "interfacialGrowthSurfaceAreaVolumeRatio)");
+                        for (const io::Entry* x : ke->dict().entries()) x->markUsed();
+                        q.parkRogak = kt == "ParkRogakSurfaceAreaVolumeRatio";
+                    }
+                    continue;
+                }
                 const io::Dictionary& dd = sd.subDict("distribution");
                 const std::string dt = dd.get<std::string>("type");
                 if (dt != "fixedValue")

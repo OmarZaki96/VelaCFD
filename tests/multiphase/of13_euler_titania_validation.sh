@@ -34,7 +34,8 @@
 # f5 when the start fraction is nudged by 1e-12 (Vela: 3e-8; every other
 # field 3e-9 or better).
 # Must-fail controls: the rate constant A 1 % higher (fields and size
-# distributions); the sintering activation temperature Ta 1 % higher.
+# distributions); the sintering activation temperature Ta 1 % higher; in
+# the surface variant, the surface rate constant 1 % higher.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
@@ -410,6 +411,42 @@ EOF
     } > "$c/0/p_rgh"
 }
 
+# The surface variant (titaniaSynthesisSurface's additions): a second
+# reaction on the particles' surface, irreversiblePhaseSurfaceArrhenius
+# (rate times the particles' area per unit volume), feeding a second
+# reactionDrivenPhaseChange whose size-group sources are
+# interfacialGrowthSizeGroup and kappa sources ParkRogakSurfaceAreaVolumeRatio.
+addSurface() {  # dir surfaceA
+    local c=$1 As=${2:-4.9e1}
+    python3 - "$c" "$As" <<'EOF'
+import glob, sys
+c, As = sys.argv[1], sys.argv[2]
+def edit(p, a, b):
+    s = open(p).read()
+    if a not in s:
+        sys.exit("addSurface: %s: no %r" % (p, a))
+    open(p, "w").write(s.replace(a, b, 1))
+edit(c + "/constant/physicalProperties.vapour", "species (O2 TiCl4 TiO2 Cl2 Ar);",
+     "species (O2 TiCl4 TiO2 TiO2_s Cl2 Ar);")
+with open(c + "/constant/physicalProperties.vapour", "a") as f:
+    f.write("TiO2_s\n{\n    $TiO2;\n}\n")
+edit(c + "/constant/chemistryProperties.vapour", "    }\n}\n",
+     "    }\n    oxidationAtSurface\n    {\n        type irreversiblePhaseSurfaceArrhenius;\n"
+     "        reaction \"O2^0 + TiCl4 = TiO2_s + 2Cl2\";\n        A %s; beta 0.0; Ta 8993; phase particles;\n"
+     "    }\n}\n" % As)
+edit(c + "/constant/fvModels", "sintering\n{",
+     "surfaceReactionDrivenPhaseChange\n{\n    type reactionDrivenPhaseChange; libs (\"libmultiphaseEulerFvModels.so\");\n"
+     "    phases (vapour particles); species (TiO2_s); energySemiImplicit no;\n}\nsintering\n{")
+for f in glob.glob(c + "/0/f*.particles"):
+    edit(f, "sources { reactionDrivenPhaseChange {",
+         "sources { surfaceReactionDrivenPhaseChange { type interfacialGrowthSizeGroup; } reactionDrivenPhaseChange {")
+for f in glob.glob(c + "/0/kappa*.particles"):
+    edit(f, "sources { reactionDrivenPhaseChange {",
+         "sources { surfaceReactionDrivenPhaseChange { type ParkRogakSurfaceAreaVolumeRatio; } "
+         "reactionDrivenPhaseChange {")
+EOF
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     c=$WORK/titania
@@ -419,6 +456,12 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $STORE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/$f.gz"; done
     gzip -9 -n -c "$c/$END_TIME/$MDOT" > "$REF/mDot_TiO2.gz"
     for d in $SD; do gzip -9 -n -c "$c/postProcessing/$d/$END_TIME/$d.xy" > "$REF/$d.xy.gz"; done
+    c=$WORK/surface
+    rm -rf "${c:?}"
+    writeCase "$c"; addSurface "$c"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (surface)"; exit 1; }
+    mkdir -p "$REF/surface"
+    for f in $STORE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/surface/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -462,6 +505,16 @@ fi
 if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" $COMPARE; then echo "PASS titania"; else echo "FAIL titania"; fail=1; fi
 if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" "$MDOT"; then echo "PASS titania cached mDot_TiO2"; else echo "FAIL titania cached mDot_TiO2"; fail=1; fi
 if compareDistributions "$c"; then echo "PASS titania size distributions"; else echo "FAIL titania size distributions"; fail=1; fi
+# The surface variant.
+sref=$WORK/ref-surface
+rm -rf "${sref:?}"; mkdir -p "$sref"
+for f in $STORE; do gunzip -c "$REF/surface/$f.gz" > "$sref/$f"; done
+cs=$WORK/surface
+rm -rf "${cs:?}"
+writeCase "$cs"; addSurface "$cs"
+cp -r "$c/constant/polyMesh" "$cs/constant/"
+(cd "$cs" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (surface)"; tail -20 "$cs/log.vela"; exit 1; }
+if python3 "$FIELDS" "$cs/$END_TIME" "$sref" "$TOL" $COMPARE; then echo "PASS surface"; else echo "FAIL surface"; fail=1; fi
 # Must-fail controls.
 for k in rate sintering; do
     ctl=$WORK/control-$k
@@ -490,5 +543,19 @@ for k in rate sintering; do
         fi
     fi
 done
+
+# Must-fail control of the surface variant: the surface rate 1 % higher.
+ctl=$WORK/control-surface
+rm -rf "${ctl:?}"
+writeCase "$ctl"; addSurface "$ctl" 4.949e1
+grep -q "A 4.949e1;" "$ctl/constant/chemistryProperties.vapour" || { echo "control edit failed (surface)"; exit 1; }
+cp -r "$c/constant/polyMesh" "$ctl/constant/"
+(cd "$ctl" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the surface control"; exit 1; }
+if python3 "$FIELDS" "$ctl/$END_TIME" "$sref" "$TOL" $COMPARE > "$ctl/compare.log" 2>&1; then
+    cat "$ctl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the change (surface rate 1 % higher)"; fail=1
+else
+    echo "PASS must-fail control (surface rate 1 % higher)"
+fi
 
 [ $fail = 0 ] && echo "of13EulerTitania: all cases passed" || { echo "of13EulerTitania: FAILED"; exit 1; }

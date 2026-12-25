@@ -3171,6 +3171,22 @@ void TwoPhaseEulerSolver::of13CorrectReactions() {
             const scalar mt = ph.chem.maxIntegrationTime >= 0 ? static_cast<scalar>(ph.chem.maxIntegrationTime)
                                                               : std::numeric_limits<scalar>::max() / 10;
             const scalar dt = static_cast<scalar>(time_->deltaT());
+            // phaseSurfaceArrhenius: preEvaluate's Av of each surface phase.
+            const std::vector<std::string>& sp = ph.chemistry->surfacePhases();
+            if (!sp.empty() && ph.chemSurfPhase.empty()) {
+                for (const std::string& n : sp) {
+                    const int q = phaseIndex(n);
+                    if (q < 0)
+                        throw std::runtime_error("reactions." + ph.name + ": phaseSurfaceArrhenius phase " + n +
+                                                 " is not a phase");
+                    ph.chemSurfPhase.push_back(q);
+                }
+                ph.chemSurfAv.resize(sp.size());
+            }
+            for (std::size_t k = 0; k < sp.size(); ++k) {
+                of13PhaseAv(ph.chemSurfPhase[k], ph.chemSurfAv[k]);
+                ph.chemistry->setSurfaceArea(k, ph.chemSurfAv[k].data());
+            }
             // (p's old time is the step's starting p: nothing has changed it
             // yet in this step)
             ph.chemistry->solveFoundation(dt < mt ? dt : mt, nullptr, ph.rho0.data(), pStatic_->internal().data());
@@ -4111,6 +4127,42 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
             }
         }
     }
+}
+
+void TwoPhaseEulerSolver::of13PhaseAv(int phase, Array<scalar>& out) const {
+    const Phase& ph = phases_[static_cast<std::size_t>(phase)];
+    const label nc = ctx_->nCells();
+    if (out.size() != nc) out = Array<scalar>(nc);
+    scalar* o = out.data();
+    const scalar* a = ph.alpha->internal().data();
+    if (ph.velocityGroup && pb13_.on) {
+        // sumFiAbyV = 0 + sum_i f_i a_i/x_i over the phase's size groups,
+        // a_i = kappa_i x_i (fractal) or 6/dSph_i x_i (spherical).
+        const PopBal13& q = pb13_;
+        Array<scalar> sum(nc);
+        scalar* sm = sum.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { sm[c] = 0; });
+        for (std::size_t i = 0; i < q.x.size(); ++i) {
+            if (q.gph[i] != phase) continue;
+            const scalar* f = q.f[i]->internal().data();
+            const scalar x = q.x[i];
+            if (q.fractal) {
+                const scalar* k = q.kappa[i]->internal().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { sm[c] = sm[c] + f[c] * (k[c] * x) / x; });
+            } else {
+                const scalar ai = scalar(6) / q.dSph[i] * x;
+                parallel_for(nc, VELA_LAMBDA(label c) { sm[c] = sm[c] + f[c] * ai / x; });
+            }
+        }
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = a[c] * sm[c]; });
+        return;
+    }
+    if (ph.isothermal || ph.iate || ph.velocityGroup || ph.noDiameter || ph.linearTsub)
+        io::refuse("reactions", "phaseSurfaceArrhenius on phase " + ph.name +
+                                    ": its diameter model's surface area is not implemented (constant diameter, "
+                                    "velocityGroup)");
+    const scalar d = ph.d;
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = 6 * a[c] / d; });
 }
 
 }  // namespace vela::solvers
