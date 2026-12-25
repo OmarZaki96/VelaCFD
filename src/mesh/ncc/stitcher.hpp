@@ -115,6 +115,13 @@ void meshFaceAreaAndCentre(const StitchMesh& mesh, int f, D3& area, D3& centre);
 
 StitchResult stitch(const StitchMesh& mesh, const std::vector<NccCoupleSpec>& couples);
 
+// OpenFOAM 13's nonConformalCyclicPolyPatch rays (the particle crossing,
+// patchToPatches::rays on the current points): per nonConformalCyclic patch
+// and face of its original patch, the faces of the neighbour's original
+// patch (local indices) whose boxes overlap it, in OpenFOAM's order.
+std::vector<std::vector<std::vector<int>>> rayCandidates(const StitchMesh& mesh,
+                                                         const std::vector<NccCoupleSpec>& couples);
+
 }  // namespace vela::ncc
 
 namespace vela {

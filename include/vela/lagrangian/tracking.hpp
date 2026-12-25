@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
-#include <limits>
-
 // Barycentric particle tracking on the tetrahedral decomposition of a
 // polyhedral mesh, as OpenFOAM v1912's particle class (written from its
 // documented algorithm):
@@ -83,6 +81,12 @@ struct TrackMeshView {
     // (cyclicAMIPolyPatch::pointFace), -1 if none, -2 for faces of other
     // patches. Null without cyclicAMI patches.
     const label* amiReceive = nullptr;
+    // OpenFOAM 13 nonConformalCyclic couples (per boundary face, index face
+    // - nInternalFaces, the range nccOffsets[b]..nccOffsets[b + 1] of
+    // nccFaces): the neighbour original-patch faces a ray through the face
+    // may hit, in OpenFOAM's order. Null without couples.
+    const label* nccOffsets = nullptr;
+    const label* nccFaces = nullptr;
     // particle::stepFractionSpan: in a sub-cycle of the time step (the
     // move-collide sub-cycles of a colliding cloud) the tets move over the
     // part [spanStart, spanStart + spanScale] of the mesh motion.
@@ -526,7 +530,9 @@ VELA_HD inline scalar currentTimeFraction(const TrackMeshView& m, const TrackSta
 // particle's position (the motion of the face triangle's vertices over the
 // step, divided by the time step). Zero on a static mesh.
 VELA_HD inline Vec3 patchVelocity(const TrackMeshView& m, const TrackState& s, scalar deltaT) {
-    if (!m.moving) return Vec3{};
+    // OpenFOAM 13 (tracking::faceNormalAndDisplacement): none at the end of
+    // the step.
+    if (!m.moving || (m.of13 && s.stepFraction == scalar(1))) return Vec3{};
     Vec3 g0[4], g1[4];
     movingTetGeometry(m, s, 1, g0, g1);
     Vec3 U = s.y.b * g1[1] + s.y.c * g1[2];
@@ -774,6 +780,162 @@ VELA_HD inline bool hitCyclicAMI(const TrackMeshView& m, TrackState& s, const Ve
     locateInCell(m, s, pos, direction, m.owner[recv], ok);
     s.face = s.tetFace;
     return true;
+}
+
+// tracking::faceNormalAndDisplacement: the motion over the rest of the
+// step of the face point at the particle's position (zero on a static mesh
+// or at the end of the step).
+VELA_HD inline Vec3 faceDisplacement(const TrackMeshView& m, const TrackState& s) {
+    if (!m.moving || s.stepFraction == scalar(1)) return Vec3{};
+    Vec3 g0[4], g1[4];
+    movingTetGeometry(m, s, 1, g0, g1);
+    Vec3 d = s.y.b * g1[1] + s.y.c * g1[2];
+    return d + s.y.d * g1[3];
+}
+
+// OpenFOAM 13 triangle::ray (algorithm visible, direction vector) from p
+// along q: true on a hit, with the point and the signed distance.
+VELA_HD inline bool triRayVisible13(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, const Vec3& q,
+                                    Vec3& hitP, scalar& dist) {
+    const scalar vSmall = std::numeric_limits<scalar>::min();
+    const scalar rootVSmall = std::sqrt(std::numeric_limits<scalar>::min());
+    const Vec3 E0 = b - a, E1 = c - a;
+    const Vec3 n = scalar(0.5) * crossOF(E0, E1);
+    if (std::sqrt(dotOF(n, n)) < vSmall) return false;
+    const scalar mq = std::sqrt(dotOF(q, q));
+    const Vec3 q1{q.x / mq, q.y / mq, q.z / mq};
+    // triangle::intersection, fullRay, tol 0
+    const Vec3 pVec = crossOF(q1, E1);
+    const scalar det = dotOF(E0, pVec);
+    if (det > -rootVSmall && det < rootVSmall) return false;
+    const scalar invDet = scalar(1.0) / det;
+    const Vec3 tVec = p - a;
+    const scalar u = dotOF(tVec, pVec) * invDet;
+    if (u < 0 || u > scalar(1.0)) return false;
+    const Vec3 qVec = crossOF(tVec, E0);
+    const scalar v = dotOF(q1, qVec) * invDet;
+    if (v < 0 || u + v > scalar(1.0)) return false;
+    const Vec3 pInter = (a + u * E0) + v * E1;
+    // visible: the ray must come at the triangle's front
+    if (!(dotOF(q1, n) < -vSmall)) return false;
+    hitP = pInter;
+    dist = dotOF(q1, pInter - p);
+    return true;
+}
+
+// OpenFOAM 13 face::ray (visible) of the polygon ps[0..n): the hit nearest
+// p over the triangles (point i, point i+1, centre), centre the points'
+// average.
+VELA_HD inline bool faceRayVisible13(const Vec3* ps, label n, const Vec3& p, const Vec3& q, Vec3& hitP) {
+    scalar d = 0;
+    if (n == 3) return triRayVisible13(ps[0], ps[1], ps[2], p, q, hitP, d);
+    Vec3 ctr = ps[0];
+    for (label i = 1; i < n; ++i) ctr = ctr + ps[i];
+    ctr = ctr / scalar(n);
+    scalar nearest = scalar(1) / std::numeric_limits<scalar>::epsilon();
+    bool hit = false;
+    for (label i = 0; i < n; ++i) {
+        Vec3 h;
+        if (triRayVisible13(ps[i], ps[i + 1 < n ? i + 1 : 0], ctr, p, q, h, d)) {
+            const scalar ad = d < 0 ? -d : d, an = nearest < 0 ? -nearest : nearest;
+            if (ad < an) {
+                nearest = d;
+                hitP = h;
+                hit = true;
+            }
+        }
+    }
+    return hit;
+}
+
+// OpenFOAM 13 tracking::locate (at step fraction 1, so in the current
+// mesh) of pos from the centre of `cell`: the tet whose trial track from
+// the centre ends inside it, else the track on from the tet that got
+// furthest. s keeps its step fraction; returns false if pos is outside.
+VELA_HD inline bool locate13(const TrackMeshView& mv, TrackState& s, const Vec3& pos, label cell, bool& ok) {
+    TrackMeshView m = mv;
+    m.moving = false;
+    const scalar sf = s.stepFraction;
+    const Vec3 disp = pos - m.cellCentres[cell];
+    scalar minF = std::numeric_limits<scalar>::max();
+    label minFace = -1, minTet = -1;
+    for (label k = m.cellOffsets[cell]; k < m.cellOffsets[cell + 1]; ++k) {
+        const label face = m.cellFaces[k];
+        const label nf = m.faceOffsets[face + 1] - m.faceOffsets[face];
+        for (label tp = 1; tp < nf - 1; ++tp) {
+            s.cell = cell;
+            s.y = Bary{1, 0, 0, 0};
+            s.tetFace = face;
+            s.tetPt = tp;
+            s.face = -1;
+            s.stepFraction = 0;
+            int tetTri = -1;
+            const scalar f = trackToTri(m, s, disp, 0, tetTri, ok);
+            if (!ok) return false;
+            if (tetTri == -1) {
+                s.stepFraction = sf;
+                return true;
+            }
+            if (f < minF) {
+                minF = f;
+                minFace = face;
+                minTet = tp;
+            }
+        }
+    }
+    s.cell = cell;
+    s.y = Bary{1, 0, 0, 0};
+    s.tetFace = minFace;
+    s.tetPt = minTet;
+    s.face = -1;
+    s.stepFraction = 0;
+    track(m, s, disp, 0, ok);
+    const bool inside = !onFace(s);
+    s.face = -1;
+    s.stepFraction = sf;
+    return inside;
+}
+
+// particle::hitNonConformalCyclicPatch (no transform, one process): the
+// ray from the particle along its displacement relative to the face's
+// motion, onto the neighbour original-patch faces at the particle's step
+// fraction; on a hit the particle is located from the hit face's cell and
+// stays on a face so that the track goes on. Returns false if no face is
+// hit (the original patch's own condition then applies).
+VELA_HD inline bool hitNonConformal(const TrackMeshView& m, TrackState& s, const Vec3& displacement, scalar fraction,
+                                    bool& ok) {
+    const label b = s.face - m.nInternalFaces;
+    const label k0 = m.nccOffsets[b], k1 = m.nccOffsets[b + 1];
+    if (k0 == k1) return false;
+    const Vec3 sendPos = position(m, s);
+    const Vec3 sendDisp = faceDisplacement(m, s);
+    const Vec3 dir = displacement - fraction * sendDisp;
+    const scalar f = s.stepFraction;
+    constexpr label kMaxPoly = 64;
+    Vec3 poly[kMaxPoly];
+    for (label k = k0; k < k1; ++k) {
+        const label tf = m.nccFaces[k];
+        const label v0 = m.faceOffsets[tf], n = m.faceOffsets[tf + 1] - v0;
+        if (n > kMaxPoly) {
+            ok = false;
+            return false;
+        }
+        for (label i = 0; i < n; ++i) {
+            const label pi = m.faceVertices[v0 + i];
+            if (m.moving) {
+                const Vec3 p0 = m.oldPoints[pi], p1 = m.points[pi];
+                poly[i] = (scalar(1) - f) * p0 + f * p1;
+            } else {
+                poly[i] = m.points[pi];
+            }
+        }
+        Vec3 recvPos;
+        if (!faceRayVisible13(poly, n, sendPos, dir, recvPos)) continue;
+        locate13(m, s, recvPos, m.owner[tf], ok);
+        s.face = s.tetFace;
+        return true;
+    }
+    return false;
 }
 
 }  // namespace vela::lagrangian

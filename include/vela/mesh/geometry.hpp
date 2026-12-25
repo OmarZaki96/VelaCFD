@@ -43,6 +43,14 @@ MeshGeometry computeGeometry(const PolyMesh& mesh);
 // The stitch of computeGeometry (no-op without nonConformalCyclic or
 // nonConformalMappedWall patches).
 void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g);
+
+// The particle crossing of a mesh's nonConformalCyclic couples (OpenFOAM
+// 13's nonConformalCyclicPolyPatch::ray candidates, on the mesh's current
+// points): per boundary face (index face - nInternalFaces), the neighbour
+// original-patch faces (poly faces) a particle leaving through it may
+// enter, for each of the couples of its original patch in patch order.
+// offsets has nBoundaryFaces + 1 entries; both empty without couples.
+void nonConformalRayFaces(const PolyMesh& mesh, std::vector<label>& offsets, std::vector<label>& faces);
 // OpenFOAM 13 couples between regions (nonConformalMappedWall) are
 // stitched with the meshes of the regions they reach: multi-region solvers
 // give the reader of a region's polyMesh (as stored in the case) before

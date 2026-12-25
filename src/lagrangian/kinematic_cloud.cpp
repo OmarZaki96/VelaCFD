@@ -3612,7 +3612,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         throw std::logic_error("cloud " + name_ + ": spray parcel data missing");
     const scalar* L = mesh_.cellLengthScale().data();
     const PatchRule* rules = rules_.data();
-    const bool wallVel = wallVel_;
+    // OpenFOAM 13 MomentumCloud::patchData: the wall's tangential velocity
+    // from U only on a static mesh.
+    const bool wallVel = wallVel_ && !(foundation_ && mesh_.moving());
     const Vec3* wU1 = wallVel ? wallU1_.data() : nullptr;
     const Vec3* wU0 = wallVel ? wallU0_.data() : nullptr;
     const char* wFix = wallVel ? wallFix_.data() : nullptr;
@@ -4409,6 +4411,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                         } else if (onBoundaryFace(m, s)) {
                             s.tetFace = s.face;
                             const label patch = m.facePatch[s.face - m.nInternalFaces];
+                            // particle::hitFace: OpenFOAM 13 non-conformal
+                            // couples of the face's patch first.
+                            if (m.nccOffsets) {
+                                const bool crossed = hitNonConformal(m, s, f * sv - dev, f, ok);
+                                if (!ok) break;
+                                if (crossed) continue;
+                            }
                             const label pf = fKOfB ? fKOfB[s.face - m.nInternalFaces] : -1;
                             if (pf >= 0) {
                                 // ThermoSurfaceFilm::transferParcel (consumes

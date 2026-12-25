@@ -1,0 +1,1 @@
+- OpenFOAM 13 clouds on moving meshes with non-conformal couples (for example mixerVesselHorizontal2DParticles): the couples are stitched again at every move, and parcels cross them as OpenFOAM 13 does, by a ray onto the partner patch and a locate in the partner face's cell. Previously the couples ran as cyclicAMI pairs.

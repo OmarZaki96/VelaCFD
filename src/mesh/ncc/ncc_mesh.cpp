@@ -226,4 +226,67 @@ void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
     g.stitch = std::move(res);
 }
 
+void nonConformalRayFaces(const PolyMesh& mesh, std::vector<label>& offsets, std::vector<label>& faces) {
+    offsets.clear();
+    faces.clear();
+    ncc::StitchMesh sm;
+    std::vector<ncc::NccCoupleSpec> specs;
+    const label np = static_cast<label>(mesh.patches.size());
+    for (label i = 0; i < np; ++i) {
+        const Patch& p = mesh.patches[static_cast<std::size_t>(i)];
+        if (p.type == "nonConformalMappedWall")
+            throw std::runtime_error(
+                "particle tracking across non-conformal couples between regions is not supported yet");
+        if (p.type != "nonConformalCyclic") continue;
+        ncc::NccCoupleSpec s;
+        s.patch = static_cast<int>(i);
+        s.origPatch = findPatchIn(mesh, p.coupling.originalPatch);
+        s.nbrPatch = findPatchIn(mesh, p.coupling.neighbourPatch);
+        if (s.origPatch < 0 || s.nbrPatch < 0)
+            throw std::runtime_error("nonConformalCyclic patch " + p.name + ": original or neighbour patch not found");
+        s.transform = nonConformalTransform(p);
+        specs.push_back(s);
+    }
+    if (specs.empty()) return;
+    for (const Vec3& p : mesh.points) sm.points.push_back({double(p.x), double(p.y), double(p.z)});
+    sm.faceOffsets.assign(mesh.faceOffsets.begin(), mesh.faceOffsets.end());
+    sm.faceVertices.assign(mesh.faceVertices.begin(), mesh.faceVertices.end());
+    sm.owner.assign(mesh.owner.begin(), mesh.owner.end());
+    sm.nInternalFaces = static_cast<int>(mesh.nInternalFaces());
+    for (const Patch& p : mesh.patches) sm.patches.push_back({static_cast<int>(p.start), static_cast<int>(p.size)});
+    for (label i = 0; i < np; ++i) {
+        const Patch& p = mesh.patches[static_cast<std::size_t>(i)];
+        if (p.type != "cyclic") continue;
+        const int ni = findPatchIn(mesh, p.coupling.neighbourPatch);
+        if (ni <= i) continue;
+        ncc::StitchMesh::Cyclic cy;
+        cy.patch = static_cast<int>(i);
+        cy.nbrPatch = ni;
+        if (p.coupling.transform == "rotational" && !p.coupling.hasRotationAngle)
+            cy.valid = false;
+        else
+            cy.transform = nonConformalTransform(p);
+        sm.cyclics.push_back(cy);
+    }
+    const auto cand = ncc::rayCandidates(sm, specs);
+    const label nIn = mesh.nInternalFaces(), nb = mesh.nFaces() - nIn;
+    // particle::hitFace tries the couples of the face's patch in patch order.
+    std::vector<std::vector<label>> perFace(static_cast<std::size_t>(nb));
+    for (const auto& s : specs) {
+        const Patch& orig = mesh.patches[static_cast<std::size_t>(s.origPatch)];
+        const Patch& nbrOrig = mesh.patches[static_cast<std::size_t>(
+            findPatchIn(mesh, mesh.patches[static_cast<std::size_t>(s.nbrPatch)].coupling.originalPatch))];
+        const auto& c = cand[static_cast<std::size_t>(s.patch)];
+        for (std::size_t f = 0; f < c.size(); ++f)
+            for (int t : c[f]) perFace[static_cast<std::size_t>(orig.start - nIn) + f].push_back(nbrOrig.start + t);
+    }
+    offsets.assign(static_cast<std::size_t>(nb) + 1, 0);
+    for (label b = 0; b < nb; ++b) {
+        offsets[static_cast<std::size_t>(b) + 1] =
+            offsets[static_cast<std::size_t>(b)] + static_cast<label>(perFace[static_cast<std::size_t>(b)].size());
+        faces.insert(faces.end(), perFace[static_cast<std::size_t>(b)].begin(),
+                     perFace[static_cast<std::size_t>(b)].end());
+    }
+}
+
 }  // namespace vela

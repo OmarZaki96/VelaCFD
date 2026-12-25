@@ -412,6 +412,15 @@ void TrackMesh::setAmiReceive(const std::vector<label>& receive) {
     if (!receive.empty()) amiReceive_.assign(receive);
 }
 
+void TrackMesh::setNonConformalRays(const std::vector<label>& offsets, const std::vector<label>& faces) {
+    nccOffsetsHost_ = offsets;
+    nccFacesHost_ = faces;
+    nccOffsets_ = Array<label>(static_cast<label>(offsets.size()));
+    if (!offsets.empty()) nccOffsets_.assign(offsets);
+    nccFaces_ = Array<label>(static_cast<label>(faces.size()));
+    if (!faces.empty()) nccFaces_.assign(faces);
+}
+
 TrackMeshView TrackMesh::view() const {
     TrackMeshView v;
     v.points = points_.data();
@@ -434,6 +443,10 @@ TrackMeshView TrackMesh::view() const {
         v.cellCentresNew = ccNew_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
+    if (!nccOffsetsHost_.empty()) {
+        v.nccOffsets = nccOffsets_.data();
+        v.nccFaces = nccFaces_.data();
+    }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
     v.v2412 = io::v2412Dialect();
@@ -462,6 +475,10 @@ TrackMeshView TrackMesh::hostView() const {
         v.cellCentresNew = ccNewHost_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
+    if (!nccOffsetsHost_.empty()) {
+        v.nccOffsets = nccOffsetsHost_.data();
+        v.nccFaces = nccFacesHost_.data();
+    }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
     v.v2412 = io::v2412Dialect();

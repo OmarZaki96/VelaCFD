@@ -12,8 +12,10 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -30,6 +32,9 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
           Setup s;
           s.passive = true;
           s.movingMesh = movingMesh;
+          // OpenFOAM 13 (a clouds fvModel): non-conformal couples are
+          // stitched again at each move, and particles cross them by rays.
+          s.stitchMovingCouples = movingMesh && io::foundationDialect();
           s.writeUf = false;
           return s;
       }()) {
@@ -72,8 +77,23 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
+    // OpenFOAM 13 clouds fvModel: the cloud type picks the cloud (`cloud`
+    // has no collisions; v1912's solver always collides).
+    bool colliding = true;
+    if (of13) {
+        const std::string cpFile = case_.constantDir() + "/" + cloudName() + "Properties";
+        if (io::fileExists(cpFile)) {
+            const std::string type = io::readDictionary(cpFile, po).getOrDefault<std::string>("type", "collidingCloud");
+            if (type == "cloud")
+                colliding = false;
+            else if (type != "collidingCloud")
+                io::refuse("cloudProperties", cpFile + ": cloud type " + type +
+                                                  " is not supported yet in this solver (cloud, collidingCloud)");
+        }
+    }
     log_ << "Constructing kinematicCloud " << cloudName() << "\n";
-    cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_);
+    cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_, "", false,
+                                                          lagrangian::CloudKind::kinematic, false, "", colliding);
     cloud_->readRestart(case_.dataDir() + "/" + startTimeName_);
     if (const std::string un = cloud_->collisionUName(); !un.empty() && un != "U")
         io::refuse("pairCollisionCoeffs", "constant/" + cloudName() + "Properties: pairCollisionCoeffs U " + un +
@@ -151,7 +171,14 @@ void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicClou
     cloud.setWallVelocity(Ub, fix, lazyOld);
 }
 
-void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() { setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_); }
+void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() {
+    setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
+    // OpenFOAM 13 non-conformal couples (stitched): the rays on the moved
+    // points.
+    std::vector<label> offsets, faces;
+    nonConformalRayFaces(*polyMesh_, offsets, faces);
+    trackMesh_->setNonConformalRays(offsets, faces);
+}
 
 void IcoUncoupledKinematicParcelSolver::updateWallVelocity() { setCloudWallVelocity(*U_, *cloud_); }
 
