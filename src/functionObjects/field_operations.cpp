@@ -1079,7 +1079,8 @@ void TurbulenceFields::write() {
 PecletNo::PecletNo(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     resultName_ = dict.getOrDefault<std::string>("result", "Pe");
-    const std::string phi = dict.getOrDefault<std::string>("phi", "phi");
+    // OpenFOAM's fieldExpression `field` (default phi) names the flux too.
+    const std::string phi = dict.getOrDefault<std::string>("field", dict.getOrDefault<std::string>("phi", "phi"));
     if (phi != host.phi().name()) throw std::runtime_error(dict.path() + ": phi " + phi + " is not the flux here");
     if (!host.compressible()) {
         io::notices().ignored(dict, "rho", "PecletNo: volumetric flux (incompressible solver), rho not used");

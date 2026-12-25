@@ -145,6 +145,7 @@ Reference::Reference(Host& host, std::string name, const io::Dictionary& dict)
     field_ = dict.get<std::string>("field");
     result_ = dict.getOrDefault<std::string>("result", "reference(" + field_ + ")");
     scale_ = dict.getOrDefault<double>("scale", 1.0);
+    dict.findEntry("offset");  // read at each execution
     if (dict.findEntry("position")) {
         sample_ = true;
         position_ = dict.get<Vec3>("position");
@@ -1882,7 +1883,8 @@ namespace vela::functionObjects {
 
 StreamFunction::StreamFunction(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    phi_ = dict.getOrDefault<std::string>("phi", "phi");
+    // OpenFOAM's fieldExpression `field` (default phi) is the flux.
+    phi_ = dict.getOrDefault<std::string>("field", dict.getOrDefault<std::string>("phi", "phi"));
     result_ = dict.getOrDefault<std::string>("result", "streamFunction");
     if (parallel::nRanks() > 1) {
         io::refuse("functionObjects", dict.path() +
