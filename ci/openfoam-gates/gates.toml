@@ -1697,6 +1697,13 @@ script = "tests/io/foundation_cn_restart_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14SloshingTank"
+title = "OpenFOAM 14 incompressibleVoF sloshingTank2D3DoF (multiMotion, three alpha sub-cycles: alphaPhi is the sub-cycles' summed flux) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_sloshing_tank_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14MovingCone"
 title = "OpenFOAM 14 incompressibleFluid movingCone (velocityComponentLaplacian on a wedge mesh; wedge transforms kept from the first mesh while the points move) against stored OpenFOAM 14 results"
 shard = "heat-b"

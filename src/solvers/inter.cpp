@@ -935,7 +935,10 @@ void InterSolver::solveAlpha(bool finalIter) {
         const fv::FvContext& ctx = *ctx_;
         const label nf = ctx.nFaces();
         fv::surfaceScalarField sum(ctx, "rhoPhiSum", scalar(0));
-        if (trackAlphaPhiMean_) zeroedArray(alphaPhiMean_, nf);
+        // OpenFOAM 13/14 twoPhaseSolver: after the sub-cycles alphaPhi1 is
+        // their time-weighted sum (v1912 interFoam keeps the last one).
+        const bool meanFlux = trackAlphaPhiMean_ || foundationVoF_;
+        if (meanFlux) zeroedArray(alphaPhiMean_, nf);
         const scalar dts = dt / static_cast<scalar>(nAlphaSubCycles_);
         // The interface corrections inside a sub-cycle see the sub-cycle's
         // time (time-varying contact angles), as OpenFOAM's subCycleTime:
@@ -965,7 +968,7 @@ void InterSolver::solveAlpha(bool finalIter) {
                 alphaEqn(dts, finalIter);
             }
             const scalar w = dts / dt;
-            if (trackAlphaPhiMean_) {
+            if (meanFlux) {
                 scalar* m = alphaPhiMean_.data();
                 const scalar* a = alphaPhi10_->values().data();
                 parallel_for(nf, VELA_LAMBDA(label f) { m[f] += w * a[f]; });
@@ -978,6 +981,7 @@ void InterSolver::solveAlpha(bool finalIter) {
         reg.setTime(time_->value());
         reg.setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         rhoPhi_->values() = std::move(sum.values());
+        if (foundationVoF_) alphaPhi10_->values() = alphaPhiMean_.clone();
         // The step's old time is the value at its start again.
         alphaOld_ = alphaStepOld_.clone();
     } else {
