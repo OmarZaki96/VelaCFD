@@ -1101,6 +1101,12 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
             precon_->precondition(y, cspan(p));
             A.Amul(Ay, cspan(y));
             const scalar rA0AyA = gdot(cspan(r0), cspan(Ay));
+            // Breakdown (the residual has underflowed, e.g. a round-off
+            // right-hand side in single precision): stop instead of NaN.
+            if (std::abs(rA0AyA) < detail::vSmall) {
+                perf.singular = true;
+                break;
+            }
             alpha = rA0rA / rA0AyA;
 
             // s = r - alpha*Ay, with fused residual of s
