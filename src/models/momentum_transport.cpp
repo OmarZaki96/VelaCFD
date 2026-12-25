@@ -4,6 +4,7 @@
 
 #include <stdexcept>
 
+#include "vela/core/case_local.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -38,10 +39,8 @@ VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
 
 // RAS nutMaxCoeff of the model being made (makeMomentumTransport sets it
 // before construction, so the constructors' bounds see it).
-scalar& pendingNutMaxCoeff() {
-    static scalar v = 1e5;
-    return v;
-}
+CaseLocal<scalar> pendingNutMaxCoeffValue(1e5);  // per case (vela ensemble)
+scalar& pendingNutMaxCoeff() { return pendingNutMaxCoeffValue.get(); }
 
 }  // namespace
 

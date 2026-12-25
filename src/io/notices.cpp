@@ -436,14 +436,17 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     // dynamicMeshDict: PDRFoam (the file is for PDRFoamAutoRefine), the
     // SIMPLE solvers, potentialFoam, icoFoam and pisoFoam (a case such as
     // lumpedPointMotion/building keeps the file for its later transient run),
-    // DPMFoam and MPPICFoam (static meshes; v2412's MPPICDyMFoam column
-    // tutorial runs MPPICFoam with a motion in the file).
+    // DPMFoam and MPPICFoam (v2412's MPPICDyMFoam/column runs MPPICFoam).
+    // adjointOptimisationFoam too: its shape optimisations read the file's
+    // morphing boxes themselves, and v2412's 3DBox reEval cases keep a
+    // dynamicRefineFvMesh dictionary that nothing reads.
     std::string application;
     control.readIfPresent("application", application);
     static const std::set<std::string> staticMeshApps{"PDRFoam",           "simpleFoam",    "porousSimpleFoam",
                                                       "SRFSimpleFoam",     "rhoSimpleFoam", "rhoPorousSimpleFoam",
                                                       "buoyantSimpleFoam", "potentialFoam", "icoFoam",
-                                                      "pisoFoam",          "DPMFoam",       "MPPICFoam"};
+                                                      "pisoFoam",          "DPMFoam",       "MPPICFoam",
+                                                      "adjointOptimisationFoam"};
     const bool staticApp = staticMeshApps.count(application) > 0;
     if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && !staticApp) {
         const Dictionary d = readDynamicMeshDict(p.string(), po);

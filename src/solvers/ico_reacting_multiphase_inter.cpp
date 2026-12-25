@@ -202,7 +202,7 @@ void IcoReactingMultiphaseInterSolver::readPhaseSystem() {
     log_ << "Creating multiphaseSystem\n\n";
     const std::string file = case_.constantDir() + "/phaseProperties";
     if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
-    static io::Dictionary pp;  // kept alive for the unread-keyword scan
+    static thread_local io::Dictionary pp;  // kept alive for the unread-keyword scan
     pp = io::readDictionary(file, case_.parseOptions());
     io::notices().watch(pp, file, {});
     const std::string type = pp.get<std::string>("type");

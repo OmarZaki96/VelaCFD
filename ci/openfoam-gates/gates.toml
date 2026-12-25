@@ -1424,6 +1424,13 @@ script = "tests/io/foundation_region_ncc_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationEngineCht"
+title = "OpenFOAM 13 multiRegion/CHT/engine2Valve2D (fluid swap mesh moving with multiValveEngine, valve couples and couples to the moving solids stitched again at every move, rho*U re-interpolated onto the couple faces) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_engine_cht_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "foundationEngineRegions"
 title = "OpenFOAM 13 engine foamMultiRun regions (engine user time, sliding solid with a crankConnectingRodMotion scale Function1 from another file, intersection mapped walls, non-buoyant fluid with a csv table inlet) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -2279,10 +2286,10 @@ estimate = 240
 
 [[gate]]
 name = "adjointShapeV2412"
-title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, CG with normalisation, Bezier) vs stored v2412 references"
+title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, ISQP with line search and bounds, CG with normalisation, Bezier) vs stored v2412 references"
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_shape_validation.sh"
-estimate = 240
+estimate = 330
 
 [[gate]]
 name = "v2412WallFunctions"
@@ -2300,9 +2307,16 @@ estimate = 15
 
 [[gate]]
 name = "adjointTopologyV2412"
-title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nullSpace, Darcy, BorrvallPetersson, 3-D interface surfaces) vs stored v2412 references"
+title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nullSpace, Darcy, BorrvallPetersson, 3-D interface surfaces, ISQP, Spalart-Allmaras) vs stored v2412 references"
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
+estimate = 120
+
+[[gate]]
+name = "adjointKOmegaSSTV2412"
+title = "adjointOptimisationFoam v2412 adjoint k-omega SST (duct with wall functions, NACA0012 lift with far-field conditions) vs stored v2412 references"
+shard = "solvers-1"
+script = "tests/adjoint/adjoint_v2412_ksst_validation.sh"
 estimate = 120
 
 [[gate]]
