@@ -583,6 +583,8 @@ public:
     void of13Blending(int model, const MPair& pr, fv::volScalarField* f1D2, fv::volScalarField* f2D1) const;
     // The blended interface coefficients (cells and boundary faces).
     void of13Drag(const MPair& pr, fv::volScalarField& K) const;
+    // faceMomentum: Kf of the dispersed drag models (constant blending).
+    void of13FaceDrag(const MPair& pr, fv::surfaceScalarField& Kf) const;
     void of13SegregatedDrag(const MPair& pr, fv::volScalarField& K) const;
     void of13VirtualMass(const MPair& pr, fv::volScalarField& K) const;
     void of13HeatTransfer(const MPair& pr, Array<scalar>& H) const;
@@ -732,6 +734,8 @@ public:
     // IATE: the kappai equation and the diameter (fluid.correct()).
     void correctIATE(int i, bool finalIter);
     void correctIATEReacting(int i, bool finalIter);
+    // OpenFOAM 13 IATE (multiphaseEuler).
+    void correctIATEOf13(int i, bool finalIter);
     void iateDsm(int i, fv::volScalarField& d) const;
     void iateSource(int i, Array<scalar>& R) const;
     // reactingTwoPhaseEulerFoam's population balance (velocityGroup
@@ -1260,6 +1264,11 @@ private:
     bool of13_ = false;
     const io::Entry* referencePhaseEntry_ = nullptr;
     int of13Reference_ = -1;
+    // Fixed-patch face masks of the phase fractions and velocities, cached
+    // with the per-patch flags they were built from.
+    std::vector<char> of13AlphaFixedSig_, of13UFixedSig_;
+    std::vector<Array<scalar>> of13FixedB_, of13UFixed_;
+    Array<scalar> of13AllFixedB_;
     bool of13MulesCorr_ = false, of13Clip_ = true, of13DragCorrection_ = false, of13VmDdtCorrection_ = false;
     // OpenFOAM 13 pressureReference: when every phase is incompressible and
     // p_rgh has no fixed level (-1 otherwise).

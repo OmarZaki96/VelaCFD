@@ -86,6 +86,16 @@
 # temperature conditions) and air as the reference phase (whose fraction is
 # not in the first step's mixture flux). Must-fail control: the restitution
 # coefficient e 0.808.
+#
+# Thirteenth case (face): kt with PIMPLE faceMomentum yes (OpenFOAM 13's
+# facePressureCorrector: face momentum equations without the ddt terms,
+# face drag max(interpolate(alpha_d), residualAlpha_d) interpolate(Ki), no
+# ddtCorr, p_rgh not reset first, U = reconstruct(phi)). Must-fail control:
+# the same case with faceMomentum no.
+#
+# Fourteenth case (iate): keps with the IATE diameter model on the air
+# (wake entrainment and random coalescence, turbulent break-up with a low
+# critical Weber number so that it acts). Must-fail control: Cti 0.0935.
 # Must-fail control: the virtual-mass coefficient 1% higher.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
@@ -121,6 +131,8 @@ COMPARE_MASS="alpha.air U.air U.water p_rgh T.air@300 T.water@350"
 STORE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles T.air"
 COMPARE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles@300 T.air@300"
 END_BED=0.0006
+STORE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
+COMPARE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
 STORE_KT="alpha.particles U.particles U.air p_rgh T.particles T.air Theta.particles nut.particles"
 COMPARE_KT="alpha.particles U.particles U.air p_rgh T.particles@300 T.air@300 Theta.particles nut.particles"
 STORE4="alpha.water alpha.oil alpha.mercury alpha.air U.water U.oil U.mercury U.air p_rgh p"
@@ -999,6 +1011,38 @@ edit("system/fvSolution", '"e.*"',
 PYEOF
 }
 
+writeCaseIATE() {  # dir
+    local c=$1
+    writeCaseKEps "$c"
+    python3 - "$c" <<'PYEOF'
+import sys
+c = sys.argv[1]
+def edit(f, a, b):
+    p = c + "/" + f
+    s = open(p).read()
+    assert a in s, (p, a)
+    open(p, "w").write(s.replace(a, b, 1))
+edit("constant/phaseProperties", "    diameterModel isothermal;\n    isothermalCoeffs { d0 4e-3; p0 1e5; }",
+     "    diameterModel IATE;\n    IATECoeffs { dMax 1e-2; dMin 1e-4; residualAlpha 1e-6; sources (\n"
+     "        wakeEntrainmentCoalescence { Cwe 0.002; }\n"
+     "        randomCoalescence { Crc 0.04; C 3; alphaMax 0.75; }\n"
+     "        turbulentBreakUp { Cti 0.085; WeCr 1e-3; } ); }")
+s = open(c + "/0/k.air").read()
+s = (s.replace("object k.air", "object kappai.air").replace("[0 2 -2 0 0 0 0]", "[0 -1 0 0 0 0 0]")
+      .replace("3.75e-5", "1500").replace("kqRWallFunction", "zeroGradient"))
+open(c + "/0/kappai.air", "w").write(s)
+edit("system/fvSchemes", "    div(alphaRhoPhi,K) Gauss upwind;", "    div(alphaRhoPhi,K) Gauss upwind;\n    div(phi.air,kappai.air) Gauss upwind;")
+edit("system/fvSolution", '    "e.*"', '    "kappai.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }\n    "e.*"')
+PYEOF
+}
+
+writeCaseFace() {  # dir
+    local c=$1
+    writeCaseKT "$c"
+    sed -i 's/faceMomentum no;/faceMomentum yes;/' "$c/system/fvSolution"
+    grep -q "faceMomentum yes;" "$c/system/fvSolution" || { echo "case edit failed (face)"; exit 1; }
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     c=$WORK/case
@@ -1049,6 +1093,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseKT "$c"; mkdir -p "$REF/kt"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (kt)"; exit 1; }
     for f in $STORE_KT; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/kt/$f.gz"; done
+    c=$WORK/caseFace
+    rm -rf "${c:?}"; writeCaseFace "$c"; mkdir -p "$REF/face"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (face)"; exit 1; }
+    for f in $STORE_KT; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/face/$f.gz"; done
+    c=$WORK/caseIATE
+    rm -rf "${c:?}"; writeCaseIATE "$c"; mkdir -p "$REF/iate"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (iate)"; exit 1; }
+    for f in $STORE_IATE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/iate/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -1379,6 +1431,60 @@ if compareT "$ctlT" > "$ctlT/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the kinetic theory"; fail=1
 else
     echo "PASS must-fail control (kt e 0.808)"
+fi
+
+# face.
+refF=$WORK/refFace
+rm -rf "${refF:?}"; mkdir -p "$refF"
+for f in $STORE_KT; do gunzip -c "$REF/face/$f.gz" > "$refF/$f"; done
+cF=$WORK/caseFace
+rm -rf "${cF:?}"; writeCaseFace "$cF"
+(cd "$cF" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (face)"; exit 1; }
+(cd "$cF" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (face)"; tail -20 "$cF/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cF/log.vela"; then
+    echo "FAIL: face ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cF/log.vela" | head -3; exit 1
+fi
+compareF() {  # dir
+    python3 "$FIELDS" "$1/$END_BED" "$refF" "$TOL" $COMPARE_KT
+}
+if compareF "$cF"; then echo "PASS face"; else echo "FAIL face"; fail=1; fi
+ctlF=$WORK/controlFace
+rm -rf "${ctlF:?}"; cp -r "$cF" "$ctlF"; rm -rf "${ctlF:?}/$END_BED"
+sed -i 's/faceMomentum yes;/faceMomentum no;/' "$ctlF/system/fvSolution"
+grep -q "faceMomentum no;" "$ctlF/system/fvSolution" || { echo "control edit failed (face)"; exit 1; }
+(cd "$ctlF" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the face control"; exit 1; }
+if compareF "$ctlF" > "$ctlF/compare.log" 2>&1; then
+    cat "$ctlF/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the face momentum"; fail=1
+else
+    echo "PASS must-fail control (face: faceMomentum no)"
+fi
+
+# iate.
+refI=$WORK/refIATE
+rm -rf "${refI:?}"; mkdir -p "$refI"
+for f in $STORE_IATE; do gunzip -c "$REF/iate/$f.gz" > "$refI/$f"; done
+cI=$WORK/caseIATE
+rm -rf "${cI:?}"; writeCaseIATE "$cI"
+(cd "$cI" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (iate)"; exit 1; }
+(cd "$cI" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (iate)"; tail -20 "$cI/log.vela"; exit 1; }
+if grep -q "\\[approximated\\]" "$cI/log.vela"; then
+    echo "FAIL: iate ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cI/log.vela" | head -3; exit 1
+fi
+compareI() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refI" "$TOL" $COMPARE_IATE
+}
+if compareI "$cI"; then echo "PASS iate"; else echo "FAIL iate"; fail=1; fi
+ctlI=$WORK/controlIATE
+rm -rf "${ctlI:?}"; cp -r "$cI" "$ctlI"; rm -rf "${ctlI:?}/$END_TIME"
+sed -i 's/Cti 0.085;/Cti 0.0935;/' "$ctlI/constant/phaseProperties"
+grep -q "Cti 0.0935;" "$ctlI/constant/phaseProperties" || { echo "control edit failed (iate)"; exit 1; }
+(cd "$ctlI" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the iate control"; exit 1; }
+if compareI "$ctlI" > "$ctlI/compare.log" 2>&1; then
+    cat "$ctlI/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the IATE break-up"; fail=1
+else
+    echo "PASS must-fail control (iate Cti 0.0935)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

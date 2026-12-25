@@ -196,6 +196,12 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             if (o->type() == "foundationPhaseChange")
                 io::refuse("fvModels",
                            "fvModels/" + o->name() + ": phase change runs only in OpenFOAM 13's multiphaseEuler forms");
+    // (The IATE diameter model of a multiphase system: OpenFOAM 13's steps only.)
+    if (multiphaseSystem_ && !of13_)
+        for (const Phase& ph : phases_)
+            if (ph.iate)
+                io::refuse("diameterModel", ph.name + ": the IATE diameter model in a multiphase system runs on "
+                                                      "OpenFOAM 13's multiphaseEuler steps only (two phases)");
     if (cn_) {
         // Crank-Nicolson: laminar phases (fvm and fvc ddt terms in the
         // momentum, energy, species, continuity and pressure equations and
@@ -641,7 +647,7 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
                                             ": diameterModel linearTsub with interface composition phase change is "
                                             "not implemented (v1912 takes Tsat from whichever species saturation "
                                             "model registered first)");
-    } else if (dm == "IATE" && !multiphaseSystem_) {
+    } else if (dm == "IATE" && (!multiphaseSystem_ || io::foundationDialect())) {
         const io::Dictionary* c = d.findDict("IATECoeffs");
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": IATECoeffs not found");
         ph.iate = true;
@@ -2895,7 +2901,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     // The other phase's DDtU (two phases), or the multiphase sum.
-    const Vec3* ddOther = vmOther         ? nullptr
+    const Vec3* ddOther = vmOther || of13_ ? nullptr
                           : faceMomentum_ ? ugradUPsi_[static_cast<std::size_t>(1 - i)].data()
                                           : phases_[static_cast<std::size_t>(1 - i)].DDtU.data();
     fv::volVectorField& U = *ph.U;
@@ -2917,7 +2923,18 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
         const scalar* r0 = ph.rho0.data();
         const Vec3* u0 = U.oldTime().data();
         const scalar* ce = ph.contErr.data();
-        if (faceMomentum_) {
+        if (faceMomentum_ && of13_) {
+            // OpenFOAM 13 UfEqn: no ddt, fvm::SuSp(fvc::ddt(alpha, rho) -
+            // contErr, U).
+            const Vec3* u = U.internal().data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    const scalar sp = rDt[c] * (a[c] * r[c] - a0[c] * r0[c]) - ce[c];
+                    D[c] += V * maxS(sp, scalar(0));
+                    S[c] -= (V * minS(sp, scalar(0))) * u[c];
+                });
+        } else if (faceMomentum_) {
             // UfEqn: no ddt, - fvm::Sp(fvc::div(alphaRhoPhi), U) and
             // fvm::SuSp(-continuityErrorSources, U) (reactingEulerFoam; the
             // twoPhaseEulerFoam pUf equations have no source term).
