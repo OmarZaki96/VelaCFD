@@ -32,10 +32,10 @@
 
 #include "coupled_order13.hpp"
 #include "field_files.hpp"
+#include "searchable_surface_line.hpp"
 #ifndef VELA_SINGLE_PRECISION
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
-#include "searchable_surface_line.hpp"
 #include "tri_surface_io.hpp"
 #endif
 #include "vela/io/case.hpp"
