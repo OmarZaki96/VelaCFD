@@ -485,7 +485,7 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, PolyMesh
         }
     for (int r : ctx->cellRank)
         if (r < 0) throw std::runtime_error("non-conformal couples in a decomposed run: a cell on no processor");
-    buildRegion(*ctx);  // (collective)
+    if (!ctx->mapped) buildRegion(*ctx);  // (collective)
     return ctx;
 }
 

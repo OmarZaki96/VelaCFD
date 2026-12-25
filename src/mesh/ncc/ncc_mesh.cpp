@@ -49,16 +49,9 @@ void setNonConformalRegionMeshReader(RegionMeshReader reader) { regionMeshReader
 void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g) {
     g.stitch.reset();
     // A processor mesh of a decomposed run: its part of the whole mesh's
-    // stitch (a whole mesh, such as the refiner's, is stitched here).
-    const auto isProcessorMesh = [&] {
-        for (const Patch& p : mesh.patches)
-            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "nonConformalProcessorCyclic")
-                return true;
-        return false;
-    };
-    // isProcessorMesh is the same on every processor, so the collective
-    // isDecomposedNccGlobal is called on all of them or none.
-    if (parallel::hasNonConformalCouples(mesh) && isProcessorMesh() && !parallel::isDecomposedNccGlobal(mesh))
+    // stitch (a whole mesh, such as the refiner's, fits no context's
+    // addressing and is stitched here).
+    if (parallel::hasNonConformalCouples(mesh) && !parallel::isDecomposedNccGlobal(mesh))
         if (const auto ctx = parallel::decomposedNccFor(mesh)) {
             parallel::stitchDecomposed(*ctx, mesh, g);
             return;
