@@ -1160,6 +1160,16 @@ std::vector<double> FluidThermo::patchProperty(label patchi, const std::string& 
     return std::vector<double>(h.begin(), h.end());
 }
 
+void FluidThermo::cellW(label n, const label* cells, scalar* W) const {
+    const MixtureView mv = mixtureView();
+    parallel_for(n, VELA_LAMBDA(label i) { W[i] = mv.cell(cells[i]).W; });
+}
+
+void FluidThermo::specieHs(label k, label n, const scalar* p, const scalar* T, scalar* Hs) const {
+    const ThermoProperties* sp = speciesDev_.data() + k;
+    parallel_for(n, VELA_LAMBDA(label i) { Hs[i] = sp->Hs(p[i], T[i]); });
+}
+
 FluidThermo::MixtureView FluidThermo::mixtureView() const {
     MixtureView v;
     v.pure = settings_.props;

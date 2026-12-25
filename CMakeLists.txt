@@ -180,6 +180,8 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_ou_force.cpp
   src/fv/fv_option_wave_damping.cpp
   src/fv/fv_option_solid_thermal_equilibrium.cpp
+  src/fv/fv_option_atm.cpp
+  src/fv/sorption_patch_fields.cpp
   src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
@@ -199,12 +201,14 @@ set(VELA_CUDA_SOURCES
   src/models/k_omega_sst_sas.cpp
   src/models/v2f.cpp
   src/models/k_epsilon_phit_f.cpp
+  src/models/k_l.cpp
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
   src/models/les_filter.cpp
   src/models/dynamic_k_eqn.cpp
   src/models/dynamic_lagrangian.cpp
   src/models/reynolds_stress.cpp
+  src/models/generalized_newtonian.cpp
   src/models/maxwell.cpp
   src/models/des.cpp
   src/models/k_omega_sst_lm.cpp
@@ -346,6 +350,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_functions.cpp
   src/functionObjects/zone_sub_mesh.cpp
   src/functionObjects/field_operations.cpp
+  src/functionObjects/obukhov_length.cpp
   src/functionObjects/field_utilities.cpp
   src/functionObjects/euler_function_objects.cpp
   src/functionObjects/map_fields.cpp
@@ -537,6 +542,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/sets.cpp
   src/functionObjects/sets_of13.cpp
   src/functionObjects/iso_surface_cell.cpp
+  src/functionObjects/iso_surface_topo.cpp
   src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
   src/functionObjects/ensight_write.cpp

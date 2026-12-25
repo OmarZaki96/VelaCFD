@@ -750,6 +750,10 @@ public:
     // fractions, one per specie; empty for a pure mixture.
     bool multiComponent() const { return !Y_.empty(); }
     label nSpecies() const { return static_cast<label>(Y_.size()); }
+    // The mixture molecular weight at n cells (OpenFOAM thermo.W()) and
+    // specie k's sensible enthalpy Hs(p, T) at n points (device arrays).
+    void cellW(label n, const label* cells, scalar* W) const;
+    void specieHs(label k, label n, const scalar* p, const scalar* T, scalar* Hs) const;
     fv::volScalarField& Y(label i) { return *Y_[static_cast<std::size_t>(i)]; }
     const fv::volScalarField& Y(label i) const { return *Y_[static_cast<std::size_t>(i)]; }
     const io::FieldData& Ydata(label i) const { return Ydata_[static_cast<std::size_t>(i)]; }
