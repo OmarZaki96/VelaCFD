@@ -2174,7 +2174,7 @@ void Power13::write() {
     if (!file_) {
         file_ = std::make_unique<DatFile>(host_, name_, "power");
         char b[64];
-        std::snprintf(b, sizeof b, "%.*g", file_->precision(), 1.0 / factor_);
+        std::snprintf(b, sizeof b, "%g", 1.0 / factor_);  // Foam::name(scalar): 6 digits
         file_->header(std::string("Domain-integrated power [x ") + b + "]");
         std::vector<std::string> cols;
         for (int i = 0; i < 12; ++i)
