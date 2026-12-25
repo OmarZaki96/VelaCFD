@@ -2302,8 +2302,10 @@ private:
     std::string source_;
     std::vector<std::string> fields_;
     std::vector<std::vector<double>> means_;
+    // windowType exact: per field the (age, value) pairs inside the window.
+    std::vector<std::deque<std::pair<double, std::vector<double>>>> windows_;
     double window_ = -1, Dt_ = 0;
-    bool headerWritten_ = false;
+    bool exact_ = false, headerWritten_ = false;
 };
 
 // writeDictionary: lists the monitored dictionaries in the log.

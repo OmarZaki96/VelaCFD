@@ -13,7 +13,7 @@
 #   and unequalBinWidth, yPlus with nutkWallFunction (v2412's viscous
 #   sublayer branch), volFieldValue CoV and writeFields, momentum with
 #   writeMomentum and its results averaged by valueAverage (v2412 file
-#   name), surfaceInterpolate of a missing field, norm (L1, max, composite),
+#   name; windowType approximate and exact), surfaceInterpolate of a missing field, norm (L1, max, composite),
 #   proudmanAcousticPower (v2412 field names without the object prefix),
 #   LambVector, and writePrecision of each object's file.
 # Fields and postProcessing tables must agree within 1e-9 of their largest
@@ -107,6 +107,9 @@ functions
     valueAverage1 { type valueAverage; libs (fieldFunctionObjects); functionObject momentum1;
         fields (momentum_x momentum_y momentum_z); window 0.01; windowType approximate; writePrecision 10;
         writeControl writeTime; }
+    valueAverage2 { type valueAverage; libs (fieldFunctionObjects); functionObject momentum1;
+        fields (momentum_x momentum_y momentum_z); window 0.012; windowType exact; writePrecision 10;
+        writeControl writeTime; }
     surfaceInterpolate1 { type surfaceInterpolate; libs (fieldFunctionObjects);
         fields ((U surfaceU) (divU surfaceDivU)); writeControl writeTime; }
     normL1 { type norm; libs (fieldFunctionObjects); field U; norm L1; result norm_U_L1; executeControl writeTime;
@@ -186,7 +189,7 @@ EOF
 FIELD_LIST="U p k epsilon nut blendingFactorField kTotal zeroGradient(epsilon) yPlus momentum1:momentum surfaceU
 norm_U_L1 norm_U_max norm_k_composite P_A L_P LambVector"
 IOFIELD_LIST="p_all U_all"
-POST_LIST="blendingFactor1 histogram1 histogram2 yPlus1 volFieldValue1 momentum1 valueAverage1"
+POST_LIST="blendingFactor1 histogram1 histogram2 yPlus1 volFieldValue1 momentum1 valueAverage1 valueAverage2"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     of=$WORK/of

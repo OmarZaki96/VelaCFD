@@ -1181,7 +1181,11 @@ values from each processor's own faces.
   volFieldValue, ...) in `valueAverage.dat`; a result that does not exist
   is written `n/a`. With a window the weight of the new value is
   dt/window once the window is full, else dt over the time averaged. Vector
-  results are rounded to `writePrecision` digits first, as v1912.
+  results are rounded to `writePrecision` digits first, as v1912. In
+  OpenFOAM v2412 cases `windowType` picks the window: `approximate` (the
+  above), `none` (no window) or `exact` (the time-weighted mean of the
+  values of the last `window` seconds, as v2412 keeps them); the log adds
+  each mean's `delta` from the current value.
 - `writeDictionary` (`dictionaries`): logs the dictionaries it monitors;
   nothing is written.
 - `Curle` (`patches`, `c0`, `result`, default `Curle`): the far-field
