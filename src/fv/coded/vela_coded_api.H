@@ -1393,16 +1393,6 @@ public:
     bool autoWrite_ = false;
 };
 using volScalarField = volField<scalar>;
-// regIOobject::store(ptr) (OpenFOAM): hands a heap field the code made to
-// the run; the pointer stays usable (correctBoundaryConditions() sends its
-// cell values back).
-struct regIOobject {
-    template <class F>
-    static F* store(F* p) {
-        p->store();
-        return p;
-    }
-};
 using volVectorField = volField<vector>;
 using volTensorField = volField<tensor>;
 using volSymmTensorField = volField<symmTensor>;

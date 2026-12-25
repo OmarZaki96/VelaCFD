@@ -964,15 +964,6 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             // Fields built in code may give just a value.
             if (!spec.dict || !spec.dict->found("uniformValue"))
                 return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
-            if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
-                // v2412: the uniformValue is a PatchFunction1; `expression`
-                // is a patch expression (fields, other patches).
-                const io::Entry* uv = spec.dict->findEntry("uniformValue");
-                if (uv && uv->isDict() && uv->dict().getOrDefault<std::string>("type", "") == "expression") {
-                    uv->markUsed();
-                    return std::make_unique<ExprPatchField<T>>(ctx, patchi, spec, uv->dict());
-                }
-            }
             return std::make_unique<UniformFixedValuePatchField<T>>(ctx, patchi, spec);
         }
     }
