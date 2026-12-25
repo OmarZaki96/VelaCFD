@@ -1090,6 +1090,27 @@ edit("system/fvSolution", '    "e.*"', '    "f.*" { solver PBiCGStab; preconditi
 PYEOF
 }
 
+writeCasePBLehr() {  # dir: pb with LehrMilliesMewes coalescence and binary breakup
+    local c=$1
+    writeCasePB "$c"
+    python3 - "$c" <<'PYEOF'
+import sys
+p = sys.argv[1] + "/constant/phaseProperties"
+s = open(p).read()
+i = s.index("        coalescenceModels"); j = s.index("    }\n}\nblending")
+s = s[:i] + ("        coalescenceModels ( LehrMilliesMewes { uCrit 0.1; alphaMax 0.6; } );\n"
+             "        binaryBreakupModels ( LehrMilliesMewes {} );\n        breakupModels ();\n") + s[j:]
+open(p, "w").write(s)
+# Strong turbulence, so that the binary breakup acts (d/L of order 1).
+for f, a, b in (("k.water", "internalField uniform 3.75e-5;", "internalField uniform 0.01;"),
+                ("epsilon.water", "internalField uniform 1.5e-5;", "internalField uniform 10;")):
+    p = sys.argv[1] + "/0/" + f
+    s = open(p).read()
+    assert a in s, (p, a)
+    open(p, "w").write(s.replace(a, b, 1))
+PYEOF
+}
+
 writeCaseFace() {  # dir
     local c=$1
     writeCaseKT "$c"
@@ -1159,6 +1180,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCasePB "$c"; mkdir -p "$REF/pb"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pb)"; exit 1; }
     for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pb/$f.gz"; done
+    c=$WORK/casePBL
+    rm -rf "${c:?}"; writeCasePBLehr "$c"; mkdir -p "$REF/pbLehr"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pbLehr)"; exit 1; }
+    for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pbLehr/$f.gz"; done
     c=$WORK/caseIATE
     rm -rf "${c:?}"; writeCaseIATE "$c"; mkdir -p "$REF/iate"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (iate)"; exit 1; }
@@ -1599,6 +1624,30 @@ if comparePB "$ctlPB" > "$ctlPB/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the breakup"; fail=1
 else
     echo "PASS must-fail control (pb Kusters B +10%)"
+fi
+
+# pbLehr: LehrMilliesMewes coalescence and binary breakup.
+refPBL=$WORK/refPBL
+rm -rf "${refPBL:?}"; mkdir -p "$refPBL"
+for f in $STORE_PB; do gunzip -c "$REF/pbLehr/$f.gz" > "$refPBL/$f"; done
+cPBL=$WORK/casePBL
+rm -rf "${cPBL:?}"; writeCasePBLehr "$cPBL"
+(cd "$cPBL" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (pbLehr)"; exit 1; }
+(cd "$cPBL" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (pbLehr)"; tail -20 "$cPBL/log.vela"; exit 1; }
+comparePBL() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refPBL" "$TOL" $STORE_PB
+}
+if comparePBL "$cPBL"; then echo "PASS pbLehr"; else echo "FAIL pbLehr"; fail=1; fi
+ctlPBL=$WORK/controlPBL
+rm -rf "${ctlPBL:?}"; cp -r "$cPBL" "$ctlPBL"; rm -rf "${ctlPBL:?}/$END_TIME"
+sed -i 's/alphaMax 0.6;/alphaMax 0.66;/' "$ctlPBL/constant/phaseProperties"
+grep -q "alphaMax 0.66;" "$ctlPBL/constant/phaseProperties" || { echo "control edit failed (pbLehr)"; exit 1; }
+(cd "$ctlPBL" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the pbLehr control"; exit 1; }
+if comparePBL "$ctlPBL" > "$ctlPBL/compare.log" 2>&1; then
+    cat "$ctlPBL/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the coalescence"; fail=1
+else
+    echo "PASS must-fail control (pbLehr alphaMax 0.66)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

@@ -309,8 +309,6 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
         }
     }
     if (popBal_.on || thermalPhaseChange_ || !deposition_.empty()) return no("mass transfer");
-    if (implicitPhasePressure_)
-        for (const MPair& pr : mpairs_)
     if (ctx_->nGhosts() > 0) return no("coupled patches or decomposed runs");
     if (meshMoving()) return no("a moving mesh");
     // fvModels: phase mass sources only (continuity, momentum and energy).

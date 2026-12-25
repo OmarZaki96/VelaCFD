@@ -832,6 +832,15 @@ private:
             std::vector<std::vector<scalar>> nik;  // nik[k][i], i <= k
         };
         std::vector<Kusters> kusters;
+        struct LehrCoalescence {
+            scalar uCrit = scalar(0.08), alphaMax = scalar(0.6);
+        };
+        std::vector<LehrCoalescence> lehrCoalescence;
+        int lehrBinary = 0;  // LehrMilliesMewes binary breakup models
+        // Binary breakup: delta[i][j] (section i, parent j) and the
+        // (parent, daughter) pairs in OpenFOAM 13's order.
+        std::vector<std::vector<double>> delta;
+        std::vector<std::pair<std::size_t, std::size_t>> binaryPairs;
         std::vector<Array<scalar>> Su, Sp;  // per group, cell values
         Array<scalar> expansion, dilErr;
         long counter = 0;

@@ -165,15 +165,31 @@ void TwoPhaseEulerSolver::readPopBal13(const io::Dictionary& pp) {
     if (pb.cont < 0) throw std::runtime_error(c->sourceName() + ": continuousPhase " + cont + " is not a phase");
     std::vector<io::Dictionary> store;
     for (const auto& m : modelList(*c, "coalescenceModels", store)) {
-        if (m.first != "AdachiStuartFokkink")
+        if (m.first == "AdachiStuartFokkink") {
+            if (pb.adachi)
+                io::refuse("coalescenceModel", c->sourceName() + ": AdachiStuartFokkink given twice");
+            pb.adachi = true;
+        } else if (m.first == "LehrMilliesMewes") {
+            PopBal13::LehrCoalescence l;
+            l.uCrit = entryScalarOr(*m.second, "uCrit", l.uCrit);
+            l.alphaMax = entryScalarOr(*m.second, "alphaMax", l.alphaMax);
+            pb.lehrCoalescence.push_back(l);
+        } else {
             io::refuse("coalescenceModel", c->sourceName() + ": coalescence model " + m.first +
                                                " is not implemented on OpenFOAM 13's population balance "
-                                               "(AdachiStuartFokkink)");
-        pb.adachi = true;
+                                               "(AdachiStuartFokkink, LehrMilliesMewes)");
+        }
     }
-    for (const auto& m : modelList(*c, "binaryBreakupModels", store))
-        io::refuse("binaryBreakupModel", c->sourceName() + ": binary breakup model " + m.first +
-                                             " is not implemented on OpenFOAM 13's population balance (none)");
+    if (pb.adachi && !pb.lehrCoalescence.empty())
+        io::refuse("coalescenceModel", c->sourceName() + ": AdachiStuartFokkink with LehrMilliesMewes (the models' "
+                                                         "order in the rate sum)");
+    for (const auto& m : modelList(*c, "binaryBreakupModels", store)) {
+        if (m.first != "LehrMilliesMewes")
+            io::refuse("binaryBreakupModel", c->sourceName() + ": binary breakup model " + m.first +
+                                                 " is not implemented on OpenFOAM 13's population balance "
+                                                 "(LehrMilliesMewes)");
+        ++pb.lehrBinary;
+    }
     for (const auto& m : modelList(*c, "breakupModels", store)) {
         if (m.first != "Kusters")
             io::refuse("breakupModel", c->sourceName() + ": breakup model " + m.first +
@@ -235,6 +251,30 @@ void TwoPhaseEulerSolver::initPopBal13() {
     }
     zeroedArrayS(pb.expansion, nc);
     zeroedArrayS(pb.dilErr, nc);
+    // Section boundaries v and the binary breakup widths delta[i][j]
+    // (populationBalanceModel's constructor), then its pairs: for each
+    // parent i, daughters j = 0, 1, ... while delta[j][i] != 0.
+    pb.delta.clear();
+    pb.binaryPairs.clear();
+    if (pb.lehrBinary > 0) {
+        std::vector<double> vb(n + 1);
+        vb[0] = pb.x[0];
+        for (std::size_t i = 1; i < n; ++i) vb[i] = (static_cast<double>(pb.x[i - 1]) + pb.x[i]) / 2;
+        vb[n] = pb.x[n - 1];
+        pb.delta.assign(n, std::vector<double>(n, 0));
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+                const double h = 0.5 * static_cast<double>(pb.x[j]);
+                double d = vb[i + 1] - vb[i];
+                if (vb[i] < h && h < vb[i + 1])
+                    d = std::abs(h - vb[i]);
+                else if (h <= vb[i])
+                    d = 0;
+                pb.delta[i][j] = d;
+            }
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n && pb.delta[j][i] != 0; ++j) pb.binaryPairs.emplace_back(i, j);
+    }
     for (PopBal13::Kusters& k : pb.kusters) {
         k.nik.assign(n, {});
         for (std::size_t kk = 0; kk < n; ++kk)
@@ -298,7 +338,7 @@ void TwoPhaseEulerSolver::popBal13Sources() {
                 sp[c] = 0;
             });
     }
-    if (!pb.adachi && pb.kusters.empty()) return;
+    if (!pb.adachi && pb.lehrCoalescence.empty() && pb.kusters.empty() && pb.lehrBinary == 0) return;
     const fv::volScalarField* epsF = pc.turbulence ? pc.turbulence->findField("epsilon") : nullptr;
     if (!epsF)
         io::refuse("populationBalance", "the coalescence and breakup models need the continuous phase " + pc.name +
@@ -310,16 +350,42 @@ void TwoPhaseEulerSolver::popBal13Sources() {
     const scalar* al = ph.alpha->internal().data();
     Array<scalar> rateA(nc);
     scalar* rate = rateA.data();
-    if (pb.adachi) {
+    // popBal_.alphas(): the velocity groups' fraction (one phase here).
+    const scalar resA = ph.residualAlpha;
+    if (pb.adachi || !pb.lehrCoalescence.empty()) {
         for (std::size_t i = 0; i < n; ++i)
             for (std::size_t j = 0; j <= i; ++j) {
-                // AdachiStuartFokkink: (4/3) sqrt(0.3 pi epsilon/nu) (d_i + d_j)^3
                 const scalar dij = pb.dSph[i] + pb.dSph[j];
-                const scalar c03pi = static_cast<scalar>(0.3 * kPi);
-                parallel_for(
-                    nc, VELA_LAMBDA(label c) {
-                        rate[c] = scalar(0) + (scalar(4.0 / 3.0) * std::sqrt(c03pi * eps[c] / nu[c])) * (dij * dij * dij);
-                    });
+                if (pb.adachi) {
+                    // AdachiStuartFokkink: (4/3) sqrt(0.3 pi epsilon/nu) (d_i + d_j)^3
+                    const scalar c03pi = static_cast<scalar>(0.3 * kPi);
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c) {
+                            rate[c] =
+                                scalar(0) + (scalar(4.0 / 3.0) * std::sqrt(c03pi * eps[c] / nu[c])) * (dij * dij * dij);
+                        });
+                } else {
+                    parallel_for(nc, VELA_LAMBDA(label c) { rate[c] = 0; });
+                }
+                for (const PopBal13::LehrCoalescence& l : pb.lehrCoalescence) {
+                    // LehrMilliesMewes: pi/4 (d_i + d_j)^2 min(uChar, uCrit)
+                    // exp(-(cbrt(alphaMax)/cbrt(max(alphas, ra_i)) - 1)^2),
+                    // uChar = max(sqrt(2) cbrt(eps) sqrt(cbrt(d_i^2) +
+                    // cbrt(d_j^2)), |U_i - U_j|) (one phase: |U_i - U_j| = 0).
+                    const scalar sq = static_cast<scalar>(
+                        std::sqrt(std::cbrt(static_cast<double>(pb.dSph[i]) * pb.dSph[i]) +
+                                  std::cbrt(static_cast<double>(pb.dSph[j]) * pb.dSph[j])));
+                    const scalar s2 = static_cast<scalar>(std::sqrt(2.0));
+                    const scalar pi4 = static_cast<scalar>(kPi / 4);
+                    const scalar uCrit = l.uCrit;
+                    const scalar cbrtMax = std::cbrt(l.alphaMax);
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c) {
+                            const scalar uChar = maxS((s2 * std::cbrt(eps[c])) * sq, scalar(0));
+                            const scalar e = cbrtMax / std::cbrt(maxS(al[c], resA)) - scalar(1);
+                            rate[c] = rate[c] + ((pi4 * (dij * dij)) * minS(uChar, uCrit)) * std::exp(-(e * e));
+                        });
+                }
                 const scalar* fi = pb.f[i]->internal().data();
                 const scalar* fj = pb.f[j]->internal().data();
                 // birthByCoalescence(i, j)
@@ -368,6 +434,71 @@ void TwoPhaseEulerSolver::popBal13Sources() {
             scalar* sp = pb.Sp[k].data();
             parallel_for(nc, VELA_LAMBDA(label c) { sp[c] = sp[c] - rate[c] * al[c]; });
         }
+    if (pb.lehrBinary > 0) {
+        // LehrMilliesMewes binary breakup of parent p into daughter d:
+        // L = (sigma/rho_c)^0.6/eps^0.4, T = (sigma/rho_c)^0.4/eps^0.6.
+        scalar sigma = sigma_;
+        if (multiphaseSystem_) {
+            bool found = false;
+            for (const MPair& pr : mpairs_)
+                if ((pr.a == pb.phase && pr.b == pb.cont) || (pr.b == pb.phase && pr.a == pb.cont)) {
+                    sigma = pr.sigma;
+                    found = true;
+                }
+            if (!found)
+                io::refuse("binaryBreakupModel", "LehrMilliesMewes binary breakup: no surface tension of " + ph.name +
+                                                     " and " + pc.name);
+        }
+        const scalar* rc = pc.thermo->rhoField()->internal().data();
+        for (const auto& pr : pb.binaryPairs) {
+            const std::size_t p = pr.first, d = pr.second;
+            const scalar dp = pb.dSph[p], dd = pb.dSph[d];
+            const scalar s2 = static_cast<scalar>(std::sqrt(2.0));
+            const scalar pi15 = static_cast<scalar>(std::pow(kPi, 1.5));
+            const scalar p04 = static_cast<scalar>(std::pow(2.0, 0.4));
+            const scalar p115 = static_cast<scalar>(std::pow(2.0, 1.0 / 15.0));
+            const scalar small = std::numeric_limits<scalar>::epsilon();
+            const int nm = pb.lehrBinary;
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar sr = sigma / rc[c];
+                    const scalar L = std::pow(sr, scalar(3.0 / 5.0)) / std::pow(eps[c], scalar(2.0 / 5.0));
+                    const scalar T = std::pow(sr, scalar(2.0 / 5.0)) / std::pow(eps[c], scalar(3.0 / 5.0));
+                    const scalar a = dp / L, b = dd / L;
+                    const scalar lb = std::log(p04 * dd / L);
+                    const scalar r = (((((scalar(0.5) * std::pow(a, scalar(5.0 / 3.0))) * std::exp(-s2 / (a * (a * a)))) *
+                                        scalar(6)) /
+                                       pi15) /
+                                      (b * (b * b))) *
+                                     std::exp(scalar(-9.0 / 4.0) * (lb * lb)) /
+                                     maxS(scalar(1) + std::erf(scalar(1.5) * std::log(p115 * dp / L)), small) /
+                                     (T * (L * (L * L)));
+                    rate[c] = scalar(0);
+                    for (int m = 0; m < nm; ++m) rate[c] = rate[c] + r;
+                });
+            const scalar* fp = pb.f[p]->internal().data();
+            // birthByBinaryBreakup(d, p): Su = rate f_p alpha; the daughter
+            // gets x_d delta[d][p]/x_p Su, and the rest v = x_p - x_d goes
+            // to groups k <= p by eta(k, v).
+            const scalar del = static_cast<scalar>(pb.delta[d][p]);
+            {
+                const scalar s = static_cast<scalar>((static_cast<double>(pb.x[d]) * pb.delta[d][p]) / pb.x[p]);
+                scalar* su = pb.Su[d].data();
+                parallel_for(nc, VELA_LAMBDA(label c) { su[c] = su[c] + s * ((rate[c] * fp[c]) * al[c]); });
+            }
+            const double v = static_cast<double>(pb.x[p]) - pb.x[d];
+            for (std::size_t k = 0; k <= p; ++k) {
+                const double eta = popBalEta(pb.x, k, v);
+                if (eta == 0) continue;
+                const scalar s = static_cast<scalar>(((static_cast<double>(pb.x[k]) * pb.delta[d][p]) * eta) / pb.x[p]);
+                scalar* su = pb.Su[k].data();
+                parallel_for(nc, VELA_LAMBDA(label c) { su[c] = su[c] + s * ((rate[c] * fp[c]) * al[c]); });
+            }
+            // deathByBinaryBreakup(d, p): Sp_p -= alpha rate delta[d][p].
+            scalar* sp = pb.Sp[p].data();
+            parallel_for(nc, VELA_LAMBDA(label c) { sp[c] = sp[c] - (al[c] * rate[c]) * del; });
+        }
+    }
 }
 
 void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
