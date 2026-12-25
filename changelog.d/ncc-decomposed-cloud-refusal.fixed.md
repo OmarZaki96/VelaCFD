@@ -1,0 +1,1 @@
+- Decomposed runs of the OpenFOAM 13 cloud solvers on meshes with moving non-conformal couples now stop with a named refusal instead of a confusing error about the undecomposed mesh.

@@ -515,6 +515,14 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             ~DecomposedStitchScope() { allowDecomposedNonConformalStitch(false); }
         } decomposedStitchScope(parallel::nRanks() > 1);
         polyMesh_ = &case_.readMesh();
+        // Solvers without the moving stitch couple the original patches as
+        // cyclicAMI pairs in serial; split across processors that has no
+        // counterpart yet.
+        if (parallel::nRanks() > 1 && setup_.movingMesh && !setup_.stitchMovingCouples &&
+            parallel::any(parallel::hasNonConformalCouples(*polyMesh_)))
+            io::refuse("dynamicMesh", case_.dir() +
+                                          "/constant/polyMesh/boundary: moving non-conformal couples in a decomposed " +
+                                          "run of this solver are not supported yet (it runs them in serial only)");
         if (parallel::nRanks() > 1 && parallel::any(parallel::hasNonConformalCouples(*polyMesh_))) {
             nccDecomposed_ = parallel::makeDecomposedNcc(*polyMesh_, case_.dir() + "/constant/polyMesh",
                                                          case_.dataDir() + "/constant/polyMesh");
