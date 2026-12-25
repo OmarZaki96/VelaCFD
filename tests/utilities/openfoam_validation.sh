@@ -10244,6 +10244,12 @@ coeffs { n (2 1 1); }
 DD
     (cd "$Z/parallel" && mkdir -p 0 && PWD=$Z/parallel decomposePar -force >/dev/null 2>&1 && rm -rf 0)
     cz_pair createZeroDirectory_parallel "$Z/parallel" -parallel
+    # The same in binary format (processor patches' matchTolerance).
+    cp -r "$Z/cavity" "$Z/parallelBinary"
+    cp "$Z/parallel/system/decomposeParDict" "$Z/parallelBinary/system/"
+    sed -i 's/^writeFormat .*/writeFormat     binary;/' "$Z/parallelBinary/system/controlDict"
+    (cd "$Z/parallelBinary" && mkdir -p 0 && PWD=$Z/parallelBinary decomposePar -force >/dev/null 2>&1 && rm -rf 0)
+    cz_pair createZeroDirectory_parallelBinary "$Z/parallelBinary" -parallel
     # Must-fail control: another case's field.
     if ! diff <(sed -n '/^FoamFile/,$p' "$Z/cavity.of/0/U") <(sed -n '/^FoamFile/,$p' "$Z/motorBike.vela/0/U") >/dev/null; then
         echo "ok   createZeroDirectory_control (must-fail control failed as it should)"

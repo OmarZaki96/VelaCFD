@@ -608,11 +608,9 @@ int runCreateZeroDirectory(const std::vector<std::string>& argv) {
                         for (const io::Entry* e : p.dict.entries())
                             if (!e->isDict())
                                 for (const io::Token& t : e->stream())
-                                    if (t.isScalar() || t.type == io::Token::Type::Compound)
-                                        io::refuse(kTool,
-                                                   "a binary-format boundary file with numbers other than "
-                                                   "labels (" +
-                                                       p.name + "/" + e->keyword() + ")");
+                                    if (t.type == io::Token::Type::Compound)
+                                        io::refuse(kTool, "a binary-format boundary file with a list entry (" + p.name +
+                                                              "/" + e->keyword() + ")");
                 io::writeFileContents(c.boundaryFile.string(), boundaryText(c.patches, location + "polyMesh", binary),
                                       false);
             }
