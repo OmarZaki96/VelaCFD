@@ -113,7 +113,7 @@ SurfactantSolver::SurfactantSolver(const std::string& caseDir, std::ostream& log
     } else {
         log_ << "Reading transportProperties\n\n";
         const std::string tpPath = case_.constantDir() + "/transportProperties";
-        static io::Dictionary tp;
+        static thread_local io::Dictionary tp;
         tp = io::readDictionary(tpPath, case_.parseOptions());
         io::notices().watch(tp, tpPath);
         log_ << "Reading diffusivity D\n\n";
@@ -286,7 +286,7 @@ LiquidFilmSolver::LiquidFilmSolver(const std::string& caseDir, std::ostream& log
     log_ << "\nReading g\n";
     {
         const std::string gFile = case_.constantDir() + "/g";
-        static io::Dictionary gd;
+        static thread_local io::Dictionary gd;
         gd = io::readDictionary(gFile, case_.parseOptions());
         io::notices().watch(gd, gFile, {{"dimensions", io::UnreadLevel::silent}});
         g_ = gd.get<fa::P3>("value");
@@ -294,7 +294,7 @@ LiquidFilmSolver::LiquidFilmSolver(const std::string& caseDir, std::ostream& log
     // readTransportProperties.H (mug, mul, rhog are read but unused).
     {
         const std::string tpPath = case_.constantDir() + "/transportProperties";
-        static io::Dictionary tp;
+        static thread_local io::Dictionary tp;
         tp = io::readDictionary(tpPath, case_.parseOptions());
         io::notices().watch(tp, tpPath);
         for (const char* k : {"mug", "mul", "rhog"}) (void)fa::readDimensionedDouble(tp, k);

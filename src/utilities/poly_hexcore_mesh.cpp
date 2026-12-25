@@ -40,6 +40,7 @@
 #include <vector>
 
 #include "mesh_cleanup.hpp"
+#include "meshed_surface_io.hpp"
 #include "poly_hexcore_core.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
@@ -4592,7 +4593,26 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 std::string ext = file.extension().string();
                 if (ext == ".gz") ext = fs::path(file.stem()).extension().string();
                 for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                s = ext == ".obj" ? readObjSurface(raw, e->keyword(), kTool) : readStlSurface(raw, e->keyword(), kTool);
+                if (ext == ".vtk") {
+                    // Legacy VTK polydata (as snappyHexMesh reads it):
+                    // polygons fanned into triangles.
+                    const msurf::MeshedSurface m = msurf::readMeshedVtk(raw, e->keyword(), kTool, true);
+                    s = TriSurfaceData{};
+                    s.points = m.points;
+                    for (std::size_t f = 0; f < m.faces.size(); ++f)
+                        for (std::size_t k = 1; k + 1 < m.faces[f].size(); ++k) {
+                            s.faces.push_back({m.faces[f][0], m.faces[f][k], m.faces[f][k + 1]});
+                            s.region.push_back(f < m.zone.size() ? m.zone[f] : 0);
+                        }
+                    s.regionNames = m.zoneNames;
+                    int nr = 0;
+                    for (int r : s.region) nr = std::max(nr, r + 1);
+                    if (static_cast<int>(s.regionNames.size()) < nr) s.regionNames.resize(static_cast<std::size_t>(nr));
+                    if (s.faces.empty())
+                        io::refuse(kTool, "surface " + e->keyword() + ": no polygons (lines only?) in the VTK file");
+                } else
+                    s = ext == ".obj" ? readObjSurface(raw, e->keyword(), kTool)
+                                      : readStlSurface(raw, e->keyword(), kTool);
                 const auto fixed = repairSurface(s);
                 if (fixed[0] + fixed[1] + fixed[2])
                     std::cout << "Surface " << e->keyword() << " repaired: " << fixed[0]

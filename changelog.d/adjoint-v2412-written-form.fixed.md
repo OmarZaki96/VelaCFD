@@ -1,0 +1,1 @@
+- v2412 adjoint runs write their files as v2412 does: zeroGradient topology design fields (`beta`, `aTilda`, `signedDistances`) without values, `omegaWallFunction` with its `blending binomial; n 2;`, `uniform/volumetricBSplinesDesignVariables` in sensitivity runs, and the zero `pointMotionU`/`cellMotionU` of a Bezier `laplacianMotionSolver`.
