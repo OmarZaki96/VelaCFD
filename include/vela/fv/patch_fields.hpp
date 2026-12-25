@@ -239,6 +239,10 @@ public:
     // is not known until the first update.
     bool initialValueFromFile() const override { return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet; }
     void valueLoadedFromFile() const override { fromFile_ = initialValueFromFile(); }
+    // v2412 inletOutlet and outletInlet without a "value" entry start from
+    // the cell values (extrapolateInternal), v1912's from inletValue
+    // (outletValue): the value fraction is 0 until the first update.
+    void startFromCells();
     // OpenFOAM keeps mapped face values until the next evaluation, but the
     // snGrad of a gradient or mixed condition still comes from its
     // coefficients: a merged face's mapped zeroGradient value (mean of its
