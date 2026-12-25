@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -166,11 +167,19 @@ public:
     // Changes whenever the geometry is computed again (a build or a move).
     std::uint64_t geometryVersion() const { return geometryVersion_; }
     const MeshGeometry& hostGeometry() const {
-        if (geometryStale_) refreshHostGeometry();
+        if (geometryStale_.load(std::memory_order_acquire)) refreshHostGeometry();
         return geometry_;
     }
     // Whether hostGeometry() is current without a copy from the device.
-    bool hostGeometryCurrent() const { return !geometryStale_; }
+    bool hostGeometryCurrent() const { return !geometryStale_.load(std::memory_order_acquire); }
+    // Frees the host copy of the face and cell geometry (face areas and
+    // centres, cell centres and volumes), which the device arrays also
+    // hold; hostGeometry() copies it back from the device, unchanged, when
+    // asked for again. Solvers call it once the case is set up, so that
+    // the time loop does not keep the geometry twice (on CPU builds the
+    // device arrays are host memory too). The stitch of non-conformal
+    // couples is kept.
+    void releaseHostGeometry() const;
     // The centres of the given cells, gathered on the device and copied to
     // the host (when only a few are needed while hostGeometry() is stale).
     std::vector<Vec3> cellCentresAt(const Array<label>& cells) const;
@@ -252,7 +261,9 @@ private:
     std::vector<Patch> patches_;
     Couplings couplings_;
     mutable MeshGeometry geometry_;
-    mutable bool geometryStale_ = false;
+    // Atomic: hostGeometry() may be first asked for again from host threads
+    // after releaseHostGeometry().
+    mutable std::atomic<bool> geometryStale_{false};
     std::uint64_t topologyVersion_ = 0;               // geometry_ behind the device arrays
     std::uint64_t geometryVersion_ = 0;
     std::unique_ptr<DeviceGeometry> deviceGeometry_;  // moving meshes: geometry on the backend

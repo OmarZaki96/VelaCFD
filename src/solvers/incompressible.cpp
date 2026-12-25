@@ -798,6 +798,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 
 IncompressibleSolver::~IncompressibleSolver() = default;
 
+void IncompressibleSolver::releaseSetupMemory() {
+    if (ctx_) ctx_->mesh().releaseHostGeometry();
+}
+
 void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb, bool validate) {
     const io::TurbulenceProperties& turb = *turbulenceProps_;
     log_ << "Selecting momentum transport model type "
