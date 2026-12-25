@@ -424,6 +424,52 @@ void ParcelArrays::appendKept(const ParcelArrays& o, const std::vector<label>& k
     parallel_for(total, VELA_LAMBDA(label i) { pk[i] = 1; });
 }
 
+void ParcelArrays::keepOnly(const std::vector<label>& keepHost) {
+    // The records with keepHost[k] != 0, in order, gathered on the device
+    // (the same arrays and values as download, drop, upload).
+    std::vector<label> sel;
+    for (std::size_t k = 0; k < keepHost.size(); ++k)
+        if (keepHost[k]) sel.push_back(static_cast<label>(k));
+    const label m = static_cast<label>(sel.size());
+    const Array<label> idx(sel);
+    const auto gather = [&](auto& a, label stride) {
+        std::remove_reference_t<decltype(a)> out;
+        appendRecords(out, a, idx, m, stride);
+        a = std::move(out);
+    };
+    gather(state, 1);
+    gather(U, 1);
+    gather(f, 1);
+    gather(angularMomentum, 1);
+    gather(torque, 1);
+    gather(UCorrect, 1);
+    gather(d, 1);
+    gather(rho, 1);
+    gather(nParticle, 1);
+    gather(age, 1);
+    gather(UTurb, 1);
+    gather(tTurb, 1);
+    gather(T, 1);
+    gather(Cp, 1);
+    gather(mass0, 1);
+    gather(canCombust, 1);
+    gather(Y, nY);
+    gather(spray, nSpray);
+    gather(origId, 1);
+    gather(origProc, 1);
+    gather(typeId, 1);
+    gather(active, 1);
+    gather(nPair, 1);
+    gather(pairId, kPairRecords);
+    gather(pairData, kPairRecords);
+    gather(nWall, 1);
+    gather(wallPRel, kWallRecords);
+    gather(wallData, kWallRecords);
+    if (keep.size() != m) keep.resize(m);
+    label* pk = keep.data();
+    parallel_for(m, VELA_LAMBDA(label i) { pk[i] = 1; });
+}
+
 // A new parcel's host data (no collision state).
 namespace {
 
@@ -9065,6 +9111,10 @@ void KinematicCloud::linearTrack(scalar dt, bool correct) {
     if (parcels_.size() == 0) return;
     if (!parallel::active() && !lastMoveRemoved_) return;
     const auto keep = parcels_.keep.toHost();
+    if (recycle_.empty()) {
+        parcels_.keepOnly(keep);
+        return;
+    }
     const HostParcels h = parcels_.download();
     HostParcels kept;
     kept.nY = h.nY;
