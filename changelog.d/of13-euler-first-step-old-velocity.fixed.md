@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 multiphaseEuler: the first step's old-time velocity boundary values are now the evaluated condition, not a `value` entry in the case file that differs from it (pressureInletOutletVelocity outlets). This removed a 2% outlet-flux gap in a near-empty phase.

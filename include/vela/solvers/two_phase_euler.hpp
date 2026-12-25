@@ -1138,7 +1138,10 @@ private:
         // (dmdtf) and of the expansion across the groups' boundary.
         struct Iface {
             int a = -1, b = -1;
-            Array<scalar> dmdtf, expansion;
+            // modelSource: the growth across a velocity group's end
+            // (populationBalanceModel::modelSourceDmdtfs).
+            Array<scalar> dmdtf, expansion, modelSource;
+            bool hasModelSource = false;
         };
         std::vector<Iface> ifaces;
         // populationBalanceSystem::dmdts() per phase (empty: none), as of
@@ -1187,8 +1190,9 @@ private:
             bool nucleation = false;
             // growth: the weight normalisation W (OpenFOAM 13's stored
             // <phase>:<model>:w, computed at its first use in a time step).
-            mutable Array<scalar> W;
-            mutable long long wTimeIndex = -1;
+            // W per velocity group (OpenFOAM's <phase>:<model>:w).
+            mutable std::vector<Array<scalar>> W;
+            mutable std::vector<long long> wTimeIndex;
             std::vector<scalar> eta;
             std::vector<std::shared_ptr<fv::Function1<scalar>>> kappaValue;
         };
@@ -1232,6 +1236,19 @@ private:
     // diameter where no wall boils into the cell, else the rate-weighted
     // departure diameters of its boiling wall faces) as the cells' eta_i.
     void popBal13NucleationEta(const PopBal13::PcSource& q, std::size_t i, Array<scalar>& eta) const;
+    // The velocity group of size group i, and the growth weight
+    // normalisation W of phase change source q over velocity group g.
+    std::size_t popBal13Vg(std::size_t i) const;
+    const scalar* popBal13GrowthW(const PopBal13::PcSource& q, std::size_t g) const;
+    // populationBalanceModel::modelSourceRhoSus(i): the growth into size
+    // group i across its velocity group's first (first) or last (second)
+    // end, from the last phase change that adds to the other group's phase
+    // and whose source on f_i is a growth source. False: neither.
+    bool popBal13ModelSourceRhoSus(std::size_t i, Array<scalar>& first, bool& hasFirst, Array<scalar>& second,
+                                   bool& hasSecond) const;
+    // populationBalanceSystem::heatTransfer() of phase i (addDmdtHefs of the
+    // interfacial, expansion and model-source rates), into heEqn.
+    void addPopBal13Energy(int i, fv::fvScalarMatrix& M) const;
     PopBal13 pb13_;
     // populationBalanceTwoPhaseSystem: one population balance with one
     // velocity group (the phase whose diameterModel is velocityGroup).
@@ -1531,6 +1548,8 @@ private:
     std::vector<Array<scalar>> of14ZeroFluxB_;
     Array<scalar> of13AllFixedB_;
     bool of13MulesCorr_ = false, of13Clip_ = true, of13DragCorrection_ = false, of13VmDdtCorrection_ = false;
+    // OpenFOAM 13: the first step's old U boundary values are the evaluated ones.
+    bool of13U0BEvaluated_ = false;
     // OpenFOAM 13 pressureReference: when every phase is incompressible and
     // p_rgh has no fixed level (-1 otherwise).
     label of13PRefCell_ = -1;

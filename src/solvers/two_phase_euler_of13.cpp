@@ -1845,11 +1845,17 @@ void TwoPhaseEulerSolver::of13Momentum(bool finalIter) {
     for (Phase& ph : phases_)
         if (!ph.stationary) ph.U->updateCoeffs();
     for (int i = 0; i < nPhases(); ++i) {
-        if (phases_[static_cast<std::size_t>(i)].stationary) continue;
+        Phase& ph = phases_[static_cast<std::size_t>(i)];
+        if (ph.stationary) continue;
         assembleMomentum(i, zero, zero, finalIter);
         // (assembleMomentum adds MRF.DDt(alpha rho, U) with the zero Vm.)
-        phases_[static_cast<std::size_t>(i)].U->correctBoundaryConditions();
+        ph.U->correctBoundaryConditions();
+        // OpenFOAM's first step uses the evaluated U boundary values as the
+        // old ones, not a case file's value entry that differs from the
+        // evaluated condition (pressureInletOutletVelocity).
+        if (!of13U0BEvaluated_) ph.U0B = ph.U->boundary().clone();
     }
+    of13U0BEvaluated_ = true;
     profileMark("momentum");
 }
 
@@ -2167,6 +2173,8 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
                     S[c] += s[c];
                 });
         }
+        // + populationBalanceSystem::heatTransfer() (several velocity groups)
+        if (pb13_.on) addPopBal13Energy(i, M);
         // + fvModels.source(alpha, rho, he)
         if (!fvOptions_->empty()) addPhaseSources(*fvOptions_, M, hn);
         if (!of13Pc_.empty()) of13PhaseChangeEnergy(i, M);
