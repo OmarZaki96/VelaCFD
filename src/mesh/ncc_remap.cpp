@@ -320,7 +320,7 @@ template void remapNonConformalValues<Vec3>(const NonConformalStitchLayout&, con
                                             Array<Vec3>&);
 
 void remapNonConformalFlux(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
-                           Array<scalar>& flux) {
+                           Array<scalar>& flux, const std::vector<char>* fixedOrigs) {
     if (after.empty()) return;
     checkSameOrigs(before, after);
     Faces<scalar> old = fetchFaces(before, flux);
@@ -329,6 +329,10 @@ void remapNonConformalFlux(const NonConformalStitchLayout& before, const NonConf
     Lists nc = sumIntoOrig(before, old.side, old.error, false);
     for (std::size_t j = 0; j < before.origs.size(); ++j) {
         const auto& o = before.origs[j];
+        if (fixedOrigs && j < fixedOrigs->size() && (*fixedOrigs)[j]) {
+            std::fill(nc[j].begin(), nc[j].end(), scalar(0));
+            continue;
+        }
         for (std::size_t k = 0; k < nc[j].size(); ++k) {
             const scalar total = o.magSf[k] + o.ncMagSf[k];
             old.orig[j][k] *= total / std::max(o.magSf[k], kSmall * total);

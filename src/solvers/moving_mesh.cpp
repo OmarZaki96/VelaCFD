@@ -389,9 +389,9 @@ void IncompressibleSolver::restartMovingWalls() {
 // movingWallVelocity: Up = (Cf - Cf0)/deltaT with its normal component
 // replaced by the mesh flux's, Un = meshPhi/|Sf| (fvc::meshPhi(U), one call
 // per patch). atRest: the old face centres are the current ones (Up = Un n).
-bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
+bool IncompressibleSolver::updateMovingWallVelocity(bool atRest, fv::volVectorField* field) {
     const double dt = time_->deltaT();
-    fv::volVectorField& U = *U_;
+    fv::volVectorField& U = field ? *field : *U_;
     bool any = false;
     for (label i = 0; i < U.nPatches(); ++i) {
         // movingWallSlipVelocity (OpenFOAM Foundation): refValue = n Un.
@@ -1044,6 +1044,7 @@ void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayou
         if (a->size() == nf) remapNonConformalValues(before, final, *a);
     for (Array<scalar>* a : {&phi_->values(), &phiOld_, &phiOldOld_})
         if (a->size() == nf) remapNonConformalFlux(before, final, *a);
+    remapSolverStitchedFaceFields(before, final);
 }
 
 // What the moving non-conformal couples have been validated with
