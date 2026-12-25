@@ -1356,6 +1356,7 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
             scalar* dst = tb.data();
             parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { dst[b] = src[b]; });
         }
+        of13StoreBoundaryCpKappa(i);
         const scalar* T = th.T().internal().data();
         const scalar mn = -parallel_max<scalar>(
             nc, VELA_LAMBDA(label c) { return -T[c]; }, std::numeric_limits<scalar>::lowest());
@@ -1954,6 +1955,7 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             phaseCompressibility(i, dc[I(i)], sc[I(i)], finalIter);
             // pEqnComp_i -= fvModels.sourceProxy(alpha, rho, p_rgh)/rho
             addOptionMassToPressure(i, sc[I(i)]);
+            of13PressureImplicitPhaseChange(i, dc[I(i)], sc[I(i)]);
             ph.contErr = keep.clone();
         }
         const Array<scalar> pRgh0 = p.internal().clone();
@@ -2765,10 +2767,11 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
         const io::Dictionary& d = o->optionDict();
         const std::string src = "fvModels/" + o->name();
         const std::string model = d.get<std::string>("model");
-        if (model != "heatTransferLimitedPhaseChange" && model != "massDiffusionLimitedPhaseChange")
+        if (model != "heatTransferLimitedPhaseChange" && model != "massDiffusionLimitedPhaseChange" &&
+            model != "wallBoiling")
             io::refuse("fvModel", src + ": phase change model " + model +
                                       " is not implemented (heatTransferLimitedPhaseChange, "
-                                      "massDiffusionLimitedPhaseChange)");
+                                      "massDiffusionLimitedPhaseChange, wallBoiling)");
         Of13PhaseChange pc;
         pc.name = o->name();
         const auto names = d.get<std::vector<std::string>>("phases");
@@ -2783,6 +2786,18 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
             const MPair& pr = mpairs_[q];
             if ((pr.a == pc.p1 && pr.b == pc.p2) || (pr.a == pc.p2 && pr.b == pc.p1)) pc.mpair = static_cast<int>(q);
         }
+        if (model == "wallBoiling") {
+            // No interfacial heat transfer is needed; the wall functions
+            // give the rate.
+            pc.kind = 2;
+            pc.semiImplicit = d.get<bool>("energySemiImplicit");
+            zeroedArrayS(pc.mDot, nc);
+            of13ReadPhaseChangeField(pc.name + ":mDot", pc.mDot);
+            of13ReadSaturation(pc, d, src);
+            of13ReadWallBoiling(pc, d, src);
+            of13Pc_.push_back(std::move(pc));
+            continue;
+        }
         if (pc.mpair < 0 || !mpairs_[static_cast<std::size_t>(pc.mpair)].htSided)
             throw std::runtime_error(src +
                                      ": no two-resistance heat transfer models found that provide a heat "
@@ -2796,14 +2811,9 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
             of13Pc_.push_back(std::move(pc));
             continue;
         }
-        if (d.get<bool>("pressureImplicit")) io::refuse("fvModel", src + ": pressureImplicit yes is not implemented");
-        const io::Dictionary& sd = d.subDict("saturationTemperature");
-        const std::string st = sd.get<std::string>("type");
-        if (st != "constant")
-            io::refuse("saturationTemperatureModel",
-                       src + ": saturation temperature model " + st + " is not implemented (constant)");
-        pc.satType = 0;
-        pc.Tsat = static_cast<scalar>(sd.get<double>("value"));
+        pc.pressureImplicit = d.get<bool>("pressureImplicit");
+        if (pc.pressureImplicit) zeroedArrayS(pc.dmDotdp, nc);
+        of13ReadSaturation(pc, d, src);
         const double r = fv::relaxFactor(case_.fvSolution(), "fields", pc.name + ":mDot", false);
         if (r <= 0)
             throw std::runtime_error(case_.fvSolution().sourceName() +
@@ -2839,14 +2849,33 @@ void TwoPhaseEulerSolver::of13CorrectMDot(Of13PhaseChange& pc) {
     log_ << "heatTransferLimitedPhaseChange: " << pc.name << "\n";
     const Phase& p1 = phases_[static_cast<std::size_t>(pc.p1)];
     const Phase& p2 = phases_[static_cast<std::size_t>(pc.p2)];
-    const scalar Ts = pc.Tsat;
+    Array<scalar> TsA(nc);
+    of13Tsat(pc, pStatic_->internal().data(), nc, TsA.data());
+    const scalar* TsC = TsA.data();
     {
-        // gAverage: the sum over the cells over their number.
-        scalar sT = 0;
-        for (label c = 0; c < nc; ++c) sT += Ts;
-        sT = parallel::sum(sT);
+        // gMin/gAverage/gMax: the average is the sum over the cells over
+        // their number.
         const scalar n = static_cast<scalar>(parallel::sum(static_cast<long long>(nc)));
-        log_ << "    min/mean/max Tsat = " << num(Ts) << '/' << num(sT / n) << '/' << num(Ts) << "\n";
+        scalar mn, mx, sT;
+        if (pc.satType == 0) {
+            mn = mx = pc.Tsat;
+            sT = 0;
+            for (label c = 0; c < nc; ++c) sT += pc.Tsat;
+        } else {
+            const std::vector<scalar> h = TsA.toHost();
+            mn = std::numeric_limits<scalar>::max();
+            mx = std::numeric_limits<scalar>::lowest();
+            sT = 0;
+            for (const scalar x : h) {
+                mn = std::min(mn, x);
+                mx = std::max(mx, x);
+                sT += x;
+            }
+            mn = -parallel::max(-mn);
+            mx = parallel::max(mx);
+        }
+        sT = parallel::sum(sT);
+        log_ << "    min/mean/max Tsat = " << num(mn) << '/' << num(sT / n) << '/' << num(mx) << "\n";
     }
     Array<scalar> H1, H2;
     of13PhaseChangeH(pc, scalar(0), H1, H2);
@@ -2861,6 +2890,7 @@ void TwoPhaseEulerSolver::of13CorrectMDot(Of13PhaseChange& pc) {
     scalar* m = pc.mDot.data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
+            const scalar Ts = TsC[c];
             const scalar L = m2.cell(c).Ha(p[c], Ts) - m1.cell(c).Ha(p[c], Ts);
             m[c] = (scalar(1) - f) * m[c] + f * (h1[c] * (T1[c] - Ts) + h2[c] * (T2[c] - Ts)) / L;
         });
@@ -2871,12 +2901,47 @@ void TwoPhaseEulerSolver::of13CorrectMDot(Of13PhaseChange& pc) {
     const scalar sm = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m[c]; }));
     const scalar n = static_cast<scalar>(parallel::sum(static_cast<long long>(nc)));
     log_ << "    min/mean/max mDot = " << num(mn) << '/' << num(sm / n) << '/' << num(mx) << "\n";
+    if (pc.pressureImplicit) {
+        // TsatPrime = (Tsat(p + dp/2) - Tsat(p - dp/2))/dp, dp = rootSmall
+        // gAverage(p) (zero for a constant Tsat); dmDotdp = (1 - f) dmDotdp
+        // - f (H1 + H2) TsatPrime/L.
+        Array<scalar> Tp(nc);
+        scalar* tp = Tp.data();
+        if (pc.satType == 0) {
+            parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = 0; });
+        } else {
+            const scalar sp = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return p[c]; }));
+            const scalar dp = std::sqrt(std::numeric_limits<scalar>::epsilon()) * (sp / n);
+            Array<scalar> pa(nc), pb(nc), Ta(nc), Tb(nc);
+            scalar* xa = pa.data();
+            scalar* xb = pb.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    xa[c] = p[c] + dp / 2;
+                    xb[c] = p[c] - dp / 2;
+                });
+            of13Tsat(pc, pa.data(), nc, Ta.data());
+            of13Tsat(pc, pb.data(), nc, Tb.data());
+            const scalar* ta = Ta.data();
+            const scalar* tb = Tb.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = (ta[c] - tb[c]) / dp; });
+        }
+        scalar* dd = pc.dmDotdp.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar Ts = TsC[c];
+                const scalar L = m2.cell(c).Ha(p[c], Ts) - m1.cell(c).Ha(p[c], Ts);
+                dd[c] = (scalar(1) - f) * dd[c] - f * (h1[c] + h2[c]) * tp[c] / L;
+            });
+    }
 }
 
 void TwoPhaseEulerSolver::of13CorrectPhaseChange() {
     for (Of13PhaseChange& pc : of13Pc_) {
         if (pc.kind == 1)
             of13CorrectMassDiffusion(pc);
+        else if (pc.kind == 2)
+            of13CorrectWallBoiling(pc);
         else
             of13CorrectMDot(pc);
     }
@@ -2891,6 +2956,8 @@ void TwoPhaseEulerSolver::of13PressurePhaseChange() {
         if (pc.kind == 1) {
             if (pc.pressureIndex == 0) of13MassDiffusionMDot(pc);
             ++pc.pressureIndex;
+        } else if (pc.kind == 2) {
+            of13CorrectWallBoiling(pc);
         } else {
             of13CorrectMDot(pc);
         }
@@ -2945,7 +3012,8 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
         const bool first = pc.p1 == i;
         const scalar s = first ? scalar(-1) : scalar(1);
         Array<scalar> H1, H2;
-        of13PhaseChangeH(pc, scalar(-1), H1, H2);
+        if (pc.kind != 2) of13PhaseChangeH(pc, scalar(-1), H1, H2);
+        const bool wallLf = pc.kind == 2;
         const Phase& p1 = phases_[static_cast<std::size_t>(pc.p1)];
         const Phase& p2 = phases_[static_cast<std::size_t>(pc.p2)];
         const thermo::FluidThermo::MixtureView m1 = p1.thermo->mixtureView();
@@ -2990,7 +3058,7 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
                         S[c] -= V * (minS(x, scalar(0)) * he[c]);
                         S[c] -= V * ((s * md) * he[c]);
                     }
-                    const scalar Lf = h2[c] / (h1[c] + h2[c]);
+                    const scalar Lf = wallLf ? scalar(0) : h2[c] / (h1[c] + h2[c]);
                     const scalar w = first ? scalar(1) - Lf : Lf;
                     const scalar ha2 = s2 ? sp2.Ha(p[c], Tc) : m2.cell(c).Ha(p[c], Tc);
                     const scalar ha1 = s1 ? sp1.Ha(p[c], Tc) : m1.cell(c).Ha(p[c], Tc);

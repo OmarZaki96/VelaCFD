@@ -636,7 +636,9 @@ namespace {
 thread_local bool regionCoupling = false;
 thread_local bool filmPyrolysisCoupling = false;
 thread_local bool singleRegionExternalTemperature = false;
+thread_local bool multiphaseExternalTemperature = false;
 }  // namespace
+void setMultiphaseExternalTemperatureActive(bool active) { multiphaseExternalTemperature = active; }
 void setRegionCouplingActive(bool active) { regionCoupling = active; }
 void setSingleRegionExternalTemperatureActive(bool active) { singleRegionExternalTemperature = active; }
 void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = active; }
@@ -1206,7 +1208,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t == "compressible::alphatWallFunction" || t == "compressible::alphatJayatillekeWallFunction" ||
         t == "alphatJayatillekeWallFunction" || t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
         t == "compressible::alphatWallBoilingWallFunction" || t == "nutkFilmWallFunction" ||
-        t == "alphatFilmWallFunction") {
+        t == "alphatFilmWallFunction" || (multiphaseExternalTemperature && t == "alphatBoilingWallFunction")) {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
@@ -1304,6 +1306,24 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         } else {
             return std::make_unique<AdvectivePatchField<T>>(ctx, patchi, spec, t == "waveTransmissive",
                                                             t == "acousticWaveTransmissive");
+        }
+    }
+    if (t == "multiphaseExternalTemperature" && multiphaseExternalTemperature) {
+        // OpenFOAM 13 multiphaseEuler: the solver sets the coefficients
+        // (TwoPhaseEulerSolver::of13ExternalWallCoeffs).
+        if constexpr (std::is_same_v<T, scalar>) {
+            if (spec.refValue.empty()) {
+                spec.refValue = spec.value.empty() ? std::vector<T>(1, T(0)) : spec.value;
+                spec.refGradient = {T(0)};
+                spec.valueFraction = {scalar(1)};
+            }
+            if (spec.dict)
+                for (const char* k : {"Q", "q", "h", "Ta", "thicknessLayers", "kappaLayers", "relaxation",
+                                      "emissivity"})
+                    if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
+            return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+        } else {
+            wrongRank<T>(t, p, "scalar");
         }
     }
     if (t == externalWallTemperatureType() || t == foundationExternalTemperatureType()) {

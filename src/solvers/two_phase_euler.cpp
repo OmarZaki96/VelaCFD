@@ -128,6 +128,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     readGravity();
     makeGh();
     log_ << "Creating twoPhaseSystem\n\n";
+    // OpenFOAM 13's multiphaseExternalTemperature and
+    // alphatBoilingWallFunction (refused below unless the OF13 forms run).
+    fv::setMultiphaseExternalTemperatureActive(io::foundationDialect());
     readPhaseProperties();
     // limitTemperature's phase: that phase's thermophysical model.
     fvOptions_->setPhaseThermo([this](const std::string& n) -> const thermo::FluidThermo* {
@@ -152,6 +155,7 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     // phases' own models.
     createTurbulence();
     createPhaseTurbulence();
+    fv::setMultiphaseExternalTemperatureActive(false);
     // OpenFOAM 13 multiphaseEuler: its own algorithm where the models are
     // covered, else v1912 reactingMultiphaseEulerFoam's (approximated).
     if (io::foundationDialect() && reacting_) {
@@ -160,10 +164,25 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
         if (of13Supported(why)) {
             of13_ = true;
             of13ReadControls();
+            of13ReadExternalWalls();
         } else {
             foundationMultiphaseEulerNotices(why);
         }
     }
+    if (!of13_)
+        for (const Phase& ph : phases_) {
+            for (label p = 0; p < ph.thermo->T().nPatches(); ++p)
+                if (ph.thermo->T().patchField(p).type() == "multiphaseExternalTemperature")
+                    io::refuse("multiphaseExternalTemperature",
+                               ph.thermo->T().name() + " patch " + ctx_->patches()[static_cast<std::size_t>(p)].name +
+                                   ": runs only in OpenFOAM 13's multiphaseEuler forms");
+            if (ph.alphat)
+                for (const io::PatchFieldData& pd : ph.alphatData.patches)
+                    if (pd.type == "alphatBoilingWallFunction")
+                        io::refuse("alphatBoilingWallFunction",
+                                   ph.alphat->name() + " patch " + pd.name +
+                                       ": runs only in OpenFOAM 13's multiphaseEuler forms");
+        }
     if (!of13_)
         for (const auto& o : fvOptions_->options())
             if (o->type() == "foundationPhaseChange")
@@ -585,11 +604,15 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         ph.noDiameter = true;
         ph.d = 1;
     } else if (dm == "constant") {
+        // OpenFOAM 13 diameterModel: optionalSubDict("constantCoeffs").
         const io::Dictionary* c = d.findDict("constantCoeffs");
+        if (!c && io::foundationDialect()) c = &d;
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": constantCoeffs not found");
         ph.d = entryValue(*c, "d");
     } else if (dm == "isothermal") {
+        // OpenFOAM 13 diameterModel: optionalSubDict("isothermalCoeffs").
         const io::Dictionary* c = d.findDict("isothermalCoeffs");
+        if (!c && io::foundationDialect()) c = &d;
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": isothermalCoeffs not found");
         ph.isothermal = true;
         ph.d0 = entryValue(*c, "d0");
@@ -4518,6 +4541,7 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
 
 void TwoPhaseEulerSolver::updatePhaseEnergyBoundaries(int i) {
     if (beforeEnergyBoundaries_) beforeEnergyBoundaries_(i);
+    if (of13_) of13ExternalWallCoeffs(i);
     phases_[static_cast<std::size_t>(i)].thermo->updateEnergyBoundaries();
 }
 
@@ -4771,6 +4795,10 @@ void TwoPhaseEulerSolver::createPhaseAlphat(int i) {
             readPhaseChangeWall(i, p, pd.dict, pd.type == "compressible::alphatWallBoilingWallFunction");
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
+        } else if (io::foundationDialect() && pd.type == "alphatBoilingWallFunction") {
+            // OpenFOAM 13: the wallBoiling fvModel's alphat of this phase.
+            const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
+            for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
         } else if (pd.type.find("alphat") != std::string::npos) {
             io::refuse("bc", "alphat." + ph.name + " patch " + ctx.patches()[p].name + ": " + pd.type +
                                  " is not implemented in reacting Euler cases "
@@ -4802,6 +4830,7 @@ void TwoPhaseEulerSolver::correctEnergyTransport(int i) {
         parallel_for(
             nb, VELA_LAMBDA(label b) { ab[b] = wp[b] < 0 ? ab[b] : rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
     for (auto& w : ph.pcWalls) phaseChangeWallAlphat(i, *w);
+    if (of13_) of13BoilingAlphat(i);
     for (label p = 0; p < ph.alphat->nPatches(); ++p) models::EddyViscosity::fixPatchValues(*ph.alphat, p);
     ph.alphat->correctBoundaryConditions();
 }
@@ -5295,7 +5324,10 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             K.exponents[3] = 1;
             internalField(pc.Ts, pc.name + ":Ts", K);
         }
-        internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
+        if (pc.kind == 2)
+            of13WallBoilingWrite(pc, data);
+        else
+            internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
     }
     if (thermalPhaseChange_)
         for (const PcPair& pr : pcPairs_) {

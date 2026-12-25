@@ -420,6 +420,9 @@ void setRegionCouplingActive(bool active);
 // buoyant solver turns this on while it reads its fields and then sets the
 // coefficients itself (FoundationExternalTemperatures).
 void setSingleRegionExternalTemperatureActive(bool active);
+// OpenFOAM 13 multiphaseEuler cases: multiphaseExternalTemperature and
+// alphatBoilingWallFunction patches.
+void setMultiphaseExternalTemperatureActive(bool active);
 inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
 // The same with radiative fluxes (qr, qrNbr) in the energy balance.
 inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }

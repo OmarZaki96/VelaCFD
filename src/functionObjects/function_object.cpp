@@ -779,6 +779,7 @@ std::vector<std::string> availableTypes() {
                                   "readFields",
                                   "removeRegisteredObject",
                                   "reference",
+                                  "removeObjects",
                                   "regionSizeDistribution",
                                   "residuals",
                                   "rhoReactionThermoMoleFractions",
@@ -820,6 +821,7 @@ std::vector<std::string> availableTypes() {
                                   "vorticity",
                                   "vtkCloud",
                                   "vtkWrite",
+                                  "wallBoilingProperty",
                                   "wallBoundedStreamLine",
                                   "wallHeatFlux",
                                   "wallShearStress",
@@ -924,6 +926,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "writeFreeSurface") return std::make_unique<WriteFreeSurface>(host, name, dict);
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
+    if (type == "wallBoilingProperty") return std::make_unique<WallBoilingProperty13>(host, name, dict);
+    if (type == "removeObjects") return std::make_unique<RemoveObjects13>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);

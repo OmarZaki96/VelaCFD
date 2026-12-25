@@ -1855,6 +1855,8 @@ std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::str
             value = caseDir() + "/system";
         else if (const char* env = std::getenv(var.c_str()))
             value = env;
+        else if (const char* w = var == "FOAM_TUTORIALS" ? std::getenv("WM_PROJECT_DIR") : nullptr)
+            value = std::string(w) + "/tutorials";  // as OpenFOAM's bashrc sets it
         else
             lx.error("undefined variable $" + var + " in path '" + raw + "'");
         return value + name.substr(e);

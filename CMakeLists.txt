@@ -285,6 +285,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/reacting_face_momentum.cpp
   src/solvers/two_phase_euler_face.cpp
   src/solvers/two_phase_euler_of13.cpp
+  src/solvers/two_phase_euler_of13_boiling.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
