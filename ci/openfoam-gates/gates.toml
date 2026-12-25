@@ -3117,3 +3117,10 @@ title = "OpenFOAM 14 atmospheric boundary layer conditions (atmosphericBoundaryL
 shard = "heat-b"
 script = "tests/io/foundation14_abl_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of14ForcesFiles"
+title = "OpenFOAM 13/14 forces and forceCoeffs files (forces.dat, forces_bins.dat, forceCoeffs.dat with pitchAxis, bins, start-time row) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/functionObjects/of14_forces_files_validation.sh"
+estimate = 1
