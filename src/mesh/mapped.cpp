@@ -50,7 +50,7 @@ bool insideCell(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<l
         const Vec3 n = mesh.owner[f] == c ? g.faceAreas[f] : -g.faceAreas[f];
         const scalar m = mag(n);
         // Signed distance from the face plane, positive outside; a point
-        // on a face counts as inside both cells (the nearer centre wins).
+        // on a face counts as inside both cells (the lower-numbered one wins).
         if (dot(x - g.faceCentres[f], n) / m > 1e-12 * std::sqrt(m)) return false;
     }
     return true;
@@ -95,18 +95,19 @@ scalar faceDistanceSqr(const PolyMesh& mesh, const MeshGeometry& g, label f, con
 }
 
 label findContainingCell(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<std::vector<label>>& cellFaces,
-                         const Vec3& x, bool lowest) {
+                         const Vec3& x, bool /*lowest*/) {
     const label n = mesh.nCells;
     std::vector<std::pair<scalar, label>> d(static_cast<std::size_t>(n));
     for (label c = 0; c < n; ++c) d[static_cast<std::size_t>(c)] = {magSqr(g.cellCentres[c] - x), c};
     const std::size_t k = std::min<std::size_t>(64, d.size());
     std::partial_sort(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(k), d.end());
+    // OpenFOAM's cellTree findInside returns the first containing cell of
+    // the octree leaf, in ascending cell order: a point on a shared face (an
+    // offset of a whole number of cells) goes to the lower-numbered cell.
     label found = -1;
     for (std::size_t i = 0; i < k; ++i) {
         const label c = d[i].second;
-        if (!insideCell(mesh, g, cellFaces[static_cast<std::size_t>(c)], c, x)) continue;
-        if (!lowest) return c;
-        if (found < 0 || c < found) found = c;
+        if ((found < 0 || c < found) && insideCell(mesh, g, cellFaces[static_cast<std::size_t>(c)], c, x)) found = c;
     }
     return found;
 }

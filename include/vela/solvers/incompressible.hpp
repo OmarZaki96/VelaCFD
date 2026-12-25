@@ -802,6 +802,11 @@ protected:
     // The phaseForces function object's fields of one phase (reacting
     // Euler solvers); false if the solver has none.
     virtual bool phaseForceFields(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
+    // The wallBoilingProperty function object's field (OpenFOAM 13
+    // multiphaseEuler); false if the solver has none.
+    virtual bool wallBoilingPropertyField(const std::string& /*property*/, io::FieldData& /*out*/) const {
+        return false;
+    }
     // A population balance for the sizeDistribution function object.
     virtual bool populationBalanceView(const std::string& /*name*/,
                                        functionObjects::PopulationBalanceView& /*out*/) const {

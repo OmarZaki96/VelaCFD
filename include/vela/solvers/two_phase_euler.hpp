@@ -86,8 +86,25 @@ public:
     // Per face of a patch: the phase's fraction, effective conductivity
     // Cp (alpha + alphat) and face-cell temperature (two-phase coupled walls).
     void wallPhaseData(int phase, label patch, Array<scalar>& alpha, Array<scalar>& kappaEff, Array<scalar>& Tc) const;
+    // The same in OpenFOAM 13's forms (multiphaseCoupledTemperature): alpha,
+    // kappaEff = kappa + Cp alphat (the thermo's stored kappa and Cp; a
+    // laminar phase: kappa) and the face-cell T.
+    void wallPhaseData13(int phase, label patch, Array<scalar>& alpha, Array<scalar>& kappaEff,
+                         Array<scalar>& Tc) const;
     int phaseIndex(const std::string& name) const;
     thermo::FluidThermo& phaseThermo(int i) { return *phases_[static_cast<std::size_t>(i)].thermo; }
+    // OpenFOAM 13 multiphaseEuler (of13()): the stages of one outer
+    // corrector, as foamMultiRun calls them across regions: fvModels
+    // correct, prePredictor, momentumPredictor, thermophysicalPredictor
+    // (the region's nEnergyCorrectors), pressureCorrector and the transport
+    // correctors.
+    bool of13() const { return of13_; }
+    void of13StageModels();
+    void of13StagePre(bool finalIter);
+    void of13StageMomentum(bool finalIter);
+    void of13StageEnergy(bool finalIter);
+    void of13StagePressure(bool finalIter);
+    void of13StageTransport(bool finalIter);
     // Writes the fields of the current time (multi-region runs).
     void writeRegionFields() { writeFields(); }
 
@@ -243,6 +260,11 @@ public:
         // release kappa Qdot of the last correctThermo. reactionDone: a
         // correctThermo has run (the rates start at zero).
         bool reactingPhase = false, reactionDone = false;
+        // OpenFOAM 13 laminar::correct: the time index of the last chemistry
+        // integration.
+        long long of13ChemTimeIndex = -1;
+        // OpenFOAM 13: Qdot.<phase>, registered for the Qdot function object.
+        std::unique_ptr<fv::volScalarField> QdotField;
         thermo::ChemistrySettings chem;
         std::unique_ptr<thermo::Chemistry> chemistry;
         std::unique_ptr<fv::volScalarField> combustionKappa;
@@ -252,6 +274,21 @@ public:
         // (alphatPhaseChangeJayatilleke and alphatWallBoiling), updated with
         // alphat; their faces carry a negative alphatWallPrt.
         std::vector<std::unique_ptr<PhaseChangeWall>> pcWalls;
+        // OpenFOAM 13: Cp and kappa on the boundary faces as of the last
+        // thermo correct (the thermo's stored Cp_ and kappa_), kept when a
+        // wall condition or wall boiling needs them; empty otherwise.
+        Array<scalar> of13CpB, of13KappaB;
+        // OpenFOAM 13 multiphaseExternalTemperature walls of T.<phase>.
+        struct Of13ExternalWall {
+            label patch = -1;
+            std::unique_ptr<fv::Function1<scalar>> Q, q, h, Ta;
+            scalar area = 0, emissivity = 0, layerRes = 0, relaxation = 1;
+            bool haveEmissivity = false, haveLayers = false;
+        };
+        std::vector<Of13ExternalWall> of13ExternalWalls;
+        // The nut wall function coefficients of each patch (nutkWallFunction
+        // and the others; Cmu, kappa, E), for wall boiling.
+        std::vector<std::array<scalar, 3>> of13NutWall;
     };
     const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
     // reactingTwoPhaseEulerFoam's algorithm (phaseProperties names a phase
@@ -419,6 +456,17 @@ public:
         int htType[2] = {0, 0};
         scalar htNu[2] = {0, 0};
         scalar htResidualAlpha[2] = {0, 0};
+        // OpenFOAM 13 two-resistance heat transfer (a_dispersedIn_b_inThe_c):
+        // htSide[s][k], s the side (0 phase a, 1 phase b), k the dispersed
+        // phase (0 a in b, 1 b in a); the same model types as ht (3:
+        // OpenFOAM 13's spherical, with the dispersed phase's conductivity).
+        struct SideHt {
+            bool present = false;
+            int type = 0;
+            scalar Nu = 0, residualAlpha = 0;
+        };
+        SideHt htSide[2][2];
+        bool htSided = false;
         scalar sigma = 0;
         // interfaceCompression entry (cAlpha): the surface tension enters
         // the pressure equation only for pairs that have one.
@@ -539,6 +587,9 @@ public:
     void of13TurbulentDispersion(const MPair& pr, fv::volScalarField& D);
     void of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const;
     void stepOf13(bool finalIter, const io::Dictionary* pimple);
+    const io::Dictionary* of13Pimple() const;
+    // The region's Courant numbers (OpenFOAM 13 correctCoNum; printed).
+    void of13RegionCourant(scalar& mean, scalar& co) const { courant(mean, co); }
     void of13SolveAlphas();
     // sum_i interpolate(max(alpha_i, 0)) interpolate(rA_i) pPrimef_i.
     void of13AlphaDByAf(fv::surfaceScalarField& out);
@@ -557,6 +608,146 @@ public:
     void of13SegregatedDrag(const MPair& pr, fv::volScalarField& K) const;
     void of13VirtualMass(const MPair& pr, fv::volScalarField& K) const;
     void of13HeatTransfer(const MPair& pr, Array<scalar>& H) const;
+    // OpenFOAM 13 two-resistance heat transfer: the blended K of side
+    // phase `phase` of a sided pair (residualAlpha < 0: the models' own).
+    void of13SideHeatTransfer(const MPair& pr, int phase, scalar residualAlpha, Array<scalar>& K) const;
+    // OpenFOAM 13 phase change fvModels (heatTransferLimitedPhaseChange):
+    // read, mDot updated at the start of each outer corrector and before
+    // each pressure equation, and their sources: the mass of phase i (+=
+    // into m, false without any), the momentum (massTransfer: the other
+    // phase's velocity for mass gained, an implicit sink for mass lost) and
+    // the energy (phaseChange: hs(p, Tchange), the latent heat by
+    // Lfraction, optionally semi-implicit).
+    // OpenFOAM 13 wallBoiling (RPI): the model's settings and, per boiling
+    // patch (alphatBoilingWallFunction on alphat of both phases), the
+    // wallBoilingPhaseChangeRate state: wet fraction, departure diameter and
+    // frequency, nucleation site density, quenching and evaporative heat
+    // fluxes, the liquid's and vapour's alphat and the face rate mDot.
+    struct Of13WallBoiling {
+        int partition = 0;  // 0 Lavieville, 1 phaseFraction, 2 linear, 3 cosine
+        scalar alphaCrit = 0.2, alphaLiquid0 = 0, alphaLiquid1 = 1;
+        scalar Cn = 1, NRef = scalar(9.922e5), deltaTRef = 10;
+        scalar dRef = scalar(6e-4), dMax = scalar(0.0014), dMin = scalar(1e-6);
+        scalar Cf = scalar(1.18);
+        scalar tolerance = 0, Prt = scalar(0.85), waitingTimeRatio = scalar(0.8);
+        bool liquidTWallFunction = true;
+        struct WallPatch {
+            label patch = -1, start = 0, boundaryStart = 0, size = 0;
+            // The face cells and, per distinct face cell, its faces in patch
+            // order (CSR), for the cells' sum of the face rates.
+            Array<label> cells, sumCells, sumOffsets, sumFaces;
+            label nSumCells = 0;
+            Array<scalar> wet, dDep, fDep, N, qQ, qE, atL, atV, mDot;
+        };
+        std::vector<WallPatch> patches;
+    };
+    struct Of13PhaseChange {
+        std::string name;
+        int p1 = 0, p2 = 0;  // the `phases` pair (mDot > 0: from p1 to p2)
+        int mpair = -1;
+        bool semiImplicit = false;
+        scalar relax = 1;
+        int satType = 0;  // 0 constant (Tsat), 2 table (satX, satY)
+        scalar Tsat = 0;
+        Array<scalar> satX, satY;
+        Array<scalar> mDot;
+        // pressureImplicit: the rate's derivative with respect to pressure
+        // (heatTransferLimitedPhaseChange), linearised into p_rgh's equation.
+        bool pressureImplicit = false;
+        Array<scalar> dmDotdp;
+        // kind 2: wallBoiling.
+        std::unique_ptr<Of13WallBoiling> wb;
+        // massDiffusionLimitedPhaseChange (kind 1): the interface
+        // temperature Ts, nIter, the model's species, and per side (0: p1,
+        // 1: p2) its interface composition entries (saturated: one specie
+        // and its vapour pressure; Henry: k per specie, with the specie's
+        // index in the other phase), the diffusive mass transfer models of
+        // that side (a in b, b in a: type 0 none, 1 spherical, 2 Frossling,
+        // with Le) under the model's blending, and the specie sources
+        // Su + Sp Y.
+        int kind = 0;
+        label nIter = 1;
+        Array<scalar> Ts;
+        int pressureIndex = 0;
+        MBlending blending;
+        std::vector<std::string> species;
+        struct Entry {
+            std::string name;
+            label specie = -1;  // in this side's phase
+            label other = -1;   // Henry: in the other phase
+            int kind = 0;       // 0 saturated, 1 Henry
+            scalar Le = 1, kH = 0;
+            std::array<scalar, 8> sat{};  // SatModel: type A B C D E F p
+            Array<scalar> Su, Sp;
+        };
+        struct Side {
+            std::vector<Entry> entries;
+            int dmt[2] = {0, 0};
+            scalar dmtLe[2] = {1, 1};
+        } side[2];
+    };
+    void of13ReadPhaseChange();
+    void of13CorrectMDot(Of13PhaseChange& pc);
+    void of13CorrectPhaseChange();
+    void of13CorrectMassDiffusion(Of13PhaseChange& pc);
+    void of13MassDiffusionMDot(Of13PhaseChange& pc) const;
+    // name empty: all species.
+    void of13MassDiffusionRate(const Of13PhaseChange& pc, Array<scalar>& out, const std::string& name = {}) const;
+    void of13MassDiffusionK(const Of13PhaseChange& pc, int side, Array<scalar>& K) const;
+    void of13PressurePhaseChange();
+    void of13ReadMassDiffusion(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
+    bool of13ReadPhaseChangeField(const std::string& name, Array<scalar>& out) const;
+    void of13PhaseChangeSpecies(int i, label k, fv::fvScalarMatrix& M) const;
+    // The index of the phase change specie in the thermo of side `side`
+    // (0: p1, 1: p2), -1 for a pure phase or none.
+    label of13PhaseChangeSpecie(const Of13PhaseChange& pc, int side, const std::string& name) const;
+    // OpenFOAM 13 compositionPredictor: the species equations of the
+    // multi-component phases, then normaliseY.
+    void of13Composition(bool finalIter);
+    void of13NormaliseY(int i);
+    void of13CorrectReactions();
+    bool of13PhaseChangeMass(int i, Array<scalar>& m) const;
+    void of13PhaseChangeMomentum(int i, fv::fvVectorMatrix& M) const;
+    // massTransfer::addSup(alpha, rho, field) for a phase's turbulence
+    // field (k, epsilon, omega): posPart(S) field_other + fvm::Sp(negPart(S), field).
+    void of13PhaseChangeTurbulence(int i, fv::fvScalarMatrix& M) const;
+    // The `sources { <phase change model> {...} }` entry of a turbulence
+    // field whose other phase lacks the field (OpenFOAM 13 fvFieldSource):
+    // type 0 uniformInletOutlet (inflow takes the value, outflow is
+    // implicit), 1 uniformFixedValue (all flow takes the value), 2
+    // internal (all flow implicit). Read on first use.
+    struct Of13FieldSource {
+        int type = 0;
+        std::unique_ptr<fv::Function1<scalar>> value;
+    };
+    const Of13FieldSource& of13FieldSource(const std::string& field, const std::string& model) const;
+    mutable std::vector<std::pair<std::string, Of13FieldSource>> of13FieldSources_;
+    void of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) const;
+    void of13PhaseChangeH(const Of13PhaseChange& pc, scalar residualAlpha, Array<scalar>& H1, Array<scalar>& H2) const;
+    // The saturation temperature of the model at n pressures (constant or
+    // a linear table of p).
+    void of13Tsat(const Of13PhaseChange& pc, const scalar* p, label n, scalar* out) const;
+    void of13ReadSaturation(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
+    // pressureImplicit: pEqnComp -= correction(fvm::Sp(s dmDotdp, p_rgh))/rho.
+    void of13PressureImplicitPhaseChange(int i, Array<scalar>& D, Array<scalar>& S) const;
+    // wallBoiling (two_phase_euler_of13_boiling.cpp).
+    void of13ReadWallBoiling(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
+    void of13CorrectWallBoiling(Of13PhaseChange& pc);
+    void of13WallBoilingPatch(Of13PhaseChange& pc, Of13WallBoiling::WallPatch& w);
+    // alphatBoilingWallFunction faces of phase i take the wall boiling's
+    // alphat (liquid or vapour).
+    void of13BoilingAlphat(int i);
+    void of13WallBoilingWrite(const Of13PhaseChange& pc, std::vector<io::FieldData>& data) const;
+    bool wallBoilingPropertyField(const std::string& property, io::FieldData& out) const override;
+    // multiphaseExternalTemperature: read, and the mixed coefficients of
+    // phase i's walls before its energy equation.
+    void of13ReadExternalWalls();
+    void of13ExternalWallCoeffs(int i);
+    // Stored Cp and kappa of the boundary faces after a thermo correct.
+    void of13StoreBoundaryCpKappa(int i);
+    void of13ReadNutWalls(int i);
+    bool of13NeedsBoundaryCp_ = false;
+    std::vector<Of13PhaseChange> of13Pc_;
     // The DUDt matrices' A and H of a phase (fvm::ddt(U) + fvm::div(phi, U)
     // - fvm::Sp(div(phi), U)), cells and boundary faces.
     void of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H) const;
@@ -969,6 +1160,9 @@ private:
     // p_rgh's old level: OpenFOAM stores it the first time the pressure
     // equation asks for it, after p_rgh = p - rho gh of the first corrector.
     Array<scalar> pRghOld_;
+    // The first fluid.correct() has set the isothermal diameters (before
+    // it OpenFOAM 13's isothermal d is its d0).
+    bool diametersCorrected_ = false;
     // Crank-Nicolson (twoPhaseEulerFoam): the ddt scheme is CrankNicolson,
     // and the old-old levels of p_rgh and p.
     bool cn_ = false;

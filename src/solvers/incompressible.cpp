@@ -355,6 +355,9 @@ public:
     bool phaseForces(const std::string& phase, std::vector<io::FieldData>& out) override {
         return s().phaseForceFields(phase, out);
     }
+    bool wallBoilingProperty(const std::string& property, io::FieldData& out) const override {
+        return s().wallBoilingPropertyField(property, out);
+    }
     bool populationBalance(const std::string& name, functionObjects::PopulationBalanceView& out) const override {
         return s().populationBalanceView(name, out);
     }

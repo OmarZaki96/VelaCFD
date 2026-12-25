@@ -176,6 +176,9 @@ public:
     // The phaseForces fields of a phase (reacting Euler solvers): the
     // interfacial force densities it receives; false if there are none.
     virtual bool phaseForces(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
+    // wallBoilingProperty (OpenFOAM 13 multiphaseEuler): the property field
+    // of the case's wallBoiling fvModel; false if there is none.
+    virtual bool wallBoilingProperty(const std::string& /*property*/, io::FieldData& /*out*/) const { return false; }
     // The population balance of that name (reacting Euler solvers), for
     // sizeDistribution; false if there is none.
     virtual bool populationBalance(const std::string& /*name*/, PopulationBalanceView& /*out*/) const { return false; }

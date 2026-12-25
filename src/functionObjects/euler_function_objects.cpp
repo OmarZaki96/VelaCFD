@@ -168,4 +168,20 @@ void PhaseForces::write() {
     for (const io::FieldData& f : fields) writeField(f);
 }
 
+// ====================================================== wallBoilingProperty
+
+WallBoilingProperty13::WallBoilingProperty13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict), field_(dict.get<std::string>("field")) {
+    if (dict.found("model")) (void)dict.get<std::string>("model");
+    io::FieldData f;
+    if (!host_.wallBoilingProperty(field_, f))
+        throw std::runtime_error(dict.path() + ": wallBoilingProperty needs an OpenFOAM 13 multiphaseEuler case with a "
+                                               "wallBoiling fvModel");
+}
+
+void WallBoilingProperty13::write() {
+    io::FieldData f;
+    if (host_.wallBoilingProperty(field_, f)) writeField(f);
+}
+
 }  // namespace vela::functionObjects

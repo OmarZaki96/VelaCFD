@@ -189,6 +189,39 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
                                      ? entryValue(p.dict, "residualAlpha")
                                      : phases_[static_cast<std::size_t>(k == 0 ? pr->a : pr->b)].residualAlpha;
     }
+    // OpenFOAM 13 two-resistance heat transfer: heatTransfer.<phase> tables
+    // translated from constant/heatTransfer's a_dispersedIn_b_inThe_<phase>
+    // entries (OpenFOAM 13's spherical uses the dispersed phase's
+    // conductivity; default residualAlpha sqrt of the phases').
+    if (io::foundationDialect() && !thermalPhaseChange_)
+        for (std::size_t s = 0; s < phases_.size(); ++s) {
+            const std::string key = "heatTransfer." + phases_[s].name;
+            if (!pp.findEntry(key)) continue;
+            for (const PairEntry& p : pairTable(pp, key, false)) {
+                const std::string type = p.dict.get<std::string>("type");
+                const int ht = type == "RanzMarshall" ? 0 : type == "spherical" ? 3 : type == "constantNu" ? 2 : -1;
+                if (p.kind != "in" || ht < 0)
+                    io::refuse("heatTransferModel", src + ": " + key + ": heat transfer model " + type + " for (" +
+                                                        p.first + " " + p.kind + " " + p.second +
+                                                        ") is not implemented (RanzMarshall, spherical, constantNu "
+                                                        "for a dispersed phase)");
+                MPair* pr = nullptr;
+                const int k = side(p, pr);
+                const int si = static_cast<int>(s);
+                if (si != pr->a && si != pr->b)
+                    throw std::runtime_error(src + ": " + key + ": (" + p.first + " in " + p.second +
+                                             ") is not an interface of phase " + phases_[s].name);
+                MPair::SideHt& m = pr->htSide[si == pr->a ? 0 : 1][k];
+                m.present = true;
+                m.type = ht;
+                if (ht == 2) m.Nu = entryValue(p.dict, "Nu");
+                m.residualAlpha = p.dict.findEntry("residualAlpha")
+                                      ? entryValue(p.dict, "residualAlpha")
+                                      : std::sqrt(phases_[static_cast<std::size_t>(pr->a)].residualAlpha *
+                                                  phases_[static_cast<std::size_t>(pr->b)].residualAlpha);
+                pr->htSided = true;
+            }
+        }
     if (pp.findEntry("surfaceTension"))
         for (const PairEntry& p : pairTable(pp, "surfaceTension", false)) {
             const std::string type = p.dict.get<std::string>("type");

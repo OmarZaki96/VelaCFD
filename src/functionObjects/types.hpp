@@ -1405,6 +1405,33 @@ private:
     std::string phase_;
 };
 
+// wallBoilingProperty (OpenFOAM 13 multiphaseEuler): one property of the
+// wallBoiling fvModel (wetFraction, dDeparture, ...) as a field that is
+// zero in the cells and on the other patches. removeObjects drops
+// registered objects after the other function objects have written them,
+// so here it only reads its list.
+class WallBoilingProperty13 : public FunctionObject {
+public:
+    WallBoilingProperty13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "wallBoilingProperty"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string field_;
+};
+
+class RemoveObjects13 : public FunctionObject {
+public:
+    RemoveObjects13(Host& host, std::string name, const io::Dictionary& dict)
+        : FunctionObject(host, std::move(name), dict) {
+        (void)dict.get<std::vector<std::string>>("objects");
+    }
+    std::string type() const override { return "removeObjects"; }
+    void execute() override {}
+    void write() override {}
+};
+
 // sizeDistribution (reactingEulerFoam function objects): the size-group
 // number concentrations N_i = <f_i alpha / x_i> volume-averaged over a
 // cellZone or all cells, written as a number density (N_i/delta_i),
@@ -2650,6 +2677,9 @@ public:
     std::string type() const override { return "Qdot"; }
     void execute() override {}
     void write() override;
+
+private:
+    std::string field_ = "Qdot";
 };
 
 // extractEulerianParticles: particles of a phase crossing a faceZone,
