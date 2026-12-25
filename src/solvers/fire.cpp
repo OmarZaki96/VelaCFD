@@ -460,7 +460,8 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
             const SingleStepReaction& r = reaction_;
             const bool molar = io::foundationDialect();
             const auto nuOf = [&](std::size_t i) {
-                return std::abs(molar ? r.rhsMolar[i] : static_cast<double>(r.stoich[static_cast<std::size_t>(r.rhs[i])]));
+                return std::abs(molar ? r.rhsMolar[i]
+                                      : static_cast<double>(r.stoich[static_cast<std::size_t>(r.rhs[i])]));
             };
             double totalMol = 0;
             for (std::size_t i = 0; i < r.rhs.size(); ++i) totalMol += nuOf(i);

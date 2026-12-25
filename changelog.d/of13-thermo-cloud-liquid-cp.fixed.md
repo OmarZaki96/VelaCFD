@@ -1,1 +1,0 @@
-- OpenFOAM 13 thermoCloud parcels whose composition is a liquid (VoF clouds) take the carrier liquids' Cp at the cell pressure and the parcel temperature, as OpenFOAM 13 does; such clouds were refused.

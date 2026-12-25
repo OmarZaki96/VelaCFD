@@ -663,7 +663,7 @@ void testNaturalDIC() {
         CHECK(solveAndCheck(*p, c, false, perf) < 1e-6);
         CHECK(perf.converged);
         it[natural] = perf.nIterations;
-        unsetenv("VELA_NATURAL_DIC");
+        setenv("VELA_NATURAL_DIC", "0", 1);
     }
     std::printf("  PCG DIC iterations: multicolour %ld, natural %ld\n", long(it[0]), long(it[1]));
     CHECK(it[1] < it[0]);
@@ -676,7 +676,7 @@ void testNaturalDIC() {
     SolverPerformance perf;
     CHECK(solveAndCheck(*q, c, false, perf) < 1e-6);
     CHECK(perf.converged);
-    unsetenv("VELA_NATURAL_DIC");
+    setenv("VELA_NATURAL_DIC", "0", 1);
     // smoothSolver Gauss-Seidel sweeps in natural order (same switch).
     for (const char* sm : {"symGaussSeidel", "GaussSeidel"}) {
         label gs[2] = {0, 0};
@@ -691,7 +691,7 @@ void testNaturalDIC() {
             CHECK(solveAndCheck(*q, g, false, gp) < test::tol(1e-4, 0.1));
             CHECK(gp.converged);
             gs[natural] = gp.nIterations;
-            unsetenv("VELA_NATURAL_DIC");
+            setenv("VELA_NATURAL_DIC", "0", 1);
         }
         std::printf("  smoothSolver %s sweeps: multicolour %ld, natural %ld\n", sm, long(gs[0]), long(gs[1]));
         CHECK(gs[1] < gs[0]);
@@ -753,6 +753,8 @@ void testBlockDIC() {
     std::printf("Block multicolour DIC/DILU:\n");
     auto p = makeProblem(16, true, 0, 10);
     label it[2] = {0, 0};
+    // Compared with the cell colouring, not the CPU's natural-order default.
+    setenv("VELA_NATURAL_DIC", "0", 1);
     for (int block = 0; block < 2; ++block) {
         if (block) setenv("VELA_BLOCK_DIC", "64", 1);
         SolverControls c;
@@ -765,6 +767,7 @@ void testBlockDIC() {
         it[block] = perf.nIterations;
         unsetenv("VELA_BLOCK_DIC");
     }
+    unsetenv("VELA_NATURAL_DIC");
     std::printf("  PCG DIC iterations: multicolour %ld, block %ld\n", long(it[0]), long(it[1]));
     CHECK(it[1] < it[0]);
     const BlockColoring& bc = p->addr.blockColoring(64);
@@ -782,6 +785,24 @@ void testBlockDIC() {
 }
 
 void run() {
+    // CPU builds smooth in OpenFOAM's natural order by default; the tests
+    // below run the multicolour order unless they ask for natural order.
+    unsetenv("VELA_NATURAL_DIC");
+    unsetenv("VELA_NATURAL_DIC_CELLS");
+#if defined(VELA_ENABLE_CUDA)
+    CHECK(!naturalDICRequested(1000));
+#else
+    // Natural order below 25k cells only, unless VELA_NATURAL_DIC forces one.
+    CHECK(naturalDICRequested(1000));
+    CHECK(naturalDICRequested(24999));
+    CHECK(!naturalDICRequested(25000));
+    setenv("VELA_NATURAL_DIC", "1", 1);
+    CHECK(naturalDICRequested(1000000));
+    CHECK(naturalDICForced());
+#endif
+    setenv("VELA_NATURAL_DIC", "0", 1);
+    CHECK(!naturalDICRequested(1000));
+    CHECK(!naturalDICForced());
     // DIC smoothers are off by default on GPUs; test them on every backend.
     setenv("VELA_GAMG_DIC", "1", 0);
     testGamgDic();

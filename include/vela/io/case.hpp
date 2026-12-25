@@ -124,6 +124,10 @@ bool foundationIsothermal();
 // reconstructionScheme, ...; setV2412Dialect).
 void setV2412Dialect(bool on);
 bool v2412Dialect();
+// The OpenFOAM version in a file's banner comment ("Version:  v2412" ->
+// 2412), 0 when it has none or the file cannot be read. ESI tutorials and
+// the files their utilities write carry it.
+int bannerVersion(const std::string& path);
 // OpenFOAM 13's own discretisation of a Foundation case (its viscous stress
 // form, its pressure work div(phi, p/rho), SMALL, the VoF interface
 // correction after mesh motion): on unless the
@@ -148,6 +152,9 @@ struct FoundationOptions {
     // fvConstraints `bound` (Foam::bound(field, min)): field, min. Only
     // OpenFOAM Foundation compressibleVoF (p) applies them.
     std::vector<std::pair<std::string, double>> bounds;
+    // fvModels `phaseTurbulenceStabilisation` (OpenFOAM 13 multiphaseEuler):
+    // phase, alphaInversion. Only that solver applies them.
+    std::vector<std::pair<std::string, double>> phaseTurbulenceStabilisation;
     // fvModels `compressible::VoFCavitation`: entry name, file. Only
     // OpenFOAM Foundation compressibleVoF applies them.
     std::vector<std::pair<std::string, std::string>> vofCavitation;

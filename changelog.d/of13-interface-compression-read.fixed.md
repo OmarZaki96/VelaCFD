@@ -1,1 +1,0 @@
-- OpenFOAM 13 `interfaceCompression` phase-fraction walls are evaluated from the cells when the field is read, as OpenFOAM 13 does, instead of keeping the file's value until the first update. A floating or planing body that starts in water (planingHullW3) no longer takes air density on its wet faces in the first rigid-body solve.

@@ -79,11 +79,18 @@ void LduMatrix::cacheSweepValues() const {
     }
     scalar* ev = ellValues_.data();
     if (rowValuesValid_) {
+        // Entry e of position p is row entry rowOffsets[cells[p]] + e.
         const scalar* rv = rowValues_.data();
-        const label* src = col.ellSrc.data();
+        const label* ro = addr_->view().rowOffsets;
+        const label* cells = col.cells.data();
+        const label* es = col.ellStart.data();
+        const label* el = col.ellLen.data();
         parallel_for(
-            col.nEll, VELA_LAMBDA(label q) {
-                if (src[q] >= 0) ev[q] = rv[src[q]];
+            static_cast<label>(col.cells.size()), VELA_LAMBDA(label p) {
+                const label k0 = ro[cells[p]];
+                label q = es[p];
+                const label len = el[p];
+                for (label e = 0; e < len; ++e, q += Coloring::ellSlice) ev[q] = rv[k0 + e];
             });
         ellValuesValid_ = true;
         return;
@@ -174,6 +181,7 @@ struct HRow {
 
 void LduMatrix::Amul(Span<scalar> y, Span<const scalar> x) const {
     rowsOverlapped(*addr_, x.data(), AmulRow{view(), y.data(), x.data()});
+    if (psiAdjust_) psiAdjust_(const_cast<scalar*>(x.data()));
 }
 
 void LduMatrix::Tmul(Span<scalar> y, Span<const scalar> x) const {
@@ -191,6 +199,7 @@ void LduMatrix::Tmul(Span<scalar> y, Span<const scalar> x) const {
 
 void LduMatrix::residual(Span<scalar> r, Span<const scalar> x, Span<const scalar> b) const {
     rowsOverlapped(*addr_, x.data(), ResidualRow{view(), r.data(), x.data(), b.data()});
+    if (psiAdjust_) psiAdjust_(const_cast<scalar*>(x.data()));
 }
 
 void LduMatrix::sumA(Span<scalar> s) const {

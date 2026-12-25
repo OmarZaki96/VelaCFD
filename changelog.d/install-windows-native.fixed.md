@@ -1,1 +1,0 @@
-- docs/install.md now records that the 0.8.0 Windows zip was run on real Windows.

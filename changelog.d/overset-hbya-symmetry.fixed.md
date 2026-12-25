@@ -1,0 +1,1 @@
+- overPimpleDyMFoam, overSimpleFoam, overRhoPimpleDyMFoam, overRhoSimpleFoam and overInterDyMFoam (v1912 and v2412 forms): HbyA is a copy of U assigned the constrained rAU*H, so symmetry, wedge and other transform conditions now evaluate on it and carry no normal flux, and inletOutlet keeps its inlet value. Cases with a symmetry wall were off by 1e-2 to 5e-2.

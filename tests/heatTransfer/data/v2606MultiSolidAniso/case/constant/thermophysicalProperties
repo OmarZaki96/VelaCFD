@@ -1,0 +1,63 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      thermophysicalProperties;
+}
+
+thermoType
+{
+    type            heSolidThermo;
+    mixture         pureZoneMixture;
+    transport       constAnIso;
+    thermo          hConst;
+    equationOfState rhoConst;
+    specie          specie;
+    energy          sensibleEnthalpy;
+}
+
+// Principal conductivity axes turned 30 degrees about z, then tilted.
+coordinateSystem
+{
+    type    cartesian;
+    origin  (0 0 0);
+    rotation
+    {
+        type    axes;
+        e1      (0.866 0.5 0.1);
+        e2      (-0.5 0.866 0);
+    }
+}
+
+mixture
+{
+    none
+    {
+        specie { molWeight 50; }
+        thermodynamics { Hf 0; Sf 0; Cp 500; }
+        transport { kappa (3 1 0.6); }
+        equationOfState { rho 7900; }
+    }
+    zoneA
+    {
+        specie { molWeight 50; }
+        thermodynamics { Hf 0; Sf 0; Cp 450; }
+        transport { kappa (5 1.5 0.8); }
+        equationOfState { rho 7800; }
+    }
+    zoneB
+    {
+        specie { molWeight 50; }
+        thermodynamics { Hf 0; Sf 0; Cp 900; }
+        transport { kappa (20 6 2); }
+        equationOfState { rho 2700; }
+    }
+    zoneC
+    {
+        specie { molWeight 50; }
+        thermodynamics { Hf 0; Sf 0; Cp 385; }
+        transport { kappa (40 40 10); }
+        equationOfState { rho 8900; }
+    }
+}

@@ -99,9 +99,15 @@ void FvContext::buildAddressing() {
             up.assign(hostNeighbour_.begin(), hostNeighbour_.begin() + nPI);
         };
         std::vector<label> lo, up;
-        if (ifc.empty()) {
+        if (ifc.empty() && ldu_ && ldu_->interfaces().empty() && lduFacesVersion_ == mesh.topologyVersion() &&
+            ldu_->nCells() == mesh.nCells()) {
+            // A moved mesh with the same faces and no couplings: the same
+            // addressing, under a new identity.
+            ldu_->renewId();
+        } else if (ifc.empty()) {
             faces(lo, up);
             linalg::LduAddressing a(mesh.nCells(), lo, up);
+            lduFacesVersion_ = mesh.topologyVersion();
             if (ldu_) {
                 *ldu_ = std::move(a);
             } else {
@@ -117,6 +123,7 @@ void FvContext::buildAddressing() {
                 faceAddressingVersion_ = mesh.topologyVersion();
             }
             linalg::LduAddressing a = linalg::LduAddressing::withInterfaces(*faceAddressing_, std::move(ifc));
+            lduFacesVersion_ = ~std::uint64_t(0);
             if (ldu_) {
                 *ldu_ = std::move(a);
             } else {
@@ -135,7 +142,7 @@ void FvContext::buildAddressing() {
         // on the device, where a moving mesh's geometry is.
         Array<scalar> a(v.nInternalFaces), am(v.nInternalFaces);
         if (v.nInternalFaces > 0) gamgFaceAreaWeights(v.Sf, v.nInternalFaces, a.data(), am.data());
-        ldu_->setFaceAreas(a.toHost(), am.toHost());
+        ldu_->setFaceAreas(std::move(a), std::move(am));
     }
 }
 

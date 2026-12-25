@@ -126,6 +126,8 @@ protected:
     // The T equation (nNonOrthogonalCorrectors + 1 solves), T's old level
     // already stored.
     void solveT();
+    // After each T solve (the matrix keeps its unmodified coefficients).
+    virtual void afterTSolve(const fv::fvScalarMatrix& /*M*/) {}
     // write.H: the components of grad(T) (and DT grad(T) with `flux`).
     void writeGradT(std::vector<io::FieldData>& data, bool flux) const;
     const io::Dictionary& dict() const;
@@ -169,11 +171,14 @@ public:
     int run() override;
 
 protected:
+    void afterTSolve(const fv::fvScalarMatrix& M) override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
 
 private:
     void step();
     std::shared_ptr<fv::Overset> overset_;
+    bool staticOverset_ = false;   // staticOversetFvMesh
+    bool patchErrOutput_ = false;  // SIMPLE/oversetPatchErrOutput
 };
 
 class MoveDynamicMeshSolver : public IncompressibleSolver {

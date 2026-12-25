@@ -1,1 +1,0 @@
-- Decomposed v2412 cases with kEpsilon-family models and epsilon wall functions now match v2412. v2412 refreshes epsilon's processor-boundary values after the wall functions set the wall cells, and v1912 keeps the old ones until the solve. VelaCFD applied v1912's rule to both. This was 1e-4 off on the lumpedPointMotion bridge. New gate `v2412CoupledEpsilon`.

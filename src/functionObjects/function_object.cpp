@@ -208,6 +208,12 @@ FunctionObject::FunctionObject(Host& host, std::string name, const io::Dictionar
         (void)e;
         toFile_ = dict.get<bool>("writeToFile");
     }
+    // writeFile's other inherited entries: writePrecision applies to the
+    // object's own files (file() below); useUserTime picks user time over
+    // time for their time column, and the two are the same outside engine
+    // cases. Read here so that objects that write no such file accept them.
+    if (const io::Entry* e = dict.findEntry("writePrecision")) e->markUsed();
+    if (dict.findEntry("useUserTime")) (void)dict.get<bool>("useUserTime");
     // Entries named _<name> are templates for ${_<name>} substitutions (as
     // in the v1912 tutorials): OpenFOAM never reads them, so neither do we.
     const std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
@@ -239,7 +245,7 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
     for (const auto& n : names) {
         const bool isRegex = n.find_first_of(".*+?[](){}|^$\\") != std::string::npos;
         std::regex re;
-        if (isRegex) re = std::regex(n);
+        if (isRegex) re = io::foamRegex(n);
         bool any = false;
         for (std::size_t i = 0; i < patches.size(); ++i) {
             bool m = patches[i].name == n || (isRegex && std::regex_match(patches[i].name, re));
@@ -324,7 +330,7 @@ std::vector<std::string> FunctionObject::registeredNames() const {
     for (const auto& kv : reg.vectorFields()) names.insert(kv.first);
     for (const auto& kv : host_.functionObjectScalars) names.insert(kv.first);
     for (const auto& kv : host_.functionObjectVectors) names.insert(kv.first);
-    names.insert(host_.U().name());
+    if (host_.hasU()) names.insert(host_.U().name());
     // Solver and transport-model fields that need not be in the registry.
     for (const char* n : {"p", "p_rgh", "k",        "epsilon",  "omega",  "nut", "nuTilda", "kl",    "kt", "v2",
                           "f", "phit",  "ReThetat", "gammaInt", "alphat", "T",   "rho",     "nuSgs", "s",  "delta"}) {
@@ -339,10 +345,12 @@ void FunctionObject::selectVolFields(const std::vector<std::string>& selection, 
     vectors.clear();
     for (const std::string& f : selection) {
         if (isPattern(f)) {
-            const std::regex re(f);
+            const std::regex re = io::foamRegex(f);
             // OpenFOAM's singlePhaseTransportModel registers a constant
             // laminar viscosity as the field nu; VelaCFD keeps it a number.
-            if (!host_.compressible() && !host_.nuIsField() && std::regex_match(std::string("nu"), re)) {
+            // (A solid region's host has no flow and no viscosity.)
+            if (host_.hasU() && !host_.compressible() && !host_.nuIsField() &&
+                std::regex_match(std::string("nu"), re)) {
                 io::notices().approximated(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
                                            who +
                                                ": the constant viscosity nu, which OpenFOAM's "
@@ -370,12 +378,34 @@ void FunctionObject::selectVolFields(const std::vector<std::string>& selection, 
     }
 }
 
+std::string FunctionObject::scopedName(const std::string& n) const {
+    if (io::v2412Dialect() && !dict_.getOrDefault<bool>("useNamePrefix", false)) return n;
+    return name_ + ":" + n;
+}
+
+template <class T>
+const fv::VolField<T>* FunctionObject::oldTimeOf(const fv::VolField<T>* base, const std::string& name,
+                                                 std::map<std::string, OldTimeCopy<T>>& cache) const {
+    if (!base || base->nOldTimes() < 1) return nullptr;
+    OldTimeCopy<T>& c = cache[name];
+    if (!c.field) c.field = std::make_unique<fv::VolField<T>>(base->context(), name, T{}, "calculated");
+    if (c.timeIndex != base->timeIndex()) {
+        c.field->internal() = base->oldTime().clone();
+        c.field->boundary() = base->oldTimeBoundary().clone();
+        c.timeIndex = base->timeIndex();
+    }
+    return c.field.get();
+}
+
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
     const auto it = host_.functionObjectScalars.find(name);
     if (it != host_.functionObjectScalars.end() && !host_.registersScalarField(name)) return it->second;
     if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     if (it != host_.functionObjectScalars.end()) return it->second;
-    return host_.context().registry().scalarField(name);  // readFields
+    if (const fv::volScalarField* f = host_.context().registry().scalarField(name)) return f;  // readFields
+    if (name.size() > 2 && name.compare(name.size() - 2, 2, "_0") == 0)
+        return oldTimeOf(scalarField(name.substr(0, name.size() - 2)), name, oldScalars_);
+    return nullptr;
 }
 
 const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
@@ -384,7 +414,10 @@ const fv::volVectorField* FunctionObject::vectorField(const std::string& name) c
         if (const fv::volVectorField* f = rh->findRegionVectorField(name)) return f;
     const auto it = host_.functionObjectVectors.find(name);
     if (it != host_.functionObjectVectors.end()) return it->second;
-    return host_.context().registry().vectorField(name);  // readFields
+    if (const fv::volVectorField* f = host_.context().registry().vectorField(name)) return f;  // readFields
+    if (name.size() > 2 && name.compare(name.size() - 2, 2, "_0") == 0)
+        return oldTimeOf(vectorField(name.substr(0, name.size() - 2)), name, oldVectors_);
+    return nullptr;
 }
 
 void FunctionObject::publish(const fv::volScalarField& f, const io::DimensionSet* dims) const {
@@ -519,12 +552,15 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         } else if (d.findEntry("region")) {
             const std::string region = d.get<std::string>("region");
             if (region != "region0") {
-                Host* rh = RegionHost::supports(type) ? host.regionHost(region) : nullptr;
+                // A solid region of a multi-region vtkWrite (`regions`, set
+                // up by the multi-region solver) runs on the region's host.
+                const bool ok = RegionHost::supports(type) || (type == "vtkWrite" && d.found("vtkWriteRegion"));
+                Host* rh = ok ? host.regionHost(region) : nullptr;
                 if (!rh)
                     io::refuse("functionObjectRegion",
                                "functions/" + name + ": region " + region + " (" +
-                                   (RegionHost::supports(type) ? std::string("this case has no such region")
-                                                               : "a " + type + " function object in another region") +
+                                   (ok ? std::string("this case has no such region")
+                                       : "a " + type + " function object in another region") +
                                    " is not supported)");
                 foHost = rh;
             }
@@ -542,7 +578,24 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                 host.log() << "--> VelaCFD notice: " << file << ": functions/" << name << ": " << msg << "\n";
             continue;
         }
-        auto fo = create(type, *foHost, name, d);
+        if (type == "parProfiling") {
+            // OpenFOAM v2412: reports the time spent in parallel
+            // communication at the end; no effect on the results.
+            markAllUsed(d);
+            io::notices().add({io::NoticeKind::approximated, file, "functions/" + name,
+                               "parProfiling (communication timing) is not reported", false});
+            continue;
+        }
+        std::unique_ptr<FunctionObject> fo;
+        try {
+            fo = create(type, *foHost, name, d);
+        } catch (const NotUsed& e) {
+            if (e.keep) leftovers_.push_back(e.keep);
+            markAllUsed(d);
+            io::notices().ignored(file, "functions/" + name,
+                                  std::string(e.what()) + "; the function object is not used");
+            continue;
+        }
         if (!fo) {
             markAllUsed(d);
             std::string avail;
@@ -702,6 +755,7 @@ std::vector<std::string> availableTypes() {
                                   "Lambda2",
                                   "MachNo",
                                   "mapFields",
+                                  "ObukhovLength",
                                   "PecletNo",
                                   "Q",
                                   "Qdot (OpenFOAM 13)",
@@ -754,6 +808,7 @@ std::vector<std::string> availableTypes() {
                                   "LagrangianDistribution",
                                   "cloudSurfaceDistribution",
                                   "lambVector",
+                                  "LambVector",
                                   "layerAverage (OpenFOAM 13)",
                                   "cutLayerAverage (OpenFOAM 13)",
                                   "power (OpenFOAM 13)",
@@ -768,11 +823,13 @@ std::vector<std::string> availableTypes() {
                                   "multiFieldValue",
                                   "multiply (OpenFOAM 13)",
                                   "nearWallFields",
+                                  "norm",
                                   "particleDistribution",
                                   "pointHistory",
                                   "pressure",
                                   "probes",
                                   "processorField",
+                                  "propellerInfo",
                                   "proudmanAcousticPower",
                                   "psiReactionThermoMoleFractions",
                                   "psiSpecieReactionRates",
@@ -927,6 +984,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
+    if (type == "propellerInfo") return std::make_unique<PropellerInfo>(host, name, dict);
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
@@ -974,10 +1032,13 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "div") return std::make_unique<FieldOperation>(host, name, dict, FO::div);
     if (type == "Lambda2") return std::make_unique<FieldOperation>(host, name, dict, FO::Lambda2);
     if (type == "PecletNo") return std::make_unique<PecletNo>(host, name, dict);
+    if (type == "ObukhovLength" && io::v2412Dialect()) return std::make_unique<ObukhovLength>(host, name, dict);
     if (type == "MachNo") return std::make_unique<FieldOperation>(host, name, dict, FO::MachNo);
     if (type == "derivedFields") return std::make_unique<FieldOperation>(host, name, dict, FO::derivedFields);
     if (type == "flowType") return std::make_unique<FieldOperation>(host, name, dict, FO::flowType);
-    if (type == "lambVector") return std::make_unique<FieldOperation>(host, name, dict, FO::lambVector);
+    if (type == "norm") return std::make_unique<Norm>(host, name, dict);
+    if (type == "lambVector" || type == "LambVector")
+        return std::make_unique<FieldOperation>(host, name, dict, FO::lambVector);
     if (type == "writeCellCentres") return std::make_unique<FieldOperation>(host, name, dict, FO::cellCentres);
     if (type == "writeCellVolumes") return std::make_unique<FieldOperation>(host, name, dict, FO::cellVolumes);
     if (type == "turbulenceFields") return std::make_unique<TurbulenceFields>(host, name, dict);
