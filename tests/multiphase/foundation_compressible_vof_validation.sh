@@ -679,4 +679,27 @@ else
     echo "PASS must-fail control (damping delta 1.1e-3)"
 fi
 
+# A phase temperature file: OpenFOAM 13 builds the phase's thermo from
+# T.<phase> (its first density), VelaCFD from T. T.water equal to T runs as
+# without it; a different T.water is refused.
+rm -rf "$WORK/phaseT"; cp -r "$WORK/perfectFluid" "$WORK/phaseT"; rm -rf "$WORK/phaseT/0."*
+sed 's/object *T;/object T.water;/' "$WORK/phaseT/0/T" > "$WORK/phaseT/0/T.water"
+grep -q "T.water" "$WORK/phaseT/0/T.water"
+(cd "$WORK/phaseT" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "FAIL T.water equal to T was refused"; tail -5 "$WORK/phaseT/log.vela"; fail=1; }
+if compare "T.water equal to T" "$WORK/phaseT/$(endTimeOf perfectFluid)" perfectFluid > "$WORK/phaseT/compare.log" 2>&1; then
+    echo "PASS T.water equal to T"
+else
+    cat "$WORK/phaseT/compare.log"; fail=1
+fi
+rm -rf "$WORK/phaseT/0."*
+sed -i '0,/^300$/s//301/' "$WORK/phaseT/0/T.water"
+grep -qx "301" "$WORK/phaseT/0/T.water"
+if (cd "$WORK/phaseT" && "$BUILD/vela" -strict > log.vela 2>&1); then
+    echo "FAIL T.water with one cell at 301 ran instead of being refused"; fail=1
+elif grep -q "T.water differs from T" "$WORK/phaseT/log.vela"; then
+    echo "PASS T.water different from T: refused"
+else
+    tail -3 "$WORK/phaseT/log.vela"; echo "FAIL T.water different from T: stopped for another reason"; fail=1
+fi
+
 [ $fail = 0 ] && echo "foundationCompressibleVoF: all cases passed" || { echo "foundationCompressibleVoF: FAILED"; exit 1; }

@@ -468,7 +468,7 @@ struct FunctionObjectList::Item {
     }
 };
 
-FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& controlDict) : host_(host) {
+FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& controlDict, bool start) : host_(host) {
     const io::Dictionary* functions = controlDict.findDict("functions");
     if (!functions) return;
     const std::string file = controlDict.sourceName();
@@ -585,7 +585,7 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
     }
     // OpenFOAM 13 functionObjectList::start: execute and write once.
     for (auto& it : items_)
-        if (it->atStart) {
+        if (start && it->atStart) {
             it->fo->execute();
             it->fo->write();
         }
@@ -746,6 +746,7 @@ std::vector<std::string> availableTypes() {
                                   "heatTransferCoeff",
                                   "multiphaseInterHtcModel",
                                   "histogram",
+                                  "interfaceHeight",
                                   "hydrostaticPressure",
                                   "icoUncoupledKinematicCloud",
                                   "kinematicParticleCloud",
@@ -838,6 +839,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "patchProbes") return std::make_unique<Probes>(host, name, dict, true);
     if (type == "runTimeControl") return std::make_unique<RunTimeControl>(host, name, dict);
     if (type == "fieldExtents") return std::make_unique<FieldExtents>(host, name, dict);
+    if (type == "interfaceHeight" && !io::foundationDialect()) return std::make_unique<InterfaceHeight>(host, name, dict);
     if (type == "histogram") return std::make_unique<Histogram>(host, name, dict);
     if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
     if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);

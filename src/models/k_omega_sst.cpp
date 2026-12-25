@@ -878,8 +878,16 @@ void KOmega::correct(bool finalIter) {
 }
 
 std::vector<io::FieldData> KOmegaSST::writeData() const {
-    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(k_, kData_),
-            solvers::toFieldData(omega_, omegaData_)};
+    io::FieldData omega = solvers::toFieldData(omega_, omegaData_);
+    // v2412 omegaWallFunction writes its blender (default binomial, n 2,
+    // which is v1912's sqrt(omegaVis^2 + omegaLog^2)) before the value.
+    if (io::v2412Dialect())
+        for (io::PatchFieldData& pd : omega.patches)
+            if (pd.type == "omegaWallFunction" && !pd.dict.findEntry("blending", false, false)) {
+                pd.dict.setText("blending", "binomial");
+                if (!pd.dict.findEntry("n", false, false)) pd.dict.setText("n", "2");
+            }
+    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(k_, kData_), std::move(omega)};
 }
 
 KOmegaSSTSato::KOmegaSSTSato(const ModelContext& mc, const io::Dictionary& coeffs)

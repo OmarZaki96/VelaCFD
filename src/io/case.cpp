@@ -15,6 +15,7 @@
 #include <sstream>
 
 #include "foundation_fv_models.hpp"
+#include "vela/core/case_local.hpp"
 #include "vela/io/file_handler.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
@@ -289,10 +290,8 @@ std::string& startTimeOverride() {
 void setStartTimeOverride(const std::string& name) { startTimeOverride() = name; }
 
 namespace {
-bool& foundationFlag() {
-    static bool on = false;
-    return on;
-}
+CaseLocal<bool> foundationFlagValue(false);  // per case (vela ensemble)
+bool& foundationFlag() { return foundationFlagValue.get(); }
 }  // namespace
 
 void setFoundationDialect(bool on) {
@@ -304,10 +303,8 @@ void setFoundationDialect(bool on) {
 }
 bool foundationDialect() { return foundationFlag(); }
 namespace {
-bool& foundationLegacyFlag() {
-    static bool on = false;
-    return on;
-}
+CaseLocal<bool> foundationLegacyFlagValue(false);  // per case (vela ensemble)
+bool& foundationLegacyFlag() { return foundationLegacyFlagValue.get(); }
 }  // namespace
 void setFoundationLegacy(bool on) {
     foundationLegacyFlag() = on;
@@ -317,25 +314,25 @@ void setFoundationLegacy(bool on) {
 bool foundationLegacy() { return foundationLegacyFlag(); }
 
 namespace {
-bool& steadyCorrectorsFlag() {
-    static bool on = false;
-    return on;
-}
+CaseLocal<bool> steadyCorrectorsFlagValue(false);  // per case (vela ensemble)
+bool& steadyCorrectorsFlag() { return steadyCorrectorsFlagValue.get(); }
 }  // namespace
 void setFoundationSteadyCorrectors(bool on) { steadyCorrectorsFlag() = on; }
 bool foundationSteadyCorrectors() { return steadyCorrectorsFlag() && foundationCompressibleForms(); }
 namespace {
-int& esiVersionFlag() {
-    static int v = 0;
-    return v;
-}
+CaseLocal<bool> isothermalFlagValue(false);  // per case (vela ensemble)
+bool& isothermalFlag() { return isothermalFlagValue.get(); }
+}  // namespace
+void setFoundationIsothermal(bool on) { isothermalFlag() = on; }
+bool foundationIsothermal() { return isothermalFlag() && foundationDialect(); }
+namespace {
+CaseLocal<int> esiVersionFlagValue(0);  // per case (vela ensemble)
+int& esiVersionFlag() { return esiVersionFlagValue.get(); }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
 namespace {
-bool& combinedWallFlag() {
-    static bool on = true;
-    return on;
-}
+CaseLocal<bool> combinedWallFlagValue(true);  // per case (vela ensemble)
+bool& combinedWallFlag() { return combinedWallFlagValue.get(); }
 }  // namespace
 void readOptimisationSwitches(const std::string& caseDir) {
     // controlDict OptimisationSwitches override etc/controlDict's
@@ -402,11 +399,45 @@ int esiBannerVersion(const std::string& caseDir) {
         n = 10 * n + (text[i] - '0');
     return digits == 4 ? n : 0;
 }
-namespace {
-bool& v2412Flag() {
-    static bool on = false;
-    return on;
+std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix) {
+    const std::string old = constantDir + "/combustionProperties" + suffix;
+    if (fileExists(old)) return old;
+    const std::string renamed = constantDir + "/reactionProperties" + suffix;
+    if (foundationFlag() && fileExists(renamed)) return renamed;
+    return std::string();
 }
+
+std::string combustionModelName(const Dictionary& d, const std::string& fallback) {
+    if (d.found("combustionModel")) return d.get<std::string>("combustionModel");
+    if (foundationFlag() && d.found("reactionModel")) return d.get<std::string>("reactionModel");
+    return fallback;
+}
+
+int foundationBannerVersion(const std::string& caseDir) {
+    std::string text;
+    try {
+        text = readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return 0;
+    }
+    // Only the banner comment before FoamFile, and only the Foundation's.
+    const std::size_t end = text.find("FoamFile");
+    const std::size_t site = text.find("openfoam.org");
+    const std::size_t v = text.find("Version:");
+    if (site == std::string::npos || v == std::string::npos ||
+        (end != std::string::npos && (v > end || site > end)))
+        return 0;
+    std::size_t i = v + 8;
+    while (i < text.size() && text[i] == ' ') ++i;
+    int n = 0, digits = 0;
+    for (; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])) && digits < 3; ++i, ++digits)
+        n = 10 * n + (text[i] - '0');
+    // "dev" and other non-numbers: 0.
+    return digits >= 1 && digits <= 2 ? n : 0;
+}
+namespace {
+CaseLocal<bool> v2412FlagValue(false);  // per case (vela ensemble)
+bool& v2412Flag() { return v2412FlagValue.get(); }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
@@ -692,6 +723,35 @@ const TokenList& schemeFor(const Dictionary& fvSchemes, const std::string& secti
     }
     throw ParseError(fvSchemes.sourceName() + ": no " + section + " entry for '" + term + "' and no default");
 }
+
+namespace {
+
+// OpenFOAM's solution::upgradeSolverDict: an old-style solver entry
+// "<field> <solver> { <controls> }" (a word followed by a dictionary, not a
+// sub-dictionary) is read as { solver <solver>; <controls> }. v1912 and
+// v2412 both accept it; tutorials such as v2412's 3DBox reEval use it.
+void upgradeSolverEntries(Dictionary& fvSolution, const std::string& source) {
+    Dictionary* solvers = fvSolution.findDict("solvers");
+    if (!solvers) return;
+    std::vector<const Entry*> old;
+    for (const Entry* e : solvers->entries())
+        if (e->isStream()) old.push_back(e);
+    for (const Entry* e : old) {
+        const TokenList& t = e->stream();
+        if (t.size() < 3 || !t[0].isWord() || !t[1].isPunct('{') || !t.back().isPunct('}')) continue;
+        const TokenList inner(t.begin() + 2, t.end() - 1);
+        Dictionary controls = parseDictionary(toString(inner), source);
+        Dictionary d;
+        d.set("solver", TokenList{t[0]});
+        d.merge(controls, Dictionary::MergeMode::Overwrite);
+        const std::string keyword = e->keyword();
+        const bool pattern = e->isPattern();
+        solvers->add(std::make_unique<Entry>(keyword, pattern, std::make_unique<Dictionary>(std::move(d))),
+                     Dictionary::MergeMode::Overwrite);
+    }
+}
+
+}  // namespace
 
 const Dictionary& solverDict(const Dictionary& fvSolution, const std::string& field) {
     const Dictionary& solvers = fvSolution.subDict("solvers");
@@ -1004,6 +1064,7 @@ void Case::reloadSystem() {
         }
     }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
+    upgradeSolverEntries(fvSolution_, solution);
     // OpenFOAM Foundation's solver modules read PIMPLE for steady runs too;
     // the SIMPLE applications they map to read it as SIMPLE.
     if (foundationDialect() && !fvSolution_.findDict("SIMPLE")) {

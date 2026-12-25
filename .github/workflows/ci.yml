@@ -159,6 +159,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check that every gate script runs in CI
         run: python3 ci/openfoam-gates/run_gates.py --check
+      - name: Check docs/tutorial-compatibility.md is current
+        run: python3 ci/docs/tutorial_compatibility.py render --check
       - name: Install build dependencies
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
