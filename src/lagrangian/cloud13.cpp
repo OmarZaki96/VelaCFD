@@ -1165,8 +1165,9 @@ void Cloud13::accumulate(const std::vector<label>& sub, const std::vector<Vec3>&
                 points.push_back(pt);
                 pointValues.push_back(Vec3{});
             }
-            pointValues[static_cast<std::size_t>(pointAccumulating_[u])] = {sums[3 * u], sums[3 * u + 1],
-                                                                            sums[3 * u + 2]};
+            pointValues[static_cast<std::size_t>(pointAccumulating_[u])] = {
+                static_cast<scalar>(sums[3 * u]), static_cast<scalar>(sums[3 * u + 1]),
+                static_cast<scalar>(sums[3 * u + 2])};
         }
     }
     for (std::size_t a = 0; a < points.size(); ++a) {
@@ -1445,7 +1446,8 @@ void Cloud13::solveSteps(double t, double dt, long long timeIndex) {
         for (std::size_t i = 0; i < p_.size(); ++i)
             if (group[i] >= kOnPatch0) ++patchCount[static_cast<std::size_t>(group[i] - kOnPatch0)];
         if (parallel::active()) {
-            std::vector<double> c(patchCount.begin(), patchCount.end());
+            std::vector<scalar> c(patchCount.size());
+            for (std::size_t k = 0; k < c.size(); ++k) c[k] = static_cast<scalar>(patchCount[k]);
             if (!c.empty()) parallel::sum(c.data(), static_cast<int>(c.size()));
             for (std::size_t k = 0; k < c.size(); ++k) patchCount[k] = static_cast<long long>(c[k]);
         }
