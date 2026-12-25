@@ -6191,7 +6191,7 @@ std::vector<scalar> AdjointOptimisationSolver::smoothSurfaceSens(const Sensitivi
     for (std::size_t i = 0; i < fvFaces.size(); ++i) {
         const fa::P3& v = smoothed.internal[i];
         const std::size_t b = static_cast<std::size_t>(fvFaces[i] - nIF);
-        faceSens[b] = Vec3{v[0], v[1], v[2]};
+        faceSens[b] = Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
         const fa::P3& n = a.Nf[i];
         normal[b] = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
     }
