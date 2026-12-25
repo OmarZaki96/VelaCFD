@@ -1463,6 +1463,9 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
         cnCorrSteps_ = 2;
         cnCorrIndex_ = -1;
         cnCorrRestarted_ = true;
+        // OpenFOAM 13/14 on a moving mesh: Uf keeps its old-old level from
+        // the first step after the restart (written as Uf_0 from then on).
+        if (io::foundationDialect() && meshDynamic()) cnCorrFirstAdvance_ = time_->timeIndex();
     }
 }
 

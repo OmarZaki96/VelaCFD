@@ -151,6 +151,7 @@ public:
         restartOldB_ = boundary.clone();
         hasRestartOld_ = true;
     }
+    bool hasRestartOldTime() const { return hasRestartOld_; }
     // Boundary values at the old-time levels (stored with the internal ones).
     const Array<T>& oldTimeBoundary() const { return oldB_; }
     const Array<T>& oldOldTimeBoundary() const { return oldOldB_; }

@@ -1628,9 +1628,11 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     // OpenFOAM 13 incompressibleVoF keeps no old level of rho until the
     // momentum equation asks for one: on the run's first time step the old
     // rho is the rho of the first momentum equation (ddt(rho) = 0 there),
-    // kept by the later outer correctors of that step.
+    // kept by the later outer correctors of that step. Its own old level,
+    // made the same way, is the same field (ddt0(rho,U) on a restart).
     if (lazyRho0_ && time_->timeIndex() == startTimeIndex_ + 1) {
         rho0_ = rho_->internal().clone();
+        rho00_ = rho0_.clone();
         lazyRho0_ = false;
     }
     // VoFCavitation's momentum source fvm::Sp(fvc::ddt(rho) + fvc::div(rhoPhi), U).

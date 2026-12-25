@@ -1690,6 +1690,13 @@ script = "tests/io/of14_oscillating_inlet_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationCnRestart"
+title = "Crank-Nicolson restarts in OpenFOAM 13/14 cases both ways (typed CrankNicolson:ddt0 names, meshPhi0, Vc0, alphaPhi; cavity, moving cone, dam break) against stored OpenFOAM 13/14 restarts"
+shard = "heat-b"
+script = "tests/io/foundation_cn_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14MovingCone"
 title = "OpenFOAM 14 incompressibleFluid movingCone (velocityComponentLaplacian on a wedge mesh; wedge transforms kept from the first mesh while the points move) against stored OpenFOAM 14 results"
 shard = "heat-b"

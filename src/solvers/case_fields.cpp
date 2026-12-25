@@ -64,10 +64,15 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 bool writesValue(const std::string& type) {
     return !(type == "zeroGradient" || type == "fixedInternalValue" || type == "noSlip" || type == "empty" ||
              type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "wedge" || type == "cyclic" ||
-             type == "nonConformalCyclic" || type == "nonConformalError" || type == "nonConformalProcessorCyclic");
+             type == "nonConformalCyclic" || type == "nonConformalError" || type == "nonConformalProcessorCyclic" ||
+             type == "internal");
 }
 
-bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }
+// OpenFOAM 13/14's `internal` patches (no faces; meshToMesh's meshes) take
+// their own type in every field, as the constraint types do.
+bool isConstraint(const std::string& patchType) {
+    return fv::isConstraintPatchType(patchType) || patchType == "internal";
+}
 
 }  // namespace
 

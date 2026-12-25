@@ -296,7 +296,10 @@ void IncompressibleSolver::setupMeshMotion() {
             meshPhiCNHold_ = time_->timeIndex();
             meshPhiCNStart_ = meshPhiCNHold_ - 2;
             meshPhiCNExists_ = true;
-            meshPhiOldSeen_ = true;
+            // OpenFOAM 13/14 read meshPhi without an old level: the first
+            // evaluation after the restart takes the moved mesh's flux as
+            // the old one, as after creation.
+            meshPhiOldSeen_ = !io::foundationDialect();
         }
     }
     // createUfIfPresent.H: Uf from the file, else interpolate(U). (The
@@ -321,7 +324,9 @@ void IncompressibleSolver::setupMeshMotion() {
             UfOld_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf_0", startTimeName_)));
             nOldUf_ = 1;
         }
-        const std::string vf = case_.dataDir() + "/" + startTimeName_ + "/V0";
+        // (OpenFOAM 13/14: Vc0; earlier Vela writes of their cases: V0)
+        std::string vf = case_.dataDir() + "/" + startTimeName_ + "/" + io::restartFileName("V0");
+        if (!io::fileExists(vf)) vf = case_.dataDir() + "/" + startTimeName_ + "/V0";
         if (io::fileExists(vf)) {
             const io::Dictionary d = io::readDictionary(vf);
             const std::vector<double> v0 = io::readPatchEntry(d, "value", 1, static_cast<std::size_t>(ctx_->nCells()));
@@ -342,7 +347,9 @@ void IncompressibleSolver::setupMeshMotion() {
             UfOld_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf_0", startTimeName_)));
             nOldUf_ = 1;
         }
-        const std::string vf = case_.dataDir() + "/" + startTimeName_ + "/V0";
+        // (OpenFOAM 13/14: Vc0; earlier Vela writes of their cases: V0)
+        std::string vf = case_.dataDir() + "/" + startTimeName_ + "/" + io::restartFileName("V0");
+        if (!io::fileExists(vf)) vf = case_.dataDir() + "/" + startTimeName_ + "/V0";
         if (io::fileExists(vf)) {
             const io::Dictionary d = io::readDictionary(vf);
             const std::vector<double> v0 = io::readPatchEntry(d, "value", 1, static_cast<std::size_t>(ctx_->nCells()));
@@ -1028,8 +1035,12 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
     else if (writeFaceVelocity_ && setup_.writeUf) {
         data.push_back(toFieldData(*ctx_, setup_.ufName, Uf_, dimensions(0, 1, -1)));
         // Uf_0 once Uf keeps an old-old level: backward from the first
-        // step, Crank-Nicolson from the second.
-        if ((ddtU == fv::DdtScheme::Kind::backward && nOldUf_ >= 1) || (crankNicolsonMeshPhi() && nOldUf_ >= 2))
+        // step, Crank-Nicolson from the second (OpenFOAM 13/14: from the
+        // step after the first advance of ddtCorrDdt0(Uf), the third).
+        const bool cnUf0 = io::foundationDialect()
+                               ? cnCorrFirstAdvance_ >= 0 && time_->timeIndex() > cnCorrFirstAdvance_
+                               : nOldUf_ >= 2;
+        if ((ddtU == fv::DdtScheme::Kind::backward && nOldUf_ >= 1) || (crankNicolsonMeshPhi() && cnUf0))
             data.push_back(toFieldData(*ctx_, setup_.ufName + "_0", UfOld_, dimensions(0, 1, -1)));
     }
     if (laplacianMotion_)

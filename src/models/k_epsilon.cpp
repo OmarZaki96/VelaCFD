@@ -2030,7 +2030,15 @@ void freshOldTimeWallCells(fv::volScalarField& f, const WallData& w) {
 
 void KEpsilon::storeOldTimes() {
     k_.storeOldTime();
-    epsilon_.storeOldTime();
+    // OpenFOAM 13/14 make the first old level of epsilon when its equation
+    // asks for it, after epsilonWallFunction has set the wall cells (only
+    // the written ddt0 of a fixed cell sees it). Models with their own
+    // correct() keep the old level at the start of the step.
+    if (foundation_ && type() == "kEpsilon" && epsilon_.nOldTimes() == 0 && !epsilon_.hasRestartOldTime() &&
+        !epsWallPatches_.empty())
+        lazyOld_ = true;
+    else
+        epsilon_.storeOldTime();
 }
 
 // OpenFOAM 13's boundEpsilon: epsilon >= Cmu k^2/(nutMaxCoeff nu) on the
@@ -2168,6 +2176,10 @@ void KEpsilon::correct(bool finalIter) {
             if (epsilon_.patchField(p).type() == "mapped") epsilon_.patchField(p).update(args);
     }
     epsilonWallFunction(G);
+    if (lazyOld_) {
+        epsilon_.storeOldTime();
+        lazyOld_ = false;
+    }
 
     const scalar* dU = divU.internal().data();
     const scalar* ki = k_.internal().data();

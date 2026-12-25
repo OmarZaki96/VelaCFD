@@ -228,7 +228,11 @@ void KOmegaSST::validate() {
 
 void KOmegaSST::storeOldTimes() {
     k_.storeOldTime();
-    omega_.storeOldTime();
+    // As KEpsilon::storeOldTimes: the first old level after the wall function.
+    if (foundation_ && type() == "kOmegaSST" && omega_.nOldTimes() == 0 && !omega_.hasRestartOldTime())
+        lazyOld_ = true;
+    else
+        omega_.storeOldTime();
 }
 
 void KOmegaSST::strainRate(const fv::volTensorField& gradU, fv::volScalarField& S2) const {
@@ -571,6 +575,10 @@ void KOmegaSST::correct(bool finalIter) {
         ghostValues(omega_, wOld);
     }
     omegaWallFunction(G);
+    if (lazyOld_) {
+        omega_.storeOldTime();
+        lazyOld_ = false;
+    }
     // omega_.boundaryFieldRef().updateCoeffs(): the other patches take their
     // new coefficients (not values) now, so a mixed inlet's snGrad in
     // grad(omega) below comes from them (turbulentMixingLengthFrequencyInlet
