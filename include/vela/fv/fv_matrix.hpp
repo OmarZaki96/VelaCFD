@@ -119,6 +119,15 @@ public:
     void storeInitialResidual(const linalg::LinearSolver& solver, const Array<scalar>& x,
                               const Array<scalar>& b) const;
 
+    // Solve without the overset interpolation rows even when psi has an
+    // overset patch (OpenFOAM mesh.fvMesh::solve); the patch still
+    // interpolates psi afterwards (correctBoundaryConditions).
+    void setPlainSolve(bool on) { plainSolve_ = on; }
+    // (public: it holds extended device lambdas, which nvcc refuses in
+    // private members) The overset flux correction rows of a zone.
+    void setOversetFluxCorrection(linalg::LduMatrix& M, const Overset& ov, label zone,
+                                  const linalg::LinearSolver& solver) const;
+
 private:
     std::vector<linalg::SolverPerformance> solveImpl(linalg::LinearSolver& solver, const Array<T>* su);
     // The solve of a field with an overset patch (vela/fv/overset.hpp).
@@ -133,6 +142,7 @@ private:
     linalg::LduMatrix A_;
     Array<T> source_, internalCoeffs_, boundaryCoeffs_;
     std::unique_ptr<Array<T>> faceFluxCorrection_;
+    bool plainSolve_ = false;
 };
 
 template <class T>

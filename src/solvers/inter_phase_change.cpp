@@ -11,6 +11,7 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "phase_change_rates.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
@@ -20,77 +21,7 @@
 
 namespace vela::solvers {
 
-namespace {
-
-VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
-VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
-VELA_HD inline scalar absS(scalar x) { return x < 0 ? -x : x; }
-VELA_HD inline scalar limit01(scalar a) { return minS(maxS(a, scalar(0)), scalar(1)); }
-
-// Value of a plain or dimensioned entry: "x 1;", "x [dims] 1;" or
-// "x x [dims] 1;".
-scalar entryValue(const io::Dictionary& d, const std::string& key) {
-    const io::Entry* e = d.findEntry(key);
-    if (!e || !e->isStream()) throw std::runtime_error(d.sourceName() + ": " + key + " not found");
-    const io::TokenList& t = e->stream();
-    for (auto it = t.rbegin(); it != t.rend(); ++it) {
-        if (it->isNumber()) return static_cast<scalar>(it->number());
-        if (it->isPunct(']')) break;
-    }
-    throw std::runtime_error(d.sourceName() + ": cannot read a value for " + key);
-}
-
-// The cavitation model's constants, by value for device lambdas.
-struct Rates {
-    int model;
-    scalar rho1, rho2, pSat, Cc, Cv, mc, mv, n, alphaNuc;
-
-    // SchnerrSauer: pCoeff(p) for the limited alpha1.
-    VELA_HD scalar pCoeff(scalar la, scalar p) const {
-        const scalar pi = scalar(3.14159265358979323846);
-        const scalar rho = la * rho1 + (scalar(1) - la) * rho2;
-        const scalar rRb =
-            std::pow(((scalar(4) * pi * n) / scalar(3)) * la / ((scalar(1) + alphaNuc) - la), scalar(1) / scalar(3));
-        const scalar c = (scalar(3) * rho1 * rho2) * std::sqrt(scalar(2) / (scalar(3) * rho1));
-        return c * rRb / (rho * std::sqrt(absS(p - pSat) + scalar(0.01) * pSat));
-    }
-    // mDotAlphal: condensation and vaporisation coefficients.
-    VELA_HD void mDotAlphal(scalar a, scalar p, scalar& c, scalar& v) const {
-        const scalar la = limit01(a);
-        const scalar dp = p - pSat;
-        if (model == 0) {  // Kunz
-            c = mc * (la * la) * maxS(dp, scalar(0)) / maxS(dp, scalar(0.01) * pSat);
-            v = mv * minS(dp, scalar(0));
-        } else if (model == 1) {  // Merkle
-            c = mc * maxS(dp, scalar(0));
-            v = mv * minS(dp, scalar(0));
-        } else {  // SchnerrSauer
-            const scalar pc = pCoeff(la, p);
-            c = Cc * la * pc * maxS(dp, scalar(0));
-            v = Cv * ((scalar(1) + alphaNuc) - la) * pc * minS(dp, scalar(0));
-        }
-    }
-    // mDotP.
-    VELA_HD void mDotP(scalar a, scalar p, scalar& c, scalar& v) const {
-        const scalar la = limit01(a);
-        const scalar dp = p - pSat;
-        const scalar pos0 = dp >= 0 ? scalar(1) : scalar(0);
-        const scalar neg = dp < 0 ? scalar(1) : scalar(0);
-        if (model == 0) {
-            c = mc * (la * la) * (scalar(1) - la) * pos0 / maxS(dp, scalar(0.01) * pSat);
-            v = (-mv) * la * neg;
-        } else if (model == 1) {
-            c = mc * (scalar(1) - la) * pos0;
-            v = (-mv) * la * neg;
-        } else {
-            const scalar ap = la * pCoeff(la, p);
-            c = Cc * (scalar(1) - la) * pos0 * ap;
-            v = (-Cv) * ((scalar(1) + alphaNuc) - la) * neg * ap;
-        }
-    }
-};
-
-}  // namespace
+using namespace phase_change;
 
 // ============================================================== set-up
 
@@ -152,44 +83,15 @@ InterPhaseChangeSolver::InterPhaseChangeSolver(const std::string& caseDir, std::
 InterPhaseChangeSolver::~InterPhaseChangeSolver() = default;
 
 void InterPhaseChangeSolver::readPhaseChange() {
-    const io::Dictionary& d = *transportDict_;
-    const std::string file = case_.dir() + "/constant/transportProperties";
-    const std::string type = d.get<std::string>("phaseChangeTwoPhaseMixture");
-    if (type == "Kunz") {
-        model_ = Model::Kunz;
-    } else if (type == "Merkle") {
-        model_ = Model::Merkle;
-    } else if (type == "SchnerrSauer") {
-        model_ = Model::SchnerrSauer;
-    } else {
-        io::refuse("phaseChangeTwoPhaseMixture",
-                   file + ": phase change model " + type + " is not implemented (Kunz, Merkle, SchnerrSauer)");
-    }
-    log_ << "Selecting phaseChange model " << type << "\n";
-    pSat_ = entryValue(d, "pSat");
-    // optionalSubDict(type + "Coeffs"). The other models' coefficient
-    // dictionaries are ignored, as OpenFOAM does.
-    for (const char* m : {"Kunz", "Merkle", "SchnerrSauer"}) {
-        if (const io::Dictionary* o = d.findDict(std::string(m) + "Coeffs"))
-            for (const io::Entry* e : o->entries()) e->markUsed();
-    }
-    const io::Dictionary* cd = d.findDict(type + "Coeffs");
-    const io::Dictionary& c = cd ? *cd : d;
-    Cc_ = entryValue(c, "Cc");
-    Cv_ = entryValue(c, "Cv");
-    if (model_ == Model::SchnerrSauer) {
-        n_ = entryValue(c, "n");
-        dNuc_ = entryValue(c, "dNuc");
-    } else {
-        const scalar UInf = entryValue(c, "UInf"), tInf = entryValue(c, "tInf");
-        if (model_ == Model::Kunz) {
-            mcCoeff_ = Cc_ * rho2_ / tInf;
-            mvCoeff_ = Cv_ * rho2_ / (scalar(0.5) * rho1_ * (UInf * UInf) * tInf);
-        } else {
-            mcCoeff_ = Cc_ / (scalar(0.5) * (UInf * UInf) * tInf);
-            mvCoeff_ = Cv_ * rho1_ / (scalar(0.5) * (UInf * UInf) * tInf * rho2_);
-        }
-    }
+    const Params pc = readParams(*transportDict_, case_.dir() + "/constant/transportProperties", rho1_, rho2_, log_);
+    model_ = static_cast<Model>(pc.model);
+    pSat_ = pc.pSat;
+    Cc_ = pc.Cc;
+    Cv_ = pc.Cv;
+    mcCoeff_ = pc.mc;
+    mvCoeff_ = pc.mv;
+    n_ = pc.n;
+    dNuc_ = pc.dNuc;
 }
 
 void InterPhaseChangeSolver::extraWriteData(std::vector<io::FieldData>& data) const {
@@ -204,15 +106,6 @@ void InterPhaseChangeSolver::correctMixture() {
 }
 
 // ============================================================== phase change
-
-namespace {
-Rates makeRates(int model, scalar rho1, scalar rho2, scalar pSat, scalar Cc, scalar Cv, scalar mc, scalar mv, scalar n,
-                scalar dNuc) {
-    const scalar pi = scalar(3.14159265358979323846);
-    const scalar Vnuc = n * pi * (dNuc * dNuc * dNuc) / scalar(6);
-    return Rates{model, rho1, rho2, pSat, Cc, Cv, mc, mv, n, Vnuc / (scalar(1) + Vnuc)};
-}
-}  // namespace
 
 void InterPhaseChangeSolver::vDotAlphal(Array<scalar>& c, Array<scalar>& v) const {
     const label nc = ctx_->nCells();

@@ -110,7 +110,7 @@ struct OptionsHost {
 
 // Cells an option acts on (OpenFOAM cellSetOption).
 struct CellSelection {
-    std::string mode = "all";  // all, cellZone, cellSet, points, geometric
+    std::string mode = "all";  // all, cellZone, cellSet, points, geometric, cellType
     std::vector<label> cells;  // host copy
     Array<label> dev;          // device copy
     scalar V = 0;              // total volume
@@ -121,8 +121,11 @@ struct CellSelection {
     // subtract, subset, invert, ignore). OpenFOAM selects again whenever
     // the option is used, so that a source with a solidBodyMotionFunction
     // moves with time: update() does that once per time value.
-    bool dynamic() const { return geometric_ != nullptr; }
+    bool dynamic() const { return geometric_ != nullptr || cellType_; }
     void update(const OptionsHost& host);
+    // selectionMode cellType (OpenFOAM v2412, overset meshes): the POROUS
+    // cells of the overset stencil, selected again whenever it changes.
+    bool cellTypeSelection() const { return cellType_; }
 
     CellSelection();
     CellSelection(const CellSelection&) = delete;
@@ -138,7 +141,10 @@ struct CellSelection {
 private:
     struct Geometric;
     std::unique_ptr<Geometric> geometric_;
+    bool cellType_ = false;
+    double cellTypeTime_ = 0;
     void selectGeometric(const OptionsHost& host);
+    void selectCellType(const OptionsHost& host);
     void setVolume(const OptionsHost& host);
 };
 

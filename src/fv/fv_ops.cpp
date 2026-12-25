@@ -970,6 +970,13 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         // tr(vf) by default (limitFuncs::magSqr).
         auto l = derivedField<scalar>(ctx, "magSqr(" + vf.name() + ")");
         magSqrField(vf, l);
+        // v2412: the result of a field function corrects its local
+        // boundary conditions, and the overset patch's initEvaluate then
+        // interpolates the result (GeometricField::correctLocalBoundaryConditions).
+        if (io::v2412Dialect()) {
+            const Overset* ov = ctx.overset();
+            if (ov && !ov->solving() && !ov->suppressed(l.name())) ov->interpolate(l.internal().data());
+        }
         // OpenFOAM's LimitedScheme takes fvc::grad of the limited field
         // itself: the scheme of grad(magSqr(U)) (the default, usually), not
         // grad(U)'s.
@@ -1163,6 +1170,17 @@ void gradZeroSnGradPatchKernel(const FvView v, label start, label n, const GradT
             const Vec3 nf = v.m.Sf[f] / v.m.magSf[f];
             const GradType<T>& gc = g[v.m.owner[f]];
             gb[bf] = gc + outerProduct(nf, T{} - dotGrad(nf, gc));
+        });
+}
+
+// OpenFOAM v2412 overset patches: the gradient's patch field is itself a
+// coupled overset field with unit weights, so its value is the cell's.
+template <class T>
+void gradCellValuePatchKernel(const FvView v, label start, label n, const GradType<T>* g, GradType<T>* gb) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            gb[f - v.m.nInternalFaces] = g[v.m.owner[f]];
         });
 }
 
@@ -1542,6 +1560,32 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     auto g = derivedField<GradType<T>>(ctx, "grad(" + vf.name() + ")");
     const T* vi = vf.internal().data();
     const T* vb = vf.boundary().data();
+    // v2412: the overset patch is coupled with weights 1, so its face
+    // value in the interpolation is the current cell value, not the
+    // stored patch value (stale after the mesh update's interpolation).
+    // Derived fields (magSqr(U) of the limiters, ...) have the overset
+    // patch too, since it is a constraint type: go by the mesh patch.
+    Array<T> vbOverset;
+    if (io::v2412Dialect() && ctx.overset()) {
+        const auto& mp = ctx.mesh().patches();
+        bool any = false;
+        for (label i = 0; i < vf.nPatches(); ++i) any = any || (vf.patchField(i).size() > 0 && mp[i].type == "overset");
+        if (any) {
+            vbOverset = vf.boundary().clone();
+            T* ob = vbOverset.data();
+            for (label i = 0; i < vf.nPatches(); ++i) {
+                const PatchField<T>& pf = vf.patchField(i);
+                if (pf.size() == 0 || mp[i].type != "overset") continue;
+                const label start = pf.start();
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label j) {
+                        const label f = start + j;
+                        ob[f - v.m.nInternalFaces] = vi[v.m.owner[f]];
+                    });
+            }
+            vb = vbOverset.data();
+        }
+    }
     if (s.kind == GradScheme::Kind::leastSquares) {
         lsGradKernel(v, vi, vb, g.internal().data());
     } else if (s.kind == GradScheme::Kind::gaussCubic) {
@@ -1658,6 +1702,10 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     std::unique_ptr<Array<T>> snb;
     for (label i = 0; i < g.nPatches(); ++i) {
         const PatchField<T>& pf = vf.patchField(i);
+        if (pf.size() > 0 && io::v2412Dialect() && pf.type() == "overset") {
+            gradCellValuePatchKernel<T>(v, pf.start(), pf.size(), g.internal().data(), g.boundary().data());
+            continue;
+        }
         if (pf.size() == 0 || pf.snGradFromValue() || pf.isEmpty()) continue;
         const std::string t = g.patchField(i).type();
         if (t == "symmetryPlane" || t == "symmetry" || t == "wedge") continue;

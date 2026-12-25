@@ -84,6 +84,14 @@ public:
     // Decomposed runs: donors on other processors are the stencil cells
     // nCells + slot (slot < nRemote()).
     bool distributed() const { return dec_ != nullptr; }
+    // Owner and neighbour of the internal faces (serial mesh).
+    // OpenFOAM v2412 after an overset solve: a hole cell next to a
+    // calculated cell takes the value of the last such neighbour in
+    // internal-face order (on the device). False when there is none.
+    template <class T>
+    bool copyHoleNeighbours(T* psi) const;
+    const std::vector<label>& owners() const { return owner_; }
+    const std::vector<label>& neighbours() const { return neighbour_; }
     label nRemote() const { return remote_ ? remote_->nSlots() : 0; }
     // Cell types of the cell across each processor face (FvMesh coupled
     // face numbering, index f - nPolyInternalFaces); empty in serial runs.
@@ -119,6 +127,12 @@ public:
     // scales the fluxes on the faces between calculated and interpolated
     // cells so that the zone's fringe outflow balances its inflow.
     void adjustPhi(scalar* phi, label nInternalFaces, std::ostream& log) const;
+    // v2412's oversetAdjustPhi(phi, U, zoneId): one correction for the
+    // internal fringe faces of zone zoneId (all zones for -1), fluxes taken
+    // out of the calculated cell, massIn/(massOut + SMALL); processor
+    // fringe faces only for a given zone (counted on the calculated side,
+    // outflows scaled by the full factor).
+    void adjustPhiV2412(scalar* phi, label nInternalFaces, label zoneId) const;
     // OpenFOAM's normalisation fix-up: cells with |norm| < SMALL get the
     // norm walked out from the non-hole cells across the hole cells (each
     // front cell takes the average of its set neighbours, in OpenFOAM's
@@ -132,6 +146,7 @@ private:
     std::set<std::string> suppressed_;
     overset::CellCellStencil stencil_;
     bool updated_ = false;
+    label nUpdates_ = 0;
     mutable bool solving_ = false;
     Array<label> cellTypesD_, cellTypesExtD_, interpCellsD_, offsetsD_, donorsD_, faceMapD_, entryFacesD_, entryUpperD_;
     Array<scalar> factorD_, weightsD_;
@@ -147,7 +162,11 @@ private:
     label nZones_ = 0;
     // Host topology of the last update (for stabiliseNorm).
     std::vector<label> owner_, neighbour_;
-    Array<label> fringeFacesD_;
+    Array<label> fringeFacesD_, fringeZoneD_, fringeCountD_;
+    Array<scalar> fringeSignD_;
+    // Hole cells with a calculated neighbour, and that neighbour (the last
+    // in face order).
+    Array<label> holeCellsD_, holeSrcD_;
     label nBaseCoeffs_ = 0;
     // Decomposed runs.
     std::unique_ptr<Decomposition> dec_;

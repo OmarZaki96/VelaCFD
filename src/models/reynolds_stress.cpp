@@ -5,10 +5,9 @@
 // and SSG: the base handles R, k = tr(R)/2, the momentum stress term and the
 // wall shear stress; LRR/SSG solve epsilon and R. All field work runs in
 // device kernels.
-#include <limits>
-#include "vela/io/case.hpp"
 #include <cfloat>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 

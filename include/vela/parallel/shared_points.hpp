@@ -28,11 +28,15 @@ public:
     // values: nComp entries per mesh point (host). Each shared point gets
     // the sum of its copies' values, added in rank order. Collective.
     void sum(std::vector<double>& values, int nComp) const;
+    // Each shared point gets the copy of largest magnitude (sum of squares
+    // of its nComp components), as OpenFOAM's maxMagSqrEqOp. Collective.
+    void maxMagSqr(std::vector<double>& values, int nComp) const;
     // flags: one per mesh point; each shared point gets the OR of its
     // copies. Collective.
     void orFlags(std::vector<char>& flags) const;
 
 private:
+    void combine(std::vector<double>& values, int nComp, bool largest) const;
     std::vector<label> points_;
     std::vector<long long> gid_;  // global id of points_[k] (equal on all copies)
     std::vector<char> isShared_;
