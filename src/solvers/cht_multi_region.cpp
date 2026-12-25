@@ -5,11 +5,14 @@
 // chtMultiRegionFoam cases with solid regions.
 #include "vela/solvers/cht_multi_region.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -32,6 +35,7 @@
 #include "vela/fv/mapped_mixed_field_patch_field.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
@@ -272,6 +276,61 @@ struct ChtMultiRegionSolver::Region {
     }
 };
 
+// A meshToMesh swap of a foamMultiRun fluid region: the rebuilt solver's
+// start (ChtMultiRegionSolver::swapRegionMeshes).
+struct ChtMultiRegionSolver::ResumeState {
+    std::unique_ptr<RunTime> time;
+    double cpu0 = 0;
+    struct RegionState {
+        // The swapped fluid region's solver state (its mapped fields on the
+        // new mesh).
+        std::unique_ptr<solvers::ResumeState> fluid;
+        // Solid regions: their fields now, and their mesh as read at the
+        // start (a solid-body motion moves those points).
+        std::shared_ptr<const io::CaseOverlay> overlay;
+        // A moving solid: its mesh at the current points (before the step's
+        // move), as its couples are stitched again.
+        std::shared_ptr<const PolyMesh> moved;
+    };
+    std::map<std::string, RegionState> regions;
+    std::string snapshotDir;
+    ResumeState() = default;
+    ResumeState(const ResumeState&) = delete;
+    ResumeState& operator=(const ResumeState&) = delete;
+    ~ResumeState() {
+        if (snapshotDir.empty()) return;
+        std::error_code ec;
+        std::filesystem::remove_all(snapshotDir, ec);
+    }
+};
+
+// The swapped fluid region's changer, which its rebuilt solver continues
+// (mesh_to_mesh_change.cpp).
+struct MeshToMeshChanger;
+std::shared_ptr<MeshToMeshChanger>& carriedMeshToMesh();
+
+namespace {
+
+// The state a solver rebuilt after a region's mesh swap starts from (set
+// by takeResumeState while the new solver is built).
+ChtMultiRegionSolver::ResumeState*& carriedChtState() {
+    static thread_local ChtMultiRegionSolver::ResumeState* s = nullptr;
+    return s;
+}
+
+// The case overlay a region of a rebuilt solver reads (none otherwise),
+// for the scope.
+struct RegionOverlayScope {
+    explicit RegionOverlayScope(std::shared_ptr<const io::CaseOverlay> o) {
+        if (o) io::setCaseOverlay(std::move(o));
+    }
+    ~RegionOverlayScope() { io::setCaseOverlay(nullptr); }
+    RegionOverlayScope(const RegionOverlayScope&) = delete;
+    RegionOverlayScope& operator=(const RegionOverlayScope&) = delete;
+};
+
+}  // namespace
+
 namespace {
 
 // OpenFOAM 13 filmSurfaceVelocity: refValue = the fluid's face-cell
@@ -298,6 +357,29 @@ void filmSurfaceVelocityKernel(label n, label start, const FvMeshView film, cons
             const scalar D = Cs > scalar(0)
                                  ? Cs * rhoFluidB[gb] * mag(ref - UfilmB[b])
                                  : rhoFluidB[gb] * (muFluidB[gb] / rhoThermoFluidB[gb]) * fluid.deltaCoeffs[g];
+            valueFraction[k] = D / (muByDelta + D);
+        });
+}
+
+// The same with the fluid side's values already mapped to the film faces
+// (decomposed runs whose film faces and fluid faces are on different
+// processors): Uc the fluid face-cell velocity, dc the fluid face's
+// deltaCoeffs, per film surface face.
+void filmSurfaceVelocityMappedKernel(label n, label start, const FvMeshView film, const Vec3* Uc,
+                                     const scalar* rhoFluid, const scalar* muFluid, const scalar* rhoThermoFluid,
+                                     const scalar* dcFluid, const Vec3* UfilmB, const scalar* muFilmB,
+                                     const scalar* rhoFilmB, scalar Cs, Vec3* refValue, scalar* valueFraction) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            const label b = f - film.nInternalFaces;
+            const Vec3 nf = film.Sf[f] / film.magSf[f];
+            Vec3 ref = Uc[k];
+            ref = ref - nf * dot(nf, ref);
+            refValue[k] = ref;
+            const scalar muByDelta = rhoFilmB[b] * (muFilmB[b] / rhoFilmB[b]) * film.deltaCoeffs[f];
+            const scalar D = Cs > scalar(0) ? Cs * rhoFluid[k] * mag(ref - UfilmB[b])
+                                            : rhoFluid[k] * (muFluid[k] / rhoThermoFluid[k]) * dcFluid[k];
             valueFraction[k] = D / (muByDelta + D);
         });
 }
@@ -435,6 +517,7 @@ private:
     std::vector<double> AoV_, htcHost_;
     std::vector<double> htcAvHost_;  // OpenFOAM 13 master: htc*Av without the overlap mask
     Array<scalar> htc_;
+    bool slaveMapped_ = false;  // neighbour (not master): htc_ mapped at least once
     double htcTime_ = std::numeric_limits<double>::quiet_NaN();
     // variableHeatTransfer coefficients.
     double a_ = 0, b_ = 0, c_ = 0, ds_ = 0, Pr_ = 0;
@@ -1361,9 +1444,14 @@ void InterRegionHeatTransfer::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) 
     } else {
         // The master's htc of this step, mapped to this region (0 where
         // nothing overlaps).
+        // A constant htc is set once at the master's initialisation, so its
+        // mapped values are copied to the device only once.
         nbrModel_->correctHtc();
-        const std::vector<double> h = mapped(foundation_ ? nbrModel_->htcAvHost_ : nbrModel_->htcHost_);
-        htc_.assign(std::vector<scalar>(h.begin(), h.end()));
+        if (!(nbrModel_->kind_ == constant && slaveMapped_)) {
+            const std::vector<double> h = mapped(foundation_ ? nbrModel_->htcAvHost_ : nbrModel_->htcHost_);
+            htc_.assign(std::vector<scalar>(h.begin(), h.end()));
+            slaveMapped_ = true;
+        }
     }
     const fv::volScalarField& T = r_.temperature();
     interRegionHeatKernel(eqn, offsets_.data(), cells_.data(), weights_.data(), htc_.data(), T.internal().data(),
@@ -1492,34 +1580,45 @@ public:
         addCellDiagSource(eqn, diagD_.data(), srcD_.data());
     }
 
-private:
+    // (public: nvcc's extended device lambdas need a public enclosing function)
     // OpenFOAM 13 interRegionPorosityForce: the porosity resistance in this
     // region's own cells, over the cells the neighbour overlaps (filter >
     // small, OpenFOAM's <name>:porous zone), times the overlap fraction
     // filter: eqn -= filter*(V tr(Cd) U - V (Cd - I tr(Cd)) & U) with Cd =
     // mu D + rho |U| F (mu the thermo's, rho the solver's).
     void addFoundation(const fv::volScalarField& rho, fv::fvVectorMatrix& eqn) {
-        const std::vector<Vec3> U = eqn.psi().internalToHost();
-        const std::vector<scalar> rhoC = rho.internalToHost();
+        // On the device: the zone's cells only (diag and source are 0
+        // elsewhere, and stay so from the first call).
         if (!host_.mu) throw std::runtime_error(name() + ": no dynamic viscosity for the porosity");
-        const std::vector<scalar> muC = host_.mu->internalToHost();
-        const std::vector<scalar>& V = host_.ctx.mesh().hostGeometry().cellVolumes;
-        const std::size_t n = filter_.size();
-        std::vector<scalar> diag(n, 0);
-        std::vector<Vec3> src(n, Vec3{0, 0, 0});
-        const Tensor I{1, 0, 0, 0, 1, 0, 0, 0, 1};
-        for (const label cz : zone_) {
-            const std::size_t c = static_cast<std::size_t>(cz);
-            const Tensor Cd = muC[c] * D_ + (rhoC[c] * mag(U[c])) * F_;
-            const scalar iso = tr(Cd);
-            diag[c] = filter_[c] * (V[c] * iso);
-            src[c] = filter_[c] * (-(V[c] * dot(Cd - I * iso, U[c])));
+        const label n = static_cast<label>(filter_.size());
+        if (diagD_.size() != n) {
+            diagD_.assign(std::vector<scalar>(static_cast<std::size_t>(n), scalar(0)));
+            srcD_.assign(std::vector<Vec3>(static_cast<std::size_t>(n), Vec3{0, 0, 0}));
+            zoneD_.assign(zone_);
+            filterD_.assign(filter_);
         }
-        diagD_.assign(diag);
-        srcD_.assign(src);
+        const Vec3* U = eqn.psi().internal().data();
+        const scalar* rhoC = rho.internal().data();
+        const scalar* muC = host_.mu->internal().data();
+        const label* zone = zoneD_.data();
+        const scalar* filter = filterD_.data();
+        const FvMeshView m = host_.ctx.mesh().view();
+        const Tensor D = D_, F = F_;
+        scalar* diag = diagD_.data();
+        Vec3* src = srcD_.data();
+        parallel_for(
+            static_cast<label>(zoneD_.size()), VELA_LAMBDA(label i) {
+                const label c = zone[i];
+                const Tensor I{1, 0, 0, 0, 1, 0, 0, 0, 1};
+                const Tensor Cd = muC[c] * D + (rhoC[c] * mag(U[c])) * F;
+                const scalar iso = tr(Cd);
+                diag[c] = filter[c] * (m.V[c] * iso);
+                src[c] = filter[c] * (-(m.V[c] * dot(Cd - I * iso, U[c])));
+            });
         addCellDiagSource(eqn, diagD_.data(), srcD_.data());
     }
 
+private:
     void initialise() {
         const std::string where = "fvOptions " + name() + ": ";
         ChtMultiRegionSolver::Region* nbr = nullptr;
@@ -1573,6 +1672,8 @@ private:
     std::vector<scalar> VN_;
     Array<scalar> diagD_;
     Array<Vec3> srcD_;
+    Array<label> zoneD_;
+    Array<scalar> filterD_;
 };
 
 std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, const RegionList& regions,
@@ -1607,7 +1708,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     fv::setRegionCouplingActive(true);
     case_ = std::make_unique<io::Case>(caseDir);
     const io::ControlDict& control = case_->control();
-    const io::TimeDir t0 = io::startTimeDir(caseDir, control);
+    ResumeState* const carried = carriedChtState();
+    // (rebuilt after a region's mesh swap: the time of the swap)
+    const io::TimeDir t0 =
+        carried ? io::TimeDir{carried->time->value(), carried->time->timeName()} : io::startTimeDir(caseDir, control);
     // A restart: the time index and time steps of <start>/uniform/time, as
     // OpenFOAM's Time (the initial time-step adjustment is only done at
     // index 0; with adjustTimeStep the run continues from the written step).
@@ -1615,7 +1719,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     double restartDt = 0, restartDt0 = 0;
     {
         const std::string tf = case_->dataDir() + "/" + t0.name + "/uniform/time";
-        if (io::fileExists(tf)) {
+        if (!carried && io::fileExists(tf)) {
             io::ParseOptions po;
             po.caseDir = caseDir;
             const io::Dictionary d = io::readDictionary(tf, po);
@@ -1687,6 +1791,9 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 m = &rp->cs->polyMesh();  // a static solid: as read at the start
             if (m) return std::shared_ptr<const PolyMesh>(std::shared_ptr<const PolyMesh>{}, m);
         }
+        // A rebuilt solver: a moving solid not built yet is at its current points.
+        if (const ResumeState* c = carriedChtState())
+            if (auto it = c->regions.find(region); it != c->regions.end() && it->second.moved) return it->second.moved;
         return std::make_shared<const PolyMesh>(io::readPolyMesh(io::polyMeshDir(caseDir, region)));
     });
 
@@ -1753,9 +1860,6 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             // OpenFOAM 13 compressibleVoF region: run by its stages in the
             // foamMultiRun loop.
             if (!transient_) io::refuse("foundationDialect", "region " + r.name + ": steady compressibleVoF regions");
-            if (parallel::active())
-                io::refuse("foundationDialect",
-                           "region " + r.name + ": compressibleVoF regions in decomposed runs are not supported yet");
             r.vof = std::make_unique<CompressibleInterSolver>(caseDir, log_, false, false, r.name);
             r.vof->refuseInMultiRun(r.name);
             r.ctx = const_cast<fv::FvContext*>(&r.vof->context());
@@ -1789,8 +1893,21 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         if (multicomponent && !transient_)
             io::refuse("foundationDialect", "region " + r.name + ": steady multicomponentFluid regions are not supported yet");
         if (transient_) {
-            r.pimple = std::make_unique<BuoyantPimpleSolver>(
-                caseDir, log_, r.name, io::foundationDialect() && regionMeshMoves(caseDir, r.name));
+            std::unique_ptr<solvers::ResumeState> swapped;
+            if (carried)
+                if (auto it = carried->regions.find(r.name); it != carried->regions.end())
+                    swapped = std::move(it->second.fluid);
+            {
+                // The swapped region reads its mesh and mapped fields from
+                // its overlay.
+                const RegionOverlayScope scope(swapped ? swapped->overlay : nullptr);
+                r.pimple = std::make_unique<BuoyantPimpleSolver>(
+                    caseDir, log_, r.name, io::foundationDialect() && regionMeshMoves(caseDir, r.name));
+                if (swapped) {
+                    r.pimple->resume(std::move(swapped));
+                    carriedMeshToMesh().reset();
+                }
+            }
             r.restitch = movingRegions_;
             // movingMappedWallVelocity: (Cf - Cf0)/deltaT of the neighbour
             // region's original faces, from its points now and at the start
@@ -1834,6 +1951,12 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     for (auto& rp : regions_) {
         Region& r = *rp;
         if (!r.solid) continue;
+        // A rebuilt solver: the solid's fields now (and its mesh as read at
+        // the start).
+        const ResumeState::RegionState* snap = nullptr;
+        if (carried)
+            if (auto it = carried->regions.find(r.name); it != carried->regions.end()) snap = &it->second;
+        const RegionOverlayScope scope(snap ? snap->overlay : nullptr);
         log_ << "Create solid mesh for region " << r.name << " for time = " << t0.name << "\n\n";
         r.cs = std::make_unique<io::Case>(caseDir, r.name);
         r.cs->setUserTimeScale(case_->userTimeScale());
@@ -1848,6 +1971,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                                ": moving solid regions other than one solidBody motion are not supported "
                                "yet");
             r.moved = std::make_unique<PolyMesh>(pm);
+            if (snap && snap->moved) r.moved->points = snap->moved->points;
         }
         for (const Patch& p : pm.patches) {
             if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
@@ -1861,7 +1985,8 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         // (decomposed: every process takes the coupled path, whose set-up has
         // collectives, also for a mesh, e.g. a region, with no processor patch)
         if (procPatches.empty() && !parallel::active()) {
-            r.mesh = std::make_unique<FvMesh>(pm);
+            // (a rebuilt moving solid: stitched at its current points)
+            r.mesh = std::make_unique<FvMesh>(snap && r.moved ? *r.moved : pm);
         } else {
             const MeshGeometry g = computeGeometry(pm);
             Couplings cp = buildCouplings(pm, g, std::vector<char>(pm.patches.size(), 0));
@@ -2314,8 +2439,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     for (auto& rp : regions_) {
         // chtMultiRegionTwoPhaseEulerFoam: the Euler region's coupled
         // temperatures keep the file values until the first energy
-        // corrector (the first wall-boiling update sees them).
-        if (rp->euler) continue;
+        // corrector (the first wall-boiling update sees them). Rebuilt
+        // after an OpenFOAM 13 mesh swap: the mapped values stay until the
+        // conditions are next updated.
+        if (rp->euler || carried) continue;
         updateCoupledTemperature(*rp, false);
         rp->temperature().correctBoundaryConditions();
     }
@@ -2508,12 +2635,57 @@ struct ChtMultiRegionSolver::FilmSurfaceLink {
     // OpenFOAM 13 filmCloudTransfer: the fluid region's cloud puts its
     // parcels on this film (host copies of the face maps).
     bool cloud = false;
-    std::vector<label> toFluidH, toFilmH;
+    // Decomposed runs where a film surface face and its fluid face can be
+    // on different processors: the maps index the patch faces of every
+    // processor (in rank order), and values go through allGathervOf.
+    bool global = false;
+    std::vector<label> fluidOf;  // per film surface face: the fluid patch face
+    std::vector<label> filmOf;   // per fluid patch face: the film surface face
+    // fromFluid: per fluid patch face values -> per film surface face;
+    // fromFilm the other way. Collective in global mode.
+    template <class T>
+    std::vector<T> pull(const std::vector<T>& src, const std::vector<label>& of) const {
+        std::vector<T> all;
+        if (global) all = parallel::allGathervOf(src);
+        const std::vector<T>& a = global ? all : src;
+        std::vector<T> out(of.size());
+        for (std::size_t k = 0; k < of.size(); ++k) out[k] = a[static_cast<std::size_t>(of[k])];
+        return out;
+    }
+    template <class T>
+    std::vector<T> fromFluid(const std::vector<T>& v) const { return pull(v, fluidOf); }
+    template <class T>
+    std::vector<T> fromFilm(const std::vector<T>& v) const { return pull(v, filmOf); }
+    // Global mode: the other region's values on this region's faces,
+    // refreshed by refreshFilmLinkCaches at fixed points of the time step
+    // (a condition's update may run on some processors only, so it must not
+    // exchange values itself).
+    Array<Vec3> mUc, mUb;
+    Array<scalar> mRho, mMu, mRhoT, mDc, mP;
+    // VoFFilmTransfer (the fluid is a compressibleVoF region) with the
+    // film's filmVoFTransfer.
+    bool vofTransfer = false;
 };
 
+// The fluid side of a film surface: a fluid region's or a compressibleVoF
+// region's velocity, density and laminar dynamic viscosity (the mixture's
+// in a VoF region, where nuEff = mu/rho of the mixture).
+fv::volVectorField& ChtMultiRegionSolver::filmNbrU(Region& b) {
+    return b.vof ? b.vof->velocityField() : b.fluid->velocityField();
+}
+const scalar* ChtMultiRegionSolver::filmNbrRhoB(Region& b) {
+    return b.vof ? b.vof->rho().boundary().data() : b.fluid->rho().boundary().data();
+}
+const scalar* ChtMultiRegionSolver::filmNbrMuB(Region& b) {
+    return b.vof ? b.vof->mixtureMu()->boundary().data() : b.thermo->mu().boundary().data();
+}
+const scalar* ChtMultiRegionSolver::filmNbrRhoThermoB(Region& b) {
+    return b.vof ? b.vof->rho().boundary().data() : wallDensity(b);
+}
+
 namespace {
-// Nearest-centre map from the faces of one patch to another's (global face
-// indices of the other region).
+// Nearest-centre map from the faces of one patch to another's (face indices
+// of the other region, from toStart).
 std::vector<label> nearestFaces(const std::vector<Vec3>& from, const std::vector<Vec3>& to, label toStart) {
     std::vector<label> out(from.size(), -1);
     for (std::size_t k = 0; k < from.size(); ++k) {
@@ -2528,6 +2700,34 @@ std::vector<label> nearestFaces(const std::vector<Vec3>& from, const std::vector
     }
     return out;
 }
+
+// Decomposed runs: true if every face of either patch has its nearest face
+// of the other on its own processor (no processor holds a nearer one), so
+// that the local nearest-face maps are the global ones.
+bool facesOnSameProcessors(const std::vector<Vec3>& a, const std::vector<Vec3>& b) {
+    auto flat = [](const std::vector<Vec3>& v) {
+        std::vector<scalar> f;
+        for (const Vec3& x : v) f.insert(f.end(), {x.x, x.y, x.z});
+        return f;
+    };
+    auto unflat = [](const std::vector<scalar>& f) {
+        std::vector<Vec3> v;
+        for (std::size_t i = 0; i + 2 < f.size(); i += 3) v.push_back(Vec3{f[i], f[i + 1], f[i + 2]});
+        return v;
+    };
+    const std::vector<Vec3> ga = unflat(parallel::allGathervOf(flat(a)));
+    const std::vector<Vec3> gb = unflat(parallel::allGathervOf(flat(b)));
+    auto local = [](const std::vector<Vec3>& from, const std::vector<Vec3>& to, const std::vector<Vec3>& all) {
+        for (const Vec3& x : from) {
+            scalar dl = std::numeric_limits<scalar>::max(), dg = dl;
+            for (const Vec3& y : to) dl = std::min(dl, magSqr(y - x));
+            for (const Vec3& y : all) dg = std::min(dg, magSqr(y - x));
+            if (dg < dl) return false;
+        }
+        return true;
+    };
+    return !parallel::any(!(local(a, b, gb) && local(b, a, ga)));
+}
 }  // namespace
 
 void ChtMultiRegionSolver::setUpFilmSurfaces() {
@@ -2539,13 +2739,12 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
             const Patch& p = patches[i];
             if (p.type != "mappedFilmSurface") continue;
             const std::string where = "region " + r.name + ", patch " + p.name;
-            if (parallel::active()) io::refuse("film", where + ": film surfaces in decomposed runs");
             Region* s = nullptr;
             for (auto& q : regions_)
                 if (q->name == p.mapping.sampleRegion) s = q.get();
-            if (!s || !s->fluid || !s->pimple)
+            if (!s || !((s->fluid && s->pimple) || s->vof))
                 io::refuse("film", where + ": mappedFilmSurface next to region " + p.mapping.sampleRegion +
-                                       " (a transient fluid region is supported)");
+                                       " (a transient fluid or compressibleVoF region is supported)");
             auto link = std::make_shared<FilmSurfaceLink>();
             link->film = &r;
             link->fluid = s;
@@ -2559,8 +2758,19 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
             const Patch& q = sp[static_cast<std::size_t>(link->fluidPatch)];
             const std::vector<Vec3> cf = mappingCentres(r, link->filmPatch);
             const std::vector<Vec3> cq = mappingCentres(*s, link->fluidPatch);
-            link->toFluid.assign(nearestFaces(cf, cq, q.start));
-            link->toFilm.assign(nearestFaces(cq, cf, p.start));
+            link->global = parallel::active() && !facesOnSameProcessors(cf, cq);
+            if (link->global) {
+                link->fluidOf = nearestFaces(cf, parallel::allGathervOf(cq), 0);
+                link->filmOf = nearestFaces(cq, parallel::allGathervOf(cf), 0);
+            } else {
+                link->fluidOf = nearestFaces(cf, cq, 0);
+                link->filmOf = nearestFaces(cq, cf, 0);
+                std::vector<label> a(link->fluidOf), b(link->filmOf);
+                for (label& x : a) x += q.start;
+                for (label& x : b) x += p.start;
+                link->toFluid.assign(a);
+                link->toFilm.assign(b);
+            }
             FilmSurfaceLink* L = link.get();
             // The film's surface velocity.
             fv::volVectorField& Uf = r.film13->velocityField();
@@ -2572,21 +2782,31 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                     Region& f = *L->film;
                     Region& b = *L->fluid;
                     const Patch& fp = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)];
+                    if (L->global) {
+                        filmSurfaceVelocityMappedKernel(
+                            fp.size, fp.start, f.ctx->mesh().view(), L->mUc.data(), L->mRho.data(), L->mMu.data(),
+                            L->mRhoT.data(), L->mDc.data(), f.film13->velocityField().boundary().data(),
+                            f.thermo->mu().boundary().data(), f.film13->density().boundary().data(), L->Cs,
+                            pf.refValue().data(), pf.valueFraction().data());
+                        return;
+                    }
                     filmSurfaceVelocityKernel(fp.size, fp.start, f.ctx->mesh().view(), b.ctx->mesh().view(),
-                                              L->toFluid.data(), b.fluid->U().internal().data(),
-                                              b.fluid->rho().boundary().data(), b.thermo->mu().boundary().data(),
-                                              L->Cs > 0 ? b.fluid->rho().boundary().data() : wallDensity(b),
+                                              L->toFluid.data(), filmNbrU(b).internal().data(), filmNbrRhoB(b),
+                                              filmNbrMuB(b), L->Cs > 0 ? filmNbrRhoB(b) : filmNbrRhoThermoB(b),
                                               f.film13->velocityField().boundary().data(),
-                                              f.thermo->mu().boundary().data(),
-                                              f.film13->density().boundary().data(), L->Cs, pf.refValue().data(),
-                                              pf.valueFraction().data());
+                                              f.thermo->mu().boundary().data(), f.film13->density().boundary().data(),
+                                              L->Cs, pf.refValue().data(), pf.valueFraction().data());
                 });
             }
             // The fluid's velocity on its side: the film's surface velocity.
-            fv::volVectorField& Ub = s->fluid->velocityField();
+            fv::volVectorField& Ub = filmNbrU(*s);
             if (auto* h = dynamic_cast<fv::RegionHookPatchField<Vec3>*>(&Ub.patchField(link->fluidPatch))) {
                 h->setHook([L](fv::RegionHookPatchField<Vec3>& pf, const fv::PatchUpdateArgs&) {
                     Region& f = *L->film;
+                    if (L->global) {
+                        mem::copyBackendToBackend(pf.refValue().data(), L->mUb.data(), sizeof(Vec3) * pf.size());
+                        return;
+                    }
                     mapPatchValuesKernel(pf.size(), f.ctx->nInternalFaces(), L->toFilm.data(),
                                          f.film13->velocityField().boundary().data(), pf.refValue().data());
                 });
@@ -2598,34 +2818,131 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
                     Region& b = *L->fluid;
                     const Patch& fp = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)];
                     fv::volScalarField& pf = f.film13->pressureField();
-                    mappedFilmPressureKernel(fp.size, fp.start, f.ctx->mesh().view(), b.ctx->nInternalFaces(),
-                                             L->toFluid.data(), b.p->boundary().data(), pf.boundary().data(),
-                                             pf.internal().data());
+                    if (L->global) {
+                        std::vector<label> iota(static_cast<std::size_t>(fp.size));
+                        for (label k = 0; k < fp.size; ++k) iota[static_cast<std::size_t>(k)] = k;
+                        Array<label> id(iota);
+                        mappedFilmPressureKernel(fp.size, fp.start, f.ctx->mesh().view(), 0, id.data(), L->mP.data(),
+                                                 pf.boundary().data(), pf.internal().data());
+                    } else
+                        mappedFilmPressureKernel(fp.size, fp.start, f.ctx->mesh().view(), b.ctx->nInternalFaces(),
+                                                 L->toFluid.data(), b.p->boundary().data(), pf.boundary().data(),
+                                                 pf.internal().data());
                     pf.touch();
                 });
             }
             // filmCloudTransfer: the film patch of the fluid's cloud.
-            if (r.film13->cloudTransfer() && r.film13->surfacePatch() == link->filmPatch) {
-                lagrangian::KinematicCloud* c = s->pimple->foundationCloud();
+            if (r.film13->cloudTransfer() && r.film13->surfacePatch() == link->filmPatch && (s->pimple || s->vof)) {
+                lagrangian::KinematicCloud* c = s->pimple ? s->pimple->foundationCloud() : s->vof->foundationCloud();
                 if (c && c->surfaceFilmModel()) {
                     if (c->filmAttached())
                         io::refuse("filmCloudTransfer", where + ": a cloud next to more than one film patch");
                     c->attachFilm({q.name});
                     link->cloud = true;
-                    link->toFluidH = link->toFluid.toHost();
-                    link->toFilmH = link->toFilm.toHost();
                 }
+            }
+            // VoFFilmTransfer / filmVoFTransfer.
+            if (s->vof && s->vof->filmTransferActive() && s->vof->filmTransferPatch() == link->fluidPatch) {
+                if (!r.film13->vofTransfer() || r.film13->surfacePatch() != link->filmPatch)
+                    io::refuse("VoFFilmTransfer", "region " + s->name + ": VoFFilmTransfer on patch " + q.name +
+                                                      " needs a filmVoFTransfer fvModel in film region " + r.name);
+                link->vofTransfer = true;
             }
             filmLinks_.push_back(std::move(link));
         }
     }
+    refreshFilmLinkCaches(nullptr);
+    for (auto& rp : regions_) {
+        bool linked = false;
+        for (auto& l : filmLinks_)
+            if (l->vofTransfer && (l->film == rp.get() || l->fluid == rp.get())) linked = true;
+        if (!linked && ((rp->vof && rp->vof->filmTransferActive()) || (rp->film13 && rp->film13->vofTransfer())))
+            io::refuse("VoFFilmTransfer", "region " + rp->name +
+                                              ": a VoFFilmTransfer/filmVoFTransfer fvModel without its other side "
+                                              "(a compressibleVoF region and a film next to each other)");
+    }
     for (auto& rp : regions_)
-        if (rp->pimple)
-            if (lagrangian::KinematicCloud* c = rp->pimple->foundationCloud())
+        if (rp->pimple || rp->vof)
+            if (lagrangian::KinematicCloud* c = rp->pimple ? rp->pimple->foundationCloud() : rp->vof->foundationCloud())
                 if (c->surfaceFilmModel() && !c->filmAttached())
                     io::refuse("filmCloudTransfer", "region " + rp->name +
                                                         ": the cloud's cloudFilmTransfer has no film region with a "
                                                         "filmCloudTransfer fvModel next to it");
+}
+
+void ChtMultiRegionSolver::refreshFilmLinkCaches(Region* r) {
+    for (auto& lp : filmLinks_) {
+        FilmSurfaceLink& L = *lp;
+        if (!L.global) continue;
+        Region& f = *L.film;
+        Region& b = *L.fluid;
+        const Patch& fp = f.ctx->patches()[static_cast<std::size_t>(L.filmPatch)];
+        const Patch& bp = b.ctx->patches()[static_cast<std::size_t>(L.fluidPatch)];
+        if (!r || r == &f) {
+            // The fluid side of the film's surface velocity and pressure.
+            const label nb = bp.size, bo = bp.start - b.ctx->nInternalFaces();
+            Array<Vec3> uc(nb);
+            Array<scalar> dc(nb);
+            faceCellsVecKernel(nb, bp.start, b.ctx->mesh().view(), filmNbrU(b).internal().data(), uc.data());
+            patchDeltaCoeffsKernel(nb, bp.start, b.ctx->mesh().view(), dc.data());
+            auto slice = [&](const scalar* d) {
+                std::vector<scalar> all(static_cast<std::size_t>(b.ctx->nBoundaryFaces()));
+                mem::copyBackendToHost(all.data(), d, all.size() * sizeof(scalar));
+                return std::vector<scalar>(all.begin() + bo, all.begin() + bo + nb);
+            };
+            L.mUc.assign(L.fromFluid(uc.toHost()));
+            L.mDc.assign(L.fromFluid(dc.toHost()));
+            L.mRho.assign(L.fromFluid(slice(filmNbrRhoB(b))));
+            L.mMu.assign(L.fromFluid(slice(filmNbrMuB(b))));
+            L.mRhoT.assign(L.fromFluid(slice(L.Cs > 0 ? filmNbrRhoB(b) : filmNbrRhoThermoB(b))));
+            L.mP.assign(L.fromFluid(slice(b.p->boundary().data())));
+        }
+        if (!r || r == &b) {
+            // The film's surface velocity on the fluid's faces.
+            const std::vector<Vec3> ub = f.film13->velocityField().boundary().toHost();
+            const auto o = ub.begin() + (fp.start - f.ctx->nInternalFaces());
+            L.mUb.assign(L.fromFilm(std::vector<Vec3>(o, o + fp.size)));
+        }
+    }
+}
+
+void ChtMultiRegionSolver::correctVoFFilmTransfer(Region& r) {
+    for (auto& lp : filmLinks_) {
+        FilmSurfaceLink& L = *lp;
+        if (!L.vofTransfer) continue;
+        Region& f = *L.film;
+        Region& b = *L.fluid;
+        const Patch& fp = f.ctx->patches()[static_cast<std::size_t>(L.filmPatch)];
+        if (&r == &f) {
+            // filmVoFTransfer::correct: the VoF's alpha and deltaCoeffs, mapped.
+            f.film13->correctVoFTransfer(L.fromFluid(b.vof->filmTransferAlphaBoundary()),
+                                         L.fromFluid(b.vof->filmTransferDeltaCoeffs()));
+        } else if (&r == &b) {
+            // VoFFilmTransfer::correct: the film's delta on its surface patch, mapped.
+            const std::vector<scalar> db = f.film13->delta().boundary().toHost();
+            const auto o = db.begin() + (fp.start - f.ctx->nInternalFaces());
+            b.vof->correctFilmTransfer(L.fromFilm(std::vector<scalar>(o, o + fp.size)));
+        }
+    }
+}
+
+void ChtMultiRegionSolver::refreshVoFFilmTransfer(Region& r) {
+    refreshFilmLinkCaches(&r);
+    for (auto& lp : filmLinks_) {
+        FilmSurfaceLink& L = *lp;
+        if (!L.vofTransfer) continue;
+        Region& f = *L.film;
+        Region& b = *L.fluid;
+        std::vector<scalar> m, e;
+        std::vector<Vec3> u;
+        if (&r == &f) {
+            b.vof->filmTransferRates(m, e, u);
+            f.film13->setVoFTransferRates(L.fromFluid(m), L.fromFluid(e), L.fromFluid(u));
+        } else if (&r == &b) {
+            f.film13->vofTransferRates(m, e, u);
+            b.vof->setFilmTransferRates(L.fromFilm(m), L.fromFilm(e), L.fromFilm(u));
+        }
+    }
 }
 
 // clouds::correct of the fluid region of a film link with a cloud:
@@ -2633,7 +2950,7 @@ void ChtMultiRegionSolver::setUpFilmSurfaces() {
 // velocity on the film patch), the cloud's evolve, then the parcels it put
 // on the film as the film's sources (filmCloudTransfer).
 void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
-    lagrangian::KinematicCloud* c = r.pimple ? r.pimple->foundationCloud() : nullptr;
+    lagrangian::KinematicCloud* c = r.pimple ? r.pimple->foundationCloud() : r.vof ? r.vof->foundationCloud() : nullptr;
     if (!c) return;
     FilmSurfaceLink* L = nullptr;
     for (auto& l : filmLinks_)
@@ -2642,14 +2959,12 @@ void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
     if (L) {
         Region& f = *L->film;
         fp = &r.ctx->patches()[static_cast<std::size_t>(L->fluidPatch)];
-        const std::vector<label>& fOwner = f.film13->polyMeshRef().owner;
-        const std::vector<scalar> dI = f.film13->delta().internal().toHost();
-        std::vector<scalar> delta(static_cast<std::size_t>(fp->size));
-        for (label k = 0; k < fp->size; ++k) {
-            const label sf = L->toFilmH[static_cast<std::size_t>(k)];
-            delta[static_cast<std::size_t>(k)] = dI[static_cast<std::size_t>(fOwner[static_cast<std::size_t>(sf)])];
-        }
-        const std::vector<Vec3> Ub = r.fluid->U().boundary().toHost();
+        const Patch& sp = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)];
+        Array<scalar> dF(sp.size);
+        faceCellsKernel(sp.size, sp.start, f.ctx->mesh().view(), f.film13->delta().internal().data(),
+                                  dF.data());
+        const std::vector<scalar> delta = L->fromFilm(dF.toHost());
+        const std::vector<Vec3> Ub = filmNbrU(r).boundary().toHost();
         std::vector<Vec3> Uw(static_cast<std::size_t>(fp->size));
         for (label k = 0; k < fp->size; ++k)
             Uw[static_cast<std::size_t>(k)] = Ub[static_cast<std::size_t>(fp->start + k - r.ctx->nInternalFaces())];
@@ -2658,17 +2973,16 @@ void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
             // cacheFilmFields: the film's ejected parcels of its last
             // ejection correct, mapped to the cloud's patch faces.
             const IsothermalFilmSolver::Ejected e = f.film13->ejectedToCloud();
-            const label sStart = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)].start;
-            std::vector<lagrangian::KinematicCloud::FilmEject> fe(static_cast<std::size_t>(fp->size));
-            for (label k = 0; k < fp->size; ++k) {
-                const auto j = static_cast<std::size_t>(L->toFilmH[static_cast<std::size_t>(k)] - sStart);
-                fe[static_cast<std::size_t>(k)] =
-                    lagrangian::KinematicCloud::FilmEject{e.mass[j], e.d[j], e.rho[j], e.T[j], e.Cp[j], e.U[j]};
-            }
-            c->setFilmEjection(std::move(fe));
+            std::vector<lagrangian::KinematicCloud::FilmEject> fs(static_cast<std::size_t>(sp.size));
+            for (std::size_t j = 0; j < fs.size(); ++j)
+                fs[j] = lagrangian::KinematicCloud::FilmEject{e.mass[j], e.d[j], e.rho[j], e.T[j], e.Cp[j], e.U[j]};
+            c->setFilmEjection(L->fromFilm(fs));
         }
     }
-    r.pimple->evolveFoundationCloud();
+    if (r.pimple)
+        r.pimple->evolveFoundationCloud();
+    else
+        r.vof->evolveFoundationCloud();
     if (!L) return;
     // parcelFromCloud sums per fluid patch face; the film takes them over
     // the faces' areas (fromNeighbour).
@@ -2681,20 +2995,17 @@ void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
         u[k] = u[k] + h.momentum;
     }
     Region& f = *L->film;
-    const Patch& sp = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)];
     const MeshGeometry& g = r.ctx->mesh().hostGeometry();
-    std::vector<scalar> mA(static_cast<std::size_t>(sp.size)), eA(mA);
-    std::vector<Vec3> uA(static_cast<std::size_t>(sp.size));
-    for (label k = 0; k < sp.size; ++k) {
-        const label ff = L->toFluidH[static_cast<std::size_t>(k)];
-        const auto j = static_cast<std::size_t>(ff - fp->start);
-        const Vec3 a = g.faceAreas[static_cast<std::size_t>(ff)];
-        const scalar magSf = mag(a);
-        mA[static_cast<std::size_t>(k)] = scalar(m[j]) / magSf;
-        eA[static_cast<std::size_t>(k)] = scalar(e[j]) / magSf;
-        uA[static_cast<std::size_t>(k)] = u[j] / magSf;
+    std::vector<scalar> mA(static_cast<std::size_t>(fp->size)), eA(mA);
+    std::vector<Vec3> uA(static_cast<std::size_t>(fp->size));
+    for (label j = 0; j < fp->size; ++j) {
+        const auto jj = static_cast<std::size_t>(j);
+        const scalar magSf = mag(g.faceAreas[static_cast<std::size_t>(fp->start + j)]);
+        mA[jj] = scalar(m[jj]) / magSf;
+        eA[jj] = scalar(e[jj]) / magSf;
+        uA[jj] = u[jj] / magSf;
     }
-    f.film13->setCloudTransfer(mA, uA, eA);
+    f.film13->setCloudTransfer(L->fromFluid(mA), L->fromFluid(uA), L->fromFluid(eA));
 }
 
 // sampleMode nearestPatchFaceAMI between regions (v2412 mappedPatchBase):
@@ -2777,13 +3088,14 @@ std::vector<Vec3> ChtMultiRegionSolver::mappingCentres(Region& r, label patchi) 
     std::vector<Vec3> out(g.faceCentres.begin() + p.start, g.faceCentres.begin() + p.start + p.size);
     if (!r.film13 || p.type != "mappedFilmSurface") return out;
     // The film wall face of each surface face's cell.
-    const PolyMesh& pm = r.film13->polyMeshRef();
-    std::vector<label> wallFace(static_cast<std::size_t>(pm.nCells), -1);
+    // (FvMesh face numbering, which puts coupled faces before the boundary.)
+    const std::vector<label>& owner = r.film13->hostOwner();
+    std::vector<label> wallFace(static_cast<std::size_t>(r.ctx->nCells()), -1);
     for (const Patch& w : r.ctx->patches())
         if (w.type == "filmWall" || w.type == "mappedFilmWall")
-            for (label k = 0; k < w.size; ++k) wallFace[static_cast<std::size_t>(pm.owner[w.start + k])] = w.start + k;
+            for (label k = 0; k < w.size; ++k) wallFace[static_cast<std::size_t>(owner[w.start + k])] = w.start + k;
     for (label k = 0; k < p.size; ++k) {
-        const label wf = wallFace[static_cast<std::size_t>(pm.owner[p.start + k])];
+        const label wf = wallFace[static_cast<std::size_t>(owner[p.start + k])];
         if (wf < 0) throw std::runtime_error("region " + r.name + ", patch " + p.name + ": a film surface face without a film wall face in its cell");
         out[static_cast<std::size_t>(k)] = g.faceCentres[static_cast<std::size_t>(wf)];
     }
@@ -3845,6 +4157,126 @@ void ChtMultiRegionSolver::write() {
     }
 }
 
+namespace {
+// A field's values on OpenFOAM 13 couples between regions (no poly faces;
+// the stitch after a fluid region's mesh swap is a new one): the mean of
+// the stitched faces' values on every face (the coupled conditions are
+// updated before they are used).
+void uniformMappedWallValues(io::FieldData& f, const PolyMesh& mesh) {
+    const int nc = f.nComponents;
+    const auto meanText = [nc](const std::vector<double>& v, std::vector<double>* out) {
+        std::vector<double> m(static_cast<std::size_t>(nc), 0.0);
+        const std::size_t n = v.size() / static_cast<std::size_t>(nc);
+        for (std::size_t i = 0; i < n; ++i)
+            for (int j = 0; j < nc; ++j) m[static_cast<std::size_t>(j)] += v[i * nc + j];
+        for (double& x : m) x /= static_cast<double>(std::max<std::size_t>(n, 1));
+        if (out) *out = m;
+        std::ostringstream os;
+        os.precision(17);
+        os << "uniform ";
+        if (nc == 1) {
+            os << m[0];
+        } else {
+            os << "(";
+            for (int k = 0; k < nc; ++k) os << m[static_cast<std::size_t>(k)] << (k + 1 < nc ? " " : "");
+            os << ")";
+        }
+        return os.str();
+    };
+    for (std::size_t i = 0; i < f.patches.size() && i < mesh.patches.size(); ++i) {
+        if (mesh.patches[i].type != "nonConformalMappedWall") continue;
+        io::PatchFieldData& pd = f.patches[i];
+        if (pd.hasValue && !pd.valueUniform) {
+            std::vector<double> m;
+            meanText(pd.value, &m);
+            pd.value = m;
+            pd.valueUniform = true;
+        }
+        for (const io::Entry* e : pd.dict.entries()) {
+            if (!e->isStream() || e->keyword() == "value") continue;
+            const io::TokenList& t = e->stream();
+            if (t.size() < 2 || !t[0].isWord("nonuniform") || !t[1].compound || t[1].compound->isLabel ||
+                t[1].compound->nComponents != nc)
+                continue;
+            pd.dict.setText(e->keyword(), meanText(t[1].compound->data, nullptr));
+        }
+    }
+}
+}  // namespace
+
+bool ChtMultiRegionSolver::swapRegionMeshes() {
+    Region* swapped = nullptr;
+    for (auto& rp : regions_) {
+        if (!rp->pimple || !rp->pimple->meshToMeshActive()) continue;
+        if (!rp->pimple->changeMeshToMesh()) continue;
+        swapped = rp.get();
+        break;
+    }
+    if (!swapped) return false;
+    for (auto& rp : regions_)
+        if (rp.get() != swapped && !rp->solid)
+            io::refuse("dynamicMesh", "region " + swapped->name +
+                                          ": a meshToMesh swap in a foamMultiRun case with other fluid or film "
+                                          "regions is not supported yet");
+    auto st = std::make_shared<ResumeState>();
+    {
+        // The rebuilt region reads its mapped fields from the overlay, set
+        // while it is built.
+        std::unique_ptr<solvers::ResumeState> fluid = swapped->pimple->takeResumeState();
+        io::setCaseOverlay(nullptr);
+        st->regions[swapped->name].fluid = std::move(fluid);
+    }
+    {
+        const std::filesystem::path dir =
+            std::filesystem::temp_directory_path() /
+            ("vela-regions-" + std::to_string(::getpid()) + "-" + std::to_string(time_->timeIndex()));
+        std::filesystem::create_directories(dir);
+        st->snapshotDir = dir.string();
+    }
+    io::WriteOptions wo;
+    wo.binary = true;
+    for (auto& rp : regions_) {
+        Region& r = *rp;
+        if (!r.solid) continue;
+        const std::string dir = st->snapshotDir + "/" + r.name;
+        std::filesystem::create_directories(dir);
+        std::vector<io::FieldData> fields{r.thermo->TwriteData()};
+        if (!r.noPressureFile) fields.push_back(toFieldData(*r.p, r.pdata));
+        if (r.betav) fields.push_back(toFieldData(*r.betav, r.betavData));
+        for (io::FieldData& d : r.options->writeData()) fields.push_back(std::move(d));
+        for (io::FieldData& f : fields) {
+            uniformMappedWallValues(f, r.cs->polyMesh());
+            io::writeField(dir + "/" + f.name, f, time_->timeName(), wo);
+        }
+        auto overlay = std::make_shared<io::CaseOverlay>();
+        overlay->time = io::TimeDir{time_->value(), time_->timeName()};
+        overlay->mesh = r.cs->polyMesh();
+        overlay->extras = r.cs->meshExtras();
+        overlay->fieldDir = dir;
+        ResumeState::RegionState& rs = st->regions[r.name];
+        rs.overlay = std::move(overlay);
+        if (r.moved) rs.moved = std::make_shared<const PolyMesh>(*r.moved);
+    }
+    st->time = std::move(time_);
+    st->cpu0 = cpu0_;
+    resumeOut_ = std::move(st);
+    return true;
+}
+
+std::shared_ptr<ChtMultiRegionSolver::ResumeState> ChtMultiRegionSolver::takeResumeState() {
+    carriedChtState() = resumeOut_.get();
+    return std::move(resumeOut_);
+}
+
+void ChtMultiRegionSolver::resume(std::shared_ptr<ResumeState> st) {
+    carriedChtState() = nullptr;
+    time_ = std::move(st->time);
+    cpu0_ = st->cpu0;
+    for (auto& rp : regions_)
+        if (rp->solid) rp->ctx->registry().setTime(time_->value());
+    resuming_ = true;
+}
+
 int ChtMultiRegionSolver::run() {
     if (!filmRegionNames_.empty() || vofRegions_) return runFoamMultiRun();
     // OpenFOAM 13 foamMultiRun cases of fluid and solid regions: its step
@@ -4106,24 +4538,33 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         const double dt = limit(true);
         if (dt < 1e150) time_->setDeltaT(std::min(time_->deltaT(), dt));
     }
-    while (time_->running()) {
-        courant();
-        if (adjust) {
-            const double dt = limit(false);
-            if (dt < 1e150) {
-                time_->setDeltaT(std::min(1.2 * time_->deltaT(), dt));
-                log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // Rebuilt after a region's mesh swap: the step goes on.
+            resuming_ = false;
+        } else {
+            courant();
+            if (adjust) {
+                const double dt = limit(false);
+                if (dt < 1e150) {
+                    time_->setDeltaT(std::min(1.2 * time_->deltaT(), dt));
+                    log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+                }
             }
+            time_->increment();
+            for (Region* r : order) {
+                if (r->film13) r->film13->regionIncrementTime(time_->deltaT());
+                if (r->fluid) r->fluid->regionIncrementTime(time_->deltaT());
+                if (r->vof) r->vof->regionIncrementTime(time_->deltaT());
+            }
+            // (OpenFOAM 13 prints the user time unit: CAD for an engine time)
+            log_ << "Time = " << time_->timeName() << (case_->userTimeScale() != 1 ? "CAD" : "s") << "\n\n";
+            // fluid::preSolve: a region's meshToMesh swap (the solver is rebuilt
+            // and continues this step).
+            if (swapRegionMeshes()) return 0;
         }
-        time_->increment();
-        for (Region* r : order) {
-            if (r->film13) r->film13->regionIncrementTime(time_->deltaT());
-            if (r->fluid) r->fluid->regionIncrementTime(time_->deltaT());
-            if (r->vof) r->vof->regionIncrementTime(time_->deltaT());
-        }
-        // (OpenFOAM 13 prints the user time unit: CAD for an engine time)
-        log_ << "Time = " << time_->timeName() << (case_->userTimeScale() != 1 ? "CAD" : "s") << "\n\n";
         mem::orderFreeBlocks();
+        refreshFilmLinkCaches(nullptr);
         for (Region* r : order) {
             if (r->solid && transient_) r->thermo->storeOldTimes();
             if (r->film13) r->film13->beginStep();
@@ -4138,11 +4579,14 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
             // stitched again on the new points of all of them.
             if (outer == 0 && movingRegions_) moveRegions(finalIter);
             // fvModels.correct(): the clouds evolve once per time step.
+            refreshFilmLinkCaches(nullptr);
             for (Region* r : order) {
                 if (outer == 0) evolveRegionCloud(*r);
                 if (r->film13) r->film13->correctEjection();
+                if (outer == 0) correctVoFFilmTransfer(*r);
             }
             for (Region* r : order) {
+                refreshVoFFilmTransfer(*r);
                 if (r->film13) r->film13->prePredictor();
                 if (r->pimple && outer == 0) r->pimple->solveContinuity();
                 if (r->vof) r->vof->prePredictorStage(outer + 1, finalIter);
@@ -4150,12 +4594,14 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
             for (Region* r : order)
                 if (BuoyantSolver* f = stages(r)) f->foundationTransportPredict(outer == 0);
             for (Region* r : order) {
+                refreshVoFFilmTransfer(*r);
                 if (r->film13) r->film13->momentumPredictor(finalIter);
                 if (BuoyantSolver* f = stages(r)) f->foundationMomentum(finalIter && transient_);
                 if (r->vof) r->vof->momentumPredictorStage(finalIter);
             }
             for (label energy = 0; energy < nEnergy; ++energy) {
                 for (Region* r : order) {
+                    refreshVoFFilmTransfer(*r);
                     if (r->film13)
                         r->film13->thermophysicalPredictor(finalIter);
                     else if (BuoyantSolver* f = stages(r))
@@ -4167,6 +4613,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
                 }
             }
             for (Region* r : order) {
+                refreshVoFFilmTransfer(*r);
                 if (r->film13) r->film13->pressureCorrector(finalIter);
                 if (BuoyantSolver* f = stages(r)) {
                     // Steady (SIMPLE mode): no final-iteration settings.

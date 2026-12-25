@@ -14,7 +14,13 @@
 #   lts      the viscous channel with local time stepping (localEuler, the
 #            PIMPLE maxCo/maxDeltaT/rDeltaTSmoothingCoeff controls) and a
 #            rarefied-gas wall (maxwellSlipU with thermal creep and
-#            curvature, smoluchowskiJumpT), 4 iterations.
+#            curvature, smoluchowskiJumpT), 4 iterations;
+#   albada   the viscous case with vanAlbada reconstruction (OpenFOAM 13
+#            clips r at 0 first) and system/functions: wallShearStress and a
+#            coded function object (codeInclude constants.H for
+#            Foam::constant::thermodynamic::RR, $variables of its
+#            dictionary in the code, lookupObject of wallShearStress)
+#            writing Cf, 4 steps.
 #   moving   a laminar gas in an axisymmetric wedge pushed by a piston wall
 #            (velocityComponentLaplacian mover; OpenFOAM 13 keeps a moving
 #            wall's values on a move, relaxes UEqn and EEqn at factor 1 and
@@ -24,7 +30,7 @@
 # All start with fields that change at the first step, where OpenFOAM 13
 # creates the old time of K lazily (K_0 = the new K).
 # Must-fail controls: top T 1.25853 -> 1.26 (oblique), As 1.458e-6 ->
-# 1.5e-6 (viscous, lts), piston speed 100 -> 101 (moving).
+# 1.5e-6 (viscous, lts, albada), piston speed 100 -> 101 (moving).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -44,8 +50,9 @@ TOL=${VELA_SHOCK_FLUID_TOL:-1e-9}
 # moving: the piston's compression waves grow round-off (1e-13 at step 3)
 # through the limiters to 3e-9 by the end.
 TOL_MOVING=${VELA_SHOCK_FLUID_TOL_MOVING:-1e-8}
-CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous lts moving}
+CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous lts albada moving}
 NAMES="U p T rho"
+names() { if [ "$1" = albada ]; then echo "$NAMES Cf"; else echo "$NAMES"; fi; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -178,10 +185,44 @@ EOF2
     } > "$c/0/pointMotionUx"
 }
 
+codedFunctions() {  # dir: system/functions with wallShearStress and a coded Cf
+    { header dictionary functions
+      cat <<'EOF2'
+wallShearStress { type wallShearStress; libs ("libfieldFunctionObjects.so"); patches (bottom); writeControl writeTime; }
+Cf
+{
+    type coded;
+    libs ("libutilityFunctionObjects.so");
+    name Cf;
+    M 28.96;
+    pInf 100000.0;
+    TInf 300.0;
+    magU 600.0;
+    codeInclude
+    #{
+        #include "constants.H"
+        using namespace Foam::constant::thermodynamic;
+    #};
+    codeWrite
+    #{
+        const scalar rhoInf = $pInf / (RR / $M * $TInf);
+        const volVectorField& tau = mesh().lookupObject<volVectorField>("wallShearStress");
+        volScalarField Cf
+        (
+            "Cf",
+            (tau & vector(-1, 0, 0))/dimensionedScalar(tau.dimensions(), 0.5*rhoInf*sqr($magU))
+        );
+        Cf.write();
+    #};
+}
+EOF2
+    } > "$1/system/functions"
+}
+
 setUp() {  # dir case control
     local c=$1 k=$2 ctl=$3
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
-    local L H nx ny dt end adjust nOuter bottom ddt=Euler pimple=""
+    local L H nx ny dt end adjust nOuter bottom ddt=Euler pimple="" rec=vanLeer
     if [ "$k" = moving ]; then
         setUpMoving "$c" "${ctl:-100}"
         return
@@ -195,6 +236,7 @@ setUp() {  # dir case control
     else
         L=1e-3; H=5e-4; nx=30; ny=15; dt=1e-9; end=4e-9; adjust="adjustTimeStep no;"; nOuter=1
         bottom="wall"
+        [ "$k" != albada ] || { rec=vanAlbada; codedFunctions "$c"; }
     fi
     { header dictionary blockMeshDict
       cat <<EOF2
@@ -227,7 +269,7 @@ ddtSchemes { default $ddt; }
 gradSchemes { default Gauss linear; }
 divSchemes { default none; }
 laplacianSchemes { default Gauss linear corrected; }
-interpolationSchemes { default linear; reconstruct(rho) vanLeer; reconstruct(U) vanLeerV; reconstruct(T) vanLeer; }
+interpolationSchemes { default linear; reconstruct(rho) $rec; reconstruct(U) ${rec}V; reconstruct(T) $rec; }
 snGradSchemes { default corrected; }
 EOF2
     } > "$c/system/fvSchemes"
@@ -312,7 +354,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             { tail -20 "$WORK/ref-$k/log.foamRun"; echo "OpenFOAM failed ($k)"; exit 1; }
         e=$(lastTime "$WORK/ref-$k")
         echo "$e" > "$REF/$k/time"
-        for f in $NAMES; do gzip -9 -n -c "$WORK/ref-$k/$e/$f" > "$REF/$k/$f.gz"; done
+        for f in $(names "$k"); do gzip -9 -n -c "$WORK/ref-$k/$e/$f" > "$REF/$k/$f.gz"; done
         gzip -9 -n -c "$WORK/ref-$k/constant/polyMesh/points" > "$REF/$k/points.gz"
         [ "$k" != moving ] || gzip -9 -n -c "$WORK/ref-$k/constant/meshes/1e-07/polyMesh/points" > "$REF/$k/points-1e-07.gz"
     done
@@ -333,7 +375,7 @@ for k in $CASES; do
     e=$(cat "$REF/$k/time")
     r="$WORK/reference-$k/$e"
     rm -rf "$WORK/reference-$k"; mkdir -p "$r"
-    for f in $NAMES; do gunzip -c "$REF/$k/$f.gz" > "$r/$f"; done
+    for f in $(names "$k"); do gunzip -c "$REF/$k/$f.gz" > "$r/$f"; done
     setUp "$WORK/case-$k" "$k"
     runVela "$WORK/case-$k" "$k"
     [ "$(lastTime "$WORK/case-$k")" = "$e" ] || { echo "FAIL $k: last time $(lastTime "$WORK/case-$k"), OpenFOAM 13 $e"; fail=1; continue; }
@@ -341,16 +383,16 @@ for k in $CASES; do
     tol=$TOL
     [ "$k" != moving ] || tol=$TOL_MOVING
     # shellcheck disable=SC2086
-    if python3 "$FIELDS" "$WORK/case-$k/$e" "$r" "$tol" $NAMES; then
+    if python3 "$FIELDS" "$WORK/case-$k/$e" "$r" "$tol" $(names "$k"); then
         echo "PASS $k"
     else
         echo "FAIL $k"; fail=1
     fi
-    case $k in oblique) ctl=1.26 ;; viscous) ctl=1.5e-06 ;; *) ctl=101 ;; esac
+    case $k in oblique) ctl=1.26 ;; viscous | albada) ctl=1.5e-06 ;; *) ctl=101 ;; esac
     setUp "$WORK/control-$k" "$k" "$ctl"
     runVela "$WORK/control-$k" "$k"
     # shellcheck disable=SC2086
-    if python3 "$FIELDS" "$WORK/control-$k/$e" "$r" "$tol" $NAMES > "$WORK/control-$k/compare.log" 2>&1; then
+    if python3 "$FIELDS" "$WORK/control-$k/$e" "$r" "$tol" $(names "$k") > "$WORK/control-$k/compare.log" 2>&1; then
         cat "$WORK/control-$k/compare.log"
         echo "must-fail control PASSED ($k): the comparison cannot see the change"; fail=1
     else

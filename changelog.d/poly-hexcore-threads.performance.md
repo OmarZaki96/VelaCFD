@@ -1,0 +1,1 @@
+- `polyHexcoreMesh` uses more threads. Layer checks, the skewed-face merge, the fluid flood and the wall-patch lookups now run in parallel. The 2.2M-cell motorBike meshes in 87 s on 4 threads instead of 118 s, and the mesh is byte-identical at any thread count.

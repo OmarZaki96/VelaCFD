@@ -1050,9 +1050,12 @@ void BuoyantPimpleSolver::foundationMoveMesh(bool final) {
         io::refuse("dynamicMesh", "moveMeshOuterCorrectors in a foamMultiRun region");
     // fluid::preSolve: divrhoU = div(absolute(phi)) on the mesh before the
     // move, for correctPhi.
+    // (After a meshToMesh swap the rebuilt solver has the divrhoU of the
+    // old mesh, mapped.)
     const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
-    if (correctPhi) storeDivRhoU();
+    if (correctPhi && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
     moveMesh(correctPhi, final);
+    topoChanged_ = false;
 }
 
 void BuoyantSolver::foundationMomentum(bool final) {

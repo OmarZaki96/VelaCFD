@@ -66,6 +66,17 @@ public:
 
     label nLevels() const { return static_cast<label>(levels_.size()); }
     label nCells(label level) const;
+    // A new hierarchy, which solvers with the same hierarchy settings can
+    // take over (acquire) once it is agglomerated for their addressing.
+    // Solvers of one matrix structure (p_rgh, p_rghFinal, pcorr) then share
+    // one: every solve updates it from its own matrix and runs its V-cycles
+    // from zero, so sharing saves the coarse matrices and work vectors
+    // without changing any result (VELA_GAMG_SHARE=0: never).
+    static std::shared_ptr<GAMGHierarchy> shared(const SolverControls& c);
+    // h, or a hierarchy shared with it that holds a's agglomeration.
+    static void acquire(std::shared_ptr<GAMGHierarchy>& h, const LduAddressing& a);
+    // Whether the hierarchy is agglomerated for this addressing now.
+    bool holds(const LduAddressing& a) const { return fineAddr_ == &a && a.id() == fineId_ && !levels_.empty(); }
     // First level of the fused single-block tail (nLevels() if none).
     label fusedStart() const { return fuseStart_; }
     // A V-cycle never waits for the host (dense coarsest level, or in a
@@ -92,6 +103,10 @@ private:
     // the same again (a moving mesh, move after move) is reused whole.
     struct ReuseLevel;
     std::vector<ReuseLevel> reuse_;
+    // Agglomerations done here: the records above are kept from the second
+    // one on (a static mesh agglomerates once and needs none).
+    int agglomerations_ = 0;
+    std::string key_;  // settings, for sharing (see shared())
     void updateCoarsest();
     // One V-cycle from levels_[0] b into levels_[0] x (V = float: the
     // single-precision copies, see refreshSingle).
@@ -166,7 +181,7 @@ public:
     const GAMGHierarchy& hierarchy() const { return *amg_; }
 
 private:
-    std::unique_ptr<GAMGHierarchy> amg_;
+    std::shared_ptr<GAMGHierarchy> amg_;  // see GAMGHierarchy::shared
     // Inside solveComponents: whether the hierarchy holds A's off-diagonals yet.
     enum class ComponentState { none, first, updated };
     ComponentState components_ = ComponentState::none;
@@ -188,7 +203,7 @@ public:
     std::vector<const void*> graphKey() const override { return amg_->cycleKey(); }
 
 private:
-    std::unique_ptr<GAMGHierarchy> amg_;
+    std::shared_ptr<GAMGHierarchy> amg_;  // see GAMGHierarchy::shared
     label nVcycles_ = 2;
     const LduMatrix* A_ = nullptr;
     mutable Array<scalar> res_;  // finest-level residual between V-cycles

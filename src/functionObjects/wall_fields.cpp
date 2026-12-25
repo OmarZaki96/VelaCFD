@@ -11,6 +11,7 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
@@ -196,6 +197,9 @@ void WallFunctionObject::makeFields() {
         publish(*q_, &d);
     } else {
         tau_ = std::make_unique<fv::volVectorField>(ctx, "wallShearStress", Vec3{}, "calculated");
+        // Found by later function objects (a coded one's lookupObject), as
+        // OpenFOAM's stored result; filled when this one writes.
+        publish(*tau_);
     }
 }
 
@@ -292,6 +296,11 @@ void WallFunctionObject::computeYPlus() {
     const scalar Cmu25 = std::pow(scalar(0.09), scalar(0.25));
     const label nInt = ctx.nInternalFaces();
     const auto* ev = dynamic_cast<const models::EddyViscosity*>(&host_.turbulence());
+    // OpenFOAM 13: the yPlus of the wall functions and of the other walls
+    // both take the momentum transport model's near-wall distance (yb(),
+    // nearWallDist), which follows the moving and restitched mesh.
+    if (ev && ev->wallData().of13 && ev->wallData().y.size() == y_.size())
+        mem::copyBackendToBackend(y_.data(), ev->wallData().y.data(), sizeof(scalar) * y_.size());
     for (label i : patches_) {
         int mode = kGeneric;
         if (nut) {

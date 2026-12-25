@@ -1,0 +1,4 @@
+- Fewer copies between the GPU and the host each time step in multi-region and film heat-transfer cases. Results are unchanged, bit for bit.
+  - OpenFOAM 13 `interRegionPorosityForce` runs on the device. A constant `interRegionHeatTransfer` coefficient is mapped to the neighbour region only once. The OpenFOAM 13 heatExchanger tutorial now copies nothing per step, down from about 15 MB.
+  - The v2412 surface film (reactingParcelFoam) computes its heat transfer coefficient, primary-region sources, wall mass transfer, surface velocity and Courant number on the device. The cloud reads only the film faces' wall velocity. The hotBoxes tutorial went from about 40 MB to 2 MB per step.
+  - The `directionalPressureGradient` fvOption and the `filmFlux` function object gather only their own cells and faces.

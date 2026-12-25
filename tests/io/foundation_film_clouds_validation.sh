@@ -33,6 +33,18 @@
 # its mass, momentum, species and energy sources enter the air's rhoEqn,
 # p_rgh, U, Yi and he equations.
 # Must-fail control: drop velocity towards the film 20 -> 20.2 m/s.
+# Decomposed runs (mpirun -parallel on 2 processors; MPIRUN overrides the
+# launcher) against OpenFOAM 13's own decomposed runs, which differ from its
+# serial one (each processor draws its own injectors; the film's processor
+# faces): "par" splits every region alike (method simple, n (2 1 1)), "cross"
+# splits the film (1 2 1) and the box (2 1 1), so most film surface faces
+# and their box faces are on different processors. Each region is
+# decomposed and reconstructed on its own (one-region cases of its mesh and
+# 0/ fields). Tolerance 1e-7 in "par": OpenFOAM 13's own box velocity at
+# the two cells either side of the processor boundary next to the film
+# moves by 4e-11 (4e-8 of the largest velocity) from the first step when the
+# film's processor boundary lies on the box's, and only then (VelaCFD's run
+# matches OpenFOAM 13's "cross" and serial runs there to round-off).
 #
 # The meshes (box blockMesh, panel and film extruded by OpenFOAM 13's
 # extrudeToRegionMesh, the box/film coupling set by foamDictionary as in the
@@ -56,6 +68,11 @@ END=0.0005
 FILM_NAMES="delta alpha U phi alphaRhoPhi T@300"
 BOX_NAMES="U p_rgh phi T@300 H2O@0.01 O2@0.23"
 MESH="points faces owner neighbour boundary"
+PAR_CASES=${VELA_FILM_CLOUDS_PAR_CASES-par:2_1_1:2_1_1 cross:2_1_1:1_2_1}
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -412,6 +429,16 @@ EOF2
     } > "$c/system/controlDict"
 }
 
+decomposeParDict() {  # file n
+    { header dictionary decomposeParDict
+      printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (%s); }\n' "${2//_/ }"
+    } > "$1"
+}
+
+regionN() {  # region box-n film-n: the decomposition of the region
+    case $1 in film) echo "$3" ;; *) echo "$2" ;; esac
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"
     for r in box film panel; do mkdir -p "$REF/$r" "$REF/mesh/$r"; done
@@ -447,6 +474,24 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         [ $v = coupled ] && key="Current number of parcels"
         grep "$key" "$WORK/$v/log.foamMultiRun" | tail -1 | awk '{print $NF}' > "$REF/$v/parcels"
     done
+    # Decomposed runs: OpenFOAM 13's decomposePar takes system/decomposeParDict
+    # for every region, so each region is decomposed with its own in turn.
+    for e in $PAR_CASES; do
+        IFS=: read -r k nb nf <<< "$e"
+        c="$WORK/ref-$k"
+        rm -rf "$c"; cp -r "$WORK/ref" "$c"; rm -rf "$c"/0.0* "$c"/processor*
+        mkdir -p "$REF/$k/film" "$REF/$k/box"
+        for r in box film panel; do
+            decomposeParDict "$c/system/decomposeParDict" "$(regionN $r "$nb" "$nf")"
+            (cd "$c" && decomposePar -region $r > log.decomposePar.$r 2>&1) ||
+                { tail -20 "$c/log.decomposePar.$r"; echo "OpenFOAM failed"; exit 1; }
+        done
+        (cd "$c" && $MPIRUN -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1 < /dev/null &&
+            reconstructPar -allRegions -latestTime -noLagrangian > log.reconstructPar 2>&1) ||
+            { tail -20 "$c"/log.*; echo "OpenFOAM failed"; exit 1; }
+        for f in delta alpha U phi alphaRhoPhi T; do gzip -9 -n -c "$c/$END/film/$f" > "$REF/$k/film/$f.gz"; done
+        for f in U p_rgh phi T H2O O2; do gzip -9 -n -c "$c/$END/box/$f" > "$REF/$k/box/$f.gz"; done
+    done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -478,6 +523,12 @@ for v in drip splash coupled; do
     for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/$v/film/$f.gz" > "$WORK/reference/$v/film/$f"; done
     for f in U p_rgh phi T H2O O2; do gunzip -c "$REF/$v/box/$f.gz" > "$WORK/reference/$v/box/$f"; done
 done
+for e in $PAR_CASES; do
+    k=${e%%:*}
+    mkdir -p "$WORK/reference/$k/film" "$WORK/reference/$k/box"
+    for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/$k/film/$f.gz" > "$WORK/reference/$k/film/$f"; done
+    for f in U p_rgh phi T H2O O2; do gunzip -c "$REF/$k/box/$f.gz" > "$WORK/reference/$k/box/$f"; done
+done
 mkdir -p "$WORK/reference/box0"
 gunzip -c "$REF/box/ph_rgh.gz" > "$WORK/reference/box0/ph_rgh"
 gunzip -c "$REF/panel/T.gz" > "$WORK/reference/panel/T"
@@ -505,6 +556,55 @@ for v in drip splash coupled; do
         echo "PASS film $v ($np parcels)"
     else
         echo "FAIL film $v (parcels: $np, OpenFOAM $(cat "$REF/$v/parcels"))"; fail=1
+    fi
+done
+# Decomposed: each region through a one-region case (its mesh, 0/ fields
+# and decomposeParDict) for vela decomposePar and reconstructPar.
+regionCase() {  # case region work-dir
+    rm -rf "$3"; mkdir -p "$3/system" "$3/constant" "$3/0"
+    cp "$1/system/controlDict" "$3/system/"
+    ln -s "$1/constant/$2/polyMesh" "$3/constant/polyMesh"
+}
+for e in $PAR_CASES; do
+    IFS=: read -r k nb nf <<< "$e"
+    c="$WORK/parallel-$k"
+    setUp "$c"
+    for r in box film panel; do
+        mkdir -p "$c/constant/$r/polyMesh"
+        for f in $MESH; do gunzip -c "$REF/mesh/$r/$f.gz" > "$c/constant/$r/polyMesh/$f"; done
+        t="$c/decompose-$r"
+        regionCase "$c" $r "$t"
+        cp "$c/0/$r/"* "$t/0/"
+        decomposeParDict "$t/system/decomposeParDict" "$(regionN $r "$nb" "$nf")"
+        (cd "$t" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
+            { tail -n 20 "$t/log.decomposePar"; echo "FAIL film clouds $k: decomposePar $r"; exit 1; }
+        for p in 0 1; do
+            mkdir -p "$c/processor$p/constant/$r" "$c/processor$p/0"
+            mv "$t/processor$p/constant/polyMesh" "$c/processor$p/constant/$r/"
+            mv "$t/processor$p/0" "$c/processor$p/0/$r"
+        done
+    done
+    (cd "$c" && $MPIRUN -np 2 "$BUILD/vela" -parallel -strict -case "$c" > log.vela 2>&1 < /dev/null) ||
+        { tail -n 20 "$c/log.vela"; echo "FAIL film clouds $k on 2 processors"; exit 1; }
+    for r in box film; do
+        t="$c/reconstruct-$r"
+        regionCase "$c" $r "$t"
+        for p in 0 1; do
+            mkdir -p "$t/processor$p/constant"
+            ln -s "$c/processor$p/constant/$r/polyMesh" "$t/processor$p/constant/polyMesh"
+            cp -r "$c/processor$p/$END/$r" "$t/processor$p/$END"
+            rm -rf "$t/processor$p/$END/lagrangian"
+        done
+        (cd "$t" && "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+            { tail -n 20 "$t/log.reconstructPar"; echo "FAIL film clouds $k: reconstructPar $r"; exit 1; }
+        mkdir -p "$c/$END"; rm -rf "${c:?}/$END/$r"; mv "$t/$END" "$c/$END/$r"
+    done
+    tol=$TOL
+    [ $k = par ] && tol=1e-7
+    if compare "$c" $k "$tol"; then
+        echo "PASS film clouds $k on 2 processors (box $nb, film $nf)"
+    else
+        echo "FAIL film clouds $k on 2 processors"; fail=1
     fi
 done
 setUp "$WORK/control" 20.2

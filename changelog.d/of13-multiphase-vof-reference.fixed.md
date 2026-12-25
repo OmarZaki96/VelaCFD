@@ -1,0 +1,1 @@
+- OpenFOAM 13 incompressibleMultiphaseVoF cases in a closed domain no longer set a pressure reference level, as OpenFOAM 13 does not either (mixerVessel2DMRF's pressure level was 0.6 Pa off).

@@ -1,0 +1,1 @@
+- `VELA_NATURAL_DIC_BLOCKS` (CPU builds): the natural-order DIC/DILU in parallel over contiguous index ranges (`threads`, `nN` ranges or ranges of N cells), faces between ranges left out as in a decomposed OpenFOAM run; one range per thread made PCG with DIC 1.2x to 10x faster than the multicolour order on 4 threads.

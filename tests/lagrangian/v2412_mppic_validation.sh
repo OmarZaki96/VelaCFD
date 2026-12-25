@@ -14,7 +14,11 @@
 # Cases (MPPICFoam tutorials as CI installs them, v1912 files read by
 # v2412's compatibility names):
 #   column            implicit packing + stochastic isotropy, parcels from a
-#                     positions file, 4 steps;
+#                     positions file, 4 steps; with v2412's MPPICDyMFoam/column
+#                     dynamicMeshDict (solidBody oscillatingLinearMotion), which
+#                     MPPICFoam does not read (static mesh); also the parcels'
+#                     U and UCorrect (v2412 keeps each parcel's last damping +
+#                     packing correction and writes it);
 #   injectionChannel  relaxation damping + stochastic isotropy, patch
 #                     injection with normal sizes, every block count halved
 #                     (rounded up), 4 steps.
@@ -93,6 +97,16 @@ s = re.sub(r"\)\s*\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)\s*simpleGrading",
 open(p, "w").write(s)
 PY
     fi
+    if [ "$2" = column ]; then
+        cat > "$c/constant/dynamicMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolver solidBody;
+solidBodyMotionFunction oscillatingLinearMotion;
+amplitude (3 0 0);
+omega 0.1;
+EOF
+    fi
     sed -i "0,/Version:  v[0-9]*/s//Version:  $3/" "$c/system/controlDict"
     grep -q "Version:  $3 " "$c/system/controlDict" || { echo "no banner in the tutorial's controlDict"; exit 1; }
     local et
@@ -126,6 +140,10 @@ if [ -n "$MAKE_REFERENCE" ]; then
             { echo "MPPICFoam failed in $c"; tail "$c/log.MPPICFoam"; exit 1; }
         mkdir -p "$REF/$t"
         cp "$c/$et/alpha.air" "$c/$et/U.air" "$c/$et/p" "$REF/$t/"
+        if [ "$t" = column ]; then
+            cp "$c/$et/lagrangian/kinematicCloud/U" "$REF/$t/parcelU"
+            cp "$c/$et/lagrangian/kinematicCloud/UCorrect" "$REF/$t/parcelUCorrect"
+        fi
     done
     echo "references written to $REF"
     exit 0
@@ -165,6 +183,36 @@ print(f"WORST {worst:.3e}")
 PY
 }
 
+cmpParcels() {  # <cloud dir> <ref dir>: parcel U and UCorrect, relative to the largest
+    python3 - "$1" "$2" "$TOL" <<'PY'
+import re, sys
+a, b, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+def vecs(p):
+    s = open(p).read()
+    s = s[s.index("FoamFile"):]
+    s = s[s.index("}") + 1:]
+    m = re.search(r"(\d+)\s*\{\s*\(([^)]*)\)\s*\}", s)
+    m2 = re.search(r"(\d+)\s*\(", s)
+    if m and (not m2 or m.start() < m2.start()):
+        return [tuple(float(x) for x in m.group(2).split())] * int(m.group(1))
+    n = int(m2.group(1))
+    return [tuple(float(x) for x in v.split()) for v in re.findall(r"\(([^()]*)\)", s[m2.end():])[:n]]
+ok = True
+for f, r in (("U", "parcelU"), ("UCorrect", "parcelUCorrect")):
+    x, y = vecs(f"{a}/{f}"), vecs(f"{b}/{r}")
+    if len(x) != len(y):
+        print(f"  parcel {f}: {len(x)} parcels, reference {len(y)}  FAILED")
+        ok = False
+        continue
+    ref = max(max(abs(c) for v in y for c in v), 1e-300)
+    d = max(abs(p - q) for u, v in zip(x, y) for p, q in zip(u, v)) / ref
+    good = d <= tol
+    ok &= good
+    print(f"  parcel {f}: rel {d:.2e}" + ("" if good else "  FAILED"))
+sys.exit(0 if ok else 1)
+PY
+}
+
 fail=0
 for t in $CASES; do
     c="$WORK/$t"
@@ -177,6 +225,7 @@ for t in $CASES; do
     echo "$out" | grep -v WORST
     w=$(echo "$out" | sed -n 's/^WORST //p')
     python3 -c "import sys; sys.exit(0 if $w <= $TOL else 1)" || { echo "  FAILED"; fail=1; }
+    if [ "$t" = column ]; then cmpParcels "$c/$et/lagrangian/kinematicCloud" "$REF/$t" || fail=1; fi
     o="$WORK/${t}_v1912"
     makeCase "$o" "$t" v1912 > /dev/null
     run "$o"

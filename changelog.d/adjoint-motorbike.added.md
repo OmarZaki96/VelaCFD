@@ -1,0 +1,1 @@
+- Validation gate for the adjointOptimisationFoam motorBike tutorials against OpenFOAM v1912. It covers the sensitivity maps and two shape-optimisation cycles with the conjugate-gradient line search, on a level-4 snappyHexMesh mesh.

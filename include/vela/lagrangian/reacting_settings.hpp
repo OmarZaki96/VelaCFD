@@ -80,6 +80,9 @@ struct ReactingSettings {
     // OpenFOAM 13 thermoCloud: the parcels' Cp after each step (negative:
     // Cp kept, v1912).
     double thermoCp13 = -1;
+    // ... for a liquid phase 0: the carrier liquids' Cp(p, T0) at these
+    // mass fractions (one per carrier liquid; empty: unused).
+    std::vector<double> thermoLiquidY13;
     bool constantVolume = false;
     // volumeUpdateMethod updateRhoAndVol (OpenFOAM v2412).
     bool updateRhoAndVol = false;

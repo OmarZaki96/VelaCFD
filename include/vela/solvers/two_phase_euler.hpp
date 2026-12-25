@@ -209,6 +209,9 @@ public:
         // (alphat.<phase>; alphatWallFunction faces with their own Prt).
         io::FieldData alphatData;
         std::unique_ptr<fv::volScalarField> alphat;
+        // twoPhaseEulerFoam: the energy equation takes mut, but the
+        // EddyDiffusivity still updates and writes alphat.<phase>.
+        bool alphatWriteOnly = false;
         scalar Prt = 1;
         // multiComponentPhaseModel: the turbulent Schmidt number and the
         // inert specie (-1: none; the mass fractions are then normalised).

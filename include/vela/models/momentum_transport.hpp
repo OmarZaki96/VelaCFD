@@ -135,6 +135,14 @@ public:
     // wall-function weights of the nonOverlapPatch faces follow them (the
     // wall distance, as OpenFOAM's wallDist, does not).
     virtual void acmiAreasChanged() {}
+    // v1912's turbulenceModel keeps its nearWallDist (the wall functions'
+    // y) until a correct() while the mesh is changing recomputes it. The
+    // design updates of adjointOptimisationFoam move the mesh without that,
+    // so its wall functions keep the start mesh's distances: with
+    // deferNearWallDistance, meshMoved leaves them to an explicit
+    // updateNearWallDistance().
+    void deferNearWallDistance(bool d) { deferNearWall_ = d; }
+    virtual void updateNearWallDistance() {}
     // Moving meshes: the moved points (the model's PolyMesh keeps the
     // initial ones). OpenFOAM 13's wall distances (nearWallDist, wallDist
     // wall-face correction) measure to the moved wall faces.
@@ -214,6 +222,7 @@ private:
     const PolyMesh* movedPolyMesh_ = nullptr;
 
 protected:
+    bool deferNearWall_ = false;
     fv::volVectorField& U_;
     const fv::surfaceScalarField& phi_;
     scalar nu_;

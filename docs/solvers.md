@@ -1553,7 +1553,23 @@ running means of `U`, `p`, `phi`, `nuTilda` and `nut` from iteration
 `startIter` of every primal solve (written as `<name>Mean`); the adjoint,
 the sensitivities and the printed objective (`<objective>Mean<solver>`
 file) use them, as in v1912, also in the optimisation loop, where the
-line-search merit is the mean objective. Averaging with several primal solvers is refused. As in v1912 the scheme names then
+line-search merit is the mean objective. As in v1912 a `startIter` past
+`nIters` turns the averaging off (with v1912's warning).
+
+The primal and adjoint solvers take `momentumPredictor`, `consistent`
+(SIMPLEC) and `nNonOrthogonalCorrectors` from their own
+`solutionControls`, as v1912's SIMPLEControl does; fvSolution's `SIMPLE`
+dictionary is read and has no effect. Patch lists (objectives,
+sensitivities) also name patch groups (`inGroups`), as v1912's
+`patchSet`. Three v1912 behaviours around a design update are kept: every
+primal solve after the first validates the turbulence model (so Spalding
+wall functions iterate once more, from their last value), after the mean
+fields were reset; the wall functions' near-wall distances stay those of
+the start mesh (v1912 recomputes them only while the mesh is flagged
+changing, which the design update does not do), while the
+Spalart-Allmaras wall distance follows the mesh; and a gradient in
+fvSolution's `cache` (`grad(U)`) computed on the previous mesh is reused
+until its field changes. Averaging with several primal solvers is refused. As in v1912 the scheme names then
 follow the mean field names (`div(-phiMean,Ua)`, `grad(UMean)`), so a
 case's `div(-phi,Ua)` entry no longer applies. The ATC limiter takes
 `maskType faceCells` or `pointCells` (every cell touching a point of a

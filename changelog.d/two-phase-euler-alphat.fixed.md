@@ -1,0 +1,1 @@
+- twoPhaseEulerFoam writes each turbulent phase's `alphat.<phase>` as OpenFOAM does (rho nut/Prt, with the wall functions' own Prt); the energy equation still uses mut.

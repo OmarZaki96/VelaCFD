@@ -593,7 +593,7 @@ linearEnergy "$c"
 grep -q "RASModel kineticTheory;" "$c/constant/turbulenceProperties.particles" || { echo "$c: not kineticTheory"; exit 1; }
 cases+=("fluidisedBedKineticTheory 0.001")
 caseFields[fluidisedBedKineticTheory]=${caseFields[fluidisedBed]}
-extraFields[fluidisedBedKineticTheory]="Theta.particles nut.particles k.air epsilon.air nut.air"
+extraFields[fluidisedBedKineticTheory]="Theta.particles nut.particles k.air epsilon.air nut.air alphat.air"
 ctrlFile[fluidisedBedKineticTheory]=${ctrlFile[fluidisedBed]}
 ctrlSed[fluidisedBedKineticTheory]=${ctrlSed[fluidisedBed]}
 # The other kineticTheory submodels on the same bed:
@@ -634,8 +634,9 @@ done
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"
-# Turbulent cases also compare the phases' model fields.
-extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.water nut.water"
+# Turbulent cases also compare the phases' model fields (alphat.<phase>: the
+# EddyDiffusivity updates and writes it, though the energy equation takes mut).
+extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.water nut.water alphat.air alphat.water"
 extraFields[bubbleColumnLahey]="${extraFields[bubbleColumnKEpsilon]} nutEff.air"
 extraFields[bubbleColumnCyclicKEpsilon]="${extraFields[bubbleColumnKEpsilon]}"
 extraFields[bubbleColumnMixtureKEpsilon]="${extraFields[bubbleColumnKEpsilon]} km epsilonm Ct2 rhom"

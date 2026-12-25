@@ -1,0 +1,2 @@
+- OpenFOAM 13 VoF cases no longer shift p and p_rgh to the reference level at start-up: OpenFOAM 13 builds p = p_rgh + rho gh as read and sets the level in the first pressure corrector. The shift changed pressure-dependent sources (cavitation) in the first step of closed domains.
+- OpenFOAM 13 `VoFCavitation`: the run's first step with several outer correctors no longer re-copies the old density each outer corrector.

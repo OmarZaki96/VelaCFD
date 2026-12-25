@@ -1274,9 +1274,9 @@ public:
     }
     void constrain(fvVectorMatrix& eqn, label) override {
         Array<scalar> A = eqn.A();
-        const std::vector<scalar> a = A.toHost();
+        const std::vector<scalar> a = gatherCells(A.data());  // A at the zone cells
         rAU_.resize(sel_.size());
-        for (label i = 0; i < sel_.size(); ++i) rAU_[i] = scalar(1) / a[sel_.cells[i]];
+        for (label i = 0; i < sel_.size(); ++i) rAU_[i] = scalar(1) / a[i];
         constrained_ = true;
         for (label i = 0; i < sel_.size(); ++i) {
             gradP0_[i] += dGradP_[i];
@@ -1288,18 +1288,18 @@ public:
         // (an empty zone on this processor still takes part in the sums)
         if (!constrained_) throw std::runtime_error(name_ + ": correct before the momentum equation was assembled");
         const label n = sel_.size();
-        const std::vector<Vec3> Uh = U.internal().toHost();
+        // The zone cells' values only, gathered on the device.
+        const std::vector<Vec3> Uz = gatherCells(U.internal().data());
         std::vector<scalar> magUn(n);
-        for (label i = 0; i < n; ++i) magUn[i] = mag(Uh[sel_.cells[i]]);
+        for (label i = 0; i < n; ++i) magUn[i] = mag(Uz[i]);
         const bool comp = host_.rho != nullptr;
         if (model_ == Model::darcy) {
             if (comp) {
                 if (!host_.mu) throw std::runtime_error(name_ + ": no dynamic viscosity");
-                const std::vector<scalar> mu = host_.mu->internal().toHost();
-                const std::vector<scalar> rho = host_.rho->internal().toHost();
+                const std::vector<scalar> mu = gatherCells(host_.mu->internal().data());
+                const std::vector<scalar> rho = gatherCells(host_.rho->internal().data());
                 for (label i = 0; i < n; ++i) {
-                    const label c = sel_.cells[i];
-                    const scalar t = D_ * mu[c] + ((I_ * scalar(0.5)) * rho[c]) * magUn[i];
+                    const scalar t = D_ * mu[i] + ((I_ * scalar(0.5)) * rho[i]) * magUn[i];
                     gradPporous_[i] = ((-flowDir_) * t) * magUn[i] * length_;
                 }
             } else {
@@ -1316,16 +1316,16 @@ public:
         } else {
             const surfaceScalarField* phi = host_.phi ? host_.phi() : nullptr;
             if (!phi) throw std::runtime_error(name_ + ": the solver provides no flux");
-            const std::vector<scalar> ph = phi->values().toHost();
+            const std::vector<scalar> ph = gatherList(flowFacesD_, phi->values().data());
             scalar total = 0;
-            for (label f : flowFaces_) total += ph[f];
+            for (const scalar x : ph) total += x;
             total = parallel::sum(total);
             double rate = std::fabs(total);
             if (comp) {
-                const std::vector<scalar> rho = host_.rho->internal().toHost();
+                const std::vector<scalar> rho = gatherCells(host_.rho->internal().data());
                 scalar sRV = 0, sV = 0;
                 for (label i = 0; i < n; ++i) {
-                    sRV += rho[sel_.cells[i]] * cellV_[i];
+                    sRV += rho[i] * cellV_[i];
                     sV += cellV_[i];
                 }
                 sRV = parallel::sum(sRV);
@@ -1339,17 +1339,17 @@ public:
         // Area-weighted upstream velocity of each zone cell.
         std::vector<Vec3> Uf(n);
         std::vector<scalar> w(n, 0);
-        std::vector<Vec3> Ub;
-        if (hasBoundaryLinks_) Ub = U.boundary().toHost();
-        for (const auto& lf : links_) {
-            Uf[lf.local] += (lf.upstream >= 0 ? Uh[lf.upstream] : Ub[lf.bface]) * lf.magSf;
+        const std::vector<Vec3> Ul = gatherLinks(U);  // each link's upstream velocity
+        for (std::size_t k = 0; k < links_.size(); ++k) {
+            const Link& lf = links_[k];
+            Uf[lf.local] += Ul[k] * lf.magSf;
             w[lf.local] += lf.magSf;
         }
         for (label i = 0; i < n; ++i) {
             Uf[i] /= w[i];
             const Vec3 Un = Uf[i] / (mag(Uf[i]) + scalar(1e-15));
             const Tensor R = directionRotation(Un, flowDir_);
-            dGradP_[i] += (relax_ * (dot(R, Uf[i]) - Uh[sel_.cells[i]])) / rAU_[i];
+            dGradP_[i] += (relax_ * (dot(R, Uf[i]) - Uz[i])) / rAU_[i];
         }
         upload();
     }
@@ -1374,6 +1374,38 @@ public:
 
 private:
     enum class Model { table, constant, darcy };
+
+public:  // (nvcc: extended device lambdas need public member functions)
+    // Device gathers: the zone cells' values, values at a list of indices,
+    // and each link's upstream velocity (cell or boundary face). Only these
+    // compact lists cross to the host each step.
+    template <class T>
+    std::vector<T> gatherList(const Array<label>& idx, const T* x) const {
+        const label n = static_cast<label>(idx.size());
+        Array<T> o(n);
+        const label* id = idx.data();
+        T* op = o.data();
+        parallel_for(n, VELA_LAMBDA(label i) { op[i] = x[id[i]]; });
+        return o.toHost();
+    }
+    template <class T>
+    std::vector<T> gatherCells(const T* x) const {
+        return gatherList(sel_.dev, x);
+    }
+    std::vector<Vec3> gatherLinks(const volVectorField& U) const {
+        const label n = static_cast<label>(links_.size());
+        Array<Vec3> o(n);
+        const label* up = linkUpD_.data();
+        const label* bf = linkBfD_.data();
+        const Vec3* Ui = U.internal().data();
+        const Vec3* Ub = hasBoundaryLinks_ ? U.boundary().data() : nullptr;
+        Vec3* op = o.data();
+        parallel_for(n, VELA_LAMBDA(label k) { op[k] = up[k] >= 0 ? Ui[up[k]] : Ub[bf[k]]; });
+        return o.toHost();
+    }
+
+private:
+    Array<label> flowFacesD_, linkUpD_, linkBfD_;
     struct Link {
         label local, upstream, bface;  // upstream cell, or boundary face (upstream -1)
         scalar magSf;
@@ -1439,6 +1471,14 @@ private:
                 io::refuse("fvOptions", where + ": cell " + std::to_string(sel_.cells[i]) +
                                             " is downstream of no face of face zone " + zone +
                                             " (OpenFOAM's source is not a number there)");
+        flowFacesD_.assign(flowFaces_);
+        std::vector<label> up(links_.size()), bf(links_.size());
+        for (std::size_t k = 0; k < links_.size(); ++k) {
+            up[k] = links_[k].upstream;
+            bf[k] = links_[k].bface;
+        }
+        linkUpD_.assign(up);
+        linkBfD_.assign(bf);
     }
 
     void readTable(const io::Dictionary& cd) {
