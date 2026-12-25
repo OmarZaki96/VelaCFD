@@ -69,7 +69,7 @@ set up with.
 
 | Script | What it does |
 |---|---|
-| `foamRunTutorials [-skipFirst] [-test]` | a directory's `Allrun`, else its case (blockMesh, then the application), else each subdirectory |
+| `foamRunTutorials [-skipFirst] [-test]` | a directory's `Allrun`, else its case when it has `system/` (blockMesh, then the application), else each subdirectory |
 | `foamCleanTutorials [-self]` | a directory's `Allclean`, else `cleanCase`, else each subdirectory |
 | `foamCleanCase`, `foamCleanPolyMesh [-region <r>]` | `cleanCase`; a generated mesh |
 | `foamLog <log>` | the log's time history in `logs/`: `<field>_<k>` initial residuals (k-th solve in a step), `<field>FinalRes_<k>`, `<field>Iters_<k>`, Courant numbers, continuity errors, execution and clock time, as `time value` lines |

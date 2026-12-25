@@ -37,8 +37,11 @@ isTrue() {
 
 # _vela_entry <file> <keyword>: the value of a top-level `keyword value;`
 _vela_entry() {
-    [ -f "$1" ] || return 1
-    sed -ne "s/^[ \t]*$2[ \t][ \t]*\([^ \t;]*\)[ \t]*;.*/\1/p" "$1" | head -n 1
+    # (OpenFOAM 13 reads <file>.orig when <file> is missing.)
+    _vela_f=$1
+    [ -f "$_vela_f" ] || _vela_f=$1.orig
+    [ -f "$_vela_f" ] || return 1
+    sed -ne "s/^[ \t]*$2[ \t][ \t]*\([^ \t;]*\)[ \t]*;.*/\1/p" "$_vela_f" | head -n 1
 }
 
 # getApplication: the program that runs this case. `application` in
@@ -48,7 +51,7 @@ getApplication() {
     _vela_app=$(_vela_entry system/controlDict application)
     if [ -n "$_vela_app" ]; then
         echo "$_vela_app"
-    elif grep -q "^[ \t]*regionSolvers" system/controlDict 2>/dev/null; then
+    elif grep -q "^[ \t]*regionSolvers" system/controlDict system/controlDict.orig 2>/dev/null; then
         echo foamMultiRun
     elif [ -n "$(_vela_entry system/controlDict solver)" ]; then
         echo foamRun

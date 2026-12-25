@@ -4,8 +4,8 @@
 #
 # foamRunTutorials [-case <dir>] [-skipFirst] [-test]: runs the tutorial in
 # a directory as OpenFOAM's script of that name does: its Allrun when it
-# has one (not the first level with -skipFirst), else a case (blockMesh
-# when it has a blockMeshDict, then its application), else every
+# has one (not the first level with -skipFirst), else a case (a directory
+# with system/: blockMesh, then its application), else every
 # subdirectory in turn. Part of VelaCFD's OpenFOAM run environment.
 . "${WM_PROJECT_DIR:?source the VelaCFD OpenFOAM environment first}/bin/tools/RunFunctions"
 
@@ -26,18 +26,18 @@ done
 
 if [ -z "$skipFirst" ] && [ -f Allrun ]; then
     ./Allrun $passArgs
-elif [ -z "$skipFirst" ] && [ -f system/controlDict ]; then
+elif [ -z "$skipFirst" ] && [ -d system ]; then
+    # (Any directory with system/, as OpenFOAM's: controlDict may be only
+    # controlDict.orig, which VelaCFD reads.)
     [ -d 0.orig ] && [ ! -d 0 ] && restore0Dir
-    if [ -f system/blockMeshDict ] || [ -f constant/polyMesh/blockMeshDict ]; then
-        runApplication blockMesh
-    fi
+    runApplication blockMesh
     runApplication "$(getApplication)"
 else
     status=0
     for d in */; do
         d=${d%/}
         [ -d "$d" ] || continue
-        if [ -f "$d/Allrun" ] || [ -f "$d/system/controlDict" ] || ls -d "$d"/*/ > /dev/null 2>&1; then
+        if [ -f "$d/Allrun" ] || [ -d "$d/system" ] || ls -d "$d"/*/ > /dev/null 2>&1; then
             (cd "$d" && "$0" $passArgs) || status=1
         fi
     done
