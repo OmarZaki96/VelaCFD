@@ -24,7 +24,13 @@ the volumetric B-spline product order of adjoint shape optimisation;
 particle tracking (a new particle is located from its cell's centre
 starting in the tet a trial track goes furthest in, tet faces are hit only
 below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
-stops); MPPIC damping and packing corrections applied inside each tracking
+stops); `manualInjection` ending at SOI + SMALL (v1912: ROOTVSMALL), which
+spreads the parcels' injection times over 1e-15 s, and the pair-collision
+interaction lists in the order of a hash set first sized for
+max(128, nCells/100) cells (the hopper's collision records then match
+v2412's serial run; v2412's own decomposed run differs from it, and the
+few remaining record-order swaps follow OpenFOAM's comparison of parcel
+addresses in memory); MPPIC damping and packing corrections applied inside each tracking
 step from fields built before the injection, the normal size distribution
 (`mu`, `sigma`) sampled through the normal CDF, and the patch-injection
 point's random draws in v2412's order; DSMC's random points in a tet

@@ -7482,8 +7482,11 @@ void KinematicCloud::inject(double time, double deltaT) {
         label added = 0;
         if (valid) {
             // timeEnd(): injectedParticleInjection's is the last particle's
-            // time (not offset by SOI, as v1912).
-            const double timeEnd = in.type == 0                     ? 1e-150
+            // time (not offset by SOI, as v1912); manualInjection's is
+            // ROOTVSMALL in v1912 and SOI + SMALL in v2412, which spreads the
+            // parcels' injection times over 1e-15.
+            const double manualEnd = (!foundation_ && io::v2412Dialect()) ? in.SOI + 1e-15 : 1e-150;
+            const double timeEnd = in.type == 0                     ? manualEnd
                                    : (in.type == 4 || in.type == 5) ? in.duration
                                                                     : in.SOI + in.duration;
             const double dur = std::max(0.0, std::min(deltaT, std::min(time - in.SOI, timeEnd - in.time0)));
