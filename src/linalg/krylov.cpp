@@ -1437,6 +1437,17 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
 // with one notice (VELA_DIC_SEQUENTIAL_FALLBACK=0: never). The cost when
 // nothing diverges is one copy of each initial guess.
 namespace {
+// Scratch of the smooth solvers of one thread: the colour-ordered vectors
+// of gsIterate (4 per component, from element 0) and the initial guesses
+// of gsSolve (after them). One solve runs at a time on a thread, so all
+// equations share it; it only grows, so once the largest solve has run its
+// address stays the same (recorded loops key on it).
+Array<scalar>& smootherScratch(label count) {
+    thread_local Array<scalar> scratch;
+    if (scratch.size() < count) scratch = Array<scalar>(count);
+    return scratch;
+}
+
 bool gsDiverged(const SolverPerformance& p, label maxIter) {
     if (p.converged || p.singular) return false;
     return !(p.finalResidual <= gsDivergedFactor * p.initialResidual) ||
@@ -1461,12 +1472,13 @@ void SmoothSolver::gsSolve(LduMatrix* mutableA, const LduMatrix& A, const std::v
         gsIterate(A, diags, xs, bs, nf, perfs, replacement_ == Replacement::natural && fallback && settable);
         return;
     }
-    if (static_cast<int>(guesses_.size()) < nc) guesses_.resize(nc);
-    for (int d = 0; d < nc; ++d) {
-        Array<scalar>& g = guesses_[d];
-        if (g.size() != static_cast<label>(xs[d].size())) g = Array<scalar>(static_cast<label>(xs[d].size()));
-        copy(g.span(), Span<const scalar>(xs[d].data(), xs[d].size()));
-    }
+    // The guesses go after gsIterate's colour-ordered vectors (4 * nc * n),
+    // sized first so that gsIterate does not move the scratch.
+    const label n = A.nCells();
+    const label m = static_cast<label>(xs[0].size());
+    scalar* guesses = smootherScratch(4 * nc * n + nc * m).data() + 4 * nc * n;
+    const auto guess = [&](int d) { return Span<scalar>(guesses + d * m, m); };
+    for (int d = 0; d < nc; ++d) copy(guess(d), Span<const scalar>(xs[d].data(), xs[d].size()));
     std::vector<bool> redo(nc, replacement_ == Replacement::krylov);
     if (replacement_ == Replacement::none) {
         std::vector<SolverPerformance> initial = perfs;
@@ -1493,12 +1505,12 @@ void SmoothSolver::gsSolve(LduMatrix* mutableA, const LduMatrix& A, const std::v
     for (int d = 0; d < nc; ++d) {
         if (!redo[d]) continue;
         if (diags[d].data() != A.diag().data()) copy(mutableA->diag(), diags[d]);
-        copy(xs[d], guesses_[d].cspan());
+        copy(xs[d], detail::cspan(guess(d)));
         SolverPerformance q = krylov_->solve(A, xs[d], bs[d]);
         if (replacement_ == Replacement::none) replacement_ = Replacement::krylov;
         if (gsDiverged(q, controls_.maxIter)) {
             // Last resort: OpenFOAM's natural-order sweeps.
-            copy(xs[d], guesses_[d].cspan());
+            copy(xs[d], detail::cspan(guess(d)));
             std::vector<SolverPerformance> one{perfs[d]};
             gsIterate(A, {diags[d]}, {xs[d]}, {bs[d]}, {nf[d]}, one, true);
             q = one[0];
@@ -1570,8 +1582,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     PermBuffers B;
     Components P = C;
     if (permute) {
-        ensureSize(perm_, 4 * nc * n);
-        scalar* w = perm_.data();
+        scalar* w = smootherScratch(4 * nc * n).data();
         for (int d = 0; d < nc; ++d) {
             B.x[d] = w + (4 * d) * n;
             B.b[d] = w + (4 * d + 1) * n;
@@ -1591,7 +1602,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
         M.lower,
         ev,
         reinterpret_cast<const void*>(std::size_t(nc)),
-        permute ? perm_.data() : nullptr,
+        permute ? P.x[0] : nullptr,
         reinterpret_cast<const void*>(std::size_t((natural ? 2 : 1) + (stopDiverging ? 4 : 0)))};
     for (int d = 0; d < nc; ++d) key.insert(key.end(), {C.x[d], C.b[d], C.diag[d]});
     dev_->loop.run(key, [&](const LoopControl& ctl) {
