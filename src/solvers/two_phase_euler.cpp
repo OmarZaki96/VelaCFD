@@ -180,6 +180,12 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             of13_ = true;
             // OpenFOAM 13's heThermo keeps Cp and kappa from correct().
             for (Phase& ph : phases_) ph.thermo->setStoreCpKappa(true);
+            for (Phase& ph : phases_) {
+                if (ph.stationary) continue;
+                ph.contErrField =
+                    std::make_unique<fv::volScalarField>(calculated(*ctx_, "continuityError." + ph.name));
+                ctx_->registry().add(*ph.contErrField);
+            }
             of13ReadControls();
             of13ReadExternalWalls();
             markIsothermalEnergySolversUsed();
@@ -694,6 +700,14 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& phaseDict) 
         if (!c && io::foundationDialect()) c = &d;
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": constantCoeffs not found");
         ph.d = entryValue(*c, "d");
+    } else if (dm == "residualDiameter" && io::foundationDialect()) {
+        // OpenFOAM 13 residualDiameter: d where alpha >= residualAlpha,
+        // dResidual elsewhere (cells and boundary faces).
+        const io::Dictionary* c = d.findDict("residualDiameterCoeffs");
+        if (!c) c = &d;
+        ph.residualDiameter = true;
+        ph.d = entryValue(*c, "d");
+        ph.dResidual = entryValue(*c, "dResidual");
     } else if (dm == "isothermal") {
         // OpenFOAM 13 diameterModel: optionalSubDict("isothermalCoeffs").
         const io::Dictionary* c = d.findDict("isothermalCoeffs");
@@ -852,7 +866,7 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& phaseDict) 
     } else {
         io::refuse("diameterModel", d.sourceName() + ": " + ph.name + ": diameterModel " + dm +
                                         (reacting_ ? " in reactingTwoPhaseEulerFoam cases is not implemented yet "
-                                                     "(constant, isothermal, linearTsub, IATE; velocityGroup in "
+                                                     "(constant, isothermal, linearTsub, IATE, residualDiameter; velocityGroup in "
                                                      "populationBalanceTwoPhaseSystem)"
                                                    : " is not implemented (constant, isothermal, IATE)"));
     }
@@ -1551,6 +1565,13 @@ void TwoPhaseEulerSolver::phaseDiameter(int i, fv::volScalarField& d) const {
         // d_ starts at d1.
         const scalar dc = ph.tsubD1;
         cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = dc; });
+        return;
+    }
+    if (ph.residualDiameter) {
+        // pos0(alpha - residualAlpha) d + neg(alpha - residualAlpha) dResidual
+        const SP a = rd(*ph.alpha);
+        const scalar dc = ph.d, dr = ph.dResidual, ra = ph.residualAlpha;
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b) - ra >= 0 ? dc : dr; });
         return;
     }
     if (!ph.isothermal) {
@@ -2467,7 +2488,9 @@ void TwoPhaseEulerSolver::movingAlphaSum(Array<scalar>& cells, Array<scalar>& fa
         if (ph.stationary) continue;
         const SP a = rd(*ph.alpha);
         if (first) {
-            upd = reactingArithmeticFaces(*ph.alpha).data();
+            // (OpenFOAM 13's sumAlphaMoving() copies it with calculated
+            // patches: every face takes the sum.)
+            upd = of13_ ? nullptr : reactingArithmeticFaces(*ph.alpha).data();
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b); });
             first = false;
             continue;
@@ -2475,7 +2498,7 @@ void TwoPhaseEulerSolver::movingAlphaSum(Array<scalar>& cells, Array<scalar>& fa
         const scalar* u = upd;
         cellsAndFaces(
             ctx, VELA_LAMBDA(label k, bool b) {
-                if (b && u[k] == 0) return;
+                if (b && u && u[k] == 0) return;
                 o(k, b) = o(k, b) + a(k, b);
             });
     }
@@ -5715,6 +5738,8 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         }
         if (pc.kind == 2)
             of13WallBoilingWrite(pc, data);
+        else if (pc.kind == 5)
+            of13SurfaceBoilingWrite(pc, data);
         else if (pc.kind != 3)
             internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
     }
