@@ -1177,7 +1177,11 @@ const fv::volScalarField* XiSolver::findExtraScalarField(const std::string& name
 }
 
 void XiSolver::addWriteData(std::vector<io::FieldData>& data) const {
-    if (foundation14_) return;  // T.u, T.b and b come with the thermo
+    if (foundation14_) {  // T.u, T.b and b come with the thermo
+        if (alphatU14_) data.push_back(toFieldData(*alphatU14_, alphatU14Data_));
+        if (alphatB14_) data.push_back(toFieldData(*alphatB14_, alphatB14Data_));
+        return;
+    }
     if (foundation13_) {
         // OpenFOAM 13 writes Xi with the transport model, Su with the
         // linearEquilibrium and transport models.

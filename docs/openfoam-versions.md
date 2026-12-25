@@ -209,9 +209,9 @@ are run with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: run
 with OpenFOAM 13 forms (controlDict header)` and an approximated notice is
 recorded, since results can differ where 14 changed a solver or a default.
 OpenFOAM 14's `XiFluid` (rewritten with unburnt and burnt gas thermos) runs
-in its OpenFOAM 14 form, so far for laminar flow with uHomogeneous and
-bHomogeneous gases, the unstrained constant laminar flame speed,
-uniformConstant Xi and bXiIgnited ignition; other models are refused (see
+in its OpenFOAM 14 form, so far for laminar flow and RAS with turbulence
+off, uHomogeneous and bHomogeneous gases, the unstrained constant laminar
+flame speed, uniformConstant or equilibrium Xi and bXiIgnited ignition; other models are refused (see
 "XiFluid (OpenFOAM 14)" below). OpenFOAM 14's case syntax is read:
 
 - named dimension sets (`[velocity]`, `[turbulentViscosity]`,
@@ -955,13 +955,25 @@ gas's density. Each step's thermophysical predictor:
   the other;
 - the thermo correction (both gases, then the mixture).
 
-Supported so far: laminar flow, uHomogeneous/bHomogeneous gases, the
-`unstrained` laminar flame speed with the `constant` model, `uniformConstant`
-Xi and `bXiIgnited` ignition, Euler time stepping, serial runs. The
-1Dlaminar tutorial matches OpenFOAM 14 (its first step to round-off; later
-steps within OpenFOAM 14's own spread when its initial pressure is perturbed
-by 1e-15, since limitedLinear on the near-uniform temperatures amplifies
-round-off). Gate `of14XiFluid`.
+With RAS the flame diffusivity is rho nut (b's laplacian), the
+stabilisation uses rho (nut + nu_gas), and each gas's heat flux is its
+unityLewisEddyDiffusivity (the default; `Prt` from
+`constant/thermophysicalTransport.u` or `.b`, default 1): alphat.u =
+rho_u nut/Prt, computed at the start of each step, with alphaEff = kappa/Cp
++ alphat. The `equilibrium` Xi model sets Xi = 1 + profile (XiEq - 1) after
+the b solve, with a `constant` XiEq and the `uniform`, `linear` (1 + 2 s
+(0.5 - b)) or `cubic` (1 + s (2 (0.5 - b))^3) profile, s = `XiShapeCoeff`
+(default 1).
+
+Supported so far: laminar flow and RAS models with `turbulence off` (nut
+frozen), uHomogeneous/bHomogeneous gases, the `unstrained` laminar flame
+speed with the `constant` model, `uniformConstant` and `equilibrium`
+(constant XiEq) Xi, `bXiIgnited` ignition, Euler time stepping, serial runs.
+The 1Dlaminar and 1D tutorials match OpenFOAM 14: their first step to
+round-off; later steps of 1Dlaminar within OpenFOAM 14's own spread when its
+initial pressure is perturbed by 1e-15, and 1D to 1e-9 over 20 steps with
+linear schemes (its limitedLinear schemes on near-uniform temperatures
+amplify round-off, in OpenFOAM 14 too). Gate `of14XiFluid`.
 
 ### XiFluid (OpenFOAM 13)
 

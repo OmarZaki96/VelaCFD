@@ -12,7 +12,12 @@
 # b, rho). The b predictor is upwind on phi + phiSt with a MULES corrector
 # (vanLeer), then h.u and h.b with their stabilisation where b or c is
 # below bMin.
-# Must-fail control: the same run with the flame speed 0.40 m/s for 0.45.
+# Case "ras": the same flame with RAS kEpsilon (turbulence off: nut frozen at
+# Cmu k^2/epsilon), each gas's unityLewisEddyDiffusivity alphat (alphat.u,
+# alphat.b, Prt 0.9 for the unburnt gas) and the equilibrium Xi model
+# (constant XiEq 3, linear profile), compared to the same tolerance (U, p,
+# T.u, T.b, b, rho, alphat.u, alphat.b).
+# Must-fail control: the laminar run with the flame speed 0.40 m/s for 0.45.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 14 sourced rewrites the stored reference.
 #
@@ -31,6 +36,7 @@ FIELDS="$HERE/compare_fields.py"
 TOL=${VELA_OF14_XIFLUID_TOL:-1e-8}
 END=6e-05
 NAMES="U p T.u T.b b rho"
+RASNAMES="alphat.u alphat.b"
 
 banner() {
     printf '/*---------------------------------------------------------------------------*\\\n'
@@ -82,9 +88,10 @@ END_OF_DICT
     } > "$1/constant/physicalProperties.$2"
 }
 
-setUp() {  # dir [control]
-    local c=$1 su=0.45
+setUp() {  # dir [control|ras]
+    local c=$1 su=0.45 ras=0
     [ "${2:-}" = control ] && su=0.40
+    [ "${2:-}" = ras ] && ras=1
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'END_OF_DICT'
@@ -144,13 +151,45 @@ laminarFlameSpeed
     model unstrained;
     unstrainedLaminarFlameSpeed { model constant; Su $su [m/s]; }
 }
-flameWrinkling { model uniformConstant; Xi 1.2; }
 END_OF_DICT
+      if [ $ras = 1 ]; then
+          echo 'flameWrinkling { model equilibrium; eq { model constant; XiEq 3; } profile { model linear; } }'
+      else
+          echo 'flameWrinkling { model uniformConstant; Xi 1.2; }'
+      fi
     } > "$c/constant/combustionProperties"
     { header dictionary fvModels; echo 'ignition { type bXiIgnited; }'; } > "$c/constant/fvModels"
     for f in momentumTransport momentumTransport.u momentumTransport.b; do
-        { header dictionary $f; echo 'simulationType laminar;'; } > "$c/constant/$f"
+        { header dictionary $f
+          if [ $ras = 1 ]; then echo 'simulationType RAS;'; else echo 'simulationType laminar;'; fi
+          if [ $ras = 1 ] && [ $f = momentumTransport ]; then echo 'RAS { model kEpsilon; turbulence off; }'; fi
+        } > "$c/constant/$f"
     done
+    if [ $ras = 1 ]; then
+        { header dictionary thermophysicalTransport.u; echo 'RAS { model unityLewisEddyDiffusivity; Prt 0.9; }'; } \
+            > "$c/constant/thermophysicalTransport.u"
+        scalarField "$c" k '[turbulentKineticEnergy]' 'uniform 1.5' 'uniform 1.5'
+        scalarField "$c" epsilon '[turbulentEpsilon]' 'uniform 180' 'uniform 180'
+        for f in nut alphat.u alphat.b; do
+            { header volScalarField $f
+              cat <<'END_OF_DICT'
+dimensions [kinematicViscosity];
+internalField uniform 0;
+boundaryField
+{
+    inlet { type calculated; value uniform 0; }
+    outlet { type zeroGradient; }
+    sides { type empty; }
+}
+END_OF_DICT
+            } > "$c/0/$f"
+        done
+        sed -i 's/\[kinematicViscosity\]/[0 2 -1 0 0]/' "$c/0/nut"
+        sed -i 's/\[kinematicViscosity\]/[1 -1 -1 0 0]/' "$c/0/alphat.u" "$c/0/alphat.b"
+        sed -i 's/div(alphaPhi,K) Gauss linear;/div(alphaPhi,K) Gauss linear;\n    div(phi,k) Gauss upwind;\n    div(phi,epsilon) Gauss upwind;/' \
+            "$c/system/fvSchemes"
+        sed -i 's/"(U|b|h.u|h.b).\*"/"(U|b|h.u|h.b|k|epsilon).*"/' "$c/system/fvSolution"
+    fi
     local zone='zones { burnt { type box; box (-1 -1 -1) (0.015 1 1); value'
     scalarField "$c" b '[]' "{ type zonal; defaultValue 1; $zone 0; } } }" 'uniform 1'
     scalarField "$c" T.u '[temperature]' 'uniform 320' 'uniform 320'
@@ -187,12 +226,18 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -n 20 "$WORK"/ref/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$DATA/$f.gz"; done
+    setUp "$WORK/refRas" ras
+    (cd "$WORK/refRas" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -n 20 "$WORK"/refRas/log.*; echo "OpenFOAM failed (ras)"; exit 1; }
+    mkdir -p "$DATA/ras"
+    for f in $NAMES $RASNAMES; do gzip -9 -n -c "$WORK/refRas/$END/$f" > "$DATA/ras/$f.gz"; done
     echo "reference written to $DATA ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 for f in $NAMES; do [ -s "$DATA/$f.gz" ] || { echo "missing reference $DATA/$f.gz"; exit 1; }; done
+for f in $NAMES $RASNAMES; do [ -s "$DATA/ras/$f.gz" ] || { echo "missing reference $DATA/ras/$f.gz"; exit 1; }; done
 
 runVela() {  # dir
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1) ||
@@ -209,6 +254,14 @@ runVela "$WORK/flame"
 grep -q "OpenFOAM 14 XiFluid" "$WORK/flame/log.vela" || { echo "FAIL: not run as OpenFOAM 14 XiFluid"; fail=1; }
 # shellcheck disable=SC2086
 if python3 "$FIELDS" "$WORK/flame/$END" "$r" "$TOL" $NAMES; then echo "PASS flame"; else echo "FAIL flame"; fail=1; fi
+
+rr="$WORK/referenceRas/$END"
+rm -rf "$WORK/referenceRas"; mkdir -p "$rr"
+for f in $NAMES $RASNAMES; do gunzip -c "$DATA/ras/$f.gz" > "$rr/$f"; done
+setUp "$WORK/ras" ras
+runVela "$WORK/ras"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/ras/$END" "$rr" "$TOL" $NAMES $RASNAMES; then echo "PASS ras"; else echo "FAIL ras"; fail=1; fi
 
 setUp "$WORK/control" control
 runVela "$WORK/control"

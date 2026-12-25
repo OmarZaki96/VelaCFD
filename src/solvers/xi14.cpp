@@ -133,12 +133,105 @@ Array<scalar> upwindWeights14(const fv::FvContext& ctx, const fv::surfaceScalarF
 
 }  // namespace
 
+const fv::volScalarField* XiSolver::nut14() const {
+    return turbulence_ ? turbulence_->findField("nut") : nullptr;
+}
+
+void XiSolver::correctXi14() {
+    // equilibrium: Xi == 1 + profile (XiEq - 1), on cells and boundary faces
+    // from b; profile uniform 1, linear 1 + 2 s (0.5 - b), cubic 1 + s (2 (0.5 - b))^3.
+    if (xiModel14_ != 1) return;
+    const int prof = xiProfile14_;
+    const scalar s = xiShape14_, xeq = XiEq14_;
+    for (const bool cells : {true, false}) {
+        const label n = cells ? ctx_->nCells() : ctx_->nBoundaryFaces();
+        const scalar* bp = cells ? b14_->internal().data() : b14_->boundary().data();
+        scalar* x = cells ? Xi_->internal().data() : Xi_->boundary().data();
+        parallel_for(
+            n, VELA_LAMBDA(label i) {
+                const scalar h = scalar(0.5) - bp[i];
+                const scalar pr = prof == 0 ? scalar(1)
+                                  : prof == 1 ? 1 + (2 * s) * h
+                                              : 1 + s * ((2 * h) * (2 * h) * (2 * h));
+                x[i] = 1 + pr * (xeq - 1);
+            });
+    }
+    Xi_->updateGhosts();
+}
+
+void XiSolver::correctAlphat14() {
+    // unityLewisEddyDiffusivity::predict(): alphat = rho_gas nut/Prt, then
+    // the boundary conditions (zeroGradient patches take the cell values).
+    const fv::volScalarField* nut = nut14();
+    if (!nut || !alphatU14_) return;
+    for (const bool u : {true, false}) {
+        fv::volScalarField& at = u ? *alphatU14_ : *alphatB14_;
+        const thermo::FluidThermo& g = u ? *uThermo14_ : *bThermo14_;
+        const scalar rPrt = 1 / (u ? PrtU14_ : PrtB14_);
+        Array<scalar> vc(ctx_->nCells()), vb(ctx_->nBoundaryFaces());
+        for (const bool cells : {true, false}) {
+            const label n = cells ? ctx_->nCells() : ctx_->nBoundaryFaces();
+            const scalar* r = cells ? g.rhoField()->internal().data() : g.rhoField()->boundary().data();
+            const scalar* nt = cells ? nut->internal().data() : nut->boundary().data();
+            scalar* o = cells ? vc.data() : vb.data();
+            parallel_for(n, VELA_LAMBDA(label i) { o[i] = (r[i] * nt[i]) * rPrt; });
+        }
+        // Vela's calculated condition re-evaluates to its stored value, so
+        // the conditions first, then the assigned values on calculated patches.
+        linalg::copy(at.internal().span(), vc.cspan());
+        at.correctBoundaryConditions();
+        for (label pi = 0; pi < at.nPatches(); ++pi) {
+            const fv::PatchField<scalar>& pf = at.patchField(pi);
+            if (pf.type() != "calculated" || pf.size() == 0) continue;
+            pf.assign(vb.data(), at.boundary().data());
+        }
+        at.updateGhosts();
+    }
+}
+
 void XiSolver::readFoundation14() {
     const fv::FvContext& ctx = *ctx_;
     if (ctx.nGhosts() > 0) io::refuse("decomposeParDict", "OpenFOAM 14 XiFluid: decomposed runs are not supported yet");
     if (meshMoving() || engine_) io::refuse("dynamicMesh", "OpenFOAM 14 XiFluid on a moving mesh is not supported yet");
-    if (turbulence_ && turbulence_->findField("nut"))
-        io::refuse("momentumTransport", "OpenFOAM 14 XiFluid: only laminar flow is supported yet");
+    if (nut14()) {
+        const std::string mt = case_.constantDir() + "/momentumTransport";
+        const io::Dictionary md = io::readDictionary(mt, case_.parseOptions());
+        if (md.isDict("RAS") && md.subDict("RAS").getOrDefault<bool>("turbulence", true))
+            io::refuse("momentumTransport", "OpenFOAM 14 XiFluid: RAS with turbulence on is not supported yet "
+                                            "(turbulence off is)");
+        if (!md.isDict("RAS"))
+            io::refuse("momentumTransport", "OpenFOAM 14 XiFluid: only laminar flow and RAS are supported yet");
+        // Each gas's thermophysical transport: unityLewisEddyDiffusivity (the
+        // RAS default), alphat.u and alphat.b read from the start time.
+        for (const bool u : {true, false}) {
+            const std::string ph = u ? "u" : "b";
+            const std::string tf = case_.constantDir() + "/thermophysicalTransport." + ph;
+            scalar prt = 1;
+            if (io::fileExists(tf)) {
+                const io::Dictionary td = io::readDictionary(tf, case_.parseOptions());
+                if (td.found("RAS")) {
+                    const io::Dictionary& r = td.subDict("RAS");
+                    const std::string m = r.getOrDefault<std::string>("model", "unityLewisEddyDiffusivity");
+                    if (m != "unityLewisEddyDiffusivity")
+                        io::refuse("thermophysicalTransport", "OpenFOAM 14 XiFluid: " + tf + ": RAS model " + m +
+                                                                  " is not supported yet (unityLewisEddyDiffusivity)");
+                    const io::Dictionary& rc = r.isDict(m) ? r.subDict(m) : r;
+                    prt = static_cast<scalar>(rc.getOrDefault<double>("Prt", 1.0));
+                }
+            }
+            io::FieldData data = case_.readField("alphat." + ph, startTimeName_);
+            for (std::size_t i = 0; i < data.patches.size(); ++i)
+                if (data.patches[i].type.find("alphat") != std::string::npos)
+                    io::refuse("bc", "alphat." + ph + " patch " + ctx.patches()[static_cast<label>(i)].name + ": " +
+                                         data.patches[i].type +
+                                         " is not supported for OpenFOAM 14 XiFluid yet");
+            auto f = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, data));
+            ctx_->registry().add(*f);
+            (u ? alphatU14Data_ : alphatB14Data_) = std::move(data);
+            (u ? alphatU14_ : alphatB14_) = std::move(f);
+            (u ? PrtU14_ : PrtB14_) = prt;
+        }
+    }
     for (const std::string term : {"ddt(rho,U)", "ddt(rho,K)", "ddt(rho,b)", "ddt(b,rho,h.u)", "ddt(c,rho,h.b)"}) {
         const DdtCoeffs k = ddtCoeffs(term);
         if (k.backward || crankNicolson(term))
@@ -164,10 +257,31 @@ void XiSolver::readFoundation14() {
     {
         const io::Dictionary& fw = cp.subDict("flameWrinkling");
         const std::string model = fw.get<std::string>("model");
-        if (model != "uniformConstant")
+        if (model == "uniformConstant") {
+            xi = uniformValue14(fw, "Xi");
+        } else if (model == "equilibrium") {
+            // Xi = 1 + profile (XiEq - 1), XiEq constant.
+            xiModel14_ = 1;
+            const io::Dictionary& eq = fw.subDict("eq");
+            const std::string em = eq.get<std::string>("model");
+            if (em != "constant")
+                io::refuse("combustionProperties", "OpenFOAM 14 XiFluid: XiEq model " + em +
+                                                       " is not supported yet (constant)");
+            XiEq14_ = uniformValue14(eq.isDict(em) ? eq.subDict(em) : eq, "XiEq");
+            const io::Dictionary& pr = fw.subDict("profile");
+            const std::string pm = pr.get<std::string>("model");
+            if (pm == "uniform") xiProfile14_ = 0;
+            else if (pm == "linear") xiProfile14_ = 1;
+            else if (pm == "cubic") xiProfile14_ = 2;
+            else
+                io::refuse("combustionProperties", "OpenFOAM 14 XiFluid: XiProfile model " + pm +
+                                                       " is not supported yet (uniform, linear, cubic)");
+            const io::Dictionary& pc = pr.isDict(pm) ? pr.subDict(pm) : pr;
+            xiShape14_ = static_cast<scalar>(pc.getOrDefault<double>("XiShapeCoeff", 1.0));
+        } else {
             io::refuse("combustionProperties", "OpenFOAM 14 XiFluid: flameWrinkling model " + model +
-                                                   " is not supported yet (uniformConstant)");
-        xi = uniformValue14(fw, "Xi");
+                                                   " is not supported yet (uniformConstant, equilibrium)");
+        }
         bMin14_ = static_cast<scalar>(fw.getOrDefault<double>("bMin", 1e-3));
         mgbCoeff14_ = static_cast<scalar>(fw.getOrDefault<double>("mgbCoeff", 1e-3));
     }
@@ -188,6 +302,7 @@ void XiSolver::readFoundation14() {
     // Su (unstrained: the constant laminar flame speed) and Xi, uniform.
     Su_ = std::make_unique<fv::volScalarField>(ctx, "Su", SuConst_, "calculated");
     Xi_ = std::make_unique<fv::volScalarField>(ctx, "Xi", xi, "calculated");
+    correctXi14();
     St_ = std::make_unique<fv::volScalarField>(calcField14(ctx, "St"));
     alphaPhiu14_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi.u", scalar(0));
     alphaPhib14_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi.b", scalar(0));
@@ -258,7 +373,7 @@ void XiSolver::solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab,
             });
         parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = u ? pbb[i] : 1 - pbb[i]; });
     }
-    // D = rho (nut + nu) of the gas (laminar: nut = 0).
+    // D = rho (nut + nu) of the gas (laminar: no nut).
     fv::volScalarField D = calcField14(ctx, unburnt ? "Du" : "Db");
     {
         const scalar* r = rho_->internal().data();
@@ -269,8 +384,11 @@ void XiSolver::solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab,
         const scalar* rgb = gas.rhoField()->boundary().data();
         scalar* o = D.internal().data();
         scalar* ob = D.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c] * (0 + mu[c] / rg[c]); });
-        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rbnd[i] * (0 + mub[i] / rgb[i]); });
+        const fv::volScalarField* nutF = nut14();
+        const scalar* nt = nutF ? nutF->internal().data() : nullptr;
+        const scalar* ntb = nutF ? nutF->boundary().data() : nullptr;
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c] * ((nt ? nt[c] : scalar(0)) + mu[c] / rg[c]); });
+        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rbnd[i] * ((ntb ? ntb[i] : scalar(0)) + mub[i] / rgb[i]); });
         D.updateGhosts();
     }
     const std::string hBase = unburnt ? "h.u" : "h.b";
@@ -316,12 +434,18 @@ void XiSolver::solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab,
         const scalar* ahb = gas.alpha().boundary().data();
         scalar* o = G.internal().data();
         scalar* ob = G.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = al[c] * ah[c]; });
+        // alphaEff = kappa/Cp + alphat (RAS: the gas's alphat).
+        const fv::volScalarField* atF = unburnt ? alphatU14_.get() : alphatB14_.get();
+        const scalar* atc = atF ? atF->internal().data() : nullptr;
+        const scalar* atb = atF ? atF->boundary().data() : nullptr;
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = al[c] * (ah[c] + (atc ? atc[c] : scalar(0))); });
         // The phase fraction's boundary values: rho b/rho_gas on the faces.
         const scalar* rtb = thermo_->rhoField()->boundary().data();
         const scalar* rgb = gas.rhoField()->boundary().data();
         const scalar* bb = bcB.data();
-        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = ((rtb[i] * bb[i]) / rgb[i]) * ahb[i]; });
+        parallel_for(nb, VELA_LAMBDA(label i) {
+            ob[i] = ((rtb[i] * bb[i]) / rgb[i]) * (ahb[i] + (atb ? atb[i] : scalar(0)));
+        });
         G.updateGhosts();
         const std::string ln = "laplacian((alpha." + std::string(unburnt ? "u" : "b") + "*alphahe)," + hBase + ")";
         E -= fv::fvm::laplacian(G, h, schemes_.laplacian(ln), schemes_.grad("grad(" + hBase + ")"));
@@ -445,7 +569,17 @@ void XiSolver::burn14(bool finalIter) {
     std::unique_ptr<fv::surfaceScalarField> lapPhiCorr;
     Array<scalar> Su(nc), Sp(nc);
     {
-        fv::volScalarField Db = calcField14(ctx, "Db");  // rho nut (laminar: 0)
+        fv::volScalarField Db = calcField14(ctx, "Db");  // XiModel Db(): rho nut (laminar: 0)
+        if (const fv::volScalarField* nut = nut14()) {
+            for (const bool cells : {true, false}) {
+                const label n = cells ? nc : ctx.nBoundaryFaces();
+                const scalar* r = cells ? rho_->internal().data() : rho_->boundary().data();
+                const scalar* nt = cells ? nut->internal().data() : nut->boundary().data();
+                scalar* o = cells ? Db.internal().data() : Db.boundary().data();
+                parallel_for(n, VELA_LAMBDA(label i) { o[i] = r[i] * nt[i]; });
+            }
+            Db.updateGhosts();
+        }
         fv::fvScalarMatrix lap = fv::fvm::laplacian(Db, b, schemes_.laplacian("laplacian(Db,b)"), gradB);
         linalg::fill(lap.source().span(), scalar(0));
         fv::fvScalarMatrix bPhi = fv::fvm::div(*phi_, b, w);
@@ -554,6 +688,8 @@ void XiSolver::burn14(bool finalIter) {
                 o2[f] *= lam[f];
             });
     }
+    // XiModel correct() with the new b (SuModel: constant).
+    correctXi14();
     // alphaPhiu = phiUD + laplacian flux + bPhiCorr; alphaPhib = phi - alphaPhiu.
     {
         scalar* au = alphaPhiu14_->values().data();
@@ -598,6 +734,7 @@ void XiSolver::burn14(bool finalIter) {
 }
 
 void XiSolver::thermophysicalPredictor14(bool finalIter) {
+    correctAlphat14();  // thermophysicalTransportPredictor()
     if (!ignited14_) {
         // bXiIgnited: ignited from the start. At ignition the burnt gas
         // takes h.b = h.u + hf_u - hf_b.

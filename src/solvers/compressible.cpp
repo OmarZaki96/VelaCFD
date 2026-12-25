@@ -607,7 +607,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // addNonUnityLewisHeatFlux); unityLewis models stay fvm::laplacian(alphaEff, he).
     temperatureHeatFlux_ = foundationPressureWork_ && turbulenceProps_->temperatureGradientHeatFlux;
     if (temperatureHeatFlux_) thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
-    if (turbulence_->findField("nut")) {
+    // OpenFOAM 14 XiFluid: each gas has its own alphat (XiSolver).
+    if (turbulence_->findField("nut") && !uThermo14_) {
         alphatData_ = case_.readField("alphat", startTimeName_);
         alphat_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, alphatData_));
         double prt = 1.0;

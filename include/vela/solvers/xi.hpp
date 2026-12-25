@@ -130,6 +130,10 @@ public:
     void step14();
     void thermophysicalPredictor14(bool finalIter);
     void burn14(bool finalIter);
+    // Public: they hold device lambdas (CUDA's extended-lambda rule).
+    void correctXi14();
+    void correctAlphat14();
+    const fv::volScalarField* nut14() const;
     // HuSolve (unburnt) / HbSolve: stab is bStab or cStab, bSource the b
     // equation's source.
     void solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab, const Array<scalar>& bSource);
@@ -182,6 +186,14 @@ protected:
     // OpenFOAM 14 XiFluid.
     bool foundation14_ = false, ignited14_ = false;
     scalar bMin14_ = scalar(1e-3), mgbCoeff14_ = scalar(1e-3);
+    // OpenFOAM 14 Xi model: 0 uniformConstant, 1 equilibrium (constant XiEq
+    // with a uniform (0), linear (1) or cubic (2) profile).
+    int xiModel14_ = 0, xiProfile14_ = 0;
+    scalar XiEq14_ = 1, xiShape14_ = 1;
+    // RAS: each gas's unityLewisEddyDiffusivity alphat = rho_gas nut/Prt.
+    io::FieldData alphatU14Data_, alphatB14Data_;
+    std::unique_ptr<fv::volScalarField> alphatU14_, alphatB14_;
+    scalar PrtU14_ = 1, PrtB14_ = 1;
     std::unique_ptr<fv::surfaceScalarField> alphaPhiu14_, alphaPhib14_;
     Array<scalar> alphau14_, alphab14_;  // cells
     TimeLevels<scalar> b0_14_, hu0_14_, hb0_14_;
