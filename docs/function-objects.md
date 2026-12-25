@@ -42,7 +42,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `externalCoupled` | `<commsDir>/<group>/<field>.out`, geometry | exchanges patch values with an external program through files and a lock file ([details](multi-region.md#coupling-with-an-external-program-externalcoupled)) |
 | `MachNo` | `Ma` field | compressible solvers |
 | `fieldMinMax` | `fieldMinMax.dat` | min and max of each field with their locations |
-| `probes` | one file per field | cell value at each point |
+| `probes` | one file per field | cell value at each point; v2412 cases get v2412's layout (one left-aligned `# Time` header line, left-aligned columns) and `includeOutOfBounds` |
 | `surfaceFieldValue` | `surfaceFieldValue.dat` | sums, averages, integrals, min/max and CoV over a patch |
 | `fieldAverage` | `<field>Mean`, `<field>Prime2Mean` fields | running time or iteration averages and variances |
 | `vorticity` | `vorticity` field | curl U |
@@ -468,6 +468,14 @@ points where the plane crosses mesh edges (cells in order, each cell's
 faces in order, each face's edges in vertex order, each point once) with
 values linear along the edge between the cellPoint point values; this
 matches OpenFOAM v1912 for either `triangulate` setting.
+
+`type isoSurfaceCell` is the cell algorithm of distanceSurface, cut anew at
+every write from `isoField`'s cell values and its point values at
+`isoValue` (`regularise` as for distanceSurface), and samples cell values
+(`interpolate false`); it matches OpenFOAM v2412 (the porousDamBreak
+tutorial's free surface). `interpolate true`, `bounds`, `zone(s)` and
+meshes with coupled patches or processors are reported and the surface is
+not written.
 
 `type cuttingPlane` and `type isoSurface` are OpenFOAM v1912's isoSurface
 point algorithm (the signed distance to the plane, or `isoField` at
@@ -928,7 +936,20 @@ from its first step. Other condition types are refused.
   centres, the bins' volume fractions and cell counts. The bin of a value
   is (value - min)/width truncated towards zero, so values up to one width
   below `min` count in the first bin (as v1912); others outside the range
+  are left out. In a v2412 case (`model equalBinWidth` with `nBins`,
+  optional `min`/`max`, or `model unequalBinWidth` with `ranges`): one
+  `histogram.dat` table, a row per bin (time, |bin centre|, cell count,
+  volume fraction), no rows when no cell is binned; with only `max` given
+  `min` is 0, as v2412.
   are left out.
+- `interfaceHeight` (OpenFOAM v2006 and later; `locations`, `alpha`,
+  `liquid`, `direction`, `interpolationScheme` cell or cellPoint): along a
+  line through each location in the gravity direction (or `direction`),
+  the integral of alpha (or 1 - alpha when `liquid` is false) over a
+  midPointAndFace sample set, in `height.dat` (hB above the boundary, hL
+  above the location) and `position.dat` (the interface point), laid out
+  as v2412 writes them (gate `interfaceHeightV2412`). As OpenFOAM, its own
+  `writePrecision` is not read. Serial runs only.
 - `fieldValueDelta` (`operation` add, subtract, min, max or average;
   `region1`, `region2`: surfaceFieldValue or volFieldValue dictionaries):
   combines the two results of each field. The regions write their own
@@ -1031,12 +1052,14 @@ from its first step. Other condition types are refused.
   (inside a box: to its nearest face). As v1912 every surfaceDistance
   object shares that one field, and `calculateCells no` leaves the cell
   values alone. Other geometry types are refused.
-- `blendingFactor` (`field`, `phi`, `result`): `blendingFactor(<field>)`
-  and `blendingFactor.dat` (cells using scheme 1, scheme 2 and blended).
-  None of VelaCFD's convection schemes is blended, so, as v1912 for such
-  schemes, the factor is 0 everywhere (zeroGradient patches) and every
-  cell counts as scheme 1; blended schemes (`localBlended`, `CoBlended`,
-  ...) are refused.
+- `blendingFactor` (`field`, `phi`, `result`, `tolerance`):
+  `blendingFactor(<field>)` and `blendingFactor.dat` (cells using scheme
+  1, scheme 2 and blended). For `CoBlended` the factor of a cell is 1 -
+  the smallest face blending factor of its faces, from that step's deltaT
+  and flux, and the cells below `tolerance`, above 1 - `tolerance` and
+  between are counted, as OpenFOAM. For schemes that do not blend, as
+  OpenFOAM, the factor is 0 everywhere (zeroGradient patches) and every
+  cell counts as scheme 1; `localBlended` and `DEShybrid` are refused.
 - `nearWallFields` (`fields ((U UNear) ...)`, `patches`, `distance`):
   copies of the fields whose values on the selected patches (written as
   `calculated`) are the cellPoint values at `distance` inside the domain

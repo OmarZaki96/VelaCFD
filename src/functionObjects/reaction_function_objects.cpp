@@ -286,8 +286,7 @@ void BXiProgress13::write() {
     f.endRow();
 }
 
-Qdot13::Qdot13(Host& host, std::string name, const io::Dictionary& dict)
-    : FunctionObject(host, std::move(name), dict) {
+Qdot13::Qdot13(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
     if (dict.found("phase"))
         io::refuse("functionObjectQdotPhase", dict.path() + ": Qdot of a phase (multiphaseEuler) is not supported");
     if (!scalarField("Qdot"))

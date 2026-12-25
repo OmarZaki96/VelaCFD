@@ -77,13 +77,18 @@ class DrivenLinearMotion final : public SolidBodyMotionFunction {
 public:
     explicit DrivenLinearMotion(const io::Dictionary& d);
     RigidTransform transformation(double t) const override;
-    // Name of the published velocity followed.
+    // Name of the published velocity followed (v1912 CofGvelocity), empty
+    // when it follows a displacement.
     const std::string& velocityName() const { return velocityName_; }
+    // Name of the displacement followed (v2412 cOfGdisplacement), empty
+    // when it follows a velocity.
+    const std::string& displacementName() const { return displacementName_; }
     // Advance the displacement by velocity deltaT.
     void advance(const Vec3& velocity, double deltaT);
+    void setDisplacement(const Vec3& d) { displacement_ = d; }
 
 private:
-    std::string velocityName_;
+    std::string velocityName_, displacementName_;
     Vec3 normal_{};
     Vec3 displacement_{};
 };
@@ -143,6 +148,10 @@ public:
     // Replaces the initial points of the solid-body motions (and of the
     // listed parts): the points0 a topology change mapped.
     void setPoints0(const std::vector<Vec3>& points0);
+    // dynamicMotionSolverFvMeshAMI (OpenFOAM v2412): the motion of a
+    // dynamicMotionSolverFvMesh, with the cyclicAMI faces split 1-to-1 at
+    // every update (createAMIFaces).
+    bool amiTopoChanger() const { return amiTopoChanger_; }
     // sixDoFRigidBodyMotion or rigidBodyMotion: bodies moved by the flow
     // (solvers::BodyMotion); topDict() is the dictionary holding motionSolver.
     bool bodyMotion() const { return solver_ == "sixDoFRigidBodyMotion" || solver_ == "rigidBodyMotion"; }
@@ -154,6 +163,9 @@ public:
     // to the points of its cellZone (zonePoints()).
     bool multi() const { return !parts_.empty(); }
     const std::vector<std::unique_ptr<MeshMotion>>& parts() const { return parts_; }
+    // multiDisplacement (OpenFOAM v2412): the displacement solvers, each
+    // started from the previous one's displacement and points.
+    const std::vector<std::pair<std::string, std::unique_ptr<MeshMotion>>>& sequence() const { return sequence_; }
     const std::vector<label>& zonePoints() const { return zonePoints_; }
     // dynamicOversetFvMesh with a list of motion solvers (`solvers`, as
     // OpenFOAM's dynamicMotionSolverListFvMesh): each part (solidBody or a
@@ -175,6 +187,7 @@ private:
     std::vector<label> selectedPoints(const io::Dictionary& c, const PolyMesh& mesh,
                                       const io::MeshExtras& extras) const;
     std::vector<std::unique_ptr<MeshMotion>> parts_;
+    std::vector<std::pair<std::string, std::unique_ptr<MeshMotion>>> sequence_;
     std::vector<label> zonePoints_;
     std::unique_ptr<io::Dictionary> dict_;
     std::vector<Vec3> points0_;
@@ -192,6 +205,7 @@ private:
     bool refining_ = false;
     bool refiner_ = false;
     bool meshToMesh_ = false;
+    bool amiTopoChanger_ = false;
     std::string description_;
     std::string solver_ = "solidBody";
     int component_ = -1;

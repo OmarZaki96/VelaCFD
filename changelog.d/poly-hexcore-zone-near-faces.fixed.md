@@ -1,1 +1,0 @@
-- `polyHexcoreMesh`: zone faces the cut leaves just off the zone surface where it meets a wall now join the zone, so the zone's two sides no longer meet there (propeller). Skewed faces on the domain box's sides (a baffle ending there) join a neighbouring face of their own patch (opposite_walls now passes checkMesh).

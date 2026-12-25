@@ -1,1 +1,0 @@
-- Release workflow: the Windows job installs the Linux package's runtime libraries (Open MPI, Scotch) before comparing the cavity against it, and `windows_only` dispatches build and attach just the Windows zip to an existing release (0.8.0's zip was attached this way).

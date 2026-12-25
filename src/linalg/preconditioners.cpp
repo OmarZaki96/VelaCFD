@@ -32,7 +32,7 @@ void MulticolorDILUPreconditioner::update(const LduMatrix& A) {
     const label n = A.nCells();
     if (rDinv_.size() != n) rDinv_ = Array<scalar>(n);
 
-    const Coloring& col = A.addressing().coloring();
+    const Coloring& col = A.addressing().diluColoring();
     const LduMatrixView M = A.view();
     const label* color = col.color.data();
     const label* cells = col.cells.data();
@@ -67,12 +67,28 @@ void MulticolorDILUPreconditioner::update(const LduMatrix& A) {
         diluValues_ = Array<scalar>(col.nDilu);
         fill(diluValues_.span(), 0);  // padding, never read
     }
+    // Each position's earlier-colour entries, then its later-colour ones,
+    // in row order (as LduAddressing::diluColoring splits them).
     scalar* dv = diluValues_.data();
-    const scalar* rv = A.view().rowValues;
-    const label* src = col.diluSrc.data();
+    const LduMatrixView V = A.view();
+    const scalar* rv = V.rowValues;
+    const label* ds = col.diluStart.data();
+    const label* dl = col.diluLower.data();
     parallel_for(
-        col.nDilu, VELA_LAMBDA(label q) {
-            if (src[q] >= 0) dv[q] = rv[src[q]];
+        n, VELA_LAMBDA(label p) {
+            const label c = cells[p], k = color[c];
+            label qLo = ds[p], qUp = ds[p] + dl[p] * Coloring::ellSlice;
+            for (label q = V.addr.rowOffsets[c]; q < V.addr.rowOffsets[c + 1]; ++q) {
+                if (V.addr.isInterfaceEntry(V.addr.rowEntries[q])) continue;
+                const label kj = color[V.addr.rowCols[q]];
+                if (kj < k) {
+                    dv[qLo] = rv[q];
+                    qLo += Coloring::ellSlice;
+                } else if (kj > k) {
+                    dv[qUp] = rv[q];
+                    qUp += Coloring::ellSlice;
+                }
+            }
         });
 }
 
@@ -342,7 +358,8 @@ void NaturalDILUPreconditioner::update(const LduMatrix& A) {
     for (label b = 0; b <= nBlocks_; ++b) rangeStart_[b] = static_cast<label>(std::int64_t(n) * b / nBlocks_);
     const label* co = rangeStart_.data();
 #if defined(_OPENMP)
-#pragma omp parallel for schedule(static) if (nb > 1)
+    const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(static) if (nb > 1) firstprivate(velaOmpFrame_)
 #endif
     for (label bb = 0; bb < nb; ++bb) {
         for (label k = fo[bb]; k < fo[bb + 1]; ++k) {
@@ -369,7 +386,8 @@ void NaturalDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, cons
     const label* fo = bc.hostBlockFaceStart.data();
     const label* co = rangeStart_.data();
 #if defined(_OPENMP)
-#pragma omp parallel for schedule(static) if (nb > 1)
+    const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(static) if (nb > 1) firstprivate(velaOmpFrame_)
 #endif
     for (label bb = 0; bb < nb; ++bb) {
         for (label c = co[bb]; c < co[bb + 1]; ++c) W[c] = rD[c] * R[c];

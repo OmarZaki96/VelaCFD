@@ -16,6 +16,7 @@
 #include <regex>
 #include <sstream>
 
+#include "vela/core/case_local.hpp"
 #include "vela/io/calc_expression.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
@@ -717,11 +718,12 @@ const char* builtinFoundationFunction(const std::string& name) {
     static const std::string streamlines =
         "type streamlines;\nlibs (\"libfieldFunctionObjects.so\");\nexecuteControl writeTime;\n"
         "writeControl writeTime;\nsetFormat vtk;\nlifeTime 10000;\nnSubCycle 5;\ncloudName particleTracks;\n";
-    static const std::string line = "start <point>;\nend <point>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n"
-                                    "direction both;\n" +
-                                    streamlines +
-                                    "seedSampleSet\n{\n    type lineUniform;\n    start $start;\n"
-                                    "    end $end;\n    nPoints $nPoints;\n}\n";
+    static const std::string line =
+        "start <point>;\nend <point>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n"
+        "direction both;\n" +
+        streamlines +
+        "seedSampleSet\n{\n    type lineUniform;\n    start $start;\n"
+        "    end $end;\n    nPoints $nPoints;\n}\n";
     static const std::string patch = "patch <patch>;\nnPoints <nPoints>;\nfields (<fieldNames>);\ndirection both;\n" +
                                      streamlines +
                                      "seedSampleSet\n{\n    type boundaryRandom;\n    patches ($patch);\n"
@@ -955,8 +957,8 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
     // string::stripInvalid<word>
     std::string word;
     for (char c : entryName)
-        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != '/' && c != ';' &&
-            c != '{' && c != '}')
+        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != '/' && c != ';' && c != '{' &&
+            c != '}')
             word += c;
 
     static const std::regex placeholder("<[A-Za-z][A-Za-z0-9_]*>");
@@ -966,7 +968,8 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
             unset.push_back(x.key);
     for (const auto& k : unset)
         if (k != "fields" && k != "objects") {
-            error = directiveName + call + ": " + (path.empty() ? "built-in " + name : path) + " needs " + k + " (not set by the arguments)";
+            error = directiveName + call + ": " + (path.empty() ? "built-in " + name : path) + " needs " + k +
+                    " (not set by the arguments)";
             return "";
         }
     // Unset "fields"/"objects" become empty lists.
@@ -983,10 +986,8 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
 // the text is not a unit expression (a dimension set "[0 2 -1 0 0]" is
 // accepted with factor 1, as it only states the dimensions).
 // The user-time unit (setUserTimeUnit): name and seconds.
-std::pair<std::string, double>& userTimeUnit() {
-    static std::pair<std::string, double> u;
-    return u;
-}
+CaseLocal<std::pair<std::string, double>> userTimeUnitValue;  // per case (vela ensemble)
+std::pair<std::string, double>& userTimeUnit() { return userTimeUnitValue.get(); }
 
 class UnitParser {
 public:
@@ -1330,7 +1331,10 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
     const bool foundation = foundationDialect();
     if (foundation)
         std::cout << "Expanding #calc at line " << at.line << " in file \""
-                  << std::filesystem::absolute(lx.sourceName()).lexically_normal().string() << "\"\n";
+                  << (lx.sourceName().empty()
+                          ? std::string()
+                          : std::filesystem::absolute(lx.sourceName()).lexically_normal().string())
+                  << "\"\n";
     std::string expr;
     const int passes = foundation && raw.find('!') != std::string::npos ? 2 : 1;
     for (int pass = 0; pass < passes; ++pass) {
@@ -1717,11 +1721,10 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         std::string file = name.substr(0, bang);
         const std::string key = name.substr(bang + 1);
         if (!fs::path(file).is_absolute()) {
-            const std::string& top =
-                ctx.topDict().sourceName().empty() ? lx.sourceName() : ctx.topDict().sourceName();
+            const std::string& top = ctx.topDict().sourceName().empty() ? lx.sourceName() : ctx.topDict().sourceName();
             const std::string fromTop = (fs::path(top).parent_path() / file).string();
-            file = fileExists(fromTop) ? fromTop
-                                       : (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
+            file =
+                fileExists(fromTop) ? fromTop : (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
         }
         if (!fileExists(file)) lx.error("undefined variable $" + name + ": cannot find file " + file);
         if (depth_ >= kMaxIncludeDepth) lx.error("$" + name + ": nesting too deep");
@@ -2084,7 +2087,53 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 
     if (d == "include" || d == "includeIfPresent" || d == "sinclude") {
         const std::string raw = nextWord("a file name");
+        // OpenFOAM 14: #include "file"(a=1, b=2) sets a and b as entries of
+        // the dictionary while the file is read, then removes them
+        // (includeEntry::insertNamedArgs).
+        std::vector<std::string> added;
+        if ((opts_.foundation || foundationDialect()) && lx.peekChar() == '(') {
+            std::string args = lx.readRestOfLine();
+            const std::size_t open = args.find('('), close = args.rfind(')');
+            if (open == std::string::npos || close == std::string::npos || close < open)
+                lx.error("#" + d + " " + raw + ": unbalanced argument list " + args);
+            const std::string inner = args.substr(open + 1, close - open - 1);
+            std::vector<std::string> parts;
+            int level = 0;
+            std::string cur;
+            for (char c : inner) {
+                if (c == '(' || c == '{' || c == '[') ++level;
+                if (c == ')' || c == '}' || c == ']') --level;
+                if (c == ',' && level == 0) {
+                    parts.push_back(cur);
+                    cur.clear();
+                } else {
+                    cur += c;
+                }
+            }
+            parts.push_back(cur);
+            std::string text;
+            for (const std::string& part : parts) {
+                const std::size_t eq = part.find('=');
+                if (eq == std::string::npos) {
+                    if (part.find_first_not_of(" \t\n") == std::string::npos) continue;
+                    lx.error("#" + d + " " + raw + ": argument '" + part + "' is not name=value");
+                }
+                std::string key = part.substr(0, eq);
+                key.erase(0, key.find_first_not_of(" \t\n"));
+                key.erase(key.find_last_not_of(" \t\n") + 1);
+                if (key.empty() || key.find('/') != std::string::npos || dict.found(key))
+                    lx.error("#" + d + " " + raw + ": argument '" + key +
+                             "' (scoped, or replacing an existing entry) is not supported");
+                text += key + " " + part.substr(eq + 1) + ";\n";
+                added.push_back(key);
+            }
+            Lexer sub(text, lx.sourceName());
+            Parser p(opts_, depth_ + 1);
+            p.mode_ = mode_;
+            p.parseEntries(sub, dict, fileDir, 0);
+        }
         includeFile(lx, dict, expandPath(lx, raw, fileDir), d != "include");
+        for (const std::string& key : added) dict.remove(key);
         return;
     }
     if (d == "includeEtc" || d == "includeEtcIfPresent") {
@@ -2174,8 +2223,8 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             }
             bool found = false;
             std::string error;
-            const std::string text = expandConfigFile(rest, fileDir, dirs, found, error,
-                                                      d == "includeModel" ? "fvModels" : "fvConstraints");
+            const std::string text =
+                expandConfigFile(rest, fileDir, dirs, found, error, d == "includeModel" ? "fvModels" : "fvConstraints");
             if (!error.empty()) lx.error(error);
             if (!text.empty()) {
                 Lexer sub(text, "<#" + d + rest + ">");
@@ -2255,6 +2304,15 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
     if (d == "endif") {
         if (conditions_ <= 0) lx.error("#endif without #if");
         --conditions_;
+        return;
+    }
+    // OpenFOAM 14: #print (print the dictionary once read), #dump (print
+    // it now) and #codeBlock ... #endCodeBlock (compile the #calc entries
+    // between them as one library) change no entry. #codeInclude in a code
+    // block names a header of that code: Vela's evaluator has its functions.
+    if (d == "print" || d == "dump" || d == "codeBlock" || d == "endCodeBlock") return;
+    if (d == "codeInclude") {
+        nextWord("a header name");
         return;
     }
     if (d == "calcInclude") {
@@ -2348,6 +2406,15 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 }
 
 }  // namespace
+
+namespace {
+int& streamPrecisionValue() {
+    static int p = 6;
+    return p;
+}
+}  // namespace
+int streamPrecision() { return streamPrecisionValue(); }
+void setStreamPrecision(int precision) { streamPrecisionValue() = precision > 0 ? precision : 6; }
 
 bool unitFactor(const std::string& text, double& factor) { return UnitParser(text).parse(factor); }
 

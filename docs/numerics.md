@@ -54,6 +54,10 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   OpenFOAM's cubic correction, built from the Gauss linear gradient of each
   component; the correction is zero on boundary faces, and meshes with
   cyclic or processor patches are refused.
+  `cellMDLimited <grad> <k>` is OpenFOAM's multi-directional limiter: the
+  neighbour bounds widened by (1/k - 1)(max - min), then for each face of
+  the cell in face order, where d.grad leaves a bound, grad moves along d
+  by just enough to meet it (k below SMALL leaves the gradient unlimited).
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
   `LUST grad(...)`, `cubic` (scalar and vector fields), `midPoint`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`,
   `SuperBee`, `UMIST`, `QUICK`, `SFCD`, the `V`
@@ -272,6 +276,12 @@ OpenFOAM v1912 unless noted:
 - `scaledFixedValue`: the fixed-value condition of the `refValue`
   sub-dictionary times `scale`, a Function1 of time (a uniform
   PatchFunction1 only).
+- `uniformMixed` (OpenFOAM v2412; scalars and vectors): `refValue` =
+  `uniformValue`, `refGradient` = `uniformGradient`, value fraction
+  `uniformValueFraction` when both are given (1 with a value only, 0 with
+  a gradient only). Each is a Function1 of time or a patch `expression`
+  (below); so is the `uniformValue` of `uniformFixedValue` in v2412 cases
+  (`type expression; expression "..."; variables (...);`).
 - `exprFixedValue`, `exprMixed` (scalars and vectors): patch expressions in
   the language of `setExprBoundaryFields`, evaluated at every update:
   `valueExpr` (the fixed value, or the mixed `refValue`), `gradientExpr`

@@ -1,3 +1,0 @@
-- OpenFOAM v2412's `electricPotential` function object (phase-weighted conductivity, derived current and charge density) and the `electrostaticDeposition` wall condition (electrostatic painting): the electrostaticDeposition tutorial's electric fields match v2412 to 1e-10 and the coating thickness exactly; gate `electricPotentialV2412`.
-- OpenFOAM v2412's `graphFunctionObject`: SVG graphs of solverInfo, forceCoeffs and field-value results, byte-identical to v2412's; solverInfo now publishes its `_initial`, `_final` and `_iters` results. Gate `graphV2412`.
-- `runTimePostProcessing` entries no longer stop a run: VelaCFD does not render these images and says so in the log (ParaView can make them from the written results). It is listed as not supported.

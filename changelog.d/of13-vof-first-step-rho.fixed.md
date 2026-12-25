@@ -1,1 +1,0 @@
-- OpenFOAM 13 `incompressibleVoF`: the first time step's old density is taken once, at the first momentum equation, and kept by the later outer correctors (it was taken again at every outer corrector, which dropped `ddt(rho)` there and changed `waveForcing` cases with several outer correctors).

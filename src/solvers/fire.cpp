@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -18,6 +19,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -328,9 +330,14 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
 
     // The combustion model (constant/combustionProperties).
     {
-        const io::Dictionary* d = readConstantDict(case_, "combustionProperties", keep);
+        // (OpenFOAM 14: constant/reactionProperties and reactionModel)
+        const std::string file = io::combustionPropertiesFile(case_.constantDir());
+        const io::Dictionary* d = file.empty()
+                                      ? nullptr
+                                      : readConstantDict(case_, std::filesystem::path(file).filename().string(), keep);
         if (!d) throw std::runtime_error(case_.constantDir() + "/combustionProperties not found");
-        std::string model = d->get<std::string>("combustionModel");
+        std::string model = io::combustionModelName(*d, "");
+        if (model.empty()) throw std::runtime_error(file + ": keyword combustionModel is undefined");
         // zoneCombustion: the model of constant/zoneCombustionProperties,
         // its rates kept in the listed cell zones only.
         if (model == "zoneCombustion") {
@@ -453,7 +460,8 @@ FireSolver::FireSolver(const std::string& caseDir, std::ostream& log)
             const SingleStepReaction& r = reaction_;
             const bool molar = io::foundationDialect();
             const auto nuOf = [&](std::size_t i) {
-                return std::abs(molar ? r.rhsMolar[i] : static_cast<double>(r.stoich[static_cast<std::size_t>(r.rhs[i])]));
+                return std::abs(molar ? r.rhsMolar[i]
+                                      : static_cast<double>(r.stoich[static_cast<std::size_t>(r.rhs[i])]));
             };
             double totalMol = 0;
             for (std::size_t i = 0; i < r.rhs.size(); ++i) totalMol += nuOf(i);
