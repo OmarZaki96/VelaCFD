@@ -608,6 +608,14 @@ order its particles stopped. This is the order OpenFOAM v1912 writes them
 in (checked with 3 and 4 processors on pitzDaily); it is not the seed order
 of a serial run.
 
+In OpenFOAM v2412 cases a sample is kept only where the particle has moved
+(v2412 drops repeated positions), and `setFormat vtk` writes v2412's single
+XML file `track0.vtp` (binary Float32 points, `Lines` with offsets before
+connectivity, scalar fields then vector fields as point data) with no
+"Writing data" log lines. v2412's own tracking can end a track a few cells
+before VelaCFD's, so tracks longer than two steps (`lifeTime` above 2) are
+reported as approximated.
+
 ## streamlines (OpenFOAM 13)
 
 In OpenFOAM 13 cases (`#includeFunc streamlinesLine(...)` or `type

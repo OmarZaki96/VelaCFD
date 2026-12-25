@@ -135,6 +135,10 @@ functions
         writeControl writeTime; }
     sampleK { type sets; libs (sampling); interpolationScheme cell; setFormat raw; fields (k U);
         sets (line { type uniform; axis x; start (0.0035 0.0525 0.005); end (0.0965 0.0525 0.005); nPoints 6; }); }
+    streamLine1 { type streamLine; libs (fieldFunctionObjects); U U; fields (U p k); setFormat vtk;
+        direction forward; lifeTime 2; cloud particleTracks; nSubCycle 1; interpolationScheme cellPoint;
+        seedSampleSet { type uniform; axis x; start (0.0035 0.0525 0.005); end (0.0965 0.0525 0.005); nPoints 6; }
+        writeControl writeTime; }
     valueAverage3 { type valueAverage; libs (fieldFunctionObjects); functionObject sampleK;
         fields ("average(k)" "max(line,k)" "size(line,k)"); writePrecision 10; writeControl writeTime; }
 }
@@ -206,7 +210,7 @@ FIELD_LIST="U p k epsilon nut blendingFactorField kTotal zeroGradient(epsilon) y
 norm_U_L1 norm_U_max norm_k_composite P_A L_P LambVector UU0 kUU0 gradPhi logk powk
 initialResidual:p initialResidual:Ux initialResidual:Uy initialResidual:k"
 IOFIELD_LIST="p_all U_all"
-POST_LIST="blendingFactor1 histogram1 histogram2 yPlus1 volFieldValue1 momentum1 valueAverage1 valueAverage2 valueAverage3 sampleK"
+POST_LIST="blendingFactor1 histogram1 histogram2 yPlus1 volFieldValue1 momentum1 valueAverage1 valueAverage2 valueAverage3 sampleK sets/streamLine1"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     of=$WORK/of
@@ -216,7 +220,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"
     mkdir -p "$REF/fields" "$REF/postProcessing"
     for f in $FIELD_LIST $IOFIELD_LIST; do cp "$of/$END/$f" "$REF/fields/"; done
-    for d in $POST_LIST; do cp -r "$of/postProcessing/$d" "$REF/postProcessing/"; done
+    for d in $POST_LIST; do mkdir -p "$REF/postProcessing/$(dirname "$d")" && cp -r "$of/postProcessing/$d" "$REF/postProcessing/$d"; done
     echo "references written to $REF"
     exit 0
 fi
