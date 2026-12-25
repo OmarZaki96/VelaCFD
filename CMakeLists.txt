@@ -146,6 +146,7 @@ set(VELA_CUDA_SOURCES
   src/fv/electrostatic_deposition_patch_field.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
+  src/fv/dfsem_kernels.cpp
   src/fv/boundary_data.cpp
   src/fv/time_varying_mapped_patch_field.cpp
   src/fv/mapped_mixed_field_patch_field.cpp
@@ -556,6 +557,9 @@ vela_cuda_sources(${VELA_CUDA_SOURCES})
 # The moving-mesh geometry on the device must match the host's bit for bit:
 # no fused multiply-adds there.
 set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+# The turbulentDFSEMInlet eddy sums match the host loop they replaced the
+# same way.
+set_source_files_properties(src/fv/dfsem_kernels.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)

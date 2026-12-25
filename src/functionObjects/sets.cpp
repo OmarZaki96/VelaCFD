@@ -1068,6 +1068,166 @@ void Sets::write() {
     }
 }
 
+// ============================================================== interfaceHeight
+
+InterfaceHeight::InterfaceHeight(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1) io::refuse("functionObjects", "interfaceHeight in decomposed runs is not implemented");
+    alphaName_ = dict.getOrDefault<std::string>("alpha", "alpha");
+    liquid_ = dict.getOrDefault<bool>("liquid", true);
+    locations_ = dict.get<std::vector<Vec3>>("locations");
+    const std::string scheme = dict.getOrDefault<std::string>("interpolationScheme", "cellPoint");
+    if (scheme != "cell" && scheme != "cellPoint")
+        io::refuse("functionObjects", "interfaceHeight: interpolationScheme " + scheme +
+                                          " (cell and cellPoint are "
+                                          "implemented)");
+    cellPointScheme_ = scheme == "cellPoint";
+    // OpenFOAM's interfaceHeight::read reads only its own entries.
+    for (const char* k : {"writePrecision", "writeToFile", "useUserTime", "updateHeader"})
+        if (const io::Entry* e = dict.findEntry(k)) e->markUsed();
+    const Vec3 dir = dict.found("direction") ? dict.get<Vec3>("direction") : Vec3{0, 0, 0};
+    if (mag(dir) > 0) {
+        gHat_ = dir / mag(dir);
+    } else {
+        const io::Case& c = host.caseRef();
+        const std::string gFile = c.constantDir() + "/g";
+        io::ParseOptions po;
+        po.caseDir = c.dir();
+        static thread_local io::Dictionary gd;
+        gd = io::readDictionary(gFile, po);
+        io::notices().watch(gd, gFile, {{"dimensions", io::UnreadLevel::silent}});
+        const Vec3 g = gd.get<Vec3>("value");
+        gHat_ = g / mag(g);
+    }
+    const PolyMesh& mesh = host.polyMesh();
+    if (cellPointScheme_) {
+        cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+        geo_ = cellPoint_->geometry();
+    } else {
+        geo_ = computeGeometry(mesh);
+    }
+    // mesh.bounds().mag(): the diagonal of the points' bounding box.
+    Vec3 lo = mesh.points.empty() ? Vec3{} : mesh.points[0], hi = lo;
+    for (const Vec3& x : mesh.points) {
+        lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
+        hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+    }
+    boundsMag_ = mag(hi - lo);
+
+    // The headers (writeFileHeader), written when the object is made.
+    for (const char* fn : {"height", "position"}) {
+        const bool height = fn[0] == 'h';
+        DatFile& f = file(fn);
+        const std::size_t W = static_cast<std::size_t>(f.width()) + 1;  // valueWidth(1)
+        auto pad = [](std::string t, std::size_t w) { return t.size() >= w ? t : t + std::string(w - t.size(), ' '); };
+        for (std::size_t i = 0; i < locations_.size(); ++i)
+            f.headerValue("Location " + std::to_string(i), f.fmt(locations_[i]));
+        if (height) {
+            f.headerValue("hB", "Interface height above the boundary");
+            f.headerValue("hL", "Interface height above the location");
+        } else {
+            f.headerValue("p", "Interface position");
+        }
+        std::ostream& os = f.os();
+        os << "# " << pad("Location", static_cast<std::size_t>(f.width()) - 2);
+        for (std::size_t i = 0; i < locations_.size(); ++i) {
+            os << pad(std::to_string(i), W) << pad(" ", W);
+            if (!height) os << pad(" ", W) << "  ";
+        }
+        f.endRow();
+        os << "# " << pad("Time", static_cast<std::size_t>(f.width()) - 2);
+        for (std::size_t i = 0; i < locations_.size(); ++i) {
+            if (height)
+                os << pad("hB", W) << pad("hL", W);
+            else
+                os << pad("p", W) << pad(" ", W) << pad(" ", W) << "  ";
+        }
+        f.endRow();
+    }
+}
+
+// midPointAndFaceSet from start to end: the faces the line crosses (the
+// cell it enters, or leaves at an exit face) with the mid point of each
+// cell between two crossings; a new segment after each exit.
+std::vector<InterfaceHeight::Sample> InterfaceHeight::lineSamples(const Vec3& start, const Vec3& end) const {
+    const PolyMesh& mesh = host_.polyMesh();
+    const label nInt = mesh.nInternalFaces();
+    const Vec3 dir = end - start;
+    struct Hit {
+        double t;
+        label face;
+    };
+    std::vector<Hit> hits;
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        double t = 0;
+        if (intersectFace(mesh, geo_, f, start, dir, t) && t <= 1 + 1e-12) hits.push_back({t, f});
+    }
+    std::sort(hits.begin(), hits.end(),
+              [](const Hit& p, const Hit& q) { return p.t < q.t || (p.t == q.t && p.face < q.face); });
+    std::vector<Hit> unique;
+    for (const Hit& h : hits) {
+        if (!unique.empty() && h.t - unique.back().t <= 1e-10) continue;
+        unique.push_back(h);
+    }
+    std::vector<Sample> out;
+    label segment = 0;
+    for (std::size_t i = 0; i < unique.size(); ++i) {
+        const label f = unique[i].face;
+        const bool forward = dot(dir, geo_.faceAreas[static_cast<std::size_t>(f)]) > 0;
+        const label own = mesh.owner[static_cast<std::size_t>(f)];
+        const label nbr = f < nInt ? mesh.neighbour[static_cast<std::size_t>(f)] : -1;
+        const label entered = forward ? nbr : own;
+        const label left = forward ? own : nbr;
+        if (entered < 0 && left < 0) continue;
+        const Vec3 x = start + static_cast<scalar>(unique[i].t) * dir;
+        out.push_back({x, entered >= 0 ? entered : left, segment});
+        if (entered >= 0 && i + 1 < unique.size()) {
+            const Vec3 x1 = start + static_cast<scalar>(unique[i + 1].t) * dir;
+            out.push_back({scalar(0.5) * (x + x1), entered, segment});
+        } else if (entered < 0) {
+            ++segment;
+        }
+    }
+    return out;
+}
+
+void InterfaceHeight::write() {
+    const fv::volScalarField* alpha = scalarField(alphaName_);
+    if (!alpha) throw std::runtime_error("interfaceHeight " + name_ + ": field " + alphaName_ + " not found");
+    const std::vector<scalar> cells = alpha->internalToHost();
+    std::vector<scalar> points;
+    if (cellPoint_) points = cellPoint_->pointValues(cells, alpha->boundaryToHost());
+    auto value = [&](const Sample& s) -> double {
+        if (!cellPoint_) return cells[static_cast<std::size_t>(s.cell)];
+        return CellPointInterpolation::interpolate(cellPoint_->weights(s.x, s.cell), cells, points);
+    };
+    DatFile& hf = file("height");
+    DatFile& pf = file("position");
+    const std::size_t W = static_cast<std::size_t>(hf.width()) + 1;
+    auto pad = [](std::string t, std::size_t w) { return t.size() >= w ? t : t + std::string(w - t.size(), ' '); };
+    hf.os() << host_.timeName() << '\t';
+    pf.os() << host_.timeName() << '\t';
+    for (const Vec3& loc : locations_) {
+        const std::vector<Sample> set = lineSamples(loc + gHat_ * boundsMag_, loc - gHat_ * boundsMag_);
+        const double hLB = set.empty() ? -1e300 : -static_cast<double>(dot(gHat_, loc - set[0].x));
+        double sumLength = 0, sumLengthAlpha = 0;
+        for (std::size_t i = 0; i + 1 < set.size(); ++i) {
+            if (set[i].segment != set[i + 1].segment) continue;
+            const double a0 = value(set[i]), a1 = value(set[i + 1]);
+            const double l = -static_cast<double>(dot(gHat_, set[i + 1].x - set[i].x));
+            sumLength += l;
+            sumLengthAlpha += l * (a0 + a1) / 2;
+        }
+        const double hIB = liquid_ ? sumLengthAlpha : sumLength - sumLengthAlpha;
+        const double hIL = hIB - hLB;
+        const Vec3 p = loc - gHat_ * static_cast<scalar>(hIL);
+        hf.os() << pad(hf.fmt(hIB), W) << pad(hf.fmt(hIL), W);
+        pf.os() << '(' << pad(pf.fmt(p.x), W) << pad(pf.fmt(p.y), W) << pad(pf.fmt(p.z), W - 1) << ") ";
+    }
+    hf.endRow();
+    pf.endRow();
+}
+
 }  // namespace vela::functionObjects
 
 namespace vela::functionObjects {
@@ -1375,7 +1535,10 @@ void Surfaces::build() {
             const std::string key = scope + "/surfaces/" + e->keyword();
             // OpenFOAM 13 plane(dict): planeEquation, embeddedPoints or
             // pointAndNormal, read from <planeType>Dict if present.
-            const std::string planeType = d.get<std::string>("planeType");
+            // (OpenFOAM 14: planeType defaults to pointAndNormal.)
+            const std::string planeType =
+                io::foundationDialect() ? d.getOrDefault<std::string>("planeType", "pointAndNormal")
+                                        : d.get<std::string>("planeType");
             const io::Dictionary& pd = d.findDict(planeType + "Dict") ? d.subDict(planeType + "Dict") : d;
             double nv[3], pt[3];
             const auto readVec = [&](std::initializer_list<const char*> keys, double* out) {

@@ -534,6 +534,11 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
     // interpolationScheme (it warns and ignores the scheme). Without mesh
     // motion the setting changes nothing.
     fixedLocations_ = dict.getOrDefault<bool>("fixedLocations", true);
+    // v2412 includeOutOfBounds (default true): false leaves out the columns
+    // of probes no processor holds.
+    includeOutOfBounds_ = dict.getOrDefault<bool>("includeOutOfBounds", true);
+    if (!includeOutOfBounds_ && !io::v2412Dialect())
+        io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300, as v1912");
     // Tutorials (v2412 TJunction) give probes a `name`, which OpenFOAM's
     // probes do not read either: the output directory is the function name.
     if (const io::Entry* e = dict.findEntry("name"); e && !patch) e->markUsed();
@@ -560,7 +565,6 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         io::notices().approximated(file, scope + "/fixedLocations",
                                    "patchProbes keep the faces found at the start on a moving mesh");
     }
-    io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
     // Files of fields made by other function objects start at the time they
     // are first written (as OpenFOAM v1912, which opens a probe file when
@@ -786,10 +790,10 @@ void Probes::write() {
                 os << "\n";
             }
             if (esiLeft) {
-                // v2412 probes: one "# Time  0  1 ..." line, every column
-                // left-aligned in the file width.
+                // v2412: one left-aligned "# Time" line, columns width P+7.
                 os << padRight("# Time", w);
-                for (std::size_t k = 0; k < n; ++k) os << " " << padRight(std::to_string(k), w);
+                for (std::size_t k = 0; k < n; ++k)
+                    if (includeOutOfBounds_ || found_[k]) os << " " << padRight(std::to_string(k), w);
                 os << "\n";
             } else {
                 os << "#" << padLeft("Probe", w - 1);
@@ -800,14 +804,17 @@ void Probes::write() {
         }
         if (mode == 2) continue;
         if (esiLeft) {
+            // probes::writeValues (v2412): setw(P+7) left-aligned, each value
+            // written to a string first.
             os << padRight(fmtG(host_.time(), P), w);
             for (std::size_t k = 0; k < n; ++k) {
+                if (!includeOutOfBounds_ && !found_[k]) continue;
                 if (s) {
                     os << " " << padRight(fmtG(found_[k] ? vals[3 * k] : -vGreat, P), w);
                 } else {
-                    std::string q = "(";
-                    for (int c = 0; c < 3; ++c) q += (c ? " " : "") + fmtG(found_[k] ? vals[3 * k + c] : -vGreat, P);
-                    os << " " << padRight(q + ")", w);
+                    const double q[3] = {found_[k] ? vals[3 * k] : -vGreat, found_[k] ? vals[3 * k + 1] : -vGreat,
+                                         found_[k] ? vals[3 * k + 2] : -vGreat};
+                    os << " " << padRight("(" + fmtG(q[0], P) + " " + fmtG(q[1], P) + " " + fmtG(q[2], P) + ")", w);
                 }
             }
             os << std::endl;
