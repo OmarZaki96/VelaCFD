@@ -4666,6 +4666,7 @@ void removeUncollated();
 namespace {
 
 int runSnappyParallelSerial(const std::vector<std::string>& argv) {
+    using utilities::copyRootMesh;
     if (launcherRank() != 0) return 0;
     std::string caseDir = ".", decompDict;
     std::vector<std::string> serial;
@@ -4757,7 +4758,11 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
         }
     }
     if (useRoot) {
-        fs::copy(root / "constant" / "polyMesh", merged / "constant" / "polyMesh", fs::copy_options::recursive);
+        // (Without the extra files the processors no longer have: an Allrun
+        // that removes processor*/constant/polyMesh/pointLevel meshes
+        // without it.)
+        copyRootMesh(root / "constant" / "polyMesh", merged / ("processor0") / "constant" / "polyMesh",
+                     merged / "constant" / "polyMesh");
         for (label p = 0; p < nProcs; ++p) fs::remove_all(merged / ("processor" + std::to_string(p)));
     } else {
         std::ostringstream quiet;

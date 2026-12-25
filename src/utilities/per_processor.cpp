@@ -312,7 +312,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         }
     };
     if (useRoot) {
-        fs::copy(root / meshRel, merged / meshRel, fs::copy_options::recursive);
+        copyRootMesh((root / meshRel).string(), procMesh(root, 0).string(), (merged / meshRel).string());
         readAddressing(root);
     } else {
         for (label p = 0; p < nProcs; ++p) {
@@ -421,6 +421,19 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
 }
 
 }  // namespace
+
+void copyRootMesh(const std::string& rootMesh, const std::string& procMesh, const std::string& to) {
+    static const std::set<std::string> core = {"points",   "faces",     "owner",     "neighbour",
+                                               "boundary", "cellZones", "faceZones", "pointZones"};
+    fs::create_directories(to);
+    for (const auto& e : fs::directory_iterator(rootMesh)) {
+        const std::string n = e.path().filename().string();
+        std::string base = n;
+        if (base.size() > 3 && base.compare(base.size() - 3, 3, ".gz") == 0) base.resize(base.size() - 3);
+        if (!core.count(base) && !fs::exists(fs::path(procMesh) / n)) continue;
+        fs::copy(e.path(), fs::path(to) / n, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    }
+}
 
 int runOnMergedCase(const std::string& tool, const std::vector<std::string>& args,
                     const std::function<int(const std::vector<std::string>&)>& run, const MergedCaseHooks& hooks) {

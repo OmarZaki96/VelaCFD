@@ -439,6 +439,7 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
             const fs::path meshDir = root / "constant" / rname / "polyMesh";
             const std::string location = "constant/" + rname + "/polyMesh";
             fs::create_directories(meshDir);
+            sub.extras.topoChangeNote = true;  // (OpenFOAM 13: the polyTopoChange owner note)
             io::writePolyMesh(sub.mesh, meshDir.string(), wo, &sub.extras, location);
             if (sub.extras.cellZones.empty())
                 io::writeZones({}, (meshDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);

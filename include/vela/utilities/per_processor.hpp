@@ -29,6 +29,11 @@ int launcherSize();
 int runPerProcessor(const std::string& tool, const std::vector<std::string>& args,
                     const std::function<int(const std::vector<std::string>&)>& run);
 
+// Copies the undecomposed mesh directory `rootMesh` to `to`: the mesh, its
+// zones and those other files (pointLevel, cellLevel, sets, ...) that the
+// processor mesh directory `procMesh` has too.
+void copyRootMesh(const std::string& rootMesh, const std::string& procMesh, const std::string& to);
+
 // What a utility run by runOnMergedCase tells it about the meshes it
 // writes.
 struct MergedCaseHooks {
