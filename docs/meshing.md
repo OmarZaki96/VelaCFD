@@ -571,6 +571,25 @@ layers, such as buildings. With it off and no layers, the mesher still
 counts those faces and prints a warning naming `edgeRefinement` when more
 than 0.5% of the wall faces (and at least 20) are cut across an edge.
 
+With 3 wall layers (`layers { buildings { nSurfaceLayers 3; } }`) the
+layers cover 73% of the building walls. That mesh passes checkMesh, but
+simpleFoam diverges on it, in OpenFOAM as well as in Vela: about a
+thousand faces lie between a thin layer cell and a much larger
+neighbour, where the layers end at the buildings' sharp edges (their
+interpolation weight is under 0.05; snappyHexMesh's layered mesh of this
+case has one). `layerControls { minFaceWeight 0.05; }`, snappyHexMesh's
+limit, takes the layers back there, and the case runs:
+
+| Mesh | Fx (N) |
+|---|---|
+| snappyHexMesh, 3 layers | 935k |
+| poly-hexcore, 3 layers, `minFaceWeight 0.05` | 881k |
+| ... and `edgeRefinement { levels 1; }` | 890k |
+
+`minFaceWeight` stays 0 by default: on motorBike, 0.05 lowers the
+layer coverage from 63% to 41% and moves Cd from 0.4172 to 0.4253. Set
+it when layers on a sharp-edged body make the solver diverge.
+
 ### Why cut cells rather than a tetrahedral gap
 
 Two designs were weighed:

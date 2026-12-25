@@ -3282,23 +3282,28 @@ std::size_t splitForLayers(const mesher::Octree& tree, const std::vector<char>& 
             }
             if (nCut == 0) continue;
             std::vector<std::array<D3, 3>> pieces;
+            pieces.reserve(4);
             auto mid = [&](int k) { return mul(0.5, add(tr.p[k], tr.p[(k + 1) % 3])); };
             if (nCut == 3) {
                 const D3 a = mid(0), b = mid(1), c = mid(2);
-                pieces = {{tr.p[0], a, c}, {a, tr.p[1], b}, {c, b, tr.p[2]}, {a, b, c}};
+                pieces.push_back({tr.p[0], a, c});
+                pieces.push_back({a, tr.p[1], b});
+                pieces.push_back({c, b, tr.p[2]});
+                pieces.push_back({a, b, c});
             } else if (nCut == 1) {
                 int k = 0;
                 while (!cut[static_cast<std::size_t>(k)]) ++k;
                 const D3 m = mid(k);
                 const D3 &p0 = tr.p[k], &p1 = tr.p[(k + 1) % 3], &p2 = tr.p[(k + 2) % 3];
-                pieces = {{p0, m, p2}, {m, p1, p2}};
+                pieces.push_back({p0, m, p2});
+                pieces.push_back({m, p1, p2});
             } else {
                 int k = 0;  // the edge not cut
                 while (cut[static_cast<std::size_t>(k)]) ++k;
                 // Edges k (p0 p1, whole), k+1 (p1 p2) and k+2 (p2 p0) cut.
                 const D3 &p0 = tr.p[k], &p1 = tr.p[(k + 1) % 3], &p2 = tr.p[(k + 2) % 3];
                 const D3 m1 = mid((k + 1) % 3), m2 = mid((k + 2) % 3);
-                pieces = {{m1, p2, m2}};
+                pieces.push_back({m1, p2, m2});
                 // The quad p0 p1 m1 m2 by its shorter diagonal.
                 if (edgeLen(p0, m1) <= edgeLen(p1, m2)) {
                     pieces.push_back({p0, p1, m1});
