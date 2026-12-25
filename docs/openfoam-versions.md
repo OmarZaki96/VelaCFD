@@ -436,6 +436,16 @@ their incident flux from the rays' `qin` as each ray last set it. A missing
 `system/controlDict` is read from `controlDict.orig` when that file has an
 OpenFOAM Foundation banner. Gate `of14FlowOffRadiation`.
 
+The `phaseScalarTransport` function object (OpenFOAM 13/14) solves a tracer
+within one phase of an incompressibleVoF case, ddt(alpha, s) +
+div(alphaPhi, s) - laplacian(alpha_f D_f, s) = 0, with OpenFOAM's
+`residualAlpha` stabilisation. It carries the tracer with the phase flux
+`alphaPhi.<phase>`; the second phase's flux is `phi - alphaPhi.<phase1>` at
+the alpha solve. `diffusivity` is `none`, `constant` (`D`) or `viscosity`
+(`alphal` times the mixture viscosity plus `alphat` times nut), and the
+product `alpha<Field>` is written beside the tracer. `solveAlphaPhi` and
+compressible VoF are refused. Gate `of14PhaseScalarTransport`.
+
 The `atmosphericBoundaryLayer` field functions (`internalField` of U, k and
 epsilon), the `atmosphericBoundaryLayerVelocity`, `...TurbulentKineticEnergy`
 and `...TurbulentEpsilon` inlets and `nutAtmosphericBoundaryLayerWallFunction`

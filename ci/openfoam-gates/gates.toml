@@ -3108,3 +3108,10 @@ title = "OpenFOAM 14 fluid with PIMPLE flow off (thermophysics only, controlDict
 shard = "heat-a"
 script = "tests/heatTransfer/of14_flow_off_radiation_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of14PhaseScalarTransport"
+title = "OpenFOAM 13/14 phaseScalarTransport function object (tracers in both phases of incompressibleVoF) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/multiphase/of14_phase_scalar_transport_validation.sh"
+estimate = 1

@@ -200,6 +200,28 @@ private:
     std::unique_ptr<fv::FvOptions> fvOptions_;
 };
 
+// phaseScalarTransport (OpenFOAM 13/14): a phase-intensive passive scalar
+// s.<phase> carried by the phase flux alphaPhi.<phase> of a two-phase VoF
+// solver, ddt(alpha, s) + div(alphaPhi, s) - laplacian(alpha_f D_f, s) = 0
+// with residualAlpha stabilisation; also writes alpha*s as alpha<S>.
+class PhaseScalarTransport : public FunctionObject {
+public:
+    PhaseScalarTransport(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "phaseScalarTransport"; }
+    void execute() override;
+    void write() override {}
+    std::vector<io::FieldData> writeData() const override { return {}; }
+
+private:
+    std::string fieldName_, phaseName_, alphaName_, alphaPhiName_, schemesField_, solverField_;
+    io::FieldData data_;
+    std::unique_ptr<fv::volScalarField> s_;
+    int diffusivity_ = 2;  // 0 none, 1 constant, 2 viscosity
+    scalar D_ = 0, alphal_ = 1, alphat_ = 1, residualAlpha_ = 0;
+    bool writeAlphaField_ = true;
+    Array<scalar> alpha0_;  // alpha at the start of the step
+};
+
 // electricPotential (OpenFOAM v2412): the electric potential V (default
 // field electricPotential:V, read from the start time) of -laplacian(sigma,
 // V) = 0 with sigma constant or the phase-fraction-weighted conductivity

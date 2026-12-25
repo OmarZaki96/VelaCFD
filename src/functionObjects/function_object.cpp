@@ -912,6 +912,7 @@ std::vector<std::string> availableTypes() {
                                   "rhoSpecieReactionRates",
                                   "runTimeControl",
                                   "scalarTransport",
+                                  "phaseScalarTransport",
                                   "electricPotential",
                                   "graphFunctionObject",
                                   "foamReport",
@@ -1078,6 +1079,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
         return std::make_unique<MultiValveEngineState13>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
+    if (type == "phaseScalarTransport" && io::foundationDialect())
+        return std::make_unique<PhaseScalarTransport>(host, name, dict);
     if (type == "electricPotential") return std::make_unique<ElectricPotential>(host, name, dict);
     if (type == "graphFunctionObject") return std::make_unique<GraphFunctionObject>(host, name, dict);
     if (type == "foamReport") return std::make_unique<FoamReport>(host, name, dict);

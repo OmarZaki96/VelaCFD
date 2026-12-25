@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
 // scalarTransport: passive scalar carried by the solver's flux.
+#include <cctype>
 #include <ostream>
 #include <stdexcept>
 
@@ -304,6 +305,153 @@ std::vector<io::FieldData> ScalarTransport::writeData() const {
     if (v2412Write_) return out;
     out.push_back(solvers::toFieldData(*s_, data_));
     return out;
+}
+
+// ========================================================= phaseScalarTransport
+
+namespace {
+
+// d = alpha/dt + rA/dt, su = alpha0 s0/dt + rA s/dt (the Euler ddt(alpha, s)
+// and OpenFOAM's -fvm::ddt(rA, s) + fvc::ddt(rA, s) stabilisation).
+void phaseDdtCoeffs(Array<scalar>& sp, Array<scalar>& su, const scalar* a, const scalar* a0, const scalar* s0,
+                    const scalar* s, scalar rA, scalar rDt, label n) {
+    scalar* d = sp.data();
+    scalar* u = su.data();
+    parallel_for(
+        n, VELA_LAMBDA(label c) {
+            d[c] = rDt * a[c] + rDt * rA;
+            u[c] = rDt * (a0[c] * s0[c]) + rDt * (rA * s[c]);
+        });
+}
+
+// gamma_f = interpolate(alpha) interpolate(D) (face by face).
+void faceProduct(fv::surfaceScalarField& o, const fv::surfaceScalarField& a, const fv::surfaceScalarField& b) {
+    scalar* ov = o.values().data();
+    const scalar* av = a.values().data();
+    const scalar* bv = b.values().data();
+    parallel_for(o.values().size(), VELA_LAMBDA(label f) { ov[f] = av[f] * bv[f]; });
+}
+
+}  // namespace
+
+PhaseScalarTransport::PhaseScalarTransport(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    fieldName_ = dict.get<std::string>("field");
+    const std::size_t dot = fieldName_.rfind('.');
+    if (dot == std::string::npos || dot + 1 == fieldName_.size())
+        throw std::runtime_error(dict.path() + ": field " + fieldName_ +
+                                 " has no phase extension (name it <field>.<phase>)");
+    phaseName_ = fieldName_.substr(dot + 1);
+    if (dict.getOrDefault<bool>("solveAlphaPhi", false))
+        io::refuse("functionObjects", dict.path() + ": phaseScalarTransport with solveAlphaPhi");
+    alphaName_ = dict.getOrDefault<std::string>("alpha", "alpha." + phaseName_);
+    alphaPhiName_ = dict.getOrDefault<std::string>("alphaPhi", "alphaPhi." + phaseName_);
+    (void)dict.getOrDefault<std::string>("phi", "phi");
+    (void)dict.getOrDefault<std::string>("p", "p");
+    (void)dict.getOrDefault<std::string>("rho", "rho." + phaseName_);
+    schemesField_ = dict.getOrDefault<std::string>("schemesField", fieldName_);
+    solverField_ = dict.getOrDefault<std::string>("solverField", fieldName_);
+    const std::string dt = dict.get<std::string>("diffusivity");
+    if (dt == "none") {
+        diffusivity_ = 0;
+    } else if (dt == "constant") {
+        diffusivity_ = 1;
+        D_ = dict.get<scalar>("D");
+    } else if (dt == "viscosity") {
+        diffusivity_ = 2;
+        alphal_ = dict.found("alphal") ? dict.get<scalar>("alphal") : dict.get<scalar>("alphaD");
+        alphat_ = dict.found("alphat") ? dict.get<scalar>("alphat") : dict.get<scalar>("alphaDt");
+    } else {
+        throw std::runtime_error(dict.path() + "/diffusivity: " + dt + " (none, constant, viscosity)");
+    }
+    if (diffusivity_ != 2)
+        for (const char* k : {"alphal", "alphat"})
+            if (const io::Entry* e = dict.findEntry(k)) e->markUsed();
+    residualAlpha_ = dict.getOrDefault<scalar>("residualAlpha", scalar(1.49011611938476562e-08));  // rootSmall
+    writeAlphaField_ = dict.getOrDefault<bool>("writeAlphaField", true);
+    if (host.compressible() || !host.mixtureNu())
+        io::refuse("functionObjects", dict.path() + ": phaseScalarTransport outside incompressibleVoF");
+    const fv::volScalarField* alpha = host.findScalarField(alphaName_);
+    if (!alpha) throw std::runtime_error(dict.path() + ": no phase fraction field " + alphaName_);
+    if (!host.findSurfaceField(alphaPhiName_))
+        io::refuse("functionObjects", dict.path() + ": phaseScalarTransport: no phase flux " + alphaPhiName_);
+    if (!host.transient() || host.schemes().ddt("ddt(" + alphaName_ + "," + schemesField_ + ")").kind !=
+                                 fv::DdtScheme::Kind::Euler)
+        io::refuse("functionObjects", dict.path() + ": phaseScalarTransport needs a transient Euler ddt scheme");
+    const io::Case& c = host.caseRef();
+    if (!c.hasField(fieldName_, host.startTimeName()))
+        throw std::runtime_error("function object " + name_ + ": cannot find field file " + host.startTimeName() + "/" +
+                                 fieldName_);
+    data_ = c.readField(fieldName_, host.startTimeName());
+    s_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data_));
+    publish(*s_);
+    alpha0_ = alpha->internal().clone();
+}
+
+void PhaseScalarTransport::execute() {
+    if (log_) host_.log() << "phaseScalarTransport: Executing\n";
+    const fv::FvContext& ctx = host_.context();
+    const fv::FvSchemes& schemes = host_.schemes();
+    const fv::volScalarField& alpha = *host_.findScalarField(alphaName_);
+    const fv::surfaceScalarField* alphaPhi = host_.findSurfaceField(alphaPhiName_);
+    if (!alphaPhi) throw std::runtime_error("function object " + name_ + ": no phase flux " + alphaPhiName_);
+    fv::volScalarField& s = *s_;
+    const label n = s.internal().size();
+    const scalar rDt = static_cast<scalar>(1.0 / host_.deltaT());
+    const io::Dictionary& sd = io::solverDict(host_.caseRef().fvSolution(), solverField_);
+    const label nCorr = sd.found("nCorrectors") ? sd.get<label>("nCorrectors") : sd.getOrDefault<label>("nCorr", 0);
+    const double relax = fv::relaxFactor(host_.caseRef().fvSolution(), "equations", solverField_, false);
+    const fv::DivScheme ds = schemes.div("div(" + alphaPhiName_ + "," + schemesField_ + ")");
+    const fv::GradScheme gs =
+        schemes.grad(ds.interp.gradName.empty() ? "grad(" + schemesField_ + ")" : ds.interp.gradName);
+    Array<scalar> s0 = s.internal().clone();
+    std::unique_ptr<fv::surfaceScalarField> gamma;
+    const std::string Dname = "D" + fieldName_;
+    if (diffusivity_ != 0) {
+        fv::volScalarField D(ctx, Dname, scalar(0), "calculated");
+        if (diffusivity_ == 1)
+            effectiveDiffusivity(D, 1, D_, 0, nullptr);
+        else
+            effectiveDiffusivity(D, alphal_, 0, alphat_, host_.findScalarField("nut"), host_.mixtureNu());
+        D.updateGhosts();
+        const fv::surfaceScalarField af = fv::fvc::interpolate(alpha);
+        const fv::surfaceScalarField Df = fv::fvc::interpolate(D);
+        gamma = std::make_unique<fv::surfaceScalarField>(ctx, "gamma", scalar(0));
+        faceProduct(*gamma, af, Df);
+    }
+    for (label i = 0; i <= nCorr; ++i) {
+        fv::fvScalarMatrix M = fv::fvm::div(*alphaPhi, s, ds, gs);
+        Array<scalar> sp(n), su(n);
+        phaseDdtCoeffs(sp, su, alpha.internal().data(), alpha0_.data(), s0.data(), s.internal().data(),
+                       residualAlpha_, rDt, n);
+        M.addSp(sp);
+        M.addSource(su);
+        if (fv::FvOptions* co = host_.caseOptions()) {
+            // == fvModels.source(alpha, s): the case's sources on s times alpha.
+            fv::fvScalarMatrix S(s);
+            co->addSup(S);
+            scaleByCells(S, alpha);
+            M += S;
+        }
+        if (gamma)
+            M -= fv::fvm::laplacian(
+                *gamma, s, schemes.laplacian("laplacian(" + alphaPhiName_ + "," + Dname + "," + schemesField_ + ")"),
+                schemes.grad("grad(" + schemesField_ + ")"));
+        if (relax > 0) M.relax(static_cast<scalar>(relax));
+        host_.logSolve(M.solve(host_.linearSolver(solverField_)));
+    }
+    alpha0_ = alpha.internal().clone();
+    if (log_) host_.log() << "\n";
+    if (!host_.writeTime()) return;
+    writeField(solvers::toFieldData(*s_, data_));
+    if (writeAlphaField_) {
+        std::string an = fieldName_;
+        an[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(an[0])));
+        fv::volScalarField aS(ctx, "alpha" + an, scalar(0), "calculated");
+        productInto(aS.internal().data(), alpha.internal().data(), s.internal().data(), n);
+        productInto(aS.boundary().data(), alpha.boundary().data(), s.boundary().data(), aS.boundary().size());
+        writeField(solvers::toFieldData(aS, data_.dimensions));
+    }
 }
 
 // ============================================================== energyTransport

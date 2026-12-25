@@ -996,6 +996,9 @@ void InterSolver::solveAlpha(bool finalIter) {
         alphaEqn(dt, finalIter);
         if (trackAlphaPhiMean_) alphaPhiMean_ = alphaPhi10_->values().clone();
     }
+    if (alphaPhi20_)
+        updateAlphaPhi2(nAlphaSubCycles_ > 1 && trackAlphaPhiMean_ ? alphaPhiMean_.data()
+                                                                    : alphaPhi10_->values().data());
     updateRho();
     profileMark("alpha equation");
 }
@@ -1442,7 +1445,20 @@ const fv::surfaceScalarField* InterSolver::findExtraSurfaceField(const std::stri
     if (name == "rhoPhi") return rhoPhi_.get();
     if (name == "alphaPhiUn") return alphaPhiUnV2412_.get();
     if (io::foundationDialect() && alphaPhi10_ && name == "alphaPhi." + phase1_) return alphaPhi10_.get();
+    if (io::foundationDialect() && alphaPhi10_ && name == "alphaPhi." + phase2_) {
+        if (!alphaPhi20_) {
+            alphaPhi20_ = std::make_unique<fv::surfaceScalarField>(*ctx_, name, scalar(0));
+            updateAlphaPhi2(alphaPhi10_->values().data());
+        }
+        return alphaPhi20_.get();
+    }
     return nullptr;
+}
+
+void InterSolver::updateAlphaPhi2(const scalar* a) const {
+    scalar* o = alphaPhi20_->values().data();
+    const scalar* ph = phi_->values().data();
+    parallel_for(alphaPhi20_->values().size(), VELA_LAMBDA(label f) { o[f] = ph[f] - a[f]; });
 }
 
 bool InterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
