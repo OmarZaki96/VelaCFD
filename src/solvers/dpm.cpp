@@ -535,19 +535,21 @@ void DPMSolver::updateCloudFunctionFields() {
             ctx_->registry().add(*cloudFnFaces_.back());
         }
     }
-    std::vector<double> v;
+    Array<scalar> v;
     for (auto& f : cloudFnCells_) {
         if (!cloud_->cloudFunctionCells(f->name(), v)) continue;
-        f->setInternal(std::vector<scalar>(v.begin(), v.end()));
+        f->setInternal(v);
         f->correctBoundaryConditions();
     }
     // PolyMesh face values to the FvMesh faces (empty faces dropped).
+    if (cloudFnFaces_.empty()) return;
     const std::vector<label>& polyFace = ctx.mesh().polyFaces();
+    if (cloudFnPolyFace_.size() != label(polyFace.size()) || ctx.mesh().topologyVersion() != cloudFnPolyFaceVer_) {
+        cloudFnPolyFace_.assign(polyFace);
+        cloudFnPolyFaceVer_ = ctx.mesh().topologyVersion();
+    }
     for (auto& f : cloudFnFaces_) {
-        if (!cloud_->cloudFunctionFaces(f->name(), v)) continue;
-        std::vector<scalar> out(polyFace.size());
-        for (std::size_t k = 0; k < polyFace.size(); ++k) out[k] = static_cast<scalar>(v[std::size_t(polyFace[k])]);
-        f->values().assign(out);
+        cloud_->cloudFunctionFaces(f->name(), cloudFnPolyFace_, f->values());
     }
 }
 

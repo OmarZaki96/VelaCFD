@@ -501,7 +501,7 @@ struct FunctionObjectList::Item {
     }
 };
 
-FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& controlDict) : host_(host) {
+FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& controlDict, bool start) : host_(host) {
     const io::Dictionary* functions = controlDict.findDict("functions");
     if (!functions) return;
     const std::string file = controlDict.sourceName();
@@ -622,7 +622,7 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
     }
     // OpenFOAM 13 functionObjectList::start: execute and write once.
     for (auto& it : items_)
-        if (it->atStart) {
+        if (start && it->atStart) {
             it->fo->execute();
             it->fo->write();
         }

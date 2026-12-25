@@ -45,6 +45,7 @@ endif()
 set(VELA_HOST_SOURCES
   src/thermo/chemistry_isat.cpp
   src/core/profile.cpp
+  src/core/case_local.cpp
   src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp
@@ -221,6 +222,10 @@ set(VELA_CUDA_SOURCES
   src/solvers/adjoint_shape.cpp
   src/solvers/adjoint_topology.cpp
   src/solvers/adjoint_topology_iso.cpp
+  src/solvers/adjoint_isqp.cpp
+  src/solvers/adjoint_mma.cpp
+  src/solvers/adjoint_komega_sst.cpp
+  src/solvers/adjoint_shape_isqp.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp

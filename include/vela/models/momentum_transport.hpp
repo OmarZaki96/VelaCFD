@@ -135,6 +135,9 @@ public:
     // wall-function weights of the nonOverlapPatch faces follow them (the
     // wall distance, as OpenFOAM's wallDist, does not).
     virtual void acmiAreasChanged() {}
+    // The wall distance computed again from scratch (as at construction,
+    // no warm start), its equation's sources now set up.
+    virtual void recomputeWallDistance() { meshMoved(); }
     // v1912's turbulenceModel keeps its nearWallDist (the wall functions'
     // y) until a correct() while the mesh is changing recomputes it. The
     // design updates of adjointOptimisationFoam move the mesh without that,

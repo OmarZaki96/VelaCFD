@@ -516,9 +516,10 @@ int extrudeSurface(const io::Dictionary& dict, const fs::path& root, const std::
     numFn = num;
     auto vec = [&](const Vd& v) { return "(" + num(v.x) + " " + num(v.y) + " " + num(v.z) + ")"; };
     if (esi2412) {
-        if (const io::Dictionary* ds =
-                io::readDictionary((root / "system" / "controlDict").string(), io::ParseOptions{})
-                    .findDict("DebugSwitches"))
+        // (Kept alive: findDict points into it.)
+        const io::Dictionary control2412 =
+            io::readDictionary((root / "system" / "controlDict").string(), io::ParseOptions{});
+        if (const io::Dictionary* ds = control2412.findDict("DebugSwitches"))
             if (ds->found("extrudeModel") || ds->found("vtkUnstructuredReader"))
                 io::refuse(kTool, "DebugSwitches extrudeModel/vtkUnstructuredReader");
         io::Dictionary shown = coeffs;
@@ -1541,8 +1542,9 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             std::cout << "Create mesh for time = 0\n\nSelecting extrudeModel " << model << "\n";
             if (esi2412) {
                 // (extrudeModel's DebugInfo: on in v2412's etc/controlDict.)
-                if (const io::Dictionary* ds =
-                        io::readDictionary((root / "system" / "controlDict").string(), po).findDict("DebugSwitches"))
+                // (Kept alive: findDict points into it.)
+                const io::Dictionary control2412 = io::readDictionary((root / "system" / "controlDict").string(), po);
+                if (const io::Dictionary* ds = control2412.findDict("DebugSwitches"))
                     if (ds->found("extrudeModel")) io::refuse(kTool, "DebugSwitches extrudeModel");
                 io::Dictionary shown = coeffs;
                 spaceDictEntries(shown, caseWo, false);

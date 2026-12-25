@@ -16797,9 +16797,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // checked across); ported when neither side gets layers.
             for (std::size_t z = 0; z < zoneFaceType.size(); ++z) {
                 const std::string& t = zoneFaceType[z];
-                const bool layered =
-                    numLayers[static_cast<std::size_t>(zoneMasterPatch[z])] > 0 ||
-                    (zoneSlavePatch[z] >= 0 && numLayers[static_cast<std::size_t>(zoneSlavePatch[z])] > 0);
+                // (OpenFOAM 13 zones may have no patches: master/slave -1.)
+                auto patchLayered = [&](const std::vector<label>& side) {
+                    return z < side.size() && side[z] >= 0 && numLayers[static_cast<std::size_t>(side[z])] > 0;
+                };
+                const bool layered = patchLayered(zoneMasterPatch) || patchLayered(zoneSlavePatch);
                 if (t != "internal" && !(t == "baffle" && !layered))
                     io::refuse(kTool, "layers on meshes with faceZones of type " + t +
                                           (t == "baffle" ? " that get layers" : ""));

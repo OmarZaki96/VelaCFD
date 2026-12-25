@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include "vela/core/case_local.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
@@ -292,10 +293,8 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
 }
 
 namespace {
-double& relaxationTime() {
-    static double t = 0;
-    return t;
-}
+CaseLocal<double> relaxationTimeValue(0);  // per case (vela ensemble)
+double& relaxationTime() { return relaxationTimeValue.get(); }
 }  // namespace
 
 void setRelaxationTime(double t) { relaxationTime() = t; }
