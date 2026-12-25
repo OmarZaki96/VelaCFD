@@ -3,12 +3,14 @@
 #include "vela/core/memory.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <tuple>
@@ -33,6 +35,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/core/host_parallel.hpp"
+#include "vela/core/platform.hpp"
 #if defined(VELA_ENABLE_CUDA)
 #include "vela/core/cuda_check.hpp"
 #include "vela/core/platform.hpp"
@@ -40,6 +43,12 @@
 
 #if defined(_OPENMP)
 #include <omp.h>
+#endif
+
+#if defined(__linux__)
+#include <signal.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 namespace vela::mem {
@@ -280,6 +289,7 @@ struct PinnedBuffer {
     void* p = nullptr;
     std::size_t bytes = 0;
     explicit PinnedBuffer(std::size_t n) : bytes(n) {
+        if (n == 0) return;
         auto& pool = pinnedPool();
         auto it = pool.lower_bound(n);
         if (it != pool.end() && it->first <= 2 * n + 4096) {
@@ -298,11 +308,40 @@ struct PinnedBuffer {
     }
     unsigned char* data() const { return static_cast<unsigned char*>(p); }
 };
+// Lazy host copies (VELA_HOST_SCOPE_LAZY=1, Linux): a large array's host copy
+// starts unmapped (PROT_NONE) and is fetched from the device in blocks on
+// first touch (SIGSEGV), read-only; a write to a block makes it writable and
+// marks it dirty, and only dirty blocks go back at the end of the scope. Once
+// a quarter of an array's blocks were fetched the rest come in one copy. The
+// host sees the same bytes as with a full copy, so results are unchanged; a
+// move of a few parcels on a large mesh copies a few blocks instead of every
+// carrier field.
+class LazyRegion;
+bool lazyFor(const void* dev, std::size_t bytes);
+LazyRegion* acquireLazy(const void* dev, std::size_t bytes);
+void releaseLazy(LazyRegion* r, bool writeBack, std::size_t& in, std::size_t& back);
+unsigned char* lazyData(LazyRegion* r);
+bool lazyHostScope();
+constexpr std::size_t kLazyMinBytes = std::size_t(1) << 20;
+
 struct HostMirror {
     std::size_t bytes = 0;
     PinnedBuffer host;
+    LazyRegion* lazy = nullptr;
     bool dirty = false;
-    explicit HostMirror(std::size_t n) : bytes(n), host(n) {}
+    HostMirror(const void* dev, std::size_t n)
+        : HostMirror(n, dev && n >= kLazyMinBytes && lazyHostScope() && lazyFor(dev, n) ? dev : nullptr) {}
+    HostMirror(std::size_t n, const void* lazyDev)
+        : bytes(n), host(lazyDev ? 0 : n), lazy(lazyDev ? acquireLazy(lazyDev, n) : nullptr) {}
+    HostMirror(const HostMirror&) = delete;
+    HostMirror& operator=(const HostMirror&) = delete;
+    ~HostMirror() {
+        if (lazy) {
+            std::size_t i = 0, b = 0;
+            releaseLazy(lazy, false, i, b);
+        }
+    }
+    unsigned char* data() const { return lazy ? lazyData(lazy) : host.data(); }
 };
 std::map<const void*, HostMirror>& hostMirrors() {
     thread_local std::map<const void*, HostMirror> m;
@@ -336,6 +375,223 @@ HostMirror* mirrorOf(const void* p, std::size_t& offset) {
     offset = static_cast<std::size_t>(q - base);
     return &it->second;
 }
+
+#if defined(__linux__)
+constexpr std::size_t kLazyBlock = 64 * 1024;
+constexpr int kLazySlots = 1024;
+// One lazy host copy. The fault handler finds it by address in gLazy (a
+// fixed table, no allocation in the handler).
+class LazyRegion {
+public:
+    std::atomic<unsigned char*> base{nullptr};
+    std::size_t mapped = 0;  // whole blocks
+    std::size_t bytes = 0;   // the device array's size
+    const unsigned char* dev = nullptr;
+    std::vector<unsigned char> state;  // per block: 0 absent, 1 fetched (read-only), 2 dirty
+    std::size_t fetched = 0;
+    bool whole = false;  // the rest was fetched in one copy
+};
+LazyRegion gLazy[kLazySlots];
+std::atomic_flag gLazyLock = ATOMIC_FLAG_INIT;
+std::mutex gLazySlotMutex;
+struct sigaction gPrevSegv;
+// Mapped regions kept between scopes, by size (the same arrays come back).
+std::multimap<std::size_t, unsigned char*>& lazyPool() {
+    static std::multimap<std::size_t, unsigned char*> p;
+    return p;
+}
+std::mutex& lazyPoolMutex() {
+    static std::mutex m;
+    return m;
+}
+
+struct LazySpin {
+    LazySpin() {
+        while (gLazyLock.test_and_set(std::memory_order_acquire)) {
+        }
+    }
+    ~LazySpin() { gLazyLock.clear(std::memory_order_release); }
+    LazySpin(const LazySpin&) = delete;
+    LazySpin& operator=(const LazySpin&) = delete;
+};
+
+void lazyProtect(unsigned char* p, std::size_t n, int prot) {
+    if (mprotect(p, n, prot) != 0) {
+        static const char msg[] = "vela: mprotect failed in a lazy host copy\n";
+        (void)!write(2, msg, sizeof msg - 1);
+        std::abort();
+    }
+}
+// Blocks [k0, k1) from the device, read-only afterwards.
+void lazyFetch(LazyRegion& r, std::size_t k0, std::size_t k1) {
+    unsigned char* b = r.base.load(std::memory_order_relaxed);
+    const std::size_t o0 = k0 * kLazyBlock, o1 = std::min(k1 * kLazyBlock, r.mapped);
+    lazyProtect(b + o0, o1 - o0, PROT_READ | PROT_WRITE);
+    const std::size_t e = std::min(o1, r.bytes);
+    if (e > o0) rawToHost(b + o0, r.dev + o0, e - o0);
+    lazyProtect(b + o0, o1 - o0, PROT_READ);
+    for (std::size_t k = k0; k < k1; ++k) r.state[k] = 1;
+    r.fetched += k1 - k0;
+}
+void lazyFetchRest(LazyRegion& r) {
+    const std::size_t nb = r.state.size();
+    for (std::size_t k = 0; k < nb;) {
+        if (r.state[k] != 0) {
+            ++k;
+            continue;
+        }
+        std::size_t e = k;
+        while (e < nb && r.state[e] == 0) ++e;
+        lazyFetch(r, k, e);
+        k = e;
+    }
+    r.whole = true;
+}
+// A fault at a: fetch its block (read), or make a fetched block writable.
+bool lazyTouch(void* a) {
+    LazySpin lock;
+    const auto* q = static_cast<const unsigned char*>(a);
+    for (LazyRegion& r : gLazy) {
+        unsigned char* b = r.base.load(std::memory_order_acquire);
+        if (!b || q < b || q >= b + r.mapped) continue;
+        const std::size_t k = static_cast<std::size_t>(q - b) / kLazyBlock;
+        if (r.state[k] == 0) {
+            lazyFetch(r, k, k + 1);
+            if (!r.whole && 4 * r.fetched >= r.state.size()) lazyFetchRest(r);
+        } else if (r.state[k] == 1) {
+            lazyProtect(b + k * kLazyBlock, std::min(kLazyBlock, r.mapped - k * kLazyBlock), PROT_READ | PROT_WRITE);
+            r.state[k] = 2;
+        } else {
+            return false;  // writable already: not a lazy fault
+        }
+        return true;
+    }
+    return false;
+}
+void lazySegv(int sig, siginfo_t* si, void* ctx) {
+    if (lazyTouch(si->si_addr)) return;
+    // Not ours: the previous handler, or the default action.
+    if (gPrevSegv.sa_flags & SA_SIGINFO) {
+        if (gPrevSegv.sa_sigaction) {
+            gPrevSegv.sa_sigaction(sig, si, ctx);
+            return;
+        }
+    } else if (gPrevSegv.sa_handler != SIG_DFL && gPrevSegv.sa_handler != SIG_IGN) {
+        gPrevSegv.sa_handler(sig);
+        return;
+    }
+    signal(sig, SIG_DFL);  // the instruction faults again and the process stops
+}
+void installLazyHandler() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        struct sigaction sa;
+        std::memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = lazySegv;
+        sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGSEGV, &sa, &gPrevSegv);
+    });
+}
+bool lazyHostScope() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_HOST_SCOPE_LAZY");
+        return e && std::atoi(e) == 1;
+    }();
+    return on;
+}
+LazyRegion* acquireLazy(const void* dev, std::size_t bytes) {
+    installLazyHandler();
+    const std::size_t mapped = (bytes + kLazyBlock - 1) / kLazyBlock * kLazyBlock;
+    unsigned char* p = nullptr;
+    {
+        std::lock_guard<std::mutex> g(lazyPoolMutex());
+        auto& pool = lazyPool();
+        auto it = pool.find(mapped);
+        if (it != pool.end()) {
+            p = it->second;
+            pool.erase(it);
+        }
+    }
+    if (!p) {
+        void* m = mmap(nullptr, mapped, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) throw std::bad_alloc();
+        p = static_cast<unsigned char*>(m);
+    }
+    std::lock_guard<std::mutex> g(gLazySlotMutex);
+    for (LazyRegion& r : gLazy) {
+        if (r.base.load(std::memory_order_relaxed)) continue;
+        r.mapped = mapped;
+        r.bytes = bytes;
+        r.dev = static_cast<const unsigned char*>(dev);
+        r.state.assign(mapped / kLazyBlock, 0);
+        r.fetched = 0;
+        r.whole = false;
+        r.base.store(p, std::memory_order_release);
+        return &r;
+    }
+    munmap(p, mapped);
+    throw std::runtime_error("more than 1024 lazy host copies in one host scope");
+}
+// Arrays the last scope read almost whole get full (pinned) copies for the
+// next 16 scopes, then lazy ones again (the parcels may have left).
+std::unordered_map<const void*, int>& lazyHistory() {
+    static std::unordered_map<const void*, int> h;
+    return h;
+}
+std::mutex& lazyHistoryMutex() {
+    static std::mutex m;
+    return m;
+}
+bool lazyFor(const void* dev, std::size_t) {
+    std::lock_guard<std::mutex> g(lazyHistoryMutex());
+    auto it = lazyHistory().find(dev);
+    if (it == lazyHistory().end()) return true;
+    if (--it->second <= 0) lazyHistory().erase(it);
+    return false;
+}
+unsigned char* lazyData(LazyRegion* r) { return r->base.load(std::memory_order_relaxed); }
+void releaseLazy(LazyRegion* r, bool writeBack, std::size_t& in, std::size_t& back) {
+    unsigned char* b = r->base.load(std::memory_order_relaxed);
+    const std::size_t nb = r->state.size();
+    in += std::min(r->fetched * kLazyBlock, r->bytes);
+    if (writeBack)
+        for (std::size_t k = 0; k < nb;) {
+            if (r->state[k] != 2) {
+                ++k;
+                continue;
+            }
+            std::size_t e = k;
+            while (e < nb && r->state[e] == 2) ++e;
+            const std::size_t o0 = k * kLazyBlock, o1 = std::min(e * kLazyBlock, r->bytes);
+            if (o1 > o0) {
+                rawToBackend(const_cast<unsigned char*>(r->dev) + o0, b + o0, o1 - o0);
+                back += o1 - o0;
+            }
+            k = e;
+        }
+    if (r->whole) {
+        std::lock_guard<std::mutex> g(lazyHistoryMutex());
+        lazyHistory()[r->dev] = 16;
+    }
+    lazyProtect(b, r->mapped, PROT_NONE);
+    const std::size_t mapped = r->mapped;
+    {
+        std::lock_guard<std::mutex> g(gLazySlotMutex);
+        LazySpin lock;  // no fault handler sees a half-released slot
+        r->base.store(nullptr, std::memory_order_release);
+    }
+    std::lock_guard<std::mutex> g(lazyPoolMutex());
+    lazyPool().emplace(mapped, b);
+}
+#else
+class LazyRegion {};
+bool lazyHostScope() { return false; }
+bool lazyFor(const void*, std::size_t) { return false; }
+LazyRegion* acquireLazy(const void*, std::size_t) { return nullptr; }
+unsigned char* lazyData(LazyRegion*) { return nullptr; }
+void releaseLazy(LazyRegion*, bool, std::size_t&, std::size_t&) {}
+#endif
 }  // namespace
 
 }  // namespace vela::mem
@@ -367,9 +623,17 @@ void hostModeEnd() {
     if (--hostModeDepth > 0) return;
     std::size_t in = 0, back = 0, nBack = 0;
     for (auto& [dev, mr] : hostMirrors()) {
+        if (mr.lazy) {  // the fetched blocks came in; the dirty ones go back
+            std::size_t b = 0;
+            releaseLazy(mr.lazy, true, in, b);
+            mr.lazy = nullptr;
+            back += b;
+            if (b) ++nBack;
+            continue;
+        }
         in += mr.bytes;
         if (mr.dirty) {
-            rawToBackend(const_cast<void*>(dev), mr.host.data(), mr.bytes);
+            rawToBackend(const_cast<void*>(dev), mr.data(), mr.bytes);
             back += mr.bytes;
             ++nBack;
         }
@@ -393,14 +657,20 @@ void* hostView(void* dev, std::size_t bytes, bool write) {
     if (it == m.end() || it->second.bytes < bytes) {
         if (it != m.end()) {
             // A larger view of the same block: keep what was written.
-            if (it->second.dirty) rawToBackend(dev, it->second.host.data(), it->second.bytes);
+            if (it->second.lazy) {
+                std::size_t i = 0, b = 0;
+                releaseLazy(it->second.lazy, true, i, b);
+                it->second.lazy = nullptr;
+            } else if (it->second.dirty) {
+                rawToBackend(dev, it->second.data(), it->second.bytes);
+            }
             m.erase(it);
         }
-        it = m.emplace(std::piecewise_construct, std::forward_as_tuple(dev), std::forward_as_tuple(bytes)).first;
-        rawToHost(it->second.host.data(), dev, bytes);
+        it = m.emplace(std::piecewise_construct, std::forward_as_tuple(dev), std::forward_as_tuple(dev, bytes)).first;
+        if (!it->second.lazy) rawToHost(it->second.data(), dev, bytes);
     }
     if (write) it->second.dirty = true;
-    return it->second.host.data();
+    return it->second.data();
 }
 
 void* allocate(std::size_t bytes) {
@@ -426,7 +696,7 @@ void copyHostToBackend(void* dst, const void* src, std::size_t bytes) {
     if (hostModeDepth > 0) {
         std::size_t off = 0;
         if (HostMirror* mr = mirrorOf(dst, off)) {
-            std::memcpy(mr->host.data() + off, src, bytes);
+            std::memcpy(mr->data() + off, src, bytes);
             mr->dirty = true;
             return;
         }
@@ -448,7 +718,7 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
     if (hostModeDepth > 0) {
         std::size_t off = 0;
         if (const HostMirror* mr = mirrorOf(src, off)) {
-            std::memcpy(dst, mr->host.data() + off, bytes);
+            std::memcpy(dst, mr->data() + off, bytes);
             return;
         }
     }
@@ -474,14 +744,14 @@ void copyBackendToBackend(void* dst, const void* src, std::size_t bytes) {
             std::vector<unsigned char> tmp;
             const unsigned char* from = nullptr;
             if (ms) {
-                from = ms->host.data() + os;
+                from = ms->data() + os;
             } else {
                 tmp.resize(bytes);
                 rawToHost(tmp.data(), src, bytes);
                 from = tmp.data();
             }
             if (md) {
-                std::memmove(md->host.data() + od, from, bytes);
+                std::memmove(md->data() + od, from, bytes);
                 md->dirty = true;
             } else {
                 rawToBackend(dst, from, bytes);
