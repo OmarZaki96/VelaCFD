@@ -1074,6 +1074,152 @@ void store(std::vector<io::Zone>& zones, io::Zone z) {
     zones.push_back(std::move(z));
 }
 
+// OpenFOAM 14 searchableSurfaces cylinder and sphere: the nearest surface
+// point and whether a point is inside (DimensionedFieldFunctions::Surfaces).
+struct InsideShape {
+    enum class Kind { cylinder, sphere } kind = Kind::sphere;
+    Vec3 p1{}, p2{}, dir{};
+    double magDir = 0, radius = 0;
+    Vec3 centre{};
+};
+
+InsideShape readInsideShape(const io::Dictionary& d) {
+    const std::string type = d.found("type") ? d.get<std::string>("type") : "";
+    const auto vec = [&](const char* k) {
+        const auto v = d.get<std::vector<double>>(k);
+        if (v.size() != 3) throw io::ParseError(d.path() + "/" + k + ": expected a point");
+        return Vec3{v[0], v[1], v[2]};
+    };
+    InsideShape s;
+    if (type == "cylinder") {
+        s.kind = InsideShape::Kind::cylinder;
+        s.p1 = vec("point1");
+        s.p2 = vec("point2");
+        s.magDir = mag(s.p2 - s.p1);
+        s.dir = (s.p2 - s.p1) / s.magDir;
+        s.radius = d.get<double>("radius");
+    } else if (type == "sphere") {
+        s.centre = vec("centre");
+        s.radius = d.get<double>("radius");
+    } else {
+        io::refuse("fieldFunction", d.path() + ": surface type '" + type +
+                                        "' in a surfaces field function (cylinder and sphere are supported)");
+    }
+    return s;
+}
+
+// Signed distance: negative inside.
+double insideDistance(const InsideShape& s, const Vec3& pt) {
+    constexpr double rootVSmall = 1e-150, small = 1e-15;
+    if (s.kind == InsideShape::Kind::sphere) {
+        const Vec3 n = pt - s.centre;
+        const double magN = mag(n);
+        const Vec3 hit = magN < rootVSmall ? s.centre + Vec3{1, 0, 0} * s.radius : s.centre + n / magN * s.radius;
+        const double d = mag(pt - hit);
+        return magSqr(pt - s.centre) <= s.radius * s.radius ? -d : d;
+    }
+    Vec3 v = pt - s.p1;
+    const double parallel = dot(v, s.dir);
+    v = v - s.dir * parallel;
+    const double magV = mag(v);
+    const Vec3 u = magV < rootVSmall ? Vec3{0, 0, 0} : v / magV;
+    Vec3 hit;
+    if (parallel <= 0) {
+        hit = s.p1 + u * std::min(magV, s.radius);
+    } else if (parallel >= s.magDir) {
+        hit = s.p2 + u * std::min(magV, s.radius);
+    } else {
+        Vec3 cylPt;
+        if (magV < rootVSmall) {
+            Vec3 e1 = cross(Vec3{1, 0, 0}, s.dir);
+            double magE1 = mag(e1);
+            if (magE1 < small) {
+                e1 = cross(Vec3{0, 1, 0}, s.dir);
+                magE1 = mag(e1);
+            }
+            cylPt = pt + e1 / magE1 * s.radius;
+        } else {
+            cylPt = pt + u * (s.radius - magV);
+        }
+        const Vec3 endPt = (parallel < 0.5 * s.magDir ? s.p1 : s.p2) + u * std::min(magV, s.radius);
+        hit = magSqr(pt - cylPt) < magSqr(pt - endPt) ? cylPt : endPt;
+    }
+    const double d = mag(pt - hit);
+    const bool inside = parallel >= 0 && parallel <= s.magDir && mag(v) <= s.radius;
+    return inside ? -d : d;
+}
+
+// searchableSurfaces::insideFraction on a patch: the part of each face
+// below the zero of the points' signed distances (cutPoly::faceCutArea,
+// triangles round the face's point average), over the face area.
+std::vector<double> patchInsideFraction(const PolyMesh& mesh, const MeshGeometry& geo, label start, label size,
+                                        const InsideShape& s) {
+    std::vector<double> out(static_cast<std::size_t>(size));
+    std::map<label, double> dist;
+    for (label f = start; f < start + size; ++f) {
+        const label* fp = mesh.face(f);
+        for (label k = 0; k < mesh.faceSize(f); ++k)
+            if (!dist.count(fp[k])) dist[fp[k]] = insideDistance(s, mesh.points[static_cast<std::size_t>(fp[k])]);
+    }
+    for (label f = start; f < start + size; ++f) {
+        const label n = mesh.faceSize(f);
+        const label* fp = mesh.face(f);
+        std::vector<double> a(static_cast<std::size_t>(n));
+        std::vector<Vec3> p(static_cast<std::size_t>(n));
+        Vec3 avg{0, 0, 0};
+        for (label k = 0; k < n; ++k) {
+            a[static_cast<std::size_t>(k)] = dist[fp[k]];
+            p[static_cast<std::size_t>(k)] = mesh.points[static_cast<std::size_t>(fp[k])];
+            avg = avg + p[static_cast<std::size_t>(k)];
+        }
+        avg = avg / static_cast<double>(n);
+        const auto at = [&](label k) { return static_cast<std::size_t>(((k % n) + n) % n); };
+        // cutPoly::faceCuts
+        std::vector<std::pair<label, label>> cuts;
+        const double lo = *std::min_element(a.begin(), a.end()), hi = *std::max_element(a.begin(), a.end());
+        if (!(lo > 0 || 0 > hi)) {
+            label k0 = 0;
+            while (a[at(k0)] < 0) ++k0;
+            bool open = false;
+            for (label i = 0; i < n; ++i) {
+                const label k1 = (k0 + 1) % n;
+                if ((a[at(k0)] < 0) != (a[at(k1)] < 0)) {
+                    if (!open)
+                        cuts.push_back({k0, -1});
+                    else
+                        cuts.back().second = k0;
+                    open = !open;
+                }
+                k0 = k1;
+            }
+        }
+        const Vec3& area = geo.faceAreas[static_cast<std::size_t>(f)];
+        double frac;
+        if (cuts.empty()) {
+            frac = a[0] < 0 ? mag(area) / mag(area) : 0.0;
+        } else {
+            const auto cutPoint = [&](label e) {
+                const double lambda = (0 - a[at(e)]) / (a[at(e + 1)] - a[at(e)]);
+                return p[at(e)] * (1 - lambda) + p[at(e + 1)] * lambda;
+            };
+            Vec3 sum{0, 0, 0};
+            for (const auto& [e0, e1] : cuts) {
+                std::vector<Vec3> poly{cutPoint(e1), cutPoint(e0)};
+                const label m = (e1 - e0 + n) % n;
+                for (label j = 0; j < m; ++j) poly.push_back(p[at(e0 + 1 + j)]);
+                for (std::size_t j = 0; j < poly.size(); ++j) {
+                    const Vec3& q0 = poly[j];
+                    const Vec3& q1 = poly[(j + 1) % poly.size()];
+                    sum = sum + cross(q1 - q0, avg - q0) / 2;
+                }
+            }
+            frac = mag(sum) / mag(area);
+        }
+        out[static_cast<std::size_t>(f - start)] = frac;
+    }
+    return out;
+}
+
 }  // namespace
 
 bool writeOptionalEntries(const std::string& caseDir) {
@@ -1102,6 +1248,13 @@ void registerZonalInternalField() {
         const auto nc = static_cast<std::size_t>(nComp);
         const auto readValue = [&](const io::Dictionary& d, const std::string& key) {
             io::TokenStream ts(d.lookupStream(key), d.sourceName() + ": " + d.path() + "/" + key);
+            // OpenFOAM 14 writes the value back with its dimensions
+            // (`defaultValue [] 0;`): skip them.
+            if (!ts.eof() && ts.peek().type == io::Token::Type::Punctuation && ts.peek().punct == '[') {
+                while (!ts.eof() && !(ts.peek().type == io::Token::Type::Punctuation && ts.peek().punct == ']'))
+                    ts.next();
+                if (!ts.eof()) ts.next();
+            }
             std::vector<double> v;
             io::readValueTuple(ts, nComp, v);
             ts.expectEnd();
@@ -1119,6 +1272,25 @@ void registerZonalInternalField() {
         const std::vector<double> def = readValue(spec, "defaultValue");
         values.resize(static_cast<std::size_t>(size) * nc);
         for (std::size_t i = 0; i < values.size(); ++i) values[i] = def[i % nc];
+        if (spec.found("type") && spec.get<std::string>("type") == "surfaces") {
+            // OpenFOAM 14 DimensionedFieldFunctions::Surfaces on a patch:
+            // field += insideFraction*(value - field), surface by surface.
+            if (patch.empty())
+                io::refuse("fieldFunction", path + ": a surfaces internalField (cell cut volumes) is not supported");
+            const MeshGeometry geo = computeGeometry(mesh);
+            for (const io::Entry* e : spec.subDict("surfaces").entries()) {
+                if (!e->isDict()) continue;
+                const std::vector<double> frac =
+                    patchInsideFraction(mesh, geo, start, size, readInsideShape(e->dict()));
+                const std::vector<double> v = readValue(e->dict(), "value");
+                for (std::size_t i = 0; i < frac.size(); ++i)
+                    for (std::size_t k = 0; k < nc; ++k) {
+                        double& x = values[i * nc + k];
+                        x += frac[i] * (v[k] - x);
+                    }
+            }
+            return;
+        }
         if (const io::Dictionary* zones = spec.findDict("zones")) {
             for (const io::Entry* e : zones->entries()) {
                 if (!e->isDict()) continue;

@@ -1,0 +1,1 @@
+- OpenFOAM 14 `functionalFixedValue` with the `surfaces` value function (cylinder and sphere surfaces): each patch face takes the default value, blended towards each surface's value by the fraction of the face inside it (OpenFOAM's cut-face areas). A `surfaces` internalField is still refused. Values written back with their dimensions (`defaultValue [] 0;`) are read too.

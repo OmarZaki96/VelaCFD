@@ -306,9 +306,10 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
             if (!pd || !pd->found("type") || pd->get<std::string>("type") != "functionalFixedValue") continue;
             const Dictionary* spec = pd->findDict("value");
             const std::string type = spec && spec->found("type") ? spec->get<std::string>("type") : "";
-            if (!spec || type != "zonal" || !internalFieldFunction())
-                refuse("fieldFunction", ctx + ": boundaryField/" + k + ": functionalFixedValue with a value function of type '" +
-                                            type + "' is not supported; only zonal is");
+            if (!spec || (type != "zonal" && type != "surfaces") || !internalFieldFunction())
+                refuse("fieldFunction", ctx + ": boundaryField/" + k +
+                                            ": functionalFixedValue with a value function of type '" + type +
+                                            "' is not supported; only zonal and surfaces are");
             if (looksLikePattern(k))
                 refuse("fieldFunction", ctx + ": boundaryField/" + k +
                                             ": functionalFixedValue under a patch-name pattern is not supported");
