@@ -6,6 +6,7 @@
 #include <ostream>
 
 #include "types.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -30,17 +31,29 @@ void SolverInfo::execute() {
     fv::FieldRegistry& reg = host_.context().registry();
     if (!reg.firstIterationTracked()) {
         io::notices().ignored(dict_, "writeResidualFields",
-                              "residual fields are made only by the SIMPLE incompressible solvers; not written");
+                              "residual fields are made only by the incompressible SIMPLE solvers (and the "
+                              "PIMPLE/PISO ones in v2412 cases); not written");
         return;
     }
     for (const std::string& f : fields_) {
-        if (vectorField(f))
-            io::refuse("functionObjects", "functions/" + name_ + ": writeResidualFields for the vector field " + f);
-        if (!scalarField(f)) continue;
-        const std::string r = "initialResidual:" + f;
-        if (!reg.residualField(r)) {
-            reg.addResidualField(r, static_cast<std::size_t>(host_.polyMesh().nCells));
-            residualFields_.push_back(r);
+        std::vector<std::string> names;
+        if (vectorField(f)) {
+            // v2412 makes one per solved component (solverInfo
+            // initialiseResidualField: validComponents).
+            if (io::esiVersion() < 2412 || io::foundationDialect())
+                io::refuse("functionObjects", "functions/" + name_ + ": writeResidualFields for the vector field " + f);
+            static const char* cmpt[] = {"x", "y", "z"};
+            for (int d = 0; d < 3; ++d)
+                if (host_.context().solveDirection(d)) names.push_back(f + cmpt[d]);
+        } else if (scalarField(f)) {
+            names.push_back(f);
+        }
+        for (const std::string& c : names) {
+            const std::string r = "initialResidual:" + c;
+            if (!reg.residualField(r)) {
+                reg.addResidualField(r, static_cast<std::size_t>(host_.polyMesh().nCells));
+                residualFields_.push_back(r);
+            }
         }
     }
 }

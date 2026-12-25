@@ -762,7 +762,9 @@ public:
         lambVector,
         MachNo,
         derivedFields,
-        cylindrical
+        cylindrical,
+        log,  // v2412
+        pow   // v2412
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }
@@ -793,6 +795,9 @@ private:
     bool toCartesian_ = false;       // cylindrical
     bool done_ = false;              // results made and published
     bool gradOfFace_ = false;        // grad of a face field (v2412)
+    double clip_ = 0, n_ = 1;        // log, pow
+    double scale_ = 1, offset_ = 0;  // log, pow
+    bool checkDimensions_ = true;    // log, pow
 };
 
 // turbulenceFields (OpenFOAM v1912): turbulenceProperties:<field> for k,

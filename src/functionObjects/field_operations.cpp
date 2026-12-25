@@ -251,10 +251,23 @@ io::FieldData tensorFieldData(const fv::VolField<Tensor>& f, const io::Dimension
 
 FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
-    static const char* names[] = {
-        "mag",        "magSqr",           "components",       "add",      "subtract",   "grad",   "div",
-        "Lambda2",    "writeCellCentres", "writeCellVolumes", "flowType", "lambVector", "MachNo", "derivedFields",
-        "cylindrical"};
+    static const char* names[] = {"mag",
+                                  "magSqr",
+                                  "components",
+                                  "add",
+                                  "subtract",
+                                  "grad",
+                                  "div",
+                                  "Lambda2",
+                                  "writeCellCentres",
+                                  "writeCellVolumes",
+                                  "flowType",
+                                  "lambVector",
+                                  "MachNo",
+                                  "derivedFields",
+                                  "cylindrical",
+                                  "log",
+                                  "pow"};
     type_ = names[static_cast<int>(kind)];
     // v2412 renamed lambVector LambVector (the type names the result).
     if (kind == Kind::lambVector && dict.getOrDefault<std::string>("type", type_) == "LambVector") type_ = "LambVector";
@@ -312,6 +325,25 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
         case Kind::cellCentres:
         case Kind::cellVolumes:
             break;
+        case Kind::log:
+        case Kind::pow: {
+            // v2412: scale log(max(x, clip)) + offset, scale pow(x, n) + offset.
+            fields_ = {dict.get<std::string>("field")};
+            resultName_ = dict.getOrDefault<std::string>("result", type_ + "(" + fields_[0] + ")");
+            scale_ = dict.getOrDefault<double>("scale", 1.0);
+            offset_ = dict.getOrDefault<double>("offset", 0.0);
+            constexpr double small = 1e-15;  // OpenFOAM's SMALL in double precision
+            if (kind == Kind::log) {
+                clip_ = dict.getOrDefault<double>("clip", small);
+                if (clip_ < small)
+                    throw std::runtime_error(dict.path() + "/clip: " + std::to_string(clip_) +
+                                             " is below the smallest value allowed (1e-15)");
+            } else {
+                n_ = dict.get<double>("n");
+            }
+            checkDimensions_ = dict.getOrDefault<bool>("checkDimensions", true);
+            break;
+        }
         case Kind::cylindrical:
             fields_ = {dict.get<std::string>("field")};
             origin_ = dict.get<Vec3>("origin");
@@ -441,6 +473,26 @@ void FieldOperation::execute() {
             case Kind::cellVolumes:
                 scalarResult("V", solvers::dimensions(0, 3, 0), "calculated");
                 break;
+            case Kind::log:
+            case Kind::pow: {
+                if (!scalarField(fields_[0]))
+                    throw std::runtime_error("function object " + name_ + ": " + fields_[0] +
+                                             " is not a scalar field of this run");
+                const io::DimensionSet d = dimensionsOf(fields_[0]);
+                if (kind_ == Kind::log && checkDimensions_ && !d.dimensionless())
+                    throw std::runtime_error("function object " + name_ + ": log of " + fields_[0] + " " +
+                                             d.toString() + " (not dimensionless; set checkDimensions false)");
+                // log keeps the field's dimensions (checking off; with it on
+                // they are none).
+                io::DimensionSet r = kind_ == Kind::log ? d : io::DimensionSet{};
+                if (kind_ == Kind::pow)
+                    for (std::size_t i = 0; i < r.exponents.size(); ++i) r.exponents[i] = n_ * d.exponents[i];
+                if (checkDimensions_ && offset_ != 0 && !r.dimensionless())
+                    throw std::runtime_error("function object " + name_ + ": offset added to " + r.toString() +
+                                             " (set checkDimensions false)");
+                scalarResult(resultName_, r, "calculated");
+                break;
+            }
             case Kind::cylindrical:
                 if (!vectorField(fields_[0])) {
                     throw std::runtime_error("function object " + name_ + ": " + fields_[0] +
@@ -600,6 +652,23 @@ void FieldOperation::execute() {
                    th.T().internal().data(), th.psi().internal().data(), r.internal().data());
             machNo(r.boundary().size(), th.properties(), U.boundary().data(), th.p().boundary().data(),
                    th.T().boundary().data(), th.psi().boundary().data(), r.boundary().data());
+            break;
+        }
+        case Kind::log:
+        case Kind::pow: {
+            const fv::volScalarField& x = *scalarField(fields_[0]);
+            fv::volScalarField& r = *results_[0].s;
+            const bool isLog = kind_ == Kind::log;
+            const double c = clip_, n = n_, a = scale_, b = offset_;
+            auto apply = [&](label cnt, const scalar* in, scalar* out) {
+                parallel_for(
+                    cnt, VELA_LAMBDA(label i) {
+                        const double v = static_cast<double>(in[i]);
+                        out[i] = static_cast<scalar>(isLog ? a * std::log(v > c ? v : c) + b : a * std::pow(v, n) + b);
+                    });
+            };
+            apply(x.internal().size(), x.internal().data(), r.internal().data());
+            apply(x.boundary().size(), x.boundary().data(), r.boundary().data());
             break;
         }
         case Kind::cylindrical: {

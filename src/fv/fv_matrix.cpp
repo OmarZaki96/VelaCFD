@@ -14,6 +14,7 @@
 #include "vela/core/memory.hpp"
 #include "vela/fv/jump_cyclic.hpp"
 #include "vela/fv/overset.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -772,22 +773,33 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& 
 // v1912 lduMatrix::setResidualField(initial = true): GAMG and PBiCGStab
 // hand b - A x of their start vector to "initialResidual:<field>" while the
 // solution control's firstIteration flag is set (the other solvers pass
-// initial = false, which a mesh with solution data never stores).
+// initial = false, which a mesh with solution data never stores). In v2412
+// smoothSolver, PCG and PBiCG pass initial = true as well.
 template <class T>
 void FvMatrix<T>::storeInitialResidual(const linalg::LinearSolver& solver, const Array<scalar>& x,
-                                       const Array<scalar>& b) const {
+                                       const Array<scalar>& b, const std::string& name, const scalar* diag) const {
     FieldRegistry& reg = context().registry();
     if (!reg.hasResidualFields()) return;
-    std::vector<scalar>* out = reg.residualField("initialResidual:" + psi_->name());
+    std::vector<scalar>* out = reg.residualField("initialResidual:" + (name.empty() ? psi_->name() : name));
     if (!out) return;
     const std::string& s = solver.controls().dictSolver;
-    if ((s != "GAMG" && s != "PBiCGStab") || !reg.firstIteration()) return;
+    const bool v2412 = io::esiVersion() >= 2412 && !io::foundationDialect();
+    const bool sets = s == "GAMG" || s == "PBiCGStab" ||
+                      (v2412 && (s == "smoothSolver" || s == "PCG" || s == "PBiCG" || s == "FPCG"));
+    if (!sets || !reg.firstIteration()) return;
     const label n = context().nCells();
     Array<scalar> ax(n);
     A_.Amul(ax.span(), x.cspan());
     scalar* pa = ax.data();
     const scalar* pb = b.data();
-    parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - pa[c]; });
+    const scalar* px = x.data();
+    const scalar* d0 = std::as_const(A_).diag().data();
+    if (diag) {
+        // A_ holds another diagonal: swap in the component's.
+        parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - (pa[c] + (diag[c] - d0[c]) * px[c]); });
+    } else {
+        parallel_for(n, VELA_LAMBDA(label c) { pa[c] = pb[c] - pa[c]; });
+    }
     *out = ax.toHost();
 }
 
@@ -893,7 +905,8 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         insertComponent(psi_->internal().data(), x.data(), n, 0);
         perfs.push_back(perf);
     } else {
-        if (context().registry().hasResidualFields()) {
+        const bool componentResiduals = io::esiVersion() >= 2412 && !io::foundationDialect();
+        if (context().registry().hasResidualFields() && !componentResiduals) {
             for (int d = 0; d < nc; ++d) {
                 const std::string r = "initialResidual:" + psi_->name() + names[d];
                 if (context().registry().residualField(r))
@@ -964,6 +977,11 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         }
         std::vector<linalg::SolverPerformance> res;
         const FvMesh& mesh = ctx.mesh();
+        if (componentResiduals && context().registry().hasResidualFields() && !coupledSolve) {
+            // v2412: each component's solve stores its b - A x.
+            for (std::size_t k = 0; k < dirs.size(); ++k)
+                storeInitialResidual(solver, xs[k], bs[k], psi_->name() + names[dirs[k]], ds[k].data());
+        }
         if (mesh.couplings().transforms.empty()) {
             res = solver.solveComponents(A_, dsp, xsp, bsp);
         } else {

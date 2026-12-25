@@ -2150,9 +2150,11 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     // after the loop. Only this SIMPLE pressure loop keeps it.
     fv::FieldRegistry& reg = ctx_->registry();
     if (!o.transient) reg.setFirstIterationTracked(true);
+    const bool trackTransient = o.transient && reg.firstIterationTracked();
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         if (!o.transient) reg.setFirstIteration(nonOrth == 0);
+        if (trackTransient) reg.setFirstIteration(o.firstIterFlag && nonOrth == 0);
         fv::fvScalarMatrix pEqn = (o.trTU ? fv::fvm::laplacian(*o.trTU, p, lapS, gradP)
                                           : fv::fvm::laplacian(*rAtU, p, lapS, gradP)) == divPhiHbyA.internal();
         if (volSrc.size()) {
@@ -2176,6 +2178,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         }
     }
     if (!o.transient) reg.setFirstIteration(true);
+    if (trackTransient) reg.setFirstIteration(o.firstIterFlag);
 
     // Continuity errors (continuityErrs.H).
     {

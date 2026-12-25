@@ -83,7 +83,8 @@ Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,
 `adjustableRunTime`, `clockTime`, `cpuTime`, `onEnd`, `none`; the old
 `outputControl`/`outputInterval` names are accepted), `timeStart`,
-`timeEnd`. Numbers are written with the controlDict `writePrecision`,
+`timeEnd` (each widened by half the time step, as OpenFOAM's timeControl, so
+a `timeEnd` equal to the end time still runs there). Numbers are written with the controlDict `writePrecision`,
 columns padded to `writePrecision + 8` characters, as OpenFOAM. If a table
 already exists (a rerun from the same start time), the new one is written
 as `<file>_<time>.dat`.
@@ -223,6 +224,13 @@ in the SIMPLE incompressible solvers (simpleFoam and the steady solvers
 sharing its pressure loop) the first non-orthogonal corrector of each pressure solve and all other
 solves. Other solvers keep a notice that the fields are not written; vector
 fields are refused.
+
+In OpenFOAM v2412 cases the smoothSolver, PCG and PBiCG solves hand the
+residual over too, the PIMPLE/PISO incompressible solvers (pimpleFoam,
+pisoFoam) keep the flag as v2412's pimpleControl does (set in the first
+outer iteration, for its pressure solves only in the first PISO corrector's
+first non-orthogonal corrector), and a vector field gives one
+`initialResidual:<f><x|y|z>` per solved component.
 
 ## yPlus and wallShearStress
 
@@ -744,6 +752,12 @@ dimensions and patch types:
 | `writeCellVolumes` | `V` | 0 on patches |
 | `turbulenceFields` | `turbulenceProperties:<f>` | see below |
 | `derivedFields` | `rhoU`, `pTotal` (`derived (...)`) | rho U and p + 0.5 rho \|U\|^2 with the field rho; without one rhoRef U and rhoRef (p + 0.5 \|U\|^2) (`rhoRef`, default 1) |
+
+`log` and `pow` (OpenFOAM v2412): `scale log(max(<field>, clip)) + offset`
+(`clip` at least 1e-15, its default) and `scale pow(<field>, n) + offset` of
+a scalar field, `calculated` patches, result `log(<field>)`/`pow(<field>)`
+or `result`; `checkDimensions false` keeps the field's dimensions for `log`
+(they must be none otherwise) and allows the offset on a dimensioned `pow`.
 
 `multiply` (`fields (a b ...)`, `result`) multiplies the fields in turn
 with OpenFOAM v2412's rules and log lines: a scalar times a scalar, vector

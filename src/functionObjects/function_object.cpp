@@ -521,8 +521,9 @@ struct FunctionObjectList::Item {
     // timeAndTrigger (read when triggerStart is given).
     enum class Mode { time, trigger, timeOrTrigger, timeAndTrigger } mode = Mode::time;
     long long triggerStart = std::numeric_limits<int>::max(), triggerEnd = std::numeric_limits<int>::max();
-    bool active(double t, long long triggeri) const {
-        const bool inTime = !(t < timeStart || t > timeEnd);
+    // OpenFOAM's timeControl::active: half a time step either side.
+    bool active(double t, double dt, long long triggeri) const {
+        const bool inTime = t >= timeStart - 0.5 * dt && t <= timeEnd + 0.5 * dt;
         const bool inTrigger = triggeri >= triggerStart && triggeri <= triggerEnd;
         switch (mode) {
             case Mode::trigger:
@@ -698,7 +699,7 @@ void FunctionObjectList::execute() {
     for (auto& it : items_) {
         // The trigger index can change during the loop (runTimeControl's
         // setTrigger), as in v1912.
-        if (!it->active(t, host_.triggerIndex)) continue;
+        if (!it->active(t, host_.deltaT(), host_.triggerIndex)) continue;
         if (it->executeControl.check(host_)) it->fo->execute();
         if (it->writeControl.check(host_)) it->fo->write();
     }
@@ -880,11 +881,13 @@ std::vector<std::string> availableTypes() {
                                   "mag",
                                   "magSqr",
                                   "cylindrical",
+                                  "log (OpenFOAM v2412)",
+                                  "pow (OpenFOAM v2412)",
                                   "momentum",
                                   "momentumError",
                                   "exprField",
                                   "multiFieldValue",
-                                  "multiply (OpenFOAM 13)",
+                                  "multiply",
                                   "nearWallFields",
                                   "norm",
                                   "particleDistribution",
@@ -1094,6 +1097,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     using FO = FieldOperation::Kind;
     if (type == "mag") return std::make_unique<FieldOperation>(host, name, dict, FO::mag);
     if (type == "cylindrical") return std::make_unique<FieldOperation>(host, name, dict, FO::cylindrical);
+    if (type == "log") return std::make_unique<FieldOperation>(host, name, dict, FO::log);
+    if (type == "pow") return std::make_unique<FieldOperation>(host, name, dict, FO::pow);
     if (type == "magSqr") return std::make_unique<FieldOperation>(host, name, dict, FO::magSqr);
     if (type == "components") return std::make_unique<FieldOperation>(host, name, dict, FO::components);
     if (type == "add") return std::make_unique<FieldOperation>(host, name, dict, FO::add);
