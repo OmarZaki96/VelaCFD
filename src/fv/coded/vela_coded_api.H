@@ -761,6 +761,16 @@ void checkSizes(const Field<A>& a, const Field<B>& b, const char* op) {
                                  " and " + std::to_string(b.size()));
 }
 
+// Whether T is a Field (or derives from one, as volField does): a field
+// times a field is the cell-by-cell product, never a field of fields.
+namespace detail {
+template <class U>
+std::true_type fieldLikeTest(const Field<U>*);
+std::false_type fieldLikeTest(...);
+template <class T>
+inline constexpr bool isFieldLike = decltype(fieldLikeTest(static_cast<const T*>(nullptr)))::value;
+}  // namespace detail
+
 #define VELA_CODED_BINARY(OP)                                                             \
     template <class A, class B>                                                           \
     auto operator OP(const Field<A>& a, const Field<B>& b) {                              \
@@ -769,13 +779,15 @@ void checkSizes(const Field<A>& a, const Field<B>& b, const char* op) {
         for (label i = 0; i < a.size(); ++i) r[i] = a[i] OP b[i];                         \
         return r;                                                                         \
     }                                                                                     \
-    template <class A, class B, class = decltype(std::declval<A>() OP std::declval<B>())> \
+    template <class A, class B, class = decltype(std::declval<A>() OP std::declval<B>()), \
+              class = std::enable_if_t<!detail::isFieldLike<B>>>                          \
     auto operator OP(const Field<A>& a, const B& b) {                                     \
         Field<decltype(a[0] OP b)> r(a.size());                                           \
         for (label i = 0; i < a.size(); ++i) r[i] = a[i] OP b;                            \
         return r;                                                                         \
     }                                                                                     \
-    template <class A, class B, class = decltype(std::declval<A>() OP std::declval<B>())> \
+    template <class A, class B, class = decltype(std::declval<A>() OP std::declval<B>()), \
+              class = std::enable_if_t<!detail::isFieldLike<A>>>                          \
     auto operator OP(const A& a, const Field<B>& b) {                                     \
         Field<decltype(a OP b[0])> r(b.size());                                           \
         for (label i = 0; i < b.size(); ++i) r[i] = a OP b[i];                            \

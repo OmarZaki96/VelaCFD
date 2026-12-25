@@ -1,0 +1,1 @@
+- Coded function objects: a volume field times a cell field (for example `alpha*mesh().V()`, as aeratedStirredTankMRF's gasHoldup does) is now the cell-by-cell product instead of a compile error.
