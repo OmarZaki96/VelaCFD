@@ -64,7 +64,8 @@ public:
     virtual RigidTransform transformation(double t) const = 0;
     // Reads the function named `type` from `dict` (its <type>Coeffs
     // sub-dictionary when present).
-    // caseDir: unused (tabulated6DoFMotion finds its file from the notices case).
+    // caseDir: the case, for functions that read another region (multiValveEngine piston and valve motions);
+    // the notices case when empty (tabulated6DoFMotion finds its file from it).
     static std::unique_ptr<SolidBodyMotionFunction> New(const std::string& type, const io::Dictionary& dict,
                                                         const std::string& caseDir = {});
 };
