@@ -1336,6 +1336,14 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
     if (t == "freestream" && has("freestreamBC")) io::refuse(tool, where + ": freestream with a freestreamBC");
+    if (t == "freestreamPressure" && io::foundationDialect()) {
+        // OpenFOAM 13/14: U if different, freestreamValue, supersonic always.
+        static const Form of13 = {
+            {{"U", K::ifDiff, "U"}, {"freestreamValue", K::keep, ""}, {"supersonic", K::always, "false"}},
+            "freestreamValue"};
+        applyForm(of13);
+        return;
+    }
     if (const auto it = forms.find(t); it != forms.end()) {
         applyForm(it->second);
         return;

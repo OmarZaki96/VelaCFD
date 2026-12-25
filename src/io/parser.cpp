@@ -1168,7 +1168,7 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
                 open.pop_back();
             }
             out.push_back(std::move(t));
-            if (c == ']' && foundationDialect()) foldUnits(out);
+            if (c == ']' && foundationDialect() && !opts_.keepUnits) foldUnits(out);
             continue;
         }
         if (t.isVariable()) {

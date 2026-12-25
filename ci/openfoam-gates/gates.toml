@@ -871,6 +871,13 @@ script = "tests/utilities/foundation_par_allrun_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationDecomposeLibs"
+title = "OpenFOAM 13 decomposePar with controlDict libs (atmosphericModels patch forms, hexRef8 levels, Lagrangian cloud sources) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/foundation_decompose_libs_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundation14MeshSteps"
 title = "OpenFOAM 14 mesh and utility steps (blockMesh precision, mirrorMesh plane forms, splitMeshRegions -cellZones, decomposePar wave field functions and processor files) against stored OpenFOAM 14 output"
 shard = "utilities"

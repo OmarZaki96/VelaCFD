@@ -1213,10 +1213,57 @@ void decomposeLagrangian14(const fs::path& dir, const std::vector<ProcMesh>& pro
                 s += "boundaryField\n{\n";
                 io::writeDictionary(s, outBf, 4, opts);
                 s += "}\n";
-                if (const io::Dictionary* src = d.findDict("sources")) {
-                    s += "\nsources\n{\n";
-                    io::writeDictionary(s, *src, 4, opts);
-                    s += "}\n";
+                if (d.findDict("sources")) {
+                    // As the sources write themselves: entries with units
+                    // keep them ("0.1 [ um]"), uniformFixedValue's
+                    // uniformValue in its Function1 dictionary form.
+                    io::ParseOptions keep;
+                    keep.caseDir = root.string();
+                    keep.keepUnits = true;
+                    const io::Dictionary raw = io::readDictionary(f.string(), keep);
+                    io::Dictionary src = raw.subDict("sources");
+                    for (const io::Entry* e : raw.subDict("sources").entries()) {
+                        if (!e->isDict()) continue;
+                        const io::Dictionary& sd = e->dict();
+                        if (sd.getOrDefault<std::string>("type", "") != "uniformFixedValue") continue;
+                        io::Dictionary out = sd;
+                        out.remove("uniformValue");
+                        writeFunction1Of13(d.subDict("sources").subDict(e->keyword()), "uniformValue", nc, out, opts,
+                                           tool, f.string() + ": sources/" + e->keyword());
+                        src.set(e->keyword(), out);
+                    }
+                    std::string text;
+                    io::writeDictionary(text, src, 4, opts);
+                    // A unit as OpenFOAM writes it: "[ kg / s]".
+                    static const std::regex unitRe(R"(\[\s*([A-Za-z%][^\]\[]*?)\s*\])");
+                    std::string fixed;
+                    std::sregex_iterator it(text.begin(), text.end(), unitRe), endIt;
+                    std::size_t last = 0;
+                    for (; it != endIt; ++it) {
+                        fixed += text.substr(last, static_cast<std::size_t>(it->position()) - last);
+                        std::string u = (*it)[1].str(), spaced;
+                        for (char ch : u) {
+                            if (ch == '/' || ch == '*') {
+                                spaced += std::string(" ") + ch + " ";
+                            } else if (ch != ' ') {
+                                spaced += ch;
+                            } else if (!spaced.empty() && spaced.back() != ' ') {
+                                spaced += ' ';
+                            }
+                        }
+                        std::string norm;
+                        for (char ch : spaced)
+                            if (!(ch == ' ' && (norm.empty() || norm.back() == ' '))) norm += ch;
+                        while (!norm.empty() && norm.back() == ' ') norm.pop_back();
+                        fixed += "[ " + norm + "]";
+                        last = static_cast<std::size_t>(it->position() + it->length());
+                    }
+                    fixed += text.substr(last);
+                    // (writeEntry of a Function1: its keyword padded as an
+                    // entry's, the dictionary on the next lines.)
+                    static const std::regex f1Re(R"((\n +)uniformValue\n)");
+                    fixed = std::regex_replace(fixed, f1Re, "$1uniformValue    \n");
+                    s += "\nsources\n{\n" + fixed + "}\n";
                 }
                 s += io::fileFooter();
                 const fs::path out = root / ("processor" + std::to_string(p)) / rel / "Lagrangian" / cloud;
@@ -2482,7 +2529,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         RefinementHistory history;
         std::string level0Dims;
         double level0Value = 0;
-        if (esi24) {
+        // (OpenFOAM 13/14: cellLevel and pointLevel likewise; level0Edge
+        // is read but its processor copies are not written.)
+        if (esi24 || of13) {
             const fs::path pmd(io::polyMeshDir(a.caseDir, a.region));
             auto present = [&](const char* f) {
                 return fs::exists(pmd / f, ec) || fs::exists(pmd / (std::string(f) + ".gz"), ec);
@@ -2496,6 +2545,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             }
             if ((hasHistory = present("refinementHistory")))
                 history = readRefinementHistoryFile((pmd / "refinementHistory").string());
+            if (of13 && hasHistory)
+                io::refuse(tool, "constant/polyMesh/refinementHistory with an OpenFOAM 13/14 case");
+            if (of13) hasLevel0 = false;
         }
         // OpenFOAM 13 -fields: the existing decomposition is read back
         // (domainDecomposition::readDecompose); nothing is printed or written
