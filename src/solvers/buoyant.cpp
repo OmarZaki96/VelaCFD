@@ -1196,12 +1196,12 @@ void BuoyantPimpleSolver::step() {
     const bool correctPhi = moving && d.getOrDefault<bool>("correctPhi", true);
     // OpenFOAM 13 (fluidSolver::readControls) reads correctPhi on static meshes too.
     if (io::foundationDialect()) d.findEntry("correctPhi");
-    if (moving) {
-        d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
-        if (correctPhi) storeDivRhoU();
-    }
+    // (A mover the solver was started with moves in foundationMoveMesh.)
+    const bool ownMove = moving && !singleRegionMotion_;
+    if (moving) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+    if (ownMove && correctPhi) storeDivRhoU();
     beginStep();
-    if (moving) {
+    if (ownMove) {
         log_ << "PIMPLE: iteration 1\n";
         moveMesh(correctPhi, nOuter == 1);
         makeGh(false);
@@ -1212,7 +1212,11 @@ void BuoyantPimpleSolver::step() {
     // off moves once per time step).
     // OpenFOAM 13 moveMesh() on the first PIMPLE iteration, before
     // fvModels().correct() and the predictors.
-    if (singleRegionMotion_) foundationMoveMesh(nOuter == 1);
+    if (singleRegionMotion_) {
+        if (moving) log_ << "PIMPLE: iteration 1\n";
+        foundationMoveMesh(nOuter == 1);
+        profileMark("mesh motion");
+    }
     evolveParcelCloud();
     solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {
