@@ -59,9 +59,24 @@ Vec3 getCompat(const io::Dictionary& d, const char* key, const char* old, const 
 // OpenFOAM 13 (of13): the <type>Dict sub-dictionary is optional (entries
 // may sit beside planeType) and a plane equation's point is -d n/|n|.
 void readPlane(const io::Dictionary& dict, PPoint& origin, PPoint& normal, const std::string& dictFile, bool of13) {
-    const std::string type = dict.get<std::string>("planeType");
+    // OpenFOAM 14: without planeType the plane's own entries say which form
+    // it is (exactly one of a/b/c/d, point1/2/3, point/normal), read from
+    // the dictionary itself.
+    std::string type;
+    bool inferred = false;
+    if (of13 && !dict.found("planeType")) {
+        const bool eq = dict.found("a") || dict.found("b") || dict.found("c") || dict.found("d");
+        const bool emb = dict.found("point1") || dict.found("point2") || dict.found("point3");
+        const bool pn = dict.found("point") || dict.found("basePoint") || dict.found("normal") ||
+                        dict.found("normalVector");
+        if (eq + emb + pn != 1) dict.get<std::string>("planeType");  // OpenFOAM's error: no planeType
+        type = eq ? "planeEquation" : emb ? "embeddedPoints" : "pointAndNormal";
+        inferred = true;
+    } else {
+        type = dict.get<std::string>("planeType");
+    }
     if (of13) {
-        const io::Dictionary* sd = dict.findDict(type + "Dict");
+        const io::Dictionary* sd = inferred ? nullptr : dict.findDict(type + "Dict");
         const io::Dictionary& d = sd ? *sd : dict;
         if (type == "planeEquation") {
             const double a = d.get<double>("a"), b = d.get<double>("b"), c = d.get<double>("c"),

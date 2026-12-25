@@ -56,6 +56,10 @@ namespace fs = std::filesystem;
 namespace {
 
 const io::Dictionary* methodCoeffs(const io::Dictionary& dict, const std::string& method) {
+    // OpenFOAM 14 (dictionary::typeOrEmptyDict): a sub-dictionary named
+    // after the method, else <method>Coeffs.
+    if (io::foundationDialect())
+        if (const io::Dictionary* d = dict.findDict(method)) return d;
     if (const io::Dictionary* d = dict.findDict(method + "Coeffs")) return d;
     if (const io::Dictionary* d = dict.findDict("coeffs")) return d;
     // OpenFOAM v1912/v2412 decompositionMethod::findCoeffsDict: without

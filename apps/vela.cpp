@@ -1400,6 +1400,11 @@ int main(int argc, char** argv) {
             if (std::string(argv[i]) == "-case") caseDir = argv[i + 1];
         if (io::isFoundationCase(caseDir)) {
             io::setFoundationDialect(true);
+            // OpenFOAM 14: model coefficients in a "<type>" sub-dictionary.
+            if (const int v = io::foundationBannerVersion(caseDir); v >= 14) {
+                io::setFoundationVersion(v);
+                io::setTypeDictFallback(true);
+            }
             // Utilities keep OpenFOAM 13 non-conformal couples as they are
             // (solvers below read them as cyclicAMI pairs).
             io::setNonConformalAsAMI(false);

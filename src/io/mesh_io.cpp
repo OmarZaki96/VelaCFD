@@ -692,6 +692,8 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     // utilities; see WriteOptions::pointsMinPrecision).
     WriteOptions popts = opts;
     if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
+    // OpenFOAM 14 writes mesh points at full precision (log10(1/small) = 15).
+    if (foundationVersion() >= 14 && popts.precision > 0) popts.precision = 15;
     std::string s = fileHeader("vectorField", location, object, popts);
     const std::size_t at = s.size();
     const std::size_t n = points.size();

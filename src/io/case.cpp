@@ -339,6 +339,15 @@ int& esiVersionFlag() {
 }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
+
+namespace {
+int& foundationVersionFlag() {
+    static int v = 0;
+    return v;
+}
+}  // namespace
+void setFoundationVersion(int version) { foundationVersionFlag() = version; }
+int foundationVersion() { return foundationVersionFlag(); }
 namespace {
 bool& combinedWallFlag() {
     static bool on = true;

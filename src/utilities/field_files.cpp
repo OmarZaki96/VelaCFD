@@ -977,6 +977,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 out.setText(k.key, k.def);
                 continue;
             }
+            // (OpenFOAM 14 always writes the tangential velocity, zero by default.)
+            if (!e && t == "pressureInletOutletVelocity" && std::string(k.key) == "tangentialVelocity" &&
+                io::foundationVersion() >= 14) {
+                out.setText(k.key, "uniform (0 0 0)");
+                continue;
+            }
             if (!e) continue;
             if (k.how == Key::func1 && t == "uniformFixedValue" && e->isStream() && !e->stream().empty() &&
                 (!e->stream()[0].isWord() || e->stream()[0].isWord("constant") || e->stream()[0].isWord("uniform") ||
@@ -1006,6 +1012,13 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 }
                 out.set(k.key, c);
                 f1Value = v;
+                continue;
+            }
+            if (io::foundationVersion() >= 14 && t == "pressureInletOutletVelocity" &&
+                std::string(k.key) == "tangentialVelocity" && e->isStream() && !e->stream().empty() &&
+                e->stream()[0].isWord("uniform")) {
+                // (OpenFOAM 14 writes a uniform tangential velocity as read.)
+                out.set(k.key, e->stream());
                 continue;
             }
             if (io::foundationDialect() && t == "pressureInletOutletVelocity" &&
@@ -2029,11 +2042,13 @@ bool hasProcessorPatches(const PolyMesh& mesh) {
 // flowRateInletVelocity (-Q/sum(rho*magSf) along the normals) and
 // cyclicAMI on an all-zero stencil. Sets the value entry.
 void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
-                              const io::WriteOptions& wo, const std::string& path, const char* tool) {
+                              const io::WriteOptions& wo, const std::string& path, const char* tool,
+                              const char* onlyType) {
     std::unique_ptr<MeshGeometry> geo;
     std::unique_ptr<Couplings> couplings;
     for (std::size_t p = 0; p < f.patches.size() && p < mesh.patches.size(); ++p) {
         io::PatchFieldData& pd = f.patches[p];
+        if (onlyType && pd.type != onlyType) continue;
         const Patch& mp = mesh.patches[p];
         std::vector<double> pi;
         for (label i = 0; i < mp.size; ++i) {
@@ -2190,6 +2205,30 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
             }
             pd.dict.setText("value", dictFieldText(up, 3, "vector", wo));
             pd.value = up;
+            pd.valueUniform = false;
+            pd.hasValue = true;
+        }
+        if (pd.type == "pressureInletOutletVelocity" && nc == 3 && io::foundationDialect() &&
+            !pd.dict.findEntry("value", false, false)) {
+            // OpenFOAM 14 evaluates it without a value: the patch-internal
+            // velocity, reduced to its normal part on faces where that part
+            // points into the domain (U.n < 0).
+            if (pd.dict.findEntry("tangentialVelocity", false, false))
+                io::refuse(tool, path + ": patch " + mp.name +
+                                     ": pressureInletOutletVelocity with a tangentialVelocity and no value");
+            if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+            std::vector<double> v(pi);
+            for (label i = 0; i < mp.size; ++i) {
+                const Vec3 a = geo->faceAreas[mp.start + i];
+                const double m = double(mag(a)) + 1e-300;
+                const double nn[3] = {double(a.x) / m, double(a.y) / m, double(a.z) / m};
+                double* u = &v[static_cast<std::size_t>(i) * 3];
+                const double un = nn[0] * u[0] + nn[1] * u[1] + nn[2] * u[2];
+                if (un < 0)
+                    for (int k = 0; k < 3; ++k) u[k] = un * nn[k];
+            }
+            pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
+            pd.value = v;
             pd.valueUniform = false;
             pd.hasValue = true;
         }

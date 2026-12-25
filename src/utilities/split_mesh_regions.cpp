@@ -98,6 +98,10 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     bool cellZones = false, cellZonesOnly = false, overwrite = false, noOverwrite = false;
     std::string defaultRegionName;  // OpenFOAM Foundation's -defaultRegionName
+    // OpenFOAM 14: -cellZones takes the zones to split off ("all", or a
+    // list); the cells of other zones go with the unzoned cells.
+    std::vector<std::string> zoneList;
+    bool zoneListGiven = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
@@ -105,13 +109,25 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-cellZones") {
                 cellZones = true;
+                if (i + 1 < argv.size() && !argv[i + 1].empty() && argv[i + 1][0] != '-') {
+                    zoneListGiven = true;
+                    std::string w;
+                    for (char ch : argv[++i] + " ") {
+                        if (ch == ' ' || ch == '\t' || ch == '(' || ch == ')' || ch == '"') {
+                            if (!w.empty()) zoneList.push_back(w);
+                            w.clear();
+                        } else {
+                            w += ch;
+                        }
+                    }
+                }
             } else if (s == "-cellZonesOnly") {
                 cellZonesOnly = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-noOverwrite") {
                 noOverwrite = true;
-            } else if (s == "-defaultRegionName" && i + 1 < argv.size()) {
+            } else if ((s == "-defaultRegionName" || s == "-defaultRegion") && i + 1 < argv.size()) {
                 defaultRegionName = argv[++i];
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout
@@ -167,10 +183,36 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         const label nCells = mesh.nCells, nInternal = mesh.nInternalFaces();
 
+        std::vector<char> skipZone(extras.cellZones.size(), 0);
+        std::vector<std::size_t> zoneOrder;
+        if (zoneListGiven) {
+            if (!io::isFoundationCase(caseDir))
+                throw std::runtime_error("unexpected argument after -cellZones (vela splitMeshRegions -help)");
+            // Region i is the i-th listed zone ("all": every zone in order).
+            std::vector<std::size_t> order;
+            for (const std::string& n : zoneList) {
+                if (n == "all") {
+                    order.clear();
+                    for (std::size_t z = 0; z < extras.cellZones.size(); ++z) order.push_back(z);
+                    break;
+                }
+                std::size_t z = 0;
+                while (z < extras.cellZones.size() && extras.cellZones[z].name != n) ++z;
+                if (z == extras.cellZones.size()) throw std::runtime_error("Cell zone '" + n + "' not found.");
+                if (std::find(order.begin(), order.end(), z) == order.end()) order.push_back(z);
+            }
+            std::fill(skipZone.begin(), skipZone.end(), 1);
+            for (std::size_t z : order) skipZone[z] = 0;
+            zoneOrder = order;
+            // (OpenFOAM 14's default name of unzoned regions.)
+            if (defaultRegionName.empty()) defaultRegionName = "region";
+        }
+
         // Zone of every cell.
         std::vector<label> zoneOf(static_cast<std::size_t>(nCells), -1);
         for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
             for (label c : extras.cellZones[z].labels) {
+                if (skipZone[z]) break;
                 if (zoneOf[static_cast<std::size_t>(c)] >= 0)
                     io::refuse("splitMeshRegions", "cells in more than one cell zone");
                 zoneOf[static_cast<std::size_t>(c)] = static_cast<label>(z);
@@ -179,7 +221,24 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         // Regions.
         std::vector<label> region(static_cast<std::size_t>(nCells), -1);
         label nRegions = 0;
-        if (cellZonesOnly) {
+        if (zoneListGiven) {
+            // OpenFOAM 14: one region per listed zone, whatever its
+            // connectivity, then one for the cells outside them all.
+            std::vector<label> idx(extras.cellZones.size(), -1);
+            for (std::size_t i = 0; i < zoneOrder.size(); ++i) idx[zoneOrder[i]] = static_cast<label>(i);
+            const label nz = static_cast<label>(zoneOrder.size());
+            bool unzoned = false;
+            for (label c = 0; c < nCells; ++c) {
+                const label z = zoneOf[static_cast<std::size_t>(c)];
+                region[static_cast<std::size_t>(c)] = z >= 0 ? idx[static_cast<std::size_t>(z)] : nz;
+                unzoned = unzoned || z < 0;
+            }
+            nRegions = nz + (unzoned ? 1 : 0);
+            if (nRegions == 1) {
+                std::cout << "Only one region identified. Doing nothing.\n\nEnd\n\n";
+                return 0;
+            }
+        } else if (cellZonesOnly) {
             for (label c = 0; c < nCells; ++c) {
                 if (zoneOf[static_cast<std::size_t>(c)] < 0)
                     io::refuse("splitMeshRegions", "-cellZonesOnly with cells outside every cell zone");
@@ -231,6 +290,8 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 zoneOf[static_cast<std::size_t>(c)];
             ++regionCells[static_cast<std::size_t>(region[static_cast<std::size_t>(c)])];
         }
+        if (zoneListGiven)
+            for (std::size_t i = 0; i < zoneOrder.size(); ++i) regionZone[i] = static_cast<label>(zoneOrder[i]);
         std::vector<std::string> names;
         for (label r = 0; r < nRegions; ++r) {
             const label z = regionZone[static_cast<std::size_t>(r)];
@@ -243,7 +304,10 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         // OpenFOAM Foundation's -defaultRegionName: the regions outside every
         // cell zone are <name>1, <name>2, ... in region order, or <name> when
         // there is only one (v1912: domain<region index>).
-        if (!defaultRegionName.empty()) {
+        if (zoneListGiven) {
+            for (label r = 0; r < nRegions; ++r)
+                if (regionZone[static_cast<std::size_t>(r)] < 0) names[static_cast<std::size_t>(r)] = defaultRegionName;
+        } else if (!defaultRegionName.empty()) {
             const auto nUnzoned = std::count(regionZone.begin(), regionZone.end(), label(-1));
             label k = 1;
             for (label r = 0; r < nRegions; ++r)
@@ -268,11 +332,13 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         {
             io::FieldData f;
             f.name = "cellToRegion";
-            f.className = "volScalarField";
+            // (OpenFOAM 14: an internal field, without patches.)
+            const bool internalOnly = io::foundationVersion() >= 14;
+            f.className = internalOnly ? "volScalarField::Internal" : "volScalarField";
             f.nComponents = 1;
             f.internalUniform = false;
             for (label r : region) f.internal.push_back(static_cast<double>(r));
-            for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
+            for (std::size_t q = 0; q < mesh.patches.size() && !internalOnly; ++q) {
                 io::PatchFieldData pd;
                 pd.name = mesh.patches[q].name;
                 pd.type = io::isConstraintPatchType(mesh.patches[q].type) ? mesh.patches[q].type : "zeroGradient";
@@ -324,6 +390,9 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         std::vector<label> sizes;
         for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
         for (const auto& [name, cls] : fieldsIn(tdir)) {
+            // (OpenFOAM 14 maps no internal fields: its cellToRegion stays.)
+            if (io::foundationVersion() >= 14 && cls.size() > 10 && cls.compare(cls.size() - 10, 10, "::Internal") == 0)
+                continue;
             if (kindOf(cls) != FieldKind::vol)
                 io::refuse("splitMeshRegions",
                            (tdir / name).string() + ": " + cls + " (only volume fields are split yet)");
@@ -413,12 +482,22 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 sp.patch.size = static_cast<label>(faces.size()) - sp.patch.start;
                 sp.info.name = sp.patch.name;
                 sp.info.type = sp.patch.type;
-                sp.info.groups = {"wall"};
                 sp.info.dict.setText("type", "mappedWall");
-                sp.info.dict.setText("inGroups", "1(wall)");
-                sp.info.dict.setText("sampleMode", "nearestPatchFace");
-                sp.info.dict.setText("sampleRegion", names[static_cast<std::size_t>(other)]);
-                sp.info.dict.setText("samplePatch", names[static_cast<std::size_t>(other)] + "_to_" + rname);
+                if (io::foundationDialect()) {
+                    // OpenFOAM 13/14's mappedWall: groups wall and mapped, the
+                    // neighbour region and patch, no transform.
+                    sp.info.groups = {"wall", "mapped"};
+                    sp.info.dict.setText("inGroups", "List<word> 2(wall mapped)");
+                    sp.info.dict.setText("neighbourRegion", names[static_cast<std::size_t>(other)]);
+                    sp.info.dict.setText("neighbourPatch", names[static_cast<std::size_t>(other)] + "_to_" + rname);
+                    sp.info.dict.setText("transformType", "none");
+                } else {
+                    sp.info.groups = {"wall"};
+                    sp.info.dict.setText("inGroups", "1(wall)");
+                    sp.info.dict.setText("sampleMode", "nearestPatchFace");
+                    sp.info.dict.setText("sampleRegion", names[static_cast<std::size_t>(other)]);
+                    sp.info.dict.setText("samplePatch", names[static_cast<std::size_t>(other)] + "_to_" + rname);
+                }
                 sp.info.constructed = true;
                 sub.patches.push_back(sp);
             }

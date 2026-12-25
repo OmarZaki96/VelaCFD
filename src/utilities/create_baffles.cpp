@@ -809,10 +809,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 }
                 if (!foundation && !esi2412) std::cout << "Reading " << cls << ": " << name << "\n";
                 const std::string path = (tdir / file).string();
-                const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
+                io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
                 const int nc = f.nComponents;
                 const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
                 const std::vector<double> internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                // (OpenFOAM 14 evaluates pressureInletOutletVelocity without a
+                // value on the original faces.)
+                if (foundation && nc == 3)
+                    evaluateUnsetPatchValues(f, internal, nc, mesh, wo, path, kTool, "pressureInletOutletVelocity");
                 io::FieldData o = f;
                 o.patches.clear();
                 for (std::size_t p = 0; p < patchNames.size(); ++p) {

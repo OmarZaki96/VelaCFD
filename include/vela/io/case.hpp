@@ -92,6 +92,10 @@ int esiBannerVersion(const std::string& caseDir);
 // (openfoam.org, "Version: 14" gives 14); 0 without such a banner. Vela
 // reads OpenFOAM 14 cases with OpenFOAM 13's solver forms.
 int foundationBannerVersion(const std::string& caseDir);
+// The Foundation release whose forms apply (set from the banner when a
+// utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
+void setFoundationVersion(int version);
+int foundationVersion();
 
 // The combustion-model file of <constantDir> (suffix ".<phase>" or empty):
 // combustionProperties, else in the Foundation dialect OpenFOAM 14's
