@@ -20,6 +20,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
 #include "vela/io/expression.hpp"
+#include "vela/io/foundation_configs.hpp"
 #include "vela/io/notices.hpp"
 
 #if defined(VELA_HAVE_ZLIB)
@@ -82,11 +83,17 @@ std::string readGzip(const std::string& path) {
 
 }  // namespace
 
+namespace {
+// OpenFOAM 13 (IFstream, fileStat variants) also reads <file>.orig. A
+// controlDict is read before the dialect is known; only OpenFOAM 13 runs a
+// case whose controlDict exists only as controlDict.orig, so it always may.
+bool origAllowed(const std::string& path) { return foundationDialect() || fs::path(path).filename() == "controlDict"; }
+}  // namespace
+
 bool fileExists(const std::string& path) {
     std::error_code ec;
-    // OpenFOAM 13 (fileStat variants) also reads <file>.orig.
     return fs::is_regular_file(path, ec) || fs::is_regular_file(path + ".gz", ec) ||
-           (foundationDialect() && fs::is_regular_file(path + ".orig", ec));
+           (origAllowed(path) && fs::is_regular_file(path + ".orig", ec));
 }
 
 std::string readFileContents(const std::string& path, std::string* resolved) {
@@ -95,7 +102,7 @@ std::string readFileContents(const std::string& path, std::string* resolved) {
     if (!fs::is_regular_file(path, ec)) {
         if (fs::is_regular_file(path + ".gz", ec))
             actual = path + ".gz";
-        else if (foundationDialect() && fs::is_regular_file(path + ".orig", ec))
+        else if (origAllowed(path) && fs::is_regular_file(path + ".orig", ec))
             actual = path + ".orig";
         else
             throw ParseError("cannot find file " + path);
@@ -1052,59 +1059,7 @@ bool splitFunctionCall(const std::string& call, std::string& name, std::vector<s
 // The OpenFOAM 13 function configuration files that VelaCFD carries for
 // runs without an OpenFOAM etc directory: the same entries and defaults,
 // written out in full (no #includeEtc).
-const char* builtinFoundationFunction(const std::string& name) {
-    if (name == "graphCutLayerAverage")
-        return "type cutLayerAverage;\nlibs (\"libfieldFunctionObjects.so\");\nwriteControl writeTime;\n"
-               "writeInterval 1;\nsetFormat raw;\ncellZone all;\ndirection <direction>;\nnPoints <nPoints>;\n"
-               "interpolate no;\naxis default;\nfields (<fieldNames>);\n";
-    if (name == "cutPlaneSurface")
-        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
-               "interpolationScheme cellPoint;\npoint <point>;\nnormal <normal>;\nfields (<fieldNames>);\n"
-               "interpolate true;\nsurfaces\n{\n    cutPlane\n    {\n        type cutPlane;\n"
-               "        interpolate $interpolate;\n        planeType pointAndNormal;\n        point $point;\n"
-               "        normal $normal;\n    }\n}\n";
-    if (name == "patchSurface")
-        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
-               "interpolationScheme cellPoint;\npatch <patchName>;\nfields (<fieldNames>);\n"
-               "interpolate true;\nsurfaces\n{\n    patch\n    {\n        type patch;\n"
-               "        interpolate $interpolate;\n        patches ($patch);\n    }\n}\n";
-    if (name == "isoSurface")
-        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
-               "interpolationScheme cellPoint;\nisoField <isoFieldName>;\nisoValue <isoValue>;\n"
-               "fields (<fieldNames>);\ninterpolate true;\nsurfaces\n{\n    isoSurface\n    {\n"
-               "        type isoSurface;\n        interpolate $interpolate;\n        isoField $isoField;\n"
-               "        isoValue $isoValue;\n    }\n}\n";
-    if (name == "reconstruct")
-        return "type reconstruct;\nlibs (\"libfieldFunctionObjects.so\");\nfield <fieldName>;\n"
-               "executeControl writeTime;\nwriteControl writeTime;\n";
-    static const std::string streamlines =
-        "type streamlines;\nlibs (\"libfieldFunctionObjects.so\");\nexecuteControl writeTime;\n"
-        "writeControl writeTime;\nsetFormat vtk;\nlifeTime 10000;\nnSubCycle 5;\ncloudName particleTracks;\n";
-    static const std::string line =
-        "start <point>;\nend <point>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n"
-        "direction both;\n" +
-        streamlines +
-        "seedSampleSet\n{\n    type lineUniform;\n    start $start;\n"
-        "    end $end;\n    nPoints $nPoints;\n}\n";
-    static const std::string patch = "patch <patch>;\nnPoints <nPoints>;\nfields (<fieldNames>);\ndirection both;\n" +
-                                     streamlines +
-                                     "seedSampleSet\n{\n    type boundaryRandom;\n    patches ($patch);\n"
-                                     "    nPoints $nPoints;\n}\n";
-    static const std::string surfaceValue =
-        "type surfaceFieldValue;\nlibs (\"libfieldFunctionObjects.so\");\nwriteControl timeStep;\n"
-        "writeInterval 1;\nwriteFields false;\n";
-    static const std::string patchAverage =
-        "patch <patchName>;\nfields (<fieldNames>);\noperation areaAverage;\n" + surfaceValue;
-    static const std::string patchIntegrate =
-        "patch <patchName>;\nfields (<fieldNames>);\noperation areaIntegrate;\n" + surfaceValue;
-    static const std::string patchFlowRate = "patch <patchName>;\nfields (phi);\noperation sum;\n" + surfaceValue;
-    if (name == "patchAverage") return patchAverage.c_str();
-    if (name == "patchIntegrate") return patchIntegrate.c_str();
-    if (name == "patchFlowRate") return patchFlowRate.c_str();
-    if (name == "streamlinesLine") return line.c_str();
-    if (name == "streamlinesPatch") return patch.c_str();
-    return nullptr;
-}
+const char* builtinFoundationFunction(const std::string& name) { return foundationFunctionConfig(name); }
 
 std::string expandConfigFile(const std::string& rest, const std::string& fileDir,
                              const std::vector<std::string>& etcDirs, bool& found, std::string& error,
@@ -1185,7 +1140,16 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
         }
     }
     const char* builtin = nullptr;
-    if (path.empty() && std::string(etcSub) == "functions") builtin = builtinFoundationFunction(name);
+    if (path.empty()) {
+        const std::string sub = etcSub;
+        if (sub == "functions") {
+            builtin = builtinFoundationFunction(name);
+        } else if (sub == "fvModels") {
+            builtin = foundationModelConfig(name);
+        } else if (sub == "fvConstraints") {
+            builtin = foundationConstraintConfig(name);
+        }
+    }
     if (path.empty() && !builtin) return "";
     found = true;
     const std::string directiveName = std::string(etcSub) == "fvModels"        ? "#includeModel "
@@ -2474,7 +2438,16 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
                 return;
             }
         }
-        if (const char* builtin = builtinEtcFile(name)) {
+        const char* builtin = builtinEtcFile(name);
+        // caseDicts/functions/ exists only in OpenFOAM 13, so its files are
+        // looked up before the dialect is known (controlDict functions). A
+        // utility that does not set the dialect (foamDictionary) goes by the
+        // case's controlDict.
+        const bool of13 = !builtin && (opts_.foundation || foundationDialect() ||
+                                       (!opts_.caseDir.empty() && isFoundationCase(opts_.caseDir)));
+        if (!builtin && of13) builtin = builtinEtcFile(name, true);
+        if (!builtin && (of13 || name.rfind("caseDicts/functions/", 0) == 0)) builtin = foundationEtcConfig(name);
+        if (builtin) {
             Lexer sub(builtin, "<builtin etc/" + name + ">");
             Parser p(opts_, depth_ + 1);
             p.mode_ = mode_;

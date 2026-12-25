@@ -27,6 +27,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <regex>
@@ -34,6 +35,7 @@
 #include <stdexcept>
 
 #include "field_files.hpp"
+#include "searchable_surface_line.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -1073,6 +1075,13 @@ void store(std::vector<io::Zone>& zones, io::Zone z) {
 }
 
 }  // namespace
+
+SurfaceLine searchableSurfaceLine(const io::Dictionary& d, const std::string& caseDir) {
+    Ctx c;
+    c.caseDir = caseDir;
+    auto s = std::make_shared<Surface>(readSurface(d, c));
+    return [s](const Vec3& a, const Vec3& b) { return findLine(*s, a, b); };
+}
 
 bool writeOptionalEntries(const std::string& caseDir) {
     const fs::path cd = fs::path(caseDir) / "system" / "controlDict";

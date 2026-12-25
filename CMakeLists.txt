@@ -73,6 +73,7 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/foundation_configs.cpp
   src/io/calc_expression.cpp
   src/io/expression.cpp
   src/io/writer.cpp

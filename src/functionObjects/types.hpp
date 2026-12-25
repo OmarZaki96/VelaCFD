@@ -430,6 +430,7 @@ public:
     // that face's boundary value).
     Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch = false);
     std::string type() const override { return patch_ ? "patchProbes" : "probes"; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
     // probes find their cells again on a new mesh (OpenFOAM v1912).
@@ -520,6 +521,7 @@ public:
     SurfaceFieldValue(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "surfaceFieldValue"; }
     void execute() override {}
+    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
     // Patches only; the header is written again after a mesh change, with
     // the new faces and area (OpenFOAM v1912).
@@ -843,6 +845,7 @@ public:
     VolFieldValue(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "volFieldValue"; }
     void execute() override {}
+    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
     // The header keeps the starting mesh's cells and volume (OpenFOAM
     // v1912); the values are of the current mesh.
@@ -1139,6 +1142,10 @@ private:
     long long builtAt_ = -1;
     bool disabled_ = false;
     bool noFormat_ = false;  // a surface with surfaceFormat none: sampled, never written
+    // OpenFOAM 13 writes no empty surface (any type) unless writeEmpty;
+    // v1912 skips only empty iso-surfaces.
+    bool foundation_ = false;
+    bool writeEmpty_ = false;
     std::string topFormat_;  // the function object's surfaceFormat
     Format readFormat(const io::Dictionary& surfDict, const std::string& key) const;
     std::vector<label> tetBasePtIs_;  // polyMesh::tetBasePtIs, found once (kept surfaces)
@@ -1647,6 +1654,21 @@ private:
     DatFile* file_ = nullptr;
 };
 
+// multiValveEngineState (OpenFOAM 13): a row per write of the piston's
+// position from TDC, speed, displacement and clearance, then each valve's
+// lift, speed and displacement (the multiValveEngine mover's state).
+class MultiValveEngineState13 : public FunctionObject {
+public:
+    MultiValveEngineState13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "multiValveEngineState"; }
+    void execute() override {}
+    bool foundationExecuteAtStart() const override { return true; }
+    void write() override;
+
+private:
+    bool headerWritten_ = false;
+};
+
 // mapFields: fields mapped onto the mesh of another region of the case
 // (constant/<mapRegion>/polyMesh) by cell overlap volumes (optionally with
 // each source value extrapolated by its gradient to the overlap centroid),
@@ -1907,6 +1929,30 @@ private:
     Vec3 angular_{};
     std::vector<Vec3> cellCentres_, faceCentres_;
     void report();  // log lines and the row of the momentum file
+};
+
+// checkMesh (OpenFOAM 13): the mesh checks of a changing mesh. Only
+// written to the log in OpenFOAM unless stopAt is set: VelaCFD does not
+// run the checks (a notice says so) and refuses a stopAt.
+class CheckMesh13 : public FunctionObject {
+public:
+    CheckMesh13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "checkMesh"; }
+    void execute() override {}
+};
+
+// stopAtTimeStep (OpenFOAM 13): ends the run (action, default writeNow)
+// once the time step falls below minDeltaT (in user time units).
+class StopAtTimeStep13 : public FunctionObject {
+public:
+    StopAtTimeStep13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "stopAtTimeStep"; }
+    void execute() override;
+
+private:
+    double minDeltaT_ = 0;  // seconds
+    Host::StopAt action_ = Host::StopAt::writeNow;
+    bool stopped_ = false;
 };
 
 // abort: ends the run when its file appears (nextWrite, writeNow or
@@ -2490,6 +2536,7 @@ public:
     BXiProgress13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "bXiProgress"; }
     void execute() override {}
+    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
 
 private:
@@ -2536,6 +2583,7 @@ class LayerAverage13 : public FunctionObject {
 public:
     LayerAverage13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "layerAverage"; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 

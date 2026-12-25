@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <limits>
 #include <ostream>
 #include <set>
 #include <stdexcept>
@@ -90,6 +91,7 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
         dt_ = dt0_ = control_.deltaT;
     }
     initDt_ = writtenDt0_ = dt_;
+    basePrecision_ = control_.timePrecision;
     name_ = io::timeName(t_ * userScale_, control_);
     fv::setRelaxationTime(t_ * userScale_);
     const std::string& sa = control_.stopAt;
@@ -185,13 +187,18 @@ void RunTime::increment() {
             control_.endTime = t_;
         }
     }
-    // OpenFOAM Time::operator++: at a write time, raise timePrecision until
-    // the name read back differs from the previous time by deltaT (within
-    // max(min(10^-precision, 0.1 deltaT), SMALL)); the raised precision stays.
-    if (writeTime_) {
-        const int maxPrecision = 3 + 15;  // 3 - log10(SMALL)
+    // OpenFOAM Time::operator++: at a write time (v1912; every step in
+    // OpenFOAM 13), raise timePrecision until the name read back differs
+    // from the previous time by deltaT (within max(min(10^-precision,
+    // 0.1 deltaT), small), OpenFOAM 13 with the controlDict precision and
+    // small = epsilon); the raised precision stays.
+    const bool foundation = io::foundationDialect();
+    if (writeTime_ || foundation) {
+        const int maxPrecision = 3 + 15;  // 3 - log10(small), both versions
+        const int tolPrecision = foundation ? basePrecision_ : control_.timePrecision;
+        const double small = foundation ? std::numeric_limits<double>::epsilon() : 1e-15;
         // In user time (crank-angle degrees on an engine), as the name is.
-        const double tol = std::max(std::min(std::pow(10.0, -control_.timePrecision), 0.1 * dt_ * userScale_), 1e-15);
+        const double tol = std::max(std::min(std::pow(10.0, -tolPrecision), 0.1 * dt_ * userScale_), small);
         auto off = [&] {
             char* end = nullptr;
             const double v = std::strtod(name_.c_str(), &end);
@@ -274,6 +281,7 @@ public:
     const io::Case& caseRef() const override { return s().case_; }
     bool runsCloudsModel() const override { return s().runsCloudsModel(); }
     const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
+    const LaplacianMotion* laplacianMotion() const override { return s().laplacianMotion_.get(); }
     bool interfaceTrackingMesh() const override { return s().interfaceTracking_ != nullptr; }
     std::vector<Vec3> freeSurfaceControlPoints() const override {
         return s().interfaceTracking_ ? s().interfaceTracking_->controlPointsFaOrder() : std::vector<Vec3>{};
@@ -478,10 +486,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             for (const io::Entry* e : fos->entries()) {
                 if (!e->isDict() || !e->dict().getOrDefault<bool>("enabled", true)) continue;
                 const std::string type = e->dict().getOrDefault<std::string>("type", "");
-                if (type != "coded" && type != "momentum" && type != "setTimeStep" && type != "fluidMaxDeltaT")
+                // Checked in user time: these and, in OpenFOAM 13 cases
+                // (tables write the time name), the ones below.
+                static const std::set<std::string> checked = {"coded", "momentum", "setTimeStep", "fluidMaxDeltaT"};
+                static const std::set<std::string> checked13 = {"multiValveEngineState", "bXiProgress",
+                                                                "volFieldValue",         "checkMesh",
+                                                                "stopAtTimeStep",        "writeObjects"};
+                if (!checked.count(type) && !(io::foundationDialect() && checked13.count(type)))
                     io::refuse("functions", "function object " + e->keyword() + " (" + type +
                                                 ") with a crank-angle engine time (engineType crankConRod): "
-                                                "only coded, momentum, setTimeStep and fluidMaxDeltaT are supported");
+                                                "only coded, momentum, setTimeStep, fluidMaxDeltaT and (OpenFOAM 13) "
+                                                "multiValveEngineState, bXiProgress, volFieldValue, checkMesh, "
+                                                "stopAtTimeStep and writeObjects are supported");
             }
         }
     }
@@ -1397,7 +1413,11 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
     if (U_ && phi_ && case_.hasField("ddtCorrDdt0(" + U_->name() + ")", t) && case_.hasField(fluxCorr, t)) {
         std::vector<Vec3> c, b;
         readCellFieldValues<Vec3>(*ctx_, case_.readField("ddtCorrDdt0(" + U_->name() + ")", t), c, b);
+        // The ghost slots (coupled and processor faces read them as the
+        // neighbour values) are filled from the owned values.
+        c.resize(static_cast<std::size_t>(ctx_->nCellsWithGhosts()), Vec3{});
         cnCorrU_.assign(c);
+        if (ctx_->nGhosts() > 0) ctx_->fillGhosts(cnCorrU_.data());
         cnCorrUB_.assign(b);
         if (meshDynamic()) {
             cnCorrUf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(fluxCorr, t)));
@@ -1497,7 +1517,11 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     // D(phi) stays zero until the third step; U's old-old level is the
     // initial field.
     const fv::volVectorField& U = *U_;
-    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
+    // ddtCorrDdt0(U) keeps its ghost values too: the flux correction
+    // interpolates it on coupled and processor faces, whose neighbours are
+    // ghosts. They follow from the ghosts of U's old levels, as OpenFOAM's
+    // patch neighbour values do.
+    const label nc = ctx_->nCellsWithGhosts(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
     if (cnCorrIndex_ != U.timeIndex()) {
         ++cnCorrSteps_;
         cnCorrIndex_ = U.timeIndex();

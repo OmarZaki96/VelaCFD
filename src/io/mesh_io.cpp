@@ -19,6 +19,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace fs = std::filesystem;
 
@@ -366,6 +367,13 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
         for (const auto& [n2, d2] : entries)
             if (n2 == nbr && d2.found("originalPatch")) nonConformal[orig] = {d2.get<std::string>("originalPatch"), &d};
     }
+    // Decomposed runs: every process must take the same path (the AMI
+    // fallback has collectives), so one processor holding a
+    // nonConformalProcessorCyclic patch decides for all of them.
+    if (tlNonConformalAsAMI && parallel::active() &&
+        fs::path(dir).lexically_normal().string().find("processor" + std::to_string(parallel::myRank())) !=
+            std::string::npos)
+        stitchable = !parallel::any(!stitchable);
     bool stitchMoving = false;
     // Couples between regions (nonConformalMappedWall) are stitched with
     // the neighbour region's mesh. When any region of the case moves (the

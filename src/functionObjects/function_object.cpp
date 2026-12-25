@@ -753,6 +753,7 @@ std::vector<std::string> availableTypes() {
                                   "Lambda2",
                                   "MachNo",
                                   "mapFields",
+                                  "multiValveEngineState (OpenFOAM 13)",
                                   "PecletNo",
                                   "Q",
                                   "Qdot (OpenFOAM 13)",
@@ -764,6 +765,7 @@ std::vector<std::string> availableTypes() {
                                   "bXiProgress (OpenFOAM 13)",
                                   "blendingFactor",
                                   "cloudInfo",
+                                  "checkMesh (OpenFOAM 13)",
                                   "coded",
                                   "columnAverage",
                                   "comfort (OpenFOAM 13)",
@@ -844,6 +846,7 @@ std::vector<std::string> availableTypes() {
                                   "setTimeStepFaRegion",
                                   "sets",
                                   "sixDoFRigidBodyState",
+                                  "stopAtTimeStep (OpenFOAM 13)",
                                   "solverInfo",
                                   "specieAdvectiveFlux (OpenFOAM 13)",
                                   "specieDiffusiveFlux (OpenFOAM 13)",
@@ -980,6 +983,11 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "propellerInfo") return newPropellerInfo(host, name, dict);
     if (type == "DMD") return newDmd(host, name, dict);
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
+    if (type == "checkMesh" && io::foundationDialect()) return std::make_unique<CheckMesh13>(host, name, dict);
+    if (type == "stopAtTimeStep" && io::foundationDialect())
+        return std::make_unique<StopAtTimeStep13>(host, name, dict);
+    if (type == "multiValveEngineState" && io::foundationDialect())
+        return std::make_unique<MultiValveEngineState13>(host, name, dict);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
     if (type == "electricPotential") return std::make_unique<ElectricPotential>(host, name, dict);

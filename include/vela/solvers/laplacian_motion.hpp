@@ -63,6 +63,19 @@ struct MotionSolveServices {
     double deltaT0 = 0;
 };
 
+// OpenFOAM 13 multiValveEngine state (multiValveEngineState function
+// object): the piston's position below top dead centre, speed,
+// displacement and clearance, and each valve's lift (0 when closed),
+// speed and displacement, at the current (user) time.
+struct EngineValveState {
+    std::string name;
+    double lift = 0, speed = 0, displacement = 0;
+};
+struct MultiValveEngineState {
+    double position = 0, speed = 0, displacement = 0, clearance = 0;
+    std::vector<EngineValveState> valves;
+};
+
 class LaplacianMotion {
 public:
     // The solver selected by `motion` (not a solid-body motion), on the
@@ -103,6 +116,10 @@ public:
                                      const std::vector<Vec3>& /*values*/) {
         return false;
     }
+
+    // The multiValveEngine mover's state at time t after a step deltaT
+    // (seconds); false for other motions.
+    virtual bool engineState(double /*t*/, double /*deltaT*/, MultiValveEngineState& /*state*/) const { return false; }
 
     // The cell and point fields for writing.
     virtual std::vector<io::FieldData> writeData() const = 0;

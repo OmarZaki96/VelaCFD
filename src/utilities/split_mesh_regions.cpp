@@ -96,7 +96,7 @@ void writeLabels(const fs::path& path, const std::string& location, const std::v
 
 int runSplitMeshRegions(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
-    bool cellZones = false, cellZonesOnly = false, overwrite = false;
+    bool cellZones = false, cellZonesOnly = false, overwrite = false, noOverwrite = false;
     std::string defaultRegionName;  // OpenFOAM Foundation's -defaultRegionName
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -109,6 +109,8 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 cellZonesOnly = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-defaultRegionName" && i + 1 < argv.size()) {
                 defaultRegionName = argv[++i];
             } else if (s == "-help" || s == "-h" || s == "--help") {
@@ -126,6 +128,10 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         }
         if (!cellZones && !cellZonesOnly)
             io::refuse("splitMeshRegions", "regions other than cell zones (-cellZones, -cellZonesOnly)");
+        // (OpenFOAM 13 overwrites unless -noOverwrite.)
+        if (io::isFoundationCase(caseDir)) overwrite = !noOverwrite;
+        if (noOverwrite && !io::isFoundationCase(caseDir))
+            io::refuse("splitMeshRegions", "-noOverwrite is not an option of this OpenFOAM version");
         if (!overwrite) io::refuse("splitMeshRegions", "writing to a new time (use -overwrite)");
 
         const fs::path root(caseDir);

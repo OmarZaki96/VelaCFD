@@ -180,6 +180,9 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
         fs::path dictFile = root / "system" / "mirrorMeshDict";
         if (!dictPath.empty()) {
             dictFile = fs::path(dictPath).is_absolute() ? fs::path(dictPath) : root / dictPath;
+            // OpenFOAM 13: a bare file name is a dictionary in system/.
+            if (of13 && fs::path(dictPath).filename() == fs::path(dictPath) && !fs::exists(dictFile))
+                dictFile = root / "system" / (region.empty() ? fs::path() : fs::path(region)) / dictPath;
             if (fs::is_directory(dictFile)) dictFile /= "mirrorMeshDict";
         }
         const io::ControlDict control = io::readControlDict(caseDir);

@@ -312,6 +312,12 @@ inline vector operator&(const vector& v, const tensor& t) {
     return {v.x() * t.xx() + v.y() * t.yx() + v.z() * t.zx(), v.x() * t.xy() + v.y() * t.yy() + v.z() * t.zy(),
             v.x() * t.xz() + v.y() * t.yz() + v.z() * t.zz()};
 }
+// transform.H: rotations by an angle (radians) about the x, y and z axes,
+// and transforming a vector by a tensor (T & v).
+inline tensor Rx(scalar a) { return {1, 0, 0, 0, std::cos(a), -std::sin(a), 0, std::sin(a), std::cos(a)}; }
+inline tensor Ry(scalar a) { return {std::cos(a), 0, std::sin(a), 0, 1, 0, -std::sin(a), 0, std::cos(a)}; }
+inline tensor Rz(scalar a) { return {std::cos(a), -std::sin(a), 0, std::sin(a), std::cos(a), 0, 0, 0, 1}; }
+inline vector transform(const tensor& t, const vector& v) { return t & v; }
 inline vector operator&(const sphericalTensor& s, const vector& v) {
     return {s.ii() * v.x(), s.ii() * v.y(), s.ii() * v.z()};
 }
@@ -646,6 +652,12 @@ public:
     auto end() const { return v_.end(); }
     T* data() { return v_.data(); }
     const T* data() const { return v_.data(); }
+    // List::append of a value or of a list (which may be this one).
+    void append(const T& x) { v_.push_back(x); }
+    void append(const Field& f) {
+        const std::vector<T> copy = f.v_;
+        v_.insert(v_.end(), copy.begin(), copy.end());
+    }
 
     Field& operator=(const T& v) {
         std::fill(v_.begin(), v_.end(), v);
@@ -721,6 +733,13 @@ Ostream& operator<<(Ostream& os, const Field<T>& f) {
         os << ')' << '\n';
     }
     return os;
+}
+
+// transformField.H: every vector of a field transformed by a tensor.
+inline Field<vector> transform(const tensor& t, const Field<vector>& f) {
+    Field<vector> r(f.size());
+    for (label i = 0; i < f.size(); ++i) r[i] = t & f[i];
+    return r;
 }
 
 // Field size check (OpenFOAM stops on mismatched sizes too).

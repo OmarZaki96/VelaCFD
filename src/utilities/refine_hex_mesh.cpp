@@ -51,7 +51,7 @@ void writeLabelListFile(const fs::path& path, const std::string& location, const
                         const std::vector<label>& values, const io::WriteOptions& opts) {
     io::WriteOptions o = opts;
     std::string s = io::fileHeader("labelList", location, object, o);
-    if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+    if (io::foundationDialect() || io::esiVersion() >= 2412) {
         io::appendLabelIOList(s, values.data(), values.size(), o);  // (a blank line before the size)
     } else {
         s += "\n";
@@ -63,6 +63,126 @@ void writeLabelListFile(const fs::path& path, const std::string& location, const
 }
 
 }  // namespace
+
+void writeHexRefinementData(const PolyMesh& mesh, const PolyMesh& refined, const HexRefinement& hex,
+                            const std::vector<label>& cellMids, const std::string& outDirName,
+                            const std::string& location, const io::WriteOptions& wo, int writePrecision,
+                            const char* kTool) {
+    const fs::path outDir(outDirName);
+    writeLabelListFile(outDir / "cellLevel", location, "cellLevel", hex.cellLevel(), wo);
+    writeLabelListFile(outDir / "pointLevel", location, "pointLevel", hex.pointLevel(), wo);
+    {
+        // OpenFOAM's compacted history: walking the cells, a child gets
+        // the next index, then its parent, then the parent's other
+        // children (ascending anchor label).
+        std::vector<std::pair<label, std::vector<label>>> splitCells;
+        std::vector<label> visible(static_cast<std::size_t>(refined.nCells), -1);
+        {
+            std::vector<std::vector<label>> cellPts(static_cast<std::size_t>(refined.nCells));
+            for (label f = 0; f < refined.nFaces(); ++f) {
+                const label* v = refined.face(f);
+                for (label i = 0; i < refined.faceSize(f); ++i) {
+                    cellPts[static_cast<std::size_t>(refined.owner[f])].push_back(v[i]);
+                    if (f < refined.nInternalFaces())
+                        cellPts[static_cast<std::size_t>(refined.neighbour[f])].push_back(v[i]);
+                }
+            }
+            const label nOldPoints = mesh.nPoints();
+            std::vector<std::vector<label>> pointCells(static_cast<std::size_t>(refined.nPoints()));
+            for (label c = 0; c < refined.nCells; ++c) {
+                auto& pts = cellPts[static_cast<std::size_t>(c)];
+                std::sort(pts.begin(), pts.end());
+                pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+                for (label p : pts) pointCells[static_cast<std::size_t>(p)].push_back(c);
+            }
+            // Per refined cell its 8 children (the cells around its mid
+            // point), by ascending anchor (their one old point).
+            std::vector<label> groupOf(static_cast<std::size_t>(refined.nCells), -1);
+            std::vector<std::vector<label>> kids(cellMids.size());
+            for (std::size_t r = 0; r < cellMids.size(); ++r) {
+                std::vector<std::pair<label, label>> ak;
+                for (label c : pointCells[static_cast<std::size_t>(cellMids[r])]) {
+                    label anchor = -1;
+                    for (label p : cellPts[static_cast<std::size_t>(c)])
+                        if (p < nOldPoints) anchor = p;
+                    ak.push_back({anchor, c});
+                    groupOf[static_cast<std::size_t>(c)] = static_cast<label>(r);
+                }
+                if (ak.size() != 8) throw std::runtime_error("refineHexMesh: a refined cell without 8 children");
+                std::sort(ak.begin(), ak.end());
+                for (const auto& x : ak) kids[r].push_back(x.second);
+            }
+            std::map<label, label> childIndex;  // cell -> history index
+            label next = 0;
+            for (label c = 0; c < refined.nCells; ++c) {
+                const label r = groupOf[static_cast<std::size_t>(c)];
+                if (r < 0 || childIndex.count(c)) continue;
+                childIndex[c] = next++;
+                splitCells.push_back({-1, {}});
+                const label par = next++;
+                splitCells.push_back({-1, {}});
+                std::vector<label> ch;
+                for (label k : kids[static_cast<std::size_t>(r)]) {
+                    if (!childIndex.count(k)) {
+                        childIndex[k] = next++;
+                        splitCells.push_back({-1, {}});
+                    }
+                    ch.push_back(childIndex[k]);
+                    splitCells[static_cast<std::size_t>(childIndex[k])].first = par;
+                }
+                splitCells[static_cast<std::size_t>(par)] = {-1, ch};
+            }
+            for (const auto& [c, idx] : childIndex) visible[static_cast<std::size_t>(c)] = idx;
+        }
+        io::WriteOptions ascii = wo;
+        ascii.binary = false;
+        // (v2412 writes the history and level0Edge in the binary
+        // format when asked: the split entries as text, their child
+        // lists and the visible cells as binary label lists.)
+        const bool bin = wo.binary && !io::foundationDialect() && io::esiVersion() >= 2412;
+        const io::WriteOptions& ho = bin ? wo : ascii;
+        const auto binaryList = [](std::ostringstream& o, const std::vector<label>& v) {
+            o << "\n" << v.size() << "\n";
+            if (v.empty()) return;
+            o << "(";
+            for (label x : v) {
+                const std::int32_t y = static_cast<std::int32_t>(x);
+                o.write(reinterpret_cast<const char*>(&y), sizeof y);
+            }
+            o << ")";
+        };
+        std::ostringstream os;
+        os << io::fileHeader("refinementHistory", location, "refinementHistory", ho);
+        if (bin && splitCells.size() > 1) {
+            os << "// splitCells\n\n" << splitCells.size() << "\n(";
+            for (const auto& [parent, children] : splitCells) {
+                os << "\n" << parent << " ";
+                binaryList(os, children);
+            }
+            os << "\n)\n\n// visibleCells\n";
+            binaryList(os, visible);
+            os << io::fileFooter();
+        } else {
+            if (bin) io::refuse(kTool, "a binary refinementHistory of fewer than two entries");
+            os << "// splitCells\n\n" << splitCells.size() << "\n(\n";
+            for (const auto& [parent, children] : splitCells) {
+                os << parent << " " << children.size() << "(";
+                for (std::size_t k = 0; k < children.size(); ++k) os << (k ? " " : "") << children[k];
+                os << ")\n";
+            }
+            os << ")\n\n// visibleCells\n\n" << visible.size() << "\n(\n";
+            for (label v : visible) os << v << "\n";
+            os << ")\n" << io::fileFooter();
+        }
+        std::ofstream((outDir / "refinementHistory").string()) << os.str();
+        std::ostringstream ls;
+        ls << io::fileHeader("uniformDimensionedScalarField", location, "level0Edge", ho);
+        ls.precision(writePrecision);
+        ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n"
+           << (io::foundationDialect() || io::esiVersion() >= 2412 ? "\n" : "") << io::fileFooter();
+        std::ofstream((outDir / "level0Edge").string()) << ls.str();
+    }
+}
 
 int runRefineHexMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, setName;
@@ -224,119 +344,8 @@ int runRefineHexMesh(const std::vector<std::string>& argv) {
         std::cout << "Writing mesh to " << tname << "\n";
         fs::create_directories(outDir);
         io::writePolyMesh(refined, outDir.string(), wo, &extras, location);
-        writeLabelListFile(outDir / "cellLevel", location, "cellLevel", hex.cellLevel(), wo);
-        writeLabelListFile(outDir / "pointLevel", location, "pointLevel", hex.pointLevel(), wo);
-        {
-            // OpenFOAM's compacted history: walking the cells, a child gets
-            // the next index, then its parent, then the parent's other
-            // children (ascending anchor label).
-            std::vector<std::pair<label, std::vector<label>>> splitCells;
-            std::vector<label> visible(static_cast<std::size_t>(refined.nCells), -1);
-            {
-                std::vector<std::vector<label>> cellPts(static_cast<std::size_t>(refined.nCells));
-                for (label f = 0; f < refined.nFaces(); ++f) {
-                    const label* v = refined.face(f);
-                    for (label i = 0; i < refined.faceSize(f); ++i) {
-                        cellPts[static_cast<std::size_t>(refined.owner[f])].push_back(v[i]);
-                        if (f < refined.nInternalFaces())
-                            cellPts[static_cast<std::size_t>(refined.neighbour[f])].push_back(v[i]);
-                    }
-                }
-                const label nOldPoints = mesh.nPoints();
-                std::vector<std::vector<label>> pointCells(static_cast<std::size_t>(refined.nPoints()));
-                for (label c = 0; c < refined.nCells; ++c) {
-                    auto& pts = cellPts[static_cast<std::size_t>(c)];
-                    std::sort(pts.begin(), pts.end());
-                    pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
-                    for (label p : pts) pointCells[static_cast<std::size_t>(p)].push_back(c);
-                }
-                // Per refined cell its 8 children (the cells around its mid
-                // point), by ascending anchor (their one old point).
-                std::vector<label> groupOf(static_cast<std::size_t>(refined.nCells), -1);
-                std::vector<std::vector<label>> kids(cellMids.size());
-                for (std::size_t r = 0; r < cellMids.size(); ++r) {
-                    std::vector<std::pair<label, label>> ak;
-                    for (label c : pointCells[static_cast<std::size_t>(cellMids[r])]) {
-                        label anchor = -1;
-                        for (label p : cellPts[static_cast<std::size_t>(c)])
-                            if (p < nOldPoints) anchor = p;
-                        ak.push_back({anchor, c});
-                        groupOf[static_cast<std::size_t>(c)] = static_cast<label>(r);
-                    }
-                    if (ak.size() != 8) throw std::runtime_error("refineHexMesh: a refined cell without 8 children");
-                    std::sort(ak.begin(), ak.end());
-                    for (const auto& x : ak) kids[r].push_back(x.second);
-                }
-                std::map<label, label> childIndex;  // cell -> history index
-                label next = 0;
-                for (label c = 0; c < refined.nCells; ++c) {
-                    const label r = groupOf[static_cast<std::size_t>(c)];
-                    if (r < 0 || childIndex.count(c)) continue;
-                    childIndex[c] = next++;
-                    splitCells.push_back({-1, {}});
-                    const label par = next++;
-                    splitCells.push_back({-1, {}});
-                    std::vector<label> ch;
-                    for (label k : kids[static_cast<std::size_t>(r)]) {
-                        if (!childIndex.count(k)) {
-                            childIndex[k] = next++;
-                            splitCells.push_back({-1, {}});
-                        }
-                        ch.push_back(childIndex[k]);
-                        splitCells[static_cast<std::size_t>(childIndex[k])].first = par;
-                    }
-                    splitCells[static_cast<std::size_t>(par)] = {-1, ch};
-                }
-                for (const auto& [c, idx] : childIndex) visible[static_cast<std::size_t>(c)] = idx;
-            }
-            io::WriteOptions ascii = wo;
-            ascii.binary = false;
-            // (v2412 writes the history and level0Edge in the binary
-            // format when asked: the split entries as text, their child
-            // lists and the visible cells as binary label lists.)
-            const bool bin = wo.binary && !io::foundationDialect() && io::esiVersion() >= 2412;
-            const io::WriteOptions& ho = bin ? wo : ascii;
-            const auto binaryList = [](std::ostringstream& o, const std::vector<label>& v) {
-                o << "\n" << v.size() << "\n";
-                if (v.empty()) return;
-                o << "(";
-                for (label x : v) {
-                    const std::int32_t y = static_cast<std::int32_t>(x);
-                    o.write(reinterpret_cast<const char*>(&y), sizeof y);
-                }
-                o << ")";
-            };
-            std::ostringstream os;
-            os << io::fileHeader("refinementHistory", location, "refinementHistory", ho);
-            if (bin && splitCells.size() > 1) {
-                os << "// splitCells\n\n" << splitCells.size() << "\n(";
-                for (const auto& [parent, children] : splitCells) {
-                    os << "\n" << parent << " ";
-                    binaryList(os, children);
-                }
-                os << "\n)\n\n// visibleCells\n";
-                binaryList(os, visible);
-                os << io::fileFooter();
-            } else {
-                if (bin) io::refuse(kTool, "a binary refinementHistory of fewer than two entries");
-                os << "// splitCells\n\n" << splitCells.size() << "\n(\n";
-                for (const auto& [parent, children] : splitCells) {
-                    os << parent << " " << children.size() << "(";
-                    for (std::size_t k = 0; k < children.size(); ++k) os << (k ? " " : "") << children[k];
-                    os << ")\n";
-                }
-                os << ")\n\n// visibleCells\n\n" << visible.size() << "\n(\n";
-                for (label v : visible) os << v << "\n";
-                os << ")\n" << io::fileFooter();
-            }
-            std::ofstream((outDir / "refinementHistory").string()) << os.str();
-            std::ostringstream ls;
-            ls << io::fileHeader("uniformDimensionedScalarField", location, "level0Edge", ho);
-            ls.precision(control.writePrecision);
-            ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n"
-               << (!io::foundationDialect() && io::esiVersion() >= 2412 ? "\n" : "") << io::fileFooter();
-            std::ofstream((outDir / "level0Edge").string()) << ls.str();
-        }
+        writeHexRefinementData(mesh, refined, hex, cellMids, outDir.string(), location, wo, control.writePrecision,
+                               kTool);
         for (const char* z : {"cellZones", "faceZones", "pointZones"})
             if (!fs::exists(outDir / z)) {
                 const std::string key = std::string(z) == "cellZones"   ? "cellLabels"

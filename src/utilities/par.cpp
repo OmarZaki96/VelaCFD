@@ -22,6 +22,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -530,6 +531,9 @@ struct Args {
     // OpenFOAM 13 regions: -region, -allRegions (a pass per region).
     std::string region;
     bool regionOption = false, allRegions = false, regionPass = false;
+    // -allRegions -newTimes (OpenFOAM 13): the times the case had before
+    // the first region pass, so that every region reconstructs the same.
+    std::optional<std::set<std::string>> existingTimes;
     // OpenFOAM v2412 -allRegions: also link <time>/uniform (first region).
     bool rootUniform = false;
     // OpenFOAM v2412 -no-finite-area.
@@ -622,6 +626,13 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             }
             // (An empty selection selects no cloud field.)
             if (gLagrangianFields.empty()) gLagrangianFields.push_back(std::string());
+        }
+        else if (s == "-vela-existing-times" && !decompose) {
+            std::set<std::string> set;
+            std::stringstream ss(value());
+            for (std::string t; std::getline(ss, t, ',');)
+                if (!t.empty()) set.insert(t);
+            a.existingTimes = set;
         } else if (s == "-fields" && !decompose) {
             std::string v = value();
             for (char& ch : v)
@@ -2517,10 +2528,39 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
     return true;
 }
 
+// OpenFOAM 13 -copyZero: the start time directory, every region's fields
+// in it too, copied undecomposed to each existing processor directory.
+void copyStartTimeToProcessors(const std::string& caseDir) {
+    const io::ControlDict control = io::readControlDict(caseDir);
+    const std::string t = io::startTimeDir(caseDir, control).name;
+    const fs::path root(caseDir), tdir = root / t;
+    std::error_code ec;
+    if (!fs::is_directory(tdir, ec)) return;
+    for (int p = 0;; ++p) {
+        const fs::path proc = root / ("processor" + std::to_string(p));
+        if (!fs::is_directory(proc, ec)) break;
+        std::cout << "Processor " << p << ": copying \"" << fs::absolute(tdir).lexically_normal().string()
+                  << "\"\n to \"" << fs::absolute(proc).lexically_normal().string() << "\"\n";
+        fs::remove_all(proc / t, ec);
+        copyDir(tdir, proc / t);
+    }
+}
+
 int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
-    if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
-    if (!io::foundationDialect()) return decomposeAllRegions2412(argv);
-    return runRegionPasses(argv, a, true);
+    if (!io::foundationDialect()) {
+        if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
+        return decomposeAllRegions2412(argv);
+    }
+    if (!a.copyZero) return runRegionPasses(argv, a, true);
+    // OpenFOAM 13 -allRegions -copyZero: every region's mesh (and with
+    // -cellProc its <start time>/<region>/cellProc), then the whole start
+    // time directory copied, undecomposed, to every processor.
+    std::vector<std::string> args;
+    for (const std::string& x : argv) args.push_back(x == "-copyZero" ? "-noFields" : x);
+    if (const int rc = runRegionPasses(args, a, true); rc != 0) return rc;
+    copyStartTimeToProcessors(a.caseDir);
+    std::cout << "\nEnd\n\n";
+    return 0;
 }
 
 // OpenFOAM v2412 reconstructPar -allRegions: one run over the regions of
@@ -2575,9 +2615,20 @@ int reconstructAllRegions2412(const std::vector<std::string>& argv) {
 }
 
 int reconstructAllRegions(const std::vector<std::string>& argv, const Args& a) {
-    if (a.newTimes || a.rm || a.noFields) io::refuse("reconstructPar", "-allRegions with -newTimes, -rm or -noFields");
+    if ((a.newTimes && !io::foundationDialect()) || a.rm || a.noFields)
+        io::refuse("reconstructPar", "-allRegions with -newTimes, -rm or -noFields");
     if (!io::foundationDialect()) return reconstructAllRegions2412(argv);
-    return runRegionPasses(argv, a, false);
+    if (!a.newTimes) return runRegionPasses(argv, a, false);
+    // (OpenFOAM 13 reconstructs time by time, all regions at once: a time
+    // is new when the case had none before the run.)
+    std::string list;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(fs::path(a.caseDir), ec))
+        if (e.is_directory(ec)) list += (list.empty() ? "" : ",") + e.path().filename().string();
+    std::vector<std::string> args = argv;
+    args.push_back("-vela-existing-times");
+    args.push_back(list.empty() ? "," : list);
+    return runRegionPasses(args, a, false);
 }
 
 }  // namespace
@@ -2883,6 +2934,17 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
     try {
         if (!parseArgs(argv, a, "decomposePar", true)) return 0;
         if (a.allRegions && !hooks) return decomposeAllRegions(argv, a);
+        if (a.fieldsOnly && a.copyZero && !hooks && a.region.empty() && io::foundationDialect()) {
+            // OpenFOAM 13 -fields -copyZero: no field is decomposed; the
+            // start time is copied to the processors' existing meshes.
+            std::error_code ec;
+            if (!fs::is_directory(fs::path(a.caseDir) / "processor0", ec))
+                throw std::runtime_error("Specified -fields, but the case is not decomposed");
+            std::cout << "Create time\n\n";
+            copyStartTimeToProcessors(a.caseDir);
+            std::cout << "\nEnd\n\n";
+            return 0;
+        }
         const fs::path root(a.caseDir);
         // A region's files: constant/<region>/polyMesh, <time>/<region>.
         const fs::path rdir = a.region.empty() ? fs::path() : fs::path(a.region);
@@ -2991,8 +3053,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                              std::to_string(n) + " domains\ninstead of " + std::to_string(nProcs) +
                                              " domains as specified in decomposeParDict");
             }
-            if (!a.region.empty() && (a.copyZero || a.cellProc))
-                io::refuse(tool, "-copyZero and -cellProc with regions");
+            if (!a.region.empty() && a.copyZero) io::refuse(tool, "-copyZero with -region");
             if (fs::is_directory(fs::path(io::polyMeshDir(a.caseDir, a.region)).parent_path() / "lagrangian", ec))
                 io::refuse(tool, "lagrangian clouds in an OpenFOAM 13 case are not supported yet");
         } else if (esi24) {
@@ -3246,7 +3307,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::cout << "Decomposition method " << dict.get<std::string>("method") << " [" << methodDomains
                           << "] (region " << (a.region.empty() ? "region0" : a.region) << ")\n";
             const std::vector<label> cellProc =
-                decomposeCells(dict, a.caseDir, mesh, geo, methodDomains, method, hooks != nullptr, &extras);
+                decomposeCells(dict, a.caseDir, mesh, geo, methodDomains, method, hooks != nullptr, &extras, a.region);
             if (of13) {
                 std::cout << "Selecting decomposer " << method << "\n";
                 if (const io::Dictionary* cd = dict.findDict("constraints")) {
@@ -3659,12 +3720,12 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::map<std::string, std::string> plain;
                 for (const auto& [name, cls] : fields)
                     if (!(name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0)) plain[name] = cls;
+                // (OpenFOAM 13 lists a lone <name>.orig as <name>, reads
+                // the .orig file and writes the processors' <name>.)
                 for (const auto& [name, cls] : fields)
                     if (name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0 &&
                         !plain.count(name.substr(0, name.size() - 5)))
-                        io::refuse(tool, (tdir / name).string() +
-                                             ": a .orig field without its field (OpenFOAM 13 "
-                                             "decomposes it under the plain name)");
+                        plain[name.substr(0, name.size() - 5)] = cls;
                 const std::vector<std::string> objects = foamHeadedFiles(tdir);
                 // (DimensionedFields too: fieldsIn lists geometric fields only.)
                 for (const std::string& o : objects)
@@ -3731,15 +3792,14 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (io::foundationDialect() && name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0) {
                     // OpenFOAM 13 lists <name>.orig as <name> and reads the
                     // .orig file only when <name> is missing.
-                    if (fields.count(name.substr(0, name.size() - 5))) continue;
-                    io::refuse(tool, (tdir / name).string() +
-                                         ": a .orig field without its field (OpenFOAM 13 "
-                                         "decomposes it under the plain name)");
+                    // (A lone .orig was listed under its plain name above.)
+                    continue;
                 }
                 const bool internalCls = cls.size() > 10 && cls.compare(cls.size() - 10, 10, "::Internal") == 0;
                 const FieldKind kind = internalCls ? FieldKind::vol : kindOf(cls);
                 if (hooks && hooks->skipPointFields && kind == FieldKind::point) continue;
-                const std::string path = (tdir / name).string();
+                std::string path = (tdir / name).string();
+                if (of13 && !fs::exists(path, ec) && fs::exists(path + ".orig", ec)) path += ".orig";
                 std::vector<label> sizes;
                 for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
                 const long long nValues = kind == FieldKind::vol       ? mesh.nCells
@@ -3749,6 +3809,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 po.caseDir = a.caseDir;
                 io::FieldData f =
                     io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues, po);
+                if (path.size() > 5 && path.compare(path.size() - 5, 5, ".orig") == 0)
+                    f.name = name;  // (the object read)
                 if (esi24 && !hooks) codedPatchLog2412(f, path, -1, codedSeen, root, tool);
                 if (internalCls) {
                     // A DimensionedField: its cells' values per processor.
@@ -4176,10 +4238,12 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                     const ProcFace& pf = pm.faces[pp.start + i];
                                     if (kind == FieldKind::vol) {
                                         // processor: the cell across; processorCyclic: this side's
-                                        // own cell, as v1912 decomposePar writes.
-                                        const label c = pp.type == "processor" || (hooks && hooks->procCyclicNeighbour)
-                                                            ? pf.otherCell
-                                                            : mesh.owner[pf.orig];
+                                        // own cell, as v1912 decomposePar writes (OpenFOAM 13: the
+                                        // cell across the cyclic).
+                                        const label c =
+                                            pp.type == "processor" || of13 || (hooks && hooks->procCyclicNeighbour)
+                                                ? pf.otherCell
+                                                : mesh.owner[pf.orig];
                                         for (int k = 0; k < nc; ++k) pd.value.push_back(internal[c * nc + k]);
                                     } else if (pp.type == "processor") {
                                         const double s = pf.flip && flipFlux ? -1.0 : 1.0;
@@ -4747,7 +4811,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             if (a.newTimes) {
                 std::vector<std::string> keep;
                 for (const std::string& t : times)
-                    if (!fs::is_directory(root / t, ec)) keep.push_back(t);
+                    if (a.existingTimes ? !a.existingTimes->count(t) : !fs::is_directory(root / t, ec))
+                        keep.push_back(t);
                 times = keep;
                 if (times.empty()) {
                     std::cout << "All times already reconstructed\n\nEnd\n\n";
@@ -4945,7 +5010,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             return *it->second;
         };
         for (const std::string& t : times) {
-            if (a.newTimes && fs::is_directory(root / t, ec)) {
+            if (a.newTimes && (a.existingTimes ? a.existingTimes->count(t) > 0 : fs::is_directory(root / t, ec))) {
                 if (esi24r) std::cout << "Skipping time " << t << "\n\n";
                 continue;
             }
