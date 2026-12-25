@@ -139,9 +139,13 @@ namespace {
 void carryUsed(const Dictionary& from, const Dictionary& to) {
     for (const Entry* e : from.entries()) {
         if (!e->used()) continue;
-        const Entry* t = to.findEntry(e->keyword(), false, false);
+        const Entry* t = to.findEntry(e->keyword(), false, false, false);
         if (!t) continue;
-        t->markUsed();
+        // A "$name;"-only entry stays so in the re-read copy.
+        if (e->referencedOnly())
+            t->markReferenced();
+        else
+            t->markUsed();
         if (e->isDict() && t->isDict()) carryUsed(e->dict(), t->dict());
     }
 }

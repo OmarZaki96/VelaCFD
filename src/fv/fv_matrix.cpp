@@ -828,6 +828,12 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
     const FvView v = ctx.view();
     const label n = ctx.nCells();
     std::vector<linalg::SolverPerformance> perfs;
+    // v2412 `norm none` for every solve below (reset on any return).
+    struct NoNormScope {
+        linalg::LduMatrix& a;
+        ~NoNormScope() { a.setNoNorm(false); }
+    } noNormScope{A_};
+    A_.setNoNorm(solver.controls().noNorm);
 
     Array<scalar> diag0(n);
     linalg::copy(diag0.span(), A_.diag());

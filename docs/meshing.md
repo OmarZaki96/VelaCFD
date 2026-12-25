@@ -155,7 +155,15 @@ point where the edge crosses, on both cubes of the face; the wall in the
 cube is then split along the edge into one face on each side, where the
 cell stays convex across it (around a convex solid corner the fluid cell
 is reflex, and a split there inverts face pyramids, so the wall stays one
-face). Zone surfaces get the same treatment on both sides. With layers
+face). A lattice point snapped onto the surface beside a sharp corner,
+whose crossings lie on two faces of the corner (a box's roof and side),
+moves onto the corner itself rather than to the mean of the crossings,
+which lies on neither and tilted the walls next to it across the corner.
+On a 28 m box this took the slanted wall area next to the roof from
+about 100 m² to almost none where the roof lies on a cube plane, and
+narrowed the drag's dependence on where the box sits on the lattice
+(windAroundBuildings 852k to 856k N). Zone surfaces get the same
+treatment on both sides, but their points keep the mean. With layers
 grown from the surface (`layerMethod surface`) the option is off by
 default. Set explicitly, it keeps only the edges where the solid is
 concave, because where it is convex the bent wall keeps the layer columns

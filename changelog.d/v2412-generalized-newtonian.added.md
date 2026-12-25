@@ -1,0 +1,1 @@
+- The v2412 laminar model `generalizedNewtonian` with the `powerLaw` viscosity model runs in the incompressible and compressible solvers and writes `generalizedNewtonian:nu`, as v2412 does (squareBendLiqNoNewtonian, gate `v2412GeneralizedNewtonian`).

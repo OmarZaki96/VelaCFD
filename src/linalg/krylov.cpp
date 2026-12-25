@@ -293,7 +293,7 @@ void initComponents(const LduMatrix& A, const std::vector<Span<const scalar>>& d
         });
     nf.assign(nc, 0);
     for (int d = 0; d < nc; ++d) {
-        nf[d] = S.nf[d] + detail::normSmall;
+        nf[d] = A.noNorm() ? scalar(1) : S.nf[d] + detail::normSmall;
         perfs[d].initialResidual = S.res[d] / nf[d];
         perfs[d].finalResidual = perfs[d].initialResidual;
     }

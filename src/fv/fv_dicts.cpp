@@ -74,6 +74,13 @@ DdtScheme FvSchemes::ddt(const std::string& term) const {
 linalg::SolverControls solverControls(const io::Dictionary& d) {
     linalg::SolverControls c;
     c.solver = d.get<std::string>("solver");
+    if (c.solver == "parProfiling") {
+        // OpenFOAM v2412: times its baseSolver's parallel communication.
+        c.solver = d.get<std::string>("baseSolver");
+        io::notices().add({io::NoticeKind::approximated, d.sourceName(), d.path() + "/solver",
+                           "parProfiling (communication timing) is not reported; its baseSolver " + c.solver + " runs",
+                           false});
+    }
     c.dictSolver = c.solver;
     c.noticeFile = d.sourceName();
     c.noticeKey = d.path();
@@ -86,6 +93,15 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         } else {
             c.preconditioner = d.get<std::string>("preconditioner");
         }
+    }
+    if (c.preconditioner == "distributedDIC" || c.preconditioner == "distributedDILU") {
+        // OpenFOAM v2412: DIC/DILU that also couple across processor
+        // boundaries; Vela's multicolour DIC/DILU gives the same answer.
+        io::notices().add(
+            {io::NoticeKind::approximated, d.sourceName(), d.path() + "/preconditioner",
+             c.preconditioner + " runs as " + c.preconditioner.substr(11) + " (same answer, different iteration path)",
+             true});
+        c.preconditioner = c.preconditioner.substr(11);
     }
     std::string type = "segregated";
     d.readIfPresent("type", type);
@@ -116,11 +132,13 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     d.readIfPresent("maxIter", c.maxIter);
     d.readIfPresent("minIter", c.minIter);
     // v2412 residual normalisation: default and L1_scaled are OpenFOAM's
-    // usual normFactor (the only one v1912 has).
+    // usual normFactor (the only one v1912 has); none divides by 1.
     if (d.found("norm")) {
         const std::string norm = d.get<std::string>("norm");
-        if (norm != "default" && norm != "L1_scaled")
-            io::refuse("fvSolution", d.path() + ": norm " + norm + " is not supported (default, L1_scaled)");
+        if (norm == "none")
+            c.noNorm = true;
+        else if (norm != "default" && norm != "L1_scaled")
+            io::refuse("fvSolution", d.path() + ": norm " + norm + " is not supported (default, L1_scaled, none)");
     }
     d.readIfPresent("nSweeps", c.nSweeps);
     // GAMG settings sit at the top level for "solver GAMG", and inside the

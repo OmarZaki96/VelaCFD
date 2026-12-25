@@ -1,0 +1,1 @@
+- v2412 `norm none` in fvSolution solver entries: residuals are not normalised (factor 1), as v2412's lduMatrix NO_NORM. The pitzDaily-stepFunction scalarTransportFoam tutorial now matches v2412.
