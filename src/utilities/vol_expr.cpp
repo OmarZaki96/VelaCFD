@@ -355,6 +355,17 @@ std::vector<Token> scan(const std::string& s) {
             std::size_t j = p + 1;
             while (j < s.size() && (isAlnum(s[j]) || s[j] == '.' || s[j] == '_')) ++j;
             std::string w = s.substr(p, j - p);
+            if (w == "fn" && j < s.size() && s[j] == ':') {
+                // fn:<name> (v2412 Function1 calls)
+                std::size_t k = j + 1;
+                while (k < s.size() && (isAlnum(s[k]) || s[k] == '_')) ++k;
+                if (k == j + 1) fatal("Syntax error at " + s.substr(p));
+                t.type = Tok::ident;
+                t.text = s.substr(p, k - p);
+                p = k;
+                out.push_back(t);
+                continue;
+            }
             if (w == "tensor" && s.compare(j, 3, "::I") == 0) {
                 t.type = Tok::keyword;
                 t.text = "tensor::I";
@@ -860,6 +871,21 @@ private:
         return r;
     }
 
+    // fn:name(x): the expression's Function1 `name` applied to each value.
+    VolValue functionCall(const std::string& name) {
+        const auto it = d_.ctx_.functions.find(name);
+        if (it == d_.ctx_.functions.end()) fatal("No function " + name + " (functions<scalar>)");
+        expectOp("(");
+        VolValue a = ternary();
+        expectOp(")");
+        if (a.kind != Kind::scalar) io::refuse(tool(), "fn:" + name + " of a non-scalar argument");
+        for (double& x : a.cells) x = it->second(x);
+        for (auto& pv : a.patches)
+            for (double& x : pv) x = it->second(x);
+        a.sliced = false;
+        return a;
+    }
+
     VolValue call(const std::string& f) {
         const Kind S = Kind::scalar, V = Kind::vector, L = Kind::logical;
         auto noArgs = [&]() {
@@ -1055,6 +1081,7 @@ private:
         }
         if (t.type == Tok::ident) {
             ++p_;
+            if (!t.quoted && t.text.compare(0, 3, "fn:") == 0) return functionCall(t.text.substr(3));
             if (!t.quoted) {
                 if (patchMode() && (t.text == "internalField" || t.text == "snGrad" || t.text == "neighbourField") &&
                     isOp("(")) {
