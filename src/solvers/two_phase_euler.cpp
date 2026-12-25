@@ -593,8 +593,12 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         const bool mc =
             t == "multiComponentPhaseModel" || t == "reactingPhaseModel" || t == "multiComponentIsothermalPhaseModel" ||
             (io::foundationDialect() && (t == "multicomponentPhaseModel" || t == "multicomponentIsothermalPhaseModel"));
-        ph.stationary = t == "pureStationaryIsothermalPhaseModel";
-        if (t == "pureStationaryPhaseModel")
+        // (OpenFOAM 13's pureStationaryPhaseModel: a solid phase with an
+        // energy equation, SolidThermalPhaseModel.)
+        const bool of13Stationary = io::foundationDialect() && t == "pureStationaryPhaseModel";
+        ph.stationary = t == "pureStationaryIsothermalPhaseModel" || of13Stationary;
+        ph.solidThermal = of13Stationary;
+        if (t == "pureStationaryPhaseModel" && !of13Stationary)
             io::refuse("reactingPhaseModel",
                        d.sourceName() + ": " + ph.name +
                            ": phase model pureStationaryPhaseModel is not implemented (v1912's energy equation "
@@ -1247,7 +1251,7 @@ void TwoPhaseEulerSolver::initFields() {
         ctx_->registry().add(*ph.alphaRhoPhi);
 
         thermo::ThermoSettings s = thermo::readThermophysicalProperties(case_, ph.name);
-        if (s.type != "heRhoThermo")
+        if (s.type != "heRhoThermo" && !(ph.solidThermal && s.type == "heSolidThermo"))
             io::refuse("thermophysicalProperties", s.file + ": type " + s.type +
                                                        " is not implemented for twoPhaseEulerFoam phases "
                                                        "(heRhoThermo)");

@@ -252,6 +252,9 @@ public:
         // StationaryPhaseModel (reactingMultiphaseEulerFoam): no momentum,
         // its velocity and fluxes zero, its fraction fixed.
         bool stationary = false;
+        // OpenFOAM 13 pureStationaryPhaseModel: a solid (heSolidThermo) phase
+        // with an energy equation (SolidThermalPhaseModel).
+        bool solidThermal = false;
         scalar Sct = 1;
         label inert = -1;
         // reactingPhaseModel: the phase's combustion model (laminar or PaSR,
@@ -448,6 +451,9 @@ public:
         DragModel dragM[2];
         bool segregated = false;
         scalar segM = 0, segN = 0;
+        // OpenFOAM 13 general drag models of the interface displaced by a
+        // third phase (a_b_displacedBy_c): {c, model}.
+        std::vector<std::pair<int, DragModel>> dispDrag;
         bool vm[2] = {false, false};
         scalar Cvm[2] = {0, 0};
         bool vmLamb[2] = {false, false};
@@ -495,6 +501,10 @@ public:
         bool none = false;
         int continuous = -1;
         std::vector<scalar> full, part;
+        // linear: per phase, whether it can be continuous (OpenFOAM 13's
+        // "none" limits make it never continuous); empty: every phase.
+        std::vector<char> canCont;
+        bool canBeContinuous(int i) const { return canCont.empty() || canCont[static_cast<std::size_t>(i)] != 0; }
         // hyperbolic: f = (1 + tanh((4/transitionAlphaScale)(alpha -
         // minContinuousAlpha)))/2 (minContinuousAlpha kept in full).
         bool hyperbolic = false;
@@ -603,6 +613,8 @@ public:
     void of13Blending(int model, const MPair& pr, fv::volScalarField* f1D2, fv::volScalarField* f2D1) const;
     // The blended interface coefficients (cells and boundary faces).
     void of13Drag(const MPair& pr, fv::volScalarField& K) const;
+    // OpenFOAM 13 blendingMethod::fDisplaced of a pair: 1 - f({a, b}, {}).
+    void of13BlendingDisplaced(int model, const MPair& pr, fv::volScalarField& fD) const;
     // faceMomentum: Kf of the dispersed drag models (constant blending).
     void of13FaceDrag(const MPair& pr, fv::surfaceScalarField& Kf) const;
     void of13SegregatedDrag(const MPair& pr, fv::volScalarField& K) const;

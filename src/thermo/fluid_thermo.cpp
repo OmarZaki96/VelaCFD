@@ -211,7 +211,10 @@ namespace {
 //   sensibleInternalEnergy.
 // With a constant density e and h differ by the constant p/rho, so the
 // energy equation is the same with Cp = Cv. Nothing for other files.
-std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, const std::string& file) {
+// keepEnergy: a stationary phase of an OpenFOAM 13 multiphaseEuler case,
+// which solves for e (its ddt(alpha rho he) sees e, not e + p/rho), so the
+// eConst form and internal energy stay.
+std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, const std::string& file, bool keepEnergy) {
     const io::Entry* te = d.findEntry("thermoType");
     if (!te) return std::nullopt;
     std::string rho, cv, kappa, hf = "0";
@@ -251,6 +254,14 @@ std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, con
         if (const io::Dictionary* sp = m.findDict("specie"))
             for (const io::Entry* e : sp->entries()) e->markUsed();
     }
+    if (keepEnergy)
+        return io::parseDictionary(
+            "thermoType { type heSolidThermo; mixture pureMixture; transport constIso; "
+            "thermo eConst; equationOfState rhoConst; specie specie; "
+            "energy sensibleInternalEnergy; }\n"
+            "mixture { specie { molWeight 1; } equationOfState { rho " +
+                rho + "; } thermodynamics { Cv " + cv + "; Hf " + hf + "; } transport { kappa " + kappa + "; } }\n",
+            file);
     return io::parseDictionary(
         "thermoType { type heSolidThermo; mixture pureMixture; transport constIso; "
         "thermo hConst; equationOfState rhoConst; specie specie; "
@@ -278,7 +289,7 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
     io::Dictionary d = io::readDictionary(s.file, c.parseOptions());
     io::notices().watch(d, s.file, thermoRules);
     if (of13Thermo()) {
-        if (std::optional<io::Dictionary> solid = foundationSolidThermo(d, s.file))
+        if (std::optional<io::Dictionary> solid = foundationSolidThermo(d, s.file, !phase.empty()))
             return parseThermoSettings(std::move(*solid), s.file, &c, constMultiComponent);
     }
     return parseThermoSettings(std::move(d), s.file, &c, constMultiComponent);
@@ -460,10 +471,12 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // tutorials' form).
         if (transport != "constIso" && transport != "constAnIso")
             refuseModel("transport", transport, "constIso, constAnIso for heSolidThermo");
-        if (word(tt, "thermo") != "hConst") refuseModel("thermo", word(tt, "thermo"), "hConst for heSolidThermo");
+        const bool eForm = word(tt, "thermo") == "eConst" && word(tt, "energy") == "sensibleInternalEnergy";
+        if (word(tt, "thermo") != "hConst" && !eForm)
+            refuseModel("thermo", word(tt, "thermo"), "hConst for heSolidThermo");
         if (word(tt, "equationOfState") != "rhoConst")
             refuseModel("equationOfState", word(tt, "equationOfState"), "rhoConst for heSolidThermo");
-        if (word(tt, "energy") != "sensibleEnthalpy")
+        if (word(tt, "energy") != "sensibleEnthalpy" && !eForm)
             refuseModel("energy", word(tt, "energy"), "sensibleEnthalpy for heSolidThermo");
     } else if (transport != "const" && transport != "sutherland" && transport != "polynomial" && transport != "WLF" &&
                !(transport == "tabulated" && io::foundationDialect())) {
