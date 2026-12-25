@@ -877,8 +877,23 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
     if (!perfs.empty()) {
         // Field name without component suffix.
         std::string n = perfs.front().fieldName;
-        if (perfs.size() > 1 || (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
-                                 n.substr(0, n.size() - 1) == U_->name())) {
+        if (perfs.size() > 1) {
+            // A vector or tensor solve (Ux Uy, sigmaxx sigmaxy ...): the
+            // name its components share.
+            for (const auto& p : perfs) {
+                std::size_t k = 0;
+                while (k < n.size() && k < p.fieldName.size() && n[k] == p.fieldName[k]) ++k;
+                n.resize(k);
+            }
+            // (Uxx Uxy: the components' common start may run into them.)
+            while (!n.empty() && n.size() < perfs.front().fieldName.size() &&
+                   (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
+                   !ctx_->registry().vectorField(n) && !ctx_->registry().symmTensorField(n) &&
+                   !ctx_->registry().tensorField(n))
+                n.pop_back();
+            if (n.empty()) n = U_->name();
+        } else if (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
+                   n.substr(0, n.size() - 1) == U_->name()) {
             n = U_->name();
         }
         if (record) residuals_.emplace(n, maxInit);

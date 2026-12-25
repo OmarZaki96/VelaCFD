@@ -85,6 +85,18 @@ void SolverInfo::write() {
                 } else if (vectorField(name)) {
                     for (int d = 0; d < 3; ++d)
                         if (host_.context().solveDirection(d)) c.push_back(name + "xyz"[d]);
+                } else if (const fv::FieldRegistry& reg = host_.context().registry();
+                           reg.symmTensorField(name) || reg.tensorField(name)) {
+                    // fvMesh::validComponents: the outer product of the
+                    // solution directions (+1 solved, -1 not): a tensor
+                    // component is valid where both or neither of its
+                    // directions are solved (2-D: zz stays, xz/yz go).
+                    static const char* xyz = "xyz";
+                    const bool symm = reg.symmTensorField(name) != nullptr;
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = symm ? i : 0; j < 3; ++j)
+                            if (host_.context().solveDirection(i) == host_.context().solveDirection(j))
+                                c.push_back(name + xyz[i] + xyz[j]);
                 } else if (auto it = perf.find(name); it != perf.end() && !it->second.empty()) {
                     for (const auto& r : it->second.front()) c.push_back(r.fieldName);
                 }
