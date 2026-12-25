@@ -340,7 +340,13 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
 }
 
 io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::DimensionSet& dims) {
-    return surfaceFieldData<scalar>(phi.context(), phi.name(), phi.toHost(), dims);
+    io::FieldData out = surfaceFieldData<scalar>(phi.context(), phi.name(), phi.toHost(), dims);
+    // OpenFOAM v1912/v2412 mark face fluxes (the fields made from the face
+    // area vectors: phi, meshPhi, alphaPhi, phiHbyA, ...) "oriented" and
+    // write the mark after the dimensions; OpenFOAM 13 has no such mark.
+    // (Interpolated, unoriented face fields take it off.)
+    if (!io::foundationDialect()) out.extra.setText("oriented", "oriented");
+    return out;
 }
 
 io::FieldData toFieldData(const fv::FvContext& ctx, const std::string& name, const Array<Vec3>& faceValues,

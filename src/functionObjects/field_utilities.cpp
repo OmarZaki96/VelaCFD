@@ -382,6 +382,7 @@ void SurfaceInterpolate::write() {
     for (Result& r : results_) {
         if (log_) host_.log() << "        " << r.result << "\n";
         io::FieldData d = r.s ? solvers::toFieldData(*r.s, r.dims) : surfaceVectorData(*r.v, r.dims);
+        d.extra.remove("oriented");  // an interpolated field is not a flux
         d.name = r.result;
         writeField(d);
     }

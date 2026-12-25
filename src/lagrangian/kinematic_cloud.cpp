@@ -9506,8 +9506,9 @@ void header(std::ostream& os, const std::string& cls, const std::string& loc, co
     os << "/*--------------------------------*- C++ -*----------------------------------*\\\n"
           "  VelaCFD                                                                    \n"
           "\\*---------------------------------------------------------------------------*/\n"
-          "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       "
-       << cls << ";\n    location    \"" << loc << "\";\n    object      " << obj
+          "FoamFile\n{\n    version     2.0;\n    format      ascii;\n"
+       << (io::v2412Dialect() ? "    arch        \"LSB;label=32;scalar=64\";\n" : "") << "    class       " << cls
+       << ";\n    location    \"" << loc << "\";\n    object      " << obj
        << ";\n}\n// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n";
 }
 
@@ -9526,9 +9527,12 @@ void writeList(const std::string& path, const std::string& cls, const std::strin
     // List::uniform(): exactly equal values (not equal text).
     for (std::size_t k = 1; uniform && k < v.size(); ++k) uniform = sameValue(v[k], v[0]);
     if (uniform) {
-        os << v.size() << "{" << toStr(v[0]) << "}\n";
+        // (v2412: one blank line before the end divider.)
+        os << v.size() << "{" << toStr(v[0]) << (io::v2412Dialect() ? "}" : "}\n");
     } else {
-        os << "\n" << v.size() << "\n(\n";
+        // (v2412 IOPosition: the count right after the header.)
+        const bool cloudFile = cls.rfind("Cloud<", 0) == 0;
+        os << (cloudFile && io::v2412Dialect() ? "" : "\n") << v.size() << "\n(\n";
         for (const T& x : v) os << toStr(x) << "\n";
         os << ")\n";
     }
@@ -11125,7 +11129,7 @@ KinematicCloud::Objects KinematicCloud::objects() const {
         o.vectors.push_back({"angularMomentum", h.angularMomentum});
         o.vectors.push_back({"torque", h.torque});
     }
-    if (mppic_ || writeUCorrect_) o.vectors.push_back({"UCorrect", h.UCorrect});
+    if (mppic_ || writeUCorrect_ || io::v2412Dialect()) o.vectors.push_back({"UCorrect", h.UCorrect});
     if (reacting_.kind != CloudKind::kinematic) {
         o.scalars.push_back({"T", dbl(h.T)});
         o.scalars.push_back({"Cp", dbl(h.Cp)});
@@ -11301,7 +11305,9 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     const auto opr = parcels_.origProc.toHost();
     const auto tid = parcels_.typeId.toHost();
     const auto act = parcels_.active.toHost();
-    const std::string cls = "Cloud<basicKinematicCollidingParcel>";
+    // (kinematicParcelFoam's basicKinematicCloud: basicKinematicParcel.)
+    const std::string cls =
+        writeUCorrect_ && !colliding_ ? "Cloud<basicKinematicParcel>" : "Cloud<basicKinematicCollidingParcel>";
     auto vec = [listPrec](const Vec3& v) {
         return "(" + fmt(v.x, listPrec) + " " + fmt(v.y, listPrec) + " " + fmt(v.z, listPrec) + ")";
     };
@@ -11420,7 +11426,8 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         writeList(out + "/position0", "vectorField", loc, "position0", p0, vec);
     }
     const HostParcels h = parcels_.download();
-    if (mppic_ || writeUCorrect_) writeList(out + "/UCorrect", "vectorField", loc, "UCorrect", h.UCorrect, vec);
+    if (mppic_ || writeUCorrect_ || io::v2412Dialect())
+        writeList(out + "/UCorrect", "vectorField", loc, "UCorrect", h.UCorrect, vec);
     if (colliding_) {
         // CollidingParcel fields and collision records.
         writeList(out + "/f", "vectorField", loc, "f", h.f, vec);
@@ -11832,13 +11839,18 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                               const std::string& val) {
             std::ofstream os(dir + "/" + name_ + ":" + n);
             header(os, cls, time, name_ + ":" + n);
-            os << "dimensions      " << dims << ";\n\n\nvalue           " << val
+            // (v2412 DimensionedField: one blank line after the dimensions.)
+            os << "dimensions      " << dims << (io::v2412Dialect() ? ";\n\n" : ";\n\n\n") << "value           " << val
                << ";\n\n\n// ************************************************************************* //\n";
         };
         for (int k = 0; k < 2; ++k) {
             const auto& [n, cls, dims] = fields[k];
             writeField(n, cls, dims, vals[k]);
         }
+        // v2412 KinematicCloud: the mass the parcels hand to the carrier
+        // (transferToCarrier; no Vela cloud does, so it stays zero).
+        if (io::v2412Dialect())
+            writeField("rhokTrans", "volScalarField::Internal", "[1 0 0 0 0 0 0]", value(nullptr, 0, 1));
         if (reacting_.kind != CloudKind::kinematic) {
             // ThermoCloud: hsCoeff, hsTrans; ReactingCloud: rhoTrans_<specie>.
             const std::vector<scalar> hs = hsTrans_.size() ? hsTrans_.toHost() : std::vector<scalar>{};
