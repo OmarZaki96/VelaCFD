@@ -1462,6 +1462,16 @@ private:
     std::string phase_;
 };
 
+// phaseMap (OpenFOAM 13/14 multiphaseEuler): alpha.map, the sum of each
+// phase's index times its fraction, written at write times.
+class PhaseMap : public FunctionObject {
+public:
+    PhaseMap(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "phaseMap"; }
+    void execute() override {}
+    void write() override;
+};
+
 // wallBoilingProperty (OpenFOAM 13 multiphaseEuler): one property of the
 // wallBoiling fvModel (wetFraction, dDeparture, ...) as a field that is
 // zero in the cells and on the other patches. removeObjects drops

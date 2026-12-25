@@ -362,6 +362,7 @@ public:
     bool phaseForces(const std::string& phase, std::vector<io::FieldData>& out) override {
         return s().phaseForceFields(phase, out);
     }
+    bool phaseMap(io::FieldData& out) const override { return s().phaseMapField(out); }
     bool wallBoilingProperty(const std::string& property, io::FieldData& out) const override {
         return s().wallBoilingPropertyField(property, out);
     }

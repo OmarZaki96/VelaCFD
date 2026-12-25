@@ -169,6 +169,19 @@ void PhaseForces::write() {
     for (const io::FieldData& f : fields) writeField(f);
 }
 
+// ================================================================= phaseMap
+
+PhaseMap::PhaseMap(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    io::FieldData f;
+    if (!host_.phaseMap(f)) throw std::runtime_error(dict.path() + ": phaseMap needs a multiphaseEuler case");
+}
+
+void PhaseMap::write() {
+    io::FieldData f;
+    if (host_.phaseMap(f)) writeField(f);
+}
+
 // ====================================================== wallBoilingProperty
 
 WallBoilingProperty13::WallBoilingProperty13(Host& host, std::string name, const io::Dictionary& dict)

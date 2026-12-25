@@ -1017,6 +1017,28 @@ bool TwoPhaseEulerSolver::phaseYPlusPatch(const std::string& phase, label patchi
     return false;
 }
 
+bool TwoPhaseEulerSolver::phaseMapField(io::FieldData& out) const {
+    // OpenFOAM 13/14 phaseMap: <member of the first phase's fraction>.map =
+    // sum of i alpha_i over the phases in their phaseProperties order,
+    // boundary values included.
+    if (phases_.empty()) return false;
+    const std::string first = phases_[0].alpha->name();
+    const std::string member = first.substr(0, first.rfind('.'));
+    fv::volScalarField m = calculated(*ctx_, member + ".map");
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    scalar* mi = m.internal().data();
+    scalar* mb = m.boundary().data();
+    for (std::size_t i = 0; i < phases_.size(); ++i) {
+        const scalar level = static_cast<scalar>(i);
+        const scalar* ai = phases_[i].alpha->internal().data();
+        const scalar* ab = phases_[i].alpha->boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { mi[c] += level * ai[c]; });
+        if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { mb[b] += level * ab[b]; });
+    }
+    out = toFieldData(m, io::DimensionSet{{0, 0, 0, 0, 0, 0, 0}}, "calculated");
+    return true;
+}
+
 bool TwoPhaseEulerSolver::wallBoilingPropertyField(const std::string& property, io::FieldData& out) const {
     // wallBoilingProperty: wallBoiling:<property>, zero in the cells and on
     // other patches, the property on the boiling patches.

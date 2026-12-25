@@ -810,6 +810,8 @@ protected:
     virtual bool wallBoilingPropertyField(const std::string& /*property*/, io::FieldData& /*out*/) const {
         return false;
     }
+    // The phaseMap function object's field (multiphaseEuler phases).
+    virtual bool phaseMapField(io::FieldData& /*out*/) const { return false; }
     // A population balance for the sizeDistribution function object.
     virtual bool populationBalanceView(const std::string& /*name*/,
                                        functionObjects::PopulationBalanceView& /*out*/) const {
