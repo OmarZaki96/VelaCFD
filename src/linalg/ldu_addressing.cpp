@@ -439,7 +439,7 @@ const std::vector<label>& LduAddressing::cuthillMcKeeOrder() const {
     for (label c = 0; c < n; ++c) starts[c] = c;
     std::sort(starts.begin(), starts.end(), before);
     std::vector<char> seen(n, 0);
-    std::vector<label> order;
+    std::vector<label> order, front(n, 0), width;
     order.reserve(n);
     for (label s : starts) {
         if (seen[s]) continue;
@@ -452,14 +452,27 @@ const std::vector<label>& LduAddressing::cuthillMcKeeOrder() const {
             for (label k = off[c]; k < off[c + 1]; ++k) {
                 if (!seen[nbr[k]]) {
                     seen[nbr[k]] = 1;
+                    front[nbr[k]] = front[c] + 1;
                     order.push_back(nbr[k]);
                 }
             }
             std::sort(order.begin() + static_cast<std::ptrdiff_t>(first), order.end(), before);
         }
     }
+    // Widest front (cells at the same distance from a start), over all
+    // components together.
+    for (label c = 0; c < n; ++c) {
+        if (front[c] >= static_cast<label>(width.size())) width.resize(front[c] + 1, 0);
+        ++width[front[c]];
+    }
+    cmMaxFront_ = width.empty() ? 0 : *std::max_element(width.begin(), width.end());
     cmOrder_ = std::move(order);
     return cmOrder_;
+}
+
+label LduAddressing::cuthillMcKeeMaxFront() const {
+    cuthillMcKeeOrder();
+    return cmMaxFront_;
 }
 
 bool LduAddressing::numberingScattered() const {

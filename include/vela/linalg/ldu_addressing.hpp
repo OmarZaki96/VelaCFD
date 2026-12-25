@@ -293,6 +293,9 @@ public:
     // connected part, neighbours taken by (degree, number). Consecutive
     // cells of it are near each other whatever the mesh numbering.
     const std::vector<label>& cuthillMcKeeOrder() const;
+    // Most cells at one distance from the start of cuthillMcKeeOrder()'s
+    // breadth-first search (its widest front; cached with the order).
+    label cuthillMcKeeMaxFront() const;
     // Whether the cell numbering scatters neighbours: over half the
     // two-sided faces join cells in different runs of 1024 cell numbers,
     // and over 1.4 times as many as along cuthillMcKeeOrder() (cached).
@@ -345,6 +348,7 @@ private:
     mutable std::shared_ptr<const Coloring> coloring_;
     mutable std::unique_ptr<BlockSchedule> blockSchedule_;
     mutable std::vector<label> cmOrder_;
+    mutable label cmMaxFront_ = 0;
     mutable signed char scattered_ = -1;
     mutable std::unique_ptr<BlockColoring> blockColoring_, blockRanges_;
     std::uint64_t id_ = nextId();

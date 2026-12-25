@@ -669,6 +669,18 @@ count, and differ from those without it within the solver tolerances.
 On a GPU build, or with any OpenFOAM solver, `renumberMesh` on such a
 mesh gives the same gain for every solver.
 
+On the finest level in this order the DIC blocks hold at least the widest
+Cuthill-McKee front (the most cells at one distance from where the order
+starts): they are doubled from 1024 cells until they do. On a large 3-D
+mesh a 1024-cell block is only part of one front, so the couplings from
+one front to the next, the strongest across flat cells, never fall inside
+a block. OpenFOAM 14's wave3D (3.2M cells, fronts of 6k cells typical and
+37k at most) gets 64k-cell blocks: its first step takes 30 pressure
+V-cycles instead of 155 (OpenFOAM 14: 87) and 49 s instead of 81 s on 4
+threads. The block size depends only on the mesh, so results still do
+not depend on the thread count. `VELA_GAMG_DIC_BLOCK`, when set, is used
+on every level as given.
+
 ## GPU-motivated differences from OpenFOAM
 
 These change iteration counts slightly but not the converged solution:
