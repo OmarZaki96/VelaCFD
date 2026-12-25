@@ -7329,6 +7329,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         hex.setStrictProtected(of13);
 
         // ------------------------------------------------------------ refinement
+        // OpenFOAM's stage timers: each "... in = " line of a stage is the
+        // whole stage (writing included); writeMesh has its own.
+        CpuTimer stageTimer;
         if (wantRefine) std::cout << "\nRefinement phase\n----------------\n\n";
         // OpenFOAM 13 meshSearch::findCell: indexedOctree::findInside on a
         // cell tree (treeDataCell, mesh bounds extended by 1e-4, levels 8,
@@ -13196,6 +13199,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             io::writeFileContents((root / tdir / name).string(), t, fo.compress);
         };
         auto writeMesh = [&](const std::string& msg) {
+            CpuTimer writeTimer;
             printMeshInfo(msg);
             const std::string tname = overwrite ? "constant" : io::timeName(timeValue, control);
             std::cout << "Writing mesh to time " << tname << "\n";
@@ -13260,11 +13264,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 }
                 writeLevelField("pointScalarField", "pointLevel", curPointLevel(), "calculated");
             }
-            std::cout << "Wrote mesh in = " << timer.increment() << " s.\n";
+            std::cout << "Wrote mesh in = " << writeTimer.increment() << " s.\n";
+            timer.increment();
         };
         if (wantRefine) {
             writeMesh("Refined mesh");
-            std::cout << "Mesh refined in = " << timer.increment() << " s.\n";
+            std::cout << "Mesh refined in = " << stageTimer.increment() << " s.\n";
         }  // wantRefine
         // ------------------------------------------------------------ snap
         // snappySnapDriver::doSnap without feature snapping (motionSmoother
@@ -18456,17 +18461,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
         };
         if (wantSnap) {
+            stageTimer = CpuTimer{};
             if (!overwrite) timeValue += control.deltaT;
             for (bool more = doSnap(false); more;) more = doSnap(true);
             if (!keepPatches && !wantLayers) removeEmptyPatches();
             writeMesh("Snapped mesh");
-            std::cout << "Mesh snapped in = " << timer.increment() << " s.\n";
+            std::cout << "Mesh snapped in = " << stageTimer.increment() << " s.\n";
         }
         if (wantLayers) {
+            stageTimer = CpuTimer{};
             doLayers();
             if (!keepPatches) removeEmptyPatches();
             writeMesh("Layer mesh");
-            std::cout << "Layers added in = " << timer.increment() << " s.\n";
+            std::cout << "Layers added in = " << stageTimer.increment() << " s.\n";
         }
         const io::WriteOptions wo = control.writeOptions();
 

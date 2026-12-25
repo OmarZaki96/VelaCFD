@@ -120,16 +120,18 @@ E
 
 # The Allmesh steps; $2 = "-parallel" or empty. Serial snappyHexMesh steps
 # are followed by decomposePar -force, as the parallel route decomposes.
-steps() {  # case, mode, core max x, stop after (baffles|layers|regions)
+steps() {  # case, mode, core max x, stop after (baffles|layers|regions), [resume: start after the baffles]
     local d=$1 par=$2
-    (cd "$d" && "$VELA" snappyHexMesh $par > log.snappy1 2> log.snappy1.err)
-    [ -z "$par" ] && (cd "$d" && "$VELA" decomposePar -force > log.decompose1 2>&1)
-    local p
-    mkdir -p "$d/addr0"
-    for ((p = 0; p < NP; p++)); do cp "$d/processor$p/constant/polyMesh/cellProcAddressing" "$d/addr0/$p"; done
-    (cd "$d" && "$VELA" createBaffles $par > log.createBaffles 2> log.createBaffles.err)
-    (cd "$d" && "$VELA" splitBaffles $par > log.splitBaffles 2> log.splitBaffles.err)
-    [ "$4" = baffles ] && return 0
+    if [ "${5:-}" != resume ]; then
+        (cd "$d" && "$VELA" snappyHexMesh $par > log.snappy1 2> log.snappy1.err)
+        [ -z "$par" ] && (cd "$d" && "$VELA" decomposePar -force > log.decompose1 2>&1)
+        local p
+        mkdir -p "$d/addr0"
+        for ((p = 0; p < NP; p++)); do cp "$d/processor$p/constant/polyMesh/cellProcAddressing" "$d/addr0/$p"; done
+        (cd "$d" && "$VELA" createBaffles $par > log.createBaffles 2> log.createBaffles.err)
+        (cd "$d" && "$VELA" splitBaffles $par > log.splitBaffles 2> log.splitBaffles.err)
+        [ "$4" = baffles ] && return 0
+    fi
     rm -f "$d"/processor*/constant/polyMesh/pointLevel
     [ -z "$par" ] && rm -f "$d/constant/polyMesh/pointLevel"
     snappyDict "$d" "$3" false true
@@ -175,8 +177,10 @@ for ((p = 0; p < NP; p++)); do
 done
 if [ $kept -eq 0 ]; then echo "PASS baffles: every processor keeps its cells"; else echo "FAIL baffles: processor cells changed"; fail=1; fi
 
-# --- the layer step and the regions
-steps "$P" -parallel 0.4 regions 2> /dev/null || true
+# --- the layer step and the regions (the decomposed case goes on from its
+# baffles, the serial route runs again from the start)
+steps "$P" -parallel 0.4 layers resume ||
+    { echo "FAIL the layer step"; cat "$P/log.snappy2.err"; fail=1; }
 for ((p = 0; p < NP; p++)); do cp "$P/processor$p/constant/polyMesh/cellProcAddressing" "$WORK/addr/$p"; done
 # (the layer step decomposes again: the addressing before the split)
 (cd "$P" && "$VELA" splitMeshRegions -cellZones -defaultRegionName outer -parallel > log.split 2> log.split.err)
