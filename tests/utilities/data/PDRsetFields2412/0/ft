@@ -1,0 +1,55 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       volScalarField;
+    object      ft;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 0 0 0 0 0 0];
+
+internalField   uniform 0;
+
+boundaryField
+{
+    outer
+    {
+        type            inletOutlet;
+        inletValue      uniform 0;
+        value           uniform 0;
+    }
+    groundPlane
+    {
+        type            zeroGradient;
+        value           uniform 0;
+    }
+    blockedFaces
+    {
+        type            zeroGradient;
+    }
+    mergingFaces
+    {
+        type            zeroGradient;
+        value           uniform 0;
+    }
+    wallFaces
+    {
+        type            zeroGradient;
+        value           uniform 0;
+    }
+    ySymmetry
+    {
+        type            symmetryPlane;
+    }
+}
+
+
+// ************************************************************************* //

@@ -147,7 +147,7 @@ private:
     std::unique_ptr<parallel::SharedPoints> shared_;
 
     // Parcels by cell and by point (dual), in parcel order.
-    Array<label> tri_, cellOff_, cellList_, ptOff_, ptList_;
+    Array<label> tri_, cellOff_, cellList_, ptOff_, ptList_, bucketFill_, bucketTot_;
 
     AvgField<scalar> volume_, radius_, rhoAvg_, uSqr_, frequency_, mass_, weight_, work_, work2_;
     AvgField<Vec3> u_, uTilde_;

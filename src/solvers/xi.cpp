@@ -30,6 +30,20 @@ namespace vela::solvers {
 
 namespace {
 
+// The values of f at the given cells (in their order), copied to the host
+// without the rest of the field.
+std::vector<scalar> cellValues(const Array<scalar>& f, const std::vector<label>& cells) {
+    if (cells.empty()) return {};
+    Array<label> cl;
+    cl.assign(cells);
+    Array<scalar> out(static_cast<label>(cells.size()));
+    const label* pc = cl.data();
+    const scalar* pf = f.data();
+    scalar* po = out.data();
+    parallel_for(static_cast<label>(cells.size()), VELA_LAMBDA(label i) { po[i] = pf[pc[i]]; });
+    return out.toHost();
+}
+
 constexpr scalar kSmall = scalar(1e-15);  // OpenFOAM SMALL (double)
 // OpenFOAM Foundation's small: the double epsilon.
 constexpr scalar kSmall13 = scalar(2.220446049250313080847e-16);
@@ -621,13 +635,11 @@ void XiSolver::addIgnition(fv::fvScalarMatrix& eqn, const fv::volScalarField& b,
             // found again at their first use in each time step.
             if (meshMoving() && s.timeIndex != time_->timeIndex()) findIgnitionCells(s);
             s.timeIndex = time_->timeIndex();
-            const std::vector<scalar> bh = b.internal().toHost();
-            const std::vector<scalar> rh = rhou.internal().toHost();
+            const std::vector<scalar> bh = cellValues(b.internal(), s.cells);
+            const std::vector<scalar> rh = cellValues(rhou.internal(), s.cells);
             std::vector<scalar> inc(s.cells.size());
-            for (std::size_t i = 0; i < s.cells.size(); ++i) {
-                const label c = s.cells[i];
-                inc[i] = (s.strength * s.volumes[i] * rh[c] / s.duration) / (bh[c] + scalar(0.001));
-            }
+            for (std::size_t i = 0; i < s.cells.size(); ++i)
+                inc[i] = (s.strength * s.volumes[i] * rh[i] / s.duration) / (bh[i] + scalar(0.001));
             if (s.cells.empty()) continue;
             Array<label> cl;
             cl.assign(s.cells);
@@ -1797,6 +1809,8 @@ fv::volScalarField XiSolver::xiCorr13(const fv::volScalarField& b, const fv::sur
     // mgb = div(nf, b) - b div(nf) + dMgb
     const fv::volScalarField dnb = fv::fvc::div(nf, b, schemes_.div("div(phiSt,b)"), schemes_.grad("grad(b)"));
     const fv::volScalarField dn = fv::fvc::div(nf);
+    // The sums run in cell order on the host, as OpenFOAM's (the correction
+    // zone is usually most of the mesh, so the whole fields come over).
     const std::vector<scalar> p1 = dnb.internal().toHost();
     const std::vector<scalar> p2 = dn.internal().toHost();
     const std::vector<scalar> bh = b.internal().toHost();
@@ -2401,15 +2415,15 @@ void XiSolver::solveB13(bool finalIter, const fv::volScalarField& Db) {
         // constantbXiIgnition: the sink rhou strength/(duration (b + 0.001)) b
         // in the zone while igniting.
         if (igniting13()) {
-            const std::vector<scalar> bh = b.internal().toHost();
-            const std::vector<scalar> rh = rhou.internal().toHost();
             const MeshGeometry& g = ctx.mesh().hostGeometry();
             for (const Ignition13& s : ign13_) {
                 if (s.always || s.cells.empty() || !igniting13(s)) continue;
+                const std::vector<scalar> bh = cellValues(b.internal(), s.cells);
+                const std::vector<scalar> rh = cellValues(rhou.internal(), s.cells);
                 std::vector<scalar> inc(s.cells.size());
                 for (std::size_t i = 0; i < s.cells.size(); ++i) {
                     const label c = s.cells[i];
-                    inc[i] = g.cellVolumes[c] * rh[c] * s.strength / (s.duration * (bh[c] + scalar(0.001)));
+                    inc[i] = g.cellVolumes[c] * rh[i] * s.strength / (s.duration * (bh[i] + scalar(0.001)));
                 }
                 Array<label> cl;
                 cl.assign(s.cells);

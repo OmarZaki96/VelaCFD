@@ -34,6 +34,9 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#if __has_include(<unistd.h>)
+#include <unistd.h>  // sleep() in code written for OpenFOAM
+#endif
 
 #include "vela_coded_abi.h"
 
@@ -1229,7 +1232,7 @@ class IOobject {
 public:
     enum readOption { MUST_READ, MUST_READ_IF_MODIFIED, READ_IF_PRESENT, NO_READ };
     enum writeOption { AUTO_WRITE, NO_WRITE };
-    enum registerOption { NO_REGISTER, REGISTER, LEGACY_REGISTER };
+    enum registerOption { NO_REGISTER, REGISTER, LEGACY_REGISTER };  // v2412
     template <class... Rest>
     explicit IOobject(word name, const Rest&... rest) : name_(std::move(name)) {
         (take(rest), ...);
@@ -1588,6 +1591,17 @@ template <class T>
 struct zeroGradientFvPatchField {
     static inline const word typeName{"zeroGradient"};
 };
+// OpenFOAM v2412's names of the two patch types.
+struct fvPatchFieldBase {
+    static const word& calculatedType() {
+        static const word w{"calculated"};
+        return w;
+    }
+    static const word& zeroGradientType() {
+        static const word w{"zeroGradient"};
+        return w;
+    }
+};
 
 // The mesh: cell centres and volumes, and for function objects the
 // boundary and the fields of the run.
@@ -1715,6 +1729,8 @@ public:
     const polyBoundaryMesh& boundaryMesh() const { return boundaryMesh_; }
     const std::vector<fvPatch>& boundary() const { return boundary_; }
     const cellZoneMesh& cellZones() const { return cellZones_; }
+    // The registry (OpenFOAM v2412's thisDb()): the mesh itself here.
+    const fvMesh& thisDb() const { return *this; }
     const faceZoneMesh& faceZones() const { return faceZones_; }
     label nFaces() const { return static_cast<label>(c_->nAllFaces); }
     label nInternalFaces() const { return static_cast<label>(c_->nInternalFaces); }
