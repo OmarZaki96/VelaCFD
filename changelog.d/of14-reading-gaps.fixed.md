@@ -1,0 +1,4 @@
+- `timeVaryingMappedFixedValue` (and the other planar-interpolated inputs) on data that lie nearly on a line, such as the two rows of a 2-D inlet profile: the Delaunay triangulation now treats points within OpenFOAM's tolerances as on a line, so it keeps the same sliver triangles as OpenFOAM and interpolates the same face values (OpenFOAM 14's `pitzDailySteadyExperimentalInlet` was 10% off at the inlet).
+- `kOmegaSST` and the `nut` wall functions on meshes with non-conformal couples (OpenFOAM 13/14 `nonConformalMappedWall`) wrote past the end of per-face arrays sized by the poly mesh.
+- controlDict `startTime latestTime;` with no `startFrom` (OpenFOAM 14 `vacuumFurnace`) is read as OpenFOAM does: `startFrom` defaults to `latestTime`, and `startTime` is then not read.
+- `#calc` with `$<file>!<keyword>` inside an included file (OpenFOAM 14 `moodyChart`'s `#includeFunc Uprofile`) is read relative to the top-level file.

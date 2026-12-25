@@ -223,8 +223,18 @@ ControlDict readControlDict(const std::string& caseDir) {
     }
     const Dictionary& d = c.dict;
     d.readIfPresent("application", c.application);
-    d.readIfPresent("startFrom", c.startFrom);
-    d.readIfPresent("startTime", c.startTime);
+    const bool hasStartFrom = d.readIfPresent("startFrom", c.startFrom);
+    // OpenFOAM reads startTime only for "startFrom startTime" (and the
+    // default startFrom is latestTime there). Some OpenFOAM 14 tutorials
+    // (multiRegion/CHT/vacuumFurnace) write "startTime latestTime;" with no
+    // startFrom: run them from the latest time, as OpenFOAM does.
+    if (const Entry* st = d.findEntry("startTime");
+        st && !st->isDict() && st->stream().size() == 1 && st->stream()[0].isWord()) {
+        st->markUsed();
+        if (!hasStartFrom) c.startFrom = "latestTime";
+    } else {
+        d.readIfPresent("startTime", c.startTime);
+    }
     d.readIfPresent("stopAt", c.stopAt);
     d.readIfPresent("endTime", c.endTime);
     d.readIfPresent("deltaT", c.deltaT);

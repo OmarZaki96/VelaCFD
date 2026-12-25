@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <unordered_map>
@@ -247,13 +248,34 @@ std::vector<std::array<label, 3>> delaunay2D(const std::vector<std::array<double
         const V2 &A = pts[std::size_t(a)], &B = pts[std::size_t(b)], &C = pts[std::size_t(c)];
         return (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0]);
     };
-    // > 0: d inside the circumcircle of counter-clockwise a, b, c.
-    const auto inCircle = [&](label a, label b, label c, label d) {
-        const V2 &A = pts[std::size_t(a)], &B = pts[std::size_t(b)], &C = pts[std::size_t(c)], &D = pts[std::size_t(d)];
-        const double adx = A[0] - D[0], ady = A[1] - D[1], bdx = B[0] - D[0], bdy = B[1] - D[1], cdx = C[0] - D[0],
-                     cdy = C[1] - D[1];
-        return (adx * adx + ady * ady) * (bdx * cdy - cdx * bdy) + (bdx * bdx + bdy * bdy) * (cdx * ady - adx * cdy) +
-               (cdx * cdx + cdy * cdy) * (adx * bdy - bdx * ady);
+    // Side of point u from the directed line a->b, with OpenFOAM's
+    // relative tolerance 1e-7 (its triangulator treats points within it
+    // as on the line): +1 right, -1 left, 0 on the line.
+    const auto side = [&](label u, label a, label b) {
+        const V2 &U = pts[std::size_t(u)], &A = pts[std::size_t(a)], &B = pts[std::size_t(b)];
+        const double dx = B[0] - A[0], dy = B[1] - A[1], ux = U[0] - A[0], uy = U[1] - A[1];
+        const double t = dy * ux - dx * uy;
+        const double tol = 1e-7 * std::max({std::abs(dx), std::abs(dy), std::abs(ux), std::abs(uy)});
+        return t > tol ? 1 : (t < -tol ? -1 : 0);
+    };
+    // Lawson's swap test for the quadrilateral p, a, c, b (diagonal a-b
+    // now): 1 if the diagonal p-c is the Delaunay one, -1 if a-b is, 0 if
+    // neither is by more than OpenFOAM's tolerance (100 machine epsilon,
+    // relative): compares the angles at p and at c through their cosines
+    // and the sine of their sum.
+    const auto swapDiagonal = [&](label p, label a, label c, label b) {
+        const V2 &P = pts[std::size_t(p)], &A = pts[std::size_t(a)], &C = pts[std::size_t(c)], &B = pts[std::size_t(b)];
+        const double eps = 100.0 * std::numeric_limits<double>::epsilon();
+        const double pax = A[0] - P[0], pay = A[1] - P[1], pbx = B[0] - P[0], pby = B[1] - P[1];
+        const double cax = A[0] - C[0], cay = A[1] - C[1], cbx = B[0] - C[0], cby = B[1] - C[1];
+        double tp = eps * std::max({std::abs(pax), std::abs(pay), std::abs(pbx), std::abs(pby)});
+        const double tc = eps * std::max({std::abs(cax), std::abs(cay), std::abs(cbx), std::abs(cby)});
+        const double cosP = pax * pbx + pay * pby, cosC = cax * cbx + cay * cby;
+        if (cosP > tp && cosC > tc) return -1;   // both angles acute
+        if (cosP < -tp && cosC < -tc) return 1;  // both obtuse
+        tp = std::max(tp, tc);
+        const double sinSum = (pax * pby - pbx * pay) * cosC + (cbx * cay - cax * cby) * cosP;
+        return sinSum > tp ? -1 : (sinSum < -tp ? 1 : 0);
     };
 
     std::vector<label> order(n);
@@ -308,7 +330,8 @@ std::vector<std::array<label, 3>> delaunay2D(const std::vector<std::array<double
                 if (tv[std::size_t(k)] != a && tv[std::size_t(k)] != b) p = tv[std::size_t(k)];
                 if (uv[std::size_t(k)] != a && uv[std::size_t(k)] != b) q = uv[std::size_t(k)];
             }
-            if (inCircle(a, b, p, q) <= 0) continue;
+            // (t is a, b, p with p the inserted point; u is b, a, q.)
+            if (swapDiagonal(p, a, q, b) != 1) continue;
             killTri(t);
             killTri(u);
             const label t1 = addTri(a, q, p);
@@ -320,11 +343,11 @@ std::vector<std::array<label, 3>> delaunay2D(const std::vector<std::array<double
 
     // Seed: the leading collinear run and the first point off its line.
     std::size_t k = 2;
-    while (k < n && orient(order[0], order[1], order[k]) == 0) ++k;
+    while (k < n && side(order[k], order[0], order[1]) == 0) ++k;
     if (k == n) throw std::runtime_error("Delaunay triangulation: all points are on one line");
     const label apex = order[k];
     std::vector<label> hull;  // counter-clockwise
-    if (orient(order[0], order[1], apex) > 0) {
+    if (side(apex, order[0], order[1]) < 0) {
         for (std::size_t i = 0; i + 1 < k; ++i) addTri(order[i], order[i + 1], apex);
         for (std::size_t i = 0; i < k; ++i) hull.push_back(order[i]);
         hull.push_back(apex);
@@ -340,7 +363,7 @@ std::vector<std::array<label, 3>> delaunay2D(const std::vector<std::array<double
         std::vector<char> vis(h);
         bool any = false;
         for (std::size_t i = 0; i < h; ++i) {
-            vis[i] = orient(hull[i], hull[(i + 1) % h], p) < 0;
+            vis[i] = side(p, hull[i], hull[(i + 1) % h]) > 0;
             any = any || vis[i];
         }
         if (!any) throw std::runtime_error("Delaunay triangulation: point inside the hull (unsorted input)");

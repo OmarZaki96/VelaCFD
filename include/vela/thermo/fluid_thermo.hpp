@@ -87,7 +87,7 @@ struct ThermoProperties {
         icoTabulated = 10,
         rhoTabulated = 11
     };
-    static constexpr int kPoly = 8;  // coefficients of the <8> polynomials
+    static constexpr int kPoly = 8;               // coefficients of the <8> polynomials
     static constexpr scalar kPstd = scalar(1e5);  // standard pressure [Pa]
 
     int energy = sensibleEnthalpy;
@@ -123,7 +123,9 @@ struct ThermoProperties {
     // perfectFluid's to Cp, and incompressiblePerfectGas has Cp - Cv = R;
     // v1912's add none.
     bool foundationEosH = false;
-    scalar kappa0 = 0;  // constIso (solids): thermal conductivity [W/(m K)]
+    scalar kappa0 = 0;  // constIso (solids), constTransport with constKappa: thermal conductivity [W/(m K)]
+    // constTransport given a constant kappa instead of Pr (OpenFOAM 14).
+    bool constKappa = false;
 
     // rPolynomial coefficients C0..C4.
     scalar C[5] = {0, 0, 0, 0, 0};
@@ -501,13 +503,15 @@ struct ThermoProperties {
         if (transport == tabulatedTransport) return tabF(tabKappa, kappaC, T);
         if (transport == liquidTransport) return nsrds(kappaC, T);
         if (transport == tabulated13) return tKappa.value(p, T);
+        if (transport == constTransport && constKappa) return kappa0;
         if (transport == constTransport || transport == WLF) return Cp(p, T) * mu(p, T) * rPr;
         const scalar cv = Cv(p, T);
         return mu(p, T) * cv * (scalar(1.32) + scalar(1.77) * R / cv);
     }
     // Thermal diffusivity of enthalpy kappa/Cp [kg/(m s)].
     VELA_HD scalar alphah(scalar p, scalar T) const {
-        return transport == constTransport || transport == WLF ? mu(p, T) * rPr : kappa(p, T) / Cp(p, T);
+        return (transport == constTransport && !constKappa) || transport == WLF ? mu(p, T) * rPr
+                                                                                : kappa(p, T) / Cp(p, T);
     }
 
     // Temperature from the energy, Newton iteration from T0 (OpenFOAM
@@ -593,7 +597,10 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
         if (m.transport == ThermoProperties::constTransport) {
             // constTransport::operator+=
             m.mu0 = a * m.mu0 + b * s.mu0;
-            m.rPr = scalar(1) / (a / m.rPr + b / s.rPr);
+            if (m.constKappa)
+                m.kappa0 = a * m.kappa0 + b * s.kappa0;
+            else
+                m.rPr = scalar(1) / (a / m.rPr + b / s.rPr);
         } else if (m.transport == ThermoProperties::polynomial) {
             // polynomialTransport::operator+=
             for (int j = 0; j < ThermoProperties::kPoly; ++j) {
@@ -612,7 +619,7 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
 // mass fraction changes, but constTransport is rebuilt from Pr = 1/rPr.
 VELA_HD inline ThermoProperties scaledSpecie(const ThermoProperties& s) {
     ThermoProperties m = s;
-    if (m.transport == ThermoProperties::constTransport) m.rPr = scalar(1) / (scalar(1) / m.rPr);
+    if (m.transport == ThermoProperties::constTransport && !m.constKappa) m.rPr = scalar(1) / (scalar(1) / m.rPr);
     return m;
 }
 

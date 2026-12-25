@@ -372,6 +372,14 @@ PIMPLE
     CHECK(i14.subDict("PIMPLE").get<std::string>("b") == "yes");
     writeText(tmp / "case/system/ifeq14Open", "#ifeq (a b\nx 1;\n#endif\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/ifeq14Open", po); }, "')'"));
+    // #calc with $<file>!<keyword> inside an included file: relative to the
+    // top-level file's directory (OpenFOAM 14 moodyChart's includeFunc Uprofile).
+    std::filesystem::create_directories(tmp / "case/system/inc");
+    writeText(tmp / "case/system/geom", "diameter 0.1;\n");
+    writeText(tmp / "case/system/inc/part", "r #calc \"$geom!diameter / 2.0\";\n");
+    writeText(tmp / "case/system/top", "#include \"inc/part\"\n");
+    const Dictionary top = readDictionary(tmp / "case/system/top", po);
+    CHECK(std::abs(top.get<double>("r") - 0.05) < 1e-15);
     writeText(tmp / "case/system/ifeqOpen", "#ifeq a b\nx 1;\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/ifeqOpen", po); }, "#endif"));
 }

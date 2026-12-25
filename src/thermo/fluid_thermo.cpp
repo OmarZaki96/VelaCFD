@@ -800,7 +800,16 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         } else if (transport == "const") {
             p.transport = ThermoProperties::constTransport;
             p.mu0 = static_cast<scalar>(tr.get<double>("mu"));
-            p.rPr = static_cast<scalar>(1.0 / tr.get<double>("Pr"));
+            // OpenFOAM 14: either Pr or a constant kappa (not both).
+            if (io::foundationVersion() >= 14 && tr.findEntry("kappa")) {
+                if (tr.findEntry("Pr"))
+                    throw io::ParseError(s.file + ": " + tr.path() +
+                                         ": either Pr or kappa must be specified, but not both");
+                p.constKappa = true;
+                p.kappa0 = static_cast<scalar>(tr.get<double>("kappa"));
+            } else {
+                p.rPr = static_cast<scalar>(1.0 / tr.get<double>("Pr"));
+            }
         } else if (transport == "WLF") {
             p.transport = ThermoProperties::WLF;
             p.mu0 = static_cast<scalar>(tr.get<double>("mu0"));
@@ -1506,14 +1515,12 @@ struct UbSide {
 void FluidThermo::mixUb() {
     const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
     const auto side = [&](bool cells) {
-        const auto P = [&](const fv::volScalarField& f) {
-            return cells ? f.internal().data() : f.boundary().data();
-        };
+        const auto P = [&](const fv::volScalarField& f) { return cells ? f.internal().data() : f.boundary().data(); };
         const auto Q = [&](fv::volScalarField& f) { return cells ? f.internal().data() : f.boundary().data(); };
-        return UbSide{P(*ubb_),        P(*ubU_->rhoField()), P(*ubB_->rhoField()), P(ubU_->psi()),
-                    P(ubB_->psi()),  P(ubU_->mu()),        P(ubB_->mu()),        P(ubU_->alpha()),
-                    P(ubB_->alpha()), Q(*rho_),            Q(*psi_),             Q(*mu_),
-                    Q(*alpha_)};
+        return UbSide{
+            P(*ubb_),      P(*ubU_->rhoField()), P(*ubB_->rhoField()), P(ubU_->psi()), P(ubB_->psi()), P(ubU_->mu()),
+            P(ubB_->mu()), P(ubU_->alpha()),     P(ubB_->alpha()),     Q(*rho_),       Q(*psi_),       Q(*mu_),
+            Q(*alpha_)};
     };
     if (!ubU_->rhoField() || !ubB_->rhoField())
         throw std::runtime_error("ubRhoThermo: the unburnt and burnt thermos must store rho");
