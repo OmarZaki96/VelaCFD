@@ -1,1 +1,0 @@
-- OpenFOAM 13 cases write patchPostProcessing records in OpenFOAM 13's layout: the parcel type's fixed property list as the header, then the parcel's own output (barycentric coordinates, `behind nBehind`, `moving` as true/false, no `position` or `mass0` column for single-phase reacting parcels).

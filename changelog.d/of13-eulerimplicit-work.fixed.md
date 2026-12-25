@@ -1,1 +1,0 @@
-- OpenFOAM 13 EulerImplicit chemistry sized its per-cell work space one temperature-pressure vector short, writing past the end of the buffer in the last cells (heap corruption on small reacting cases).

@@ -1,1 +1,0 @@
-- OpenFOAM 13 steady multicomponentFluid with the clouds fvModel (`steadyState` time derivatives, e.g. `verticalChannelSteady`): OpenFOAM 13's steady iteration (no density equation, the pressure corrector from the relaxed thermodynamic density, gravity only through `buoyancyForce`). New case `steadyState` in the `foundationClouds` gate.

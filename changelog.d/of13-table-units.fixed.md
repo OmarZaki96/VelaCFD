@@ -1,1 +1,0 @@
-- OpenFOAM 13 table Function1s read `units ([x-unit] [value-unit])` (for example a rotation speed table in `[rpm]` over `[s]`), which VelaCFD ignored.

@@ -1,1 +1,0 @@
-- OpenFOAM 13 cases: `streamlines` and the field expressions (`reconstruct`, `uniform`, `tr`, `multiply`) are executed and written at the start time too, as OpenFOAM 13's functionObjectList::start does; `vela foamPostProcess` executes them at each time only, as OpenFOAM 13's foamPostProcess does.

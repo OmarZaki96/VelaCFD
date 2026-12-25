@@ -1,1 +1,0 @@
-- A v2412 cyclicACMI `scale` (the overlap scaled in time) was silently ignored. Solvers other than interFoam now refuse it by name.
