@@ -13,6 +13,7 @@
 // implicitly in the phase and explicitly out of the other phase; the
 // momentum, energy and pressure equations take iDmdt = sum (Su + Sp Y)
 // through the thermal phase change hooks (pcp().iDmdt, into pcp().a).
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -710,15 +711,13 @@ bool splitInThe(const std::string& key, std::string& rest, std::string& phase) {
 }
 }  // namespace
 
-label TwoPhaseEulerSolver::of13PhaseChangeSpecie(const Of13PhaseChange& pc, int side) const {
-    if (pc.specieName.empty()) return -1;
+label TwoPhaseEulerSolver::of13PhaseChangeSpecie(const Of13PhaseChange& pc, int side, const std::string& name) const {
     const Phase& ph = phases_[static_cast<std::size_t>(side == 0 ? pc.p1 : pc.p2)];
     if (!ph.multiComponent) return -1;
     const auto& sp = ph.thermo->settings().species;
     for (std::size_t k = 0; k < sp.size(); ++k)
-        if (sp[k] == pc.specieName) return static_cast<label>(k);
-    throw std::runtime_error("phase change " + pc.name + ": specie " + pc.specieName + " is not a specie of phase " +
-                             ph.name);
+        if (sp[k] == name) return static_cast<label>(k);
+    throw std::runtime_error("phase change " + pc.name + ": specie " + name + " is not a specie of phase " + ph.name);
 }
 
 void TwoPhaseEulerSolver::of13ReadMassDiffusion(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src) {
@@ -736,8 +735,8 @@ void TwoPhaseEulerSolver::of13ReadMassDiffusion(Of13PhaseChange& pc, const io::D
         throw std::runtime_error(src + ": phase " + phases_[static_cast<std::size_t>(phase)].name +
                                  " is not one of the model's phases");
     };
-    // interfaceComposition { <p1>_<p2>_inThe_<phase> { type saturated;
-    // species (X); Le; pSat; } }
+    // interfaceComposition { <p1>_<p2>_inThe_<phase> { type saturated
+    // (species (X); pSat) | Henry (species (...); k (...)); Le; } }
     const io::Dictionary& ic = d.subDict("interfaceComposition");
     for (const io::Entry* e : ic.entries()) {
         if (!e->isDict()) continue;
@@ -749,25 +748,49 @@ void TwoPhaseEulerSolver::of13ReadMassDiffusion(Of13PhaseChange& pc, const io::D
         e->markUsed();
         const io::Dictionary& m = e->dict();
         const std::string type = m.get<std::string>("type");
-        if (type != "saturated")
+        if (type != "saturated" && type != "Henry")
             io::refuse("interfaceCompositionModel", src + ": interfaceComposition: model " + type + " for " +
-                                                        e->keyword() + " is not implemented (saturated)");
+                                                        e->keyword() + " is not implemented (saturated, Henry)");
         const auto names = m.get<std::vector<std::string>>("species");
-        if (names.size() != 1) throw std::runtime_error(src + ": the saturated model is suitable for one species only");
-        if (!pc.specieName.empty() && pc.specieName != names[0])
-            io::refuse("fvModel", src + ": phase change of more than one specie is not implemented");
-        pc.specieName = names[0];
-        Of13PhaseChange::Side& sd = pc.side[si];
+        if (type == "saturated" && names.size() != 1)
+            throw std::runtime_error(src + ": the saturated model is suitable for one species only");
         const Phase& ph = phases_[static_cast<std::size_t>(si == 0 ? pc.p1 : pc.p2)];
         if (!ph.multiComponent)
             throw std::runtime_error(src + ": " + e->keyword() + ": phase " + ph.name + " is not multi-component");
-        sd.specie = of13PhaseChangeSpecie(pc, si);
-        sd.Le = static_cast<scalar>(m.get<double>("Le"));
-        sd.sat = readOf13Sat(m, src + ": " + e->keyword());
-        zeroedArrayS(sd.Su, nc);
-        zeroedArrayS(sd.Sp, nc);
+        std::vector<double> k;
+        if (type == "Henry") {
+            k = m.get<std::vector<double>>("k");
+            if (k.size() != names.size())
+                throw std::runtime_error(src + ": Differing number of species and solubilities");
+            if (!phases_[static_cast<std::size_t>(si == 0 ? pc.p2 : pc.p1)].multiComponent)
+                throw std::runtime_error(src + ": Henry needs a multi-component other phase");
+        }
+        const scalar Le = static_cast<scalar>(m.get<double>("Le"));
+        std::array<scalar, 8> sat{};
+        if (type == "saturated") sat = readOf13Sat(m, src + ": " + e->keyword());
+        if (!pc.side[si].entries.empty())
+            throw std::runtime_error(src + ": more than one interface composition model on the " + ph.name + " side");
+        for (std::size_t q = 0; q < names.size(); ++q) {
+            Of13PhaseChange::Entry en;
+            en.name = names[q];
+            en.specie = of13PhaseChangeSpecie(pc, si, names[q]);
+            en.kind = type == "Henry" ? 1 : 0;
+            en.Le = Le;
+            en.sat = sat;
+            if (en.kind == 1) {
+                en.kH = static_cast<scalar>(k[q]);
+                en.other = of13PhaseChangeSpecie(pc, 1 - si, names[q]);
+            }
+            zeroedArrayS(en.Su, nc);
+            zeroedArrayS(en.Sp, nc);
+            pc.side[si].entries.push_back(std::move(en));
+        }
     }
-    if (pc.specieName.empty()) throw std::runtime_error(src + ": no interface composition models");
+    for (int si = 0; si < 2; ++si)
+        for (const Of13PhaseChange::Entry& en : pc.side[si].entries)
+            if (std::find(pc.species.begin(), pc.species.end(), en.name) == pc.species.end())
+                pc.species.push_back(en.name);
+    if (pc.species.empty()) throw std::runtime_error(src + ": no interface composition models");
     // diffusiveMassTransfer { blending <name>; <a>_dispersedIn_<b>_inThe_<c>
     // { type spherical | Frossling (Le); } }
     const io::Dictionary& dm = d.subDict("diffusiveMassTransfer");
@@ -800,7 +823,7 @@ void TwoPhaseEulerSolver::of13ReadMassDiffusion(Of13PhaseChange& pc, const io::D
         }
     }
     for (int si = 0; si < 2; ++si)
-        if (pc.side[si].specie >= 0 && !pc.side[si].dmt[0] && !pc.side[si].dmt[1])
+        if (!pc.side[si].entries.empty() && !pc.side[si].dmt[0] && !pc.side[si].dmt[1])
             throw std::runtime_error(src + ": no diffusive mass transfer model for the " +
                                      phases_[static_cast<std::size_t>(si == 0 ? pc.p1 : pc.p2)].name + " side");
     // The blending: named (phaseProperties blending.<name>), else default.
@@ -932,26 +955,45 @@ void TwoPhaseEulerSolver::of13MassDiffusionK(const Of13PhaseChange& pc, int side
 }
 
 void TwoPhaseEulerSolver::of13MassDiffusionMDot(Of13PhaseChange& pc) const {
-    // correctMDot: mDot = sum over the sides s (Su + Sp Y).
+    // correctMDot: mDot = sum over the sides s and their species (Su + Sp Y).
     of13MassDiffusionRate(pc, pc.mDot);
 }
 
-void TwoPhaseEulerSolver::of13MassDiffusionRate(const Of13PhaseChange& pc, Array<scalar>& out) const {
-    // sum over the sides s (Su + Sp Y) with the current mass fractions.
+void TwoPhaseEulerSolver::of13MassDiffusionRate(const Of13PhaseChange& pc, Array<scalar>& out,
+                                                const std::string& name) const {
+    // sum over the sides s (Su + Sp Y) with the current mass fractions, of
+    // one specie (mDot(specie)) or of all of them.
     const label nc = ctx_->nCells();
     if (out.size() != nc) out = Array<scalar>(nc);
     scalar* m = out.data();
     parallel_for(nc, VELA_LAMBDA(label c) { m[c] = 0; });
     for (int i = 0; i < 2; ++i) {
-        const Of13PhaseChange::Side& sd = pc.side[i];
-        if (sd.specie < 0) continue;
         const scalar s = i ? scalar(1) : scalar(-1);
-        const scalar* su = sd.Su.data();
-        const scalar* sp = sd.Sp.data();
-        const scalar* Y = phases_[static_cast<std::size_t>(i ? pc.p2 : pc.p1)].thermo->Y(sd.specie).internal().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { m[c] += s * (su[c] + sp[c] * Y[c]); });
+        for (const Of13PhaseChange::Entry& en : pc.side[i].entries) {
+            if (!name.empty() && en.name != name) continue;
+            const scalar* su = en.Su.data();
+            const scalar* sp = en.Sp.data();
+            const scalar* Y =
+                phases_[static_cast<std::size_t>(i ? pc.p2 : pc.p1)].thermo->Y(en.specie).internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { m[c] += s * (su[c] + sp[c] * Y[c]); });
+        }
     }
 }
+
+namespace {
+// L(Ts) of one specie: ha2 - ha1 with each phase's own specie thermo (the
+// mixture's of a phase that is not multi-component).
+struct LatentKernel {
+    thermo::FluidThermo::MixtureView m1, m2;
+    thermo::ThermoProperties sp1, sp2;
+    bool s1 = false, s2 = false;
+    VELA_HD scalar L(label c, scalar p, scalar T) const {
+        const scalar ha2 = s2 ? sp2.Ha(p, T) : m2.cell(c).Ha(p, T);
+        const scalar ha1 = s1 ? sp1.Ha(p, T) : m1.cell(c).Ha(p, T);
+        return ha2 - ha1;
+    }
+};
+}  // namespace
 
 void TwoPhaseEulerSolver::of13CorrectMassDiffusion(Of13PhaseChange& pc) {
     const label nc = ctx_->nCells();
@@ -960,36 +1002,50 @@ void TwoPhaseEulerSolver::of13CorrectMassDiffusion(Of13PhaseChange& pc) {
     const Phase& p2 = phases_[static_cast<std::size_t>(pc.p2)];
     Array<scalar> H1, H2;
     of13PhaseChangeH(pc, scalar(0), H1, H2);
-    Array<scalar> K[2], Dk[2];
-    CompositionKernel ck[2];
+    Array<scalar> K[2];
+    std::vector<Array<scalar>> Dk[2];
+    std::vector<CompositionKernel> ck[2];
+    std::vector<LatentKernel> lk[2];
     for (int i = 0; i < 2; ++i) {
         const Of13PhaseChange::Side& sd = pc.side[i];
-        if (sd.specie < 0) continue;
+        if (sd.entries.empty()) continue;
         of13MassDiffusionK(pc, i, K[i]);
         const Phase& ph = i ? p2 : p1;
+        const Phase& po = i ? p1 : p2;
         const thermo::FluidThermo& th = *ph.thermo;
-        CompositionKernel& c = ck[i];
-        c.mv = th.mixtureView();
-        c.sp = th.settings().speciesProps[static_cast<std::size_t>(sd.specie)];
-        c.sat = satOf(sd.sat);
-        c.kind = 0;
-        c.Le = sd.Le;
-        c.W = c.sp.W;
-        c.p = pStatic_->internal().data();
-        c.T = th.T().internal().data();
-        c.rho = th.rhoField()->internal().data();
-        Dk[i] = Array<scalar>(nc);
-        scalar* o = Dk[i].data();
-        const CompositionKernel cc = c;
-        parallel_for(nc, VELA_LAMBDA(label q) { o[q] = cc.D(q); });
+        for (const Of13PhaseChange::Entry& en : sd.entries) {
+            CompositionKernel c;
+            c.mv = th.mixtureView();
+            c.sp = th.settings().speciesProps[static_cast<std::size_t>(en.specie)];
+            c.sat = satOf(en.sat);
+            c.kind = en.kind;
+            c.Le = en.Le;
+            c.kH = en.kH;
+            c.W = c.sp.W;
+            c.p = pStatic_->internal().data();
+            c.T = th.T().internal().data();
+            c.rho = th.rhoField()->internal().data();
+            if (en.kind == 1) {
+                c.Yo = po.thermo->Y(en.other).internal().data();
+                c.rhoo = po.thermo->rhoField()->internal().data();
+            }
+            Array<scalar> D(nc);
+            scalar* o = D.data();
+            const CompositionKernel cc = c;
+            parallel_for(nc, VELA_LAMBDA(label q) { o[q] = cc.D(q); });
+            Dk[i].push_back(std::move(D));
+            ck[i].push_back(c);
+            LatentKernel l;
+            const label k1 = of13PhaseChangeSpecie(pc, 0, en.name), k2 = of13PhaseChangeSpecie(pc, 1, en.name);
+            l.m1 = p1.thermo->mixtureView();
+            l.m2 = p2.thermo->mixtureView();
+            l.s1 = k1 >= 0;
+            l.s2 = k2 >= 0;
+            l.sp1 = l.s1 ? p1.thermo->settings().speciesProps[static_cast<std::size_t>(k1)] : l.m1.pure;
+            l.sp2 = l.s2 ? p2.thermo->settings().speciesProps[static_cast<std::size_t>(k2)] : l.m2.pure;
+            lk[i].push_back(l);
+        }
     }
-    // L(Ts) = ha2 - ha1 of the specie (the mixture's of a pure phase).
-    const label k1 = of13PhaseChangeSpecie(pc, 0), k2 = of13PhaseChangeSpecie(pc, 1);
-    const thermo::FluidThermo::MixtureView m1 = p1.thermo->mixtureView();
-    const thermo::FluidThermo::MixtureView m2 = p2.thermo->mixtureView();
-    const thermo::ThermoProperties sp1 = k1 >= 0 ? p1.thermo->settings().speciesProps[k1] : m1.pure;
-    const thermo::ThermoProperties sp2 = k2 >= 0 ? p2.thermo->settings().speciesProps[k2] : m2.pure;
-    const bool s1 = k1 >= 0, s2 = k2 >= 0;
     const scalar* p = pStatic_->internal().data();
     const scalar* T1 = p1.thermo->T().internal().data();
     const scalar* T2 = p2.thermo->T().internal().data();
@@ -1010,23 +1066,23 @@ void TwoPhaseEulerSolver::of13CorrectMassDiffusion(Of13PhaseChange& pc) {
         }
         for (int i = 0; i < 2; ++i) {
             const Of13PhaseChange::Side& sd = pc.side[i];
-            if (sd.specie < 0) continue;
             const scalar s = i ? scalar(1) : scalar(-1);
-            const CompositionKernel c = ck[i];
-            const scalar* Kc = K[i].data();
-            const scalar* D = Dk[i].data();
-            const scalar* Y = (i ? p2 : p1).thermo->Y(sd.specie).internal().data();
-            scalar* a = mL.data();
-            scalar* b = mLP.data();
-            parallel_for(
-                nc, VELA_LAMBDA(label q) {
-                    const scalar T = ts[q];
-                    const scalar ha2 = s2 ? sp2.Ha(p[q], T) : m2.cell(q).Ha(p[q], T);
-                    const scalar ha1 = s1 ? sp1.Ha(p[q], T) : m1.cell(q).Ha(p[q], T);
-                    const scalar rhoKDL = c.rho[q] * Kc[q] * D[q] * s * (ha2 - ha1);
-                    a[q] += rhoKDL * (c.Yf(q, T) - Y[q]);
-                    b[q] += rhoKDL * c.YfPrime(q, T);
-                });
+            for (std::size_t e = 0; e < sd.entries.size(); ++e) {
+                const CompositionKernel c = ck[i][e];
+                const LatentKernel l = lk[i][e];
+                const scalar* Kc = K[i].data();
+                const scalar* D = Dk[i][e].data();
+                const scalar* Y = (i ? p2 : p1).thermo->Y(sd.entries[e].specie).internal().data();
+                scalar* a = mL.data();
+                scalar* b = mLP.data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label q) {
+                        const scalar T = ts[q];
+                        const scalar rhoKDL = c.rho[q] * Kc[q] * D[q] * s * l.L(q, p[q], T);
+                        a[q] += rhoKDL * (c.Yf(q, T) - Y[q]);
+                        b[q] += rhoKDL * c.YfPrime(q, T);
+                    });
+            }
         }
         {
             const scalar* a = mL.data();
@@ -1043,22 +1099,24 @@ void TwoPhaseEulerSolver::of13CorrectMassDiffusion(Of13PhaseChange& pc) {
             parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return ts[c]; }, std::numeric_limits<scalar>::lowest()));
         const scalar sm = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return ts[c]; }));
         log_ << "    min/mean/max Ts = " << num(mn) << '/' << num(sm / n) << '/' << num(mx) << "\n";
-        // (saturated: update(Ts) does nothing)
+        // (saturated: update(Ts) does nothing; Henry: YSolvent, used only
+        // for species the model doesn't list)
     }
     for (int i = 0; i < 2; ++i) {
         Of13PhaseChange::Side& sd = pc.side[i];
-        if (sd.specie < 0) continue;
-        const CompositionKernel c = ck[i];
-        const scalar* Kc = K[i].data();
-        const scalar* D = Dk[i].data();
-        scalar* su = sd.Su.data();
-        scalar* sp = sd.Sp.data();
-        parallel_for(
-            nc, VELA_LAMBDA(label q) {
-                const scalar KD = Kc[q] * D[q];
-                su[q] = c.rho[q] * KD * c.Yf(q, ts[q]);
-                sp[q] = -c.rho[q] * KD;
-            });
+        for (std::size_t e = 0; e < sd.entries.size(); ++e) {
+            const CompositionKernel c = ck[i][e];
+            const scalar* Kc = K[i].data();
+            const scalar* D = Dk[i][e].data();
+            scalar* su = sd.entries[e].Su.data();
+            scalar* sp = sd.entries[e].Sp.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label q) {
+                    const scalar KD = Kc[q] * D[q];
+                    su[q] = c.rho[q] * KD * c.Yf(q, ts[q]);
+                    sp[q] = -c.rho[q] * KD;
+                });
+        }
     }
     pc.pressureIndex = 0;
     of13MassDiffusionMDot(pc);
@@ -1072,33 +1130,35 @@ void TwoPhaseEulerSolver::of13CorrectMassDiffusion(Of13PhaseChange& pc) {
 }
 
 void TwoPhaseEulerSolver::of13PhaseChangeSpecies(int i, label k, fv::fvScalarMatrix& M) const {
-    // massDiffusionLimitedPhaseChange::addSup(alpha, rho, Yi): the own
-    // side's Su + fvm::Sp(Sp, Yi), minus the other side's Su + Sp Y.
+    // massDiffusionLimitedPhaseChange::addSup(alpha, rho, Yi): for each
+    // side with the specie, the own side's Su + fvm::Sp(Sp, Yi), the other
+    // side's -(Su + Sp Y).
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
     const std::string& name = phases_[static_cast<std::size_t>(i)].thermo->settings().species[k];
     for (const Of13PhaseChange& pc : of13Pc_) {
-        if (pc.kind != 1 || name != pc.specieName) continue;
+        if (pc.kind != 1) continue;
         if (pc.p1 != i && pc.p2 != i) continue;
         const int own = pc.p1 == i ? 0 : 1;
         for (int j = 0; j < 2; ++j) {
-            const Of13PhaseChange::Side& sd = pc.side[j];
-            if (sd.specie < 0) continue;
-            const scalar* su = sd.Su.data();
-            const scalar* sp = sd.Sp.data();
-            scalar* D = M.ldu().diag().data();
-            scalar* S = M.source().data();
-            if (j == own) {
-                parallel_for(
-                    nc, VELA_LAMBDA(label c) {
-                        const scalar V = v.m.V[c];
-                        S[c] += V * su[c];
-                        D[c] -= V * sp[c];
-                    });
-            } else {
-                const scalar* Y =
-                    phases_[static_cast<std::size_t>(j ? pc.p2 : pc.p1)].thermo->Y(sd.specie).internal().data();
-                parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * (su[c] + sp[c] * Y[c]); });
+            for (const Of13PhaseChange::Entry& en : pc.side[j].entries) {
+                if (en.name != name) continue;
+                const scalar* su = en.Su.data();
+                const scalar* sp = en.Sp.data();
+                scalar* D = M.ldu().diag().data();
+                scalar* S = M.source().data();
+                if (j == own) {
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c) {
+                            const scalar V = v.m.V[c];
+                            S[c] += V * su[c];
+                            D[c] -= V * sp[c];
+                        });
+                } else {
+                    const scalar* Y =
+                        phases_[static_cast<std::size_t>(j ? pc.p2 : pc.p1)].thermo->Y(en.specie).internal().data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * (su[c] + sp[c] * Y[c]); });
+                }
             }
         }
     }

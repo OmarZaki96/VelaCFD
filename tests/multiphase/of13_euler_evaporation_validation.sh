@@ -12,6 +12,7 @@
 #     or Antoine), spherical and Frossling diffusive mass transfer under
 #     linear blending, the interface temperature Ts by nIter Newton steps,
 #     the specie sources Su + fvm::Sp(Sp, Yi) and mDot = sum s (Su + Sp Y);
+#   - Henry's law in a multi-component liquid, several transferring species;
 #   - the energy sources at Ts with the specie's own enthalpy, mDot from
 #     the mass fractions just solved, the latent heat split by
 #     H2/(H1 + H2); the Cp and conductivity of the last thermo correct.
@@ -26,7 +27,12 @@
 # drops in the air, the heatAndDiffusiveMassTransfer blending.
 # Case antoine: energySemiImplicit no, Antoine, nIter 2, Frossling Le 0.9,
 # the default blending.
-# Must-fail controls: Lewis number 1.05 (linear), nIter 1 (antoine).
+# Case henry: as linear, with a multi-component liquid (H2O, dissolved
+# air; rPolynomial species mixed by their coefficients) and Henry's law
+# for the air in the liquid (Yf = k Y_air,gas rho_gas/rho_liquid):
+# transfer of two species in one model, per-specie energy sources.
+# Must-fail controls: Lewis number 1.05 (linear), nIter 1 (antoine),
+# Henry constant 0.018 for 0.015 (henry).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
@@ -334,55 +340,116 @@ print('nonuniform List<scalar> 128 (' + ' '.join(v) + ')')"
       echo "outlet { type prghPressure; p uniform 1e5; value uniform 1e5; }"
       echo "walls { type fixedFluxPressure; value uniform 1e5; } $fb }"
     } > "$c/0/p_rgh"
+    [ -n "${HENRY:-}" ] || return 0
+    # henry: a multi-component liquid with dissolved air.
+    sed -i 's/    type purePhaseModel;/    type multicomponentPhaseModel;/' "$c/constant/phaseProperties"
+    { header dictionary physicalProperties.liquid
+      cat <<'EOF'
+thermoType
+{
+    type heRhoThermo; mixture multicomponentMixture; transport const; thermo eConst;
+    equationOfState rPolynomial; specie specie; energy sensibleInternalEnergy;
+}
+defaultSpecie H2O;
+species (air H2O);
+H2O
+{
+    specie { molWeight 18.0153; }
+    equationOfState { C (0.001278 -2.1055e-06 3.9689e-09 4.3772e-13 -2.0225e-16); }
+    thermodynamics { Cv 4180; hf -1.5879e+07; }
+    transport { mu 3.5e-4; Pr 2.2; }
+}
+air
+{
+    specie { molWeight 28.9596; }
+    equationOfState { C (0.0011 -1.9e-06 3.5e-09 4e-13 -2e-16); }
+    thermodynamics { Cv 1000; hf 0; }
+    transport { mu 3.5e-4; Pr 2.2; }
+}
+EOF
+    } > "$c/constant/physicalProperties.liquid"
+    python3 - "$c/constant/fvModels" "$HENRY" <<'PYEOF'
+import sys
+p, k = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s = s.replace("    }\n    diffusiveMassTransfer",
+              "        gas_liquid_inThe_liquid { type Henry; species (air); k (" + k + "); Le 1; }\n"
+              "    }\n    diffusiveMassTransfer", 1)
+s = s.replace("        liquid_dispersedIn_gas_inThe_gas",
+              "        gas_dispersedIn_liquid_inThe_liquid { type Frossling; Le 1; }\n"
+              "        liquid_dispersedIn_gas_inThe_liquid { type spherical; }\n"
+              "        liquid_dispersedIn_gas_inThe_gas", 1)
+open(p, "w").write(s)
+PYEOF
+    grep -q "type Henry" "$c/constant/fvModels" || { echo "henry edit failed"; exit 1; }
+    for f in air:2e-5:1e-5 H2O:0.99998:0.99999; do
+        local n=${f%%:*} r=${f#*:}
+        local vin=${r%%:*} v0=${r#*:}
+        { header volScalarField "$n.liquid"
+          echo "dimensions []; internalField uniform $v0; boundaryField {"
+          echo "inlet { type fixedValue; value uniform $vin; }"
+          echo "outlet { type inletOutlet; phi phi.liquid; inletValue uniform $v0; value uniform $v0; }"
+          echo "walls { type zeroGradient; } $fb }"
+        } > "$c/0/$n.liquid"
+    done
 }
 
 ARDEN="pSat ArdenBuck;"
 ANTOINE="pSat { type Antoine; A 23.196; B -3816.44; C -46.13; }"
 writeLinear() { writeCase "$1" yes "$ARDEN" 1 "${2:-1}" "type Frossling; Le 1;" heatAndDiffusiveMassTransfer; }
 writeAntoine() { writeCase "$1" no "$ANTOINE" "${2:-2}" 1 "type Frossling; Le 0.9;" default; }
+writeHenry() { HENRY=${2:-0.015} writeCase "$1" yes "$ARDEN" 1 1 "type Frossling; Le 1;" heatAndDiffusiveMassTransfer; }
+writeKind() {  # kind dir
+    case $1 in linear) writeLinear "$2" ;; antoine) writeAntoine "$2" ;; henry) writeHenry "$2" ;; esac
+}
+storeOf() { if [ "$1" = henry ]; then echo "$STORE air.liquid"; else echo "$STORE"; fi; }
+compareOf() { if [ "$1" = henry ]; then echo "$COMPARE air.liquid"; else echo "$COMPARE"; fi; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
-    for k in linear antoine; do
+    for k in linear antoine henry; do
         c=$WORK/$k
         rm -rf "${c:?}"
-        if [ $k = linear ]; then writeLinear "$c"; else writeAntoine "$c"; fi
+        writeKind $k "$c"
         (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed ($k)"; exit 1; }
         mkdir -p "$REF/$k"
-        for f in $STORE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/$k/$f.gz"; done
+        for f in $(storeOf $k); do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/$k/$f.gz"; done
     done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
 fail=0
-for k in linear antoine; do
+for k in linear antoine henry; do
     ref=$WORK/ref-$k
     rm -rf "${ref:?}"; mkdir -p "$ref"
-    for f in $STORE; do gunzip -c "$REF/$k/$f.gz" > "$ref/$f"; done
+    for f in $(storeOf $k); do gunzip -c "$REF/$k/$f.gz" > "$ref/$f"; done
     c=$WORK/$k
     rm -rf "${c:?}"
-    if [ $k = linear ]; then writeLinear "$c"; else writeAntoine "$c"; fi
+    writeKind $k "$c"
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed ($k)"; exit 1; }
     (cd "$c" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed ($k)"; tail -20 "$c/log.vela"; exit 1; }
     if grep -q "\[approximated\]" "$c/log.vela"; then
         echo "FAIL: $k ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$c/log.vela" | head -3; exit 1
     fi
     grep -q "min/mean/max mDot = -" "$c/log.vela" || { echo "FAIL: $k has no evaporation (negative mDot)"; fail=1; }
-    if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" $COMPARE; then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi
+    if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" $(compareOf $k); then echo "PASS $k"; else echo "FAIL $k"; fail=1; fi
     # Must-fail controls.
     ctl=$WORK/control-$k
     rm -rf "${ctl:?}"
     if [ $k = linear ]; then
         writeLinear "$ctl" 1.05; what="Lewis number 1.05"
         grep -q "Le 1.05" "$ctl/constant/fvModels" || { echo "control edit failed ($k)"; exit 1; }
-    else
+    elif [ $k = antoine ]; then
         writeAntoine "$ctl" 1; what="nIter 1"
         grep -q "nIter 1;" "$ctl/constant/fvModels" || { echo "control edit failed ($k)"; exit 1; }
+    else
+        writeHenry "$ctl" 0.018; what="Henry constant 0.018"
+        grep -q "k (0.018)" "$ctl/constant/fvModels" || { echo "control edit failed ($k)"; exit 1; }
     fi
     cp -r "$c/constant/polyMesh" "$ctl/constant/"
     (cd "$ctl" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the $k control"; exit 1; }
-    if python3 "$FIELDS" "$ctl/$END_TIME" "$ref" "$TOL" $COMPARE > "$ctl/compare.log" 2>&1; then
+    if python3 "$FIELDS" "$ctl/$END_TIME" "$ref" "$TOL" $(compareOf $k) > "$ctl/compare.log" 2>&1; then
         cat "$ctl/compare.log"
         echo "must-fail control PASSED: the comparison cannot see the phase change ($what)"; fail=1
     else

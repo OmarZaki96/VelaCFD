@@ -570,25 +570,32 @@ public:
         Array<scalar> satX, satY;
         Array<scalar> mDot;
         // massDiffusionLimitedPhaseChange (kind 1): the interface
-        // temperature Ts, nIter, and per side (0: p1, 1: p2) the saturated
-        // interface composition of one specie (index in that phase's thermo,
-        // -1 for none), its Lewis number and vapour pressure, the diffusive
-        // mass transfer models of that side (a in b, b in a: type 0 none,
-        // 1 spherical, 2 Frossling, with Le) under their blending, and the
-        // specie sources Su + Sp Y.
+        // temperature Ts, nIter, the model's species, and per side (0: p1,
+        // 1: p2) its interface composition entries (saturated: one specie
+        // and its vapour pressure; Henry: k per specie, with the specie's
+        // index in the other phase), the diffusive mass transfer models of
+        // that side (a in b, b in a: type 0 none, 1 spherical, 2 Frossling,
+        // with Le) under the model's blending, and the specie sources
+        // Su + Sp Y.
         int kind = 0;
         label nIter = 1;
         Array<scalar> Ts;
         int pressureIndex = 0;
         MBlending blending;
-        std::string specieName;
-        struct Side {
-            label specie = -1;
-            scalar Le = 1;
+        std::vector<std::string> species;
+        struct Entry {
+            std::string name;
+            label specie = -1;  // in this side's phase
+            label other = -1;   // Henry: in the other phase
+            int kind = 0;       // 0 saturated, 1 Henry
+            scalar Le = 1, kH = 0;
             std::array<scalar, 8> sat{};  // SatModel: type A B C D E F p
+            Array<scalar> Su, Sp;
+        };
+        struct Side {
+            std::vector<Entry> entries;
             int dmt[2] = {0, 0};
             scalar dmtLe[2] = {1, 1};
-            Array<scalar> Su, Sp;
         } side[2];
     };
     void of13ReadPhaseChange();
@@ -596,7 +603,8 @@ public:
     void of13CorrectPhaseChange();
     void of13CorrectMassDiffusion(Of13PhaseChange& pc);
     void of13MassDiffusionMDot(Of13PhaseChange& pc) const;
-    void of13MassDiffusionRate(const Of13PhaseChange& pc, Array<scalar>& out) const;
+    // name empty: all species.
+    void of13MassDiffusionRate(const Of13PhaseChange& pc, Array<scalar>& out, const std::string& name = {}) const;
     void of13MassDiffusionK(const Of13PhaseChange& pc, int side, Array<scalar>& K) const;
     void of13PressurePhaseChange();
     void of13ReadMassDiffusion(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
@@ -604,7 +612,7 @@ public:
     void of13PhaseChangeSpecies(int i, label k, fv::fvScalarMatrix& M) const;
     // The index of the phase change specie in the thermo of side `side`
     // (0: p1, 1: p2), -1 for a pure phase or none.
-    label of13PhaseChangeSpecie(const Of13PhaseChange& pc, int side) const;
+    label of13PhaseChangeSpecie(const Of13PhaseChange& pc, int side, const std::string& name) const;
     // OpenFOAM 13 compositionPredictor: the species equations of the
     // multi-component phases, then normaliseY.
     void of13Composition(bool finalIter);

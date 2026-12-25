@@ -2877,44 +2877,47 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
         const scalar* he = phases_[static_cast<std::size_t>(i)].thermo->he().internal().data();
         const scalar* h1 = H1.data();
         const scalar* h2 = H2.data();
-        // massDiffusionLimitedPhaseChange: mDot(specie) from the mass
-        // fractions just solved (not the stored mDot).
-        Array<scalar> mNow;
-        if (pc.kind == 1) of13MassDiffusionRate(pc, mNow);
-        const scalar* d = pc.kind == 1 ? mNow.data() : pc.mDot.data();
         const bool semi = pc.semiImplicit;
-        // massDiffusionLimitedPhaseChange: Tchange = Ts, and the specie's
-        // own enthalpies in a multi-component phase (hsi, hai).
-        const scalar* ts = pc.kind == 1 ? pc.Ts.data() : nullptr;
-        const label k1 = pc.kind == 1 ? of13PhaseChangeSpecie(pc, 0) : -1;
-        const label k2 = pc.kind == 1 ? of13PhaseChangeSpecie(pc, 1) : -1;
-        const thermo::ThermoProperties sp1 = k1 >= 0 ? p1.thermo->settings().speciesProps[k1] : m1.pure;
-        const thermo::ThermoProperties sp2 = k2 >= 0 ? p2.thermo->settings().speciesProps[k2] : m2.pure;
-        const bool s1 = k1 >= 0, s2 = k2 >= 0;
-        const bool si = first ? s1 : s2;
-        const thermo::ThermoProperties spi = first ? sp1 : sp2;
-        scalar* D = M.ldu().diag().data();
-        scalar* S = M.source().data();
-        parallel_for(
-            nc, VELA_LAMBDA(label c) {
-                const scalar V = v.m.V[c];
-                const scalar md = d[c];
-                const scalar Tc = ts ? ts[c] : md > 0 ? T1[c] : md < 0 ? T2[c] : (T1[c] + T2[c]) / 2;
-                const scalar hs = si ? spi.Hs(p[c], Tc) : mi.cell(c).Hs(p[c], Tc);
-                S[c] += V * ((s * md) * hs);
-                if (semi) {
-                    const scalar x = -(s * md);
-                    D[c] += V * maxS(x, scalar(0));
-                    S[c] -= V * (minS(x, scalar(0)) * he[c]);
-                    S[c] -= V * ((s * md) * he[c]);
-                }
-                const scalar Lf = h2[c] / (h1[c] + h2[c]);
-                const scalar w = first ? scalar(1) - Lf : Lf;
-                const scalar ha2 = s2 ? sp2.Ha(p[c], Tc) : m2.cell(c).Ha(p[c], Tc);
-                const scalar ha1 = s1 ? sp1.Ha(p[c], Tc) : m1.cell(c).Ha(p[c], Tc);
-                const scalar L = ha2 - ha1;
-                S[c] -= V * ((w * md) * L);
-            });
+        // massDiffusionLimitedPhaseChange: one source per transferring
+        // specie, with mDot(specie) from the mass fractions just solved (not
+        // the stored mDot), Tchange = Ts, and the specie's own enthalpies in
+        // a multi-component phase (hsi, hai).
+        const std::size_t nSp = pc.kind == 1 ? pc.species.size() : 1;
+        for (std::size_t q = 0; q < nSp; ++q) {
+            Array<scalar> mNow;
+            if (pc.kind == 1) of13MassDiffusionRate(pc, mNow, pc.species[q]);
+            const scalar* d = pc.kind == 1 ? mNow.data() : pc.mDot.data();
+            const scalar* ts = pc.kind == 1 ? pc.Ts.data() : nullptr;
+            const label k1 = pc.kind == 1 ? of13PhaseChangeSpecie(pc, 0, pc.species[q]) : -1;
+            const label k2 = pc.kind == 1 ? of13PhaseChangeSpecie(pc, 1, pc.species[q]) : -1;
+            const thermo::ThermoProperties sp1 = k1 >= 0 ? p1.thermo->settings().speciesProps[k1] : m1.pure;
+            const thermo::ThermoProperties sp2 = k2 >= 0 ? p2.thermo->settings().speciesProps[k2] : m2.pure;
+            const bool s1 = k1 >= 0, s2 = k2 >= 0;
+            const bool si = first ? s1 : s2;
+            const thermo::ThermoProperties spi = first ? sp1 : sp2;
+            scalar* D = M.ldu().diag().data();
+            scalar* S = M.source().data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    const scalar md = d[c];
+                    const scalar Tc = ts ? ts[c] : md > 0 ? T1[c] : md < 0 ? T2[c] : (T1[c] + T2[c]) / 2;
+                    const scalar hs = si ? spi.Hs(p[c], Tc) : mi.cell(c).Hs(p[c], Tc);
+                    S[c] += V * ((s * md) * hs);
+                    if (semi) {
+                        const scalar x = -(s * md);
+                        D[c] += V * maxS(x, scalar(0));
+                        S[c] -= V * (minS(x, scalar(0)) * he[c]);
+                        S[c] -= V * ((s * md) * he[c]);
+                    }
+                    const scalar Lf = h2[c] / (h1[c] + h2[c]);
+                    const scalar w = first ? scalar(1) - Lf : Lf;
+                    const scalar ha2 = s2 ? sp2.Ha(p[c], Tc) : m2.cell(c).Ha(p[c], Tc);
+                    const scalar ha1 = s1 ? sp1.Ha(p[c], Tc) : m1.cell(c).Ha(p[c], Tc);
+                    const scalar L = ha2 - ha1;
+                    S[c] -= V * ((w * md) * L);
+                });
+        }
     }
 }
 

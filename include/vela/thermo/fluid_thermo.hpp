@@ -439,6 +439,9 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
             m.rho0 = a * m.rho0 + b * s.rho0;
         } else if (m.eos == ThermoProperties::incompressiblePerfectGas) {
             m.pRef = a * m.pRef + b * s.pRef;
+        } else if (m.eos == ThermoProperties::rPolynomial) {
+            // rPolynomial::operator+= (OpenFOAM 13 coefficient mixture)
+            for (int j = 0; j < 5; ++j) m.C[j] = a * m.C[j] + b * s.C[j];
         } else if (m.eos == ThermoProperties::Boussinesq) {
             m.rho0 = a * m.rho0 + b * s.rho0;
             m.T0 = a * m.T0 + b * s.T0;

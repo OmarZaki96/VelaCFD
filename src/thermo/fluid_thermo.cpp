@@ -426,9 +426,9 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     // rhoConst or incompressiblePerfectGas, and (not single-step)
     // polynomial/hPolynomial/icoPolynomial.
     const bool gasForm = thermo == "janaf" && transport == "sutherland" && eos == "perfectGas";
-    const bool constForm =
-        transport == "const" && (thermo == "hConst" || thermo == "eConst") &&
-        (eos == "perfectGas" || eos == "perfectFluid" || eos == "rhoConst" || eos == "incompressiblePerfectGas");
+    const bool constForm = transport == "const" && (thermo == "hConst" || thermo == "eConst") &&
+                           (eos == "perfectGas" || eos == "perfectFluid" || eos == "rhoConst" ||
+                            eos == "incompressiblePerfectGas" || (eos == "rPolynomial" && io::foundationDialect()));
     const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
     // icoReactingMultiphaseInterFoam's phases: incompressible species with
     // constant or polynomial properties.
