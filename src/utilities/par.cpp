@@ -2673,14 +2673,50 @@ void collateProcessors(const fs::path& root, int nProcs) {
         if (it->is_regular_file(ec)) rels.push_back(fs::relative(it->path(), p0).generic_string());
     }
     std::sort(rels.begin(), rels.end());
+    // Cloud files a processor without particles lacks: v2412 writes that
+    // processor's block as the empty list of the file's class.
+    auto cloudFile = [](const std::string& rel) { return rel.find("/lagrangian/") != std::string::npos; };
+    std::vector<std::vector<std::string>> have(static_cast<std::size_t>(nProcs));
+    have[0] = rels;
     for (int p = 1; p < nProcs; ++p) {
-        std::vector<std::string> other;
+        std::vector<std::string>& other = have[static_cast<std::size_t>(p)];
         const fs::path pp = root / ("processor" + std::to_string(p));
         for (auto it = fs::recursive_directory_iterator(pp, ec); it != fs::recursive_directory_iterator(); ++it)
             if (it->is_regular_file(ec)) other.push_back(fs::relative(it->path(), pp).generic_string());
         std::sort(other.begin(), other.end());
-        if (other != rels) io::refuse(tool, "-fileHandler collated with files that not every processor has");
     }
+    {
+        std::set<std::string> all;
+        for (const auto& h : have) all.insert(h.begin(), h.end());
+        for (const std::string& rel : all)
+            for (const auto& h : have)
+                if (!std::binary_search(h.begin(), h.end(), rel) && !cloudFile(rel))
+                    io::refuse(tool, "-fileHandler collated with files that not every processor has (" + rel + ")");
+        rels.assign(all.begin(), all.end());
+    }
+    // A processor's file, or the empty list in the written form of the
+    // first processor that has it.
+    auto procText = [&](int p, const std::string& rel) {
+        const fs::path f = root / ("processor" + std::to_string(p)) / rel;
+        if (fs::exists(f, ec)) {
+            std::ifstream in(f, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+        for (int q = 0; q < nProcs; ++q) {
+            const fs::path g = root / ("processor" + std::to_string(q)) / rel;
+            if (!fs::exists(g, ec)) continue;
+            const cloud::ListFile full = cloud::readList(g.string());
+            const std::string head = io::readFileContents(g.string()).substr(0, 4096);
+            io::WriteOptions o;
+            o.binary = std::regex_search(head, std::regex(R"(format\s+binary\s*;)"));
+            const fs::path tmp = root / (".velaEmptyList." + std::to_string(p));
+            cloud::writeList(tmp.string(), cloud::emptyLike(full), fs::path(rel).parent_path().generic_string(), o);
+            std::string t = io::readFileContents(tmp.string());
+            fs::remove(tmp, ec);
+            return t;
+        }
+        return std::string();
+    };
     static const std::string footer = io::fileFooter();
     for (const std::string& rel : rels) {
         if (rel.size() > 3 && rel.compare(rel.size() - 3, 3, ".gz") == 0)
@@ -2688,20 +2724,22 @@ void collateProcessors(const fs::path& root, int nProcs) {
         {
             // Global objects (uniformDimensioned fields such as hexRef8's
             // level0Edge): one plain file, processor 0's.
-            std::ifstream in0(root / "processor0" / rel, std::ios::binary);
-            const std::string t0((std::istreambuf_iterator<char>(in0)), std::istreambuf_iterator<char>());
+            const std::string t0 = procText(0, rel);
             const std::size_t c = t0.find("\n    class ");
             const std::size_t ce = c == std::string::npos ? c : t0.find(';', c);
-            if (c != std::string::npos && ce != std::string::npos &&
-                t0.substr(c, ce - c).find("uniformDimensioned") != std::string::npos) {
+            // A time's uniform/ files (-copyUniform: the undecomposed
+            // case's copies) are written plain as well.
+            const std::size_t slash = rel.find('/');
+            const bool uniformFile = slash != std::string::npos && rel.compare(slash, 9, "/uniform/") == 0;
+            if (uniformFile || (c != std::string::npos && ce != std::string::npos &&
+                                t0.substr(c, ce - c).find("uniformDimensioned") != std::string::npos)) {
                 io::writeFileContents((out / rel).string(), t0, false);
                 continue;
             }
         }
         std::string blocks, header;
         for (int p = 0; p < nProcs; ++p) {
-            std::ifstream in(root / ("processor" + std::to_string(p)) / rel, std::ios::binary);
-            std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            std::string text = procText(p, rel);
             const std::size_t h = text.find("FoamFile");
             const std::size_t sep = text.find("// * * *");
             const std::size_t body = sep == std::string::npos ? sep : text.find('\n', sep);
@@ -4620,7 +4658,14 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             ~Uncollated() { removeUncollated(); }
         } uncollated;
         // (v2412 reads processors<N>/ through its own uncollated copies.)
-        const bool esiUncollate = !io::foundationDialect() && io::esiVersion() >= 2412 && !hooks;
+        // With the collated handler v2412 reads the processors<N> (and
+        // processors<N>_<a>-<b>) directories also where processor<p>
+        // directories exist: the times of both, a time's files from the
+        // collated directory first.
+        const bool esiCollatedHandler = !io::foundationDialect() && io::esiVersion() >= 2412 &&
+                                        io::fileHandler::settings().kind == io::fileHandler::Kind::collated &&
+                                        io::fileHandler::hasCollated(a.caseDir);
+        const bool esiUncollate = !io::foundationDialect() && io::esiVersion() >= 2412 && !hooks && !esiCollatedHandler;
         if (!esiUncollate && io::fileHandler::hasCollated(a.caseDir)) {
             nProcs = io::fileHandler::nProcessors(a.caseDir);
             io::fileHandler::beginStage(a.caseDir, nProcs);
@@ -5621,6 +5666,14 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     for (int p = 0; p < nProcs && !any; ++p)
                         any = io::fileExists((procDir(p) / t / "lagrangian" / cloudName / "coordinates").string());
                     if (!any) continue;
+                    if (hooks && hooks->skipEmptyClouds) {
+                        std::size_t n = 0;
+                        for (int p = 0; p < nProcs; ++p) {
+                            const std::string cp = (procDir(p) / t / "lagrangian" / cloudName / "coordinates").string();
+                            if (io::fileExists(cp)) n += cloud::readList(cp).size();
+                        }
+                        if (n == 0) continue;
+                    }
                     std::cout << "Reconstructing lagrangian fields for cloud " << cloudName << "\n";
                     const std::string loc = t + "/lagrangian/" + cloudName;
                     const fs::path outDir = tdir / "lagrangian" / cloudName;
@@ -5639,18 +5692,47 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                                 haveCoords = true;
                             }
                             const Proc& pr = procAtTime(p, t);
-                            for (std::size_t k = 0; k < c.size(); ++k) {
-                                const label pc = static_cast<label>(c.l[3 * k]),
-                                            pf = static_cast<label>(c.l[3 * k + 1]);
-                                const label pt = static_cast<label>(c.l[3 * k + 2]);
-                                const label gc = pr.cellAddr[pc];
-                                const label gf = std::abs(pr.faceAddr[pf]) - 1;
-                                const bool sameSide = (mesh.owner[gf] == gc) == (pr.mesh.owner[pf] == pc);
-                                for (int q = 0; q < 4; ++q) coords.s.push_back(c.s[4 * k + q]);
-                                coords.l.push_back(gc);
-                                coords.l.push_back(gf);
-                                coords.l.push_back(sameSide ? pt : mesh.faceSize(gf) - 1 - pt);
-                            }
+                            if (hooks && hooks->relocateClouds) {
+                                // v2412 parLagrangianDistributor: each
+                                // particle's position on the processor mesh,
+                                // located again (particle::locate) in the
+                                // whole mesh from its cell there.
+                                if (!track) {
+                                    trackGeo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+                                    track = std::make_unique<lagrangian::TrackMesh>(mesh, *trackGeo);
+                                }
+                                const MeshGeometry pg = computeGeometry(pr.mesh);
+                                const lagrangian::TrackMesh ptrack(pr.mesh, pg);
+                                const lagrangian::TrackMeshView pview = ptrack.hostView();
+                                const lagrangian::TrackMeshView view = track->hostView();
+                                for (std::size_t k = 0; k < c.size(); ++k) {
+                                    lagrangian::TrackState st;
+                                    st.y = {static_cast<scalar>(c.s[4 * k]), static_cast<scalar>(c.s[4 * k + 1]),
+                                            static_cast<scalar>(c.s[4 * k + 2]), static_cast<scalar>(c.s[4 * k + 3])};
+                                    st.cell = static_cast<label>(c.l[3 * k]);
+                                    st.tetFace = static_cast<label>(c.l[3 * k + 1]);
+                                    st.tetPt = static_cast<label>(c.l[3 * k + 2]);
+                                    const Vec3 x = lagrangian::position(pview, st);
+                                    const lagrangian::TrackState g =
+                                        lagrangian::locateFromCellCentre(*track, view, x, pr.cellAddr[st.cell]);
+                                    for (int q = 0; q < 4; ++q) coords.s.push_back(g.y[q]);
+                                    coords.l.push_back(g.cell);
+                                    coords.l.push_back(g.tetFace);
+                                    coords.l.push_back(g.tetPt);
+                                }
+                            } else
+                                for (std::size_t k = 0; k < c.size(); ++k) {
+                                    const label pc = static_cast<label>(c.l[3 * k]),
+                                                pf = static_cast<label>(c.l[3 * k + 1]);
+                                    const label pt = static_cast<label>(c.l[3 * k + 2]);
+                                    const label gc = pr.cellAddr[pc];
+                                    const label gf = std::abs(pr.faceAddr[pf]) - 1;
+                                    const bool sameSide = (mesh.owner[gf] == gc) == (pr.mesh.owner[pf] == pc);
+                                    for (int q = 0; q < 4; ++q) coords.s.push_back(c.s[4 * k + q]);
+                                    coords.l.push_back(gc);
+                                    coords.l.push_back(gf);
+                                    coords.l.push_back(sameSide ? pt : mesh.faceSize(gf) - 1 - pt);
+                                }
                         }
                         std::vector<fs::path> files;
                         for (const auto& e : fs::directory_iterator(cdir, ec))
@@ -5672,6 +5754,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             for (std::size_t k = 0; k < part.size(); ++k) cloud::appendElement(it->second, part, k);
                         }
                     }
+                    if (hooks && !hooks->cloudPositionClass.empty()) coords.cls = hooks->cloudPositionClass;
                     cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
                     // positions: the points on the whole mesh, with the cell
                     {

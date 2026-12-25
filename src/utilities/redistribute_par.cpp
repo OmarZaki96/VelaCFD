@@ -1055,9 +1055,19 @@ int redistributeParWork(const std::vector<std::string>& argv) {
         if (noZero) args.push_back("-noZero");
         if (withZero) args.push_back("-withZero");
         if (newTimes) args.push_back("-newTimes");
-        for (const auto& t : io::listTimes((root / "processor0").string()))
-            if (fs::is_directory(root / "processor0" / t.name / "lagrangian", ec))
-                io::refuse(kTool, "clouds (lagrangian)");
+        // v2412 reconstructs clouds as reconstructPar does (its
+        // parLagrangianDistributor writes the same files), but leaves out
+        // clouds without particles.
+        const bool esiPlain = !io::foundationDialect() && io::esiVersion() >= 2412;
+        hooks.skipEmptyClouds = esiPlain;
+        if (esiPlain) {
+            hooks.cloudPositionClass = "Cloud<passivePositionParticle>";
+            hooks.relocateClouds = true;
+        }
+        if (!esiPlain)
+            for (const auto& t : io::listTimes((root / "processor0").string()))
+                if (fs::is_directory(root / "processor0" / t.name / "lagrangian", ec))
+                    io::refuse(kTool, "clouds (lagrangian)");
         return runReconstructParWith(args, &hooks);
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela redistributePar):\n" << e.what() << "\n";

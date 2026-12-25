@@ -1275,6 +1275,26 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     ascii.compress = false;
     ascii.precision = 0;
     std::string s = fileHeader("dictionary", tn + "/uniform", "time", ascii);
+    if (!foundationDialect()) {
+        // OpenFOAM v1912/v2412 Time::writeTimeDict: the value as a time
+        // name of maxPrecision (3 - log10(SMALL) = 18) digits, the steps at
+        // the write precision, a blank line after each entry.
+        auto prec = [&](double x) {
+            std::ostringstream os;
+            os.precision(control_.writePrecision);
+            os << x;
+            return os.str();
+        };
+        const double dtv = deltaT > 0 ? deltaT : control_.deltaT;
+        s += "value           " + timeName(t, control_.timeFormat, 18) + ";\n\n";
+        s += "name            \"" + tn + "\";\n\n";
+        s += "index           " + std::to_string(timeIndex) + ";\n\n";
+        s += "deltaT          " + prec(dtv) + ";\n\n";
+        s += "deltaT0         " + prec(deltaT0 > 0 ? deltaT0 : dtv) + ";\n";
+        s += fileFooter();
+        writeFileContents((fs::path(dataDir_) / tn / "uniform" / "time").string(), s, false);
+        return;
+    }
     std::string v;
     appendScalar(v, t, 0);
     s += "value           " + v + ";\n";

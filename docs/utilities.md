@@ -608,10 +608,18 @@ scotch notes that the new split is serial scotch's on the whole mesh, not
 v2412's parallel PT-Scotch split: the flow is the same, but a pressure
 reference cell can move. Gate `redistributeParScotch2412`.
 
+`-reconstruct` in v2412 cases also joins clouds, as v2412's
+parLagrangianDistributor does: each parcel's position on its processor mesh
+is located again in the whole mesh from the matching cell (new barycentric
+coordinates and tet), coordinates and positions are written as
+`Cloud<passivePositionParticle>`, and clouds without particles on any
+processor are left out. Gate `reconstructParClouds2412`, case
+`redistribute`.
+
 Refused: no mode flag on an undecomposed case (v1912 then decomposes into a new time
 and writes empty meshes to the other processors), `-allRegions`,
 `-dry-run`, scotch (outside v2412 cases) and other graph methods,
-compressed files, Lagrangian clouds (on v1912 cases, and in -reconstruct)
+compressed files, Lagrangian clouds (outside v2412 cases)
 and patch types whose written form is not decoded.
 
 ### Validation

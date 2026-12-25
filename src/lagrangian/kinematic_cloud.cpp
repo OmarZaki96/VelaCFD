@@ -11762,48 +11762,50 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                        << ne << ";\n        massEscape      " << fmt(me, prec) << ";\n        nStick          " << ns
                        << ";\n        massStick       " << fmt(ms, prec) << ";\n    }\n}\n\n";
                 }
-            } else {
-            os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
-               << fmt(escapedMass_.total(), prec) << ";\n";
-            auto modelLists = [&]() {
-                auto lists = [&](const char* key, auto get) {
-                    os << "        " << key;
-                    for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
-                    os << groupNames_.size() << " (";
-                    for (std::size_t i = 0; i < groupNames_.size(); ++i) os << " 1 ( " << get(i) << " )";
-                    os << " );\n";
+            } else if (!interactionModel_.empty() || multiInteraction_) {
+                // patchInteractionModel none is inactive: OpenFOAM's
+                // CloudSubModelBase::writeTime() is false, nothing is stored.
+                os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
+                   << fmt(escapedMass_.total(), prec) << ";\n";
+                auto modelLists = [&]() {
+                    auto lists = [&](const char* key, auto get) {
+                        os << "        " << key;
+                        for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
+                        os << groupNames_.size() << " (";
+                        for (std::size_t i = 0; i < groupNames_.size(); ++i) os << " 1 ( " << get(i) << " )";
+                        os << " );\n";
+                    };
+                    os << "    " << interactionModel_ << "\n    {\n";
+                    lists("nEscape", [&](std::size_t i) { return std::to_string(escapeN_[i]); });
+                    lists("massEscape", [&](std::size_t i) { return fmt(escapeMass_[i].total(), prec); });
+                    lists("nStick", [&](std::size_t i) { return std::to_string(stickN_[i]); });
+                    lists("massStick", [&](std::size_t i) { return fmt(stickMass_[i].total(), prec); });
+                    os << "    }\n";
                 };
-                os << "    " << interactionModel_ << "\n    {\n";
-                lists("nEscape", [&](std::size_t i) { return std::to_string(escapeN_[i]); });
-                lists("massEscape", [&](std::size_t i) { return fmt(escapeMass_[i].total(), prec); });
-                lists("nStick", [&](std::size_t i) { return std::to_string(stickN_[i]); });
-                lists("massStick", [&](std::size_t i) { return fmt(stickMass_[i].total(), prec); });
-                os << "    }\n";
-            };
-            for (const std::string& m :
-                 multiInteraction_ ? multiModels_ : std::vector<std::string>{interactionModel_}) {
-                if (m.empty()) continue;
-                if (m != "recycleInteraction") {
-                    modelLists();
-                    continue;
+                for (const std::string& m :
+                     multiInteraction_ ? multiModels_ : std::vector<std::string>{interactionModel_}) {
+                    if (m.empty()) continue;
+                    if (m != "recycleInteraction") {
+                        modelLists();
+                        continue;
+                    }
+                    // RecycleInteraction: one list per recyclePatches entry with
+                    // one injector (the totals at the write's info()).
+                    auto rlists = [&](const char* key, auto get) {
+                        os << "        " << key;
+                        for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
+                        os << recycle_.size() << " (";
+                        for (const RecyclePair& rp : recycle_) os << " 1 ( " << get(rp) << " )";
+                        os << " );\n";
+                    };
+                    os << "    recycleInteraction\n    {\n";
+                    rlists("nRemoved", [](const RecyclePair& rp) { return std::to_string(rp.nRemovedW); });
+                    rlists("massRemoved", [&](const RecyclePair& rp) { return fmt(rp.massRemovedW, prec); });
+                    rlists("nInjected", [](const RecyclePair& rp) { return std::to_string(rp.nInjectedW); });
+                    rlists("massInjected", [&](const RecyclePair& rp) { return fmt(rp.massInjectedW, prec); });
+                    os << "    }\n";
                 }
-                // RecycleInteraction: one list per recyclePatches entry with
-                // one injector (the totals at the write's info()).
-                auto rlists = [&](const char* key, auto get) {
-                    os << "        " << key;
-                    for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
-                    os << recycle_.size() << " (";
-                    for (const RecyclePair& rp : recycle_) os << " 1 ( " << get(rp) << " )";
-                    os << " );\n";
-                };
-                os << "    recycleInteraction\n    {\n";
-                rlists("nRemoved", [](const RecyclePair& rp) { return std::to_string(rp.nRemovedW); });
-                rlists("massRemoved", [&](const RecyclePair& rp) { return fmt(rp.massRemovedW, prec); });
-                rlists("nInjected", [](const RecyclePair& rp) { return std::to_string(rp.nInjectedW); });
-                rlists("massInjected", [&](const RecyclePair& rp) { return fmt(rp.massInjectedW, prec); });
-                os << "    }\n";
-            }
-            os << "}\n\n";
+                os << "}\n\n";
             }
             // phaseChangeModel none writes nothing (inactive model).
             if (reacting_.kind != CloudKind::kinematic && reacting_.kind != CloudKind::thermo &&

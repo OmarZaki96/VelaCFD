@@ -675,11 +675,17 @@ void FunctionObjectList::writeState() const {
     }
     if (resultsAt != std::string::npos)
         body.insert(resultsAt, "cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
-    if (body.empty() || !parallel::master()) return;
+    // OpenFOAM v1912/v2412 write the (possibly empty) properties at every
+    // write time; OpenFOAM 13 keeps no such dictionary.
+    if ((body.empty() && io::foundationDialect()) || !parallel::master()) return;
     const std::string& tn = host_.timeName();
     io::WriteOptions opts;
     opts.precision = std::max(1, host_.caseRef().control().writePrecision);
     const std::string dir = host_.caseRef().dataDir() + "/" + tn + "/uniform/functionObjects";
+    // (An empty one does not replace what an object wrote there itself:
+    // thermoCoupleProbes' bead temperatures, the finite-area objects'.)
+    std::error_code fec;
+    if (body.empty() && std::filesystem::exists(dir + "/functionObjectProperties", fec)) return;
     std::filesystem::create_directories(dir);
     io::writeFileContents(
         dir + "/functionObjectProperties",

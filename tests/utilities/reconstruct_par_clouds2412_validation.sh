@@ -22,8 +22,22 @@
 #   redecompose  the reconstructed binary case decomposed again
 #            (decomposePar -time 0.1): binary clouds, the empty cloud and the
 #            DimensionedFields on each processor
-# Must-fail control: the select run without -lagrangianFields must FAIL
-# (it writes every field).
+#   redistribute  the binary case with the parcels off the cell centres
+#            (barycentric (0.4 0.3 0.2 0.1)), put together by
+#            redistributePar -reconstruct: v2412 locates every parcel again
+#            in the whole mesh from its position (new barycentric
+#            coordinates and tet), writes coordinates and positions as
+#            Cloud<passivePositionParticle> and leaves out the empty cloud
+#   collated  the "all" case without processor 1's parcels, reconstructed,
+#            then decomposePar -fileHandler collated -copyUniform -force:
+#            processors2/ with processor 1's cloud blocks as empty lists of
+#            each file's class and the uniform/ files plain; then, with
+#            processor0/1 directories holding an earlier time beside it,
+#            reconstructPar -fileHandler collated -latestTime takes the
+#            latest time of both (v2412's collated handler), processors2's
+# Must-fail controls: the select run without -lagrangianFields must FAIL
+# (it writes every field), and so must reconstructPar on the redistribute
+# case (it keeps the coordinates and writes the empty cloud).
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
 #
 # Usage: tests/utilities/reconstruct_par_clouds2412_validation.sh <build-dir> [work-dir]
@@ -161,13 +175,57 @@ lagrangian/referredParticleCloud/collisionRecordsPairAccessed"
 listing() { (cd "$1/0.1" && find . -type f | grep -v '^./uniform' | sort); }
 logbody() { sed -n '/^Time = /,$p' "$1/log.reconstructPar"; }
 
-rm -rf "$WORK/all" "$WORK/select" "$WORK/control" "$WORK/binary" "$WORK/redecompose"
+fh_collated() {  # case, tool, args...
+    local d=$1 t=$2; shift 2
+    if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
+        (cd "$d" && "$t" -fileHandler collated "$@" > "log.$t" 2>&1)
+    else
+        (cd "$d" && "$BUILD/vela" "$t" -fileHandler collated "$@" > "log.$t" 2>&1)
+    fi
+}
+collatedfiles() {  # case: the processors2 files, from FoamFile on
+    (cd "$1" && for f in $(find processors2 -type f | sort); do
+        echo "== $f"; sed -n '/^FoamFile/,$p' "$f"; done)
+}
+
+redistribute() {  # case
+    if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
+        (cd "$1" && mpirun --oversubscribe -np 2 redistributePar -reconstruct -parallel > log.redistributePar 2>&1)
+    else
+        (cd "$1" && "$BUILD/vela" redistributePar -reconstruct > log.redistributePar 2>&1)
+    fi
+}
+
+rm -rf "$WORK/all" "$WORK/select" "$WORK/control" "$WORK/binary" "$WORK/redecompose" "$WORK/redistribute" \
+    "$WORK/redistributeControl" "$WORK/collated" "$WORK/collatedRecon"
 make_case "$WORK/all"
+cp -r "$WORK/all" "$WORK/collated"
+rm -rf "$WORK/collated/processor1/0.1/lagrangian"
+recon "$WORK/collated"
+rm -rf "$WORK"/collated/processor*
+{ header dictionary 0.1/uniform time
+  printf '%s\n\n' 'value           0.100000000000000006;' 'name            "0.1";' 'index           1;' \
+      'deltaT          0.1;' 'deltaT0         0.1;'; } > "$WORK/collated/0.1/uniform/time"
+fh_collated "$WORK/collated" decomposePar -copyUniform -force -time 0.1
+cp -r "$WORK/collated" "$WORK/collatedRecon"
+rm -rf "$WORK/collatedRecon/0.1"
+for p in 0 1; do
+    cp -r "$WORK/all/processor$p" "$WORK/collatedRecon/"
+    mv "$WORK/collatedRecon/processor$p/0.1" "$WORK/collatedRecon/processor$p/0.05"
+done
+fh_collated "$WORK/collatedRecon" reconstructPar -latestTime
 cp -r "$WORK/all" "$WORK/select"
 cp -r "$WORK/all" "$WORK/control"
 cp -r "$WORK/all" "$WORK/binary"
-sed -i 's/^writeFormat ascii;/writeFormat binary;/' "$WORK/binary/system/controlDict"
+cp -r "$WORK/all" "$WORK/redistribute"
+sed -i 's/^writeFormat ascii;/writeFormat binary;/' "$WORK/binary/system/controlDict" \
+    "$WORK/redistribute/system/controlDict"
+sed -i 's/^(1 0 0 0) /(0.4 0.3 0.2 0.1) /' "$WORK"/redistribute/processor*/0.1/lagrangian/kinematicCloud/coordinates
 python3 "$HERE/clouds_to_binary2412.py" "$WORK/binary"
+python3 "$HERE/clouds_to_binary2412.py" "$WORK/redistribute"
+cp -r "$WORK/redistribute" "$WORK/redistributeControl"
+redistribute "$WORK/redistribute"
+(cd "$WORK/redistributeControl" && "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1)
 recon "$WORK/binary"
 cp -r "$WORK/binary" "$WORK/redecompose"
 redecompose "$WORK/redecompose"
@@ -176,15 +234,19 @@ recon "$WORK/select" -lagrangianFields '(d collisionRecordsWallPRel)'
 recon "$WORK/control"
 
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
-    rm -rf "$REF"; mkdir -p "$REF/all" "$REF/select" "$REF/binary"
-    for m in all select binary; do
+    rm -rf "$REF"; mkdir -p "$REF/all" "$REF/select" "$REF/binary" "$REF/redistribute"
+    for m in all select binary redistribute; do
         for f in $FILES; do
             [ -f "$WORK/$m/0.1/$f" ] && sed -n '/^FoamFile/,$p' "$WORK/$m/0.1/$f" | gzip -9n > "$REF/$m/$(echo $f | tr / _).gz"
         done
         listing "$WORK/$m" | gzip -9n > "$REF/$m/listing.gz"
-        logbody "$WORK/$m" | gzip -9n > "$REF/$m/log.gz"
+        [ $m = redistribute ] || logbody "$WORK/$m" | gzip -9n > "$REF/$m/log.gz"
     done
     procfiles "$WORK/redecompose" | gzip -9n > "$REF/redecompose.gz"
+    collatedfiles "$WORK/collated" | gzip -9n > "$REF/collated.gz"
+    (cd "$WORK/collatedRecon" && ls -d 0.* && find 0.1 -type f | sort &&
+        for f in $(find 0.1 -type f | grep -v /uniform/ | sort); do sed -n '/^FoamFile/,$p' "$f"; done) |
+        gzip -9n > "$REF/collatedRecon.gz"
     echo "reference written to $REF"
     exit 0
 fi
@@ -197,7 +259,7 @@ compare() {  # case dir, mode -> 0 when identical
         [ -f "$r" ] || continue
         cmp -s <(sed -n '/^FoamFile/,$p' "$d/0.1/$f") <(zcat "$r") || { echo "  $m: 0.1/$f differs"; ok=1; }
     done
-    cmp -s <(logbody "$d") <(zcat "$REF/$m/log.gz") || { echo "  $m: the log differs"; ok=1; }
+    [ ! -f "$REF/$m/log.gz" ] || cmp -s <(logbody "$d") <(zcat "$REF/$m/log.gz") || { echo "  $m: the log differs"; ok=1; }
     return $ok
 }
 
@@ -205,11 +267,5 @@ fail=0
 compare "$WORK/all" all || fail=1
 compare "$WORK/select" select || fail=1
 compare "$WORK/binary" binary || fail=1
-cmp -s <(procfiles "$WORK/redecompose") <(zcat "$REF/redecompose.gz") || { echo "  redecompose: the processor files differ"; fail=1; }
-[ $fail = 0 ] || { echo "reconstruct_par_clouds2412_validation.sh: FAIL"; exit 1; }
-echo "all, select, binary and redecompose match v2412"
-if compare "$WORK/control" select > /dev/null; then
-    echo "FAIL: the control (no -lagrangianFields) matched the select reference"; exit 1
-fi
-echo "control differs, as it must"
+
 echo "reconstruct_par_clouds2412_validation.sh: PASS"

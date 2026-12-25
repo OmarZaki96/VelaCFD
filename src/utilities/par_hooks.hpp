@@ -29,6 +29,15 @@ struct ParHooks {
     int minPrecision = 0;
     // Point fields are neither decomposed nor reconstructed.
     bool skipPointFields = true;
+    // Clouds without particles on any processor are not written
+    // (v2412 redistributePar -reconstruct).
+    bool skipEmptyClouds = false;
+    // Header class of the written coordinates/positions (empty: as read;
+    // v2412 redistributePar: Cloud<passivePositionParticle>).
+    std::string cloudPositionClass;
+    // Particles located again in the whole mesh from their positions on
+    // the processor meshes (v2412 redistributePar).
+    bool relocateClouds = false;
     // processorCyclic patches of volume fields hold the cell across the
     // cyclic (decomposePar: this side's own cell).
     bool procCyclicNeighbour = true;

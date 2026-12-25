@@ -985,7 +985,10 @@ void IncompressibleSolver::adoptFunctionObjects(ResumeState& st) {
 }
 
 void IncompressibleSolver::executeFunctionObjects() {
-    if (!functionObjects_ || functionObjects_->empty()) return;
+    if (!functionObjects_) return;
+    // Without functions OpenFOAM v1912/v2412 still write the empty
+    // functionObjectProperties at write times (execute() does only that).
+    if (functionObjects_->empty() && (io::foundationDialect() || !time_ || !time_->writeTime())) return;
     functionObjects_->execute();
     profileMark("function objects");
 }
