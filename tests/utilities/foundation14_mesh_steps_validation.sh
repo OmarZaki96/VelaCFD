@@ -281,7 +281,7 @@ rm -rf "$WORK/regionRefine"; makeRegionRefine "$WORK/regionRefine"
 regionRefineOut "$WORK/regionRefine" "$WORK/out/regionRefine" ||
     { echo "vela failed on the regionRefine case"; tail -n 5 "$WORK"/regionRefine/log.*; exit 1; }
 if cmp -s <(gunzip -c "$REF/regionRefine.gz") "$WORK/out/regionRefine"; then
-    echo "PASS refineMesh -region, hexRef8 in a hemisphere zone (binary)"
+    echo "PASS refineMesh -region, hexRef8 in three zones, nested and overlapping (binary)"
 else
     echo "FAIL refineMesh -region, hexRef8 in a hemisphere zone (binary)"; fail=1
 fi

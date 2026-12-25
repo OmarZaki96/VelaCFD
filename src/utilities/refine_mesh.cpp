@@ -1338,19 +1338,23 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         // `coords` the coordinate system and its directions.
         // hexRef8 yes: the refined mesh's hexRef8 data, written with it.
         bool hexRef8Refine = false;
-        int nHexRef8 = 0;
-        PolyMesh hexOld;
-        std::unique_ptr<HexRefinement> hexRef;
-        std::vector<label> hexCellMids;
+        // (one hexRef8 across the zones: levels, history and the level-0
+        // edge carried from one zone's refinement to the next)
+        bool hexRefined = false;
+        std::vector<label> hexCellLevel, hexPointLevel;
+        scalar hexLevel0Edge = 0;
+        HexRefinementHistory hexHistory;
         const auto refineCells = [&](std::vector<label> cells, const io::Dictionary& refineDict,
                                      const io::Dictionary& coords, bool countLine = true) {
             const label nCells0 = mesh.nCells;
             if (hexRef8Refine) {
                 // hexRef8::consistentRefinement (the set extended to keep
                 // 2:1) then setRefinement; added cells keep their parent's
-                // zone. One refinement from level 0 only.
-                if (++nHexRef8 > 1) io::refuse(kTool, "hexRef8 yes with more than one zone");
-                auto hex = std::make_unique<HexRefinement>(mesh);
+                // zone.
+                auto hex = hexRefined ? std::make_unique<HexRefinement>(mesh, hexCellLevel, hexPointLevel)
+                                      : std::make_unique<HexRefinement>(mesh);
+                if (!hexRefined) hexLevel0Edge = hex->level0Edge();
+                const std::vector<label> oldCellLevel = hex->cellLevel(), oldPointLevel = hex->pointLevel();
                 std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
                 for (label c : cells) {
                     if (c < 0 || c >= mesh.nCells)
@@ -1447,11 +1451,15 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                     const HexRefinementMap map = hex->refine(refine, g.cellCentres, g.faceCentres);
                     out = hex->mesh();
                     cellMap = map.cellMap;
-                    hexCellMids = orderHexRefinementFaces(
-                        mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0),
-                        std::vector<label>(static_cast<std::size_t>(mesh.nCells), 0), refine, out);
+                    const std::vector<label> mids = orderHexRefinementFaces(mesh, oldPointLevel, oldCellLevel, refine, out);
                     orderCyclics13(out, extras);
+                    hexHistory.addRefinement(mesh, oldCellLevel, oldPointLevel, out, refine, mids, map.reverseCellMap);
+                } else if (hexHistory.visible.empty()) {
+                    hexHistory.visible.assign(static_cast<std::size_t>(mesh.nCells), -1);
                 }
+                hexCellLevel = hex->cellLevel();
+                hexPointLevel = hex->pointLevel();
+                hexRefined = true;
                 std::vector<label> oldZone(static_cast<std::size_t>(mesh.nCells), -1);
                 for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
                     for (label c : extras.cellZones[z].labels)
@@ -1463,8 +1471,6 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 }
                 pts.clear();
                 for (const Vec3& q : out.points) pts.push_back({q.x, q.y, q.z});
-                hexOld = mesh;
-                hexRef = std::move(hex);
                 mesh = std::move(out);
                 if (countLine)
                     std::cout << "    total number of cell increased from " << nCells0 << " to " << mesh.nCells
@@ -1706,12 +1712,12 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         extras.topoChangeNote = true;
         std::cout << "Writing mesh to \"" << location << "\"\n";
         io::writePolyMesh(mesh, outDir.string(), wo, &extras, location);
-        if (hexRef) {
+        if (hexRefined) {
             // (OpenFOAM 14 writes them with the mesh, as a mesh object.)
             if (io::foundationVersion() < 14)
                 std::cout << "Writing hexRef8 refinement level files to \"" << location << "\"\n";
-            writeHexRefinementData(hexOld, mesh, *hexRef, hexCellMids, outDir.string(), location, wo,
-                                   control.writePrecision, kTool);
+            writeHexRefinementData(mesh, hexCellLevel, hexPointLevel, hexLevel0Edge, hexHistory, outDir.string(),
+                                   location, wo, control.writePrecision, kTool);
         }
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {

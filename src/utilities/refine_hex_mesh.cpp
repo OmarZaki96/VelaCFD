@@ -64,76 +64,166 @@ void writeLabelListFile(const fs::path& path, const std::string& location, const
 
 }  // namespace
 
+void HexRefinementHistory::addRefinement(const PolyMesh& oldMesh, const std::vector<label>& oldCellLevel,
+                                         const std::vector<label>& oldPointLevel, const PolyMesh& refined,
+                                         const std::vector<label>& refinedCells, const std::vector<label>& cellMids,
+                                         const std::vector<label>& reverseCellMap) {
+    if (visible.empty()) visible.assign(static_cast<std::size_t>(oldMesh.nCells), -1);
+    if (visible.size() != static_cast<std::size_t>(oldMesh.nCells))
+        throw std::runtime_error("refinement history: the cell count changed outside a refinement");
+    std::vector<label> cells = refinedCells;
+    std::sort(cells.begin(), cells.end());
+    if (cells.size() != cellMids.size()) throw std::runtime_error("refinement history: one mid point per cell");
+    // The cells around each mid point (its 8 children) and their points.
+    const label nOldPoints = oldMesh.nPoints();
+    std::vector<label> midOf(static_cast<std::size_t>(refined.nPoints()), -1);
+    for (std::size_t r = 0; r < cellMids.size(); ++r) midOf[static_cast<std::size_t>(cellMids[r])] = static_cast<label>(r);
+    std::vector<std::vector<label>> kids(cells.size());
+    std::vector<label> groupOf(static_cast<std::size_t>(refined.nCells), -1);
+    const auto addKid = [&](label r, label c) {
+        auto& k = kids[static_cast<std::size_t>(r)];
+        if (std::find(k.begin(), k.end(), c) == k.end()) k.push_back(c);
+        groupOf[static_cast<std::size_t>(c)] = r;
+    };
+    for (label f = 0; f < refined.nFaces(); ++f) {
+        const label* v = refined.face(f);
+        for (label i = 0; i < refined.faceSize(f); ++i) {
+            const label r = midOf[static_cast<std::size_t>(v[i])];
+            if (r < 0) continue;
+            addKid(r, refined.owner[f]);
+            if (f < refined.nInternalFaces()) addKid(r, refined.neighbour[f]);
+        }
+    }
+    // Per child its anchor: the one old point at most at its parent's level.
+    std::vector<label> anchor(static_cast<std::size_t>(refined.nCells), -1);
+    const auto see = [&](label c, label p) {
+        const label r = groupOf[static_cast<std::size_t>(c)];
+        if (r < 0 || p >= nOldPoints) return;
+        const label parentCell = cells[static_cast<std::size_t>(r)];
+        if (oldPointLevel[static_cast<std::size_t>(p)] > oldCellLevel[static_cast<std::size_t>(parentCell)]) return;
+        label& a = anchor[static_cast<std::size_t>(c)];
+        if (a >= 0 && a != p) throw std::runtime_error("refinement history: a child with two anchor points");
+        a = p;
+    };
+    for (label f = 0; f < refined.nFaces(); ++f) {
+        const label* v = refined.face(f);
+        for (label i = 0; i < refined.faceSize(f); ++i) {
+            see(refined.owner[f], v[i]);
+            if (f < refined.nInternalFaces()) see(refined.neighbour[f], v[i]);
+        }
+    }
+    // The cells that are not split keep their entries (under their new
+    // numbers); a split cell's entry becomes the parent of 8 new entries,
+    // allocated cell by cell in old-cell order and per cell by ascending
+    // anchor point.
+    std::vector<label> nv(static_cast<std::size_t>(refined.nCells), -1);
+    std::vector<char> split(static_cast<std::size_t>(oldMesh.nCells), 0);
+    for (label c : cells) split[static_cast<std::size_t>(c)] = 1;
+    for (label c = 0; c < oldMesh.nCells; ++c) {
+        const label v = visible[static_cast<std::size_t>(c)];
+        if (split[static_cast<std::size_t>(c)] || v < 0) continue;
+        if (reverseCellMap.empty()) throw std::runtime_error("refinement history: no cell map");
+        const label n = reverseCellMap[static_cast<std::size_t>(c)];
+        if (n >= 0) nv[static_cast<std::size_t>(n)] = v;
+    }
+    for (std::size_t r = 0; r < cells.size(); ++r) {
+        const label c = cells[r];
+        if (kids[r].size() != 8) throw std::runtime_error("refinement history: a refined cell without 8 children");
+        std::vector<std::pair<label, label>> ak;
+        for (label k : kids[r]) {
+            if (anchor[static_cast<std::size_t>(k)] < 0)
+                throw std::runtime_error("refinement history: a child without an anchor point");
+            ak.push_back({anchor[static_cast<std::size_t>(k)], k});
+        }
+        std::sort(ak.begin(), ak.end());
+        label par = visible[static_cast<std::size_t>(c)];
+        if (par < 0) {
+            par = static_cast<label>(parent.size());
+            parent.push_back(-1);
+            children.emplace_back();
+        }
+        auto& ch = children[static_cast<std::size_t>(par)];
+        ch.assign(8, -1);
+        for (std::size_t i = 0; i < 8; ++i) {
+            const label idx = static_cast<label>(parent.size());
+            parent.push_back(par);
+            children.emplace_back();
+            children[static_cast<std::size_t>(par)][i] = idx;
+            nv[static_cast<std::size_t>(ak[i].second)] = idx;
+        }
+    }
+    visible = std::move(nv);
+}
+
+void HexRefinementHistory::compact() {
+    // Entries in the order a walk reaches them: the visible cells in cell
+    // order, each entry followed by its parent and then its children; then
+    // the remaining entries in index order.
+    std::vector<label> oldToNew(parent.size(), -1), order;
+    std::vector<label> stack;
+    const auto mark = [&](label start) {
+        stack.assign(1, start);
+        while (!stack.empty()) {
+            const label i = stack.back();
+            stack.pop_back();
+            if (oldToNew[static_cast<std::size_t>(i)] >= 0) continue;
+            oldToNew[static_cast<std::size_t>(i)] = static_cast<label>(order.size());
+            order.push_back(i);
+            // depth first: parent before children, children in order
+            const auto& ch = children[static_cast<std::size_t>(i)];
+            for (auto it = ch.rbegin(); it != ch.rend(); ++it)
+                if (*it >= 0) stack.push_back(*it);
+            if (parent[static_cast<std::size_t>(i)] >= 0) stack.push_back(parent[static_cast<std::size_t>(i)]);
+        }
+    };
+    for (label v : visible)
+        if (v >= 0 && (parent[static_cast<std::size_t>(v)] != -1 || !children[static_cast<std::size_t>(v)].empty()))
+            mark(v);
+    for (std::size_t i = 0; i < parent.size(); ++i)
+        if (parent[i] != -1 || !children[i].empty()) mark(static_cast<label>(i));
+    std::vector<label> np(order.size());
+    std::vector<std::vector<label>> nc(order.size());
+    for (std::size_t k = 0; k < order.size(); ++k) {
+        const label o = order[k];
+        const label po = parent[static_cast<std::size_t>(o)];
+        np[k] = po >= 0 ? oldToNew[static_cast<std::size_t>(po)] : po;
+        for (label c : children[static_cast<std::size_t>(o)]) nc[k].push_back(c >= 0 ? oldToNew[static_cast<std::size_t>(c)] : c);
+    }
+    parent = std::move(np);
+    children = std::move(nc);
+    for (label& v : visible)
+        if (v >= 0) v = oldToNew[static_cast<std::size_t>(v)];
+}
+
 void writeHexRefinementData(const PolyMesh& mesh, const PolyMesh& refined, const HexRefinement& hex,
                             const std::vector<label>& cellMids, const std::string& outDirName,
                             const std::string& location, const io::WriteOptions& wo, int writePrecision,
                             const char* kTool) {
+    std::vector<label> refinedCells;
+    for (label c = 0; c < mesh.nCells; ++c)
+        if (hex.cellLevel()[static_cast<std::size_t>(c)] > 0) refinedCells.push_back(c);
+    HexRefinementHistory h;
+    h.addRefinement(mesh, std::vector<label>(static_cast<std::size_t>(mesh.nCells), 0),
+                    std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0), refined, refinedCells, cellMids,
+                    {});
+    writeHexRefinementData(refined, hex.cellLevel(), hex.pointLevel(), hex.level0Edge(), h, outDirName, location, wo,
+                           writePrecision, kTool);
+}
+
+void writeHexRefinementData(const PolyMesh& refined, const std::vector<label>& cellLevel,
+                            const std::vector<label>& pointLevel, scalar level0Edge, HexRefinementHistory history,
+                            const std::string& outDirName, const std::string& location, const io::WriteOptions& wo,
+                            int writePrecision, const char* kTool) {
     const fs::path outDir(outDirName);
-    writeLabelListFile(outDir / "cellLevel", location, "cellLevel", hex.cellLevel(), wo);
-    writeLabelListFile(outDir / "pointLevel", location, "pointLevel", hex.pointLevel(), wo);
+    writeLabelListFile(outDir / "cellLevel", location, "cellLevel", cellLevel, wo);
+    writeLabelListFile(outDir / "pointLevel", location, "pointLevel", pointLevel, wo);
     {
-        // OpenFOAM's compacted history: walking the cells, a child gets
-        // the next index, then its parent, then the parent's other
-        // children (ascending anchor label).
+        history.compact();
+        if (history.visible.size() != static_cast<std::size_t>(refined.nCells))
+            throw std::runtime_error("refinement history: not one entry per cell");
         std::vector<std::pair<label, std::vector<label>>> splitCells;
-        std::vector<label> visible(static_cast<std::size_t>(refined.nCells), -1);
-        {
-            std::vector<std::vector<label>> cellPts(static_cast<std::size_t>(refined.nCells));
-            for (label f = 0; f < refined.nFaces(); ++f) {
-                const label* v = refined.face(f);
-                for (label i = 0; i < refined.faceSize(f); ++i) {
-                    cellPts[static_cast<std::size_t>(refined.owner[f])].push_back(v[i]);
-                    if (f < refined.nInternalFaces())
-                        cellPts[static_cast<std::size_t>(refined.neighbour[f])].push_back(v[i]);
-                }
-            }
-            const label nOldPoints = mesh.nPoints();
-            std::vector<std::vector<label>> pointCells(static_cast<std::size_t>(refined.nPoints()));
-            for (label c = 0; c < refined.nCells; ++c) {
-                auto& pts = cellPts[static_cast<std::size_t>(c)];
-                std::sort(pts.begin(), pts.end());
-                pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
-                for (label p : pts) pointCells[static_cast<std::size_t>(p)].push_back(c);
-            }
-            // Per refined cell its 8 children (the cells around its mid
-            // point), by ascending anchor (their one old point).
-            std::vector<label> groupOf(static_cast<std::size_t>(refined.nCells), -1);
-            std::vector<std::vector<label>> kids(cellMids.size());
-            for (std::size_t r = 0; r < cellMids.size(); ++r) {
-                std::vector<std::pair<label, label>> ak;
-                for (label c : pointCells[static_cast<std::size_t>(cellMids[r])]) {
-                    label anchor = -1;
-                    for (label p : cellPts[static_cast<std::size_t>(c)])
-                        if (p < nOldPoints) anchor = p;
-                    ak.push_back({anchor, c});
-                    groupOf[static_cast<std::size_t>(c)] = static_cast<label>(r);
-                }
-                if (ak.size() != 8) throw std::runtime_error("refineHexMesh: a refined cell without 8 children");
-                std::sort(ak.begin(), ak.end());
-                for (const auto& x : ak) kids[r].push_back(x.second);
-            }
-            std::map<label, label> childIndex;  // cell -> history index
-            label next = 0;
-            for (label c = 0; c < refined.nCells; ++c) {
-                const label r = groupOf[static_cast<std::size_t>(c)];
-                if (r < 0 || childIndex.count(c)) continue;
-                childIndex[c] = next++;
-                splitCells.push_back({-1, {}});
-                const label par = next++;
-                splitCells.push_back({-1, {}});
-                std::vector<label> ch;
-                for (label k : kids[static_cast<std::size_t>(r)]) {
-                    if (!childIndex.count(k)) {
-                        childIndex[k] = next++;
-                        splitCells.push_back({-1, {}});
-                    }
-                    ch.push_back(childIndex[k]);
-                    splitCells[static_cast<std::size_t>(childIndex[k])].first = par;
-                }
-                splitCells[static_cast<std::size_t>(par)] = {-1, ch};
-            }
-            for (const auto& [c, idx] : childIndex) visible[static_cast<std::size_t>(c)] = idx;
-        }
+        for (std::size_t i = 0; i < history.parent.size(); ++i) splitCells.push_back({history.parent[i], history.children[i]});
+        const std::vector<label>& visible = history.visible;
         io::WriteOptions ascii = wo;
         ascii.binary = false;
         // (v2412 writes the history and level0Edge in the binary
@@ -179,7 +269,7 @@ void writeHexRefinementData(const PolyMesh& mesh, const PolyMesh& refined, const
         std::ostringstream ls;
         ls << io::fileHeader(io::level0EdgeClass(), location, "level0Edge", ho);
         ls.precision(writePrecision);
-        ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n"
+        ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << level0Edge << ";\n"
            << (io::foundationDialect() || io::esiVersion() >= 2412 ? "\n" : "") << io::fileFooter();
         std::ofstream((outDir / "level0Edge").string()) << ls.str();
     }

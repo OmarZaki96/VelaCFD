@@ -308,7 +308,8 @@ def features(root):
 
 def regionRefine(root):
     """A solid region block (8 x 6 x 5 cells, binary files) refined by
-    hexRef8 in an OpenFOAM 14 hemisphere zone: refineMesh -region, then
+    hexRef8 in OpenFOAM 14 zones (a hemisphere, a smaller one inside it
+    refined again and an overlapping sphere): refineMesh -region, then
     decomposePar -region on 2 processors (hexRef8 files, refinementHistory
     and level0Edge included)."""
     write(root, "system/controlDict", "dictionary", "controlDict",
@@ -322,7 +323,9 @@ def regionRefine(root):
     write(root, "system/solid/refineMeshDict", "dictionary", "refineMeshDict",
           "hexRef8 yes;\n"
           "zones\n{\n    cap\n    {\n        type hemisphere;\n        centre (0.021 0.013 0.012);\n"
-          "        radius 0.011;\n        axis (0.021 0.03 0.015);\n    }\n}\n")
+          "        radius 0.011;\n        axis (0.021 0.03 0.015);\n    }\n"
+          "    inner\n    {\n        $cap;\n        radius 0.006;\n    }\n"
+          "    side\n    {\n        type sphere;\n        centre (0.03 0.01 0.008);\n        radius 0.007;\n    }\n}\n")
     write(root, "system/decomposeParDict", "dictionary", "decomposeParDict",
           "numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n")
 
