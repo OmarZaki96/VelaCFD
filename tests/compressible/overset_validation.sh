@@ -103,6 +103,12 @@ c="$WORK/twoSimpleRotorsRealizableKE"
 rm -rf "$c" && cp -r "$WORK/twoSimpleRotorsKEpsilon" "$c"
 fd -entry RAS/RASModel -set realizableKE "$c/constant/turbulenceProperties"
 cases+=(twoSimpleRotorsRealizableKE)
+# A symmetry wall: HbyA is a copy of U assigned rAU*H, so the symmetry
+# condition evaluates and carries no normal flux.
+c="$WORK/twoSimpleRotorsSymmetry"
+rm -rf "$c" && cp -r "$base" "$c"
+python3 "$HERE/../solvers/make_symmetry_patch.py" "$c" walls
+cases+=(twoSimpleRotorsSymmetry)
 declare -A app endt fields tol
 for n in "${cases[@]}"; do app[$n]=overRhoPimpleDyMFoam; endt[$n]=$END; fields[$n]=$FIELDS; tol[$n]=1e-8; done
 fields[twoSimpleRotorsKEpsilon]="$FIELDS k epsilon nut alphat"
@@ -136,6 +142,10 @@ v="$WORK/hotCylinderLaminar"
 rm -rf "$v" && cp -r "$c" "$v"
 fd -entry simulationType -set laminar "$v/constant/turbulenceProperties"
 hcases+=(hotCylinderLaminar)
+v="$WORK/hotCylinderSymmetry"
+rm -rf "$v" && cp -r "$c" "$v"
+python3 "$HERE/../solvers/make_symmetry_patch.py" "$v" topAndBottom
+hcases+=(hotCylinderSymmetry)
 v="$WORK/hotCylinderAdjustPhi"
 rm -rf "$v" && cp -r "$c" "$v"
 fd -entry SIMPLE/oversetAdjustPhi -set yes "$v/system/fvSolution"
@@ -210,6 +220,31 @@ if [ -z "${VELA_CASES:-}" ]; then
             echo "  ULP control: different bytes (as required)"
         fi
     done
+fi
+
+# Decomposed hotCylinder (2 processors): its hole rows (zero diagonal) take
+# the normalisation walk across the processor faces.
+if [ -z "${VELA_CASES:-}" ] || [[ hotCylinderParallel =~ $VELA_CASES ]]; then
+    if command -v mpirun > /dev/null; then
+        MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+        [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+        c="$WORK/hotCylinder"
+        v="$WORK/hotCylinderParallel_vela"
+        rm -rf "$v" && cp -r "$c" "$v" && rm -rf "$v"/[1-9]* "$v"/log.of
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'simpleCoeffs { n (2 1 1); }' > "$v/system/decomposeParDict"
+        if (cd "$v" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+            "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1); then
+            e=${endt[hotCylinder]}
+            echo "== hotCylinderParallel (2 processors, t = $e)"
+            python3 "$COMPARE" "$v/$e" "$c/$e" "${tol[hotCylinder]}" ${fields[hotCylinder]} || fail=1
+        else
+            echo "hotCylinderParallel: decomposed vela run failed"; tail -5 "$v/log.vela"; fail=1
+        fi
+    else
+        echo "SKIP hotCylinderParallel: no mpirun"
+    fi
 fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

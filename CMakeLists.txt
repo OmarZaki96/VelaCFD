@@ -131,6 +131,7 @@ set(VELA_CUDA_SOURCES
   src/core/deferred.cpp
   src/mesh/fv_mesh.cpp
   src/mesh/device_geometry.cpp
+  src/mesh/overset_overlap_device.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp
   src/linalg/solver.cpp
@@ -348,6 +349,7 @@ set(VELA_CUDA_SOURCES
   src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/comfort_age.cpp
+  src/functionObjects/propeller_info.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/electric_potential.cpp
   src/functionObjects/graph_function_object.cpp
@@ -571,6 +573,7 @@ set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTI
 # The turbulentDFSEMInlet eddy sums match the host loop they replaced the
 # same way.
 set_source_files_properties(src/fv/dfsem_kernels.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+set_source_files_properties(src/mesh/overset_overlap_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)
