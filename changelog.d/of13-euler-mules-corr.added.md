@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 multiphaseEuler runs with `MULESCorr yes` (the semi-implicit alpha algorithm: a bounded implicit upwind predictor per sub-cycle, then limited flux corrections relaxed by `MULESCorrRelax`), as in aeratedStirredTankMRF. With MULES `globalBounds` off and `extremaCoeff` 0 (a bounded predictor) MULESCorr is still refused.
