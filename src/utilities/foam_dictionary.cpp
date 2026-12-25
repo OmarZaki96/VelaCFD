@@ -583,7 +583,7 @@ int runFoamDictionary(const std::vector<std::string>& argv) {
 
 int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
     try {
-        std::optional<std::string> entryName, setValue, addValue, diffFile;
+        std::optional<std::string> entryName, setValue, addValue, diffFile, renameValue;
         bool keywords = false, value = false, remove = false, expand = false;
         std::vector<std::string> files;
         gPrecision = 6;
@@ -600,6 +600,8 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 entryName = argv[++i];
             } else if (s == "-set" && more) {
                 setValue = argv[++i];
+            } else if (s == "-rename" && more) {
+                renameValue = argv[++i];
             } else if (s == "-add" && more) {
                 addValue = argv[++i];
             } else if (s == "-diff" && more) {
@@ -650,7 +652,66 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
         }
 
         bool changed = false;
-        if (!entryName && setValue && setValue->find('=') != std::string::npos) {
+        // OpenFOAM 13 -rename: "<entry>=<newName>, ..." or, with -entry,
+        // the new name of that entry (dictionary::changeKeyword: in place).
+        const auto renameScoped = [&](const std::string& scoped, const std::string& newName) {
+            std::string dictPart, key = scoped;
+            if (const std::size_t sl = scoped.rfind('/'); sl != std::string::npos) {
+                dictPart = scoped.substr(0, sl);
+                key = scoped.substr(sl + 1);
+            }
+            io::Dictionary& d = lookupScopedDict(dict, dictPart);
+            if (!d.findEntry(key, false, false)) throw std::runtime_error("Cannot find entry " + scoped);
+            if (key == newName) return;
+            if (d.findEntry(newName, false, false))
+                io::refuse(kTool, "-rename of " + scoped + " to an existing keyword " + newName);
+            // The entries again in order, the renamed one under its new name.
+            const io::Dictionary old = d;
+            d.clear();
+            for (const io::Entry* e : old.entries()) {
+                const std::string k = e->keyword() == key ? newName : e->keyword();
+                const bool pattern = e->keyword() == key ? false : e->isPattern();
+                auto copy = e->isDict()
+                                ? std::make_unique<io::Entry>(k, pattern, std::make_unique<io::Dictionary>(e->dict()))
+                                : std::make_unique<io::Entry>(k, pattern, e->stream());
+                copy->setQuoted(e->keyword() == key ? false : e->quoted());
+                copy->setIncluded(e->included());
+                copy->setLine(e->line());
+                d.add(std::move(copy), io::Dictionary::MergeMode::Overwrite);
+            }
+        };
+        if (renameValue && (setValue || addValue || remove || keywords || value || diffFile))
+            io::refuse(kTool, "-rename with other options");
+        if (renameValue) refuseEval(file);
+        if (renameValue && entryName) {
+            renameScoped(*entryName, *renameValue);
+            changed = true;
+        } else if (renameValue) {
+            std::vector<std::string> items;
+            std::string cur;
+            for (char c : *renameValue) {
+                if (c == ',') {
+                    items.push_back(cur);
+                    cur.clear();
+                } else {
+                    cur += c;
+                }
+            }
+            items.push_back(cur);
+            auto trim = [](std::string t) {
+                const auto b = t.find_first_not_of(" \t\n\\");
+                const auto e = t.find_last_not_of(" \t\n\\");
+                return b == std::string::npos ? std::string() : t.substr(b, e - b + 1);
+            };
+            for (const std::string& item : items) {
+                const std::string it = trim(item);
+                if (it.empty()) continue;
+                const std::size_t eq = it.find('=');
+                if (eq == std::string::npos) throw std::runtime_error("-rename: no '=' in '" + it + "'");
+                renameScoped(trim(it.substr(0, eq)), trim(it.substr(eq + 1)));
+            }
+            changed = true;
+        } else if (!entryName && setValue && setValue->find('=') != std::string::npos) {
             // OpenFOAM 13: -set "<entry>=<value>, <entry>=<value>, ..."
             // (commas inside brackets belong to the value).
             refuseEval(file);
