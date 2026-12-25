@@ -1040,6 +1040,7 @@ private:
     // (-1: none), the alpha controls and the PIMPLE switches, and the drag
     // coefficients of the last invADVs (dragCorrection).
     bool of13_ = false;
+    const io::Entry* referencePhaseEntry_ = nullptr;
     int of13Reference_ = -1;
     bool of13MulesCorr_ = false, of13Clip_ = true, of13DragCorrection_ = false, of13VmDdtCorrection_ = false;
     scalar of13MulesCorrRelax_ = scalar(0.5), of13VDotResidualAlpha_ = scalar(1e-4);

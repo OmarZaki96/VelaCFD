@@ -946,7 +946,7 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
         cpv[I(i)] = std::make_unique<fv::volScalarField>(calculated(ctx, "Cpv." + ph.name));
         phaseCp(i, *cpv[I(i)], true);
         const Array<scalar>& st = ph.thermo->storedCpv();
-        if (st.size() == static_cast<std::size_t>(nc)) cpv[I(i)]->internal() = st.clone();
+        if (st.size() == nc) cpv[I(i)]->internal() = st.clone();
         hD[I(i)] = Array<scalar>(nc);
         hS[I(i)] = Array<scalar>(nc);
         scalar* d = hD[I(i)].data();
@@ -999,20 +999,7 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
             fv::fvm::div(*ph.alphaRhoPhi, he, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + hn + ")"), gs);
         if (of13Debug()) {
             const std::string si = std::to_string(i);
-            {
-                const auto sc = schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + hn + ")");
-                log_ << "DBGS scheme " << static_cast<int>(sc.interp.kind) << " k " << sc.interp.coeff << " v " << sc.interp.vectorLimiter << " b " << sc.interp.bounded01 << " name div(" << ph.alphaRhoPhi->name() << "," << hn << ")\n";
-            }
             of13Dbg(log_, "eDU" + si, M.ldu().upper().data(), ctx.nInternalFaces());
-            {
-                static int cnt = 0;
-                FILE* fp = std::fopen(("/tmp/eu/vU_" + std::to_string(cnt++)).c_str(), "w");
-                const scalar* up = M.ldu().upper().data();
-                const scalar* lo = M.ldu().lower().data();
-                const scalar* fl = ph.alphaRhoPhi->values().data();
-                for (label f = 0; f < ctx.nInternalFaces(); ++f) std::fprintf(fp, "%ld %.17g %.17g %.17g\n", static_cast<long>(f), static_cast<double>(up[f]), static_cast<double>(lo[f]), static_cast<double>(fl[f]));
-                std::fclose(fp);
-            }
             of13Dbg(log_, "eDL" + si, M.ldu().lower().data(), ctx.nInternalFaces());
             of13Dbg(log_, "eDD" + si, M.ldu().diag().data(), nc);
             const auto gh = fv::fvc::grad(he, gs);
@@ -2011,10 +1998,13 @@ void TwoPhaseEulerSolver::of13ReadControls() {
     // nSubCycles, nAlphaCorr | nCorrectors, MULESCorr, MULESCorrRelax,
     // vDotResidualAlpha, clip, MULES); PIMPLE dragCorrection and
     // VmDdtCorrection.
-    const io::Dictionary pp = io::readDictionary(case_.constantDir() + "/phaseProperties", case_.parseOptions());
     of13Reference_ = -1;
-    if (pp.found("referencePhase")) {
-        const std::string r = pp.get<std::string>("referencePhase");
+    if (const io::Entry* e = referencePhaseEntry_) {
+        e->markUsed();
+        const io::TokenList& ts = e->stream();
+        if (ts.empty() || (ts.front().type != io::Token::Type::Word && ts.front().type != io::Token::Type::String))
+            throw std::runtime_error("phaseProperties: referencePhase must name a phase");
+        const std::string r = ts.front().text;
         for (int i = 0; i < nPhases(); ++i)
             if (phases_[static_cast<std::size_t>(i)].name == r) of13Reference_ = i;
         if (of13Reference_ < 0) throw std::runtime_error("phaseProperties: unknown referencePhase " + r);
@@ -2046,7 +2036,7 @@ void TwoPhaseEulerSolver::of13ReadControls() {
         fv::volScalarField& r = *phases_[static_cast<std::size_t>(of13Reference_)].alpha;
         for (label pi = 0; pi < r.nPatches(); ++pi) {
             const fv::PatchField<scalar>& pf = r.patchField(pi);
-            if (pf.isEmpty() || pf.coupled() || pf.type() == "calculated") continue;
+            if (pf.isEmpty() || pf.coupled()) continue;
             fv::PatchFieldSpec<scalar> spec;
             spec.type = "calculated";
             spec.fieldName = r.name();

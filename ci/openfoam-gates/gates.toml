@@ -920,6 +920,13 @@ script = "tests/multiphase/foundation_plic_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13MultiphaseEuler"
+title = "OpenFOAM 13 multiphaseEuler module (phase-system alpha solve, implicit drag and virtual-mass pressure corrector, OF13 blending, energy and compressibility equations) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/foundation_multiphase_euler_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13Waves"
 title = "OpenFOAM 13 wave conditions, wave damping fvModels and incompressibleVoF step forms against stored OpenFOAM 13 results"
 shard = "multiphase-a"

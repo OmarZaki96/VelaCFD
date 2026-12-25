@@ -253,6 +253,8 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
     static thread_local io::Dictionary pp;  // kept alive for the unread-keyword scan
     pp = io::readFoundationPhaseProperties(case_.constantDir(), case_.parseOptions());
     io::notices().watch(pp, file, {});
+    // OpenFOAM 13 referencePhase: read (and marked used) by the OpenFOAM 13 path.
+    referencePhaseEntry_ = pp.findEntry("referencePhase");
     // reactingTwoPhaseEulerFoam's phaseProperties name the phase system.
     if (pp.findEntry("type")) {
         const std::string t = pp.get<std::string>("type");
