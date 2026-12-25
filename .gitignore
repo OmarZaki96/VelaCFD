@@ -14,5 +14,6 @@ compile_commands.json
 *.log
 processor*/
 !tests/lagrangian/data/foundationClouds/*/processor*/
+!tests/io/data/foundationNonConformal/cloud/processor*/
 postProcessing/
 __pycache__/
