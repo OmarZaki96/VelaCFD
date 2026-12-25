@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases with kkLOmega use OpenFOAM 13's fTaul and natural-transition viscosity, so `incompressibleFluid/elipsekkLOmega` matches.

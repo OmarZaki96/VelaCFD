@@ -207,6 +207,16 @@ namespace {
 
 using namespace vela;
 
+// OpenFOAM 13: whether constant/dynamicMeshDict selects a mover.
+bool foundationMeshMoves(const std::string& caseDir) {
+    try {
+        const std::string f = caseDir + "/constant/dynamicMeshDict";
+        return std::filesystem::exists(f) && io::readDictionary(f).found("mover");
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 enum class Kind {
     mppicInter,
     engineSpray,
@@ -795,6 +805,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         return steady && !pimpleLoop ? "simpleFoam" : "pimpleFoam";
     }
     if (module == "fluid" || module == "isothermalFluid") {
+        io::setFoundationIsothermal(module == "isothermalFluid");
         // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
         if (hasG && steady) io::setFoundationSteadyCorrectors(true);
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
@@ -1145,6 +1156,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
             case Kind::buoyantSimple:
                 return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str(), out);
             case Kind::buoyantPimple:
+                if (io::foundationDialect() && foundationMeshMoves(o.caseDir))
+                    return apps::runSolver<solvers::FoundationMovingBuoyantPimpleSolver>(o, label.c_str(), out);
                 return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str(), out);
             case Kind::overBuoyantPimple:
                 return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str(), out);
