@@ -372,10 +372,13 @@ void TwoPhaseEulerSolver::correctIATEOf13(int i, bool finalIter) {
         }
     }
     const std::string n = k.name();
-    const fv::GradScheme gs = schemes_.grad("grad(" + n + ")");
+    // linearUpwind takes its gradient by the name it gives (linearUpwind
+    // limited -> gradSchemes limited), else grad(kappai).
+    const fv::DivScheme ds = schemes_.div("div(" + ph.phi->name() + "," + n + ")");
+    const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
     fv::fvScalarMatrix M = fv::fvm::ddt(k, static_cast<scalar>(time_->deltaT()), schemes_.ddt("ddt(" + n + ")"),
                                         static_cast<scalar>(time_->deltaT0()));
-    M += fv::fvm::div(*ph.phi, k, schemes_.div("div(" + ph.phi->name() + "," + n + ")"), gs);
+    M += fv::fvm::div(*ph.phi, k, ds, gs);
     {
         const auto dp = fv::fvc::div(*ph.phi);
         Array<scalar> sp = dp.internal().clone();

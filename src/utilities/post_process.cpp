@@ -332,13 +332,27 @@ public:
     // The field as OpenFOAM 13 reads it without the solver modules: the
     // module-only conditions become `calculated` with the file's value.
     io::FieldData genericModuleTypes(io::FieldData data) const {
-        static const std::set<std::string> moduleTypes = {
-            "JohnsonJacksonParticleSlip", "JohnsonJacksonParticleTheta", "activeBaffleVelocity",
-            "activePressureForceBaffleVelocity", "adjointOutletPressure", "adjointOutletVelocity",
-            "alphatBoilingWallFunction", "distributionSizeGroup", "filmContactAngle", "filmSurfaceVelocity",
-            "fixedRho", "hydrostaticDisplacement", "mappedFilmPressure", "maxwellSlipU", "mixedFixedValueSlip",
-            "multiphaseCoupledTemperature", "multiphaseExternalTemperature", "singleSizeGroup",
-            "smoluchowskiJumpT", "tractionDisplacement"};
+        static const std::set<std::string> moduleTypes = {"JohnsonJacksonParticleSlip",
+                                                          "JohnsonJacksonParticleTheta",
+                                                          "activeBaffleVelocity",
+                                                          "activePressureForceBaffleVelocity",
+                                                          "adjointOutletPressure",
+                                                          "adjointOutletVelocity",
+                                                          "alphatBoilingWallFunction",
+                                                          "alphatPhaseChangeWallFunction",
+                                                          "distributionSizeGroup",
+                                                          "filmContactAngle",
+                                                          "filmSurfaceVelocity",
+                                                          "fixedRho",
+                                                          "hydrostaticDisplacement",
+                                                          "mappedFilmPressure",
+                                                          "maxwellSlipU",
+                                                          "mixedFixedValueSlip",
+                                                          "multiphaseCoupledTemperature",
+                                                          "multiphaseExternalTemperature",
+                                                          "singleSizeGroup",
+                                                          "smoluchowskiJumpT",
+                                                          "tractionDisplacement"};
         if (!moduleTypesGeneric_) return data;
         const auto& patches = ctx_->patches();
         for (std::size_t i = 0; i < data.patches.size(); ++i) {

@@ -683,8 +683,8 @@ void TwoPhaseEulerSolver::of13ReadWallBoiling(Of13PhaseChange& pc, const io::Dic
     if (haveState) state = case_.readField(pc.name + ":mDot", startTimeName_);
     const FvMeshView mvw = ctx_->mesh().view();
     for (label p = 0; p < static_cast<label>(patches.size()); ++p) {
-        const bool lb = L.alphatData.patches[static_cast<std::size_t>(p)].type == "alphatBoilingWallFunction";
-        const bool vb = V.alphatData.patches[static_cast<std::size_t>(p)].type == "alphatBoilingWallFunction";
+        const bool lb = fv::isWallBoilingAlphatType(L.alphatData.patches[static_cast<std::size_t>(p)].type);
+        const bool vb = fv::isWallBoilingAlphatType(V.alphatData.patches[static_cast<std::size_t>(p)].type);
         if (lb != vb)
             throw std::runtime_error(src + ": the field " + (lb ? L.alphat->name() : V.alphat->name()) +
                                      " has a boiling wall function on patch " + patches[static_cast<std::size_t>(p)].name +

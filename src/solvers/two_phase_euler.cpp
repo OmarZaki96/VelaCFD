@@ -204,10 +204,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                                    ": runs only in OpenFOAM 13's multiphaseEuler forms");
             if (ph.alphat)
                 for (const io::PatchFieldData& pd : ph.alphatData.patches)
-                    if (pd.type == "alphatBoilingWallFunction")
-                        io::refuse("alphatBoilingWallFunction",
-                                   ph.alphat->name() + " patch " + pd.name +
-                                       ": runs only in OpenFOAM 13's multiphaseEuler forms");
+                    if (fv::isWallBoilingAlphatType(pd.type))
+                        io::refuse(pd.type, ph.alphat->name() + " patch " + pd.name +
+                                                ": runs only in OpenFOAM 13's multiphaseEuler forms");
         }
     if (!of13_)
         for (const auto& o : fvOptions_->options())
@@ -5114,7 +5113,7 @@ void TwoPhaseEulerSolver::createPhaseAlphat(int i) {
             ph.of13JayWalls.push_back({p, static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85))});
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
-        } else if (io::foundationDialect() && pd.type == "alphatBoilingWallFunction") {
+        } else if (io::foundationDialect() && fv::isWallBoilingAlphatType(pd.type)) {
             // OpenFOAM 13: the wallBoiling fvModel's alphat of this phase.
             if (const io::Entry* e = pd.dict.findEntry("libs")) e->markUsed();
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
