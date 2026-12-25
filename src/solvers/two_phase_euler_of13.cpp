@@ -2365,9 +2365,10 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                         });
                 }
             }
-            // OpenFOAM 13: the Final solver on the last corrector of the
-            // last outer iteration only.
-            const bool finalInner = finalIter && finalCorr && finalNonOrth;
+            // OpenFOAM 13 (pisoControl::isFinal): the Final solver on the
+            // last non-orthogonal corrector of the last PISO corrector of
+            // every outer iteration.
+            const bool finalInner = finalCorr && finalNonOrth;
             profileMark("pressure assembly");
             if (of13PRefCell_ >= 0) M.setReference(of13PRefCell_, of13PRefValue_);
             logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));

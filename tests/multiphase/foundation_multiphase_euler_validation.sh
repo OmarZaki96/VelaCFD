@@ -588,6 +588,13 @@ edit("0/p_rgh", lambda s: re.sub(r"atmosphere \{[^}]*\}", "rotor { type fixedFlu
 PYEOF
 }
 
+writeCaseMRFslip() {  # dir: mrf with the rotor walls slipping in the rotating frame
+    local c=$1
+    writeCaseMRF "$c"
+    sed -i 's/rotor { type MRFnoSlip; }/rotor { type MRFslip; }/' "$c/0/U.water" "$c/0/U.air" "$c/0/U.oil"
+    grep -q "MRFslip" "$c/0/U.water" || { echo "case edit failed (mrfslip)"; exit 1; }
+}
+
 writeCaseSST() {  # dir
     local c=$1
     writeCase "$c"
@@ -1057,6 +1064,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseMRF "$c"; mkdir -p "$REF/mrf"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrf)"; exit 1; }
     for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mrf/$f.gz"; done
+    c=$WORK/caseMRFslip
+    rm -rf "${c:?}"; writeCaseMRFslip "$c"; mkdir -p "$REF/mrfslip"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrfslip)"; exit 1; }
+    for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mrfslip/$f.gz"; done
     c=$WORK/caseSST
     rm -rf "${c:?}"; writeCaseSST "$c"; mkdir -p "$REF/sst"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (sst)"; exit 1; }
@@ -1188,6 +1199,30 @@ if compareM "$ctlM" > "$ctlM/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the rotation"; fail=1
 else
     echo "PASS must-fail control (omega +1%)"
+fi
+
+# mrfslip: OpenFOAM 13 MRFslip on the rotor walls.
+refMs=$WORK/refMRFslip
+rm -rf "${refMs:?}"; mkdir -p "$refMs"
+for f in $STORE4; do gunzip -c "$REF/mrfslip/$f.gz" > "$refMs/$f"; done
+cMsl=$WORK/caseMRFslip
+rm -rf "${cMsl:?}"; writeCaseMRFslip "$cMsl"
+(cd "$cMsl" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (mrfslip)"; exit 1; }
+(cd "$cMsl" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (mrfslip)"; tail -20 "$cMsl/log.vela"; exit 1; }
+compareMsl() {  # dir
+    python3 "$FIELDS" "$1/$END4" "$refMs" "$TOL" $STORE4
+}
+if compareMsl "$cMsl"; then echo "PASS mrfslip"; else echo "FAIL mrfslip"; fail=1; fi
+ctlMsl=$WORK/controlMRFslip
+rm -rf "${ctlMsl:?}"; cp -r "$cMsl" "$ctlMsl"; rm -rf "${ctlMsl:?}/$END4"
+sed -i 's/rotor { type MRFslip; }/rotor { type MRFnoSlip; }/' "$ctlMsl/0/U.water"
+grep -q "MRFnoSlip" "$ctlMsl/0/U.water" || { echo "control edit failed (mrfslip)"; exit 1; }
+(cd "$ctlMsl" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the mrfslip control"; exit 1; }
+if compareMsl "$ctlMsl" > "$ctlMsl/compare.log" 2>&1; then
+    cat "$ctlMsl/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the slip wall"; fail=1
+else
+    echo "PASS must-fail control (water rotor wall MRFnoSlip)"
 fi
 
 # sst.

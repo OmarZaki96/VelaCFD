@@ -3983,6 +3983,44 @@ void MrfFreestreamVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) 
     FreestreamVelocityPatchField::updateCoeffs(args);
 }
 
+MrfSlipPatchField::MrfSlipPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "MRFslip") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "MRFslip");
+    fromFile_ = d.found("value");
+    zone_ = d.getOrDefault<std::string>("MRFZoneName", "");
+}
+
+void MrfSlipPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    if (!args.internal)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": MRFslip needs the cell values");
+    const MRFZoneList* mrf = activeMrfZones();
+    Vec3 Omega{}, origin{};
+    if (!mrf || !mrf->zoneFrame(zone_, ctx_.registry().time(), Omega, origin))
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": MRFslip needs " +
+                                 (zone_.empty() ? std::string("a single MRF zone") : "the MRF zone " + zone_));
+    const FvMeshView m = ctx_.mesh().view();
+    const Vec3* uc = static_cast<const Vec3*>(args.internal);
+    Vec3* o = refValue().data();
+    const label s0 = start_;
+    parallel_for(
+        size_, VELA_LAMBDA(label k) {
+            const label f = s0 + k;
+            const Vec3 n = m.Sf[f] / m.magSf[f];
+            const Vec3 r = cross(Omega, m.Cf[f] - origin);
+            const Vec3 u = uc[m.owner[f]] - r;
+            // transform(I - 2 sqr(n), u), with OpenFOAM's tensor arithmetic.
+            const scalar txx = scalar(1) - scalar(2) * (n.x * n.x), txy = -(scalar(2) * (n.x * n.y)),
+                         txz = -(scalar(2) * (n.x * n.z)), tyx = -(scalar(2) * (n.y * n.x)),
+                         tyy = scalar(1) - scalar(2) * (n.y * n.y), tyz = -(scalar(2) * (n.y * n.z)),
+                         tzx = -(scalar(2) * (n.z * n.x)), tzy = -(scalar(2) * (n.z * n.y)),
+                         tzz = scalar(1) - scalar(2) * (n.z * n.z);
+            const Vec3 t{txx * u.x + txy * u.y + txz * u.z, tyx * u.x + tyy * u.y + tyz * u.z,
+                         tzx * u.x + tzy * u.y + tzz * u.z};
+            o[k] = (u + t) / scalar(2) + r;
+        });
+}
+
 // ------------------------------------------------------------- SRF
 namespace {
 const SrfFrame& needSrf(const FvContext& ctx, label patchi, const char* type) {

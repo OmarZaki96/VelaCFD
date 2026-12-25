@@ -320,6 +320,17 @@ bool MRFZoneList::zoneOmega(const std::string& name, double t, Vec3& Omega) cons
     return false;
 }
 
+bool MRFZoneList::zoneFrame(const std::string& name, double t, Vec3& Omega, Vec3& origin) const {
+    for (const auto& z : zones_) {
+        if (name.empty() ? zones_.size() == 1 : z->name == name) {
+            Omega = z->Omega(t);
+            origin = z->origin;
+            return true;
+        }
+    }
+    return false;
+}
+
 void MRFZoneList::correctBoundaryVelocity(volVectorField& U) {
     const double t = host_.time();
     const FvMeshView m = host_.ctx.view().m;
