@@ -664,7 +664,26 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                 s += "        value           " +
                      fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n";
             }
-            if (!p.trailing.empty()) writeDictionary(s, p.trailing, 8, opts);
+            if (!p.trailing.empty()) {
+                std::string text;
+                writeDictionary(text, p.trailing, 8, opts);
+                // As above: a sub-dictionary that starts with its type is
+                // written with a padded keyword (OpenFOAM 14's `h`).
+                if (foundationDialect())
+                    for (const Entry* e : p.trailing.entries()) {
+                        if (!e->isDict() || e->dict().entries().empty() ||
+                            e->dict().entries().front()->keyword() != "type")
+                            continue;
+                        const std::string& kw = e->keyword();
+                        const std::string from = "        " + kw + "\n        {\n";
+                        const std::size_t at = text.find(from);
+                        if (at == std::string::npos) continue;
+                        text.replace(
+                            at, from.size(),
+                            "        " + kw + std::string(kw.size() < 15 ? 16 - kw.size() : 1, ' ') + "\n        {\n");
+                    }
+                s += text;
+            }
             s += "    }\n";
         }
     } else {

@@ -21,6 +21,9 @@
 # tolerance repeat the D solve (OpenFOAM 13 solves once); the neighbour's
 # h is applied before this side's; sigma and sigmaEq are written at write
 # times.
+# The written T files must have OpenFOAM 14's boundary entries (numbers
+# aside): coupledTemperature writes refValue, refGradient, valueFraction
+# and value before its h.
 # 6 iterations with tight linear solvers, compared after the 1st and the
 # 6th; tolerance 1e-8 (T relative to its change from 300 K).
 # Must-fail controls: the gap kappa and the first layer's kappa
@@ -84,11 +87,35 @@ compare() {  # run-dir mode time
         python3 "$CMP" "$1/$3/block" "$r/block" "$TOL" T@300
 }
 
+# The written boundary entries, numbers aside (coupledTemperature: refValue,
+# refGradient, valueFraction, value, then h with a dimensioned kappa and
+# typed layer lists).
+layout() {  # vela-file reference-file
+    python3 - "$1" "$2" <<'PYEOF'
+import re, sys
+def shape(p):
+    t = open(p).read()
+    t = t[t.index("boundaryField"):]
+    return re.sub(r"[-+]?\d+(\.\d*)?([eE][-+]?\d+)?", "#", t)
+a, b = shape(sys.argv[1]), shape(sys.argv[2])
+if a != b:
+    for i, (x, y) in enumerate(zip(a.splitlines(), b.splitlines())):
+        if x != y:
+            print("  layout differs at boundary line %d: %r != %r" % (i + 1, x, y))
+            break
+    sys.exit(1)
+print("  boundary entries as OpenFOAM 14 writes them: " + sys.argv[1])
+PYEOF
+}
+
 for c in gap layers; do
     run "$WORK/vela-$c" "$c"
     for t in 1 6; do
         echo "== $c: iteration $t"
         compare "$WORK/vela-$c" "$c" "$t"
+    done
+    for r in plate block; do
+        layout "$WORK/vela-$c/6/$r/T" "$WORK/reference/$c/6/$r/T"
     done
 done
 
