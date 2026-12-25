@@ -81,6 +81,36 @@ void markConstraintTypesRead(const io::Dictionary& bf) {
 
 }  // namespace
 
+namespace {
+
+// OpenFOAM's writeEntry: the keyword padded to 16 columns, the value.
+std::string entryOf13(int indent, const std::string& key, const std::string& value) {
+    std::string t(static_cast<std::size_t>(indent), ' ');
+    t += key;
+    t.append(key.size() < 15 ? 16 - key.size() : 1, ' ');
+    return t + value + ";\n";
+}
+// writeKeyword for a sub-dictionary written after it (the padding kept).
+std::string keywordOf13(int indent, const std::string& key) {
+    std::string t(static_cast<std::size_t>(indent), ' ');
+    t += key;
+    t.append(key.size() < 15 ? 16 - key.size() : 1, ' ');
+    return t + "\n";
+}
+std::string scalarOf13(double v, int precision) {
+    std::string t;
+    io::appendScalar(t, v, precision);
+    return t;
+}
+// writeEntry(os, Function1) of a constant: a dictionary with type and value.
+std::string constantFunction1Of13(int indent, const std::string& key, const std::string& value) {
+    const std::string in(static_cast<std::size_t>(indent), ' ');
+    return keywordOf13(indent, key) + in + "{\n" + entryOf13(indent + 4, "type", "constant") +
+           entryOf13(indent + 4, "value", value) + in + "}\n";
+}
+
+}  // namespace
+
 std::uint32_t openfoamStringHash(const std::string& str, std::uint32_t seed) {
     const auto* k = reinterpret_cast<const unsigned char*>(str.data());
     std::size_t n = str.size();
@@ -350,13 +380,16 @@ void Cloud13::readModels(const io::Case& c) {
                     in.faceSumArea[static_cast<std::size_t>(pf)] = sum;
                 }
                 for (std::size_t pf = 1; pf < in.faceSumArea.size(); ++pf) in.faceSumArea[pf] += in.faceSumArea[pf - 1];
+                modelStates_.push_back({k, 1, injections_.size()});
                 injections_.push_back(std::move(in));
             } else if (type == "SchillerNaumannDrag") {
                 drag_ = true;
                 modelOrder_.push_back(1);
+                modelStates_.push_back({k, 0, 0});
             } else if (parcel_ && type == "gravity") {
                 gravity_ = true;
                 modelOrder_.push_back(0);
+                modelStates_.push_back({k, 0, 0});
             } else if (parcel_ && type == "turbulentDispersion") {
                 // randomGenerator("rndGen", stateDict, name, false): seeded by
                 // the model's name (no stored state at the start of a run).
@@ -367,6 +400,7 @@ void Cloud13::readModels(const io::Case& c) {
                 turbRnd_ = Random13(openfoamStringHash(k));
                 turbRndStart_ = turbRnd_;
                 modelOrder_.push_back(2);
+                modelStates_.push_back({k, 2, 0});
             } else {
                 refuse(f + "/" + k + ": Lagrangian model " + type + " is not supported yet (patchInjection, " +
                        (parcel_ ? "gravity, turbulentDispersion, " : "") + "SchillerNaumannDrag)");
@@ -403,6 +437,16 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
             const io::Dictionary& pd = *e;
             const std::string type = pd.get<std::string>("type");
             if (p.type == "empty" && type == "empty") continue;
+            patchEntries_["U"].resize(mesh_.patches.size());
+            if (type == "reboundVelocity") {
+                const scalar e = pd.get<double>("e"), mu = pd.get<double>("mu");
+                patchEntries_["U"][pi] = [e, mu](int prec) {
+                    return entryOf13(8, "type", "reboundVelocity") + entryOf13(8, "e", scalarOf13(e, prec)) +
+                           entryOf13(8, "mu", scalarOf13(mu, prec));
+                };
+            } else {
+                patchEntries_["U"][pi] = [type](int) { return entryOf13(8, "type", type); };
+            }
             if (type == "escapeVelocity") {
                 patchU_[pi].type = 0;
             } else if (type == "reboundVelocity") {
@@ -426,9 +470,20 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
             const std::string type = e->dict().get<std::string>("type");
             if (type == "carrier") {
                 in.carrierU = true;
+                if (e->dict().found("fieldc") && e->dict().get<std::string>("fieldc") != "U")
+                    refuse(f + ": sources/" + in.name + "/fieldc " + e->dict().get<std::string>("fieldc"));
+                in.sources["U"] = [](int) { return entryOf13(8, "type", "carrier"); };
             } else if (type == "uniformFixedValue" || type == "fixedValue") {
                 in.carrierU = false;
                 in.U = e->dict().get<Vec3>(type == "fixedValue" ? "value" : "uniformValue");
+                const Vec3 U = in.U;
+                in.sources["U"] = [type, U](int prec) {
+                    const std::string v =
+                        "(" + scalarOf13(U.x, prec) + " " + scalarOf13(U.y, prec) + " " + scalarOf13(U.z, prec) + ")";
+                    return entryOf13(8, "type", type) + (type == "fixedValue"
+                                                             ? entryOf13(8, "value", v)
+                                                             : constantFunction1Of13(8, "uniformValue", v));
+                };
             } else {
                 refuse(f + ": sources/" + in.name + ": " + type + " is not supported yet (carrier)");
             }
@@ -499,6 +554,16 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
                 if (!in.flowRate->integrable())
                     refuse(f + "/sources/" + in.name + "/" + key + ": " + in.flowRate->type() + " (needs an integral)");
                 sampleQ = in.uniformSize == 4 ? 3 : in.uniformSize;
+                if (in.flowRate->type() != "constant")
+                    refuse(f + "/sources/" + in.name + "/" + key + ": " + in.flowRate->type() +
+                           " (written as OpenFOAM 13 writes it for constant only)");
+                {
+                    const scalar rate = in.flowRate->value(0);
+                    in.sources["number"] = [us, key, rate](int prec) {
+                        return entryOf13(8, "type", "flowRateNumber") + entryOf13(8, "uniformSize", us) +
+                               constantFunction1Of13(8, key, scalarOf13(rate, prec));
+                    };
+                }
             }
         }
         {
@@ -516,12 +581,21 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
                 const std::string type = sd.get<std::string>("type");
                 if (type == "fixedValue") {
                     in.rho = readWithUnits(sd, "value", f + "/sources/" + in.name);
+                    const scalar r = in.rho;
+                    in.sources["rho"] = [r](int prec) {
+                        return entryOf13(8, "type", "fixedValue") + entryOf13(8, "value", scalarOf13(r, prec));
+                    };
                 } else if (type == "uniformFixedValue") {
                     std::unique_ptr<fv::Function1<scalar>> f1(fv::Function1<scalar>::New("uniformValue", sd));
                     if (f1->type() != "constant")
                         refuse(f + "/sources/" + in.name + ": uniformValue " + f1->type() +
                                " is not supported yet (constant)");
                     in.rho = f1->value(0);
+                    const scalar r = in.rho;
+                    in.sources["rho"] = [r](int prec) {
+                        return entryOf13(8, "type", "uniformFixedValue") +
+                               constantFunction1Of13(8, "uniformValue", scalarOf13(r, prec));
+                    };
                 } else {
                     refuse(f + ": sources/" + in.name + ": " + type +
                            " is not supported yet (fixedValue, uniformFixedValue)");
@@ -579,9 +653,43 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
                     refuse(where + ": distribution " + dt + " is not supported yet (RosinRammler, fixedValue, normal)");
                 }
                 in.distStart = in.dist;
+                // distribution::write: type, Q, the parameters (SI), the
+                // state; unintegrable ones the level when not 16.
+                std::vector<std::pair<std::string, scalar>> par;
+                if (dt == "RosinRammler") {
+                    par = {{"Q", 0},
+                           {"min", readWithUnits(dd, "min", where)},
+                           {"max", readWithUnits(dd, "max", where)},
+                           {"d", readWithUnits(dd, "d", where)},
+                           {"n", readWithUnits(dd, "n", where)}};
+                } else if (dt == "fixedValue") {
+                    par = {{"value", in.dist.value}};
+                } else {
+                    par = {{"Q", readWithUnits(dd, "Q", where)},
+                           {"min", readWithUnits(dd, "min", where)},
+                           {"max", readWithUnits(dd, "max", where)},
+                           {"mu", readWithUnits(dd, "mu", where)},
+                           {"sigma", readWithUnits(dd, "sigma", where)}};
+                }
+                const int level = dt == "normal" ? dd.getOrDefault<int>("level", 16) : 16;
+                in.sources["d"] = [type, dt, par, level](int prec) {
+                    std::string t = entryOf13(8, "type", type) + keywordOf13(8, "distribution") + "        {\n" +
+                                    entryOf13(12, "type", dt);
+                    for (const auto& [k, v] : par) t += entryOf13(12, k, scalarOf13(v, prec));
+                    if (level != 16) t += entryOf13(12, "level", std::to_string(level));
+                    // The generator's state, filled in when written.
+                    t += entryOf13(12, "rndGen", "@rndGen@");
+                    return t + "        }\n";
+                };
             } else if (type == "uniformFixedValue" || type == "fixedValue") {
                 in.dDistribution = false;
                 in.d = readWithUnits(sd, type == "fixedValue" ? "value" : "uniformValue", f + "/sources/" + in.name);
+                const scalar dv = in.d;
+                in.sources["d"] = [type, dv](int prec) {
+                    return entryOf13(8, "type", type) +
+                           (type == "fixedValue" ? entryOf13(8, "value", scalarOf13(dv, prec))
+                                                 : constantFunction1Of13(8, "uniformValue", scalarOf13(dv, prec)));
+                };
             } else {
                 refuse(f + ": sources/" + in.name + ": " + type + " is not supported yet (distribution, fixedValue)");
             }
@@ -1260,6 +1368,15 @@ void Cloud13::write(const std::string& timeDir, const std::string& timeName, dou
     wo.precision = precision;
     const std::string loc = timeName + "/Lagrangian/" + name_;
     const std::size_t n = p_.size();
+    // HashPtrTable iteration (128 buckets, hash & 127; a bucket's latest
+    // insertion first).
+    std::vector<std::size_t> sourceOrder(injections_.size());
+    for (std::size_t i = 0; i < sourceOrder.size(); ++i) sourceOrder[i] = i;
+    std::stable_sort(sourceOrder.begin(), sourceOrder.end(), [&](std::size_t a, std::size_t b) {
+        const std::uint32_t ha = openfoamStringHash(injections_[a].name) & 127u;
+        const std::uint32_t hb = openfoamStringHash(injections_[b].name) & 127u;
+        return ha != hb ? ha < hb : a > b;
+    });
     // OpenFOAM's list output (UList operator<<): N{v} for more than one
     // equal value, N(a b ...) for fewer than 11, else one value per line.
     using Item = std::vector<double>;
@@ -1291,7 +1408,7 @@ void Cloud13::write(const std::string& timeDir, const std::string& timeName, dou
         return t + "\n)\n";
     };
     auto ioField = [&](const std::string& cls, const std::string& obj, const std::vector<std::string>& items) {
-        const std::string s = io::fileHeader(cls, loc, obj, wo) + "\n" + list(items) + "\n\n" + io::fileFooter();
+        const std::string s = io::fileHeader(cls, loc, obj, wo) + list(items) + io::fileFooter();
         io::writeFileContents(dir + "/" + obj, s, false);
     };
     auto labels = [&](const std::string& obj, auto get) {
@@ -1317,24 +1434,72 @@ void Cloud13::write(const std::string& timeDir, const std::string& timeName, dou
         bool uniform = n > 0;
         for (const std::string& it : items) uniform = uniform && it == items[0];
         std::string s = io::fileHeader(vector ? "LagrangianVectorField" : "LagrangianScalarField", loc, obj, wo) +
-                        "\ndimensions      " + dims + ";\n\ninternalField   ";
+                        "dimensions      " + dims + ";\n\ninternalField   ";
         s += uniform ? "uniform " + items[0]
                      : std::string("nonuniform List<") + (vector ? "vector" : "scalar") + "> " + list(items);
-        s += ";\n\n" + io::fileFooter();
+        // GeometricField operator<<: the boundary field over the mesh's
+        // patches, then the sources (HashPtrTable order).
+        s += ";\n\nboundaryField\n{\n";
+        const auto pe = patchEntries_.find(obj);
+        for (std::size_t pi = 0; pi < mesh_.patches.size(); ++pi) {
+            const Patch& pt = mesh_.patches[pi];
+            std::string body;
+            if (pe != patchEntries_.end() && pi < pe->second.size() && pe->second[pi])
+                body = pe->second[pi](precision);
+            else
+                body = entryOf13(8, "type", pt.type == "patch" || pt.type == "wall" ? "calculated" : pt.type);
+            s += "    " + pt.name + "\n    {\n" + body + "    }\n";
+        }
+        s += "}\n";
+        if (!injections_.empty()) {
+            s += "\nsources\n{\n";
+            for (const std::size_t i : sourceOrder) {
+                const Injection& in = injections_[i];
+                std::string body;
+                if (const auto it = in.sources.find(obj); it != in.sources.end()) {
+                    body = it->second(precision);
+                    if (const auto r = body.find("@rndGen@"); r != std::string::npos)
+                        body.replace(r, 8, std::to_string(in.dist.rnd.state()));
+                } else {
+                    // Sources the models give: cloudAge zero, the
+                    // turbulent dispersion state max and NaN.
+                    body = entryOf13(8, "type", obj == "age" ? "zero" : obj == "fractionTurb" ? "max" : "NaN");
+                }
+                s += "    " + in.name + "\n    {\n" + body + "    }\n";
+            }
+            s += "}\n";
+        }
+        s += io::fileFooter();
         io::writeFileContents(dir + "/" + obj, s, false);
     };
     field("U", "[0 1 -1 0 0 0 0]", true, [](const Particle& p) { return p.U; });
     field("d", "[0 1 0 0 0 0 0]", false, [](const Particle& p) { return Vec3{p.d, 0, 0}; });
     if (age_) field("age", "[0 0 1 0 0 0 0]", false, [](const Particle& p) { return Vec3{p.age, 0, 0}; });
     if (parcel_) {
-        field("number", "[0 0 0 0 0 0 0]", false, [](const Particle& p) { return Vec3{p.number, 0, 0}; });
+        field("number", "[]", false, [](const Particle& p) { return Vec3{p.number, 0, 0}; });
         field("rho", "[1 -3 0 0 0 0 0]", false, [](const Particle& p) { return Vec3{p.rho, 0, 0}; });
         if (turbDisp_) {
-            field("fractionTurb", "[0 0 0 0 0 0 0]", false,
-                  [](const Particle& p) { return Vec3{p.fractionTurb, 0, 0}; });
+            field("fractionTurb", "[]", false, [](const Particle& p) { return Vec3{p.fractionTurb, 0, 0}; });
             field("tTurb", "[0 0 1 0 0 0 0]", false, [](const Particle& p) { return Vec3{p.tTurb, 0, 0}; });
             field("Uturb", "[0 1 -1 0 0 0 0]", true, [](const Particle& p) { return p.Uturb; });
         }
+    }
+    // The models' state dictionaries (uniform/<model>State).
+    const std::string udir = dir + "/uniform";
+    std::filesystem::create_directories(udir);
+    for (const ModelState& m : modelStates_) {
+        std::string body;
+        if (m.kind == 1) {
+            const Injection& in = injections_[m.injection];
+            body = entryOf13(0, "numberDeferred", scalarOf13(in.numberDeferred, precision)) +
+                   entryOf13(0, "globalRndGen", std::to_string(in.global.state())) +
+                   entryOf13(0, "localRndGen", std::to_string(in.local.state()));
+        } else if (m.kind == 2) {
+            body = entryOf13(0, "rndGen", std::to_string(turbRnd_.state()));
+        }
+        io::writeFileContents(
+            udir + "/" + m.name + "State",
+            io::fileHeader("dictionary", loc + "/uniform", m.name + "State", wo) + body + io::fileFooter(), false);
     }
 }
 
