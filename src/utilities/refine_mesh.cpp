@@ -61,6 +61,7 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "coupled_order13.hpp"
 #include "field_files.hpp"
 #include "hex_refinement_faces.hpp"
 #include "vela/io/case.hpp"
@@ -72,6 +73,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/hex_refinement.hpp"
 #include "vela/utilities/create_zones.hpp"
+#include "vela/utilities/refine_hex_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -897,10 +899,31 @@ void printEdgeStats13(const PolyMesh& m, int precision) {
     }
     std::sort(edges.begin(), edges.end());
     edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    // syncTools::getMasterEdges: an edge of a cyclic couple is counted on
+    // one side only (here the side whose patch comes second is dropped);
+    // the "other" number is all edges less the aligned ones.
+    std::vector<std::pair<label, label>> slaveEdges;
+    for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
+        const Patch& p = m.patches[pi];
+        if (p.type != "cyclic") continue;
+        label nb = -1;
+        for (std::size_t j = 0; j < m.patches.size(); ++j)
+            if (m.patches[j].name == p.coupling.neighbourPatch) nb = static_cast<label>(j);
+        if (nb < 0 || nb > static_cast<label>(pi)) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label* v = m.face(f);
+            const label k = m.faceSize(f);
+            for (label q = 0; q < k; ++q)
+                slaveEdges.emplace_back(std::min(v[q], v[(q + 1) % k]), std::max(v[q], v[(q + 1) % k]));
+        }
+    }
+    std::sort(slaveEdges.begin(), slaveEdges.end());
+    slaveEdges.erase(std::unique(slaveEdges.begin(), slaveEdges.end()), slaveEdges.end());
     constexpr double edgeTol = 1e-3;
     long n[4] = {0, 0, 0, 0};
     double mn[4] = {0, 0, 0, 0}, mx[4] = {0, 0, 0, 0};
     for (const auto& e : edges) {
+        if (std::binary_search(slaveEdges.begin(), slaveEdges.end(), e)) continue;
         const Vec3& p0 = m.points[static_cast<std::size_t>(e.first)];
         const Vec3& p1 = m.points[static_cast<std::size_t>(e.second)];
         double d[3] = {static_cast<double>(p1.x) - p0.x, static_cast<double>(p1.y) - p0.y,
@@ -917,16 +940,73 @@ void printEdgeStats13(const PolyMesh& m, int precision) {
         mx[k] = n[k] ? std::max(mx[k], len) : len;
         ++n[k];
     }
+    const bool anyOther = n[3] > 0;
+    n[3] = static_cast<long>(edges.size()) - n[0] - n[1] - n[2];
     const auto old = std::cout.precision(precision);
     std::cout << "Mesh edge statistics:\n";
     const char* names[4] = {"    x aligned :", "    y aligned :", "    z aligned :", "    other     :"};
     const char* maxNames[4] = {"maxLen", "mayLen", "mazLen", "maxLen"};
     for (int a = 0; a < 4; ++a)
-        if (n[a])
+        if (a < 3 ? n[a] > 0 : anyOther)
             std::cout << names[a] << "  number:" << n[a] << "\tminLen:" << mn[a] << "\t" << maxNames[a] << ":" << mx[a]
                       << "\n";
     std::cout << "\n";
     std::cout.precision(old);
+}
+
+// polyTopoChange's ordering of cyclic pairs in OpenFOAM 13
+// (coupledPolyPatch::order: a walk over each owner half and its
+// neighbour), applied to the boundary faces of `m`.
+void orderCyclics13(PolyMesh& m, const io::MeshExtras& extras) {
+    std::vector<label> perm(static_cast<std::size_t>(m.nFaces()));
+    for (label f = 0; f < m.nFaces(); ++f) perm[static_cast<std::size_t>(f)] = f;
+    std::vector<label> rotateBy(static_cast<std::size_t>(m.nFaces()), 0);
+    bool any = false;
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        if (m.patches[p].type != "cyclic") continue;
+        std::size_t q = m.patches.size();
+        for (std::size_t j = 0; j < m.patches.size(); ++j)
+            if (m.patches[j].name == m.patches[p].coupling.neighbourPatch) q = j;
+        if (q == m.patches.size())
+            throw std::runtime_error("cyclic patch " + m.patches[p].name + ": no neighbourPatch");
+        if (q < p) continue;
+        const Patch& po = m.patches[p];
+        const Patch& pn = m.patches[q];
+        if (po.size != pn.size || po.size == 0) continue;
+        const auto faceList = [&](const Patch& pp) {
+            FaceVerts fl;
+            for (label f = pp.start; f < pp.start + pp.size; ++f) fl.emplace_back(m.face(f), m.face(f) + m.faceSize(f));
+            return fl;
+        };
+        const FaceVerts fo = faceList(po), fn = faceList(pn);
+        const CyclicTransform13 tN = CyclicTransform13::fromDict(extras.patches[q].dict, false);
+        std::vector<label> om, op, nm, np;
+        order13(m.points, fo, fn, om, op, nm, np, &tN);
+        for (label k = 0; k < po.size; ++k) {
+            const std::size_t K = static_cast<std::size_t>(k);
+            perm[static_cast<std::size_t>(po.start + k)] = po.start + om[K];
+            rotateBy[static_cast<std::size_t>(po.start + om[K])] = op[K];
+            perm[static_cast<std::size_t>(pn.start + k)] = pn.start + nm[K];
+            rotateBy[static_cast<std::size_t>(pn.start + nm[K])] = np[K];
+        }
+        any = true;
+    }
+    if (!any) return;
+    std::vector<label> oldOf(static_cast<std::size_t>(m.nFaces()));
+    for (label f = 0; f < m.nFaces(); ++f) oldOf[static_cast<std::size_t>(perm[static_cast<std::size_t>(f)])] = f;
+    PolyMesh re = m;
+    re.faceVertices.resize(static_cast<std::size_t>(m.faceOffsets[static_cast<std::size_t>(m.nInternalFaces())]));
+    re.faceOffsets.resize(static_cast<std::size_t>(m.nInternalFaces()) + 1);
+    re.owner.resize(static_cast<std::size_t>(m.nInternalFaces()));
+    for (label nf = m.nInternalFaces(); nf < m.nFaces(); ++nf) {
+        const label f = oldOf[static_cast<std::size_t>(nf)];
+        const label n = m.faceSize(f);
+        const label r = rotateBy[static_cast<std::size_t>(nf)];
+        for (label k = 0; k < n; ++k) re.faceVertices.push_back(m.face(f)[(k + r) % n]);
+        re.faceOffsets.push_back(static_cast<label>(re.faceVertices.size()));
+        re.owner.push_back(m.owner[static_cast<std::size_t>(f)]);
+    }
+    m = std::move(re);
 }
 
 // OpenFOAM 13's refineMesh: a cellSet, one zone (a generator or a cellZone)
@@ -978,11 +1058,19 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         const std::string pmDir = io::polyMeshDir(caseDir, "");
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
-        for (const Patch& p : mesh.patches)
-            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclic" || p.type == "cyclicAMI" ||
+        // Cyclics are refined only by hexRef8 (its 2:1 rule and new faces
+        // follow the couple); multiDirRefinement's cell cutter is not.
+        std::string cyclicPatch;
+        for (const Patch& p : mesh.patches) {
+            if (p.type == "cyclic") {
+                if (cyclicPatch.empty()) cyclicPatch = p.type + " patch " + p.name;
+                continue;
+            }
+            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclicAMI" ||
                 p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "nonConformalCyclic" ||
                 p.type == "nonConformalError" || p.type == "nonConformalProcessorCyclic" || p.type == "wedge")
                 io::refuse(kTool, p.type + " patch " + p.name);
+        }
         for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
             if (fs::exists(fs::path(pmDir) / f) || fs::exists(fs::path(pmDir) / (std::string(f) + ".gz")))
                 io::refuse(kTool, std::string("refinement data (") + f + ") in the mesh");
@@ -1030,9 +1118,141 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         // multiDirRefinement of `cells` (in the order given) on the
         // current mesh. `refineDict` holds useHexTopology and geometricCut,
         // `coords` the coordinate system and its directions.
+        // hexRef8 yes: the refined mesh's hexRef8 data, written with it.
+        bool hexRef8Refine = false;
+        int nHexRef8 = 0;
+        PolyMesh hexOld;
+        std::unique_ptr<HexRefinement> hexRef;
+        std::vector<label> hexCellMids;
         const auto refineCells = [&](std::vector<label> cells, const io::Dictionary& refineDict,
                                      const io::Dictionary& coords, bool countLine = true) {
             const label nCells0 = mesh.nCells;
+            if (hexRef8Refine) {
+                // hexRef8::consistentRefinement (the set extended to keep
+                // 2:1) then setRefinement; added cells keep their parent's
+                // zone. One refinement from level 0 only.
+                if (++nHexRef8 > 1) io::refuse(kTool, "hexRef8 yes with more than one zone");
+                auto hex = std::make_unique<HexRefinement>(mesh);
+                std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
+                for (label c : cells) {
+                    if (c < 0 || c >= mesh.nCells)
+                        throw std::runtime_error("cell " + std::to_string(c) + " out of range");
+                    if (hex->isProtected(c)) io::refuse(kTool, "cells that are not hexahedra in a hexRef8 refinement");
+                    flags[static_cast<std::size_t>(c)] = 1;
+                }
+                hex->consistentRefinement(flags);
+                for (label c : cells)
+                    if (!flags[static_cast<std::size_t>(c)])
+                        io::refuse(kTool, "2:1 refinement that reaches cells that are not hexahedra");
+                // Cyclics: the new mid points of coupled edges and faces
+                // are synced as hexRef8 does (syncTools, componentwise
+                // max: a face side takes the max of its own and its
+                // partner's moved over; an edge's second side then takes
+                // the first side's value, moved back).
+                std::vector<CyclicTransform13> toSide(mesh.patches.size());  // partner -> this side
+                std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
+                std::vector<char> onFirst(static_cast<std::size_t>(mesh.nPoints()), 0);
+                bool anyCyclic = false;
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    const Patch& pa = mesh.patches[pi];
+                    for (label f = pa.start; f < pa.start + pa.size; ++f)
+                        facePatch[static_cast<std::size_t>(f)] = static_cast<label>(pi);
+                    if (pa.type != "cyclic" || pa.size == 0) continue;
+                    std::size_t q = mesh.patches.size();
+                    for (std::size_t j = 0; j < mesh.patches.size(); ++j)
+                        if (mesh.patches[j].name == pa.coupling.neighbourPatch) q = j;
+                    if (q == mesh.patches.size()) continue;
+                    const CyclicTransform13 t = CyclicTransform13::fromDict(extras.patches[pi].dict, false);
+                    const auto centre = [&](label f) {
+                        return faceCentre13(mesh.points,
+                                            std::vector<label>(mesh.face(f), mesh.face(f) + mesh.faceSize(f)));
+                    };
+                    const Vec3 ca = centre(pa.start), cb = centre(mesh.patches[q].start);
+                    const CyclicTransform13 ti = t.inverse();
+                    toSide[pi] = mag(t.transformPosition(cb) - ca) <= mag(ti.transformPosition(cb) - ca) ? t : ti;
+                    anyCyclic = true;
+                    if (q > pi)
+                        for (label f = pa.start; f < pa.start + pa.size; ++f)
+                            for (label k = 0; k < mesh.faceSize(f); ++k)
+                                onFirst[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                }
+                const auto cmax = [](const Vec3& x, const Vec3& y) {
+                    return Vec3{std::max(x.x, y.x), std::max(x.y, y.y), std::max(x.z, y.z)};
+                };
+                const auto edgePatch = [&](label p0, label p1) {
+                    // a boundary face holding the edge on a cyclic patch
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                        const Patch& pa = mesh.patches[pi];
+                        if (pa.type != "cyclic") continue;
+                        for (label f = pa.start; f < pa.start + pa.size; ++f) {
+                            const label* v = mesh.face(f);
+                            const label n = mesh.faceSize(f);
+                            for (label k = 0; k < n; ++k)
+                                if ((v[k] == p0 && v[(k + 1) % n] == p1) || (v[k] == p1 && v[(k + 1) % n] == p0))
+                                    return static_cast<label>(pi);
+                        }
+                    }
+                    return label(-1);
+                };
+                if (anyCyclic)
+                    hex->setCoupledPositionSync(
+                        [&](label p0, label p1, label q0, label q1, Vec3& x, Vec3& y) {
+                            const bool xFirst =
+                                onFirst[static_cast<std::size_t>(p0)] && onFirst[static_cast<std::size_t>(p1)];
+                            const label px = edgePatch(p0, p1), py = edgePatch(q0, q1);
+                            if (px < 0 || py < 0) return;
+                            Vec3& m = xFirst ? x : y;
+                            Vec3& sl = xFirst ? y : x;
+                            const label pm = xFirst ? px : py, ps = xFirst ? py : px;
+                            m = cmax(m, toSide[static_cast<std::size_t>(pm)].transformPosition(sl));
+                            sl = toSide[static_cast<std::size_t>(ps)].transformPosition(m);
+                        },
+                        [&](label fa, label fb, Vec3& x, Vec3& y) {
+                            const label pa = facePatch[static_cast<std::size_t>(fa)];
+                            const label pb = facePatch[static_cast<std::size_t>(fb)];
+                            const Vec3 xb = toSide[static_cast<std::size_t>(pb)].transformPosition(x);
+                            x = cmax(x, toSide[static_cast<std::size_t>(pa)].transformPosition(y));
+                            y = cmax(y, xb);
+                        });
+                std::vector<label> refine;
+                for (label c = 0; c < mesh.nCells; ++c)
+                    if (flags[static_cast<std::size_t>(c)]) refine.push_back(c);
+                PolyMesh out = hex->mesh();
+                std::vector<label> cellMap(static_cast<std::size_t>(mesh.nCells));
+                for (label c = 0; c < mesh.nCells; ++c) cellMap[static_cast<std::size_t>(c)] = c;
+                if (!refine.empty()) {
+                    // (the new points: OpenFOAM 13's face and cell centres)
+                    const bool geo0 = foundationGeometry();
+                    setFoundationGeometry(true);
+                    const MeshGeometry g = computeGeometry(hex->mesh());
+                    setFoundationGeometry(geo0);
+                    const HexRefinementMap map = hex->refine(refine, g.cellCentres, g.faceCentres);
+                    out = hex->mesh();
+                    cellMap = map.cellMap;
+                    hexCellMids = orderHexRefinementFaces(
+                        mesh, std::vector<label>(static_cast<std::size_t>(mesh.nPoints()), 0),
+                        std::vector<label>(static_cast<std::size_t>(mesh.nCells), 0), refine, out);
+                    orderCyclics13(out, extras);
+                }
+                std::vector<label> oldZone(static_cast<std::size_t>(mesh.nCells), -1);
+                for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
+                    for (label c : extras.cellZones[z].labels)
+                        oldZone[static_cast<std::size_t>(c)] = static_cast<label>(z);
+                for (io::Zone& z : extras.cellZones) z.labels.clear();
+                for (label c = 0; c < out.nCells; ++c) {
+                    const label z = oldZone[static_cast<std::size_t>(cellMap[static_cast<std::size_t>(c)])];
+                    if (z >= 0) extras.cellZones[static_cast<std::size_t>(z)].labels.push_back(c);
+                }
+                pts.clear();
+                for (const Vec3& q : out.points) pts.push_back({q.x, q.y, q.z});
+                hexOld = mesh;
+                hexRef = std::move(hex);
+                mesh = std::move(out);
+                if (countLine)
+                    std::cout << "    total number of cell increased from " << nCells0 << " to " << mesh.nCells
+                              << "\n\n";
+                return;
+            }
             const bool useHex = refineDict.getOrDefault<bool>("useHexTopology", false);
             const bool geometric = refineDict.getOrDefault<bool>("geometricCut", false);
             if (refineDict.getOrDefault<bool>("writeMesh", false)) io::refuse(kTool, "writeMesh true");
@@ -1121,6 +1341,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         };
 
         if (all) {
+            if (!cyclicPatch.empty()) io::refuse(kTool, cyclicPatch);
             std::cout << "Refining all cells\n\n";
             std::vector<label> cells(static_cast<std::size_t>(mesh.nCells));
             for (label c = 0; c < mesh.nCells; ++c) cells[static_cast<std::size_t>(c)] = c;
@@ -1188,11 +1409,16 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             io::ParseOptions po;
             po.caseDir = caseDir;
             const io::Dictionary d = io::readDictionary(dictPath.string(), po);
-            if (d.getOrDefault<bool>("hexRef8", false)) io::refuse(kTool, "hexRef8 yes");
+            hexRef8Refine = d.getOrDefault<bool>("hexRef8", false);
+            if (!hexRef8Refine && !cyclicPatch.empty()) io::refuse(kTool, cyclicPatch);
+            if (hexRef8Refine)
+                std::cout << "Refining using hexRef8\n    cellLevel : min:0 max:0\n    pointLevel : min:0 max:0\n\n";
             const std::string defaults = writeOptionalEntries(caseDir) ? "system/" + shown : std::string();
             const auto coordsOf = [&](const io::Dictionary& zd) -> const io::Dictionary& {
                 if (const io::Dictionary* c = zd.findDict("coordinates")) return *c;
                 if (const io::Dictionary* c = d.findDict("coordinates")) return *c;
+                static const io::Dictionary none;
+                if (hexRef8Refine) return none;  // (hexRef8 has no directions)
                 throw std::runtime_error(dictPath.string() + ": coordinates not found");
             };
             if (d.found("set")) {
@@ -1262,6 +1488,11 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         extras.topoChangeNote = true;
         std::cout << "Writing mesh to \"" << location << "\"\n";
         io::writePolyMesh(mesh, outDir.string(), wo, &extras, location);
+        if (hexRef) {
+            std::cout << "Writing hexRef8 refinement level files to \"" << location << "\"\n";
+            writeHexRefinementData(hexOld, mesh, *hexRef, hexCellMids, outDir.string(), location, wo,
+                                   control.writePrecision, kTool);
+        }
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela refineMesh):\n" << e.what() << "\n";

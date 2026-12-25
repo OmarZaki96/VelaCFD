@@ -739,7 +739,7 @@ estimate = 1
 
 [[gate]]
 name = "refineMesh13"
-title = "refineMesh on OpenFOAM 13 cases (zone generators in sequence, coordinates e1/e2/e3, geometric fallback, cellSet, cellZone, hexRef8, -all) against stored OpenFOAM 13 output"
+title = "refineMesh on OpenFOAM 13 cases (zone generators in sequence, coordinates e1/e2/e3, geometric fallback, cellSet, cellZone, hexRef8, hexRef8 yes across a cyclic, -all) against stored OpenFOAM 13 output"
 shard = "utilities"
 script = "tests/utilities/refine_mesh13_validation.sh"
 estimate = 1

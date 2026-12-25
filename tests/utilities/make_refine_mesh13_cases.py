@@ -17,6 +17,9 @@ copies into constant/polyMesh/sets after blockMesh.
   set     a cellSet, tilted e1, the deprecated -overwrite
   cellZone  a blockMesh block zone named by `zone`
   hex     useHexTopology with three directions (hexRef8)
+  hexRef8  `hexRef8 yes` (2:1 extension, the hexRef8 level files) on a
+          box zone at the front of a mesh whose front and back are a
+          translational cyclic
   all     -all on the 3-D mesh
   all2d   -all on a 2-D mesh (front and back empty)
 
@@ -79,8 +82,8 @@ blocks
 
 boundary
 (
-    front { type %(fb)s; faces ((0 3 4 1) (1 4 5 2) (3 6 7 4) (4 7 8 5)); }
-    back { type %(fb)s; faces ((9 10 13 12) (10 11 14 13) (12 13 16 15) (13 14 17 16)); }
+    front { type %(fb)s;%(fbf)s faces ((0 3 4 1) (1 4 5 2) (3 6 7 4) (4 7 8 5)); }
+    back { type %(fb)s;%(fbb)s faces ((9 10 13 12) (10 11 14 13) (12 13 16 15) (13 14 17 16)); }
     bottom { type wall; faces ((0 1 10 9) (1 2 11 10)); }
     top { type wall; faces ((6 15 16 7) (7 16 17 8)); }
     inlet { type patch; faces ((0 9 12 3) (3 12 15 6)); }
@@ -156,6 +159,14 @@ useHexTopology  yes;
 
 zone    block3;
 """,
+    "hexRef8": """hexRef8         yes;
+
+zone
+{
+    type    box;
+    box     (0.3 0.1 -1) (%(upper)s 0.4 0.1);
+}
+""",
     "hex": GLOBAL % "e1 e2 e3" + """
 useHexTopology  yes;
 
@@ -173,6 +184,7 @@ CASES = {
     "set": ["-overwrite"],
     "cellZone": [],
     "hex": [],
+    "hexRef8": [],
     "all": ["-all"],
     "all2d": ["-all"],
 }
@@ -191,8 +203,10 @@ def main():
         d = os.path.join(out, name)
         write(os.path.join(d, "system", "controlDict"), CONTROL)
         two_d = name == "all2d"
+        cyclic = name == "hexRef8"  # (front and back a translational cyclic)
         write(os.path.join(d, "system", "blockMeshDict"),
-              BLOCK % {"nz": 1 if two_d else 2, "fb": "empty" if two_d else "patch"})
+              BLOCK % {"nz": 1 if two_d else 2, "fb": "empty" if two_d else ("cyclic" if cyclic else "patch"),
+                       "fbf": " neighbourPatch back;" if cyclic else "", "fbb": " neighbourPatch front;" if cyclic else ""})
         for f in ("fvSchemes", "fvSolution"):
             write(os.path.join(d, "system", f), HEADER % f)
         if name in DICTS:
