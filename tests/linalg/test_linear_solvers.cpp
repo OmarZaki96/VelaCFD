@@ -699,6 +699,88 @@ void testNaturalDIC() {
 #endif
 }
 
+// VELA_NATURAL_DIC_BLOCKS (CPU): natural order inside contiguous index
+// ranges (LduAddressing::blockColoring BlockMode::ranges). One range is the
+// serial natural order; more ranges drop the faces between them and still
+// beat the cell colouring on a structured box.
+void testRangeBlockDIC() {
+#if !defined(VELA_ENABLE_CUDA)
+    std::printf("Index-range block DIC:\n");
+    auto p = makeProblem(16, true, 0, 10);
+    const char* modes[] = {nullptr, "n1", "n4", "threads"};
+    label it[4] = {0, 0, 0, 0};
+    for (int m = 0; m < 4; ++m) {
+        setenv("VELA_NATURAL_DIC", "1", 1);
+        if (modes[m]) setenv("VELA_NATURAL_DIC_BLOCKS", modes[m], 1);
+        SolverControls c;
+        c.solver = "PCG";
+        c.preconditioner = "DIC";
+        c.tolerance = 1e-10;
+        SolverPerformance perf;
+        CHECK(solveAndCheck(*p, c, false, perf) < 1e-6);
+        CHECK(perf.converged);
+        it[m] = perf.nIterations;
+        unsetenv("VELA_NATURAL_DIC_BLOCKS");
+        unsetenv("VELA_NATURAL_DIC");
+    }
+    std::printf("  PCG DIC iterations: natural %ld, 1 range %ld, 4 ranges %ld, per thread %ld\n", long(it[0]),
+                long(it[1]), long(it[2]), long(it[3]));
+    CHECK(it[1] == it[0]);
+    // Every face lies in exactly one range, or between two (left out).
+    const BlockColoring& bc = p->addr.blockColoring(4, BlockMode::ranges);
+    CHECK(bc.mode == BlockMode::ranges && bc.nBlocks == 4 && bc.nColors == 1);
+    const std::vector<label> start = bc.blockStart.toHost();
+    CHECK(start.front() == 0 && start.back() == p->h.n);
+    std::size_t inside = 0;
+    for (std::size_t f = 0; f < p->h.l.size(); ++f) {
+        label b = 0;
+        while (p->h.l[f] >= start[b + 1]) ++b;
+        if (p->h.u[f] < start[b + 1]) ++inside;
+    }
+    CHECK(bc.hostBlockFaces.size() == inside);
+    for (label b = 0; b < 4; ++b)
+        for (label k = bc.hostBlockFaceStart[b]; k + 1 < bc.hostBlockFaceStart[b + 1]; ++k)
+            CHECK(bc.hostBlockFaces[k] < bc.hostBlockFaces[k + 1]);
+    // Its own cache: asking for compact blocks keeps the ranges.
+    (void)p->addr.blockColoring(64);
+    CHECK(&p->addr.blockColoring(4, BlockMode::ranges) == &bc);
+#endif
+}
+
+// VELA_BLOCK_DIC=<n> (every backend): block multicolour DIC/DILU. On a
+// structured box it needs fewer PCG iterations than the cell colouring.
+void testBlockDIC() {
+    std::printf("Block multicolour DIC/DILU:\n");
+    auto p = makeProblem(16, true, 0, 10);
+    label it[2] = {0, 0};
+    for (int block = 0; block < 2; ++block) {
+        if (block) setenv("VELA_BLOCK_DIC", "64", 1);
+        SolverControls c;
+        c.solver = "PCG";
+        c.preconditioner = "DIC";
+        c.tolerance = test::tol(1e-10, 1e-5);
+        SolverPerformance perf;
+        CHECK(solveAndCheck(*p, c, false, perf) < test::tol(1e-6, 2e-2));
+        CHECK(perf.converged);
+        it[block] = perf.nIterations;
+        unsetenv("VELA_BLOCK_DIC");
+    }
+    std::printf("  PCG DIC iterations: multicolour %ld, block %ld\n", long(it[0]), long(it[1]));
+    CHECK(it[1] < it[0]);
+    const BlockColoring& bc = p->addr.blockColoring(64);
+    CHECK(bc.blockStart.toHost().back() == p->h.n);
+    auto q = makeProblem(16, true, 0.6);
+    setenv("VELA_BLOCK_DIC", "64", 1);
+    SolverControls c;
+    c.solver = "PBiCGStab";
+    c.preconditioner = "DILU";
+    c.tolerance = test::tol(1e-10, 1e-5);
+    SolverPerformance perf;
+    CHECK(solveAndCheck(*q, c, false, perf) < test::tol(1e-6, 2e-2));
+    CHECK(perf.converged);
+    unsetenv("VELA_BLOCK_DIC");
+}
+
 void run() {
     // DIC smoothers are off by default on GPUs; test them on every backend.
     setenv("VELA_GAMG_DIC", "1", 0);
@@ -718,6 +800,8 @@ void run() {
     testGamgAgglomerator();
     testSolveComponents();
     testNaturalDIC();
+    testRangeBlockDIC();
+    testBlockDIC();
 }
 
 }  // namespace

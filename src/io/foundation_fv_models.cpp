@@ -143,11 +143,11 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                               const std::string& caseDir, const std::string& region, FoundationOptions& r,
                               const std::function<std::string(const Dictionary&)>& selection) {
     collectMacroNames(caseDir, region);
-    if (type == "clouds" || type == "filmCloudTransfer") {
+    if (type == "clouds" || type == "filmCloudTransfer" || type == "filmVoFTransfer") {
         // The Lagrangian clouds of constant/cloudProperties, and the film
         // side of their film transfer: the solvers (reactingParcelFoam's
-        // Foundation mode, a multicomponentFluid region; the film region)
-        // own them.
+        // Foundation mode, a multicomponentFluid region; the film region,
+        // also for filmVoFTransfer) own them.
         for (const Entry* e : o.entries()) e->markUsed();
         return true;
     }

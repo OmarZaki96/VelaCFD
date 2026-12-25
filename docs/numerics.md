@@ -606,13 +606,33 @@ On large meshes with several threads the parallel multicolour sweeps win
 (cavity 400x400 on 4 threads: 42 s against 56 s). A matrix whose faces are
 not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
 ignore the switch. Results differ from the default within the solver
-tolerances.
+tolerances. It runs the same code as the fvSolution name `sequentialDIC`,
+so the two give identical results on CPU builds; `sequentialDILU` sweeps
+forward in neighbour order, as OpenFOAM's DILU does, which rounds slightly
+differently.
 
 The same switch runs the `GaussSeidel` and `symGaussSeidel` sweeps of
 `smoothSolver` in natural cell order, one cell after another, as OpenFOAM
 does. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
 U, k and epsilon solves then take OpenFOAM's sweep counts (Ux 326 against
 605 in 20 steps; OpenFOAM 326).
+
+`VELA_NATURAL_DIC_BLOCKS` runs the DIC/DILU factorisation (not the Gauss-Seidel sweeps) in parallel: the cells
+are split into contiguous index ranges (`threads`: one per OpenMP thread;
+`n8`: 8 ranges whatever the thread count; a number: ranges of that many
+cells), each range is factorised and swept in face order, and the faces
+between ranges are left out, as processor faces are in a decomposed
+OpenFOAM run. A few large ranges keep most of the natural order's gain;
+many small ones lose it. With one range per thread on 4 threads, PCG with
+DIC on p against the multicolour order: pitzDaily 2.2x faster (158
+against 290 iterations), bump2D (aspect ratio 166k) 10x (65 against 944),
+pitzDaily pimple at 196k cells 1.6x, where the serial natural order was
+0.7x, turbulentFlatPlate (210k cells, aspect ratio 20k) 2.1x, damBreak at
+145k cells 1.6x, hotRoom at 108k cells 1.2x. With `threads` the
+factorisation depends on the thread count (so do the parallel sums of
+every solver already); `n8` gives the same factorisation at any thread
+count and was 1.2x to 4.4x faster than the multicolour order on the same
+cases.
 
 ## GPU-motivated differences from OpenFOAM
 

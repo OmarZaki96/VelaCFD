@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -78,6 +79,19 @@ std::vector<std::string> listTokens(const std::string& path) {
     }
     if (!cur.empty()) tok.push_back(cur);
     return tok;
+}
+
+// A positions file of barycentric records ((a b c d) cell tetFace tetPt,
+// OpenFOAM Foundation's IOPosition), not the pre-v1706 ((x y z) cell): the
+// first record's parenthesised tuple has four numbers.
+bool barycentricPositionsFile(const std::string& path) {
+    const std::vector<std::string> t = listTokens(path);
+    // count ( ( a b c d ) ...
+    if (t.size() < 4 || t[1] != "(") return false;
+    if (t[2] != "(") return false;
+    std::size_t k = 3, n = 0;
+    while (k < t.size() && t[k] != ")") ++k, ++n;
+    return n == 4;
 }
 
 // A list of n items of `width` numbers each (vectors in parentheses), as
@@ -199,8 +213,8 @@ VELA_HD inline scalar CdReSphere(scalar Re) {
 
 KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g,
                                std::ostream& log, const std::string& phase, bool mppic, CloudKind kind, bool spray,
-                               const std::string& muName, bool colliding)
-    : name_(name), phase_(phase), muName_(muName), case_(c), mesh_(mesh), g_(g), log_(log) {
+                               const std::string& muName, bool colliding, const std::string& thermoPhase)
+    : name_(name), phase_(phase), muName_(muName), thermoPhase_(thermoPhase), case_(c), mesh_(mesh), g_(g), log_(log) {
     reacting_.kind = kind;
     reacting_.spray = spray;
     mppicCloud_ = mppic;
@@ -424,6 +438,52 @@ void ParcelArrays::appendKept(const ParcelArrays& o, const std::vector<label>& k
     parallel_for(total, VELA_LAMBDA(label i) { pk[i] = 1; });
 }
 
+void ParcelArrays::keepOnly(const std::vector<label>& keepHost) {
+    // The records with keepHost[k] != 0, in order, gathered on the device
+    // (the same arrays and values as download, drop, upload).
+    std::vector<label> sel;
+    for (std::size_t k = 0; k < keepHost.size(); ++k)
+        if (keepHost[k]) sel.push_back(static_cast<label>(k));
+    const label m = static_cast<label>(sel.size());
+    const Array<label> idx(sel);
+    const auto gather = [&](auto& a, label stride) {
+        std::remove_reference_t<decltype(a)> out;
+        appendRecords(out, a, idx, m, stride);
+        a = std::move(out);
+    };
+    gather(state, 1);
+    gather(U, 1);
+    gather(f, 1);
+    gather(angularMomentum, 1);
+    gather(torque, 1);
+    gather(UCorrect, 1);
+    gather(d, 1);
+    gather(rho, 1);
+    gather(nParticle, 1);
+    gather(age, 1);
+    gather(UTurb, 1);
+    gather(tTurb, 1);
+    gather(T, 1);
+    gather(Cp, 1);
+    gather(mass0, 1);
+    gather(canCombust, 1);
+    gather(Y, nY);
+    gather(spray, nSpray);
+    gather(origId, 1);
+    gather(origProc, 1);
+    gather(typeId, 1);
+    gather(active, 1);
+    gather(nPair, 1);
+    gather(pairId, kPairRecords);
+    gather(pairData, kPairRecords);
+    gather(nWall, 1);
+    gather(wallPRel, kWallRecords);
+    gather(wallData, kWallRecords);
+    if (keep.size() != m) keep.resize(m);
+    label* pk = keep.data();
+    parallel_for(m, VELA_LAMBDA(label i) { pk[i] = 1; });
+}
+
 // A new parcel's host data (no collision state).
 namespace {
 
@@ -510,6 +570,9 @@ struct ReactingKernel {
     // after the heat transfer: for a solid phase 0, the carrier's FIRST
     // solid (properties()[0]). Negative: Cp kept (v1912).
     double thermoCp13 = -1;
+    // ... for a liquid phase 0: Cp = liq->Cp(p, T0, X(thermoLiqY)).
+    int thermoLiqN = 0;
+    double thermoLiqY[thermo::kMaxLiquids] = {};
     // OpenFOAM 13 ReactingMultiphaseParcel: Cp = CpEff(T0) before the heat
     // transfer.
     bool cpEffAtT0 = false;
@@ -1453,6 +1516,13 @@ VELA_HD inline ReactingStepResult thermoStep(const ReactingKernel& K, label cell
                                                K.TMax, K.integT, K.heatTransfer, K.radiation, K.epsilon0, Gc, K.sigma);
     T = scalar(ht.T);
     if (K.thermoCp13 >= 0) Cp = scalar(K.thermoCp13);
+    if (K.thermoLiqN > 0) {
+        double pc = K.pc[cell];
+        if (pc < K.pMin) pc = K.pMin;
+        double X[thermo::kMaxLiquids] = {};
+        K.liq->X(K.thermoLiqY, X);
+        Cp = scalar(K.liq->Cp(pc, T0, X));
+    }
     const VelocityUpdate vu = calcVelocity(Up, Uc, scalar(mass0), d, rhoP, rhoc, scalar(sv.mus), scalar(Re), dt,
                                            dragModel, ac, grav, g, integ);
     Up = Up + vu.deltaU;
@@ -2564,11 +2634,17 @@ void KinematicCloud::readProperties() {
     }
     if (reacting_.kind != CloudKind::kinematic) {
         // OpenFOAM Foundation: constant/physicalProperties.
-        const std::string tf = std::filesystem::exists(case_.constantDir() + "/thermophysicalProperties")
+        const std::string tf = !thermoPhase_.empty() ? "/physicalProperties." + thermoPhase_
+                               : std::filesystem::exists(case_.constantDir() + "/thermophysicalProperties")
                                    ? "/thermophysicalProperties"
                                    : "/physicalProperties";
         const io::Dictionary thermoDict = io::readDictionary(case_.constantDir() + tf, po);
         reacting_ = readReactingSettings(reacting_.kind, dict, thermoDict, rel, reacting_.spray);
+        // OpenFOAM 13's ThermoCloud has the carrier's liquids too (its
+        // parcelThermo: CloudFilmTransfer's liquid).
+        if (foundation_ && reacting_.kind == CloudKind::thermo)
+            if (const io::Dictionary* lq = thermoDict.findDict("liquids"))
+                reacting_.liquids = thermo::readLiquidMixture(*lq);
     }
     // cloudSolution::read: transient tracking (default off) only in a
     // transient, non-LTS run; steady tracking evolves every calcFrequency
@@ -2591,22 +2667,43 @@ void KinematicCloud::readProperties() {
     }
     cellValueSourceCorrection_ = coupled_ && sol.getOrDefault<bool>("cellValueSourceCorrection", false);
     if (cellValueSourceCorrection_) cellV_.assign(mesh_.geometry().cellVolumes);
+    // VELA_PARALLEL_CELL_VALUE_CORRECTION=1 (opt-in, not OpenFOAM's result):
+    // the parcels move in parallel, each seeing the carrier corrected by the
+    // sources as they stood at the start of the move instead of those of
+    // the parcels moved before it in the same move.
+    if (cellValueSourceCorrection_) {
+        const char* e = std::getenv("VELA_PARALLEL_CELL_VALUE_CORRECTION");
+        parallelCorrection_ = e && std::atoi(e) == 1;
+        if (parallelCorrection_)
+            io::notices().approximated(
+                rel, "solution/cellValueSourceCorrection",
+                "cloud " + name_ +
+                    ": parcels move in parallel (VELA_PARALLEL_CELL_VALUE_CORRECTION=1); each parcel sees the "
+                    "carrier corrected by the sources at the start of the move, not by the parcels moved before "
+                    "it, so results differ from OpenFOAM's");
+    }
     maxCo_ = static_cast<scalar>(sol.getOrDefault<double>("maxCo", 0.3));
     {
         const io::Dictionary* is = sol.findDict("interpolationSchemes");
         const std::string sfx = phase_.empty() ? "" : "." + phase_;
-        interpRho_ = interpolationKind(is, "rho" + sfx, rel);
+        const std::string tsfx = thermoPhase_.empty() ? sfx : "." + thermoPhase_;
+        interpRho_ = interpolationKind(is, "rho" + tsfx, rel);
         interpU_ = interpolationKind(is, "U" + sfx, rel);
         // The carrier viscosity's field name (thermo:mu for a thermo's mu;
         // OpenFOAM Foundation names it mu in every cloud).
-        const std::string mun = !muName_.empty()                                                           ? muName_
+        const std::string mun = !muName_.empty()        ? muName_
+                                : !thermoPhase_.empty() ? std::string("mu")
                                 : reacting_.kind != CloudKind::kinematic && !(is && is->found("mu" + sfx)) ? "thermo:mu"
                                                                                                            : "mu";
-        interpMu_ = interpolationKind(is, mun + sfx, rel);
+        interpMu_ = interpolationKind(is, mun + tsfx, rel);
         interpGradAlpha_ = interpolationKind(is, "gradAlpha", rel);
         if (reacting_.kind != CloudKind::kinematic) {
             for (const char* f : {"T", "Cp", "kappa", "p", "G"})
-                if (interpolationKind(is, f, rel) != 0)
+                if (interpolationKind(
+                        is,
+                        std::string(f) +
+                            (thermoPhase_.empty() || std::string(f) == "p" || std::string(f) == "G" ? "" : tsfx),
+                        rel) != 0)
                     refuse("interpolationSchemes",
                            rel + ": thermo clouds support cell interpolation of " + std::string(f) + " only (for now)");
             if (interpRho_ != 0 || interpMu_ != 0)
@@ -2704,7 +2801,7 @@ void KinematicCloud::readProperties() {
         // region's filmCloudTransfer fvModel), the same interactions.
         const bool of13Film = foundation_ && fm == "cloudFilmTransfer";
         if (fm == "thermoSurfaceFilm" || of13Film) {
-            if (reacting_.kind == CloudKind::kinematic || reacting_.kind == CloudKind::thermo)
+            if (reacting_.kind == CloudKind::kinematic || (reacting_.kind == CloudKind::thermo && !of13Film))
                 refuse("surfaceFilmModel", rel + ": " + fm + " needs a reacting cloud");
             film_.of13 = of13Film;
             film_.model = fm;
@@ -3343,8 +3440,8 @@ bool KinematicCloud::sequentialMove(bool correct) const {
     // splashBai draws random numbers too (ThermoSurfaceFilm on a film), and
     // flux cloud functions sum the crossings in parcel order.
     const bool splash = film_.interaction == 2 && film_.patch >= 0;
-    return (coupled_ && cellValueSourceCorrection_) || dispersion_ || breakupDraws() || kids || splash ||
-           (coupled_ && !transient_) || exactSources() || !fluxFns_.empty();
+    return (coupled_ && cellValueSourceCorrection_ && !parallelCorrection_) || dispersion_ || breakupDraws() || kids ||
+           splash || (coupled_ && !transient_) || exactSources() || !fluxFns_.empty();
 }
 
 void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, bool correct,
@@ -3410,6 +3507,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         RK.idL = r.idLiquid;
         RK.idS = r.idSolid;
         RK.thermoCp13 = r.thermoCp13;
+        RK.thermoLiqN = static_cast<int>(r.thermoLiquidY13.size());
+        for (std::size_t k = 0; k < r.thermoLiquidY13.size(); ++k) RK.thermoLiqY[k] = r.thermoLiquidY13[k];
         RK.cpEffAtT0 = foundation_ && r.kind == CloudKind::reactingMultiphase;
         const bool multiLayout = r.kind == CloudKind::reactingMultiphase || r.kind == CloudKind::heterogeneous;
         if (multiLayout) {
@@ -3585,6 +3684,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     // tracking step (KinematicParcel::calcUCorrection), from the fields of
     // the step's start (prepareV2412).
     const MppicCorrView mpc = (!correct && mppicV2412()) ? mppic_->view2412() : MppicCorrView{};
+    // v2412 keeps each parcel's last correction (KinematicParcel::UCorrect_,
+    // written with the parcels).
+    if (mpc.on() && P.UCorrect.size() != n) P.UCorrect.resize(n);
+    Vec3* UCw = mpc.on() ? P.UCorrect.data() : nullptr;
     if (coupled && P.srcN.size() != n) {
         P.srcN.resize(n);
         P.srcCell.resize(n * kSourceSlots);
@@ -3779,7 +3882,37 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     scalar* hcS = seqT ? hsCoeff_.data() : nullptr;
     scalar* rtS = seqT ? rhoTrans_.data() : nullptr;
     const int* mGid = seqT ? srcMGid_.data() : nullptr;
-    const int nCarr = seqT ? static_cast<int>(nCarrier_) : 0;
+    // cellValueSourceCorrection reads the sources: the live sums (in order),
+    // or with the parallel option the sums at the start of the move (no
+    // parcel writes them during a parallel move).
+    const bool cvscT = cvsc && thermoCloud;
+    const Vec3* utR = cvsc ? UTrans_.data() : nullptr;
+    const scalar* hsR = cvscT ? hsTrans_.data() : nullptr;
+    const scalar* rtR = cvscT ? rhoTrans_.data() : nullptr;
+    const int nCarrR = cvscT ? static_cast<int>(nCarrier_) : 0;
+    // Parallel option: a parcel of rank r among the N parcels starting in
+    // its cell (in parcel order) also sees r/N of the cell's sources of the
+    // last step, an estimate of what the parcels before it add.
+    const label nCellsR = mesh_.mesh().nCells;
+    const bool parCorr = cvsc && !seq && parallelCorrection_ && prevUTrans_.size() == nCellsR;
+    if (parCorr) {
+        const TrackState* stC = P.state.data();
+        detail::deviceBuckets(
+            n, nCellsR, VELA_LAMBDA(label k) { return stC[k].cell; }, rankOff_, rankList_, rankFill_, rankTot_);
+        if (rankFrac_.size() < n) rankFrac_.resize(n);
+        const label* ro = rankOff_.data();
+        const label* rl = rankList_.data();
+        scalar* rf = rankFrac_.data();
+        parallel_for(
+            nCellsR, VELA_LAMBDA(label c) {
+                const label b = ro[c], nIn = ro[c + 1] - b;
+                for (label k = 0; k < nIn; ++k) rf[rl[b + k]] = scalar(k) / scalar(nIn);
+            });
+    }
+    const scalar* rankF = parCorr ? rankFrac_.data() : nullptr;
+    const Vec3* prU = parCorr ? prevUTrans_.data() : nullptr;
+    const scalar* prHs = parCorr && cvscT && prevHsTrans_.size() > 0 ? prevHsTrans_.data() : nullptr;
+    const scalar* prRt = parCorr && cvscT && prevRhoTrans_.size() > 0 ? prevRhoTrans_.data() : nullptr;
     const bool radSrc = seqT && reacting_.radiation;
     if (radSrc && radAreaP_.size() != mesh_.mesh().nCells) resetRadiationSources();
     scalar* raS = radSrc ? radAreaP_.data() : nullptr;
@@ -4075,7 +4208,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                         }
                         // cellValueSourceCorrection: Uc += UTrans/(rhoc V)
                         // (KinematicParcel)
-                        if (cvsc && !thermoCloud) Uc = Uc + utS[s.cell] / (rhoc * Vc[s.cell]);
+                        // (parallel option: plus rank/N of the last step's sources)
+                        const scalar frR = rankF ? rankF[i] : scalar(0);
+                        if (cvsc && !thermoCloud)
+                            Uc = Uc + (prU ? utR[s.cell] + prU[s.cell] * frR : utR[s.cell]) / (rhoc * Vc[s.cell]);
                         if (lcP && !thermoCloud) {
                             scalar* l = lcP + kLastCarrier * i;
                             l[0] = rhoc;
@@ -4097,10 +4233,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                 // ThermoParcel::cellValueSourceCorrection.
                                 const label c = s.cell;
                                 const scalar massCell = rhoc * Vc[c];
-                                Uc = Uc + utS[c] / massCell;
+                                Uc = Uc + (prU ? utR[c] + prU[c] * frR : utR[c]) / massCell;
                                 double TcK = RK.Tc[c];
                                 if (TcK < RK.TMin) TcK = RK.TMin;
-                                TcK += double(hsS[c] / (RK.Cpc[c] * massCell));
+                                TcK += double((prHs ? hsR[c] + prHs[c] * frR : hsR[c]) / (RK.Cpc[c] * massCell));
                                 if (TcK < RK.TMin) TcK = RK.TMin;
                                 KC.corrected = true;
                                 KC.TcCorr = TcK;
@@ -4108,8 +4244,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             } else if (cvsc) {
                                 const label c = s.cell;
                                 double added = 0, maxM = 0;
-                                for (int k = 0; k < nCarr; ++k) {
-                                    const double dm = rtS[static_cast<std::size_t>(k) * nCellsK + c];
+                                for (int k = 0; k < nCarrR; ++k) {
+                                    const std::size_t kc = static_cast<std::size_t>(k) * nCellsK + c;
+                                    const double dm = prRt ? rtR[kc] + prRt[kc] * frR : rtR[kc];
                                     const double am = dm < 0 ? -dm : dm;
                                     if (am > maxM) maxM = am;
                                     added += dm;
@@ -4122,14 +4259,16 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     const double massCell = double(rhoc) * Vc[c];
                                     rhoc = scalar(double(rhoc) + added / Vc[c]);
                                     const double massCellNew = massCell + added;
-                                    const Vec3 Um = Uc * scalar(massCell) + utS[c];
+                                    const Vec3 Um = Uc * scalar(massCell) + (prU ? utR[c] + prU[c] * frR : utR[c]);
                                     Uc = Um / scalar(massCellNew);
                                     double CpEff = 0;
-                                    for (int k = 0; k < nCarr; ++k)
-                                        CpEff += double(rtS[static_cast<std::size_t>(k) * nCellsK + c]) / added *
-                                                 double(RK.gas.sp[k].Cp(scalar(pcK), scalar(TcK)));
+                                    for (int k = 0; k < nCarrR; ++k)
+                                        CpEff += double(prRt ? rtR[static_cast<std::size_t>(k) * nCellsK + c] +
+                                                                   prRt[static_cast<std::size_t>(k) * nCellsK + c] * frR
+                                                             : rtR[static_cast<std::size_t>(k) * nCellsK + c]) /
+                                                 added * double(RK.gas.sp[k].Cp(scalar(pcK), scalar(TcK)));
                                     const double Cpc = (massCell * double(RK.Cpc[c]) + added * CpEff) / massCellNew;
-                                    TcK += double(hsS[c]) / (Cpc * massCellNew);
+                                    TcK += double(prHs ? hsR[c] + prHs[c] * frR : hsR[c]) / (Cpc * massCellNew);
                                     if (TcK < RK.TMin) TcK = RK.TMin;
                                     KC.corrected = true;
                                     KC.TcCorr = TcK;
@@ -4273,6 +4412,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             // calcUCorrection (v2412), with the velocity
                             // before calc.
                             const Vec3 UCv = mpc.on() ? mppicCorrection(mpc, m, s, tri, Up, rhoP, dt) : Vec3{};
+                            if (UCw) UCw[i] = UCv;
                             // calc: calcVelocity
                             const scalar mass = rhoP * (kPi / scalar(6) * (d * d * d));
                             Vec3 gA{};
@@ -5958,7 +6098,10 @@ void KinematicCloud::readFoundationCone(Injector& in, const std::string& rel, co
         if (in.injectorCell == -2) throw std::runtime_error(where + ": Cannot find parcel injection cell");
         in.positions.assign(1, ps[0]);
         // Only the processor that holds it constructs the particles.
-        if (in.injectorCell >= 0) (*origCounter_) += 2;
+        if (in.injectorCell >= 0) {
+            (*origCounter_) += 2;
+            if (foundation_) foundationLocateIds_ += 2;
+        }
     }
 }
 
@@ -6656,9 +6799,12 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         // for it, which takes a particle id: the injected parcels' origIds
         // start after them.
         // (Decomposed: the processor holding a position constructs it.)
-        if (foundation_)
-            (*origCounter_) +=
+        if (foundation_) {
+            const auto nLocated =
                 static_cast<label>(std::count_if(in.cells.begin(), in.cells.end(), [](label c) { return c >= 0; }));
+            (*origCounter_) += nLocated;
+            foundationLocateIds_ += nLocated;
+        }
         // The constructor samples one diameter per position.
         double v = 0;
         for (std::size_t k = 0; k < in.positions.size(); ++k) {
@@ -6756,14 +6902,29 @@ void KinematicCloud::readLookupTable(Injector& in, const std::string& rel, const
             e.YLiquid = field();
             e.YSolid = field();
         }
-        // updateMesh: findCellAtPosition (fatal outside the mesh).
-        e.cell = findCellAtPosition(e.x);
-        if (e.cell < 0) throw std::runtime_error(rel + ": " + in.name + ": cannot find the parcel injection cell");
-        // OpenFOAM 13 locates each injector with a particle (an id each).
-        if (foundation_) ++(*origCounter_);
         in.lookup.push_back(std::move(e));
     }
     need(")");
+    {
+        // updateMesh: findCellAtPosition (fatal outside the mesh); in a
+        // decomposed run the processor holding the position injects there.
+        std::vector<Vec3> ps;
+        for (const Injector::LookupEntry& e : in.lookup) ps.push_back(e.x);
+        const std::vector<label> cells = findOwnedCells(ps);
+        for (std::size_t k = 0; k < cells.size(); ++k) {
+            if (cells[k] == -2)
+                throw std::runtime_error(rel + ": " + in.name + ": cannot find the parcel injection cell");
+            in.lookup[k].x = ps[k];
+            in.lookup[k].cell = cells[k];
+        }
+    }
+    // OpenFOAM 13 locates each entry's position with a particle constructed
+    // for it, which takes a particle id: the injected parcels' origIds start
+    // after them.
+    if (foundation_) {
+        (*origCounter_) += static_cast<label>(in.lookup.size());
+        foundationLocateIds_ += static_cast<label>(in.lookup.size());
+    }
     // volumeTotal = sum(mDot/rho)*duration
     double v = 0;
     for (const Injector::LookupEntry& e : in.lookup) v += e.mDot / e.rho;
@@ -7460,6 +7621,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                     lookupEntry = static_cast<std::size_t>(k * nInj / newParcels);
                     p = in.lookup[static_cast<std::size_t>(posI)].x;
                     cell = in.lookup[static_cast<std::size_t>(posI)].cell;
+                    if (cell < 0) continue;  // another processor's
                 } else if (in.type == 3) {
                     // ConeInjection::setPositionAndCell.
                     if (in.injectionMethod == 0) {
@@ -7870,6 +8032,13 @@ void KinematicCloud::resetRadiationSources() {
 void KinematicCloud::resetSources() {
     // resetSourceTerms
     const label nc = mesh_.mesh().nCells;
+    if (parallelCorrection_ && UTrans_.size() == nc) {
+        // The parallel cellValueSourceCorrection estimates the sources of
+        // the parcels before a parcel from the last step's totals.
+        prevUTrans_ = UTrans_.clone();
+        if (hsTrans_.size() > 0) prevHsTrans_ = hsTrans_.clone();
+        if (rhoTrans_.size() > 0) prevRhoTrans_ = rhoTrans_.clone();
+    }
     if (UTrans_.size() != nc) {
         UTrans_.resize(nc);
         UCoeff_.resize(nc);
@@ -9060,6 +9229,10 @@ void KinematicCloud::linearTrack(scalar dt, bool correct) {
     if (parcels_.size() == 0) return;
     if (!parallel::active() && !lastMoveRemoved_) return;
     const auto keep = parcels_.keep.toHost();
+    if (recycle_.empty()) {
+        parcels_.keepOnly(keep);
+        return;
+    }
     const HostParcels h = parcels_.download();
     HostParcels kept;
     kept.nY = h.nY;
@@ -11546,7 +11719,16 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         // Steady clouds write the sub-model state of the restored copy
         // (empty: storeState/restoreState discard what the evolve recorded).
         if (transient_) {
-            if (!injectors_.empty() || !staleInjectors_.empty()) {
+            if (foundation_ && !injectors_.empty()) {
+                // OpenFOAM 13 InjectionModel::info at write times.
+                os << "injectionModel\n{\n";
+                for (const Injector& in : injectors_)
+                    os << "    " << in.name << "\n    {\n        massInjected    " << fmt(in.massInjected, prec)
+                       << ";\n        nParcelsInjected " << in.parcelsAddedTotal << ";\n        massDeferred    "
+                       << fmt(in.massDeferred, prec) << ";\n        nParcelsDeferred " << fmt(in.nParcelsDeferred, prec)
+                       << ";\n    }\n";
+                os << "}\n\n";
+            } else if (!injectors_.empty() || !staleInjectors_.empty()) {
                 os << "injectionModel\n{\n";
                 auto entry = [&](const std::string& name, double vol, double mass, label nInj, label added,
                                  double ts0) {
@@ -11662,11 +11844,27 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                    << fmt(filmMassTransferred0_ + filmMassTransferred_, prec) << ";\n        nParcelsSplashed "
                    << filmSplashed0_ + filmSplashed_ << ";\n    }\n}\n\n";
             else if (film_.interaction >= 0)
-                os << "surfaceFilmModel\n{\n    " << (film_.of13 ? "cloudFilmTransfer" : "thermoSurfaceFilm")
+                os << (film_.of13 ? "surfaceFilm" : "surfaceFilmModel") << "\n{\n    " << (film_.of13 ? "cloudFilmTransfer" : "thermoSurfaceFilm")
                    << "\n    {\n        nParcelsTransferred "
                    << filmTransferred0_ + filmTransferred_ << ";\n        nParcelsInjected "
                    << filmInjected0_ + filmInjected_ << ";\n        nParcelsSplashed " << filmSplashed0_ + filmSplashed_
                    << ";\n    }\n}\n\n";
+            if (foundation_) {
+                // OpenFOAM 13 StandardWallInteraction::info: the totals.
+                if (!interactionModel_.empty()) {
+                    label ne = 0, ns = 0;
+                    double me = 0, ms = 0;
+                    for (std::size_t i = 0; i < escapeN_.size(); ++i) {
+                        ne += escapeN_[i];
+                        ns += stickN_[i];
+                        me += escapeMass_[i].total();
+                        ms += stickMass_[i].total();
+                    }
+                    os << "patchInteractionModel\n{\n    " << interactionModel_ << "\n    {\n        nEscape         "
+                       << ne << ";\n        massEscape      " << fmt(me, prec) << ";\n        nStick          " << ns
+                       << ";\n        massStick       " << fmt(ms, prec) << ";\n    }\n}\n\n";
+                }
+            } else {
             os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
                << fmt(escapedMass_.total(), prec) << ";\n";
             auto modelLists = [&]() {
@@ -11708,6 +11906,7 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                 os << "    }\n";
             }
             os << "}\n\n";
+            }
             // phaseChangeModel none writes nothing (inactive model).
             if (reacting_.kind != CloudKind::kinematic && reacting_.kind != CloudKind::thermo &&
                 reacting_.phaseChange.model != 0)
@@ -11903,21 +12102,25 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
         cd0_ = cd_;
     }
     const std::string dir = timeDir + "/lagrangian/" + name_;
-    // OpenFOAM 13 writes the barycentric coordinates as positions.
-    const std::string coordFile =
-        foundation_ && !std::filesystem::exists(dir + "/coordinates") ? dir + "/positions" : dir + "/coordinates";
+    // coordinates (v1706 and later): (a b c d) cell tetFace tetPt. OpenFOAM
+    // Foundation (13) writes the same barycentric records as `positions`
+    // (IOPosition); the pre-v1706 positions file holds (x y z) cell.
+    std::string coordFile = dir + "/coordinates";
     if (!std::filesystem::exists(coordFile)) {
-        if (std::filesystem::exists(dir + "/positions"))
-            refuse("positions", dir +
-                                    ": a cloud in the pre-v1706 positions format (no coordinates file) is not "
-                                    "supported yet");
-        // No parcels here (an empty cloud writes no parcel files).
-        readRestartUniform(timeDir);
-        return;
+        if (std::filesystem::exists(dir + "/positions")) {
+            if (!barycentricPositionsFile(dir + "/positions"))
+                refuse("positions", dir +
+                                        ": a cloud in the pre-v1706 positions format (no coordinates file) is not "
+                                        "supported yet");
+            coordFile = dir + "/positions";
+        } else {
+            // No parcels here (an empty cloud writes no parcel files).
+            readRestartUniform(timeDir);
+            return;
+        }
     }
     const auto tok = listTokens(coordFile);
     const label n = tok.empty() ? 0 : std::stol(tok[0]);
-    // coordinates: (a b c d) cell tetFace tetPt
     const auto co = readNumbers(coordFile, n, 7);
     std::vector<TrackState> st(static_cast<std::size_t>(n));
     for (label k = 0; k < n; ++k) {
@@ -12085,9 +12288,29 @@ void KinematicCloud::readRestartUniform(const std::string& timeDir) {
         const io::Dictionary cp = io::readDictionary(udir + "/cloudProperties", po);
         const std::string me = "processor" + std::to_string(parallel::active() ? parallel::myRank() : 0);
         if (const io::Dictionary* p0 = cp.findDict(me))
-            *origCounter_ = p0->getOrDefault<label>("particleCount", *origCounter_);
+            *origCounter_ =
+                p0->getOrDefault<label>("particleCount", *origCounter_) + (foundation_ ? foundationLocateIds_ : 0);
     }
-    if (std::filesystem::exists(udir + "/" + name_ + "OutputProperties")) {
+    if (foundation_ && std::filesystem::exists(udir + "/" + name_ + "OutputProperties")) {
+        // OpenFOAM 13: the injection models' state, and the film transfer
+        // counts (the patch interaction counts are read from the model's
+        // base dictionary, where they are never written: they restart at 0).
+        const io::Dictionary op = io::readDictionary(udir + "/" + name_ + "OutputProperties", po);
+        if (const io::Dictionary* im = op.findDict("injectionModel"))
+            for (Injector& in : injectors_)
+                if (const io::Dictionary* m = im->findDict(in.name)) {
+                    in.massInjected = m->getOrDefault<double>("massInjected", 0.0);
+                    in.parcelsAddedTotal = static_cast<label>(m->getOrDefault<double>("nParcelsInjected", 0.0));
+                    in.massDeferred = m->getOrDefault<double>("massDeferred", 0.0);
+                    in.nParcelsDeferred = m->getOrDefault<double>("nParcelsDeferred", 0.0);
+                }
+        if (const io::Dictionary* sf = op.findDict("surfaceFilm"))
+            if (const io::Dictionary* t = sf->findDict("cloudFilmTransfer")) {
+                filmTransferred0_ = static_cast<label>(t->getOrDefault<double>("nParcelsTransferred", 0.0));
+                filmInjected0_ = static_cast<label>(t->getOrDefault<double>("nParcelsInjected", 0.0));
+                filmSplashed0_ = static_cast<label>(t->getOrDefault<double>("nParcelsSplashed", 0.0));
+            }
+    } else if (std::filesystem::exists(udir + "/" + name_ + "OutputProperties")) {
         const io::Dictionary op = io::readDictionary(udir + "/" + name_ + "OutputProperties", po);
         if (const io::Dictionary* im = op.findDict("injectionModel")) {
             staleInjectors_.clear();

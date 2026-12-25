@@ -1102,7 +1102,13 @@ void TwoPhaseEulerSolver::readLiftModel(const std::string& src, const io::Dictio
     if (m.damping < 0)
         io::refuse("wallDampingModel",
                    src + ": wall damping model " + dt + " is not implemented (none, linear, cosine, sine)");
-    if (m.damping > 0) m.c4 = entryValue(*damp, "Cd");
+    if (m.damping > 0) {
+        m.c4 = entryValue(*damp, "Cd");
+        if (io::foundationDialect()) {
+            m.zeroWallDist = static_cast<scalar>(damp->getOrDefault<double>("zeroWallDist", 0));
+            m.zeroNearWall = damp->getOrDefault<bool>("zeroInNearWallCells", false);
+        }
+    }
 }
 
 void TwoPhaseEulerSolver::initFields() {
@@ -1661,7 +1667,15 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         // No validate(): v1912's phase models never call it, so nut keeps
         // the values read until the first correct().
         ph.turbulence->correctViscosity();
-        if (reacting_) createPhaseAlphat(i);
+        // OpenFOAM 13's constructors do bound their fields (omega >=
+        // k/(nutMaxCoeff nu)), with nut left as read.
+        if (io::foundationDialect()) ph.turbulence->constructionBounds();
+        if (reacting_) {
+            createPhaseAlphat(i);
+        } else if (case_.hasField("alphat." + ph.name, startTimeName_)) {
+            createPhaseAlphat(i);
+            ph.alphatWriteOnly = ph.alphat != nullptr;
+        }
         // The Johnson-Jackson wall conditions read the kinetic theory's
         // alphaMax.
         if (auto* kt = dynamic_cast<models::KineticTheory*>(ph.turbulence.get())) {
@@ -1970,7 +1984,7 @@ void TwoPhaseEulerSolver::multiPhaseHeatFlux(int i, fv::FixedMultiPhaseHeatFluxP
         const scalar* Tw = th.T().boundary().data();
         const scalar* Tc = th.T().internal().data();
         const scalar* at = th.alpha().boundary().data();
-        const scalar* atur = ph.alphat ? ph.alphat->boundary().data() : nullptr;
+        const scalar* atur = ph.alphat && !ph.alphatWriteOnly ? ph.alphat->boundary().data() : nullptr;
         if (atur) {
             parallel_for(
                 n, VELA_LAMBDA(label k) {
@@ -3406,7 +3420,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             const auto af = fv::fvc::interpolate(*ph.alpha);
             const fv::volScalarField ae = [&] {
                 if (!ph.turbulence) return th.alphahe();
-                if (ph.alphat) return th.alphaEff(*ph.alphat);
+                if (ph.alphat && !ph.alphatWriteOnly) return th.alphaEff(*ph.alphat);
                 fv::volScalarField mut = calculated(ctx, "mut");
                 phaseMut(i, mut);
                 return th.alphaEff(mut);
@@ -4799,7 +4813,9 @@ void TwoPhaseEulerSolver::createPhaseAlphat(int i) {
             // OpenFOAM 13: the wallBoiling fvModel's alphat of this phase.
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
-        } else if (pd.type.find("alphat") != std::string::npos) {
+        } else if (pd.type.find("alphat") != std::string::npos && !(ph.isothermalPhase && io::foundationDialect())) {
+            // (an isothermal Foundation phase solves no energy: its alphat
+            // conditions only keep their values)
             io::refuse("bc", "alphat." + ph.name + " patch " + ctx.patches()[p].name + ": " + pd.type +
                                  " is not implemented in reacting Euler cases "
                                  "(compressible::alphatWallFunction, alphatPhaseChangeJayatillekeWallFunction "

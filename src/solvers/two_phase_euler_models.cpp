@@ -1899,7 +1899,7 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
                 }
                 o(kk, b) = ((coeff * rc(kk, b)) * dot(t, t)) * nn;
             });
-        if (reacting_) zeroGradWallValues(Fi);
+        if (reacting_ || of13_) zeroGradWallValues(Fi);
     }
     // F = alpha_d Fi, then the wall damping of a wallDamped lift.
     const VP fi = rd(Fi);
@@ -1911,12 +1911,12 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
         phaseDiameter(disp, d);
         const SP dd = rd(d);
         const SP y = rd(*yWall_);
-        const scalar Cd = m.c4;
+        const scalar Cd = m.c4, y0 = m.zeroWallDist;
         const int damping = m.damping;
         const scalar pi = scalar(3.14159265358979323846);
         cellsAndFaces(
             ctx, VELA_LAMBDA(label kk, bool b) {
-                const scalar r = minS(y(kk, b) / (Cd * dd(kk, b)), scalar(1));
+                const scalar r = minS(maxS(y(kk, b) - y0, scalar(0)) / (Cd * dd(kk, b)), scalar(1));
                 scalar l;
                 if (damping == 1)
                     l = r;
@@ -1926,6 +1926,23 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
                     l = std::sin(pi / scalar(2) * r);
                 of(kk, b) = l * of(kk, b);
             });
+        // zeroInNearWallCells: the damping is zero in the cells of the walls.
+        if (m.zeroNearWall) {
+            const label ni = ctx.nInternalFaces();
+            if (!wallBoundaryFaces_) {
+                std::vector<label> faces;
+                for (const Patch& pt : polyMesh_->patches)
+                    if (isWallPatchType(pt.type))
+                        for (label f = pt.start; f < pt.start + pt.size; ++f) faces.push_back(f - ni);
+                wallBoundaryFaces_ = std::make_unique<Array<label>>(faces);
+            }
+            const label nw = static_cast<label>(wallBoundaryFaces_->size());
+            const fv::FvView v = ctx.view();
+            const label* wf = wallBoundaryFaces_->data();
+            Vec3* fc = F.internal().data();
+            parallel_for(
+                nw, VELA_LAMBDA(label q) { fc[v.m.owner[ni + wf[q]]] = Vec3{}; });
+        }
     }
 }
 

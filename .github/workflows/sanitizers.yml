@@ -1,0 +1,87 @@
+# Weekly AddressSanitizer run: a CPU build with -fsanitize=address runs the
+# decomposed-run gate and the cyclic gates, where ghost-cell indexing lives.
+# Two out-of-bounds reads (the Crank-Nicolson ddtCorr derivative on
+# processor and cyclic faces, the LES filter width on ghost cells) passed
+# every field comparison and were found this way. Kept out of ci.yml so it
+# is never a required check and never waits in the pull-request queue; an
+# AddressSanitizer report makes vela exit non-zero, so the gate fails.
+# About 40 min to build and 70 min for the gates on 4 cores.
+name: Sanitizers
+
+on:
+  schedule:
+    - cron: "0 3 * * 0"   # Sundays 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sanitizers-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  asan:
+    name: AddressSanitizer (parallel and cyclic gates)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore the OpenFOAM packages
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/apt-archives
+          key: openfoam-debs-ubuntu-24.04-v1
+      - name: Install OpenFOAM
+        timeout-minutes: 55  # ci/install-openfoam.sh retries a stuck mirror itself
+        run: ci/install-openfoam.sh
+      - name: Build with AddressSanitizer
+        run: |
+          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=ON -DVELA_ENABLE_OPENMP=ON \
+                -DVELA_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+                -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer" \
+                -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address"
+          cmake --build build -j "$(nproc)"
+      - name: Gates under AddressSanitizer
+        env:
+          # Leaks are not checked (MPI and OpenFOAM's own allocations);
+          # verify_asan_link_order=0 lets a gate preload a library first.
+          ASAN_OPTIONS: detect_leaks=0:verify_asan_link_order=0:log_path=${{ runner.temp }}/asan/vela
+          OMP_NUM_THREADS: "1"
+          VELA_SOLVER_SELECTION: exact
+        run: |
+          mkdir -p "$RUNNER_TEMP/asan"
+          source /usr/share/openfoam/etc/bashrc || true
+          python3 - "$RUNNER_TEMP/gates" parallel foundationPrghCyclic v2412ImplicitCyclic <<'PY'
+          import os, subprocess, sys, tomllib
+          work, names = sys.argv[1], sys.argv[2:]
+          gates = {g["name"]: g for g in tomllib.load(open("ci/openfoam-gates/gates.toml", "rb"))["gate"]}
+          failed = []
+          for n in names:
+              g = gates[n]
+              env = dict(os.environ)
+              for k, v in g.get("env", {}).items():
+                  env[k] = os.path.expandvars(str(v))
+              print(f"::group::{n}", flush=True)
+              rc = subprocess.call(["bash", g["script"], "build", os.path.join(work, n)], env=env)
+              print("::endgroup::", flush=True)
+              print(f"{n}: {'PASS' if rc == 0 else f'FAIL (exit {rc})'}", flush=True)
+              if rc != 0:
+                  failed.append(n)
+          sys.exit(1 if failed else 0)
+          PY
+      - name: AddressSanitizer reports
+        if: always()
+        run: |
+          if ls "$RUNNER_TEMP"/asan/vela* > /dev/null 2>&1; then
+            for f in "$RUNNER_TEMP"/asan/vela*; do echo "== $f"; head -n 40 "$f"; done
+          else
+            echo "no AddressSanitizer reports"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: asan-reports
+          path: ${{ runner.temp }}/asan
+          if-no-files-found: ignore
+          retention-days: 14

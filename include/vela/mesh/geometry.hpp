@@ -40,6 +40,9 @@ struct MeshGeometry {
 // patches' faces and the faces at their edges get the stitched geometry,
 // the cells keep theirs.
 MeshGeometry computeGeometry(const PolyMesh& mesh);
+// The geometry of the poly faces and cells before the stitch (the same as
+// computeGeometry without non-conformal couples).
+MeshGeometry computePolyGeometry(const PolyMesh& mesh);
 // The stitch of computeGeometry (no-op without nonConformalCyclic or
 // nonConformalMappedWall patches).
 void stitchNonConformalCouples(const PolyMesh& mesh, MeshGeometry& g);

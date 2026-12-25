@@ -41,7 +41,8 @@ std::vector<T> expand(const std::vector<T>& v, label n, const T& def, const char
     }
     if (v.size() == 1) return std::vector<T>(n, v[0]);
     if (static_cast<label>(v.size()) != n) {
-        throw std::runtime_error("patch " + patch + ": entry '" + what + "' has wrong size");
+        throw std::runtime_error("patch " + patch + ": entry '" + what + "' has wrong size (" +
+                                 std::to_string(v.size()) + " values, " + std::to_string(n) + " faces)");
     }
     return v;
 }
@@ -240,6 +241,14 @@ void MixedPatchField<T>::materialise() const {
     fillArray(refValue_, this->size_, rv0_);
     fillArray(refGrad_, this->size_, rg0_);
     fillArray(valueFraction_, this->size_, vf0_);
+}
+
+template <class T>
+void MixedPatchField<T>::startFromCells() {
+    if (implicit_)
+        vf0_ = 0;
+    else
+        fillArray(valueFraction_, this->size_, scalar(0));
 }
 
 template <class T>
@@ -716,6 +725,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "rotatingTotalPressure",
             "plenumPressure (compressible solvers)",
             "prghTotalHydrostaticPressure (fireFoam)",
+            "prghPermeableAlphaTotalPressure, permeableAlphaPressureInletOutletVelocity (OpenFOAM v2412 interFoam)",
             "totalTemperature",
             "outletMappedUniformInletHeatAddition",
             "wallHeatTransfer",
@@ -1211,7 +1221,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t == "alphatFilmWallFunction" || (multiphaseExternalTemperature && t == "alphatBoilingWallFunction")) {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
-    if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
+    if (t == "inletOutlet") {
+        auto f = std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
+        if (spec.value.empty() && io::v2412Dialect()) f->startFromCells();
+        return f;
+    }
     if (t == "zeroInletOutlet") {
         // OpenFOAM 13: inletOutlet towards zero (flux `phi`).
         spec.inletValue = {T{}};
@@ -1258,7 +1272,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     if (t == "outletInlet") {
         if (spec.inletValue.empty()) spec.inletValue = spec.value;
-        return std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
+        auto f = std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
+        if (spec.value.empty() && io::v2412Dialect()) f->startFromCells();
+        return f;
     }
     if (t == "mixed") return std::make_unique<M>(ctx, patchi, K::mixed, spec);
     if (t == filmPyrolysisTemperatureType()) {
@@ -1456,6 +1472,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<WaveAlphaPatchField>(ctx, patchi, spec);
         }
         if (t == "prghTotalPressure") return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, true);
+        if (t == "prghPermeableAlphaTotalPressure")
+            return std::make_unique<PrghPermeableAlphaTotalPressurePatchField>(ctx, patchi, spec);
         if (t == "prghEntrainmentPressure")
             return std::make_unique<PrghPressurePatchField>(ctx, patchi, spec, false, true);
         if (t == "entrainmentPressure") return std::make_unique<EntrainmentPressurePatchField>(ctx, patchi, spec);
@@ -1521,6 +1539,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {
+        if (t == "permeableAlphaPressureInletOutletVelocity")
+            return std::make_unique<PermeableAlphaPressureInletOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "pressureInletOutletVelocity")
             return std::make_unique<PressureInletOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "movingWallSlipVelocity") return std::make_unique<MovingWallSlipVelocityPatchField>(ctx, patchi, spec);

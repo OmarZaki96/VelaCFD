@@ -48,6 +48,22 @@
 # with uniformInletOutlet sources of U.air and T.air (the energy source is
 # the he of T's source value). Must-fail control: massFlowRate 1% higher.
 #
+# Sixth case (forces): the sst case with interfacial forces on air
+# dispersed in water: a wallDamped Tomiyama lift (constant aspect ratio,
+# cosine damping with zeroInNearWallCells), Antal wall lubrication and
+# Burns turbulent dispersion (momentumTransferSystem::Fs into the pressure
+# corrector's explicit force fluxes). Must-fail control: Burns sigma 1%
+# higher.
+#
+# Seventh case (wedge): the forces case on a 5 degree axisymmetric wedge
+# (an annulus about the column's axis): the wedge values of the momentum
+# H, HbyA and force fields, which carry no flux through the wedge patches.
+#
+# Eighth case (keps): the sst case with kEpsilon in both phases
+# (OpenFOAM 13's construction bound epsilon >= Cmu k^2/(nutMaxCoeff nu),
+# epsilon wall functions). Must-fail control: the water's C2 1.94.
+# Must-fail control: the virtual-mass coefficient 1% higher.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
 #
@@ -70,6 +86,8 @@ STORE="alpha.air U.air U.water p_rgh p T.air T.water"
 END4=0.002
 STORE_SST="alpha.air U.air U.water p_rgh T.air T.water k.air k.water omega.air omega.water nut.air nut.water"
 COMPARE_SST="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water omega.air omega.water nut.air nut.water"
+STORE_KEPS="alpha.air U.air U.water p_rgh T.air T.water k.air k.water epsilon.air epsilon.water nut.air nut.water"
+COMPARE_KEPS="alpha.air U.air U.water p_rgh T.air@300 T.water@350 k.air k.water epsilon.air epsilon.water nut.air nut.water"
 STORE_MASS="alpha.air U.air U.water p_rgh T.air T.water"
 COMPARE_MASS="alpha.air U.air U.water p_rgh T.air@300 T.water@350"
 STORE4="alpha.water alpha.oil alpha.mercury alpha.air U.water U.oil U.mercury U.air p_rgh p"
@@ -566,6 +584,78 @@ edit("system/fvSolution", lambda s: s.replace('    "e.*"', '    "(k|omega).*" { 
 PYEOF
 }
 
+writeCaseKEps() {  # dir
+    local c=$1
+    writeCaseSST "$c"
+    python3 - "$c" <<'PYEOF'
+import os, sys
+c = sys.argv[1]
+for ph in ("air", "water"):
+    p = c + "/constant/momentumTransport." + ph
+    s = open(p).read()
+    s2 = s.replace("model kOmegaSST;", "model kEpsilon;").replace("model kOmegaSSTSato;", "model kEpsilon;")
+    assert s2 != s, p
+    open(p, "w").write(s2)
+    s = open(c + "/0/omega." + ph).read()
+    s = (s.replace("omega." + ph, "epsilon." + ph).replace("[0 0 -1 0 0 0 0]", "[0 2 -3 0 0 0 0]")
+          .replace("omegaWallFunction", "epsilonWallFunction").replace("4.4", "1.5e-5"))
+    open(c + "/0/epsilon." + ph, "w").write(s)
+    os.remove(c + "/0/omega." + ph)
+for f in ("system/fvSchemes", "system/fvSolution"):
+    p = c + "/" + f
+    s = open(p).read()
+    s2 = s.replace("(k|omega)", "(k|epsilon)")
+    assert s2 != s, p
+    open(p, "w").write(s2)
+PYEOF
+}
+
+writeCaseForces() {  # dir
+    local c=$1
+    writeCaseSST "$c"
+    python3 - "$c/constant/momentumTransfer" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s2 = (s.replace("lift {}", "lift { air_dispersedIn_water { type wallDamped;"
+                " lift { type Tomiyama; aspectRatio { type constant; E0 1; } }"
+                " wallDamping { type cosine; Cd 1.0; zeroInNearWallCells yes; } } }")
+       .replace("wallLubrication {}", "wallLubrication { air_dispersedIn_water { type Antal; Cw1 -0.01; Cw2 0.05; } }")
+       .replace("turbulentDispersion {}", "turbulentDispersion { air_dispersedIn_water { type Burns; sigma 0.7; } }"))
+assert s2.count("air_dispersedIn_water {") >= 3 + s.count("air_dispersedIn_water {"), p
+open(p, "w").write(s2)
+PYEOF
+}
+
+writeCaseWedge() {  # dir
+    local c=$1
+    writeCaseForces "$c"
+    python3 - "$c" <<'PYEOF'
+import glob, math, sys
+c = sys.argv[1]
+# A 5 degree axisymmetric wedge about the column's axis (y), an annulus from
+# r = 0.005 to 0.075 with walls on both radii, front and back wedge patches.
+ca, sa = math.cos(math.radians(2.5)), math.sin(math.radians(2.5))
+v = []
+for z in (-1, 1):
+    for r, y in ((0.005, 0), (0.075, 0), (0.075, 0.5), (0.005, 0.5)):
+        v.append("(%.17g %.17g %.17g)" % (r * ca, y, z * r * sa))
+p = c + "/system/blockMeshDict"
+s = open(p).read()
+i, j = s.index("vertices"), s.index("blocks")
+s = s[:i] + "vertices\n(\n    " + " ".join(v) + "\n);\n" + s[j:]
+s2 = s.replace("frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }",
+               "front { type wedge; faces ((0 3 2 1)); }\n    back { type wedge; faces ((4 5 6 7)); }")
+assert s2 != s, p
+open(p, "w").write(s2)
+for f in glob.glob(c + "/0/*"):
+    s = open(f).read()
+    s2 = s.replace("frontAndBack { type empty; }", "front { type wedge; } back { type wedge; }")
+    assert s2 != s, f
+    open(f, "w").write(s2)
+PYEOF
+}
+
 writeCaseMass() {  # dir
     local c=$1
     writeCase "$c"
@@ -601,10 +691,22 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseSST "$c"; mkdir -p "$REF/sst"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (sst)"; exit 1; }
     for f in $STORE_SST; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/sst/$f.gz"; done
+    c=$WORK/caseForces
+    rm -rf "${c:?}"; writeCaseForces "$c"; mkdir -p "$REF/forces"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (forces)"; exit 1; }
+    for f in $STORE_SST; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/forces/$f.gz"; done
     c=$WORK/caseMass
     rm -rf "${c:?}"; writeCaseMass "$c"; mkdir -p "$REF/mass"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mass)"; exit 1; }
     for f in $STORE_MASS; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/mass/$f.gz"; done
+    c=$WORK/caseWedge
+    rm -rf "${c:?}"; writeCaseWedge "$c"; mkdir -p "$REF/wedge"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (wedge)"; exit 1; }
+    for f in $STORE_SST; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/wedge/$f.gz"; done
+    c=$WORK/caseKEps
+    rm -rf "${c:?}"; writeCaseKEps "$c"; mkdir -p "$REF/keps"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (keps)"; exit 1; }
+    for f in $STORE_KEPS; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/keps/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -721,6 +823,33 @@ else
     echo "PASS must-fail control (air alphaInversion 0.1 -> 0.11)"
 fi
 
+# forces.
+refF=$WORK/refForces
+rm -rf "${refF:?}"; mkdir -p "$refF"
+for f in $STORE_SST; do gunzip -c "$REF/forces/$f.gz" > "$refF/$f"; done
+cF=$WORK/caseForces
+rm -rf "${cF:?}"; writeCaseForces "$cF"
+(cd "$cF" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (forces)"; exit 1; }
+(cd "$cF" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (forces)"; tail -20 "$cF/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cF/log.vela"; then
+    echo "FAIL: forces ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cF/log.vela" | head -3; exit 1
+fi
+compareF() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refF" "$TOL" $COMPARE_SST
+}
+if compareF "$cF"; then echo "PASS forces"; else echo "FAIL forces"; fail=1; fi
+ctlF=$WORK/controlForces
+rm -rf "${ctlF:?}"; cp -r "$cF" "$ctlF"; rm -rf "${ctlF:?}/$END_TIME"
+sed -i 's/type Burns; sigma 0.7;/type Burns; sigma 0.707;/' "$ctlF/constant/momentumTransfer"
+grep -q "sigma 0.707" "$ctlF/constant/momentumTransfer" || { echo "control edit failed (forces)"; exit 1; }
+(cd "$ctlF" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the forces control"; exit 1; }
+if compareF "$ctlF" > "$ctlF/compare.log" 2>&1; then
+    cat "$ctlF/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the turbulent dispersion"; fail=1
+else
+    echo "PASS must-fail control (Burns sigma +1%)"
+fi
+
 # mass.
 refMs=$WORK/refMass
 rm -rf "${refMs:?}"; mkdir -p "$refMs"
@@ -746,6 +875,60 @@ if compareMs "$ctlMs" > "$ctlMs/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the mass source"; fail=1
 else
     echo "PASS must-fail control (massFlowRate +1%)"
+fi
+
+# wedge.
+refW=$WORK/refWedge
+rm -rf "${refW:?}"; mkdir -p "$refW"
+for f in $STORE_SST; do gunzip -c "$REF/wedge/$f.gz" > "$refW/$f"; done
+cW=$WORK/caseWedge
+rm -rf "${cW:?}"; writeCaseWedge "$cW"
+(cd "$cW" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (wedge)"; exit 1; }
+(cd "$cW" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (wedge)"; tail -20 "$cW/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cW/log.vela"; then
+    echo "FAIL: wedge ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cW/log.vela" | head -3; exit 1
+fi
+compareW() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refW" "$TOL" $COMPARE_SST
+}
+if compareW "$cW"; then echo "PASS wedge"; else echo "FAIL wedge"; fail=1; fi
+ctlW=$WORK/controlWedge
+rm -rf "${ctlW:?}"; cp -r "$cW" "$ctlW"; rm -rf "${ctlW:?}/$END_TIME"
+sed -i 's/Cvm 0.5;/Cvm 0.505;/' "$ctlW/constant/momentumTransfer"
+grep -q "Cvm 0.505;" "$ctlW/constant/momentumTransfer" || { echo "control edit failed (wedge)"; exit 1; }
+(cd "$ctlW" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the wedge control"; exit 1; }
+if compareW "$ctlW" > "$ctlW/compare.log" 2>&1; then
+    cat "$ctlW/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the virtual mass"; fail=1
+else
+    echo "PASS must-fail control (wedge Cvm +1%)"
+fi
+
+# keps.
+refK=$WORK/refKEps
+rm -rf "${refK:?}"; mkdir -p "$refK"
+for f in $STORE_KEPS; do gunzip -c "$REF/keps/$f.gz" > "$refK/$f"; done
+cK=$WORK/caseKEps
+rm -rf "${cK:?}"; writeCaseKEps "$cK"
+(cd "$cK" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (keps)"; exit 1; }
+(cd "$cK" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (keps)"; tail -20 "$cK/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cK/log.vela"; then
+    echo "FAIL: keps ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cK/log.vela" | head -3; exit 1
+fi
+compareK() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refK" "$TOL" $COMPARE_KEPS
+}
+if compareK "$cK"; then echo "PASS keps"; else echo "FAIL keps"; fail=1; fi
+ctlK=$WORK/controlKEps
+rm -rf "${ctlK:?}"; cp -r "$cK" "$ctlK"; rm -rf "${ctlK:?}/$END_TIME"
+sed -i 's/model kEpsilon;/model kEpsilon; kEpsilonCoeffs { C2 1.94; }/' "$ctlK/constant/momentumTransport.water"
+grep -q "C2 1.94;" "$ctlK/constant/momentumTransport.water" || { echo "control edit failed (keps)"; exit 1; }
+(cd "$ctlK" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the keps control"; exit 1; }
+if compareK "$ctlK" > "$ctlK/compare.log" 2>&1; then
+    cat "$ctlK/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the water's kEpsilon"; fail=1
+else
+    echo "PASS must-fail control (keps C2 1.94)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

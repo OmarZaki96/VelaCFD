@@ -623,11 +623,13 @@ void Smagorinsky::correctNut() {
     scalar* ki = k_.internal().data();
     scalar* ni = nut_.internal().data();
     parallel_for(
-        k_.internal().size(), VELA_LAMBDA(label c) {
+        k_.context().nCells(), VELA_LAMBDA(label c) {
             const scalar k = smagorinskyK(g[c], d[c], Ce, Ck);
             ki[c] = k;
             ni[c] = Ck * d[c] * std::sqrt(k);
         });
+    // k is written on the owned cells only (delta has no ghost values).
+    k_.updateGhosts();
     finishNut(k_);
 }
 
@@ -652,11 +654,13 @@ void SmagorinskyZhang::correctNut() {
     scalar* ki = k_.internal().data();
     scalar* ni = nut_.internal().data();
     parallel_for(
-        k_.internal().size(), VELA_LAMBDA(label c) {
+        k_.context().nCells(), VELA_LAMBDA(label c) {
             const scalar k = smagorinskyK(g[c], d[c], Ce, Ck);
             ki[c] = k;
             ni[c] = Ck * std::sqrt(k) * d[c] + ec[c];
         });
+    // k is written on the owned cells only (delta has no ghost values).
+    k_.updateGhosts();
     finishNut(k_, &extra.boundary());
 }
 
@@ -677,11 +681,13 @@ void WALE::correctNut() {
     scalar* ki = k_.internal().data();
     scalar* ni = nut_.internal().data();
     parallel_for(
-        k_.internal().size(), VELA_LAMBDA(label c) {
+        k_.context().nCells(), VELA_LAMBDA(label c) {
             const scalar k = waleK(g[c], d[c], Ck, Cw, small);
             ki[c] = k;
             ni[c] = Ck * d[c] * std::sqrt(k);
         });
+    // k is written on the owned cells only (delta has no ghost values).
+    k_.updateGhosts();
     finishNut(k_);
 }
 
@@ -701,7 +707,7 @@ void KEqn::correctNut() {
     const scalar* ki = k_.internal().data();
     const scalar* d = delta_.data();
     scalar* ni = nut_.internal().data();
-    parallel_for(k_.internal().size(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c]; });
+    parallel_for(k_.context().nCells(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c]; });
     finishNut(k_);
 }
 
@@ -798,7 +804,7 @@ void PhaseKEqn::correctNut() {
     const scalar* d = delta_.data();
     scalar* ni = nut_.internal().data();
     if (!niceno()) {
-        parallel_for(k_.internal().size(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c]; });
+        parallel_for(k_.context().nCells(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c]; });
         finishNut(k_);
         return;
     }
@@ -806,7 +812,7 @@ void PhaseKEqn::correctNut() {
     fv::volScalarField extra(k_.context(), "nutExtra", scalar(0), "calculated");
     nutExtra(extra);
     const scalar* ec = extra.internal().data();
-    parallel_for(k_.internal().size(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c] + ec[c]; });
+    parallel_for(k_.context().nCells(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c] + ec[c]; });
     finishNut(k_, &extra.boundary());
 }
 
