@@ -82,11 +82,13 @@ featuresOut() {  # case dir, out file: the classification and the extended edge 
       sed '1,/^}/d' "$1/constant/extendedFeatureEdgeMesh/strip.extendedFeatureEdgeMesh"; } > "$2"
 }
 makeRegionRefine() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.regionRefine('$1')"; }
-regionRefineOut() {  # case dir, out file: the refined solid region's mesh and hexRef8 files (binary)
+regionRefineOut() {  # case dir, out file: the refined solid region's mesh and hexRef8 files (binary), then decomposed
     (cd "$1" && "${V[@]}" blockMesh -region solid > log.blockMesh 2>&1 &&
-        "${V[@]}" refineMesh -region solid > log.refineMesh 2>&1) || return 1
+        "${V[@]}" refineMesh -region solid > log.refineMesh 2>&1 &&
+        "${V[@]}" decomposePar -region solid > log.decomposePar 2>&1) || return 1
     sed -n '/^Create time/,$p' "$1/log.refineMesh" | grep -v '^ExecutionTime' > "$1/refineMesh.log"
-    python3 "$HERE/case_bundle.py" "$1" "$2" constant/solid/polyMesh refineMesh.log
+    python3 "$HERE/case_bundle.py" "$1" "$2" constant/solid/polyMesh refineMesh.log \
+        processor0/constant/solid/polyMesh processor1/constant/solid/polyMesh
 }
 makeAbl() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.abl('$1')"; }
 makeSurfaces() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.surfaces('$1')"; }

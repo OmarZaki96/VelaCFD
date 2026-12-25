@@ -2545,9 +2545,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             }
             if ((hasHistory = present("refinementHistory")))
                 history = readRefinementHistoryFile((pmd / "refinementHistory").string());
-            if (of13 && hasHistory)
-                io::refuse(tool, "constant/polyMesh/refinementHistory with an OpenFOAM 13/14 case");
-            if (of13) hasLevel0 = false;
+            // (OpenFOAM 14's level0Edge is a localUniformDimensionedScalarField
+            // that hexRef8Data maps to each processor; OpenFOAM 13's is not
+            // written there.)
+            if (of13 && io::foundationVersion() < 14) hasLevel0 = false;
         }
         // OpenFOAM 13 -fields: the existing decomposition is read back
         // (domainDecomposition::readDecompose); nothing is printed or written
@@ -2852,7 +2853,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (hasLevel0) {
                     std::string l0 = io::fileHeader(io::level0EdgeClass(), loc, "level0Edge", opts);
                     l0 += "dimensions      " + level0Dims + ";\nvalue           ";
-                    io::appendScalar(l0, level0Value, opts.boundaryPrecision);
+                    // (OpenFOAM 14: at the case's writePrecision.)
+                    io::appendScalar(l0, level0Value, of13 ? (opts.precision > 0 ? opts.precision : 6) : opts.boundaryPrecision);
                     l0 += ";\n\n";
                     l0 += io::fileFooter();
                     io::writeFileContents((pmDir / "level0Edge").string(), l0, false);

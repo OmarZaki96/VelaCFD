@@ -308,7 +308,9 @@ def features(root):
 
 def regionRefine(root):
     """A solid region block (8 x 6 x 5 cells, binary files) refined by
-    hexRef8 in an OpenFOAM 14 hemisphere zone: refineMesh -region."""
+    hexRef8 in an OpenFOAM 14 hemisphere zone: refineMesh -region, then
+    decomposePar -region on 2 processors (hexRef8 files, refinementHistory
+    and level0Edge included)."""
     write(root, "system/controlDict", "dictionary", "controlDict",
           "startFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 1;\ndeltaT 1;\n"
           "writeControl timeStep;\nwriteInterval 1;\nwriteFormat binary;\nwritePrecision 10;\n")
@@ -321,6 +323,8 @@ def regionRefine(root):
           "hexRef8 yes;\n"
           "zones\n{\n    cap\n    {\n        type hemisphere;\n        centre (0.021 0.013 0.012);\n"
           "        radius 0.011;\n        axis (0.021 0.03 0.015);\n    }\n}\n")
+    write(root, "system/decomposeParDict", "dictionary", "decomposeParDict",
+          "numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n")
 
 
 def abl(root):
