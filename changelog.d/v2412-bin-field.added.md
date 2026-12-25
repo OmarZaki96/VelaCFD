@@ -1,0 +1,2 @@
+- OpenFOAM v2412's `binField` function object with the `singleDirectionUniformBin` model (patch and cellZone sums per bin, `decomposePatchValues`, `cumulative`, given or geometric limits), as used by the v2412 simpleCar and motorBike tutorials. Other bin models are refused.
+- OpenFOAM v2412 cases: `forces` and `forceCoeffs` name their fields `force`, `moment`, `forceCoeff` and `momentCoeff` without the `<name>:` prefix unless `useNamePrefix` is set, as v2412 does; `forceCoeffs` also makes its coefficient fields available to later function objects.

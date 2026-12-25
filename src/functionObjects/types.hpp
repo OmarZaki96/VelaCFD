@@ -93,6 +93,7 @@ protected:
     // which the sums are written, files written at write times, the
     // coefficient selection (sorted names), no bins.
     bool v2412_ = false;
+    std::string fieldPrefix_;  // "<name>:" before written field names (empty in v2412 by default)
     Vec3 axes_[3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
     bool coeffActive_[12] = {};
     Vec3 local(const Vec3& v) const;
@@ -125,6 +126,8 @@ protected:
     std::vector<Vec3> fieldForceCells_, fieldForceFaces_, fieldMomentCells_, fieldMomentFaces_;
     std::unique_ptr<fv::volVectorField> forceField_, momentField_;
     io::DimensionSet forceDims_, momentDims_;
+    std::unique_ptr<fv::volVectorField> forceCoeffField_, momentCoeffField_;  // forceCoeffs only
+    io::DimensionSet coeffDims_;
 };
 
 // propellerInfo (OpenFOAM v2412): the forces of the propeller patches as
@@ -2563,6 +2566,30 @@ private:
 // (fieldMinMax, surfaceFieldValue, volFieldValue), as OpenFOAM v1912:
 // mean = (1 - b) mean + b value with b = dt/Dt (Dt the summed time steps),
 // or dt/window once Dt - dt reaches the window.
+// binField (OpenFOAM v2412), binModel singleDirectionUniformBin: sums of a
+// volume field over uniform bins along a direction, from the cells of the
+// cellZones (internal) and the faces of the patches (patch, or its normal and
+// tangential parts with decomposePatchValues; for non-vector fields that
+// drops the patch values, as v2412 does), optionally cumulative. One
+// postProcessing/<name>/<t0>/<field>Bin.dat per field, a row per execute.
+class BinField : public FunctionObject {
+public:
+    BinField(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "binField"; }
+    void execute() override;
+    void write() override {}
+
+private:
+    void initialise();
+    std::vector<std::string> fields_;
+    std::vector<label> patches_;
+    std::vector<std::vector<label>> zoneCells_;
+    bool decompose_ = false, cumulative_ = false, headerWritten_ = false;
+    int nBin_ = 1;
+    double min_ = 1e300, max_ = 1e300, width_ = 0;
+    Vec3 dir_{};
+};
+
 class ValueAverage : public FunctionObject {
 public:
     ValueAverage(Host& host, std::string name, const io::Dictionary& dict);

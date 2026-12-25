@@ -3153,7 +3153,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412ReferenceSets"
-title = "v2412 sets results and one-file raw sets, valueAverage's regionFunctionObject.dat, reference refValue (functionObjectValue, sample, constant) against a stored v2412 reference"
+title = "v2412 sets results and one-file raw sets, valueAverage's regionFunctionObject.dat, reference refValue (functionObjectValue, sample, constant), binField and unprefixed forceCoeffs fields against a stored v2412 reference"
 shard = "heat-b"
 script = "tests/functionObjects/v2412_reference_sets_results_validation.sh"
 estimate = 1

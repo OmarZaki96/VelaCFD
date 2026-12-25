@@ -17,11 +17,16 @@
 #             avg/0/regionFunctionObject.dat);
 #   refFov:   reference, refValue functionObjectValue (avg's average(p)Mean);
 #   refSmp:   reference, refValue sample at a position;
-#   refCst:   reference of U, refValue a constant vector.
+#   refCst:   reference of U, refValue a constant vector;
+#   coeffs:   forceCoeffs with writeFields (v2412 writes forceCoeff and
+#             momentCoeff, no "<name>:" prefix);
+#   binA, binB: binField singleDirectionUniformBin of forceCoeff (patch
+#             normal/tangential parts, cumulative, geometric limits) and of
+#             p and momentCoeff (given limits, two patches).
 # Compared: the set files (v2412 writes one raw file per set with all its
 # fields), regionFunctionObject.dat, the refFov, refSmp and refCst fields
-# (1e-9 of their largest value) and the "Reference value:" and valueAverage
-# log lines.
+# (1e-9 of their largest value), the "Reference value:" and valueAverage
+# log lines, the bin files and the names of the coefficient fields.
 #
 # Must-fail control: refFov reads max(p) instead of average(p).
 #
@@ -101,6 +106,24 @@ functions
         type reference; libs (fieldFunctionObjects); writeControl writeTime; field U; result refCst;
         refValue (1 0.5 0); scale 2;
     }
+    coeffs
+    {
+        type forceCoeffs; libs (forces); writeControl writeTime; writeFields yes;
+        patches (lowerWall upperWall); rho rhoInf; rhoInf 1; CofR (0.1 0 0);
+        liftDir (0 1 0); dragDir (1 0 0); pitchAxis (0 0 1); magUInf 10; lRef 0.1; Aref 0.001;
+    }
+    binA
+    {
+        type binField; libs (fieldFunctionObjects); binModel singleDirectionUniformBin;
+        fields (forceCoeff); patches (lowerWall); decomposePatchValues yes; CofR (0 0 0);
+        binData { nBin 6; direction (1 0.2 0); cumulative yes; }
+    }
+    binB
+    {
+        type binField; libs (fieldFunctionObjects); binModel singleDirectionUniformBin;
+        fields (p momentCoeff); patches ("(lower|upper)Wall"); CofR (0.1 0 0);
+        binData { nBin 4; direction (1 0 0); min 0; max 0.2; }
+    }
 }
 ''' % res
 open(p, 'w').write(s)
@@ -122,6 +145,10 @@ extract() {  # case out
         awk '/^internalField/{p=1} p{print} /^\)/{if(p) exit}' "$1/4/$f" > "$2/$f"
     done
     grep -E "Reference value:|Mean:" "$1/log.run" > "$2/log.lines"
+    cp "$1/postProcessing/binA/0/forceCoeffBin.dat" "$2/binA_forceCoeffBin.dat"
+    for f in pBin momentCoeffBin; do cp "$1/postProcessing/binB/0/$f.dat" "$2/binB_$f.dat"; done
+    # v2412 names the coefficient fields without the "coeffs:" prefix.
+    (cd "$1/4" && ls | grep -E "Coeff" > "$2/coeffFields.lines")
 }
 
 compare() {  # ref dir

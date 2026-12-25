@@ -947,6 +947,7 @@ std::vector<std::string> availableTypes() {
                                   "turbulenceFields",
                                   "uniform (OpenFOAM 13)",
                                   "valueAverage",
+                                  "binField",
                                   "volFieldValue",
                                   "vorticity",
                                   "vtkCloud",
@@ -1000,6 +1001,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "vtkWrite") return std::make_unique<VtkWrite>(host, name, dict);
     if (type == "setFlow") return std::make_unique<SetFlow>(host, name, dict);
     if (type == "valueAverage") return std::make_unique<ValueAverage>(host, name, dict);
+    if (type == "binField") return std::make_unique<BinField>(host, name, dict);
     if (type == "writeDictionary") return std::make_unique<WriteDictionary>(host, name, dict);
     if (type == "heatTransferCoeff") return std::make_unique<HeatTransferCoeff>(host, name, dict);
     if (type == "multiphaseInterHtcModel") return std::make_unique<HeatTransferCoeff>(host, name, dict, true);

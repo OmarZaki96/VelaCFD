@@ -19,6 +19,7 @@
 #include <limits>
 #include <map>
 #include <ostream>
+#include <regex>
 #include <stdexcept>
 #include <system_error>
 #include <type_traits>
@@ -2433,6 +2434,241 @@ void SetFlow::write() {
 }  // namespace vela::functionObjects
 
 namespace vela::functionObjects {
+
+
+// ------------------------------------------------------------------ binField
+namespace {
+// OpenFOAM's Info default: 6 significant digits (%g).
+std::string g6(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%g", v);
+    return buf;
+}
+}  // namespace
+
+BinField::BinField(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string model = dict.get<std::string>("binModel");
+    if (model != "singleDirectionUniformBin")
+        throw std::runtime_error("functions/" + name_ + ": binField binModel " + model +
+                                 " is not supported yet (supported: singleDirectionUniformBin)");
+    if (parallel::nRanks() > 1)
+        throw std::runtime_error("functions/" + name_ + ": binField does not run in parallel yet");
+    patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    std::sort(patches_.begin(), patches_.end());
+    patches_.erase(std::unique(patches_.begin(), patches_.end()), patches_.end());
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    std::sort(fields_.begin(), fields_.end());
+    fields_.erase(std::unique(fields_.begin(), fields_.end()), fields_.end());
+    if (dict.found("cellZones")) {
+        for (const std::string& zn : dict.get<std::vector<std::string>>("cellZones")) {
+            bool found = false;
+            for (const io::Zone& z : host_.caseRef().meshExtras().cellZones)
+                if (z.name == zn || (isPattern(zn) && std::regex_match(z.name, std::regex(zn)))) {
+                    zoneCells_.push_back(z.labels);
+                    found = true;
+                }
+            if (!found)
+                io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/cellZones",
+                                      "binField: no cellZone " + zn + " (OpenFOAM warns and leaves it out)");
+        }
+    }
+    decompose_ = dict.getOrDefault<bool>("decomposePatchValues", false);
+    // CofR / coordinateSystem set the bin model's coordinate system, which
+    // singleDirectionUniformBin does not use.
+    // v2412 binModel::setCoordinateSystem: a coordinateSystem, else CofR,
+    // else a cartesian system from the dictionary itself (origin required).
+    if (!dict.found("coordinateSystem") && !dict.found("CofR") && !dict.found("origin"))
+        throw std::runtime_error("functions/" + name_ +
+                                 ": binField needs CofR or a coordinateSystem (OpenFOAM v2412: entry 'origin' not found)");
+    (void)dict.found("e1");
+    (void)dict.found("e3");
+    const io::Dictionary& bd = dict.subDict("binData");
+    nBin_ = static_cast<int>(bd.get<label>("nBin"));
+    if (nBin_ < 1) throw std::runtime_error("functions/" + name_ + "/binData/nBin: must be at least 1");
+    if (bd.found("min")) min_ = bd.get<double>("min");
+    if (bd.found("max")) max_ = bd.get<double>("max");
+    cumulative_ = bd.getOrDefault<bool>("cumulative", false);
+    dir_ = bd.get<Vec3>("direction");
+    const double m = std::sqrt(dot(dir_, dir_));
+    if (m < 1e-15) throw std::runtime_error("functions/" + name_ + "/binData/direction: must not be zero");
+    dir_ = dir_ / m;
+    if (log_) {
+        auto& log = host_.log();
+        log << "binField " << name_ << ":\n    Activating a set of single-direction bins\n    Employing " << nBin_
+            << " bins\n";
+        if (bd.found("min")) log << "    - min        : " << g6(min_) << "\n";
+        if (bd.found("max")) log << "    - max        : " << g6(max_) << "\n";
+        log << "    - cumulative    : " << (cumulative_ ? 1 : 0)
+            << "\n    - decomposePatchValues    : " << (decompose_ ? 1 : 0) << "\n    - direction     : ("
+            << g6(dir_.x) << " " << g6(dir_.y) << " " << g6(dir_.z)
+            << ")\n\n";
+    }
+    initialise();
+}
+
+// v2412 singleDirectionUniformBin::initialise: limits not given come from
+// the patch face centres and zone cell centres along the direction, the
+// upper one raised by 1e-4 of the span.
+void BinField::initialise() {
+    if (min_ != 1e300 && max_ != 1e300) {
+        width_ = (max_ - min_) / nBin_;
+    } else {
+        const auto& geo = host_.context().mesh().hostGeometry();
+        const auto& pl = host_.context().patches();
+        double lo = 1e300, hi = -1e300;
+        for (label p : patches_)
+            for (label k = 0; k < pl[p].size; ++k) {
+                const double d = dot(geo.faceCentres[static_cast<std::size_t>(pl[p].start + k)], dir_);
+                lo = std::min(lo, d);
+                hi = std::max(hi, d);
+            }
+        for (const auto& cells : zoneCells_)
+            for (label c : cells) {
+                const double d = dot(geo.cellCentres[static_cast<std::size_t>(c)], dir_);
+                lo = std::min(lo, d);
+                hi = std::max(hi, d);
+            }
+        if (lo > hi) throw std::runtime_error("functions/" + name_ + ": binField has no patches/cellZones");
+        hi += 1e-4 * (hi - lo);
+        if (min_ == 1e300) min_ = lo;
+        if (max_ == 1e300) max_ = hi;
+        width_ = (max_ - min_) / nBin_;
+    }
+    if (width_ <= 0)
+        throw std::runtime_error("functions/" + name_ + ": binField max bound must be greater than min bound");
+}
+
+void BinField::execute() {
+    if (log_) host_.log() << "binField " << name_ << ":\n    Calculating bins\n\n";
+    const auto& geo = host_.context().mesh().hostGeometry();
+    const auto& pl = host_.context().patches();
+    const label nInt = host_.context().nInternalFaces();
+    auto whichBin = [&](double d) -> int {
+        if (!(d >= min_ && d <= max_)) return -1;
+        const int b = static_cast<int>(std::floor((d - min_) / width_));
+        return std::min(std::max(b, 0), nBin_ - 1);
+    };
+    for (const std::string& fname : fields_) {
+        const fv::volScalarField* sf = scalarField(fname);
+        const fv::volVectorField* vf = sf ? nullptr : vectorField(fname);
+        if (!sf && !vf) {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + fname,
+                                  "binField: field " + fname + " not found (OpenFOAM warns and skips it)");
+            continue;
+        }
+        const int nc = vf ? 3 : 1;
+        const int nData = decompose_ ? 3 : 2;
+        // data[k][bin][component]
+        std::vector<std::vector<std::array<double, 3>>> data(
+            static_cast<std::size_t>(nData),
+            std::vector<std::array<double, 3>>(static_cast<std::size_t>(nBin_), std::array<double, 3>{0, 0, 0}));
+        std::vector<scalar> sIn, sB;
+        std::vector<Vec3> vIn, vB;
+        if (vf) {
+            vIn = vf->internalToHost();
+            vB = vf->boundaryToHost();
+        } else {
+            sIn = sf->internalToHost();
+            sB = sf->boundaryToHost();
+        }
+        auto add = [&](std::array<double, 3>& a, const Vec3& v) {
+            a[0] += v.x;
+            a[1] += v.y;
+            a[2] += v.z;
+        };
+        for (const auto& cells : zoneCells_)
+            for (label c : cells) {
+                const auto ci = static_cast<std::size_t>(c);
+                const int b = whichBin(dot(geo.cellCentres[ci], dir_));
+                if (b < 0) continue;
+                auto& a = data[0][static_cast<std::size_t>(b)];
+                if (vf)
+                    add(a, vIn[ci]);
+                else
+                    a[0] += sIn[ci];
+            }
+        for (label p : patches_)
+            for (label k = 0; k < pl[p].size; ++k) {
+                const auto f = static_cast<std::size_t>(pl[p].start + k);
+                const int b = whichBin(dot(geo.faceCentres[f], dir_));
+                if (b < 0) continue;
+                const auto bf = f - static_cast<std::size_t>(nInt);
+                const auto bi = static_cast<std::size_t>(b);
+                if (!decompose_) {
+                    if (vf)
+                        add(data[1][bi], vB[bf]);
+                    else
+                        data[1][bi][0] += sB[bf];
+                } else if (vf) {
+                    const Vec3& Sf = geo.faceAreas[f];
+                    const Vec3 n = Sf / std::sqrt(dot(Sf, Sf));
+                    const Vec3 vn = n * dot(vB[bf], n);
+                    add(data[1][bi], vn);
+                    add(data[2][bi], vB[bf] - vn);
+                }
+                // decomposePatchValues on a non-vector field: v2412 adds
+                // nothing for the patch faces.
+            }
+        if (cumulative_)
+            for (auto& d : data)
+                for (std::size_t b = 1; b < d.size(); ++b)
+                    for (int c = 0; c < 3; ++c) d[b][static_cast<std::size_t>(c)] += d[b - 1][static_cast<std::size_t>(c)];
+        if (!toFile_) continue;
+        DatFile& f = file(fname + "Bin");
+        if (!headerWritten_) {
+            f.headerValue("bins", std::to_string(nBin_));
+            f.headerValue("start", f.fmt(min_));
+            f.headerValue("end", f.fmt(max_));
+            f.headerValue("delta", f.fmt(width_));
+            f.headerValue("direction", f.fmt(dir_));
+            const char* axis[3] = {"x co-ords  :", "y co-ords  :", "z co-ords  :"};
+            for (int c = 0; c < 3; ++c) {
+                std::string h = std::string("# ") + axis[c];
+                h.resize(static_cast<std::size_t>(std::max<int>(f.width(), static_cast<int>(h.size()))), ' ');
+                f.os() << h;
+                for (int b = 0; b < nBin_; ++b) {
+                    const Vec3 x = dir_ * (min_ + (b + 1) * width_);
+                    f.os() << '\t' << f.fmt(c == 0 ? x.x : c == 1 ? x.y : x.z);
+                }
+                f.os() << "\n";
+            }
+            f.os() << "#\n";
+            std::string h = "# Time";
+            h.resize(static_cast<std::size_t>(std::max<int>(f.width(), 6)), ' ');
+            f.os() << h;
+            // writeTabbed: a tab, then the name left-justified to the column width.
+            auto comps = [&](const std::string& stem) {
+                std::string c = nc == 1 ? stem : stem + "_x " + stem + "_y " + stem + "_z";
+                if (static_cast<int>(c.size()) < f.width()) c.resize(static_cast<std::size_t>(f.width()), ' ');
+                return c;
+            };
+            for (int b = 0; b < nBin_; ++b) {
+                const std::string ib = "_" + std::to_string(b);
+                f.os() << '\t' << comps("total" + ib) << '\t' << comps("internal" + ib);
+                if (decompose_)
+                    f.os() << '\t' << comps("normal" + ib) << '\t' << comps("tangenial" + ib);
+                else
+                    f.os() << '\t' << comps("patch" + ib);
+            }
+            f.os() << "\n";
+        }
+        f.time(host_.timeName());
+        for (int b = 0; b < nBin_; ++b) {
+            const auto bi = static_cast<std::size_t>(b);
+            for (int c = 0; c < nc; ++c) {
+                double t = 0;
+                for (int k = 0; k < nData; ++k) t += data[static_cast<std::size_t>(k)][bi][static_cast<std::size_t>(c)];
+                f.os() << ' ' << f.fmt(t);
+            }
+            for (int k = 0; k < nData; ++k)
+                for (int c = 0; c < nc; ++c)
+                    f.os() << ' ' << f.fmt(data[static_cast<std::size_t>(k)][bi][static_cast<std::size_t>(c)]);
+        }
+        f.endRow();
+    }
+    headerWritten_ = true;
+}
 
 // ============================================================== valueAverage
 
