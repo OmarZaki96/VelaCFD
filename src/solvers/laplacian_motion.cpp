@@ -339,7 +339,8 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
 }
 
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<label>& seeds,
-                                          const std::vector<Vec3>& X, double maxDist, scalar unreached) {
+                                          const std::vector<Vec3>& X, double maxDist, scalar unreached,
+                                          const std::vector<label>& ends) {
     const double maxDistSqr = maxDist > 0 ? maxDist * maxDist : 1e300;
     const label nP = mesh.nPoints();
     std::vector<std::pair<label, label>> edges;
@@ -369,8 +370,10 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
     struct Info {
         Vec3 origin{0, 0, 0};
         scalar distSqr = -1;
-        bool valid() const { return distSqr > -0.5; }
+        bool end = false;  // blocks the wave
+        bool valid() const { return distSqr > -0.5 || end; }
         bool update(const Vec3& x, const Info& w, double maxD2) {
+            if (end || w.end) return false;
             const scalar d2 = magSqr(x - w.origin);
             if (valid()) {
                 const scalar diff = distSqr - d2;
@@ -381,7 +384,8 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
             return double(distSqr) <= maxD2;
         }
         bool sameOrigin(const Info& o) const {
-            return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
+            return valid() == o.valid() && end == o.end && origin.x == o.origin.x && origin.y == o.origin.y &&
+                   origin.z == o.origin.z;
         }
     };
     std::vector<Info> pInfo(static_cast<std::size_t>(nP)), eInfo(edges.size());
@@ -391,6 +395,13 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         if (pChanged[q]) continue;
         pInfo[q].origin = X[q];
         pInfo[q].distSqr = 0;
+        pChanged[q] = 1;
+        changedPoints.push_back(q);
+    }
+    for (label q : ends) {
+        pInfo[q].origin = X[q];
+        pInfo[q].end = true;
+        if (pChanged[q]) continue;
         pChanged[q] = 1;
         changedPoints.push_back(q);
     }
@@ -421,7 +432,7 @@ std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vecto
         changedEdges.clear();
     }
     std::vector<scalar> d(static_cast<std::size_t>(nP));
-    for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() ? std::sqrt(pInfo[i].distSqr) : unreached;
+    for (label i = 0; i < nP; ++i) d[i] = pInfo[i].valid() && !pInfo[i].end ? std::sqrt(pInfo[i].distSqr) : unreached;
     return d;
 }
 

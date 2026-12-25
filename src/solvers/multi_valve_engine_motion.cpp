@@ -37,6 +37,7 @@
 #include "body_motion_detail.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/mesh_motion.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -125,6 +126,7 @@ public:
     MovingObject(const std::string& name, const io::Dictionary& d, const PolyMesh& mesh, const io::MeshExtras& extras,
                  const std::vector<char>& sliding, const std::vector<std::string>& globalFrozen)
         : name_(name) {
+        of14_ = io::foundationBannerVersion(io::notices().caseDir().empty() ? "." : io::notices().caseDir()) >= 14;
         axis_ = d.get<Vec3>("axis");
         const io::Dictionary* md = d.findDict("motion");
         std::string mtype;
@@ -148,8 +150,12 @@ public:
         std::vector<std::string> frozen = wordList(d, "frozenZones");
         frozen.insert(frozen.end(), globalFrozen.begin(), globalFrozen.end());
         staticZonePoints_ = zonePoints(extras, frozen);
-        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
-            static_.push_back(!io::isConstraintPatchType(mesh.patches[p].type) && !sliding[p] && !own_[p]);
+        // (An OpenFOAM 13 non-conformal couple's original patch run as a
+        // cyclicAMI stand-in keeps its written, non-constraint type here.)
+        for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+            const bool asAMI = p < extras.patches.size() && extras.patches[p].nonConformalAsAMI;
+            static_.push_back((asAMI || !io::isConstraintPatchType(mesh.patches[p].type)) && !sliding[p] && !own_[p]);
+        }
     }
     virtual ~MovingObject() = default;
 
@@ -157,12 +163,11 @@ public:
     const std::string& name() const { return name_; }
 
 protected:
-    // Distances (OpenFOAM pointDist) from the points to the seeds of a patch
-    // set (patch order, each patch's points as its faces first use them)
-    // and zone points (set to 0 afterwards).
-    std::vector<scalar> pointDist(const PolyMesh& mesh, const std::vector<char>& set, const std::vector<label>& zone,
-                                  const std::vector<Vec3>& X) const {
-        std::vector<label> seeds;
+    // The points of a patch set (patch order, each patch's points as its
+    // faces first use them), then the zone points.
+    static std::vector<label> setPoints(const PolyMesh& mesh, const std::vector<char>& set,
+                                        const std::vector<label>& zone) {
+        std::vector<label> pts;
         std::vector<char> seen(static_cast<std::size_t>(mesh.nPoints()), 0);
         for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
             if (!set[p]) continue;
@@ -172,13 +177,24 @@ protected:
                 for (label k = 0; k < mesh.faceSize(f); ++k) {
                     if (seen[v[k]]) continue;
                     seen[v[k]] = 1;
-                    seeds.push_back(v[k]);
+                    pts.push_back(v[k]);
                 }
             }
         }
-        seeds.insert(seeds.end(), zone.begin(), zone.end());
+        pts.insert(pts.end(), zone.begin(), zone.end());
+        return pts;
+    }
+    // Distances (OpenFOAM pointDist) from the points to the points of a
+    // patch set and its zone points (set to 0 afterwards). OpenFOAM 14 ends
+    // the wave at the other set's points (the moving object's for the static
+    // distance and the other way round): they block it and get the maximum.
+    std::vector<scalar> pointDist(const PolyMesh& mesh, const std::vector<char>& set, const std::vector<label>& zone,
+                                  const std::vector<char>& endSet, const std::vector<label>& endZone,
+                                  const std::vector<Vec3>& X) const {
+        const std::vector<label> seeds = setPoints(mesh, set, zone);
+        const std::vector<label> ends = of14_ ? setPoints(mesh, endSet, endZone) : std::vector<label>{};
         std::vector<scalar> d =
-            pointEdgeWaveDistance(mesh, seeds, X, maxMotionDistance_, static_cast<scalar>(maxMotionDistance_));
+            pointEdgeWaveDistance(mesh, seeds, X, maxMotionDistance_, static_cast<scalar>(maxMotionDistance_), ends);
         for (label q : zone) d[static_cast<std::size_t>(q)] = 0;
         return d;
     }
@@ -217,8 +233,10 @@ protected:
                 // The distances of the undecomposed mesh's points, then the
                 // scale of this processor's points in its own order.
                 const std::vector<Vec3> gX = global_->gather(X);
-                const std::vector<scalar> gm = pointDist(global_->mesh, own_, movingZonePoints_, gX);
-                const std::vector<scalar> gs = pointDist(global_->mesh, static_, staticZonePoints_, gX);
+                const std::vector<scalar> gm =
+                    pointDist(global_->mesh, own_, movingZonePoints_, static_, staticZonePoints_, gX);
+                const std::vector<scalar> gs =
+                    pointDist(global_->mesh, static_, staticZonePoints_, own_, movingZonePoints_, gX);
                 std::vector<scalar> dMoving(X.size()), dStatic(X.size());
                 for (std::size_t i = 0; i < X.size(); ++i) {
                     dMoving[i] = gm[static_cast<std::size_t>(global_->pointAddr[i])];
@@ -226,8 +244,10 @@ protected:
                 }
                 calcScale(dMoving, dStatic);
             } else {
-                const std::vector<scalar> dMoving = pointDist(mesh, own_, movingZonePoints_, X);
-                const std::vector<scalar> dStatic = pointDist(mesh, static_, staticZonePoints_, X);
+                const std::vector<scalar> dMoving =
+                    pointDist(mesh, own_, movingZonePoints_, static_, staticZonePoints_, X);
+                const std::vector<scalar> dStatic =
+                    pointDist(mesh, static_, staticZonePoints_, own_, movingZonePoints_, X);
                 calcScale(dMoving, dStatic);
             }
             position0_ = position;
@@ -261,6 +281,7 @@ protected:
     std::vector<label> movingZonePoints_, staticZonePoints_;
     double maxMotionDistance_ = kGreat13, movingLayer_ = 0, staticLayer_ = 0, cosineScale_ = 0;
     double travelInterval_ = kGreat13;
+    bool of14_ = false;  // an OpenFOAM 14 case: the distance waves have end points
     std::vector<double> scale_;
     long executionCount_ = 0;
     double position0_ = -kGreat13;

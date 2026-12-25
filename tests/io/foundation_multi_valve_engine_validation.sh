@@ -35,7 +35,19 @@
 # at most 1.2 and landing on the write time. Must-fail control: maxCo at
 # 66 CAD 0.03 -> 0.033.
 #
-# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+# Mover-only cases (solver movingMesh; the moved points at 70 CAD):
+# "of14" and "of14head" are the first two with an OpenFOAM 14 banner, whose
+# distance waves end at the other object's points (OpenFOAM 13's run
+# through them: the points differ by 4e-2 m). Must-fail control: of14
+# without the banner (OpenFOAM 13's form). "couple": the top 0.2 m (the
+# valve, static side walls) is a separate block joined to the cylinder by a
+# static non-conformal couple, which movingMesh runs as a cyclicAMI pair:
+# its original patches stay static patches of the valve (6e-2 m apart
+# otherwise). Must-fail control: rpm 500 -> 505.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference;
+# MAKE_REFERENCE14=1 with OpenFOAM 14 sourced the of14 cases' (data/
+# foundationMultiValveEngine/of14).
 #
 # Usage: tests/io/foundation_multi_valve_engine_validation.sh <build-dir> [work-dir]
 
@@ -323,8 +335,90 @@ with open(p, "w") as f:
 PYEOF
 }
 
+# A mover-only case (solver movingMesh) from a fluid case: dir builder
+# builder-argument [of14|couple ...].
+moverCase() {
+    local c=$1 opt
+    "$2" "$c" "$3"
+    sed -i 's/^solver fluid;/solver movingMesh;/' "$c/system/controlDict"
+    sed -i 's/^PIMPLE .*/PIMPLE { correctMeshPhi no; }/' "$c/system/fvSolution"
+    for opt in "${@:4}"; do
+        case $opt in
+        of14)
+            { printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
+                  '  =========                 |' \
+                  '  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox' \
+                  '   \\    /   O peration     | Website:  https://openfoam.org' \
+                  '    \\  /    A nd           | Version:  14' \
+                  '     \\/     M anipulation  |' \
+                  '\*---------------------------------------------------------------------------*/'
+              cat "$c/system/controlDict"; } > "$c/system/controlDict.new"
+            mv "$c/system/controlDict.new" "$c/system/controlDict" ;;
+        couple)
+            { header dictionary blockMeshDict
+              cat <<'EOF'
+convertToMeters 1;
+vertices
+(
+    (0 0 0) (0.4 0 0) (0.6 0 0) (1 0 0)
+    (0 0 0.8) (0.4 0 0.8) (0.6 0 0.8) (1 0 0.8)
+    (0 0.1 0) (0.4 0.1 0) (0.6 0.1 0) (1 0.1 0)
+    (0 0.1 0.8) (0.4 0.1 0.8) (0.6 0.1 0.8) (1 0.1 0.8)
+    (0 0 0.8) (0.4 0 0.8) (0.6 0 0.8) (1 0 0.8)
+    (0 0 1) (0.4 0 1) (0.6 0 1) (1 0 1)
+    (0 0.1 0.8) (0.4 0.1 0.8) (0.6 0.1 0.8) (1 0.1 0.8)
+    (0 0.1 1) (0.4 0.1 1) (0.6 0.1 1) (1 0.1 1)
+);
+blocks
+(
+    hex (0 1 9 8 4 5 13 12) (8 1 16) simpleGrading (1 1 1)
+    hex (1 2 10 9 5 6 14 13) (4 1 16) simpleGrading (1 1 1)
+    hex (2 3 11 10 6 7 15 14) (8 1 16) simpleGrading (1 1 1)
+    hex (16 17 25 24 20 21 29 28) (10 1 5) simpleGrading (1 1 1)
+    hex (17 18 26 25 21 22 30 29) (5 1 5) simpleGrading (1 1 1)
+    hex (18 19 27 26 22 23 31 30) (10 1 5) simpleGrading (1 1 1)
+);
+boundary
+(
+    piston { type wall; faces ((0 1 9 8) (1 2 10 9) (2 3 11 10)); }
+    head { type wall; faces ((20 28 29 21) (22 30 31 23) (16 24 28 20) (19 23 31 27)); }
+    valveHead { type wall; faces ((21 29 30 22)); }
+    liner { type wall; faces ((0 8 12 4) (3 7 15 11)); }
+    nonCouple1 { type patch; faces ((4 12 13 5) (5 13 14 6) (6 14 15 7)); }
+    nonCouple2 { type patch; faces ((16 17 25 24) (17 18 26 25) (18 19 27 26)); }
+    frontAndBack
+    {
+        type empty;
+        faces ((0 4 5 1) (1 5 6 2) (2 6 7 3) (8 9 13 12) (9 10 14 13) (10 11 15 14)
+               (16 20 21 17) (17 21 22 18) (18 22 23 19) (24 25 29 28) (25 26 30 29) (26 27 31 30));
+    }
+);
+EOF
+            } > "$c/system/blockMeshDict"
+            for f in U p T; do
+                sed -i 's/^    frontAndBack { type empty; }/&\n    "nonCouple.*" { type zeroGradient; }/' "$c/60/$f"
+            done
+            touch "$c/.couple" ;;
+        esac
+    done
+}
+
+if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
+    rm -rf "${REF:?}/of14"; mkdir -p "$REF/of14/head"
+    moverCase "$WORK/ref14" engineCase 500 of14
+    moverCase "$WORK/ref14head" headCase 0.5 of14
+    for c in ref14 ref14head; do
+        (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+            { echo "OpenFOAM failed ($c)"; exit 1; }
+    done
+    gzip -9 -n -c "$WORK/ref14/$END/polyMesh/points" > "$REF/of14/points.gz"
+    gzip -9 -n -c "$WORK/ref14head/$END/polyMesh/points" > "$REF/of14/head/points.gz"
+    echo "reference written to $REF/of14 ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/head" "$REF/maxDeltaT"
+    rm -rf "${REF:?}"/{head,maxDeltaT,couple} "${REF:?}"/*.gz; mkdir -p "$REF/head" "$REF/maxDeltaT" "$REF/couple"
     engineCase "$WORK/ref" 500
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { echo "OpenFOAM failed"; exit 1; }
@@ -341,6 +435,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         { echo "OpenFOAM failed (maxDeltaT)"; exit 1; }
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/refmaxdt/$END/$f" > "$REF/maxDeltaT/$f.gz"; done
     grep "^deltaT = " "$WORK/refmaxdt/log.foamRun" > "$REF/maxDeltaT/deltaT.txt"
+    moverCase "$WORK/refcouple" engineCase 500 couple
+    (cd "$WORK/refcouple" && blockMesh > log.blockMesh 2>&1 &&
+        createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { echo "OpenFOAM failed (couple)"; exit 1; }
+    gzip -9 -n -c "$WORK/refcouple/$END/polyMesh/points" > "$REF/couple/points.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -370,6 +469,10 @@ PY
 
 runVela() {  # dir
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
+    if [ -f "$1/.couple" ]; then
+        (cd "$1" && "$BUILD/vela" createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1) ||
+            { echo "vela createNonConformalCouples failed for $1"; exit 1; }
+    fi
     (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for $1"; tail -20 "$1/log.vela"; exit 1; }
 }
 
@@ -452,6 +555,34 @@ if stepsMatch "$WORK/maxDeltaTControl/log.vela" "$REF/maxDeltaT/deltaT.txt" > /d
 else
     echo "PASS must-fail control (maxCo 0.03 -> 0.033)"
 fi
+
+# Mover-only cases: the points.
+moverCheck() {  # name dir reference-points label must-fail(0|1)
+    if comparePoints "$2/$END/polyMesh/points" "$3" "$TOL" > "$2/compare.log" 2>&1; then
+        cat "$2/compare.log"
+        if [ "$5" = 1 ]; then echo "FAIL must-fail control ($4) passed"; fail=1; else echo "PASS $4"; fi
+    else
+        cat "$2/compare.log"
+        if [ "$5" = 1 ]; then echo "PASS must-fail control ($4)"; else echo "FAIL $4"; fail=1; fi
+    fi
+}
+mkdir -p "$WORK/reference/of14/head" "$WORK/reference/couple"
+gunzip -c "$REF/of14/points.gz" > "$WORK/reference/of14/points"
+gunzip -c "$REF/of14/head/points.gz" > "$WORK/reference/of14/head/points"
+gunzip -c "$REF/couple/points.gz" > "$WORK/reference/couple/points"
+moverCase "$WORK/of14" engineCase 500 of14
+moverCase "$WORK/of14head" headCase 0.5 of14
+moverCase "$WORK/of14control" engineCase 500
+moverCase "$WORK/couple" engineCase 500 couple
+moverCase "$WORK/coupleControl" engineCase 505 couple
+for c in of14 of14head of14control couple coupleControl; do runVela "$WORK/$c"; done
+moverCheck of14 "$WORK/of14" "$WORK/reference/of14/points" "OpenFOAM 14 multiValveEngine distance waves (piston and valve)" 0
+moverCheck of14head "$WORK/of14head" "$WORK/reference/of14/head/points" \
+    "OpenFOAM 14 multiValveEngine distance waves (cylinderHead zone)" 0
+moverCheck of14control "$WORK/of14control" "$WORK/reference/of14/points" "OpenFOAM 14 -> 13 banner" 1
+moverCheck couple "$WORK/couple" "$WORK/reference/couple/points" \
+    "multiValveEngine with a static non-conformal couple run as cyclicAMI (movingMesh)" 0
+moverCheck coupleControl "$WORK/coupleControl" "$WORK/reference/couple/points" "couple rpm 500 -> 505" 1
 
 [ $fail = 0 ] && echo "== foundation multiValveEngine validation: PASS" || echo "== foundation multiValveEngine validation: FAIL"
 exit $fail

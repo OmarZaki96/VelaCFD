@@ -28,9 +28,13 @@ namespace vela::solvers {
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
                                           const std::vector<Vec3>* points = nullptr, double maxDist = 0);
 // The same wave from the given seed points (in this order; repeats are
-// skipped) at positions X; unreached points get `unreached`.
+// skipped) at positions X; unreached points get `unreached`. End points
+// (OpenFOAM 14's pointDist end patches and zones) block the wave: nothing
+// passes into or through them, and they get `unreached`. A point that is
+// both a seed and an end point is an end point (the later setting wins).
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<label>& seeds,
-                                          const std::vector<Vec3>& X, double maxDist, scalar unreached);
+                                          const std::vector<Vec3>& X, double maxDist, scalar unreached,
+                                          const std::vector<label>& ends = {});
 }  // namespace vela::solvers
 
 namespace vela::solvers::bodymotion {
