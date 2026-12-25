@@ -1,1 +1,0 @@
-- In OpenFOAM v2412 cases, an `inletOutlet` or `outletInlet` patch with no `value` entry starts from the cell values, as v2412 does; v1912 cases keep v1912's start from `inletValue`/`outletValue` (v2412 simpleReactingParcelFoam verticalChannel was 2.6e-3 off in H2O after one step).

@@ -1,1 +1,0 @@
-- `vela setFields` on OpenFOAM 13 cases applies `extrapolatePatches` (it was ignored) and, on meshes with non-conformal couples, prints OpenFOAM 13's stitcher log and keeps the couples' patch fields (rotatingCube and mixerVesselHorizontal2D setFields identical).

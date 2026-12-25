@@ -444,6 +444,11 @@ namespace vela::functionObjects {
 AMIWeights::AMIWeights(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     writeFields_ = dict.getOrDefault<bool>("writeFields", false);
+    // OpenFOAM writeFile entries: the table can be switched off; the time
+    // column is the user time either way outside the engine solvers.
+    writeToFile_ = dict.getOrDefault<bool>("writeToFile", true);
+    if (!dict.getOrDefault<bool>("useUserTime", true) && host.timeToUserTime(1) != 1)
+        io::refuse("functionObjects", dict.path() + ": AMIWeights useUserTime false in a run with a user time");
     if (writeFields_ && !io::v2412Dialect())
         io::refuse("functionObjects", dict.path() + ": AMIWeights writeFields yes (v1912's weight-sum VTK files)");
     if (writeFields_ && parallel::nRanks() > 1)
@@ -491,7 +496,7 @@ void AMIWeights::writeWeightField(label patch, const std::vector<double>& weight
 void AMIWeights::write() {
     const PolyMesh& m = host_.polyMesh();
     const MeshGeometry g = computeGeometry(m);
-    if (!file_) {
+    if (!file_ && writeToFile_) {
         file_ = &file("AMIWeights");
         file_->header("AMI");
         // Decomposed runs add whether the pair is distributed (split
@@ -552,14 +557,16 @@ void AMIWeights::write() {
         }
         const std::string& pa = m.patches[static_cast<std::size_t>(a)].name;
         const std::string& pb = m.patches[static_cast<std::size_t>(b)].name;
-        std::ostream& os = file_->os();
-        os << host_.timeName() << "\t" << pa << "\t" << pb;
-        if (parallel::nRanks() > 1) os << "\t" << (distributed ? "true" : "false");
-        for (int k = 0; k < 2; ++k) {
-            os << "\t" << file_->fmt(s[k].wMin) << "\t" << file_->fmt(s[k].wMax) << "\t" << file_->fmt(s[k].wAve)
-               << "\t" << s[k].nMin << "\t" << s[k].nMax << "\t" << file_->fmt(s[k].nAve);
+        if (file_) {
+            std::ostream& os = file_->os();
+            os << host_.timeName() << "\t" << pa << "\t" << pb;
+            if (parallel::nRanks() > 1) os << "\t" << (distributed ? "true" : "false");
+            for (int k = 0; k < 2; ++k) {
+                os << "\t" << file_->fmt(s[k].wMin) << "\t" << file_->fmt(s[k].wMax) << "\t" << file_->fmt(s[k].wAve)
+                   << "\t" << s[k].nMin << "\t" << s[k].nMax << "\t" << file_->fmt(s[k].nAve);
+            }
+            os << "\t" << std::endl;
         }
-        os << "\t" << std::endl;
         if (log_) {
             auto cell = [](const std::string& v) {
                 std::string c = v.size() < 21 ? std::string(21 - v.size(), ' ') + v : v;

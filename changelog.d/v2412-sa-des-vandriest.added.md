@@ -1,1 +1,0 @@
-- v2412 cases: SpalartAllmarasDES/DDES/IDDES leave psi 0 with `lowReCorrection false` (v1912: 1), and the `vanDriest` delta uses v2412's nearest-wall y* with the per-cell y+ cut-off.

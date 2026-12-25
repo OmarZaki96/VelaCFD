@@ -1,1 +1,0 @@
-- `vela createBaffles -region <name>` logs "Create mesh <name> for time = ..." as OpenFOAM does.
