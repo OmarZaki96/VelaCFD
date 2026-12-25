@@ -57,15 +57,23 @@ struct Face {
 // volume-weighted cell centre (checkMesh's face pyramid test), with a
 // face more non-orthogonal than the limit, or much smaller than a
 // neighbour.
-std::vector<char> badCells(const std::vector<D3>& pts, const std::vector<Face>& faces, label nCells,
+// The per-face work runs in parallel; sums over a cell's faces stay in
+// face order, so the result does not depend on the thread count.
+std::vector<char> badCells(const std::vector<D3>& pts, const std::vector<const Face*>& facePtrs, label nCells,
                            double cosMaxNonOrtho, double maxVolumeRatio, double minFaceWeight) {
     const auto n = static_cast<std::size_t>(nCells);
-    std::vector<D3> fc(faces.size()), fa(faces.size());
+    const std::size_t nF = facePtrs.size();
+    auto face = [&](std::size_t i) -> const Face& { return *facePtrs[i]; };
+    std::vector<D3> fc(nF), fa(nF);
+#pragma omp parallel for schedule(static)
+    for (long long ii = 0; ii < static_cast<long long>(nF); ++ii) {
+        const auto i = static_cast<std::size_t>(ii);
+        faceGeom(pts, face(i).v, fc[i], fa[i]);
+    }
     std::vector<D3> est(n, D3{0, 0, 0});
     std::vector<int> nf(n, 0);
-    for (std::size_t i = 0; i < faces.size(); ++i) {
-        faceGeom(pts, faces[i].v, fc[i], fa[i]);
-        for (label c : {faces[i].own, faces[i].nei})
+    for (std::size_t i = 0; i < nF; ++i) {
+        for (label c : {face(i).own, face(i).nei})
             if (c >= 0) {
                 est[static_cast<std::size_t>(c)] = add(est[static_cast<std::size_t>(c)], fc[i]);
                 ++nf[static_cast<std::size_t>(c)];
@@ -74,9 +82,9 @@ std::vector<char> badCells(const std::vector<D3>& pts, const std::vector<Face>& 
     for (std::size_t c = 0; c < n; ++c) est[c] = mul(1.0 / std::max(1, nf[c]), est[c]);
     std::vector<D3> cc(n, D3{0, 0, 0});
     std::vector<double> cv(n, 0.0);
-    for (std::size_t i = 0; i < faces.size(); ++i)
+    for (std::size_t i = 0; i < nF; ++i)
         for (int side = 0; side < 2; ++side) {
-            const label c = side ? faces[i].nei : faces[i].own;
+            const label c = side ? face(i).nei : face(i).own;
             if (c < 0) continue;
             const auto k = static_cast<std::size_t>(c);
             const double pv = (side ? -1.0 : 1.0) * dot(fa[i], sub(fc[i], est[k])) / 3.0;
@@ -89,10 +97,17 @@ std::vector<char> badCells(const std::vector<D3>& pts, const std::vector<Face>& 
     // Face-centre decomposition tets that are not positive (checkMesh's
     // face tets): thinner layers do not help, so these cells (bit 2) lose
     // their layers at once.
-    for (std::size_t i = 0; i < faces.size(); ++i) {
-        const std::vector<label>& v = faces[i].v;
+    // Per face: the bits for its owner and its neighbour, OR-ed in after.
+    std::vector<std::array<char, 2>> bits(nF, std::array<char, 2>{0, 0});
+#pragma omp parallel for schedule(static)
+    for (long long ii = 0; ii < static_cast<long long>(nF); ++ii) {
+        const auto i = static_cast<std::size_t>(ii);
+        const Face& fi = face(i);
+        const std::vector<label>& v = fi.v;
+        char& bo = bits[i][0];
+        char& bn = bits[i][1];
         for (int side = 0; side < 2; ++side) {
-            const label c = side ? faces[i].nei : faces[i].own;
+            const label c = side ? fi.nei : fi.own;
             if (c < 0) continue;
             const auto k = static_cast<std::size_t>(c);
             const D3 h = sub(fc[i], cc[k]);
@@ -100,35 +115,37 @@ std::vector<char> badCells(const std::vector<D3>& pts, const std::vector<Face>& 
                 const D3 tn = cross(sub(pts[static_cast<std::size_t>(v[e])], fc[i]),
                                     sub(pts[static_cast<std::size_t>(v[(e + 1) % v.size()])], fc[i]));
                 if ((side ? -1.0 : 1.0) * dot(tn, h) <= 0) {
-                    bad[k] |= 2;
+                    (side ? bn : bo) |= 2;
                     break;
                 }
             }
         }
-    }
-    auto mark = [&](std::size_t a, std::size_t b, char bit) {
-        bad[a] |= bit;
-        bad[b] |= bit;
-    };
-    for (std::size_t i = 0; i < faces.size(); ++i) {
-        const auto o = static_cast<std::size_t>(faces[i].own);
-        if (dot(fa[i], sub(fc[i], cc[o])) <= 0) bad[o] |= 1;
-        if (faces[i].nei >= 0) {
-            const auto q = static_cast<std::size_t>(faces[i].nei);
-            if (dot(fa[i], sub(fc[i], cc[q])) >= 0) bad[q] |= 1;
+        const auto o = static_cast<std::size_t>(fi.own);
+        if (dot(fa[i], sub(fc[i], cc[o])) <= 0) bo |= 1;
+        if (fi.nei >= 0) {
+            const auto q = static_cast<std::size_t>(fi.nei);
+            if (dot(fa[i], sub(fc[i], cc[q])) >= 0) bn |= 1;
             // Severe non-orthogonality (checkMesh warns above 70 degrees).
             const D3 d = sub(cc[q], cc[o]);
             const double dd = std::sqrt(dot(d, d)), aa = std::sqrt(dot(fa[i], fa[i]));
-            if (dot(d, fa[i]) < cosMaxNonOrtho * dd * aa) mark(o, q, 4);
+            if (dot(d, fa[i]) < cosMaxNonOrtho * dd * aa) {
+                bo |= 4;
+                bn |= 4;
+            }
             // Interpolation weight (snappyHexMesh's minFaceWeight).
             const double dO = std::abs(dot(fa[i], sub(fc[i], cc[o]))), dN = std::abs(dot(fa[i], sub(cc[q], fc[i])));
-            if (dO + dN > 0 && std::min(dO, dN) < minFaceWeight * (dO + dN)) mark(o, q, 8);
-            // The smaller of two neighbours far apart in volume.
-            if (cv[o] > 0 && cv[q] > 0 && std::max(cv[o], cv[q]) > maxVolumeRatio * std::min(cv[o], cv[q])) {
-                const std::size_t m = cv[o] < cv[q] ? o : q;
-                bad[m] |= 16;
+            if (dO + dN > 0 && std::min(dO, dN) < minFaceWeight * (dO + dN)) {
+                bo |= 8;
+                bn |= 8;
             }
+            // The smaller of two neighbours far apart in volume.
+            if (cv[o] > 0 && cv[q] > 0 && std::max(cv[o], cv[q]) > maxVolumeRatio * std::min(cv[o], cv[q]))
+                (cv[o] < cv[q] ? bo : bn) |= 16;
         }
+    }
+    for (std::size_t i = 0; i < nF; ++i) {
+        bad[static_cast<std::size_t>(face(i).own)] |= bits[i][0];
+        if (face(i).nei >= 0) bad[static_cast<std::size_t>(face(i).nei)] |= bits[i][1];
     }
     return bad;
 }
@@ -277,7 +294,9 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
     // Points of cells that are already invalid stay where they are. Cut
     // cells with inverted face tets (bit 2) are common next to the wall:
     // they keep their layers, and only new tet errors count.
-    const std::vector<char> bad0 = badCells(P, F, nCells0, cosLimit, s.maxVolumeRatio, s.minFaceWeight);
+    std::vector<const Face*> allF(F.size());
+    for (std::size_t i = 0; i < F.size(); ++i) allF[i] = &F[i];
+    const std::vector<char> bad0 = badCells(P, allF, nCells0, cosLimit, s.maxVolumeRatio, s.minFaceWeight);
     for (const Face& f : F)
         for (label c : {f.own, f.nei})
             if (c >= 0 && (bad0[static_cast<std::size_t>(c)] & ~2))
@@ -398,16 +417,32 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         };
         std::vector<char> isWallFace(nFaces, 0);
         for (std::size_t f : wall) isWallFace[f] = 1;
-        for (std::size_t f = 0; f < nFaces; ++f) {
-            if (isWallFace[f]) continue;
-            Face g = F[f];
+        // The other faces, their moved points renumbered (in parallel), then
+        // the moved points listed per cell in face order.
+        std::vector<std::size_t> other;
+        other.reserve(nFaces);
+        for (std::size_t f = 0; f < nFaces; ++f)
+            if (!isWallFace[f]) other.push_back(f);
+        faces.resize(other.size());
+        std::vector<char> touched(other.size(), 0);
+#pragma omp parallel for schedule(static)
+        for (long long ii = 0; ii < static_cast<long long>(other.size()); ++ii) {
+            const auto i = static_cast<std::size_t>(ii);
+            Face& g = faces[i];
+            g = F[other[i]];
             for (label& q : g.v)
                 if (first[static_cast<std::size_t>(q)] >= 0) {
-                    for (label c : {g.own, g.nei})
-                        if (c >= 0) cellPoints[static_cast<std::size_t>(c)].push_back(static_cast<std::size_t>(q));
+                    touched[i] = 1;
                     q = lvl(q, N);
                 }
-            faces.push_back(std::move(g));
+        }
+        for (std::size_t i = 0; i < other.size(); ++i) {
+            if (!touched[i]) continue;
+            const Face& f0 = F[other[i]];
+            for (label q : f0.v)
+                if (first[static_cast<std::size_t>(q)] >= 0)
+                    for (label c : {f0.own, f0.nei})
+                        if (c >= 0) cellPoints[static_cast<std::size_t>(c)].push_back(static_cast<std::size_t>(q));
         }
         // Cell of wall face f's layer k (1..N). With mixedFaceLayers 0 a
         // face with some points that do not move gets no layer cells: its
@@ -494,28 +529,35 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         // Internal faces owner < neighbour; faces between the same two cells
         // (layer cells of two wall faces that share more than one edge) are
         // joined into one, or their cells lose their layers.
-        for (Face& f : faces)
+#pragma omp parallel for schedule(static)
+        for (long long ii = 0; ii < static_cast<long long>(faces.size()); ++ii) {
+            Face& f = faces[static_cast<std::size_t>(ii)];
             if (f.nei >= 0 && f.own > f.nei) {
                 std::reverse(f.v.begin() + 1, f.v.end());
                 std::swap(f.own, f.nei);
             }
+        }
         // Cells the layers change: those with new or moved points. Only
         // they (and, for their centres, their neighbours) are checked.
         std::vector<char> act(static_cast<std::size_t>(nCells), 0);
         for (std::size_t c = 0; c < cellPoints.size(); ++c)
             if (!cellPoints[c].empty()) act[c] = 1;
-        for (const Face& f : faces) {
-            bool changed = false;
-            for (label q : f.v) {
+        std::vector<char> changed(faces.size(), 0);
+#pragma omp parallel for schedule(static)
+        for (long long ii = 0; ii < static_cast<long long>(faces.size()); ++ii) {
+            const auto i = static_cast<std::size_t>(ii);
+            for (label q : faces[i].v) {
                 const auto u = static_cast<std::size_t>(q);
                 if (u >= nPoints || (bottom && grownFrom[u] == 2)) {
-                    changed = true;
+                    changed[i] = 1;
                     break;
                 }
             }
-            if (!changed) continue;
-            act[static_cast<std::size_t>(f.own)] = 1;
-            if (f.nei >= 0) act[static_cast<std::size_t>(f.nei)] = 1;
+        }
+        for (std::size_t i = 0; i < faces.size(); ++i) {
+            if (!changed[i]) continue;
+            act[static_cast<std::size_t>(faces[i].own)] = 1;
+            if (faces[i].nei >= 0) act[static_cast<std::size_t>(faces[i].nei)] = 1;
         }
         std::vector<char> unjoinable(static_cast<std::size_t>(nCells), 0);
         {
@@ -562,16 +604,16 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                 if (act[static_cast<std::size_t>(f.own)]) nbAct[static_cast<std::size_t>(f.nei)] = 1;
                 if (act[static_cast<std::size_t>(f.nei)]) nbAct[static_cast<std::size_t>(f.own)] = 1;
             }
-        std::vector<Face> near;
+        std::vector<const Face*> near;
         for (const Face& f : faces)
             if (nbAct[static_cast<std::size_t>(f.own)] || (f.nei >= 0 && nbAct[static_cast<std::size_t>(f.nei)]))
-                near.push_back(f);
+                near.push_back(&f);
         // Joined faces can leave a cell with fewer than 4 faces (checkMesh's
         // illegal cells): those lose their layers too.
         {
             std::vector<int> nf(static_cast<std::size_t>(nCells), 0);
-            for (const Face& f : near)
-                for (label c : {f.own, f.nei})
+            for (const Face* fp : near)
+                for (label c : {fp->own, fp->nei})
                     if (c >= 0) ++nf[static_cast<std::size_t>(c)];
             for (std::size_t c = 0; c < nf.size(); ++c)
                 if (act[c] && nf[c] < 4) unjoinable[c] = 1;
@@ -594,9 +636,9 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         // ... and where that cell is bad, the point goes back to the offset
         // surface, where the cell was meshed.
         if (bottom)
-            for (const Face& f : near)
-                if (bad[static_cast<std::size_t>(f.own)] || (f.nei >= 0 && bad[static_cast<std::size_t>(f.nei)]))
-                    for (label q : f.v) {
+            for (const Face* fp : near)
+                if (bad[static_cast<std::size_t>(fp->own)] || (fp->nei >= 0 && bad[static_cast<std::size_t>(fp->nei)]))
+                    for (label q : fp->v) {
                         const auto u = static_cast<std::size_t>(q);
                         if (u < nPoints && grownFrom[u] == 2) {
                             grownFrom[u] = 0;

@@ -1292,9 +1292,20 @@ unit on `constant` values and `table` with `format csv`; arguments of
 mesh-motion functions are read in the user time unit, and
 `$<file>!<path>` takes an entry from another dictionary file (relative to
 the one being read). The tutorial matches OpenFOAM 13 to about 1e-7 over
-its first 10 CAD (gate `foundationEngineRegions`: 4e-11). Refused: a
-`topoChanger` (the `meshToMesh` swap at 100 CAD) in a foamMultiRun region,
-and `thermalInertia` on intersection walls.
+its first 10 CAD (gate `foundationEngineRegions`: 4e-11). The fluid
+region's `meshToMesh` topology changer (the swap at 100 CAD) rebuilds the
+multi-region solver on the new fluid mesh: cells and patches are mapped by
+the overlaps of the poly meshes (not the stitched geometry of the
+couples), new cells that overlap nothing take the cells of the nearest
+covered ones by OpenFOAM's stabilisation wave, and the faces of couples
+between regions keep the values of their original faces (conformed,
+mapped, unconformed on the new stitch) without the conditions being
+evaluated. The first steps after the swap match OpenFOAM 13 to about
+1e-4; the exhaust blowdown that follows is round-off chaotic (OpenFOAM 13
+against itself with a pressure tolerance of 1e-13 instead of 1e-14
+differs by 11% in U at 101.5 CAD, VelaCFD by 5%). Refused:
+`thermalInertia` on intersection walls, a swap in a case with more than
+one fluid region.
 
 `incompressibleFluid` with `adjustTimeStep` takes OpenFOAM 13 foamRun's
 time step: maxCo (no default) and maxDeltaT (no default) limit it once the

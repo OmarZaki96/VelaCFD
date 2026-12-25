@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/lagrangian/reacting_settings.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
@@ -294,12 +295,31 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
             if (cm != "singlePhaseMixture")
                 refuse("compositionModel", rel + ": composition model " + cm + " (singlePhaseMixture)");
             const std::vector<CompositionPhase> ph = readPhases(sm.subDict("singlePhaseMixtureCoeffs"), rel);
+            if (!ph.empty() && ph[0].type == 1) {
+                // A liquid phase: the carrier liquids' Cp(p, T0) at the
+                // phase's mass fractions (liquidMixtureProperties::Cp).
+                const io::Dictionary* lq = thermoDict.findDict("liquids");
+                const thermo::LiquidMixture lm = lq ? thermo::readLiquidMixture(*lq) : thermo::LiquidMixture{};
+                std::vector<double> Y(lm.names.size(), 0.0);
+                for (std::size_t k = 0; k < ph[0].names.size(); ++k) {
+                    const auto it = std::find(lm.names.begin(), lm.names.end(), ph[0].names[k]);
+                    if (it == lm.names.end())
+                        refuse("compositionModel", rel + ": liquid " + ph[0].names[k] +
+                                                       " of the cloud's composition is not a carrier liquid");
+                    Y[static_cast<std::size_t>(it - lm.names.begin())] = ph[0].Y0[k];
+                }
+                if (Y.empty() || Y.size() > static_cast<std::size_t>(thermo::kMaxLiquids))
+                    refuse("compositionModel", rel + ": an OpenFOAM 13 thermoCloud with a liquid phase needs 1 to " +
+                                                   std::to_string(thermo::kMaxLiquids) + " carrier liquids");
+                s.thermoLiquidY13 = Y;
+                return s;
+            }
             ReactingSettings sol;
             if (const io::Dictionary* sd = thermoDict.findDict("solids")) readSolids(*sd, sol, rel);
             if (ph.empty() || ph[0].type != 2 || sol.solids.empty())
-                refuse("compositionModel", rel +
-                                               ": an OpenFOAM 13 thermoCloud whose first composition phase is "
-                                               "not solid (with carrier solids) is not supported yet");
+                refuse("compositionModel", rel + ": an OpenFOAM 13 thermoCloud whose first composition phase is "
+                                                 "not solid or liquid (with carrier solids or liquids) is not "
+                                                 "supported yet");
             s.thermoCp13 = sol.solids[0].Cp;
         }
         return s;

@@ -1259,14 +1259,28 @@ public:
         try {
             skip();
             if (pos_ < s_.size() && (std::isdigit(static_cast<unsigned char>(s_[pos_])) || s_[pos_] == '-')) {
-                // a dimension set: numbers only
-                std::istringstream is(s_);
-                double x;
-                int n = 0;
-                while (is >> x) ++n;
-                if (!is.eof() || (n != 5 && n != 7)) return false;
+                // a dimension set: numbers only. OpenFOAM 13 writes a unit
+                // conversion as [dimensions : dimensionless exponents :
+                // multiplier] (the middle part empty when they are 0).
+                const std::size_t c1 = s_.find(':');
+                const std::size_t c2 = c1 == std::string::npos ? c1 : s_.find(':', c1 + 1);
+                if (c1 != std::string::npos && c2 == std::string::npos) return false;
+                const auto count = [](const std::string& t, double* last) {
+                    std::istringstream is(t);
+                    double x;
+                    int n = 0;
+                    while (is >> x) {
+                        ++n;
+                        if (last) *last = x;
+                    }
+                    return is.eof() ? n : -1;
+                };
+                const int n = count(s_.substr(0, c1), nullptr);
+                if (n != 5 && n != 7) return false;
                 f = 1;
-                return true;
+                if (c1 == std::string::npos) return true;
+                const int m = count(s_.substr(c1 + 1, c2 - c1 - 1), nullptr);
+                return (m == 0 || m == 2) && count(s_.substr(c2 + 1), &f) == 1;
             }
             f = product();
             skip();

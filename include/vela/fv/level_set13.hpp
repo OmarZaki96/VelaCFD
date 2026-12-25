@@ -19,7 +19,7 @@ namespace vela::fv::waves13 {
 
 struct WaveMesh {
     const PolyMesh& mesh;
-    const MeshGeometry& geo;
+    const MeshGeometry* geo;                    // pointer: its owner may hand over another copy
     std::vector<label> base;                    // tet base points (cells only)
     std::vector<std::vector<label>> cellFaces;  // primitiveMesh::cells order
     std::vector<P3> points;

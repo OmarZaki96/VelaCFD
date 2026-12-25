@@ -11,8 +11,10 @@
 #include <memory>
 #include <stdexcept>
 #include <typeinfo>
+#include <unordered_map>
 #include <utility>
 
+#include "../mesh/ncc/stitcher.hpp"
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
@@ -1384,8 +1386,11 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     bool correctWalls = true;
     // OpenFOAM 13 corrects the wave by a second, wall-face wave instead
     // (incompressible Foundation cases, as the OpenFOAM 13 RAS forms).
-    const bool of13 = io::foundationDialect() && (mc.services.rho() == nullptr || io::foundationCompressibleForms());
+    const bool of13 =
+        (io::foundationDialect() && (mc.services.rho() == nullptr || io::foundationCompressibleForms())) ||
+        io::foundationLegacy();
     label nCorrectors13 = of13 ? 2 : -1;
+    scalar minFaceFraction = 0.1;
     const io::Dictionary* adCoeffs = nullptr;
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
@@ -1431,6 +1436,7 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         }
         correctWalls = predictor->getOrDefault<bool>("correctWalls", true);
         if (of13) nCorrectors13 = predictor->getOrDefault<label>("nCorrectors", 2);
+        if (of13) minFaceFraction = predictor->getOrDefault<scalar>("minFaceFraction", minFaceFraction);
         // nRequired: the wall normals are computed whenever a model needs them.
         wd->getOrDefault<bool>("nRequired", false);
     }
@@ -1454,9 +1460,33 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         pg.faceCentres[f] = geom.faceCentres[ff];
         pg.faceAreas[f] = geom.faceAreas[ff];
     }
-    WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals);
+    // OpenFOAM 13 meshWave: a wall face that non-conformal couples cover to
+    // below minFaceFraction of its area (fv over poly area) seeds neither
+    // wave.
+    std::vector<char> skip;
+    if (of13 && geom.stitch) {
+        std::unordered_map<label, double> polyArea;
+        for (std::size_t i = 0; i < geom.stitch->changedFaces.size(); ++i)
+            polyArea[geom.stitch->changedFaces[i]] = geom.stitch->changedPolyMagArea[i];
+        const std::vector<label>& polyFace = fvm.polyFaces();
+        for (const Patch& p : pm.patches) {
+            if (!isWallPatchType(p.type)) continue;
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label ff = f + fvm.nGhosts();
+                const auto it = polyArea.find(polyFace[static_cast<std::size_t>(ff)]);
+                if (it == polyArea.end()) continue;
+                if (double(mag(pg.faceAreas[f])) / it->second < double(minFaceFraction)) {
+                    if (skip.empty()) skip.assign(static_cast<std::size_t>(pm.nFaces()), 0);
+                    skip[static_cast<std::size_t>(f)] = 1;
+                }
+            }
+        }
+    }
+    const std::vector<char>* skipWall = skip.empty() ? nullptr : &skip;
+    WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals,
+                                            nullptr, 0, skipWall);
     if (nCorrectors13 >= 0)
-        foundationCorrectWallDistance(moved ? *moved : pm, pg, nCorrectors13, out, &fvm.couplings());
+        foundationCorrectWallDistance(moved ? *moved : pm, pg, nCorrectors13, out, &fvm.couplings(), skipWall);
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     else if (io::v2412Dialect() && !io::foundationDialect()) v2412WallDistBoundary(mc, out);
     return out;

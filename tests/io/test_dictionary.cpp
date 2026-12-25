@@ -562,6 +562,13 @@ static void testFoundationUnits() {
     CHECK(std::abs(d.get<double>("Ea") / (48.4 * 4.184e6) - 1) < 1e-14);
     CHECK(d.get<double>("W") == 16);
     CHECK(d.get<double>("t") == 7200);
+    // OpenFOAM 13 writes a unit conversion as [dimensions : exponents : multiplier].
+    double f = 0;
+    CHECK(unitFactor("0 0 1 0 0 0 0 : : 0.0027777777777777779", f) && f == 0.0027777777777777779);
+    CHECK(unitFactor("1 -1 -2 0 0 0 0 : 0 1 : 100000", f) && f == 100000);
+    CHECK(unitFactor("0 0 1 0 0 0 0", f) && f == 1);
+    CHECK(!unitFactor("0 0 1 0 0 0 0 : 2", f));
+    CHECK(!unitFactor("0 0 1 : : 2", f));
 }
 
 static void run() {

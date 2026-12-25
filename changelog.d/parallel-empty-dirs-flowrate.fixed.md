@@ -1,0 +1,1 @@
+- Decomposed runs: the 2-D solution directions now come from the empty faces of the whole mesh, so a processor without empty faces no longer solves an extra vector component (it deadlocked the run), and flowRateOutletVelocity on a processor without faces of its patch no longer evaluates at start-up when the file has a value (it hung the run in the patch's flow-rate sum).
