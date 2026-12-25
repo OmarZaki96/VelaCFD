@@ -10,7 +10,7 @@ Counts include the cases in each release's tutorial tree, one row per case folde
 |---|---:|---:|---:|---:|---:|---:|
 | OpenFOAM v1912 | 345 | 0 | 0 | 0 | 48 | 393 |
 | OpenFOAM v2412 | 369 | 72 | 3 | 67 | 45 | 556 |
-| OpenFOAM 13 (Foundation) | 191 | 10 | 36 | 9 | 11 | 257 |
+| OpenFOAM 13 (Foundation) | 191 | 8 | 35 | 12 | 11 | 257 |
 
 ## OpenFOAM v1912
 
@@ -542,11 +542,11 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | Status | Tutorials |
 |---|---:|
 | Matches OpenFOAM | 191 |
-| Coming: matches OpenFOAM once changes in review are released | 9 |
-| Runs; differences explained | 10 |
+| Coming: matches OpenFOAM once changes in review are released | 12 |
+| Runs; differences explained | 8 |
 | Mesh-only tutorial (the mesh is compared, no solver runs) | 10 |
 | Not a case on its own | 1 |
-| Refused (VelaCFD stops with a message) | 36 |
+| Refused (VelaCFD stops with a message) | 35 |
 
 ### Matches OpenFOAM (191)
 
@@ -585,12 +585,15 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 
 </details>
 
-### Coming: matches OpenFOAM once changes in review are released (9)
+### Coming: matches OpenFOAM once changes in review are released (12)
 
 | Tutorial | Reason |
 |---|---|
+| fluid/stackPlume | Matches: VelaCFD's difference after one step (nut 8e-3) is below OpenFOAM 13's own when its mesh is perturbed by 1e-15 (nut 0.14, limitedLinear ties on the uniform start); flow and cloud gated with upwind. The cloud files as OpenFOAM 13 writes them come with PR 592. |
+| incompressibleFluid/TJunction | Matches OpenFOAM 13 (flow 5e-11, particles 1e-10 after one step); the cloud files as OpenFOAM 13 writes them (boundary conditions, sources, random states) come with PR 592. |
 | incompressibleVoF/DTCHullWave | Fields match after one step on the 850k-cell mesh (worst nut 6.9e-8); its rigidBodyForces function object comes with the dynamic-mesh port after PR 530. |
 | multiRegion/CHT/engine2Valve2D | Matches with PR 589 (20 steps: U 1.2e-8). Before it the valve couples were stitched as static ones (U 7.5e-5 from the second step). |
+| multiphaseEuler/Grossetete | Matches with PR 581 (3 tight steps: U 3e-11, alpha 1e-9 in a few near-wall inlet cells). |
 | multiphaseEuler/bubbleColumnEvaporating | Matches OpenFOAM 13 to 1e-11 over 5 steps (upwind, tight pressure solver) on a branch over PR 581: multi-component phases and massDiffusionLimitedPhaseChange. Not yet in a pull request. |
 | multiphaseEuler/bubbleColumnEvaporatingDissolving | Matches OpenFOAM 13 to solver tolerance (Henry, rPolynomial liquid mixture) on a branch over PR 581. Not yet in a pull request. |
 | multiphaseEuler/bubbleColumnLaminar | Matches with PR 581 (OpenFOAM 13 multiphaseEuler algorithm). |
@@ -599,7 +602,7 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | multiphaseEuler/mixerVessel2DMRF | Matches with PR 581 (OpenFOAM 13 multiphaseEuler algorithm). |
 | multiphaseEuler/steamInjection | Matches with PR 581 and the phase-change branch after it (upwind and tight solvers: 2e-12 over 23 steps; the tutorial as shipped is within 1% U at 1.2 s). |
 
-### Runs; differences explained (10)
+### Runs; differences explained (8)
 
 | Tutorial | Reason |
 |---|---|
@@ -607,8 +610,6 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | compressibleVoF/angledDuct | OpenFOAM 13's own result moves as much when its solver tolerance is tightened. |
 | compressibleVoF/climbingRod | Only fluxes of 1e-21 at the open top differ (round-off). |
 | compressibleVoF/throttle | OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16. |
-| fluid/stackPlume | The cloud uses random numbers that differ from OpenFOAM 13; the flow matches (gated separately). |
-| incompressibleFluid/TJunction | The cloud uses random numbers that differ from OpenFOAM 13. |
 | incompressibleFluid/pitzDailySteadyExperimentalInlet | Two inlet faces differ: the mapped inlet data is nearly degenerate and VelaCFD takes the exact Delaunay triangulation, OpenFOAM 13 a tolerance-based one. |
 | incompressibleVoF/angledDuct | OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16. |
 | incompressibleVoF/climbingRod | Only fluxes of 1e-21 at the open top differ (round-off). |
@@ -635,7 +636,7 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 |---|---|
 | incompressibleFluid/cylinder | Part of a multi-case tutorial. |
 
-### Refused (VelaCFD stops with a message) (36)
+### Refused (VelaCFD stops with a message) (35)
 
 | Tutorial | Reason |
 |---|---|
@@ -655,7 +656,6 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | multicomponentFluid/counterFlowFlame2D_GRI_TDAC | OpenFOAM 13's ode chemistry solver is not supported yet. |
 | multicomponentFluid/nc7h16 | OpenFOAM 13's ode chemistry solver is not supported yet. |
 | multicomponentFluid/simplifiedSiwek | OpenFOAM 13's ode chemistry solver is not supported yet. |
-| multiphaseEuler/Grossetete | The multiphaseEuler module is not supported yet. |
 | multiphaseEuler/LBend | The multiphaseEuler module is not supported yet. |
 | multiphaseEuler/aeratedStirredTankMRF | The multiphaseEuler module is not supported yet. |
 | multiphaseEuler/bed | The multiphaseEuler module is not supported yet. |

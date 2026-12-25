@@ -44,7 +44,7 @@ fluid/shockTube,matches,
 fluid/squareBend,matches,
 fluid/squareBendLiq,matches,
 fluid/squareBendLiqSteady,matches,
-fluid/stackPlume,runs,The cloud uses random numbers that differ from OpenFOAM 13; the flow matches (gated separately).
+fluid/stackPlume,coming,"Matches: VelaCFD's difference after one step (nut 8e-3) is below OpenFOAM 13's own when its mesh is perturbed by 1e-15 (nut 0.14, limitedLinear ties on the uniform start); flow and cloud gated with upwind. The cloud files as OpenFOAM 13 writes them come with PR 592."
 incompressibleDenseParticleFluid/Goldschmidt,matches,
 incompressibleDenseParticleFluid/GoldschmidtMPPIC,matches,
 incompressibleDenseParticleFluid/column,matches,Fluid and parcels match OpenFOAM 13 (U 5e-9 relative); phi.air is a round-off zero field in both.
@@ -54,7 +54,7 @@ incompressibleDriftFlux/dahl,matches,
 incompressibleDriftFlux/mixerVessel2DMRF,matches,
 incompressibleDriftFlux/tank3D,matches,
 incompressibleFluid/T3A,matches,Matches OpenFOAM 13.
-incompressibleFluid/TJunction,runs,The cloud uses random numbers that differ from OpenFOAM 13.
+incompressibleFluid/TJunction,coming,"Matches OpenFOAM 13 (flow 5e-11, particles 1e-10 after one step); the cloud files as OpenFOAM 13 writes them (boundary conditions, sources, random states) come with PR 592."
 incompressibleFluid/TJunctionFan,matches,
 incompressibleFluid/airFoil2D,matches,
 incompressibleFluid/ballValve,matches,Matches OpenFOAM 13.
@@ -217,7 +217,7 @@ multicomponentFluid/smallPoolFire3D,matches,
 multicomponentFluid/verticalChannel,matches,
 multicomponentFluid/verticalChannelLTS,matches,
 multicomponentFluid/verticalChannelSteady,matches,
-multiphaseEuler/Grossetete,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/Grossetete,coming,"Matches with PR 581 (3 tight steps: U 3e-11, alpha 1e-9 in a few near-wall inlet cells)."
 multiphaseEuler/LBend,refused,The multiphaseEuler module is not supported yet.
 multiphaseEuler/aeratedStirredTankMRF,refused,The multiphaseEuler module is not supported yet.
 multiphaseEuler/bed,refused,The multiphaseEuler module is not supported yet.
