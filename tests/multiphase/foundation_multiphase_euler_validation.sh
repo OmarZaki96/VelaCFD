@@ -1082,13 +1082,13 @@ print("nonuniform List<scalar> 120 (" + " ".join(v) + ")")')
     } > "$c/0/p_rgh"
 }
 
-STORE_BED14="$STORE_BED alphaRhoPhi.particles alphaRhoPhi.air alpha.map UMean.air UPrime2Mean.air"
+STORE_BED14="$STORE_BED alphaRhoPhi.particles alphaRhoPhi.air alpha.map UMean.air UPrime2Mean.air pMean pPrime2Mean"
 writeCaseBed14() {  # dir [banner version]: the bed as an OpenFOAM 14 case, with a phaseMap function object
     writeCaseBed "$1"; banner14 "$1" "${2:-14}"
     { header dictionary functions
       echo 'phaseMap { type phaseMap; libs ("libmultiphaseEulerFunctionObjects.so"); writeControl writeTime; }'
-      # OpenFOAM 13/14 name the averages of U.air UMean.air, UPrime2Mean.air.
-      echo 'average { type fieldAverage; libs ("libfieldFunctionObjects.so"); mean yes; prime2Mean yes; fields (U.air); writeControl writeTime; }'
+      # OpenFOAM 13/14 name the averages of U.air UMean.air, UPrime2Mean.air (p: pMean, pPrime2Mean).
+      echo 'average { type fieldAverage; libs ("libfieldFunctionObjects.so"); mean yes; prime2Mean yes; fields (U.air p); writeControl writeTime; }'
     } > "$1/system/functions"
 }
 
@@ -2014,7 +2014,7 @@ compareB14() {  # dir
     python3 "$FIELDS" "$1/$END_BED" "$refB14" "$TOL" $COMPARE_BED &&
         python3 "$FIELDS" "$1/$END_BED" "$refB14" 1e-12 alpha.particles alpha.air
 }
-if compareB14 "$cB14" && python3 "$FIELDS" "$cB14/$END_BED" "$refB14" "$TOL" alphaRhoPhi.particles alphaRhoPhi.air alpha.map UMean.air UPrime2Mean.air; then
+if compareB14 "$cB14" && python3 "$FIELDS" "$cB14/$END_BED" "$refB14" "$TOL" alphaRhoPhi.particles alphaRhoPhi.air alpha.map UMean.air UPrime2Mean.air pMean pPrime2Mean; then
     echo "PASS bed14"
 else
     echo "FAIL bed14"; fail=1
