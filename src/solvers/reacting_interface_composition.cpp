@@ -1137,13 +1137,17 @@ void TwoPhaseEulerSolver::of13PhaseChangeSpecies(int i, label k, fv::fvScalarMat
     const label nc = ctx_->nCells();
     const std::string& name = phases_[static_cast<std::size_t>(i)].thermo->settings().species[k];
     for (const Of13PhaseChange& pc : of13Pc_) {
-        if (pc.kind == 3) {
-            // phaseChange::addSup(Yi): s mDot(specie) for the model's species.
+        if (pc.kind == 3 || pc.kind == 6) {
+            // phaseChange::addSup(Yi): s mDot(specie) for the model's species
+            // (wallCondensation: its one specie at the stored rate).
             if (pc.p1 != i && pc.p2 != i) continue;
             for (std::size_t q = 0; q < pc.species.size(); ++q) {
                 if (pc.species[q] != name) continue;
                 Array<scalar> m;
-                of13ReactionMDot(pc, static_cast<int>(q), m);
+                if (pc.kind == 3)
+                    of13ReactionMDot(pc, static_cast<int>(q), m);
+                else
+                    m = pc.mDot.clone();
                 const scalar s = pc.p1 == i ? scalar(-1) : scalar(1);
                 const scalar* md = m.data();
                 scalar* S = M.source().data();

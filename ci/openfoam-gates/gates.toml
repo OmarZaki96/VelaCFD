@@ -1081,6 +1081,13 @@ script = "tests/multiphase/of13_euler_stationary_bed_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14EulerWallCondensation"
+title = "OpenFOAM 14 multiphaseEuler wallCondensation (FickianEddyDiffusivity with Fuller coefficients, condensing walls, alphatPhaseChangeWallFunction) on the wallCondensation tutorial against stored OpenFOAM 14 results"
+shard = "compressible-1"
+script = "tests/multiphase/of14_euler_wall_condensation_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14EulerStationaryBed"
 title = "OpenFOAM 14 multiphaseEuler stationary bed (the of13EulerStationaryBed case as an OpenFOAM 14 case: AttouFerschneider gas-liquid viscous term with E1) against stored OpenFOAM 14 results"
 shard = "compressible-1"

@@ -17,17 +17,20 @@
 // to round-off.
 
 #include <algorithm>
-#include <cstdio>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <iomanip>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "euler_io.hpp"
+#include "euler_jayatilleke.hpp"
 #include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
@@ -94,61 +97,6 @@ SatTable satTable(const TwoPhaseEulerSolver::Of13PhaseChange& pc) {
     s.y = pc.satY.data();
     s.n = pc.satX.size();
     return s;
-}
-
-// compressible::alphatJayatillekeWallFunction: P(Prat), yPlusTherm and the
-// convective alphat of one face.
-VELA_HD inline scalar jayP13(scalar Prat) {
-    return 9.24 * (std::pow(Prat, scalar(0.75)) - 1) * (1 + 0.28 * std::exp(-0.007 * Prat));
-}
-VELA_HD inline scalar jayAlphat13(scalar E, scalar kappa, scalar Cmu, scalar Prt, scalar rhow, scalar nuw,
-                                  scalar kappaW, scalar CpW, scalar y, scalar kc) {
-    const scalar alphaw = kappaW / CpW;
-    const scalar Pr = rhow * nuw / alphaw;
-    const scalar Prat = Pr / Prt;
-    const scalar yPlus = pow025S(Cmu) * y * std::sqrt(kc) / nuw;
-    const scalar P = jayP13(Prat);
-    scalar ypt = 11;
-    for (int i = 0; i < 10; ++i) {
-        const scalar f = ypt - (std::log(E * ypt) / kappa + P) / Prat;
-        const scalar df = 1 - 1 / (ypt * kappa * Prat);
-        const scalar dypt = -f / df;
-        ypt += dypt;
-        if (ypt < wbVSmall()) {
-            ypt = 0;
-            break;
-        }
-        if (absS(dypt) < scalar(0.01)) break;
-    }
-    if (!(yPlus > ypt)) return 0;
-    const scalar Tplus = Prt * (std::log(E * yPlus) / kappa + P);
-    const scalar alphaByAlphaEff = Tplus / Pr / yPlus;
-    return alphaw * maxS(1 / alphaByAlphaEff - 1, scalar(0));
-}
-
-// The same with y+ given (the nut wall function's own yPlus()).
-VELA_HD inline scalar jayAlphatYPlus13(scalar E, scalar kappa, scalar Prt, scalar rhow, scalar nuw, scalar kappaW,
-                                       scalar CpW, scalar yPlus) {
-    const scalar alphaw = kappaW / CpW;
-    const scalar Pr = rhow * nuw / alphaw;
-    const scalar Prat = Pr / Prt;
-    const scalar P = jayP13(Prat);
-    scalar ypt = 11;
-    for (int i = 0; i < 10; ++i) {
-        const scalar f = ypt - (std::log(E * ypt) / kappa + P) / Prat;
-        const scalar df = 1 - 1 / (ypt * kappa * Prat);
-        const scalar dypt = -f / df;
-        ypt += dypt;
-        if (ypt < wbVSmall()) {
-            ypt = 0;
-            break;
-        }
-        if (absS(dypt) < scalar(0.01)) break;
-    }
-    if (!(yPlus > ypt)) return 0;
-    const scalar Tplus = Prt * (std::log(E * yPlus) / kappa + P);
-    const scalar alphaByAlphaEff = Tplus / Pr / yPlus;
-    return alphaw * maxS(1 / alphaByAlphaEff - 1, scalar(0));
 }
 
 // partitioningModel::wetFraction.
@@ -475,7 +423,30 @@ void TwoPhaseEulerSolver::of13ReadExternalWalls() {
             w.area = parallel::sum(w.area);
             if (pd.found("Q")) w.Q = fv::Function1<scalar>::New("Q", pd);
             if (pd.found("q")) w.q = fv::Function1<scalar>::New("q", pd);
-            if (pd.found("h")) w.h = fv::Function1<scalar>::New("h", pd);
+            if (const io::Dictionary* hd = pd.findDict("h");
+                hd && hd->found("type") &&
+                (hd->get<std::string>("type") == "wallLayersHeatTransferCoefficient" ||
+                 hd->get<std::string>("type") == "externalWallLayersHeatTransferCoefficient")) {
+                // OpenFOAM 14 h field functions: wallLayers h = 1/sum(t/kappa)
+                // of the layers; externalWallLayers 1/(1/h + 1/that).
+                const std::string ht = hd->get<std::string>("type");
+                const std::vector<double> t = hd->get<std::vector<double>>("thicknessLayers");
+                const std::vector<double> k = hd->get<std::vector<double>>("kappaLayers");
+                if (t.size() != k.size())
+                    throw std::runtime_error(where + "h: thicknessLayers and kappaLayers differ in length");
+                double hl = 0;
+                for (std::size_t j = 0; j < t.size(); ++j) hl += t[j] / k[j];
+                hl = 1 / hl;
+                const double hv =
+                    ht == "wallLayersHeatTransferCoefficient" ? hl : 1 / (1 / hd->get<double>("h") + 1 / hl);
+                io::Dictionary c;
+                std::ostringstream os;
+                os << std::setprecision(17) << hv;
+                c.setText("h", os.str());
+                w.h = fv::Function1<scalar>::New("h", c);
+            } else if (pd.found("h")) {
+                w.h = fv::Function1<scalar>::New("h", pd);
+            }
             if (pd.found("emissivity")) {
                 w.haveEmissivity = true;
                 w.emissivity = static_cast<scalar>(pd.get<double>("emissivity"));
@@ -948,12 +919,14 @@ void TwoPhaseEulerSolver::of13WallBoilingPatch(Of13PhaseChange& pc, Of13WallBoil
 
 void TwoPhaseEulerSolver::of13BoilingAlphat(int i) {
     for (const Of13PhaseChange& pc : of13Pc_) {
-        if (pc.kind != 2 || (pc.p1 != i && pc.p2 != i)) continue;
+        if ((pc.kind != 2 && pc.kind != 6) || (pc.p1 != i && pc.p2 != i)) continue;
         Phase& ph = phases_[static_cast<std::size_t>(i)];
         if (!ph.alphat) continue;
         scalar* ab = ph.alphat->boundary().data();
+        // wallBoiling's first phase is the liquid, wallCondensation's the vapour.
+        const bool liquid = (pc.p1 == i) == (pc.kind == 2);
         for (const Of13WallBoiling::WallPatch& w : pc.wb->patches) {
-            const scalar* src = pc.p1 == i ? w.atL.data() : w.atV.data();
+            const scalar* src = liquid ? w.atL.data() : w.atV.data();
             const label b0 = w.boundaryStart;
             parallel_for(w.size, VELA_LAMBDA(label k) { ab[b0 + k] = src[k]; });
         }
