@@ -606,6 +606,9 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.rm = true;
         else if (s == "-noLagrangian" && !decompose && io::foundationDialect())
             a.noLagrangian = true;
+        else if ((s == "-noLagrangian" || (s == "-no-lagrangian" && io::esiVersion() >= 2412)) && !decompose &&
+                 !io::foundationDialect())
+            a.noLagrangian = true;
         else if (s == "-noSets" && !decompose && io::foundationDialect())
             a.noSets = true;
         else if (s == "-constant" && !decompose && io::foundationDialect())
@@ -4819,9 +4822,11 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             // controlDict: Time::readDict's reports.)
             std::cout << "Create time\n\n";
             printOptimisationSwitches(control, tool);
+            if (a.noLagrangian) std::cout << "Skipping reconstructing lagrangian positions/fields\n\n";
             if (!a.region.empty()) std::cout << "Using region: " << a.region << "\n\n";
             for (int p = 0; p < nProcs; ++p) printOptimisationSwitches(control, tool);
         } else if (!of13) {
+            if (a.noLagrangian) std::cout << "Skipping reconstructing lagrangian positions and fields\n\n";
             std::cout << "Reconstructing fields for mesh region0\n";
         }
         // (DebugSwitches pointBoundaryMesh: v2412 reports each point mesh
