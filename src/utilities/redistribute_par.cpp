@@ -493,6 +493,28 @@ void marshakOnProc(io::PatchFieldData& pd, const io::PatchFieldData& src, int pr
 }
 
 // The field as redistributePar reads and writes it.
+// v2412 libthermoTools types its redistributePar reads as generic (the
+// wall functions keep their forms above).
+bool thermoToolsGeneric2412(const std::string& type) {
+    if (io::foundationDialect() || io::esiVersion() < 2412) return false;
+    static const std::set<std::string> types = {"compressible::thermalBaffle1D",
+                                                "compressible::turbulentTemperatureCoupledBaffleMixed",
+                                                "compressible::turbulentTemperatureRadCoupledMixed",
+                                                "convectiveHeatTransfer",
+                                                "externalWallHeatFluxTemperature",
+                                                "fixedIncidentRadiation",
+                                                "humidityTemperatureCoupledMixed",
+                                                "lumpedMassWallTemperature",
+                                                "outletMachNumberPressure",
+                                                "outletMappedUniformInletHeatAddition",
+                                                "semiPermeableBaffleMassFraction",
+                                                "semiPermeableBaffleVelocity",
+                                                "sorptionWallFunction",
+                                                "totalFlowRateAdvectiveDiffusive",
+                                                "wallHeatTransfer"};
+    return types.count(type) > 0;
+}
+
 void realForm(io::FieldData& f, FieldKind kind, const std::string& path, const PolyMesh& mesh,
               const io::WriteOptions& wo) {
     if (kind == FieldKind::other) io::refuse(kTool, path + ": field class " + f.className);
@@ -540,6 +562,33 @@ void realForm(io::FieldData& f, FieldKind kind, const std::string& path, const P
             // Types no library redistributePar loads defines (solver-only
             // ones such as tractionDisplacement): generic, as read.
             if (!anyLibraryPatchType(f.className, pd.type) && !libraryForms().count(pd.type)) continue;
+            // v2412 moved the coupled-temperature and heat-flux conditions to
+            // libthermoTools, which its redistributePar does not link: they
+            // are generic there (their entries as read, the value last).
+            if (thermoToolsGeneric2412(pd.type)) {
+                for (const io::Entry* e : pd.dict.entries()) {
+                    if (!e->isStream() || e->keyword() == "value") continue;
+                    const auto& ts = e->stream();
+                    if (!ts.empty() && (ts[0].isWord("uniform") || ts[0].isWord("nonuniform")))
+                        io::refuse(kTool, path + ": patch " + mp.name + ": " + pd.type + " with the field entry " +
+                                              e->keyword() + " (generic in v2412)");
+                }
+                // (Generic entries are written token by token: "( 0.001 )".)
+                std::vector<std::pair<std::string, std::string>> spaced;
+                for (const io::Entry* e : pd.dict.entries()) {
+                    if (!e->isStream() || e->keyword() == "value") continue;
+                    bool punct = false;
+                    for (const io::Token& t : e->stream()) punct = punct || t.isPunct('(') || t.isPunct(')');
+                    if (!punct) continue;
+                    std::string text;
+                    for (const io::Token& t : e->stream())
+                        text += (text.empty() ? "" : " ") + io::renderTokens(io::TokenList{t}, wo);
+                    spaced.emplace_back(e->keyword(), text);
+                }
+                for (const auto& [kw, text] : spaced) pd.dict.set(kw, io::TokenList{io::Token::makeWord(text)});
+                pd.valueInPlace = false;
+                continue;
+            }
             std::vector<double> full;
             if (pd.hasValue) full = f.patchValues(p, static_cast<std::size_t>(mp.size));
             libraryForm(pd, nc, mp.size, full, wo, path + ": patch " + mp.name);

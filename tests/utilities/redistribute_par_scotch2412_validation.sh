@@ -12,7 +12,9 @@
 # meshed by `vela blockMesh`, numberOfSubdomains 2 and 3), stored gzipped in
 # tests/utilities/data/redistributeParScotch2412 (CI has no v2412; make the
 # reference with SCOTCH_PTHREAD_NUMBER=1, as v2412 scotch is repeatable only
-# on one thread). Must-fail control: the case with one vertex moved by 0.01.
+# on one thread). Step "thermo" gives T two libthermoTools conditions
+# (generic in v2412's redistributePar) and reconstructs 0/T back from the
+# processors. Must-fail control: the case with one vertex moved by 0.01.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
 #
 # Usage: tests/utilities/redistribute_par_scotch2412_validation.sh <build-dir> [work-dir]
@@ -35,15 +37,30 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-STEPS="np2 np3"
+STEPS="np2 np3 thermo"
 
 run() {  # generated cases dir, out dir
     local g=$1 o=$2 s c n
     mkdir -p "$o"
     for s in $STEPS; do
         n=${s#np}
+        [ "$s" = thermo ] && n=2
         c=$o/$s.case
         rm -rf "$c" && cp -r "$g/cyclic" "$c"
+        # (v2412's redistributePar does not link libthermoTools: these are
+        # generic there, their entries as read and the value last.)
+        [ "$s" = thermo ] && python3 - "$c/0/T" << 'EOP'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace("bottom { type fixedValue; value uniform 310; }",
+              "bottom { type compressible::turbulentTemperatureRadCoupledMixed; value uniform 310; "
+              "Tnbr T; kappaMethod solidThermo; thicknessLayers (0.001 0.002); kappaLayers (0.0005 2); }")
+s = s.replace("front { type zeroGradient; }",
+              "front { type lumpedMassWallTemperature; kappaMethod fluidThermo; Cp 100; mass 10; "
+              "value uniform 305; }")
+open(p, "w").write(s)
+EOP
         rm -rf "$c/0/finite-area" "$c/system/finite-area"
         # (redistributePar v2412 reads system/fvSchemes in full.)
         cat >> "$c/system/fvSchemes" << 'EOS'
@@ -60,7 +77,13 @@ EOS
         rm -f "$c/args" "$c/blockArgs" "$c/faMesh" "$c/post.py"
         (cd "$c" && $MPIRUN -np "$n" "${REDIST[@]}" -decompose -parallel -fileHandler uncollated \
             > log.redistributePar 2>&1) || return 1
-        (cd "$c" && find processor* -type f | LC_ALL=C sort | while read -r f; do
+        if [ "$s" = thermo ]; then
+            # Then back to one case: 0/T rebuilt from the processors.
+            mv "$c/0" "$c/0.orig_keep"
+            (cd "$c" && $MPIRUN -np "$n" "${REDIST[@]}" -reconstruct -withZero -parallel \
+                -fileHandler uncollated > log.reconstruct 2>&1) || return 1
+        fi
+        (cd "$c" && find processor* 0/T -type f 2> /dev/null | LC_ALL=C sort | while read -r f; do
             echo "== $f"
             sed -n '/^FoamFile/,$p' "$f"
         done) < /dev/null > "$o/$s"

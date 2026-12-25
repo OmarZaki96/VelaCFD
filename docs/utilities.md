@@ -616,7 +616,12 @@ does on one Scotch thread. Existing processor directories, collated
 writes v2412's collated form. Redistributing a decomposed v2412 case with
 scotch notes that the new split is serial scotch's on the whole mesh, not
 v2412's parallel PT-Scotch split: the flow is the same, but a pressure
-reference cell can move. Gate `redistributeParScotch2412`.
+reference cell can move. v2412's redistributePar does not link
+libthermoTools, so its conditions (coupled-temperature baffles,
+`externalWallHeatFluxTemperature`, `lumpedMassWallTemperature` and the
+others) are written generically in both directions, their entries as read
+and the value last; one with a field entry (`uniform`/`nonuniform`) is
+refused. Gate `redistributeParScotch2412`.
 
 `-reconstruct` in v2412 cases also joins clouds, as v2412's
 parLagrangianDistributor does: each parcel's position on its processor mesh
