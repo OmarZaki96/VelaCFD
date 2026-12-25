@@ -35,6 +35,10 @@
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
+namespace vela::parallel {
+struct DecomposedNcc;
+}
+
 namespace vela::lagrangian {
 
 // Per-patch behaviour when a parcel hits a boundary face.
@@ -578,6 +582,10 @@ public:
     // (public: holds device lambdas).
     void injectSteady(double time);
 
+    // OpenFOAM 13 non-conformal couples in a decomposed run: parcels whose
+    // ray hits a face of another processor are sent there (null: none).
+    void setNonConformalTransfer(const parallel::DecomposedNcc* ctx) { nccTransfer_ = ctx; }
+
 private:
     void readProperties();
     // Thermo properties of the new parcel k of h (setParcelThermoProperties
@@ -907,6 +915,7 @@ private:
     // nearest-cell retry for positions no processor finds. Collective.
     std::vector<label> findOwnedCells(std::vector<Vec3>& positions) const;
     std::vector<parallel::ProcessorPatch> procPatches_;
+    const parallel::DecomposedNcc* nccTransfer_ = nullptr;
     // solution cellValueSourceCorrection: the carrier velocity a parcel sees
     // includes the momentum the parcels before it gave the cell, so the
     // parcels move one after the other (in order, one device thread).

@@ -83,10 +83,20 @@ struct TrackMeshView {
     const label* amiReceive = nullptr;
     // OpenFOAM 13 nonConformalCyclic couples (per boundary face, index face
     // - nInternalFaces, the range nccOffsets[b]..nccOffsets[b + 1] of
-    // nccFaces): the neighbour original-patch faces a ray through the face
-    // may hit, in OpenFOAM's order. Null without couples.
+    // nccTargets): the neighbour original-patch faces a ray through the
+    // face may hit, in OpenFOAM's order, as indices of the target faces:
+    // their polygons (points nccTargetOffsets[t]..[t + 1] of nccTargetOld
+    // and nccTargetNew, at the start and the end of the step), the cell a
+    // parcel entering them is located from (-1: the face is on another
+    // processor) and their face in the whole mesh (decomposed runs). Null
+    // without couples.
     const label* nccOffsets = nullptr;
-    const label* nccFaces = nullptr;
+    const label* nccTargets = nullptr;
+    const label* nccTargetOffsets = nullptr;
+    const Vec3* nccTargetOld = nullptr;
+    const Vec3* nccTargetNew = nullptr;
+    const label* nccTargetCell = nullptr;
+    const label* nccTargetFace = nullptr;
     // particle::stepFractionSpan: in a sub-cycle of the time step (the
     // move-collide sub-cycles of a colliding cloud) the tets move over the
     // part [spanStart, spanStart + spanScale] of the mesh motion.
@@ -896,17 +906,19 @@ VELA_HD inline bool locate13(const TrackMeshView& mv, TrackState& s, const Vec3&
     return inside;
 }
 
-// particle::hitNonConformalCyclicPatch (no transform, one process): the
-// ray from the particle along its displacement relative to the face's
-// motion, onto the neighbour original-patch faces at the particle's step
-// fraction; on a hit the particle is located from the hit face's cell and
-// stays on a face so that the track goes on. Returns false if no face is
-// hit (the original patch's own condition then applies).
-VELA_HD inline bool hitNonConformal(const TrackMeshView& m, TrackState& s, const Vec3& displacement, scalar fraction,
-                                    bool& ok) {
+// particle::hitNonConformalCyclicPatch (no transform): the ray from the
+// particle along its displacement relative to the face's motion, onto the
+// neighbour original-patch faces at the particle's step fraction. Returns
+// 0 if no face is hit (the original patch's own condition then applies);
+// 1 if the parcel crossed (located from the hit face's cell, left on a face
+// so that the track goes on); 2 if the hit face is on another processor:
+// the parcel is to be sent there (s.face: the face in the whole mesh,
+// s.y.b, c, d: the position, prepareForNonConformalCyclicTransfer).
+VELA_HD inline int hitNonConformal(const TrackMeshView& m, TrackState& s, const Vec3& displacement, scalar fraction,
+                                   bool& ok) {
     const label b = s.face - m.nInternalFaces;
     const label k0 = m.nccOffsets[b], k1 = m.nccOffsets[b + 1];
-    if (k0 == k1) return false;
+    if (k0 == k1) return 0;
     const Vec3 sendPos = position(m, s);
     const Vec3 sendDisp = faceDisplacement(m, s);
     const Vec3 dir = displacement - fraction * sendDisp;
@@ -914,28 +926,33 @@ VELA_HD inline bool hitNonConformal(const TrackMeshView& m, TrackState& s, const
     constexpr label kMaxPoly = 64;
     Vec3 poly[kMaxPoly];
     for (label k = k0; k < k1; ++k) {
-        const label tf = m.nccFaces[k];
-        const label v0 = m.faceOffsets[tf], n = m.faceOffsets[tf + 1] - v0;
+        const label t = m.nccTargets[k];
+        const label v0 = m.nccTargetOffsets[t], n = m.nccTargetOffsets[t + 1] - v0;
         if (n > kMaxPoly) {
             ok = false;
-            return false;
+            return 0;
         }
         for (label i = 0; i < n; ++i) {
-            const label pi = m.faceVertices[v0 + i];
             if (m.moving) {
-                const Vec3 p0 = m.oldPoints[pi], p1 = m.points[pi];
+                const Vec3 p0 = m.nccTargetOld[v0 + i], p1 = m.nccTargetNew[v0 + i];
                 poly[i] = (scalar(1) - f) * p0 + f * p1;
             } else {
-                poly[i] = m.points[pi];
+                poly[i] = m.nccTargetNew[v0 + i];
             }
         }
         Vec3 recvPos;
         if (!faceRayVisible13(poly, n, sendPos, dir, recvPos)) continue;
-        locate13(m, s, recvPos, m.owner[tf], ok);
+        const label cell = m.nccTargetCell[t];
+        if (cell < 0) {
+            s.face = m.nccTargetFace[t];
+            s.y = Bary{scalar(1) - (recvPos.x + recvPos.y + recvPos.z), recvPos.x, recvPos.y, recvPos.z};
+            return 2;
+        }
+        locate13(m, s, recvPos, cell, ok);
         s.face = s.tetFace;
-        return true;
+        return 1;
     }
-    return false;
+    return 0;
 }
 
 }  // namespace vela::lagrangian

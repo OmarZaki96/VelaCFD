@@ -60,6 +60,21 @@
 # corrector on the moving mesh and rhoUf mapped across each new stitch.
 # U, p, T, rho, phi, rhoUf and meshPhi. Must-fail control: omega 1 -> 1.001.
 #
+# Eighth case (cloud): particles crossing the rotating couple (the
+# mixerVesselHorizontal2DParticles tutorial's set-up: the functions solver
+# with an incompressibleFluid sub-solver and a clouds fvModel, here a plain
+# `cloud`). 48 particles start on rings in the rotor and in the stator at
+# (3 0.5 0) m/s; OpenFOAM 13 tracks them on the original faces: on a
+# nonConformalCyclic original patch a ray along the displacement relative to
+# the face's motion is cast onto the neighbour original faces at the
+# particle's step fraction, and the particle goes on from the face it hits
+# (else the wall rebound of the original patch applies). 10 steps: positions
+# (cell, tet face and point, barycentric coordinates), U, d and age of every
+# particle. Decomposed on 3 processors, a ray may hit a face of another
+# processor: the particle is sent there with the hit point. Each processor's
+# particles, in their order, must equal OpenFOAM 13's own decomposed run.
+# Must-fail control: U0 (3 0.5 0) -> (3 0.505 0).
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_non_conformal_validation.sh <build-dir> [work-dir]
@@ -82,6 +97,9 @@ ROTEND=0.2
 ROTFIELDS="U p phi Uf meshPhi"
 SLIDEFIELDS="U p phi k epsilon nut Uf meshPhi"
 FLUIDFIELDS="U p T rho phi rhoUf meshPhi"
+CLOUDFIELDS="positions U d age origId origProcId"
+CLOUDU0="(3 0.5 0)"
+CLOUD="$HERE/../lagrangian/compare_cloud.py"
 # p of the rotor case is small (1e-3, against a dynamic pressure of 1e-2):
 # the pressure solver's tolerance shows at 1e-10 of it.
 ROTTOL=${VELA_NON_CONFORMAL_ROTOR_TOL:-1e-9}
@@ -537,6 +555,91 @@ EOF
     sed 's/object p;/object T;/; s/dimensions \[1 -1 -2 0 0 0 0\];/dimensions [0 0 0 1 0 0 0];/; s/internalField uniform 1e5;/internalField uniform 300;/; s/rotor { type zeroGradient; }/rotor { type fixedValue; value uniform 310; }/' "$c/0/p" > "$c/0/T"
 }
 
+# decomposeParDict: method simple with n (nx ny nz), or manual (the
+# cellDecomposition file in constant).
+decomposeDict() {  # dir nProcs "(nx ny nz)"|manual
+    if [ "$3" = manual ]; then
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            "numberOfSubdomains $2;" 'method manual;' 'manualCoeffs { dataFile "cellDecomposition"; }' \
+            > "$1/system/decomposeParDict"
+    else
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            "numberOfSubdomains $2;" 'method simple;' "simpleCoeffs { n $3; }" > "$1/system/decomposeParDict"
+    fi
+}
+
+# The rotor case's cells, rotor on processor 0 and the stator's first and
+# last two quarters on processors 1 and 2 (blockMesh's block order: per
+# quarter the rotor's 4 x 6 cells, then the stator's 4 x 8), so that every
+# particle crossing the couple changes processor.
+ringDecomposition() {  # dir
+    { header labelList cellDecomposition
+      python3 -c '
+cells = []
+for k in range(4):
+    cells += [0] * 24 + [1 if k < 2 else 2] * 32
+print("%d\n(" % len(cells)); print("\n".join(map(str, cells))); print(")")'
+    } > "$1/constant/cellDecomposition"
+}
+
+# The rotor case with particles crossing the couple.
+cloudCase() {  # dir U0
+    local c=$1
+    rotorCase "$c" 1
+    sed -i 's/^solver incompressibleFluid;/solver functions; subSolver incompressibleFluid;/' "$c/system/controlDict"
+    { header dictionary functions; echo 'clouds { type fvModel; #includeModel clouds(name=fvModel) }'; } > "$c/system/functions"
+    { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 1e-5; rho [1 -3 0 0 0 0 0] 1.2;'; } \
+        > "$c/constant/physicalProperties"
+    { header uniformDimensionedVectorField g; echo 'dimensions [0 1 -2 0 0 0 0]; value (0 0 0);'; } > "$c/constant/g"
+    { header vectorField cloudPositions
+      python3 - <<'PY'
+import math
+pts = []
+for r, n, a0 in ((0.75, 24, 3.0), (1.25, 24, 10.0)):
+    for k in range(n):
+        a = math.radians(a0 + 360.0 * k / n)
+        pts.append((r * math.cos(a), r * math.sin(a), 0.05))
+print("%d\n(" % len(pts))
+for p in pts:
+    print("(%.17g %.17g %.17g)" % p)
+print(")")
+PY
+    } > "$c/constant/cloudPositions"
+    { header dictionary cloudProperties
+      cat <<EOF
+type cloud;
+solution
+{
+    coupled false; transient yes; cellValueSourceCorrection off;
+    interpolationSchemes { rho cell; U cellPoint; mu cell; }
+    integrationSchemes { U Euler; }
+    sourceTerms { schemes { U semiImplicit 1; } }
+}
+constantProperties { parcelTypeId 1; rhoMin 1e-15; minParcelMass 1e-15; rho0 2526; constantVolume false; }
+subModels
+{
+    particleForces { sphereDrag; }
+    injectionModels
+    {
+        model1
+        {
+            type manualInjection; nParticle 1; SOI 0; positionsFile "cloudPositions"; U0 $2;
+            sizeDistribution { type fixedValue; value 0.0025; }
+        }
+    }
+    dispersionModel none;
+    patchInteractionModel standardWallInteraction;
+    standardWallInteractionCoeffs { type rebound; e 0.97; mu 0.09; }
+    heatTransferModel none;
+    surfaceFilmModel none;
+    stochasticCollisionModel none;
+    radiation off;
+}
+cloudFunctions {}
+EOF
+    } > "$c/constant/cloudProperties"
+}
+
 # The patches createNonConformalCouples adds (zero faces, at the end of the
 # boundary; the faces stay on the original patches).
 addCouplePatches() {  # dir
@@ -602,7 +705,7 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/fluid"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/fluid" "$REF/cloud"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
@@ -610,9 +713,13 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rotorCase "$WORK/refmeshphi" 1 meshphi
     slideCase "$WORK/refslide" 0.25
     fluidCase "$WORK/reffluid" 1
+    cloudCase "$WORK/refcloud" "$CLOUDU0"
+    cloudCase "$WORK/refcloudpar" "$CLOUDU0"
+    ringDecomposition "$WORK/refcloudpar"
+    decomposeDict "$WORK/refcloudpar" 3 manual
     (cd "$WORK/refsector" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite > log.ncc 2>&1 &&
         foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for refsector"; exit 1; }
-    for c in ref reffan refrotor refmeshphi refslide reffluid; do
+    for c in ref reffan refrotor refmeshphi refslide reffluid refcloud; do
         (cd "$WORK/$c" && blockMesh > log.blockMesh 2>&1 && createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 &&
             foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed for $c"; exit 1; }
     done
@@ -623,6 +730,16 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refmeshphi/$ROTEND/$f" > "$REF/meshPhi/$f.gz"; done
     for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslide/$FANEND/$f" > "$REF/slide/$f.gz"; done
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluid/$ROTEND/$f" > "$REF/fluid/$f.gz"; done
+    (cd "$WORK/refcloudpar" && blockMesh > log.blockMesh 2>&1 &&
+        createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        mpirun -np 3 foamRun -parallel > log.foamRun 2>&1) || { echo "OpenFOAM failed for refcloudpar"; exit 1; }
+    for f in $CLOUDFIELDS; do gzip -9 -n -c "$WORK/refcloud/$ROTEND/lagrangian/cloud/$f" > "$REF/cloud/$f.gz"; done
+    for p in 0 1 2; do
+        mkdir -p "$REF/cloud/processor$p"
+        for f in $CLOUDFIELDS; do
+            gzip -9 -n -c "$WORK/refcloudpar/processor$p/$ROTEND/lagrangian/cloud/$f" > "$REF/cloud/processor$p/$f.gz"
+        done
+    done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -649,6 +766,11 @@ for f in $SLIDEFIELDS; do gunzip -c "$REF/slide/$f.gz" > "$rl/$f"; done
 rc="$WORK/reference/fluid/$ROTEND"
 mkdir -p "$rc"
 for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
+rp="$WORK/reference/cloud"
+for d in "" /processor0 /processor1 /processor2; do
+    mkdir -p "$rp$d"
+    for f in $CLOUDFIELDS; do gunzip -c "$REF/cloud$d/$f.gz" > "$rp$d/$f"; done
+done
 
 runVela() {  # dir [sector]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
@@ -832,6 +954,21 @@ else
     echo "PASS must-fail control (fluid omega 1 -> 1.001)"
 fi
 
+cloudCase "$WORK/cloud" "$CLOUDU0"
+runVela "$WORK/cloud"
+if python3 "$CLOUD" "$rp" "$WORK/cloud/$ROTEND/lagrangian/cloud" 1e-12; then
+    echo "PASS particles crossing a rotating non-conformal couple"
+else
+    echo "FAIL particles crossing a rotating non-conformal couple"; fail=1
+fi
+cloudCase "$WORK/cloudcontrol" "(3 0.505 0)"
+runVela "$WORK/cloudcontrol"
+if python3 "$CLOUD" "$rp" "$WORK/cloudcontrol/$ROTEND/lagrangian/cloud" 1e-12 > /dev/null; then
+    echo "must-fail control PASSED: the comparison cannot see the particles' start velocity"; fail=1
+else
+    echo "PASS must-fail control (cloud U0 (3 0.5 0) -> (3 0.505 0))"
+fi
+
 # Decomposed runs.
 runVelaParallel() {  # dir nProcs "(nx ny nz)"
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
@@ -842,8 +979,7 @@ runVelaParallel() {  # dir nProcs "(nx ny nz)"
         > "$1/system/createNonConformalCouplesDict"
     (cd "$1" && "$BUILD/vela" createNonConformalCouples -overwrite > log.createNonConformalCouples 2>&1) ||
         { echo "vela createNonConformalCouples failed for $1"; exit 1; }
-    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
-        "numberOfSubdomains $2;" 'method simple;' "simpleCoeffs { n $3; }" > "$1/system/decomposeParDict"
+    decomposeDict "$1" "$2" "$3"
     (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
         env -u FOAM_ETC -u WM_PROJECT_DIR OMP_NUM_THREADS=1 $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
         env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
@@ -865,6 +1001,18 @@ if command -v mpirun > /dev/null; then
         echo "PASS rotating non-conformal couple on 3 processors"
     else
         echo "FAIL rotating non-conformal couple on 3 processors"; fail=1
+    fi
+    cloudCase "$WORK/cloudparallel" "$CLOUDU0"
+    ringDecomposition "$WORK/cloudparallel"
+    runVelaParallel "$WORK/cloudparallel" 3 manual
+    ok=1
+    for p in 0 1 2; do
+        python3 "$CLOUD" "$rp/processor$p" "$WORK/cloudparallel/processor$p/$ROTEND/lagrangian/cloud" 1e-12 || ok=0
+    done
+    if [ "$ok" = 1 ]; then
+        echo "PASS particles crossing a rotating non-conformal couple between 3 processors"
+    else
+        echo "FAIL particles crossing a rotating non-conformal couple between 3 processors"; fail=1
     fi
 else
     echo "SKIP decomposed non-conformal couples: no mpirun"

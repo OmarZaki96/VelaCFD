@@ -8,6 +8,7 @@
 #include <ostream>
 #include <set>
 #include <stdexcept>
+#include <unordered_map>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
@@ -17,6 +18,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/split_ncc.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -174,10 +176,53 @@ void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicClou
 void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() {
     setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
     // OpenFOAM 13 non-conformal couples (stitched): the rays on the moved
-    // points.
-    std::vector<label> offsets, faces;
-    nonConformalRayFaces(*polyMesh_, offsets, faces);
-    trackMesh_->setNonConformalRays(offsets, faces);
+    // points, onto the faces of the whole mesh in a decomposed run.
+    const PolyMesh& local = *polyMesh_;
+    const parallel::DecomposedNcc* ctx = nccDecomposed_.get();
+    const PolyMesh& rm = ctx ? ctx->global : local;
+    std::vector<label> goff, gfaces;
+    nonConformalRayFaces(rm, goff, gfaces);
+    lagrangian::TrackMesh::NonConformalRays r;
+    if (rayPointsPrev_.size() != rm.points.size()) rayPointsPrev_ = rm.points;
+    if (!goff.empty()) {
+        const label nIn = local.nInternalFaces(), nb = local.nFaces() - nIn, gIn = rm.nInternalFaces();
+        std::unordered_map<label, label> targetOf;
+        r.offsets.assign(static_cast<std::size_t>(nb) + 1, 0);
+        r.targetOffsets.push_back(0);
+        for (label b = 0; b < nb; ++b) {
+            const label g = ctx ? ctx->faceAddr[static_cast<std::size_t>(nIn + b)] : nIn + b;
+            const label gb = g - gIn;
+            if (gb >= 0 && gb < static_cast<label>(goff.size()) - 1) {
+                for (label k = goff[static_cast<std::size_t>(gb)]; k < goff[static_cast<std::size_t>(gb) + 1]; ++k) {
+                    const label tf = gfaces[static_cast<std::size_t>(k)];
+                    auto [it, added] = targetOf.emplace(tf, static_cast<label>(r.targetCell.size()));
+                    if (added) {
+                        for (label v = rm.faceOffsets[static_cast<std::size_t>(tf)];
+                             v < rm.faceOffsets[static_cast<std::size_t>(tf) + 1]; ++v) {
+                            const auto pi = static_cast<std::size_t>(rm.faceVertices[static_cast<std::size_t>(v)]);
+                            r.targetOld.push_back(rayPointsPrev_[pi]);
+                            r.targetNew.push_back(rm.points[pi]);
+                        }
+                        r.targetOffsets.push_back(static_cast<label>(r.targetNew.size()));
+                        // The cell a parcel entering the face is located
+                        // from: the owner of the face on its processor.
+                        label cell = local.owner[static_cast<std::size_t>(tf)];
+                        if (ctx) {
+                            const label lf = ctx->localFace[static_cast<std::size_t>(tf)];
+                            cell = lf >= 0 ? local.owner[static_cast<std::size_t>(lf)] : -1;
+                        }
+                        r.targetCell.push_back(cell);
+                        r.targetFace.push_back(tf);
+                    }
+                    r.targets.push_back(it->second);
+                }
+            }
+            r.offsets[static_cast<std::size_t>(b) + 1] = static_cast<label>(r.targets.size());
+        }
+    }
+    rayPointsPrev_ = rm.points;
+    trackMesh_->setNonConformalRays(r);
+    if (ctx) cloud_->setNonConformalTransfer(ctx);
 }
 
 void IcoUncoupledKinematicParcelSolver::updateWallVelocity() { setCloudWallVelocity(*U_, *cloud_); }
