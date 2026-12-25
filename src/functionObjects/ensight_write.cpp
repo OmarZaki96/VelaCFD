@@ -16,6 +16,7 @@
 
 #include "cell_shapes.hpp"
 #include "ensight_file.hpp"
+#include "vela/io/case.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/io/notices.hpp"
@@ -101,7 +102,8 @@ EnsightWrite::EnsightWrite(Host& host, std::string name, const io::Dictionary& d
         io::refuse("functionObjects", dict.path() + ": ensightWrite collateTimes false");
     // Names or regular expressions (OpenFOAM wordRes).
     fields_ = dict.get<std::vector<std::string>>("fields");
-    std::string format = host.caseRef().control().writeFormat;
+    // v1912: the case's writeFormat; v2412: binary unless given.
+    std::string format = io::v2412Dialect() ? std::string("binary") : host.caseRef().control().writeFormat;
     dict.readIfPresent("format", format);
     if (format != "ascii" && format != "binary") {
         throw std::runtime_error(dict.path() + ": ensightWrite format " + format + " (ascii or binary)");

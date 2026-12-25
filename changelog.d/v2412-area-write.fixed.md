@@ -1,1 +1,2 @@
 - OpenFOAM v2412 cases: `areaWrite` writes v2412's ensight layout: the area mesh is `region0` (`areaWrite/region0/region0.case`), files are binary unless `formatOptions` say otherwise, `fieldsDict` is v2412's writer state file, and there are no `centres` or `faceAreaNormals` fields. The v2412 planeTransport tutorial's areaWrite output now matches.
+- OpenFOAM v2412 cases: `ensightWrite` writes binary files unless its `format` entry says otherwise (v1912 follows the case's `writeFormat`).

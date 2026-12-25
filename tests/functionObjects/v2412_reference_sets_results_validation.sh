@@ -21,6 +21,7 @@
 #   coeffs:   forceCoeffs with writeFields (v2412 writes forceCoeff and
 #             momentCoeff, no "<name>:" prefix);
 #   bdry:     surfaces, boundaryData format (v2412 FoamFile headers);
+#   ens:      ensightWrite of p (v2412: binary unless "format" is given);
 #   binA, binB: binField singleDirectionUniformBin of forceCoeff (patch
 #             normal/tangential parts, cumulative, geometric limits) and of
 #             p and momentCoeff (given limits, two patches).
@@ -125,6 +126,11 @@ functions
         interpolationScheme cell; fields (p U);
         surfaces { outlet { type patch; patches (outlet); interpolate false; } }
     }
+    ens
+    {
+        type ensightWrite; libs (utilityFunctionObjects); writeControl writeTime; fields (p);
+        patches (lowerWall);
+    }
     binB
     {
         type binField; libs (fieldFunctionObjects); binModel singleDirectionUniformBin;
@@ -159,6 +165,32 @@ extract() {  # case out
     for f in points 4/p 4/U; do
         sed -n '/^FoamFile/,$p' "$1/postProcessing/bdry/outlet/$f" | sed 's|location .*|location <case>;|' > "$2/bdry_$(echo $f | tr / _)"
     done
+    # ensightWrite: v2412 writes binary files unless "format" says otherwise.
+    # As text: "binary" or "ascii", then the text records and numbers.
+    python3 - "$1/postProcessing/ens/data/00000004/p" "$2/ens_p" <<'PY'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+out = []
+if b'\0' in d:
+    out.append('binary')
+    i = 0
+    while i < len(d):
+        r = d[i:i + 80]
+        t = r.rstrip(b'\0 ')
+        # the first record is the description ("<time>/p <scalar>")
+        if len(r) == 80 and (i == 0 or t[:1].isalpha()) and all(32 <= c < 127 for c in t):
+            out.append(t.decode().replace(' ', '_'))
+            i += 80
+            if t == b'part':
+                out.append(str(struct.unpack('<i', d[i:i + 4])[0]))
+                i += 4
+        else:
+            out.append('%.8e' % struct.unpack('<f', d[i:i + 4])[0])
+            i += 4
+else:
+    out = ['ascii'] + d.decode().split()
+open(sys.argv[2], 'w').write('\n'.join(out) + '\n')
+PY
     # v2412 names the coefficient fields without the "coeffs:" prefix.
     (cd "$1/4" && ls | grep -E "Coeff" > "$2/coeffFields.lines")
 }
@@ -184,7 +216,8 @@ for f in sorted(set(os.listdir(ref)) | set(os.listdir(got))):
     # Fields: relative to the largest value (round-off in near-zero cells).
     floor = big if f.startswith('ref') else 1e-6 * big
     d = max((abs(x - y) / max(abs(x), floor, 1e-300) for x, y in zip(na, nb)), default=0)
-    good = d <= tol
+    # ensight files hold 32-bit floats: allow two units in the last place.
+    good = d <= (max(tol, 2.5e-7) if f.startswith('ens_') else tol)
     ok &= good
     print(f'  {f}: max relative difference = {d:.2e} {"ok" if good else "FAIL"}')
 sys.exit(0 if ok else 1)
