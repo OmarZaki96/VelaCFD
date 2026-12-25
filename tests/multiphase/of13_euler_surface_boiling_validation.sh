@@ -12,13 +12,15 @@
 #   - the latent heat taken at the liquid temperature (OpenFOAM 13) or at
 #     the saturation temperature (OpenFOAM 14);
 #   - the residualDiameter diameter model and the Gunn and nonSpherical heat
-#     transfer models, with heatTransferLimitedPhaseChange beside it.
+#     transfer models, with heatTransferLimitedPhaseChange beside it;
+#   - the wallHeatFlux function object of the solid phase (phase solid).
 # OpenFOAM v1912, which CI installs, has no such module, so the case is
 # compared with results OpenFOAM 13's foamRun computed for it, stored
 # gzipped in tests/multiphase/data/of13EulerSurfaceBoiling.
 #
 # Case: a 2-D column of 12 x 30 cells; a hot solid bed (fraction 0.5 at the
-# floor falling to 0 at y = 0.12, near 385 K) under water near saturation
+# floor falling to 0 at y = 0.12, near 385 K, its floor held at 392 K)
+# under water near saturation
 # (373.15 K) up to y = 0.2, vapour above; every temperature varies in x and
 # y; 8 steps of 1 ms, 3 outer correctors, tight linear solvers.
 # Must-fail controls: departure frequency Cf 1.25 for 1.18, nonSpherical
@@ -69,7 +71,8 @@ blocks ( hex (0 1 2 3 4 5 6 7) (12 30 1) simpleGrading (1 1 1) );
 boundary
 (
     top { type patch; faces ((3 7 6 2)); }
-    walls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0)); }
+    walls { type wall; faces ((0 4 7 3) (2 6 5 1)); }
+    floor { type wall; faces ((1 5 4 0)); }
     frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
 );
 EOF
@@ -96,6 +99,16 @@ timeFormat general;
 timePrecision 8;
 runTimeModifiable no;
 adjustTimeStep no;
+functions
+{
+    wallHeatFluxSolid
+    {
+        type wallHeatFlux;
+        libs ("libfieldFunctionObjects.so");
+        writeControl writeTime;
+        phase solid;
+    }
+}
 EOF
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
@@ -310,7 +323,10 @@ def lst(v):
     return "nonuniform List<scalar> %d (\n%s\n)" % (len(v), "\n".join("%.16g" % x for x in v))
 def scalar(obj, internal, bnd, dims="[0 0 0 0 0 0 0]"):
     with open(d + "/" + obj, "w") as f:
-        f.write(head("volScalarField", obj) + "dimensions %s;\ninternalField %s;\nboundaryField\n{\n%s\n    frontAndBack { type empty; }\n}\n" % (dims, internal, bnd))
+        # The floor is a wall like the others, except for the heated solid.
+        floor = floorT if obj == "T.solid" else bnd.split("\n")[-1].replace("walls", "floor")
+        f.write(head("volScalarField", obj) + "dimensions %s;\ninternalField %s;\nboundaryField\n{\n%s\n%s\n    frontAndBack { type empty; }\n}\n" % (dims, internal, bnd, floor))
+floorT = "    floor { type fixedValue; value uniform 392; }"
 scalar("alpha.solid", lst(solid), "    top { type zeroGradient; }\n    walls { type zeroGradient; }")
 scalar("alpha.liquid", lst(liquid), "    top { type inletOutlet; phi phi.liquid; inletValue uniform 0; value uniform 0; }\n    walls { type zeroGradient; }")
 scalar("alpha.gas", lst(gas), "    top { type inletOutlet; phi phi.gas; inletValue uniform 1; value uniform 1; }\n    walls { type zeroGradient; }")
@@ -326,7 +342,7 @@ scalar("p_rgh", "uniform 1e5", "    top { type prghPressure; p uniform 1e5; valu
 for ph in ("gas", "liquid"):
     with open(d + "/U." + ph, "w") as f:
         f.write(head("volVectorField", "U." + ph) + "dimensions [0 1 -1 0 0 0 0];\ninternalField uniform (0 0 0);\nboundaryField\n{\n"
-                "    top { type pressureInletOutletVelocity; phi phi.%s; value uniform (0 0 0); }\n    walls { type noSlip; }\n    frontAndBack { type empty; }\n}\n" % ph)
+                "    top { type pressureInletOutletVelocity; phi phi.%s; value uniform (0 0 0); }\n    walls { type noSlip; }\n    floor { type noSlip; }\n    frontAndBack { type empty; }\n}\n" % ph)
 PY
 }
 
@@ -337,6 +353,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     writeCase "$c"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
     for f in $STORE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/$f.gz"; done
+    gzip -9 -n -c "$c/postProcessing/wallHeatFluxSolid/0/wallHeatFlux.dat" > "$REF/wallHeatFlux.dat.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -359,6 +376,23 @@ fi
 nz=$(python3 -c 'import re,sys; s=open(sys.argv[1]).read(); m=re.search(r"nonuniform List<scalar>\s*\d+\s*\(([^)]*)\)", s); print(sum(1 for x in m.group(1).split() if float(x) > 0) if m else 0)' "$c/$END_TIME/solidSurfaceBoiling:mDot")
 [ "$nz" -gt 100 ] || { echo "FAIL: surface boiling inactive ($nz cells with mDot > 0)"; fail=1; }
 if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" $COMPARE; then echo "PASS boiling"; else echo "FAIL boiling"; fail=1; fi
+# The solid's wall heat flux (wallHeatFlux with phase solid): the rows of
+# its file at the start and end times, for both walls.
+gunzip -c "$REF/wallHeatFlux.dat.gz" > "$ref/wallHeatFlux.dat"
+if python3 - "$ref/wallHeatFlux.dat" "$c/postProcessing/wallHeatFluxSolid/0/wallHeatFlux.dat" "$TOL" <<'PY'
+import sys
+def rows(p):
+    return [l.split() for l in open(p) if not l.startswith("#")]
+a, b, tol = rows(sys.argv[1]), rows(sys.argv[2]), float(sys.argv[3])
+ok = len(a) == len(b) == 4
+for x, y in zip(a, b):
+    ok = ok and x[1] == y[1]
+    for u, v in zip(x[2:], y[2:]):
+        ok = ok and abs(float(u) - float(v)) <= tol * max(abs(float(u)), 1.0)
+print("  wallHeatFlux.dat: %d rows, %s" % (len(b), "match" if ok else "DIFFER"))
+sys.exit(0 if ok else 1)
+PY
+then echo "PASS wallHeatFlux of the solid"; else echo "FAIL wallHeatFlux of the solid"; fail=1; fi
 
 # Must-fail controls (and, for OpenFOAM 14, the case read as OpenFOAM 13).
 controls="cf fac"; [ "$FOUNDATION" = 14 ] && controls="cf fac of13"

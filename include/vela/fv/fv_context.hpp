@@ -328,6 +328,15 @@ public:
     // turbulence on all boundary faces (wallHeatTransfer). Unset without.
     void setBoundaryKappaEff(std::function<Array<scalar>()> f) { boundaryKappaEff_ = std::move(f); }
     const std::function<Array<scalar>()>& boundaryKappaEff() const { return boundaryKappaEff_; }
+    // The wall heat flux of one phase of a multiphase solver (OpenFOAM 13's
+    // multiphaseEuler wallHeatFlux with "phase"): q = coef snGrad(field) on
+    // the boundary faces, the phase's thermophysical transport. Fills coef
+    // (all boundary faces) and field; false for an unknown phase, throws for
+    // a phase whose transport it does not cover. Unset without phases.
+    using PhaseWallHeatFluxFn =
+        std::function<bool(const std::string& phase, Array<scalar>& coef, const VolField<scalar>*& field)>;
+    void setPhaseWallHeatFlux(PhaseWallHeatFluxFn f) { phaseWallHeatFlux_ = std::move(f); }
+    const PhaseWallHeatFluxFn& phaseWallHeatFlux() const { return phaseWallHeatFlux_; }
     // Effective dynamic viscosity mu + rho*nut of the solver's thermo and
     // turbulence on all boundary faces (OpenFOAM's turbulence->muEff(patchi),
     // read by semiPermeableBaffleMassFraction). Unset without a thermo.
@@ -401,6 +410,7 @@ private:
     std::string dataDir_, startTimeName_;
     const io::Dictionary* thermoDict_ = nullptr;
     std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_, boundaryMuEff_;
+    PhaseWallHeatFluxFn phaseWallHeatFlux_;
     SpeciesFieldsFn speciesFields_;
     SpecieThermo specieThermo_;
     std::map<std::string, BoundaryArrayFn> boundaryArrays_;
