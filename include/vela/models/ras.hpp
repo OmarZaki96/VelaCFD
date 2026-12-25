@@ -350,6 +350,8 @@ public:
     // with nutUSpaldingWallFunction.
     const WallData& wallData() const { return wall_; }
     const std::vector<label>& nutUSpaldingPatches() const { return nutUSpaldingPatches_; }
+    const std::vector<label>& nutkPatches() const { return nutkPatches_; }
+    const WallFunctionCoeffs& wallFunctionCoeffs() const { return wf_; }
 
 protected:
     bool nearWallStale_ = false;
@@ -683,6 +685,11 @@ public:
     // Wall distance on cells and boundary faces.
     const Array<scalar>& yCells() const { return yCells_; }
     const Array<scalar>& yBoundary() const { return yBoundary_; }
+    const std::vector<label>& omegaWallPatches() const { return omegaWallPatches_; }
+    bool F3() const { return F3_; }
+    // The adjoint model's G computation (OpenFOAM's omega
+    // correctBoundaryConditions there) sets the wall cells' omega again.
+    fv::volScalarField& omegaRef() { return omega_; }
 
     // Public for nvcc (device lambdas).
     // S2 = 2 |symm(grad U)|^2 on cells and boundary faces.
@@ -1112,6 +1119,7 @@ public:
     bool supportsMeshMotion() const override { return true; }
     // The wall distance follows the mesh.
     void meshMoved() override;
+    void recomputeWallDistance() override;
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
