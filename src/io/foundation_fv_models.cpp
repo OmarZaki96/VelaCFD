@@ -318,11 +318,68 @@ Dictionary keepIncludeSources(const Dictionary& from, Dictionary to) {
     }
     return to;
 }
+
+// OpenFOAM 14 movers name the motion solver as their type (`mover { type
+// solidBody; solidBodyMotionFunction { type rotatingMotion; ... } }`, `type
+// list;` with the solvers as sub-dictionaries): their OpenFOAM 13 form
+// (`type motionSolver; motionSolver solidBody; solidBodyMotionFunction
+// rotatingMotion; rotatingMotionCoeffs { ... }`, motionSolverList).
+std::string of14MotionFunction(const Dictionary& f) {
+    const std::string type = f.get<std::string>("type");
+    std::string text = "solidBodyMotionFunction " + type + ";\n" + type + "Coeffs\n{\n";
+    for (const Entry* e : f.entries()) {
+        e->markUsed();
+        if (e->keyword() == "type") continue;
+        // multiMotion: each motion in the same form.
+        if (type == "multiMotion" && e->isDict())
+            text += e->keyword() + "\n{\n" + of14MotionFunction(e->dict()) + "}\n";
+        else
+            text += entryText(*e);
+    }
+    return text + "}\n";
+}
+
+std::string of14Solver(const Dictionary& m, bool top) {
+    const std::string type = m.get<std::string>("type");
+    std::string text = top ? "type motionSolver;\n" : "";
+    if (type == "list") {
+        text += "motionSolver motionSolverList;\nsolvers\n{\n";
+        for (const Entry* e : m.entries())
+            if (e->isDict()) text += e->keyword() + "\n{\n" + of14Solver(e->dict(), false) + "}\n";
+        text += "}\n";
+        for (const Entry* e : m.entries())
+            if (!e->isDict() && e->keyword() != "type") text += entryText(*e);
+        return text;
+    }
+    text += "motionSolver " + type + ";\n";
+    for (const Entry* e : m.entries()) {
+        if (e->keyword() == "type") continue;
+        if (e->keyword() == "solidBodyMotionFunction" && e->isDict())
+            text += of14MotionFunction(e->dict());
+        else
+            text += entryText(*e);
+    }
+    return text;
+}
+
+// Whether `mover` is in OpenFOAM 14's form.
+bool of14Mover(const Dictionary& m) {
+    std::string type;
+    if (!m.readIfPresent("type", type)) return false;
+    return type != "motionSolver" && type != "multiValveEngine" && type != "none";
+}
 }  // namespace
 
 Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) {
     Dictionary d = readDictionary(file, po);
     if (!foundationDialect()) return d;
+    if (const Dictionary* m = d.findDict("mover"); m && of14Mover(*m)) {
+        macroNames.clear();
+        std::string text;
+        for (const Entry* e : d.entries())
+            text += e->keyword() == "mover" ? "mover\n{\n" + of14Solver(*m, true) + "}\n" : entryText(*e);
+        d = keepIncludeSources(d, parseDictionary(text, file, po));
+    }
     if (const Dictionary* topo = d.findDict("topoChanger")) {
         // `topoChanger { type refiner; mover none; ... }` without a mover is
         // v1912's dynamicRefineFvMesh with the same coefficients.
