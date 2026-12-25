@@ -213,7 +213,7 @@ def coded(root):
           "internalField\n{\n    type coded;\n\n    evaluate\n    #{\n"
           "        field = velocity(1, 0, 0) + (C ^ rate(2, 0, 0)) + (C & C)*velocity(0, 0, 0.5)/area(0.25);\n"
           "    #};\n}\n"
-          "boundaryField\n{\n"
+          "boundaryField\n{\n    #includeEtc \"caseDicts/setConstraintTypes\"\n"
           "    inlet\n    {\n        type functionalFixedValue;\n        value\n        {\n"
           "            $internalField;\n        }\n    }\n"
           "    walls { type noSlip; }\n}\n")
@@ -222,7 +222,7 @@ def coded(root):
           "internalField\n{\n    type coded;\n\n    evaluate\n    #{\n"
           "        field = temperature(300) + mag(C)/length(0.1)*temperature(10);\n"
           "    #};\n}\n"
-          "boundaryField\n{\n"
+          "boundaryField\n{\n    #includeEtc \"caseDicts/setConstraintTypes\"\n"
           "    inlet\n    {\n        type functionalFixedValue;\n        value\n        {\n"
           "            $internalField;\n        }\n    }\n"
           "    walls { type zeroGradient; }\n}\n")

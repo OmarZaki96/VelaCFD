@@ -778,7 +778,10 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.hasValue = true;
         pd.valueUniform = false;
         pd.value = std::move(v);
-        d.setText("value", size > 0 ? entryText(pd.value, nc, ltype, wo) : listText(pd.value, nc, ltype, wo));
+        // (as text: the writer writes the list in the file's format)
+        io::WriteOptions ao = wo;
+        ao.binary = false;
+        d.setText("value", size > 0 ? entryText(pd.value, nc, ltype, ao) : listText(pd.value, nc, ltype, ao));
     };
     auto fill = [&](const std::vector<double>& c) {
         std::vector<double> v;

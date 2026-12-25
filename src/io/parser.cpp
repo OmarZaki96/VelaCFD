@@ -203,6 +203,23 @@ mergeTolerance 1e-6;
 )";
     }
     if (name == "caseDicts/setConstraintTypes") {
+        // OpenFOAM 14 gives the coupled constraint types no value (the
+        // internal field may be a field function).
+        if ((foundation || foundationDialect()) && foundationVersion() >= 14)
+            return R"(
+cyclic { type cyclic; }
+cyclicSlip { type cyclicSlip; }
+nonConformalCyclic { type nonConformalCyclic; }
+nonConformalError { type nonConformalError; }
+empty { type empty; }
+processor { type processor; }
+processorCyclic { type processorCyclic; }
+nonConformalProcessorCyclic { type nonConformalProcessorCyclic; }
+symmetryPlane { type symmetryPlane; }
+symmetry { type symmetry; }
+wedge { type wedge; }
+internal { type internal; }
+)";
         return R"(
 cyclic { type cyclic; }
 cyclicAMI { type cyclicAMI; }
