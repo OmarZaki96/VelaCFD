@@ -14,7 +14,8 @@
 #    the processor patch values to the solver's start);
 #  - foamDictionary -set "entry0/...=..., ..." on polyMesh/boundary (a file
 #    that is a bare list), then -rename in the list form and with -entry
-#    (the entry keeps its place).
+#    (the entry keeps its place), and -dict -merge <file> (foamMergeCase's
+#    form: a sub-dictionary merged, "~name" removing an entry, a new entry).
 # Must-fail control: a setFields box one cell narrower must FAIL.
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the reference.
 #
@@ -58,8 +59,12 @@ steps() {  # case dir, out dir
         > log.rename 2>&1 && "${V[@]}" foamDictionary system/decomposeParDict -entry method -rename decompositionMethod \
         >> log.rename 2>&1)
     python3 "$HERE/case_bundle.py" "$c" "$o/rename" constant/polyMesh/boundary system/decomposeParDict
+    printf '%s\n' 'FoamFile { format ascii; class dictionary; object decomposeParDict; }' \
+        'simpleCoeffs { delta 0.001; }' '~decompositionMethod;' 'method simple;' > "$c/system/mergeDict"
+    (cd "$c" && "${V[@]}" foamDictionary -dict -merge system/mergeDict system/decomposeParDict > log.merge 2>&1)
+    python3 "$HERE/case_bundle.py" "$c" "$o/merge" system/decomposeParDict
 }
-STEPS="decompose setFields foamDictionary rename"
+STEPS="decompose setFields foamDictionary rename merge"
 
 rm -rf "$WORK/case"
 python3 "$HERE/make_foundation_par_allrun_case.py" "$WORK/case"

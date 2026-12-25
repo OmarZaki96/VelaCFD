@@ -1,0 +1,1 @@
+- `vela foamDictionary -dict -merge <file>` merges a file's entries into a dictionary as OpenFOAM 13 does. Sub-dictionaries merge recursively, and a `~name` entry removes `name`. OpenFOAM 13's `foamMergeCase` script uses this to build variant tutorials such as `damBreakFine`.

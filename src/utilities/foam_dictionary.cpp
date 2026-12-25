@@ -24,6 +24,7 @@
 #include <cctype>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -587,8 +588,8 @@ int runFoamDictionary(const std::vector<std::string>& argv) {
 
 int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
     try {
-        std::optional<std::string> entryName, setValue, addValue, diffFile, renameValue;
-        bool keywords = false, value = false, remove = false, expand = false;
+        std::optional<std::string> entryName, setValue, addValue, diffFile, renameValue, mergeValue;
+        bool keywords = false, value = false, remove = false, expand = false, dictOption = false;
         std::vector<std::string> files;
         gPrecision = 6;
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -608,6 +609,10 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 renameValue = argv[++i];
             } else if (s == "-add" && more) {
                 addValue = argv[++i];
+            } else if (s == "-merge" && more) {
+                mergeValue = argv[++i];
+            } else if (s == "-dict") {
+                dictOption = true;
             } else if (s == "-diff" && more) {
                 diffFile = argv[++i];
             } else if (s == "-precision" && more) {
@@ -684,10 +689,55 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 d.add(std::move(copy), io::Dictionary::MergeMode::Overwrite);
             }
         };
+        if (dictOption && !mergeValue) io::refuse(kTool, "-dict without -merge");
+        if (mergeValue && (!dictOption || entryName || setValue || addValue || remove || renameValue || keywords ||
+                           value || diffFile))
+            io::refuse(kTool, "-merge other than \"-dict -merge <file>\" of a whole file");
+        if (mergeValue) {
+            // OpenFOAM 13 -dict -merge <file>: the file's entries (its
+            // FoamFile header too) merged into the dictionary: a keyword
+            // "~name" removes name; sub-dictionaries merge recursively; any
+            // other entry replaces the one of its name in place or is
+            // appended.
+            refuseEval(file);
+            if (!fs::is_regular_file(*mergeValue)) throw std::runtime_error("Cannot open file " + *mergeValue);
+            const io::Dictionary from = readWithHeader(*mergeValue);
+            const std::function<void(io::Dictionary&, const io::Dictionary&)> mergeInto =
+                [&](io::Dictionary& tgt, const io::Dictionary& src) {
+                    for (const io::Entry* e : src.entries()) {
+                        const std::string& k = e->keyword();
+                        if (!k.empty() && k[0] == '~') {
+                            tgt.remove(k.substr(1));
+                            continue;
+                        }
+                        const io::Entry* old = tgt.findEntry(k, false, false);
+                        if (old && old->isDict() && e->isDict()) {
+                            io::Dictionary merged = old->dict();
+                            mergeInto(merged, e->dict());
+                            auto copy = std::make_unique<io::Entry>(k, old->isPattern(),
+                                                                    std::make_unique<io::Dictionary>(merged));
+                            copy->setQuoted(old->quoted());
+                            copy->setLine(old->line());
+                            tgt.add(std::move(copy), io::Dictionary::MergeMode::Overwrite);
+                            continue;
+                        }
+                        auto copy = e->isDict() ? std::make_unique<io::Entry>(
+                                                      k, e->isPattern(), std::make_unique<io::Dictionary>(e->dict()))
+                                                : std::make_unique<io::Entry>(k, e->isPattern(), e->stream());
+                        copy->setQuoted(e->quoted());
+                        copy->setLine(e->line());
+                        tgt.add(std::move(copy), io::Dictionary::MergeMode::Overwrite);
+                    }
+                };
+            mergeInto(dict, from);
+            changed = true;
+        }
         if (renameValue && (setValue || addValue || remove || keywords || value || diffFile))
             io::refuse(kTool, "-rename with other options");
         if (renameValue) refuseEval(file);
-        if (renameValue && entryName) {
+        if (mergeValue) {
+            // (Merged above.)
+        } else if (renameValue && entryName) {
             renameScoped(*entryName, *renameValue);
             changed = true;
         } else if (renameValue) {
