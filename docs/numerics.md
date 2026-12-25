@@ -634,6 +634,25 @@ every solver already); `n8` gives the same factorisation at any thread
 count and was 1.2x to 4.4x faster than the multicolour order on the same
 cases.
 
+### GAMG DIC block size on large 3-D meshes
+
+On CPU builds the finest level's DIC smoother blocks (item 1 below) hold
+at least the widest front of cells (the most cells at one distance from
+where a Cuthill-McKee order starts; a well-numbered mesh's cell numbers
+advance front by front too). They are doubled from 1024 cells until they
+do, and stay at most a sixteenth of the level. On a large 3-D mesh a
+1024-cell block is only part of one front, so the couplings from front
+to front, the strongest across flat cells, never fall inside a block.
+v2412 DTCHull (846k cells, widest front 19k, 32k-cell blocks): its first
+3 steps take 78 pressure V-cycles instead of 317 (OpenFOAM v2412: 72) and
+27 s instead of 34 s on 4 threads. OpenFOAM 14 wave3D (3.2M cells, 37k,
+64k-cell blocks): 30 instead of 155 in the first step (OpenFOAM 14: 87),
+49 s instead of 81 s. planeChannel (2.7M cells, 4.5k): 98 instead of 103
+in 3 steps, and a 1M-cell cavity 208 instead of 216. 2-D meshes (pitzDaily, damBreak) keep
+1024-cell blocks. The block size depends only on the mesh, so results do
+not depend on the thread count. `VELA_GAMG_DIC_BLOCK`, when set, is used
+on every level as given.
+
 ### GAMG on meshes with scattered cell numbers
 
 On CPU builds GAMG follows the mesh instead of its cell numbers on levels
@@ -668,18 +687,6 @@ applies the order on every level. Results do not depend on the thread
 count, and differ from those without it within the solver tolerances.
 On a GPU build, or with any OpenFOAM solver, `renumberMesh` on such a
 mesh gives the same gain for every solver.
-
-On the finest level in this order the DIC blocks hold at least the widest
-Cuthill-McKee front (the most cells at one distance from where the order
-starts): they are doubled from 1024 cells until they do. On a large 3-D
-mesh a 1024-cell block is only part of one front, so the couplings from
-one front to the next, the strongest across flat cells, never fall inside
-a block. OpenFOAM 14's wave3D (3.2M cells, fronts of 6k cells typical and
-37k at most) gets 64k-cell blocks: its first step takes 30 pressure
-V-cycles instead of 155 (OpenFOAM 14: 87) and 49 s instead of 81 s on 4
-threads. The block size depends only on the mesh, so results still do
-not depend on the thread count. `VELA_GAMG_DIC_BLOCK`, when set, is used
-on every level as given.
 
 ## GPU-motivated differences from OpenFOAM
 
