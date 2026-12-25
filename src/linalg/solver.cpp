@@ -298,6 +298,11 @@ private:
 bool wantsSequentialFallback(const SolverControls& c) {
     if (!c.sequentialFallback || c.coupled || c.maxIter <= 0) return false;
     if (const char* e = std::getenv("VELA_DIC_SEQUENTIAL_FALLBACK"); e && std::string(e) == "0") return false;
+#if !defined(VELA_ENABLE_CUDA)
+    // Already OpenFOAM's natural-order factorisation (the CPU default): a
+    // retry would repeat the same solve.
+    if (naturalDICRequested()) return false;
+#endif
     const bool krylov =
         c.solver == "PCG" || c.solver == "PPCG" || c.solver == "PPCR" || c.solver == "PBiCGStab" || c.solver == "PBiCG";
     return krylov &&
