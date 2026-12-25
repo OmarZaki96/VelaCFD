@@ -2605,3 +2605,10 @@ title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal int
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of13VoFPcorrNames"
+title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr settings, alphaPhi.<phase> and rho written, and a restart from OpenFOAM 13's own fields, against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
+estimate = 1
