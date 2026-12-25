@@ -1615,6 +1615,7 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
 // extraction as surfaceFeatureExtract with OpenFOAM 13's dictionary,
 // surface directory (constant/geometry), log, flat-edge tolerance
 // (cos(0.1) with 0.1 in radians) and writeObj output (the edge mesh only).
+
 int runSurfaceFeatures(const std::vector<std::string>& args) {
     constexpr const char* kTool13 = "surfaceFeatures";
     std::string caseDir = ".";
@@ -1750,6 +1751,10 @@ int runSurfaceFeatures(const std::vector<std::string>& args) {
                         st << "Removing features of length < "
                            << (trim->found("minLen") ? opt.minLen : -1.0 / std::numeric_limits<double>::epsilon())
                            << "\nRemoving features with number of edges < " << opt.minElem << "\n";
+                    if (!opt.nonManifoldEdges)
+                        st << "Removing all non-manifold edges (edges with > 2 connected faces) unless they cross "
+                              "multiple regions\n";
+                    if (!opt.openEdges) st << "Removing all open edges (edges with 1 connected face)\n";
                     std::cout << st.str();
                 }
                 Result R;
