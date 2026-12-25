@@ -172,6 +172,9 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
 // one of the libraries patch_field_types.inc knows (false: a type only a
 // solver or another library defines, read as generic).
 bool anyLibraryPatchType(const std::string& cls, const std::string& type);
+// OpenFOAM v2412's libthermoTools patch field types (generic in utilities
+// that do not load it).
+bool thermoToolsPatchType(const std::string& type);
 
 // A GeometricField value entry as OpenFOAM writes it at run time: "uniform
 // X;" or "nonuniform List<T> " with the list on its own lines and ';' on the

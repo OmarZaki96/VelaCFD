@@ -341,6 +341,29 @@ std::uint32_t hashString(const std::string& s) { return foamStringHash(s); }
 
 }  // namespace
 
+bool thermoToolsPatchType(const std::string& type) {
+    static const std::set<std::string> thermoTools = {"compressible::alphatJayatillekeWallFunction",
+                                                      "compressible::alphatWallFunction",
+                                                      "compressible::thermalBaffle1D",
+                                                      "compressible::thermalBaffle1D<hConstSolidThermoPhysics>",
+                                                      "compressible::thermalBaffle1D<hPowerSolidThermoPhysics>",
+                                                      "compressible::turbulentTemperatureCoupledBaffleMixed",
+                                                      "compressible::turbulentTemperatureRadCoupledMixed",
+                                                      "convectiveHeatTransfer",
+                                                      "externalWallHeatFluxTemperature",
+                                                      "fixedIncidentRadiation",
+                                                      "humidityTemperatureCoupledMixed",
+                                                      "lumpedMassWallTemperature",
+                                                      "outletMachNumberPressure",
+                                                      "outletMappedUniformInletHeatAddition",
+                                                      "semiPermeableBaffleMassFraction",
+                                                      "semiPermeableBaffleVelocity",
+                                                      "sorptionWallFunction",
+                                                      "totalFlowRateAdvectiveDiffusive",
+                                                      "wallHeatTransfer"};
+    return thermoTools.count(type) > 0;
+}
+
 bool anyLibraryPatchType(const std::string& cls, const std::string& type) {
     const int c = classIndex(cls);
     return c < 0 || knownPatchFieldType(c, type, ~0u);
@@ -368,24 +391,7 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
         // v2412's thermoTools types: constructed only when a library that
         // is or links thermoTools is loaded; otherwise generic (v1912 had
         // them in the turbulence libraries that fieldFunctionObjects links).
-        static const std::set<std::string> thermoTools = {"compressible::alphatJayatillekeWallFunction",
-                                                          "compressible::alphatWallFunction",
-                                                          "compressible::thermalBaffle1D",
-                                                          "compressible::turbulentTemperatureCoupledBaffleMixed",
-                                                          "compressible::turbulentTemperatureRadCoupledMixed",
-                                                          "convectiveHeatTransfer",
-                                                          "externalWallHeatFluxTemperature",
-                                                          "fixedIncidentRadiation",
-                                                          "humidityTemperatureCoupledMixed",
-                                                          "lumpedMassWallTemperature",
-                                                          "outletMachNumberPressure",
-                                                          "outletMappedUniformInletHeatAddition",
-                                                          "semiPermeableBaffleMassFraction",
-                                                          "semiPermeableBaffleVelocity",
-                                                          "sorptionWallFunction",
-                                                          "totalFlowRateAdvectiveDiffusive",
-                                                          "wallHeatTransfer"};
-        if (cls.rfind("point", 0) != 0 && thermoTools.count(type)) {
+        if (cls.rfind("point", 0) != 0 && thermoToolsPatchType(type)) {
             static const std::set<std::string> loaders = {"thermoTools",
                                                           "VoFphaseCompressibleTurbulenceModels",
                                                           "compressibleTwoPhaseMixtureTurbulenceModels",
