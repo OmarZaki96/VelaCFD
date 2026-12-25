@@ -197,6 +197,8 @@ public:
         Array<Vec3> DDtU;
         // Old-time levels (cells, and boundary faces where needed).
         Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
+        // OpenFOAM 13 with MRF zones: Sf . Uf (MovingPhaseModel::correctUf), and at the step start.
+        Array<scalar> of13PhiUf, of13PhiUf0;
         Array<Vec3> U0B;
         bool hasAlpha0 = false;
         // Crank-Nicolson: the old-old levels (cells), each created as a copy
@@ -1056,6 +1058,10 @@ private:
     const io::Entry* referencePhaseEntry_ = nullptr;
     int of13Reference_ = -1;
     bool of13MulesCorr_ = false, of13Clip_ = true, of13DragCorrection_ = false, of13VmDdtCorrection_ = false;
+    // OpenFOAM 13 pressureReference: when every phase is incompressible and
+    // p_rgh has no fixed level (-1 otherwise).
+    label of13PRefCell_ = -1;
+    scalar of13PRefValue_ = 0;
     scalar of13MulesCorrRelax_ = scalar(0.5), of13VDotResidualAlpha_ = scalar(1e-4);
     fv::mules::Controls of13Mules_;
     std::vector<std::unique_ptr<fv::volScalarField>> of13Kd_;

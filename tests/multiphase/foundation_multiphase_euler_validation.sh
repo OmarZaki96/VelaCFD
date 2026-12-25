@@ -33,6 +33,8 @@
 # 90 degree contact angle, no reference phase; 20 steps of 0.1 ms.
 # Must-fail control: the air-water surface tension 1% higher.
 #
+# Third case: see writeCaseMRF. Must-fail control: omega 1% higher.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
 #
@@ -462,6 +464,50 @@ print("nonuniform List<scalar> 256 (" + " ".join(v) + ")")' $ph)
     } > "$c/0/p_rgh"
 }
 
+# Third case (mrf): the fourPhase tank closed at the top, its lower half a
+# rotating MRF zone (60 rpm about the tank's axis) with a rotating floor
+# (MRFnoSlip), every phase incompressible (air rhoConst) so that p_rgh takes
+# the pressureReference; 20 steps of 0.1 ms.
+writeCaseMRF() {  # dir
+    local c=$1
+    writeCase4 "$c"
+    python3 - "$c" <<'PYEOF'
+import re, sys
+c = sys.argv[1]
+def edit(path, fn):
+    p = c + "/" + path
+    s = open(p).read()
+    s2 = fn(s)
+    assert s2 != s, path
+    open(p, "w").write(s2)
+edit("system/blockMeshDict", lambda s: s.replace(
+    "(0 0 0) (0.1 0 0) (0.1 0.1 0) (0 0.1 0)\n    (0 0 0.01) (0.1 0 0.01) (0.1 0.1 0.01) (0 0.1 0.01)",
+    "(0 0 0) (0.1 0 0) (0.1 0.05 0) (0 0.05 0) (0 0 0.01) (0.1 0 0.01) (0.1 0.05 0.01) (0 0.05 0.01)\n"
+    "    (0.1 0.1 0) (0 0.1 0) (0.1 0.1 0.01) (0 0.1 0.01)").replace(
+    "blocks ( hex (0 1 2 3 4 5 6 7) (16 16 1) simpleGrading (1 1 1) );",
+    "blocks ( hex (0 1 2 3 4 5 6 7) rotor (16 8 1) simpleGrading (1 1 1) hex (3 2 8 9 7 6 10 11) (16 8 1) simpleGrading (1 1 1) );").replace(
+    "    walls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0)); }\n    atmosphere { type patch; faces ((3 7 6 2)); }\n    defaultFaces { type empty; faces ((0 3 2 1) (4 5 6 7)); }",
+    "    rotor { type wall; faces ((1 5 4 0)); }\n    walls { type wall; faces ((0 4 7 3) (2 6 5 1) (3 7 11 9) (8 10 6 2) (9 11 10 8)); }\n"
+    "    defaultFaces { type empty; faces ((0 3 2 1) (4 5 6 7) (3 9 8 2) (7 6 10 11)); }"))
+open(c + "/constant/MRFProperties", "w").write(
+    "FoamFile { format ascii; class dictionary; object MRFProperties; }\n"
+    "MRF { cellZone rotor; origin (0.05 0.05 0); axis (0 0 1); omega 60 [rpm]; }\n")
+edit("system/fvSolution", lambda s: s.replace("faceMomentum no; VmDdtCorrection no;", "pRefCell 0; pRefValue 1e5;\n    faceMomentum no; VmDdtCorrection no;"))
+edit("constant/physicalProperties.air", lambda s: s.replace("equationOfState perfectGas;", "equationOfState rhoConst;").replace(
+    "specie { molWeight 28.9; }", "specie { molWeight 28.9; } equationOfState { rho 1; }"))
+for ph in ["water", "oil", "mercury", "air"]:
+    def a(s):
+        w = re.search(r"walls \{ type alphaContactAngle;.*?value uniform 0; \}", s).group(0)
+        s = s.replace(w, w + " " + w.replace("walls {", "rotor {", 1))
+        return re.sub(r"atmosphere \{[^}]*\}", "", s)
+    edit("0/alpha." + ph, a)
+    edit("0/U." + ph, lambda s: re.sub(r"atmosphere \{[^}]*\}", "rotor { type MRFnoSlip; }", s))
+    edit("0/T." + ph, lambda s: re.sub(r"atmosphere \{[^}]*\}", "rotor { type zeroGradient; }", s))
+edit("0/p", lambda s: s.replace("atmosphere { type calculated; value uniform 1e5; }", "rotor { type calculated; value uniform 1e5; }"))
+edit("0/p_rgh", lambda s: re.sub(r"atmosphere \{[^}]*\}", "rotor { type fixedFluxPressure; value uniform 1e5; }", s))
+PYEOF
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     c=$WORK/case
@@ -472,6 +518,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCase4 "$c"; mkdir -p "$REF/fourPhase"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (fourPhase)"; exit 1; }
     for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/fourPhase/$f.gz"; done
+    c=$WORK/caseMRF
+    rm -rf "${c:?}"; writeCaseMRF "$c"; mkdir -p "$REF/mrf"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrf)"; exit 1; }
+    for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mrf/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -532,6 +582,33 @@ if compare4 "$ctl4" > "$ctl4/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the surface tension"; fail=1
 else
     echo "PASS must-fail control (air-water sigma +1%)"
+fi
+
+# mrf.
+refM=$WORK/refMRF
+rm -rf "${refM:?}"; mkdir -p "$refM"
+for f in $STORE4; do gunzip -c "$REF/mrf/$f.gz" > "$refM/$f"; done
+cM=$WORK/caseMRF
+rm -rf "${cM:?}"; writeCaseMRF "$cM"
+(cd "$cM" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (mrf)"; exit 1; }
+(cd "$cM" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (mrf)"; tail -20 "$cM/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cM/log.vela"; then
+    echo "FAIL: mrf ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cM/log.vela" | head -3; exit 1
+fi
+compareM() {  # dir
+    python3 "$FIELDS" "$1/$END4" "$refM" "$TOL" $STORE4
+}
+if compareM "$cM"; then echo "PASS mrf"; else echo "FAIL mrf"; fail=1; fi
+ctlM=$WORK/controlMRF
+rm -rf "${ctlM:?}"; cp -r "$cM" "$ctlM"; rm -rf "${ctlM:?}/$END4"
+sed -i 's/omega 60 \[rpm\];/omega 60.6 [rpm];/' "$ctlM/constant/MRFProperties"
+grep -q "omega 60.6" "$ctlM/constant/MRFProperties" || { echo "control edit failed (mrf)"; exit 1; }
+(cd "$ctlM" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the mrf control"; exit 1; }
+if compareM "$ctlM" > "$ctlM/compare.log" 2>&1; then
+    cat "$ctlM/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the rotation"; fail=1
+else
+    echo "PASS must-fail control (omega +1%)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

@@ -4440,6 +4440,11 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
         ph.rho0B = ph.thermo->rhoField()->boundary().clone();
         ph.K0 = ph.K->internal().clone();
         ph.phi0 = ph.phi->values().clone();
+        if (of13_ && !mrf_->empty()) {
+            // Uf starts as interpolate(U) (OpenFOAM 13 does not read Uf here).
+            if (ph.of13PhiUf.size() == 0) ph.of13PhiUf = fv::fvc::flux(*ph.U).values().clone();
+            ph.of13PhiUf0 = ph.of13PhiUf.clone();
+        }
         if (ph.turbulence) ph.turbulence->storeOldTimes();
     }
     for (PopulationBalance::Group& g : popBal_.groups)

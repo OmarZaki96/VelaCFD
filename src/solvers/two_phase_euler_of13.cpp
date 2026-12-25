@@ -190,7 +190,6 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     if (!multiphaseSystem_) return no("not a multiphase system");
     if (faceMomentum_) return no("faceMomentum");
     if (lts_ || cn_) return no("local time stepping or Crank-Nicolson");
-    if (!mrf_->empty()) return no("MRF zones");
     if (popBal_.on || thermalPhaseChange_ || !deposition_.empty()) return no("mass transfer");
     if (implicitPhasePressure_) return no("implicitPhasePressure");
     if (ctx_->nGhosts() > 0) return no("coupled patches or decomposed runs");
@@ -439,6 +438,8 @@ void TwoPhaseEulerSolver::of13DUDt(int i, fv::volScalarField& A, fv::volVectorFi
                 D[c] -= V * dp[c];
             });
     }
+    // + MRF.DDt(U): Omega x U in the zone cells.
+    if (!mrf_->empty()) mrf_->addCoriolis(M);
     const Array<scalar> a = M.A();
     const Array<Vec3> h = M.H();
     const scalar* pa = a.data();
@@ -977,6 +978,7 @@ void TwoPhaseEulerSolver::of13Momentum(bool finalIter) {
     for (Phase& ph : phases_) ph.U->updateCoeffs();
     for (int i = 0; i < nPhases(); ++i) {
         assembleMomentum(i, zero, zero, finalIter);
+        // (assembleMomentum adds MRF.DDt(alpha rho, U) with the zero Vm.)
         phases_[static_cast<std::size_t>(i)].U->correctBoundaryConditions();
     }
     profileMark("momentum");
@@ -1563,14 +1565,19 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
     for (label corr = 1; corr <= nCorr; ++corr) {
         const bool finalCorr = corr == nCorr;
         // correctBoundaryFlux: the fixed boundary fluxes from the velocities.
+        // With MRF zones: MRF.relative(Sf . U_b).
         if (nb > 0)
             for (Phase& ph : phases_) {
                 scalar* pf = ph.phi->values().data();
                 const scalar* fx = ph.phiFixed.data();
                 const Vec3* ub = ph.U->boundary().data();
+                Array<scalar> sfu(nb);
+                scalar* su = sfu.data();
+                parallel_for(nb, VELA_LAMBDA(label b) { su[b] = dot(v.m.Sf[ni + b], ub[b]); });
+                if (!mrf_->empty()) mrf_->makeRelativeBoundary(sfu);
                 parallel_for(
                     nb, VELA_LAMBDA(label b) {
-                        if (fx[b] != 0) pf[ni + b] = dot(v.m.Sf[ni + b], ub[b]);
+                        if (fx[b] != 0) pf[ni + b] = su[b];
                     });
             }
         if (!hasPRghOld_) {
@@ -1610,7 +1617,8 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             plain[I(i)] = Array<scalar>(nf);
             scalar* o = ddtC[I(i)].data();
             scalar* op = plain[I(i)].data();
-            const scalar* p0 = ph.phi0.data();
+            // With MRF zones (Uf valid): Sf . Uf0 for phi0 (fvcDdtUfCorr).
+            const scalar* p0 = mrf_->empty() ? ph.phi0.data() : ph.of13PhiUf0.data();
             const scalar* fu = flU0.values().data();
             const scalar* wf = ar0f.values().data();
             const scalar* fa = flAr.values().data();
@@ -1737,6 +1745,7 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                     orf[f] = orf[f] + a[f] * r[f];
                 });
         }
+        if (!mrf_->empty()) mrf_->makeRelative(phiHbyA);
         of13Dbg(log_, "phiHbyA", phiHbyA.values().data(), ni);
         of13Dbg(log_, "rAf", rAf.values().data(), ni);
         for (label pk = 0; pk < p.nPatches() && of13Debug(); ++pk) {
@@ -1831,6 +1840,7 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             // last outer iteration only.
             const bool finalInner = finalIter && finalCorr && finalNonOrth;
             profileMark("pressure assembly");
+            if (of13PRefCell_ >= 0) M.setReference(of13PRefCell_, of13PRefValue_);
             logSolve(M.solve(linearSolver(finalInner ? pName + "Final" : pName)));
             profileMark("pressure solve");
             if (!finalNonOrth) continue;
@@ -1865,6 +1875,19 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                         if (f >= ni && fx[f - ni] != 0) return;
                         o[f] = v.active(f) != 0 ? h[f] + r[f] * m[f] : scalar(0);
                     });
+                if (!mrf_->empty() && nb > 0) {
+                    // MRF.makeRelative(phi_i): not on the fixed-value patches.
+                    Array<scalar> keep(nb);
+                    scalar* kp = keep.data();
+                    parallel_for(nb, VELA_LAMBDA(label b) { kp[b] = o[ni + b]; });
+                    mrf_->makeRelative(*ph.phi);
+                    parallel_for(
+                        nb, VELA_LAMBDA(label b) {
+                            if (fx[b] != 0) o[ni + b] = kp[b];
+                        });
+                } else if (!mrf_->empty()) {
+                    mrf_->makeRelative(*ph.phi);
+                }
                 ph.divU = Array<scalar>(nc);
                 scalar* gd = ph.divU.data();
                 const Array<scalar> ci = compressibilityApply(i, dc[I(i)], sc[I(i)]);
@@ -1985,6 +2008,11 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                     });
                 assignBoundary(*ph.U, tb);
                 ph.U->correctBoundaryConditions();
+                // correctUf: Sf . Uf = MRF.absolute(phi_i).
+                if (!mrf_->empty()) {
+                    ph.of13PhiUf = ph.phi->values().clone();
+                    mrf_->makeAbsolute(ph.of13PhiUf);
+                }
             }
         }
         of13Dbg(log_, "p_rgh", p.internal().data(), nc);
@@ -2003,6 +2031,13 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             const SW o = {pStatic_->internal().data(), tb.data()};
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = maxS(pr(k, b) + r(k, b) * gh(k, b), pMin); });
             assignBoundary(*pStatic_, tb);
+            // The static pressure reference: p += pRefValue - p[pRefCell].
+            if (of13PRefCell_ >= 0) {
+                const scalar sh = of13PRefValue_ - pStatic_->internal().toHost()[static_cast<std::size_t>(of13PRefCell_)];
+                const SW q = {pStatic_->internal().data(), tb.data()};
+                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { q(k, b) = q(k, b) + sh; });
+                assignBoundary(*pStatic_, tb);
+            }
         }
         pRghFromP();
         for (Phase& ph : phases_) {
@@ -2217,6 +2252,43 @@ void TwoPhaseEulerSolver::of13ReadControls() {
         of13VmDdtCorrection_ = d->getOrDefault<bool>("VmDdtCorrection", false);
     }
     if (nAlphaSubCycles_ < 1) throw std::runtime_error(ad.sourceName() + ": nSubCycles must be at least 1");
+    // pressureReference (PIMPLE pRefCell | pRefPoint, pRefValue), used when
+    // every phase is incompressible (rhoConst, incompressiblePerfectGas,
+    // icoPolynomial, Boussinesq) and p_rgh needs a reference level.
+    of13PRefCell_ = -1;
+    of13PRefValue_ = 0;
+    {
+        bool incompressible = true;
+        for (const Phase& ph : phases_) {
+            const int e = ph.thermo->properties().eos;
+            using P = thermo::ThermoProperties;
+            if (!(e == P::rhoConst || e == P::incompressiblePerfectGas || e == P::icoPolynomial || e == P::Boussinesq))
+                incompressible = false;
+        }
+        if (incompressible && p_->needReference()) {
+            const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
+            if (d && d->found("pRefCell")) {
+                of13PRefCell_ = d->get<label>("pRefCell");
+            } else if (d && d->found("pRefPoint")) {
+                const Vec3 pt = d->get<Vec3>("pRefPoint");
+                const auto& C = mesh_->hostGeometry().cellCentres;
+                scalar best = std::numeric_limits<scalar>::max();
+                for (std::size_t c = 0; c < C.size(); ++c) {
+                    const scalar dd = magSqr(C[c] - pt);
+                    if (dd < best) {
+                        best = dd;
+                        of13PRefCell_ = static_cast<label>(c);
+                    }
+                }
+            } else {
+                throw std::runtime_error("fvSolution/" + algorithm_ +
+                                         ": p_rgh needs a reference level; set pRefCell or pRefPoint, and pRefValue");
+            }
+            of13PRefValue_ = static_cast<scalar>(d->get<double>("pRefValue"));
+            if (of13PRefCell_ < 0 || of13PRefCell_ >= ctx_->nCells())
+                throw std::runtime_error("fvSolution/" + algorithm_ + ": pRefCell out of range");
+        }
+    }
     // OpenFOAM's calculated patches of the static pressure and the mixture
     // density keep the values assigned to them.
     for (fv::volScalarField* f : {pStatic_.get(), rho_.get()}) {

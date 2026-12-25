@@ -216,22 +216,36 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
                 if (ze->isDict()) ++nZones;
             foundationAllFaces.assign(pm.patches.size(), false);
             foundationRotating.assign(pm.patches.size(), false);
-            const fs::path ufile = fs::path(host.dir(host.startTime)) / "U";  // (the region's)
+            // The region's U, or (multiphaseEuler) each phase's U.<phase>.
+            const fs::path dir = fs::path(host.dir(host.startTime));
+            std::vector<fs::path> ufiles;
+            if (fs::exists(dir / "U")) {
+                ufiles.push_back(dir / "U");
+            } else if (fs::is_directory(dir)) {
+                for (const auto& de : fs::directory_iterator(dir)) {
+                    const std::string fn = de.path().filename().string();
+                    if (fn.rfind("U.", 0) == 0 && fn.find(".orig") == std::string::npos && de.is_regular_file())
+                        ufiles.push_back(de.path());
+                }
+                std::sort(ufiles.begin(), ufiles.end());
+            }
+            if (ufiles.empty()) ufiles.push_back(dir / "U");  // (reports the missing file)
             io::ParseOptions po;
             po.caseDir = host.caseDir;
-            const io::Dictionary ud = io::readDictionary(ufile.string(), po);
-            if (const io::Dictionary* bf = ud.findDict("boundaryField")) {
+            for (const fs::path& ufile : ufiles) {
+                const io::Dictionary ud = io::readDictionary(ufile.string(), po);
+                const io::Dictionary* bf = ud.findDict("boundaryField");
+                if (!bf) continue;
                 const std::vector<std::string> keys = bf->keys();
                 for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
                     const std::string& pn = pm.patches[pi].name;
                     const io::Dictionary* pd = bf->findDict(pn);
                     for (std::size_t k = 0; !pd && k < keys.size(); ++k)
                         if (matchesAny({keys[k]}, pn)) pd = bf->findDict(keys[k]);
-                    foundationRotating[pi] = pd && pd->getOrDefault<std::string>("type", "") == "MRFnoSlip";
-                    if (foundationRotating[pi]) {
-                        const std::string zname = pd->getOrDefault<std::string>("MRFZoneName", "");
-                        foundationAllFaces[pi] = zname.empty() ? nZones == 1 : zname == z->name;
-                    }
+                    if (!(pd && pd->getOrDefault<std::string>("type", "") == "MRFnoSlip")) continue;
+                    foundationRotating[pi] = true;
+                    const std::string zname = pd->getOrDefault<std::string>("MRFZoneName", "");
+                    foundationAllFaces[pi] = zname.empty() ? nZones == 1 : zname == z->name;
                 }
             }
         }
