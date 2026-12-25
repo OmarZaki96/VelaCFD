@@ -651,6 +651,9 @@ struct Triangle {
     // Layered triangles of the offset surface: +1 / -1 where the fluid is
     // on the side the normal points to / away from (0: unknown).
     signed char fluidSide = 0;
+    // Layered with mitred corners (layerControls mitreEdges): its convex
+    // edges stay sharp in the cut.
+    bool mitred = false;
     // The refinement surface it came from (its first triangle's index), or -1.
     int surface = -1;
     // Closed parts (triangles joined by shared corners, every edge used
@@ -1018,7 +1021,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             // On a layered offset surface, not where the solid is convex
             // (the fluid wraps round the edge): the wall there stays one
             // face, and a bent one keeps the layer columns from forming.
-            if (t1.fluidSide != 0 && t2.fluidSide != 0) {
+            if (t1.fluidSide != 0 && t2.fluidSide != 0 && !(t1.mitred && t2.mitred)) {
                 const D3 n1f = mul(static_cast<double>(t1.fluidSide), unitNormal(t1));
                 D3 far = t2.p[0];
                 for (const D3& q : t2.p)
@@ -3629,6 +3632,7 @@ void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, 
         }
         layered[t] = 1;
         tris[t].fluidSide = v < 0 ? -1 : 1;
+        tris[t].mitred = os.mitre;
         if (v < 0) {
             std::swap(oriented[t][1], oriented[t][2]);
             ++nFlipped;
@@ -5331,6 +5335,9 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     static_cast<int>(controls->getOrDefault<double>("nSmoothNormals", os.nSmoothNormals));
                 os.nSmoothThickness = ls.nSmoothThickness;
                 os.maxSlope = controls->getOrDefault<double>("maxSlope", os.maxSlope);
+                os.mitre = controls->getOrDefault<bool>("mitreEdges", os.mitre);
+                ls.mitreEdges = os.mitre;
+                os.mitreAngle = controls->getOrDefault<double>("mitreAngle", os.mitreAngle);
             }
             // Layers grow from the surface (default with cut cells) or out
             // of the cells at the wall.
