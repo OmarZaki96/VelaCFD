@@ -30,9 +30,14 @@
 # to a third of a cell (stored points), with a thin motion band (inner and
 # outer distance 0.02 and 0.15) and converged alpha solves: warped faces,
 # non-orthogonal corrections and the moving-mesh flux of warped faces.
+# A sixth case is the first in OpenFOAM 14's form (a controlDict banner of
+# Version 14, `type rigidBodyMotion` with an `exterior` body, no
+# pointDisplacement): OpenFOAM 14's multiRigidBody point motion, whose
+# weights w/(1 - w)^0.62 of the body and the exterior are averaged.
 # Must-fail control: the cuboid mass 15 -> 15.03 kg (density 500 -> 501).
 #
-# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference;
+# MAKE_REFERENCE14=1 with OpenFOAM 14 sourced the OpenFOAM 14 case's (of14/).
 #
 # Usage: tests/io/of13_floating_body_validation.sh <build-dir> [work-dir]
 
@@ -52,6 +57,7 @@ END3=0.03
 NAMES="U p_rgh alpha.water phi meshPhi pointDisplacement"
 NAMES3="U p_rgh alpha.water phi meshPhi"
 NAMESL="U p_rgh alpha.water phi k omega nut"
+NAMES14="U p_rgh alpha.water phi Uf"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -249,6 +255,43 @@ EOF
             "$c/constant/dynamicMeshDict"
         return 0
     fi
+    if [ "${3:-}" = of14 ]; then
+        # The banner tells OpenFOAM 14 cases apart.
+        { printf '/*  =========  | Website:  https://openfoam.org\n    Version:  14\n*/\n'
+          cat "$c/system/controlDict"; } > "$c/system/controlDict.14"
+        mv "$c/system/controlDict.14" "$c/system/controlDict"
+        rm -f "$c/0/pointDisplacement"
+        { header dictionary dynamicMeshDict
+          cat <<EOF
+mover
+{
+    type rigidBodyMotion;
+    libs ("librigidBodyMeshMotion.so");
+    report on;
+    solver { type Newmark; }
+    accelerationRelaxation 0.7;
+    exterior { innerDistance 0.05; outerDistance 0.35; }
+    bodies
+    {
+        floatingObject
+        {
+            type cuboid;
+            parent root;
+            L (0.3 0.2 0.5);
+            mass $2;
+            centreOfMass (0 0 0.25);
+            transform (1 0 0 0 1 0 0 0 1) (0.5 0.45 0.1);
+            joint { type composite; joints ({ type Py; } { type Ry; }); }
+            patches (floatingObject);
+            innerDistance 0.05;
+            outerDistance 0.35;
+        }
+    }
+}
+EOF
+        } > "$c/constant/dynamicMeshDict"
+        return 0
+    fi
     [ "${3:-}" = forced ] || return 0
     { header dictionary waveProperties
       cat <<'EOF'
@@ -299,6 +342,19 @@ with open(d + "/points", "w") as out:
     out.write(")\n")
 EOF
 }
+
+if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
+    rm -rf "${REF:?}/of14"; mkdir -p "$REF/of14"
+    setUp "$WORK/ref-of14" 15 of14
+    (cd "$WORK/ref-of14" && blockMesh > log.blockMesh 2>&1 && subsetMesh -noFields -overwrite > log.subsetMesh 2>&1 &&
+        setFields > log.setFields 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { echo "OpenFOAM failed"; tail -n 30 "$WORK/ref-of14"/log.*; exit 1; }
+    for f in $NAMES14; do gzip -9 -n -c "$WORK/ref-of14/$END/$f" > "$REF/of14/$f.gz"; done
+    cp "$WORK/ref-of14/$END/uniform/rigidBodyMotionState" "$REF/of14/rigidBodyMotionState"
+    gzip -9 -n -c "$WORK/ref-of14/$END/polyMesh/points" > "$REF/of14/movedPoints.gz"
+    echo "OpenFOAM 14 reference written to $REF/of14 ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF/forced"
@@ -352,6 +408,21 @@ for k in a:
     bad = d > tol * max(r, 1e-300)
     ok &= not bad
     print("  body %s: max |diff| = %.3e (max |ref| = %.3e)%s" % (k, d, r, "  FAILED" if bad else ""))
+sys.exit(0 if ok else 1)
+EOF
+}
+
+comparePoints() {  # vela-points ref-points
+    python3 - "$1" "$2" "$TOL" <<'EOF'
+import re, sys
+def read(f):
+    s = open(f).read()
+    s = s[s.index("}", s.index("FoamFile")) + 1:]
+    return [[float(x) for x in m.split()] for m in re.findall(r"\(([^()]*)\)", s[s.index("(") + 1:])]
+a, b, tol = read(sys.argv[1]), read(sys.argv[2]), float(sys.argv[3])
+d = max(abs(x - y) for p, q in zip(a, b) for x, y in zip(p, q))
+ok = len(a) == len(b) and d <= tol
+print("  points: %d, max |diff| = %.3e%s" % (len(a), d, "" if ok else "  FAILED"))
 sys.exit(0 if ok else 1)
 EOF
 }
@@ -418,6 +489,21 @@ if python3 "$FIELDS" "$WORK/warped/$END" "$r" "$TOL" $NAMES &&
     echo "PASS floating body on a warped mesh"
 else
     echo "FAIL floating body on a warped mesh"; fail=1
+fi
+
+r="$WORK/reference-of14/$END"
+rm -rf "$WORK/reference-of14"; mkdir -p "$r/polyMesh"
+for f in $NAMES14; do gunzip -c "$REF/of14/$f.gz" > "$r/$f"; done
+gunzip -c "$REF/of14/movedPoints.gz" > "$r/polyMesh/points"
+setUp "$WORK/of14" 15 of14
+runVela "$WORK/of14"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/of14/$END" "$r" "$TOL" $NAMES14 &&
+    comparePoints "$WORK/of14/$END/polyMesh/points" "$r/polyMesh/points" &&
+    compareState "$WORK/of14/$END/uniform/rigidBodyMotionState" "$REF/of14/rigidBodyMotionState"; then
+    echo "PASS OpenFOAM 14 floating body (multiRigidBody points, exterior)"
+else
+    echo "FAIL OpenFOAM 14 floating body (multiRigidBody points, exterior)"; fail=1
 fi
 
 r="$WORK/reference/$END"
