@@ -5,11 +5,14 @@
 // chtMultiRegionFoam cases with solid regions.
 #include "vela/solvers/cht_multi_region.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -32,6 +35,7 @@
 #include "vela/fv/mapped_mixed_field_patch_field.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/kinematic_cloud.hpp"
@@ -274,6 +278,61 @@ struct ChtMultiRegionSolver::Region {
         return ref;
     }
 };
+
+// A meshToMesh swap of a foamMultiRun fluid region: the rebuilt solver's
+// start (ChtMultiRegionSolver::swapRegionMeshes).
+struct ChtMultiRegionSolver::ResumeState {
+    std::unique_ptr<RunTime> time;
+    double cpu0 = 0;
+    struct RegionState {
+        // The swapped fluid region's solver state (its mapped fields on the
+        // new mesh).
+        std::unique_ptr<solvers::ResumeState> fluid;
+        // Solid regions: their fields now, and their mesh as read at the
+        // start (a solid-body motion moves those points).
+        std::shared_ptr<const io::CaseOverlay> overlay;
+        // A moving solid: its mesh at the current points (before the step's
+        // move), as its couples are stitched again.
+        std::shared_ptr<const PolyMesh> moved;
+    };
+    std::map<std::string, RegionState> regions;
+    std::string snapshotDir;
+    ResumeState() = default;
+    ResumeState(const ResumeState&) = delete;
+    ResumeState& operator=(const ResumeState&) = delete;
+    ~ResumeState() {
+        if (snapshotDir.empty()) return;
+        std::error_code ec;
+        std::filesystem::remove_all(snapshotDir, ec);
+    }
+};
+
+// The swapped fluid region's changer, which its rebuilt solver continues
+// (mesh_to_mesh_change.cpp).
+struct MeshToMeshChanger;
+std::shared_ptr<MeshToMeshChanger>& carriedMeshToMesh();
+
+namespace {
+
+// The state a solver rebuilt after a region's mesh swap starts from (set
+// by takeResumeState while the new solver is built).
+ChtMultiRegionSolver::ResumeState*& carriedChtState() {
+    static thread_local ChtMultiRegionSolver::ResumeState* s = nullptr;
+    return s;
+}
+
+// The case overlay a region of a rebuilt solver reads (none otherwise),
+// for the scope.
+struct RegionOverlayScope {
+    explicit RegionOverlayScope(std::shared_ptr<const io::CaseOverlay> o) {
+        if (o) io::setCaseOverlay(std::move(o));
+    }
+    ~RegionOverlayScope() { io::setCaseOverlay(nullptr); }
+    RegionOverlayScope(const RegionOverlayScope&) = delete;
+    RegionOverlayScope& operator=(const RegionOverlayScope&) = delete;
+};
+
+}  // namespace
 
 namespace {
 
@@ -1777,7 +1836,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     fv::setRegionCouplingActive(true);
     case_ = std::make_unique<io::Case>(caseDir);
     const io::ControlDict& control = case_->control();
-    const io::TimeDir t0 = io::startTimeDir(caseDir, control);
+    ResumeState* const carried = carriedChtState();
+    // (rebuilt after a region's mesh swap: the time of the swap)
+    const io::TimeDir t0 =
+        carried ? io::TimeDir{carried->time->value(), carried->time->timeName()} : io::startTimeDir(caseDir, control);
     // A restart: the time index and time steps of <start>/uniform/time, as
     // OpenFOAM's Time (the initial time-step adjustment is only done at
     // index 0; with adjustTimeStep the run continues from the written step).
@@ -1785,7 +1847,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     double restartDt = 0, restartDt0 = 0;
     {
         const std::string tf = case_->dataDir() + "/" + t0.name + "/uniform/time";
-        if (io::fileExists(tf)) {
+        if (!carried && io::fileExists(tf)) {
             io::ParseOptions po;
             po.caseDir = caseDir;
             const io::Dictionary d = io::readDictionary(tf, po);
@@ -1857,6 +1919,9 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 m = &rp->cs->polyMesh();  // a static solid: as read at the start
             if (m) return std::shared_ptr<const PolyMesh>(std::shared_ptr<const PolyMesh>{}, m);
         }
+        // A rebuilt solver: a moving solid not built yet is at its current points.
+        if (const ResumeState* c = carriedChtState())
+            if (auto it = c->regions.find(region); it != c->regions.end() && it->second.moved) return it->second.moved;
         return std::make_shared<const PolyMesh>(io::readPolyMesh(io::polyMeshDir(caseDir, region)));
     });
 
@@ -1956,8 +2021,21 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         if (multicomponent && !transient_)
             io::refuse("foundationDialect", "region " + r.name + ": steady multicomponentFluid regions are not supported yet");
         if (transient_) {
-            r.pimple = std::make_unique<BuoyantPimpleSolver>(
-                caseDir, log_, r.name, io::foundationDialect() && regionMeshMoves(caseDir, r.name));
+            std::unique_ptr<solvers::ResumeState> swapped;
+            if (carried)
+                if (auto it = carried->regions.find(r.name); it != carried->regions.end())
+                    swapped = std::move(it->second.fluid);
+            {
+                // The swapped region reads its mesh and mapped fields from
+                // its overlay.
+                const RegionOverlayScope scope(swapped ? swapped->overlay : nullptr);
+                r.pimple = std::make_unique<BuoyantPimpleSolver>(
+                    caseDir, log_, r.name, io::foundationDialect() && regionMeshMoves(caseDir, r.name));
+                if (swapped) {
+                    r.pimple->resume(std::move(swapped));
+                    carriedMeshToMesh().reset();
+                }
+            }
             r.restitch = movingRegions_;
             // movingMappedWallVelocity: (Cf - Cf0)/deltaT of the neighbour
             // region's original faces, from its points now and at the start
@@ -2001,6 +2079,12 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     for (auto& rp : regions_) {
         Region& r = *rp;
         if (!r.solid) continue;
+        // A rebuilt solver: the solid's fields now (and its mesh as read at
+        // the start).
+        const ResumeState::RegionState* snap = nullptr;
+        if (carried)
+            if (auto it = carried->regions.find(r.name); it != carried->regions.end()) snap = &it->second;
+        const RegionOverlayScope scope(snap ? snap->overlay : nullptr);
         log_ << "Create solid mesh for region " << r.name << " for time = " << t0.name << "\n\n";
         r.cs = std::make_unique<io::Case>(caseDir, r.name);
         r.cs->setUserTimeScale(case_->userTimeScale());
@@ -2015,6 +2099,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                                ": moving solid regions other than one solidBody motion are not supported "
                                "yet");
             r.moved = std::make_unique<PolyMesh>(pm);
+            if (snap && snap->moved) r.moved->points = snap->moved->points;
         }
         for (const Patch& p : pm.patches) {
             if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
@@ -2028,7 +2113,8 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         // (decomposed: every process takes the coupled path, whose set-up has
         // collectives, also for a mesh, e.g. a region, with no processor patch)
         if (procPatches.empty() && !parallel::active()) {
-            r.mesh = std::make_unique<FvMesh>(pm);
+            // (a rebuilt moving solid: stitched at its current points)
+            r.mesh = std::make_unique<FvMesh>(snap && r.moved ? *r.moved : pm);
         } else {
             const MeshGeometry g = computeGeometry(pm);
             Couplings cp = buildCouplings(pm, g, std::vector<char>(pm.patches.size(), 0));
@@ -2481,8 +2567,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     for (auto& rp : regions_) {
         // chtMultiRegionTwoPhaseEulerFoam: the Euler region's coupled
         // temperatures keep the file values until the first energy
-        // corrector (the first wall-boiling update sees them).
-        if (rp->euler) continue;
+        // corrector (the first wall-boiling update sees them). Rebuilt
+        // after an OpenFOAM 13 mesh swap: the mapped values stay until the
+        // conditions are next updated.
+        if (rp->euler || carried) continue;
         updateCoupledTemperature(*rp, false);
         rp->temperature().correctBoundaryConditions();
     }
@@ -4298,6 +4386,126 @@ void ChtMultiRegionSolver::write() {
     }
 }
 
+namespace {
+// A field's values on OpenFOAM 13 couples between regions (no poly faces;
+// the stitch after a fluid region's mesh swap is a new one): the mean of
+// the stitched faces' values on every face (the coupled conditions are
+// updated before they are used).
+void uniformMappedWallValues(io::FieldData& f, const PolyMesh& mesh) {
+    const int nc = f.nComponents;
+    const auto meanText = [nc](const std::vector<double>& v, std::vector<double>* out) {
+        std::vector<double> m(static_cast<std::size_t>(nc), 0.0);
+        const std::size_t n = v.size() / static_cast<std::size_t>(nc);
+        for (std::size_t i = 0; i < n; ++i)
+            for (int j = 0; j < nc; ++j) m[static_cast<std::size_t>(j)] += v[i * nc + j];
+        for (double& x : m) x /= static_cast<double>(std::max<std::size_t>(n, 1));
+        if (out) *out = m;
+        std::ostringstream os;
+        os.precision(17);
+        os << "uniform ";
+        if (nc == 1) {
+            os << m[0];
+        } else {
+            os << "(";
+            for (int k = 0; k < nc; ++k) os << m[static_cast<std::size_t>(k)] << (k + 1 < nc ? " " : "");
+            os << ")";
+        }
+        return os.str();
+    };
+    for (std::size_t i = 0; i < f.patches.size() && i < mesh.patches.size(); ++i) {
+        if (mesh.patches[i].type != "nonConformalMappedWall") continue;
+        io::PatchFieldData& pd = f.patches[i];
+        if (pd.hasValue && !pd.valueUniform) {
+            std::vector<double> m;
+            meanText(pd.value, &m);
+            pd.value = m;
+            pd.valueUniform = true;
+        }
+        for (const io::Entry* e : pd.dict.entries()) {
+            if (!e->isStream() || e->keyword() == "value") continue;
+            const io::TokenList& t = e->stream();
+            if (t.size() < 2 || !t[0].isWord("nonuniform") || !t[1].compound || t[1].compound->isLabel ||
+                t[1].compound->nComponents != nc)
+                continue;
+            pd.dict.setText(e->keyword(), meanText(t[1].compound->data, nullptr));
+        }
+    }
+}
+}  // namespace
+
+bool ChtMultiRegionSolver::swapRegionMeshes() {
+    Region* swapped = nullptr;
+    for (auto& rp : regions_) {
+        if (!rp->pimple || !rp->pimple->meshToMeshActive()) continue;
+        if (!rp->pimple->changeMeshToMesh()) continue;
+        swapped = rp.get();
+        break;
+    }
+    if (!swapped) return false;
+    for (auto& rp : regions_)
+        if (rp.get() != swapped && !rp->solid)
+            io::refuse("dynamicMesh", "region " + swapped->name +
+                                          ": a meshToMesh swap in a foamMultiRun case with other fluid or film "
+                                          "regions is not supported yet");
+    auto st = std::make_shared<ResumeState>();
+    {
+        // The rebuilt region reads its mapped fields from the overlay, set
+        // while it is built.
+        std::unique_ptr<solvers::ResumeState> fluid = swapped->pimple->takeResumeState();
+        io::setCaseOverlay(nullptr);
+        st->regions[swapped->name].fluid = std::move(fluid);
+    }
+    {
+        const std::filesystem::path dir =
+            std::filesystem::temp_directory_path() /
+            ("vela-regions-" + std::to_string(::getpid()) + "-" + std::to_string(time_->timeIndex()));
+        std::filesystem::create_directories(dir);
+        st->snapshotDir = dir.string();
+    }
+    io::WriteOptions wo;
+    wo.binary = true;
+    for (auto& rp : regions_) {
+        Region& r = *rp;
+        if (!r.solid) continue;
+        const std::string dir = st->snapshotDir + "/" + r.name;
+        std::filesystem::create_directories(dir);
+        std::vector<io::FieldData> fields{r.thermo->TwriteData()};
+        if (!r.noPressureFile) fields.push_back(toFieldData(*r.p, r.pdata));
+        if (r.betav) fields.push_back(toFieldData(*r.betav, r.betavData));
+        for (io::FieldData& d : r.options->writeData()) fields.push_back(std::move(d));
+        for (io::FieldData& f : fields) {
+            uniformMappedWallValues(f, r.cs->polyMesh());
+            io::writeField(dir + "/" + f.name, f, time_->timeName(), wo);
+        }
+        auto overlay = std::make_shared<io::CaseOverlay>();
+        overlay->time = io::TimeDir{time_->value(), time_->timeName()};
+        overlay->mesh = r.cs->polyMesh();
+        overlay->extras = r.cs->meshExtras();
+        overlay->fieldDir = dir;
+        ResumeState::RegionState& rs = st->regions[r.name];
+        rs.overlay = std::move(overlay);
+        if (r.moved) rs.moved = std::make_shared<const PolyMesh>(*r.moved);
+    }
+    st->time = std::move(time_);
+    st->cpu0 = cpu0_;
+    resumeOut_ = std::move(st);
+    return true;
+}
+
+std::shared_ptr<ChtMultiRegionSolver::ResumeState> ChtMultiRegionSolver::takeResumeState() {
+    carriedChtState() = resumeOut_.get();
+    return std::move(resumeOut_);
+}
+
+void ChtMultiRegionSolver::resume(std::shared_ptr<ResumeState> st) {
+    carriedChtState() = nullptr;
+    time_ = std::move(st->time);
+    cpu0_ = st->cpu0;
+    for (auto& rp : regions_)
+        if (rp->solid) rp->ctx->registry().setTime(time_->value());
+    resuming_ = true;
+}
+
 int ChtMultiRegionSolver::run() {
     if (!filmRegionNames_.empty() || vofRegions_) return runFoamMultiRun();
     // OpenFOAM 13 foamMultiRun cases of fluid and solid regions: its step
@@ -4565,23 +4773,31 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         const double dt = limit(true);
         if (dt < 1e150) time_->setDeltaT(std::min(time_->deltaT(), dt));
     }
-    while (time_->running()) {
-        courant();
-        if (adjust) {
-            const double dt = limit(false);
-            if (dt < 1e150) {
-                time_->setDeltaT(std::min(1.2 * time_->deltaT(), dt));
-                log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // Rebuilt after a region's mesh swap: the step goes on.
+            resuming_ = false;
+        } else {
+            courant();
+            if (adjust) {
+                const double dt = limit(false);
+                if (dt < 1e150) {
+                    time_->setDeltaT(std::min(1.2 * time_->deltaT(), dt));
+                    log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+                }
             }
+            time_->increment();
+            for (Region* r : order) {
+                if (r->film13) r->film13->regionIncrementTime(time_->deltaT());
+                if (r->fluid) r->fluid->regionIncrementTime(time_->deltaT());
+                if (r->vof) r->vof->regionIncrementTime(time_->deltaT());
+            }
+            // (OpenFOAM 13 prints the user time unit: CAD for an engine time)
+            log_ << "Time = " << time_->timeName() << (case_->userTimeScale() != 1 ? "CAD" : "s") << "\n\n";
+            // fluid::preSolve: a region's meshToMesh swap (the solver is rebuilt
+            // and continues this step).
+            if (swapRegionMeshes()) return 0;
         }
-        time_->increment();
-        for (Region* r : order) {
-            if (r->film13) r->film13->regionIncrementTime(time_->deltaT());
-            if (r->fluid) r->fluid->regionIncrementTime(time_->deltaT());
-            if (r->vof) r->vof->regionIncrementTime(time_->deltaT());
-        }
-        // (OpenFOAM 13 prints the user time unit: CAD for an engine time)
-        log_ << "Time = " << time_->timeName() << (case_->userTimeScale() != 1 ? "CAD" : "s") << "\n\n";
         mem::orderFreeBlocks();
         refreshFilmLinkCaches(nullptr);
         for (Region* r : order) {
