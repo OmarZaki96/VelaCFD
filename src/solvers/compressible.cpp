@@ -817,41 +817,76 @@ void CompressibleSolver::makeUbThermo14() {
     const fv::FvContext& ctx = *ctx_;
     b14Data_ = case_.readField("b", startTimeName_);
     b14_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, b14Data_));
-    const auto settingsOf = [&](const std::string& phase) {
+    // uHomogeneous/bHomogeneous: one gas (reactants, products).
+    // uInhomogeneous: species {fu}, mixture(fu) of fuel and oxidant;
+    // bInhomogeneous: species {ft}, mixture(ft) of fuel, oxidant and
+    // products; both with the stoichiometric air-fuel mass ratio.
+    const auto readUb = [&](const std::string& phase, bool& inhomogeneous) {
         const std::string file = case_.constantDir() + "/physicalProperties." + phase;
         if (!io::fileExists(file))
             io::refuse("physicalProperties", "XiFluid: constant/physicalProperties." + phase + " not found");
         io::Dictionary d = io::readDictionary(file, case_.parseOptions());
-        io::Dictionary& tt = d.subDict("thermoType");
+        const io::Dictionary& tt = d.subDict("thermoType");
         const std::string type = tt.get<std::string>("type"), mix = tt.get<std::string>("mixture");
         const bool u = phase == "u";
-        const std::string wantType = u ? "uRhoThermo" : "bRhoThermo", wantMix = u ? "uHomogeneous" : "bHomogeneous";
-        if (type != wantType || mix != wantMix)
-            io::refuse("physicalProperties", file + ": OpenFOAM 14 XiFluid: only " + wantType + " with the " +
-                                                 wantMix + " mixture is supported yet (not " + type + " " + mix + ")");
+        const std::string wantType = u ? "uRhoThermo" : "bRhoThermo";
+        const std::string homo = u ? "uHomogeneous" : "bHomogeneous", inhomo = u ? "uInhomogeneous" : "bInhomogeneous";
+        if (type != wantType || (mix != homo && mix != inhomo))
+            io::refuse("physicalProperties", file + ": OpenFOAM 14 XiFluid: only " + wantType + " with the " + homo +
+                                                 " or " + inhomo + " mixture is supported yet (not " + type + " " +
+                                                 mix + ")");
         if (tt.get<std::string>("energy") != "sensibleEnthalpy")
             io::refuse("physicalProperties", file + ": OpenFOAM 14 XiFluid needs sensibleEnthalpy");
+        inhomogeneous = mix == inhomo;
+        return d;
+    };
+    // The pure-mixture settings of one gas of the file.
+    const auto pureSettings = [&](io::Dictionary d, const std::string& gasName, const std::string& file) {
+        io::Dictionary& tt = d.subDict("thermoType");
         tt.setText("type", "heRhoThermo");
         tt.setText("mixture", "pureMixture");
-        io::Dictionary gas = d.subDict(u ? "reactants" : "products");
+        io::Dictionary gas = d.subDict(gasName);
         d.set("mixture", std::move(gas));
         return thermo::parseThermoSettings(std::move(d), file, &case_);
     };
+    const auto settingsOf = [&](const std::string& phase, bool shell) {
+        const std::string file = case_.constantDir() + "/physicalProperties." + phase;
+        bool inhomogeneous = false;
+        const io::Dictionary d = readUb(phase, inhomogeneous);
+        const bool u = phase == "u";
+        if (!inhomogeneous) return pureSettings(d, u ? "reactants" : "products", file);
+        const std::vector<std::string> parts =
+            u ? std::vector<std::string>{"fuel", "oxidant"} : std::vector<std::string>{"fuel", "oxidant", "products"};
+        thermo::ThermoSettings s = pureSettings(d, parts.front(), file);
+        if (shell) return s;  // the ub mixture's shell thermo: one gas
+        for (const std::string& n : parts) s.speciesProps.push_back(pureSettings(d, n, file).props);
+        s.premixed = u ? thermo::uInhomogeneous14 : thermo::bInhomogeneous14;
+        s.species = {u ? "fu" : "ft"};
+        s.stoicRatio = static_cast<scalar>(d.get<double>("stoichiometricAirFuelMassRatio"));
+        return s;
+    };
     const auto make = [&](const std::string& phase) {
         const io::FieldData td = case_.readField("T." + phase, startTimeName_);
-        auto t = std::make_unique<thermo::FluidThermo>(ctx, settingsOf(phase), td, *pt_);
+        thermo::ThermoSettings s = settingsOf(phase, false);
+        std::vector<io::FieldData> Y;
+        for (const std::string& n : s.species) Y.push_back(case_.readField(n + "." + phase, startTimeName_));
+        auto t = std::make_unique<thermo::FluidThermo>(ctx, std::move(s), td, *pt_, std::move(Y));
         t->he().setName("h." + phase);
+        for (label i = 0; i < t->nSpecies(); ++i)
+            t->Y(i).setName(t->settings().species[static_cast<std::size_t>(i)] + "." + phase);
         return t;
     };
     uThermo14_ = make("u");
     bThermo14_ = make("b");
     io::FieldData tm = uThermo14_->TwriteData();
     tm.name = "T";
-    thermo_ = std::make_unique<thermo::FluidThermo>(ctx, settingsOf("u"), std::move(tm), *pt_);
+    thermo_ = std::make_unique<thermo::FluidThermo>(ctx, settingsOf("u", true), std::move(tm), *pt_);
     thermo_->setUbMixture(*uThermo14_, *bThermo14_, *b14_);
     ctx_->registry().add(uThermo14_->T());
     ctx_->registry().add(bThermo14_->T());
     ctx_->registry().add(*b14_);
+    for (thermo::FluidThermo* t : {uThermo14_.get(), bThermo14_.get()})
+        for (label i = 0; i < t->nSpecies(); ++i) ctx_->registry().add(t->Y(i));
 }
 
 bool CompressibleSolver::keepsOldTime(const std::string& name) const {
@@ -3483,6 +3518,8 @@ void CompressibleSolver::writeFieldsRho() {
         data.push_back(uThermo14_->TwriteData());
         data.push_back(bThermo14_->TwriteData());
         data.push_back(toFieldData(*b14_, b14Data_));
+        for (const thermo::FluidThermo* t : {uThermo14_.get(), bThermo14_.get()})
+            for (label i = 0; i < t->nSpecies(); ++i) data.push_back(toFieldData(t->Y(i), t->Ydata(i)));
     } else {
         data.push_back(thermo_->TwriteData());
     }

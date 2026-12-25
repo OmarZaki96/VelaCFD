@@ -25,6 +25,11 @@
 # correctors, compared to 1e-8 (also Xi, k, epsilon, nut, alphat).
 # Case "kernelRP": the same kernel with the RaviPetersen flame speed (own
 # coefficients; PhiPoints, evaluated on cells and patches).
+# Case "strat": the same kernel with stratified gases: uInhomogeneous (fu.u
+# from a zonal internalField, rich below 4 mm) and bInhomogeneous (ft.b)
+# janaf mixtures, the cell-by-cell heat of formation and equivalence ratio,
+# and the fu.u and ft.b equations (ft.b = fu.u at ignition); also fu.u and
+# ft.b compared.
 # Must-fail control: the laminar run with the flame speed 0.40 m/s for 0.45.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 14 sourced rewrites the stored reference.
@@ -47,6 +52,7 @@ NAMES="U p T.u T.b b rho"
 RASNAMES="alphat.u alphat.b"
 KEND=3.2e-05
 KNAMES="U p T.u T.b b rho Xi k epsilon nut alphat.u alphat.b"
+SNAMES="$KNAMES fu.u ft.b"
 
 banner() {
     printf '/*---------------------------------------------------------------------------*\\\n'
@@ -255,12 +261,43 @@ END_OF_DICT
     } > "$1/constant/physicalProperties.$2"
 }
 
+janafMix() {  # dir phase type mixture then "gasDict molWeight a5" triples
+    local c=$1 ph=$2 ty=$3 mx=$4
+    shift 4
+    { header dictionary "physicalProperties.$ph"
+      cat <<END_OF_DICT
+thermoType
+{
+    type $ty; mixture $mx; transport const; thermo janaf;
+    equationOfState perfectGas; specie specie; energy sensibleEnthalpy;
+}
+stoichiometricAirFuelMassRatio 16.4;
+END_OF_DICT
+      while [ $# -ge 3 ]; do
+          cat <<END_OF_DICT
+$1
+{
+    specie { molWeight $2; }
+    thermodynamics
+    {
+        Tlow 200; Thigh 5000; Tcommon 1000;
+        highCpCoeffs (3.3 0.0012 -3e-07 4e-11 -2e-15 $3 4.1);
+        lowCpCoeffs (3.4 0.0009 1e-07 -2e-10 6e-14 $3 3.9);
+    }
+    transport { mu 1.7e-5; Pr 0.85; }
+}
+END_OF_DICT
+          shift 3
+      done
+    } > "$c/constant/physicalProperties.$ph"
+}
+
 # A closed 2-D bomb with a turbulent kernel: LaunderSharmaKE, transported Xi
 # (Gulder XiEq, KTS generation, linear profile, strain reduction), the Gulder
 # flame speed, janaf gases (heat of formation in the polynomial), a timed
 # ignition zone from zonesGenerator and the cylindrical kernel correction.
 # The mesh is written in millimetres (`units [mm];`).
-setUpKernel() {  # dir [rp]
+setUpKernel() {  # dir [rp|strat]
     local c=$1
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
@@ -416,6 +453,32 @@ boundaryField
 }
 END_OF_DICT
     } > "$c/0/U"
+    if [ "${2:-}" = strat ]; then
+        # Stratified: uInhomogeneous (fu.u, rich below y = 4 mm, none
+        # above) and bInhomogeneous (ft.b) gases.
+        janafMix "$c" u uRhoThermo uInhomogeneous fuel 100.2 -27000 oxidant 28.85 -1000
+        janafMix "$c" b bRhoThermo bInhomogeneous fuel 100.2 -27000 oxidant 28.85 -1000 products 28.4 -9800
+        { header volScalarField fu.u
+          cat <<'END_OF_DICT'
+dimensions [];
+internalField
+{
+    type zonal;
+    defaultValue 0;
+    zones { rich { type box; box (0 0 -1) (1 0.004 1); value 0.065; } }
+}
+boundaryField
+{
+    "(left|bottom)" { type symmetryPlane; }
+    walls { type zeroGradient; }
+    sides { type empty; }
+}
+END_OF_DICT
+        } > "$c/0/fu.u"
+        kField ft.b '[]' 'uniform 0' zeroGradient
+        sed -i 's/    div(alphaPhi,K) Gauss linear;/    div(alphaPhi,K) Gauss linear;\n    div(alphaPhi,fu) Gauss linear;\n    div(alphaPhi,ft) Gauss upwind;/' "$c/system/fvSchemes"
+        sed -i 's/"(U|b|Xi|h.u|h.b|k|epsilon).\*"/"(U|b|Xi|h.u|h.b|fu.u|ft.b|k|epsilon).*"/' "$c/system/fvSolution"
+    fi
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -439,6 +502,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         { tail -n 20 "$WORK"/refKernelRP/log.*; echo "OpenFOAM failed (kernelRP)"; exit 1; }
     mkdir -p "$DATA/kernelRP"
     for f in $KNAMES; do gzip -9 -n -c "$WORK/refKernelRP/$KEND/$f" > "$DATA/kernelRP/$f.gz"; done
+    setUpKernel "$WORK/refStrat" strat
+    (cd "$WORK/refStrat" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (strat)"; exit 1; }
+    mkdir -p "$DATA/strat"
+    for f in $SNAMES; do gzip -9 -n -c "$WORK/refStrat/$KEND/$f" > "$DATA/strat/$f.gz"; done
     echo "reference written to $DATA ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -446,6 +513,7 @@ fi
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 for f in $NAMES; do [ -s "$DATA/$f.gz" ] || { echo "missing reference $DATA/$f.gz"; exit 1; }; done
 for f in $NAMES $RASNAMES; do [ -s "$DATA/ras/$f.gz" ] || { echo "missing reference $DATA/ras/$f.gz"; exit 1; }; done
+for f in $SNAMES; do [ -s "$DATA/strat/$f.gz" ] || { echo "missing reference $DATA/strat/$f.gz"; exit 1; }; done
 for d in kernel kernelRP; do
     for f in $KNAMES; do [ -s "$DATA/$d/$f.gz" ] || { echo "missing reference $DATA/$d/$f.gz"; exit 1; }; done
 done
@@ -489,6 +557,13 @@ setUpKernel "$WORK/kernelRP" rp
 runVela "$WORK/kernelRP"
 # shellcheck disable=SC2086
 if python3 "$FIELDS" "$WORK/kernelRP/$KEND" "$rk" "$TOL" $KNAMES; then echo "PASS kernelRP"; else echo "FAIL kernelRP"; fail=1; fi
+
+echo "== stratified kernel (uInhomogeneous fu.u, bInhomogeneous ft.b)"
+rs="$WORK/refStrat"; rm -rf "$rs"; mkdir -p "$rs"
+for f in $SNAMES; do gunzip -c "$DATA/strat/$f.gz" > "$rs/$f"; done
+setUpKernel "$WORK/strat" strat
+runVela "$WORK/strat"
+if python3 "$FIELDS" "$WORK/strat/$KEND" "$rs" "$TOL" $SNAMES; then echo "PASS strat"; else echo "FAIL strat"; fail=1; fi
 
 setUp "$WORK/control" control
 runVela "$WORK/control"

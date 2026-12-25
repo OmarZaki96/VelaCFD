@@ -1112,6 +1112,14 @@ void XiSolver::solveB(bool finalIter) {
 const fv::volScalarField* XiSolver::findExtraScalarField(const std::string& name) const {
     if (name == "Xi" && Xi_) return Xi_.get();
     if (name == "Su" && Su_) return Su_.get();
+    if (uThermo14_) {
+        // OpenFOAM 14 XiFluid: each gas's energy and density.
+        for (const thermo::FluidThermo* t : {uThermo14_.get(), bThermo14_.get()}) {
+            const std::string g = t == uThermo14_.get() ? ".u" : ".b";
+            if (name == "h" + g) return &t->he();
+            if (name == "rho" + g) return t->rhoField();
+        }
+    }
     return CompressibleSolver::findExtraScalarField(name);
 }
 

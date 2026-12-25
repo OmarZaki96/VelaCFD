@@ -141,6 +141,14 @@ public:
     // HuSolve (unburnt) / HbSolve: stab is bStab or cStab, bSource the b
     // equation's source.
     void solveH14(bool unburnt, bool finalIter, const Array<scalar>& stab, const Array<scalar>& bSource);
+    // The gas's species (uInhomogeneous fu.u, bInhomogeneous ft.b): ubSolve
+    // with the combustion source Sp(bSource, fu) (u) or Su(-bSource Yp)
+    // (b, Yp the prompt mass fractions ft = fu).
+    void solveY14(bool unburnt, bool finalIter, const Array<scalar>& stab, const Array<scalar>& bSource,
+                  const Array<scalar>& bcC, const Array<scalar>& bcB, const Array<scalar>& bc0,
+                  const fv::volScalarField& D, const fv::volScalarField& G);
+    // The heat of formation of a gas's mixture on cells and boundary faces.
+    void hf14(const thermo::FluidThermo& gas, Array<scalar>& cells, Array<scalar>& boundary) const;
     // fvmStab: stab (Euler ddt(rho, f) + upwind div(phi, f) -
     // uncorrected laplacian(interpolate(D), f)), row by row.
     fv::fvScalarMatrix stabMatrix14(const Array<scalar>& stab, const fv::volScalarField& D, fv::volScalarField& f,
@@ -227,6 +235,7 @@ protected:
     std::unique_ptr<fv::surfaceScalarField> alphaPhiu14_, alphaPhib14_;
     Array<scalar> alphau14_, alphab14_;  // cells
     TimeLevels<scalar> b0_14_, hu0_14_, hb0_14_;
+    TimeLevels<scalar> Yu0_14_, Yb0_14_;  // fu.u, ft.b (inhomogeneous gases)
 };
 
 // XiDyMFoam: XiFoam on a moving mesh.
