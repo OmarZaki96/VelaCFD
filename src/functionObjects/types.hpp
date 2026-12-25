@@ -792,6 +792,7 @@ private:
     Vec3 origin_{}, axis_{0, 0, 1};  // cylindrical
     bool toCartesian_ = false;       // cylindrical
     bool done_ = false;              // results made and published
+    bool gradOfFace_ = false;        // grad of a face field (v2412)
 };
 
 // turbulenceFields (OpenFOAM v1912): turbulenceProperties:<field> for k,
@@ -2784,6 +2785,7 @@ private:
     io::DimensionSet dims_;
     std::unique_ptr<fv::volScalarField> s_;
     std::unique_ptr<fv::volVectorField> v_;
+    std::unique_ptr<fv::VolField<Tensor>> t_;  // multiply of two vectors
 };
 
 // OpenFOAM 13 Qdot: the combustion model's heat-release rate (W/m^3),

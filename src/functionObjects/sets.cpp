@@ -617,6 +617,14 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
             "sets: setFormat " + format + " is not implemented (raw and vtk are) and the sets are not written");
         disabled_ = true;
     }
+    if (!vtk_ && io::v2412Dialect() && !io::foundationDialect()) {
+        const io::Dictionary* fo = dict.findDict("formatOptions");
+        const io::Dictionary* raw = fo ? fo->findDict("raw") : nullptr;
+        if (raw && raw->found("buffer") && !raw->get<bool>("buffer"))
+            io::refuse("functionObjects", scope +
+                                              "/formatOptions/raw/buffer false: v2412's unbuffered raw sets "
+                                              "output is not implemented");
+    }
     if (interp == "cellPoint") {
         cellPointScheme_ = true;
         cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
@@ -905,6 +913,12 @@ void Sets::write() {
             vPoints.push_back(cellPoint_->pointValues(vCells.back(), f->boundaryToHost()));
         }
     }
+    struct Ensemble {
+        std::vector<double> sum, mn, mx;
+        long long size = 0;
+    };
+    const bool v2412Results = io::v2412Dialect() && !io::foundationDialect();
+    std::vector<Ensemble> ensemble(sf.size() + vf.size());
     for (const Set& set : sets_) {
         // Row per sample: key, priority, x, y, z, scalars..., vectors...
         const std::size_t width = 5 + sf.size() + 3 * vf.size();
@@ -983,6 +997,48 @@ void Sets::write() {
             if (!keep.empty() && std::abs(rows[i * width] - rows[keep.back() * width]) <= 1e-10) continue;
             keep.push_back(i);
         }
+        // v2412 (sampledSets::performAction): min/max/average/size of each
+        // field's samples as results, per set ("average(<set>,<field>)")
+        // and over all sets ("average(<field>)").
+        if (v2412Results) {
+            const auto stats = [&](std::size_t col, int nc, std::vector<double>& sum, std::vector<double>& mn,
+                                   std::vector<double>& mx) {
+                for (std::size_t i : keep)
+                    for (int c = 0; c < nc; ++c) {
+                        const double x = rows[i * width + col + static_cast<std::size_t>(c)];
+                        sum[c] += x;
+                        mn[c] = std::min(mn[c], x);
+                        mx[c] = std::max(mx[c], x);
+                    }
+            };
+            const auto field = [&](const std::string& f, std::size_t col, int nc, std::size_t slot) {
+                std::vector<double> sum(nc, 0.0), mn(nc, std::numeric_limits<double>::max()),
+                    mx(nc, std::numeric_limits<double>::lowest());
+                stats(col, nc, sum, mn, mx);
+                Ensemble& e = ensemble[slot];
+                if (e.sum.empty()) {
+                    e.sum.assign(nc, 0.0);
+                    e.mn.assign(nc, std::numeric_limits<double>::max());
+                    e.mx.assign(nc, std::numeric_limits<double>::lowest());
+                }
+                for (int c = 0; c < nc; ++c) {
+                    e.sum[c] += sum[c];
+                    e.mn[c] = std::min(e.mn[c], mn[c]);
+                    e.mx[c] = std::max(e.mx[c], mx[c]);
+                }
+                e.size += static_cast<long long>(keep.size());
+                std::vector<double> avg = sum;
+                if (!keep.empty())
+                    for (double& x : avg) x /= static_cast<double>(keep.size());
+                const std::string arg = "(" + set.name + "," + f + ")";
+                namedResults_["average" + arg] = avg;
+                namedResults_["min" + arg] = mn;
+                namedResults_["max" + arg] = mx;
+                namedResults_["size" + arg] = {static_cast<double>(keep.size())};
+            };
+            for (std::size_t j = 0; j < sf.size(); ++j) field(sNames[j], 5 + j, 1, j);
+            for (std::size_t j = 0; j < vf.size(); ++j) field(vNames[j], 5 + sf.size() + 3 * j, 3, sf.size() + j);
+        }
         if (!parallel::master()) continue;
         // Axis coordinate(s).
         std::vector<std::vector<double>> coords;
@@ -1055,6 +1111,15 @@ void Sets::write() {
             if (!vNames.empty()) writeVtk(vNames, 5 + sNames.size(), 3);
             continue;
         }
+        if (v2412Results) {
+            // v2412's raw writer buffers every field of the set and writes
+            // them in one file: scalars first, then vectors.
+            std::string fn = set.name;
+            for (const auto& s : sNames) fn += "_" + s;
+            for (const auto& v : vNames) fn += "_" + v;
+            if (!sNames.empty() || !vNames.empty()) writeFile(fn + ".xy", 5, sNames.size() + 3 * vNames.size());
+            continue;
+        }
         if (!sNames.empty()) {
             std::string fn = set.name;
             for (const auto& s : sNames) fn += "_" + s;
@@ -1064,6 +1129,19 @@ void Sets::write() {
             std::string fn = set.name;
             for (const auto& v : vNames) fn += "_" + v;
             writeFile(fn + ".xy", 5 + sNames.size(), 3 * vNames.size());
+        }
+    }
+    if (v2412Results && !sets_.empty()) {
+        for (std::size_t j = 0; j < ensemble.size(); ++j) {
+            const Ensemble& e = ensemble[j];
+            const std::string arg = "(" + (j < sf.size() ? sNames[j] : vNames[j - sf.size()]) + ")";
+            std::vector<double> avg = e.sum;
+            if (e.size > 0)
+                for (double& x : avg) x /= static_cast<double>(e.size);
+            namedResults_["average" + arg] = avg;
+            namedResults_["min" + arg] = e.mn;
+            namedResults_["max" + arg] = e.mx;
+            namedResults_["size" + arg] = {static_cast<double>(e.size)};
         }
     }
 }

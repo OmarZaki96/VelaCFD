@@ -461,6 +461,11 @@ void FunctionObject::publish(const fv::volVectorField& f, const io::DimensionSet
     if (dims) host_.functionObjectDimensions[f.name()] = *dims;
 }
 
+void FunctionObject::publish(const fv::VolField<Tensor>& f, const io::DimensionSet* dims) const {
+    host_.functionObjectTensors[f.name()] = &f;
+    if (dims) host_.functionObjectDimensions[f.name()] = *dims;
+}
+
 namespace {
 // Marks every keyword of `d` as read (entries VelaCFD deliberately skips,
 // reported once as a whole instead of keyword by keyword).
@@ -679,6 +684,7 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
 FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
+    host_.functionObjectTensors.clear();
     host_.functionObjectSymmTensors.clear();
     host_.functionObjectDeviceSymmTensors.clear();
     host_.functionObjectDimensions.clear();
@@ -786,6 +792,7 @@ void FunctionObjectList::releaseMesh() {
     // Fields the objects published are gone with the old mesh.
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
+    host_.functionObjectTensors.clear();
     host_.functionObjectSymmTensors.clear();
     host_.functionObjectDeviceSymmTensors.clear();
 }

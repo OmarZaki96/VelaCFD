@@ -13,7 +13,8 @@
 #   and unequalBinWidth, yPlus with nutkWallFunction (v2412's viscous
 #   sublayer branch), volFieldValue CoV and writeFields, momentum with
 #   writeMomentum and its results averaged by valueAverage (v2412 file
-#   name; windowType approximate and exact), surfaceInterpolate of a missing field, norm (L1, max, composite),
+#   name; windowType approximate and exact; results of sets), multiply of
+#   two vectors and of a scalar and that tensor, grad of the flux phi, surfaceInterpolate of a missing field, norm (L1, max, composite),
 #   proudmanAcousticPower (v2412 field names without the object prefix),
 #   LambVector, and writePrecision of each object's file.
 # Fields and postProcessing tables must agree within 1e-9 of their largest
@@ -121,6 +122,13 @@ functions
     proudman1 { type proudmanAcousticPower; libs (fieldFunctionObjects); alphaEps 0.1; aRef 340; rhoInf 1.0;
         writeControl writeTime; }
     LambVector1 { type LambVector; libs (fieldFunctionObjects); field U; writeControl writeTime; }
+    multiplyUU { type multiply; libs (fieldFunctionObjects); fields (U U_0); result UU0; writeControl writeTime; }
+    multiplykUU { type multiply; libs (fieldFunctionObjects); fields (k UU0); result kUU0; writeControl writeTime; }
+    gradPhi1 { type grad; libs (fieldFunctionObjects); field phi; result gradPhi; writeControl writeTime; }
+    sampleK { type sets; libs (sampling); interpolationScheme cell; setFormat raw; fields (k U);
+        sets (line { type uniform; axis x; start (0.0035 0.0525 0.005); end (0.0965 0.0525 0.005); nPoints 6; }); }
+    valueAverage3 { type valueAverage; libs (fieldFunctionObjects); functionObject sampleK;
+        fields ("average(k)" "max(line,k)" "size(line,k)"); writePrecision 10; writeControl writeTime; }
 }
 EOF
     } > "$c/system/controlDict"
@@ -187,9 +195,9 @@ EOF
 }
 
 FIELD_LIST="U p k epsilon nut blendingFactorField kTotal zeroGradient(epsilon) yPlus momentum1:momentum surfaceU
-norm_U_L1 norm_U_max norm_k_composite P_A L_P LambVector"
+norm_U_L1 norm_U_max norm_k_composite P_A L_P LambVector UU0 kUU0 gradPhi"
 IOFIELD_LIST="p_all U_all"
-POST_LIST="blendingFactor1 histogram1 histogram2 yPlus1 volFieldValue1 momentum1 valueAverage1 valueAverage2"
+POST_LIST="blendingFactor1 histogram1 histogram2 yPlus1 volFieldValue1 momentum1 valueAverage1 valueAverage2 valueAverage3 sampleK"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     of=$WORK/of

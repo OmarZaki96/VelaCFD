@@ -2379,6 +2379,7 @@ void ValueAverage::execute() {
             }
         }
         found[k] = true;
+        namedResults_[fields_[k] + "Mean"] = m;
     }
     std::ostream& log = host_.log();
     if (log_) {

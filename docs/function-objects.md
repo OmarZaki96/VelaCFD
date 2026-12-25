@@ -387,6 +387,14 @@ the same names (`<set>_<scalar fields>.vtk`, `<set>_<vector fields>.vtk`):
 the sample points (through single precision, as OpenFOAM v1912) and one
 `FIELD attributes` array per field, as OpenFOAM v1912 writes them.
 
+In cases with an OpenFOAM v2412 banner the raw output is v2412's buffered
+form: one file per set, `<set>_<scalar fields>_<vector fields>.xy`, with the
+scalar columns before the vector ones (`formatOptions { raw { buffer false; } }`
+is refused). Each set also gives v2412's results, which `valueAverage` and
+the other function objects that read results can use: `average(<set>,<field>)`,
+`min(...)`, `max(...)` (component by component) and `size(...)` of the
+written points, and the same over all sets as `average(<field>)` and so on.
+
 ## surfaces
 
 `fields`, `surfaceFormat` (`raw`, `vtk`, `ensight`, `boundaryData` or `none`) and `surfaces ( <name> { type patch;
@@ -726,7 +734,7 @@ dimensions and patch types:
 | `mag`, `magSqr` | `mag(<field>)`, `magSqr(<field>)` | `field` scalar or vector |
 | `components` | `<field>x`, `<field>y`, `<field>z` | `field` a vector field |
 | `add`, `subtract` | `add(<a>,<b>,...)`, `subtract(...)` | `fields` of one type; `result` renames |
-| `grad` | `grad(<field>)` | vector (of a scalar) or tensor (of a vector), `extrapolatedCalculated` patches |
+| `grad` | `grad(<field>)` | vector (of a scalar or of the flux `phi` and other surfaceScalarFields: sum of Sf phi over the cell's faces / V, as OpenFOAM v2412) or tensor (of a vector), `extrapolatedCalculated` patches |
 | `div` | `div(phi)`, `div(<vector field>)` | of the flux, or of a vector field (also one written by an earlier function object, e.g. `lambVector`) with its `div(<field>)` scheme (`Gauss linear`); patch values from the owner cells |
 | `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U |
 | `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\|) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
@@ -736,6 +744,12 @@ dimensions and patch types:
 | `writeCellVolumes` | `V` | 0 on patches |
 | `turbulenceFields` | `turbulenceProperties:<f>` | see below |
 | `derivedFields` | `rhoU`, `pTotal` (`derived (...)`) | rho U and p + 0.5 rho \|U\|^2 with the field rho; without one rhoRef U and rhoRef (p + 0.5 \|U\|^2) (`rhoRef`, default 1) |
+
+`multiply` (`fields (a b ...)`, `result`) multiplies the fields in turn
+with OpenFOAM v2412's rules and log lines: a scalar times a scalar, vector
+or tensor, and a vector times a vector (the outer product, a tensor); other
+combinations are refused. Its operands can be results of earlier function
+objects.
 
 `turbulenceFields` writes any of `k`, `epsilon`, `omega`, `nuTilda`, `nut`,
 `nuEff`, `R`, `devReff`, `L` and `I` of the RAS model. The model's own fields

@@ -229,6 +229,7 @@ public:
     // FunctionObject::publish, emptied with the function-object list.
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
+    std::map<std::string, const fv::VolField<Tensor>*> functionObjectTensors;
     // Symmetric-tensor fields kept on the host (turbulenceFields R,
     // devReff): internal and boundary values, 6 components (xx xy xz yy yz zz).
     struct HostSymmTensorField {
@@ -520,6 +521,7 @@ protected:
     // objects that run after it. A solver field of the same name wins.
     void publish(const fv::volScalarField& f, const io::DimensionSet* dims = nullptr) const;
     void publish(const fv::volVectorField& f, const io::DimensionSet* dims = nullptr) const;
+    void publish(const fv::VolField<Tensor>& f, const io::DimensionSet* dims = nullptr) const;
     // Dimensions of a field by name: published ones, the start-time field
     // file's, then those of the usual solver fields (dimensionless if none).
     io::DimensionSet dimensionsOf(const std::string& name) const;
