@@ -1398,6 +1398,10 @@ void TwoPhaseEulerSolver::initFields() {
             // objects read it).
             if (io::foundationDialect())
                 ctx_->registry().add(thermo::energyName(ph.thermo->properties()) + "." + ph.name, ph.thermo->he());
+            // OpenFOAM 13: the phase species (<specie>.<phase>), which
+            // function objects (sets, probes) read.
+            if (io::foundationDialect())
+                for (label k = 0; k < ph.thermo->nSpecies(); ++k) ctx_->registry().add(ph.thermo->Y(k));
         }
         for (int i = 0; i < nPhases(); ++i) {
             fv::volScalarField& T = phases_[static_cast<std::size_t>(i)].thermo->T();

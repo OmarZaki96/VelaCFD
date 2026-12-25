@@ -8,3 +8,4 @@
 - OpenFOAM 13 heat transfer models default `residualAlpha` to the square root of the two phases' (v1912: the dispersed phase's); it matters where the dispersed fraction is below its residual value.
 - `system/functions` (OpenFOAM Foundation's function object file) is read as Foundation syntax, so `#includeFunc` calls with dictionary arguments such as `cellZone={...}` work.
 - OpenFOAM 13 EulerImplicit chemistry sized its per-cell work space one temperature-pressure vector short, writing past the end of the buffer in the last cells (seen as a heap corruption on a 96-cell reacting case).
+- OpenFOAM 13 multiphaseEuler: the phase species (`<specie>.<phase>`) are visible to function objects, so `sets`/`graph` output carries their columns (titaniaSynthesis was missing TiCl4, O2 and Cl2).
