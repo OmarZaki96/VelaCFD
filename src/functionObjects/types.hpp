@@ -50,6 +50,8 @@ public:
     std::string type() const override { return coeffs_ ? "forceCoeffs" : "forces"; }
     void execute() override;
     bool supportsMeshChange() const override { return true; }
+    // OpenFOAM 13/14 forces write a row at the start time (forceCoeffs too).
+    bool foundationExecuteAtStart() const override { return true; }
     void releaseMesh() override;
     void attachMesh() override;
 
@@ -64,8 +66,11 @@ protected:
     void initialiseBins(const std::vector<Vec3>& porousCentres);
     label bin(const Vec3& d) const;
     void writeForces();
+    void writeForcesFoundation(const Vec3& fp, const Vec3& fv, const Vec3& fo, const Vec3& mp, const Vec3& mv,
+                               const Vec3& mo);
     void writeBins();
     void writeCoefficients();
+    void writeCoefficientsFoundation();
     io::FieldData vectorFieldData(const std::string& name, const std::vector<Vec3>& cells,
                                   const std::vector<Vec3>& faces, const io::DimensionSet& dims) const;
 
@@ -96,6 +101,7 @@ protected:
     void coefficients2412(Vec3 out[12]) const;
     scalar magUInf_ = 1, lRef_ = 1, Aref_ = 1;
     Vec3 dragDir_{}, liftDir_{}, sideDir_{};
+    Vec3 pitchAxis13_{};  // OpenFOAM 13/14 forceCoeffs: the pitchAxis entry
     Array<label> faces_;
     Array<scalar> sums_;  // device: force and moment sums, pressure then viscous
     Array<scalar> work_;  // device: per-face contributions, 12 per face
