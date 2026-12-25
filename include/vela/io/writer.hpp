@@ -32,6 +32,9 @@ struct WriteOptions {
 };
 
 // "FoamFile { ... }" header with a short banner. `location` may be empty.
+// The comment box that opens every file VelaCFD writes (seven lines in
+// OpenFOAM 13/14 cases, as theirs).
+std::string fileBanner();
 std::string fileHeader(const std::string& className, const std::string& location, const std::string& object,
                        const WriteOptions& opts, const std::string& note = "");
 

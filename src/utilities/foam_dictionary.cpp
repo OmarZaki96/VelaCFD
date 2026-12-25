@@ -510,6 +510,7 @@ io::Dictionary readWithHeader(const std::string& file) {
 }
 
 std::string banner() {
+    if (io::foundationDialect()) return io::fileBanner();
     return "/*--------------------------------*- C++ -*----------------------------------*\\\n"
            "  VelaCFD (OpenFOAM-compatible case file)\n"
            "\\*---------------------------------------------------------------------------*/\n";
