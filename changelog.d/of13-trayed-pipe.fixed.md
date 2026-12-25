@@ -1,0 +1,2 @@
+- OpenFOAM 13 `createZones` plane generators work across plain cyclic patches, and `codeStream` code can use `$<type>name` variables, `dictionaryEntry`, `dictionary::entries` and `word(i)`, so the trayedPipe tutorial prepares its mesh with Vela alone.
+- OpenFOAM 13 `createBaffles` converts faces of cyclic patches with `internalFacesOnly`, warns instead of refusing settings for an existing patch, and keeps empty constraint and baffle patches, as OpenFOAM 13 does.
