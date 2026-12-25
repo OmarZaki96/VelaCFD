@@ -1,0 +1,1 @@
+- ESI v2606 gradient rules on v2606 cases: `cellLimited` over `iterativeGauss` gives `cellLimited Gauss linear` (v2606 skips the iterations there), and a bare `iterativeGauss` gradient listed in fvSolution `cache` iterates only when first computed. The v2606 skewnessCavity setups match v2606.

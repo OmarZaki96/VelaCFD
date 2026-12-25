@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "vela/core/case_local.hpp"
 #include "vela/core/config.hpp"
 #include "vela/core/distributed.hpp"
 #include "vela/core/memory.hpp"
@@ -373,7 +374,8 @@ VELA_LAUNCH_INLINE void launchFor(label n, const F& f) {
     parallelForKernel<<<forGrid(n), blockSize, 0, currentStream()>>>(n, f);
     VELA_CUDA_CHECK(cudaGetLastError());
 #else
-#pragma omp parallel for schedule(static)
+    const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(static) firstprivate(velaOmpFrame_)
     for (label i = 0; i < n; ++i) f(i);
 #endif
 }
@@ -456,7 +458,8 @@ VELA_LAUNCH_INLINE T parallel_sum(label n, F f) {
         {
 #if defined(_OPENMP)
             std::vector<T> part(static_cast<std::size_t>(omp_get_max_threads()), T{});
-#pragma omp parallel
+            const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel firstprivate(velaOmpFrame_)
             {
                 T acc{};
 #pragma omp for schedule(static)
@@ -490,7 +493,8 @@ VELA_LAUNCH_INLINE T parallel_max(label n, F f, T init) {
         return detail::reduce<T>(n, f, detail::MaxOp{}, init);
 #else
         T m = init;
-#pragma omp parallel for reduction(max : m) schedule(static)
+        const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for reduction(max : m) schedule(static) firstprivate(velaOmpFrame_)
         for (label i = 0; i < n; ++i) {
             const T v = f(i);
             m = v > m ? v : m;
@@ -536,7 +540,8 @@ VELA_LAUNCH_INLINE void launchSumTo(label n, const F& f, T* out) {
 #elif defined(_OPENMP)
     // Per-thread partial sums, combined in thread order (deterministic).
     std::vector<T> part(static_cast<std::size_t>(omp_get_max_threads()), T{});
-#pragma omp parallel
+    const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel firstprivate(velaOmpFrame_)
     {
         T acc{};
 #pragma omp for schedule(static)
@@ -819,7 +824,8 @@ VELA_LAUNCH_INLINE void launchBlocks(label nBlocks, const F& f) {
     blocksKernel<<<static_cast<unsigned>(nBlocks), BlockContext::maxThreads, 0, currentStream()>>>(f);
     VELA_CUDA_CHECK(cudaGetLastError());
 #else
-#pragma omp parallel for schedule(static)
+    const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(static) firstprivate(velaOmpFrame_)
     for (label j = 0; j < nBlocks; ++j) f(BlockContext{}, j);
 #endif
 }
@@ -886,7 +892,8 @@ void parallel_blocks_shared(label nBlocks, std::size_t bytes, F f, int threads =
                                   detail::currentStream()>>>(f);
         VELA_CUDA_CHECK(cudaGetLastError());
 #else
-#pragma omp parallel
+        const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel firstprivate(velaOmpFrame_)
         {
             std::vector<std::uint64_t> buffer((bytes + 7) / 8);
 #pragma omp for schedule(static)

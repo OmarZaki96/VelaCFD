@@ -411,5 +411,11 @@ void addNormalConvection(FaMatrix<P3>& a, const EdgeField<double>& phi, AreaFiel
 // (nEdges values), corrected for non-orthogonality when `corrected` and
 // the mesh is not orthogonal.
 FaMatrix<double> famLaplacian(const EdgeField<double>& gamma, AreaField<double>& psi, bool corrected);
+// Gauss laplacian of a vector field with a limited lnGrad scheme (v2412
+// gaussLaplacianScheme<vector>): the uncorrected matrix per component, and
+// the non-orthogonal correction of each component (limitedLnGrad: scaled by
+// min(coeff |orthogonal lnGrad| / ((1 - coeff) |correction| + SMALL), 1)
+// with vector magnitudes) taken off the source through fac::div.
+FaMatrix<P3> famLaplacianLimited(const EdgeField<double>& gamma, AreaField<P3>& psi, double coeff);
 
 }  // namespace vela::fa

@@ -12,6 +12,7 @@
 #include <numeric>
 #include <stdexcept>
 
+#include "dfsem_kernels.hpp"
 #include "vela/core/foam_eigen.hpp"
 #include "vela/fv/boundary_data.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
@@ -45,14 +46,10 @@ D3 cross(const D3& a, const D3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - 
 double mag(const D3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
 D3 toD3(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
 
-// Tensor in rows; (T & v) and T.T().
+// Tensor in rows, and T.T().
 struct T33 {
     double t[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
 };
-D3 dotTV(const T33& T, const D3& v) {
-    return {T.t[0][0] * v.x + T.t[0][1] * v.y + T.t[0][2] * v.z, T.t[1][0] * v.x + T.t[1][1] * v.y + T.t[1][2] * v.z,
-            T.t[2][0] * v.x + T.t[2][1] * v.y + T.t[2][2] * v.z};
-}
 T33 transpose(const T33& a) {
     T33 r;
     for (int i = 0; i < 3; ++i)
@@ -158,7 +155,6 @@ struct Eddy {
     T33 Rpg;
     double c1 = -1;
 
-    D3 position(const D3& n) const { return position0 + n * x; }
     double volume() const { return kPi * 4.0 / 3.0 * (sigma.x * sigma.y * sigma.z); }
 
     // eddy::setScales.
@@ -220,17 +216,6 @@ struct Eddy {
         } else {
             face = -1;
         }
-    }
-
-    D3 uDash(const D3& xp, const D3& n) const {
-        const D3 d = xp - position(n);
-        const D3 r{d.x / sigma.x, d.y / sigma.y, d.z / sigma.z};
-        if (mag(r) > 1) return {};
-        const D3 rp = dotTV(transpose(Rpg), r);
-        const D3 q{sigma.x * (1 - rp.x * rp.x), sigma.y * (1 - rp.y * rp.y), sigma.z * (1 - rp.z * rp.z)};
-        const D3 ra = cross(rp, alpha);
-        const D3 up{q.x * ra.x, q.y * ra.y, q.z * ra.z};
-        return c1 * dotTV(Rpg, up);
     }
 };
 
@@ -301,6 +286,10 @@ struct TurbulentDfsemInletPatchField::State {
     std::vector<Eddy> eddies;
     long nEddy = 0;
     Rng rnd{123456};
+    // The face loop on the device: face centres (uploaded once), eddies
+    // (each step) and the sums of the eddies' fluctuations per face.
+    Array<double> CfDev, sumDev;
+    Array<dfsem::EddyData> eddyDev;
 
     D3 face(label f) const { return Cf[static_cast<std::size_t>(f)]; }
 
@@ -513,11 +502,39 @@ void TurbulentDfsemInletPatchField::updateCoeffs(const PatchUpdateArgs&) {
     // Face values: the mean profile plus the eddies, rescaled to the flow
     // rate of UMean.
     const double c = 2 * std::sqrt(10 * s.v0) / std::sqrt(double(s.nEddy));
+    // The sum over the eddies at every face (eddy::uDash) is the costly
+    // part, faces x eddies: it runs on the device, in the host's order.
+    if (s.CfDev.size() != 3 * n) {
+        std::vector<double> cf(3 * static_cast<std::size_t>(n));
+        for (label i = 0; i < n; ++i) {
+            const D3& p = s.Cf[static_cast<std::size_t>(i)];
+            cf[3 * static_cast<std::size_t>(i)] = p.x;
+            cf[3 * static_cast<std::size_t>(i) + 1] = p.y;
+            cf[3 * static_cast<std::size_t>(i) + 2] = p.z;
+        }
+        s.CfDev.assign(cf);
+    }
+    std::vector<dfsem::EddyData> ed(s.eddies.size());
+    for (std::size_t k = 0; k < ed.size(); ++k) {
+        const Eddy& e = s.eddies[k];
+        dfsem::EddyData& o = ed[k];
+        for (int j = 0; j < 3; ++j) {
+            o.position0[j] = e.position0[j];
+            o.sigma[j] = e.sigma[j];
+            o.alpha[j] = e.alpha[j];
+            for (int l = 0; l < 3; ++l) o.Rpg[3 * j + l] = e.Rpg.t[j][l];
+        }
+        o.x = e.x;
+        o.c1 = e.c1;
+    }
+    s.eddyDev.assign(ed);
+    const double nrm[3] = {s.patchNormal.x, s.patchNormal.y, s.patchNormal.z};
+    dfsem::eddySums(n, s.CfDev, nrm, s.eddyDev, s.sumDev);
+    const std::vector<double> sums = s.sumDev.toHost();
     std::vector<D3> U(static_cast<std::size_t>(n));
     for (label i = 0; i < n; ++i) {
         const auto k = static_cast<std::size_t>(i);
-        D3 ud;
-        for (const Eddy& e : s.eddies) ud = ud + e.uDash(s.Cf[k], s.patchNormal);
+        const D3 ud{sums[3 * k], sums[3 * k + 1], sums[3 * k + 2]};
         U[k] = s.U[k] + c * ud;
     }
     double num = 0, den = 0;

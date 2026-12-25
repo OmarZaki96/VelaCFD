@@ -266,9 +266,14 @@ struct ParcelArrays {
     label size() const { return state.size(); }
     HostParcels download() const;
     void upload(const HostParcels& h);  // keep = 1
+    // A device copy of the records download() returns, and taking such a
+    // copy back (as upload of a download: keep = 1); no host round trip.
+    ParcelArrays copyRecords() const;
+    void setRecords(ParcelArrays&& o);
     // Appends the parcels k of o with keepHost[k] != 0, in order, on the
     // device (as download, HostParcels::append and upload; keep = 1).
     void appendKept(const ParcelArrays& o, const std::vector<label>& keepHost);
+    void keepOnly(const std::vector<label>& keepHost);  // drops the others, in order
 };
 
 // A Function1 of time as the injection models read it: constant, or a
@@ -402,6 +407,10 @@ public:
     // False when the cloud has no such function (or nothing yet).
     bool cloudFunctionCells(const std::string& fieldName, std::vector<double>& cells) const;
     bool cloudFunctionFaces(const std::string& fieldName, std::vector<double>& faces) const;
+    // The same on the device: cells = nCells values; faces[k] = the value of
+    // PolyMesh face polyFace[k] (faces sized to polyFace).
+    bool cloudFunctionCells(const std::string& fieldName, Array<scalar>& cells) const;
+    bool cloudFunctionFaces(const std::string& fieldName, const Array<label>& polyFace, Array<scalar>& faces) const;
     std::vector<std::string> cloudFunctionFaceFields() const;
     std::vector<std::string> cloudFunctionCellFields() const;
     // Thermo / reacting clouds: the carrier temperature, heat capacity,
@@ -570,6 +579,12 @@ public:
     // lambdas).
     void accumulateTheta(label n);
     void finishTheta();
+    // volumeFraction's alpha at the end of an evolve, the device lists of
+    // the parcels of each cell, and the OpenFOAM 13 MPPIC predictor on the
+    // device (public: device lambdas).
+    void finishVolumeFraction();
+    void parcelCellLists() const;
+    void foundationMppicPredictorOnDevice(scalar dt);
     // SprayCloud::penetration.
     double penetration(double fraction) const;
     void resetThermoSources();
@@ -981,8 +996,12 @@ private:
     Array<scalar> fluxAcc_;  // fluxFns_.size() x nFaces (PolyMesh numbering)
     bool fluxValid_ = false;
     bool volumeFractionOn_ = false;
-    std::vector<double> volumeFraction_;
-    void finishVolumeFraction();
+    Array<double> volumeFraction_;  // nCells after an evolve (device)
+    // The parcels of each cell, in parcel order (device lists, refreshed by
+    // parcelCellLists()), and the cell volumes on the device.
+    mutable Array<label> pcOff_, pcList_, pcFill_, pcTot_;
+    mutable Array<scalar> cellVDev_;
+    const Array<scalar>& deviceCellVolumes() const;
     bool lastMoveRemoved_ = false;  // the last move() removed a parcel (keep 0)
     // stochasticDispersionRAS (dispersionModel).
     bool dispersion_ = false;

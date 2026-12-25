@@ -38,7 +38,7 @@ PatchFieldSpec<Vec3> filmSpec(const FvContext& ctx, label patchi, PatchFieldSpec
 // patch index -> patch field.
 using ShellGroup = std::map<label, VelocityFilmShellPatchField*>;
 std::map<std::pair<const FvContext*, std::string>, ShellGroup>& shellGroups() {
-    static std::map<std::pair<const FvContext*, std::string>, ShellGroup> groups;
+    static thread_local std::map<std::pair<const FvContext*, std::string>, ShellGroup> groups;
     return groups;
 }
 

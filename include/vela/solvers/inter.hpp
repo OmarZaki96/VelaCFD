@@ -258,6 +258,27 @@ protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
     const fv::volScalarField* forceDensityField() const override { return rho_.get(); }
+    // v2412 incompressibleInterPhaseTransportModel with `density variable`
+    // (turbulenceProperties): the momentum transport model is the phase
+    // form with alpha = rho, the mixture density, convected by rhoPhi
+    // (phaseIncompressibleTurbulenceModel); `uniform` (the default, and
+    // v1912) the incompressible one on phi.
+    const fv::volScalarField* densityField() const override { return rhoVariable_ ? rho_.get() : nullptr; }
+    const fv::surfaceScalarField& turbulenceFlux() const override { return rhoVariable_ ? *rhoPhi_ : *phi_; }
+    const fv::surfaceScalarField* turbulenceVolumetricFlux() const override {
+        return rhoVariable_ ? phi_.get() : nullptr;
+    }
+    // Public: nvcc refuses extended __device__ lambdas inside non-public
+    // member functions.
+public:
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
+
+protected:
+    // Reads `density` for the applications that build
+    // incompressibleInterPhaseTransportModel (v2412 interFoam, interIsoFoam
+    // and overInterDyMFoam); called before the model is created.
+    void readTurbulenceDensity();
+    bool rhoVariable_ = false;
     // Plain interFoam only: the derived solvers' pressure, viscosity and
     // turbulence differ.
     const fv::volScalarField* mixtureForceDensityField() const override {

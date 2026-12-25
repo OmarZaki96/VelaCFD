@@ -5,8 +5,11 @@
 // Function objects of the finite-area solvers (surfactantFoam,
 // sphereSurfactantFoam, liquidFilmFoam). OpenFOAM v1912 runs one there:
 // areaWrite, which writes the area fields of the area mesh as a surface
-// (surfaceFormat ensight or vtk) under postProcessing/<name>. Any other
-// function object type is refused.
+// (surfaceFormat ensight or vtk) under postProcessing/<name>. v2412 adds
+// surfaceCourantNumber (regionFaModels): the area Courant number
+// 0.5 deltaT sum|phis|/S, its min, max and mean in
+// postProcessing/<name>/<startTime>/surfaceCourantNumber.dat and the field
+// at write times. Any other function object type is refused.
 //
 //   functions
 //   {
@@ -22,6 +25,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vela/io/case.hpp"
@@ -51,7 +55,7 @@ public:
     AreaFunctionObjects(const AreaFunctionObjects&) = delete;
     AreaFunctionObjects& operator=(const AreaFunctionObjects&) = delete;
 
-    bool empty() const { return items_.empty(); }
+    bool empty() const { return items_.empty() && courant_.empty(); }
 
     // After every time step, once the solver has written its fields (where
     // OpenFOAM's Time::run executes the function objects). `fields` makes
@@ -64,6 +68,9 @@ public:
         std::string timeName;
         long long timeIndex = 0;
         bool writeTime = false;
+        // The solver's registered edge fields (all edges: internal, then
+        // boundary), for surfaceCourantNumber.
+        std::vector<std::pair<std::string, const std::vector<double>*>> edgeFields = {};
     };
     void afterStep(const fa::FaMesh& mesh, const Step& step, const FieldSource& fields,
                    const std::vector<std::string>& otherNames);
@@ -72,12 +79,14 @@ public:
              const std::vector<std::string>& otherNames);
 
     struct Item;
+    struct Courant;
 
 private:
     void writeState(const std::string& timeName) const;
 
     const io::Case& case_;
     std::vector<std::unique_ptr<Item>> items_;
+    std::vector<std::unique_ptr<Courant>> courant_;
 };
 
 }  // namespace vela::functionObjects

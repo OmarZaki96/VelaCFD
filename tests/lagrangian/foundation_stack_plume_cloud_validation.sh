@@ -41,6 +41,14 @@ TOL=${VELA_STACK_PLUME_CLOUD_TOL:-1e-9}
 END=0.5
 NAMES="U p_rgh p T@298 k epsilon nut alphat"
 CLOUD="cell face faceTri coordinates U d number rho Uturb tTurb fractionTurb"
+# The files as written (boundary conditions, sources with the generators'
+# states, the models' state dictionaries), values aside.
+LAYOUT="U d number rho Uturb tTurb fractionTurb"
+# (turbulentDispersionState's generator state follows the particles' eddy
+# draws, which OpenFOAM 13 builds on other machines take differently: not
+# stored.)
+STATES="uniform/inletState uniform/gravityState uniform/dragState"
+CMPF="$HERE/compare_lagrangian13_files.py"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -64,6 +72,12 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
         for f in $CLOUD; do
             gzip -9nc "$WORK/of$n/$END/Lagrangian/cloud/$f" > "$REF/reference/n$n/cloud/$f.gz"
         done
+        if [ "$n" = 1 ]; then
+            mkdir -p "$REF/reference/n$n/cloud/uniform"
+            for f in $STATES; do
+                gzip -9nc "$WORK/of$n/$END/Lagrangian/cloud/$f" > "$REF/reference/n$n/cloud/$f.gz"
+            done
+        fi
     done
     echo "reference rewritten in $REF/reference"
     exit 0
@@ -88,6 +102,9 @@ echo "== nOuterCorrectors 1: flow at $END s"
 python3 "$CMP" "$WORK/vela1/$END" "$WORK/reference/n1" "$TOL" $NAMES
 echo "== nOuterCorrectors 1: particles"
 python3 "$CMPL" "$REF/reference/n1/cloud" "$WORK/vela1/$END/Lagrangian/cloud" "$TOL" $CLOUD
+echo "== nOuterCorrectors 1: the cloud files as OpenFOAM 13 writes them"
+# shellcheck disable=SC2086
+python3 "$CMPF" "$REF/reference/n1/cloud" "$WORK/vela1/$END/Lagrangian/cloud" $LAYOUT $STATES
 
 fresh "$WORK/vela2" 2
 run "$WORK/vela2"
@@ -103,6 +120,11 @@ grep -q 'massFlowRate    4.4 \[kg/s\];' "$WORK/control/0/Lagrangian/cloud/number
 run "$WORK/control"
 if python3 "$CMP" "$WORK/control/$END" "$WORK/reference/n1" "$TOL" U k epsilon; then
     echo "control passed: the comparison does not see the cloud"
+    exit 1
+fi
+# shellcheck disable=SC2086
+if python3 "$CMPF" "$REF/reference/n1/cloud" "$WORK/control/$END/Lagrangian/cloud" number > /dev/null; then
+    echo "control passed: the file comparison does not see the number source"
     exit 1
 fi
 echo "foundation_stack_plume_cloud_validation.sh: OK"

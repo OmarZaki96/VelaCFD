@@ -48,7 +48,7 @@ void cloudMomentumKernel(const FvMeshView m, label nc, scalar dt, const Vec3* ut
 }  // namespace
 
 std::string& KinematicParcelSolver::cloudName() {
-    static std::string name = "kinematicCloud";
+    static thread_local std::string name = "kinematicCloud";
     return name;
 }
 

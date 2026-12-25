@@ -60,7 +60,7 @@ double lnGradCoeff(const io::Dictionary& faSchemes, const std::string& term) {
 void markUsedTree(const io::Entry& e) {
     e.markUsed();
     if (e.isDict())
-        for (const std::string& k : e.dict().keys()) markUsedTree(*e.dict().findEntry(k));
+        for (const io::Entry* c : e.dict().entries()) markUsedTree(*c);  // (pattern keys too)
 }
 
 // v2412 Math::erfInv (Winitzki's approximation, a = 0.147).
@@ -164,7 +164,7 @@ struct KinematicThinFilm::Impl {
 
 namespace {
 std::vector<const KinematicThinFilm*>& filmRegistry() {
-    static std::vector<const KinematicThinFilm*> films;
+    static thread_local std::vector<const KinematicThinFilm*> films;
     return films;
 }
 }  // namespace
@@ -219,7 +219,7 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
     }
     {
         const std::string gFile = dataDir + "/constant/g";
-        static io::Dictionary gd;
+        static thread_local io::Dictionary gd;
         gd = io::readDictionary(gFile, po);
         s.g = gd.get<P3>("value");
     }
