@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -19,6 +20,7 @@
 #include "vela/lagrangian/cloud_files.hpp"
 #include "vela/lagrangian/tracking.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::lagrangian {
 
@@ -611,12 +613,18 @@ const MdTether& MdPotential::tether(label id) const {
 
 MdCloud::MdCloud(const io::Case& c, const TrackMesh& mesh, const MdPotential& pot,
                  const std::vector<io::Zone>& cellZones, const std::string& startTime, std::ostream& log,
-                 bool initialise)
-    : case_(c), mesh_(mesh), view_(mesh.hostView()), pot_(pot), cellZones_(cellZones), log_(log) {
+                 bool initialise, std::vector<parallel::ProcessorPatch> procPatches)
+    : case_(c),
+      mesh_(mesh),
+      view_(mesh.hostView()),
+      pot_(pot),
+      cellZones_(cellZones),
+      log_(log),
+      procPatches_(std::move(procPatches)) {
     const PolyMesh& pm = mesh_.mesh();
     for (const auto& p : pm.patches) {
-        if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "processor" ||
-            p.type == "processorCyclic")
+        if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicSlip" ||
+            (p.type == "processor" && !parallel::active()) || p.type == "processorCyclic")
             io::refuse("md " + p.type, "patch " + p.name + ": " + p.type +
                                            " patches are not supported yet by the molecular dynamics cloud "
                                            "(molecules and their interactions would cross it)");
@@ -670,6 +678,10 @@ MdCloud::MdCloud(const io::Case& c, const TrackMesh& mesh, const MdPotential& po
             ++k[j];
         }
     }
+    if (parallel::active() && !transforms_.empty())
+        io::refuse("md parallel cyclic", "cyclic patches in a decomposed run are not supported yet by the molecular "
+                                         "dynamics cloud (the periodic images would need the other processors' cells)");
+    if (parallel::active()) rnd_.reset(static_cast<std::uint32_t>(parallel::myRank()));
     cellOccupancy_.resize(static_cast<std::size_t>(pm.nCells));
     if (initialise) {
         buildConstProps();
@@ -824,6 +836,18 @@ void MdCloud::readMolecules(const std::string& timeDir) {
             throw std::runtime_error(dir + "/id: molecule id " + std::to_string(m.id) + " out of range");
     }
     nextOrigId_ = readParticleCount(case_.dir(), timeDir, "moleculeCloud");
+    if (parallel::active()) {
+        // Each processor's count under its own name.
+        nextOrigId_ = 0;
+        const std::string up = timeDir + "/uniform/lagrangian/moleculeCloud/cloudProperties";
+        if (io::fileExists(up)) {
+            io::ParseOptions po;
+            po.caseDir = case_.dir();
+            const io::Dictionary d = io::readDictionary(up, po);
+            if (const io::Dictionary* pd = d.findDict("processor" + std::to_string(parallel::myRank())))
+                nextOrigId_ = pd->getOrDefault<label>("particleCount", 0);
+        }
+    }
 }
 
 void MdCloud::write(const std::string& timeDir, int prec) const {
@@ -885,12 +909,26 @@ void MdCloud::write(const std::string& timeDir, int prec) const {
     writeCloudList(out + "/orientation1", "vectorField", loc, "orientation1", o1);
     writeCloudList(out + "/orientation2", "vectorField", loc, "orientation2", o2);
     writeCloudList(out + "/orientation3", "vectorField", loc, "orientation3", o3);
-    writeCloudProperties(timeDir, "moleculeCloud", nextOrigId_);
+    if (!parallel::active()) {
+        writeCloudProperties(timeDir, "moleculeCloud", nextOrigId_);
+        return;
+    }
+    // Decomposed: every processor's count, in each processor's file.
+    const std::vector<long long> counts = parallel::allGather(static_cast<long long>(nextOrigId_));
+    const std::string udir = timeDir + "/uniform/lagrangian/moleculeCloud";
+    std::filesystem::create_directories(udir);
+    std::ofstream os(udir + "/cloudProperties");
+    writeFoamHeader(os, "dictionary", time + "/uniform/lagrangian/moleculeCloud", "cloudProperties");
+    for (std::size_t q = 0; q < counts.size(); ++q)
+        os << (q ? "\n" : "") << "processor" << q << "\n{\n    particleCount   " << counts[q] << ";\n}\n";
+    os << "\n\n// ************************************************************************* //\n";
 }
 
 // ---------------------------------------------------------- interactions
 
-MdVec MdCloud::position(const Molecule& m) const { return toMd(lagrangian::position(view_, m.s)); }
+MdVec MdCloud::position(const Molecule& m) const {
+    return m.referred ? m.referredPosition : toMd(lagrangian::position(view_, m.s));
+}
 
 void MdCloud::setSitePositions(Molecule& m) const {
     const MdConstProps& cp = constProps(m.id);
@@ -945,7 +983,156 @@ void MdCloud::buildInteractionLists() {
         std::sort(list.begin(), list.end());
     }
     buildReferredLists(lo, hi);
+    if (parallel::active()) buildProcessorReferredLists(lo, hi);
 }
+
+namespace {
+template <class X>
+void putBytes(std::vector<unsigned char>& b, const X& v) {
+    const auto* p = reinterpret_cast<const unsigned char*>(&v);
+    b.insert(b.end(), p, p + sizeof(X));
+}
+template <class X>
+X getBytes(const unsigned char*& p) {
+    X v;
+    std::memcpy(static_cast<void*>(&v), p, sizeof(X));
+    p += sizeof(X);
+    return v;
+}
+// Sizes, then the bytes, to and from the given ranks.
+std::vector<std::vector<unsigned char>> exchangeBytes(const std::vector<std::vector<unsigned char>>& out,
+                                                      const std::vector<char>& sendTo,
+                                                      const std::vector<char>& recvFrom, int tag) {
+    const auto nr = static_cast<std::size_t>(parallel::nRanks());
+    std::vector<long long> nOut(nr), nIn(nr, 0);
+    for (std::size_t q = 0; q < nr; ++q) nOut[q] = static_cast<long long>(out[q].size());
+    {
+        parallel::Exchange ex;
+        for (std::size_t q = 0; q < nr; ++q)
+            if (recvFrom[q]) ex.receive(static_cast<int>(q), tag, &nIn[q], sizeof(long long));
+        for (std::size_t q = 0; q < nr; ++q)
+            if (sendTo[q]) ex.send(static_cast<int>(q), tag, &nOut[q], sizeof(long long));
+        ex.waitAll();
+    }
+    std::vector<std::vector<unsigned char>> in(nr);
+    parallel::Exchange ex;
+    for (std::size_t q = 0; q < nr; ++q) {
+        in[q].resize(static_cast<std::size_t>(nIn[q]));
+        if (nIn[q] > 0) ex.receive(static_cast<int>(q), tag + 1, in[q].data(), in[q].size());
+    }
+    for (std::size_t q = 0; q < nr; ++q)
+        if (sendTo[q] && !out[q].empty()) ex.send(static_cast<int>(q), tag + 1, out[q].data(), out[q].size());
+    ex.waitAll();
+    return in;
+}
+struct CellBox {
+    MdVec lo, hi;
+};
+// The cells (ascending) among b[base..] whose boxes overlap a's box
+// extended by r, with the serial lists' test (order: by lower x bound).
+void overlapping(const CellBox& a, const std::vector<CellBox>& b, const std::vector<std::size_t>& order, double r,
+                 std::size_t base, std::vector<label>& found) {
+    found.clear();
+    const MdVec eLo{a.lo.x - r, a.lo.y - r, a.lo.z - r}, eHi{a.hi.x + r, a.hi.y + r, a.hi.z + r};
+    for (const std::size_t o : order) {
+        const CellBox& c = b[base + o];
+        if (c.lo.x > eHi.x) break;
+        if (c.hi.x < eLo.x || c.hi.y < eLo.y || c.lo.y > eHi.y || c.hi.z < eLo.z || c.lo.z > eHi.z) continue;
+        found.push_back(static_cast<label>(o));
+    }
+    std::sort(found.begin(), found.end());
+}
+}  // namespace
+
+void MdCloud::buildProcessorReferredLists(const std::vector<MdVec>& lo, const std::vector<MdVec>& hi) {
+    // InteractionLists across processors: a cell of another processor is
+    // referred here when its box extended by rCutMax overlaps cells here
+    // (its real cells); that processor makes the same test with the same
+    // boxes, so it knows which of its cells to send. Every processor's
+    // cell boxes are gathered.
+    using sz = std::size_t;
+    const int nr = parallel::nRanks(), me = parallel::myRank();
+    const sz nc = lo.size();
+    std::vector<CellBox> mine(nc);
+    for (sz c = 0; c < nc; ++c) mine[c] = {lo[c], hi[c]};
+    std::vector<int> counts;
+    const std::vector<CellBox> all = parallel::allGathervOf(mine, &counts);
+    std::vector<sz> start(static_cast<sz>(nr) + 1, 0);
+    for (int q = 0; q < nr; ++q)
+        start[static_cast<sz>(q) + 1] = start[static_cast<sz>(q)] + static_cast<sz>(counts[static_cast<sz>(q)]);
+    auto sorted = [&](sz base, sz n) {
+        std::vector<sz> order(n);
+        for (sz k = 0; k < n; ++k) order[k] = k;
+        std::sort(order.begin(), order.end(),
+                  [&](sz a, sz b) { return all[base + a].lo.x < all[base + b].lo.x; });
+        return order;
+    };
+    const sz myBase = start[static_cast<sz>(me)];
+    const std::vector<sz> myOrder = sorted(myBase, nc);
+    const double r = pot_.rCutMax;
+    sendCells_.assign(static_cast<sz>(nr), {});
+    remoteRil_.clear();
+    std::vector<label> found;
+    for (int q = 0; q < nr; ++q) {
+        if (q == me) continue;
+        const sz qb = start[static_cast<sz>(q)], qn = start[static_cast<sz>(q) + 1] - qb;
+        for (sz b = 0; b < qn; ++b) {
+            overlapping(all[qb + b], all, myOrder, r, myBase, found);
+            if (!found.empty()) remoteRil_.push_back({q, found});
+        }
+        const std::vector<sz> qOrder = sorted(qb, qn);
+        for (sz c = 0; c < nc; ++c) {
+            overlapping(mine[c], all, qOrder, r, qb, found);
+            if (!found.empty()) sendCells_[static_cast<sz>(q)].push_back(static_cast<label>(c));
+        }
+    }
+}
+
+std::vector<std::vector<Molecule>> MdCloud::exchangeReferred() const {
+    const auto nr = static_cast<std::size_t>(parallel::nRanks());
+    std::vector<std::vector<unsigned char>> out(nr);
+    std::vector<char> sendTo(nr, 0), recvFrom(nr, 0);
+    for (std::size_t q = 0; q < nr; ++q) {
+        if (sendCells_[q].empty()) continue;
+        sendTo[q] = 1;
+        auto& b = out[q];
+        for (const label c : sendCells_[q]) {
+            const auto& occ = cellOccupancy_[static_cast<std::size_t>(c)];
+            putBytes(b, static_cast<long long>(occ.size()));
+            for (const std::size_t k : occ) {
+                const Molecule& m = mols_[k];
+                putBytes(b, m.id);
+                putBytes(b, m.origId);
+                putBytes(b, m.origProc);
+                putBytes(b, position(m));
+                for (const MdVec& sp : m.sitePositions) putBytes(b, sp);
+            }
+        }
+    }
+    for (const RemoteReferred& rr : remoteRil_) recvFrom[static_cast<std::size_t>(rr.proc)] = 1;
+    const auto in = exchangeBytes(out, sendTo, recvFrom, 7711);
+    std::vector<const unsigned char*> cur(nr);
+    for (std::size_t q = 0; q < nr; ++q) cur[q] = in[q].data();
+    std::vector<std::vector<Molecule>> refs(remoteRil_.size());
+    for (std::size_t r = 0; r < remoteRil_.size(); ++r) {
+        const unsigned char*& p = cur[static_cast<std::size_t>(remoteRil_[r].proc)];
+        const auto n = getBytes<long long>(p);
+        refs[r].resize(static_cast<std::size_t>(n));
+        for (Molecule& m : refs[r]) {
+            m.referred = true;
+            m.id = getBytes<label>(p);
+            m.origId = getBytes<label>(p);
+            m.origProc = getBytes<label>(p);
+            m.referredPosition = getBytes<MdVec>(p);
+            const std::size_t ns = constProps(m.id).nSites();
+            m.sitePositions.resize(ns);
+            for (MdVec& sp : m.sitePositions) sp = getBytes<MdVec>(p);
+            m.siteForces.assign(ns, {});
+        }
+    }
+    return refs;
+}
+
 
 void MdCloud::buildReferredLists(const std::vector<MdVec>& lo, const std::vector<MdVec>& hi) {
     // InteractionLists' referred cells: each cell's image under each
@@ -1147,7 +1334,25 @@ void MdCloud::removeHighEnergyOverlaps() {
         }
         removeMarked();
     }
-    log_ << "\t" << (initialSize - mols_.size()) << " molecules removed\n";
+    // Real-referred pairs with the molecules of other processors: the same
+    // rule.
+    if (parallel::active()) {
+        const auto refs = exchangeReferred();
+        toDelete.clear();
+        marked.assign(mols_.size(), 0);
+        for (std::size_t r = 0; r < remoteRil_.size(); ++r)
+            for (const Molecule& J : refs[r])
+                for (const label c : remoteRil_[r].real)
+                    for (const std::size_t i : cellOccupancy_[static_cast<std::size_t>(c)]) {
+                        if (!evaluatePotentialLimit(mols_[i], J)) continue;
+                        const label oI = order(mols_[i].id), oJ = order(J.id);
+                        if (oI < oJ || (oI == oJ && mols_[i].origId > J.origId)) mark(i);
+                    }
+        removeMarked();
+    }
+    long long removed = static_cast<long long>(initialSize - mols_.size());
+    if (parallel::active()) removed = parallel::sum(removed);
+    log_ << "\t" << removed << " molecules removed\n";
 }
 
 void MdCloud::calculateForce() {
@@ -1180,6 +1385,14 @@ void MdCloud::calculateForce() {
                     evaluatePair(mols_[i], img, ref.t);
         }
     }
+    // The molecules of other processors' cells (receiveReferredData).
+    if (parallel::active()) {
+        auto refs = exchangeReferred();
+        for (std::size_t r = 0; r < remoteRil_.size(); ++r)
+            for (Molecule& J : refs[r])
+                for (const label c : remoteRil_[r].real)
+                    for (const std::size_t i : cellOccupancy_[static_cast<std::size_t>(c)]) evaluatePair(mols_[i], J);
+    }
     // Tethers and the external force act on `a` (which the last part of the
     // step then recomputes from the site forces).
     for (Molecule& m : mols_) {
@@ -1196,56 +1409,25 @@ void MdCloud::calculateForce() {
 // ------------------------------------------------------------------ move
 
 void MdCloud::move(int part, double trackTime) {
-    const PolyMesh& pm = mesh_.mesh();
     if (part == 0) {
         for (Molecule& m : mols_) {
             m.v += 0.5 * trackTime * m.a;
             m.pi += 0.5 * trackTime * m.tau;
         }
     } else if (part == 1) {
-        std::vector<Molecule> kept;
+        std::vector<Molecule> kept, onProcessorFaces;
         kept.reserve(mols_.size());
         for (Molecule& m : mols_) {
             m.s.stepFraction = 0;
-            bool keep = true, ok = true;
-            for (int iter = 0; keep && m.s.stepFraction < 1 && iter < 1000000; ++iter) {
-                const double f = 1 - double(m.s.stepFraction);
-                trackToFace(view_, m.s, toVec3((f * trackTime) * m.v), static_cast<scalar>(f), ok);
-                if (!ok) break;
-                if (!onFace(m.s)) continue;
-                if (onInternalFace(view_, m.s)) {
-                    changeCell(view_, m.s);
-                    continue;
-                }
-                const auto patchi = static_cast<std::size_t>(view_.facePatch[m.s.face - view_.nInternalFaces]);
-                if (cyclicNbr_[patchi] >= 0) {
-                    // particle::hitCyclicPatch: the matching face of the
-                    // neighbour patch (tet point counted from the other end,
-                    // reflected); a tethered molecule's anchor moves along.
-                    const auto& cp = pm.patches[patchi];
-                    const auto& np = pm.patches[static_cast<std::size_t>(cyclicNbr_[patchi])];
-                    const label face = m.s.face, nf = np.start + (face - cp.start);
-                    const auto& cf = mesh_.geometry().faceCentres;
-                    const V shift = toMd(cf[static_cast<std::size_t>(nf)]) - toMd(cf[static_cast<std::size_t>(face)]);
-                    m.s.face = m.s.tetFace = nf;
-                    m.s.cell = view_.owner[nf];
-                    m.s.tetPt = view_.faceOffsets[nf + 1] - view_.faceOffsets[nf] - 1 - m.s.tetPt;
-                    reflect(m.s);
-                    if (m.special == -1) m.specialPosition += shift;
-                    for (auto& sp : m.sitePositions) sp += shift;
-                } else if (isWallPatchType(pm.patches[patchi].type)) {
-                    // molecule::hitWallPatch: specular reflection.
-                    const V nw = toMd(faceTriUnitNormal(view_, m.s));
-                    const double vn = dot(m.v, nw);
-                    if (vn > 0) m.v -= 2 * vn * nw;
-                } else {
-                    keep = false;
-                }
-            }
-            if (!ok) throw std::runtime_error("moleculeCloud: particle tracking failed (broken mesh topology)");
-            if (keep) kept.push_back(std::move(m));
+            bool keep = true, transfer = false;
+            track(m, trackTime, keep, transfer);
+            if (transfer)
+                onProcessorFaces.push_back(std::move(m));
+            else if (keep)
+                kept.push_back(std::move(m));
         }
         mols_.swap(kept);
+        if (parallel::active()) transferMolecules(onProcessorFaces, trackTime);
     } else if (part == 2) {
         for (Molecule& m : mols_) {
             const MdConstProps& cp = constProps(m.id);
@@ -1295,6 +1477,167 @@ void MdCloud::move(int part, double trackTime) {
             if (cp.linearMolecule()) {
                 m.tau.x = 0;
                 m.pi.x = 0;
+            }
+        }
+    }
+}
+
+void MdCloud::track(Molecule& m, double trackTime, bool& keep, bool& transfer) {
+    // The rest of the step (from stepFraction): faces between cells are
+    // crossed, cyclic and wall patches act, a processor face hands the
+    // molecule over (transfer) and other patches remove it.
+    const PolyMesh& pm = mesh_.mesh();
+    keep = true;
+    transfer = false;
+    bool ok = true;
+    for (int iter = 0; keep && m.s.stepFraction < 1 && iter < 1000000; ++iter) {
+        const double f = 1 - double(m.s.stepFraction);
+        trackToFace(view_, m.s, toVec3((f * trackTime) * m.v), static_cast<scalar>(f), ok);
+        if (!ok) break;
+        if (!onFace(m.s)) continue;
+        if (onInternalFace(view_, m.s)) {
+            changeCell(view_, m.s);
+            continue;
+        }
+        const auto patchi = static_cast<std::size_t>(view_.facePatch[m.s.face - view_.nInternalFaces]);
+        if (pm.patches[patchi].type == "processor") {
+            transfer = true;
+            return;
+        }
+        if (cyclicNbr_[patchi] >= 0) {
+            // particle::hitCyclicPatch: the matching face of the
+            // neighbour patch (tet point counted from the other end,
+            // reflected); a tethered molecule's anchor moves along.
+            const auto& cp = pm.patches[patchi];
+            const auto& np = pm.patches[static_cast<std::size_t>(cyclicNbr_[patchi])];
+            const label face = m.s.face, nf = np.start + (face - cp.start);
+            const auto& cf = mesh_.geometry().faceCentres;
+            const V shift = toMd(cf[static_cast<std::size_t>(nf)]) - toMd(cf[static_cast<std::size_t>(face)]);
+            m.s.face = m.s.tetFace = nf;
+            m.s.cell = view_.owner[nf];
+            m.s.tetPt = view_.faceOffsets[nf + 1] - view_.faceOffsets[nf] - 1 - m.s.tetPt;
+            reflect(m.s);
+            if (m.special == -1) m.specialPosition += shift;
+            for (auto& sp : m.sitePositions) sp += shift;
+        } else if (isWallPatchType(pm.patches[patchi].type)) {
+            // molecule::hitWallPatch: specular reflection.
+            const V nw = toMd(faceTriUnitNormal(view_, m.s));
+            const double vn = dot(m.v, nw);
+            if (vn > 0) m.v -= 2 * vn * nw;
+        } else {
+            keep = false;
+        }
+    }
+    if (!ok) throw std::runtime_error("moleculeCloud: particle tracking failed (broken mesh topology)");
+}
+
+void MdCloud::transferMolecules(std::vector<Molecule>& onProcessorFaces, double trackTime) {
+    // Cloud::move's transfers: the molecules on processor faces go to the
+    // neighbouring processor (the face counted in the patch), which moves
+    // them on and appends them; until no processor sends any.
+    const PolyMesh& pm = mesh_.mesh();
+    std::vector<std::size_t> order(procPatches_.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return procPatches_[a].neighbProcNo < procPatches_[b].neighbProcNo;
+    });
+    auto patchOfFace = [&](label face) -> std::size_t {
+        for (std::size_t i = 0; i < procPatches_.size(); ++i)
+            if (face >= procPatches_[i].start && face < procPatches_[i].start + procPatches_[i].size) return i;
+        throw std::logic_error("moleculeCloud: a molecule left through a face of no processor patch");
+    };
+    std::vector<Molecule> sending;
+    sending.swap(onProcessorFaces);
+    for (int pass = 0;; ++pass) {
+        if (pass > 100000) throw std::runtime_error("moleculeCloud: molecules keep changing processor");
+        std::vector<std::vector<unsigned char>> out(procPatches_.size());
+        std::vector<long long> nOut(procPatches_.size(), 0), nIn(procPatches_.size(), 0);
+        for (Molecule& m : sending) {
+            const std::size_t i = patchOfFace(m.s.face);
+            m.s.face -= procPatches_[i].start;  // prepareForParallelTransfer
+            auto& b = out[i];
+            putBytes(b, m.s);
+            putBytes(b, m.Q);
+            putBytes(b, m.v);
+            putBytes(b, m.a);
+            putBytes(b, m.pi);
+            putBytes(b, m.tau);
+            putBytes(b, m.specialPosition);
+            putBytes(b, m.potentialEnergy);
+            putBytes(b, m.rf);
+            putBytes(b, m.special);
+            putBytes(b, m.id);
+            putBytes(b, m.origProc);
+            putBytes(b, m.origId);
+            ++nOut[i];
+        }
+        sending.clear();
+        long long sent = 0;
+        for (long long c : nOut) sent += c;
+        if (!parallel::any(sent > 0)) break;
+        std::vector<std::vector<unsigned char>> in(procPatches_.size());
+        {
+            parallel::Exchange ex;
+            for (std::size_t i = 0; i < procPatches_.size(); ++i)
+                ex.receive(procPatches_[i].neighbProcNo, 7721, &nIn[i], sizeof(long long));
+            for (std::size_t i = 0; i < procPatches_.size(); ++i)
+                ex.send(procPatches_[i].neighbProcNo, 7721, &nOut[i], sizeof(long long));
+            ex.waitAll();
+        }
+        {
+            std::vector<long long> bytesIn(procPatches_.size(), 0), bytesOut(procPatches_.size(), 0);
+            for (std::size_t i = 0; i < procPatches_.size(); ++i)
+                bytesOut[i] = static_cast<long long>(out[i].size());
+            parallel::Exchange ex;
+            for (std::size_t i = 0; i < procPatches_.size(); ++i)
+                ex.receive(procPatches_[i].neighbProcNo, 7723, &bytesIn[i], sizeof(long long));
+            for (std::size_t i = 0; i < procPatches_.size(); ++i)
+                ex.send(procPatches_[i].neighbProcNo, 7723, &bytesOut[i], sizeof(long long));
+            ex.waitAll();
+            parallel::Exchange ex2;
+            for (std::size_t i = 0; i < procPatches_.size(); ++i) {
+                in[i].resize(static_cast<std::size_t>(bytesIn[i]));
+                if (bytesIn[i] > 0) ex2.receive(procPatches_[i].neighbProcNo, 7724, in[i].data(), in[i].size());
+            }
+            for (std::size_t i = 0; i < procPatches_.size(); ++i)
+                if (!out[i].empty()) ex2.send(procPatches_[i].neighbProcNo, 7724, out[i].data(), out[i].size());
+            ex2.waitAll();
+        }
+        // correctAfterParallelTransfer: the patch face, its cell, the tet
+        // point counted from the other end of the (reversed) face,
+        // reflected; then the rest of the step here.
+        for (const std::size_t oi : order) {
+            const unsigned char* p = in[oi].data();
+            for (long long k = 0; k < nIn[oi]; ++k) {
+                Molecule m;
+                m.s = getBytes<TrackState>(p);
+                m.Q = getBytes<MdTensor>(p);
+                m.v = getBytes<MdVec>(p);
+                m.a = getBytes<MdVec>(p);
+                m.pi = getBytes<MdVec>(p);
+                m.tau = getBytes<MdVec>(p);
+                m.specialPosition = getBytes<MdVec>(p);
+                m.potentialEnergy = getBytes<double>(p);
+                m.rf = getBytes<MdTensor>(p);
+                m.special = getBytes<label>(p);
+                m.id = getBytes<label>(p);
+                m.origProc = getBytes<label>(p);
+                m.origId = getBytes<label>(p);
+                const std::size_t ns = constProps(m.id).nSites();
+                m.sitePositions.assign(ns, {});
+                m.siteForces.assign(ns, {});
+                const label face = procPatches_[oi].start + m.s.face;
+                m.s.face = face;
+                m.s.tetFace = face;
+                m.s.cell = pm.owner[static_cast<std::size_t>(face)];
+                m.s.tetPt = pm.faceSize(face) - 1 - m.s.tetPt;
+                reflect(m.s);
+                bool keep = true, transfer = false;
+                track(m, trackTime, keep, transfer);
+                if (transfer)
+                    sending.push_back(std::move(m));
+                else if (keep)
+                    mols_.push_back(std::move(m));
             }
         }
     }
@@ -1369,7 +1712,7 @@ void MdCloud::createMolecule(const MdVec& pos, label cell, label id, bool tether
     }
     m.id = id;
     m.s = locateFromCellCentre(mesh_, view_, toVec3(pos), cell);
-    m.origProc = 0;
+    m.origProc = parallel::active() ? static_cast<label>(parallel::myRank()) : 0;
     m.origId = nextOrigId_++;
     m.sitePositions.assign(cp.nSites(), {});
     m.siteForces.assign(cp.nSites(), {});
@@ -1386,6 +1729,13 @@ void MdCloud::initialiseMolecules(const io::Dictionary& dict) {
     for (const Vec3& p : pm.points) {
         bbMin = {std::min(bbMin.x, double(p.x)), std::min(bbMin.y, double(p.y)), std::min(bbMin.z, double(p.z))};
         bbMax = {std::max(bbMax.x, double(p.x)), std::max(bbMax.y, double(p.y)), std::max(bbMax.z, double(p.z))};
+    }
+    if (parallel::active()) {
+        // polyMesh::bounds(): the whole mesh's.
+        bbMin = {double(parallel::min(scalar(bbMin.x))), double(parallel::min(scalar(bbMin.y))),
+                 double(parallel::min(scalar(bbMin.z)))};
+        bbMax = {double(parallel::max(scalar(bbMax.x))), double(parallel::max(scalar(bbMax.y))),
+                 double(parallel::max(scalar(bbMax.z)))};
     }
     auto inBounds = [&](const V& p) {
         return p.x >= bbMin.x && p.x <= bbMax.x && p.y >= bbMin.y && p.y <= bbMax.y && p.z >= bbMin.z && p.z <= bbMax.z;

@@ -3546,19 +3546,22 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (!e.is_directory(ec)) continue;
                 const std::string cloudName = e.path().filename().string();
                 const fs::path cdir = e.path();
+                // OpenFOAM 13 writes the coordinates as positions (IOPosition).
+                std::string coordName = "coordinates";
                 if (!io::fileExists((cdir / "coordinates").string())) {
-                    if (io::fileExists((cdir / "positions").string()))
+                    if (!io::fileExists((cdir / "positions").string())) continue;
+                    if (cloud::fileClass((cdir / "positions").string()) != "IOPosition")
                         io::refuse(tool, (cdir / "positions").string() + " without coordinates (pre-v1712 clouds)");
-                    continue;
+                    coordName = "positions";
                 }
                 std::cout << "Identified lagrangian data set: " << cloudName << "\n";
-                const cloud::ListFile coords = cloud::readList((cdir / "coordinates").string());
+                const cloud::ListFile coords = cloud::readList((cdir / coordName).string());
                 const std::size_t np = coords.size();
                 std::vector<std::vector<std::size_t>> inCell(static_cast<std::size_t>(mesh.nCells));
                 for (std::size_t k = 0; k < np; ++k) {
                     const long long c = coords.l[3 * k];
                     if (c < 0 || c >= mesh.nCells)
-                        throw std::runtime_error((cdir / "coordinates").string() + ": illegal cell number " +
+                        throw std::runtime_error((cdir / coordName).string() + ": illegal cell number " +
                                                  std::to_string(c) + " for particle " + std::to_string(k));
                     inCell[static_cast<std::size_t>(c)].push_back(k);
                 }
@@ -3586,10 +3589,27 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     std::map<label, label> faceOf;
                     for (std::size_t pf = 0; pf < pm.faces.size(); ++pf)
                         faceOf.emplace(pm.faces[pf].orig, static_cast<label>(pf));
+                    // The particles in the order of the processor's cells
+                    // (v1912, v2412), or of the cloud (OpenFOAM 13, whose
+                    // clouds have barycentric positions).
+                    std::vector<std::pair<std::size_t, std::size_t>> taken;  // (particle, processor cell)
+                    if (coordName == "positions" || io::foundationDialect() || io::isFoundationCase(root.string())) {
+                        std::vector<long long> localCell(static_cast<std::size_t>(mesh.nCells), -1);
+                        for (std::size_t pcell = 0; pcell < pm.cellAddr.size(); ++pcell)
+                            localCell[static_cast<std::size_t>(pm.cellAddr[pcell])] = static_cast<long long>(pcell);
+                        for (std::size_t k = 0; k < np; ++k) {
+                            const long long lc = localCell[static_cast<std::size_t>(coords.l[3 * k])];
+                            if (lc >= 0) taken.emplace_back(k, static_cast<std::size_t>(lc));
+                        }
+                    } else {
+                        for (std::size_t pcell = 0; pcell < pm.cellAddr.size(); ++pcell)
+                            for (std::size_t k : inCell[static_cast<std::size_t>(pm.cellAddr[pcell])])
+                                taken.emplace_back(k, pcell);
+                    }
                     std::vector<std::size_t> order;
                     cloud::ListFile pc = cloud::emptyLike(coords);
-                    for (std::size_t pcell = 0; pcell < pm.cellAddr.size(); ++pcell) {
-                        for (std::size_t k : inCell[static_cast<std::size_t>(pm.cellAddr[pcell])]) {
+                    {
+                        for (const auto& [k, pcell] : taken) {
                             order.push_back(k);
                             const label gc = static_cast<label>(coords.l[3 * k]);
                             const label gf = static_cast<label>(coords.l[3 * k + 1]);
@@ -3610,7 +3630,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     const fs::path pdir = root / ("processor" + std::to_string(p)) / t / "lagrangian" / cloudName;
                     fs::create_directories(pdir, ec);
                     const std::string loc = t + "/lagrangian/" + cloudName;
-                    cloud::writeList((pdir / "coordinates").string(), pc, loc, opts);
+                    cloud::writeList((pdir / coordName).string(), pc, loc, opts);
                     for (const auto& [n, lf] : others) {
                         cloud::ListFile part = cloud::emptyLike(lf);
                         for (std::size_t k : order) cloud::appendElement(part, lf, k);
@@ -4666,9 +4686,20 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     for (const auto& e : fs::directory_iterator(procDir(p) / t / "lagrangian", ec))
                         if (e.is_directory(ec)) clouds.insert(e.path().filename().string());
                 for (const std::string& cloudName : clouds) {
-                    bool any = false;
-                    for (int p = 0; p < nProcs && !any; ++p)
-                        any = io::fileExists((procDir(p) / t / "lagrangian" / cloudName / "coordinates").string());
+                    // OpenFOAM 13 writes the coordinates as positions
+                    // (IOPosition), and no other locations file.
+                    auto coordPath = [&](const fs::path& cdir) {
+                        const std::string c = (cdir / "coordinates").string(), q = (cdir / "positions").string();
+                        if (io::fileExists(c)) return c;
+                        if (io::fileExists(q) && cloud::fileClass(q) == "IOPosition") return q;
+                        return std::string();
+                    };
+                    bool any = false, barycentricPositions = false;
+                    for (int p = 0; p < nProcs && !any; ++p) {
+                        const std::string c = coordPath(procDir(p) / t / "lagrangian" / cloudName);
+                        any = !c.empty();
+                        barycentricPositions = any && fs::path(c).filename() == "positions";
+                    }
                     if (!any) continue;
                     std::cout << "Reconstructing lagrangian fields for cloud " << cloudName << "\n";
                     const std::string loc = t + "/lagrangian/" + cloudName;
@@ -4680,8 +4711,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     std::map<std::string, cloud::ListFile> joined;
                     for (int p = 0; p < nProcs; ++p) {
                         const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
-                        const std::string cpath = (cdir / "coordinates").string();
-                        if (io::fileExists(cpath)) {
+                        const std::string cpath = coordPath(cdir);
+                        if (!cpath.empty()) {
                             cloud::ListFile c = cloud::readList(cpath);
                             if (!haveCoords) {
                                 coords = cloud::emptyLike(c);
@@ -4721,9 +4752,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             for (std::size_t k = 0; k < part.size(); ++k) cloud::appendElement(it->second, part, k);
                         }
                     }
-                    cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
+                    if (barycentricPositions) cloud::writeList((outDir / "positions").string(), coords, loc, opts);
+                    if (!barycentricPositions) cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
                     // positions: the points on the whole mesh, with the cell
-                    {
+                    if (!barycentricPositions) {
                         if (!track) {
                             trackGeo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
                             track = std::make_unique<lagrangian::TrackMesh>(mesh, *trackGeo);
