@@ -2032,6 +2032,9 @@ void TwoPhaseEulerSolver::of13SolveAlphas(bool finalIter) {
     };
     for (int i : solve) {
         Phase& ph = phases_[I(i)];
+        // OpenFOAM 14: assigning to the phase's alphaPhi keeps its
+        // zeroFixedValue faces at 0.
+        zeroFixedFlux(i, *ph.alphaPhi);
         setAlphaRhoPhi(ph);
         if (of13Clip_) {
             // alpha.maxMin(0, alphaMax), boundary values included except
@@ -2057,6 +2060,7 @@ void TwoPhaseEulerSolver::of13SolveAlphas(bool finalIter) {
             const scalar* a = phases_[I(i)].alphaPhi->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= a[f]; });
         }
+        zeroFixedFlux(of13Reference_, *r.alphaPhi);
         setAlphaRhoPhi(r);
         of13ReferenceAlpha(solve);
     }
