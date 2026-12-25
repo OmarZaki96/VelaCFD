@@ -9898,13 +9898,24 @@ void writeList(const std::string& path, const std::string& cls, const std::strin
                const std::vector<T>& v, F toStr, bool allowUniform = true) {
     std::ofstream os(path);
     header(os, cls, loc, obj);
-    bool uniform = allowUniform && v.size() > 1;
+    // Cloud::writePositions writes "N\n(\n...\n)\n" per particle; IOFields
+    // go through UList::writeList: "N{v}" for two or more equal values,
+    // "N(a b)" on one line up to one entry or (contiguous types) ten,
+    // else "\nN\n(\n...\n)\n". allowUniform false marks the non-contiguous
+    // lists of lists (collision records).
+    const bool positions = obj == "positions" || obj == "coordinates";
+    bool uniform = !positions && allowUniform && v.size() > 1;
     // List::uniform(): exactly equal values (not equal text).
     for (std::size_t k = 1; uniform && k < v.size(); ++k) uniform = sameValue(v[k], v[0]);
+    const bool oneLine = !positions && (v.size() <= 1 || (allowUniform && v.size() <= 10));
     if (uniform) {
-        os << v.size() << "{" << toStr(v[0]) << "}\n";
+        os << v.size() << "{" << toStr(v[0]) << "}";
+    } else if (oneLine) {
+        os << v.size() << "(";
+        for (std::size_t k = 0; k < v.size(); ++k) os << (k ? " " : "") << toStr(v[k]);
+        os << ")";
     } else {
-        os << "\n" << v.size() << "\n(\n";
+        os << (positions ? "" : "\n") << v.size() << "\n(\n";
         for (const T& x : v) os << toStr(x) << "\n";
         os << ")\n";
     }

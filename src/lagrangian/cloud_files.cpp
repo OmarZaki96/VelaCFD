@@ -60,12 +60,22 @@ void writeCloudList(const std::string& path, const std::string& cls, const std::
                     const std::vector<std::string>& items, bool allowUniform) {
     std::ofstream os(path);
     writeFoamHeader(os, cls, loc, obj);
-    bool uniform = allowUniform && items.size() > 1;
+    // As OpenFOAM: positions as Cloud::writePositions ("N\n(\n...)"), other
+    // fields as UList::writeList ("N{v}" when equal, "N(a b)" on one line up
+    // to one entry or, for contiguous types, ten; allowUniform false marks
+    // a non-contiguous list).
+    const bool positions = obj == "positions" || obj == "coordinates";
+    bool uniform = !positions && allowUniform && items.size() > 1;
     for (std::size_t k = 1; uniform && k < items.size(); ++k) uniform = items[k] == items[0];
+    const bool oneLine = !positions && (items.size() <= 1 || (allowUniform && items.size() <= 10));
     if (uniform) {
-        os << items.size() << "{" << items[0] << "}\n";
+        os << items.size() << "{" << items[0] << "}";
+    } else if (oneLine) {
+        os << items.size() << "(";
+        for (std::size_t k = 0; k < items.size(); ++k) os << (k ? " " : "") << items[k];
+        os << ")";
     } else {
-        os << "\n" << items.size() << "\n(\n";
+        os << (positions ? "" : "\n") << items.size() << "\n(\n";
         for (const auto& x : items) os << x << "\n";
         os << ")\n";
     }

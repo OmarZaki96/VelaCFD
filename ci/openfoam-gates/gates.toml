@@ -2737,6 +2737,7 @@ estimate = 120
 [[gate]]
 name = "v2412VibrationShell"
 title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples; serial and 2 processors) vs stored v2412 references"
+title = "vibrationShell (v2412 and v2606 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples; v2606 field names and faOptions location) vs stored v2412 and v2606 references"
 shard = "solvers-2"
 script = "tests/finiteArea/vibration_shell_validation.sh"
 estimate = 2
@@ -3163,6 +3164,13 @@ name = "of14InletOutletStart"
 title = "OpenFOAM 13/14 inletOutlet with no value entry (starts at its inletValue with the constructor coefficients) against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/solvers/of14_inlet_outlet_start_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v1912ListLayout"
+title = "Short field lists and cloud files laid out as OpenFOAM v1912 writes them (one-line lists, N{v}, blank lines), run live"
+shard = "heat-b"
+script = "tests/io/v1912_list_layout_validation.sh"
 estimate = 1
 
 [[gate]]
