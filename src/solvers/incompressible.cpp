@@ -524,8 +524,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                                           "/constant/polyMesh/boundary: moving non-conformal couples in a decomposed " +
                                           "run of this solver are not supported yet (it runs them in serial only)");
         if (parallel::nRanks() > 1 && parallel::any(parallel::hasNonConformalCouples(*polyMesh_))) {
-            nccDecomposed_ = parallel::makeDecomposedNcc(*polyMesh_, case_.dir() + "/constant/polyMesh",
-                                                         case_.dataDir() + "/constant/polyMesh");
+            // (after a meshToMesh swap: the meshes the processors' new
+            // meshes were cut from)
+            const auto [gdir, ldir] = meshToMeshMeshDirs();
+            nccDecomposed_ = parallel::makeDecomposedNcc(
+                *polyMesh_, gdir.empty() ? case_.dir() + "/constant/polyMesh" : gdir,
+                ldir.empty() ? case_.dataDir() + "/constant/polyMesh" : ldir);
             parallel::setActiveDecomposedNcc(nccDecomposed_);
         }
     }

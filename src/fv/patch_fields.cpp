@@ -1,6 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/parser.hpp"
 
 #include <stdexcept>
 #include <type_traits>
@@ -914,6 +915,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     using K = typename M::Kind;
     PatchFieldSpec<T> spec = specIn;
     const Patch& p = ctx.patches().at(patchi);
+    // OpenFOAM 13 reads the conditions' functions of time with the time's
+    // user unit (crank-angle degrees in an engine case): a table without
+    // units, as decomposePar writes it, has its arguments in that unit.
+    const Function1ArgumentUnit userTime(io::foundationDialect() ? io::userTimeUnitSeconds() : 1.0);
     std::string t = spec.type;
     if (t.empty()) {
         t = isConstraintPatchType(p.type) ? p.type : "zeroGradient";

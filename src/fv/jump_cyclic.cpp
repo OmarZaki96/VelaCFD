@@ -214,7 +214,10 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
         case Kind::uniformJump:
         case Kind::fan:
             if (d.found("jump")) d.lookupStream("jump");  // written by OpenFOAM, not read
-            if (owner_) table_ = Function1<scalar>::New("jumpTable", d);
+            if (owner_) {
+                const Function1ArgumentUnit si(1);  // (of the velocity)
+                table_ = Function1<scalar>::New("jumpTable", d);
+            }
             if (kind == Kind::fan) {
                 phiName_ = d.getOrDefault<std::string>("phi", "phi");
                 rhoName_ = d.getOrDefault<std::string>("rho", "rho");
@@ -234,6 +237,7 @@ JumpCyclicPatchField::JumpCyclicPatchField(const FvContext& ctx, label patchi, c
                 // jumpTable is the backwards-compatible form, used only
                 // without a fanCurve.
                 fanCurve_ = d.found("fanCurve") || !d.found("jumpTable");
+                const Function1ArgumentUnit si(1);  // (of the flow rate)
                 table_ = Function1<scalar>::New(fanCurve_ ? "fanCurve" : "jumpTable", d);
             } else {
                 // The neighbour side reads none of the owner's settings.
@@ -552,7 +556,10 @@ JumpCyclicVectorPatchField::JumpCyclicVectorPatchField(const FvContext& ctx, lab
     if (d.found("value")) d.lookupStream("value");
     if (kind == Kind::uniformJump) {
         if (d.found("jump")) d.lookupStream("jump");  // written by OpenFOAM, not read
-        if (owner_) table_ = Function1<Vec3>::New("jumpTable", d);
+        if (owner_) {
+            const Function1ArgumentUnit si(1);  // (of the velocity)
+            table_ = Function1<Vec3>::New("jumpTable", d);
+        }
         return;
     }
     // fixedJump (and swirlFanVelocity, a fixedJump): only the owner reads

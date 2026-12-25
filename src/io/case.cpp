@@ -1181,6 +1181,12 @@ const PolyMesh& Case::readMesh(bool validate) {
             fs::path zg = fs::path(dataDir_) / "constant";
             if (!region_.empty()) zg /= region_;
             zg /= "zonesGenerator";
+            // (a decomposed case: the case's constant directory)
+            if (!fs::exists(zg) && dataDir_ != dir_) {
+                zg = fs::path(dir_) / "constant";
+                if (!region_.empty()) zg /= region_;
+                zg /= "zonesGenerator";
+            }
             if (fs::exists(zg)) {
                 ParseOptions po;
                 po.caseDir = dataDir_;

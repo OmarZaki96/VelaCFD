@@ -537,6 +537,12 @@ void IncompressibleSolver::checkMoveUpdateZones() {
         fs::path zg = fs::path(case_.dataDir()) / "constant";
         if (!case_.region().empty()) zg /= case_.region();
         zg /= "zonesGenerator";
+        // (a decomposed case: the case's constant directory)
+        if (!fs::exists(zg) && case_.dataDir() != case_.dir()) {
+            zg = fs::path(case_.dir()) / "constant";
+            if (!case_.region().empty()) zg /= case_.region();
+            zg /= "zonesGenerator";
+        }
         if (!fs::exists(zg)) return;
         io::ParseOptions zpo;
         zpo.caseDir = case_.dataDir();

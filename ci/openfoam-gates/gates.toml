@@ -1620,6 +1620,13 @@ script = "tests/io/foundation_xifluid_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationXiEngineParallel"
+title = "OpenFOAM 13 XiFluid engine2Valve2D decomposed (4 processors: multiValveEngine mover, meshToMesh swap with non-conformal couples across processors, user-time tables) against a stored OpenFOAM 13 run"
+shard = "heat-b"
+script = "tests/io/foundation_xi_engine_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "surfaceFilm"
 title = "Surface film (reactingParcelFoam rivuletPanel) validation against OpenFOAM"
 shard = "multiphase-b"

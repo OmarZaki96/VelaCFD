@@ -40,6 +40,7 @@
 #include "vela/io/dictionary.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/engine_motion.hpp"
 
@@ -95,6 +96,27 @@ struct CrankConRod {
     double value(double theta) const {
         const double a = theta * kPi / 180.0;
         return (L + S / 2) - (S * std::cos(a) / 2 + std::sqrt(L * L - (S * std::sin(a) / 2) * (S * std::sin(a) / 2)));
+    }
+};
+
+// A decomposed run: the undecomposed mesh (topology, zones) and this
+// processor's points in it; the distance waves run on it as in a serial run,
+// with the points the processors hold.
+struct GlobalMesh {
+    PolyMesh mesh;
+    io::MeshExtras extras;
+    std::vector<label> pointAddr;
+    // The current points of the undecomposed mesh, gathered from all.
+    std::vector<Vec3> gather(const std::vector<Vec3>& X) const {
+        std::vector<scalar> mine;
+        mine.reserve(4 * X.size());
+        for (std::size_t i = 0; i < X.size(); ++i)
+            mine.insert(mine.end(), {scalar(pointAddr[i]), X[i].x, X[i].y, X[i].z});
+        const std::vector<scalar> all = parallel::allGatherv(mine);
+        std::vector<Vec3> g = mesh.points;
+        for (std::size_t k = 0; k + 3 < all.size(); k += 4)
+            g[static_cast<std::size_t>(all[k])] = Vec3{all[k + 1], all[k + 2], all[k + 3]};
+        return g;
     }
 };
 
@@ -191,12 +213,32 @@ protected:
 
     void updateScale(const PolyMesh& mesh, const std::vector<Vec3>& X, double position) {
         if (executionCount_ == 0 || std::abs(position - position0_) > travelInterval_) {
-            const std::vector<scalar> dMoving = pointDist(mesh, own_, movingZonePoints_, X);
-            const std::vector<scalar> dStatic = pointDist(mesh, static_, staticZonePoints_, X);
-            calcScale(dMoving, dStatic);
+            if (global_) {
+                // The distances of the undecomposed mesh's points, then the
+                // scale of this processor's points in its own order.
+                const std::vector<Vec3> gX = global_->gather(X);
+                const std::vector<scalar> gm = pointDist(global_->mesh, own_, movingZonePoints_, gX);
+                const std::vector<scalar> gs = pointDist(global_->mesh, static_, staticZonePoints_, gX);
+                std::vector<scalar> dMoving(X.size()), dStatic(X.size());
+                for (std::size_t i = 0; i < X.size(); ++i) {
+                    dMoving[i] = gm[static_cast<std::size_t>(global_->pointAddr[i])];
+                    dStatic[i] = gs[static_cast<std::size_t>(global_->pointAddr[i])];
+                }
+                calcScale(dMoving, dStatic);
+            } else {
+                const std::vector<scalar> dMoving = pointDist(mesh, own_, movingZonePoints_, X);
+                const std::vector<scalar> dStatic = pointDist(mesh, static_, staticZonePoints_, X);
+                calcScale(dMoving, dStatic);
+            }
             position0_ = position;
         }
     }
+
+public:
+    void setGlobal(const GlobalMesh* g) { global_ = g; }
+
+protected:
+    const GlobalMesh* global_ = nullptr;
 
     void transformPoints(std::vector<Vec3>& newPoints, double displacement) {
         const Vec3 t = axis_ * static_cast<scalar>(displacement);
@@ -253,8 +295,35 @@ public:
     MultiValveEngineMotion(const PolyMesh& mesh, const io::Dictionary& d, const io::MeshExtras& extras,
                            double userScale)
         : userScale_(userScale) {
-        if (parallel::active())
-            io::refuse("dynamicMesh", "the multiValveEngine mover in a decomposed run is not supported yet");
+        if (parallel::active()) {
+            const std::string root = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
+            const std::string gdir = root + "/constant/polyMesh";
+            const std::string ldir = root + "/processor" + std::to_string(parallel::myRank()) + "/constant/polyMesh";
+            if (!io::fileExists(gdir + "/faces") || !io::fileExists(ldir + "/pointProcAddressing"))
+                io::refuse("dynamicMesh", "the multiValveEngine mover in a decomposed run needs the undecomposed " +
+                                              gdir + " and " + ldir + "/pointProcAddressing (written by decomposePar)");
+            global_ = std::make_unique<GlobalMesh>();
+            {
+                struct Scope {
+                    Scope() { io::setNonConformalAsAMI(false); }
+                    ~Scope() { io::setNonConformalAsAMI(true); }
+                } scope;
+                global_->mesh = io::readPolyMesh(gdir, &global_->extras, false);
+            }
+            global_->pointAddr = io::readSetLabels(ldir + "/pointProcAddressing");
+            if (global_->pointAddr.size() != static_cast<std::size_t>(mesh.nPoints()))
+                throw std::runtime_error(ldir + "/pointProcAddressing: not one label per point");
+        }
+        const PolyMesh& om = global_ ? global_->mesh : mesh;
+        const io::MeshExtras& oe = global_ ? global_->extras : extras;
+        build(om, oe, d);
+        if (global_) {
+            piston_->setGlobal(global_.get());
+            for (auto& v : valves_) v->setGlobal(global_.get());
+        }
+    }
+
+    void build(const PolyMesh& mesh, const io::MeshExtras& extras, const io::Dictionary& d) {
         const std::vector<char> sliding = patchSet(mesh, d.get<std::vector<std::string>>("slidingPatches"));
         d.get<std::vector<std::string>>("linerPatches");  // diagnostics only in OpenFOAM
         const auto frozen = wordList(d, "frozenZones");
@@ -289,6 +358,7 @@ public:
 
 private:
     double userScale_ = 1;
+    std::unique_ptr<GlobalMesh> global_;
     std::unique_ptr<Piston> piston_;
     std::vector<std::unique_ptr<Valve>> valves_;
 };

@@ -161,6 +161,7 @@ private:
 // solver's initial points, kept across rebuilds (layer_topology.cpp).
 struct LayerTopology;
 struct MeshToMeshChanger;
+struct MeshToMeshMapping;
 // dynamicMotionSolverFvMeshAMI: the original mesh and the motion's
 // reference points, kept across rebuilds (mesh_refinement.cpp).
 struct AmiTopology;
@@ -672,6 +673,15 @@ public:
     // times, the fields are mapped to the mesh of constant/meshes/<time>
     // and the solver is rebuilt on it. True if so: run() must return.
     bool changeMeshToMesh();
+    // The undecomposed and processor mesh directories of a decomposed run's
+    // current meshes after a meshToMesh swap (empty before one).
+    std::pair<std::string, std::string> meshToMeshMeshDirs() const;
+    bool changeMeshToMeshDecomposed(const std::string& meshTimeName, const std::string& regionDir,
+                                    const std::string& dir, PolyMesh tgt, io::MeshExtras extras);
+    std::vector<io::FieldData> meshToMeshFieldData();
+    bool finishMeshToMesh(const MeshToMeshMapping& m, PolyMesh&& tgt, io::MeshExtras&& extras, const std::string& dir,
+                          std::vector<io::FieldData>* mapped = nullptr,
+                          const std::function<void(io::FieldData&)>* mapFn = nullptr);
     // Writes the swapped mesh at the first write time after a swap.
     void writeMeshToMeshMesh() const;
     // ---- split cyclicAMI faces (v2412 dynamicMotionSolverFvMeshAMI) ----
