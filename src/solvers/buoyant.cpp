@@ -1044,6 +1044,14 @@ BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostrea
         for (const std::string& name : io::foundationFvOptions(caseDir, region).parcelClouds) setUpParcelCloud(name);
 }
 
+bool BuoyantSolver::foundationFlow() const {
+    if (!io::foundationDialect()) return true;
+    const io::Entry* e = algorithmDict().findEntry("flow");
+    if (!e) return true;
+    e->markUsed();
+    return algorithmDict().get<bool>("flow");
+}
+
 void BuoyantSolver::foundationTransportPredict(bool firstOuter) {
     // pimple.predictTransport(): the first outer iteration only, unless
     // transportPredictionFirst is off.

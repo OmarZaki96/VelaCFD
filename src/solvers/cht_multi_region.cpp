@@ -5388,7 +5388,8 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
             for (Region* r : order) {
                 refreshVoFFilmTransfer(*r);
                 if (r->film13) r->film13->momentumPredictor(finalIter);
-                if (BuoyantSolver* f = stages(r)) f->foundationMomentum(finalIter && transient_);
+                if (BuoyantSolver* f = stages(r); f && f->foundationFlow())
+                    f->foundationMomentum(finalIter && transient_);
                 if (r->vof) r->vof->momentumPredictorStage(finalIter);
                 if (r->euler) r->euler->of13StageMomentum(finalIter);
             }
@@ -5410,7 +5411,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
             for (Region* r : order) {
                 refreshVoFFilmTransfer(*r);
                 if (r->film13) r->film13->pressureCorrector(finalIter);
-                if (BuoyantSolver* f = stages(r)) {
+                if (BuoyantSolver* f = stages(r); f && f->foundationFlow()) {
                     // Steady (SIMPLE mode): no final-iteration settings.
                     f->foundationPressure(finalIter && transient_, finalIter);
                     if (finalIter && r->pimple) f->rhoFromThermo();
