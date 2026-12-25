@@ -1,0 +1,1 @@
+- `vela ensemble` no longer crashes now and then with a double free: each host thread keeps its own registry of shared GAMG hierarchies, instead of all threads changing one list without a lock.
