@@ -15,6 +15,7 @@
 #   - volFieldValue of T: cellMinMag and cellMax (#includeFunc) and maxMag
 #     and min with writeLocation (the location and the cell of the extreme
 #     value, the first such cell), written every time step.
+#   - timeStep (#includeFunc): the time step of every step, from the start.
 # A 30x10 channel with a skewed uniform flow, tight solver tolerances; T at
 # every write time, the time directories written, the logged mixing
 # quality and the volFieldValue tables (headers, locations and cells
@@ -75,6 +76,7 @@ EOF
 #includeFunc scalarTransport(T, diffusivity=constant, D = $2)
 #includeFunc cellMinMag(T)
 #includeFunc cellMax(T)
+#includeFunc timeStep
 located
 {
     type volFieldValue; libs ("libfieldFunctionObjects.so");
@@ -189,6 +191,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         [ -f "$WORK/ref/$t/T" ] && [ "$t" != 0 ] && gzip -9 -c "$WORK/ref/$t/T" > "$REF/T.$t.gz"
     done
     for v in $VOLVALUES; do gzip -9 -c "$WORK/ref/postProcessing/$v/0/volFieldValue.dat" > "$REF/$v.dat.gz"; done
+    gzip -9 -c "$WORK/ref/postProcessing/timeStep/0/timeStep.dat" > "$REF/timeStep.dat.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -239,6 +242,7 @@ check() {  # dir
     for v in $VOLVALUES; do
         compareTable "$1/postProcessing/$v/0/volFieldValue.dat" "$REF/$v.dat.gz" || ok=1
     done
+    compareTable "$1/postProcessing/timeStep/0/timeStep.dat" "$REF/timeStep.dat.gz" || ok=1
     summary "$1" "$1/log.vela" > "$1/summary.txt"
     python3 - "$1/summary.txt" "$REF/summary.txt" "$TOL" <<'PY' || ok=1
 import sys

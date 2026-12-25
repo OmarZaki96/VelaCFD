@@ -536,6 +536,18 @@ TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict, boo
 
 void TimeInfo::execute() {}
 
+void TimeStep13::write() {
+    DatFile& f = file("timeStep");
+    if (!headerWritten_) {
+        f.header("Time step");
+        f.columnsUnpadded({"deltaT"});
+        headerWritten_ = true;
+    }
+    f.time(host_.timeName());
+    f << host_.deltaT();
+    f.endRow();
+}
+
 void TimeInfo::write() {
     if (foundation_) {
         DatFile& f = file("time");

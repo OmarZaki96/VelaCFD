@@ -1491,6 +1491,22 @@ private:
     bool foundation_ = false;
 };
 
+// OpenFOAM 13/14 timeStep: the time step of each step (file timeStep.dat,
+// a "# Time step" header, one deltaT column), from the start time on.
+class TimeStep13 : public FunctionObject {
+public:
+    TimeStep13(Host& host, std::string name, const io::Dictionary& dict)
+        : FunctionObject(host, std::move(name), dict) {}
+    std::string type() const override { return "timeStep"; }
+    bool foundationExecuteAtStart() const override { return true; }
+    bool supportsMeshChange() const override { return true; }
+    void execute() override {}
+    void write() override;
+
+private:
+    bool headerWritten_ = false;
+};
+
 // phaseForces (reactingEulerFoam function objects): the interfacial force
 // densities a phase receives (drag, virtual mass, lift, wall lubrication,
 // turbulent dispersion), computed by the solver and written as

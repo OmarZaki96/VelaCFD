@@ -877,6 +877,7 @@ std::vector<std::string> availableTypes() {
                                   "time (OpenFOAM 13)",
                                   "timeActivatedFileUpdate",
                                   "timeInfo",
+                                  "timeStep (OpenFOAM 13)",
                                   "tr (OpenFOAM 13)",
                                   "reconstruct (OpenFOAM 13)",
                                   "turbulenceFields",
@@ -987,6 +988,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "continuityError") return std::make_unique<ContinuityError>(host, name, dict);
     if (type == "timeInfo") return std::make_unique<TimeInfo>(host, name, dict);
     if (type == "time") return std::make_unique<TimeInfo>(host, name, dict, true);
+    if (type == "timeStep" && io::foundationDialect()) return std::make_unique<TimeStep13>(host, name, dict);
     if (type == "pointHistory") return std::make_unique<PointHistory>(host, name, dict);
     if (type == "writeFreeSurface") return std::make_unique<WriteFreeSurface>(host, name, dict);
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
