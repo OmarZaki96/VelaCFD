@@ -354,6 +354,8 @@ public:
     // otherwise uses U's old time level; else Uw0 is the previous call's
     // Uw1. deltaT: the time step (the mesh motion's velocity).
     void setWallVelocity(const std::vector<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld);
+    // The same from the device values (public: device lambdas).
+    void setWallVelocity(const Array<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld);
     void setMeshDeltaT(double deltaT) { meshDeltaT_ = deltaT; }
     // ThermoSurfaceFilm (subModels surfaceFilmModel thermoSurfaceFilm):
     // parcels hitting the wall patch a surface film covers are absorbed
@@ -715,7 +717,7 @@ private:
     Array<Vec3> wallU1_, wallU0_;
     Array<char> wallFix_;
     Array<label> wallHit_;
-    std::vector<Vec3> wallUPrev_;
+    std::vector<char> wallFixHost_;  // wallFix_'s values
     bool wallVel_ = false, wallLazy_ = true, wallOldCreated_ = false, wallPrevSet_ = false;
     double meshDeltaT_ = 0;
     std::vector<std::string> groupNames_;
