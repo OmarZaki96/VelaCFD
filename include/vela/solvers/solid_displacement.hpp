@@ -34,9 +34,26 @@ public:
     void iterate();
     const fv::volVectorField& D() const { return *D_; }
 
+    // A foamMultiRun solidDisplacement region (OpenFOAM Foundation): the
+    // multi-region solver solves the region's energy with its solids and
+    // drives the time loop; this solver keeps the displacement. T is a
+    // copy of the region's temperature (setTemperature before each solve).
+    SolidDisplacementSolver(const std::string& caseDir, std::ostream& log, const std::string& region);
+    bool thermalStress() const { return thermalStress_; }
+    void setTemperature(const std::vector<scalar>& internal, const std::vector<scalar>& boundary);
+    // solidDisplacement::pressureCorrector: the D solves of one outer
+    // corrector (OpenFOAM 14: up to nCorrectors while the initial residual
+    // is above the PIMPLE D tolerance; OpenFOAM 13: one).
+    void solveRegionDisplacement(bool finalIter);
+    // postSolve at a write time: D, sigma and sigmaEq of the region.
+    void writeRegionFields();
+    // -n & D on the faces of a patch (displacementGapHeatTransferCoefficient).
+    std::vector<scalar> patchNormalGap(label patch) const;
+
 protected:
     // equilibrium: solidEquilibriumDisplacementFoam (the correction Dcorr).
-    SolidDisplacementSolver(const std::string& caseDir, std::ostream& log, bool equilibrium);
+    SolidDisplacementSolver(const std::string& caseDir, std::ostream& log, bool equilibrium,
+                            const std::string& region = {});
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void reloadExtraFields(const std::string& t) override;
@@ -59,10 +76,16 @@ private:
     void readV1912Properties();
     void readDisplacement();  // D, tractions, schemes and the initial stress
     void iterateFoundation();
+    // One D solve and the stress update (suffix: "" or "Final"); returns
+    // the largest initial residual of the components.
+    scalar solveDisplacementOnce(const std::string& suffix);
+    bool region_ = false;  // a foamMultiRun region (T from the multi-region solver)
     void solveTemperature(const std::string& solverName);
     void addThermalStress(fv::fvVectorMatrix& DEqn);
     bool foundation_ = false;
     int nOuter_ = 1;
+    int nCorr_ = 1;                 // PIMPLE nCorrectors (OpenFOAM 14 corrector loop)
+    scalar DTol_ = 0;               // PIMPLE D: that loop's initial-residual tolerance
     std::string finalSuffix_;       // "Final" unless the schemes are steady
     bool haveDStart_ = false;       // D.oldTime() exists (not on a run's first step)
     Array<Vec3> DStart_, DStartB_;  // D at the step's start (steady acceleration)

@@ -243,10 +243,21 @@ namespace {
 // eConst form and internal energy stay.
 std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, const std::string& file, bool keepEnergy) {
     const io::Entry* te = d.findEntry("thermoType");
-    if (!te) return std::nullopt;
+    // A solidDisplacement region's solidDisplacementThermo (no thermoType):
+    // uniform rho, Cv and kappa as constSolidThermo's, with the elastic
+    // properties the displacement solver reads.
+    const bool displacement = !te && d.findDict("E") && d.findDict("Cv") && d.findDict("kappa");
+    if (!te && !displacement) return std::nullopt;
+    if (displacement)
+        for (const char* k : {"E", "nu", "alphav", "planeStress", "thermalStress"})
+            if (const io::Entry* e = d.findEntry(k)) {
+                e->markUsed();
+                if (e->isDict())
+                    for (const io::Entry* x : e->dict().entries()) x->markUsed();
+            }
     std::string rho, cv, kappa, hf = "0";
-    if (te->isStream()) {
-        if (d.get<std::string>("thermoType") != "constSolidThermo") return std::nullopt;
+    if (displacement || te->isStream()) {
+        if (!displacement && d.get<std::string>("thermoType") != "constSolidThermo") return std::nullopt;
         const auto uniform = [&](const char* key) {
             const io::Dictionary* pd = d.findDict(key);
             if (!pd)

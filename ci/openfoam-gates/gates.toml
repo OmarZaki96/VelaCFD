@@ -2785,6 +2785,13 @@ script = "tests/lagrangian/foundation_stack_plume_cloud_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "foundation14ThermalBending"
+title = "OpenFOAM 14 solidDisplacement region in foamMultiRun (thermal stress, nCorrectors D loop) coupled to a solid through coupledTemperature with displacementGap and wallLayers h coefficients, against stored OpenFOAM 14 results"
+shard = "solvers-2"
+script = "tests/cht/foundation14_thermal_bending_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundation14StackPlumeCloud"
 title = "OpenFOAM 14 dynamicParcelCloud (patchInjection, gravity, SchillerNaumann drag, turbulent dispersion, stick walls) on a stackPlume flow, with the cloud's momentum source in every PIMPLE iteration, against stored OpenFOAM 14 results"
 shard = "solvers-2"

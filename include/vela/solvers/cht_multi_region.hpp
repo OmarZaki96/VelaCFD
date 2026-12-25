@@ -72,6 +72,9 @@ public:
     // SIMPLE/PIMPLE energyCoupling: the extra energy-only loops of a step.
     void energyCouplingLoops(const io::Dictionary& d, bool finalIter);
     void updateTwoPhaseCoupling(Region& r, Coupling& c);
+    // OpenFOAM 14 coupledTemperature `h` layers of a coupling.
+    std::vector<scalar> layerConductance(const Region& r, const Coupling& c) const;
+    bool refreshLayerConductance(Region& r, Coupling& c, const Region& s);
     void updateBoundaryKappa(Region& r);
     // solidFoam on a moving mesh.
     void setUpSolidMotion(Region& r, const std::string& startTime, double t0);
