@@ -52,14 +52,31 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     }
     fs::path root = fs::absolute(caseDir).lexically_normal();
     if (root.filename().empty()) root = root.parent_path();
-    if (io::fileHandler::hasCollated(root.string()))
-        io::refuse(tool, "-parallel with collated processor data");
-    const int rank = launcherRank();
-    const fs::path proc = root / ("processor" + std::to_string(rank));
-    if (!fs::is_directory(proc)) throw std::runtime_error("-parallel: no " + proc.string());
+    if (io::fileHandler::hasCollated(root.string())) io::refuse(tool, "-parallel with collated processor data");
     int nProcs = 0;
     while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
-    if (launcherSize() != nProcs)
+    // Without an MPI launcher the one process does every processor in turn
+    // (the report is processor 0's).
+    static int sequentialRank = -1;
+    if (sequentialRank < 0 && launcherSize() == 1 && nProcs > 1) {
+        int rc = 0;
+        for (int r = 0; r < nProcs; ++r) {
+            sequentialRank = r;
+            try {
+                const int rr = runPerProcessor(tool, args, run);
+                if (rc == 0) rc = rr;
+            } catch (...) {
+                sequentialRank = -1;
+                throw;
+            }
+        }
+        sequentialRank = -1;
+        return rc;
+    }
+    const int rank = sequentialRank >= 0 ? sequentialRank : launcherRank();
+    const fs::path proc = root / ("processor" + std::to_string(rank));
+    if (!fs::is_directory(proc)) throw std::runtime_error("-parallel: no " + proc.string());
+    if (sequentialRank < 0 && launcherSize() != nProcs)
         throw std::runtime_error("-parallel: " + std::to_string(launcherSize()) + " processes for " +
                                  std::to_string(nProcs) + " processor directories");
     // The scratch case.
@@ -123,6 +140,7 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     }
     fs::remove_all(work);
     if (rank == 0) {
+        std::cout << "Finalising parallel run\n";
         io::notices().approximated((root / "system").string(), "-parallel",
                                    tool + " ran on each processor mesh on its own; the report above is "
                                           "processor 0's (OpenFOAM reports the totals of all processors)");
