@@ -31,6 +31,7 @@
 #include "vela/functionObjects/tet_base_points13.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
@@ -3640,8 +3641,20 @@ void Surfaces::writeBoundaryData(const std::string& surface, const std::string& 
     const fs::path sdir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / surface;
     fs::create_directories(sdir / host_.timeName());
     const std::size_t m = rows.size() / width, nc = width - 3;
+    // UList::writeList: more than one equal value as "N{value}"; otherwise
+    // a long list starts on a new line ("\nN\n(\n...)\n").
     const auto list = [&](std::size_t first, std::size_t ncomp) {
-        std::string out = std::to_string(m);
+        bool uniform = m > 1;
+        for (std::size_t i = 1; uniform && i < m; ++i)
+            for (std::size_t c = 0; c < ncomp; ++c)
+                if (rows[i * width + first + c] != rows[first + c]) uniform = false;
+        if (uniform) {
+            std::string v = ncomp > 1 ? "(" : "";
+            for (std::size_t c = 0; c < ncomp; ++c) v += (c ? " " : "") + fmtG(rows[first + c], precision);
+            if (ncomp > 1) v += ")";
+            return std::to_string(m) + "{" + v + "}";
+        }
+        std::string out = m <= 10 ? std::to_string(m) : "\n" + std::to_string(m);
         const bool shortList = m <= 10;
         out += shortList ? "(" : "\n(\n";
         for (std::size_t i = 0; i < m; ++i) {
@@ -3657,8 +3670,19 @@ void Surfaces::writeBoundaryData(const std::string& surface, const std::string& 
         out += ")\n";
         return out;
     };
-    std::ofstream(sdir / "points") << (m <= 10 ? "" : "\n") << list(0, 3);
-    std::ofstream(sdir / host_.timeName() / field) << (m <= 10 ? "" : "\n") << list(3, nc);
+    // v2412 writes each file with a FoamFile header ("face data", the
+    // absolute output directory as location) and the closing comment line.
+    const bool v2412 = io::v2412Dialect();
+    const auto head = [&](const fs::path& dir, const std::string& object, std::size_t ncomp) {
+        if (!v2412) return std::string();
+        const std::string cls = ncomp == 1 ? "scalarField" : ncomp == 3 ? "vectorField" : ncomp == 6 ? "symmTensorField"
+                                                                                               : "tensorField";
+        return io::fileHeader(cls, fs::absolute(dir).lexically_normal().string(), object, io::WriteOptions{},
+                              "face data");
+    };
+    const std::string foot = v2412 ? io::fileFooter() : std::string();
+    std::ofstream(sdir / "points") << head(sdir, "points", 3) << list(0, 3) << foot;
+    std::ofstream(sdir / host_.timeName() / field) << head(sdir / host_.timeName(), field, nc) << list(3, nc) << foot;
     if (log_) host_.log() << "    writing " << (sdir / host_.timeName() / field).string() << "\n";
 }
 

@@ -20,6 +20,7 @@
 #   refCst:   reference of U, refValue a constant vector;
 #   coeffs:   forceCoeffs with writeFields (v2412 writes forceCoeff and
 #             momentCoeff, no "<name>:" prefix);
+#   bdry:     surfaces, boundaryData format (v2412 FoamFile headers);
 #   binA, binB: binField singleDirectionUniformBin of forceCoeff (patch
 #             normal/tangential parts, cumulative, geometric limits) and of
 #             p and momentCoeff (given limits, two patches).
@@ -118,6 +119,12 @@ functions
         fields (forceCoeff); patches (lowerWall); decomposePatchValues yes; CofR (0 0 0);
         binData { nBin 6; direction (1 0.2 0); cumulative yes; }
     }
+    bdry
+    {
+        type surfaces; libs (sampling); writeControl writeTime; surfaceFormat boundaryData;
+        interpolationScheme cell; fields (p U);
+        surfaces { outlet { type patch; patches (outlet); interpolate false; } }
+    }
     binB
     {
         type binField; libs (fieldFunctionObjects); binModel singleDirectionUniformBin;
@@ -147,6 +154,11 @@ extract() {  # case out
     grep -E "Reference value:|Mean:" "$1/log.run" > "$2/log.lines"
     cp "$1/postProcessing/binA/0/forceCoeffBin.dat" "$2/binA_forceCoeffBin.dat"
     for f in pBin momentCoeffBin; do cp "$1/postProcessing/binB/0/$f.dat" "$2/binB_$f.dat"; done
+    # boundaryData: v2412 FoamFile headers; the location is the run's own
+    # directory.
+    for f in points 4/p 4/U; do
+        sed -n '/^FoamFile/,$p' "$1/postProcessing/bdry/outlet/$f" | sed 's|location .*|location <case>;|' > "$2/bdry_$(echo $f | tr / _)"
+    done
     # v2412 names the coefficient fields without the "coeffs:" prefix.
     (cd "$1/4" && ls | grep -E "Coeff" > "$2/coeffFields.lines")
 }
