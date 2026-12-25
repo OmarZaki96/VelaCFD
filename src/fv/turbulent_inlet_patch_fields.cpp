@@ -1053,9 +1053,16 @@ RandomTurbulentInletPatchField<T>::RandomTurbulentInletPatchField(const FvContex
     const std::string where = "patch " + p.name + ": turbulentInlet";
     if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
-    // v1912 draws from one generator per process: the fluctuations of a
-    // decomposed run differ from a serial one.
-    if (parallel::active()) io::refuse("turbulentInlet", where + " in a decomposed run");
+    // OpenFOAM draws from one generator per process, over that process's
+    // faces of the patch; so does VelaCFD. v1912 seeds every process with
+    // 0; OpenFOAM 13's (non-global) randomGenerator offsets the seed by
+    // (UINT64_MAX/nProcs)*myProcNo. A decomposed run's fluctuations
+    // therefore differ from a serial run's, as OpenFOAM's do.
+    if (io::foundationDialect() && parallel::active()) {
+        const auto np = static_cast<std::uint64_t>(parallel::nRanks());
+        const std::uint64_t seed = (UINT64_MAX / np) * static_cast<std::uint64_t>(parallel::myRank());
+        s.rnd.setState((seed << 16) + 0x330EULL);
+    }
     s.scale = toArr(d.get<T>("fluctuationScale"));
     s.alpha = d.getOrDefault<double>("alpha", 0.1);
     const label n = p.size;
@@ -1063,7 +1070,9 @@ RandomTurbulentInletPatchField<T>::RandomTurbulentInletPatchField(const FvContex
     for (label i = 0; i < n; ++i) s.ref.push_back(toArr(ref[static_cast<std::size_t>(ref.size() == 1 ? 0 : i)]));
     // Starting values: `value` if given, else referenceField.
     const std::vector<T>& v0 = spec.value.empty() ? ref : spec.value;
-    if (ref.empty() || v0.empty()) throw std::runtime_error(where + ": referenceField and value need values");
+    // (A processor with none of the patch's faces has no values.)
+    if (n > 0 && (ref.empty() || v0.empty()))
+        throw std::runtime_error(where + ": referenceField and value need values");
     for (label i = 0; i < n; ++i) s.cur.push_back(toArr(v0[static_cast<std::size_t>(v0.size() == 1 ? 0 : i)]));
     if (spec.value.empty()) {
         std::vector<T> out;

@@ -2538,7 +2538,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::cout << "Decomposition method " << dict.get<std::string>("method") << " [" << methodDomains
                           << "] (region " << (a.region.empty() ? "region0" : a.region) << ")\n";
             const std::vector<label> cellProc =
-                decomposeCells(dict, a.caseDir, mesh, geo, methodDomains, method, hooks != nullptr, &extras);
+                decomposeCells(dict, a.caseDir, mesh, geo, methodDomains, method, hooks != nullptr, &extras, a.region);
             if (of13) {
                 std::cout << "Selecting decomposer " << method << "\n";
                 if (const io::Dictionary* cd = dict.findDict("constraints")) {

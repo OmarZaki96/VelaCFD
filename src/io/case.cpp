@@ -364,7 +364,7 @@ bool isFoundationCase(const std::string& caseDir) {
         return false;
     }
     // The Foundation's banner, or its application layout: foamRun or
-    // foamMultiRun with a `solver` (module) entry.
+    // foamMultiRun with a `solver` (module) or `regionSolvers` entry.
     if (text.find("https://openfoam.org") != std::string::npos) return true;
     std::istringstream is(text);
     std::string line;
@@ -378,6 +378,8 @@ bool isFoundationCase(const std::string& caseDir) {
         if (!value.empty() && value.back() == ';') value.pop_back();
         if (key == "application" && (value == "foamRun" || value == "foamMultiRun")) return true;
         if (key == "solver" && !value.empty()) return true;
+        // foamMultiRun's region modules (no older version reads this).
+        if (key == "regionSolvers") return true;
     }
     return false;
 }
