@@ -76,7 +76,7 @@ inline void readSchemeDefaults(const io::Dictionary& faSchemes) {
 inline void markUsedTree(const io::Entry& e) {
     e.markUsed();
     if (e.isDict())
-        for (const std::string& k : e.dict().keys()) markUsedTree(*e.dict().findEntry(k));
+        for (const io::Entry* c : e.dict().entries()) markUsedTree(*c);  // (pattern keys too)
 }
 // What OpenFOAM's solution class reads when fvSolution/faSolution is
 // constructed: the solvers dictionary (looked up per field later) and the

@@ -19,6 +19,11 @@
 #     filtered by the inlet patch)
 #   - the renamed turbulence inlets turbulentKineticEnergy (intensity) and
 #     turbulentEpsilon (mixing length)
+#   - model coefficients in a dictionary named by the model (kEpsilon {
+#     C1 ...; }, not kEpsilonCoeffs), with a non-default C1
+#   - #include "file"(name=value): the epsilon inlet from a file that reads
+#     the argument $len
+#   - int() in #calc (the number of cells along the channel)
 # OpenFOAM v1912, which CI installs, is not OpenFOAM 14, so the internal
 # fields at the last iteration are compared with the ones OpenFOAM 14
 # wrote, stored gzipped in tests/io/data/of14CaseSyntax, to 1e-9 relative.
@@ -62,7 +67,8 @@ setup() {
     { header dictionary blockMeshDict; cat <<'X'
 convertToMeters 0.01;
 vertices ( (0 0 0) (4 0 0) (4 1 0) (0 1 0) (0 0 0.1) (4 0 0.1) (4 1 0.1) (0 1 0.1) );
-blocks ( hex (0 1 2 3 4 5 6 7) (24 10 1) simpleGrading (1 1 1) );
+nx #calc "int(24.7)";
+blocks ( hex (0 1 2 3 4 5 6 7) ($nx 10 1) simpleGrading (1 1 1) );
 boundary
 (
     inlet { type patch; faces ((0 4 7 3)); }
@@ -115,6 +121,7 @@ RAS
     model kEpsilon;
     turbulence on;
     #print
+    kEpsilon { C1 1.5; }
 }
 X
     } > "$c/constant/momentumTransport"
@@ -199,13 +206,17 @@ dimensions [turbulentEpsilon];
 internalField uniform 0.05;
 boundaryField
 {
-    inlet { type turbulentEpsilon; mixingLength 5 [mm]; value uniform 0.05; }
+    #include "../constant/epsilonInlet"(len=5 [mm])
     outlet { type inletOutlet; inletValue uniform 0.05; value uniform 0.05; }
     walls { type epsilonWallFunction; value uniform 0.05; }
     frontAndBack { type empty; }
 }
 X
     } > "$c/0/epsilon"
+    { header dictionary epsilonInlet; cat <<'X'
+inlet { type turbulentEpsilon; mixingLength $len; value uniform 0.05; }
+X
+    } > "$c/constant/epsilonInlet"
     { header volScalarField nut; cat <<'X'
 dimensions [turbulentViscosity];
 internalField uniform 0;

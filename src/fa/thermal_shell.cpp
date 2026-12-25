@@ -24,7 +24,7 @@ constexpr const char* kApp = "thermalShell";
 void markUsedTree(const io::Entry& e) {
     e.markUsed();
     if (e.isDict())
-        for (const std::string& k : e.dict().keys()) markUsedTree(*e.dict().findEntry(k));
+        for (const io::Entry* c : e.dict().entries()) markUsedTree(*c);  // (pattern keys too)
 }
 
 // faSolution equation relaxation (the "equations" sub-dictionary or the

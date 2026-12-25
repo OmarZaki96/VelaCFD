@@ -1,0 +1,1 @@
+- ESI v2606 cases with a `compressible::thermalShell` are refused with a clear message: v2606 names the shell's area fields without the region suffix, which VelaCFD has not ported (v2412's thermal shell is unchanged). Area-solver dictionaries with regular-expression keys no longer crash the finite-area solvers.

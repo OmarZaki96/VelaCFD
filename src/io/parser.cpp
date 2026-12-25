@@ -1316,7 +1316,10 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
     const bool foundation = foundationDialect();
     if (foundation)
         std::cout << "Expanding #calc at line " << at.line << " in file \""
-                  << std::filesystem::absolute(lx.sourceName()).lexically_normal().string() << "\"\n";
+                  << (lx.sourceName().empty()
+                          ? std::string()
+                          : std::filesystem::absolute(lx.sourceName()).lexically_normal().string())
+                  << "\"\n";
     std::string expr;
     const int passes = foundation && raw.find('!') != std::string::npos ? 2 : 1;
     for (int pass = 0; pass < passes; ++pass) {
@@ -2068,7 +2071,53 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
 
     if (d == "include" || d == "includeIfPresent" || d == "sinclude") {
         const std::string raw = nextWord("a file name");
+        // OpenFOAM 14: #include "file"(a=1, b=2) sets a and b as entries of
+        // the dictionary while the file is read, then removes them
+        // (includeEntry::insertNamedArgs).
+        std::vector<std::string> added;
+        if ((opts_.foundation || foundationDialect()) && lx.peekChar() == '(') {
+            std::string args = lx.readRestOfLine();
+            const std::size_t open = args.find('('), close = args.rfind(')');
+            if (open == std::string::npos || close == std::string::npos || close < open)
+                lx.error("#" + d + " " + raw + ": unbalanced argument list " + args);
+            const std::string inner = args.substr(open + 1, close - open - 1);
+            std::vector<std::string> parts;
+            int level = 0;
+            std::string cur;
+            for (char c : inner) {
+                if (c == '(' || c == '{' || c == '[') ++level;
+                if (c == ')' || c == '}' || c == ']') --level;
+                if (c == ',' && level == 0) {
+                    parts.push_back(cur);
+                    cur.clear();
+                } else {
+                    cur += c;
+                }
+            }
+            parts.push_back(cur);
+            std::string text;
+            for (const std::string& part : parts) {
+                const std::size_t eq = part.find('=');
+                if (eq == std::string::npos) {
+                    if (part.find_first_not_of(" \t\n") == std::string::npos) continue;
+                    lx.error("#" + d + " " + raw + ": argument '" + part + "' is not name=value");
+                }
+                std::string key = part.substr(0, eq);
+                key.erase(0, key.find_first_not_of(" \t\n"));
+                key.erase(key.find_last_not_of(" \t\n") + 1);
+                if (key.empty() || key.find('/') != std::string::npos || dict.found(key))
+                    lx.error("#" + d + " " + raw + ": argument '" + key +
+                             "' (scoped, or replacing an existing entry) is not supported");
+                text += key + " " + part.substr(eq + 1) + ";\n";
+                added.push_back(key);
+            }
+            Lexer sub(text, lx.sourceName());
+            Parser p(opts_, depth_ + 1);
+            p.mode_ = mode_;
+            p.parseEntries(sub, dict, fileDir, 0);
+        }
         includeFile(lx, dict, expandPath(lx, raw, fileDir), d != "include");
+        for (const std::string& key : added) dict.remove(key);
         return;
     }
     if (d == "includeEtc" || d == "includeEtcIfPresent") {

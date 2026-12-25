@@ -390,6 +390,20 @@ int esiBannerVersion(const std::string& caseDir) {
         n = 10 * n + (text[i] - '0');
     return digits == 4 ? n : 0;
 }
+std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix) {
+    const std::string old = constantDir + "/combustionProperties" + suffix;
+    if (fileExists(old)) return old;
+    const std::string renamed = constantDir + "/reactionProperties" + suffix;
+    if (foundationFlag() && fileExists(renamed)) return renamed;
+    return std::string();
+}
+
+std::string combustionModelName(const Dictionary& d, const std::string& fallback) {
+    if (d.found("combustionModel")) return d.get<std::string>("combustionModel");
+    if (foundationFlag() && d.found("reactionModel")) return d.get<std::string>("reactionModel");
+    return fallback;
+}
+
 int foundationBannerVersion(const std::string& caseDir) {
     std::string text;
     try {

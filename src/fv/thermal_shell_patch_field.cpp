@@ -9,6 +9,7 @@
 #include "vela/core/memory.hpp"
 #include "vela/fa/thermal_shell.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
@@ -57,6 +58,12 @@ ThermalShellPatchField::ThermalShellPatchField(const FvContext& ctx, label patch
     s_->dict = spec.dict;
     s_->where = "patch " + ctx.patches()[static_cast<std::size_t>(patchi)].name + " (compressible::thermalShell)";
     if (!spec.dict) throw std::runtime_error(s_->where + ": no dictionary");
+    // v2606 names the shell's area fields without the region suffix (Ts,
+    // hs; its `suffixing` entry) and drops the T entry: not ported, so its
+    // cases are refused rather than read with v2412's names.
+    if (io::esiVersion() >= 2606)
+        io::refuse("thermalShell", s_->where + ": the v2606 thermal shell (area fields without the region suffix) "
+                                              "is not supported yet; v2412's is");
     const std::string T = spec.dict->get<std::string>("T");
     if (T != "T") io::refuse("thermalShell", s_->where + ": T " + T + " (the gas temperature T)");
     if (parallel::active()) io::refuse("thermalShell", s_->where + ": decomposed runs");

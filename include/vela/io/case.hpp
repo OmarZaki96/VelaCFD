@@ -87,6 +87,13 @@ int esiBannerVersion(const std::string& caseDir);
 // (openfoam.org, "Version: 14" gives 14); 0 without such a banner. Vela
 // reads OpenFOAM 14 cases with OpenFOAM 13's solver forms.
 int foundationBannerVersion(const std::string& caseDir);
+
+// The combustion-model file of <constantDir> (suffix ".<phase>" or empty):
+// combustionProperties, else in the Foundation dialect OpenFOAM 14's
+// reactionProperties (its renamed form). Empty when neither exists.
+std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix = "");
+// The model of such a file: combustionModel, else OpenFOAM 14's reactionModel.
+std::string combustionModelName(const Dictionary& d, const std::string& fallback);
 // The ESI release whose forms apply (set from the banner when a command
 // starts; 0: v1912's).
 void setEsiVersion(int version);

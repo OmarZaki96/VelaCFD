@@ -202,9 +202,26 @@ refused. OpenFOAM 14's case syntax is read:
 - the renamed turbulence inlets `turbulentKineticEnergy`,
   `turbulentEpsilon` and `turbulentOmega` (whose `Cmu` is the condition's
   own, default 0.09, in Foundation cases);
-- `diameterModel { type constant; d ...; }` in multiphaseEuler phases.
+- `diameterModel { type constant; d ...; }` in multiphaseEuler phases;
+- model coefficients in a dictionary named by the model (`kEpsilon { C1
+  1.5; }`, `localInteraction { ... }`), where OpenFOAM 13 has
+  `<model>Coeffs`; regular-expression dictionary names
+  (`"plastic|BinghamPlastic"`) are matched too;
+- `#include "file"(name=value, ...)`, whose arguments are entries while the
+  file is read;
+- `int(...)` in `#calc`; `minCellsPerProcessor` for GAMG's
+  `nCellsInCoarsestLevel`; a `cutPlane` surface without `planeType`
+  (point and normal); `Gauss cubic <gradient>` when that gradient is
+  `Gauss linear`; the `turbulentKineticEnergy`, `turbulentEpsilon` and
+  `turbulentOmega` source conditions of `massSource`;
+- `constant/reactionProperties` and `reactionModel` (OpenFOAM 14's names of
+  `combustionProperties` and `combustionModel`).
 
-Gate `of14CaseSyntax` checks these on a small channel against stored
+OpenFOAM 14's chemistry (`chemistryProperties` without `chemistryType`, the
+solver in its own dictionary such as `ode { solver seulex; }`) is refused:
+VelaCFD has OpenFOAM 13's EulerImplicit chemistry.
+
+Gate `of14CaseSyntax` checks the syntax on a small channel against stored
 OpenFOAM 14 results.
 
 ## OpenFOAM Foundation (v11+) cases

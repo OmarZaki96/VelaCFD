@@ -11,10 +11,37 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/token.hpp"
 
+#include <cctype>
+#include <stdexcept>
+
 namespace vela::fv {
 
 std::string FvSchemes::entry(const std::string& section, const std::string& term) const {
-    return io::toString(io::schemeFor(*dict_, section, term));
+    std::string e = io::toString(io::schemeFor(*dict_, section, term));
+    // OpenFOAM 14's cubic names the gradient of its correction ("cubic
+    // grad(D)"); v1912's and OpenFOAM 13's always use Gauss linear, which is
+    // what VelaCFD has. Accepted when the named gradient is Gauss linear.
+    if (io::foundationDialect()) {
+        const std::size_t at = e.find(" cubic ");
+        if (at != std::string::npos) {
+            const std::size_t from = at + 7;
+            std::size_t to = e.find(' ', from);
+            if (to == std::string::npos) to = e.size();
+            const std::string gradName = e.substr(from, to - from);
+            const bool number = !gradName.empty() && (std::isdigit(static_cast<unsigned char>(gradName[0])) ||
+                                                      gradName[0] == '.' || gradName[0] == '-');
+            if (!number) {
+                if (gradName == term && section == "gradSchemes")
+                    throw std::runtime_error("fvSchemes: gradSchemes/" + term + ": cubic names its own gradient");
+                const std::string g = entry("gradSchemes", gradName);
+                if (g != "Gauss linear")
+                    io::refuse(section, term + " " + e + ": the cubic correction from gradient " + gradName + " (" +
+                                            g + ") is not supported (Gauss linear is)");
+                e.erase(at + 6, to - (at + 6));
+            }
+        }
+    }
+    return e;
 }
 
 GradScheme FvSchemes::grad(const std::string& term) const { return parseGradScheme(entry("gradSchemes", term)); }
@@ -100,6 +127,8 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     auto readGAMG = [&c](const io::Dictionary& g) {
         g.readIfPresent("smoother", c.smoother);
         g.readIfPresent("nCellsInCoarsestLevel", c.nCellsInCoarsestLevel);
+        // OpenFOAM 14's name for it (nCellsInCoarsestLevel is still read).
+        g.readIfPresent("minCellsPerProcessor", c.nCellsInCoarsestLevel);
         g.readIfPresent("nPreSweeps", c.nPreSweeps);
         g.readIfPresent("nPostSweeps", c.nPostSweeps);
         g.readIfPresent("nFinestSweeps", c.nFinestSweeps);

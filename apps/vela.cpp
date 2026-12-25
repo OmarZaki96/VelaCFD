@@ -838,8 +838,9 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         // hePsiThermo: fireFoam's solver (FireSolver, in its Foundation form).
         if (type == "hePsiThermo" && !steady && fs::exists(caseDir + "/0/p_rgh")) {
             try {
-                const io::Dictionary cp = io::readDictionary(caseDir + "/constant/combustionProperties");
-                const std::string m = cp.getOrDefault<std::string>("combustionModel", "none");
+                const std::string f = io::combustionPropertiesFile(caseDir + "/constant");
+                const io::Dictionary cp = io::readDictionary(f.empty() ? caseDir + "/constant/combustionProperties" : f);
+                const std::string m = io::combustionModelName(cp, "none");
                 if (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion")
                     return "fireFoam";
             } catch (const std::exception&) {
@@ -1050,7 +1051,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
     try {
         // An OpenFOAM 14 case: its own syntax (values with units, ...) is
         // read from the first file on, the controlDict and what it includes.
-        if (io::foundationBannerVersion(o.caseDir) >= 14) io::setFoundationDialect(true);
+        if (io::foundationBannerVersion(o.caseDir) >= 14) {
+            io::setFoundationDialect(true);
+            io::setTypeDictFallback(true);
+        }
         if (app.empty()) {
             app = applicationOf(o.caseDir);
         } else if (app == "dsmcFoam" || app == "dsmcInitialise" || app == "mdFoam" || app == "mdEquilibrationFoam") {
