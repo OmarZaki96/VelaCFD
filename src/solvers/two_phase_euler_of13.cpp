@@ -3935,8 +3935,9 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
             pc.semiImplicit = d.get<bool>("energySemiImplicit");
             const std::string cm = d.get<std::string>("cavitationModel");
             if (cm != "Kunz")
-                io::refuse("fvModel", src + ": cavitation model " + cm + " is not implemented on OpenFOAM 13's "
-                                            "multiphaseEuler (Kunz)");
+                io::refuse("fvModel", src + ": cavitation model " + cm +
+                                          " is not implemented on OpenFOAM 13's "
+                                          "multiphaseEuler (Kunz)");
             if (d.findDict("pSat"))
                 io::refuse("fvModel", src + ": pSat as a saturation pressure model is not implemented (a constant)");
             pc.cav.pSat = static_cast<scalar>(d.get<double>("pSat"));
@@ -4215,7 +4216,8 @@ void TwoPhaseEulerSolver::of13CavitationCoeffs(const Of13PhaseChange& pc, Array<
             const scalar dp = p[i] - k.pSat;
             const scalar mc = (k.Cc * rv[i]) / k.tInf;
             const scalar mv = (k.Cv * rv[i]) / (((scalar(0.5) * rl[i]) * (k.UInf * k.UInf)) * k.tInf);
-            const scalar cc = (((mc * a2) * (a1 * a1)) * (dp >= 0 ? scalar(1) : scalar(0))) / maxS(dp, scalar(0.01) * k.pSat);
+            const scalar cc =
+                (((mc * a2) * (a1 * a1)) * (dp >= 0 ? scalar(1) : scalar(0))) / maxS(dp, scalar(0.01) * k.pSat);
             const scalar vv = -((mv * a1) * (dp < 0 ? scalar(1) : scalar(0)));
             oc[i] = rev ? vv : cc;
             ov[i] = rev ? cc : vv;

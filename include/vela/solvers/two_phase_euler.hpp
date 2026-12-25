@@ -374,6 +374,9 @@ public:
         // E1, E2; K is given directly (no CdRe, no swarm correction).
         int afGas = -1, afLiquid = -1, afSolid = -1;
         scalar E1 = 0, E2 = 0;
+        // OpenFOAM 14 corrected the gas-liquid viscous term's coefficient
+        // from E2 (v1912, OpenFOAM 13) to E1.
+        bool afGasLiquidE1 = false;
         // OpenFOAM 13 aerosolDrag (type 15): the gas mean free path from
         // sigma, and the Cunningham coefficients A1-A3.
         scalar aeroSigma = 0, A1 = scalar(2.514), A2 = scalar(0.8), A3 = scalar(0.55);
@@ -1178,6 +1181,10 @@ private:
             // uniformFixedValueSurfaceAreaVolumeRatio (kappaValue) or
             // ParkRogakSurfaceAreaVolumeRatio (parkRogak, with growth).
             bool growth = false, parkRogak = false;
+            // nucleationSizeGroup (wallBoiling): eta_i of each cell's
+            // nucleation volume pi/6 d^3 (OpenFOAM's etaV(i, v), not
+            // normalised over the velocity group).
+            bool nucleation = false;
             // growth: the weight normalisation W (OpenFOAM 13's stored
             // <phase>:<model>:w, computed at its first use in a time step).
             mutable Array<scalar> W;
@@ -1221,6 +1228,10 @@ private:
     void popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S, bool kappa,
                               Array<scalar>& sc, Array<scalar>& ic) const;
     bool popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const;
+    // nucleationSizeGroup: the wallBoiling model's d() (the vapour's
+    // diameter where no wall boils into the cell, else the rate-weighted
+    // departure diameters of its boiling wall faces) as the cells' eta_i.
+    void popBal13NucleationEta(const PopBal13::PcSource& q, std::size_t i, Array<scalar>& eta) const;
     PopBal13 pb13_;
     // populationBalanceTwoPhaseSystem: one population balance with one
     // velocity group (the phase whose diameterModel is velocityGroup).
@@ -1332,7 +1343,7 @@ private:
     bool hasPOld_ = false;
     std::vector<std::unique_ptr<fv::fvVectorMatrix>> UEqn_ = std::vector<std::unique_ptr<fv::fvVectorMatrix>>(2);
     label nAlphaSubCycles_ = 1, nAlphaCorr_ = 1;
-    bool alphaSubCyclesFunction_ = false;                 // Foundation nSubCycles not a plain count
+    bool alphaSubCyclesFunction_ = false;                    // Foundation nSubCycles not a plain count
     std::unique_ptr<fv::Function1<scalar>> of13NSubCycles_;  // OF13 nSubCycles(CoNum)
     fv::mules::Controls mulesControls_;
 

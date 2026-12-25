@@ -196,7 +196,8 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             if (alphaSubCyclesFunction_)
                 io::refuse("nSubCycles",
                            "alpha nSubCycles as a function of the Courant number is read on OpenFOAM 13's "
-                           "multiphaseEuler steps only, which this case cannot use: " + of13Why);
+                           "multiphaseEuler steps only, which this case cannot use: " +
+                               of13Why);
             if (mixture_.on)
                 io::refuse("mixtureKEpsilon",
                            "OpenFOAM 13's mixtureKEpsilon runs on OpenFOAM 13's multiphaseEuler steps only, which "
@@ -5181,8 +5182,9 @@ void TwoPhaseEulerSolver::correctEnergyTransport(int i) {
     if (of13_) of13BoilingAlphat(i);
     if (!ph.of13JayWalls.empty()) {
         if (!of13_)
-            io::refuse("bc", "alphat." + ph.name +
-                                 ": compressible::alphatJayatillekeWallFunction needs OpenFOAM 13's multiphaseEuler steps");
+            io::refuse("bc",
+                       "alphat." + ph.name +
+                           ": compressible::alphatJayatillekeWallFunction needs OpenFOAM 13's multiphaseEuler steps");
         of13JayatillekeAlphat(i);
     }
     // OpenFOAM 13 alphat_ = rho nut/Prt is a field assignment that a

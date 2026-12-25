@@ -18,6 +18,7 @@
 // The velocity group's correct then clips the groups at zero, scales them
 // to add to one and sets the Sauter mean diameter 6 sum f/sum(f a/x).
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <vector>
@@ -46,6 +47,7 @@ std::string of13SourceType(const std::string& t) {
         {"interfacialGrowthGroupFraction", "interfacialGrowthSizeGroup"},
         {"singleGroupFraction", "singleSizeGroup"},
         {"growthGroupFraction", "growthSizeGroup"},
+        {"nucleationGroupFraction", "nucleationSizeGroup"},
         {"ParkRogakGroupSurfaceAreaVolumeRatio", "ParkRogakSurfaceAreaVolumeRatio"},
         {"hardSphereGroupSurfaceAreaVolumeRatio", "hardSphereSurfaceAreaVolumeRatio"},
         {"uniformFixedValueGroupSurfaceAreaVolumeRatio", "uniformFixedValueSurfaceAreaVolumeRatio"},
@@ -1205,8 +1207,10 @@ void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
             // expansionSu(i) reads the neighbouring groups as they stand when
             // this group's equation is built: f_{i-1} already solved.
             expansionSu(i, eSu[i]);
-            fv::fvScalarMatrix M =
-                fv::fvm::div(*ph.alphaPhi, f, schemes_.div("div(" + ph.alphaPhi->name() + "," + fn + ")"), gs);
+            // linearUpwind names its own gradient (e.g. "linearUpwind limited").
+            const fv::DivScheme fds = schemes_.div("div(" + ph.alphaPhi->name() + "," + fn + ")");
+            fv::fvScalarMatrix M = fv::fvm::div(*ph.alphaPhi, f, fds,
+                                                fds.interp.gradName.empty() ? gs : schemes_.grad(fds.interp.gradName));
             Array<scalar> spA(nc), suspA(nc), su(nc), rhsSp(nc);
             {
                 scalar* sp1 = spA.data();
@@ -1267,8 +1271,15 @@ void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
                     continue;
                 }
                 const scalar* sc = S.data();
-                const scalar eta = q.eta[i];
                 scalar* ms = M.source().data();
+                if (q.nucleation) {
+                    Array<scalar> etaC;
+                    popBal13NucleationEta(q, i, etaC);
+                    const scalar* ec = etaC.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { ms[c] += ((sc[c] * ec[c]) * v.m.V[c]) / r[c]; });
+                    continue;
+                }
+                const scalar eta = q.eta[i];
                 parallel_for(nc, VELA_LAMBDA(label c) { ms[c] += ((sc[c] * eta) * v.m.V[c]) / r[c]; });
             }
             if (hasMass[pu]) {
@@ -1727,6 +1738,61 @@ bool TwoPhaseEulerSolver::popBal13PcRate(const PopBal13::PcSource& q, int p, Arr
     return true;
 }
 
+void TwoPhaseEulerSolver::popBal13NucleationEta(const PopBal13::PcSource& q, std::size_t i, Array<scalar>& eta) const {
+    const PopBal13& pb = pb13_;
+    const Of13PhaseChange& pc = of13Pc_[q.pc];
+    const Of13WallBoiling& wb = *pc.wb;
+    const label nc = ctx_->nCells();
+    const scalar rootVSmall = std::sqrt(std::numeric_limits<scalar>::min());
+    // d = mask dVapour, mask = (|mDot| < rootVSmall); then each boiling
+    // wall face adds dDeparture mDot_face/mDot_cell to its unmasked cell
+    // (patches and faces in order).
+    Array<scalar> d(nc);
+    scalar* dd = d.data();
+    const scalar* m = pc.mDot.data();
+    // The vapour (the one velocity group) diameter: its d.<phase>.
+    const scalar* dv = phases_[static_cast<std::size_t>(pc.p2)].dIate->internal().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { dd[c] = (m[c] < 0 ? -m[c] : m[c]) - rootVSmall < 0 ? dv[c] : 0; });
+    for (const Of13WallBoiling::WallPatch& w : wb.patches) {
+        const label* sc = w.sumCells.data();
+        const label* so = w.sumOffsets.data();
+        const label* sf = w.sumFaces.data();
+        const scalar* fd = w.dDep.data();
+        const scalar* fm = w.mDot.data();
+        parallel_for(
+            w.nSumCells, VELA_LAMBDA(label k) {
+                const label c = sc[k];
+                if ((m[c] < 0 ? -m[c] : m[c]) - rootVSmall < 0) return;
+                scalar acc = dd[c];
+                for (label j = so[k]; j < so[k + 1]; ++j) acc += (fd[sf[j]] * fm[sf[j]]) / m[c];
+                dd[c] = acc;
+            });
+    }
+    // etaV(i, v): max(min(c0a + c0b/v, c1a + c1b/v), 0), v = pi/6 d^3.
+    const std::size_t n = pb.x.size();
+    scalar c0a = 1, c0b = 0, c1a = 1, c1b = 0;
+    if (i != 0) {
+        const scalar x0 = 1 / pb.x[i - 1], xi = 1 / pb.x[i];
+        c0a = -x0 / (xi - x0);
+        c0b = 1 / (xi - x0);
+    }
+    if (i != n - 1) {
+        const scalar xi = 1 / pb.x[i], x1 = 1 / pb.x[i + 1];
+        c1a = x1 / (x1 - xi);
+        c1b = -1 / (x1 - xi);
+    }
+    eta = Array<scalar>(nc);
+    scalar* e = eta.data();
+    const scalar sixth = scalar(M_PI) / 6;
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar v = sixth * (dd[c] * dd[c] * dd[c]);
+            const scalar a = c0a + c0b / v, b = c1a + c1b / v;
+            const scalar mn = a < b ? a : b;
+            e[c] = mn > 0 ? mn : scalar(0);
+        });
+}
+
 void TwoPhaseEulerSolver::popBal13PhaseChangeSources() {
     // The size groups' `sources` entries of each phase change into or out
     // of a velocity group phase (read once).
@@ -1759,15 +1825,32 @@ void TwoPhaseEulerSolver::popBal13PhaseChangeSources() {
                     throw std::runtime_error(where + ": no source condition for fvModel " + pc.name);
                 const io::Dictionary& sd = e->dict();
                 const std::string type = of13SourceType(sd.get<std::string>("type"));
-                if (type != "distributionSizeGroup" && type != "interfacialGrowthSizeGroup")
+                if (type != "distributionSizeGroup" && type != "interfacialGrowthSizeGroup" &&
+                    type != "nucleationSizeGroup")
                     io::refuse("populationBalance", where + ": type " + type +
                                                         " is not implemented (distributionSizeGroup, "
-                                                        "interfacialGrowthSizeGroup)");
+                                                        "interfacialGrowthSizeGroup, nucleationSizeGroup)");
                 const bool growth = type == "interfacialGrowthSizeGroup";
-                if (i != gb && growth != q.growth)
+                const bool nucleation = type == "nucleationSizeGroup";
+                if (i != gb && (growth != q.growth || nucleation != q.nucleation))
                     io::refuse("populationBalance", where + ": size groups of one velocity group with different "
                                                             "source types");
                 q.growth = growth;
+                q.nucleation = nucleation;
+                if (nucleation) {
+                    if (pc.kind != 2 || !pc.wb)
+                        io::refuse("populationBalance", where +
+                                                            ": nucleationSizeGroup of a phase change other "
+                                                            "than wallBoiling");
+                    if (pb.fractal)
+                        io::refuse("populationBalance", where + ": nucleationSizeGroup with fractal groups");
+                    if (pb.vgs.size() != 1 || pb.vgs[0] != pc.p2)
+                        io::refuse("populationBalance", where +
+                                                            ": nucleationSizeGroup other than into the one "
+                                                            "velocity group (the vapour)");
+                    for (const io::Entry* x : sd.entries()) x->markUsed();
+                    continue;
+                }
                 if (growth) {
                     if (pb.vgs.size() != 1)
                         io::refuse("populationBalance",

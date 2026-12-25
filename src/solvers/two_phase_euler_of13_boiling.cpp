@@ -375,8 +375,9 @@ void TwoPhaseEulerSolver::of13JayatillekeAlphat(int i) {
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     auto* ev = dynamic_cast<models::EddyViscosity*>(ph.turbulence.get());
     if (!ev)
-        io::refuse("bc", "alphat." + ph.name + ": compressible::alphatJayatillekeWallFunction needs an eddy-viscosity "
-                                               "turbulence model of the phase");
+        io::refuse("bc", "alphat." + ph.name +
+                             ": compressible::alphatJayatillekeWallFunction needs an eddy-viscosity "
+                             "turbulence model of the phase");
     // The wall function's nu(patchi) and y+ take the thermo's current mu/rho
     // (the model's own nu field is from its last correct()).
     if (ph.nu) phaseNu(i, *ph.nu);
