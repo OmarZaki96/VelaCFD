@@ -121,6 +121,7 @@ void IncompressibleSolver::makeGh(bool log) {
         parallel_for(nc, VELA_LAMBDA(label c) { gi[c] = dot(g, v.m.C[c]) - ghRef; });
         parallel_for(nb, VELA_LAMBDA(label b) { gb[b] = dot(g, v.m.Cf[ni + b]) - ghRef; });
         parallel_for(nf, VELA_LAMBDA(label f) { gf[f] = dot(g, v.m.Cf[f]) - ghRef; });
+        ghAcceptorPasses(gi);
         if (ctx.nGhosts() > 0) gh_->updateGhosts();
     }
 }
@@ -202,7 +203,7 @@ void IncompressibleSolver::updateStaticPressure(bool setReferenceLevel) {
         parallel_for(nc, VELA_LAMBDA(label i) { pi[i] = qi[i] + ri[i] * gi[i] + pRef; });
         parallel_for(nb, VELA_LAMBDA(label i) { pb[i] = qb[i] + rb[i] * gb[i] + pRef; });
     }
-    if (setReferenceLevel && p_->needReference()) {
+    if (setReferenceLevel && !setup_.noPressureReference && p_->needReference()) {
         const scalar shift = pRefValue_ - cellValue(*pStatic_, pRefCell_);
         parallel_for(nc, VELA_LAMBDA(label i) { pi[i] += shift; });
         parallel_for(nb, VELA_LAMBDA(label i) { pb[i] += shift; });
@@ -337,7 +338,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 d0b = cnCorrUB_.data();
                 pd0 = cnCorrPhi_.data();
                 // Moving mesh (fvcDdtUfCorr): Sf & ddtCorrDdt0(Uf).
-                if (meshDynamic()) {
+                if (meshDynamic() && !ddtCorrOldPhiOnMovingMesh_) {
                     phiDUf0 = cnCorrPhiUf();
                     pd0 = phiDUf0.data();
                 }
@@ -362,7 +363,11 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0;
-        if (meshDynamic() || staticUf_) {
+        // Solvers whose pressure equation calls fvc::ddtCorr(U, phi) without
+        // Uf (v2412 icoReactingMultiphaseInterFoam) take the old flux, the
+        // flux relative to the old mesh motion, on a moving mesh too.
+        const bool ufForm = (meshDynamic() && !ddtCorrOldPhiOnMovingMesh_) || staticUf_;
+        if (ufForm) {
             if (backward && meshDynamic())
                 io::refuse("dynamicMesh", "ddt(U): backward is not supported on a moving mesh so far");
             if (backward)
@@ -390,7 +395,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 mrf_->makeAbsolute(phiUf00);
             }
         }
-        const scalar* po = meshDynamic() || staticUf_ || foundationMrf ? phiUf0.data() : phiOld_.data();
+        const scalar* po = ufForm || foundationMrf ? phiUf0.data() : phiOld_.data();
         const scalar* poo =
             backward && nOldPhi_ >= 2 && !meshDynamic() ? (foundationMrf ? phiUf00.data() : phiOldOld_.data()) : po;
         const scalar* rf = rhoRAUf.values().data();
@@ -516,6 +521,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 const scalar ubf = uf ? uf[b0 + k] : dot(v.m.Sf[f], ub[b0 + k]);
                 g[k] = (ph[f] - ubf) / (v.m.magSf[f] * ra[f]);
             });
+        fv::snGradConstrained(*mp);
     }
     // The other conditions take their values for this step (updateCoeffs);
     // fixedFluxPressure keeps its previous (or, after a mesh refinement,

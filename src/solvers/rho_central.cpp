@@ -841,8 +841,7 @@ void RhoCentralSolver::step() {
             fv::surfaceScalarField sigmaDotU(ctx, "sigmaDotU", scalar(0));
             sigmaDotUKernel(v, nf, muf.values().data(), snGradU.values().data(), tauMC->internal().data(),
                             tauMC->boundary().data(), s.aPos.data(), s.aNeg.data(), s.UP.data(), s.UN.data(),
-                            sigmaDotU.values().data(), foundation_,
-                            negLapFlux ? negLapFlux->values().data() : nullptr);
+                            sigmaDotU.values().data(), foundation_, negLapFlux ? negLapFlux->values().data() : nullptr);
             sumSigma = std::make_unique<Array<scalar>>(fv::fvc::surfaceIntegrate(sigmaDotU));
         }
         // OpenFOAM Foundation's e equation, fvm::ddt(rho, e) + fvc::ddt(rho, K):

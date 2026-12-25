@@ -266,9 +266,14 @@ struct ParcelArrays {
     label size() const { return state.size(); }
     HostParcels download() const;
     void upload(const HostParcels& h);  // keep = 1
+    // A device copy of the records download() returns, and taking such a
+    // copy back (as upload of a download: keep = 1); no host round trip.
+    ParcelArrays copyRecords() const;
+    void setRecords(ParcelArrays&& o);
     // Appends the parcels k of o with keepHost[k] != 0, in order, on the
     // device (as download, HostParcels::append and upload; keep = 1).
     void appendKept(const ParcelArrays& o, const std::vector<label>& keepHost);
+    void keepOnly(const std::vector<label>& keepHost);  // drops the others, in order
 };
 
 // A Function1 of time as the injection models read it: constant, or a
@@ -316,9 +321,13 @@ public:
     // kind: a thermo / reacting cloud (ReactingCloud, ReactingMultiphaseCloud)
     // also reads the carrier's constant/thermophysicalProperties (liquids).
     // spray: a SprayCloud (sprayFoam's basicSprayCloud; kind reacting).
+    // thermoPhase: the carrier is that phase of a two-phase mixture
+    // (OpenFOAM 13 VoFClouds): its thermo is physicalProperties.<phase> and
+    // its rho, mu, T, Cp and kappa are named <field>.<phase>.
     KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log,
                    const std::string& phase = "", bool mppic = false, CloudKind kind = CloudKind::kinematic,
-                   bool spray = false, const std::string& muName = "", bool colliding = true);
+                   bool spray = false, const std::string& muName = "", bool colliding = true,
+                   const std::string& thermoPhase = "");
     CloudKind kind() const { return reacting_.kind; }
     const ReactingSettings& reactingSettings() const { return reacting_; }
     ReactingSettings& reactingSettings() { return reacting_; }
@@ -398,6 +407,10 @@ public:
     // False when the cloud has no such function (or nothing yet).
     bool cloudFunctionCells(const std::string& fieldName, std::vector<double>& cells) const;
     bool cloudFunctionFaces(const std::string& fieldName, std::vector<double>& faces) const;
+    // The same on the device: cells = nCells values; faces[k] = the value of
+    // PolyMesh face polyFace[k] (faces sized to polyFace).
+    bool cloudFunctionCells(const std::string& fieldName, Array<scalar>& cells) const;
+    bool cloudFunctionFaces(const std::string& fieldName, const Array<label>& polyFace, Array<scalar>& faces) const;
     std::vector<std::string> cloudFunctionFaceFields() const;
     std::vector<std::string> cloudFunctionCellFields() const;
     // Thermo / reacting clouds: the carrier temperature, heat capacity,
@@ -566,6 +579,12 @@ public:
     // lambdas).
     void accumulateTheta(label n);
     void finishTheta();
+    // volumeFraction's alpha at the end of an evolve, the device lists of
+    // the parcels of each cell, and the OpenFOAM 13 MPPIC predictor on the
+    // device (public: device lambdas).
+    void finishVolumeFraction();
+    void parcelCellLists() const;
+    void foundationMppicPredictorOnDevice(scalar dt);
     // SprayCloud::penetration.
     double penetration(double fraction) const;
     void resetThermoSources();
@@ -596,6 +615,7 @@ private:
     std::string name_, phase_;
     // Name of the carrier viscosity field (interpolationSchemes key).
     std::string muName_;
+    std::string thermoPhase_;
     ReactingSettings reacting_;
     // Thermo carrier (setThermoCarrier).
     const Array<scalar>*Tc_ = nullptr, *Cpc_ = nullptr, *kappac_ = nullptr, *pc_ = nullptr;
@@ -911,6 +931,10 @@ private:
     // includes the momentum the parcels before it gave the cell, so the
     // parcels move one after the other (in order, one device thread).
     bool cellValueSourceCorrection_ = false;
+    bool parallelCorrection_ = false;  // VELA_PARALLEL_CELL_VALUE_CORRECTION=1
+    Array<Vec3> prevUTrans_;           // its last step's sources
+    Array<scalar> prevHsTrans_, prevRhoTrans_, rankFrac_;
+    Array<label> rankOff_, rankList_, rankFill_, rankTot_;
     Array<scalar> cellV_;
     label escapedParcels_ = 0;  // through non-wall patches
     // MultiInteraction: the sub-models in dictionary order
@@ -947,6 +971,9 @@ private:
     // OpenFOAM's particle counter is one static shared by every cloud of
     // a run (shareParticleCounter links the clouds).
     std::shared_ptr<label> origCounter_ = std::make_shared<label>(0);
+    // OpenFOAM 13: the particle ids its injection models take to locate
+    // their positions at construction (after a restart's particleCount too).
+    label foundationLocateIds_ = 0;
 
     ParcelArrays parcels_;
     const Array<scalar>* rho_ = nullptr;
@@ -969,8 +996,12 @@ private:
     Array<scalar> fluxAcc_;  // fluxFns_.size() x nFaces (PolyMesh numbering)
     bool fluxValid_ = false;
     bool volumeFractionOn_ = false;
-    std::vector<double> volumeFraction_;
-    void finishVolumeFraction();
+    Array<double> volumeFraction_;  // nCells after an evolve (device)
+    // The parcels of each cell, in parcel order (device lists, refreshed by
+    // parcelCellLists()), and the cell volumes on the device.
+    mutable Array<label> pcOff_, pcList_, pcFill_, pcTot_;
+    mutable Array<scalar> cellVDev_;
+    const Array<scalar>& deviceCellVolumes() const;
     bool lastMoveRemoved_ = false;  // the last move() removed a parcel (keep 0)
     // stochasticDispersionRAS (dispersionModel).
     bool dispersion_ = false;

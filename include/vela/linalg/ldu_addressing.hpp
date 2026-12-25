@@ -128,14 +128,13 @@ struct Coloring {
     // positions p of `cells` are cut into slices of ellSlice consecutive
     // positions of one colour, and entry e of position p is element
     // ellStart[p] + e * ellSlice. Threads of a warp then read consecutive
-    // elements. ellSrc maps elements to the row entry (index into rowCols;
-    // -1 for padding), entries keep their row order.
+    // elements. Entries keep their row order: entry e of position p is row
+    // entry rowOffsets[cells[p]] + e.
     static constexpr label ellSlice = 32;
     label nEll = 0;
     Array<label> ellStart;  // [nCells] by position
     Array<label> ellLen;    // [nCells] by position: entries of the row
     Array<label> ellCols;   // [nEll]
-    Array<label> ellSrc;    // [nEll]
     // Cells renumbered by position (colour-ordered vectors): position of
     // each cell, and ellCols as positions (halo columns, >= nCells, kept).
     Array<label> position;    // [nCells]
@@ -144,12 +143,14 @@ struct Coloring {
     // non-interface entries of position p whose column has an earlier colour
     // (diluLower[p] of them), then those with a later colour (diluUpper[p]),
     // each group in row order; entry e is element diluStart[p] + e * ellSlice.
-    label nDilu = 0;
-    Array<label> diluStart;  // [nCells] by position
-    Array<label> diluLower;  // [nCells] by position
-    Array<label> diluUpper;  // [nCells] by position
-    Array<label> diluCols;   // [nDilu], cells
-    Array<label> diluSrc;    // [nDilu], row entry (-1 for padding)
+    // Only LduAddressing::diluColoring() fills these in (built on its first
+    // call: most coloured matrices, such as GAMG levels, never need them).
+    mutable bool diluBuilt = false;
+    mutable label nDilu = 0;
+    mutable Array<label> diluStart;  // [nCells] by position
+    mutable Array<label> diluLower;  // [nCells] by position
+    mutable Array<label> diluUpper;  // [nCells] by position
+    mutable Array<label> diluCols;   // [nDilu], cells
 };
 
 // Order for natural-order (OpenFOAM) incomplete-Cholesky sweeps restricted
@@ -176,6 +177,46 @@ struct BlockSchedule {
     Array<label> entPos;      // [nEntries]
     Array<label> entRow;      // [nEntries]
     label maxEntries = 0;     // most entries in one block
+};
+
+// Block multicolour order for ILU sweeps (algebraic block multicolouring):
+// the cells are grouped into compact blocks of up to blockSize cells, grown
+// breadth-first over the two-sided faces from the lowest unassigned cell;
+// the block graph is coloured (first fit, in block order), so blocks of one
+// colour share no face. A sweep runs one colour at a time, one thread per
+// block, in natural cell order inside the block: it converges much like the
+// natural order where the cell colouring (red-black on structured meshes)
+// does not. The order depends on blockSize only, not on the thread count.
+//
+// BlockMode::ranges instead splits the cells into n contiguous index ranges
+// (one colour; faces between ranges belong to no block and are left out of
+// the factorisation, as processor faces are in a decomposed OpenFOAM run).
+// Only blockStart, cells, rank and the host face lists are filled: a sweep
+// walks each range's faces in face order. Faces must be ordered as
+// OpenFOAM's (lower addresses non-decreasing) for that to be the natural
+// order. This is the CPU mode: few large blocks, cache-friendly face loops.
+enum class BlockMode { compact, ranges };
+
+struct BlockColoring {
+    BlockMode mode = BlockMode::compact;
+    label blockSize = 0;  // compact: cells per block; ranges: number of ranges
+    label nBlocks = 0;
+    label nColors = 0;
+    std::vector<label> hostColorStart;  // [nColors+1] first block of each colour
+    Array<label> blockStart;            // [nBlocks+1] positions in cells, blocks by colour
+    Array<label> cells;                 // [nCells] block by block, ascending inside a block
+    Array<label> rank;                  // [nCells] the position of each cell in cells
+    // The two-sided row entries of each position p: those of earlier
+    // positions in [entStart[p], upperStart[p]), then later ones up to
+    // entStart[p+1], each group in row order; entCol the neighbour cells,
+    // entRow the row entries (index into the row arrays).
+    Array<label> entStart;    // [nCells+1]
+    Array<label> upperStart;  // [nCells]
+    Array<label> entCol;      // [nEntries]
+    Array<label> entRow;      // [nEntries]
+    // ranges: the internal faces of each range, in face order.
+    std::vector<label> hostBlockFaceStart;  // [nBlocks+1]
+    std::vector<label> hostBlockFaces;
 };
 
 // OpenFOAM-style lower/upper (owner/neighbour) addressing plus a row-wise
@@ -241,9 +282,16 @@ public:
 
     // Lazily computed multicolour ordering (host setup, cached).
     const Coloring& coloring() const;
+    // coloring() with its multicolour DILU slices built (host setup, on the
+    // first call for this colouring).
+    const Coloring& diluColoring() const;
     // Lazily computed block incomplete-Cholesky order (host setup, cached
     // for the last block size asked for).
     const BlockSchedule& blockSchedule(label blockSize) const;
+    // Block multicolour order (host setup, cached for the last block size
+    // asked for).
+    // BlockMode::ranges: n contiguous index ranges (see BlockColoring).
+    const BlockColoring& blockColoring(label n, BlockMode mode = BlockMode::compact) const;
 
     // Identity of this structure: different for every constructed
     // addressing, carried along by moves, so that caches keyed by an
@@ -259,10 +307,30 @@ public:
     void setFaceAreas(std::vector<scalar> weights, std::vector<scalar> magSf = {}) {
         hFaceAreas_ = std::move(weights);
         hFaceMagSf_ = std::move(magSf);
+        dFaceAreas_ = Array<scalar>();
+        dFaceMagSf_ = Array<scalar>();
+    }
+    // The same, from device arrays: copied to the host only when a solver
+    // asks for them (GAMG agglomeration), not on every mesh move.
+    void setFaceAreas(Array<scalar> weights, Array<scalar> magSf) {
+        hFaceAreas_.clear();
+        hFaceMagSf_.clear();
+        dFaceAreas_ = std::move(weights);
+        dFaceMagSf_ = std::move(magSf);
     }
     const std::vector<scalar>& hostFaceAreas(bool magnitude = false) const {
+        if (!dFaceAreas_.empty()) {
+            hFaceAreas_ = dFaceAreas_.toHost();
+            hFaceMagSf_ = dFaceMagSf_.empty() ? std::vector<scalar>{} : dFaceMagSf_.toHost();
+            dFaceAreas_ = Array<scalar>();
+            dFaceMagSf_ = Array<scalar>();
+        }
         return magnitude && !hFaceMagSf_.empty() ? hFaceMagSf_ : hFaceAreas_;
     }
+    // A new identity for the same structure (a mesh moved without changing
+    // its faces): caches keyed by the identity (GAMG hierarchies) build
+    // again, as they did when the addressing was rebuilt.
+    void renewId() { id_ = nextId(); }
 
 private:
     void build();
@@ -275,8 +343,9 @@ private:
     InterfaceAddressing interfaces_;
     std::vector<label> hLower_, hUpper_, hRowOffsets_, hRowCols_, hRowEntries_;
     std::vector<scalar> hRowWeights_, hRowDiagShares_;
-    std::vector<scalar> hFaceAreas_;
-    std::vector<scalar> hFaceMagSf_;
+    mutable std::vector<scalar> hFaceAreas_;
+    mutable std::vector<scalar> hFaceMagSf_;
+    mutable Array<scalar> dFaceAreas_, dFaceMagSf_;
     Array<label> lower_, upper_, rowOffsets_, rowCols_, rowEntries_;
     Array<scalar> rowWeights_, rowDiagShares_;
     label nHalo_ = 0;
@@ -287,6 +356,7 @@ private:
     // addressing again each move, usually with the same rows).
     mutable std::shared_ptr<const Coloring> coloring_;
     mutable std::unique_ptr<BlockSchedule> blockSchedule_;
+    mutable std::unique_ptr<BlockColoring> blockColoring_, blockRanges_;
     std::uint64_t id_ = nextId();
     static std::uint64_t nextId();
 };

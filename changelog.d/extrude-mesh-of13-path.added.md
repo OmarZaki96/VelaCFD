@@ -1,1 +1,0 @@
-- `vela extrudeMesh` on OpenFOAM 13 cases: the `path` extrusion model along an OBJ polyline, as in the spiralPipe tutorial (gate `extrudeMesh13`).

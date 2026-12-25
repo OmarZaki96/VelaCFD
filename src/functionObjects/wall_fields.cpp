@@ -11,6 +11,7 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
@@ -27,9 +28,11 @@ enum YPlusMode : int { kGeneric = 0, kNutk = 1 };
 
 // yPlus on the faces [b0, b0+n) of one patch (boundary-face indices).
 // nub (generalised-Newtonian wall viscosity) overrides the constant nu when given.
+// yPlusLam > 0 (OpenFOAM v2412's nutkWallFunction::yPlus): below it the
+// viscous-sublayer y+ replaces the k-based one.
 void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, scalar Cmu25, const scalar* y,
-                const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* ki, const scalar* nub,
-                scalar* out) {
+                const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* ki, const scalar* nub, scalar* out,
+                scalar yPlusLam = 0) {
     const label nInt = v.m.nInternalFaces;
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -41,6 +44,10 @@ void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, sca
             if (mode == kNutk) {
                 const scalar kc = ki[c] > 0 ? ki[c] : scalar(0);
                 yp = Cmu25 * y[b] * std::sqrt(kc) / nu;
+                if (yPlusLam > yp) {
+                    const scalar magGradU = mag(Ub[b] - Ui[c]) * v.m.deltaCoeffs[f];
+                    yp = y[b] * std::sqrt(nuEffb[b] * magGradU) / nu;
+                }
             } else {
                 const scalar magGradU = mag(Ub[b] - Ui[c]) * v.m.deltaCoeffs[f];
                 yp = y[b] * std::sqrt(nuEffb[b] * magGradU) / nu;
@@ -196,6 +203,9 @@ void WallFunctionObject::makeFields() {
         publish(*q_, &d);
     } else {
         tau_ = std::make_unique<fv::volVectorField>(ctx, "wallShearStress", Vec3{}, "calculated");
+        // Found by later function objects (a coded one's lookupObject), as
+        // OpenFOAM's stored result; filled when this one writes.
+        publish(*tau_);
     }
 }
 
@@ -292,11 +302,18 @@ void WallFunctionObject::computeYPlus() {
     const scalar Cmu25 = std::pow(scalar(0.09), scalar(0.25));
     const label nInt = ctx.nInternalFaces();
     const auto* ev = dynamic_cast<const models::EddyViscosity*>(&host_.turbulence());
+    // OpenFOAM 13: the yPlus of the wall functions and of the other walls
+    // both take the momentum transport model's near-wall distance (yb(),
+    // nearWallDist), which follows the moving and restitched mesh.
+    if (ev && ev->wallData().of13 && ev->wallData().y.size() == y_.size())
+        mem::copyBackendToBackend(y_.data(), ev->wallData().y.data(), sizeof(scalar) * y_.size());
     for (label i : patches_) {
         int mode = kGeneric;
         if (nut) {
             const std::string& t = nut->patchField(i).type();
-            if ((t == "nutkWallFunction" || t == "nutkRoughWallFunction" || t == "nutkAtmRoughWallFunction") && k)
+            if ((t == "nutkWallFunction" || t == "nutkRoughWallFunction" || t == "nutkAtmRoughWallFunction" ||
+                 t == "atmNutkWallFunction") &&
+                k)
                 mode = kNutk;
             // u_tau iterated from the wall nut (nutWallFunction::yPlus()), or
             // the U-based laws' own y+.
@@ -306,7 +323,8 @@ void WallFunctionObject::computeYPlus() {
                 continue;
         }
         yPlusPatch(ctx.view(), pl[i].start - nInt, pl[i].size, mode, nu, Cmu25, y_.data(), U.internal().data(),
-                   U.boundary().data(), nuEffB, k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data());
+                   U.boundary().data(), nuEffB, k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data(),
+                   io::v2412Dialect() ? models::WallFunctionCoeffs{}.yPlusLam() : scalar(0));
     }
 }
 

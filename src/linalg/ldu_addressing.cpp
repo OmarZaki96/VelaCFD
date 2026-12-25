@@ -6,6 +6,7 @@
 #include <atomic>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 
 #include "vela/mesh/poly_mesh.hpp"
@@ -321,75 +322,27 @@ const Coloring& LduAddressing::coloring() const {
                 nEll += width * S;
             }
         }
-        std::vector<label> ellCols(nEll, 0), ellSrc(nEll, -1);
+        std::vector<label> ellCols(nEll, 0);
+        std::vector<char> filled(nEll, 0);
         for (label p = 0; p < nCells_; ++p) {
             const label c = cells[p];
             for (label e = 0; e < len[p]; ++e) {
                 const label q = start[p] + e * S;
                 ellCols[q] = hRowCols_[hRowOffsets_[c] + e];
-                ellSrc[q] = hRowOffsets_[c] + e;
+                filled[q] = 1;
             }
         }
         col->nEll = nEll;
         col->ellStart.assign(start);
         col->ellLen.assign(len);
         col->ellCols.assign(ellCols);
-        col->ellSrc.assign(ellSrc);
         std::vector<label> position(nCells_);
         for (label p = 0; p < nCells_; ++p) position[cells[p]] = p;
         for (label q = 0; q < nEll; ++q) {
-            if (ellSrc[q] >= 0 && ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
+            if (filled[q] && ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
         }
         col->position.assign(position);
         col->ellPosCols.assign(ellCols);
-        // DILU split of the same slices (interface entries left out).
-        {
-            std::vector<label> dStart(nCells_), dLower(nCells_, 0), dUpper(nCells_, 0);
-            label nDilu = 0;
-            for (label k = 0; k < nColors; ++k) {
-                for (label p0 = col->hostOffsets[k]; p0 < col->hostOffsets[k + 1]; p0 += S) {
-                    const label p1 = std::min(p0 + S, col->hostOffsets[k + 1]);
-                    label width = 0;
-                    for (label p = p0; p < p1; ++p) {
-                        const label c = cells[p];
-                        for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
-                            if (hRowEntries_[q] >= nFaces_) continue;  // interface entry
-                            if (color[hRowCols_[q]] < k)
-                                ++dLower[p];
-                            else if (color[hRowCols_[q]] > k)
-                                ++dUpper[p];
-                        }
-                        dStart[p] = nDilu + (p - p0);
-                        width = std::max(width, dLower[p] + dUpper[p]);
-                    }
-                    nDilu += width * S;
-                }
-            }
-            std::vector<label> dCols(nDilu, 0), dSrc(nDilu, -1);
-            for (label p = 0; p < nCells_; ++p) {
-                const label c = cells[p], k = color[c];
-                label lo = 0, up = dLower[p];
-                for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
-                    if (hRowEntries_[q] >= nFaces_) continue;
-                    const label j = hRowCols_[q];
-                    label e;
-                    if (color[j] < k)
-                        e = lo++;
-                    else if (color[j] > k)
-                        e = up++;
-                    else
-                        continue;
-                    dCols[dStart[p] + e * S] = j;
-                    dSrc[dStart[p] + e * S] = q;
-                }
-            }
-            col->nDilu = nDilu;
-            col->diluStart.assign(dStart);
-            col->diluLower.assign(dLower);
-            col->diluUpper.assign(dUpper);
-            col->diluCols.assign(dCols);
-            col->diluSrc.assign(dSrc);
-        }
         coloring_ = std::move(col);
     }
     ColoringCacheEntry e;
@@ -414,6 +367,203 @@ const Coloring& LduAddressing::coloring() const {
     }
     cache.resize(std::max<std::size_t>(keep, 1));
     return *coloring_;
+}
+
+const Coloring& LduAddressing::diluColoring() const {
+    const Coloring& col = coloring();
+    static std::mutex m;
+    std::lock_guard<std::mutex> lock(m);
+    if (col.diluBuilt) return col;
+    // DILU split of the colour slices (interface entries left out).
+    constexpr label S = Coloring::ellSlice;
+    const label nColors = col.nColors;
+    const std::vector<label> cells = col.cells.toHost();
+    const std::vector<label> color = col.color.toHost();
+    std::vector<label> dStart(nCells_), dLower(nCells_, 0), dUpper(nCells_, 0);
+    label nDilu = 0;
+    for (label k = 0; k < nColors; ++k) {
+        for (label p0 = col.hostOffsets[k]; p0 < col.hostOffsets[k + 1]; p0 += S) {
+            const label p1 = std::min(p0 + S, col.hostOffsets[k + 1]);
+            label width = 0;
+            for (label p = p0; p < p1; ++p) {
+                const label c = cells[p];
+                for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
+                    if (hRowEntries_[q] >= nFaces_) continue;  // interface entry
+                    if (color[hRowCols_[q]] < k)
+                        ++dLower[p];
+                    else if (color[hRowCols_[q]] > k)
+                        ++dUpper[p];
+                }
+                dStart[p] = nDilu + (p - p0);
+                width = std::max(width, dLower[p] + dUpper[p]);
+            }
+            nDilu += width * S;
+        }
+    }
+    std::vector<label> dCols(nDilu, 0);
+    for (label p = 0; p < nCells_; ++p) {
+        const label c = cells[p], k = color[c];
+        label lo = 0, up = dLower[p];
+        for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
+            if (hRowEntries_[q] >= nFaces_) continue;
+            const label j = hRowCols_[q];
+            label e;
+            if (color[j] < k)
+                e = lo++;
+            else if (color[j] > k)
+                e = up++;
+            else
+                continue;
+            dCols[dStart[p] + e * S] = j;
+        }
+    }
+    col.nDilu = nDilu;
+    col.diluStart.assign(dStart);
+    col.diluLower.assign(dLower);
+    col.diluUpper.assign(dUpper);
+    col.diluCols.assign(dCols);
+    col.diluBuilt = true;
+    return col;
+}
+
+const BlockColoring& LduAddressing::blockColoring(label blockSize, BlockMode mode) const {
+    if (mode == BlockMode::ranges) {
+        const label nb = std::max<label>(1, std::min<label>(blockSize, std::max<label>(nCells_, 1)));
+        if (blockRanges_ && blockRanges_->blockSize == nb) return *blockRanges_;
+        auto bc = std::make_unique<BlockColoring>();
+        bc->mode = BlockMode::ranges;
+        bc->blockSize = nb;
+        bc->nBlocks = nb;
+        bc->nColors = 1;
+        bc->hostColorStart = {0, nb};
+        std::vector<label> start(static_cast<std::size_t>(nb) + 1), ident(static_cast<std::size_t>(nCells_));
+        for (label b = 0; b <= nb; ++b) start[b] = static_cast<label>(std::int64_t(nCells_) * b / nb);
+        for (label c = 0; c < nCells_; ++c) ident[c] = c;
+        // A face belongs to the range of its lower cell if its upper cell
+        // is in that range too.
+        auto& fs = bc->hostBlockFaceStart;
+        auto& ff = bc->hostBlockFaces;
+        fs.assign(static_cast<std::size_t>(nb) + 1, 0);
+        std::vector<label> count(static_cast<std::size_t>(nb), 0);
+        auto rangeOf = [&](label c) {
+            label b = static_cast<label>(std::int64_t(c) * nb / std::max<label>(nCells_, 1));
+            while (c < start[b]) --b;
+            while (c >= start[b + 1]) ++b;
+            return b;
+        };
+        for (label f = 0; f < nFaces_; ++f) {
+            const label b = rangeOf(hLower_[f]);
+            if (hUpper_[f] >= start[b] && hUpper_[f] < start[b + 1]) ++count[b];
+        }
+        for (label b = 0; b < nb; ++b) fs[b + 1] = fs[b] + count[b];
+        ff.resize(static_cast<std::size_t>(fs[nb]));
+        std::vector<label> fill(fs.begin(), fs.end() - 1);
+        for (label f = 0; f < nFaces_; ++f) {
+            const label b = rangeOf(hLower_[f]);
+            if (hUpper_[f] >= start[b] && hUpper_[f] < start[b + 1]) ff[fill[b]++] = f;
+        }
+        bc->blockStart.assign(start);
+        bc->cells.assign(ident);
+        bc->rank.assign(ident);
+        blockRanges_ = std::move(bc);
+        return *blockRanges_;
+    }
+    if (blockColoring_ && blockColoring_->blockSize == blockSize) return *blockColoring_;
+    auto bc = std::make_unique<BlockColoring>();
+    const label B = std::max<label>(blockSize, 1);
+    bc->blockSize = B;
+    const auto n = static_cast<std::size_t>(nCells_);
+    auto twoSided = [&](label k) {
+        return hRowCols_[k] < nCells_ && hRowEntries_[k] < nFaces_ && hRowEntries_[k] >= -nFaces_;
+    };
+    // Blocks grown breadth-first (neighbours in row order).
+    std::vector<label> block(n, -1), members;
+    std::vector<label> memberStart{0};
+    label nb = 0;
+    for (label c0 = 0; c0 < nCells_; ++c0) {
+        if (block[c0] >= 0) continue;
+        const std::size_t first = members.size();
+        block[c0] = nb;
+        members.push_back(c0);
+        for (std::size_t h = first; h < members.size() && static_cast<label>(members.size() - first) < B; ++h) {
+            const label c = members[h];
+            for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
+                if (static_cast<label>(members.size() - first) >= B) break;
+                if (!twoSided(k)) continue;
+                const label j = hRowCols_[k];
+                if (block[j] >= 0) continue;
+                block[j] = nb;
+                members.push_back(j);
+            }
+        }
+        std::sort(members.begin() + static_cast<std::ptrdiff_t>(first), members.end());
+        memberStart.push_back(static_cast<label>(members.size()));
+        ++nb;
+    }
+    // First-fit colouring of the block graph.
+    std::vector<label> color(static_cast<std::size_t>(nb), -1);
+    std::vector<char> used;
+    label nColors = 0;
+    for (label b = 0; b < nb; ++b) {
+        used.assign(static_cast<std::size_t>(nColors) + 1, 0);
+        for (label p = memberStart[b]; p < memberStart[b + 1]; ++p) {
+            const label c = members[p];
+            for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
+                if (!twoSided(k)) continue;
+                const label ob = block[hRowCols_[k]];
+                if (ob != b && color[ob] >= 0) used[color[ob]] = 1;
+            }
+        }
+        label pick = 0;
+        while (used[pick]) ++pick;
+        color[b] = pick;
+        nColors = std::max(nColors, pick + 1);
+    }
+    bc->nBlocks = nb;
+    bc->nColors = nColors;
+    bc->hostColorStart.assign(static_cast<std::size_t>(nColors) + 1, 0);
+    for (label b = 0; b < nb; ++b) ++bc->hostColorStart[color[b] + 1];
+    for (label k = 0; k < nColors; ++k) bc->hostColorStart[k + 1] += bc->hostColorStart[k];
+    std::vector<label> order(static_cast<std::size_t>(nb));
+    {
+        std::vector<label> fill(bc->hostColorStart.begin(), bc->hostColorStart.end() - 1);
+        for (label b = 0; b < nb; ++b) order[fill[color[b]]++] = b;
+    }
+    std::vector<label> start(static_cast<std::size_t>(nb) + 1, 0), cells, rank(n);
+    cells.reserve(n);
+    for (label i = 0; i < nb; ++i) {
+        const label b = order[i];
+        for (label p = memberStart[b]; p < memberStart[b + 1]; ++p) {
+            rank[members[p]] = static_cast<label>(cells.size());
+            cells.push_back(members[p]);
+        }
+        start[i + 1] = static_cast<label>(cells.size());
+    }
+    std::vector<label> es(n + 1, 0), us(n), ec, er;
+    for (std::size_t p = 0; p < n; ++p) {
+        const label c = cells[p];
+        for (int upper = 0; upper < 2; ++upper) {
+            if (upper) us[p] = static_cast<label>(ec.size());
+            for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
+                if (!twoSided(k)) continue;
+                const label j = hRowCols_[k];
+                if ((rank[j] > static_cast<label>(p)) == (upper != 0)) {
+                    ec.push_back(j);
+                    er.push_back(k);
+                }
+            }
+        }
+        es[p + 1] = static_cast<label>(ec.size());
+    }
+    bc->blockStart.assign(start);
+    bc->cells.assign(cells);
+    bc->rank.assign(rank);
+    bc->entStart.assign(es);
+    bc->upperStart.assign(us);
+    bc->entCol.assign(ec);
+    bc->entRow.assign(er);
+    blockColoring_ = std::move(bc);
+    return *blockColoring_;
 }
 
 const BlockSchedule& LduAddressing::blockSchedule(label blockSize) const {

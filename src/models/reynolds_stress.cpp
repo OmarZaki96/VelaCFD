@@ -5,10 +5,9 @@
 // and SSG: the base handles R, k = tr(R)/2, the momentum stress term and the
 // wall shear stress; LRR/SSG solve epsilon and R. All field work runs in
 // device kernels.
-#include <limits>
-#include "vela/io/case.hpp"
 #include <cfloat>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -458,6 +457,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     readNutWallFunctions(model);
     std::vector<bool> epsWall;
     epsWallPatches_ = epsilonWallFunctionPatches(epsData_, mc.U.context(), model, epsWall);
+    readEpsilonWallCoeffs(epsData_, epsWallPatches_, model);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
     wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall, fixedInternalValuePatches(epsData_), foundation_);
     setLowReCorrection(wall_, epsData_, mc.U.context(), epsWallPatches_);
@@ -735,7 +735,7 @@ void LRR::correct(bool finalIter) {
     if (foundation_ && !ssg_)
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
     else
-        epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
+        epsilonWallFunction(wall_, epsWf(), nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
 
     // Dissipation equation.
     {

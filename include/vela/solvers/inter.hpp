@@ -56,6 +56,8 @@ public:
     // Access for tests.
     const fv::volScalarField& alpha1() const { return *alpha1_; }
     const fv::volScalarField& rho() const { return *rho_; }
+    // The mixture's laminar dynamic viscosity (where the solver forms one).
+    const fv::volScalarField* mixtureMu() const { return mu_.get(); }
     // Static pressure p = p_rgh + rho g.h (p() is p_rgh).
     const fv::volScalarField& pStatic() const { return *pStatic_; }
     const fv::surfaceScalarField& rhoPhi() const { return *rhoPhi_; }
@@ -75,6 +77,15 @@ public:
     virtual void correctMixture();
     void correctInterface();
     virtual void updateRho();
+    // The MULES corrector's under-relaxation alpha1 = 0.5 alpha1 + 0.5
+    // alpha10 of the internal values; overset v2412 interpolates each
+    // operation's result at the acceptors.
+    virtual void blendAlphaCorrection(scalar* alpha1, const scalar* alpha10);
+    // alpha2 = 1 - alpha1 after an alpha solve.
+    virtual void correctAlpha2();
+    // The density whose snGrad enters the buoyancy face force (rho; v2412
+    // overInterDyMFoam: cellMask*rho). Null: rho.
+    virtual std::unique_ptr<fv::volScalarField> faceForceDensity() const { return nullptr; }
     // Surface tension minus gravity face force (per unit area):
     // interpolate(sigma K) snGrad(alpha1) - ghf snGrad(rho).
     fv::surfaceScalarField pRghFaceForce() const override;
@@ -113,6 +124,37 @@ public:
     // Called at the start of each alpha equation (each sub-cycle), before
     // the first alphaSources call.
     virtual void alphaEqnStart(const fv::surfaceScalarField& /*phiCN*/) {}
+    // v2412 overset solvers: a field result's acceptor pass (interpolation
+    // at the interpolated cells); none elsewhere.
+    bool acceptorPasses() const { return v24_ && overset_ && !overset_->solving(); }
+    void acceptorPass(scalar* x) const {
+        if (acceptorPasses()) overset_->interpolate(x);
+    }
+    // Overset members (inter_overset.cpp). setupOverset: the stencil
+    // interpolation and the masks (all 1 until the first update).
+    void setupOverset();
+    // After the motion (first outer corrector): the stencil, U's boundary
+    // conditions, the fields (interpolateOversetFields), gh, the masks,
+    // Uf and phi = Sf & Uf blended with the old face mask, the mixture,
+    // phi *= faceMask, phi relative.
+    void updateOverset();
+    virtual void interpolateOversetFields() {}
+    // Whether U's patch i is an overset mesh patch (its condition may be
+    // another type with patchType overset).
+    bool oversetMeshPatch(label i) const;
+    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    // CourantNo.H / alphaCourantNo.H: surfaceSum(|localMin(cellMask) phi|),
+    // a field whose evaluation interpolates the acceptor cells.
+    // v2412 courant: phiMask = localMin(cellMask + interpolatedCells).
+    Array<scalar> maskedFluxSum(bool v24Courant = false) const;
+    void oversetCourantNumber(scalar& mean, scalar& max) const;
+    void oversetAlphaCourantNumber(scalar& mean, scalar& max) const;
+    // v2412: an overset patch's values follow its interpolated cells.
+    void oversetPatchFromCells(fv::volScalarField& f) const;
+    // v2412 divDevRhoReff(rho, U) on an overset mesh: - div((rho*nuEff)*
+    // dev2(T(grad(U)))) - laplacian(rho*nuEff, U), each field result
+    // interpolated at the acceptors (nuEff = nut + nu its own result).
+    void oversetStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU);
     // Further explicit momentum terms, before the stress (driftFluxFoam's
     // fvc::div(tauDm)).
     virtual void addMomentumTerms(fv::fvVectorMatrix& /*UEqn*/) {}
@@ -209,8 +251,15 @@ protected:
         // MRF zones as the derived application applies them (none: the
         // application never reads MRFProperties, so MRF zones are refused).
         MRFUse mrf = MRFUse::none;
+        // dynamicOversetFvMesh (overCompressibleInterDyMFoam).
+        bool overset = false;
+        // No reference level even when no boundary fixes the pressure
+        // (OpenFOAM 13's incompressibleMultiphaseVoF).
+        bool noPressureReference = false;
         // It adds and removes cell layers (dynamicMotionSolverTopoFvMesh).
         bool layerChanges = false;
+        // OpenFOAM 13 non-conformal couples are stitched again at each move.
+        bool stitchMovingCouples = false;
         // A region of a multi-region case (its files under the region's
         // directories; the multi-region solver drives the time loop).
         std::string region = {};
@@ -251,6 +300,27 @@ protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
     const fv::volScalarField* forceDensityField() const override { return rho_.get(); }
+    // v2412 incompressibleInterPhaseTransportModel with `density variable`
+    // (turbulenceProperties): the momentum transport model is the phase
+    // form with alpha = rho, the mixture density, convected by rhoPhi
+    // (phaseIncompressibleTurbulenceModel); `uniform` (the default, and
+    // v1912) the incompressible one on phi.
+    const fv::volScalarField* densityField() const override { return rhoVariable_ ? rho_.get() : nullptr; }
+    const fv::surfaceScalarField& turbulenceFlux() const override { return rhoVariable_ ? *rhoPhi_ : *phi_; }
+    const fv::surfaceScalarField* turbulenceVolumetricFlux() const override {
+        return rhoVariable_ ? phi_.get() : nullptr;
+    }
+    // Public: nvcc refuses extended __device__ lambdas inside non-public
+    // member functions.
+public:
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
+
+protected:
+    // Reads `density` for the applications that build
+    // incompressibleInterPhaseTransportModel (v2412 interFoam, interIsoFoam
+    // and overInterDyMFoam); called before the model is created.
+    void readTurbulenceDensity();
+    bool rhoVariable_ = false;
     // Plain interFoam only: the derived solvers' pressure, viscosity and
     // turbulence differ.
     const fv::volScalarField* mixtureForceDensityField() const override {
@@ -317,6 +387,10 @@ protected:
     // number of the step's start (ceil of the value, at least 1).
     std::unique_ptr<fv::Function1<scalar>> nAlphaSubCyclesFn_;
     long long nAlphaSubCyclesIndex_ = -1;
+    // The interface Courant number of the step's start (before the mesh
+    // moves), at time index stepAlphaCoIndex_.
+    double stepAlphaCo_ = 0;
+    long long stepAlphaCoIndex_ = -1;
     void updateAlphaSubCycles();
     bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
     scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
@@ -415,6 +489,8 @@ protected:
     // phase fraction and the Courant numbers by the pore volume.
     Array<scalar> poreFraction_;
     bool masksSet_ = false;
+    // OpenFOAM v2412 overset rules (io::v2412Dialect()).
+    bool v24_ = false;
 };
 
 // overInterDyMFoam: interFoam on overset meshes (dynamicOversetFvMesh).
@@ -423,22 +499,32 @@ public:
     OverInterSolver(const std::string& caseDir, std::ostream& log);
     void step() override;
     // Building blocks (public for nvcc's device lambdas).
-    // The overset updates after mesh.update() on the first outer corrector;
-    void updateOverset();
+    void interpolateOversetFields() override;
+    void ghAcceptorPasses(scalar* ghCells) override;
     void correctPRghOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);
-    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    void phaseChangeStaticPressure();
     bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                       Array<scalar>& divU) override;
-    // CourantNo.H / alphaCourantNo.H: surfaceSum(|localMin(cellMask) phi|),
-    // a field whose evaluation interpolates the acceptor cells.
-    void courantNumber(scalar& mean, scalar& max) const override;
-    void alphaCourantNumber(scalar& mean, scalar& max) const override;
-    Array<scalar> maskedFluxSum() const;
+    void courantNumber(scalar& mean, scalar& max) const override { oversetCourantNumber(mean, max); }
+    void alphaCourantNumber(scalar& mean, scalar& max) const override { oversetAlphaCourantNumber(mean, max); }
+    // OpenFOAM v2412 (io::v2412Dialect()): every field result is
+    // interpolated at the acceptors, one pass per operation.
+    void correctMixture() override;
+    void updateRho() override;
+    void blendAlphaCorrection(scalar* alpha1, const scalar* alpha10) override;
+    void correctAlpha2() override;
+    std::unique_ptr<fv::volScalarField> faceForceDensity() const override;
+    bool addPhaseStresses(fv::fvVectorMatrix& UEqn, const fv::volTensorField& gradU) override;
 
 protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    // overInterPhaseChangeDyMFoam's pressure corrector (HbyA built directly,
+    // adjustPhi, the mass transfer terms, the reference level on p).
+    bool phaseChange_ = false;
+    bool adjustFringe_ = false;
 
 private:
+    label adjustZone_ = -1;
     Array<scalar> divRhoPhi_;
     bool firstOversetUpdate_ = true;
     std::unique_ptr<fv::volScalarField> lastRAU_;  // rAU of the last corrector at a write time

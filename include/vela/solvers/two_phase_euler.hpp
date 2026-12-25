@@ -129,6 +129,9 @@ public:
     struct Phase {
         std::string name;
         scalar residualAlpha = 0, alphaMax = 1;
+        // OpenFOAM 13 fvModels phaseTurbulenceStabilisation: alphaInversion
+        // (negative: none).
+        scalar of13AlphaInversion = -1;
         // reactingEulerFoam: pressureWorkAlphaLimit of the phase's thermo
         // (the pressure work fades out below it; 0: off).
         scalar pressureWorkAlphaLimit = 0;
@@ -165,6 +168,14 @@ public:
         // The files' data (patch types for writing); alpha.<phase> may have
         // none (alpha2 = 1 - alpha1).
         io::FieldData alphaData, UData;
+        // OpenFOAM 13 alphaContactAngle: per patch, the angles (radians)
+        // against each other phase (contactAngleProperties).
+        struct Of13Theta {
+            std::string other;
+            scalar theta0 = 0, uTheta = 0, thetaA = 0, thetaR = 0;
+            bool dynamic = false;
+        };
+        std::vector<std::vector<Of13Theta>> of13Theta;
         bool alphaFromFile = false;
         std::unique_ptr<fv::surfaceScalarField> phi, alphaPhi, alphaRhoPhi;
         // 1 on the boundary faces where phi is a fixed value (U fixed,
@@ -189,6 +200,8 @@ public:
         Array<Vec3> DDtU;
         // Old-time levels (cells, and boundary faces where needed).
         Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
+        // OpenFOAM 13 with MRF zones: Sf . Uf (MovingPhaseModel::correctUf), and at the step start.
+        Array<scalar> of13PhiUf, of13PhiUf0;
         Array<Vec3> U0B;
         bool hasAlpha0 = false;
         // Crank-Nicolson: the old-old levels (cells), each created as a copy
@@ -209,6 +222,9 @@ public:
         // (alphat.<phase>; alphatWallFunction faces with their own Prt).
         io::FieldData alphatData;
         std::unique_ptr<fv::volScalarField> alphat;
+        // twoPhaseEulerFoam: the energy equation takes mut, but the
+        // EddyDiffusivity still updates and writes alphat.<phase>.
+        bool alphatWriteOnly = false;
         scalar Prt = 1;
         // multiComponentPhaseModel: the turbulent Schmidt number and the
         // inert specie (-1: none; the mass fractions are then normalised).
@@ -266,6 +282,10 @@ public:
         int type = 0;
         scalar c1 = 0, c2 = 0, c3 = 0, c4 = 0;
         int inner = 0, damping = 0;
+        // OpenFOAM 13 wall damping: zeroWallDist (the damping's distance
+        // starts there) and zeroInNearWallCells.
+        scalar zeroWallDist = 0;
+        bool zeroNearWall = false;
     };
     void phaseDiameter(int i, fv::volScalarField& d) const;
     void phaseNu(int i, fv::volScalarField& nu) const;
@@ -434,7 +454,7 @@ public:
     };
     const std::vector<MPair>& multiphasePairs() const { return mpairs_; }
     void readMultiphaseModels(const io::Dictionary& pp);
-    void foundationMultiphaseEulerNotices();
+    void foundationMultiphaseEulerNotices(const std::string& why);
     // f1 weights "a in b" (b continuous), f2 "b in a".
     void pairBlending(int model, const MPair& pr, fv::volScalarField& f1, fv::volScalarField& f2) const;
     // phiF_i = sum over the pairs' blended lift and wall-lubrication forces
@@ -474,8 +494,13 @@ public:
     // K = -div(nHatfv & Sf) of the pair's interface (no contact angles).
     void pairCurvature(int i, int j, fv::volScalarField& K) const;
     void pairNHatf(int i, int j, fv::surfaceScalarField& nf) const;
+    // OpenFOAM 13 correctContactAngle on the boundary faces of nHatfv . Sf.
+    void of13ContactAngle(int i, int j, fv::surfaceScalarField& nf) const;
+    void of13ReadContactAngles();
     // Adds interface compression of pair (i, j) to mphir (= -phir).
     void interfaceCompression(int i, int j, scalar cAlpha, fv::surfaceScalarField& mphir) const;
+    // OpenFOAM 13 phaseSystem::solve compression flux of phase i against j.
+    void of13Compression(int i, int j, fv::surfaceScalarField& alphaPhi) const;
     void correctPressureMultiphaseN(const std::vector<PhaseTransfer>& pt, bool finalIter);
     // PIMPLE partialElimination (MomentumTransferPhaseSystem): the
     // velocities and fluxes (pU) or fluxes (pUf) from the implicit drag
@@ -496,9 +521,50 @@ public:
                                    std::vector<std::unique_ptr<fv::surfaceScalarField>>& phiFf);
     // One outer corrector of reactingMultiphaseEulerFoam.
     void stepMultiphase(bool finalIter, const io::Dictionary* pimple);
+    // OpenFOAM 13 multiphaseEuler (two_phase_euler_of13.cpp): one outer
+    // corrector of the module's own algorithm (phaseSystem::solve, the
+    // momentum equations without the interfacial terms, the energy
+    // equations, cellPressureCorrector with the implicit drag and virtual
+    // mass coupling), selected for Foundation cases whose models it covers.
+    bool of13Supported(std::string& why) const;
+    bool of13TurbulenceSupported(const Phase& ph) const;
+    void of13ReadTurbulenceStabilisation();
+    // OpenFOAM 13 momentumTransferSystem::Fs: adds the flux of the blended
+    // lift and wall-lubrication forces and the turbulent dispersion
+    // (Df snGrad(alpha_k/max(alpha_a + alpha_b, residualAlpha_k)) magSf) of
+    // every pair to the phases' explicit force fluxes Fg (faces).
+    void of13ForceFluxes(std::vector<Array<scalar>>& Fg);
+    // The blended turbulent dispersion D of a pair (OpenFOAM 13 models;
+    // zero on the boundary faces where either phase's flux is fixed).
+    void of13TurbulentDispersion(const MPair& pr, fv::volScalarField& D);
+    void of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const;
+    void stepOf13(bool finalIter, const io::Dictionary* pimple);
+    void of13SolveAlphas();
+    // sum_i interpolate(max(alpha_i, 0)) interpolate(rA_i) pPrimef_i.
+    void of13AlphaDByAf(fv::surfaceScalarField& out) const;
+    void of13ReferenceAlpha(const std::vector<int>& solve);
+    void of13Momentum(bool finalIter);
+    void of13Energy(bool finalIter);
+    void of13Pressure(bool finalIter, const io::Dictionary* pimple);
+    void of13ReadControls();
+    // OpenFOAM 13 blending (blendingMethod::f1DispersedIn2/f2DispersedIn1 of
+    // the model's method, linear or none): cells and boundary faces.
+    void of13Blending(int model, const MPair& pr, fv::volScalarField* f1D2, fv::volScalarField* f2D1) const;
+    // The blended interface coefficients (cells and boundary faces).
+    void of13Drag(const MPair& pr, fv::volScalarField& K) const;
+    // faceMomentum: Kf of the dispersed drag models (constant blending).
+    void of13FaceDrag(const MPair& pr, fv::surfaceScalarField& Kf) const;
+    void of13SegregatedDrag(const MPair& pr, fv::volScalarField& K) const;
+    void of13VirtualMass(const MPair& pr, fv::volScalarField& K) const;
+    void of13HeatTransfer(const MPair& pr, Array<scalar>& H) const;
+    // The DUDt matrices' A and H of a phase (fvm::ddt(U) + fvm::div(phi, U)
+    // - fvm::Sp(div(phi), U)), cells and boundary faces.
+    void of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H) const;
     // IATE: the kappai equation and the diameter (fluid.correct()).
     void correctIATE(int i, bool finalIter);
     void correctIATEReacting(int i, bool finalIter);
+    // OpenFOAM 13 IATE (multiphaseEuler).
+    void correctIATEOf13(int i, bool finalIter);
     void iateDsm(int i, fv::volScalarField& d) const;
     void iateSource(int i, Array<scalar>& R) const;
     // reactingTwoPhaseEulerFoam's population balance (velocityGroup
@@ -665,6 +731,10 @@ public:
     void mixtureCt2(fv::volScalarField& out);
     // The Lahey bubble-induced production, per cell.
     void mixtureBubbleG(Array<scalar>& out) const;
+    // OpenFOAM 13 mixtureKEpsilon: the pair of phases 0 (gas) and 1
+    // (liquid), with k the index of its (gas in liquid) models; nullptr
+    // without one.
+    const MPair* of13MixturePair(int& k) const;
     // continuousGasKEqn / NicenoKEqn of phase i: the k equation's coupling
     // source and the added viscosity of NicenoKEqn and SmagorinskyZhang
     // (cells and boundary faces).
@@ -879,6 +949,8 @@ private:
         io::FieldData kmData, epsmData;
         std::unique_ptr<fv::volScalarField> km, epsm, Ct2, rhom;
         std::unique_ptr<fv::surfaceScalarField> phim;
+        // OpenFOAM 13: epsilonm's epsilonmWallFunction patches.
+        std::vector<std::string> wallPatches;
     };
     MixtureTurbulence mixture_;
     std::array<scalar, 2> htResidualAlpha_{0, 0};
@@ -1012,6 +1084,29 @@ private:
     }
     // reactingMultiphaseEulerFoam: PIMPLE partialElimination.
     bool partialElimination_ = false;
+    // OpenFOAM 13 multiphaseEuler (stepOf13): on, the reference phase
+    // (-1: none), the alpha controls and the PIMPLE switches, and the drag
+    // coefficients of the last invADVs (dragCorrection).
+    bool of13_ = false;
+    const io::Entry* referencePhaseEntry_ = nullptr;
+    int of13Reference_ = -1;
+    // Fixed-patch face masks of the phase fractions and velocities, cached
+    // with the per-patch flags they were built from.
+    std::vector<char> of13AlphaFixedSig_, of13UFixedSig_;
+    std::vector<Array<scalar>> of13FixedB_, of13UFixed_;
+    Array<scalar> of13AllFixedB_;
+    bool of13MulesCorr_ = false, of13Clip_ = true, of13DragCorrection_ = false, of13VmDdtCorrection_ = false;
+    // OpenFOAM 13 pressureReference: when every phase is incompressible and
+    // p_rgh has no fixed level (-1 otherwise).
+    label of13PRefCell_ = -1;
+    scalar of13PRefValue_ = 0;
+    scalar of13MulesCorrRelax_ = scalar(0.5), of13VDotResidualAlpha_ = scalar(1e-4);
+    fv::mules::Controls of13Mules_;
+    std::vector<std::unique_ptr<fv::volScalarField>> of13Kd_;
+    // implicitPhasePressure: 1/As of each phase from the last pressure
+    // corrector (empty before the first), and the phase-pressure solver.
+    std::vector<std::unique_ptr<fv::volScalarField>> of13rAs_;
+    std::unique_ptr<linalg::LinearSolver> of13PPSolver_;
     bool alpha1OldEvaluated_ = false;
     std::unique_ptr<fv::surfaceScalarField> KdfU_, VmfU_;
     std::vector<Array<scalar>> dudtf_ = std::vector<Array<scalar>>(2);

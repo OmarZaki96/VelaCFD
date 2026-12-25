@@ -54,6 +54,10 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   OpenFOAM's cubic correction, built from the Gauss linear gradient of each
   component; the correction is zero on boundary faces, and meshes with
   cyclic or processor patches are refused.
+  `cellMDLimited <grad> <k>` is OpenFOAM's multi-directional limiter: the
+  neighbour bounds widened by (1/k - 1)(max - min), then for each face of
+  the cell in face order, where d.grad leaves a bound, grad moves along d
+  by just enough to meet it (k below SMALL leaves the gradient unlimited).
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
   `LUST grad(...)`, `cubic` (scalar and vector fields), `midPoint`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`,
   `SuperBee`, `UMIST`, `QUICK`, `SFCD`, the `V`
@@ -272,6 +276,12 @@ OpenFOAM v1912 unless noted:
 - `scaledFixedValue`: the fixed-value condition of the `refValue`
   sub-dictionary times `scale`, a Function1 of time (a uniform
   PatchFunction1 only).
+- `uniformMixed` (OpenFOAM v2412; scalars and vectors): `refValue` =
+  `uniformValue`, `refGradient` = `uniformGradient`, value fraction
+  `uniformValueFraction` when both are given (1 with a value only, 0 with
+  a gradient only). Each is a Function1 of time or a patch `expression`
+  (below); so is the `uniformValue` of `uniformFixedValue` in v2412 cases
+  (`type expression; expression "..."; variables (...);`).
 - `exprFixedValue`, `exprMixed` (scalars and vectors): patch expressions in
   the language of `setExprBoundaryFields`, evaluated at every update:
   `valueExpr` (the fixed value, or the mixed `refValue`), `gradientExpr`
@@ -542,7 +552,9 @@ cavity `PBiCGStab`/`DILU` ends as close to OpenFOAM as natural order does.
 Solves that converge, or end at `maxIter` with a smaller residual than they
 started with (as OpenFOAM's own sometimes do), are unchanged.
 `VELA_DIC_SEQUENTIAL_FALLBACK=0` turns this off as well. Gate:
-`gaussSeidelFallback`.
+`gaussSeidelFallback` (run with `VELA_NATURAL_DIC=0`, since CPU builds sweep
+small matrices in natural order by default). Both fallbacks matter mainly on GPU builds
+and CPU runs with `VELA_NATURAL_DIC=0`.
 
 ### Choosing OpenFOAM's DILU order (`sequentialDILU`)
 
@@ -591,11 +603,16 @@ meshes always recompute (v1912 deletes the cached field while the mesh
 changes); `active false` turns caching off. Multi-region solvers still
 recompute every gradient.
 
-### Natural-order DIC/DILU on CPU (opt-in)
+### Natural-order DIC/DILU on CPU (the CPU default below 25k cells)
 
-`VELA_NATURAL_DIC=1` makes the `DIC` and `DILU` preconditioners of CPU
-builds use OpenFOAM's own factorisation, in the mesh's face order, instead
-of the multicolour one (item 1 below). The iteration counts then follow
+On CPU builds the `DIC` and `DILU` preconditioners (and `GaussSeidel`
+smoothing) of a matrix with fewer than 25,000 cells use OpenFOAM's own
+factorisation, in the mesh's face order, instead of the multicolour one
+(item 1 below); larger matrices keep the threaded multicolour order, which
+is faster there on several threads (the break-even on 4 threads was about
+25k cells). `VELA_NATURAL_DIC_CELLS` moves the limit, and
+`VELA_NATURAL_DIC=1` or `0` forces one order for every size. In a
+decomposed run each processor decides by its own cell count. The iteration counts then follow
 OpenFOAM's. It helps where the multicolour order converges poorly and the
 serial sweeps cost little: a single core, small meshes, and structured or
 stretched meshes, where the multicolour order is red-black. On the v2412
@@ -603,16 +620,40 @@ adjoint sbend tutorial (24k cells) a p solve takes about 150 PCG iterations
 instead of 570, and the topology tutorial R_05x (13k cells) runs as fast as
 OpenFOAM v2412 on one core (21 s for two optimisation cycles, against 29 s).
 On large meshes with several threads the parallel multicolour sweeps win
-(cavity 400x400 on 4 threads: 42 s against 56 s). A matrix whose faces are
+(cavity 400x400 on 4 threads: 42 s against 56 s). That is why the
+default switches to the multicolour order from 25k cells. A matrix whose faces are
 not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
-ignore the switch. Results differ from the default within the solver
-tolerances.
+always use the multicolour order. The two orders give results that differ
+within the solver tolerances. The natural order runs the same code as the
+fvSolution name `sequentialDIC`, so the two give identical results on CPU
+builds; `sequentialDILU` sweeps forward in neighbour order, as OpenFOAM's
+DILU does, which rounds slightly differently. The natural order also avoids
+a failure of the colour order: on the rhoPimpleFoam RAS cavity refined to
+25.6k cells, colour-order symGaussSeidel diverges on Ux at step 18 where
+OpenFOAM converges.
 
-The same switch runs the `GaussSeidel` and `symGaussSeidel` sweeps of
+The same default runs the `GaussSeidel` and `symGaussSeidel` sweeps of
 `smoothSolver` in natural cell order, one cell after another, as OpenFOAM
 does. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
 U, k and epsilon solves then take OpenFOAM's sweep counts (Ux 326 against
 605 in 20 steps; OpenFOAM 326).
+
+`VELA_NATURAL_DIC_BLOCKS` runs the DIC/DILU factorisation (not the Gauss-Seidel sweeps) in parallel: the cells
+are split into contiguous index ranges (`threads`: one per OpenMP thread;
+`n8`: 8 ranges whatever the thread count; a number: ranges of that many
+cells), each range is factorised and swept in face order, and the faces
+between ranges are left out, as processor faces are in a decomposed
+OpenFOAM run. A few large ranges keep most of the natural order's gain;
+many small ones lose it. With one range per thread on 4 threads, PCG with
+DIC on p against the multicolour order: pitzDaily 2.2x faster (158
+against 290 iterations), bump2D (aspect ratio 166k) 10x (65 against 944),
+pitzDaily pimple at 196k cells 1.6x, where the serial natural order was
+0.7x, turbulentFlatPlate (210k cells, aspect ratio 20k) 2.1x, damBreak at
+145k cells 1.6x, hotRoom at 108k cells 1.2x. With `threads` the
+factorisation depends on the thread count (so do the parallel sums of
+every solver already); `n8` gives the same factorisation at any thread
+count and was 1.2x to 4.4x faster than the multicolour order on the same
+cases.
 
 ## GPU-motivated differences from OpenFOAM
 
@@ -622,8 +663,9 @@ These change iteration counts slightly but not the converged solution:
    are sequential in cell order. VelaCFD colours the matrix graph (2 colours on
    hex meshes) and sweeps one colour at a time in parallel. As a DIC/DILU
    preconditioner this red-black order can take several times OpenFOAM's
-   PCG iterations on structured or stretched meshes; CPU builds can use
-   OpenFOAM's order instead (`VELA_NATURAL_DIC=1`, above).
+   PCG iterations on structured or stretched meshes. CPU builds use
+   OpenFOAM's order by default (above); `VELA_NATURAL_DIC=0` selects the
+   multicolour order there too.
 2. **GAMG.** Agglomeration follows OpenFOAM's pairwise matching (one pass
    per level, about 2x coarsening, alternating the cell order between
    levels). Faces are weighted as OpenFOAM's `faceAreaPair` (the default)
@@ -695,6 +737,16 @@ These change iteration counts slightly but not the converged solution:
    precision, so the answer still meets the tolerance; iteration counts
    are usually unchanged (pitzDaily at 12k and 1M cells: identical). Off by
    default and ignored in single-precision builds.
+   GAMG solvers and GAMG preconditioners with the same hierarchy settings
+   (smoother, sweeps, agglomeration, coarsest level, mixed precision) on
+   the same matrix structure, such as `p_rgh`, `p_rghFinal` and `pcorr`,
+   share one hierarchy: each solve updates it from its own matrix and
+   starts its V-cycles from zero, so the results are unchanged and the
+   coarse matrices and work vectors are kept once (on a 353k-cell
+   interFoam wave case, 1.13 GB peak instead of 1.44 GB together with the
+   cuts below). `VELA_GAMG_SHARE=0` gives every solver its own. Levels
+   smoothed by DIC alone keep no colour-ordered copy of their
+   coefficients, which only Gauss-Seidel sweeps read.
    `krylovAcceleration yes;` in a GAMG solver entry (or
    `VELA_KRYLOV_ACCELERATION=1` for every GAMG entry) is a VelaCFD
    extension that solves symmetric matrices with PCG preconditioned by

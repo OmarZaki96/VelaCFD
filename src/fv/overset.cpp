@@ -10,6 +10,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_context.hpp"
+#include "vela/io/case.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
@@ -134,10 +135,13 @@ void Overset::distributedStencil(const PolyMesh& mesh) {
                 Vec3{scalar(all[3 * i]), scalar(all[3 * i + 1]), scalar(all[3 * i + 2])};
     }
     const MeshGeometry gg = computeGeometry(g);
-    const overset::CellCellStencil G =
-        settings_.method == "cellVolumeWeight"
-            ? overset::cellVolumeWeight(g, gg, d.zoneID, globalTypes_, settings_.layerRelax)
-            : overset::inverseDistance(g, gg, d.zoneID, globalTypes_, settings_);
+    // v2412's first mesh-motion update sees every cell as calculated before
+    // (as in update() for an undecomposed mesh).
+    const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
+    const std::vector<label> previous = fresh ? std::vector<label>{} : globalTypes_;
+    const overset::CellCellStencil G = settings_.method == "cellVolumeWeight"
+                                           ? overset::cellVolumeWeight(g, gg, d.zoneID, previous, settings_.layerRelax)
+                                           : overset::inverseDistance(g, gg, d.zoneID, previous, settings_);
     globalTypes_ = G.cellTypes;
     const std::size_t nG = G.cellTypes.size();
     std::vector<char> isInterp(nG, 0);
@@ -228,12 +232,17 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
     if (dec_) {
         distributedStencil(mesh);
     } else {
-        const std::vector<label> previous = updated_ ? stencil_.cellTypes : std::vector<label>{};
+        // v2412 builds no stencil at start-up (its cellCellStencil is made
+        // with doUpdate false), so the first mesh-motion update sees every
+        // cell as calculated before (no hole->calculated conversions).
+        const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
+        const std::vector<label> previous = fresh ? std::vector<label>{} : stencil_.cellTypes;
         stencil_ = settings_.method == "cellVolumeWeight"
                        ? overset::cellVolumeWeight(mesh, geometry, zoneID_, previous, settings_.layerRelax)
                        : overset::inverseDistance(mesh, geometry, zoneID_, previous, settings_);
     }
     updated_ = true;
+    ++nUpdates_;
     const label n = ctx_.nCells();
     std::vector<scalar> factor(static_cast<std::size_t>(n), scalar(0));
     for (label c : stencil_.interpolationCells) factor[c] = stencil_.interpolationWeight[c];
@@ -382,9 +391,44 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
     nZones_ = 0;
     for (label z : dec_ ? dec_->zoneID : zoneID_) nZones_ = std::max(nZones_, z + 1);
     fringeFacesD_.assign(fringeFaces_);
+    fringeZoneD_.assign(fringeZone_);
+    fringeCountD_.assign(std::vector<label>(fringeCount_.begin(), fringeCount_.end()));
+    fringeSignD_.assign(std::vector<scalar>(fringeSign_.begin(), fringeSign_.end()));
     owner_ = mesh.owner;
     neighbour_ = mesh.neighbour;
+    {
+        std::vector<label> src(ct.size(), -1);
+        for (std::size_t f = 0; f < neighbour_.size(); ++f) {
+            const label o = owner_[f], nb = neighbour_[f];
+            if (ct[o] == overset::hole && ct[nb] == overset::calculated) {
+                src[static_cast<std::size_t>(o)] = nb;
+            } else if (ct[o] == overset::calculated && ct[nb] == overset::hole) {
+                src[static_cast<std::size_t>(nb)] = o;
+            }
+        }
+        std::vector<label> cells, from;
+        for (std::size_t c = 0; c < src.size(); ++c) {
+            if (src[c] < 0) continue;
+            cells.push_back(static_cast<label>(c));
+            from.push_back(src[c]);
+        }
+        holeCellsD_.assign(cells);
+        holeSrcD_.assign(from);
+    }
 }
+
+template <class T>
+bool Overset::copyHoleNeighbours(T* psi) const {
+    const label n = static_cast<label>(holeCellsD_.size());
+    if (n == 0) return false;
+    const label* cells = holeCellsD_.data();
+    const label* from = holeSrcD_.data();
+    parallel_for(n, VELA_LAMBDA(label i) { psi[cells[i]] = psi[from[i]]; });
+    return true;
+}
+
+template bool Overset::copyHoleNeighbours<scalar>(scalar*) const;
+template bool Overset::copyHoleNeighbours<Vec3>(Vec3*) const;
 
 void Overset::printAnalysis(std::ostream& os) const {
     const overset::CellCellStencil& st = stencil_;
@@ -411,21 +455,41 @@ void Overset::printAnalysis(std::ostream& os) const {
 }
 
 void Overset::stabiliseNorm(std::vector<scalar>& norm) const {
+    // OpenFOAM v2412 oversetFvMeshBase::normalisation: rows with |norm| <
+    // SMALL (hole cells) take a value extrapolated from the live cells, a
+    // front walking into the holes one cell layer per pass (each cell the
+    // mean of its valid neighbours, Jacobi). In decomposed runs the walk
+    // crosses processor faces (swapBoundaryCellList, syncFaceList).
     constexpr scalar kSmall = scalar(1e-15), kGreat = scalar(1e15);
     const label n = static_cast<label>(norm.size());
     bool any = false;
     for (scalar x : norm) any = any || x * x < kSmall * kSmall;
-    if (dec_) {
-        if (parallel::any(any))
-            throw std::runtime_error(
-                "overset: matrix rows with a zero diagonal (hole cells) need the normalisation walk, which is not "
-                "supported in decomposed runs yet");
-        return;
-    }
-    if (!any) return;
+    if (dec_ ? !parallel::any(any) : !any) return;
     const std::vector<label>& types = stencil_.cellTypes;
     const label nFaces = static_cast<label>(owner_.size());
     const label nIn = static_cast<label>(neighbour_.size());
+    // Processor faces: poly face -> ghost slot (FvMesh processor faces
+    // follow the internal faces).
+    std::vector<label> slotOf;
+    label nGhosts = 0;
+    if (dec_) {
+        const FvMesh& fm = ctx_.mesh();
+        const label nPolyIn = fm.nPolyInternalFaces();
+        nGhosts = fm.nGhosts();
+        slotOf.assign(static_cast<std::size_t>(nFaces), -1);
+        for (label i = 0; i < nGhosts; ++i)
+            slotOf[static_cast<std::size_t>(fm.polyFaces()[static_cast<std::size_t>(nPolyIn + i)])] = i;
+    }
+    // The neighbouring cells' values across the processor faces.
+    auto swap = [&](const std::vector<scalar>& cells) {
+        std::vector<scalar> h(cells);
+        h.resize(static_cast<std::size_t>(n + nGhosts), scalar(0));
+        Array<scalar> a(n + nGhosts);
+        a.assign(h);
+        ctx_.fillGhosts(a.data());
+        h = a.toHost();
+        return std::vector<scalar>(h.begin() + n, h.end());
+    };
     // primitiveMesh::cells(): owned faces, then neighboured faces.
     std::vector<label> off(static_cast<std::size_t>(n) + 1, 0);
     for (label f = 0; f < nFaces; ++f) ++off[owner_[f] + 1];
@@ -444,9 +508,22 @@ void Overset::stabiliseNorm(std::vector<scalar>& norm) const {
     for (label f = 0; f < nIn; ++f) {
         if ((types[owner_[f]] == overset::hole) != (types[neighbour_[f]] == overset::hole)) isFront[f] = 1;
     }
+    if (dec_)
+        for (label f = nIn; f < nFaces; ++f) {
+            const label k = slotOf[static_cast<std::size_t>(f)];
+            if (k < 0) continue;
+            if ((types[owner_[f]] == overset::hole) != (ghostTypes_[static_cast<std::size_t>(k)] == overset::hole))
+                isFront[f] = 1;
+        }
+    std::vector<scalar> nbrExt;
     // A plain boundary face's neighbour value is its own cell's.
     auto nbrOf = [&](label f, label c, const std::vector<scalar>& e) {
-        return f < nIn ? e[owner_[f] == c ? neighbour_[f] : owner_[f]] : e[owner_[f]];
+        if (f < nIn) return e[owner_[f] == c ? neighbour_[f] : owner_[f]];
+        if (dec_) {
+            const label k = slotOf[static_cast<std::size_t>(f)];
+            if (k >= 0) return nbrExt[static_cast<std::size_t>(k)];
+        }
+        return e[owner_[f]];
     };
     auto cellAverage = [&](label c, const std::vector<scalar>& e, std::vector<char>& front) {
         scalar avg = 0;
@@ -464,21 +541,36 @@ void Overset::stabiliseNorm(std::vector<scalar>& norm) const {
         return cnt > 0 ? avg / static_cast<scalar>(cnt) : e[c];
     };
     while (true) {
+        if (dec_) nbrExt = swap(ext);
         std::vector<char> newFront(static_cast<std::size_t>(nFaces), 0);
         std::vector<scalar> nn(ext);
+        std::vector<scalar> averaged(dec_ ? static_cast<std::size_t>(n) : 0, scalar(0));
         label changed = 0;
         for (label f = 0; f < nFaces; ++f) {
             if (!isFront[f]) continue;
             if (ext[owner_[f]] == -kGreat) {
                 nn[owner_[f]] = cellAverage(owner_[f], ext, newFront);
+                if (dec_) averaged[owner_[f]] = 1;
                 ++changed;
             }
             if (f < nIn && ext[neighbour_[f]] == -kGreat) {
                 nn[neighbour_[f]] = cellAverage(neighbour_[f], ext, newFront);
+                if (dec_) averaged[neighbour_[f]] = 1;
                 ++changed;
             }
         }
-        if (changed == 0) break;
+        if (dec_ ? !parallel::any(changed > 0) : changed == 0) break;
+        if (dec_) {
+            // syncFaceList(maxEqOp): a processor face the other side put
+            // on the front (it averaged its cell there and saw this side's
+            // cell invalid) is on this side's front too.
+            const std::vector<scalar> nbrAveraged = swap(averaged);
+            for (label f = nIn; f < nFaces; ++f) {
+                const label k = slotOf[static_cast<std::size_t>(f)];
+                if (k >= 0 && nbrAveraged[static_cast<std::size_t>(k)] != 0 && ext[owner_[f]] == -kGreat)
+                    newFront[f] = 1;
+            }
+        }
         ext.swap(nn);
         isFront.swap(newFront);
     }
@@ -538,6 +630,54 @@ void Overset::adjustPhi(scalar* phi, label nInternalFaces, std::ostream& log) co
     Array<scalar> scaleD;
     scaleD.assign(scale);
     scaleFacesKernel(static_cast<label>(nF), fringeFacesD_.data(), scaleD.data(), phi);
+}
+
+void Overset::adjustPhiV2412(scalar* phi, label nInternalFaces, label zoneId) const {
+    (void)nInternalFaces;
+    const label nF = static_cast<label>(fringeFaces_.size());
+    if (nF == 0 && !dec_) return;
+    // Internal fringe faces: flux out of the calculated cell; processor
+    // faces (after the polyMesh internal faces, oriented out of this
+    // processor's cell) count on their calculated side, in their zone only.
+    const label nPI = ctx_.mesh().nPolyInternalFaces();
+    const label* faces = fringeFacesD_.data();
+    const label* zone = fringeZoneD_.data();
+    const label* count = fringeCountD_.data();
+    const scalar* sign = fringeSignD_.data();
+    const SumsMaxes<2> m = parallel_sum<SumsMaxes<2>>(
+        nF, VELA_LAMBDA(label i) {
+            SumsMaxes<2> t;
+            const label f = faces[i];
+            const bool internal = f < nPI;
+            if (internal ? (zoneId != -1 && zone[i] != zoneId) : (zone[i] != zoneId || !count[i])) return t;
+            const scalar flux = internal ? -sign[i] * phi[f] : phi[f];
+            if (flux < 0)
+                t.v[0] -= flux;
+            else
+                t.v[1] += flux;
+            return t;
+        });
+    scalar massIn = m.v[0], massOut = m.v[1];
+    if (dec_) {
+        massIn = parallel::sum(massIn);
+        massOut = parallel::sum(massOut);
+    }
+    const scalar massCorr = massIn / (massOut + scalar(1e-15));
+    if (nF == 0) return;
+    const scalar r = std::sqrt(massCorr);
+    parallel_for(
+        nF, VELA_LAMBDA(label i) {
+            const label f = faces[i];
+            if (f < nPI) {
+                if (zoneId != -1 && zone[i] != zoneId) return;
+                const scalar flux = -sign[i] * phi[f];
+                phi[f] = flux < 0 ? phi[f] / r : phi[f] * r;
+            } else {
+                if (zone[i] != zoneId) return;
+                const scalar flux = sign[i] > 0 ? phi[f] : -phi[f];
+                if (flux >= 0) phi[f] *= massCorr;
+            }
+        });
 }
 
 template <class T>

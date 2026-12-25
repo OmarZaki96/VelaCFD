@@ -75,6 +75,11 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// A legacy application on an OpenFOAM Foundation case (no foamRun module):
+// OpenFOAM 13's libraries (geometry, number reading, fvModels and
+// fvConstraints files) without the solver modules' forms.
+void setFoundationLegacy(bool on);
+bool foundationLegacy();
 // True for an OpenFOAM Foundation case (controlDict with the Foundation's
 // banner, application foamRun/foamMultiRun or a `solver` entry): utilities
 // then read and write in OpenFOAM 13's dialect.
@@ -83,6 +88,17 @@ bool isFoundationCase(const std::string& caseDir);
 // v2412" gives 2412); 0 without such a banner. Utilities whose v2412
 // output differs from v1912 by round-off follow v2412 from 2412 on.
 int esiBannerVersion(const std::string& caseDir);
+// The OpenFOAM Foundation release in the banner of the case's controlDict
+// (openfoam.org, "Version: 14" gives 14); 0 without such a banner. Vela
+// reads OpenFOAM 14 cases with OpenFOAM 13's solver forms.
+int foundationBannerVersion(const std::string& caseDir);
+
+// The combustion-model file of <constantDir> (suffix ".<phase>" or empty):
+// combustionProperties, else in the Foundation dialect OpenFOAM 14's
+// reactionProperties (its renamed form). Empty when neither exists.
+std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix = "");
+// The model of such a file: combustionModel, else OpenFOAM 14's reactionModel.
+std::string combustionModelName(const Dictionary& d, const std::string& fallback);
 // The ESI release whose forms apply (set from the banner when a command
 // starts; 0: v1912's).
 void setEsiVersion(int version);
@@ -98,12 +114,20 @@ int esiVersion();
 // a notice.
 void setFoundationSteadyCorrectors(bool on);
 bool foundationSteadyCorrectors();
+// The OpenFOAM Foundation isothermalFluid module: no energy equation (the
+// thermo is corrected with the energy as read).
+void setFoundationIsothermal(bool on);
+bool foundationIsothermal();
 // v2412's rules apply where v2412 computes something differently from
 // v1912: for a case whose banner names v2412 or later (esiVersion(), not a
 // Foundation case), or that uses a keyword only v2412 has (interIsoFoam's
 // reconstructionScheme, ...; setV2412Dialect).
 void setV2412Dialect(bool on);
 bool v2412Dialect();
+// The OpenFOAM version in a file's banner comment ("Version:  v2412" ->
+// 2412), 0 when it has none or the file cannot be read. ESI tutorials and
+// the files their utilities write carry it.
+int bannerVersion(const std::string& path);
 // OpenFOAM 13's own discretisation of a Foundation case (its viscous stress
 // form, its pressure work div(phi, p/rho), SMALL, the VoF interface
 // correction after mesh motion): on unless the
@@ -128,10 +152,19 @@ struct FoundationOptions {
     // fvConstraints `bound` (Foam::bound(field, min)): field, min. Only
     // OpenFOAM Foundation compressibleVoF (p) applies them.
     std::vector<std::pair<std::string, double>> bounds;
+    // fvModels `phaseTurbulenceStabilisation` (OpenFOAM 13 multiphaseEuler):
+    // phase, alphaInversion. Only that solver applies them.
+    std::vector<std::pair<std::string, double>> phaseTurbulenceStabilisation;
     // fvModels `compressible::VoFCavitation`: entry name, file. Only
     // OpenFOAM Foundation compressibleVoF applies them.
     std::vector<std::pair<std::string, std::string>> vofCavitation;
     std::vector<std::string> vofCavitationTypes;  // the type of each vofCavitation entry
+    // fvModels `VoFFilmTransfer` of a foamMultiRun compressibleVoF region:
+    // entry name, file (the region solver applies it with its film).
+    std::vector<std::pair<std::string, std::string>> vofFilmTransfer;
+    // fvModels `VoFClouds` of a foamMultiRun compressibleVoF region: entry
+    // name, file.
+    std::vector<std::pair<std::string, std::string>> vofClouds;
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;

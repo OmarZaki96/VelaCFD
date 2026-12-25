@@ -10,6 +10,7 @@
 #include "vela/fv/vol_field.hpp"
 #include "vela/mesh/device_geometry.hpp"
 #include "vela/parallel/ami_halo.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
 namespace vela::fv {
@@ -98,9 +99,15 @@ void FvContext::buildAddressing() {
             up.assign(hostNeighbour_.begin(), hostNeighbour_.begin() + nPI);
         };
         std::vector<label> lo, up;
-        if (ifc.empty()) {
+        if (ifc.empty() && ldu_ && ldu_->interfaces().empty() && lduFacesVersion_ == mesh.topologyVersion() &&
+            ldu_->nCells() == mesh.nCells()) {
+            // A moved mesh with the same faces and no couplings: the same
+            // addressing, under a new identity.
+            ldu_->renewId();
+        } else if (ifc.empty()) {
             faces(lo, up);
             linalg::LduAddressing a(mesh.nCells(), lo, up);
+            lduFacesVersion_ = mesh.topologyVersion();
             if (ldu_) {
                 *ldu_ = std::move(a);
             } else {
@@ -116,6 +123,7 @@ void FvContext::buildAddressing() {
                 faceAddressingVersion_ = mesh.topologyVersion();
             }
             linalg::LduAddressing a = linalg::LduAddressing::withInterfaces(*faceAddressing_, std::move(ifc));
+            lduFacesVersion_ = ~std::uint64_t(0);
             if (ldu_) {
                 *ldu_ = std::move(a);
             } else {
@@ -134,7 +142,7 @@ void FvContext::buildAddressing() {
         // on the device, where a moving mesh's geometry is.
         Array<scalar> a(v.nInternalFaces), am(v.nInternalFaces);
         if (v.nInternalFaces > 0) gamgFaceAreaWeights(v.Sf, v.nInternalFaces, a.data(), am.data());
-        ldu_->setFaceAreas(a.toHost(), am.toHost());
+        ldu_->setFaceAreas(std::move(a), std::move(am));
     }
 }
 
@@ -169,6 +177,10 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
                 total += 1;
             }
         }
+        // Decomposed runs: of the whole mesh (a processor may hold no empty
+        // faces, and every processor must solve the same components).
+        for (int d = 0; d < 3; ++d) sum[d] = double(parallel::sum(scalar(sum[d])));
+        total = double(parallel::sum(scalar(total)));
         for (int d = 0; d < 3; ++d) solveDir_[d] = !(total > 0 && sum[d] > 0.1 * total);
     }
 

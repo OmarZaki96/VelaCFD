@@ -532,6 +532,50 @@ void testGamgDic() {
     CHECK(itDGS < itGS);
 }
 
+// GAMG solvers with the same hierarchy settings share one hierarchy on
+// one addressing (GAMGHierarchy::shared): a second solver on another matrix
+// of the same structure in between changes nothing in the first one's
+// results.
+void testGamgSharedHierarchy() {
+    std::printf("GAMG shared hierarchy:\n");
+    auto p = makeProblem(16, true, 0, 10);
+    test::HostLdu h2 = p->h;
+    for (auto& v : h2.diag) v *= 3;
+    for (auto& v : h2.upper) v *= 2;
+    for (auto& v : h2.lower) v *= 2;
+    LduMatrix A2(p->addr);
+    h2.upload(A2);
+    SolverControls c;
+    c.solver = "GAMG";
+    c.smoother = "DIC";
+    c.tolerance = test::tol(1e-10, 1e-5);
+    auto run = [&](LinearSolver& s, const LduMatrix& A) {
+        Array<scalar> x(std::vector<scalar>(p->h.n, 0)), b(p->b);
+        const SolverPerformance perf = s.solve(A, x.span(), b.cspan());
+        CHECK(perf.converged);
+        return x.toHost();
+    };
+    auto fresh = makeSolver(c);
+    const auto ref = run(*fresh, p->A);
+    auto s1 = makeSolver(c);
+    SolverControls c2 = c;
+    c2.relTol = 0.01;  // another tolerance: still the same hierarchy
+    auto s2 = makeSolver(c2);
+    run(*s1, p->A);
+    run(*s2, A2);
+    const auto again = run(*s1, p->A);
+    CHECK(again == ref);
+    auto* g1 = dynamic_cast<GAMGSolver*>(s1.get());
+    auto* g2 = dynamic_cast<GAMGSolver*>(s2.get());
+    CHECK(g1 && g2 && &g1->hierarchy() == &g2->hierarchy());
+    SolverControls c3 = c;
+    c3.smoother = "GaussSeidel";  // other settings: its own hierarchy
+    auto s3 = makeSolver(c3);
+    run(*s3, p->A);
+    auto* g3 = dynamic_cast<GAMGSolver*>(s3.get());
+    CHECK(g3 && &g3->hierarchy() != &g1->hierarchy());
+}
+
 // OpenFOAM's natural-order DIC/DILU (sequentialDIC/DILU) and the fallback
 // to them when a multicolour DIC/DILU solve stops at maxIter.
 void testSequentialFallback() {
@@ -619,7 +663,7 @@ void testNaturalDIC() {
         CHECK(solveAndCheck(*p, c, false, perf) < 1e-6);
         CHECK(perf.converged);
         it[natural] = perf.nIterations;
-        unsetenv("VELA_NATURAL_DIC");
+        setenv("VELA_NATURAL_DIC", "0", 1);
     }
     std::printf("  PCG DIC iterations: multicolour %ld, natural %ld\n", long(it[0]), long(it[1]));
     CHECK(it[1] < it[0]);
@@ -632,7 +676,7 @@ void testNaturalDIC() {
     SolverPerformance perf;
     CHECK(solveAndCheck(*q, c, false, perf) < 1e-6);
     CHECK(perf.converged);
-    unsetenv("VELA_NATURAL_DIC");
+    setenv("VELA_NATURAL_DIC", "0", 1);
     // smoothSolver Gauss-Seidel sweeps in natural order (same switch).
     for (const char* sm : {"symGaussSeidel", "GaussSeidel"}) {
         label gs[2] = {0, 0};
@@ -647,7 +691,7 @@ void testNaturalDIC() {
             CHECK(solveAndCheck(*q, g, false, gp) < test::tol(1e-4, 0.1));
             CHECK(gp.converged);
             gs[natural] = gp.nIterations;
-            unsetenv("VELA_NATURAL_DIC");
+            setenv("VELA_NATURAL_DIC", "0", 1);
         }
         std::printf("  smoothSolver %s sweeps: multicolour %ld, natural %ld\n", sm, long(gs[0]), long(gs[1]));
         CHECK(gs[1] < gs[0]);
@@ -655,10 +699,114 @@ void testNaturalDIC() {
 #endif
 }
 
+// VELA_NATURAL_DIC_BLOCKS (CPU): natural order inside contiguous index
+// ranges (LduAddressing::blockColoring BlockMode::ranges). One range is the
+// serial natural order; more ranges drop the faces between them and still
+// beat the cell colouring on a structured box.
+void testRangeBlockDIC() {
+#if !defined(VELA_ENABLE_CUDA)
+    std::printf("Index-range block DIC:\n");
+    auto p = makeProblem(16, true, 0, 10);
+    const char* modes[] = {nullptr, "n1", "n4", "threads"};
+    label it[4] = {0, 0, 0, 0};
+    for (int m = 0; m < 4; ++m) {
+        setenv("VELA_NATURAL_DIC", "1", 1);
+        if (modes[m]) setenv("VELA_NATURAL_DIC_BLOCKS", modes[m], 1);
+        SolverControls c;
+        c.solver = "PCG";
+        c.preconditioner = "DIC";
+        c.tolerance = 1e-10;
+        SolverPerformance perf;
+        CHECK(solveAndCheck(*p, c, false, perf) < 1e-6);
+        CHECK(perf.converged);
+        it[m] = perf.nIterations;
+        unsetenv("VELA_NATURAL_DIC_BLOCKS");
+        unsetenv("VELA_NATURAL_DIC");
+    }
+    std::printf("  PCG DIC iterations: natural %ld, 1 range %ld, 4 ranges %ld, per thread %ld\n", long(it[0]),
+                long(it[1]), long(it[2]), long(it[3]));
+    CHECK(it[1] == it[0]);
+    // Every face lies in exactly one range, or between two (left out).
+    const BlockColoring& bc = p->addr.blockColoring(4, BlockMode::ranges);
+    CHECK(bc.mode == BlockMode::ranges && bc.nBlocks == 4 && bc.nColors == 1);
+    const std::vector<label> start = bc.blockStart.toHost();
+    CHECK(start.front() == 0 && start.back() == p->h.n);
+    std::size_t inside = 0;
+    for (std::size_t f = 0; f < p->h.l.size(); ++f) {
+        label b = 0;
+        while (p->h.l[f] >= start[b + 1]) ++b;
+        if (p->h.u[f] < start[b + 1]) ++inside;
+    }
+    CHECK(bc.hostBlockFaces.size() == inside);
+    for (label b = 0; b < 4; ++b)
+        for (label k = bc.hostBlockFaceStart[b]; k + 1 < bc.hostBlockFaceStart[b + 1]; ++k)
+            CHECK(bc.hostBlockFaces[k] < bc.hostBlockFaces[k + 1]);
+    // Its own cache: asking for compact blocks keeps the ranges.
+    (void)p->addr.blockColoring(64);
+    CHECK(&p->addr.blockColoring(4, BlockMode::ranges) == &bc);
+#endif
+}
+
+// VELA_BLOCK_DIC=<n> (every backend): block multicolour DIC/DILU. On a
+// structured box it needs fewer PCG iterations than the cell colouring.
+void testBlockDIC() {
+    std::printf("Block multicolour DIC/DILU:\n");
+    auto p = makeProblem(16, true, 0, 10);
+    label it[2] = {0, 0};
+    // Compared with the cell colouring, not the CPU's natural-order default.
+    setenv("VELA_NATURAL_DIC", "0", 1);
+    for (int block = 0; block < 2; ++block) {
+        if (block) setenv("VELA_BLOCK_DIC", "64", 1);
+        SolverControls c;
+        c.solver = "PCG";
+        c.preconditioner = "DIC";
+        c.tolerance = test::tol(1e-10, 1e-5);
+        SolverPerformance perf;
+        CHECK(solveAndCheck(*p, c, false, perf) < test::tol(1e-6, 2e-2));
+        CHECK(perf.converged);
+        it[block] = perf.nIterations;
+        unsetenv("VELA_BLOCK_DIC");
+    }
+    unsetenv("VELA_NATURAL_DIC");
+    std::printf("  PCG DIC iterations: multicolour %ld, block %ld\n", long(it[0]), long(it[1]));
+    CHECK(it[1] < it[0]);
+    const BlockColoring& bc = p->addr.blockColoring(64);
+    CHECK(bc.blockStart.toHost().back() == p->h.n);
+    auto q = makeProblem(16, true, 0.6);
+    setenv("VELA_BLOCK_DIC", "64", 1);
+    SolverControls c;
+    c.solver = "PBiCGStab";
+    c.preconditioner = "DILU";
+    c.tolerance = test::tol(1e-10, 1e-5);
+    SolverPerformance perf;
+    CHECK(solveAndCheck(*q, c, false, perf) < test::tol(1e-6, 2e-2));
+    CHECK(perf.converged);
+    unsetenv("VELA_BLOCK_DIC");
+}
+
 void run() {
+    // CPU builds smooth in OpenFOAM's natural order by default; the tests
+    // below run the multicolour order unless they ask for natural order.
+    unsetenv("VELA_NATURAL_DIC");
+    unsetenv("VELA_NATURAL_DIC_CELLS");
+#if defined(VELA_ENABLE_CUDA)
+    CHECK(!naturalDICRequested(1000));
+#else
+    // Natural order below 25k cells only, unless VELA_NATURAL_DIC forces one.
+    CHECK(naturalDICRequested(1000));
+    CHECK(naturalDICRequested(24999));
+    CHECK(!naturalDICRequested(25000));
+    setenv("VELA_NATURAL_DIC", "1", 1);
+    CHECK(naturalDICRequested(1000000));
+    CHECK(naturalDICForced());
+#endif
+    setenv("VELA_NATURAL_DIC", "0", 1);
+    CHECK(!naturalDICRequested(1000));
+    CHECK(!naturalDICForced());
     // DIC smoothers are off by default on GPUs; test them on every backend.
     setenv("VELA_GAMG_DIC", "1", 0);
     testGamgDic();
+    testGamgSharedHierarchy();
     testSymmetric();
     testKrylovAcceleration();
     testAutoSelection();
@@ -673,6 +821,8 @@ void run() {
     testGamgAgglomerator();
     testSolveComponents();
     testNaturalDIC();
+    testRangeBlockDIC();
+    testBlockDIC();
 }
 
 }  // namespace

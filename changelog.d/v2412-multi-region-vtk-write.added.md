@@ -1,0 +1,1 @@
+- OpenFOAM v2412 `vtkWrite` with `regions` in multi-region cases (chtMultiRegionFoam): each selected region writes to `postProcessing/<name>/<region>`, with the `<case>-regions` files and series that gather them all, matching v2412's files. Region and patch patterns accept OpenFOAM's case-insensitive `(?i)` prefix.

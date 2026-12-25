@@ -1,1 +1,0 @@
-- `uniformFixedValue` keeps the `value` written in the field file until the first time step, as OpenFOAM v1912 and v2412 do, instead of evaluating its function at the start (OpenFOAM 13 still evaluates it). This matters where the two differ: v2412's windshieldCondensation (inlet temperature) now matches v2412 (its cabin's nut was 41% off).

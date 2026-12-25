@@ -40,8 +40,10 @@ public:
     // meshes, serial.
     // `region`: a compressibleVoF region of an OpenFOAM 13 foamMultiRun
     // case, driven by the multi-region solver through the stages below.
+    // overset: overCompressibleInterDyMFoam (OpenFOAM v2412), the static
+    // forms on a moving overset mesh (OverCompressibleInterSolver).
     CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh = false,
-                            bool isoAdvector = false, const std::string& region = {});
+                            bool isoAdvector = false, const std::string& region = {}, bool overset = false);
     ~CompressibleInterSolver() override;
 
     void step() override;
@@ -64,7 +66,14 @@ public:
     // OpenFOAM 13 kappaEff(patchi) on all boundary faces: sum alpha_i
     // (kappa_i + rho_i Cp_i nut).
     void kappaEffBoundary(Array<scalar>& out) const;
-    void writeRegionFields() { writeFields(); }
+    void writeRegionFields();
+    // OpenFOAM 13 VoFClouds fvModel (a foamMultiRun compressibleVoF
+    // region): Lagrangian clouds on the carrier phase's thermo (its rho,
+    // mu, T, Cp and kappa) and the mixture velocity, evolved once per time
+    // step (fvModels.correct). Uncoupled clouds only for now.
+    lagrangian::KinematicCloud* foundationCloud();
+    void evolveFoundationCloud();
+    std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override;
     // What a foamMultiRun region does not support yet (refused).
     void refuseInMultiRun(const std::string& region) const;
     using IncompressibleSolver::regionIncrementTime;
@@ -120,6 +129,7 @@ public:
     // divU = div(absolute(phi)) (CorrectPhi's) and divUp =
     // div(absolute(phi), p) (TEqn's), on the old mesh.
     void storeDyMDivergences();
+    void dyMDivergences(Array<scalar>& divU, Array<scalar>& divUp) const;
     // fvc::div(phi) inside the alpha sub-cycles: divided by the sub-cycle
     // volumes on a moving mesh.
     void divSubCycle(const fv::surfaceScalarField& phi, Array<scalar>& out) const;
@@ -176,13 +186,37 @@ public:
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    void snapshotExtraData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return mu_.get(); }
     // The model forms nu = mu/rho itself, from the current density.
     const fv::volScalarField* laminarViscosityField() const override { return nullptr; }
     const fv::surfaceScalarField& turbulenceFlux() const override { return *rhoPhi_; }
 
-private:
+    // overCompressibleInterDyMFoam: the masked Courant numbers and the
+    // fields interpolated after the motion.
+    void courantNumber(scalar& mean, scalar& max) const override;
+    void alphaCourantNumber(scalar& mean, scalar& max) const override;
+    void interpolateOversetFields() override;
+
+public:  // (they hold extended device lambdas, which nvcc refuses in protected members)
+    // v2412 pEqn.H after the solve: U = cellMask*(HbyA + rAU*rec), one
+    // acceptor pass per operation (the plain sum without overset).
+    void correctVelocityOverset(const fv::volVectorField& HbyA, const fv::volScalarField& rAU,
+                                const fv::volVectorField& rec);
+    // v2412 pEqn.H head: rAU = 1.0/UEqn.A(), HbyA = constrainHbyA(rAU*H),
+    // phiHbyA = flux(HbyA) (no ddtCorr), phig = (surfaceTensionForce -
+    // ghf snGrad(rho)) faceMask rAUf |Sf|, constrainPressure.
+    PRghFluxes oversetPRghFluxes(fv::fvVectorMatrix& UEqn);
+    // v2412 overset passes: (alpha1*rho1 + alpha2*rho2)*gh, and pEqn's
+    // p = max(p_rgh + that, pMin), p_rgh = p - that.
+    // v2412 overset: alpha_i*thermo_i.alphaEff(alphat) with its acceptor
+    // passes (cells).
+    void phaseAlphaEffV24(const thermo::FluidThermo& th, const scalar* phaseAlpha, Array<scalar>& out) const;
+    void mixtureRhoGhV24(Array<scalar>& out) const;
+    void mixtureStaticPressureV24();
+
+protected:
     void readThermo();
 
     void createAlphat();
@@ -221,6 +255,9 @@ private:
     // the start of the step.
     bool dym_ = false;
     Array<scalar> divU0_, divUp0_;
+    // Rebuilt on a changed mesh: divU0 and divUp of the old mesh, mapped,
+    // used by the first step instead of the new mesh's.
+    bool mappedDivergences_ = false;
     // OpenFOAM Foundation compressibleVoF on a moving mesh.
     bool fdym_ = false;
     // OpenFOAM Foundation compressibleVoF (foundationPrePredictor).
@@ -252,6 +289,56 @@ public:
     void cavitationPressureSource(Array<scalar>& diag, Array<scalar>& source) const;
     // fvModels().source(alpha_i, rho_i) & rho_i, per cell.
     void cavitationContinuity(Array<scalar>& S1, Array<scalar>& S2) const;
+    // OpenFOAM 13 VoFFilmTransfer fvModel (a foamMultiRun compressibleVoF
+    // region beside a film region): its coefficients, the transfer rate
+    // [1/s] per cell (set once per time step by correctFilmTransfer) and
+    // the film's rates over the cells' volumes (mass, energy, momentum),
+    // which the multi-region solver sets before each stage.
+    struct FilmTransferVoF {
+        bool active = false;
+        std::string patchName;
+        label patch = -1;
+        int phase = 1;
+        double deltaFactorToFilm = 0.5, alphaToFilm = 0.1, coeff = 0.1;
+        Array<scalar> rate, E, Eh;
+        Array<Vec3> EU;
+        // The film patch faces' owner cells, their volumes and the faces'
+        // 1/|Cf - C| on the device (a static mesh), built on first use;
+        // lastCells/lastFaces: each cell once, with the last of its faces
+        // (whose rate it takes, as a scatter in face order gives).
+        bool mapped = false;
+        Array<label> cells, lastCells, lastFaces;
+        Array<scalar> cellV, deltaCoeffs;
+    };
+    mutable FilmTransferVoF filmTransfer_;
+    void mapFilmTransferPatch() const;
+    void readFilmTransfer(const std::vector<std::pair<std::string, std::string>>& models);
+    struct VoFCloud;
+    std::shared_ptr<VoFCloud> vofCloud_;
+    void readVoFClouds(const std::vector<std::pair<std::string, std::string>>& models);
+    bool filmTransferActive() const { return filmTransfer_.active; }
+    label filmTransferPatch() const { return filmTransfer_.patch; }
+    // correct(): from the film's delta (boundary value) per film patch face.
+    void correctFilmTransfer(const std::vector<scalar>& filmDelta);
+    // The phase fraction and 1/|Cf - C| of the film patch faces (the film
+    // side's transfer test).
+    std::vector<scalar> filmTransferAlphaBoundary() const;
+    std::vector<scalar> filmTransferDeltaCoeffs() const;
+    // filmVoFTransfer's rates per film patch face (mapped), and this side's
+    // (VoFFilmTransfer::rho/he/UTransferRate).
+    void setFilmTransferRates(const std::vector<scalar>& mass, const std::vector<scalar>& energy,
+                              const std::vector<Vec3>& momentum);
+    void filmTransferRates(std::vector<scalar>& mass, std::vector<scalar>& energy, std::vector<Vec3>& momentum) const;
+    // Its terms: alphaSuSp's Su and Sp, (source(alpha_i, rho_i) & rho_i),
+    // the p_rgh source matrix, the energy source (A() and (S & e)) of the
+    // transfer phase, U & (source(rho, U) & U).
+    void filmTransferAlphaSuSp(Array<scalar>& Su, Array<scalar>& Sp) const;
+    void filmTransferContinuity(Array<scalar>& S1, Array<scalar>& S2) const;
+    void filmTransferPressureSource(Array<scalar>& diag, Array<scalar>& source) const;
+    void filmTransferEnergy(Array<scalar>& A, Array<scalar>& rhs) const;
+    void filmTransferWork(Array<scalar>& w) const;
+    // UEqn == fvModels().source(rho, U).
+    void addMomentumTerms(fv::fvVectorMatrix& UEqn) override;
     // compressibleInterIsoFoam.
     void readIsoAlphaControls();
     fv::IsoAdvection::Controls isoControls_;
@@ -276,6 +363,14 @@ class CompressibleInterDyMSolver : public CompressibleInterSolver {
 public:
     CompressibleInterDyMSolver(const std::string& caseDir, std::ostream& log)
         : CompressibleInterSolver(caseDir, log, true) {}
+};
+
+// overCompressibleInterDyMFoam (OpenFOAM v2412): compressibleInterFoam's
+// static-mesh forms on a moving overset mesh (dynamicOversetFvMesh).
+class OverCompressibleInterSolver : public CompressibleInterSolver {
+public:
+    OverCompressibleInterSolver(const std::string& caseDir, std::ostream& log)
+        : CompressibleInterSolver(caseDir, log, false, false, {}, true) {}
 };
 
 }  // namespace vela::solvers

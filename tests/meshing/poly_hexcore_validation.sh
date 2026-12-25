@@ -85,6 +85,30 @@ make_case "$WORK/stair" 3 3 false "(-1.9 -1.9 -1.9)"
 check staircase "$WORK/stair" 5e-3 pass 0
 make_case "$WORK/cut3" 3 3 true "(-1.9 -1.9 -1.9)"
 check cutCells_level3 "$WORK/cut3" 1e-3 pass 0
+# The same sphere read from a legacy VTK file (as snappyHexMesh reads one),
+# its upper half in a second region (CELL_DATA field "region"): the same
+# volume, and both regions become patches.
+make_case "$WORK/vtk3" 3 3 true "(-1.9 -1.9 -1.9)"
+python3 - "$WORK/vtk3/constant/triSurface" <<'EOF2'
+import os, sys
+d = sys.argv[1]
+L = open(os.path.join(d, 'sphere.obj')).read().split('\n')
+V = [l.split()[1:] for l in L if l.startswith('v ')]
+F = [[int(x) - 1 for x in l.split()[1:]] for l in L if l.startswith('f ')]
+up = [1 if sum(float(V[i][2]) for i in f) > 0 else 0 for f in F]
+with open(os.path.join(d, 'sphere.vtk'), 'w') as o:
+    o.write('# vtk DataFile Version 2.0\nsphere\nASCII\nDATASET POLYDATA\nPOINTS %d double\n' % len(V))
+    o.write('\n'.join(' '.join(v) for v in V) + '\n')
+    o.write('POLYGONS %d %d\n' % (len(F), 4 * len(F)))
+    o.write('\n'.join('3 %d %d %d' % tuple(f) for f in F) + '\n')
+    o.write('CELL_DATA %d\nFIELD attributes 1\nregion 1 %d float\n' % (len(F), len(F)))
+    o.write('\n'.join(str(u) for u in up) + '\n')
+os.remove(os.path.join(d, 'sphere.obj'))
+EOF2
+sed -i 's/sphere\.obj/sphere.vtk/' "$WORK/vtk3/system/polyHexcoreMeshDict"
+check cutCells_vtkSurface "$WORK/vtk3" 1e-3 pass 0
+n=$(grep -cE '^\s*sphere[A-Za-z0-9_]*\s*$' "$WORK/vtk3/constant/polyMesh/boundary" || true)
+if [ "$n" -ge 2 ]; then echo "ok   vtkRegions ($n sphere patches)"; else echo "FAIL vtkRegions: $n sphere patches"; fail=1; fi
 make_case "$WORK/cut4" 4 4 true "(-1.9 -1.9 -1.9)"
 check cutCells_level4 "$WORK/cut4" 1e-3 pass 0
 # A closed body with a hole (sphere_gapClosure; 20 triangles missing): it is
@@ -518,6 +542,26 @@ ok = abs(t - w) <= 0.06 * w and along >= 0.75 * t  # rim faces step round the di
 print('ok' if ok else 'inlet_air area %.4g (%.4g of it facing along the pipe), STL %.4g' % (t, along, w))")
     if [ "$res" = ok ]; then echo "ok   flowSetup_pipeInlet"; else echo "FAIL flowSetup_pipeInlet: $res"; fail=1; fi
 fi
+
+# edgeRefinement: a ledge narrower than the cubes puts two sharp edges in one
+# cube, and the cut goes straight across it (a chamfer). With one round of
+# edgeRefinement the slanted wall area must almost vanish and the wall area
+# match the surface's; without it (the control) the chamfers stay.
+ledge_check() {  # name refine(0|1) expect(pass|fail)
+    local name=$1 dir=$WORK/$1 res
+    make_case "$dir" 2 3 true "(-1.5 0.01 0.01)"
+    python3 "$HERE/poly_hexcore_cases.py" ledge "$dir" >/dev/null
+    if [ "$2" = 1 ]; then sed -i 's/nCellsBetweenLevels 2; }/nCellsBetweenLevels 2; edgeRefinement { levels 1; } }/' "$dir/system/polyHexcoreMeshDict"; fi
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
+    res=$(python3 "$HERE/poly_hexcore_cases.py" slanted "$dir" sphere | awk '{ok = $2 < 0.15 && $1 > 0.98 * 7.7456 && $1 < 1.02 * 7.7456; printf "%s area %.4f slanted %.4f", ok ? "ok" : "bad", $1, $2}')
+    case "$3:$res" in
+        pass:ok*) echo "ok   $name (${res#ok })" ;;
+        fail:bad*) echo "ok   $name (must-fail control failed as it should: ${res#bad })" ;;
+        *) echo "FAIL $name: $res"; fail=1 ;;
+    esac
+}
+ledge_check edgeRefinement 1 pass
+ledge_check control_noEdgeRefinement 0 fail
 
 if [ $fail = 0 ]; then echo "== all polyHexcoreMesh checks passed"; else echo "== polyHexcoreMesh checks FAILED"; fi
 exit $fail

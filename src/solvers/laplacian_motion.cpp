@@ -18,8 +18,9 @@
 #include "../fv/coded/coded_library.hpp"
 #include "../utilities/tri_surface_io.hpp"
 #include "body_motion_detail.hpp"
+#include "coded_motion.hpp"
+#include "point_smoothing_motion.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
-#include "vela/solvers/sixdof_motion.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_context.hpp"
 #include "vela/fv/fv_matrix.hpp"
@@ -28,6 +29,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/fv_mesh.hpp"
@@ -38,6 +40,7 @@
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/engine_motion.hpp"
 #include "vela/solvers/lumped_point_movement.hpp"
+#include "vela/solvers/sixdof_motion.hpp"
 #include "vela/solvers/wave_maker.hpp"
 
 namespace vela::solvers {
@@ -238,7 +241,9 @@ std::vector<label> patchPoints(const PolyMesh& mesh, const Patch& p) {
 Vec3 unit(const Vec3& v) { return v / mag(v); }
 
 bool isConstraintType(const std::string& t) {
-    return t == "empty" || t == "internal" || t == "wedge" || t == "symmetryPlane" || t == "symmetry";
+    // (OpenFOAM 13's non-conformal patches have no poly faces, so no points)
+    return t == "empty" || t == "internal" || t == "wedge" || t == "symmetryPlane" || t == "symmetry" ||
+           t == "nonConformalError" || t == "nonConformalCyclic";
 }
 
 // Values of point and cell fields: scalars, or vectors.
@@ -682,6 +687,7 @@ private:
         std::shared_ptr<SixDoFMotion> body;
         std::vector<Vec3> initialPoints;
         bool uncoupled = false;
+        bool gFromDict = false;  // sixDoF: g given in the condition
         double bodyTime = -1e300;
         std::string rhoName;
         double rhoInf = 1;
@@ -922,9 +928,10 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
     }
     // A rebuilt solver (layer change) reads it from the case overlay.
     const io::CaseOverlay* overlay = io::caseOverlay();
-    const std::string path = overlay && overlay->time.name == startTime
-                                 ? overlay->fieldDir + "/" + pointName_
-                                 : c.dataDir() + "/" + startTime + "/" + pointName_;
+    const std::string path =
+        overlay && overlay->time.name == startTime
+            ? overlay->fieldDir + "/" + pointName_
+            : c.dataDir() + "/" + startTime + (c.region().empty() ? "" : "/" + c.region()) + "/" + pointName_;
     pointData_ = presetPointData
                      ? *presetPointData
                      : io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
@@ -1172,6 +1179,7 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             if (!pd.dict.found("value"))
                 io::refuse("dynamicMesh", where + ": " + pp.type + " without a value (v1912 moves the body then)");
             pp.uncoupled = pp.type == "uncoupledSixDoFRigidBodyDisplacement";
+            pp.gFromDict = pd.dict.found("g");
             pp.body = std::make_shared<SixDoFMotion>(pd.dict, SixDoFMotion::BodyOnly{}, !pp.uncoupled);
             if (!pp.uncoupled) {
                 pp.rhoName = pd.dict.getOrDefault<std::string>("rho", "rho");
@@ -1242,7 +1250,9 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         // The cell field: cellMotion where the points are fixed; OpenFOAM's
         // fv fixedNormalSlip (constructed without n) acts as slip.
         specs[i].type = pp.fixed() ? "fixedValue" : pp.slipLike() ? "slip" : "zeroGradient";
-        if (pp.fixed()) specs[i].value.assign(static_cast<std::size_t>(patches[i].size), T{});
+        // (the finite-volume patch: couples between regions have stitched
+        // faces but no poly faces)
+        if (pp.fixed()) specs[i].value.assign(static_cast<std::size_t>(ctx.patches()[i].size), T{});
     }
     if constexpr (kVector) {
         std::vector<label> lumped;
@@ -1608,7 +1618,7 @@ const std::vector<Vec3>& LaplacianMotionImpl<T>::interpolatedValues(UniformInter
         pts.push_back(patchPoints(mesh, p));
         sizes.push_back(static_cast<label>(pts.back().size()));
     }
-    const std::string path = c.dataDir() + "/" + dir + "/" + u.field;
+    const std::string path = c.dataDir() + "/" + dir + (c.region().empty() ? "" : "/" + c.region()) + "/" + u.field;
     const io::FieldData fd = io::readField(path, &patches, &sizes, mesh.nPoints(), c.parseOptions());
     if (fd.nComponents != 3) throw std::runtime_error(path + ": expected a pointVectorField");
     const std::vector<double> v = fd.internalValues(static_cast<std::size_t>(mesh.nPoints()));
@@ -1678,19 +1688,26 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t, double deltaT, const 
         }
         if constexpr (kVector) {
             // surfaceDisplacement: once per time step, each point moves
-            // towards its projection, each component clipped to
-            // deltaT velocity.
+            // towards its projection, clipped to deltaT velocity: each
+            // component in v1912, the length to |deltaT velocity| in v2412.
             if (pp.surfaceDisp && pp.surfaceDisp->lastTime != t) {
                 SurfaceDisplacement& sd = *pp.surfaceDisp;
                 sd.lastTime = t;
                 const Vec3 cap = sd.velocity * static_cast<scalar>(deltaT_);
+                const scalar magCap = mag(cap);
+                const bool v2412 = io::v2412Dialect();
                 for (std::size_t k = 0; k < pp.points.size(); ++k) {
                     const Vec3 x = mesh.points[static_cast<std::size_t>(pp.points[k])];
                     scalar d = 0;
                     if (!sd.surface->project(x, d)) continue;
                     const Vec3 r = sd.dir * d;
-                    pp.value[k] += Vec3{std::clamp(r.x, -cap.x, cap.x), std::clamp(r.y, -cap.y, cap.y),
-                                        std::clamp(r.z, -cap.z, cap.z)};
+                    if (v2412) {
+                        const scalar magR = mag(r);
+                        if (magR > scalar(1e-150)) pp.value[k] += (r / magR) * std::min(magR, magCap);
+                    } else {
+                        pp.value[k] += Vec3{std::clamp(r.x, -cap.x, cap.x), std::clamp(r.y, -cap.y, cap.y),
+                                            std::clamp(r.z, -cap.z, cap.z)};
+                    }
                 }
             }
         }
@@ -1740,6 +1757,10 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t, double deltaT, const 
                         throw std::runtime_error(pp.type + ": this solver gives no patch forces");
                     services_->patchForce(patchIndex(pp), pp.rhoName, pp.rhoInf, pp.body->momentPoint(), F, M);
                 }
+                // v2412 looks g up in the database when the condition does
+                // not give it (v1912: only the condition's own g).
+                if (io::v2412Dialect() && !pp.uncoupled && services_ && services_->gravity && !pp.gFromDict)
+                    pp.body->setGravity(*services_->gravity);
                 pp.body->solveBody(deltaT, F, M, firstIter);
                 for (std::size_t k = 0; k < pp.points.size(); ++k)
                     pp.value[k] = pp.body->transformInitial(pp.initialPoints[k]) - pp.initialPoints[k];
@@ -1861,11 +1882,22 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         // OpenFOAM 13 (fvPatchDistWave::calculate) takes the wave's cell
         // distances without the near-wall correction, and the boundary faces
         // their owner cell's (zeroGradient y).
+        // OpenFOAM v2412 (patchDistMethod::patchTypes) keeps the wave's face
+        // distances on the listed patches only (fixedValue); the other
+        // patches' y is zeroGradient, so their faces take the owner cell's
+        // (corrected) distance.
         const bool of13 = io::foundationDialect();
+        const bool v2412 = io::v2412Dialect();
+        std::vector<char> listed(static_cast<std::size_t>(nF) - static_cast<std::size_t>(nIn), 0);
+        for (const Patch& p : mesh.patches)
+            if (std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end())
+                for (label f = p.start; f < p.start + p.size; ++f) listed[static_cast<std::size_t>(f - nIn)] = 1;
         const models::WallDistance y = models::meshWaveWallDistance(m, pg, !of13, cp.empty() ? nullptr : &cp);
         std::vector<scalar> yf(nF);
         for (label f = 0; f < mesh.nFaces(); ++f)
-            yf[f] = f < nIn ? interpolate(y.cells, f) : of13 ? y.cells[mesh.owner[f]] : y.boundary[f - nIn];
+            yf[f] = f < nIn                                                         ? interpolate(y.cells, f)
+                    : of13 || (v2412 && !listed[static_cast<std::size_t>(f - nIn)]) ? y.cells[mesh.owner[f]]
+                                                                                    : y.boundary[f - nIn];
         interpolateCoupled(y.cells, yf);
         for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / yf[f];
     } else if (d.type == "inverseFaceDistance") {
@@ -2256,16 +2288,20 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
     if constexpr (kVector) {
         if (layeredMode_) return layeredPoints(mesh);
     }
-    // displacementSBRStress: the gradient of the cell displacement with the
-    // boundary values of the previous solve (v1912 takes it before the
-    // cellMotion conditions update).
-    if constexpr (kVector) {
-        if (sbrStress_) {
-            const fv::volTensorField G = fv::fvc::grad(*cellMotion_, schemes.grad("grad(" + cellName_ + ")"));
-            sbrGradCells_ = G.internal().toHost();
-            sbrGradBoundary_ = G.boundary().toHost();
+    // displacementSBRStress: the gradient of the cell displacement. v1912
+    // takes it with the boundary values of the previous solve (before the
+    // cellMotion conditions update), v2412 after updating them.
+    const bool sbrGradAfter = io::v2412Dialect();
+    auto sbrGradient = [&] {
+        if constexpr (kVector) {
+            if (sbrStress_) {
+                const fv::volTensorField G = fv::fvc::grad(*cellMotion_, schemes.grad("grad(" + cellName_ + ")"));
+                sbrGradCells_ = G.internal().toHost();
+                sbrGradBoundary_ = G.boundary().toHost();
+            }
         }
-    }
+    };
+    if (!sbrGradAfter) sbrGradient();
     // cellMotion conditions: the face's point values interpolated linearly
     // to the face centre, i.e. averaged over the face's triangles (two
     // points and the point average) with the triangle-area weights of the
@@ -2352,6 +2388,7 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
         }
         if (kept) cellMotion_->boundary().assign(after);
     }
+    if (sbrGradAfter) sbrGradient();
     fv::surfaceScalarField gamma(ctx_, "diffusivity", scalar(1));
     const MeshGeometry pg = computeGeometry(mesh);
     if (firstMotionSolve_) {
@@ -2595,9 +2632,10 @@ std::vector<std::size_t> overriddenCoupledPatches(const PolyMesh& mesh, const io
                                                   const std::string& startTime, const std::string& pointName) {
     std::vector<std::size_t> out;
     const io::CaseOverlay* overlay = io::caseOverlay();
-    const std::string path = overlay && overlay->time.name == startTime
-                                 ? overlay->fieldDir + "/" + pointName
-                                 : c.dataDir() + "/" + startTime + "/" + pointName;
+    const std::string path =
+        overlay && overlay->time.name == startTime
+            ? overlay->fieldDir + "/" + pointName
+            : c.dataDir() + "/" + startTime + (c.region().empty() ? "" : "/" + c.region()) + "/" + pointName;
     std::vector<label> sizes;
     for (const Patch& p : mesh.patches) sizes.push_back(static_cast<label>(patchPoints(mesh, p).size()));
     const io::FieldData f = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
@@ -2768,7 +2806,7 @@ std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, 
                                                       const std::vector<Vec3>& points0, const io::Case& c,
                                                       const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
-    if (s != "engine" && s != "multiValveEngine") {
+    if (s != "engine" && s != "coded" && s != "multiValveEngine") {
         const bool velocity = s == "velocityLaplacian" || s == "velocityComponentLaplacian";
         const bool component = s == "displacementComponentLaplacian" || s == "velocityComponentLaplacian";
         std::string pointName = velocity ? "pointMotionU" : "pointDisplacement";
@@ -2799,6 +2837,11 @@ std::unique_ptr<LaplacianMotion> newLaplacianMotion(const fv::FvContext& ctx, co
                                                     const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
     if (s == "engine") return EngineMotion::New(mesh, motion);
+    if (s == "displacementPointSmoothing") return newPointSmoothingMotion(mesh, points0, c, startTime, motion);
+    if (s == "multiDisplacement") return newMultiDisplacementMotion(ctx, mesh, points0, c, startTime, motion);
+    if (s == "displacementLaplacian" && needsV2412PointConditions(c, startTime))
+        return newV2412DisplacementLaplacian(ctx, mesh, points0, c, startTime, motion);
+    if (s == "coded") return newCodedMotion(mesh, points0, c, motion);
     if (s == "multiValveEngine") return newMultiValveEngineMotion(mesh, motion, c.meshExtras(), c.userTimeScale());
     const bool sbd = s == "solidBodyDisplacementLaplacian";
     const bool sbr = s == "displacementSBRStress";

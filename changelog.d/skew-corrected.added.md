@@ -1,1 +1,0 @@
-- `skewCorrected <scheme>` convection and `interpolationSchemes { default skewCorrected linear; }` in the incompressible solvers follow OpenFOAM's skewness correction (was taken as the inner scheme); contaminatedDroplet2D matches OpenFOAM, gate interfaceSurfactant gains a dropletSkew case.

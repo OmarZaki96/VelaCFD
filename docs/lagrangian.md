@@ -95,7 +95,17 @@ moves through it. Supported:
   back. A move of a few parcels on a large mesh then copies a few
   megabytes instead of every carrier field, with identical results.
   Arrays a move reads almost whole get full copies for the next 16
-  moves;
+  moves.
+  `VELA_PARALLEL_CELL_VALUE_CORRECTION=1` (opt-in, off by default) moves
+  a cloud with `cellValueSourceCorrection` in parallel instead. Each parcel then sees the sources
+  already in its cell when the move starts, plus k/N of the cell's
+  sources of the last step, where k is its rank among the N parcels that
+  start the move in that cell (in parcel order), as an estimate of what
+  the parcels before it would have added. This is not OpenFOAM's result
+  and a notice says so. It is repeatable and the same on any thread
+  count. On the aachenBomb spray gate (11x11x25 mesh, 1 ms, 5 to 80
+  million parcels per second) cloud mass, momentum and penetration end
+  within 0.1 to 2.4% of the in-order run, kinetic energy within 1 to 5%;
 - `patchInteractionModel`: `standardWallInteraction` (`rebound` with `e`
   and `mu`, `stick`, `escape`, `none`), `localInteraction` (the same per
   patch, patches matched by name or regular expression; `e` and `mu`

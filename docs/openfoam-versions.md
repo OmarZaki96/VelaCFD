@@ -3,8 +3,12 @@
 VelaCFD reproduces OpenFOAM **v1912** (OpenCFD/ESI). It also reads case
 files written for newer OpenFOAM releases: the ESI line up to **v2412**
 and the OpenFOAM Foundation line (**v11–v13**, the `foamRun` solver
-modules). This page lists what is translated, and where newer releases
-compute something different from v1912.
+modules), and the syntax of ESI v2506–v2606 and OpenFOAM 14 cases. This
+page lists what is translated, and where newer releases compute something
+different from v1912.
+
+Which v1912 and v2412 tutorials match, run or are refused, with the reason
+for each, is listed in [tutorial compatibility](tutorial-compatibility.md).
 
 ## Which release's formulas a run follows
 
@@ -18,8 +22,11 @@ the release yourself. Foundation cases (`foamRun`) keep their own forms.
 Some v2412-only keywords (interIsoFoam's `reconstructionScheme`, the v2412
 adjoint dictionaries) also select v2412's forms.
 
-v2412 formulas applied so far: `nutUBlendedWallFunction` bounds its
-log-law term, `log(max(E y+, 1 + 1e-4))`; `setFlow` vortex2D face flux;
+v2412 formulas applied so far: interFoam, interIsoFoam and overInterDyMFoam with `density variable` in turbulenceProperties run the turbulence model in its phase form, density-weighted by the mixture density and convected by `rhoPhi`, and, as v2412 does, without validating it first, so the first step sees `nut` as read (gate `interDensityV2412`); interFoam's phase-permeable walls, `prghPermeableAlphaTotalPressure` on `p_rgh` (set by the pressure equation: total pressure where the phase fraction is below `alphaMin`, the fixed-flux gradient elsewhere) and `permeableAlphaPressureInletOutletVelocity` on `U` (a wall to the phase, an inlet-outlet to the rest), as in the damBreakPermeable tutorial (gate `permeableV2412`); the near-wall distance of wall functions takes the faces of all wall patches together, so a cell in the corner between two wall patches sees both; `nutUBlendedWallFunction` bounds its
+log-law term, `log(max(E y+, 1 + 1e-4))`; `inletOutlet` and `outletInlet`
+without a `value` entry start from the cell values (v1912: from
+`inletValue`/`outletValue`), which sets the first flux of compressible
+solvers through the boundary density; `setFlow` vortex2D face flux;
 the volumetric B-spline product order of adjoint shape optimisation;
 particle tracking (a new particle is located from its cell's centre
 starting in the tet a trial track goes furthest in, tet faces are hit only
@@ -61,7 +68,47 @@ the volumetric B-spline product order of adjoint shape optimisation; and
 `regionSizeDistribution`'s files (v2412's set writers, raw `.xy` or
 gnuplot `.gplt`, one file per field) and its droplet volume pi d^3/6; and
 the wall-distance and wall-function details listed with the adjoint and
-interIsoFoam sections below.
+interIsoFoam sections below; the meshWave wall distance on patches that
+are not walls is their cell's distance (v2412 ends with
+`y.correctBoundaryConditions()`; v1912 keeps the wave's face value), which
+k-omega SST's F1/F2 see on inlet and outlet faces; `epsilonWallFunction`
+and `omegaWallFunction` take their own `Cmu`, `kappa` and `E` (v1912 the
+nut wall function's); the atmospheric conditions and `actuationDiskSource`
+listed below (gate `v2412Atmospheric`).
+
+Atmospheric boundary layer in v2412: `atmBoundaryLayerInletVelocity`, `K`,
+`Epsilon` and the new `Omega` put the ground at the lowest point of the
+patch along `zDir` (over all processors) plus the patch values `d`
+(v1912's `zGround` is gone); k and epsilon carry the factor
+sqrt(`C1` ln((z - ground + z0)/z0) + `C2`) (defaults 0 and 1); with
+`initABL` (default true) the starting value is the profile rather than the
+file's `value`. `atmNutkWallFunction` is the `nutkAtmRoughWallFunction`
+law (`boundNut true` is refused). `actuationDiskSource` in v2412:
+`variant Froude` or `variableScaling`, the reference velocity and density
+the mean over the monitor cells (`monitorMethod points` with
+`monitorCoeffs { points (...); }` or `upstreamPoint`, or `cellSet`), `Cp`
+and `Ct` Function1s of the reference speed, `diskDir` a Function1 of time,
+and the table `postProcessing/<disk>/<start>/actuationDiskSource.dat`
+(`writeToFile`, `writeFileStart`, `writeFileEnd`); `sink false` stops, as
+in v2412. In decomposed runs v2412 actuation disks are refused.
+
+v2412's atmosphericModels library (gate `v2412AtmosphericModels`): the
+`atmCoriolisUSource`, `atmAmbientTurbSource`, `atmBuoyancyTurbSource`,
+`atmLengthScaleTurbSource` and `atmPlantCanopy{U,T,Turb}Source` options
+with kEpsilon and kOmegaSST (they act on every cell whatever the
+selection, read `Cmu`, `C1` and `C2` from the model's coefficients, and
+read `Cd`, `LAD` and `qPlant` from the start time once for the case);
+`atmEpsilonWallFunction` and `atmOmegaWallFunction` (log law at y + z0),
+`atmAlphatkWallFunction` and `atmTurbulentHeatFluxTemperature` (`flux` or
+`power`, with the solver's `alphaEff`); the `kL` model (k transported, L
+from kappa y and the stratification, nut = Cmu(Rt) sqrt(k) L); the
+`ObukhovLength` function object (`ObukhovLength` and `Ustar` fields);
+`freestream` with a `freestreamBC` sub-condition; and the
+`directionalMeshWave` wall distance, which takes for each cell the wall
+point nearest once the component along `normal` is removed. Where the
+temperature is uniform, kL's choice between its stable and unstable length
+scale follows the sign of round-off in grad(T), in v2412 too, so such
+cases (the atmFlatTerrain kL setups) only match where T varies.
 
 ## OpenFOAM v2412 (ESI) syntax
 
@@ -72,12 +119,13 @@ interIsoFoam sections below.
 | Mesh in a time directory (`PDRMesh -overwrite` writes `0/polyMesh`) | the mesh is read from the latest time directory, at or before the start time, that has `polyMesh/faces`, else from `constant/polyMesh` (OpenFOAM's faces instance rule). `cellSet` selections of fvOptions are read next to it. |
 | Function1 `table` with `file "<constant>/name"` | the table list is read from that file. `$FOAM_CASE/`, `<case>/`, `<constant>/` and `<system>/` expand in table and CSV file names. |
 | `timeActivatedFileUpdate` `timeVsFile` names with `<system>/`, `<constant>/` | expanded. |
+| `externalCoupledTemperature` `Tref` as a dictionary (`type expression; ...`) or other Function1 | read as a Function1 of the time, evaluated at each exchange (v1912 reads a number only). |
 | `div(phi,Yi_h) Gauss multivariateSelection { Y scheme; ...; h scheme; }` (fireFoam, reactingFoam) | one limited scheme per field. |
 | `div(phi,Yi_h) Gauss multivariateIndependent { Y scheme; ".*" scheme; }` (also v1912) | each specie and the energy convected with its own scheme (keys may be regular expressions). |
 | Wall functions with `blending stepwise` | read; `stepwise` is v1912's behaviour. Other blendings are refused. |
 | `sets { name { ... } }` (a dictionary instead of a list) in `sets` function objects | read. |
 | `plane` surfaces without `planeType` (`point`/`normal` given directly or in `pointAndNormalDict`) | read as `pointAndNormal`. |
-| fvOptions `semiImplicitSource` with `sources { field (Su Sp); }` or `{ explicit Su; implicit Sp; }` | read (v1912's `injectionRateSuSp` still works); explicit/implicit must be constants. |
+| fvOptions `semiImplicitSource` with `sources { field (Su Sp); }` or `{ explicit Su; implicit Sp; }` | read (v1912's `injectionRateSuSp` still works); explicit/implicit are constants, a Function1 of time, or (explicit, scalar fields, v2412) `type exprField` with `expression`, `variables` and `functions<scalar>`. |
 | `relaxationFactors` given as a Function1 of time (`U table (...)`) | evaluated at the current time. |
 | `$var` lines at keyword position whose variable is undefined, and `${/$LESModel}`-style nested names | skipped with a warning (OpenFOAM skips them silently) / expanded. |
 | Lagrangian `normalDistribution` with `mu`/`sigma` | read (v1912's `expectation`/`variance` still work). |
@@ -98,10 +146,20 @@ interIsoFoam sections below.
 | `libs` naming newer library names (`utilityFunctionObjects`, `overset`, `rigidBodyMeshMotion`, `atmosphericModels`, ...) | accepted quietly. |
 | Solar load `sunDirectionModel constant \| tracking`, `sunLoadModel constant \| fairWeather \| theoreticalMaximum` | read as v1912's `sunDirConstant`, `sunDirTracking`, `sunLoadConstant`, ... |
 | `multiphaseEuler::alphaContactAngle` | read as `alphaContactAngle`. |
-| `cosine` Function1; `period` instead of `frequency` for `sine`/`square`/`cosine`; fvSolution `norm default \| L1_scaled`, GAMG `updateInterval`; `fusedGauss` grad/div/laplacian schemes, `libs (fusedFiniteVolume)` | read; `fusedGauss` is `Gauss` with fused loops, so it runs as `Gauss`. Other `norm` values are refused. |
+| `cosine` Function1; `period` instead of `frequency` for `sine`/`square`/`cosine`; fvSolution `norm default \| L1_scaled \| none`, GAMG `updateInterval`; `fusedGauss` grad/div/laplacian schemes, `libs (fusedFiniteVolume)` | read; `fusedGauss` is `Gauss` with fused loops, so it runs as `Gauss`. `norm none` leaves the residuals unnormalised (factor 1). |
 | Entries OpenFOAM itself never reads that v2412 tutorials carry: probes `name`, scalarTransport `write`, `enabled` in a function object's fvOptions (fv options read `active`), `fixedLocations` in `sets`, alpha controls left in `PIMPLE` | listed with `-notices all` only, so `-strict` accepts them. |
 | `step` and `expression` Function1 types (`expression #{ (arg() < 60) ? 273 : 308 #}`) | read; expressions take arithmetic, the usual functions, comparisons, `&&`, `\|\|`, `!` and `?:`, with `arg()` and `time()` both the argument. `variables` and `functions` in an expression are refused. |
 | `compressible::thermalBaffle` with `internal false` | a one-sided baffle: the solid region is extruded from an outside wall and its `top` is an ordinary patch with its own condition (roomWithThickCeiling matches v2412 to 1e-7). |
+| `cuttingPlane` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets`, `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. Decomposed runs, coupled patches, `zones` and `average` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
+| `cuttingPlane` and `isoSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. Decomposed runs, coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
+| `cuttingPlane`, `isoSurface` and `distanceSurface` surfaces (and surfaceFieldValue `sampledSurface` cuttingPlanes, and `isoSurfaceTopo`) with `isoMethod topo`, v2412's default | cut as v2412: marching tetrahedra over the face-triangle/cell-centre decomposition (tet cells as they are), cut points snapped to an edge end within 1% of the edge (`snap`, default true), and with `regularise` (default diagcell) each cell's triangles merged into the polygons of their outer loops (diagcell also drops the points on face diagonals; `cell`, `partial` and `full` keep them; `clean` also erodes open edges; `none` keeps the triangles); `offsets` (cuttingPlane) or `isoValues` (isoSurface, cut from the field and its volPointInterpolation point values), distanceSurface's `distance` (default 0) and `signed` (default true; at distance 0 the cells whose bounding box grown by a tenth of its diagonal misses their nearest surface point are not cut; `topology` other than none is refused), `bounds` (cells whose centre is outside are not cut). Point values (`interpolate`) are cellPoint in the cell of the point's first face. Decomposed runs, coupled patches, `zones`, `average` and isoSurface `triangulate true` are refused; `isoMethod cell` is cut with the point algorithm (approximated). |
+| Coordinate systems with `rotation axisAngle;` (and `axis`, `angle`, `degrees`) in the system itself; fluxSummary `mode cellZoneAndDirection`; a surface's own `surfaceFormat` and `formatOptions`, the writers' `scale` and `transform` (with `rotationCentre`), the cuttingPlane `transform` (or `coordinateSystem`) | as v2412: the axisAngle rotation is the quaternion's (identity for a zero angle or axis); fluxSummary takes the faces between the cellZone and the rest whose normal is within `tolerance` of the direction (or its opposite, flipped) and splits them into connected regions `<zone>:faceZone<i>` (decomposed runs and coupled patches are refused); formatOptions are merged as v2412 (every `default`, then every format entry, the surface's last), points are rotated about `rotationCentre`, moved by `origin` and scaled, vector fields rotated; the ensight writer is binary by default and writes v2412's `fieldsDict` state file. A surface format other than vtk or ensight under a vtk or ensight function object is written in the function object's format (ignored notice). |
+| SpalartAllmarasDES/DDES/IDDES and the `vanDriest` delta | run as v2412: the `ft2` term is a switch, off by default (v1912 always has it), and `lowReCorrection false` leaves psi at 0, as v2412; vanDriest takes the y* of every cell's nearest wall face and treats y+ above 500 as undamped (v1912 stops its wave there). `useSigma true` and DDES `shielding` other than standard are refused. |
+| `speciesSorption` (mass fraction) and `enthalpySorption` (temperature) conditions with the `patchCellsSource` fvOptions (rhoReactingFoam) | run as v2412: Langmuir equilibrium (cEq = max kl X p/(1 + kl X p)) with PseudoFirstOrder kinetics, the adsorbed mass integrated at every update of the condition (once per species equation), and its enthalpy (table or Hvap estimate, plus the specie Hs with `includeHs`); the sources go to the face cells once per time step. `absorbedMass<specie>` is written. Other equilibrium and kinematic models are refused, as is `patchCellsSource` of U. |
+| `laminar { model generalizedNewtonian; viscosityModel powerLaw; n ..; nuMin ..; nuMax ..; }` | runs as v2412: nu = max(nuMin, min(nuMax, nu sr^(n-1))) with sr = sqrt(2)\|symm(grad(U))\| and the transport nu (mu/rho in compressible solvers), written as `generalizedNewtonian:nu`; the other viscosity models are refused. |
+| `rhoCentralFoam` with a moving mesh (`constant/dynamicMeshDict`; v2412 merged `rhoCentralDyMFoam` into it) | runs as `rhoCentralDyMFoam` when the controlDict banner says v2412 (the same algorithm). |
+| Function objects in v2412 form: field names without the object's name (`L_P`, not `proudmanAcousticPower1:L_P`) unless `useNamePrefix true`; `norm` (L1, L2, Lp, max, composite, divisorField); `LambVector`; `histogram` models; momentum `writeMomentum`; valueAverage `windowType` (`approximate`, `none`; `exact` is refused) and its `regionFunctionObject.dat`; yPlus of `nutkWallFunction` patches with v2412's viscous-sublayer branch | as v2412 (gate `v2412FunctionObjects`). |
+| `div(phi,U) Gauss CoBlended Co1 scheme1 Co2 scheme2` | runs (in every release): scheme1 below Courant number Co1, scheme2 above Co2, blended between, as OpenFOAM. |
 | `compressible::thermalShell` (finite-area thermal shell) | the shell temperature `Ts_<region>` on the area mesh of the wall faces, with qr and the faOptions `externalHeatFluxSource` (power, flux, coefficient) and `contactHeatFluxSource` (kappaMethod fluidThermo); each patch of a regex entry gets its own shell, as in v2412 (hotRoomWithThermalShell matches v2412 to 1e-8). `makeFaMesh` reads `polyMeshPatches` as v2412 regular expressions. |
 | probes `fixedLocations false` | the probes keep their cells and sample the cell value whatever the `interpolationScheme` (as v1912, which ignores the scheme then). With the default `true`, OpenFOAM finds the cells again after each mesh motion; VelaCFD keeps the initial cells and says so in a notice. |
 | cyclicACMI `scale` (a `PatchFunction1` of time scaling the overlap, damBreakLeakage) | interFoam on static meshes: at each new time step the masks become clamp(scale(t)*mask, 1e-10, 1 - 1e-10), the coupled faces take the raw area times the mask and their `nonOverlapPatch` faces the raw area times 1 - mask, and the cells next to them get their volumes and centres again (`cyclicACMIPolyPatch::updateAreas`); weights and delta coefficients are kept. The owner patch's scale is used (cloned onto the neighbour patch). Refused in the other solvers, on moving meshes, with alpha sub-cycles and with a wall `nonOverlapPatch`. |
@@ -135,6 +193,28 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
 - **AMIWeights `writeFields true`**: the weight sums of each face of both
   sides as `<patch>_src.vtp` / `<patch>_tgt.vtp` in
   `postProcessing/<name>/<time>/` (serial runs), as v2412.
+- **propellerInfo** function object (v2412 only): the forces of the
+  propeller patches as J, KT, 10 KQ and eta0 in `propellerPerformance.dat`
+  each execution, and at write times the velocity on a sample disk
+  (`sampleDisk` rings r1..r2 about `axis`, angles from `alphaAxis`) in
+  `wake.dat`, `axialWake.dat` and a vtk disk
+  (`surfaces/<time>/disk.vtp`). As v2412: the disk's cells are found once,
+  at the first execution, and kept while the mesh moves; the
+  `interpolationScheme` read is the object's own (`cell` by default), not
+  the one inside `sampleDisk`; velocities on the disk are written as
+  cylindrical (r, angle, axial) triples. For a disk from the centre (r1 0)
+  v2412's wake files take each ring's values from the next ring and read
+  past the last point; Vela writes the rows that exist. `rotationMode MRF`
+  is refused (gate `propellerInfo2412`).
+- **cyclicAMI `useImplicit true`** (scalar fields, v2412 only): the
+  equation is solved as one matrix in which each AMI overlap (source face
+  i, target face j) is a face between their cells with coefficient
+  w_ij times the source face's coefficient, faces in upper-triangular
+  order, as v2412's lduPrimitiveMeshAssembly builds it; the flux on the
+  target side is the sum over those faces. Converged answers equal the
+  explicit coupling; the solver's path differs. Refused by name:
+  decomposed runs, GAMG (solver or preconditioner), non-symmetric
+  equations and vector fields (gate `implicitAMI2412`).
 - **SpalartAllmarasDES / DDES / IDDES**: v2412 builds them on its
   Spalart-Allmaras base, where the ft2 trip term is the switch `ft2`
   (default off; v1912 always has it), and `turbulenceFields` can write the
@@ -159,10 +239,130 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   refused).
 - **interfaceTrackingFvMesh**: the v2412 finite-area layout
   (`constant/finite-area/faMesh`, area fields in `<time>/finite-area`).
+- **Mesh motion**: `surfaceDisplacement` clips each point's move to the
+  length of `deltaT*velocity` (v1912: each component to that component),
+  and `displacementSBRStress` updates the cellMotion boundary values before
+  it takes the gradient of the cell displacement (v1912 uses the previous
+  solve's values). Gate `moveDynamicMesh2412` (SnakeRiverCanyon).
+- **dynamicMotionSolverFvMeshAMI** (pimpleFoam, a solidBody motion, one
+  cyclicAMI pair; the mixerVesselAMI2D-topologyChange tutorial): at every
+  update, the first included, the AMI of the original faces at the new
+  points splits the pair's faces 1-to-1: each face with more than one
+  overlap gets a copy per further overlap (same points and cell), the
+  copies after the original faces. As in v2412, a source face's area is
+  its original's at the old points times the AMI weight, the target's the
+  opposite; the face centres stay those of the points (v2412 reads
+  `moveFaceCentres` only from a mesh that it wrote with `createAMIFaces`);
+  the cells keep the volumes and centres the copies give them (v2412
+  builds the cell geometry before it sets the split areas, so the cells
+  next to the AMI come out larger); V0 is the previous mesh's volumes;
+  the mesh fluxes of the source side scale by the split area over the
+  face's geometric area and the target's are the opposite of their
+  partner's; U is interpolated to Uf before CorrectPhi. The mesh is
+  written at write times with `createAMIFaces`, `srcSize`, `tgtSize` and
+  `moveFaceCentres 0`. The tutorial's first steps match v2412 to 1e-11.
+  Decomposed runs follow v2412's distributed AMI: the AMI of the pair
+  gathered over the processors splits each processor's own faces (its
+  originals, then its copies), and a face's partner may sit on another
+  processor (one-donor halo; the target side's mesh fluxes come from the
+  gathered source side). The tutorial on 2 and 4 processors matches
+  v2412's decomposed runs to 2e-11 over 10 steps. The gathered pair is
+  walked in the undecomposed face order (from faceProcAddressing), so each
+  processor's split is the serial run's split restricted to it (v2412's
+  distributed AMI orders some faces' overlaps differently, which only
+  permutes the copies of those faces). `vela reconstructPar` puts the
+  split processor meshes together as the serial run splits them and
+  reconstructs the fields onto that mesh (v2412's reconstructPar stops on
+  the missing pointProcAddressing, and its reconstructParMesh aborts on
+  such a case); the reconstructed 2- and 4-processor runs match the serial
+  v2412 run, mesh and AMI face values included.
+  A restart from such a mesh, other motion solvers,
+  cyclicACMI or periodic AMI, `lowWeightCorrection` and faces that
+  overlap nothing are refused. Gate `amiTopology2412` (a 2-D annulus, 5
+  steps, 1e-13; the same case without the split fails it).
 
 Gate `ami2412` (stored v2412 results of an annular-sector case with a
 curved non-conformal AMI and corner wall cells) checks the first two; the
 same case with a v1912 banner fails it.
+
+## Newer releases: ESI v2506-v2606 and OpenFOAM 14
+
+Cases written by ESI v2506, v2512 or v2606 follow v2412's forms (their
+banner is v2412 or later). v2606 changed heat diffusion in solids with
+anisotropic conductivity (harmonic face-normal interpolation whatever the
+scheme) and in solids with several materials across cell zones. VelaCFD
+follows v2412 there: when a v2606 case's `thermophysicalProperties` uses an
+anisotropic transport (`...AnIso`) or `pureZoneMixture`, the log says
+`solid heat diffusion follows v2412, not v2606` and an approximated notice
+is recorded.
+
+v2606 renamed the thermal shell's fields (`compressible::thermalShell`):
+the shell fields carry no region suffix unless `suffixing` asks for one
+(`default` or a true switch gives `_<region>`, any other word is the suffix
+itself), and the entries `Ts`, `h` and `qs` name them (defaults `Ts`, `h`,
+`qs` plus the suffix). The gas temperature is `Tprimary` (default `T`; the
+old `T` entry is still read). The faOptions `externalHeatFluxSource` and
+`contactHeatFluxSource` name the shell temperature `Ts` (old name `T`), and
+v2606 looks for the faOptions file in `constant/finite-area/`, then
+`system/finite-area/`, before the v2412 places `constant/faOptions` and
+`system/faOptions`. VelaCFD reads all of these on v2606 cases. Several area
+meshes (`area <name>`, as in `hotRoomWithThermalShell.multi-area`) are still
+refused.
+
+v2606 also changed two gradient results, and VelaCFD follows it on v2606
+cases. Its `cellLimited` limiter computes the base gradient in place, which
+`iterativeGauss` does not provide, so `cellLimited iterativeGauss linear N k`
+is `cellLimited Gauss linear k` (`cellMDLimited` and the face limiters still
+iterate). A bare `iterativeGauss` gradient listed in fvSolution `cache` is
+updated the same way, so it iterates only the first time it is computed.
+
+OpenFOAM 14 cases (`| Version:  14 |` in the banner of `system/controlDict`)
+are run with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: run
+with OpenFOAM 13 forms (controlDict header)` and an approximated notice is
+recorded, since results can differ where 14 changed a solver or a default.
+OpenFOAM 14's `XiFluid` (rewritten with unburnt and burnt phases) is
+refused. OpenFOAM 14's case syntax is read:
+
+- named dimension sets (`[velocity]`, `[turbulentViscosity]`,
+  `[turbulentKineticEnergy]`, `[turbulentEpsilon]`, `[turbulentOmega]`,
+  `[dynamicDiffusivity]`, `[heatFluxDensity]`, ...) and scaled units inside
+  dimension brackets (`[mm]`, `[rpm]`, `[bar]`, `[kcal/mol]`);
+- values with units (`angleOfAttack 0 [deg];`, `mixingLength 5 [mm];`),
+  converted to SI as OpenFOAM 13 does, from the first file read on (the
+  `controlDict` and what it includes);
+- `#print`, `#dump` and `#codeBlock ... #endCodeBlock` (with `#codeInclude`)
+  around `#calc` lines; `#calc` results are written at `writePrecision`, as
+  OpenFOAM writes them once its Time exists (OpenFOAM 13 cases too);
+- `internalField { type zonal; defaultValue ...; zones { ... } }`: the zone
+  generators (`box`, `cylinder`, `lookup`, ...) are run on the case mesh;
+  other field functions (`coded`, `surfaces`, wave and atmospheric
+  functions) are refused;
+- `functionalFixedValue` patches with a `zonal` value (evaluated once, when
+  the field is read; written back as `fixedValue`);
+- the renamed turbulence inlets `turbulentKineticEnergy`,
+  `turbulentEpsilon` and `turbulentOmega` (whose `Cmu` is the condition's
+  own, default 0.09, in Foundation cases);
+- `diameterModel { type constant; d ...; }` in multiphaseEuler phases;
+- model coefficients in a dictionary named by the model (`kEpsilon { C1
+  1.5; }`, `localInteraction { ... }`), where OpenFOAM 13 has
+  `<model>Coeffs`; regular-expression dictionary names
+  (`"plastic|BinghamPlastic"`) are matched too;
+- `#include "file"(name=value, ...)`, whose arguments are entries while the
+  file is read;
+- `int(...)` in `#calc`; `minCellsPerProcessor` for GAMG's
+  `nCellsInCoarsestLevel`; a `cutPlane` surface without `planeType`
+  (point and normal); `Gauss cubic <gradient>` when that gradient is
+  `Gauss linear`; the `turbulentKineticEnergy`, `turbulentEpsilon` and
+  `turbulentOmega` source conditions of `massSource`;
+- `constant/reactionProperties` and `reactionModel` (OpenFOAM 14's names of
+  `combustionProperties` and `combustionModel`).
+
+OpenFOAM 14's chemistry (`chemistryProperties` without `chemistryType`, the
+solver in its own dictionary such as `ode { solver seulex; }`) is refused:
+VelaCFD has OpenFOAM 13's EulerImplicit chemistry.
+
+Gate `of14CaseSyntax` checks the syntax on a small channel against stored
+OpenFOAM 14 results.
 
 ## OpenFOAM Foundation (v11+) cases
 
@@ -1224,9 +1424,20 @@ unit on `constant` values and `table` with `format csv`; arguments of
 mesh-motion functions are read in the user time unit, and
 `$<file>!<path>` takes an entry from another dictionary file (relative to
 the one being read). The tutorial matches OpenFOAM 13 to about 1e-7 over
-its first 10 CAD (gate `foundationEngineRegions`: 4e-11). Refused: a
-`topoChanger` (the `meshToMesh` swap at 100 CAD) in a foamMultiRun region,
-and `thermalInertia` on intersection walls.
+its first 10 CAD (gate `foundationEngineRegions`: 4e-11). The fluid
+region's `meshToMesh` topology changer (the swap at 100 CAD) rebuilds the
+multi-region solver on the new fluid mesh: cells and patches are mapped by
+the overlaps of the poly meshes (not the stitched geometry of the
+couples), new cells that overlap nothing take the cells of the nearest
+covered ones by OpenFOAM's stabilisation wave, and the faces of couples
+between regions keep the values of their original faces (conformed,
+mapped, unconformed on the new stitch) without the conditions being
+evaluated. The first steps after the swap match OpenFOAM 13 to about
+1e-4; the exhaust blowdown that follows is round-off chaotic (OpenFOAM 13
+against itself with a pressure tolerance of 1e-13 instead of 1e-14
+differs by 11% in U at 101.5 CAD, VelaCFD by 5%). Refused:
+`thermalInertia` on intersection walls, a swap in a case with more than
+one fluid region.
 
 `incompressibleFluid` with `adjustTimeStep` takes OpenFOAM 13 foamRun's
 time step: maxCo (no default) and maxDeltaT (no default) limit it once the
@@ -1433,6 +1644,51 @@ yet: film transfer fvModels to fluid or VoF regions (refused), and
 `vela extrudeToRegionMesh` does not read OpenFOAM 13's film extrusion
 dictionary yet (make the film mesh with OpenFOAM 13).
 
+## v2412 overset cases
+
+Overset cases written for v2412 (a controlDict banner of v2412 or later, or
+the v2412 `holeLayers`/`useLayer` keys) run with v2412's overset rules:
+the inverseDistance POROUS cells and hole handling, the coupled overset patch
+(no convection through it, zero flux, the cell value as its face value), and
+v2412's interpolation of every field-operation result at the acceptor cells
+(one pass per operation, which matters for acceptors whose donors are
+acceptors themselves). Validated against v2412, with tight solver
+tolerances, on the tutorials of overPimpleDyMFoam, overSimpleFoam,
+overRhoPimpleDyMFoam, overRhoSimpleFoam, overBuoyantPimpleDyMFoam,
+overInterDyMFoam (simpleRotor, twoSimpleRotors, twoSquaresOutDomain,
+floatingBody, floatingBodyWithSpring, rigidBodyHull),
+overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
+(compressibleTwoSimpleRotors), overLaplacianDyMFoam and overPotentialFoam.
+
+- `fvc::correctRhoUf` (overRhoPimpleDyMFoam, overBuoyantPimpleDyMFoam):
+  v2412 interpolates the rho*U product at the acceptors before it forms the
+  face values, so the moving-mesh rhoUf follows. Faces between an acceptor
+  and a hole stay about 4e-8 from v2412's.
+- overInterDyMFoam's written `p` (`p_rgh + rho*gh`): v2412 interpolates
+  rho*gh and then the sum at the acceptors, and `gh` itself gets one pass
+  each time it is rebuilt after a mesh update. The pass count only shows
+  where meshes are each other's donors (rigidBodyHull's hull and propeller).
+- `bound()` on overset meshes (v2412, k and epsilon): `max(psi, psiMin)` and
+  its `fvc::average` are each interpolated at the acceptors before the
+  bounded values are assigned, so a bounded acceptor takes the interpolated
+  average of its donors' neighbourhoods.
+- `staticOversetFvMesh`: the stencil is built once and fields are not
+  interpolated by a mesh update.
+- `fluxCorrection true` (or `massCorrection`) on a scalar overset patch, with
+  an optional `zone`: after every matrix product the interpolated cells of
+  the zone are shifted so the flux through the fringe balances, as v2412's
+  overset patch does. PBiCGStab only, serial only; other solvers refuse it.
+- `overCompressibleInterDyMFoam` (v2412 only): laminar or a single-mixture
+  RAS model, no momentum predictor and no `moveMeshOuterCorrectors`; the
+  per-phase transport, the Foundation forms and isoAdvector refuse. With
+  surface tension the results stay about 2e-7 from v2412's: the interface
+  curvature magnifies round-off in alpha in nearly uniform cells (without
+  surface tension they agree to 1e-9).
+- Open: when cells change type (a new acceptor, or a hole that opens), the
+  first step after it can differ by about 1e-8 (simpleRotor, rotatingSquare).
+- Gate: `tests/solvers/overset_v2412_validation.sh` compares against stored
+  v2412 results.
+
 ## v2412-only applications
 
 - **Multi-world runs** (`-world <name>` under `mpirun -app`, coupled by
@@ -1464,7 +1720,30 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   notice on a static mesh (v2412 stops there). The movingCone tutorial
   matches v2412 to 8e-13 over its 600 steps (gate
   `v2412SolidMovingCone`), and with its mesh held still to 1e-13 with
-  PIMPLE, SIMPLE and a `betavSolid`.
+  PIMPLE, SIMPLE and a `betavSolid`. A steady run ends, as OpenFOAM's
+  `simpleControl`, after the first iteration in which the first initial
+  residual of every field named in `SIMPLE` `residualControl` is below its
+  tolerance (that iteration is written).
+- **Multi-material solids (OpenFOAM v2606 `pureZoneMixture`)** in solidFoam:
+  `thermoType { type heSolidThermo; mixture pureZoneMixture; ... }` with one
+  sub-dictionary of `mixture` per cellZone (and `none` for cells in no
+  zone; a later zone wins where zones overlap), isotropic or `constAnIso`
+  transport. The energy equation is v2606's: `fvm::laplacian(alpha, h) -
+  fvc::laplacian(alpha, h) + fvc::laplacian(kappa, T)`, anisotropic solids
+  with face tensors whose normal part is the harmonic mean of the two cells'
+  `n & aniAlpha & n` (times Cp for kappa). Its boundary flux follows the
+  walls' just-updated coefficients, as OpenFOAM's. Walls with
+  `externalWallHeatFluxTemperature` take `kappaMethod
+  directionalSolidThermo` (`alphaAni aniAlpha`, the conductivity along the
+  wall normal) and `h`/`q` as constant PatchFunction1s. Serial runs on a
+  static mesh without `betavSolid`; refused otherwise. The v2606
+  multiSolidWithAnisoConduction tutorial matches v2606 to 5e-15 with tight
+  linear solves (its GAMG solves stop at slightly different points, so
+  SIMPLE converges one iteration later), and gate `v2606MultiSolidAniso`
+  (four materials with different Cp on skewed blocks) to 5e-15 and the
+  same converged iteration. A case needs a v2412-or-later banner in
+  `system/controlDict` (the tutorials have one) so `hConst` takes v2412's
+  `Tref` default of Tstd.
 
 - **acousticFoam** (the acoustic pressure wave equation
   `d2dt2(pa) - c0^2 laplacian(pa) = 0`, `c0` from
@@ -1535,8 +1814,42 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   Bezier sbend) agree with v2412 to round-off over three cycles at tight
   solver tolerances; Spalart-Allmaras runs drift apart from round-off
   after about three cycles, amplified by the wall-distance iteration.
-  Refused: line searches, ISQP, Bezier optimisation loops and adjoint
-  kOmegaSST.
+  `updateMethod ISQP` updates volumetric B-spline shapes too, with v2412's
+  line searches (`ArmijoConditions`, `stepUpdateType` bisection or
+  quadratic, `minRatio`, `c1`, `maxIters`; written to
+  `uniform/lineSearch`), double-sided constraints
+  (`isDoubleSidedConstraint` with the objective's `target` and
+  `targetLeft`), control-point bounds (`lowerBounds`/`upperBounds`,
+  `lowerBound`/`upperBound`, `lowerCPBounds`/`upperCPBounds` or
+  `nonOverlappingCPs`, moved with the design by `updateBounds`; written to
+  `volumetricBSplinesDesignVariables` and
+  `optimisation/controlPoints/<box>lowerBounds<time>.csv`) and the
+  `optimisation/convergence` criteria (`designVariables`, `objective`,
+  `feasibilityThreshold`). The SQP sbend with ISQP, an Armijo search, a
+  double-sided volume constraint and `nonOverlappingCPs` agrees with v2412
+  over four cycles; its step scale `eta` to 2e-7, as the interior point
+  amplifies round-off. The solver-level `consistent` key, which v2412
+  ignores, is ignored. Line searches with the other update methods run
+  but are not yet checked against v2412. Refused: Bezier optimisation
+  loops.
+
+- **adjointOptimisationFoam, v2412 adjoint k-omega SST**
+  (`adjointRASModel adjointkOmegaSST`, with the primal `kOmegaSST`): the
+  adjoint `ka` and `wa` equations with their v2412 conditions
+  (`adjointZeroInlet`, `adjointOutletKa`/`adjointOutletWa`,
+  `adjointFarFieldTMVar1`/`adjointFarFieldTMVar2`, `kaqRWallFunction`,
+  `waWallFunction`), the mean-flow source of the adjoint momentum
+  equation, the wall-function terms (including dJ/dnut of `force` and
+  `moment` objectives) and the FI sensitivity term. As in v2412, the
+  model's terms are interpolated with `reverseLinear` unless
+  `interpolationSchemes` names them (`coeffsDiff`, `div(dR_dGradOmega)`,
+  `div(dR_dGradK)`, `sourceAdjontkOmegaSST`), and the primal model is
+  validated again before every primal solution, after the adjoint model
+  has reset omega in the wall cells. v2412's sbend and NACA0012 lift
+  k-omega SST tutorials agree with v2412 to 2e-9 in the sensitivities
+  after 30 iterations. Refused: several primal solvers, decomposed runs,
+  averaged primal fields, `F3`, coupled patches, other interpolation
+  schemes for these terms and objectives with cell sources for k.
 
 - **adjointOptimisationFoam, v2412 topology optimisation**
   (`designVariables` of `type topO`, `updateMethod nullSpace`, a
@@ -1559,8 +1872,46 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   `optimisation/topOIsoSurfaces` (VTP and STL; serial runs). R_05x,
   R_10x, R_20x_massConstr, Dual_Bottleneck 30-70 and the 3DBox `losses`
   cases on a coarser mesh agree with v2412 to round-off over three
-  cycles at tight solver tolerances. Refused: ISQP, MMA, level-set
-  designs, turbulent porosity, and restarts of a topology run.
+  cycles at tight solver tolerances. `updateMethod ISQP` (v2412's
+  interior-point SQP over an L-BFGS Hessian, with `preconditioner`
+  `diag`, `invHessian` or `ShermanMorrison`, `includeExtraVars` with the
+  penalty `c` as a Function1 of time, `targetConstraintReduction`, and
+  the `meritFunction` file) updates topology designs too; R_10x-init
+  agrees exactly over three cycles, and the 3DBox SQP cases to the
+  round-off of their adjoint solutions, which the interior-point
+  iterations amplify about a millionfold in OpenFOAM as in VelaCFD.
+  Turbulent (Spalart-Allmaras) porosity runs too: `topOSource` acts on
+  `nuTilda`, on the v2412 `advectionDiffusion` wall distance `yWall`
+  (recomputed, warm-started, after each design update) and on the adjoint
+  `nuaTilda` and `da` equations, which add their own topology
+  sensitivities (`includeDistance`, `adjointEikonalSolver`);
+  `adjointOutletNuaTildaFlux` outlets are read. Several adjoint solvers may
+  share the primal solver (one adjoint model and eikonal equation each);
+  as in v2412 each solver's sensitivities follow its own solution, so the
+  `da` written with a later solver's fields is already solved. The turbulent
+  linear/losses, losses-massConstr and uniformity-losses tutorials agree with
+  v2412 to 9e-13 over two cycles; the BP ones agree to 1e-12 after the first
+  cycle (ISQP then amplifies round-off).
+  Level-set designs (`designVariables` of `type levelSet`, `updateMethod
+  MMA`) run laminar and with Spalart-Allmaras: the design starts as the
+  wall distance, is Helmholtz-filtered, and its zero contour seeds a
+  signed distance whose smoothed (`sigmoidal` or `smooth`) Heaviside sets
+  `beta`; MMA is Svanberg's method with v2412's asymptote and move-limit
+  rules and its `uniform/updateMethodDict` state. The tutorials' volume
+  constraint uses the `stepRamp` Function1, which is now read everywhere.
+  Laminar R_05x_NB_01x agrees with v2412 to 3e-13 and turbulent
+  R_05x_NB_01 to 2e-11 over two cycles.
+  The tutorials' `reEval` runs (a `singleRun` without an `optimisation`
+  dictionary, its adjoint solver `active false` with
+  `computeSensitivities false`) run in cases whose controlDict banner says
+  v2412: the primal is solved and the objectives evaluated, the adjoint
+  fields are created but never solved, and the solver dictionary carries
+  an empty `sensitivities` list, as v2412 writes them. The R_10x reEval on
+  a mesh made by v2412's cfMesh from the optimised shape agrees with v2412
+  to 7e-14; VelaCFD does not yet run cfMesh itself.
+  Refused: line searches for topology designs, MMA with
+  `dynamicRhoInitialisation`, level-set designs in parallel runs, and
+  restarts of a topology run.
 
 - **vibrationShell** (an acousticFoam pressure patch carrying a v2412
   `KirchhoffShell` plate on its finite-area mesh, as the obliqueAirJet main
@@ -1632,6 +1983,50 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   (`fam::div`) removes the normal component of the convected flux, as
   OpenFOAM (v1912 and v2412) does; this matters on curved or bent films
   and also changes liquidFilmFoam results on such meshes.
+  values when the film bounds `h`, as v2412. Refused: turbulent films,
+  injection models, the plain `contactAngle` force, film pressure input
+  `p` and decomposed runs. The tutorials match v2412 to round-off
+  (filmPanel0's inletOutlet side patch picks its branch from the sign of
+  v2412's round-off noise in `h`, so `pf` differs there by up to 6e-4).
+- **surfactantFoam, sphereSurfactantFoam and liquidFilmFoam on v2412
+  cases**: the v2412 file layout (`system/finite-area/faSchemes|faSolution`,
+  area and edge fields read from and written to `<time>/finite-area/`, the
+  volume fields `Cvf`, `H` and `U` in `<time>`), chosen by the files
+  present. With the v2412 banner the area mesh geometry follows v2412: the
+  point area normals use the "face dual method" (each face adds, at each of
+  its points, two half-edge triangle normals around its point average,
+  weighted by the inverse squared side lengths) and the skew correction
+  vectors are always kept (v1912 drops them below a skewness of 0.1). The
+  planeTransport and sphereTransport tutorials match v2412 to round-off.
+  The v2412 `surfaceCourantNumber` function object runs in these solvers:
+  `0.5 deltaT sum|phis|/S` per face, its min, max and mean in
+  `postProcessing/<name>/<startTime>/surfaceCourantNumber.dat` and the
+  field (`result`, zeroGradient patches) at its write times; a `cache`
+  sub-dictionary of `faSolution` is read (v2412 recalculates a cached area
+  gradient whenever its field changed, so it changes nothing). The
+  liquidFilmFoam cylinder tutorial matches v2412.
+- **Immersed moving bodies on a film (OpenFOAM v2606
+  `kinematicThinFilmIBM`)**: `liquidFilmModel kinematicThinFilmIBM` reads
+  the bodies from `constant/regionFaIBMProperties`, one sub-dictionary per
+  body with a closed `surface` (Wavefront OBJ, `<constant>/...`), a
+  `solidBodyMotionFunction` and optional `solveType` (`direct`, the
+  default, or `invDistance`) and `stencilRadiusFactor` (1.5). Each step
+  the bodies move, film faces whose centres lie inside a body take its
+  velocity, the faces next to them a blend of the body velocity at the
+  nearest surface point and the film velocity interpolated from the film
+  faces within the stencil radius of a point outside it, and the momentum
+  equation gets v2606's forcing `(UEqn(Ustar) - rhs) & Ustar` on those
+  faces. Writes `Ustar` under `<time>/finite-area/` and `faceType` (the
+  last body's 0 film, 1 forcing, 2 inside) in the time directory, as
+  v2606. v2606's `sine` and `cosine` Function1s are integrable (it takes
+  the other wave form at the two ends, without the 1/(2 pi frequency)
+  factor), which `rotatingMotion` uses; earlier releases refuse them there.
+  The windshield tutorial matches v2606 to the 6 written digits over its
+  first 500 steps, and gate `filmIbmV2606` (two bodies, sine and constant
+  rotation, both stencil weightings, rain absorbed by the film) to 5e-11.
+  `makeFaMesh` matches `polyMeshPatches` against patch groups too, as
+  OpenFOAM does (the tutorial lists the group `wall`). Refused: decomposed
+  runs, surfaces with line elements and paths not under the case.
 
 ## Where newer releases compute something else
 

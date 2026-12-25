@@ -5,6 +5,7 @@
 // financialFoam (financial).
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <ostream>
 #include <stdexcept>
@@ -13,6 +14,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/solvers/basic.hpp"
@@ -121,6 +123,16 @@ LaplacianSolver::LaplacianSolver(const std::string& caseDir, std::ostream& log, 
         tp = io::readDictionary(file, po);
         io::notices().watch(tp, file, {});
         const scalar DT = fv::options_detail::readDimensionedScalar(tp, "DT");
+        // OpenFOAM's laplacianFoam family reads DT only; tutorials keep
+        // incompressible leftovers (transportModel, nu, model coefficients)
+        // it ignores too.
+        std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
+            for (const io::Entry* e : d.entries()) {
+                e->markUsed();
+                if (e->isDict()) markAll(e->dict());
+            }
+        };
+        markAll(tp);
         DT_ = std::make_unique<fv::volScalarField>(ctx, "DT", DT, "calculated");
     }
     ctx_->registry().add(*DT_);
@@ -187,6 +199,7 @@ void LaplacianSolver::solveT() {
         fvOptions_->constrain(M);
         logSolve(M.solve(linearSolver(n)));
         fvOptions_->correct(T);
+        afterTSolve(M);
     }
     profileMark("laplacian");
 }

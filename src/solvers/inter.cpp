@@ -129,6 +129,9 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
           s.movingRefinement = !overset;  // InterSolver itself (not its derived solvers)
           s.overset = overset;
           s.acmiScale = !overset;
+          // OpenFOAM 13 non-conformal couples are stitched again at each
+          // move (fvMeshStitcher), as in incompressibleFluid.
+          s.stitchMovingCouples = !overset;
           return s;
       }()) {
     // OpenFOAM 13 incompressibleVoF: twoPhaseSolver's alpha predictor and
@@ -145,8 +148,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         // momentum sources).
         readVoFCavitation(io::foundationFvOptions(case_.dir(), case_.region()).vofCavitation, vofCavitation_);
         if (vofCavitation_.model >= 0) {
-            if (meshMoving() || overset)
-                io::refuse("VoFCavitation", "VoFCavitation on a moving mesh is not implemented yet");
+            if (overset) io::refuse("VoFCavitation", "VoFCavitation on an overset mesh is not implemented yet");
             if (lts_) io::refuse("VoFCavitation", "VoFCavitation with local time stepping is not implemented yet");
             for (const char* term : {"ddt(alpha)", "ddt(rho,U)"})
                 if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
@@ -159,16 +161,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         io::refuse("VoFCavitation", "VoFCavitation needs OpenFOAM 13's incompressibleVoF forms (not VELA_V1912_FORMS)");
     }
     initFields();
-    if (overset) {
-        if (!meshMoving())
-            io::refuse("dynamicMesh", "overInterDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
-        overset_ = detail::createCaseOverset(case_, *ctx_, startTimeName_);
-        ctx_->setOverset(overset_);
-        const label n = ctx_->nCells();
-        cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
-        interpolatedCells_ =
-            Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
-    }
+    if (overset) setupOverset();
     startTimeIndex_ = time_->timeIndex();
     if (lts_) {
         fillArray(rDeltaT_, ctx_->nCells(), scalar(1));
@@ -177,9 +170,17 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         ctx_->registry().add(*rDeltaTField_);
         log_ << "Using LTS\n";
     }
+    readTurbulenceDensity();
     if (overset_) {
+        // v2412 overInterDyMFoam builds incompressible::turbulenceModel on
+        // phi and never reads turbulenceProperties' `density` (interFoam's
+        // incompressibleInterPhaseTransportModel does): its tutorials carry
+        // `density variable` with no effect.
+        if (io::v2412Dialect()) (void)turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");
         createTurbulence(nullptr, false);
-        detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
+        // realizableKE is validated in v2412 (rigidBodyHull).
+        if (!(io::v2412Dialect() && turbulence_->type() == "realizableKE"))
+            detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
         if (turbulence_->type() != "Stokes") {
             // The stencil exists before turbulence->validate() (which
             // interpolates nut in the interpolated cells).
@@ -193,9 +194,12 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         createTurbulence();
         readPhaseTransport13();
     } else {
-        createTurbulence();
+        // density variable: v2412 never validates the phase model, so the
+        // first step's momentum sees nut as read.
+        createTurbulence(nullptr, !rhoVariable_);
     }
-    setupCorrectPhiAndMotion();
+    // v2412's overInterDyMFoam has no initial flux correction.
+    setupCorrectPhiAndMotion(!(overset_ && io::v2412Dialect()));
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -216,11 +220,15 @@ void InterSolver::setupAcmiScaling() {
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
     : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
+          allowOversetPatches(d.overset);
           Setup s{d.pressureName, true, d.compressible};
           s.pressureReference = d.pressureReference;
-          s.movingMesh = d.movingMesh;
-          s.refiningMesh = d.refiningMesh;
+          s.noPressureReference = d.noPressureReference;
+          s.movingMesh = d.movingMesh || d.overset;
+          s.refiningMesh = d.refiningMesh && !d.overset;
           s.layerChanges = d.layerChanges;
+          s.overset = d.overset;
+          s.stitchMovingCouples = d.stitchMovingCouples;
           s.region = d.region;
           return s;
       }()),
@@ -347,7 +355,9 @@ void InterSolver::readProperties() {
     std::string tpFile;
     static thread_local io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readPhaseTransportProperties(case_.dir(), po, tpFile);
-    io::notices().watch(tp, tpFile, {});
+    // The phases keep the coefficients of viscosity models they do not
+    // select (damBreak's CrossPowerLawCoeffs); OpenFOAM never reads them.
+    io::notices().watch(tp, tpFile, {{"*/*Coeffs", io::UnreadLevel::quiet}, {"*/*Coeffs/**", io::UnreadLevel::quiet}});
     transportDict_ = &tp;
     const auto phases = tp.get<std::vector<std::string>>("phases");
     if (phases.size() != 2) throw std::runtime_error(tpFile + ": phases must name two phases");
@@ -636,11 +646,11 @@ void InterSolver::initFields() {
             if (auto* tp = dynamic_cast<fv::TotalPressurePatchField*>(&p_->patchField(i))) tp->useDensity();
     }
 
-    // p = p_rgh + rho gh, with the reference level when p_rgh has none
-    // (OpenFOAM 13 sets it once: not again on a solver rebuilt after a
-    // refinement, whose p_rgh is the mapped one).
+    // p = p_rgh + rho gh, with the reference level when p_rgh has none.
+    // OpenFOAM 13's VoF solvers set no level at construction (p = p_rgh +
+    // rho gh as read); the first pressure corrector sets it.
     pStatic_ = std::make_unique<fv::volScalarField>(calcField(ctx, "p"));
-    updateStaticPressure(!(io::caseOverlay() && io::foundationDialect()));
+    updateStaticPressure(!io::foundationDialect());
     ctx_->registry().add(*pStatic_);
 
     // alphaPhi0.<phase1>: read on a restart, else phi interpolate(alpha1).
@@ -715,7 +725,21 @@ void InterSolver::updateRho() {
     const scalar* a1b = alpha1_->boundary().data();
     const scalar* a2 = alpha2_->internal().data();
     const scalar* a2b = alpha2_->boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1 + a2[i] * r2; });
+    if (acceptorPasses()) {
+        // v2412 overset: alpha1*rho1, alpha2*rho2 and their sum are field
+        // results, each interpolated at the acceptors (it shows where an
+        // acceptor's donor is an acceptor at the free surface: rigidBodyHull).
+        Array<scalar> t(nc);
+        scalar* tp = t.data();
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1; });
+        acceptorPass(ri);
+        parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = a2[i] * r2; });
+        acceptorPass(tp);
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = ri[i] + tp[i]; });
+        acceptorPass(ri);
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1 + a2[i] * r2; });
+    }
     parallel_for(nb, VELA_LAMBDA(label i) { rb[i] = a1b[i] * r1 + a2b[i] * r2; });
     if (ctx_->nGhosts() > 0) rho_->updateGhosts();
 }
@@ -892,9 +916,12 @@ void InterSolver::updateAlphaSubCycles() {
     // fluxes and the time step of the previous step).
     if (!nAlphaSubCyclesFn_ || nAlphaSubCyclesIndex_ == time_->timeIndex()) return;
     nAlphaSubCyclesIndex_ = time_->timeIndex();
-    scalar mean = 0, co = 0;
-    alphaCourantNumber(mean, co);
-    const double co0 = double(co) * time_->deltaT0() / time_->deltaT();
+    double co0 = stepAlphaCo_;
+    if (stepAlphaCoIndex_ != time_->timeIndex()) {
+        scalar mean = 0, co = 0;
+        alphaCourantNumber(mean, co);
+        co0 = double(co) * time_->deltaT0() / time_->deltaT();
+    }
     nAlphaSubCycles_ = std::max<label>(1, static_cast<label>(std::ceil(nAlphaSubCyclesFn_->value(co0))));
 }
 
@@ -956,6 +983,12 @@ void InterSolver::solveAlpha(bool finalIter) {
     }
     updateRho();
     profileMark("alpha equation");
+}
+
+void InterSolver::correctAlpha2() { oneMinus(*alpha2_, *alpha1_); }
+
+void InterSolver::blendAlphaCorrection(scalar* ai, const scalar* a10) {
+    parallel_for(ctx_->nCells(), VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
 }
 
 void InterSolver::alphaEqn(scalar dt, bool finalIter) {
@@ -1109,7 +1142,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         }
         // interPhaseChangeFoam leaves alpha2 at its start-of-equation value
         // until the first corrector (the compression flux uses it).
-        if (!phaseChangeForm) oneMinus(*alpha2_, alpha1);
+        if (!phaseChangeForm) correctAlpha2();
         correctMixture();
     }
 
@@ -1254,7 +1287,24 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 scalar* o = SuC.data();
                 const scalar* sp = Sp.data();
                 const scalar* ai = alpha1.internal().data();
-                if (phaseChangeForm) {
+                if (phaseChangeForm && acceptorPasses()) {
+                    // v2412 overset: alpha10 - alpha100, divU*(...),
+                    // vDotvmcAlphal*alpha10 and the difference are field
+                    // results (one acceptor pass each).
+                    const scalar* du = divU.data();
+                    const scalar* a100 = alpha10Prev.data();
+                    Array<scalar> w(nc);
+                    scalar* wp = w.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = ai[c] - a100[c]; });
+                    acceptorPass(o);
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = du[c] * o[c]; });
+                    acceptorPass(o);
+                    parallel_for(nc, VELA_LAMBDA(label c) { wp[c] = sp[c] * ai[c]; });
+                    acceptorPass(wp);
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] - wp[c]; });
+                    acceptorPass(o);
+                    alpha10Prev = alpha1.internal().clone();
+                } else if (phaseChangeForm) {
                     const scalar* du = divU.data();
                     const scalar* a100 = alpha10Prev.data();
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = du[c] * (ai[c] - a100[c]) - sp[c] * ai[c]; });
@@ -1262,8 +1312,11 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 } else {
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = -sp[c] * ai[c]; });
                 }
-                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
-                                   Sp.data(), SuC.data(), mRho);
+                // interPhaseChangeFoam passes the accumulated alpha flux as
+                // the limiter's phi (outflow test on boundary faces); the VoF
+                // solvers pass the unlimited high-order flux.
+                fv::mules::correct(alpha1, rDt, phaseChangeForm ? *alphaPhi10_ : alphaPhiUn, corr, alphaMax_, 0,
+                                   mulesControls_, alphaRDeltaT(), Sp.data(), SuC.data(), mRho);
             } else {
                 fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(), nullptr,
                                    nullptr, mRho);
@@ -1274,11 +1327,9 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += c[f]; });
             } else {
                 // Under-relax the correction for all but the first corrector.
-                scalar* ai = alpha1.internal().data();
                 scalar* ab = alpha1.boundary().data();
-                const scalar* a10 = alpha10.data();
                 const scalar* a10b = alpha10B.data();
-                parallel_for(nc, VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
+                blendAlphaCorrection(alpha1.internal().data(), alpha10.data());
                 // GeometricField assignment: v1912's mixedFvPatchField (and
                 // the conditions derived from it, e.g. variableHeightFlowRate)
                 // ignores it and keeps its last evaluated values;
@@ -1318,7 +1369,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                                          alphaRDeltaT(), nullptr, nullptr, mRho, mRho0);
             }
         }
-        oneMinus(*alpha2_, alpha1);
+        correctAlpha2();
         correctMixture();
     }
 
@@ -1375,53 +1426,50 @@ const fv::surfaceScalarField* InterSolver::findExtraSurfaceField(const std::stri
 bool InterSolver::alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
                                Array<scalar>& divU) {
     if (vofCavitation_.model >= 0) {
-        // OpenFOAM 13 incompressibleVoF::alphaSuSp and divU = fvc::div(phiCN)
-        // (static mesh).
+        // OpenFOAM 13 incompressibleVoF::alphaSuSp (the cavitation model).
         vofCavitationAlphaSuSp(Su, Sp);
-        const auto d = fv::fvc::div(phiCN);
-        divU = d.internal().clone();
-        return true;
-    }
-    // OpenFOAM 13 incompressibleVoF::alphaSuSp: the sources of alpha1 and
-    // alpha2's equations, divergent() when any fvModel adds one.
-    if (!foundationVoF_ || !fvOptions_) return false;
-    const label nc = ctx_->nCells();
-    bool any = false;
-    for (const auto& o : fvOptions_->options()) {
-        auto* ps = dynamic_cast<fv::VoFPhaseSource*>(o.get());
-        if (!ps) continue;
-        const bool one = ps->phaseFraction() == alpha1_->name();
-        if (!one && ps->phaseFraction() != alpha2_->name()) continue;
-        if (!any) {
-            fillArray(Sp, nc, scalar(0));
-            fillArray(Su, nc, scalar(0));
-            any = true;
+    } else {
+        // OpenFOAM 13 incompressibleVoF::alphaSuSp: the sources of alpha1
+        // and alpha2's equations, divergent() when any fvModel adds one.
+        if (!foundationVoF_ || !fvOptions_) return false;
+        const label nc = ctx_->nCells();
+        bool any = false;
+        for (const auto& o : fvOptions_->options()) {
+            auto* ps = dynamic_cast<fv::VoFPhaseSource*>(o.get());
+            if (!ps) continue;
+            const bool one = ps->phaseFraction() == alpha1_->name();
+            if (!one && ps->phaseFraction() != alpha2_->name()) continue;
+            if (!any) {
+                fillArray(Sp, nc, scalar(0));
+                fillArray(Su, nc, scalar(0));
+                any = true;
+            }
+            Array<scalar> su, sp;
+            ps->phaseSuSp(su, sp);
+            scalar* oSu = Su.data();
+            scalar* oSp = Sp.data();
+            const scalar* a1 = alpha1_->internal().data();
+            const scalar* a2 = alpha2_->internal().data();
+            const scalar* isu = su.data();
+            const scalar* isp = sp.data();
+            if (one) {
+                // Su += alpha2 Su1, Sp += alpha2 Sp1
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        oSu[c] += a2[c] * isu[c];
+                        oSp[c] += a2[c] * isp[c];
+                    });
+            } else {
+                // Su -= alpha1 (Su2 + Sp2), Sp += alpha1 Sp2
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        oSu[c] -= a1[c] * (isu[c] + isp[c]);
+                        oSp[c] += a1[c] * isp[c];
+                    });
+            }
         }
-        Array<scalar> su, sp;
-        ps->phaseSuSp(su, sp);
-        scalar* oSu = Su.data();
-        scalar* oSp = Sp.data();
-        const scalar* a1 = alpha1_->internal().data();
-        const scalar* a2 = alpha2_->internal().data();
-        const scalar* isu = su.data();
-        const scalar* isp = sp.data();
-        if (one) {
-            // Su += alpha2 Su1, Sp += alpha2 Sp1
-            parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    oSu[c] += a2[c] * isu[c];
-                    oSp[c] += a2[c] * isp[c];
-                });
-        } else {
-            // Su -= alpha1 (Su2 + Sp2), Sp += alpha1 Sp2
-            parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    oSu[c] -= a1[c] * (isu[c] + isp[c]);
-                    oSp[c] += a1[c] * isp[c];
-                });
-        }
+        if (!any) return false;
     }
-    if (!any) return false;
     if (meshMoving()) {
         // divU = fvc::div(phiCN + mesh.phi()), the mesh flux itself (not
         // fvc::meshPhi's Crank-Nicolson average).
@@ -1547,11 +1595,16 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
             parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = sbv[i] * kb[i]; });
         }
     }
+    // v2412 overset: sigma*K is a field result, interpolated at the acceptors.
+    if (overset_ && io::v2412Dialect() && !overset_->solving()) overset_->interpolate(sigmaK.internal().data());
     const auto sigmaKf = fv::fvc::interpolate(sigmaK);
     const std::string aName = alpha1_->name();
     const auto snA =
         fv::fvc::snGrad(*alpha1_, schemes_.snGrad("snGrad(" + aName + ")"), schemes_.grad("grad(" + aName + ")"));
-    const auto snR = fv::fvc::snGrad(*rho_, schemes_.snGrad("snGrad(rho)"), schemes_.grad("grad(rho)"));
+    const std::unique_ptr<fv::volScalarField> dens = faceForceDensity();
+    const fv::volScalarField& rhoF = dens ? *dens : *rho_;
+    const auto snR = fv::fvc::snGrad(rhoF, schemes_.snGrad("snGrad(" + rhoF.name() + ")"),
+                                     schemes_.grad("grad(" + rhoF.name() + ")"));
     fv::surfaceScalarField out(ctx, "faceForce");
     scalar* o = out.values().data();
     const scalar* sk = sigmaKf.values().data();
@@ -1979,6 +2032,9 @@ void InterSolver::setRDeltaT() {
 void InterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
+    // The step's sub-cycle count first: the step-start copies below depend
+    // on it.
+    updateAlphaSubCycles();
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
     alphaOldB_ = alpha1_->boundary().clone();
@@ -2021,7 +2077,19 @@ void InterSolver::step() {
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             // mesh.update(); gh and ghf on the moved mesh; with correctPhi
             // the corrected flux of Uf made relative, then the mixture.
+            // OpenFOAM 13 VoFSolver::moveMesh: a divergent flow (VoFCavitation)
+            // keeps div(absolute phi) of the mesh before the motion for
+            // CorrectPhi.
+            const bool keepDivU = correctPhi && vofCavitation_.model >= 0 && io::foundationDialect();
+            if (keepDivU) {
+                fv::surfaceScalarField absPhi(*ctx_, "phiAbs");
+                absPhi.values() = phi_->values().clone();
+                makeRelative(absPhi, -1);
+                correctPhiDivUOwned_ = fv::fvc::div(absPhi).internal().clone();
+                correctPhiDivU_ = &correctPhiDivUOwned_;
+            }
             moveMesh(correctPhi, final);
+            if (keepDivU) correctPhiDivU_ = nullptr;
             makeGh(false);
             if (correctPhi) {
                 correctMixture();
@@ -2139,6 +2207,11 @@ int InterSolver::run() {
         }
         setDeltaT(false, co, ac);
         time_->increment();
+        if (alphaCourantControl_) {
+            // OpenFOAM 13's alphaCoNum of preSolve: before the mesh moves.
+            stepAlphaCo_ = ac;
+            stepAlphaCoIndex_ = time_->timeIndex();
+        }
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
@@ -2173,6 +2246,42 @@ int InterSolver::run() {
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;
     return 0;
+}
+
+void InterSolver::readTurbulenceDensity() {
+    const std::string& app = case_.control().application;
+    // overInterDyMFoam builds incompressible::turbulenceModel (never reads
+    // density); interFoam and interIsoFoam the interPhase transport model.
+    if (!io::v2412Dialect() || (app != "interFoam" && app != "interIsoFoam") ||
+        (typeid(*this) != typeid(InterSolver) && typeid(*this) != typeid(InterIsoSolver)))
+        return;
+    const std::string d = turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");
+    if (d != "variable" && d != "uniform")
+        io::refuse("turbulenceProperties", "density " + d + " is not one of variable, uniform");
+    rhoVariable_ = d == "variable";
+    if (!rhoVariable_ || turbulenceProps_->simulationType == "laminar") return;
+    for (const char* f : {"k", "epsilon", "omega", "nuTilda", "R"}) {
+        const fv::DdtScheme ddt = schemes_.ddt(std::string("ddt(rho,") + f + ")");
+        if (ddt.kind != fv::DdtScheme::Kind::Euler)
+            io::refuse("ddtSchemes", std::string("density variable turbulence with ddt(rho,") + f +
+                                         ") other than Euler is not supported yet");
+    }
+}
+
+void InterSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) {
+    // fvm::ddt(rho, psi), Euler: rho and psi at the start of the step.
+    const fv::FvView v = ctx_->view();
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const scalar* r = rho_->internal().data();
+    const scalar* r0 = rho0_.data();
+    const scalar* f0 = psi.nOldTimes() > 0 ? psi.oldTime().data() : psi.internal().data();
+    scalar* D = eqn.ldu().diag().data();
+    scalar* S = eqn.source().data();
+    parallel_for(
+        ctx_->nCells(), VELA_LAMBDA(label c) {
+            D[c] += rDt * r[c] * v.m.V[c];
+            S[c] += rDt * r0[c] * f0[c] * v.m.V0[c];
+        });
 }
 
 }  // namespace vela::solvers

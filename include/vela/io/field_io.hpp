@@ -8,6 +8,7 @@
 // solver builds its device fields and boundary conditions from it.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -59,9 +60,23 @@ struct FieldData {
     const PatchFieldData* findPatch(const std::string& name) const;
 };
 
+// Whether two fields hold the same values: the internal field over n cells
+// and the `value` of each patch both give (patch types are not compared).
+bool sameValues(const FieldData& a, const FieldData& b, std::size_t n);
+
 // Number of components for a field class ("volVectorField" -> 3), or 0 if
 // the class is not a recognised geometric field.
 int fieldComponents(const std::string& className);
+
+// OpenFOAM 14's internalField given as a dictionary (a field function:
+// `type zonal`, ...): fills `values` (nComp per cell, or per face of
+// `patch` when it is not empty: a functionalFixedValue patch's value) for
+// the field file `path` from the specification `spec`. Registered by the
+// code that can build zones on the case mesh; without one readField
+// refuses such fields.
+using InternalFieldFunction = std::function<void(const std::string& path, const Dictionary& spec, int nComp,
+                                                 const std::string& patch, std::vector<double>& values)>;
+void setInternalFieldFunction(InternalFieldFunction f);
 
 // Read a field file. If `patches` is given, boundary entries are resolved
 // for every mesh patch in the same order (exact name, then patch groups /
