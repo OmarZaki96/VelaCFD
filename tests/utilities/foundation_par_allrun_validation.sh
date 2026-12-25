@@ -15,7 +15,9 @@
 #  - foamDictionary -set "entry0/...=..., ..." on polyMesh/boundary (a file
 #    that is a bare list), then -rename in the list form and with -entry
 #    (the entry keeps its place), and -dict -merge <file> (foamMergeCase's
-#    form: a sub-dictionary merged, "~name" removing an entry, a new entry).
+#    form: a sub-dictionary merged, "~name" removing an entry, a new entry);
+#  - foamDictionary without -expand prints $variables, #calc and an #include
+#    of a file not written yet as written, and takes -writePrecision.
 # Must-fail control: a setFields box one cell narrower must FAIL.
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the reference.
 #
@@ -63,8 +65,17 @@ steps() {  # case dir, out dir
         'simpleCoeffs { delta 0.001; }' '~decompositionMethod;' 'method simple;' > "$c/system/mergeDict"
     (cd "$c" && "${V[@]}" foamDictionary -dict -merge system/mergeDict system/decomposeParDict > log.merge 2>&1)
     python3 "$HERE/case_bundle.py" "$c" "$o/merge" system/decomposeParDict
+    # Without -expand, OpenFOAM reads with function entries disabled:
+    # $variables, #calc and an #include of a file not written yet are
+    # printed as written; -writePrecision is OpenFOAM 13's -precision.
+    printf '%s\n' 'FoamFile { format ascii; class dictionary; object queryDict; }' 'a 1; b $a;' \
+        'c #calc "2*$a";' 'times ( #include "$FOAM_CASE/constant/notYet" );' 'stroke 0.123456789012345;' \
+        > "$c/system/queryDict"
+    (cd "$c" && for e in b c times; do "${V[@]}" foamDictionary system/queryDict -entry "$e" -value; done \
+        && "${V[@]}" foamDictionary system/queryDict -entry times \
+        && "${V[@]}" foamDictionary system/queryDict -writePrecision 4 -entry stroke -value) > "$o/noExpand" 2> "$c/log.noExpand"
 }
-STEPS="decompose setFields foamDictionary rename merge"
+STEPS="decompose setFields foamDictionary rename merge noExpand"
 
 rm -rf "$WORK/case"
 python3 "$HERE/make_foundation_par_allrun_case.py" "$WORK/case"

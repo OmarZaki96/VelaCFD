@@ -1204,6 +1204,13 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             }
             continue;
         }
+        if (t.isDirective() && opts_.keepFunctionEntries && (t.text == "calc" || t.text == "neg")) {
+            Token n;
+            if (!lx.next(n)) lx.error("#" + t.text + ": a value expected");
+            out.push_back(std::move(t));
+            out.push_back(std::move(n));
+            continue;
+        }
         if (t.isDirective() && t.text == "neg") {
             // OpenFOAM Foundation: "#neg $var" / "#neg 1.5" is minus that
             // number.
@@ -1234,6 +1241,11 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             const std::string raw = n.isVariable() ? "$" + n.text : n.text;
             const std::string path = expandPath(lx, raw, fs::path(lx.sourceName()).parent_path().string());
             if (!fileExists(path)) {
+                if (opts_.keepFunctionEntries) {
+                    out.push_back(t);
+                    out.push_back(n);
+                    continue;
+                }
                 if (t.text != "include") continue;
                 lx.error("cannot find included file " + path);
             }
