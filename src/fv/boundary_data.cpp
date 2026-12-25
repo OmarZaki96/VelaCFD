@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include "vela/io/case.hpp"
+#include "vela/io/lexer.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/random.hpp"
 #include "vela/lagrangian/random13.hpp"
@@ -179,7 +180,15 @@ std::size_t skipHeader(const io::TokenList& toks) {
 }  // namespace
 
 std::vector<double> readList(const std::string& path, int nc, std::vector<double>* trailing) {
-    const io::TokenList toks = io::tokenize(io::readFileContents(path), path);
+    std::string text = io::readFileContents(path);
+    {
+        // A binary file (the surfaces function object's boundaryData writer
+        // with writeFormat binary): a sized block of raw values.
+        io::Lexer lx(text, path);
+        io::FileHeader header;
+        if (io::readHeader(lx, header) && lx.format().binary) return lx.readScalarList(nc);
+    }
+    const io::TokenList toks = io::tokenize(text, path);
     std::vector<double> v;
     int depth = 0;
     bool done = false;
@@ -289,55 +298,63 @@ std::vector<std::array<label, 3>> delaunay2D(const std::vector<std::array<double
             throw std::runtime_error("Delaunay triangulation: coincident points " + std::to_string(order[i - 1]) +
                                      " and " + std::to_string(order[i]));
 
+    // Triangles live in slots that keep their place when a flip rewrites
+    // them, so the list comes out in the order OpenFOAM's triangulator
+    // (geompack dtris2) leaves it, with its vertex order: OpenFOAM takes
+    // the first triangle that holds a sample point, and on a regular grid
+    // a point can sit on several.
     std::vector<std::array<label, 3>> tris;
-    std::vector<char> alive;
     std::unordered_map<std::uint64_t, label> edgeTri;  // directed edge -> triangle
     const auto key = [](label a, label b) {
         return (std::uint64_t(std::uint32_t(a)) << 32) | std::uint64_t(std::uint32_t(b));
     };
-    const auto addTri = [&](label a, label b, label c) {
-        const auto t = static_cast<label>(tris.size());
-        tris.push_back({a, b, c});
-        alive.push_back(1);
-        edgeTri[key(a, b)] = t;
-        edgeTri[key(b, c)] = t;
-        edgeTri[key(c, a)] = t;
-        return t;
+    const auto link = [&](label t) {
+        const auto& v = tris[std::size_t(t)];
+        for (int k = 0; k < 3; ++k) edgeTri[key(v[std::size_t(k)], v[std::size_t((k + 1) % 3)])] = t;
     };
-    const auto killTri = [&](label t) {
+    const auto unlink = [&](label t) {
         const auto& v = tris[std::size_t(t)];
         for (int k = 0; k < 3; ++k) {
             auto it = edgeTri.find(key(v[std::size_t(k)], v[std::size_t((k + 1) % 3)]));
             if (it != edgeTri.end() && it->second == t) edgeTri.erase(it);
         }
-        alive[std::size_t(t)] = 0;
     };
-    // Lawson flips from edge a->b of triangle t (opposite vertex p).
-    std::vector<std::array<label, 3>> stack;
-    const auto legalize = [&](label t0, label a0, label b0) {
-        stack.push_back({t0, a0, b0});
+    const auto addTri = [&](label a, label b, label c) {
+        const auto t = static_cast<label>(tris.size());
+        tris.push_back({a, b, c});
+        link(t);
+        return t;
+    };
+    const auto interior = [&](label a, label b) { return edgeTri.count(key(b, a)) > 0; };
+    // Lawson flips around the inserted point p, last pushed triangle first.
+    // Triangle t holds p; its edge a->b faces p and borders u = (b, a, c).
+    // A flip rewrites t as (a, c, p) and u as (b, p, c) in place, then
+    // queues u if its edge c->b is interior and t if its edge a->c is.
+    std::vector<label> stack;
+    const auto legalize = [&](label p) {
         while (!stack.empty()) {
-            const auto [t, a, b] = stack.back();
+            const label t = stack.back();
             stack.pop_back();
-            if (!alive[std::size_t(t)]) continue;
+            auto& tv = tris[std::size_t(t)];
+            std::size_t e = 0;  // edge e (tv[e] -> tv[e + 1]) faces p
+            while (tv[(e + 2) % 3] != p) ++e;
+            const label a = tv[e], b = tv[(e + 1) % 3];
             const auto it = edgeTri.find(key(b, a));
             if (it == edgeTri.end()) continue;
             const label u = it->second;
-            const auto& tv = tris[std::size_t(t)];
-            const auto& uv = tris[std::size_t(u)];
-            label p = -1, q = -1;
-            for (int k = 0; k < 3; ++k) {
-                if (tv[std::size_t(k)] != a && tv[std::size_t(k)] != b) p = tv[std::size_t(k)];
-                if (uv[std::size_t(k)] != a && uv[std::size_t(k)] != b) q = uv[std::size_t(k)];
-            }
-            // (t is a, b, p with p the inserted point; u is b, a, q.)
-            if (swapDiagonal(p, a, q, b) != 1) continue;
-            killTri(t);
-            killTri(u);
-            const label t1 = addTri(a, q, p);
-            const label t2 = addTri(q, b, p);
-            stack.push_back({t1, a, q});
-            stack.push_back({t2, q, b});
+            auto& uv = tris[std::size_t(u)];
+            std::size_t f = 0;  // uv[f] == b, uv[f + 1] == a
+            while (uv[f] != b) ++f;
+            const label c = uv[(f + 2) % 3];
+            if (swapDiagonal(p, a, c, b) != 1) continue;
+            unlink(t);
+            unlink(u);
+            tv[(e + 1) % 3] = c;
+            uv[(f + 1) % 3] = p;
+            link(t);
+            link(u);
+            if (interior(c, b)) stack.push_back(u);
+            if (interior(a, c)) stack.push_back(t);
         }
     };
 
@@ -357,25 +374,35 @@ std::vector<std::array<label, 3>> delaunay2D(const std::vector<std::array<double
         hull.push_back(apex);
         for (std::size_t i = k - 1; i >= 1; --i) hull.push_back(order[i]);
     }
+    // The hull edge that ends at the last inserted point: hull[prev - 1]
+    // -> hull[prev] (the apex after seeding).
+    std::size_t prev = std::size_t(std::find(hull.begin(), hull.end(), apex) - hull.begin());
     for (std::size_t s = k + 1; s < n; ++s) {
         const label p = order[s];
         const std::size_t h = hull.size();
-        std::vector<char> vis(h);
-        bool any = false;
-        for (std::size_t i = 0; i < h; ++i) {
-            vis[i] = side(p, hull[i], hull[(i + 1) % h]) > 0;
-            any = any || vis[i];
+        const auto visible = [&](std::size_t i) { return side(p, hull[i % h], hull[(i + 1) % h]) > 0; };
+        // OpenFOAM's triangulator (geompack dtris2/vbedg) starts from the
+        // edge into the last inserted point. If p sees it, the visible run
+        // grows both ways from there; if not, the next edge is taken as
+        // visible without a test (so points that lie on the extension of a
+        // hull edge within the tolerance still go in) and the run grows
+        // forward only.
+        std::size_t first = (prev + h - 1) % h, count = 1;
+        if (visible(first)) {
+            while (count < h && visible(first + count)) ++count;
+            while (count < h && visible(first + h - 1)) {
+                first = (first + h - 1) % h;
+                ++count;
+            }
+        } else {
+            first = prev % h;
+            while (count < h && visible(first + count)) ++count;
         }
-        if (!any) throw std::runtime_error("Delaunay triangulation: point inside the hull (unsorted input)");
-        std::size_t first = 0;  // a visible edge after an invisible one
-        while (!(vis[first] && !vis[(first + h - 1) % h])) ++first;
-        std::size_t count = 0;
-        while (vis[(first + count) % h]) {
-            const label a = hull[(first + count) % h], b = hull[(first + count + 1) % h];
-            const label t = addTri(b, a, p);
-            legalize(t, b, a);
-            ++count;
+        for (std::size_t c = 0; c < count; ++c) {
+            const label a = hull[(first + c) % h], b = hull[(first + c + 1) % h];
+            stack.push_back(addTri(b, a, p));
         }
+        legalize(p);
         // Hull: hull[first], p, hull[first + count], ... (vertices strictly
         // between are now interior).
         std::vector<label> nh;
@@ -384,12 +411,10 @@ std::vector<std::array<label, 3>> delaunay2D(const std::vector<std::array<double
         nh.push_back(p);
         for (std::size_t i = first + count; i < first + h; ++i) nh.push_back(hull[i % h]);
         hull.swap(nh);
+        prev = 1;
     }
 
-    std::vector<std::array<label, 3>> out;
-    for (std::size_t t = 0; t < tris.size(); ++t)
-        if (alive[t]) out.push_back(tris[t]);
-    return out;
+    return tris;
 }
 
 // --------------------------------------------------- planar interpolation

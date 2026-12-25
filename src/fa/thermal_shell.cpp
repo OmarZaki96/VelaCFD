@@ -46,24 +46,6 @@ double equationRelaxation(const io::Dictionary& faSolution, const std::string& f
     return 0;
 }
 
-// v2606's suffix hint (regionFaModel and fa::option `suffixing`, looked up in
-// <model>Coeffs, then in the dictionary): a switch that is false names the
-// fields without a suffix, a true one or "default" with "_<region>", any
-// other word is the suffix itself. Without the entry: no suffix.
-std::string suffixHint(const io::Dictionary& dict, const std::string& coeffsName, const std::string& region) {
-    std::string hint;
-    const io::Dictionary* coeffs = dict.findDict(coeffsName);
-    if (coeffs && coeffs->found("suffixing"))
-        hint = coeffs->get<std::string>("suffixing");
-    else if (dict.found("suffixing"))
-        hint = dict.get<std::string>("suffixing");
-    else
-        return "";
-    bool on = false;
-    if (hint == "0" || hint == "1" || io::parseSwitch(hint, on)) return (on || hint == "1") ? "_" + region : "";
-    return hint == "default" ? "_" + region : hint;
-}
-
 // A word entry that v2606 renamed: the new key, else the old one (v2606
 // still reads it), else the default.
 std::string renamedWord(const io::Dictionary& d, const char* key, const char* oldKey, const std::string& deflt) {

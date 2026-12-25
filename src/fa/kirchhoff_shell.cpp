@@ -13,6 +13,7 @@
 #include "vela/fa/external_file_source.hpp"
 #include "vela/fa/fa_io.hpp"
 #include "vela/fa/fa_operators.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -202,9 +203,14 @@ KirchhoffShell::KirchhoffShell(const std::string& dataDir, const std::string& st
         s.logPrecision = cd.getOrDefault<int>("writePrecision", 6);
     }
 
-    // faOptions (constant/, then system/): the options of type
-    // externalFileSource applying to the displacement.
-    for (const char* dir : {"constant", "system"}) {
+    // faOptions (constant/, then system/; v2606 looks under finite-area/
+    // first): the options of type externalFileSource applying to the
+    // displacement.
+    std::vector<std::string> optionDirs;
+    if (io::esiVersion() >= 2606) optionDirs = {"constant/finite-area", "system/finite-area"};
+    optionDirs.push_back("constant");
+    optionDirs.push_back("system");
+    for (const std::string& dir : optionDirs) {
         const std::string path = root + "/" + dir + "/faOptions";
         if (!std::filesystem::exists(path)) continue;
         s.faOptions = io::readDictionary(path, po);
@@ -222,8 +228,19 @@ KirchhoffShell::KirchhoffShell(const std::string& dataDir, const std::string& st
         break;
     }
 
-    const std::string wN = "ws_" + s.region, hN = "h_" + s.region, psN = "ps_" + s.region;
-    const std::string lapN = "laplaceW_" + s.region, lap2N = "laplace2W_" + s.region;
+    // Field names: v2412 ws_<region>, h_<region>, ps_<region>; v2606 the
+    // entries ws, h, ps, by default "ws", "h", "ps" + the suffix hint of
+    // vibratingShellCoeffs (none without `suffixing`).
+    std::string sfx = "_" + s.region;
+    std::string wN = "ws_" + s.region, hN = "h_" + s.region, psN = "ps_" + s.region, aN = "as_" + s.region;
+    if (io::esiVersion() >= 2606) {
+        sfx = suffixHint(dict, "vibratingShellCoeffs", s.region);
+        wN = dict.getOrDefault<std::string>("ws", "ws" + sfx);
+        hN = dict.getOrDefault<std::string>("h", "h" + sfx);
+        psN = dict.getOrDefault<std::string>("ps", "ps" + sfx);
+        aN = dict.getOrDefault<std::string>("as", "as" + sfx);
+    }
+    const std::string lapN = "laplaceW" + sfx, lap2N = "laplace2W" + sfx;
     {
         const std::string v = faScheme(s.faSchemes, "d2dt2Schemes", "d2dt2(" + wN + ")");
         if (v != "Euler") io::refuse(kApp, "faSchemes d2dt2(" + wN + ") " + v + " (Euler only)");
@@ -273,7 +290,7 @@ KirchhoffShell::KirchhoffShell(const std::string& dataDir, const std::string& st
         s.ps = AreaField<double>(m, psN, dimsOf({1, -1, -2}), 0.0);
     if (std::filesystem::exists(dataDir + "/" + fdir + "/" + wN + "_0"))
         io::refuse(kApp, where + ": an old-time displacement " + wN + "_0 (restart of a sub-cycled plate)");
-    s.a = AreaField<double>(m, "as_" + s.region, dimsOf({0, 1, -2}), 0.0);
+    s.a = AreaField<double>(m, aN, dimsOf({0, 1, -2}), 0.0);
     s.lapTemplate = AreaField<double>(m, lapN, dimsOf({0, -1}), 0.0);
     s.wT.cur = levelOf(s.w);
     s.lapW.cur = levelOf(s.lapTemplate);

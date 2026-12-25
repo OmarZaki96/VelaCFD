@@ -19,12 +19,17 @@
 #   E  B + externalFileSource, ascii ensight, no filter (the second solve at
 #      the same time index adds no source, as v2412)
 #   F  C + externalFileSource, binary, filter, active from the start
+#   G  A in OpenFOAM v2606's form: region "vibration", fields ws, h, ps
+#      without a suffix, mechanical solid properties only
+#   H  D in v2606's form with `suffixing default` (ws_vibration, ...) and
+#      the options in system/finite-area/faOptions
 #
 # The ensight series is on a coarser, non-matching grid with tria3, quad4
 # and nsided elements. Compared at 2e-5 s with what OpenFOAM v2412 computed
 # on the same case (stored in tests/finiteArea/data/v2412VibrationShell, 17
-# digits): pa, ws_vibrationShell and as_vibrationShell below 1e-10 times the
-# largest value. Must-fail control: A with f0 0.0404.
+# digits; G and H: OpenFOAM v2606, data/v2606VibrationShell): pa and the
+# displacement and acceleration below 1e-10 times the largest value.
+# Must-fail control: A with f0 0.0404.
 #
 # Decomposed runs (AP, DP: A and D split in two along x, the plate across the
 # cut): vela decomposePar, the solver on 2 processors, vela reconstructPar,
@@ -43,6 +48,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/v2412VibrationShell"
+REF2606="$HERE/data/v2606VibrationShell"
 SCRIPTS="$HERE/vibration_shell"
 COMPARE="$HERE/../solvers/compare_fields.py"
 TOL=1e-10
@@ -57,7 +63,7 @@ fi
 make() {
     local d=$1 v=${2%P} base par=
     [ "$2" != "$v" ] && par=1
-    case $v in D) base=A ;; E) base=B ;; F) base=C ;; *) base=$v ;; esac
+    case $v in D|G|H) base=A ;; E) base=B ;; F) base=C ;; *) base=$v ;; esac
     rm -rf "${d:?}"
     python3 "$SCRIPTS/make_case.py" "$d" "$base" ${3:+"$3"}
     case $v in
@@ -67,6 +73,10 @@ make() {
            python3 "$SCRIPTS/add_fa_options.py" "$d" 0 5e-06 ;;
         F) python3 "$SCRIPTS/make_ensight.py" "$d/constant/sampled/window" 1
            python3 "$SCRIPTS/add_fa_options.py" "$d" 1 0 ;;
+        G) python3 "$SCRIPTS/to_v2606.py" "$d" none ;;
+        H) python3 "$SCRIPTS/make_ensight.py" "$d/constant/sampled/window" 1
+           python3 "$SCRIPTS/add_fa_options.py" "$d" 1 5e-06
+           python3 "$SCRIPTS/to_v2606.py" "$d" default ;;
     esac
     if [ -n "$par" ]; then
         printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\ncoeffs { n (2 1 1); }\n' \
@@ -87,14 +97,15 @@ make() {
 
 # check <dir> <variant>: 0 when every field matches the reference
 check() {
-    local ok=0
-    python3 "$COMPARE" "$1/2e-05" "$REF/$2" "$TOL" pa || ok=1
-    python3 "$COMPARE" "$1/2e-05/finite-area" "$REF/$2/finite-area" "$TOL" ws_vibrationShell as_vibrationShell || ok=1
+    local ok=0 ref=$REF sfx=_vibrationShell
+    case $2 in G) ref=$REF2606 sfx= ;; H) ref=$REF2606 sfx=_vibration ;; esac
+    python3 "$COMPARE" "$1/2e-05" "$ref/$2" "$TOL" pa || ok=1
+    python3 "$COMPARE" "$1/2e-05/finite-area" "$ref/$2/finite-area" "$TOL" "ws$sfx" "as$sfx" || ok=1
     return $ok
 }
 
 fail=0
-for v in A B C D E F AP DP; do
+for v in A B C D E F G H AP DP; do
     echo "== variant $v"
     if make "$WORK/$v" "$v" && check "$WORK/$v" "$v"; then echo "  $v: PASS"; else echo "  $v: FAIL"; fail=1; fi
 done
@@ -115,5 +126,5 @@ else
     echo "  decomposed control: detected (as required)"
 fi
 
-[ $fail = 0 ] && echo "vibrationShell (v2412 KirchhoffShell, externalFileSource) validation: PASS" ||
+[ $fail = 0 ] && echo "vibrationShell (v2412/v2606 KirchhoffShell, externalFileSource) validation: PASS" ||
     { echo "vibrationShell validation: FAIL"; exit 1; }
