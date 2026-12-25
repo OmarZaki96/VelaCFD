@@ -45,6 +45,7 @@ endif()
 set(VELA_HOST_SOURCES
   src/thermo/chemistry_isat.cpp
   src/core/profile.cpp
+  src/core/case_local.cpp
   src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp

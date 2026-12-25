@@ -15,6 +15,7 @@
 #include <sstream>
 
 #include "foundation_fv_models.hpp"
+#include "vela/core/case_local.hpp"
 #include "vela/io/file_handler.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
@@ -289,10 +290,8 @@ std::string& startTimeOverride() {
 void setStartTimeOverride(const std::string& name) { startTimeOverride() = name; }
 
 namespace {
-bool& foundationFlag() {
-    static bool on = false;
-    return on;
-}
+CaseLocal<bool> foundationFlagValue(false);  // per case (vela ensemble)
+bool& foundationFlag() { return foundationFlagValue.get(); }
 }  // namespace
 
 void setFoundationDialect(bool on) {
@@ -304,10 +303,8 @@ void setFoundationDialect(bool on) {
 }
 bool foundationDialect() { return foundationFlag(); }
 namespace {
-bool& foundationLegacyFlag() {
-    static bool on = false;
-    return on;
-}
+CaseLocal<bool> foundationLegacyFlagValue(false);  // per case (vela ensemble)
+bool& foundationLegacyFlag() { return foundationLegacyFlagValue.get(); }
 }  // namespace
 void setFoundationLegacy(bool on) {
     foundationLegacyFlag() = on;
@@ -317,33 +314,25 @@ void setFoundationLegacy(bool on) {
 bool foundationLegacy() { return foundationLegacyFlag(); }
 
 namespace {
-bool& steadyCorrectorsFlag() {
-    static bool on = false;
-    return on;
-}
+CaseLocal<bool> steadyCorrectorsFlagValue(false);  // per case (vela ensemble)
+bool& steadyCorrectorsFlag() { return steadyCorrectorsFlagValue.get(); }
 }  // namespace
 void setFoundationSteadyCorrectors(bool on) { steadyCorrectorsFlag() = on; }
 bool foundationSteadyCorrectors() { return steadyCorrectorsFlag() && foundationCompressibleForms(); }
 namespace {
-bool& isothermalFlag() {
-    static bool on = false;
-    return on;
-}
+CaseLocal<bool> isothermalFlagValue(false);  // per case (vela ensemble)
+bool& isothermalFlag() { return isothermalFlagValue.get(); }
 }  // namespace
 void setFoundationIsothermal(bool on) { isothermalFlag() = on; }
 bool foundationIsothermal() { return isothermalFlag() && foundationDialect(); }
 namespace {
-int& esiVersionFlag() {
-    static int v = 0;
-    return v;
-}
+CaseLocal<int> esiVersionFlagValue(0);  // per case (vela ensemble)
+int& esiVersionFlag() { return esiVersionFlagValue.get(); }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
 namespace {
-bool& combinedWallFlag() {
-    static bool on = true;
-    return on;
-}
+CaseLocal<bool> combinedWallFlagValue(true);  // per case (vela ensemble)
+bool& combinedWallFlag() { return combinedWallFlagValue.get(); }
 }  // namespace
 void readOptimisationSwitches(const std::string& caseDir) {
     // controlDict OptimisationSwitches override etc/controlDict's
@@ -447,10 +436,8 @@ int foundationBannerVersion(const std::string& caseDir) {
     return digits >= 1 && digits <= 2 ? n : 0;
 }
 namespace {
-bool& v2412Flag() {
-    static bool on = false;
-    return on;
-}
+CaseLocal<bool> v2412FlagValue(false);  // per case (vela ensemble)
+bool& v2412Flag() { return v2412FlagValue.get(); }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }

@@ -17,6 +17,7 @@
 #include <type_traits>
 
 #include "chemistry_isat.hpp"
+#include "vela/core/case_local.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/fv/fv_context.hpp"
@@ -4088,7 +4089,12 @@ void Chemistry::finishHostChemistry(const std::vector<label>& cells) {
         if (f) failed = 1;
     };
     std::vector<std::thread> pool;
-    for (int t = 1; t < nt; ++t) pool.emplace_back(run);
+    CaseFrame* const frame = currentCaseFrame();
+    for (int t = 1; t < nt; ++t)
+        pool.emplace_back([&run, frame] {
+            const CaseFrameScope caseFrame(frame);  // the case's settings (vela ensemble)
+            run();
+        });
     run();
     for (std::thread& th : pool) th.join();
     // Back into the device arrays: per host cell its rates, time steps and work.
