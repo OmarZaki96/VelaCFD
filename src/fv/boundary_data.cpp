@@ -31,9 +31,12 @@ P3 cross(const P3& a, const P3& b) {
     return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
 double mag(const P3& a) { return std::sqrt(dot(a, a)); }
+// Division by the magnitude, as OpenFOAM's vector operator/ (not a multiply
+// by the reciprocal: the last bit decides ties on regular sample grids).
+P3 divide(const P3& a, double s) { return {a[0] / s, a[1] / s, a[2] / s}; }
 P3 normalised(const P3& a) {
     const double m = mag(a);
-    return m < kRootVSmall ? P3{0, 0, 0} : scale(1 / m, a);
+    return m < kRootVSmall ? P3{0, 0, 0} : divide(a, m);
 }
 
 // coordSystem::cartesian(origin, normal, e1) of calcCoordinateSystem, as
@@ -52,15 +55,19 @@ Frame referenceFrame(const std::vector<P3>& pts) {
                                  " sample points provided. Need at least three non-colinear points to be able to "
                                  "interpolate.");
     const P3& p0 = pts[0];
+    // v1912 compares distances, v2412 squared distances: they differ only
+    // where two candidates tie to the last bit (corners of a regular grid).
+    const bool squared = io::v2412Dialect();
+    const auto measure = [&](const P3& d) { return squared ? dot(d, d) : mag(d); };
     P3 e1{};
     std::size_t index1 = 0;
     bool found1 = false;
     double maxDist = kRootVSmall;
     for (std::size_t i = 1; i < pts.size(); ++i) {
         const P3 d = sub(pts[i], p0);
-        const double m = mag(d);
+        const double m = measure(d);
         if (m > maxDist) {
-            e1 = scale(1 / m, d);
+            e1 = divide(d, mag(d));
             index1 = i;
             maxDist = m;
             found1 = true;
@@ -74,7 +81,7 @@ Frame referenceFrame(const std::vector<P3>& pts) {
         if (i == index1) continue;
         P3 e2 = sub(pts[i], p0);
         e2 = sub(e2, scale(dot(e2, e1), e1));
-        const double m = mag(e2);
+        const double m = measure(e2);
         if (m > maxDist) {
             index2 = i;
             maxDist = m;
@@ -86,9 +93,9 @@ Frame referenceFrame(const std::vector<P3>& pts) {
             "Cannot find sample points that define a plane with a valid normal. Are all the points on a single line?");
     const P3 n = normalised(cross(e1, sub(pts[index2], p0)));
     // coordinateRotations::axes(n, e1, E3_E1).
-    const P3 ax1 = scale(1 / mag(n), n);
+    const P3 ax1 = divide(n, mag(n));
     P3 ax2 = sub(e1, scale(dot(ax1, e1), ax1));
-    ax2 = scale(1 / mag(ax2), ax2);
+    ax2 = divide(ax2, mag(ax2));
     Frame f;
     f.origin = p0;
     f.e1 = ax2;

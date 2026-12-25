@@ -48,9 +48,130 @@ AreaField<P3> gaussGrad(const AreaField<double>& f) {
     return g;
 }
 
-EdgeField<double> lnGradCorrection(const AreaField<double>& f) {
+namespace {
+// Symmetric tensor xx xy xz yy yz zz.
+using S6 = std::array<double, 6>;
+// SymmTensor::safeInv: directions with a negligible diagonal get 1 added
+// before the inverse and taken off after.
+S6 safeInv(const S6& t) {
+    const auto det = [](const S6& a) {
+        return a[0] * a[3] * a[5] + a[1] * a[4] * a[2] + a[2] * a[1] * a[4] - a[0] * a[4] * a[4] - a[1] * a[1] * a[5] -
+               a[2] * a[3] * a[2];
+    };
+    const auto adjunctOver = [](const S6& a, double d) {
+        return S6{(a[3] * a[5] - a[4] * a[4]) / d, (a[2] * a[4] - a[1] * a[5]) / d, (a[1] * a[4] - a[2] * a[3]) / d,
+                  (a[0] * a[5] - a[2] * a[2]) / d, (a[1] * a[2] - a[0] * a[4]) / d, (a[0] * a[3] - a[1] * a[1]) / d};
+    };
+    const double sxx = t[0] * t[0], syy = t[3] * t[3], szz = t[5] * t[5];
+    const double threshold = kSmall * (sxx + syy + szz);
+    const bool small[3] = {sxx < threshold, syy < threshold, szz < threshold};
+    constexpr int diag[3] = {0, 3, 5};
+    if (small[0] || small[1] || small[2]) {
+        S6 w = t;
+        for (int k = 0; k < 3; ++k)
+            if (small[k]) w[std::size_t(diag[k])] += 1;
+        const double d = det(w);
+        if (std::fabs(d) < kRootVSmall) return S6{};
+        w = adjunctOver(w, d);
+        for (int k = 0; k < 3; ++k)
+            if (small[k]) w[std::size_t(diag[k])] -= 1;
+        return w;
+    }
+    const double d = det(t);
+    if (std::fabs(d) < kRootVSmall) return S6{};
+    return adjunctOver(t, d);
+}
+void addSqrOver(S6& t, const P3& d, double m2) {
+    t[0] += d[0] * d[0] / m2;
+    t[1] += d[0] * d[1] / m2;
+    t[2] += d[0] * d[2] / m2;
+    t[3] += d[1] * d[1] / m2;
+    t[4] += d[1] * d[2] / m2;
+    t[5] += d[2] * d[2] / m2;
+}
+P3 innerOver(const S6& t, const P3& d, double m2) {
+    return P3{(t[0] * d[0] + t[1] * d[1] + t[2] * d[2]) / m2, (t[1] * d[0] + t[3] * d[1] + t[4] * d[2]) / m2,
+              (t[2] * d[0] + t[4] * d[1] + t[5] * d[2]) / m2};
+}
+// The given gradient's zeroGradient patches take the patch normal gradient
+// (gaussGrad::correctBoundaryConditions).
+void correctGradBoundary(const AreaField<double>& f, AreaField<P3>& g) {
+    for (std::size_t p = 0; p < f.bf.size(); ++p) {
+        if (f.coupled(p)) continue;
+        for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) {
+            const P3 n = f.nHat(p, i);
+            P3& gb = g.bf[p].value[i];
+            gb = gb + n * (f.snGrad(p, i) - dot(n, gb));
+        }
+    }
+}
+}  // namespace
+
+AreaField<P3> leastSquaresGrad(const AreaField<double>& f) {
     const FaMesh& m = *f.mesh;
-    const AreaField<P3> g = gaussGrad(f);
+    const std::size_t nf = m.Cf.size();
+    const auto ni = static_cast<std::size_t>(m.nInternalEdges());
+    const double minLenSqr = kSmall * kSmall;
+    // faPatch::delta of a non-coupled patch: the edge normal part of the
+    // edge centre minus the face centre.
+    const auto patchDelta = [&](std::size_t p, std::size_t i) {
+        const std::size_t e = f.edgeOf(p, i);
+        const P3 nHat = f.nHat(p, i);
+        P3 pn = m.Ce[e] - m.Cf[f.edgeFace(p, i)];
+        if (dot(pn, pn) < minLenSqr) pn = P3{0.57735 * kSmall, 0.57735 * kSmall, 0.57735 * kSmall};
+        return nHat * dot(nHat, pn);
+    };
+    for (std::size_t p = 0; p < f.bf.size(); ++p)
+        if (f.coupled(p)) throw std::runtime_error("finite-area leastSquares gradient on a coupled patch");
+    std::vector<S6> dd(nf, S6{});
+    for (std::size_t e = 0; e < ni; ++e) {
+        const auto o = std::size_t(m.owner[e]), n = std::size_t(m.neighbour[e]);
+        const P3 d = m.Cf[n] - m.Cf[o];
+        const double m2 = dot(d, d);
+        if (m2 >= minLenSqr) {
+            addSqrOver(dd[o], d, m2);
+            addSqrOver(dd[n], d, m2);
+        }
+    }
+    for (std::size_t p = 0; p < f.bf.size(); ++p)
+        for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) {
+            const P3 d = patchDelta(p, i);
+            const double m2 = dot(d, d);
+            if (m2 >= minLenSqr) addSqrOver(dd[f.edgeFace(p, i)], d, m2);
+        }
+    std::vector<S6> inv(nf);
+    for (std::size_t i = 0; i < nf; ++i) inv[i] = safeInv(dd[i]);
+
+    AreaField<P3> g(m, "grad(" + f.name + ")", f.dims, P3{0, 0, 0}, BcKind::ZeroGradient);
+    for (std::size_t e = 0; e < ni; ++e) {
+        const auto o = std::size_t(m.owner[e]), n = std::size_t(m.neighbour[e]);
+        const P3 d = m.Cf[n] - m.Cf[o];
+        const double m2 = dot(d, d);
+        P3 lsP{0, 0, 0}, lsN{0, 0, 0};
+        if (m2 >= minLenSqr) {
+            lsP = innerOver(inv[o], d, m2);
+            lsN = innerOver(inv[n], d, m2) * -1.0;
+        }
+        const double delta = f.internal[n] - f.internal[o];
+        g.internal[o] = g.internal[o] + lsP * delta;
+        g.internal[n] = g.internal[n] - lsN * delta;
+    }
+    for (std::size_t p = 0; p < f.bf.size(); ++p)
+        for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) {
+            const std::size_t c = f.edgeFace(p, i);
+            const P3 d = patchDelta(p, i);
+            const double m2 = dot(d, d);
+            const P3 lsP = m2 >= minLenSqr ? innerOver(inv[c], d, m2) : P3{0, 0, 0};
+            g.internal[c] = g.internal[c] + lsP * (f.bf[p].value[i] - f.internal[c]);
+        }
+    g.evaluate();
+    correctGradBoundary(f, g);
+    return g;
+}
+
+EdgeField<double> lnGradCorrection(const AreaField<double>& f, CorrGrad cg) {
+    const FaMesh& m = *f.mesh;
+    const AreaField<P3> g = cg == CorrGrad::leastSquares ? leastSquaresGrad(f) : gaussGrad(f);
     const EdgeField<P3> gi = interpolate(g);
     EdgeField<double> r(gi.size(), 0.0);
     for (std::size_t e = 0; e < r.size(); ++e) r[e] = dot(m.corrVecs[e], gi[e]);
@@ -65,7 +186,7 @@ std::vector<P3> facGrad(const AreaField<double>& f) {
     return r;
 }
 
-EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected) {
+EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected, CorrGrad cg) {
     const FaMesh& m = *f.mesh;
     EdgeField<double> r(static_cast<std::size_t>(m.nEdges()), 0.0);
     for (std::size_t e = 0; e < static_cast<std::size_t>(m.nInternalEdges()); ++e)
@@ -74,15 +195,15 @@ EdgeField<double> lnGrad(const AreaField<double>& f, bool corrected) {
     for (std::size_t p = 0; p < f.bf.size(); ++p)
         for (std::size_t i = 0; i < f.bf[p].value.size(); ++i) r[f.edgeOf(p, i)] = f.snGrad(p, i);
     if (corrected && !m.orthogonal()) {
-        const EdgeField<double> c = lnGradCorrection(f);
+        const EdgeField<double> c = lnGradCorrection(f, cg);
         for (std::size_t e = 0; e < r.size(); ++e) r[e] += c[e];
     }
     return r;
 }
 
-std::vector<double> facLaplacian(const AreaField<double>& f, bool corrected) {
+std::vector<double> facLaplacian(const AreaField<double>& f, bool corrected, CorrGrad cg) {
     const FaMesh& m = *f.mesh;
-    EdgeField<double> s = lnGrad(f, corrected);
+    EdgeField<double> s = lnGrad(f, corrected, cg);
     for (std::size_t e = 0; e < s.size(); ++e) s[e] = s[e] * m.magLe[e];
     return divEdge(m, s);
 }

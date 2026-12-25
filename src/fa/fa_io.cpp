@@ -341,5 +341,4 @@ std::string suffixHint(const io::Dictionary& dict, const std::string& coeffsName
     return hint == "default" ? "_" + region : hint;
 }
 
-
 }  // namespace vela::fa

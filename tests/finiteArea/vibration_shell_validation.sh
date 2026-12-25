@@ -23,9 +23,13 @@
 #      without a suffix, mechanical solid properties only
 #   H  D in v2606's form with `suffixing default` (ws_vibration, ...) and
 #      the options in system/finite-area/faOptions
+#   I  C + externalFileSource, binary, no filter, the samples on the plate's
+#      own 10 x 8 quads (float positions): the planar interpolation's frame
+#      corners tie and its rows and columns are collinear after the jitter,
+#      so OpenFOAM's frame choice and Delaunay tolerances decide the weights
 #
-# The ensight series is on a coarser, non-matching grid with tria3, quad4
-# and nsided elements. Compared at 2e-5 s with what OpenFOAM v2412 computed
+# Except in G, the ensight series is on a coarser, non-matching grid with
+# tria3, quad4 and nsided elements. Compared at 2e-5 s with what OpenFOAM v2412 computed
 # on the same case (stored in tests/finiteArea/data/v2412VibrationShell, 17
 # digits; G and H: OpenFOAM v2606, data/v2606VibrationShell): pa and the
 # displacement and acceleration below 1e-10 times the largest value.
@@ -63,7 +67,7 @@ fi
 make() {
     local d=$1 v=${2%P} base par=
     [ "$2" != "$v" ] && par=1
-    case $v in D|G|H) base=A ;; E) base=B ;; F) base=C ;; *) base=$v ;; esac
+    case $v in D|G|H) base=A ;; E) base=B ;; F|I) base=C ;; *) base=$v ;; esac
     rm -rf "${d:?}"
     python3 "$SCRIPTS/make_case.py" "$d" "$base" ${3:+"$3"}
     case $v in
@@ -77,6 +81,8 @@ make() {
         H) python3 "$SCRIPTS/make_ensight.py" "$d/constant/sampled/window" 1
            python3 "$SCRIPTS/add_fa_options.py" "$d" 1 5e-06
            python3 "$SCRIPTS/to_v2606.py" "$d" default ;;
+        I) python3 "$SCRIPTS/make_ensight.py" "$d/constant/sampled/window" 1 grid
+           python3 "$SCRIPTS/add_fa_options.py" "$d" 0 0 ;;
     esac
     if [ -n "$par" ]; then
         printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\ncoeffs { n (2 1 1); }\n' \
@@ -105,7 +111,7 @@ check() {
 }
 
 fail=0
-for v in A B C D E F G H AP DP; do
+for v in A B C D E F G H I AP DP; do
     echo "== variant $v"
     if make "$WORK/$v" "$v" && check "$WORK/$v" "$v"; then echo "  $v: PASS"; else echo "  $v: FAIL"; fail=1; fi
 done

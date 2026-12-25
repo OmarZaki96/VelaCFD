@@ -1,0 +1,1 @@
+- In v2412 cases, finite-area Laplacians apply the non-orthogonal correction on any mesh and keep the skew correction vectors however small, as v2412 does, and the plate of `vibrationShell` accepts the `leastSquares` gradient for its corrected Laplacian.

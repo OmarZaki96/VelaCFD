@@ -2156,7 +2156,11 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   interpolation and interpolated in time, once per time index. Writes
   `ws_`, `as_` and `h_<region>` under `<time>/finite-area/`. Refused:
   boundaryData samples, `setAverage`, `offset`, other finite-area options,
-  restarts from `ws_<region>_0`, decomposed runs.
+  restarts from `ws_<region>_0`, decomposed runs. In a v2412 case the plate's
+  Laplacian applies the non-orthogonal correction on every mesh (v2412 has
+  no 0.1 degree cut-off), keeps the skew correction vectors however small,
+  and takes the `lnGradCorr(<field>)` gradient from `gradSchemes`
+  (`Gauss linear` or `leastSquares`).
 
 - **velocityFilmShell** (a gas wall patch carrying a v2412
   `kinematicThinFilm` on its finite-area mesh, as the inclinedPlaneFilm and

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <map>
 #include <ostream>
 #include <stdexcept>
 
@@ -117,6 +118,8 @@ struct KirchhoffShell::Impl {
     double f0 = 0, f1 = 0, f2 = 0;
     int nNonOrthCorr = 1, nSubCycles = 1, logPrecision = 6;
     bool lapCorrected = true;
+    // lnGradCorr(<field>) gradient per laplacian field (non-orthogonal meshes).
+    std::map<std::string, CorrGrad> corrGrad;
     // Fields: w (with its patch types), ps, h; time-levelled values.
     AreaField<double> w, ps, h, a;
     AreaField<double> lapTemplate;  // calculated patches (laplaceW_, laplace2W_)
@@ -130,7 +133,8 @@ struct KirchhoffShell::Impl {
     Level laplacian(AreaField<double>& tmpl, const Level& l) const {
         setLevel(tmpl, l);
         Level r;
-        r.v = facLaplacian(tmpl, lapCorrected);
+        const auto cg = corrGrad.find(tmpl.name);
+        r.v = facLaplacian(tmpl, lapCorrected, cg == corrGrad.end() ? CorrGrad::gaussLinear : cg->second);
         // (extrapolatedCalculated, corrected: the edge faces' values, the
         // neighbours' face values on processor patches)
         tmpl.internal = r.v;
@@ -262,13 +266,17 @@ KirchhoffShell::KirchhoffShell(const std::string& dataDir, const std::string& st
         }
         s.lapCorrected = corrected == 1;
         // The non-orthogonal correction takes its gradient from
-        // gradSchemes lnGradCorr(<field>): only Gauss linear is ported.
+        // gradSchemes lnGradCorr(<field>).
         if (s.lapCorrected && !m.orthogonal())
             for (const std::string& f : {wN, lapN}) {
                 const std::string g = faScheme(s.faSchemes, "gradSchemes", "lnGradCorr(" + f + ")");
-                if (g != "Gauss linear")
+                if (g == "Gauss linear")
+                    s.corrGrad[f] = CorrGrad::gaussLinear;
+                else if (g == "leastSquares")
+                    s.corrGrad[f] = CorrGrad::leastSquares;
+                else
                     io::refuse(kApp, "faSchemes gradSchemes lnGradCorr(" + f + ") " + g +
-                                         " on a non-orthogonal finite-area mesh (Gauss linear only)");
+                                         " on a non-orthogonal finite-area mesh (Gauss linear, leastSquares)");
             }
         if (const io::Entry* e = s.faSchemes.findEntry("gradSchemes")) markUsedTree(*e);
         if (const io::Entry* e = s.faSchemes.findEntry("lnGradSchemes")) markUsedTree(*e);
