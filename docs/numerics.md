@@ -490,6 +490,8 @@ keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
 |---|---|
 | `PCG`, `PBiCGStab` (`PBiCG` maps here), `smoothSolver`, `GAMG` | same names |
 | `DIC`, `DILU` | multicolour DIC/DILU |
+| v2412 `distributedDIC`, `distributedDILU` | multicolour DIC/DILU within each processor (v2412 also eliminates across processor faces: other iteration counts in decomposed runs, notice; the log prints v2412's names) |
+| v2412 `parProfiling` solver | its `baseSolver`, without MPI timings (notice) |
 | `diagonal`, `none`, `GAMG` preconditioners | same names |
 | `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel |
 | GAMG `DIC`, `DICGaussSeidel` smoothers | CPU: block DIC (then multicolour Gauss-Seidel); GPU: multicolour Gauss-Seidel |

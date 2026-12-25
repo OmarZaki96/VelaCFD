@@ -578,6 +578,15 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                 host.log() << "--> VelaCFD notice: " << file << ": functions/" << name << ": " << msg << "\n";
             continue;
         }
+        // v2412 parProfiling reports MPI timings of decomposed runs (nothing
+        // in a serial run); VelaCFD collects none.
+        if (type == "parProfiling") {
+            markAllUsed(d);
+            if (parallel::master() && parallel::nRanks() > 1)
+                host.log() << "--> VelaCFD notice: " << file << ": functions/" << name
+                           << ": parProfiling is not supported: the case runs without an MPI timing report\n";
+            continue;
+        }
         auto fo = create(type, *foHost, name, d);
         if (!fo) {
             markAllUsed(d);

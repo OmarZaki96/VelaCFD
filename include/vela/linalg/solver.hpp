@@ -17,6 +17,14 @@ struct SolverControls {
     std::string solver = "PCG";            // PCG | PBiCGStab | GAMG | smoothSolver | AmgX
     std::string dictSolver;                // the fvSolution `solver` entry, before any substitution
     std::string preconditioner = "DIC";    // none | diagonal | DIC | DILU | GAMG
+    // v2412 distributedDIC/distributedDILU, run as DIC/DILU: the name the
+    // solver log prints while that preconditioner is the one in use.
+    std::string distributedPreconditioner;
+    std::string printedPreconditioner() const {
+        return !distributedPreconditioner.empty() && distributedPreconditioner == "distributed" + preconditioner
+                   ? distributedPreconditioner
+                   : preconditioner;
+    }
     std::string smoother = "GaussSeidel";  // mapped to GPU-parallel smoothers
     scalar tolerance = 1e-6;
     scalar relTol = 0;
