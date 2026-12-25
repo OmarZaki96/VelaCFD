@@ -305,6 +305,7 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
     const KtCoeffs kc = ktCoeffs(m);
     fv::volScalarField& Theta = m.Theta();
     const std::string tn = Theta.name();
+    const bool f13 = of13_;
 
     // alpha = max(alpha, 0); da; grad(U); D = symm(grad(U)); g0.
     fv::volScalarField alpha = calculated(ctx, "alpha");
@@ -439,11 +440,27 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
                     D[c] = rt[c] * al * r * V + D[c];
                     S[c] = rt[c] * al * r0[c] * t0[c] * V + S[c];
                     // - fvc::Sp(ddt(alpha, rho) + div(alphaRhoPhi), Theta)
+                    // (OpenFOAM 13: outside the 1.5, - 0.5 fvm::Sp, below)
+                    if (f13) return;
                     const scalar x = rt[c] * (al * r - al * r0[c]) + dv[c] / V;
                     S[c] += V * (x * th[c]);
                 });
         }
         M.scale(scalar(1.5));
+        if (f13) {
+            const RDt rt = rdt();
+            scalar* D = M.ldu().diag().data();
+            const scalar* r0 = ph.rho0.data();
+            const Array<scalar> divARP = fv::fvc::surfaceIntegrate(*ph.alphaRhoPhi);
+            const scalar* dv = divARP.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    const scalar al = a(c, false), r = rho(c, false);
+                    const scalar x = rt[c] * (al * r - al * r0[c]) + dv[c] / V;
+                    D[c] -= V * (scalar(0.5) * x);
+                });
+        }
         {
             fv::volScalarField& kap = kappa;
             M -= fv::fvm::laplacian(kap, Theta, schemes_.laplacian("laplacian(kappa,Theta)"), gs);
@@ -518,7 +535,9 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
                 n = minS(n, kc.maxNut);
                 nf = minS(nf, kc.maxNut - n);
                 fr(k, b) = nf;
-                nutW(k, b) = n + nf;
+                // (OpenFOAM 13 keeps nut the kinetic part; the stress adds
+                // nuFric.)
+                nutW(k, b) = f13 ? n : n + nf;
             });
     }
     m.fixNutPatchValues();
@@ -611,21 +630,27 @@ void TwoPhaseEulerSolver::kineticTheoryStress(int i, fv::fvVectorMatrix& M) {
     const std::string rn = "thermo:rho." + ph.name;
     const std::string gname = "(" + rn + "*" + m.nut().name() + ")";
     const fv::GradScheme gs = schemes_.grad("grad(" + un + ")");
-    (void)schemes_.div("div(((" + gname + "*dev2(T(grad(" + un + "))))+(((" + rn + "*" + m.lambda().name() + ")*div(" +
-                       ph.phi->name() + "))*I)))");
+    if (!of13_)
+        (void)schemes_.div("div(((" + gname + "*dev2(T(grad(" + un + "))))+(((" + rn + "*" + m.lambda().name() +
+                           ")*div(" + ph.phi->name() + "))*I)))");
     fv::volScalarField gamma = calculated(ctx, gname);
     fv::volScalarField bulk = calculated(ctx, "bulk");
+    // OpenFOAM 13: rhoNuEff = interpolate(rho (nut + nuFric)), divDevTau =
+    // - div(rhoNuEff (Sf & interpolate(dev2(T(grad U)))) + interpolate(rho
+    // lambda div(phi)) Sf) - laplacian(rhoNuEff, U).
+    const bool f13 = of13_;
     {
         const auto divPhi = fv::fvc::div(*ph.phi);
         const SP r = rd(*ph.thermo->rhoField());
         const SP n = rd(m.nut());
+        const SP nf = rd(m.nuFric());
         const SP l = rd(m.lambda());
         const SP dp = rd(divPhi);
         const SW o = wr(gamma);
         const SW ob = wr(bulk);
         cellsAndFaces(
             ctx, VELA_LAMBDA(label k, bool b) {
-                o(k, b) = r(k, b) * n(k, b);
+                o(k, b) = r(k, b) * (f13 ? n(k, b) + nf(k, b) : n(k, b));
                 ob(k, b) = r(k, b) * l(k, b) * dp(k, b);
             });
     }
@@ -650,6 +675,50 @@ void TwoPhaseEulerSolver::kineticTheoryStress(int i, fv::fvVectorMatrix& M) {
         };
         parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = f(mi[c], bi[c], gi[c]); });
         if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = f(mb[b], bb[b], gb[b]); });
+    }
+    if (f13) {
+        // The split form: div(interpolate(gamma) (Sf & interpolate(dev2T)))
+        // + div(Sf & interpolate(bulk I)).
+        fv::volTensorField dv(ctx, "dev2T", Tensor{}, "calculated");
+        fv::volTensorField bk(ctx, "bulkI", Tensor{}, "calculated");
+        const scalar* bi = bulk.internal().data();
+        const scalar* bb = bulk.boundary().data();
+        const Tensor* gi = gradU.internal().data();
+        const Tensor* gb = gradU.boundary().data();
+        Tensor* di = dv.internal().data();
+        Tensor* db = dv.boundary().data();
+        Tensor* ki = bk.internal().data();
+        Tensor* kb = bk.boundary().data();
+        const auto sph = [] VELA_HD(scalar x) {
+            Tensor t{};
+            t.xx = x;
+            t.yy = x;
+            t.zz = x;
+            return t;
+        };
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                di[c] = muDev2T(scalar(1), gi[c]);
+                ki[c] = sph(bi[c]);
+            });
+        if (nb > 0)
+            parallel_for(
+                nb, VELA_LAMBDA(label b) {
+                    db[b] = muDev2T(scalar(1), gb[b]);
+                    kb[b] = sph(bb[b]);
+                });
+        auto d1 = fv::fvc::div(gamma, dv);
+        const auto d2 = fv::fvc::div(bk);
+        {
+            Vec3* x = d1.internal().data();
+            const Vec3* y = d2.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { x[c] = x[c] + y[c]; });
+        }
+        fv::fvVectorMatrix L =
+            -fv::fvm::laplacian(gamma, U, schemes_.laplacian("laplacian(" + gname + "," + un + ")"), gs);
+        L.addSource(d1.internal(), 1);
+        M += L;
+        return;
     }
     auto divTau = fv::fvc::div(tau);
     fv::fvVectorMatrix L = -fv::fvm::laplacian(gamma, U, schemes_.laplacian("laplacian(" + gname + "," + un + ")"), gs);
@@ -1308,6 +1377,9 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
     const scalar swResA = dm.swarmResidualAlpha, swL = dm.swarmL;
     const SP ac = rd(*pc.alpha);
     const SW o = wr(K);
+    // OpenFOAM 13's Ergun and WenYu (max(alpha_d, ra_d) and max(alpha_c,
+    // ra_c) in place of 1 - alpha_c and 1 - alpha_d).
+    const bool f13 = of13_;
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool b) {
             const scalar magUr = magV(Ud(k, b) - Uc(k, b));
@@ -1315,12 +1387,24 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
             const auto step = [](bool x) { return x ? scalar(1) : scalar(0); };
             // Ergun: 4/3 (150 max(1 - alpha_c, ra_c)/max(alpha_c, ra_c) + 1.75 Re)
             const auto ergun = [&] {
+                if (f13)
+                    return (scalar(4.0) / scalar(3.0)) *
+                           (scalar(150) * maxS(ad(k, b), resA) / maxS(ac(k, b), resAc) + scalar(1.75) * Re);
                 return (scalar(4.0) / scalar(3.0)) *
                        (scalar(150) * maxS(scalar(1) - ac(k, b), resAc) / maxS(ac(k, b), resAc) + scalar(1.75) * Re);
             };
             // WenYu: Res = alpha2 Re, alpha2 = max(1 - alpha_d, ra_c);
             // CdsRes alpha2^-3.65 max(alpha_c, ra_c)
             const auto wenYu = [&] {
+                if (f13) {
+                    const scalar a2 = maxS(ac(k, b), resAc);
+                    const scalar Res = a2 * Re;
+                    const scalar n = Res - scalar(1000) < 0 ? scalar(1) : scalar(0);
+                    const scalar q = Res - scalar(1000) >= 0 ? scalar(1) : scalar(0);
+                    const scalar CdsRes = n * scalar(24) * (scalar(1.0) + scalar(0.15) * powS(Res, scalar(0.687))) +
+                                          q * scalar(0.44) * Res;
+                    return CdsRes * powS(a2, scalar(-2.65));
+                }
                 const scalar a2 = maxS(scalar(1) - ad(k, b), resAc);
                 const scalar Res = a2 * Re;
                 const scalar n = Res - scalar(1000) < 0 ? scalar(1) : scalar(0);

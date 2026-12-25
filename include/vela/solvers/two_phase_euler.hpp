@@ -540,6 +540,8 @@ public:
     void of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const;
     void stepOf13(bool finalIter, const io::Dictionary* pimple);
     void of13SolveAlphas();
+    // sum_i interpolate(max(alpha_i, 0)) interpolate(rA_i) pPrimef_i.
+    void of13AlphaDByAf(fv::surfaceScalarField& out) const;
     void of13ReferenceAlpha(const std::vector<int>& solve);
     void of13Momentum(bool finalIter);
     void of13Energy(bool finalIter);
@@ -1092,6 +1094,10 @@ private:
     scalar of13MulesCorrRelax_ = scalar(0.5), of13VDotResidualAlpha_ = scalar(1e-4);
     fv::mules::Controls of13Mules_;
     std::vector<std::unique_ptr<fv::volScalarField>> of13Kd_;
+    // implicitPhasePressure: 1/As of each phase from the last pressure
+    // corrector (empty before the first), and the phase-pressure solver.
+    std::vector<std::unique_ptr<fv::volScalarField>> of13rAs_;
+    std::unique_ptr<linalg::LinearSolver> of13PPSolver_;
     bool alpha1OldEvaluated_ = false;
     std::unique_ptr<fv::surfaceScalarField> KdfU_, VmfU_;
     std::vector<Array<scalar>> dudtf_ = std::vector<Array<scalar>>(2);

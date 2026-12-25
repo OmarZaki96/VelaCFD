@@ -1723,7 +1723,8 @@ PhasePressure::PhasePressure(const ModelContext& mc, const io::Dictionary& coeff
             throw std::runtime_error(coeffs.sourceName() + ": phasePressure: " + std::string(k) + " not found");
         return static_cast<scalar>(x);
     };
-    alphaMax_ = req("alphaMax");
+    // OpenFOAM 13 takes alphaMax from the phase (set by the solver).
+    alphaMax_ = io::foundationDialect() && !coeffs.found("alphaMax") ? scalar(1) : req("alphaMax");
     preAlphaExp_ = req("preAlphaExp");
     expMax_ = req("expMax");
     g0_ = req("g0");
@@ -1766,12 +1767,18 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
     };
     equilibrium = coeffs.get<bool>("equilibrium");
     e = num(coeffs, "e");
-    alphaMax = num(coeffs, "alphaMax");
+    // (OpenFOAM 13 takes alphaMax from the phase: the solver sets it.)
+    alphaMax = io::foundationDialect() && !coeffs.found("alphaMax") ? scalar(1) : num(coeffs, "alphaMax");
     alphaMinFriction = num(coeffs, "alphaMinFriction");
     residualAlpha = num(coeffs, "residualAlpha");
     maxNut = coeff(coeffs, "maxNut", 1000);
-    viscosityModel = model("viscosityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair", "none"});
-    conductivityModel = model("conductivityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair"});
+    // (OpenFOAM 13 names them granularViscosityModel and
+    // granularConductivityModel.)
+    const bool f13 = io::foundationDialect();
+    viscosityModel = model(f13 ? "granularViscosityModel" : "viscosityModel",
+                           {"Gidaspow", "Syamlal", "HrenyaSinclair", "none"});
+    conductivityModel =
+        model(f13 ? "granularConductivityModel" : "conductivityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair"});
     granularPressureModel = model("granularPressureModel", {"Lun", "SyamlalRogersOBrien"});
     radialModel = model("radialModel", {"SinclairJackson", "CarnahanStarling", "LunSavage"});
     frictionalStressModel = model("frictionalStressModel", {"JohnsonJackson", "Schaeffer", "JohnsonJacksonSchaeffer"});
@@ -1801,8 +1808,10 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
 }
 
 std::vector<io::FieldData> KineticTheory::writeData() const {
-    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(Theta_, thetaData_),
-            solvers::toFieldData(nuFric_, solvers::dimensions(0, 2, -1), "calculated")};
+    io::FieldData fric = solvers::toFieldData(nuFric_, solvers::dimensions(0, 2, -1), "calculated");
+    // (OpenFOAM 13 writes it as kineticTheory:nuFric.<phase>.)
+    if (io::foundationDialect()) fric.name = "kineticTheory:" + fric.name;
+    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(Theta_, thetaData_), std::move(fric)};
 }
 
 MixtureKEpsilon::MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)

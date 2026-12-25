@@ -47,6 +47,13 @@ using namespace euler;  // NOLINT(google-build-using-namespace)
 namespace {
 
 constexpr int kOf13MaxPhases = 6;
+// The corrections and fixed-face flags of each phase, captured by value in
+// MULES::limitSumCorr's device lambda (a type local to a function cannot be
+// captured by a CUDA extended lambda).
+struct Of13CorrPtrs {
+    scalar* c[kOf13MaxPhases];
+    const scalar* f[kOf13MaxPhases];
+};
 // OpenFOAM 13's small (machine epsilon), vSmall (the smallest normal
 // number) and rootVSmall, for either precision (v1912's are 1e-15, 1e-300).
 constexpr scalar kOf13VSmall = std::numeric_limits<scalar>::min();
@@ -277,7 +284,9 @@ bool TwoPhaseEulerSolver::of13TurbulenceSupported(const Phase& ph) const {
         const MPair* pr = phases_.size() == 2 && mixture_.on ? of13MixturePair(k) : nullptr;
         return pr && pr->drag[k] && pr->vm[k] && !pr->vmLamb[k] && !pr->dragM[k].swarm;
     }
-    return m == "kOmegaSST" || m == "kOmegaSSTSato" || m == "kEpsilon";
+    // kineticTheory: two phases (the other is the continuous one).
+    if (m == "kineticTheory") return phases_.size() == 2;
+    return m == "kOmegaSST" || m == "kOmegaSSTSato" || m == "kEpsilon" || m == "phasePressure";
 }
 
 bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
@@ -289,7 +298,9 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     if (faceMomentum_) return no("faceMomentum");
     if (lts_ || cn_) return no("local time stepping or Crank-Nicolson");
     if (popBal_.on || thermalPhaseChange_ || !deposition_.empty()) return no("mass transfer");
-    if (implicitPhasePressure_) return no("implicitPhasePressure");
+    if (implicitPhasePressure_)
+        for (const MPair& pr : mpairs_)
+            if (pr.td[0].present || pr.td[1].present) return no("implicitPhasePressure with turbulent dispersion");
     if (ctx_->nGhosts() > 0) return no("coupled patches or decomposed runs");
     if (meshMoving()) return no("a moving mesh");
     // fvModels: phase mass sources only (continuity, momentum and energy).
@@ -305,8 +316,10 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     }
     for (const MPair& pr : mpairs_) {
         for (int k = 0; k < 2; ++k) {
-            // drag: SchillerNaumann, IshiiZuber (the same CdRe in OpenFOAM 13)
-            if (pr.drag[k] && ((pr.dragM[k].type != 0 && pr.dragM[k].type != 6) || pr.dragM[k].swarm))
+            // drag: SchillerNaumann, IshiiZuber (the same CdRe in OpenFOAM
+            // 13), Ergun, WenYu and GidaspowErgunWenYu (OpenFOAM 13 forms).
+            const int dt = pr.dragM[k].type;
+            if (pr.drag[k] && ((dt != 0 && dt != 1 && dt != 2 && dt != 3 && dt != 6) || pr.dragM[k].swarm))
                 return no("the drag model");
             if (pr.vm[k] && pr.vmLamb[k]) return no("the Lamb virtual mass");
             if (pr.ht[k] && pr.htType[k] != 0) return no("the heat transfer model");
@@ -470,6 +483,29 @@ void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
                     gb[f] -= pf[f];
                 });
         }
+    }
+    // Phase pressure: pPrimef snGrad(alpha) magSf on each phase with one.
+    for (int i = 0; i < nPhases(); ++i) {
+        const Phase& ph = phases_[static_cast<std::size_t>(i)];
+        if (!dynamic_cast<const models::PhasePressure*>(ph.turbulence.get()) &&
+            !dynamic_cast<const models::KineticTheory*>(ph.turbulence.get()))
+            continue;
+        fv::volScalarField pp = calculated(ctx, "pPrime." + ph.name);
+        phasePPrime(i, pp);
+        const fv::surfaceScalarField ppf = fv::fvc::interpolate(pp);
+        const fv::surfaceScalarField sg =
+            fv::fvc::snGrad(*ph.alpha, schemes_.snGrad("snGrad(" + ph.alpha->name() + ")"),
+                            schemes_.grad("grad(" + ph.alpha->name() + ")"));
+        const scalar* s = sg.values().data();
+        const scalar* d = ppf.values().data();
+        scalar* g = Fg[static_cast<std::size_t>(i)].data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                if (v.active(f) == 0) return;
+                g[f] += d[f] * s[f] * v.m.magSf[f];
+            });
+    }
+    for (const MPair& pr : mpairs_) {
         // Turbulent dispersion: Df snGrad(alpha_k/max(alpha_a + alpha_b,
         // residualAlpha_k)) magSf on each phase k of the pair.
         if (pr.td[0].present || pr.td[1].present) {
@@ -786,6 +822,43 @@ void TwoPhaseEulerSolver::of13Compression(int i, int j, fv::surfaceScalarField& 
     parallel_for(ni, VELA_LAMBDA(label f) { o[f] += c[f] * x[f]; });
 }
 
+void TwoPhaseEulerSolver::of13AlphaDByAf(fv::surfaceScalarField& out) const {
+    // momentumTransferSystem::alphaDByAf: the phase pressure of each phase
+    // with one (the turbulent dispersion's part is refused).
+    const fv::FvContext& ctx = *ctx_;
+    const label nf = ctx.nFaces();
+    scalar* o = out.values().data();
+    parallel_for(nf, VELA_LAMBDA(label f) { o[f] = 0; });
+    bool first = true;
+    for (int i = 0; i < nPhases(); ++i) {
+        const Phase& ph = phases_[static_cast<std::size_t>(i)];
+        if (!dynamic_cast<const models::PhasePressure*>(ph.turbulence.get()) &&
+            !dynamic_cast<const models::KineticTheory*>(ph.turbulence.get()))
+            continue;
+        fv::volScalarField am = calculated(ctx, ph.alpha->name());
+        {
+            const SP a = rd(*ph.alpha);
+            const SW w = wr(am);
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { w(k, b) = maxS(a(k, b), scalar(0)); });
+        }
+        fv::volScalarField pp = calculated(ctx, "pPrime." + ph.name);
+        phasePPrime(i, pp);
+        const fv::surfaceScalarField amf = fv::fvc::interpolate(am);
+        const fv::surfaceScalarField raf = fv::fvc::interpolate(*of13rAs_[static_cast<std::size_t>(i)]);
+        const fv::surfaceScalarField ppf = fv::fvc::interpolate(pp);
+        const scalar* x = amf.values().data();
+        const scalar* y = raf.values().data();
+        const scalar* z = ppf.values().data();
+        const bool f0 = first;
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                const scalar t = x[f] * y[f] * z[f];
+                o[f] = f0 ? t : o[f] + t;
+            });
+        first = false;
+    }
+}
+
 void TwoPhaseEulerSolver::of13SolveAlphas() {
     // phaseSystem::solve (no stationary phases, no implicit phase pressure,
     // a static mesh): the phases other than the reference one by MULES with
@@ -901,10 +974,7 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             cp[i] = corrs[I(i)].values().data();
             fx[i] = fixedB[I(i)].data();
         }
-        struct Ptrs {
-            scalar* c[kOf13MaxPhases];
-            const scalar* f[kOf13MaxPhases];
-        } P{};
+        Of13CorrPtrs P{};
         for (int i = 0; i < np; ++i) {
             P.c[i] = cp[i];
             P.f[i] = fx[i];
@@ -963,6 +1033,25 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             });
     };
     if (of13MulesCorr_) io::refuse("of13MULESCorr", "OpenFOAM 13 multiphaseEuler with MULESCorr is not implemented yet");
+    // implicitPhasePressure (once a pressure corrector has made rAs): the
+    // explicit phase-pressure diffusion fluxes alphaDByAf snGrad(alpha,
+    // bounded) magSf of the start fractions, added to the phase fluxes.
+    const bool implicitPP = implicitPhasePressure_ && !of13rAs_.empty();
+    const fv::SnGradScheme bsn = schemes_.snGrad("bounded");
+    std::vector<fv::surfaceScalarField> alphaPhiDByA;
+    if (implicitPP) {
+        fv::surfaceScalarField D(ctx, "alphaDByAf", scalar(0));
+        of13AlphaDByAf(D);
+        const scalar* d = D.values().data();
+        for (int i = 0; i < np; ++i) {
+            const fv::volScalarField& a = *phases_[I(i)].alpha;
+            const fv::surfaceScalarField sg = fv::fvc::snGrad(a, bsn, schemes_.grad("grad(" + a.name() + ")"));
+            alphaPhiDByA.emplace_back(ctx, "alphaPhiDByA", scalar(0));
+            scalar* o = alphaPhiDByA.back().values().data();
+            const scalar* g = sg.values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { o[f] = d[f] * g[f] * v.m.magSf[f]; });
+        }
+    }
 
     // Sub-cycles: each starts from the fractions of the last.
     std::vector<fv::surfaceScalarField> alphaPhiSum;
@@ -999,6 +1088,13 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                 // boundary to phi_i alpha_i).
                 for (int j = 0; j < np; ++j)
                     if (j != i) of13Compression(i, j, alphaPhis.back());
+                // The phase-pressure diffusion flux (internal faces:
+                // correctInflowOutflow resets the boundary).
+                if (implicitPP) {
+                    scalar* h = alphaPhis.back().values().data();
+                    const scalar* x = alphaPhiDByA[I(i)].values().data();
+                    parallel_for(ni, VELA_LAMBDA(label f) { h[f] += x[f]; });
+                }
                 if (boundedPredictor) {
                     alphaPhiBDs.emplace_back(ctx, "alphaPhiBD." + ph.name, scalar(0));
                     upwindFlux(*ph.phi, a, alphaPhiBDs.back());
@@ -1098,6 +1194,42 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                     Phase& ph = phases_[I(i)];
                     log_ << "MULES: Correcting " << ph.alpha->name() << "\n";
                     fv::mules::correctUnlimited(*ph.alpha, rDtSub, alphaPhis[I(i)], Sp[I(i)].data());
+                }
+            }
+            // The implicit phase-pressure diffusion: ddt(alpha) - ddt0
+            // - laplacian(alphaDByAf, alpha, bounded) with the current
+            // fractions; its flux goes to the phase flux.
+            if (implicitPP) {
+                fv::surfaceScalarField D(ctx, "alphaDByAf", scalar(0));
+                of13AlphaDByAf(D);
+                if (!of13PPSolver_) {
+                    const io::Dictionary sd = io::solverDict(case_.fvSolution(), "alpha");
+                    const io::Dictionary* pd = sd.findDict("phasePressure");
+                    of13PPSolver_ = linalg::makeSolver(fv::solverControls(pd ? *pd : sd));
+                }
+                for (int i : solve) {
+                    Phase& ph = phases_[I(i)];
+                    fv::volScalarField& a = *ph.alpha;
+                    fv::fvScalarMatrix M(a);
+                    {
+                        scalar* Dg = M.ldu().diag().data();
+                        scalar* S = M.source().data();
+                        const scalar* ac = a.internal().data();
+                        const scalar* a0 = psi0[I(i)].data();
+                        const scalar r = rDtSub;
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                Dg[c] = r * v.m.V[c];
+                                S[c] = r * a0[c] * v.m.V[c];
+                                S[c] += v.m.V[c] * (r * (ac[c] - a0[c]));
+                            });
+                    }
+                    M -= fv::fvm::laplacian(D, a, schemes_.laplacian("bounded"), schemes_.grad("grad(" + a.name() + ")"));
+                    logSolve(M.solve(*of13PPSolver_));
+                    const auto fl = M.flux();
+                    const scalar* x = fl.values().data();
+                    scalar* o = alphaPhis[I(i)].values().data();
+                    parallel_for(nf, VELA_LAMBDA(label f) { o[f] += x[f]; });
                 }
             }
             for (int i : solve) {
@@ -1563,6 +1695,14 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             });
         volTo(at(i, i), As, 0);
         faceTo(at(i, i), fv::fvc::interpolate(As), 0);
+        if (implicitPhasePressure_) {
+            // rA_i = 1/As_i, kept for the next phase-fraction solve.
+            if (of13rAs_.size() != I(n)) of13rAs_.resize(I(n));
+            of13rAs_[I(i)] = std::make_unique<fv::volScalarField>(calculated(ctx, "rA." + ph.name));
+            const SP x = rd(As);
+            const SW r = wr(*of13rAs_[I(i)]);
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { r(k, b) = scalar(1) / x(k, b); });
+        }
         of13Dbg(log_, "As" + std::to_string(i), As.internal().data(), nc);
         of13Dbg(log_, "A" + std::to_string(i), pa, nc);
     }
@@ -2583,6 +2723,18 @@ void TwoPhaseEulerSolver::of13ReadControls() {
             spec.value.assign(static_cast<std::size_t>(pf.size()), scalar(0));
             r.setPatchField(pi, fv::makePatchField<scalar>(*ctx_, pi, spec));
             if (auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&r.patchField(pi))) mp->setFreeCalculated();
+        }
+        // phaseSystem builds the mixture flux before it sets the reference
+        // fraction, which is still 0 then: the reference phase is not in
+        // the first step's phi.
+        {
+            scalar* ri = r.internal().data();
+            scalar* rb = r.boundary().data();
+            const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+            parallel_for(nc, VELA_LAMBDA(label c) { ri[c] = scalar(0); });
+            if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { rb[b] = scalar(0); });
+            r.updateGhosts();
+            mixtureFlux();
         }
         std::vector<int> solve;
         for (int i = 0; i < nPhases(); ++i)

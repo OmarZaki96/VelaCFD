@@ -581,6 +581,8 @@ public:
     void correct(bool) override {}
     std::vector<io::FieldData> writeData() const override;
     scalar alphaMax() const { return alphaMax_; }
+    // OpenFOAM 13: the phase's alphaMax (phaseProperties).
+    void setAlphaMax(scalar a) { alphaMax_ = a; }
     scalar preAlphaExp() const { return preAlphaExp_; }
     scalar expMax() const { return expMax_; }
     scalar g0() const { return g0_; }

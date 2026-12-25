@@ -1,0 +1,2 @@
+- The CUDA build of the OpenFOAM 13 multiphaseEuler path (a function-local type captured by a device lambda).
+- Foundation multiphaseEuler cases run with `VELA_V1912_FORMS` keep v1912's reactingMultiphaseEulerFoam steps again.

@@ -153,7 +153,8 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     createPhaseTurbulence();
     // OpenFOAM 13 multiphaseEuler: its own algorithm where the models are
     // covered, else v1912 reactingMultiphaseEulerFoam's (approximated).
-    if (io::foundationDialect() && reacting_) {
+    // (VELA_V1912_FORMS keeps v1912's steps for Foundation cases.)
+    if (io::foundationCompressibleForms() && reacting_) {
         std::string why;
         of13ReadTurbulenceStabilisation();
         if (of13Supported(why)) {
@@ -1589,11 +1590,13 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
             // OpenFOAM 13 multiphaseEuler also has the two-phase kOmegaSSTSato.
             const bool of13Sato = io::foundationDialect() && t.simulationType == "RAS" &&
                                   (t.model == "kOmegaSSTSato" || t.model == "mixtureKEpsilon") && nPhases() == 2;
+            const bool of13PP = io::foundationDialect() && t.simulationType == "RAS" &&
+                                (t.model == "phasePressure" || (t.model == "kineticTheory" && nPhases() == 2));
             const bool of13Les = io::foundationDialect() && t.simulationType == "LES" &&
                                  (t.model == "continuousGasKEqn" || t.model == "NicenoKEqn") && nPhases() == 2;
             const bool ok = (t.simulationType == "RAS" && (t.model == "kEpsilon" || t.model == "kOmegaSST")) ||
                             (t.simulationType == "LES" && (t.model == "Smagorinsky" || t.model == "kEqn")) ||
-                            of13Sato || of13Les;
+                            of13Sato || of13Les || of13PP;
             if (!ok)
                 io::refuse("reactingMultiphaseEulerFoamTurbulence",
                            ph.name + ": " + t.simulationType + " model " + t.model +
@@ -1626,9 +1629,14 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
             createPhaseAlphat(i);
             ph.alphatWriteOnly = ph.alphat != nullptr;
         }
+        // OpenFOAM 13's phasePressure uses the phase's alphaMax.
+        if (auto* pp = dynamic_cast<models::PhasePressure*>(ph.turbulence.get()))
+            if (io::foundationDialect()) pp->setAlphaMax(ph.alphaMax);
         // The Johnson-Jackson wall conditions read the kinetic theory's
         // alphaMax.
         if (auto* kt = dynamic_cast<models::KineticTheory*>(ph.turbulence.get())) {
+            // (OpenFOAM 13: the phase's alphaMax.)
+            if (io::foundationDialect()) kt->alphaMax = ph.alphaMax;
             for (label p = 0; p < ph.U->nPatches(); ++p)
                 if (auto* jj = dynamic_cast<fv::JohnsonJacksonParticleSlipPatchField*>(&ph.U->patchField(p)))
                     jj->setAlphaMax(kt->alphaMax);
