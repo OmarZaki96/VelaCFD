@@ -72,6 +72,12 @@ decomposedFiles() {
     done
 }
 
+reconstructedFiles() {
+    for r in $REGIONS; do echo "reconstructed/0/$r/T"; done
+    echo "reconstructed/0/fluid/U"
+    echo "reconstructed/0/fluid/p"
+}
+
 setUpDecomposed() {  # dir n
     setUp "$1"
     cat > "$1/system/decomposeParDict" << EOF
@@ -86,6 +92,20 @@ decomposer      hierarchical;
 distributor     none;
 hierarchicalCoeffs { n $2; order xyz; }
 EOF
+    # The fluid's temperature on each mapped wall: a value per finite volume
+    # face (the face's index), so that the faces' order shows.
+    python3 - "$1" << 'PYEOF'
+import re, sys
+case = sys.argv[1]
+pf = open(case + '/constant/fluid/fvMesh/polyFaces').read()
+sizes = re.findall(r'\n    (\w+)\n    \{\n        type            nonConformalMappedPolyFaces;\n        size            (\d+);', pf)
+t = open(case + '/0/fluid/T').read()
+entries = ''.join('    %s\n    {\n        type            coupledTemperature;\n'
+                  '        value           nonuniform List<scalar> %s(%s);\n    }\n'
+                  % (name, n, ' '.join('%d' % (400 + k) for k in range(int(n)))) for name, n in sizes)
+assert sizes and 'boundaryField\n{\n' in t
+open(case + '/0/fluid/T', 'w').write(t.replace('boundaryField\n{\n', 'boundaryField\n{\n' + entries, 1))
+PYEOF
 }
 
 setUp() {  # dir [rpm]
@@ -109,8 +129,13 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     setUpDecomposed "$WORK/refd" "(2 2 1)"
     (cd "$WORK/refd" && decomposePar -allRegions > log.decomposePar 2>&1) ||
         { tail -n 20 "$WORK/refd/log.decomposePar"; echo "OpenFOAM decomposePar failed"; exit 1; }
+    # The start time reconstructed again (reconstructPar -withZero).
+    mkdir -p "$WORK/refd/reconstructed"
+    cp -r "$WORK/refd/processor"* "$WORK/refd/constant" "$WORK/refd/system" "$WORK/refd/reconstructed/"
+    (cd "$WORK/refd/reconstructed" && reconstructPar -allRegions -withZero > log.reconstructPar 2>&1) ||
+        { tail -n 20 "$WORK/refd/reconstructed/log.reconstructPar"; echo "OpenFOAM reconstructPar failed"; exit 1; }
     # shellcheck disable=SC2046
-    (cd "$WORK/refd" && tar -cf - $(decomposedFiles)) | gzip -9 -n > "$DATA/decomposed.tar.gz"
+    (cd "$WORK/refd" && tar -cf - $(decomposedFiles) $(reconstructedFiles)) | gzip -9 -n > "$DATA/decomposed.tar.gz"
     echo "reference written to $DATA (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -156,6 +181,51 @@ setUpDecomposed "$WORK/dec" "(2 2 1)"
 decomposeVela "$WORK/dec"
 if compareDecomposed "$WORK/dec"; then echo "PASS decomposePar -allRegions (mapped walls)"; else
     echo "FAIL decomposePar -allRegions (mapped walls)"; fail=1; fi
+# reconstructPar -allRegions -withZero of Vela's decomposition: the mapped
+# walls' faces in OpenFOAM 13's order. Must-fail control: every mapped wall
+# of the fluid taken as the other side (owner flipped), which orders its faces
+# by the neighbour region's faces instead.
+reconstructVela() {  # dir
+    rm -rf "$1/0"
+    (cd "$1" && "$BUILD/vela" reconstructPar -allRegions -withZero > log.reconstructPar 2>&1) ||
+        { tail -n 20 "$1/log.reconstructPar"; exit 1; }
+}
+compareReconstructed() {  # dir
+    local f
+    for f in $(reconstructedFiles); do
+        [ -f "$1/${f#reconstructed/}" ] || { echo "missing $f"; return 1; }
+        cmp -s <(body "$1/${f#reconstructed/}") <(body "$WORK/refd/$f") || { echo "differs: $f"; return 1; }
+    done
+}
+cp -r "$WORK/dec" "$WORK/rec"
+reconstructVela "$WORK/rec"
+if compareReconstructed "$WORK/rec"; then echo "PASS reconstructPar -allRegions (mapped walls)"; else
+    echo "FAIL reconstructPar -allRegions (mapped walls)"; fail=1; fi
+cp -r "$WORK/dec" "$WORK/recControl"
+python3 - "$WORK/recControl/constant/fluid/polyMesh/boundary" << 'PYEOF'
+import re, sys
+f = sys.argv[1]
+s = open(f).read()
+def flip(m):
+    b = m.group(0)
+    if 'nonConformalMappedWall' not in b:
+        return b
+    if re.search(r'owner +true;', b):
+        return re.sub(r'owner +true;', 'owner           false;', b)
+    if re.search(r'owner +false;', b):
+        return re.sub(r'owner +false;', 'owner           true;', b)
+    nbr = re.search(r'neighbourRegion +(\w+);', b).group(1)
+    return b.replace('{\n', '{\n        owner           %s;\n' % ('false' if 'fluid' < nbr else 'true'), 1)
+s2 = re.sub(r'\n    \w+\n    \{\n.*?\n    \}', flip, s, flags=re.S)
+assert s2 != s
+open(f, 'w').write(s2)
+PYEOF
+reconstructVela "$WORK/recControl"
+if compareReconstructed "$WORK/recControl" > /dev/null; then
+    echo "must-fail control PASSED: the reconstruction comparison cannot see the order"; fail=1
+else
+    echo "PASS must-fail control (mapped walls owner flipped)"
+fi
 setUpDecomposed "$WORK/decControl" "(1 4 1)"
 decomposeVela "$WORK/decControl"
 if compareDecomposed "$WORK/decControl" > /dev/null; then

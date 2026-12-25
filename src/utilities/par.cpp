@@ -56,6 +56,55 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// OpenFOAM 13 Function1 tables in patch dictionaries as Table::write writes
+// them: List<Tuple2<scalar, Type>> one row per line (the parser keeps only
+// tokens, so a reconstructed field would otherwise write the rows inline).
+void tableRowsOf13(io::Dictionary& d, int precision) {
+    for (const std::string& k : d.keys()) {
+        io::Entry* e = d.findEntry(k, false, false);
+        if (!e || !e->isDict()) continue;
+        io::Dictionary sub = e->dict();
+        tableRowsOf13(sub, precision);
+        const io::Entry* ve = sub.findEntry("values", false, false);
+        if (sub.getOrDefault<std::string>("type", "") == "table" && ve && ve->isStream()) {
+            const io::TokenList& t = ve->stream();
+            std::size_t i = 0;
+            if (i < t.size() && t[i].isLabel()) ++i;
+            if (i + 1 < t.size() && t[i].isPunct('(') && t[i + 1].isPunct('(') && t.back().isPunct(')')) {
+                std::vector<std::string> rows;
+                std::string row;
+                int depth = 0;
+                bool ok = true;
+                for (std::size_t j = i + 1; j + 1 < t.size() && ok; ++j) {
+                    const io::Token& x = t[j];
+                    if (x.isPunct('(')) {
+                        if (depth > 0 && !row.empty() && row.back() != '(') row += ' ';
+                        row += '(';
+                        ++depth;
+                    } else if (x.isPunct(')')) {
+                        row += ')';
+                        if (--depth == 0) rows.push_back(row), row.clear();
+                    } else if (x.isNumber() && depth > 0) {
+                        if (row.back() != '(') row += ' ';
+                        if (x.isLabel())
+                            row += std::to_string(x.labelValue);
+                        else
+                            io::appendScalar(row, x.number(), precision);
+                    } else {
+                        ok = false;
+                    }
+                }
+                if (ok && depth == 0 && !rows.empty()) {
+                    std::string text = "\n" + std::to_string(rows.size()) + "\n(\n";
+                    for (const std::string& r : rows) text += r + "\n";
+                    sub.set("values", io::TokenList{io::Token::makeWord(text + ")\n")});  // (verbatim)
+                }
+            }
+        }
+        d.set(k, sub);
+    }
+}
+
 // The numbers of an entry ((a b c), tensors, scalars), or `def` if absent.
 std::vector<double> entryNumbers(const io::Dictionary& d, const std::string& key, std::vector<double> def,
                                  std::size_t n, const std::string& where, const char* tool) {
@@ -3849,8 +3898,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             mesh = io::readPolyMesh(io::polyMeshDir(a.caseDir, a.region), &extras);
             for (const io::PatchInfo& pi : extras.patches)
                 if (pi.type.rfind("nonConformal", 0) == 0 || pi.nonConformalAsAMI) {
-                    if (!f13 || pi.type == "nonConformalMappedWall")
-                        io::refuse(tool, "OpenFOAM 13 non-conformal couples (patch " + pi.name + ")");
+                    if (!f13) io::refuse(tool, "OpenFOAM 13 non-conformal couples (patch " + pi.name + ")");
                     ncMesh = true;
                 }
             for (int p = 0; p < nProcs; ++p) {
@@ -4031,18 +4079,24 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             ncAddr.assign(static_cast<std::size_t>(nProcs), {});
             ncComplete.assign(mesh.patches.size(), {});
             std::vector<std::vector<std::vector<label>>> pf(static_cast<std::size_t>(nProcs));
-            for (int p = 0; p < nProcs; ++p) {
+            // A processor's polyFaces of a region at t (or its latest earlier instance).
+            auto polyFacesFile = [&](int p, const fs::path& rd) {
                 const fs::path pdir = procDir(p);
-                fs::path file = pdir / t / rdir / "fvMesh/polyFaces";
+                fs::path file = pdir / t / rd / "fvMesh/polyFaces";
                 if (!io::fileExists(file.string())) {
-                    // The latest earlier instance.
-                    file = pdir / "constant" / rdir / "fvMesh/polyFaces";
+                    file = pdir / "constant" / rd / "fvMesh/polyFaces";
                     for (const auto& ti : io::listTimes(pdir.string()))
                         if (ti.value < std::stod(t) &&
-                            io::fileExists((pdir / ti.name / rdir / "fvMesh/polyFaces").string()))
-                            file = pdir / ti.name / rdir / "fvMesh/polyFaces";
+                            io::fileExists((pdir / ti.name / rd / "fvMesh/polyFaces").string()))
+                            file = pdir / ti.name / rd / "fvMesh/polyFaces";
                 }
                 if (!io::fileExists(file.string())) throw std::runtime_error("missing " + file.string());
+                return file;
+            };
+            std::vector<std::map<std::string, std::vector<label>>> offsets(static_cast<std::size_t>(nProcs));
+            for (int p = 0; p < nProcs; ++p) {
+                const fs::path file = polyFacesFile(p, rdir);
+                offsets[static_cast<std::size_t>(p)] = readMappedProcOffsets(file.string());
                 const auto byName = readNonConformalPolyFaces(file.string());
                 const Proc& pr = procs[p];
                 pf[p].resize(pr.mesh.patches.size());
@@ -4108,6 +4162,86 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         ncComplete[c].push_back(best.first);
                         ncComplete[nbr].push_back(best.second);
                         ++counter[bestPair];
+                    }
+                } else if (ct == "nonConformalMappedWall") {
+                    // reconstructNonConformalMappedWallAddressing: each
+                    // processor's faces in blocks by the neighbour region's
+                    // processor; the complete faces in the order of their
+                    // (face, neighbour face) pairs, the neighbour's first on the
+                    // side that is not the owner.
+                    const io::Dictionary& cd = extras.patches[c].dict;
+                    const std::string nr = cd.get<std::string>("neighbourRegion");
+                    const std::string np = cd.get<std::string>("neighbourPatch");
+                    const std::string region = a.region.empty() ? std::string("region0") : a.region;
+                    const bool owner = cd.found("owner") ? cd.get<bool>("owner")
+                                       : region != nr    ? region < nr
+                                                         : mesh.patches[c].name < np;
+                    const std::string& name = mesh.patches[c].name;
+                    std::vector<std::vector<label>> own(static_cast<std::size_t>(nProcs)),
+                        nbr(static_cast<std::size_t>(nProcs)), ownOff(static_cast<std::size_t>(nProcs)),
+                        nbrOff(static_cast<std::size_t>(nProcs));
+                    std::vector<label> ownQ(static_cast<std::size_t>(nProcs), -1);
+                    for (int p = 0; p < nProcs; ++p) {
+                        const auto ps = static_cast<std::size_t>(p);
+                        const Proc& pr = procs[ps];
+                        for (std::size_t q = 0; q < pr.mesh.patches.size(); ++q)
+                            if (pr.patchAddr[q] == static_cast<label>(c) && pr.refer[q] < 0)
+                                ownQ[ps] = static_cast<label>(q);
+                        if (ownQ[ps] < 0)
+                            throw std::runtime_error("processor" + std::to_string(p) + ": no patch " + name);
+                        for (const label f : pf[ps][static_cast<std::size_t>(ownQ[ps])])
+                            own[ps].push_back(complete(p, f));
+                        auto it = offsets[ps].find(name);
+                        if (it == offsets[ps].end() || static_cast<int>(it->second.size()) != nProcs)
+                            throw std::runtime_error("processor" + std::to_string(p) + ": patch " + name +
+                                                     ": no procOffsets");
+                        ownOff[ps] = it->second;
+                        ownOff[ps].push_back(static_cast<label>(own[ps].size()));
+                        // The neighbour region on this processor.
+                        const fs::path nfile = polyFacesFile(p, fs::path(nr));
+                        const auto nOff = readMappedProcOffsets(nfile.string());
+                        const auto nFaces = readNonConformalPolyFaces(nfile.string());
+                        const auto ni = nOff.find(np);
+                        const auto nf = nFaces.find(np);
+                        if (ni == nOff.end() || nf == nFaces.end() || static_cast<int>(ni->second.size()) != nProcs)
+                            throw std::runtime_error(nfile.string() + ": no poly faces or procOffsets for " + np);
+                        const std::vector<label> nfa =
+                            io::readSetLabels((procDir(p) / "constant" / nr / "polyMesh/faceProcAddressing").string());
+                        for (const label f : nf->second) {
+                            if (f < 0 || f >= static_cast<label>(nfa.size()))
+                                throw std::runtime_error(nfile.string() + ": face out of range");
+                            nbr[ps].push_back(std::abs(nfa[static_cast<std::size_t>(f)]) - 1);
+                        }
+                        nbrOff[ps] = ni->second;
+                        nbrOff[ps].push_back(static_cast<label>(nbr[ps].size()));
+                    }
+                    std::vector<std::vector<std::size_t>> counter(
+                        static_cast<std::size_t>(nProcs),
+                        std::vector<std::size_t>(static_cast<std::size_t>(nProcs), 0));
+                    for (label n = 0;; ++n) {
+                        std::pair<label, label> best{std::numeric_limits<label>::max(),
+                                                     std::numeric_limits<label>::max()};
+                        int bp = -1, bn = -1;
+                        for (int p = 0; p < nProcs; ++p)
+                            for (int q = 0; q < nProcs; ++q) {
+                                const auto ps = static_cast<std::size_t>(p), qs = static_cast<std::size_t>(q);
+                                const std::size_t i = counter[ps][qs];
+                                if (static_cast<label>(i) >= ownOff[ps][qs + 1] - ownOff[ps][qs]) continue;
+                                const std::size_t oi = static_cast<std::size_t>(ownOff[ps][qs]) + i;
+                                const std::size_t ni = static_cast<std::size_t>(nbrOff[qs][ps]) + i;
+                                if (ni >= nbr[qs].size()) throw std::runtime_error("patch " + name + ": blocks differ");
+                                const std::pair<label, label> fp =
+                                    owner ? std::pair{own[ps][oi], nbr[qs][ni]} : std::pair{nbr[qs][ni], own[ps][oi]};
+                                if (fp < best) best = fp, bp = p, bn = q;
+                            }
+                        if (bp < 0) break;
+                        const auto bps = static_cast<std::size_t>(bp), bns = static_cast<std::size_t>(bn);
+                        const std::size_t slot = static_cast<std::size_t>(ownOff[bps][bns]) + counter[bps][bns];
+                        auto& addr = ncAddr[bps][static_cast<std::size_t>(ownQ[bps])];
+                        if (addr.size() < own[bps].size()) addr.resize(own[bps].size(), -1);
+                        addr[slot] = n;
+                        ncComplete[c].push_back(own[bps][slot]);
+                        ++counter[bps][bns];
                     }
                 } else if (ct == "nonConformalError") {
                     std::vector<std::size_t> counter(static_cast<std::size_t>(nProcs), 0);
@@ -4661,6 +4795,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     if (pds[q].type != "empty" && !(f13 && kind == FieldKind::surface))
                         pds[q].hasValue = pds[q].hasValue && !pds[q].value.empty();
                 }
+                if (f13)
+                    for (auto& pd : pds) tableRowsOf13(pd.dict, opts.precision > 0 ? opts.precision : 6);
                 out.patches = std::move(pds);
                 if (hooks && hooks->field) hooks->field(out, kind, (tdir / name).string(), mesh, extras);
                 if (!of13 && !esi24r) std::cout << "    Reconstructing " << cls << " " << name << "\n";
