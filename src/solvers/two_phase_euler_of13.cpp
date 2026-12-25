@@ -549,6 +549,43 @@ void TwoPhaseEulerSolver::of13TurbulentDispersion(const MPair& pr, fv::volScalar
     }
 }
 
+void TwoPhaseEulerSolver::of13PairForce(int model, const MPair& pr, fv::volVectorField& F) {
+    // The blended lift (3) or wall lubrication (4) force F of a pair (on
+    // its first phase a, minus on b), zero where either phase's flux is fixed.
+    const fv::FvContext& ctx = *ctx_;
+    const label nb = ctx.nBoundaryFaces();
+    const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
+    fv::volScalarField f1 = calculated(ctx, "f1");
+    fv::volScalarField f2 = calculated(ctx, "f2");
+    of13Blending(model, pr, &f1, &f2);
+    {
+        const VW o = wr(F);
+        cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = Vec3{}; });
+    }
+    for (int k = 0; k < 2; ++k) {
+        if (!ms[k].present) continue;
+        fv::volVectorField Fk = calculatedV(ctx, "Fk");
+        const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
+        pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fk);
+        const VP Fm = rd(Fk);
+        const SP w = rd(k == 0 ? f1 : f2);
+        const scalar sgn = k == 0 ? scalar(1) : scalar(-1);
+        const VW o = wr(F);
+        cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) + (sgn * w(kk, b)) * Fm(kk, b); });
+    }
+    evaluateWedgePatches(F);
+    // correctFixedFluxBCs: zero where either phase's flux is fixed.
+    if (nb > 0) {
+        const scalar* fa = phases_[static_cast<std::size_t>(pr.a)].phiFixed.data();
+        const scalar* fb = phases_[static_cast<std::size_t>(pr.b)].phiFixed.data();
+        Vec3* xb = F.boundary().data();
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                if (fa[b] != 0 || fb[b] != 0) xb[b] = Vec3{};
+            });
+    }
+}
+
 void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -558,36 +595,8 @@ void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
         for (int model = 3; model <= 4; ++model) {
             const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
             if (!ms[0].present && !ms[1].present) continue;
-            fv::volScalarField f1 = calculated(ctx, "f1");
-            fv::volScalarField f2 = calculated(ctx, "f2");
-            of13Blending(model, pr, &f1, &f2);
             fv::volVectorField F = calculatedV(ctx, "F");
-            {
-                const VW o = wr(F);
-                cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = Vec3{}; });
-            }
-            for (int k = 0; k < 2; ++k) {
-                if (!ms[k].present) continue;
-                fv::volVectorField Fk = calculatedV(ctx, "Fk");
-                const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
-                pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fk);
-                const VP Fm = rd(Fk);
-                const SP w = rd(k == 0 ? f1 : f2);
-                const scalar sgn = k == 0 ? scalar(1) : scalar(-1);
-                const VW o = wr(F);
-                cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) + (sgn * w(kk, b)) * Fm(kk, b); });
-            }
-            evaluateWedgePatches(F);
-            // correctFixedFluxBCs: zero where either phase's flux is fixed.
-            if (nb > 0) {
-                const scalar* fa = phases_[static_cast<std::size_t>(pr.a)].phiFixed.data();
-                const scalar* fb = phases_[static_cast<std::size_t>(pr.b)].phiFixed.data();
-                Vec3* xb = F.boundary().data();
-                parallel_for(
-                    nb, VELA_LAMBDA(label b) {
-                        if (fa[b] != 0 || fb[b] != 0) xb[b] = Vec3{};
-                    });
-            }
+            of13PairForce(model, pr, F);
             const fv::surfaceScalarField phiF = fv::fvc::flux(F);
             const scalar* pf = phiF.values().data();
             scalar* ga = Fg[static_cast<std::size_t>(pr.a)].data();

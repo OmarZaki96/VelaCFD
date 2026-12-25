@@ -155,7 +155,7 @@ STORE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles T.air"
 COMPARE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles@300 T.air@300"
 END_BED=0.0006
 STORE_PB="alpha.air U.air U.water p_rgh d.air f1.air f2.air f3.air f4.air f5.air k.water epsilon.water"
-STORE_PB2="alpha.air1 alpha.air2 U.air1 U.air2 U.water p_rgh d.air1 d.air2 f1.air1 f2.air1 f3.air2 f4.air2 k.air1 k.air2 k.water epsilon.water"
+STORE_PB2="alpha.air1 alpha.air2 U.air1 U.air2 U.water p_rgh d.air1 d.air2 f1.air1 f2.air1 f3.air2 f4.air2 k.air1 k.air2 k.water epsilon.water dragForce.water liftForce.water virtualMassForce.water"
 END_PB2=0.015
 STORE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
 COMPARE_IATE="alpha.air U.air U.water p_rgh kappai.air d.air k.water epsilon.water k.air"
@@ -1062,6 +1062,29 @@ writeCaseBed14() {  # dir [banner version]: the bed as an OpenFOAM 14 case, with
     } > "$1/system/functions"
 }
 
+writeCasePB14() {  # dir: pb in OpenFOAM 14's population balance layout (uniform
+    # sphericalDiameters, one coalescence and one breakup model by name)
+    local c=$1
+    writeCasePB "$c"; banner14 "$c"
+    python3 - "$c" <<'PYEOF'
+import sys
+p = sys.argv[1] + "/constant/phaseProperties"
+s = open(p).read()
+i = s.index("    diameterModel velocityGroup;"); j = s.index("    residualAlpha", i)
+s = s[:i] + ("    diameterModel\n    {\n        type populationBalance;\n        populationBalance bubbles;\n"
+             "        nGroups 6;\n    }\n") + s[j:]
+assert "populationBalances (bubbles);\n" in s
+s = s.replace("populationBalances (bubbles);\n", "")
+i = s.index("populationBalanceCoeffs\n{"); j = s.index("\n}\n", s.index("breakupModels", i)) + 3
+s = s[:i] + ("bubbles\n{\n    continuousPhase water;\n"
+             "    sphericalDiameters { type uniform; min 1e-3; max 3.5e-3; }\n"
+             "    shapeModel spherical;\n    coalescenceModel AdachiStuartFokkink;\n"
+             "    breakupModel\n    {\n        type Kusters;\n        daughterSizeDistributionModel Laakkonen;\n"
+             "        C4 2;\n        B 1e-8;\n        dP 2.5e-7;\n        Df 2.4;\n    }\n}\n") + s[j:]
+open(p, "w").write(s)
+PYEOF
+}
+
 banner14() {  # dir: an OpenFOAM 14 banner on the controlDict (Vela then takes 14's forms)
     local d=$1/system/controlDict t
     t=$(cat "$d")
@@ -1312,6 +1335,10 @@ for f in sorted(os.listdir(c + "/0")):
 PYEOF
     sed -i "s/endTime $END_TIME;/endTime $END_PB2;/; s/writeInterval 4;/writeInterval 3;/" "$c/system/controlDict"
     grep -q "endTime $END_PB2;" "$c/system/controlDict" || { echo "case edit failed (pbTwo)"; exit 1; }
+    # The water is in two pairs: OpenFOAM 13's phaseForces sums each force over them.
+    { header dictionary functions
+      echo 'phaseForces { type phaseForces; libs ("libmultiphaseEulerFunctionObjects.so"); phase water; writeControl writeTime; }'
+    } > "$c/system/functions"
 }
 
 writeCaseFace() {  # dir
@@ -1327,6 +1354,10 @@ if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseBed14 "$c"; mkdir -p "$REF/bed14"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (bed14)"; exit 1; }
     for f in $STORE_BED14; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/bed14/$f.gz"; done
+    c=$WORK/casePB14
+    rm -rf "${c:?}"; writeCasePB14 "$c"; mkdir -p "$REF/pb14"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pb14)"; exit 1; }
+    for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pb14/$f.gz"; done
     echo "OpenFOAM 14 reference written to $REF/bed14 ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -2014,6 +2045,31 @@ if comparePB "$ctlPB" > "$ctlPB/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the breakup"; fail=1
 else
     echo "PASS must-fail control (pb Kusters B +10%)"
+fi
+
+# pb14: the pb case in OpenFOAM 14's population balance layout, which Vela
+# reads into OpenFOAM 13's (the numerics did not change).
+refPB14=$WORK/refPB14
+rm -rf "${refPB14:?}"; mkdir -p "$refPB14"
+for f in $STORE_PB; do gunzip -c "$REF/pb14/$f.gz" > "$refPB14/$f"; done
+cPB14=$WORK/casePB14
+rm -rf "${cPB14:?}"; writeCasePB14 "$cPB14"
+(cd "$cPB14" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (pb14)"; exit 1; }
+(cd "$cPB14" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (pb14)"; tail -20 "$cPB14/log.vela"; exit 1; }
+if grep "\\[approximated\\]" "$cPB14/log.vela" | grep -qv "OpenFOAM 14 case is run with OpenFOAM 13"; then
+    echo "FAIL: pb14 ran approximated"; grep "approximated" "$cPB14/log.vela" | head -3; exit 1
+fi
+if python3 "$FIELDS" "$cPB14/$END_TIME" "$refPB14" "$TOL" $STORE_PB; then echo "PASS pb14"; else echo "FAIL pb14"; fail=1; fi
+ctlPB14=$WORK/controlPB14
+rm -rf "${ctlPB14:?}"; cp -r "$cPB14" "$ctlPB14"; rm -rf "${ctlPB14:?}/$END_TIME"
+sed -i 's/max 3.5e-3;/max 3.6e-3;/' "$ctlPB14/constant/phaseProperties"
+grep -q "max 3.6e-3;" "$ctlPB14/constant/phaseProperties" || { echo "control edit failed (pb14)"; exit 1; }
+(cd "$ctlPB14" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the pb14 control"; exit 1; }
+if python3 "$FIELDS" "$ctlPB14/$END_TIME" "$refPB14" "$TOL" $STORE_PB > "$ctlPB14/compare.log" 2>&1; then
+    cat "$ctlPB14/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the size groups"; fail=1
+else
+    echo "PASS must-fail control (pb14 largest diameter 3.5e-3 -> 3.6e-3)"
 fi
 
 # pbLehr: LehrMilliesMewes coalescence and binary breakup.
