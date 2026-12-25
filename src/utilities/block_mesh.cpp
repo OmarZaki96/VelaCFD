@@ -1033,6 +1033,7 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
         const double l = lambdaI[at(ni - 1, j)];
         for (int i = 1; i < ni; ++i) lambdaI[at(i, j)] /= l;
     }
+    const bool foundation13 = io::foundationDialect();
     double initialResidual = 0, iResidual = 0, jResidual = 0;
     for (int iter = 0; iter < 10; ++iter) {
         const double distSqr = magSqr(points[0] - points[np - 1]);
@@ -1041,7 +1042,7 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
             if (h.hit) p = h.pt;
         }
         if (iter > 0 && g_esi2412 && initialResidual < 1e-150) break;  // v2412 tests a zero start
-        if (iter > 0 && (iResidual + jResidual) / initialResidual < 0.1) break;
+        if (!foundation13 && iter > 0 && (iResidual + jResidual) / initialResidual < 0.1) break;
         std::vector<Vec3> residual(np, Vec3{0, 0, 0});
         for (int j = 1; j < nj - 1; ++j) {
             std::vector<double> proj(static_cast<std::size_t>(ni), 0.0);
@@ -1083,7 +1084,18 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
         }
         jResidual = 0;
         for (const Vec3& r : residual) jResidual += mag(r);
-        if (iter == 0) initialResidual = iResidual + jResidual;
+        if (foundation13) {
+            // OpenFOAM 13 judges this iteration's residuals before the
+            // second correction, with an absolute floor of 1e-4 per point.
+            const double r = iResidual + jResidual;
+            if (r < 1e-4 * static_cast<double>(np)) break;
+            if (iter == 0)
+                initialResidual = r;
+            else if (r / initialResidual < 0.1)
+                break;
+        } else if (iter == 0) {
+            initialResidual = iResidual + jResidual;
+        }
         for (std::size_t k = 0; k < np; ++k) points[k] += residual[k];
     }
 }
@@ -2223,18 +2235,21 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     } else {
                         G.radius = g.get<double>("radius");
                     }
-                } else if (type == "triSurfaceMesh" || (g_esi2412 && type == "closedTriSurfaceMesh")) {
+                } else if (type == "triSurfaceMesh" || (g_esi2412 && type == "closedTriSurfaceMesh") ||
+                           (io::foundationDialect() && type == "triSurface")) {
                     G.kind = Geometry::Kind::triSurface;
                     for (const io::Entry* k : g.entries())
                         if (k->keyword() != "type" && k->keyword() != "file")
-                            io::refuse("blockMesh",
-                                       "triSurfaceMesh entries with " + k->keyword() + " (" + G.name + ")");
+                            io::refuse("blockMesh", type + " entries with " + k->keyword() + " (" + G.name + ")");
                     const std::string file = g.found("file") ? g.get<std::string>("file") : G.name;
                     fs::path fp = fs::path(file);
                     if (fp.is_relative()) {
                         fp = fs::path(caseDir) / "constant" / "geometry" / file;
                         // v2412 also reads constant/triSurface, and a ".gz" copy
-                        // when the file itself is missing.
+                        // when the file itself is missing; OpenFOAM 13 the
+                        // ".gz" copy in constant/geometry.
+                        if (io::foundationDialect() && !fs::exists(fp) && fs::exists(fp.string() + ".gz"))
+                            fp = fp.string() + ".gz";
                         if (g_esi2412 && !fs::exists(fp))
                             for (const char* dir : {"geometry", "triSurface"})
                                 for (const char* gz : {"", ".gz"}) {
@@ -2369,7 +2384,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             scale = dict.get<double>("scale");
         else if (dict.found("convertToMeters"))
             scale = dict.get<double>("convertToMeters");
-        if (!geometry.empty() && scale != 1)
+        // OpenFOAM 13 projects in the dictionary's (unscaled) units and
+        // scales the final points (as finalPoint does).
+        if (!geometry.empty() && scale != 1 && !io::foundationDialect())
             io::refuse("blockMesh", "projection onto geometry with scale != 1 is not supported yet");
         // v2412 point transforms, applied to the final points in OpenFOAM's
         // order: prescale, rotate (R p), translate (origin), scale.
