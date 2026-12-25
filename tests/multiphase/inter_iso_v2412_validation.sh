@@ -23,6 +23,9 @@
 #               (constant/porosityProperties, JensenEtAl2014 coefficients)
 #               and a porosity field falling from 1 at x = 0 to 0.4 at x = 1
 #               (1 - 0.6 x per cell column), 20 steps
+#   porousDisc  rdfDisc with that porosity field and porosityProperties
+#               without coefficients (frozen flow: only the alpha
+#               equation sees the porosity, as discInConstantPorousFlow)
 #   rdfCyclic   32 x 32 cells, cyclic left and right sides, frozen flow
 #               (1 0.25 0) carrying a disc of radius 0.2 at (0.75 0.5)
 #               across the cyclic pair, plicRDF, 50 steps of 5 ms
@@ -172,10 +175,12 @@ EOF
     { header dictionary turbulenceProperties
       echo "simulationType laminar;"
     } > "$c/constant/turbulenceProperties"
-    if [ "${6:-}" = porous ]; then
+    if [ "${6:-}" = porous ] || [ "${6:-}" = porousFrozen ]; then
         { header dictionary porosityProperties
           echo "porosityEnabled true;"
-          echo "JensenEtAl2014Coeffs { alpha 500; beta 2; gamma_p 0.34; d50 0.0159; KC 128; }"
+          if [ "$6" = porous ]; then
+              echo "JensenEtAl2014Coeffs { alpha 500; beta 2; gamma_p 0.34; d50 0.0159; KC 128; }"
+          fi
         } > "$c/constant/porosityProperties"
         { header volScalarField porosity
           echo "dimensions [0 0 0 0 0 0 0];"
@@ -303,6 +308,7 @@ cases=(
     "rdfSlosh slosh plicRDF true 0.004"
     "rdfDisc disc plicRDF false 0.008"
     "porousSlosh slosh isoAlpha false 0.004 porous"
+    "porousDisc disc plicRDF false 0.008 porousFrozen"
 )
 # name kind endTime (plicRDF, made after the cases above)
 extras=(

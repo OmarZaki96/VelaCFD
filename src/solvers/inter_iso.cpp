@@ -603,14 +603,18 @@ void InterIsoSolver::readPorosity() {
         io::refuse("interIsoFoamPorosity", file + ": porosity with MRF zones is not implemented yet");
     if (schemes_.ddt("ddt(rho,U)").kind != fv::DdtScheme::Kind::Euler)
         io::refuse("interIsoFoamPorosity", file + ": porosity needs the Euler ddt(rho,U) scheme here");
-    const io::Dictionary* cdp = pd.findDict("JensenEtAl2014Coeffs");
-    if (!cdp) io::refuse("interIsoFoamPorosity", file + ": JensenEtAl2014Coeffs dictionary is missing");
-    const io::Dictionary& cd = *cdp;
-    porAlpha_ = cd.get<scalar>("alpha");
-    porBeta_ = cd.get<scalar>("beta");
-    porD50_ = cd.get<scalar>("d50");
-    porKC_ = cd.get<scalar>("KC");
-    porGammaP_ = cd.get<scalar>("gamma_p");
+    // v2412 reads the coefficients where it assembles UEqn, so a frozen
+    // flow (discInConstantPorousFlow) needs none.
+    if (const io::Dictionary* cdp = pd.findDict("JensenEtAl2014Coeffs")) {
+        const io::Dictionary& cd = *cdp;
+        porAlpha_ = cd.get<scalar>("alpha");
+        porBeta_ = cd.get<scalar>("beta");
+        porD50_ = cd.get<scalar>("d50");
+        porKC_ = cd.get<scalar>("KC");
+        porGammaP_ = cd.get<scalar>("gamma_p");
+    } else {
+        porCoeffsMissing_ = file;
+    }
     porosityData_ = case_.readField("porosity", startTimeName_);
     porosity_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, porosityData_));
     const std::vector<scalar> ph = porosity_->internalToHost();
@@ -628,6 +632,8 @@ void InterIsoSolver::readPorosity() {
 
 void InterIsoSolver::finishMomentumEquation(fv::fvVectorMatrix& UEqn) {
     if (!porosity_) return;
+    if (!porCoeffsMissing_.empty())
+        throw std::runtime_error(porCoeffsMissing_ + ": keyword JensenEtAl2014Coeffs is undefined in dictionary");
     // Vela keeps the laplacian's non-orthogonal correction as a face-flux
     // correction already in the source (OpenFOAM: in the source, as U is not
     // flux-required), so scaling the source covers it.
