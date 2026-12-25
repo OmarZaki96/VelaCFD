@@ -1683,6 +1683,13 @@ script = "tests/io/of13_floating_body_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14OscillatingInlet"
+title = "OpenFOAM 14 oscillatingInlet on a coarse mesh (solidBody inlet channel sliding across a non-conformal couple, realizableKE with OpenFOAM 13/14's SMALL) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_oscillating_inlet_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14FloatingWaves"
 title = "OpenFOAM 14 floatingObjectWaves on a coarse mesh (rigid body with exterior motion, waveForcing, wave field functions; the tet decomposition kept while the points move) against stored OpenFOAM 14 results"
 shard = "heat-b"

@@ -13,6 +13,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -131,7 +132,10 @@ void SpalartAllmaras::correct(bool finalIter) {
         const scalar* y = y_.data();
         scalar* spp = sp.data();
         scalar* sup = su.data();
-        const scalar small = detail::kSmall;
+        // OpenFOAM's SMALL in max(Stilda, small): DBL_EPSILON in OpenFOAM 13 and 14.
+        const scalar small = foundation_ && sizeof(scalar) == 8 && io::foundationCompressibleForms()
+                                 ? scalar(io::openfoamSmall())
+                                 : detail::kSmall;
         parallel_for(
             nc, VELA_LAMBDA(label i) {
                 const scalar nt = ti[i];

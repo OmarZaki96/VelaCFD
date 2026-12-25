@@ -28,12 +28,14 @@ namespace {
 // 2 |dev(symm(g))|^2
 VELA_HD inline scalar devSymmS2(const Tensor& g) { return 2 * magSqr(detail::dev(detail::symm(g))); }
 
-// Realizable Cmu for one cell or face.
-VELA_HD inline scalar realizableCmu(scalar A0, const Tensor& g, scalar k, scalar epsilon) {
+// Realizable Cmu for one cell or face. `small` is OpenFOAM's SMALL in the W
+// denominator (1e-15 in v1912, DBL_EPSILON in OpenFOAM 13 and 14); where the
+// strain is weak (magS*S2 ~ 1e-9) it shows in nut at 1e-7.
+VELA_HD inline scalar realizableCmu(scalar A0, const Tensor& g, scalar k, scalar epsilon, scalar small) {
     const Tensor S = detail::dev(detail::symm(g));
     const scalar S2 = 2 * magSqr(S);
     const scalar magS = std::sqrt(S2);
-    const scalar W = (2 * std::sqrt(scalar(2))) * detail::ddot(detail::dot(S, S), S) / (magS * S2 + detail::kSmall);
+    const scalar W = (2 * std::sqrt(scalar(2))) * detail::ddot(detail::dot(S, S), S) / (magS * S2 + small);
     const scalar phis = std::acos(minS(maxS(std::sqrt(scalar(6)) * W, scalar(-1)), scalar(1))) / scalar(3);
     const scalar As = std::sqrt(scalar(6)) * std::cos(phis);
     const scalar Us = std::sqrt(S2 / 2 + magSqr(detail::skew(g)));
@@ -59,6 +61,9 @@ void RealizableKE::correctNut(const fv::volTensorField& gradU) {
     if (foundation_) boundEpsilon13();
     const fv::FvView v = k_.context().view();
     const scalar A0 = A0_;
+    const scalar small = foundation_ && sizeof(scalar) == 8 && io::foundationCompressibleForms()
+                             ? scalar(io::openfoamSmall())
+                             : detail::kSmall;
     const Tensor* gi = gradU.internal().data();
     const Tensor* gb = gradU.boundary().data();
     const scalar* ki = k_.internal().data();
@@ -68,11 +73,12 @@ void RealizableKE::correctNut(const fv::volTensorField& gradU) {
     scalar* ni = nut_.internal().data();
     scalar* nb = nut_.boundary().data();
     parallel_for(
-        v.m.nCells, VELA_LAMBDA(label c) { ni[c] = realizableCmu(A0, gi[c], ki[c], ei[c]) * ki[c] * ki[c] / ei[c]; });
+        v.m.nCells,
+        VELA_LAMBDA(label c) { ni[c] = realizableCmu(A0, gi[c], ki[c], ei[c], small) * ki[c] * ki[c] / ei[c]; });
     parallel_for(
         v.nBoundaryFaces, VELA_LAMBDA(label b) {
-            nb[b] =
-                v.boundaryActive[b] != 0 ? realizableCmu(A0, gb[b], kb[b], eb[b]) * kb[b] * kb[b] / eb[b] : scalar(0);
+            nb[b] = v.boundaryActive[b] != 0 ? realizableCmu(A0, gb[b], kb[b], eb[b], small) * kb[b] * kb[b] / eb[b]
+                                             : scalar(0);
         });
     const fv::Overset* ov = nut_.context().overset();
     if (io::v2412Dialect() && ov && !ov->solving()) oversetNut(*ov, gi);

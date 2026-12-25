@@ -23,13 +23,13 @@
 # A backward-facing step (2-D, 1040 cells graded towards the lower wall) as
 # pitzDailySteady: SIMPLE, bounded limitedLinear, uniform initial fields,
 # five iterations with tight solver tolerances, with kEpsilon (U, p, k,
-# epsilon, nut) and with kOmegaSST (U, p, k, omega, nut).
+# epsilon, nut), with kOmegaSST (U, p, k, omega, nut) and with realizableKE.
 # The *Bounded variants set nutMaxCoeff 10, so the bound holds everywhere at
 # the start: OpenFOAM 13's `omega = max(omega, ...)` (and epsilon's) also
 # assigns the patch values of the conditions that take an assignment (the
 # outlet's inletOutlet here, which blends), and nut there follows them.
 # Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
-# 0.0751.
+# 0.0751, realizableKE A0 4 -> 4.0001.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -66,7 +66,7 @@ model() {  # variant
 }
 
 names() {  # variant
-    if [ "$(model "$1")" = kEpsilon ]; then echo "U p k epsilon nut"; else echo "U p k omega nut"; fi
+    case "$(model "$1")" in kEpsilon | realizableKE) echo "U p k epsilon nut" ;; *) echo "U p k omega nut" ;; esac
 }
 
 # The bounded variants keep nut near its 1e-4 cap, so round-off of 1e-13
@@ -171,13 +171,15 @@ EOF
         'type calculated; value uniform 0;' 'type nutkWallFunction; value uniform 0;'
 }
 
-MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded"
+MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded realizableKE"
 coeffs() {  # variant control
     case "$(model "$1"):$2" in
         kEpsilon:0) echo "C1 1.44;" ;;
         kEpsilon:1) echo "C1 1.4401;" ;;
         kOmegaSST:0) echo "beta1 0.075;" ;;
         kOmegaSST:1) echo "beta1 0.0751;" ;;
+        realizableKE:0) echo "A0 4;" ;;
+        realizableKE:1) echo "A0 4.0001;" ;;
     esac
 }
 
