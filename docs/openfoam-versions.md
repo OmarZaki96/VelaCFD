@@ -335,10 +335,34 @@ is no `Treact` and no `equilibriumRateLimiter` (both ignored with a
 notice), the chemistry is integrated once per time step, the chemical
 time scale of PaSR is OpenFOAM 13's (rate-weighted over the forward and
 reverse rates), PaSR's nuEff takes the thermo's density, the kappa field is
-written as `PaSR:kappa` and Qdot is not written. Supported yet: the
-`EulerImplicit` solver (`ode` and the TDAC method are refused),
-(ir)reversible and nonEquilibriumReversible Arrhenius reactions, perfect
-gas species. Cases that need v1912's chemistry set `VELA_V1912_FORMS`.
+written as `PaSR:kappa` and Qdot is not written. The jacobian is OpenFOAM
+13's full one, over the mass fractions, the temperature and the pressure,
+with the derivatives of every rate constant in temperature and, for
+third-body rates, in the concentrations (the fall-off and chemically
+activated rates differentiate only their k0 or kInf factor, as OpenFOAM 13
+does). The rates are evaluated at the temperature clipped to each
+reaction's `Tlow`/`Thigh` (default: the reactions file's `Tlow` 0 and
+`Thigh` 1/DBL_EPSILON); the jacobian uses the unclipped temperature, as
+OpenFOAM 13 does. Chemically activated rates read `k0`, `kInf`, `F` and
+`thirdBodyEfficiencies` sub-dictionaries. Supported yet: the
+`EulerImplicit` solver and `ode` with `seulex` (absTol default
+DBL_EPSILON), every rate form but LangmuirHinshelwood, perfect gas species
+(gate foundationChemistry13). A `reduction` dictionary with method `DAC`
+(automaticSIS off) reduces the mechanism per cell as OpenFOAM 13 does (the
+rates at the clipped temperature, the inactive species' mass fractions held
+fixed in the reduced system, species without a field file inactive until
+the reduction first keeps them), and a `tabulation` dictionary with method
+`ISAT` tabulates (Y, T, p, deltaT) with VelaCFD's own ISAT and OpenFOAM
+13's mapping gradient (I - deltaT J)^-1 with zero T and p rows; its
+defaults are OpenFOAM 13's (maxNLeafs required). ISAT results agree with
+OpenFOAM 13's to about the tabulation tolerance, not to round-off; the gate
+checks that the tabulation error is no larger than OpenFOAM 13's.
+EulerImplicit's step follows the fastest-consumed specie, often one near
+1e-16, so after a few steps results can differ from OpenFOAM 13 by
+round-off amplified to about 1e-7, and seulex's step and order choices
+can flip after a few steps, moving the radicals by about its tolerance;
+OpenFOAM 13 itself does the same under a 1e-14 perturbation. Cases that
+need v1912's chemistry set `VELA_V1912_FORMS`.
 Other region modules are refused. In such a case:
 
 - A solid's `constant/<region>/physicalProperties` with `thermoType
@@ -1200,9 +1224,20 @@ unit on `constant` values and `table` with `format csv`; arguments of
 mesh-motion functions are read in the user time unit, and
 `$<file>!<path>` takes an entry from another dictionary file (relative to
 the one being read). The tutorial matches OpenFOAM 13 to about 1e-7 over
-its first 10 CAD (gate `foundationEngineRegions`: 4e-11). Refused: a
-`topoChanger` (the `meshToMesh` swap at 100 CAD) in a foamMultiRun region,
-and `thermalInertia` on intersection walls.
+its first 10 CAD (gate `foundationEngineRegions`: 4e-11). The fluid
+region's `meshToMesh` topology changer (the swap at 100 CAD) rebuilds the
+multi-region solver on the new fluid mesh: cells and patches are mapped by
+the overlaps of the poly meshes (not the stitched geometry of the
+couples), new cells that overlap nothing take the cells of the nearest
+covered ones by OpenFOAM's stabilisation wave, and the faces of couples
+between regions keep the values of their original faces (conformed,
+mapped, unconformed on the new stitch) without the conditions being
+evaluated. The first steps after the swap match OpenFOAM 13 to about
+1e-4; the exhaust blowdown that follows is round-off chaotic (OpenFOAM 13
+against itself with a pressure tolerance of 1e-13 instead of 1e-14
+differs by 11% in U at 101.5 CAD, VelaCFD by 5%). Refused:
+`thermalInertia` on intersection walls, a swap in a case with more than
+one fluid region.
 
 `incompressibleFluid` with `adjustTimeStep` takes OpenFOAM 13 foamRun's
 time step: maxCo (no default) and maxDeltaT (no default) limit it once the

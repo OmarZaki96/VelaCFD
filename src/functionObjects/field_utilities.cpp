@@ -437,18 +437,23 @@ void FilmFlux::execute() {
         const_cast<fv::FieldRegistry&>(ctx.registry()).add(*result_);
     }
     // height = max(ROOTVSMALL, V/magSf), zeroGradient on every patch.
-    const std::vector<scalar>& V = ctx.mesh().hostGeometry().cellVolumes;
-    const std::vector<scalar> a = magSf->internalToHost();
-    std::vector<scalar> h(V.size());
-    for (std::size_t c = 0; c < V.size(); ++c) h[c] = std::max(scalar(1e-150), V[c] / a[c]);
-    height_->internal().assign(h);
+    {
+        const FvMeshView m = ctx.mesh().view();
+        const scalar* a = magSf->internal().data();
+        scalar* h = height_->internal().data();
+        parallel_for(
+            ctx.nCells(), VELA_LAMBDA(label c) {
+                const scalar x = m.V[c] / a[c];
+                h[c] = scalar(1e-150) < x ? x : scalar(1e-150);  // std::max(1e-150, x)
+            });
+    }
     ownerCopy(ctx.mesh().view(), nInt, height_->boundary().size(), height_->internal().data(),
               height_->boundary().data());
     const fv::surfaceScalarField hf = fv::fvc::interpolate(*height_);
-    const std::vector<scalar> p = phi->toHost(), hv = hf.toHost();
-    std::vector<scalar> r(p.size());
-    for (std::size_t f = 0; f < p.size(); ++f) r[f] = p[f] / hv[f];
-    result_->values().assign(r);
+    const scalar* p = phi->values().data();
+    const scalar* hv = hf.values().data();
+    scalar* r = result_->values().data();
+    parallel_for(static_cast<label>(result_->values().size()), VELA_LAMBDA(label f) { r[f] = p[f] / hv[f]; });
 }
 
 void FilmFlux::write() {

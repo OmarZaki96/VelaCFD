@@ -16,6 +16,12 @@
 # tolerance 1e-9. Must-fail controls: thetaAdv 90 -> 91 degrees (the contact-line
 # force; the gravitational model saturates at thetaAdv or thetaRec wherever
 # the front faces up or down the panel).
+# Decomposed cases (mpirun -parallel; MPIRUN overrides the launcher): panel
+# on 2 processors (2 1 1) and incline on 4 (2 2 1), against the same stored
+# serial results (OpenFOAM 13's own decomposed runs agree with its serial
+# ones to 1e-14 here): the film's face loops cross the processor faces, and
+# the contact line takes a processor neighbour's thickness as OpenFOAM 13's
+# patchNeighbourField does.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -33,6 +39,12 @@ REF="$HERE/data/foundationIsothermalFilm"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_FILM_TOL:-1e-9}
 CASES=${VELA_FILM_CASES:-panel incline}
+# name:case:processors:simple n
+PAR_CASES=${VELA_FILM_PAR_CASES-panel:2:2_1_1 incline:4:2_2_1}
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
 END=0.04
 NAMES="delta alpha U phi alphaRhoPhi"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -187,6 +199,29 @@ for k in $CASES; do
         echo "must-fail control PASSED ($k): the comparison cannot see the change"; fail=1
     else
         echo "PASS must-fail control ($k)"
+    fi
+done
+for e in $PAR_CASES; do
+    IFS=: read -r k np n <<< "$e"
+    r="$WORK/reference-$k/$END"
+    rm -rf "$WORK/reference-$k"; mkdir -p "$r"
+    for f in $NAMES; do gunzip -c "$REF/$k/$f.gz" > "$r/$f"; done
+    c="$WORK/parallel-$k"
+    setUp "$c" "$k"
+    { header dictionary decomposeParDict
+      printf 'numberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s); }\n' "$np" "${n//_/ }"
+    } > "$c/system/decomposeParDict"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+        gunzip -c "$REF/$k/points.gz" > constant/polyMesh/points &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np "$np" "$BUILD/vela" -parallel -strict -case "$c" > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { tail -n 20 "$c"/log.*; echo "FAIL $k on $np processors"; exit 1; }
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$c/$END" "$r" "$TOL" $NAMES; then
+        echo "PASS $k on $np processors"
+    else
+        echo "FAIL $k on $np processors"; fail=1
     fi
 done
 [ "$fail" = 0 ] && echo "== foundation isothermalFilm validation: PASS" ||

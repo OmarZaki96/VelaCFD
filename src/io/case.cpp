@@ -303,6 +303,18 @@ void setFoundationDialect(bool on) {
     setStrtodScalars(on);
 }
 bool foundationDialect() { return foundationFlag(); }
+namespace {
+bool& foundationLegacyFlag() {
+    static bool on = false;
+    return on;
+}
+}  // namespace
+void setFoundationLegacy(bool on) {
+    foundationLegacyFlag() = on;
+    setFoundationGeometry(on);
+    setStrtodScalars(on);
+}
+bool foundationLegacy() { return foundationLegacyFlag(); }
 
 namespace {
 bool& steadyCorrectorsFlag() {
@@ -485,6 +497,15 @@ bool foundationVectorField(const std::string& caseDir, const std::string& region
     }
     return false;
 }
+
+// The solver of a foamMultiRun region (system/controlDict regionSolvers).
+std::string regionSolverOf(const std::string& caseDir, const std::string& region, const ParseOptions& po) {
+    const fs::path cd = fs::path(caseDir) / "system" / "controlDict";
+    if (!fs::exists(cd)) return {};
+    const Dictionary d = readDictionary(cd.string(), po);
+    const Dictionary* rs = d.findDict("regionSolvers");
+    return rs ? rs->getOrDefault<std::string>(region, "") : std::string{};
+}
 }  // namespace
 
 FoundationOptions foundationFvOptions(const std::string& caseDir, const std::string& region) {
@@ -568,6 +589,16 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         r.text += n + "\n{\ntype foundationZeroDimensionalFixedPressure;\n" +
                                   foundationCopy(o, {"type", "libs"}) + "}\n";
                     }
+                } else if (type == "VoFFilmTransfer" && !region.empty() &&
+                           regionSolverOf(caseDir, region, po) == "compressibleVoF") {
+                    // The VoF side of a film transfer (a foamMultiRun
+                    // compressibleVoF region beside a film region).
+                    r.vofFilmTransfer.emplace_back(n, p.string());
+                } else if (type == "VoFClouds" && !region.empty() &&
+                           regionSolverOf(caseDir, region, po) == "compressibleVoF") {
+                    // Lagrangian clouds in a foamMultiRun compressibleVoF
+                    // region (the region solver evolves them).
+                    r.vofClouds.emplace_back(n, p.string());
                 } else if (type == "compressible::VoFCavitation" || type == "VoFCavitation") {
                     r.vofCavitation.emplace_back(n, p.string());
                     r.vofCavitationTypes.push_back(type);
@@ -1112,7 +1143,7 @@ void Case::reloadSystem() {
         }
     }
     // ... and limit the pressure through an fvConstraint (limitPressure).
-    if (foundationDialect()) {
+    if (foundationDialect() || foundationLegacy()) {
         const FoundationOptions fo = foundationFvOptions(dir_, region_);
         // The algorithm of the run: with both dictionaries (OpenFOAM 13
         // tutorials keep a SIMPLE one in transient cases) a steadyState

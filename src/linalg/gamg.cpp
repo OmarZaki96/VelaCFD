@@ -1546,6 +1546,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     }
 
     std::vector<ReuseLevel> newReuse;
+    const bool keepReuse = !dist::active() && ++agglomerations_ > 1;
     bool forward = true;
     // Decomposed runs: every process needs the same number of levels (each
     // level's correction scaling is a sum over all of them). A process that
@@ -1617,7 +1618,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
             coarseFaces(lower, upper, agg, cLower, cUpper, f2c);
         }
         ReuseLevel rec;
-        if (!dist::active()) {
+        if (keepReuse) {
             if (prev) {
                 rec = std::move(reuse_[li]);
             } else {
@@ -1737,7 +1738,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
                 if (f2cIfc[i] != insideAggregate) cw[entryFace(f2cIfc[i])] += ifWeight[i];
             }
         }
-        if (!dist::active()) newReuse.push_back(std::move(rec));
+        if (keepReuse) newReuse.push_back(std::move(rec));
         lower = std::move(cLower);
         upper = std::move(cUpper);
         weight = std::move(cw);
@@ -1831,8 +1832,19 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     if (fused.n > 0) galerkinUpdateFused(fused);
     // Row-ordered coefficients for the levels swept with separate kernels
     // (fused levels are small enough to stay in cache).
-    A.cacheSweepValues();
-    for (label l = 1; l < std::min(fuseStart_, nL); ++l) levels_[l]->A.cacheSweepValues();
+    // Levels smoothed by DIC alone never read the colour-ordered copy (it
+    // is only for Gauss-Seidel sweeps): rows only there, which saves a copy
+    // of the coefficients per level.
+    const bool dicOnly = dicMode_ == 2 && !fine_->asymmetric();
+    const label dicEnd = dicOnly ? std::min({fuseStart_, nL - 1, dicLevels()}) : 0;
+    for (label l = 0; l < std::max<label>(1, std::min(fuseStart_, nL)); ++l) {
+        const LduMatrix& M = matrix(l);
+        if (l < dicEnd) {
+            M.cacheRowValues();
+        } else {
+            M.cacheSweepValues();
+        }
+    }
     updateCoarsest();
     // Build the lazily computed colourings now: the V-cycle is recorded as
     // a graph, and nothing may allocate or copy to the device while recording.
@@ -2596,11 +2608,65 @@ std::vector<const void*> GAMGHierarchy::cycleKey() const {
 }
 
 // ------------------------------------------------------------ solver
-GAMGSolver::GAMGSolver(SolverControls c)
-    : LinearSolver(std::move(c)), amg_(std::make_unique<GAMGHierarchy>(controls_)) {}
+GAMGSolver::GAMGSolver(SolverControls c) : LinearSolver(std::move(c)), amg_(GAMGHierarchy::shared(controls_)) {}
 GAMGSolver::~GAMGSolver() = default;
 
+namespace {
+// Every setting a hierarchy reads (GAMGHierarchy uses no tolerance).
+std::string hierarchyKey(const SolverControls& k) {
+    return k.smoother + '|' + k.agglomerator + '|' + k.faceAreaWeights + '|' + std::to_string(k.nCellsInCoarsestLevel) +
+           '|' + std::to_string(k.nPreSweeps) + '|' + std::to_string(k.nPostSweeps) + '|' +
+           std::to_string(k.nFinestSweeps) + '|' + std::to_string(k.preSweepsLevelMultiplier) + '|' +
+           std::to_string(k.maxPreSweeps) + '|' + std::to_string(k.postSweepsLevelMultiplier) + '|' +
+           std::to_string(k.maxPostSweeps) + '|' + std::to_string(k.scaleCorrection) +
+           std::to_string(k.directSolveCoarsest) + std::to_string(k.mixedPrecision) + '|' + std::to_string(k.maxLevels);
+}
+struct SharedHierarchy {
+    std::string key;
+    std::weak_ptr<GAMGHierarchy> h;
+};
+std::vector<SharedHierarchy>& sharedHierarchies() {
+    static std::vector<SharedHierarchy> v;
+    return v;
+}
+// VELA_GAMG_SHARE=0: one hierarchy per solver, as before.
+bool shareHierarchies() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_GAMG_SHARE");
+        return !(e && *e && std::atoi(e) == 0);
+    }();
+    return on;
+}
+}  // namespace
+
+std::shared_ptr<GAMGHierarchy> GAMGHierarchy::shared(const SolverControls& c) {
+    auto h = std::make_shared<GAMGHierarchy>(c);
+    h->key_ = hierarchyKey(c);
+    if (shareHierarchies()) {
+        auto& reg = sharedHierarchies();
+        reg.erase(std::remove_if(reg.begin(), reg.end(), [](const SharedHierarchy& e) { return e.h.expired(); }),
+                  reg.end());
+        reg.push_back({h->key_, h});
+    }
+    return h;
+}
+
+void GAMGHierarchy::acquire(std::shared_ptr<GAMGHierarchy>& h, const LduAddressing& a) {
+    if (h->holds(a) || !shareHierarchies()) return;
+    for (const SharedHierarchy& e : sharedHierarchies()) {
+        if (e.key != h->key_) continue;
+        auto o = e.h.lock();
+        if (o && o != h && o->holds(a)) {
+            h = std::move(o);
+            return;
+        }
+    }
+    // None agglomerated for this addressing yet: h agglomerates (again) in
+    // its next update.
+}
+
 SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
+    GAMGHierarchy::acquire(amg_, A.addressing());
     const label n = A.nCells();
     SolverPerformance perf;
     perf.solverName = "GAMG";
@@ -2658,6 +2724,7 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
 std::vector<SolverPerformance> GAMGSolver::solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
                                                            const std::vector<Span<scalar>>& xs,
                                                            const std::vector<Span<const scalar>>& bs) {
+    GAMGHierarchy::acquire(amg_, A.addressing());
     const int nc = static_cast<int>(xs.size());
     std::vector<SolverPerformance> perfs;
     if (nc < 2 || nc > detail::maxSharedComponents || dist::active() || A.addressing().nHalo() > 0) {
@@ -2756,10 +2823,11 @@ std::vector<SolverPerformance> GAMGSolver::solveComponents(LduMatrix& A, const s
 }
 
 GAMGPreconditioner::GAMGPreconditioner(const SolverControls& c)
-    : amg_(std::make_unique<GAMGHierarchy>(c)), nVcycles_(c.nVcycles) {}
+    : amg_(GAMGHierarchy::shared(c)), nVcycles_(c.nVcycles) {}
 GAMGPreconditioner::~GAMGPreconditioner() = default;
 
 void GAMGPreconditioner::update(const LduMatrix& A) {
+    GAMGHierarchy::acquire(amg_, A.addressing());
     amg_->update(A);
     A_ = &A;
 }

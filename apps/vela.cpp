@@ -373,6 +373,7 @@ const std::vector<Application> applications = {
      "adjoint optimisation library, singleRun: primal and adjoint flow and surface sensitivities"},
     {"adjointShapeOptimizationFoam", Kind::adjointShape,
      "steady incompressible, SIMPLE, adjoint duct shape optimisation (porosity alpha)"},
+    {"adjointShapeOptimisationFoam", Kind::adjointShape, "OpenFOAM 13's legacy name of adjointShapeOptimizationFoam"},
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"overPimpleDyMFoam", Kind::overPimple, "transient incompressible on moving overset meshes (inverseDistance)"},
@@ -396,7 +397,8 @@ const std::vector<Application> applications = {
     {"solidEquilibriumDisplacementFoam", Kind::solidEquilibriumDisplacement,
      "steady linear-elastic solid displacement by accelerated corrections"},
     {"potentialFoam", Kind::potential,
-     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects (-functionObjects), "
+     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects "
+     "(-functionObjects), "
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
@@ -983,6 +985,13 @@ bool legacyFoundationCase(const std::string& caseDir) {
 // cases keep their own dialect.
 void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     if (io::foundationDialect()) return;
+    // A legacy application on an OpenFOAM Foundation case (openfoam.org
+    // banner, no foamRun module; OpenFOAM 13's legacy laplacianFoam, ...)
+    // runs on OpenFOAM 13's libraries: its face centres and number reading.
+    if (io::isFoundationCase(caseDir)) {
+        io::setFoundationLegacy(true);
+        return;
+    }
     const char* env = std::getenv("VELA_OPENFOAM_DIALECT");
     const std::string forced = env ? env : "";
     if (!forced.empty() && forced != "v1912" && forced != "v2412")
@@ -1000,6 +1009,14 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
             << (forced.empty() ? "controlDict header" : "VELA_OPENFOAM_DIALECT") << ")\n";
 }
 
+// OpenFOAM 13 legacy applications that keep their own (v1912-like)
+// equations: on an OpenFOAM 13 case they take only OpenFOAM 13's library
+// rules (io::setFoundationLegacy, from selectEsiVersion), not the module
+// forms of the Foundation dialect (div(phi,K), its stress form, ...).
+bool foundationLibraryOnlyApp(const std::string& app) {
+    return app == "rhoPorousSimpleFoam" || app == "porousSimpleFoam" || app == "adjointShapeOptimisationFoam";
+}
+
 // Runs one case with the solver its controlDict names (or -solver); the log
 // goes to `out`, errors to std::cerr.
 int runCase(const apps::Options& o, std::ostream& out) {
@@ -1013,8 +1030,8 @@ int runCase(const apps::Options& o, std::ostream& out) {
             platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
             const io::ControlDict c = io::readControlDict(o.caseDir);
             if (c.application.empty() && !c.dict.findEntry("solver")) io::setFoundationDialect(true);
-        } else if (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir)) ||
-                   legacyFoundationCase(o.caseDir)) {
+        } else if (!foundationLibraryOnlyApp(app) && (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir)) ||
+                                                      legacyFoundationCase(o.caseDir))) {
             io::setFoundationDialect(true);
         }
         selectEsiVersion(o.caseDir, out);
