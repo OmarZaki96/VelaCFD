@@ -2369,6 +2369,13 @@ script = "tests/utilities/snappy_hex_mesh_parallel_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "mergedCaseParallel13"
+title = "createBaffles, splitBaffles and splitMeshRegions -parallel on an OpenFOAM 13 case (the serial utility on the merged mesh, each cell kept on its processor) against the serial route"
+shard = "utilities"
+script = "tests/utilities/merged_case_parallel13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "cellDecomposer2412"
 title = "postProcess cellDecomposer (v2412 tet decomposition into a mesh region) against stored v2412 output"
 shard = "utilities"

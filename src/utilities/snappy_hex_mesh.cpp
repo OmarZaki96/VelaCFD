@@ -4748,9 +4748,11 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
             nCellsProcs += io::readSetLabels((pm / "cellProcAddressing").string()).size();
         }
         if (useRoot) {
-            const std::vector<label> own = io::readSetLabels((root / "constant" / "polyMesh" / "owner").string());
+            // (a cell can be the neighbour of all its faces)
             label nc = 0;
-            for (label c : own) nc = std::max(nc, c + 1);
+            for (const char* f : {"owner", "neighbour"})
+                for (label c : io::readSetLabels((root / "constant" / "polyMesh" / f).string()))
+                    nc = std::max(nc, c + 1);
             useRoot = static_cast<std::size_t>(nc) == nCellsProcs;
         }
     }
@@ -4906,6 +4908,11 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
                 fs::remove_all(to);
                 fs::copy(e.path(), to, fs::copy_options::recursive);
             }
+            // (OpenFOAM 13's decomposePar writes the decomposition beside
+            // the complete mesh: the one of the mesh written.)
+            if (fs::exists(sp / "constant" / "polyMesh" / "cellProc"))
+                fs::copy_file(sp / "constant" / "polyMesh" / "cellProc", rm / "cellProc",
+                              fs::copy_options::overwrite_existing);
             for (const std::string& t : fieldTimes) {
                 fs::create_directories(root / t);
                 for (const auto& e : fs::directory_iterator(merged / t))

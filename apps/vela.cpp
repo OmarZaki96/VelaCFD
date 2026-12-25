@@ -1428,8 +1428,12 @@ int main(int argc, char** argv) {
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createZones")
         return utilities::runCreateZones(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "createBaffles")
-        return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createBaffles") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end())
+            return utilities::runOnMergedCase("createBaffles", args, utilities::runCreateBaffles);
+        return utilities::runCreateBaffles(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "surfacePointMerge")
         return utilities::runSurfacePointMerge(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceSplitByPatch")
@@ -1554,8 +1558,12 @@ int main(int argc, char** argv) {
         return utilities::runMergeOrSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createNonConformalCouples")
         return utilities::runCreateNonConformalCouples(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "splitBaffles")
-        return utilities::runSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "splitBaffles") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end())
+            return utilities::runOnMergedCase("splitBaffles", args, utilities::runSplitBaffles);
+        return utilities::runSplitBaffles(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "setWaves")
         return utilities::runSetWaves(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "snappyHexMeshConfig")
@@ -1766,8 +1774,19 @@ int main(int argc, char** argv) {
         return utilities::runExtrudeMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "transformPoints")
         return utilities::runTransformPoints(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "splitMeshRegions")
-        return utilities::runSplitMeshRegions(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "splitMeshRegions") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            // A region's cells come from the cells cellRegionAddressing names.
+            utilities::MergedCaseHooks hooks;
+            hooks.parentCells = [](const std::string& meshDir, label) {
+                const std::string f = meshDir + "/cellRegionAddressing";
+                return io::fileExists(f) ? io::readSetLabels(f) : std::vector<label>{};
+            };
+            return utilities::runOnMergedCase("splitMeshRegions", args, utilities::runSplitMeshRegions, hooks);
+        }
+        return utilities::runSplitMeshRegions(args);
+    }
     // `vela dsmcInitialise ...` is `vela -solver dsmcInitialise ...` (and
     // the same for mdInitialise).
     std::vector<char*> args(argv, argv + argc);

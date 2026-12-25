@@ -20,11 +20,11 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela blockMesh` | blockMesh | done |
 | `vela subsetMesh` | subsetMesh | done (volume fields) |
 | `vela changeDictionary` | changeDictionary | done |
-| `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
-| `vela createBaffles` | createBaffles | done (faceZone and plate selections) |
+| `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`; -parallel on the merged mesh) |
+| `vela createBaffles` | createBaffles | done (faceZone and plate selections; -parallel on the merged mesh) |
 | `vela createZones` | createZones (OpenFOAM 13) | done (the generators the tutorials use) |
 | `vela mergeOrSplitBaffles` | mergeOrSplitBaffles | done (merge, `-detectOnly`, `-split`) |
-| `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done |
+| `vela splitBaffles` | splitBaffles (OpenFOAM 13) | done (-parallel on the merged mesh) |
 | `vela createNonConformalCouples` | createNonConformalCouples (OpenFOAM 13) | done (cyclic couples, rotational and translational too, mapped walls between regions, `-fields`, patches touching rotational cyclics) |
 | `vela zeroDimensionalMesh` | zeroDimensionalMesh (OpenFOAM 13) | done |
 | `vela foamSetupCHT` | foamSetupCHT (OpenFOAM 13) | done |
@@ -1744,6 +1744,23 @@ runs both tools on a 6x6 cavity with three cell zones and cells in none
 on every tutorial whose Allrun calls splitMeshRegions (13 runs, each Allrun
 replayed with OpenFOAM up to splitMeshRegions). Every file of the case must
 hold the same tokens. A must-fail control splits a case with other zones.
+
+## -parallel on the merged mesh
+
+`mpirun -np N vela createBaffles -parallel`, and the same for
+`splitBaffles` and `splitMeshRegions`, runs on a decomposed case as
+OpenFOAM's Allrun scripts do (OpenFOAM 13's shellAndTubeHeatExchanger
+Allmesh: snappyHexMesh, createBaffles, splitBaffles, snappyHexMesh layers
+and splitMeshRegions, all `-parallel`). The first process merges the
+processor meshes (or takes the undecomposed mesh when the processors are
+its decomposition), runs the serial utility and decomposes each mesh it
+writes again with every cell on its parent cell's processor: a region of
+splitMeshRegions takes its cells' processors from cellRegionAddressing.
+The undecomposed case gets the serial mesh too. Decomposed fields of the
+mesh are refused (decomposePar -copyZero copies are left as they are). A
+notice says the processor meshes can number their faces differently from
+OpenFOAM's decomposed run. Gate `mergedCaseParallel13`
+(`tests/utilities/merged_case_parallel13_validation.sh`).
 
 ## createBaffles
 
