@@ -4825,6 +4825,8 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
         }
         std::cout.rdbuf(old);
         if (rc != 0) throw std::runtime_error("-parallel: merging the processor meshes failed");
+        utilities::carryLevel0Edge((merged / "processor0" / "constant" / "polyMesh").string(),
+                                   (merged / "constant" / "polyMesh").string());
         for (label p = 0; p < nProcs; ++p) fs::remove_all(merged / ("processor" + std::to_string(p)));
     }
     io::notices().approximated((root / "system" / "snappyHexMeshDict").string(), "-parallel",
@@ -4921,6 +4923,7 @@ int runSnappyParallelSerial(const std::vector<std::string>& argv) {
                 const fs::path pm = sp / ("processor" + std::to_string(p)) / "constant" / "polyMesh";
                 for (const char* z : {"cellZones", "faceZones", "pointZones"})
                     if (fs::exists(meshSrc / z) && !fs::exists(pm / z)) fs::copy_file(meshSrc / z, pm / z);
+                utilities::carryLevel0Edge(meshSrc.string(), pm.string());
                 if (hasSurfaceIndex) {
                     const std::vector<label> addr = io::readSetLabels((pm / "faceProcAddressing").string());
                     std::vector<label> v(addr.size());

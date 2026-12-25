@@ -37,6 +37,9 @@ std::string perProcessorCaseName(const std::string& caseDir);
 // zones and those other files (pointLevel, cellLevel, sets, ...) that the
 // processor mesh directory `procMesh` has too.
 void copyRootMesh(const std::string& rootMesh, const std::string& procMesh, const std::string& to);
+// Copies fromMesh/level0Edge into toMesh when toMesh has none (one value
+// for the whole mesh, kept by each processor of OpenFOAM's decomposed runs).
+void carryLevel0Edge(const std::string& fromMesh, const std::string& toMesh);
 
 // What a utility run by runOnMergedCase tells it about the meshes it
 // writes.

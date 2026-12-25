@@ -359,6 +359,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         if (!region.empty()) rargs.insert(rargs.end(), {"-region", region});
         if (quietly([&] { return runReconstructParMesh(rargs); }) != 0)
             throw std::runtime_error("-parallel: merging the processor meshes failed");
+        carryLevel0Edge(procMesh(root, 0).string(), (merged / meshRel).string());
         readAddressing(merged);
         for (label p = 0; p < nProcs; ++p) fs::remove_all(merged / ("processor" + std::to_string(p)));
     }
@@ -491,6 +492,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
             fs::remove_all(to);
             fs::create_directories(to.parent_path());
             fs::copy(from, to, fs::copy_options::recursive);
+            carryLevel0Edge(spMesh.string(), to.string());
         }
         // The undecomposed case gets the serial mesh (so that serial tools
         // and later -parallel runs see the mesh the processors hold), with
@@ -516,6 +518,15 @@ void copyRootMesh(const std::string& rootMesh, const std::string& procMesh, cons
         if (!core.count(base) && !fs::exists(fs::path(procMesh) / n)) continue;
         fs::copy(e.path(), fs::path(to) / n, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
     }
+    // level0Edge is one value for the whole mesh: the processors' copy when
+    // the undecomposed mesh has none (OpenFOAM 13's decomposePar leaves it
+    // out, its decomposed runs keep each processor's).
+    carryLevel0Edge(procMesh, to);
+}
+
+void carryLevel0Edge(const std::string& fromMesh, const std::string& toMesh) {
+    const fs::path from = fs::path(fromMesh) / "level0Edge", to = fs::path(toMesh) / "level0Edge";
+    if (fs::exists(from) && !fs::exists(to) && fs::is_directory(toMesh)) fs::copy_file(from, to);
 }
 
 int runOnMergedCase(const std::string& tool, const std::vector<std::string>& args,
