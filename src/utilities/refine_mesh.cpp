@@ -301,7 +301,18 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
         return e;
     };
 
+    // Shortest mesh edge at each point (geomCellLooper's point tolerance).
+    std::vector<double> minLen(static_cast<std::size_t>(nP0), 1e300);
+    for (label f = 0; f < nF; ++f)
+        for (const Edge& e : faceEdges(f)) {
+            const double l = mag(m.points[static_cast<std::size_t>(e.second)] - m.points[static_cast<std::size_t>(e.first)]);
+            for (label v : {e.first, e.second})
+                minLen[static_cast<std::size_t>(v)] = std::min(minLen[static_cast<std::size_t>(v)], l);
+        }
+    auto minEdgeLen = [&](label v) { return minLen[static_cast<std::size_t>(v)]; };
+
     std::map<label, Loop> loops;
+    std::set<label> rejected;  // cells whose loop OpenFOAM's validLoop rejects
     std::map<Edge, double> weight;
     std::map<label, std::vector<std::pair<Edge, double>>> cellWeights;
     for (label c : set) {
@@ -405,74 +416,229 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
             }
             for (const Edge& x : L.edges) cellWeights[c].emplace_back(x, 0.5);
         } else {
+            // geomCellLooper: the plane through the cell centre normal to
+            // the direction. A point closer to the plane than 1e-3 of its
+            // shortest edge is cut itself; an edge the plane crosses is cut,
+            // snapped to its end point when within 0.1 of it.
             const D3 cc = cellCentre(m, c, cf);
             std::map<label, double> sd;
             for (label v : cellPoints) sd[v] = dot(m.points[static_cast<std::size_t>(v)] - cc, d);
-            std::vector<Edge> cut;
-            for (const auto& [e, fs] : edgeFaces)
-                if ((sd[e.first] < 0) != (sd[e.second] < 0)) cut.push_back(e);
-            if (cut.size() < 3) io::refuse(kTool, "cell " + std::to_string(c) + ": the cutting plane misses the cell");
-            int axis = 0;
-            {
-                const double a[3] = {std::abs(d.x), std::abs(d.y), std::abs(d.z)};
-                for (int k = 1; k < 3; ++k)
-                    if (a[k] < a[axis]) axis = k;
-            }
-            D3 e0v{axis == 0 ? 1.0 : 0.0, axis == 1 ? 1.0 : 0.0, axis == 2 ? 1.0 : 0.0};
-            e0v = e0v - dot(e0v, d) * d;
-            e0v = e0v / mag(e0v);
-            const D3 e1v = cross(d, e0v);
-            std::vector<std::pair<double, Edge>> byAngle;
-            for (const Edge& e : cut) {
+            std::vector<Edge> lc;
+            std::vector<double> lw;
+            std::set<label> checked;
+            auto addVertex = [&](label v) {
+                if (std::find(lc.begin(), lc.end(), Edge{v, v}) != lc.end()) return;
+                lc.push_back(Edge{v, v});
+                lw.push_back(-1);
+            };
+            for (const auto& [e, fs] : edgeFaces) {
+                bool used = false;
+                for (label v : {e.first, e.second})
+                    if (checked.insert(v).second && std::abs(sd[v]) < 1e-3 * minEdgeLen(v)) {
+                        addVertex(v);
+                        used = true;
+                    }
+                if (used) continue;
                 const D3 &pa = m.points[static_cast<std::size_t>(e.first)],
                          &pb = m.points[static_cast<std::size_t>(e.second)];
-                const double w = dot(cc - pa, d) / dot(pb - pa, d);
-                if (w < 0.15 || w > 0.85)
-                    io::refuse(kTool, "cell " + std::to_string(c) + ": the cutting plane passes close to a vertex");
-                cellWeights[c].emplace_back(e, w);
-                const D3 x = w * m.points[static_cast<std::size_t>(e.second)] +
-                             (1.0 - w) * m.points[static_cast<std::size_t>(e.first)] - cc;
-                double a = std::atan2(dot(x, e1v), dot(x, e0v));
-                if (a < 0) a += 2 * 3.14159265358979323846;
-                byAngle.emplace_back(a, e);
+                const double den = dot(pb - pa, d);
+                if (den == 0) continue;
+                const double w = dot(cc - pa, d) / den;
+                if (!(w > -1e-3 && w < 1 + 1e-3)) continue;
+                if (w < 0.1)
+                    addVertex(e.first);
+                else if (w > 0.9)
+                    addVertex(e.second);
+                else {
+                    lc.push_back(e);
+                    lw.push_back(w);
+                }
             }
-            std::sort(byAngle.begin(), byAngle.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-            for (const auto& [a, e] : byAngle) L.edges.push_back(e);
+            if (lc.size() <= 2) continue;  // no cut: the cell stays as it is
+            std::vector<D3> lp(lc.size());
+            D3 ctr;
+            for (std::size_t i = 0; i < lc.size(); ++i) {
+                const Edge& e = lc[i];
+                lp[i] = e.first == e.second ? m.points[static_cast<std::size_t>(e.first)]
+                                            : lw[i] * m.points[static_cast<std::size_t>(e.second)] +
+                                                  (1.0 - lw[i]) * m.points[static_cast<std::size_t>(e.first)];
+                ctr = ctr + lp[i];
+            }
+            ctr = ctr / static_cast<double>(lc.size());
+            // Base: x, or y when the direction is within acos(0.8) of x,
+            // then z likewise.
+            D3 base{1, 0, 0};
+            double nc = dot(d, base);
+            if (std::abs(nc) > 0.8) {
+                base = D3{0, 1, 0};
+                nc = dot(d, base);
+                if (std::abs(nc) > 0.8) {
+                    base = D3{0, 0, 1};
+                    nc = dot(d, base);
+                }
+            }
+            D3 e0v = base - nc * d;
+            e0v = e0v / (mag(e0v) + 1e-300);
+            const D3 e1v = cross(d, e0v);
+            std::vector<std::pair<double, std::size_t>> byAngle;
+            for (std::size_t i = 0; i < lc.size(); ++i) {
+                D3 t = lp[i] - ctr;
+                t = t / mag(t);
+                const double cs = dot(t, e0v), sn = dot(t, e1v);
+                const double a = sn < -1e-15 ? (3.0 + cs) * 1.57079632679489661923 : (1.0 - cs) * 1.57079632679489661923;
+                byAngle.emplace_back(a, i);
+            }
+            std::stable_sort(byAngle.begin(), byAngle.end(),
+                             [](const auto& a, const auto& b) { return a.first < b.first; });
+            std::vector<Edge> ordered;
+            std::vector<double> ow;
+            for (const auto& [a, i] : byAngle) {
+                ordered.push_back(lc[i]);
+                ow.push_back(lw[i]);
+            }
+            // An edge cut whose two neighbours in the loop are its end
+            // points says nothing more: dropped.
+            {
+                const std::size_t n = ordered.size();
+                std::vector<char> drop(n, 0);
+                for (std::size_t i = 0; i < n; ++i) {
+                    const Edge& e = ordered[i];
+                    if (e.first == e.second) continue;
+                    const Edge& pv = ordered[(i + n - 1) % n];
+                    const Edge& nx = ordered[(i + 1) % n];
+                    if (pv.first == pv.second && nx.first == nx.second &&
+                        ((pv.first == e.first && nx.first == e.second) || (pv.first == e.second && nx.first == e.first)))
+                        drop[i] = 1;
+                }
+                std::vector<Edge> fo;
+                std::vector<double> fw;
+                for (std::size_t i = 0; i < n; ++i)
+                    if (!drop[i]) {
+                        fo.push_back(ordered[i]);
+                        fw.push_back(ow[i]);
+                    }
+                ordered = std::move(fo);
+                ow = std::move(fw);
+            }
+            for (std::size_t i = 0; i < ordered.size(); ++i) {
+                L.edges.push_back(ordered[i]);
+                if (ordered[i].first != ordered[i].second) cellWeights[c].emplace_back(ordered[i], ow[i]);
+            }
+            // The face each step of the loop crosses: -1 when the step runs
+            // along an existing edge (two cut points joined by an edge, or an
+            // edge cut and one of its end points).
+            auto onFace = [&](const Edge& x, label f) {
+                const auto& q = m.faces[static_cast<std::size_t>(f)];
+                if (x.first == x.second) return std::find(q.begin(), q.end(), x.first) != q.end();
+                const auto fe = faceEdges(f);
+                return std::find(fe.begin(), fe.end(), x) != fe.end();
+            };
+            bool bad = false;
             for (std::size_t i = 0; i < L.edges.size(); ++i) {
-                const auto& fa = edgeFaces[L.edges[i]];
-                const auto& fb = edgeFaces[L.edges[(i + 1) % L.edges.size()]];
+                const Edge& a = L.edges[i];
+                const Edge& b = L.edges[(i + 1) % L.edges.size()];
+                const bool va = a.first == a.second, vb = b.first == b.second;
+                bool alongEdge = false;
+                if (va && vb) alongEdge = edgeFaces.count(edgeOf(a.first, b.first)) > 0;
+                if (va && !vb) alongEdge = b.first == a.first || b.second == a.first;
+                if (!va && vb) alongEdge = a.first == b.first || a.second == b.first;
+                if (alongEdge) {
+                    L.crossed.push_back(-1);
+                    continue;
+                }
                 label common = -1;
-                for (label f : fa)
-                    if (std::find(fb.begin(), fb.end(), f) != fb.end()) common = f;
-                if (common < 0) io::refuse(kTool, "cell " + std::to_string(c) + ": the cut is not a simple loop");
+                for (label f : cf)
+                    if (onFace(a, f) && onFace(b, f)) {
+                        common = f;
+                        break;
+                    }
+                if (common < 0) bad = true;
                 L.crossed.push_back(common);
             }
-            std::set<label> distinct(L.crossed.begin(), L.crossed.end());
-            if (distinct.size() != L.crossed.size())
-                io::refuse(kTool, "cell " + std::to_string(c) + ": the cut is not a simple loop");
+            std::set<label> distinct;
+            std::size_t nCross = 0;
+            for (label f : L.crossed)
+                if (f >= 0) {
+                    distinct.insert(f);
+                    ++nCross;
+                }
+            if (bad || distinct.size() != nCross) {
+                cellWeights.erase(c);
+                rejected.insert(c);  // OpenFOAM's validLoop rejects such a loop
+                continue;
+            }
+            // A loop lying on one face of the cell is rejected too.
+            for (label f : cf) {
+                bool all = true;
+                for (const Edge& x : L.edges) all = all && onFace(x, f);
+                if (all) bad = true;
+            }
+            if (bad) {
+                cellWeights.erase(c);
+                rejected.insert(c);
+                continue;
+            }
         }
         loops[c] = std::move(L);
     }
 
-    // Geometric weights of edges shared by several cells: the last cell in
-    // OpenFOAM's visiting order sets it.
-    for (label c : visit) {
-        auto it = cellWeights.find(c);
-        if (it == cellWeights.end()) continue;
-        for (const auto& [e, w] : it->second) {
-            // cellCuts::validEdgeLoop: a cut more than snapTol (0.1) times
-            // the edge length (sic: a weight against a length) from the
-            // edge's earlier cut makes the loop invalid; OpenFOAM retries
-            // such cells in further iterations. Otherwise the last cut wins.
-            auto jt = weight.find(e);
-            if (jt != weight.end()) {
-                const D3 v = m.points[static_cast<std::size_t>(e.second)] - m.points[static_cast<std::size_t>(e.first)];
-                if (std::abs(w - jt->second) > 0.1 * mag(v))
-                    io::refuse(kTool,
-                               "cells cut a shared edge at different places (OpenFOAM refines them in "
-                               "further iterations)");
+    // Loops are accepted in OpenFOAM's visiting order (cellCuts::
+    // setFromCellCutter). A loop is dropped, and its cell left uncut, when
+    // it cuts an already cut edge more than snapTol (0.1) times the edge
+    // length (sic: a weight against a length) away from the earlier cut
+    // (validEdgeLoop), or crosses an already split face along other edges
+    // (validLoop). Otherwise the last cut of an edge sets its weight.
+    {
+        std::map<label, std::pair<Edge, Edge>> faceSplit;
+        // OpenFOAM 13 warns about every rejected loop (v1912 is silent).
+        auto warn = [&](label c) {
+            if (!of13) return;
+            std::cout << "--> FOAM Warning : \n"
+                         "    From function void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const "
+                         "Foam::List<Foam::refineCell>&)\n"
+                         "    in file meshCut/cellCuts/cellCuts.C at line 2393\n"
+                         "    Found loop on cell "
+                      << c
+                      << " that resulted in an unexpected bad cut.\n"
+                         "    Suggestions:\n"
+                         "      - Turn on the debug switch for 'cellCuts' to get geometry files that identify this "
+                         "cell.\n"
+                         "      - Also keep in mind to check the defined reference directions, as these are most "
+                         "likely the origin of the problem.\n\n"
+                      << std::flush;
+        };
+        for (label c : visit) {
+            if (rejected.count(c)) {
+                warn(c);
+                continue;
             }
-            weight[e] = w;
+            auto lit = loops.find(c);
+            if (lit == loops.end()) continue;
+            const Loop& L = lit->second;
+            const auto& cw = cellWeights[c];
+            bool ok = true;
+            for (const auto& [e, w] : cw) {
+                auto jt = weight.find(e);
+                if (jt == weight.end()) continue;
+                const D3 v = m.points[static_cast<std::size_t>(e.second)] - m.points[static_cast<std::size_t>(e.first)];
+                if (std::abs(w - jt->second) > 0.1 * mag(v)) ok = false;
+            }
+            for (std::size_t i = 0; ok && i < L.crossed.size(); ++i) {
+                if (L.crossed[i] < 0) continue;
+                const Edge a = L.edges[i], b = L.edges[(i + 1) % L.edges.size()];
+                auto ft = faceSplit.find(L.crossed[i]);
+                if (ft != faceSplit.end() && !(ft->second == std::make_pair(a, b) || ft->second == std::make_pair(b, a)))
+                    ok = false;
+            }
+            if (!ok) {
+                warn(c);
+                loops.erase(lit);
+                continue;
+            }
+            for (const auto& [e, w] : cw) weight[e] = w;
+            for (std::size_t i = 0; i < L.crossed.size(); ++i)
+                if (L.crossed[i] >= 0)
+                    faceSplit.emplace(L.crossed[i], std::make_pair(L.edges[i], L.edges[(i + 1) % L.edges.size()]));
         }
     }
 
@@ -482,11 +648,14 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
     for (const auto& [c, L] : loops)
         for (std::size_t i = 0; i < L.crossed.size(); ++i) {
             const label f = L.crossed[i];
+            if (f < 0) continue;
             const Edge a = L.edges[i], b = L.edges[(i + 1) % L.edges.size()];
-            std::set<Edge> cutHere;
+            std::set<Edge> cutHere, expect;
             for (const Edge& e : faceEdges(f))
                 if (weight.count(e)) cutHere.insert(e);
-            if (cutHere != std::set<Edge>{a, b})
+            for (const Edge& e : {a, b})
+                if (e.first != e.second) expect.insert(e);
+            if (!std::includes(cutHere.begin(), cutHere.end(), expect.begin(), expect.end()))
                 io::refuse(kTool, "face " + std::to_string(f) + " is cut inconsistently by its cells' loops");
             crossedBy.emplace(f, c);
         }
@@ -518,6 +687,14 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
                            (1.0 - w) * m.points[static_cast<std::size_t>(e.first)]);
     }
 
+    // Cuts through existing points keep them.
+    std::map<label, std::set<label>> loopVerts;  // cell -> the points of its loop
+    for (const auto& [c, L] : loops)
+        for (const Edge& e : L.edges) {
+            if (e.first == e.second) newPoint[e] = e.first;
+            loopVerts[c].insert(newPoint.at(e));
+        }
+
     // Added cells and the side of each cut cell's points.
     std::map<label, label> child;
     for (const auto& [c, L] : loops) child[c] = nC + static_cast<label>(child.size());
@@ -535,8 +712,11 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
         auto it = plane.find(c);
         if (it == plane.end()) return c;
         int side = -1;
+        const auto lv = loopVerts.find(c);
+        // The side of a face's points off the cell's own loop (points of
+        // other cells' cuts included).
         for (label v : verts) {
-            if (v >= nP0) continue;
+            if (lv != loopVerts.end() && lv->second.count(v)) continue;
             const int s = dot(m.points[static_cast<std::size_t>(v)] - it->second.first, it->second.second) > 0 ? 1 : 0;
             if (side >= 0 && s != side) throw std::logic_error("refineMesh: face straddles a cut");
             side = s;
@@ -589,10 +769,12 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
             std::size_t cap = 1;
             while (cap < lit->second.edges.size()) cap *= 2;
             LabelHashOrder local(cap, 1);
-            for (label f : lit->second.crossed) local.insert(f);
+            for (label f : lit->second.crossed)
+                if (f >= 0) local.insert(f);
             for (label f : local.order()) hash.insert(f);
         } else {
-            for (auto it = lit->second.crossed.rbegin(); it != lit->second.crossed.rend(); ++it) hash.insert(*it);
+            for (auto it = lit->second.crossed.rbegin(); it != lit->second.crossed.rend(); ++it)
+                if (*it >= 0) hash.insert(*it);
         }
     }
     // The insertion above follows the visiting order and walks each loop
@@ -659,11 +841,16 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
     }
     out.cellZone = m.cellZone;
     out.cellOrigin = m.cellOrigin;
-    addedCells.clear();
     for (const auto& [c, ch] : child) {
         out.cellZone.push_back(m.cellZone[static_cast<std::size_t>(c)]);
         out.cellOrigin.push_back(m.cellOrigin[static_cast<std::size_t>(c)]);
-        addedCells.push_back(ch);
+    }
+    // One entry per cell of the set: its added cell, or -1 when its loop
+    // was dropped.
+    addedCells.clear();
+    for (label c : set) {
+        auto it = child.find(c);
+        addedCells.push_back(it == child.end() ? -1 : it->second);
     }
     m = std::move(out);
 }
@@ -804,11 +991,33 @@ void refineMultiDir(const PolyMesh& mesh, const std::vector<D3>& pts, const io::
         visit = h.order();
     }
     for (std::size_t di = 0; di < (fieldDirs.empty() ? dirs.size() : fieldDirs.size()); ++di) {
-        std::vector<label> added;
-        refinePass(w, cells, visit, fieldDirs.empty() ? std::vector<D3>{dirs[di]} : fieldDirs[di], geometric, added,
-                   hashMinimum < 8);
+        // refinementIterator: cells whose loop was rejected are tried again
+        // on the refined mesh, in the same order, until none is left or an
+        // iteration cuts nothing. (OpenFOAM's packing of the cells left
+        // never keeps the first of them.)
         std::map<label, label> childOf;
-        for (std::size_t i = 0; i < cells.size(); ++i) childOf[cells[i]] = added[i];
+        {
+            std::vector<label> cur = visit;
+            while (!cur.empty()) {
+                std::vector<label> set = cur, added;
+                std::sort(set.begin(), set.end());
+                std::vector<D3> dirOf = fieldDirs.empty() ? std::vector<D3>{dirs[di]} : fieldDirs[di];
+                if (!fieldDirs.empty()) dirOf.resize(static_cast<std::size_t>(w.nCells));
+                refinePass(w, set, cur, dirOf, geometric, added, hashMinimum < 8);
+                std::size_t nCut = 0;
+                for (std::size_t i = 0; i < set.size(); ++i)
+                    if (added[i] >= 0) {
+                        childOf[set[i]] = added[i];
+                        ++nCut;
+                    }
+                if (nCut == 0) break;
+                std::vector<label> left;
+                for (std::size_t i = 1; i < cur.size(); ++i)
+                    if (!childOf.count(cur[i])) left.push_back(cur[i]);
+                if (left.size() == cur.size()) break;
+                cur = std::move(left);
+            }
+        }
         // Added cells take their parent's directions (all fields).
         for (auto& fd : fieldDirs) {
             fd.resize(static_cast<std::size_t>(w.nCells));
@@ -817,7 +1026,7 @@ void refineMultiDir(const PolyMesh& mesh, const std::vector<D3>& pts, const io::
         std::vector<label> next;
         for (label c : listed) {
             next.push_back(c);
-            next.push_back(childOf.at(c));
+            if (childOf.count(c)) next.push_back(childOf.at(c));
         }
         const std::size_t nVisit = visit.size();
         {
@@ -825,10 +1034,11 @@ void refineMultiDir(const PolyMesh& mesh, const std::vector<D3>& pts, const io::
             while (cap < nVisit) cap *= 2;
             LabelHashOrder h(2 * cap, hashMinimum);
             for (label c : visit) h.insert(c);
-            for (label c : h.order()) visit.push_back(childOf.at(c));
+            for (label c : h.order())
+                if (childOf.count(c)) visit.push_back(childOf.at(c));
         }
         listed = std::move(next);
-        cells.insert(cells.end(), added.begin(), added.end());
+        for (const auto& [par, ch] : childOf) cells.push_back(ch);
         std::sort(cells.begin(), cells.end());
     }
     // Written in the iteration order of OpenFOAM's label hash set, sized
@@ -1073,7 +1283,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             }
             if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclicAMI" ||
                 p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "nonConformalCyclic" ||
-                p.type == "nonConformalError" || p.type == "nonConformalProcessorCyclic" || p.type == "wedge")
+                p.type == "nonConformalError" || p.type == "nonConformalProcessorCyclic")
                 io::refuse(kTool, p.type + " patch " + p.name);
         }
         for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
