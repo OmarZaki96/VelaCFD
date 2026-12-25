@@ -3,6 +3,7 @@
 #include "vela/fv/derived_patch_fields.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1467,28 +1468,19 @@ PatchFieldSpec<Vec3> needValueOrZero(PatchFieldSpec<Vec3> s) {
 // from the nearest centre of the patch's edges on a wall patch, carried
 // face to edge to face as PatchEdgeFaceWave does (patchEdgeFacePoint:
 // propagation tolerance 0.01 on the squared distance).
-std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
-    const PolyMesh* pm = ctx.registry().polyMesh();
-    const std::string pn = patchName(ctx, patchi);
-    if (!pm) io::refuse("flowRateInletVelocity", "patch " + pn + ": profile needs the mesh topology");
-    if (parallel::active())
-        io::refuse("flowRateInletVelocity", "patch " + pn + ": profile in a decomposed run is not supported yet");
-    const Patch& p = pm->patches[static_cast<std::size_t>(patchi)];
-    using E = std::pair<label, label>;
+using PatchEdge = std::pair<label, label>;
+
+// The wave of patchWallDistance on a patch given as faces of points, with
+// its face centres and the edges (point pairs) that are boundary edges of
+// a wall patch.
+std::vector<scalar> patchEdgeFaceWave(const std::string& pn, const std::vector<std::vector<label>>& patchFaces,
+                                      const std::vector<Vec3>& pts, const std::vector<Vec3>& Cf,
+                                      const std::set<PatchEdge>& wallEdges) {
+    using E = PatchEdge;
     const auto key = [](label a, label b) { return a < b ? E{a, b} : E{b, a}; };
-    // Boundary edges of the wall patches.
-    std::set<E> wallEdges;
-    for (const Patch& w : pm->patches) {
-        if (!isWallPatchType(w.type)) continue;
-        std::map<E, int> count;
-        for (label f = w.start; f < w.start + w.size; ++f) {
-            const label n = pm->faceSize(f);
-            const label* v = pm->face(f);
-            for (label k = 0; k < n; ++k) ++count[key(v[k], v[(k + 1) % n])];
-        }
-        for (const auto& [e, c] : count)
-            if (c == 1) wallEdges.insert(e);
-    }
+    struct PatchView {
+        label size;
+    } p{static_cast<label>(patchFaces.size())};
     // The patch's edges: internal ones first, then boundary ones, each in
     // order of first appearance; faceEdges in face order.
     std::map<E, label> first;
@@ -1496,9 +1488,8 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
     std::vector<std::vector<label>> faceEdgesTmp(static_cast<std::size_t>(p.size));
     std::map<E, std::vector<label>> facesOf;
     for (label i = 0; i < p.size; ++i) {
-        const label f = p.start + i;
-        const label n = pm->faceSize(f);
-        const label* v = pm->face(f);
+        const auto& v = patchFaces[static_cast<std::size_t>(i)];
+        const label n = static_cast<label>(v.size());
         for (label k = 0; k < n; ++k) {
             const E e = key(v[k], v[(k + 1) % n]);
             if (!first.count(e)) {
@@ -1518,9 +1509,8 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
     for (std::size_t k = 0; k < edges.size(); ++k) index[edges[k]] = static_cast<label>(k);
     std::vector<std::vector<label>> faceEdges(static_cast<std::size_t>(p.size)), edgeFaces(edges.size());
     for (label i = 0; i < p.size; ++i) {
-        const label f = p.start + i;
-        const label n = pm->faceSize(f);
-        const label* v = pm->face(f);
+        const auto& v = patchFaces[static_cast<std::size_t>(i)];
+        const label n = static_cast<label>(v.size());
         for (label k = 0; k < n; ++k)
             faceEdges[static_cast<std::size_t>(i)].push_back(index[key(v[k], v[(k + 1) % n])]);
     }
@@ -1549,8 +1539,6 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
         cur.origin = w.origin;
         return true;
     };
-    const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
-    const auto& pts = pm->points;
     std::vector<Info> edgeInfo(edges.size()), faceInfo(static_cast<std::size_t>(p.size));
     std::vector<label> changedEdges;
     std::vector<char> edgeChanged(edges.size(), 0), faceChanged(static_cast<std::size_t>(p.size), 0);
@@ -1570,8 +1558,7 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
             for (label fi : edgeFaces[static_cast<std::size_t>(e)]) {
                 Info& cur = faceInfo[static_cast<std::size_t>(fi)];
                 if (cur == w) continue;
-                if (update(cur, Cf[static_cast<std::size_t>(p.start + fi)], w) &&
-                    !faceChanged[static_cast<std::size_t>(fi)]) {
+                if (update(cur, Cf[static_cast<std::size_t>(fi)], w) && !faceChanged[static_cast<std::size_t>(fi)]) {
                     faceChanged[static_cast<std::size_t>(fi)] = 1;
                     changedFaces.push_back(fi);
                 }
@@ -1606,12 +1593,130 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
     return y;
 }
 
+// OpenFOAM 13 patchPatchDist: the distance of each face centre of the patch
+// from the nearest centre of the patch's edges on a wall patch, carried
+// face to edge to face as PatchEdgeFaceWave does (patchEdgeFacePoint:
+// propagation tolerance 0.01 on the squared distance). In a decomposed run
+// every process gathers the whole patch (its points merged by position, in
+// processor order) and the wall patches' edges, and takes its own faces.
+std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
+    const PolyMesh* pm = ctx.registry().polyMesh();
+    const std::string pn = patchName(ctx, patchi);
+    if (!pm) io::refuse("flowRateInletVelocity", "patch " + pn + ": profile needs the mesh topology");
+    const Patch& p = pm->patches[static_cast<std::size_t>(patchi)];
+    using E = PatchEdge;
+    const auto key = [](label a, label b) { return a < b ? E{a, b} : E{b, a}; };
+    // (the face centres are numbered as the solver's mesh numbers faces,
+    // which moves coupled faces: the patch's start there)
+    const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
+    const label fvStart = ctx.patches()[static_cast<std::size_t>(patchi)].start;
+    if (!parallel::active()) {
+        std::set<E> wallEdges;
+        for (const Patch& w : pm->patches) {
+            if (!isWallPatchType(w.type)) continue;
+            std::map<E, int> count;
+            for (label f = w.start; f < w.start + w.size; ++f) {
+                const label n = pm->faceSize(f);
+                const label* v = pm->face(f);
+                for (label k = 0; k < n; ++k) ++count[key(v[k], v[(k + 1) % n])];
+            }
+            for (const auto& [e, c] : count)
+                if (c == 1) wallEdges.insert(e);
+        }
+        std::vector<std::vector<label>> faces(static_cast<std::size_t>(p.size));
+        std::vector<Vec3> centres(static_cast<std::size_t>(p.size));
+        for (label i = 0; i < p.size; ++i) {
+            const label f = p.start + i;
+            faces[static_cast<std::size_t>(i)].assign(pm->face(f), pm->face(f) + pm->faceSize(f));
+            centres[static_cast<std::size_t>(i)] = Cf[static_cast<std::size_t>(fvStart + i)];
+        }
+        return patchEdgeFaceWave(pn, faces, pm->points, centres, wallEdges);
+    }
+    // Decomposed: this processor's patch faces (size, points), its face
+    // centres, and the edges of each wall patch's faces (patch, both ends).
+    std::vector<scalar> mine, centresMine, wallMine;
+    const auto put = [](std::vector<scalar>& out, const Vec3& v) {
+        out.push_back(v.x);
+        out.push_back(v.y);
+        out.push_back(v.z);
+    };
+    for (label i = 0; i < p.size; ++i) {
+        const label f = p.start + i;
+        mine.push_back(static_cast<scalar>(pm->faceSize(f)));
+        for (label k = 0; k < pm->faceSize(f); ++k) put(mine, pm->points[static_cast<std::size_t>(pm->face(f)[k])]);
+        put(centresMine, Cf[static_cast<std::size_t>(fvStart + i)]);
+    }
+    const auto less = [](const Vec3& a, const Vec3& b) {
+        return a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z < b.z;
+    };
+    // (OpenFOAM marks each processor's own boundary edges of the wall
+    // patches, edges cut by a processor boundary too, and syncs the marks:
+    // an edge marked anywhere is marked on every processor.)
+    for (const Patch& w : pm->patches) {
+        if (!isWallPatchType(w.type)) continue;
+        std::map<E, int> count;
+        for (label f = w.start; f < w.start + w.size; ++f) {
+            const label n = pm->faceSize(f);
+            const label* v = pm->face(f);
+            for (label k = 0; k < n; ++k) ++count[key(v[k], v[(k + 1) % n])];
+        }
+        for (const auto& [e, c] : count) {
+            if (c != 1) continue;
+            Vec3 a = pm->points[static_cast<std::size_t>(e.first)], b = pm->points[static_cast<std::size_t>(e.second)];
+            if (less(b, a)) std::swap(a, b);
+            put(wallMine, a);
+            put(wallMine, b);
+        }
+    }
+    std::vector<int> counts;
+    const std::vector<scalar> all = parallel::allGatherv(mine, &counts);
+    const std::vector<scalar> centresAll = parallel::allGatherv(centresMine);
+    const std::vector<scalar> wallAll = parallel::allGatherv(wallMine);
+    // The whole patch, points merged by position.
+    using Key = std::array<scalar, 3>;
+    std::map<Key, label> pointOf;
+    std::vector<Vec3> pts;
+    const auto pointIndex = [&](const Vec3& v) {
+        const auto [it, added] = pointOf.emplace(Key{v.x, v.y, v.z}, static_cast<label>(pts.size()));
+        if (added) pts.push_back(v);
+        return it->second;
+    };
+    std::vector<std::vector<label>> faces;
+    label myStart = 0;
+    {
+        const int me = parallel::myRank();
+        std::size_t q = 0;
+        for (int r = 0; r < static_cast<int>(counts.size()); ++r) {
+            if (r == me) myStart = static_cast<label>(faces.size());
+            const std::size_t end = q + static_cast<std::size_t>(counts[static_cast<std::size_t>(r)]);
+            while (q < end) {
+                const auto n = static_cast<std::size_t>(all[q++]);
+                std::vector<label> face(n);
+                for (std::size_t k = 0; k < n; ++k, q += 3) face[k] = pointIndex(Vec3{all[q], all[q + 1], all[q + 2]});
+                faces.push_back(std::move(face));
+            }
+        }
+    }
+    std::vector<Vec3> centres(faces.size());
+    for (std::size_t i = 0; i < centres.size(); ++i)
+        centres[i] = Vec3{centresAll[3 * i], centresAll[3 * i + 1], centresAll[3 * i + 2]};
+    std::set<E> wallEdges;
+    for (std::size_t q = 0; q + 6 <= wallAll.size(); q += 6) {
+        const auto a = pointOf.find(Key{wallAll[q], wallAll[q + 1], wallAll[q + 2]});
+        const auto b = pointOf.find(Key{wallAll[q + 3], wallAll[q + 4], wallAll[q + 5]});
+        if (a != pointOf.end() && b != pointOf.end()) wallEdges.insert(key(a->second, b->second));
+    }
+    const std::vector<scalar> y = patchEdgeFaceWave(pn, faces, pts, centres, wallEdges);
+    return std::vector<scalar>(y.begin() + myStart, y.begin() + myStart + p.size);
+}
+
 // The profile of the faces: y = distance/max(distance), then laminarBL,
 // turbulentBL or any Function1 of y.
 std::vector<scalar> inletProfile(const FvContext& ctx, label patchi, const io::Dictionary& d) {
     std::vector<scalar> y = patchWallDistance(ctx, patchi);
     scalar mx = 0;
     for (scalar v : y) mx = std::max(mx, v);
+    mx = parallel::max(mx);  // (gMax: the whole patch)
     for (scalar& v : y) v /= mx;
     std::string type;
     const io::Dictionary* coeffs = &d;
