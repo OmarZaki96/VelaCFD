@@ -64,6 +64,9 @@ for f in $NAMES; do gunzip -c "$DATA/$f.gz" > "$WORK/reference/$f"; done
 runVela() {  # dir
     (cd "$1" && "$BUILD/vela" > log.vela 2>&1) || { tail -n 20 "$1/log.vela"; exit 1; }
     if grep -q "unsupported \[" "$1/log.vela"; then grep "unsupported \[" "$1/log.vela"; exit 1; fi
+    # Every setting is read: the body's rho too, which only the #calc of its
+    # mass uses (the OpenFOAM 14 mover is read again in its OpenFOAM 13 form).
+    if grep -q "notice \[unread\]" "$1/log.vela"; then grep "notice \[unread\]" "$1/log.vela"; exit 1; fi
 }
 
 fail=0

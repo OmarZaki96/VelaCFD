@@ -370,9 +370,48 @@ bool of14Mover(const Dictionary& m) {
 }
 }  // namespace
 
+namespace {
+
+// Entries a file's own expansions read while it was parsed (`rho 500; mass
+// #calc "$rho*...";`), by their dictionary's keyword and their own: the
+// translated form is parsed again from text, where the expansion is gone.
+using UsedLeaves = std::set<std::pair<std::string, std::string>>;
+
+void usedLeaves(const Dictionary& d, const std::string& parent, UsedLeaves& out) {
+    for (const Entry* e : d.entries()) {
+        if (e->isDict())
+            usedLeaves(e->dict(), e->keyword(), out);
+        else if (e->used())
+            out.emplace(parent, e->keyword());
+    }
+}
+
+void markLeaves(const Dictionary& d, const std::string& parent, const UsedLeaves& used) {
+    for (const Entry* e : d.entries()) {
+        if (e->isDict())
+            markLeaves(e->dict(), e->keyword(), used);
+        else if (used.count({parent, e->keyword()}))
+            e->markUsed();
+    }
+}
+
+Dictionary translateDynamicMeshDict(Dictionary d, const std::string& file, const ParseOptions& po);
+
+}  // namespace
+
 Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) {
     Dictionary d = readDictionary(file, po);
     if (!foundationDialect()) return d;
+    UsedLeaves used;
+    usedLeaves(d, "", used);
+    Dictionary t = translateDynamicMeshDict(std::move(d), file, po);
+    if (!used.empty()) markLeaves(t, "", used);
+    return t;
+}
+
+namespace {
+
+Dictionary translateDynamicMeshDict(Dictionary d, const std::string& file, const ParseOptions& po) {
     if (const Dictionary* m = d.findDict("mover"); m && of14Mover(*m)) {
         macroNames.clear();
         std::string text;
@@ -429,6 +468,8 @@ Dictionary readDynamicMeshDict(const std::string& file, const ParseOptions& po) 
     }
     return keepIncludeSources(d, parseDictionary(text, file, po));
 }
+
+}  // namespace
 
 }  // namespace vela::io
 
