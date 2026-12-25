@@ -250,23 +250,58 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
                                scalar yPlusCutOff, const std::vector<char>* skipWallFaces) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
-    const auto& Cf = geom.faceCentres;
+    std::vector<Vec3> Cf(geom.faceCentres.begin(), geom.faceCentres.begin() + nF);
+    // OpenFOAM 13 non-conformal couples: the wave (FvFaceCellWave) also
+    // crosses the stitched faces (fv faces of the nonConformalCyclic
+    // patches), faces nF.. here, each a boundary face of its own side;
+    // handleCyclicPatches hands a changed one's wall point to the matching
+    // face on the other side (leaving relative to the one face centre and
+    // entering relative to the other).
+    std::vector<label> xOwner, xPartner;
+    if (couplings && !couplings->ghostOwnGeometry.empty()) {
+        std::map<std::pair<label, label>, label> sided;
+        std::vector<std::pair<label, label>> keys;
+        for (label g = 0; g < couplings->nGhosts; ++g) {
+            const std::size_t gi = static_cast<std::size_t>(g);
+            if (!couplings->ghostOwnGeometry[gi] ||
+                (!couplings->ghostPlaceholder.empty() && couplings->ghostPlaceholder[gi]))
+                continue;
+            if (couplings->donorOffsets[gi + 1] - couplings->donorOffsets[gi] != 1) continue;
+            const label df = couplings->donorFaces.empty()
+                                 ? label(-1)
+                                 : couplings->donorFaces[static_cast<std::size_t>(couplings->donorOffsets[gi])];
+            sided[{couplings->ghostFace[gi], df}] = static_cast<label>(xOwner.size());
+            keys.push_back({couplings->ghostFace[gi], df});
+            xOwner.push_back(mesh.owner[couplings->ghostFace[gi]]);
+            Cf.push_back(couplings->ghostCf[gi]);
+        }
+        xPartner.assign(xOwner.size(), -1);
+        for (std::size_t k = 0; k < keys.size(); ++k) {
+            const auto it = sided.find({keys[k].second, keys[k].first});
+            if (keys[k].second >= 0 && it != sided.end()) xPartner[k] = nF + it->second;
+        }
+    }
+    const label nX = static_cast<label>(xOwner.size());
+    const label nT = nF + nX;
+    const auto ownerOf = [&](label f) { return f < nF ? mesh.owner[f] : xOwner[static_cast<std::size_t>(f - nF)]; };
 
     // Faces of each cell in OpenFOAM primitiveMesh::cells() order: the faces
-    // it owns, then those it neighbours, each in face order.
-    std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn));
-    for (label f = 0; f < nF; ++f) ++cOff[mesh.owner[f] + 1];
+    // it owns, then those it neighbours, each in face order (stitched faces
+    // last).
+    std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn + nX));
+    for (label f = 0; f < nT; ++f) ++cOff[ownerOf(f) + 1];
     for (label f = 0; f < nIn; ++f) ++cOff[mesh.neighbour[f] + 1];
     for (label c = 0; c < nC; ++c) cOff[c + 1] += cOff[c];
     {
         std::vector<label> fill(cOff.begin(), cOff.end() - 1);
         for (label f = 0; f < nF; ++f) cFaces[fill[mesh.owner[f]]++] = f;
         for (label f = 0; f < nIn; ++f) cFaces[fill[mesh.neighbour[f]]++] = f;
+        for (label f = nF; f < nT; ++f) cFaces[fill[ownerOf(f)]++] = f;
     }
 
     // FaceCellWave of wallPoint from the centres of the wall faces.
-    std::vector<WallPoint> faceInfo(static_cast<std::size_t>(nF)), cellInfo(static_cast<std::size_t>(nC));
-    std::vector<char> faceChanged(static_cast<std::size_t>(nF), 0), cellChanged(static_cast<std::size_t>(nC), 0);
+    std::vector<WallPoint> faceInfo(static_cast<std::size_t>(nT)), cellInfo(static_cast<std::size_t>(nC));
+    std::vector<char> faceChanged(static_cast<std::size_t>(nT), 0), cellChanged(static_cast<std::size_t>(nC), 0);
     std::vector<label> changedFaces, changedCells;
     std::vector<label> wallPatches;
     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
@@ -313,6 +348,24 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // cyclic's own faces: the wall point leaves the domain relative to the
     // neighbour face centre, is rotated, and enters relative to this face.
     auto handleCyclics = [&]() {
+        if (nX > 0) {
+            std::vector<std::pair<label, WallPoint>> sent;
+            for (label f : changedFaces) {
+                if (f < nF) continue;
+                const label to = xPartner[static_cast<std::size_t>(f - nF)];
+                if (to < 0) continue;
+                WallPoint w = faceInfo[f];
+                w.origin = Cf[to] + (w.origin - Cf[f]);
+                sent.emplace_back(to, w);
+            }
+            for (const auto& [f, w] : sent) {
+                if (faceInfo[f].sameOrigin(w)) continue;
+                if (faceInfo[f].update(Cf[f], w, yPlusCutOff) && !faceChanged[f]) {
+                    faceChanged[f] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+        }
         for (const CyclicPatch& cy : cyclics) {
             if (cy.ami) continue;
             const Patch& p = mesh.patches[cy.patch];
@@ -498,7 +551,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     for (label iter = 0; iter <= maxIter; ++iter) {
         for (label f : changedFaces) {
             const WallPoint& info = faceInfo[f];
-            const label cs[2] = {mesh.owner[f], f < nIn ? mesh.neighbour[f] : label(-1)};
+            const label cs[2] = {ownerOf(f), f < nIn ? mesh.neighbour[f] : label(-1)};
             for (label c : cs) {
                 if (c < 0 || cellInfo[c].sameOrigin(info)) continue;
                 if (cellInfo[c].update(C[c], info, yPlusCutOff) && !cellChanged[c]) {
