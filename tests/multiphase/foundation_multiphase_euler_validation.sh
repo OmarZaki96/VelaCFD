@@ -1111,6 +1111,13 @@ for f, a, b in (("k.water", "internalField uniform 3.75e-5;", "internalField uni
 PYEOF
 }
 
+writeCasePBPrince() {  # dir: pbLehr with PrinceBlanch coalescence (all three mechanisms)
+    local c=$1
+    writeCasePBLehr "$c"
+    sed -i 's/coalescenceModels ( LehrMilliesMewes { uCrit 0.1; alphaMax 0.6; } );/coalescenceModels ( PrinceBlanch { turbulence on; buoyancy on; laminarShear on; C1 0.05; } );/' "$c/constant/phaseProperties"
+    grep -q "PrinceBlanch" "$c/constant/phaseProperties" || { echo "case edit failed (pbPrince)"; exit 1; }
+}
+
 writeCaseFace() {  # dir
     local c=$1
     writeCaseKT "$c"
@@ -1184,6 +1191,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCasePBLehr "$c"; mkdir -p "$REF/pbLehr"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pbLehr)"; exit 1; }
     for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pbLehr/$f.gz"; done
+    c=$WORK/casePBP
+    rm -rf "${c:?}"; writeCasePBPrince "$c"; mkdir -p "$REF/pbPrince"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pbPrince)"; exit 1; }
+    for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pbPrince/$f.gz"; done
     c=$WORK/caseIATE
     rm -rf "${c:?}"; writeCaseIATE "$c"; mkdir -p "$REF/iate"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (iate)"; exit 1; }
@@ -1648,6 +1659,30 @@ if comparePBL "$ctlPBL" > "$ctlPBL/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the coalescence"; fail=1
 else
     echo "PASS must-fail control (pbLehr alphaMax 0.66)"
+fi
+
+# pbPrince: PrinceBlanch coalescence (turbulence, buoyancy, laminar shear).
+refPBP=$WORK/refPBP
+rm -rf "${refPBP:?}"; mkdir -p "$refPBP"
+for f in $STORE_PB; do gunzip -c "$REF/pbPrince/$f.gz" > "$refPBP/$f"; done
+cPBP=$WORK/casePBP
+rm -rf "${cPBP:?}"; writeCasePBPrince "$cPBP"
+(cd "$cPBP" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (pbPrince)"; exit 1; }
+(cd "$cPBP" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (pbPrince)"; tail -20 "$cPBP/log.vela"; exit 1; }
+comparePBP() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refPBP" "$TOL" $STORE_PB
+}
+if comparePBP "$cPBP"; then echo "PASS pbPrince"; else echo "FAIL pbPrince"; fail=1; fi
+ctlPBP=$WORK/controlPBP
+rm -rf "${ctlPBP:?}"; cp -r "$cPBP" "$ctlPBP"; rm -rf "${ctlPBP:?}/$END_TIME"
+sed -i 's/C1 0.05;/C1 0.055;/' "$ctlPBP/constant/phaseProperties"
+grep -q "C1 0.055;" "$ctlPBP/constant/phaseProperties" || { echo "control edit failed (pbPrince)"; exit 1; }
+(cd "$ctlPBP" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the pbPrince control"; exit 1; }
+if comparePBP "$ctlPBP" > "$ctlPBP/compare.log" 2>&1; then
+    cat "$ctlPBP/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the PrinceBlanch coalescence"; fail=1
+else
+    echo "PASS must-fail control (pbPrince C1 0.055)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

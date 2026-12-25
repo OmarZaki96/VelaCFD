@@ -165,24 +165,29 @@ void TwoPhaseEulerSolver::readPopBal13(const io::Dictionary& pp) {
     if (pb.cont < 0) throw std::runtime_error(c->sourceName() + ": continuousPhase " + cont + " is not a phase");
     std::vector<io::Dictionary> store;
     for (const auto& m : modelList(*c, "coalescenceModels", store)) {
+        PopBal13::Coalescence cm;
+        const io::Dictionary& d = *m.second;
         if (m.first == "AdachiStuartFokkink") {
-            if (pb.adachi)
-                io::refuse("coalescenceModel", c->sourceName() + ": AdachiStuartFokkink given twice");
-            pb.adachi = true;
+            cm.type = 0;
         } else if (m.first == "LehrMilliesMewes") {
-            PopBal13::LehrCoalescence l;
-            l.uCrit = entryScalarOr(*m.second, "uCrit", l.uCrit);
-            l.alphaMax = entryScalarOr(*m.second, "alphaMax", l.alphaMax);
-            pb.lehrCoalescence.push_back(l);
+            cm.type = 1;
+            cm.uCrit = entryScalarOr(d, "uCrit", cm.uCrit);
+            cm.alphaMax = entryScalarOr(d, "alphaMax", cm.alphaMax);
+        } else if (m.first == "PrinceBlanch") {
+            cm.type = 2;
+            cm.C1 = entryScalarOr(d, "C1", cm.C1);
+            cm.h0 = entryScalarOr(d, "h0", cm.h0);
+            cm.hf = entryScalarOr(d, "hf", cm.hf);
+            cm.turbulence = d.get<bool>("turbulence");
+            cm.buoyancy = d.get<bool>("buoyancy");
+            cm.laminarShear = d.get<bool>("laminarShear");
         } else {
             io::refuse("coalescenceModel", c->sourceName() + ": coalescence model " + m.first +
                                                " is not implemented on OpenFOAM 13's population balance "
-                                               "(AdachiStuartFokkink, LehrMilliesMewes)");
+                                               "(AdachiStuartFokkink, LehrMilliesMewes, PrinceBlanch)");
         }
+        pb.coalescence.push_back(cm);
     }
-    if (pb.adachi && !pb.lehrCoalescence.empty())
-        io::refuse("coalescenceModel", c->sourceName() + ": AdachiStuartFokkink with LehrMilliesMewes (the models' "
-                                                         "order in the rate sum)");
     for (const auto& m : modelList(*c, "binaryBreakupModels", store)) {
         if (m.first != "LehrMilliesMewes")
             io::refuse("binaryBreakupModel", c->sourceName() + ": binary breakup model " + m.first +
@@ -338,7 +343,7 @@ void TwoPhaseEulerSolver::popBal13Sources() {
                 sp[c] = 0;
             });
     }
-    if (!pb.adachi && pb.lehrCoalescence.empty() && pb.kusters.empty() && pb.lehrBinary == 0) return;
+    if (pb.coalescence.empty() && pb.kusters.empty() && pb.lehrBinary == 0) return;
     const fv::volScalarField* epsF = pc.turbulence ? pc.turbulence->findField("epsilon") : nullptr;
     if (!epsF)
         io::refuse("populationBalance", "the coalescence and breakup models need the continuous phase " + pc.name +
@@ -352,39 +357,117 @@ void TwoPhaseEulerSolver::popBal13Sources() {
     scalar* rate = rateA.data();
     // popBal_.alphas(): the velocity groups' fraction (one phase here).
     const scalar resA = ph.residualAlpha;
-    if (pb.adachi || !pb.lehrCoalescence.empty()) {
+    // popBal_.sigmaWithContinuousPhase(phase).
+    const auto sigmaOf = [&](const std::string& what) {
+        scalar sigma = sigma_;
+        if (multiphaseSystem_) {
+            bool found = false;
+            for (const MPair& pr : mpairs_)
+                if ((pr.a == pb.phase && pr.b == pb.cont) || (pr.b == pb.phase && pr.a == pb.cont)) {
+                    sigma = pr.sigma;
+                    found = true;
+                }
+            if (!found)
+                io::refuse("populationBalance", what + ": no surface tension of " + ph.name + " and " + pc.name);
+        }
+        return sigma;
+    };
+    const scalar* rc = pc.thermo->rhoField()->internal().data();
+    if (!pb.coalescence.empty()) {
+        bool needShear = false, needSigma = false;
+        for (const PopBal13::Coalescence& cm : pb.coalescence) {
+            needShear = needShear || (cm.type == 2 && cm.laminarShear);
+            needSigma = needSigma || cm.type == 2;
+        }
+        const scalar sigma = needSigma ? sigmaOf("PrinceBlanch coalescence") : scalar(0);
+        // PrinceBlanch::precompute: sqrt(2) |symm(grad(U_c))|.
+        Array<scalar> shearA(needShear ? nc : 0);
+        if (needShear) {
+            const auto gU = fv::fvc::grad(*pc.U, schemes_.grad("grad(" + pc.U->name() + ")"));
+            const Tensor* g = gU.internal().data();
+            scalar* o = shearA.data();
+            const scalar s2 = static_cast<scalar>(std::sqrt(2.0));
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const Tensor& G = g[c];
+                    const scalar xy = scalar(0.5) * (G.xy + G.yx), xz = scalar(0.5) * (G.xz + G.zx),
+                                 yz = scalar(0.5) * (G.yz + G.zy);
+                    const scalar m2 =
+                        ((((((((G.xx * G.xx + xy * xy) + xz * xz) + xy * xy) + G.yy * G.yy) + yz * yz) + xz * xz) +
+                          yz * yz) +
+                         G.zz * G.zz);
+                    o[c] = s2 * std::sqrt(m2);
+                });
+        }
+        const scalar* shear = shearA.data();
+        const scalar magG = magV(g_);
         for (std::size_t i = 0; i < n; ++i)
             for (std::size_t j = 0; j <= i; ++j) {
                 const scalar dij = pb.dSph[i] + pb.dSph[j];
-                if (pb.adachi) {
-                    // AdachiStuartFokkink: (4/3) sqrt(0.3 pi epsilon/nu) (d_i + d_j)^3
-                    const scalar c03pi = static_cast<scalar>(0.3 * kPi);
-                    parallel_for(
-                        nc, VELA_LAMBDA(label c) {
-                            rate[c] =
-                                scalar(0) + (scalar(4.0 / 3.0) * std::sqrt(c03pi * eps[c] / nu[c])) * (dij * dij * dij);
-                        });
-                } else {
-                    parallel_for(nc, VELA_LAMBDA(label c) { rate[c] = 0; });
-                }
-                for (const PopBal13::LehrCoalescence& l : pb.lehrCoalescence) {
-                    // LehrMilliesMewes: pi/4 (d_i + d_j)^2 min(uChar, uCrit)
-                    // exp(-(cbrt(alphaMax)/cbrt(max(alphas, ra_i)) - 1)^2),
-                    // uChar = max(sqrt(2) cbrt(eps) sqrt(cbrt(d_i^2) +
-                    // cbrt(d_j^2)), |U_i - U_j|) (one phase: |U_i - U_j| = 0).
-                    const scalar sq = static_cast<scalar>(
-                        std::sqrt(std::cbrt(static_cast<double>(pb.dSph[i]) * pb.dSph[i]) +
-                                  std::cbrt(static_cast<double>(pb.dSph[j]) * pb.dSph[j])));
-                    const scalar s2 = static_cast<scalar>(std::sqrt(2.0));
-                    const scalar pi4 = static_cast<scalar>(kPi / 4);
-                    const scalar uCrit = l.uCrit;
-                    const scalar cbrtMax = std::cbrt(l.alphaMax);
-                    parallel_for(
-                        nc, VELA_LAMBDA(label c) {
-                            const scalar uChar = maxS((s2 * std::cbrt(eps[c])) * sq, scalar(0));
-                            const scalar e = cbrtMax / std::cbrt(maxS(al[c], resA)) - scalar(1);
-                            rate[c] = rate[c] + ((pi4 * (dij * dij)) * minS(uChar, uCrit)) * std::exp(-(e * e));
-                        });
+                parallel_for(nc, VELA_LAMBDA(label c) { rate[c] = 0; });
+                for (const PopBal13::Coalescence& cm : pb.coalescence) {
+                    if (cm.type == 0) {
+                        // AdachiStuartFokkink: (4/3) sqrt(0.3 pi epsilon/nu) (d_i + d_j)^3
+                        const scalar c03pi = static_cast<scalar>(0.3 * kPi);
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                rate[c] = rate[c] +
+                                          (scalar(4.0 / 3.0) * std::sqrt(c03pi * eps[c] / nu[c])) * (dij * dij * dij);
+                            });
+                    } else if (cm.type == 1) {
+                        // LehrMilliesMewes: pi/4 (d_i + d_j)^2 min(uChar, uCrit)
+                        // exp(-(cbrt(alphaMax)/cbrt(max(alphas, ra_i)) - 1)^2),
+                        // uChar = max(sqrt(2) cbrt(eps) sqrt(cbrt(d_i^2) +
+                        // cbrt(d_j^2)), |U_i - U_j|) (one phase: 0).
+                        const scalar sq = static_cast<scalar>(
+                            std::sqrt(std::cbrt(static_cast<double>(pb.dSph[i]) * pb.dSph[i]) +
+                                      std::cbrt(static_cast<double>(pb.dSph[j]) * pb.dSph[j])));
+                        const scalar s2 = static_cast<scalar>(std::sqrt(2.0));
+                        const scalar pi4 = static_cast<scalar>(kPi / 4);
+                        const scalar uCrit = cm.uCrit;
+                        const scalar cbrtMax = std::cbrt(cm.alphaMax);
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar uChar = maxS((s2 * std::cbrt(eps[c])) * sq, scalar(0));
+                                const scalar e = cbrtMax / std::cbrt(maxS(al[c], resA)) - scalar(1);
+                                rate[c] = rate[c] + ((pi4 * (dij * dij)) * minS(uChar, uCrit)) * std::exp(-(e * e));
+                            });
+                    } else {
+                        // PrinceBlanch: collision efficiency exp(-sqrt(rij^3
+                        // rho_c/(16 sigma)) log(h0/hf) cbrt(eps)/rij^(2/3)),
+                        // rij = 1/(1/d_i + 1/d_j); turbulence C1 pi (d_i +
+                        // d_j)^2 cbrt(eps) sqrt(d_i^(2/3) + d_j^(2/3)),
+                        // buoyancy pi/4 (d_i + d_j)^2 |u_i - u_j|, u =
+                        // sqrt(2.14 sigma/(rho_c d) + 0.505 |g| d), laminar
+                        // shear (d_i + d_j)^3/6 shear.
+                        const scalar di = pb.dSph[i], dj = pb.dSph[j];
+                        const scalar rij = scalar(1) / (scalar(1) / di + scalar(1) / dj);
+                        const scalar rij3 = rij * (rij * rij);
+                        const scalar lhh = std::log(cm.h0 / cm.hf);
+                        const scalar rij23 = std::pow(rij, scalar(2.0 / 3.0));
+                        const scalar turb = (cm.C1 * static_cast<scalar>(kPi)) * (dij * dij);
+                        const scalar sq23 =
+                            std::sqrt(std::pow(di, scalar(2.0 / 3.0)) + std::pow(dj, scalar(2.0 / 3.0)));
+                        const scalar Sij = static_cast<scalar>(kPi / 4) * (dij * dij);
+                        const scalar lam = (dij * (dij * dij)) / scalar(6);
+                        const bool tOn = cm.turbulence, bOn = cm.buoyancy, lOn = cm.laminarShear;
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar ce = std::exp(((-std::sqrt(rij3 * rc[c] / (scalar(16) * sigma))) * lhh) *
+                                                           std::cbrt(eps[c]) / rij23);
+                                scalar r = rate[c];
+                                if (tOn) r = r + ((turb * std::cbrt(eps[c])) * sq23) * ce;
+                                if (bOn) {
+                                    const scalar ui =
+                                        std::sqrt(scalar(2.14) * sigma / (rc[c] * di) + (scalar(0.505) * magG) * di);
+                                    const scalar uj =
+                                        std::sqrt(scalar(2.14) * sigma / (rc[c] * dj) + (scalar(0.505) * magG) * dj);
+                                    r = r + (Sij * std::abs(ui - uj)) * ce;
+                                }
+                                if (lOn) r = r + (lam * shear[c]) * ce;
+                                rate[c] = r;
+                            });
+                    }
                 }
                 const scalar* fi = pb.f[i]->internal().data();
                 const scalar* fj = pb.f[j]->internal().data();
@@ -437,19 +520,7 @@ void TwoPhaseEulerSolver::popBal13Sources() {
     if (pb.lehrBinary > 0) {
         // LehrMilliesMewes binary breakup of parent p into daughter d:
         // L = (sigma/rho_c)^0.6/eps^0.4, T = (sigma/rho_c)^0.4/eps^0.6.
-        scalar sigma = sigma_;
-        if (multiphaseSystem_) {
-            bool found = false;
-            for (const MPair& pr : mpairs_)
-                if ((pr.a == pb.phase && pr.b == pb.cont) || (pr.b == pb.phase && pr.a == pb.cont)) {
-                    sigma = pr.sigma;
-                    found = true;
-                }
-            if (!found)
-                io::refuse("binaryBreakupModel", "LehrMilliesMewes binary breakup: no surface tension of " + ph.name +
-                                                     " and " + pc.name);
-        }
-        const scalar* rc = pc.thermo->rhoField()->internal().data();
+        const scalar sigma = sigmaOf("LehrMilliesMewes binary breakup");
         for (const auto& pr : pb.binaryPairs) {
             const std::size_t p = pr.first, d = pr.second;
             const scalar dp = pb.dSph[p], dd = pb.dSph[d];

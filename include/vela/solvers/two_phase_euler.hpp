@@ -826,16 +826,20 @@ private:
         std::vector<scalar> dSph, x;
         std::vector<std::unique_ptr<fv::volScalarField>> f;
         std::vector<io::FieldData> fData;
-        bool adachi = false;
+        // Coalescence models in the order given (their rates are summed):
+        // 0 AdachiStuartFokkink, 1 LehrMilliesMewes, 2 PrinceBlanch.
+        struct Coalescence {
+            int type = 0;
+            scalar uCrit = scalar(0.08), alphaMax = scalar(0.6);
+            scalar C1 = scalar(0.356), h0 = scalar(1e-4), hf = scalar(1e-8);
+            bool turbulence = false, buoyancy = false, laminarShear = false;
+        };
+        std::vector<Coalescence> coalescence;
         struct Kusters {
             scalar B = 0, dP = 0, kc = 1, Df = 0, C4 = 18.25;
             std::vector<std::vector<scalar>> nik;  // nik[k][i], i <= k
         };
         std::vector<Kusters> kusters;
-        struct LehrCoalescence {
-            scalar uCrit = scalar(0.08), alphaMax = scalar(0.6);
-        };
-        std::vector<LehrCoalescence> lehrCoalescence;
         int lehrBinary = 0;  // LehrMilliesMewes binary breakup models
         // Binary breakup: delta[i][j] (section i, parent j) and the
         // (parent, daughter) pairs in OpenFOAM 13's order.
