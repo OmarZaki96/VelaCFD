@@ -2194,6 +2194,10 @@ private:
     std::vector<std::int32_t> faces_, faceOffsets_;  // polyhedra: face streams, end offsets (-1 other cells)
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<std::pair<std::string, std::string>> series_;  // time, file
+    // OpenFOAM v2412 `regions` in a multi-region case: one vtkWrite per
+    // region (vtkWriteRegion), all writing to postProcessing/<group>/<region>
+    // and the group's <case>-regions files.
+    std::string region_, group_;
     // `selection`: the written mesh is this subset of the cells.
     std::unique_ptr<utilities::MeshSubset> sub_;
     void makeSubset(const io::Dictionary& selection);

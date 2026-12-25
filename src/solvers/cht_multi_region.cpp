@@ -2479,6 +2479,42 @@ void ChtMultiRegionSolver::createFunctionObjects() {
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();
         const std::string type = d.getOrDefault<std::string>("type", "");
+        if (type == "vtkWrite" && d.found("regions")) {
+            if (d.found("enabled") && !d.get<bool>("enabled")) continue;
+            // OpenFOAM v2412 vtkWrite of several regions (names or regular
+            // expressions): one vtkWrite per region, in sorted order, each
+            // writing postProcessing/<name>/<region> and together the
+            // <case>-regions files. Fluid regions run theirs; solids run on
+            // the first fluid region's solver with the solid's mesh and
+            // fields.
+            std::vector<std::string> names;
+            for (auto& r : regions_) names.push_back(r->name);
+            std::sort(names.begin(), names.end());
+            const std::vector<std::string> sel = d.get<std::vector<std::string>>("regions");
+            for (const std::string& rn : names) {
+                bool hit = false;
+                for (const std::string& pat : sel) hit = hit || rn == pat || std::regex_match(rn, io::foamRegex(pat));
+                if (!hit) continue;
+                Region* rp = nullptr;
+                for (auto& r : regions_)
+                    if (r->name == rn) rp = r.get();
+                auto copy = std::make_unique<io::Dictionary>(d);
+                copy->remove("regions");
+                copy->set("vtkWriteRegion", io::tokenize(rn));
+                copy->set("vtkWriteGroup", io::tokenize(e->keyword()));
+                if (rp->fluid) {
+                    addTo(rn, e->keyword(), std::move(copy));
+                } else if (rp->solid && rp->cs && firstFluid) {
+                    copy->set("region", io::tokenize(rn));
+                    addTo(firstFluid->name, e->keyword() + ":" + rn, std::move(copy));
+                } else {
+                    io::refuse("functionObjects", "functions/" + e->keyword() + ": vtkWrite of region " + rn +
+                                                      " (a two-phase Euler or film region)");
+                }
+            }
+            regionEntries.insert(e->keyword());
+            continue;
+        }
         if (!d.found("region") || type == "externalCoupled" || type == "syncObjects") continue;
         const std::string region = d.get<std::string>("region");
         if (region == "region0") continue;
