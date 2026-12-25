@@ -1346,6 +1346,15 @@ std::string FieldExpression13::type() const {
 
 void FieldExpression13::execute() {
     const fv::FvContext& ctx = host_.context();
+    const bool first = first_;
+    first_ = false;
+    if (first && (kind_ == Kind::tr || kind_ == Kind::multiply)) {
+        for (const auto& f : fields_) {
+            const bool found = kind_ == Kind::tr ? host_.functionObjectDeviceSymmTensors.count(f) > 0
+                                                 : scalarField(f) || vectorField(f);
+            if (!found) return;
+        }
+    }
     switch (kind_) {
         case Kind::uniform:
             if (vector_ && !v_) v_ = std::make_unique<fv::volVectorField>(ctx, resultName_, vValue_, "calculated");
@@ -1425,7 +1434,8 @@ void FieldExpression13::execute() {
 }
 
 void FieldExpression13::write() {
-    if (!s_ && !v_) execute();
+    if (!s_ && !v_ && first_) execute();
+    if (!s_ && !v_) return;  // an input not there yet (the start time)
     if (log_) host_.log() << "    functionObjects::" << type() << " " << name_ << " writing field: " << resultName_ << "\n";
     if (s_) writeField(solvers::toFieldData(*s_, dims_, "calculated"));
     if (v_) writeField(solvers::toFieldData(*v_, dims_, kind_ == Kind::reconstruct ? "extrapolatedCalculated" : "calculated"));

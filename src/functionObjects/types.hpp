@@ -2786,6 +2786,10 @@ private:
     io::DimensionSet dims_;
     std::unique_ptr<fv::volScalarField> s_;
     std::unique_ptr<fv::volVectorField> v_;
+    // The start-time call: an input that does not exist yet (fieldAverage
+    // creates its means at its first execute) gives no result, as OpenFOAM
+    // 13's fieldExpression does; later calls refuse a missing input.
+    bool first_ = true;
 };
 
 // OpenFOAM 13 Qdot: the combustion model's heat-release rate (W/m^3),

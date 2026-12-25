@@ -19,6 +19,7 @@
 #include <set>
 #include <type_traits>
 
+#include "../utilities/coupled_order13.hpp"
 #include "../utilities/tri_surface_io.hpp"
 #include "ensight_file.hpp"
 #include "iso_surface_cell.hpp"
@@ -537,10 +538,10 @@ void setCut13(S& s, CutPlane13 cut, CellPointInterpolation* cellPoint) {
     s.faces.assign(cut.cells);
     label start = 0;
     for (label end : cut.offsets) {
-        Vec3 c{};
-        for (label q = start; q < end; ++q)
-            c = c + cut.points[static_cast<std::size_t>(cut.conn[static_cast<std::size_t>(q)])];
-        s.centres.push_back(c / static_cast<scalar>(end - start));
+        // primitivePatch::faceCentres (face::areaAndCentre), as the raw
+        // writer's face column.
+        const std::vector<label> f(cut.conn.begin() + start, cut.conn.begin() + end);
+        s.centres.push_back(utilities::faceCentre13(cut.points, f));
         start = end;
     }
     s.geomPoints = std::move(cut.points);
@@ -3470,6 +3471,9 @@ void Surfaces::write() {
     if (parallel::master() && rawDir) fs::create_directories(dir);
     if (log_) host_.log() << "surfaces " << name_ << " write:\n";
     std::vector<std::vector<VtpArray>> vtpArrays(surfaces_.size());
+    // OpenFOAM 13/14 raw surfaces: rawSetWriter on the face centres (or
+    // points), every field in one <surface>.xy.
+    std::vector<std::vector<double>> raw13Xyz(surfaces_.size());
     for (const auto& field : fields_) {
         const fv::volScalarField* sfld = scalarField(field);
         const fv::volVectorField* vfld = sfld ? nullptr : vectorField(field);
@@ -3732,12 +3736,16 @@ void Surfaces::write() {
                 writeBoundaryData(s.name, field, rows, width, P);
                 continue;
             }
-            if (s.fmt.polyData()) {
+            if (s.fmt.polyData() || (io::foundationDialect() && s.fmt.kind == Format::Raw)) {
                 VtpArray arr{field, nc, {}};
                 for (std::size_t i = 0; i < rows.size() / width; ++i) {
                     for (std::size_t c = 0; c < nc; ++c) arr.values.push_back(rows[i * width + 3 + c]);
                 }
-                vtpArrays[static_cast<std::size_t>(&s - surfaces_.data())].push_back(std::move(arr));
+                const std::size_t si = static_cast<std::size_t>(&s - surfaces_.data());
+                if (!s.fmt.polyData() && raw13Xyz[si].empty())
+                    for (std::size_t i = 0; i < rows.size() / width; ++i)
+                        for (std::size_t c = 0; c < 3; ++c) raw13Xyz[si].push_back(rows[i * width + c]);
+                vtpArrays[si].push_back(std::move(arr));
                 continue;
             }
             const fs::path path = dir / (field + "_" + s.name + ".raw");
@@ -3752,6 +3760,44 @@ void Surfaces::write() {
             for (std::size_t i = 0; i < m; ++i) {
                 for (std::size_t c = 0; c < width; ++c)
                     os << fmtG(rows[i * width + c], P) << (c + 1 < width ? " " : "\n");
+            }
+            if (log_) host_.log() << "    writing " << path.string() << "\n";
+        }
+    }
+    if (io::foundationDialect() && parallel::master()) {
+        for (std::size_t i = 0; i < surfaces_.size(); ++i) {
+            const Surface& s = surfaces_[i];
+            if (s.fmt.kind != Format::Raw || vtpArrays[i].empty()) continue;
+            std::vector<VtpArray> arrays = std::move(vtpArrays[i]);
+            vtpArrays[i].clear();
+            const std::size_t m = raw13Xyz[i].size() / 3;
+            if (m == 0 && !writeEmpty_) continue;
+            const int cw = P + 7;
+            const char* axis = s.interpolate ? "point" : "face";
+            std::vector<std::string> names = {std::string(axis) + "_x", std::string(axis) + "_y",
+                                              std::string(axis) + "_z"};
+            for (const VtpArray& a : arrays) {
+                if (a.nc == 1) {
+                    names.push_back(a.name);
+                } else {
+                    for (const char* c : {"_x", "_y", "_z"}) names.push_back(a.name + c);
+                }
+            }
+            const fs::path path = dir / (s.name + ".xy");
+            std::ofstream os(path);
+            os << "# ";
+            for (std::size_t k = 0; k < names.size(); ++k) {
+                if (k > 0) os << ' ';
+                const std::size_t w = static_cast<std::size_t>(cw - (k == 0 ? 2 : 0));
+                const std::string& nm = names[k];
+                os << (nm.size() < w ? std::string(w - nm.size(), ' ') + nm : nm.substr(0, w - 3) + "...");
+            }
+            os << '\n' << std::setprecision(P);
+            for (std::size_t r = 0; r < m; ++r) {
+                for (std::size_t c = 0; c < 3; ++c) os << (c ? " " : "") << std::setw(cw) << raw13Xyz[i][r * 3 + c];
+                for (const VtpArray& a : arrays)
+                    for (std::size_t c = 0; c < a.nc; ++c) os << ' ' << std::setw(cw) << a.values[r * a.nc + c];
+                os << '\n';
             }
             if (log_) host_.log() << "    writing " << path.string() << "\n";
         }

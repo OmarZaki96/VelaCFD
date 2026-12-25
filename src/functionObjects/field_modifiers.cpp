@@ -43,6 +43,16 @@
 namespace vela::functionObjects {
 
 namespace {
+// OpenFOAM 13/14 raw setWriter column titles: right-aligned in the column
+// width, a name of that width or longer cut to width - 3 characters + "...".
+std::string foundationColumnName(const std::string& nm, int width) {
+    const std::size_t w = static_cast<std::size_t>(std::max(width, 3));
+    if (nm.size() < w) return std::string(w - nm.size(), ' ') + nm;
+    return nm.substr(0, w - 3) + "...";
+}
+}  // namespace
+
+namespace {
 
 void clampScalars(label n, scalar* x, bool lower, scalar lo, bool upper, scalar hi) {
     parallel_for(
@@ -3103,8 +3113,14 @@ void LayerAverage13::write() {
         return l;
     };
     const auto sign = [&](int k) { return ax == k ? -1.0 : 1.0; };
+    // A model's derived field it does not register (an algebraic LES
+    // model's k) is not in OpenFOAM's registry.
+    const auto unregistered = [&](const std::string& f) {
+        return host_.findScalarField(f) && !host_.registersScalarField(f) && !host_.functionObjectScalars.count(f) &&
+               !host_.context().registry().scalarField(f);
+    };
     for (const std::string& f : fields_) {
-        if (const fv::volScalarField* s = scalarField(f)) {
+        if (const fv::volScalarField* s = unregistered(f) ? nullptr : scalarField(f)) {
             const std::vector<scalar> v = s->internal().toHost();
             names.push_back(f);
             cols.push_back(collapse(std::vector<double>(v.begin(), v.end()), 1.0));
@@ -3162,8 +3178,8 @@ void LayerAverage13::write() {
     // OpenFOAM 13's raw setWriter: columns of width precision + 7.
     const int prec = std::max(1, host_.caseRef().control().writePrecision);
     const int w = prec + 7;
-    os << '#' << std::setw(w - 1) << (ax >= 0 ? axis_ : std::string("distance"));
-    for (const auto& nm : names) os << ' ' << std::setw(w) << nm;
+    os << '#' << foundationColumnName(ax >= 0 ? axis_ : std::string("distance"), w - 1);
+    for (const auto& nm : names) os << ' ' << foundationColumnName(nm, w);
     os << '\n';
     os << std::setprecision(prec);
     for (std::size_t i = 0; i < n; ++i) {
@@ -3492,9 +3508,9 @@ void CutLayerAverage13::write() {
     const int w = prec + 7;
     for (std::size_t k = 0; k < head.size(); ++k) {
         if (k == 0)
-            os << '#' << std::setw(w - 1) << head[k];
+            os << '#' << foundationColumnName(head[k], w - 1);
         else
-            os << ' ' << std::setw(w) << head[k];
+            os << ' ' << foundationColumnName(head[k], w);
     }
     os << '\n' << std::setprecision(prec);
     for (label i = 0; i < nLayers_; ++i) {
