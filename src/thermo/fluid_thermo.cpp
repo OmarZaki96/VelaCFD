@@ -367,10 +367,11 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // read their one reaction from combustionProperties' `reaction` and the
         // fuel from this file: v1912's singleStepReactingMixture. The rate is
         // never used (a zero Arrhenius rate stands for it).
-        const std::filesystem::path cbf = std::filesystem::path(source).parent_path() / "combustionProperties";
-        if (!foundationReacting && cp && std::filesystem::is_regular_file(cbf, ec)) {
+        const std::filesystem::path cbf =
+            io::combustionPropertiesFile(std::filesystem::path(source).parent_path().string());
+        if (!foundationReacting && cp && !cbf.empty() && std::filesystem::is_regular_file(cbf, ec)) {
             const io::Dictionary cb = io::readDictionary(cbf.string(), cp->parseOptions());
-            const std::string m = cb.getOrDefault<std::string>("combustionModel", "none");
+            const std::string m = io::combustionModelName(cb, "none");
             const io::Dictionary* rd = cb.findDict("reaction");
             if (rd && (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion")) {
                 mixture = "singleStepReactingMixture";
@@ -1127,6 +1128,16 @@ std::vector<double> FluidThermo::patchProperty(label patchi, const std::string& 
         });
     const std::vector<scalar> h = cp.toHost();
     return std::vector<double>(h.begin(), h.end());
+}
+
+void FluidThermo::cellW(label n, const label* cells, scalar* W) const {
+    const MixtureView mv = mixtureView();
+    parallel_for(n, VELA_LAMBDA(label i) { W[i] = mv.cell(cells[i]).W; });
+}
+
+void FluidThermo::specieHs(label k, label n, const scalar* p, const scalar* T, scalar* Hs) const {
+    const ThermoProperties* sp = speciesDev_.data() + k;
+    parallel_for(n, VELA_LAMBDA(label i) { Hs[i] = sp->Hs(p[i], T[i]); });
 }
 
 FluidThermo::MixtureView FluidThermo::mixtureView() const {

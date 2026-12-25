@@ -288,6 +288,7 @@ public:
         polyMesh_ = &case_.readMesh();
         mesh_ = std::make_unique<FvMesh>(*polyMesh_);
         ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+        ctx_->registry().setPolyMesh(polyMesh_);
         ctx_->registry().setSchemes(&schemes_);
         ctx_->registry().setPolyMesh(polyMesh_);  // point interpolation (pointLinear grads, cellPoint)
         const io::Dictionary* ddt = schemesDict_.findDict("ddtSchemes");
@@ -788,7 +789,9 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
         // made (some take their defaults from them).
         host.setTime(times.front(), 0);
         for (const auto& [name, cls] : selected(times.front())) host.load(name, cls);
-        functionObjects::FunctionObjectList list(host, controlDict);
+        // OpenFOAM 13 foamPostProcess executes the functions at each time only
+        // (no functionObjectList::start).
+        functionObjects::FunctionObjectList list(host, controlDict, false);
         // A function object that skips or approximates part of its job would
         // not give OpenFOAM's output: refused here (solvers only note it).
         auto checkNotices = [kTool] {

@@ -528,36 +528,81 @@ VanDriestDelta::VanDriestDelta(const ModelContext& mc, const io::Dictionary& les
     Cdelta_ = coeff(c, "Cdelta", Cdelta_);
     c.readIfPresent("calcInterval", calcInterval_);
     if (calcInterval_ < 1) throw std::runtime_error(model + ": vanDriest calcInterval must be at least 1");
+    const label nIn = polyMesh_.nInternalFaces();
+    std::vector<label> bnd, cells;
+    for (const Patch& p : polyMesh_.patches) {
+        if (!isWallPatchType(p.type)) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            wallFaces_.push_back(f);
+            bnd.push_back(f - nIn);
+            cells.push_back(polyMesh_.owner[f]);
+        }
+    }
+    wallBoundary_.assign(bnd);
+    wallCells_.assign(cells);
 }
 
 std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const fv::volScalarField& nut, scalar nu0,
                                             const fv::volScalarField* nuField) const {
     // y* = nu_w/sqrt((nu_w + nut_w) |snGrad(U)| + VSMALL) on the wall faces.
+    // Only the values at the wall faces and their cells come to the host.
     const label nIn = polyMesh_.nInternalFaces();
-    const std::vector<Vec3> Ui = U.internalToHost(), Ub = U.boundaryToHost();
-    const std::vector<scalar> nb = nut.boundaryToHost();
-    const std::vector<scalar> vb = nuField ? nuField->boundaryToHost() : std::vector<scalar>();
-    std::vector<scalar> ystar(static_cast<std::size_t>(polyMesh_.nFaces() - nIn), 0);
-    for (const Patch& p : polyMesh_.patches) {
-        if (!isWallPatchType(p.type)) continue;
-        for (label i = 0; i < p.size; ++i) {
-            const label f = p.start + i, b = f - nIn, c = polyMesh_.owner[f];
-            const scalar nu = nuField ? vb[b] : nu0;
-            // OpenFOAM fvPatch deltaCoeffs: 1/|patch-normal part of Cf - C|.
-            const Vec3 n = geom_.faceAreas[f] / mag(geom_.faceAreas[f]);
-            const Vec3 d = n * dot(n, geom_.faceCentres[f] - geom_.cellCentres[c]);
-            const scalar deltaCoeff = 1 / std::max(mag(d), kVSmall);
-            const scalar magSnGrad = mag(deltaCoeff * (Ub[b] - Ui[c]));
-            ystar[b] = nu / std::sqrt((nu + nb[b]) * magSnGrad + kVSmall);
-        }
+    const label nw = static_cast<label>(wallFaces_.size());
+    if (gatherU_.size() != nw) {
+        gatherU_.resize(nw);
+        gatherUb_.resize(nw);
+        gatherNut_.resize(nw);
+        gatherNu_.resize(nuField ? nw : 0);
     }
-    const WallDistance w =
-        meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar, scalar(500));
+    if (nuField && gatherNu_.size() != nw) gatherNu_.resize(nw);
+    {
+        const label* wb = wallBoundary_.data();
+        const label* wc = wallCells_.data();
+        const Vec3* ui = U.internal().data();
+        const Vec3* ub = U.boundary().data();
+        const scalar* nbd = nut.boundary().data();
+        const scalar* vbd = nuField ? nuField->boundary().data() : nullptr;
+        Vec3* gu = gatherU_.data();
+        Vec3* gub = gatherUb_.data();
+        scalar* gn = gatherNut_.data();
+        scalar* gv = nuField ? gatherNu_.data() : nullptr;
+        parallel_for(
+            nw, VELA_LAMBDA(label i) {
+                gu[i] = ui[wc[i]];
+                gub[i] = ub[wb[i]];
+                gn[i] = nbd[wb[i]];
+                if (gv) gv[i] = vbd[wb[i]];
+            });
+    }
+    const std::vector<Vec3> Ui = gatherU_.toHost(), Ub = gatherUb_.toHost();
+    const std::vector<scalar> nb = gatherNut_.toHost();
+    const std::vector<scalar> vb = nuField ? gatherNu_.toHost() : std::vector<scalar>();
+    std::vector<scalar> ystar(static_cast<std::size_t>(polyMesh_.nFaces() - nIn), 0);
+    for (label i = 0; i < nw; ++i) {
+        const label f = wallFaces_[static_cast<std::size_t>(i)], b = f - nIn, c = polyMesh_.owner[f];
+        const scalar nu = nuField ? vb[i] : nu0;
+        // OpenFOAM fvPatch deltaCoeffs: 1/|patch-normal part of Cf - C|.
+        const Vec3 n = geom_.faceAreas[f] / mag(geom_.faceAreas[f]);
+        const Vec3 d = n * dot(n, geom_.faceCentres[f] - geom_.cellCentres[c]);
+        const scalar deltaCoeff = 1 / std::max(mag(d), kVSmall);
+        const scalar magSnGrad = mag(deltaCoeff * (Ub[i] - Ui[i]));
+        ystar[b] = nu / std::sqrt((nu + nb[i]) * magSnGrad + kVSmall);
+    }
+    // v1912 (wallDistData<wallPointYPlus>): the wave stops where y/y* > 500.
+    // v2412 (wallDistAddressing): every cell takes the y* of its nearest
+    // wall face, and y+ = y/y* above 500 (or an unreached cell) counts as
+    // y* = GREAT, i.e. no damping.
+    const bool v2412 = io::v2412Dialect();
+    constexpr scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);  // OpenFOAM GREAT
+    const WallDistance w = meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar,
+                                                v2412 ? scalar(0) : scalar(500));
     std::vector<scalar> d(geometric_.size());
     const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     for (std::size_t i = 0; i < d.size(); ++i) {
         const scalar y = w.cells[i];
-        d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-y / w.data[i] / Aplus_))) * y);
+        scalar yPlus = y / w.data[i];
+        if (v2412 && (y > great / 2 || yPlus > 500)) yPlus = great;
+        d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-yPlus / Aplus_))) * y);
     }
     return d;
 }

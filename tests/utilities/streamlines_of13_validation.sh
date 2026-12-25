@@ -18,7 +18,11 @@
 # fixed-length tracks that stall between two cells of opposite flow.
 #
 # Must-fail control: box3d streamlinesBoth with 8 seeds instead of 7 must
-# FAIL against the reference. MAKE_REFERENCE=1 with OpenFOAM 13 sourced
+# FAIL against the reference.
+#
+# Decomposed run: box3d as a 3-processor incompressibleFluid run
+# (make_streamlines_parallel.py, needs mpirun), its start-time tracks
+# identical to OpenFOAM 13's decomposed ones; a serial run must differ. MAKE_REFERENCE=1 with OpenFOAM 13 sourced
 # rewrites the reference.
 #
 # Usage: tests/utilities/streamlines_of13_validation.sh <build-dir> [work-dir]
@@ -54,6 +58,16 @@ logNorm() {  # stored or Vela log body -> without the source location of OpenFOA
     grep -av '^    From function \|^    in file '
 }
 
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+PAR="$WORK/par"
+parCase() {  # the decomposed case in $PAR and a serial copy in $WORK/parSerial
+    rm -rf "$PAR" "$WORK/parSerial" && cp -r "$WORK/cases/box3d" "$PAR"
+    rm -rf "$PAR/postProcessing" "$PAR/1" "$PAR"/log.*
+    python3 "$HERE/make_streamlines_parallel.py" "$PAR"
+    cp -r "$PAR" "$WORK/parSerial"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v foamPostProcess >/dev/null || { echo "OpenFOAM 13 is not sourced"; exit 1; }
     rm -rf "${REF:?}"
@@ -70,6 +84,12 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             gzip -9n < "$WORK/cases/$c/$f" > "$r"
         done
     done
+    parCase
+    (cd "$PAR" && decomposePar > log.decomposePar 2>&1 && $MPIRUN -np 3 foamRun -parallel > log.run 2>&1) ||
+        { echo "OpenFOAM failed for the decomposed run"; exit 1; }
+    mkdir -p "$REF/par"
+    gzip -9n < "$PAR/postProcessing/streamlinesPar/0/tracks.vtk" > "$REF/par/tracks.vtk.gz"
+    grep -a '^    Seeded \|^    Sampled ' "$PAR/log.run" | gzip -9n > "$REF/par/log.gz"
     echo "reference written to $REF"
     exit 0
 fi
@@ -122,6 +142,29 @@ if compare box3d "$WORK/control" streamlinesBoth > "$WORK/control.log"; then
     echo "must-fail control PASSED: the comparison cannot see the changed seeds"; fail=1
 else
     echo "PASS must-fail control"
+fi
+
+echo "== decomposed run (box3d, 3 processors in y, seeds from the top processor down)"
+# OpenFOAM 13 numbers the tracks by processor and restarts a track's
+# sub-cycle at a processor face: its tracks differ from a serial run's.
+# The stored tracks are OpenFOAM 13's at the start time of a decomposed
+# incompressibleFluid run (mpirun -np 3 foamRun -parallel), with its
+# Seeded/Sampled log lines; a serial Vela run must differ (control).
+parCase
+(cd "$PAR" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    OMP_NUM_THREADS=1 $MPIRUN -np 3 "$BUILD/vela" -parallel > log.run 2>&1) ||
+    { echo "FAIL decomposed run"; tail -3 "$PAR/log.run" 2>/dev/null; fail=1; }
+if cmp -s <(gunzip -c "$REF/par/tracks.vtk.gz") "$PAR/postProcessing/streamlinesPar/0/tracks.vtk" &&
+    cmp -s <(gunzip -c "$REF/par/log.gz") <(grep -a '^    Seeded \|^    Sampled ' "$PAR/log.run"); then
+    echo "PASS decomposed run"
+else
+    echo "FAIL decomposed run: tracks or log lines differ from OpenFOAM 13's"; fail=1
+fi
+(cd "$WORK/parSerial" && OMP_NUM_THREADS=1 "$BUILD/vela" > log.run 2>&1) || { echo "vela failed for the serial control"; exit 1; }
+if cmp -s <(gunzip -c "$REF/par/tracks.vtk.gz") "$WORK/parSerial/postProcessing/streamlinesPar/0/tracks.vtk"; then
+    echo "must-fail control PASSED: the serial tracks equal the decomposed ones"; fail=1
+else
+    echo "PASS must-fail control (serial tracks)"
 fi
 
 [ "$fail" = 0 ] && echo "== OpenFOAM 13 streamlines validation: PASS" || { echo "== OpenFOAM 13 streamlines validation: FAIL"; exit 1; }

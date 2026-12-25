@@ -221,7 +221,7 @@ SavageHutterSolver::SavageHutterSolver(const std::string& caseDir, std::ostream&
     log_ << "\nReading g\n";
     {
         const std::string gFile = case_.constantDir() + "/g";
-        static io::Dictionary gd;
+        static thread_local io::Dictionary gd;
         gd = io::readDictionary(gFile, case_.parseOptions());
         io::notices().watch(gd, gFile, {{"dimensions", io::UnreadLevel::silent}});
         g_ = gd.get<P3>("value");
@@ -269,7 +269,7 @@ SavageHutterSolver::SavageHutterSolver(const std::string& caseDir, std::ostream&
     // readTransportProperties.H
     {
         const std::string tpPath = case_.constantDir() + "/transportProperties";
-        static io::Dictionary tp;
+        static thread_local io::Dictionary tp;
         tp = io::readDictionary(tpPath, case_.parseOptions());
         io::notices().watch(tp, tpPath);
         models_ = std::make_unique<Models>();

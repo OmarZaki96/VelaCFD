@@ -840,7 +840,7 @@ std::vector<io::FieldData> IcoUncoupledKinematicCloud::writeData() const {
 
 namespace {
 std::map<std::pair<const Host*, std::string>, KinematicParticleCloud*>& particleClouds() {
-    static std::map<std::pair<const Host*, std::string>, KinematicParticleCloud*> m;
+    static thread_local std::map<std::pair<const Host*, std::string>, KinematicParticleCloud*> m;
     return m;
 }
 }  // namespace
@@ -1049,6 +1049,8 @@ CloudSurfaceDistribution::CloudSurfaceDistribution(Host& host, std::string name,
     if (select != "patch" || dict.found("faceZone") || dict.found("faceSet"))
         io::refuse("functionObjects", dict.path() + ": cloudSurfaceDistribution of a faceZone or faceSet (patch)");
     const std::string patch = dict.get<std::string>("patch");
+    cloudName_ = cloudName;
+    patchName_ = patch;
     const auto& patches = host.polyMesh().patches;
     for (std::size_t i = 0; i < patches.size(); ++i)
         if (patches[i].name == patch) patch_ = static_cast<label>(i);
@@ -1067,9 +1069,16 @@ CloudSurfaceDistribution::CloudSurfaceDistribution(Host& host, std::string name,
         fs::path(host.caseRef().dir()) / host.fileStartTimeName() / "uniform" / (name_ + "Properties");
     if (fs::exists(props))
         io::refuse("functionObjects", dict.path() + ": cloudSurfaceDistribution restarted from " + props.string());
+    // Every field's sums and ranges set up from the first execution (also
+    // without particles crossing).
     sums_.resize(fields_.size());
     ranges_.resize(fields_.size());
     nSamples_.assign(fields_.size(), 0);
+    for (std::size_t fi = 0; fi < fields_.size(); ++fi) {
+        const std::size_t nc = fields_[fi] == "U" ? 3 : 1;
+        sums_[fi].assign(nc, std::vector<scalar>(static_cast<std::size_t>(nBins_) + 1, 0));
+        ranges_[fi].assign(nc, {kDistVGreat, -kDistVGreat});
+    }
     c->cloud().addPatchObserver([this](label patch, const std::vector<lagrangian::Cloud13::Values>& v) {
         if (patch == patch_) add(v);
     });
@@ -1082,12 +1091,6 @@ void CloudSurfaceDistribution::add(const std::vector<lagrangian::Cloud13::Values
     for (std::size_t fi = 0; fi < fields_.size(); ++fi) {
         const std::string& f = fields_[fi];
         const int nc = f == "U" ? 3 : 1;
-        if (sums_[fi].empty()) {
-            sums_[fi].assign(static_cast<std::size_t>(nc),
-                             std::vector<scalar>(static_cast<std::size_t>(nBins_) + 1, 0));
-            ranges_[fi].assign(static_cast<std::size_t>(nc), {kDistVGreat, -kDistVGreat});
-            nSamples_[fi] = 0;
-        }
         for (int c = 0; c < nc; ++c) {
             auto& range = ranges_[fi][static_cast<std::size_t>(c)];
             const auto range0 = range;
@@ -1129,6 +1132,68 @@ void CloudSurfaceDistribution::write() {
             writeDistribution(dir, componentName(fields_[fi], nc, c), ranges_[fi][static_cast<std::size_t>(c)], nBins_,
                               sums_[fi][static_cast<std::size_t>(c)], P);
     }
+    // The state (uniform/<name>Properties of the cloud): a dictionary
+    // written as token streams, one blank line between the entries; lists
+    // of contiguous values with more than one equal value as N { v }.
+    auto num = [&](double v) {
+        std::string t;
+        io::appendScalar(t, v, P);
+        return t;
+    };
+    auto scalars = [&](const std::vector<scalar>& v) {
+        bool uniform = v.size() > 1;
+        for (const scalar x : v) uniform = uniform && x == v[0];
+        if (uniform) return std::to_string(v.size()) + " { " + num(v[0]) + " }";
+        std::string t = std::to_string(v.size()) + " (";
+        for (const scalar x : v) t += " " + num(x);
+        return t + " )";
+    };
+    auto pairs = [&](const std::vector<std::pair<scalar, scalar>>& v) {
+        auto one = [&](const std::pair<scalar, scalar>& r) { return "( " + num(r.first) + " " + num(r.second) + " )"; };
+        bool uniform = v.size() > 1;
+        for (const auto& r : v) uniform = uniform && r == v[0];
+        if (uniform) return std::to_string(v.size()) + " { " + one(v[0]) + " }";
+        std::string t = std::to_string(v.size()) + " (";
+        for (const auto& r : v) t += " " + one(r);
+        return t + " )";
+    };
+    auto entry = [](const std::string& k, const std::string& v) {
+        return k + std::string(k.size() < 15 ? 16 - k.size() : 1, ' ') + v + ";\n";
+    };
+    std::string fl = std::to_string(fields_.size()) + " (", su = fl, ra = fl;
+    for (std::size_t fi = 0; fi < fields_.size(); ++fi) {
+        fl += " " + fields_[fi];
+        su += " " + std::to_string(sums_[fi].size()) + " (";
+        for (const auto& sc : sums_[fi]) su += " " + scalars(sc);
+        su += " )";
+        ra += " " + pairs(ranges_[fi]);
+    }
+    fl += " )";
+    su += " )";
+    ra += " )";
+    std::string ns;
+    {
+        bool uniform = nSamples_.size() > 1;
+        for (const long long x : nSamples_) uniform = uniform && x == nSamples_[0];
+        if (uniform) {
+            ns = std::to_string(nSamples_.size()) + " { " + std::to_string(nSamples_[0]) + " }";
+        } else {
+            ns = std::to_string(nSamples_.size()) + " (";
+            for (const long long x : nSamples_) ns += " " + std::to_string(x);
+            ns += " )";
+        }
+    }
+    const std::string loc = host_.timeName() + "/Lagrangian/" + cloudName_ + "/uniform";
+    const fs::path udir = fs::path(host_.caseRef().dir()) / loc;
+    fs::create_directories(udir);
+    io::WriteOptions wo;
+    wo.precision = P;
+    io::writeFileContents((udir / (name_ + "Properties")).string(),
+                          io::fileHeader("dictionary", loc, name_ + "Properties", wo) + entry("select", "patch") +
+                              "\n" + entry("patch", patchName_) + "\n" + entry("fields", fl) + "\n" +
+                              entry("nBins", std::to_string(nBins_)) + "\n" + entry("sums", su) + "\n" +
+                              entry("ranges", ra) + "\n" + entry("nSamples", ns) + io::fileFooter(),
+                          false);
 }
 
 // ============================================================== dsmcFields

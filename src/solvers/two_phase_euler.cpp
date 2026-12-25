@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <type_traits>
@@ -592,7 +593,20 @@ void TwoPhaseEulerSolver::readPopulationBalance(const io::Dictionary& pp) {
                                  " requires a minimum number of three sizeGroups to be specified.");
 }
 
-void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
+void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& phaseDict) {
+    // OpenFOAM 14 selects the diameter model by `type` inside its own
+    // dictionary ("diameterModel { type constant; d 3e-3; }"); OpenFOAM 13
+    // as "diameterModel constant; constantCoeffs { d 3e-3; }".
+    std::optional<io::Dictionary> selected;
+    if (const io::Dictionary* m = phaseDict.findDict("diameterModel"); m && io::foundationDialect()) {
+        const std::string type = m->get<std::string>("type");
+        io::Dictionary coeffs(*m);
+        coeffs.remove("type");
+        selected.emplace(phaseDict);
+        selected->setText("diameterModel", type);
+        selected->set(type + "Coeffs", std::move(coeffs));
+    }
+    const io::Dictionary& d = selected ? *selected : phaseDict;
     if (reacting_) {
         const std::string t = d.get<std::string>("type");
         // (OpenFOAM 13: multicomponentPhaseModel, multicomponentIsothermalPhaseModel)
