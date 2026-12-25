@@ -1054,6 +1054,19 @@ print("nonuniform List<scalar> 120 (" + " ".join(v) + ")")')
     } > "$c/0/p_rgh"
 }
 
+banner14() {  # dir: an OpenFOAM 14 banner on the controlDict (Vela then takes 14's forms)
+    local d=$1/system/controlDict t
+    t=$(cat "$d")
+    { printf '%s\n' '/*--------------------------------*- C++ -*----------------------------------*\' \
+        '  =========                 |' \
+        '  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox' \
+        '   \\    /   O peration     | Website:  https://openfoam.org' \
+        "    \\\\  /    A nd           | Version:  ${2:-14}" \
+        '     \\/     M anipulation  |' \
+        '\*---------------------------------------------------------------------------*/'
+      printf '%s\n' "$t"; } > "$d"
+}
+
 writeCaseKT() {  # dir
     local c=$1
     writeCaseBed "$c"
@@ -1300,6 +1313,15 @@ writeCaseFace() {  # dir
     grep -q "faceMomentum yes;" "$c/system/fvSolution" || { echo "case edit failed (face)"; exit 1; }
 }
 
+if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
+    # OpenFOAM 14 sourced: the bed with an OpenFOAM 14 banner.
+    c=$WORK/caseBed14
+    rm -rf "${c:?}"; writeCaseBed "$c"; banner14 "$c"; mkdir -p "$REF/bed14"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (bed14)"; exit 1; }
+    for f in $STORE_BED; do gzip -9 -n -c "$c/$END_BED/$f" > "$REF/bed14/$f.gz"; done
+    echo "OpenFOAM 14 reference written to $REF/bed14 ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     c=$WORK/case
@@ -1828,6 +1850,37 @@ if compareB "$ctlB" > "$ctlB/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the phase pressure"; fail=1
 else
     echo "PASS must-fail control (bed g0 1010)"
+fi
+
+# bed14: the bed as an OpenFOAM 14 case. OpenFOAM 14 holds the particles'
+# phase flux at zero on their still (fixedValue 0) inlet and outlet and on
+# the walls, and MULES::limitSum counts those faces as fixed. The fractions
+# are compared to 1e-12: OpenFOAM 13's forms differ from 14 by about 2e-11.
+# Must-fail control: the same case with an OpenFOAM 13 banner.
+refB14=$WORK/refBed14
+rm -rf "${refB14:?}"; mkdir -p "$refB14"
+for f in $STORE_BED; do gunzip -c "$REF/bed14/$f.gz" > "$refB14/$f"; done
+cB14=$WORK/caseBed14
+rm -rf "${cB14:?}"; writeCaseBed "$cB14"; banner14 "$cB14"
+(cd "$cB14" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (bed14)"; exit 1; }
+(cd "$cB14" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (bed14)"; tail -20 "$cB14/log.vela"; exit 1; }
+if grep "\[approximated\]" "$cB14/log.vela" | grep -vq "OpenFOAM 14 case is run with OpenFOAM 13"; then
+    echo "FAIL: bed14 ran approximated"; grep "approximated" "$cB14/log.vela" | head -3; exit 1
+fi
+compareB14() {  # dir
+    python3 "$FIELDS" "$1/$END_BED" "$refB14" "$TOL" $COMPARE_BED &&
+        python3 "$FIELDS" "$1/$END_BED" "$refB14" 1e-12 alpha.particles alpha.air
+}
+if compareB14 "$cB14"; then echo "PASS bed14"; else echo "FAIL bed14"; fail=1; fi
+ctlB14=$WORK/controlBed14
+rm -rf "${ctlB14:?}"; writeCaseBed "$ctlB14"; banner14 "$ctlB14" 13
+(cd "$ctlB14" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) ||
+    { echo "vela failed for the bed14 control"; exit 1; }
+if compareB14 "$ctlB14" > "$ctlB14/compare.log" 2>&1; then
+    cat "$ctlB14/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see OpenFOAM 14's fixed phase fluxes"; fail=1
+else
+    echo "PASS must-fail control (bed14 run with OpenFOAM 13 forms)"
 fi
 
 # kt.
