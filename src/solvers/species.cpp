@@ -179,29 +179,12 @@ Array<scalar> CompressibleSolver::nonUnityLewisLaplacianT() const {
     return lapT.internal().clone();
 }
 
-void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const Array<scalar>& lapKappaEffT) {
+// sum_i interpolate(hs_i) snGrad(Y_i) on every face (nonUnityLewisEddyDiffusivity).
+Array<scalar> CompressibleSolver::hsGradY() const {
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces();
-    const fv::FvView v = ctx.view();
-    fv::volScalarField& he = thermo_->he();
     const fv::volScalarField& T = thermo_->T();
-    // Su(-fvc::laplacian(kappaEff, T)).
-    E.addSource(lapKappaEffT, 1);
-    // - fvm::laplacianCorrection(alphaEff, he): the uncorrected Gauss
-    // laplacian, implicit, less itself applied to the current he.
-    {
-        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
-        fv::LaplacianScheme unc;
-        unc.snGrad.kind = fv::SnGradScheme::Kind::uncorrected;
-        const fv::fvScalarMatrix L = fv::fvm::laplacian(alphaEff, he, unc);
-        const Array<scalar> applied = L.applyToPsi();
-        E -= L;
-        E.addSource(applied, -1);
-    }
-    // - fvc::div(interpolate(DEff) hGradY magSf).
     const label n = thermo_->nSpecies();
-    if (n == 0 || !(Sct_ > 0) || !alphat_) return;
-    const FvMeshView& mv = v.m;
     Array<scalar> hGradY(nf);
     {
         scalar* g = hGradY.data();
@@ -232,6 +215,86 @@ void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const A
         scalar* g = hGradY.data();
         parallel_for(nf, VELA_LAMBDA(label f) { g[f] += a[f] * b[f]; });
     }
+    return hGradY;
+}
+
+// OpenFOAM 13/14 heatFlux: q magSf of the thermophysical transport model, in
+// the forms the energy equation uses. nonUnityLewisEddyDiffusivity and the
+// temperature-gradient models: q = -interpolate(kappaEff) snGrad(T)
+// - interpolate(kappa/Cp + (Prt/Sct) alphat) hGradY; the unity-Lewis models:
+// q = -interpolate(alphaEff) snGrad(he).
+std::unique_ptr<fv::surfaceScalarField> CompressibleSolver::heatFluxField() const {
+    if (!thermo_ || !energyDiffusion_) return nullptr;
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces();
+    const FvMeshView mv = ctx.mesh().view();
+    auto q = std::make_unique<fv::surfaceScalarField>(ctx, "heatFlux", scalar(0));
+    scalar* o = q->values().data();
+    const bool nonUnityLewis = (alphat_ && Sct_ > 0) || temperatureHeatFlux_;
+    if (nonUnityLewis) {
+        const fv::volScalarField& T = thermo_->T();
+        fv::volScalarField kEff(ctx, "kappaEff", scalar(0), "calculated");
+        const scalar* cc = thermoCpCells_.data();
+        const scalar* cb = thermoCpBoundary_.data();
+        const scalar* ac = thermo_->alpha().internal().data();
+        const scalar* ab = thermo_->alpha().boundary().data();
+        const scalar* tc = alphat_ ? alphat_->internal().data() : nullptr;
+        const scalar* tb = alphat_ ? alphat_->boundary().data() : nullptr;
+        scalar* kc = kEff.internal().data();
+        scalar* kb = kEff.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { kc[c] = cc[c] * (ac[c] + (tc ? tc[c] : scalar(0))); });
+        parallel_for(nb, VELA_LAMBDA(label b) { kb[b] = cb[b] * (ab[b] + (tb ? tb[b] : scalar(0))); });
+        kEff.updateGhosts();
+        const fv::surfaceScalarField kf = fv::fvc::interpolate(kEff);
+        const fv::surfaceScalarField sg = fv::fvc::snGrad(T, schemes_.snGrad("snGrad(T)"), schemes_.grad("grad(T)"));
+        const scalar* k = kf.values().data();
+        const scalar* g = sg.values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = -k[f] * g[f]; });
+        if (thermo_->nSpecies() > 0 && Sct_ > 0 && alphat_) {
+            const Array<scalar> hg = hsGradY();
+            const fv::surfaceScalarField Df = fv::fvc::interpolate(speciesDiffusivity());
+            const scalar* d = Df.values().data();
+            const scalar* h = hg.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= d[f] * h[f]; });
+        }
+    } else {
+        const fv::volScalarField& he = thermo_->he();
+        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+        const fv::surfaceScalarField af = fv::fvc::interpolate(alphaEff);
+        const fv::surfaceScalarField sg =
+            fv::fvc::snGrad(he, schemes_.snGrad("snGrad(" + he.name() + ")"), schemes_.grad("grad(" + he.name() + ")"));
+        const scalar* a = af.values().data();
+        const scalar* g = sg.values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = -a[f] * g[f]; });
+    }
+    const scalar* a = mv.magSf;
+    parallel_for(nf, VELA_LAMBDA(label f) { o[f] *= a[f]; });
+    return q;
+}
+
+void CompressibleSolver::addNonUnityLewisHeatFlux(fv::fvScalarMatrix& E, const Array<scalar>& lapKappaEffT) {
+    const fv::FvContext& ctx = *ctx_;
+    const label nf = ctx.nFaces();
+    const fv::FvView v = ctx.view();
+    fv::volScalarField& he = thermo_->he();
+    // Su(-fvc::laplacian(kappaEff, T)).
+    E.addSource(lapKappaEffT, 1);
+    // - fvm::laplacianCorrection(alphaEff, he): the uncorrected Gauss
+    // laplacian, implicit, less itself applied to the current he.
+    {
+        const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+        fv::LaplacianScheme unc;
+        unc.snGrad.kind = fv::SnGradScheme::Kind::uncorrected;
+        const fv::fvScalarMatrix L = fv::fvm::laplacian(alphaEff, he, unc);
+        const Array<scalar> applied = L.applyToPsi();
+        E -= L;
+        E.addSource(applied, -1);
+    }
+    // - fvc::div(interpolate(DEff) hGradY magSf).
+    const label n = thermo_->nSpecies();
+    if (n == 0 || !(Sct_ > 0) || !alphat_) return;
+    const FvMeshView& mv = v.m;
+    const Array<scalar> hGradY = hsGradY();
     const fv::volScalarField DEff = speciesDiffusivity();
     const fv::surfaceScalarField Df = fv::fvc::interpolate(DEff);
     fv::surfaceScalarField flux(ctx, "hGradYFlux", scalar(0));

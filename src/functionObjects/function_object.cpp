@@ -969,7 +969,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "patchProbes") return std::make_unique<Probes>(host, name, dict, true);
     if (type == "runTimeControl") return std::make_unique<RunTimeControl>(host, name, dict);
     if (type == "fieldExtents") return std::make_unique<FieldExtents>(host, name, dict);
-    if (type == "interfaceHeight" && !io::foundationDialect()) return std::make_unique<InterfaceHeight>(host, name, dict);
+    if (type == "interfaceHeight" && !io::foundationDialect())
+        return std::make_unique<InterfaceHeight>(host, name, dict);
     if (type == "histogram") return std::make_unique<Histogram>(host, name, dict);
     if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
     if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);
@@ -1020,6 +1021,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "multiply")
         return std::make_unique<FieldExpression13>(host, name, dict, FieldExpression13::Kind::multiply);
     if (type == "bXiProgress") return std::make_unique<BXiProgress13>(host, name, dict);
+    if (type == "heatFlux" && io::foundationDialect()) return std::make_unique<HeatFlux13>(host, name, dict);
     if (type == "specieFlux" || type == "specieAdvectiveFlux" || type == "specieDiffusiveFlux")
         return std::make_unique<SpecieFlux13>(host, name, dict, type);
     if (type == "extractEulerianParticles") return std::make_unique<ExtractEulerianParticles>(host, name, dict);

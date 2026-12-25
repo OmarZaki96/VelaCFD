@@ -11,6 +11,7 @@
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -221,6 +222,10 @@ void SpecieFlux13::execute() {
     scalar* o = result_->values().data();
     parallel_for(nf, VELA_LAMBDA(label f) { o[f] = scalar(0); });
     const auto& schemes = host_.schemes();
+    // OpenFOAM 13: per unit area (kg/m^2/s); OpenFOAM 14: through each face
+    // (kg/s), phiYi + magSf j.
+    const bool perFace = io::foundationVersion() >= 14;
+    const scalar* a = m.magSf;
     if (type_ != "specieDiffusiveFlux") {
         const fv::DivScheme ds = schemes.div("div(" + phi.name() + "," + schemesField_ + ")");
         const fv::GradScheme gs =
@@ -228,8 +233,7 @@ void SpecieFlux13::execute() {
         const fv::surfaceScalarField Yf = fv::fvc::interpolate(phi, *Yi, ds.interp, gs);
         const scalar* p = phi.values().data();
         const scalar* y = Yf.values().data();
-        const scalar* a = m.magSf;
-        parallel_for(nf, VELA_LAMBDA(label f) { o[f] += p[f] * y[f] / a[f]; });
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] += perFace ? p[f] * y[f] : p[f] * y[f] / a[f]; });
     }
     if (type_ != "specieAdvectiveFlux") {
         const std::unique_ptr<fv::volScalarField> D = host_.speciesDiffusivity();
@@ -238,7 +242,7 @@ void SpecieFlux13::execute() {
             fv::fvc::snGrad(*Yi, schemes.snGrad("snGrad(" + field_ + ")"), schemes.grad("grad(" + field_ + ")"));
         const scalar* d = Df.values().data();
         const scalar* g = sg.values().data();
-        parallel_for(nf, VELA_LAMBDA(label f) { o[f] += -d[f] * g[f]; });
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] += perFace ? -d[f] * g[f] * a[f] : -d[f] * g[f]; });
     }
     if (!registered_) {
         const_cast<fv::FvContext&>(ctx).registry().add(resultName_, *result_);
@@ -249,7 +253,42 @@ void SpecieFlux13::execute() {
 void SpecieFlux13::write() {
     if (!result_) execute();
     if (log_) host_.log() << "    Writing field " << resultName_ << " to " << host_.timeName() << "\n";
-    io::FieldData d = solvers::toFieldData(*result_, io::DimensionSet{{1, -2, -1, 0, 0, 0, 0}});
+    io::FieldData d = solvers::toFieldData(
+        *result_, io::DimensionSet{{1, io::foundationVersion() >= 14 ? 0.0 : -2.0, -1, 0, 0, 0, 0}});
+    d.name = resultName_;
+    writeField(d);
+}
+
+HeatFlux13::HeatFlux13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    resultName_ = dict.getOrDefault<std::string>("result", "heatFlux");
+    if (dict.found("phase"))
+        io::refuse("functionObjects", dict.path() + ": heatFlux of a phase (multiphaseEuler) is not supported");
+    if (!host.compressible() || !host.heatFlux())
+        io::refuse("functionObjects", dict.path() + ": heatFlux needs a compressible solver with an energy equation");
+}
+
+HeatFlux13::~HeatFlux13() {
+    if (registered_) const_cast<fv::FvContext&>(host_.context()).registry().remove(resultName_);
+}
+
+void HeatFlux13::execute() {
+    const fv::FvContext& ctx = host_.context();
+    std::unique_ptr<fv::surfaceScalarField> q = host_.heatFlux();
+    if (!result_) result_ = std::make_unique<fv::surfaceScalarField>(ctx, resultName_, scalar(0));
+    const scalar* s = q->values().data();
+    scalar* o = result_->values().data();
+    parallel_for(static_cast<label>(result_->values().size()), VELA_LAMBDA(label f) { o[f] = s[f]; });
+    if (!registered_) {
+        const_cast<fv::FvContext&>(ctx).registry().add(resultName_, *result_);
+        registered_ = true;
+    }
+}
+
+void HeatFlux13::write() {
+    if (!result_) execute();
+    if (log_) host_.log() << "    Writing field " << resultName_ << " to " << host_.timeName() << "\n";
+    io::FieldData d = solvers::toFieldData(*result_, io::DimensionSet{{1, 2, -3, 0, 0, 0, 0}});
     d.name = resultName_;
     writeField(d);
 }

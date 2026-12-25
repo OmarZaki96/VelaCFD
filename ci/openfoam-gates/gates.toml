@@ -1658,7 +1658,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationMembrane"
-title = "OpenFOAM 13 specieTransfer membrane conditions (semiPermeableBaffleMassFraction, specieTransferVelocity, specieTransferTemperature) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 specieTransfer membrane conditions (semiPermeableBaffleMassFraction, specieTransferVelocity, specieTransferTemperature) against stored OpenFOAM 13 results, and the same case as OpenFOAM 14 with the heatFlux, specieFlux and patchFlux function objects against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/foundation_membrane_validation.sh"
 estimate = 1

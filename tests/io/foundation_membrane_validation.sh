@@ -18,8 +18,14 @@
 # c 0.1 and O2 with c 0.05. 20 steps of 2e-4 s with linear convection
 # (upwind for the species and energy): limited schemes react to round-off.
 # Must-fail control: c 0.08 for CH4 in the VelaCFD copy.
+# The same channel as an OpenFOAM 14 case (banner 14, the conditions'
+# leftover neighbourPatch entries) against stored OpenFOAM 14 results, with
+# OpenFOAM 14's heatFlux and specieFlux function objects (fluxes through each
+# face) and patchFlux sums of them on the membrane, which OpenFOAM 13/14 also
+# write once at the start.
 #
-# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference;
+# MAKE_REFERENCE=14 with OpenFOAM 14 sourced rewrites the OpenFOAM 14 one.
 #
 # Usage: tests/io/foundation_membrane_validation.sh <build-dir> [work-dir]
 
@@ -33,9 +39,12 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationMembrane"
 FIELDS="$HERE/../solvers/compare_fields.py"
+REF14="$REF/of14"
 TOL=${VELA_MEMBRANE13_TOL:-1e-9}
 END=0.004
 NAMES="U p T CH4 O2 N2 k epsilon nut alphat"
+NAMES14="$NAMES heatFlux specieFlux(O2) specieFlux(CH4)"
+FLUXES=postProcessing/pipeFluxes/0/surfaceFieldValue.dat
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() {
@@ -236,6 +245,35 @@ EOF
     sed -i 's/    inlet { type fixedValue; value \$internalField; }/    inletPipe { type fixedValue; value uniform 330; }\n    inletSleeve { type fixedValue; value uniform 293; }/' "$c/0/T"
 }
 
+# The channel as an OpenFOAM 14 case.
+of14Case() {  # dir
+    local c=$1
+    sed -i '1i // Website: https://openfoam.org  Version: 14' "$c/system/controlDict"
+    # (system/functions, as OpenFOAM 14's tutorials have them.)
+    { header dictionary functions
+      echo '#includeFunc heatFlux(executeControl=timeStep)'
+      echo '#includeFunc specieFlux(O2, schemesField=Yi_h, executeControl=timeStep)'
+      echo '#includeFunc specieFlux(CH4, schemesField=Yi_h, executeControl=timeStep)'
+      echo '#includeFunc patchFlux(name=pipeFluxes, patch=membranePipe, heatFlux, specieFlux(O2), specieFlux(CH4))'
+    } > "$c/system/functions"
+    sed -i 's/    membranePipe { type semiPermeableBaffleMassFraction;/    membranePipe { type semiPermeableBaffleMassFraction; neighbourPatch membraneSleeve;/;
+            s/    membraneSleeve { type semiPermeableBaffleMassFraction;/    membraneSleeve { type semiPermeableBaffleMassFraction; neighbourPatch membranePipe;/' \
+        "$c/0/CH4" "$c/0/O2" "$c/0/N2"
+}
+
+if [ "${MAKE_REFERENCE:-}" = 14 ]; then
+    rm -rf "${REF14:?}"; mkdir -p "$REF14"
+    setUp "$WORK/ref14" 0.1
+    of14Case "$WORK/ref14"
+    (cd "$WORK/ref14" && blockMesh > log.blockMesh 2>&1 && createZones > log.createZones 2>&1 &&
+        createBaffles -overwrite > log.createBaffles 2>&1 && setFields > log.setFields 2>&1 &&
+        foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
+    for f in $NAMES14; do gzip -9 -n -c "$WORK/ref14/$END/$f" > "$REF14/$f.gz"; done
+    cp "$WORK/ref14/$FLUXES" "$REF14/pipeFluxes.dat"
+    echo "reference written to $REF14 (OpenFOAM $WM_PROJECT_VERSION)"
+    exit 0
+fi
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     setUp "$WORK/ref" 0.1
@@ -276,6 +314,48 @@ if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" $NAMES > "$WORK/control/co
     echo "must-fail control PASSED: the comparison cannot see the membrane coefficient"; fail=1
 else
     echo "PASS must-fail control (c 0.08)"
+fi
+
+r14="$WORK/reference14/$END"
+rm -rf "$WORK/reference14"; mkdir -p "$r14"
+for f in $NAMES14; do gunzip -c "$REF14/$f.gz" > "$r14/$f"; done
+setUp "$WORK/membrane14" 0.1
+of14Case "$WORK/membrane14"
+runVela "$WORK/membrane14"
+# heatFlux is round-off sized here (the channel's walls are adiabatic):
+# compare it to an absolute floor.
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/membrane14/$END" "$r14" "$TOL" $NAMES &&
+    python3 "$FIELDS" "$WORK/membrane14/$END" "$r14" "$TOL" "specieFlux(O2)" "specieFlux(CH4)" &&
+    python3 - "$WORK/membrane14/$FLUXES" "$REF14/pipeFluxes.dat" "$WORK/membrane14/$END/heatFlux" "$r14/heatFlux" <<'PY'
+import re, sys
+def rows(p):
+    return [l.split() for l in open(p) if l.strip() and not l.startswith('#')]
+a, b = rows(sys.argv[1]), rows(sys.argv[2])
+assert [r[0] for r in a] == [r[0] for r in b], ('times', [r[0] for r in a], [r[0] for r in b])
+assert len(b) >= 2 and b[0][0] == '0', 'the reference has no start row'
+worst = 0.0
+for ra, rb in zip(a, b):
+    for x, y in zip(ra[1:], rb[1:]):
+        x, y = float(x), float(y)
+        worst = max(worst, abs(x - y) / max(abs(y), 1e-12))
+print(f'  pipeFluxes: {len(b)} rows, worst rel {worst:.3e}')
+assert worst < 1e-8, 'pipeFluxes differ'
+def vals(p):
+    t = open(p).read()
+    m = re.search(r'internalField\s+nonuniform\s+List<scalar>\s*(\d+)\s*\((.*?)\)', t, re.S)
+    return [float(v) for v in m.group(2).split()]
+qa, qb = vals(sys.argv[3]), vals(sys.argv[4])
+assert len(qa) == len(qb)
+d = max(abs(x - y) for x, y in zip(qa, qb))
+ref = max(abs(y) for y in qb)
+print(f'  heatFlux: max |diff| = {d:.3e} (max |ref| = {ref:.3e})')
+assert ref > 0 and d < 1e-9 * max(ref, 1e-3), 'heatFlux differs'
+PY
+then
+    echo "PASS membrane channel, OpenFOAM 14 case and flux function objects"
+else
+    echo "FAIL membrane channel, OpenFOAM 14 case and flux function objects"; fail=1
 fi
 
 [ "$fail" = 0 ] && echo "== foundation membrane (specieTransfer) validation: PASS" ||

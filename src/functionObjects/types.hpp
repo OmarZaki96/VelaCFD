@@ -521,6 +521,7 @@ public:
     bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
     // probes find their cells again on a new mesh (OpenFOAM v1912).
     bool supportsMeshChange() const override { return !patch_; }
     void releaseMesh() override;
@@ -547,10 +548,10 @@ protected:
     // OpenFOAM fixedLocations (default true): on a moving mesh the probe
     // cells are found again after each motion; false keeps the start cells.
     bool fixedLocations_ = true;
-    long long locatedAt_ = -1;  // time index of the last search on a moving mesh
-    std::vector<label> cells_;  // -1 where this processor does not hold the point
-    std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
-    std::vector<bool> found_;   // on any processor
+    long long locatedAt_ = -1;        // time index of the last search on a moving mesh
+    std::vector<label> cells_;        // -1 where this processor does not hold the point
+    std::vector<label> faces_;        // patchProbes: boundary face index (FvMesh), -1 if not here
+    std::vector<bool> found_;         // on any processor
     bool includeOutOfBounds_ = true;  // v2412: columns of probes found nowhere
     Array<label> deviceCells_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
@@ -1137,6 +1138,7 @@ public:
     bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
 
 private:
     struct Set {
@@ -1266,8 +1268,8 @@ private:
         bool invariant = false, fixed = false, kept = false;
         long long builtGen = 0;        // build the geometry comes from (ensight)
         std::vector<label> pointFace;  // patch: per surface point, the first face using it
-        Array<label> faces;    // boundary-face indices, or cells (onCells)
-        bool onCells = false;  // plane: one face per cut cell
+        Array<label> faces;            // boundary-face indices, or cells (onCells)
+        bool onCells = false;          // plane: one face per cut cell
         std::vector<Vec3> centres;
         bool interpolate = false;              // point values (POINT_DATA)
         std::vector<label> points;             // mesh points, in order of first use by the faces
@@ -2876,9 +2878,29 @@ public:
     void execute() override;
     bool foundationExecuteAtStart() const override { return true; }
     void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
 
 private:
     std::string type_, field_, schemesField_, resultName_;
+    std::unique_ptr<fv::surfaceScalarField> result_;
+    bool registered_ = false;
+};
+
+// OpenFOAM 13/14 heatFlux: the diffusive energy flux q magSf of the
+// thermophysical transport model on every face, stored as the face field
+// heatFlux (for patchFlux / surfaceFieldValue after it) and written at write
+// times.
+class HeatFlux13 : public FunctionObject {
+public:
+    HeatFlux13(Host& host, std::string name, const io::Dictionary& dict);
+    ~HeatFlux13() override;
+    std::string type() const override { return "heatFlux"; }
+    void execute() override;
+    void write() override;
+    bool foundationExecuteAtStart() const override { return true; }
+
+private:
+    std::string resultName_;
     std::unique_ptr<fv::surfaceScalarField> result_;
     bool registered_ = false;
 };

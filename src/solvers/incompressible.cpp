@@ -345,6 +345,7 @@ public:
     const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
     const thermo::Chemistry* chemistry() const override { return s().chemistryModel(); }
     std::unique_ptr<fv::volScalarField> speciesDiffusivity() const override { return s().speciesDiffusivityField(); }
+    std::unique_ptr<fv::surfaceScalarField> heatFlux() const override { return s().heatFluxField(); }
     std::vector<const lagrangian::KinematicCloud*> clouds() const override {
         std::vector<const lagrangian::KinematicCloud*> v = s().lagrangianClouds();
         v.insert(v.end(), functionObjectClouds.begin(), functionObjectClouds.end());
@@ -920,7 +921,9 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
         maxInit = std::max(maxInit, p.initialResidual);
     }
     if (!perfs.empty()) {
-        // Field name without component suffix.
+        // Field name without component suffix: Ux.. of a vector, sigmaxx..
+        // of a (symmetric) tensor (the stress of a viscoelastic laminar
+        // model).
         std::string n = perfs.front().fieldName;
         if (perfs.size() > 1) {
             // A vector or tensor solve (Ux Uy, sigmaxx sigmaxy ...): the
@@ -1953,10 +1956,11 @@ void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv:
             skO = Array<Vec3>(nf);
             scalar* r0 = skR.data();
             Vec3* o0 = skO.data();
-            parallel_for(nf, VELA_LAMBDA(label f) {
-                r0[f] = 0;
-                o0[f] = Vec3{};
-            });
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    r0[f] = 0;
+                    o0[f] = Vec3{};
+                });
             if (fv::fvc::addSkewCorrection(rAU, r0)) {
                 skr = r0;
                 fv::fvc::addSkewCorrection(ctx, U.name() + "_0", uo, uob, o0);

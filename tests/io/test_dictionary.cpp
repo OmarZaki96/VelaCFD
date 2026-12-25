@@ -344,6 +344,34 @@ steady yes;
     CHECK(ie.subDict("divSchemes").get<std::string>("b") == "yes");
     CHECK(!ie.subDict("divSchemes").found("c"));
     CHECK(ie.get<std::string>("steady") == "yes");
+    // OpenFOAM 14: the operands in parentheses, "#ifeq (<a> <b>)" and
+    // "#if (<switch>)".
+    writeText(tmp / "case/system/ifeq14", R"X(
+timeScheme $schemes!ddtSchemes/default;
+on yes;
+PIMPLE
+{
+#ifeq ($timeScheme steadyState)
+    nOuterCorrectors 1;
+#else
+    nOuterCorrectors 2;
+#endif
+#ifeq ($timeScheme Euler)
+    a wrong;
+#else
+    a right;
+#endif
+#if ($on)
+    b yes;
+#endif
+}
+)X");
+    const Dictionary i14 = readDictionary(tmp / "case/system/ifeq14", po);
+    CHECK(i14.subDict("PIMPLE").get<int>("nOuterCorrectors") == 1);
+    CHECK(i14.subDict("PIMPLE").get<std::string>("a") == "right");
+    CHECK(i14.subDict("PIMPLE").get<std::string>("b") == "yes");
+    writeText(tmp / "case/system/ifeq14Open", "#ifeq (a b\nx 1;\n#endif\n");
+    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/ifeq14Open", po); }, "')'"));
     writeText(tmp / "case/system/ifeqOpen", "#ifeq a b\nx 1;\n");
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/ifeqOpen", po); }, "#endif"));
 }

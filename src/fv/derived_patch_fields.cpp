@@ -2672,6 +2672,10 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     c_ = static_cast<scalar>(d.getOrDefault<double>("c", 0.0));
     phiName_ = word(d, "phi", "phi");
     UName_ = word(d, "U", "U");
+    // OpenFOAM 14 tutorials keep a neighbourPatch entry here; OpenFOAM maps
+    // through the mapped patch of the mesh and does not read it.
+    if (io::foundationVersion() >= 14)
+        if (const io::Entry* e = d.findEntry("neighbourPatch")) e->markUsed();
     const std::string property = word(d, "property", "massFraction");
     if (property != "massFraction") io::refuse("semiPermeableBaffleMassFraction", where + " with property " + property);
     phiYp_.resize(size_);
