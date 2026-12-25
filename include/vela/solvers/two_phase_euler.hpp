@@ -623,6 +623,10 @@ public:
     // equations, cellPressureCorrector with the implicit drag and virtual
     // mass coupling), selected for Foundation cases whose models it covers.
     bool of13Supported(std::string& why) const;
+    // wallHeatFlux of one phase (the function object's "phase"): coef =
+    // alpha kappa on the boundary faces and the phase's T, for a stationary
+    // solid phase (isotropic conduction); false for an unknown phase.
+    bool of13PhaseWallHeatFlux(const std::string& name, Array<scalar>& coef, const fv::volScalarField*& field) const;
     bool of13TurbulenceSupported(const Phase& ph) const;
     void of13ReadTurbulenceStabilisation();
     // OpenFOAM 13 momentumTransferSystem::Fs: adds the flux of the blended

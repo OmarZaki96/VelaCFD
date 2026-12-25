@@ -149,17 +149,29 @@ MinMax patchStats(const std::vector<Vec3>& s, label b0, label n) {
 
 WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
-    multiphase_ = kind_ == Kind::wallHeatFlux && !host.thermo() && host.context().registry().boundaryKappaEff() &&
-                  host.findScalarField("T");
+    // OpenFOAM 13's multiphaseEuler wallHeatFlux of one phase (phase <name>:
+    // the phase's thermophysical transport, field wallHeatFlux.<name>).
+    if (kind_ == Kind::wallHeatFlux && dict.found("phase")) {
+        phase_ = dict.get<std::string>("phase");
+        const auto& fn = host.context().registry().phaseWallHeatFlux();
+        Array<scalar> coef;
+        const fv::volScalarField* field = nullptr;
+        if (!fn || !fn(phase_, coef, field))
+            io::refuse("functionObjects", dict.path() + "/phase: wallHeatFlux of the phase " + phase_ +
+                                              " (no such phase in this solver)");
+    }
+    multiphase_ = kind_ == Kind::wallHeatFlux && phase_.empty() && !host.thermo() &&
+                  host.context().registry().boundaryKappaEff() && host.findScalarField("T");
     if (kind_ == Kind::yPlus && dict.found("phase")) {
         phase_ = dict.get<std::string>("phase");
         if (!host.phaseYPlus(phase_, -1, nullptr))
-            io::refuse("functionObjects", "yPlus(phase=" + phase_ + "): no such phase in an OpenFOAM 13 multiphaseEuler case");
+            io::refuse("functionObjects",
+                       "yPlus(phase=" + phase_ + "): no such phase in an OpenFOAM 13 multiphaseEuler case");
     }
     if (host.compressible() && !host.thermo() && !multiphase_ && phase_.empty()) {
         io::refuse("functionObjects", type() + " in this compressible solver: no thermophysical model");
     }
-    if (kind_ == Kind::wallHeatFlux && !host.thermo() && !multiphase_) {
+    if (kind_ == Kind::wallHeatFlux && !host.thermo() && !multiphase_ && phase_.empty()) {
         io::refuse("functionObjects", "wallHeatFlux needs a compressible solver (an energy equation)");
     }
     if (kind_ != Kind::yPlus && dict.found("patches")) {
@@ -202,7 +214,8 @@ void WallFunctionObject::makeFields() {
         yPlus_ = std::make_unique<fv::volScalarField>(ctx, phase_.empty() ? "yPlus" : "yPlus." + phase_, scalar(0),
                                                       "calculated");
     } else if (kind_ == Kind::wallHeatFlux) {
-        q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
+        q_ = std::make_unique<fv::volScalarField>(ctx, phase_.empty() ? "wallHeatFlux" : "wallHeatFlux." + phase_,
+                                                  scalar(0), "calculated");
         // OpenFOAM stores the field: a later function object (a sets or
         // surfaces sample of wallHeatFlux) finds it when it runs.
         const io::DimensionSet d = solvers::dimensions(1, 0, -3);
@@ -366,6 +379,22 @@ void WallFunctionObject::computeWallShearStress() {
 void WallFunctionObject::computeWallHeatFlux() {
     const fv::FvContext& ctx = host_.context();
     const auto& pl = ctx.patches();
+    if (!phase_.empty()) {
+        // q = coef snGrad(field) of the phase's transport (solid isotropic:
+        // alpha kappa and T), less the radiative flux.
+        Array<scalar> coef;
+        const fv::volScalarField* f = nullptr;
+        if (!ctx.registry().phaseWallHeatFlux()(phase_, coef, f) || !f)
+            throw std::runtime_error("wallHeatFlux " + name_ + ": no phase " + phase_);
+        const label nInt = ctx.nInternalFaces();
+        const fv::volScalarField* qr = host_.findScalarField(qrName_);
+        for (label i : patches_) {
+            wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, f->internal().data(), f->boundary().data(),
+                              coef.data(), q_->boundary().data());
+            if (qr) subtractPatch(pl[i].start - nInt, pl[i].size, qr->boundary().data(), q_->boundary().data());
+        }
+        return;
+    }
     if (multiphase_) {
         const fv::volScalarField& T = *host_.findScalarField("T");
         const Array<scalar> ke = ctx.registry().boundaryKappaEff()();
@@ -426,7 +455,7 @@ void WallFunctionObject::write() {
         // writes the field here; v1912 does it all at the write.
         if (!io::v2412Dialect()) computeWallHeatFlux();
         writeField(solvers::toFieldData(*q_, solvers::dimensions(1, 0, -3)));
-        if (log_) log << "wallHeatFlux " << name_ << " write:\n    writing field wallHeatFlux\n";
+        if (log_) log << "wallHeatFlux " << name_ << " write:\n    writing field " << q_->name() << "\n";
         if (!io::v2412Dialect()) reportWallHeatFlux();
     } else {
         computeWallShearStress();

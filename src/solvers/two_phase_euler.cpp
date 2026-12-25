@@ -186,6 +186,10 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                     std::make_unique<fv::volScalarField>(calculated(*ctx_, "continuityError." + ph.name));
                 ctx_->registry().add(*ph.contErrField);
             }
+            ctx_->registry().setPhaseWallHeatFlux(
+                [this](const std::string& n, Array<scalar>& coef, const fv::volScalarField*& field) {
+                    return of13PhaseWallHeatFlux(n, coef, field);
+                });
             of13ReadControls();
             of13ReadExternalWalls();
         } else {

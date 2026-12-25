@@ -382,7 +382,9 @@ private:
     // wallHeatFlux in icoReactingMultiphaseInterFoam (OpenFOAM v2412): no
     // single thermo; q = kappaEff snGrad(T) with the phase mixture's kappaEff.
     bool multiphase_ = false;
-    // yPlus(phase=...) (OpenFOAM 13 multiphaseEuler): the phase's y+.
+    // The phase of OpenFOAM 13's multiphaseEuler yPlus(phase=...) (its y+)
+    // or wallHeatFlux with "phase" (wallHeatFlux.<phase> from that phase's
+    // transport).
     std::string phase_;
 };
 

@@ -1241,5 +1241,30 @@ void TwoPhaseEulerSolver::of13SurfaceBoilingWrite(const Of13PhaseChange& pc, std
     internalField(pc.mDot, "mDot", io::DimensionSet{{1, -3, -1, 0, 0, 0, 0}});
 }
 
-}  // namespace vela::solvers
+// ------------------------------------------------------------ wallHeatFlux
 
+bool TwoPhaseEulerSolver::of13PhaseWallHeatFlux(const std::string& name, Array<scalar>& coef,
+                                                const fv::volScalarField*& field) const {
+    int i = -1;
+    for (std::size_t j = 0; j < phases_.size(); ++j)
+        if (phases_[j].name == name) i = static_cast<int>(j);
+    if (i < 0) return false;
+    const Phase& ph = phases_[static_cast<std::size_t>(i)];
+    // OpenFOAM 13's phase solid transport (isotropic): q = -interpolate(alpha
+    // kappa) snGrad(T); the fluid phases' transport models are not covered.
+    if (!ph.solidThermal)
+        io::refuse("functionObjects", "wallHeatFlux of the moving phase " + name +
+                                          " (only stationary solid phases are implemented)");
+    const label nb = ctx_->nBoundaryFaces();
+    fv::volScalarField kap = calculated(*ctx_, "kappa." + name);
+    phaseKappa(i, kap);
+    coef = Array<scalar>(nb);
+    const scalar* a = ph.alpha->boundary().data();
+    const scalar* k = kap.boundary().data();
+    scalar* o = coef.data();
+    parallel_for(nb, VELA_LAMBDA(label b) { o[b] = a[b] * k[b]; });
+    field = &ph.thermo->T();
+    return true;
+}
+
+}  // namespace vela::solvers
