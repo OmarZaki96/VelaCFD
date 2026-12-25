@@ -35,6 +35,8 @@
 
 #include "field_files.hpp"
 #include "tri_surface_io.hpp"
+#include "vela/fv/foundation_waves.hpp"
+#include "vela/fv/level_set13.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -1268,6 +1270,46 @@ void registerZonalInternalField() {
             if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
             start = it->start;
             size = it->size;
+        }
+        const std::string ftype = spec.found("type") ? spec.get<std::string>("type") : "";
+        if (ftype == "waveAlpha" || ftype == "waveVelocity") {
+            // OpenFOAM 14's wave field functions: setWaves' cell values
+            // (levelSetFraction / levelSetAverage of constant/waveProperties)
+            // at the field's time.
+            if (!patch.empty()) throw std::logic_error("wave field functions set internal fields only");
+            namespace w13 = vela::fv::waves13;
+            if (spec.found("libs")) spec.lookupStream("libs");
+            const bool liquid = ftype == "waveAlpha" ? spec.getOrDefault<bool>("liquid", true) : true;
+            io::ParseOptions popts;
+            popts.caseDir = caseDir.string();
+            const io::Dictionary gDict = io::readDictionary((caseDir / "constant" / "g").string(), popts);
+            const std::vector<double> gv = gDict.get<std::vector<double>>("value");
+            if (gv.size() != 3) throw std::runtime_error((caseDir / "constant" / "g").string() + ": expected a vector");
+            const io::Dictionary props =
+                io::readDictionary((caseDir / "constant" / region / "waveProperties").string(), popts);
+            std::ostringstream log;
+            const w13::WaveSuperposition waves(props, w13::P3{gv[0], gv[1], gv[2]}, log, 6);
+            const double t = std::stod(file.parent_path().parent_path() == caseDir
+                                           ? file.parent_path().filename().string()
+                                           : file.parent_path().parent_path().filename().string());
+            const MeshGeometry geo = computeGeometry(mesh);
+            const w13::WaveMesh wm(mesh, geo);
+            std::vector<w13::P3> cc;
+            cc.reserve(static_cast<std::size_t>(mesh.nCells));
+            for (label c = 0; c < mesh.nCells; ++c)
+                cc.push_back(w13::toP(geo.cellCentres[static_cast<std::size_t>(c)]));
+            const std::vector<double> h = waves.height(t, cc), hp = waves.height(t, wm.points);
+            values.clear();
+            if (ftype == "waveAlpha") {
+                if (nComp != 1) throw std::runtime_error(path + ": waveAlpha sets a scalar field");
+                values = w13::cellFraction(wm, h, hp, !liquid);
+            } else {
+                if (nComp != 3) throw std::runtime_error(path + ": waveVelocity sets a vector field");
+                const std::vector<w13::P3> U = w13::cellAverage(wm, h, hp, waves.UGas(t, cc), waves.UGas(t, wm.points),
+                                                                waves.ULiquid(t, cc), waves.ULiquid(t, wm.points));
+                for (const w13::P3& u : U) values.insert(values.end(), {u.x, u.y, u.z});
+            }
+            return;
         }
         const std::vector<double> def = readValue(spec, "defaultValue");
         values.resize(static_cast<std::size_t>(size) * nc);

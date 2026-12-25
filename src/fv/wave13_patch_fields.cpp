@@ -22,6 +22,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/level_set13.hpp"
 #include "vela/fv/wave13.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -219,13 +220,17 @@ std::vector<P3> cellVelocity(const FvContext& ctx, double t) {
 
 namespace {
 
+// OpenFOAM 14 starts a patch without a value entry from its cells (see
+// the constructor); OpenFOAM 13 is refused there.
 template <class T>
-const PatchFieldSpec<T>& needValue13(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
-                                     const char* type) {
-    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
+PatchFieldSpec<T> needValue13(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, const char* type) {
+    if (!spec.value.empty() || ctx.patches()[patchi].size == 0) return spec;
+    if (io::foundationBannerVersion(io::notices().caseDir().empty() ? "." : io::notices().caseDir()) < 14)
         io::refuse(type, "patch " + ctx.patches()[patchi].name +
                              ": without a value entry (OpenFOAM 13 takes the cell values; run setWaves first)");
-    return spec;
+    PatchFieldSpec<T> s = spec;
+    s.value = {FieldTraits<T>::uniform(0)};
+    return s;
 }
 
 }  // namespace
@@ -244,6 +249,7 @@ Wave13PatchField<T>::Wave13PatchField(const FvContext& ctx, label patchi, const 
         if (const io::Entry* e = spec.dict->findEntry("libs")) e->markUsed();
     }
     fillArray(outflow_, this->size_, scalar(0));
+    fromCells_ = spec.value.empty() && this->size_ > 0;
 }
 
 template <class T>
@@ -252,6 +258,17 @@ Wave13PatchField<T>::~Wave13PatchField() = default;
 template <class T>
 void Wave13PatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     if (this->size_ == 0) return;
+    if (fromCells_) {
+        // The construction-time update: the cell values, as OpenFOAM 14's
+        // operator==(patchInternalField()).
+        fromCells_ = false;
+        const FvMeshView m = this->ctx_.mesh().view();
+        const label start = this->start_;
+        const T* in = static_cast<const T*>(args.internal);
+        T* r = this->refValue().data();
+        parallel_for(this->size_, VELA_LAMBDA(label i) { r[i] = in[m.owner[start + i]]; });
+        return;
+    }
     const double t = this->ctx_.registry().time();
     // The values depend on the time and the points only: computed again
     // when either changed.

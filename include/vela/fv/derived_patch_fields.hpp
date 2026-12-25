@@ -1729,11 +1729,14 @@ public:
     Wave13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, const char* typeName);
     ~Wave13PatchField() override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    bool updateOnConstruction() const override { return fromCells_; }
     void valueInternalCoeffs(T* out) const override;
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
 
 private:
     void updateValues(double t);
+    // OpenFOAM 14: without a value entry the patch starts from its cells.
+    bool fromCells_ = false;
     bool liquid_ = true;
     std::string phiName_ = "phi";
     Array<scalar> outflow_;  // pos0(phi) per face
