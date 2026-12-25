@@ -1683,6 +1683,13 @@ script = "tests/io/of13_floating_body_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14FloatingWaves"
+title = "OpenFOAM 14 floatingObjectWaves on a coarse mesh (rigid body with exterior motion, waveForcing, wave field functions; the tet decomposition kept while the points move) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/multiphase/of14_floating_waves_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationMultiphaseEuler"
 title = "OpenFOAM Foundation multiphaseEuler layout (momentumTransfer, heatTransfer, interface names, named blending) gives the same bits as the v1912 reactingMultiphaseEulerFoam layout"
 shard = "heat-b"
