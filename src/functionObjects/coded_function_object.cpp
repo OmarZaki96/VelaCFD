@@ -339,6 +339,39 @@ int CodedFunctionObject::gradValuesCb(void* host, const char* name, int nc, cons
     return self(host)->gradValues(name, nc, cells, boundary, gradCells, gradBoundary);
 }
 
+int CodedFunctionObject::writeIOFieldCb(void* host, const char* instance, const char* name, int nc, long n,
+                                        const double* values) {
+    const Host& h = self(host)->host_;
+    if (nc != 1 && nc != 3 && nc != 9) return 0;
+    const std::string where = *instance ? std::string(instance) : h.timeName();
+    std::filesystem::path dir = std::filesystem::path(h.caseRef().dataDir()) / where;
+    if (const std::string region = h.regionName(); !region.empty()) dir /= region;
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const io::WriteOptions opts = h.caseRef().control().writeOptions();
+    const char* cls = nc == 1 ? "scalarField" : nc == 3 ? "vectorField" : "tensorField";
+    std::string out = io::fileHeader(cls, where, name, opts);
+    // OpenFOAM writes an ASCII list of equal values as N{value}.
+    bool uniform = !opts.binary && n > 1;
+    for (long i = 1; uniform && i < n; ++i)
+        for (int k = 0; k < nc; ++k)
+            if (values[i * nc + k] != values[k]) uniform = false;
+    if (uniform) {
+        std::string v;
+        for (int k = 0; k < nc; ++k) {
+            if (k) v += ' ';
+            io::appendScalar(v, values[k], opts.precision);
+        }
+        out += std::to_string(n) + "{" + (nc == 1 ? v : "(" + v + ")") + "}";
+    } else {
+        out += "\n";
+        io::appendScalarList(out, values, static_cast<std::size_t>(n), nc, opts);
+    }
+    out += io::fileFooter();
+    io::writeFileContents((dir / name).string(), out, opts.compress);
+    return 1;
+}
+
 int CodedFunctionObject::surfaceFieldCb(void* host, const char* name, int op, const double** faces,
                                         const double** dims) {
     return self(host)->surfaceField(name, op, faces, dims);
@@ -719,6 +752,7 @@ void CodedFunctionObject::call(int kind) {
     c.writeAndEnd = &CodedFunctionObject::writeAndEndCb;
     c.gradField = &CodedFunctionObject::gradFieldCb;
     c.gradValues = &CodedFunctionObject::gradValuesCb;
+    c.writeIOField = &CodedFunctionObject::writeIOFieldCb;
     c.surfaceField = &CodedFunctionObject::surfaceFieldCb;
     c.nAllFaces = static_cast<long>(host_.polyMesh().nFaces());
     c.nInternalFaces = static_cast<long>(host_.polyMesh().nInternalFaces());

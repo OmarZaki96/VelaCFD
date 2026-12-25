@@ -941,6 +941,13 @@ script = "tests/fvOptions/openfoam_validation.sh"
 estimate = 11
 
 [[gate]]
+name = "foundationIOField"
+title = "IOFields (scalar, vector, uniform vector) written by an OpenFOAM 13 coded function object through foamPostProcess -func, against stored OpenFOAM 13 files"
+shard = "multiphase-b"
+script = "tests/coded/foundation_io_field_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationModelSource"
 title = "OpenFOAM 13 fvModel source fields (cacheTemporaryObjects gradPUSu) read by a coded function object and writeObjects, against stored OpenFOAM 13 results"
 shard = "multiphase-b"

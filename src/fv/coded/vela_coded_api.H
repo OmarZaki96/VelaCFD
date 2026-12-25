@@ -262,10 +262,14 @@ public:
     scalar operator[](int i) const { return v_[i]; }
     scalar& operator[](int i) { return v_[i]; }
     tensor T() const { return {v_[0], v_[3], v_[6], v_[1], v_[4], v_[7], v_[2], v_[5], v_[8]}; }
+    static const tensor I;  // the identity
+    static const tensor zero;
 
 private:
     scalar v_[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
 };
+inline const tensor tensor::I(1, 0, 0, 0, 1, 0, 0, 0, 1);
+inline const tensor tensor::zero{};
 class sphericalTensor {
 public:
     explicit constexpr sphericalTensor(scalar ii = 0) : ii_(ii) {}
@@ -2135,6 +2139,30 @@ bool volField<T>::write() const {
     const word path = !runField_ && instance_ == "constant" ? word("constant/" + name_) : name_;
     return c.writeField(c.host, path.c_str(), nc, cells.data(), bnd.data(), dims_.e, mode) != 0;
 }
+
+// OpenFOAM's IOField: a plain list of values written as <instance>/<name>.
+template <class T>
+class IOField : public Field<T> {
+public:
+    IOField(const IOobject& io, const Field<T>& f) : Field<T>(f), io_(io) {}
+    IOField(const IOobject& io, label n) : Field<T>(n), io_(io) {}
+    const word& name() const { return io_.name(); }
+    bool write() const {
+        VelaCodedContext& c = detail::foContext("write()");
+        if (!c.writeIOField) throw std::runtime_error("write(): IOField " + io_.name() + " cannot be written here");
+        constexpr int nc = detail::nComponents<T>();
+        std::vector<double> v(static_cast<std::size_t>(nc * this->size()));
+        detail::writeField(v.data(), static_cast<const Field<T>&>(*this));
+        return c.writeIOField(c.host, io_.instance().c_str(), io_.name().c_str(), nc, static_cast<long>(this->size()),
+                              v.data()) != 0;
+    }
+
+private:
+    IOobject io_;
+};
+using scalarIOField = IOField<scalar>;
+using vectorIOField = IOField<vector>;
+using tensorIOField = IOField<tensor>;
 
 template <class T>
 void volField<T>::correctBoundaryConditions() {

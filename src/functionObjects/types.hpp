@@ -3113,6 +3113,8 @@ private:
     int gradient(const F& field, int* nc, const double** cells, const double** boundary);
     static int gradValuesCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
                             const double** gradCells, const double** gradBoundary);
+    static int writeIOFieldCb(void* host, const char* instance, const char* name, int nc, long n,
+                              const double* values);
     int gradValues(const char* name, int nc, const double* cells, const double* boundary, const double** gradCells,
                    const double** gradBoundary);
     void releaseMesh() override;
