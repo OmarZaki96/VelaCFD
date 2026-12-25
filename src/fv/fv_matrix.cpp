@@ -152,6 +152,25 @@ void insertComponent(T* dst, const scalar* src, label n, int cmpt) {
 }
 
 // diagD = diag0 + sum_b ic_d ; bD = source_d + sum_b bc_d
+// OpenFOAM's lduMatrix::solver::New: PCG, PPCG and PPCR are solvers for
+// symmetric matrices, and an asymmetric equation (a convection term) is
+// refused with them. Checked on the coefficients (VelaCFD may keep a lower
+// triangle equal to the upper one), only for those solvers.
+void checkSymmetricSolver(const linalg::SolverControls& c, const linalg::LduMatrix& A, const std::string& field) {
+    if (c.solver != "PCG" && c.solver != "PPCG" && c.solver != "PPCR") return;
+    if (A.symmetric()) return;
+    const scalar* lo = A.lower().data();
+    const scalar* up = A.upper().data();
+    scalar asym = parallel_max<scalar>(
+        A.nFaces(), VELA_LAMBDA(label f) { return lo[f] != up[f] ? scalar(1) : scalar(0); }, scalar(0));
+    globalSumInPlace(&asym);  // every process decides the same
+    if (asym > 0)
+        io::refuse("fvSolution", "solvers/" + field + ": " + c.solver +
+                                     " is a solver for symmetric matrices, and the " + field +
+                                     " equation is asymmetric (OpenFOAM refuses it too; use PBiCGStab, PBiCG, "
+                                     "smoothSolver or GAMG)");
+}
+
 template <class T>
 void componentSystem(const FvView v, const scalar* diag0, const T* source, const T* ic, const T* bc, const T* su,
                      int cmpt, scalar* diagD, scalar* bD) {
@@ -843,6 +862,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
     static const char* names6[] = {"xx", "xy", "xz", "yy", "yz", "zz"};
     const char* const* names = nc == 6 ? names6 : names3;
     const bool coupledSolve = solver.controls().coupled;
+    checkSymmetricSolver(solver.controls(), A_, psi_->name());
     if (coupledSolve) {
         // OpenFOAM fvMatrix::solveCoupled, as far as it is supported.
         if (nc != 3) {
