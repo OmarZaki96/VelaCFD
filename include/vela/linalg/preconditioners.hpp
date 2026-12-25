@@ -123,9 +123,15 @@ private:
     SequentialDILUPreconditioner serial_{true};
 };
 
-// CPU builds, unless VELA_NATURAL_DIC=0: DIC/DILU use
-// NaturalDILUPreconditioner where it is usable. Always false on GPU builds.
-bool naturalDICRequested();
+// CPU builds: DIC/DILU and Gauss-Seidel smoothing of a matrix of nCells
+// cells use OpenFOAM's natural (sequential) order below naturalDICCells()
+// cells (25000; VELA_NATURAL_DIC_CELLS), the threaded multicolour order
+// above; VELA_NATURAL_DIC=1 or 0 forces one order for every size. Always
+// false on GPU builds.
+bool naturalDICRequested(label nCells);
+label naturalDICCells();
+// VELA_NATURAL_DIC=1 (natural order for every matrix size).
+bool naturalDICForced();
 // VELA_NATURAL_DIC_BLOCKS: unset or 0 = one serial sweep; "threads" = one
 // block per OpenMP thread; "nN" = N blocks; a number = blocks of that many
 // cells.

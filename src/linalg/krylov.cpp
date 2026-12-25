@@ -1457,7 +1457,7 @@ void SmoothSolver::gsSolve(LduMatrix* mutableA, const LduMatrix& A, const std::v
     bool fallback = controls_.sequentialFallback && controls_.maxIter > 0;
     if (const char* e = std::getenv("VELA_DIC_SEQUENTIAL_FALLBACK"); e && std::string(e) == "0") fallback = false;
 #if !defined(VELA_ENABLE_CUDA)
-    if (naturalDICRequested()) fallback = false;  // already natural order
+    if (naturalDICRequested(A.nCells())) fallback = false;  // already natural order
 #endif
     // Components with their own diagonal need a matrix whose diagonal can be
     // set (solveComponents); otherwise only the matrix's own diagonal.
@@ -1570,7 +1570,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
 #if defined(VELA_ENABLE_CUDA)
     const bool natural = forceNatural;
 #else
-    const bool natural = forceNatural || naturalDICRequested();
+    const bool natural = forceNatural || naturalDICRequested(n);
 #endif
     const bool permute = !natural && detail::colourOrderedSmoother(n) && ev && A.addressing().nHalo() == 0;
     PermBuffers B;

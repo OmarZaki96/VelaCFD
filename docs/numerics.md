@@ -543,7 +543,7 @@ Solves that converge, or end at `maxIter` with a smaller residual than they
 started with (as OpenFOAM's own sometimes do), are unchanged.
 `VELA_DIC_SEQUENTIAL_FALLBACK=0` turns this off as well. Gate:
 `gaussSeidelFallback` (run with `VELA_NATURAL_DIC=0`, since CPU builds sweep
-in natural order by default). Both fallbacks matter mainly on GPU builds
+small matrices in natural order by default). Both fallbacks matter mainly on GPU builds
 and CPU runs with `VELA_NATURAL_DIC=0`.
 
 ### Choosing OpenFOAM's DILU order (`sequentialDILU`)
@@ -593,11 +593,16 @@ meshes always recompute (v1912 deletes the cached field while the mesh
 changes); `active false` turns caching off. Multi-region solvers still
 recompute every gradient.
 
-### Natural-order DIC/DILU on CPU (the CPU default)
+### Natural-order DIC/DILU on CPU (the CPU default below 25k cells)
 
-On CPU builds the `DIC` and `DILU` preconditioners use OpenFOAM's own
+On CPU builds the `DIC` and `DILU` preconditioners (and `GaussSeidel`
+smoothing) of a matrix with fewer than 25,000 cells use OpenFOAM's own
 factorisation, in the mesh's face order, instead of the multicolour one
-(item 1 below). `VELA_NATURAL_DIC=0` restores the multicolour order. The iteration counts then follow
+(item 1 below); larger matrices keep the threaded multicolour order, which
+is faster there on several threads (the break-even on 4 threads was about
+25k cells). `VELA_NATURAL_DIC_CELLS` moves the limit, and
+`VELA_NATURAL_DIC=1` or `0` forces one order for every size. In a
+decomposed run each processor decides by its own cell count. The iteration counts then follow
 OpenFOAM's. It helps where the multicolour order converges poorly and the
 serial sweeps cost little: a single core, small meshes, and structured or
 stretched meshes, where the multicolour order is red-black. On the v2412
@@ -605,8 +610,8 @@ adjoint sbend tutorial (24k cells) a p solve takes about 150 PCG iterations
 instead of 570, and the topology tutorial R_05x (13k cells) runs as fast as
 OpenFOAM v2412 on one core (21 s for two optimisation cycles, against 29 s).
 On large meshes with several threads the parallel multicolour sweeps win
-(cavity 400x400 on 4 threads: 42 s against 56 s). Multi-threaded runs on
-large meshes may be faster with `VELA_NATURAL_DIC=0`. A matrix whose faces are
+(cavity 400x400 on 4 threads: 42 s against 56 s). That is why the
+default switches to the multicolour order from 25k cells. A matrix whose faces are
 not in OpenFOAM's order keeps the multicolour factorisation. GPU builds
 always use the multicolour order. The two orders give results that differ
 within the solver tolerances. The natural order runs the same code as the

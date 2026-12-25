@@ -271,13 +271,41 @@ std::vector<const void*> SequentialDILUPreconditioner::graphKey() const {
     return {this, rD_.data(), losort_.data(), &A_->addressing(), M.diag, M.upper, M.lower};
 }
 
-bool naturalDICRequested() {
+namespace {
+// VELA_NATURAL_DIC: "1" forces OpenFOAM's natural order, "0" the
+// multicolour order; unset = natural below naturalDICCells() cells.
+int naturalDICSetting() {
+    const char* e = std::getenv("VELA_NATURAL_DIC");
+    if (!e || !*e) return -1;
+    return std::string(e) == "0" ? 0 : 1;
+}
+}  // namespace
+
+label naturalDICCells() {
+    // Break-even of the sequential sweep against the threaded multicolour
+    // one on 4 CPU threads (pitzDaily, buoyantCavity, multiRegionHeater):
+    // about 25k cells. VELA_NATURAL_DIC_CELLS changes it.
+    const char* e = std::getenv("VELA_NATURAL_DIC_CELLS");
+    if (e && *e) return static_cast<label>(std::strtol(e, nullptr, 10));
+    return 25000;
+}
+
+bool naturalDICRequested(label nCells) {
 #if defined(VELA_ENABLE_CUDA)
+    (void)nCells;
     return false;  // GPU builds keep the multicolour order
 #else
-    // CPU builds: OpenFOAM's natural order unless VELA_NATURAL_DIC=0.
-    const char* e = std::getenv("VELA_NATURAL_DIC");
-    return !(e && *e && std::string(e) == "0");
+    const int s = naturalDICSetting();
+    if (s >= 0) return s == 1;
+    return nCells < naturalDICCells();
+#endif
+}
+
+bool naturalDICForced() {
+#if defined(VELA_ENABLE_CUDA)
+    return false;
+#else
+    return naturalDICSetting() == 1;
 #endif
 }
 

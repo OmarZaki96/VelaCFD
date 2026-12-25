@@ -788,13 +788,21 @@ void run() {
     // CPU builds smooth in OpenFOAM's natural order by default; the tests
     // below run the multicolour order unless they ask for natural order.
     unsetenv("VELA_NATURAL_DIC");
+    unsetenv("VELA_NATURAL_DIC_CELLS");
 #if defined(VELA_ENABLE_CUDA)
-    CHECK(!naturalDICRequested());
+    CHECK(!naturalDICRequested(1000));
 #else
-    CHECK(naturalDICRequested());
+    // Natural order below 25k cells only, unless VELA_NATURAL_DIC forces one.
+    CHECK(naturalDICRequested(1000));
+    CHECK(naturalDICRequested(24999));
+    CHECK(!naturalDICRequested(25000));
+    setenv("VELA_NATURAL_DIC", "1", 1);
+    CHECK(naturalDICRequested(1000000));
+    CHECK(naturalDICForced());
 #endif
     setenv("VELA_NATURAL_DIC", "0", 1);
-    CHECK(!naturalDICRequested());
+    CHECK(!naturalDICRequested(1000));
+    CHECK(!naturalDICForced());
     // DIC smoothers are off by default on GPUs; test them on every backend.
     setenv("VELA_GAMG_DIC", "1", 0);
     testGamgDic();
