@@ -1,1 +1,1 @@
-- `vela polyHexcoreMesh` needs about 40% less memory: its surface search grid keeps only the bins a surface touches (motorBike, 719k cells: 1.9 GB to 1.2 GB peak). Meshes are unchanged. `VELA_PHC_TIMING=1` now also prints resident memory per cut-cell stage.
+- polyHexcoreMesh: the cut-cell stage compacts its face lists in place instead of copying them, lowering its peak memory by about a sixth (6M-cell motorBike: 7.3 to 6.1 GB) with the same mesh, and layer addition sizes its output up front. Docs list meshing time and memory up to 9M cells.

@@ -3087,8 +3087,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             label n = 0;
             for (label c = 0; c < nCellsOut; ++c)
                 if (!badWallCells.count(c)) renum[static_cast<std::size_t>(c)] = n++;
-            std::vector<OutFace> kept;
-            for (OutFace& f : out) {
+            // Compacted in place (a second face list would add to the peak).
+            std::size_t w = 0;
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                OutFace& f = out[i];
                 const bool ob = badWallCells.count(f.own) != 0, nb = f.nei >= 0 && badWallCells.count(f.nei) != 0;
                 if (ob && (f.nei < 0 || nb)) continue;
                 if (ob || nb) {
@@ -3101,9 +3103,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     f.own = renum[static_cast<std::size_t>(f.own)];
                     if (f.nei >= 0) f.nei = renum[static_cast<std::size_t>(f.nei)];
                 }
-                kept.push_back(std::move(f));
+                if (w != i) out[w] = std::move(f);
+                ++w;
             }
-            out.swap(kept);
+            out.resize(w);
             fresh = false;
             std::vector<char> cut2;
             std::vector<double> ref2;
@@ -3189,11 +3192,14 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     }
                 }
                 if (nJoin == 0) break;
-                std::vector<OutFace> kept;
+                std::size_t w = 0;
                 for (std::size_t i = 0; i < out.size(); ++i)
-                    if (!gone[i]) kept.push_back(std::move(out[i]));
-                for (OutFace& f : added) kept.push_back(std::move(f));
-                out.swap(kept);
+                    if (!gone[i]) {
+                        if (w != i) out[w] = std::move(out[i]);
+                        ++w;
+                    }
+                out.resize(w);
+                for (OutFace& f : added) out.push_back(std::move(f));
                 fresh = false;
                 stats.skewJoined += nJoin;
             }
@@ -3324,8 +3330,9 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     if (into[static_cast<std::size_t>(c)] >= 0)
                         renum[static_cast<std::size_t>(c)] =
                             renum[static_cast<std::size_t>(into[static_cast<std::size_t>(c)])];
-                std::vector<OutFace> kept;
-                for (OutFace& f : out) {
+                std::size_t w = 0;
+                for (std::size_t i = 0; i < out.size(); ++i) {
+                    OutFace& f = out[i];
                     f.own = renum[static_cast<std::size_t>(f.own)];
                     if (f.nei >= 0) {
                         f.nei = renum[static_cast<std::size_t>(f.nei)];
@@ -3335,9 +3342,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                             std::reverse(f.v.begin(), f.v.end());
                         }
                     }
-                    kept.push_back(std::move(f));
+                    if (w != i) out[w] = std::move(f);
+                    ++w;
                 }
-                out.swap(kept);
+                out.resize(w);
                 fresh = false;
                 std::vector<char> cut2(static_cast<std::size_t>(nNew), 0);
                 std::vector<double> ref2(static_cast<std::size_t>(nNew), 0.0);
