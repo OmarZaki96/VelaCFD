@@ -7,6 +7,9 @@ modules), and the syntax of ESI v2506–v2606 and OpenFOAM 14 cases. This
 page lists what is translated, and where newer releases compute something
 different from v1912.
 
+Which v1912 and v2412 tutorials match, run or are refused, with the reason
+for each, is listed in [tutorial compatibility](tutorial-compatibility.md).
+
 ## Which release's formulas a run follows
 
 Where v2412 computes something differently from v1912, a solver run follows
@@ -1680,8 +1683,42 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   Bezier sbend) agree with v2412 to round-off over three cycles at tight
   solver tolerances; Spalart-Allmaras runs drift apart from round-off
   after about three cycles, amplified by the wall-distance iteration.
-  Refused: line searches, ISQP, Bezier optimisation loops and adjoint
-  kOmegaSST.
+  `updateMethod ISQP` updates volumetric B-spline shapes too, with v2412's
+  line searches (`ArmijoConditions`, `stepUpdateType` bisection or
+  quadratic, `minRatio`, `c1`, `maxIters`; written to
+  `uniform/lineSearch`), double-sided constraints
+  (`isDoubleSidedConstraint` with the objective's `target` and
+  `targetLeft`), control-point bounds (`lowerBounds`/`upperBounds`,
+  `lowerBound`/`upperBound`, `lowerCPBounds`/`upperCPBounds` or
+  `nonOverlappingCPs`, moved with the design by `updateBounds`; written to
+  `volumetricBSplinesDesignVariables` and
+  `optimisation/controlPoints/<box>lowerBounds<time>.csv`) and the
+  `optimisation/convergence` criteria (`designVariables`, `objective`,
+  `feasibilityThreshold`). The SQP sbend with ISQP, an Armijo search, a
+  double-sided volume constraint and `nonOverlappingCPs` agrees with v2412
+  over four cycles; its step scale `eta` to 2e-7, as the interior point
+  amplifies round-off. The solver-level `consistent` key, which v2412
+  ignores, is ignored. Line searches with the other update methods run
+  but are not yet checked against v2412. Refused: Bezier optimisation
+  loops.
+
+- **adjointOptimisationFoam, v2412 adjoint k-omega SST**
+  (`adjointRASModel adjointkOmegaSST`, with the primal `kOmegaSST`): the
+  adjoint `ka` and `wa` equations with their v2412 conditions
+  (`adjointZeroInlet`, `adjointOutletKa`/`adjointOutletWa`,
+  `adjointFarFieldTMVar1`/`adjointFarFieldTMVar2`, `kaqRWallFunction`,
+  `waWallFunction`), the mean-flow source of the adjoint momentum
+  equation, the wall-function terms (including dJ/dnut of `force` and
+  `moment` objectives) and the FI sensitivity term. As in v2412, the
+  model's terms are interpolated with `reverseLinear` unless
+  `interpolationSchemes` names them (`coeffsDiff`, `div(dR_dGradOmega)`,
+  `div(dR_dGradK)`, `sourceAdjontkOmegaSST`), and the primal model is
+  validated again before every primal solution, after the adjoint model
+  has reset omega in the wall cells. v2412's sbend and NACA0012 lift
+  k-omega SST tutorials agree with v2412 to 2e-9 in the sensitivities
+  after 30 iterations. Refused: several primal solvers, decomposed runs,
+  averaged primal fields, `F3`, coupled patches, other interpolation
+  schemes for these terms and objectives with cell sources for k.
 
 - **adjointOptimisationFoam, v2412 topology optimisation**
   (`designVariables` of `type topO`, `updateMethod nullSpace`, a
@@ -1704,8 +1741,46 @@ dictionary yet (make the film mesh with OpenFOAM 13).
   `optimisation/topOIsoSurfaces` (VTP and STL; serial runs). R_05x,
   R_10x, R_20x_massConstr, Dual_Bottleneck 30-70 and the 3DBox `losses`
   cases on a coarser mesh agree with v2412 to round-off over three
-  cycles at tight solver tolerances. Refused: ISQP, MMA, level-set
-  designs, turbulent porosity, and restarts of a topology run.
+  cycles at tight solver tolerances. `updateMethod ISQP` (v2412's
+  interior-point SQP over an L-BFGS Hessian, with `preconditioner`
+  `diag`, `invHessian` or `ShermanMorrison`, `includeExtraVars` with the
+  penalty `c` as a Function1 of time, `targetConstraintReduction`, and
+  the `meritFunction` file) updates topology designs too; R_10x-init
+  agrees exactly over three cycles, and the 3DBox SQP cases to the
+  round-off of their adjoint solutions, which the interior-point
+  iterations amplify about a millionfold in OpenFOAM as in VelaCFD.
+  Turbulent (Spalart-Allmaras) porosity runs too: `topOSource` acts on
+  `nuTilda`, on the v2412 `advectionDiffusion` wall distance `yWall`
+  (recomputed, warm-started, after each design update) and on the adjoint
+  `nuaTilda` and `da` equations, which add their own topology
+  sensitivities (`includeDistance`, `adjointEikonalSolver`);
+  `adjointOutletNuaTildaFlux` outlets are read. Several adjoint solvers may
+  share the primal solver (one adjoint model and eikonal equation each);
+  as in v2412 each solver's sensitivities follow its own solution, so the
+  `da` written with a later solver's fields is already solved. The turbulent
+  linear/losses, losses-massConstr and uniformity-losses tutorials agree with
+  v2412 to 9e-13 over two cycles; the BP ones agree to 1e-12 after the first
+  cycle (ISQP then amplifies round-off).
+  Level-set designs (`designVariables` of `type levelSet`, `updateMethod
+  MMA`) run laminar and with Spalart-Allmaras: the design starts as the
+  wall distance, is Helmholtz-filtered, and its zero contour seeds a
+  signed distance whose smoothed (`sigmoidal` or `smooth`) Heaviside sets
+  `beta`; MMA is Svanberg's method with v2412's asymptote and move-limit
+  rules and its `uniform/updateMethodDict` state. The tutorials' volume
+  constraint uses the `stepRamp` Function1, which is now read everywhere.
+  Laminar R_05x_NB_01x agrees with v2412 to 3e-13 and turbulent
+  R_05x_NB_01 to 2e-11 over two cycles.
+  The tutorials' `reEval` runs (a `singleRun` without an `optimisation`
+  dictionary, its adjoint solver `active false` with
+  `computeSensitivities false`) run in cases whose controlDict banner says
+  v2412: the primal is solved and the objectives evaluated, the adjoint
+  fields are created but never solved, and the solver dictionary carries
+  an empty `sensitivities` list, as v2412 writes them. The R_10x reEval on
+  a mesh made by v2412's cfMesh from the optimised shape agrees with v2412
+  to 7e-14; VelaCFD does not yet run cfMesh itself.
+  Refused: line searches for topology designs, MMA with
+  `dynamicRhoInitialisation`, level-set designs in parallel runs, and
+  restarts of a topology run.
 
 - **vibrationShell** (an acousticFoam pressure patch carrying a v2412
   `KirchhoffShell` plate on its finite-area mesh, as the obliqueAirJet main

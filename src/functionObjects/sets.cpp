@@ -2388,7 +2388,8 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
         // PolyMesh cell numbering is the FvMesh one for serial meshes.
         const std::vector<Vec3>& cc = host.context().mesh().hostGeometry().cellCentres;
         const long long nCand = static_cast<long long>(candidates.size());
-#pragma omp parallel for schedule(static)
+        const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(static) firstprivate(velaOmpFrame_)
         for (long long k = 0; k < static_cast<long long>(nTri); ++k) {
             double best = std::numeric_limits<double>::max();
             label bc = -1;

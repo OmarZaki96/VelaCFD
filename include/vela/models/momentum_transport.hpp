@@ -131,6 +131,9 @@ public:
     // of its mesh-dependent data (wall distances) after the points moved.
     virtual bool supportsMeshMotion() const { return false; }
     virtual void meshMoved() {}
+    // The wall distance computed again from scratch (as at construction,
+    // no warm start), its equation's sources now set up.
+    virtual void recomputeWallDistance() { meshMoved(); }
     // v1912's turbulenceModel keeps its nearWallDist (the wall functions'
     // y) until a correct() while the mesh is changing recomputes it. The
     // design updates of adjointOptimisationFoam move the mesh without that,

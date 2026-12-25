@@ -342,7 +342,8 @@ void NaturalDILUPreconditioner::update(const LduMatrix& A) {
     for (label b = 0; b <= nBlocks_; ++b) rangeStart_[b] = static_cast<label>(std::int64_t(n) * b / nBlocks_);
     const label* co = rangeStart_.data();
 #if defined(_OPENMP)
-#pragma omp parallel for schedule(static) if (nb > 1)
+    const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(static) if (nb > 1) firstprivate(velaOmpFrame_)
 #endif
     for (label bb = 0; bb < nb; ++bb) {
         for (label k = fo[bb]; k < fo[bb + 1]; ++k) {
@@ -369,7 +370,8 @@ void NaturalDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, cons
     const label* fo = bc.hostBlockFaceStart.data();
     const label* co = rangeStart_.data();
 #if defined(_OPENMP)
-#pragma omp parallel for schedule(static) if (nb > 1)
+    const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(static) if (nb > 1) firstprivate(velaOmpFrame_)
 #endif
     for (label bb = 0; bb < nb; ++bb) {
         for (label c = co[bb]; c < co[bb + 1]; ++c) W[c] = rD[c] * R[c];

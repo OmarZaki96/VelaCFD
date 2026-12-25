@@ -1331,10 +1331,16 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
         }
         eqn -= lap;
         eqn = std::move(eqn) == ones;
+        // v2412: + fvOptions(scaleDims, y) (scaleDims 1), constrain, correct
+        // (topOSource adds its porosity term to yWall).
+        const bool opts = io::v2412Dialect();
+        if (opts) mc.services.addSources(eqn);
         const double alpha = fv::relaxFactor(fvSol, "equations", "yWall", false);
         if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
+        if (opts) mc.services.constrain(eqn);
         const auto perf = eqn.solve(mc.services.linearSolver("yWall"));
         mc.services.logSolve(perf);
+        if (opts) mc.services.correctField(y);
         initialResidual = perf.empty() ? 0 : perf[0].initialResidual;
         if (pinned) {
             ctx.unpinGhosts(y.internal().data());
@@ -1513,6 +1519,32 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         foundationCorrectWallDistance(moved ? *moved : pm, pg, nCorrectors13, out, &fvm.couplings(), skipWall);
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     else if (io::v2412Dialect() && !io::foundationDialect()) v2412WallDistBoundary(mc, out);
+    // OpenFOAM 13 non-conformal couples: the FvMesh has boundary faces after
+    // the PolyMesh's (the wave knows only the latter). They take the
+    // distance of their original PolyMesh face (that face's cell for an
+    // internal one), so arrays the size of the FvMesh boundary are complete.
+    const label nFvB = fvm.nFaces() - fvm.nInternalFaces();
+    const label nPolyB = pm.nFaces() - pm.nInternalFaces();
+    if (static_cast<label>(out.boundary.size()) == nPolyB && nFvB > nPolyB) {
+        const std::vector<label>& polyFace = fvm.polyFaces();
+        const label nIF = fvm.nInternalFaces();
+        const bool withBN = static_cast<label>(out.boundaryNormals.size()) == nPolyB;
+        out.boundary.resize(static_cast<std::size_t>(nFvB));
+        if (withBN) out.boundaryNormals.resize(static_cast<std::size_t>(nFvB));
+        for (label b = nPolyB; b < nFvB; ++b) {
+            const label pf = polyFace[static_cast<std::size_t>(nIF + b)];
+            const std::size_t i = static_cast<std::size_t>(b);
+            if (pf >= pm.nInternalFaces()) {
+                const std::size_t o = static_cast<std::size_t>(pf - pm.nInternalFaces());
+                out.boundary[i] = out.boundary[o];
+                if (withBN) out.boundaryNormals[i] = out.boundaryNormals[o];
+            } else {
+                const std::size_t c = static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pf)]);
+                out.boundary[i] = out.cells[c];
+                if (withBN) out.boundaryNormals[i] = c < out.normals.size() ? out.normals[c] : Vec3{};
+            }
+        }
+    }
     return out;
 }
 
