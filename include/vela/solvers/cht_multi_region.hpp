@@ -148,6 +148,11 @@ private:
     std::unique_ptr<class ExternalCoupled> external_;
     // Function objects of solid regions (run by a fluid region's solver).
     std::map<std::string, std::unique_ptr<functionObjects::Host>> solidFunctionHosts_;
+    functionObjects::Host* solidRegionHost(functionObjects::Host& primary, const std::string& region);
+    // Cases without fluid regions: the solids' function objects.
+    class SolidsHost;
+    std::unique_ptr<SolidsHost> solidsHost_;
+    std::unique_ptr<functionObjects::FunctionObjectList> solidFunctions_;
     bool syncObjects_ = false;  // a syncObjects function object (multi-world database)
     // OpenFOAM 13 foamMultiRun with film regions: the module stages of every
     // region in turn (regionSolvers order), OpenFOAM 13's time-step control.
