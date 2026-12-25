@@ -132,6 +132,10 @@ public:
     void burn14(bool finalIter);
     // Public: they hold device lambdas (CUDA's extended-lambda rule).
     void correctXi14();
+    void correctSu14();
+    void solveXi14(const fv::volVectorField& n, const fv::surfaceScalarField& phiSt, const fv::volScalarField& Db,
+                   bool finalIter);
+    void addIgnition14(const fv::volScalarField& mgb, Array<scalar>& srcDiag);
     void correctAlphat14();
     const fv::volScalarField* nut14() const;
     // HuSolve (unburnt) / HbSolve: stab is bStab or cStab, bSource the b
@@ -164,7 +168,7 @@ protected:
     Array<scalar> rpP_, rpEqR_, rpA_, rpB_;
     Array<label> rpAOff_, rpALen_, rpBOff_, rpBLen_;
     scalar rpTRef_ = 1;
-    void readRaviPetersen(const io::Dictionary& d);
+    void readRaviPetersen(const io::Dictionary& d, const char* eqKey = "EqRPoints");
     bool ignite_ = false;
     std::vector<IgnitionSite> sites_;
     io::Dictionary combustionDict_;
@@ -186,10 +190,36 @@ protected:
     // OpenFOAM 14 XiFluid.
     bool foundation14_ = false, ignited14_ = false;
     scalar bMin14_ = scalar(1e-3), mgbCoeff14_ = scalar(1e-3);
-    // OpenFOAM 14 Xi model: 0 uniformConstant, 1 equilibrium (constant XiEq
-    // with a uniform (0), linear (1) or cubic (2) profile).
-    int xiModel14_ = 0, xiProfile14_ = 0;
-    scalar XiEq14_ = 1, xiShape14_ = 1;
+    // OpenFOAM 14 Xi model: 0 uniformConstant, 1 equilibrium, 2 transport;
+    // XiEq 0 constant, 1 Gulder; profile uniform (0), linear (1), cubic (2).
+    int xiModel14_ = 0, xiProfile14_ = 0, xiEqModel14_ = 0;
+    scalar XiEq14_ = 1, xiShape14_ = 1, XiEqCoeff14_ = scalar(0.62), SuMin14_ = 0, Geta14_ = scalar(0.28);
+    bool strainReduction14_ = true;
+    bool predictTransport14_ = true;
+    io::FieldData Xi14Data_;
+    TimeLevels<scalar> Xi0_14_;
+    // Unstrained laminar flame speed: constant (0), Gulder (1) or RaviPetersen (2).
+    int suModel14_ = 0;
+    scalar gW14_ = 0, gEta14_ = 0, gXi14_ = 0, gF14_ = 0, gAlpha14_ = 0, gBeta14_ = 0, Phi14_ = 1;
+    // constantbXiIgnition (timed) and bXiKernelCorr.
+    struct Ign14 {
+        std::string name;
+        bool always = false;
+        std::vector<label> cells;
+        double start = 0, duration = 0;
+        scalar strength = 0;
+    };
+    struct KernelCorr14 {
+        std::vector<label> cells;
+        std::size_t ignition = 0;
+        double duration = 0;
+        scalar bMin = 0, thickness = 0, fraction = 1, area = 0;
+        int shape = 0;  // 0 cylindrical, 1 spherical, 2 planar
+    };
+    std::vector<Ign14> ign14_;
+    std::vector<KernelCorr14> kernel14_;
+    bool igniting14(const Ign14& g, double duration) const;
+    bool ignited14() const;
     // RAS: each gas's unityLewisEddyDiffusivity alphat = rho_gas nut/Prt.
     io::FieldData alphatU14Data_, alphatB14Data_;
     std::unique_ptr<fv::volScalarField> alphatU14_, alphatB14_;

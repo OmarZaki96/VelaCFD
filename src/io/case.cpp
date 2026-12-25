@@ -650,6 +650,9 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "bXiKernelCorr") {
+                    // OpenFOAM 14 XiFluid's ignition-kernel correction.
+                    r.bXiKernelCorr.emplace_back(n, p.string());
                 } else if (type == "parcelCloud") {
                     for (const char* k : {"type", "libs", "executeControl", "writeControl"})
                         if (o.found(k)) o.lookupStream(k);

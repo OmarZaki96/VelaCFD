@@ -2369,6 +2369,15 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             scale = dict.get<double>("scale");
         else if (dict.found("convertToMeters"))
             scale = dict.get<double>("convertToMeters");
+        else if (dict.found("units")) {
+            // OpenFOAM 14: the length unit of the vertices, `units [mm];`.
+            std::string u;
+            for (const io::Token& tok : dict.lookupStream("units"))
+                if (tok.isWord()) u += tok.text;
+            double f = 1;
+            if (!io::unitFactor(u, f)) throw std::runtime_error(dict.path() + ": units " + u + ": unknown unit");
+            scale = f;
+        }
         if (!geometry.empty() && scale != 1)
             io::refuse("blockMesh", "projection onto geometry with scale != 1 is not supported yet");
         // v2412 point transforms, applied to the final points in OpenFOAM's
