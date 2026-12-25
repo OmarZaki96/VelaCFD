@@ -434,7 +434,7 @@ public:
     };
     const std::vector<MPair>& multiphasePairs() const { return mpairs_; }
     void readMultiphaseModels(const io::Dictionary& pp);
-    void foundationMultiphaseEulerNotices();
+    void foundationMultiphaseEulerNotices(const std::string& why);
     // f1 weights "a in b" (b continuous), f2 "b in a".
     void pairBlending(int model, const MPair& pr, fv::volScalarField& f1, fv::volScalarField& f2) const;
     // phiF_i = sum over the pairs' blended lift and wall-lubrication forces
@@ -496,6 +496,30 @@ public:
                                    std::vector<std::unique_ptr<fv::surfaceScalarField>>& phiFf);
     // One outer corrector of reactingMultiphaseEulerFoam.
     void stepMultiphase(bool finalIter, const io::Dictionary* pimple);
+    // OpenFOAM 13 multiphaseEuler (two_phase_euler_of13.cpp): one outer
+    // corrector of the module's own algorithm (phaseSystem::solve, the
+    // momentum equations without the interfacial terms, the energy
+    // equations, cellPressureCorrector with the implicit drag and virtual
+    // mass coupling), selected for Foundation cases whose models it covers.
+    bool of13Supported(std::string& why) const;
+    void stepOf13(bool finalIter, const io::Dictionary* pimple);
+    void of13SolveAlphas();
+    void of13ReferenceAlpha(const std::vector<int>& solve);
+    void of13Momentum(bool finalIter);
+    void of13Energy(bool finalIter);
+    void of13Pressure(bool finalIter, const io::Dictionary* pimple);
+    void of13ReadControls();
+    // OpenFOAM 13 blending (blendingMethod::f1DispersedIn2/f2DispersedIn1 of
+    // the model's method, linear or none): cells and boundary faces.
+    void of13Blending(int model, const MPair& pr, fv::volScalarField* f1D2, fv::volScalarField* f2D1) const;
+    // The blended interface coefficients (cells and boundary faces).
+    void of13Drag(const MPair& pr, fv::volScalarField& K) const;
+    void of13SegregatedDrag(const MPair& pr, fv::volScalarField& K) const;
+    void of13VirtualMass(const MPair& pr, fv::volScalarField& K) const;
+    void of13HeatTransfer(const MPair& pr, Array<scalar>& H) const;
+    // The DUDt matrices' A and H of a phase (fvm::ddt(U) + fvm::div(phi, U)
+    // - fvm::Sp(div(phi), U)), cells and boundary faces.
+    void of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H) const;
     // IATE: the kappai equation and the diameter (fluid.correct()).
     void correctIATE(int i, bool finalIter);
     void correctIATEReacting(int i, bool finalIter);
@@ -1012,6 +1036,15 @@ private:
     }
     // reactingMultiphaseEulerFoam: PIMPLE partialElimination.
     bool partialElimination_ = false;
+    // OpenFOAM 13 multiphaseEuler (stepOf13): on, the reference phase
+    // (-1: none), the alpha controls and the PIMPLE switches, and the drag
+    // coefficients of the last invADVs (dragCorrection).
+    bool of13_ = false;
+    int of13Reference_ = -1;
+    bool of13MulesCorr_ = false, of13Clip_ = true, of13DragCorrection_ = false, of13VmDdtCorrection_ = false;
+    scalar of13MulesCorrRelax_ = scalar(0.5), of13VDotResidualAlpha_ = scalar(1e-4);
+    fv::mules::Controls of13Mules_;
+    std::vector<std::unique_ptr<fv::volScalarField>> of13Kd_;
     bool alpha1OldEvaluated_ = false;
     std::unique_ptr<fv::surfaceScalarField> KdfU_, VmfU_;
     std::vector<Array<scalar>> dudtf_ = std::vector<Array<scalar>>(2);

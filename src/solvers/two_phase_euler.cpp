@@ -134,7 +134,6 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
         return nullptr;
     });
     if (faceMomentum_) refuseFaceMomentum();
-    if (io::foundationDialect() && reacting_) foundationMultiphaseEulerNotices();
     if (lts_) {
         // createRDeltaT.H: rDeltaT (1, extrapolatedCalculated) registered for
         // the localEuler time derivatives.
@@ -151,6 +150,17 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     // phases' own models.
     createTurbulence();
     createPhaseTurbulence();
+    // OpenFOAM 13 multiphaseEuler: its own algorithm where the models are
+    // covered, else v1912 reactingMultiphaseEulerFoam's (approximated).
+    if (io::foundationDialect() && reacting_) {
+        std::string why;
+        if (of13Supported(why)) {
+            of13_ = true;
+            of13ReadControls();
+        } else {
+            foundationMultiphaseEulerNotices(why);
+        }
+    }
     if (cn_) {
         // Crank-Nicolson: laminar phases (fvm and fvc ddt terms in the
         // momentum, energy, species, continuity and pressure equations and
@@ -205,21 +215,23 @@ TwoPhaseEulerSolver::~TwoPhaseEulerSolver() {
         if (ph.U) ctx_->registry().remove(ph.U->name());
         if (ph.phi) ctx_->registry().remove(ph.phi->name());
         if (reacting_) ctx_->registry().remove("thermo:rho." + ph.name);
+        if (reacting_ && io::foundationDialect()) ctx_->registry().remove("rho." + ph.name);
     }
     if (rho_) ctx_->registry().remove("rho");
     if (mixture_.phim) ctx_->registry().remove("phim");
     if (pStatic_) ctx_->registry().remove("p");
 }
 
-void TwoPhaseEulerSolver::foundationMultiphaseEulerNotices() {
+void TwoPhaseEulerSolver::foundationMultiphaseEulerNotices(const std::string& why) {
     // OpenFOAM Foundation's multiphaseEuler module solves the phase momenta
     // with its own implicit coupling (dragCorrection, VmDdtCorrection);
-    // VelaCFD runs v1912 reactingMultiphaseEulerFoam's algorithm.
+    // where stepOf13 does not cover the case (why), VelaCFD runs v1912
+    // reactingMultiphaseEulerFoam's algorithm.
     const std::string fs = case_.fvSolution().sourceName();
     io::notices().approximated(fs, algorithm_,
-                               "OpenFOAM Foundation multiphaseEuler runs as v1912 reactingMultiphaseEulerFoam (its "
-                               "pressure-velocity coupling, drag and virtual-mass treatment); results differ from "
-                               "OpenFOAM 13");
+                               "OpenFOAM Foundation multiphaseEuler with " + why +
+                                   " runs as v1912 reactingMultiphaseEulerFoam (its pressure-velocity coupling, drag "
+                                   "and virtual-mass treatment); results differ from OpenFOAM 13");
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
         for (const char* k : {"dragCorrection", "VmDdtCorrection"})
             if (const io::Entry* e = d->findEntry(k)) e->markUsed();
@@ -1240,6 +1252,8 @@ void TwoPhaseEulerSolver::initFields() {
     if (reacting_) {
         for (Phase& ph : phases_) {
             ctx_->registry().add("thermo:rho." + ph.name, *ph.thermo->rhoField());
+            // OpenFOAM Foundation names the phase density rho.<phase>.
+            if (io::foundationDialect()) ctx_->registry().add("rho." + ph.name, *ph.thermo->rhoField());
             ctx_->registry().add("T." + ph.name, ph.thermo->T());
         }
         for (int i = 0; i < nPhases(); ++i) {
@@ -2192,7 +2206,9 @@ void TwoPhaseEulerSolver::updateKineticEnergy(int i) {
     cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(0.5) * dot(U(k, b), U(k, b)); });
 }
 
-bool TwoPhaseEulerSolver::k2412() const { return reacting_ && !io::foundationDialect() && io::v2412Dialect(); }
+bool TwoPhaseEulerSolver::k2412() const {
+    return (reacting_ && !io::foundationDialect() && io::v2412Dialect()) || of13_;
+}
 
 void TwoPhaseEulerSolver::createK2412(int i) {
     // The first use of K in a v2412 run: built from the current U, boundary
@@ -2883,17 +2899,22 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             const Tensor* gb = gradU.boundary().data();
             Tensor* ti = tau.internal().data();
             Tensor* tb = tau.boundary().data();
-            parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(mi[c], gi[c]); });
-            if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(mb[b], gb[b]); });
+            // OpenFOAM 13 (linearViscousStress): div(interpolate(gamma) (Sf &
+            // interpolate(dev2(T(grad(U)))))).
+            const bool split = of13_;
+            parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = muDev2T(split ? scalar(1) : mi[c], gi[c]); });
+            if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = muDev2T(split ? scalar(1) : mb[b], gb[b]); });
         }
-        auto divTau = fv::fvc::div(tau);
+        auto divTau = of13_ ? fv::fvc::div(gamma, tau) : fv::fvc::div(tau);
         fv::fvVectorMatrix L =
             -fv::fvm::laplacian(gamma, U, schemes_.laplacian("laplacian(" + gname + "," + un + ")"), gs);
         L.addSource(divTau.internal(), 1);
         *M += L;
     }
     // == - Vm (fvm::ddt(U) + fvm::div(phi, U) - fvm::Sp(div(phi), U) - DDtU_other)
-    {
+    // (OpenFOAM 13: the drag and virtual mass couple in the pressure
+    // corrector instead.)
+    if (!of13_) {
         const fv::DivScheme dsp = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
         fv::fvVectorMatrix B = fv::fvm::div(*ph.phi, U, dsp, gs);
         const auto divPhi = fv::fvc::div(*ph.phi);
@@ -4477,7 +4498,9 @@ void TwoPhaseEulerSolver::outerCorrector(bool finalIter) {
             // UEqns (drag and virtual mass in the matrices), EEqns, pEqn,
             // fluid.correctKinematics() (laminar phases only).
             if (multiphaseSystem_) {
-                if (faceMomentum_)
+                if (of13_)
+                    stepOf13(final, d);
+                else if (faceMomentum_)
                     stepMultiphaseFace(final, d);
                 else
                     stepMultiphase(final, d);
