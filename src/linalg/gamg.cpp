@@ -1341,9 +1341,10 @@ label dicBlockSize() {
     return b;
 }
 
-// Opt-in locality order (VELA_GAMG_LOCAL_ORDER): 0 off (default), 1 on
-// levels whose cell numbering scatters neighbours (see
-// LduAddressing::numberingScattered), 2 on every level. Such a level's DIC
+// Locality order (VELA_GAMG_LOCAL_ORDER): 0 off, 1 on levels whose cell
+// numbering scatters neighbours (see LduAddressing::numberingScattered),
+// 2 on every level. Default: 1 on CPU builds, 0 on GPU builds (in GPU-style
+// colour order it costs time on some meshes, so it stays opt-in there). Such a level's DIC
 // smoother blocks are cut from its Cuthill-McKee order instead of its cell
 // numbers, and the finest level is agglomerated in that order (coarse
 // cells are numbered as they are made, so the coarser levels follow).
@@ -1353,7 +1354,12 @@ label dicBlockSize() {
 // depend on the thread count either way.
 int localOrderMode() {
     const char* e = std::getenv("VELA_GAMG_LOCAL_ORDER");
-    return e && *e ? std::atoi(e) : 0;
+#if defined(VELA_ENABLE_CUDA)
+    constexpr int dflt = 0;
+#else
+    constexpr int dflt = 1;
+#endif
+    return e && *e ? std::atoi(e) : dflt;
 }
 bool useLocalOrder(const LduAddressing& a) {
     const int m = localOrderMode();

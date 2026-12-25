@@ -604,10 +604,14 @@ does. On the v1912 pimpleFoam pitzDaily tutorial refined to 49k cells the
 U, k and epsilon solves then take OpenFOAM's sweep counts (Ux 326 against
 605 in 20 steps; OpenFOAM 326).
 
-### GAMG on meshes with scattered cell numbers (opt-in)
+### GAMG on meshes with scattered cell numbers
 
-`VELA_GAMG_LOCAL_ORDER=1` makes GAMG follow the mesh instead of its cell
-numbers on levels where the numbering scatters neighbours: more than half
+On CPU builds GAMG follows the mesh instead of its cell numbers on levels
+where the numbering scatters neighbours (`VELA_GAMG_LOCAL_ORDER=1`, the
+CPU default; `0` turns it off; GPU builds keep it off unless set, because
+in their colour order, run on a CPU build, it cost up to 25% more time on
+nozzleFlow2D and forcedUpstreamWave although it saved V-cycles; it has not
+been timed on a GPU). On such a level more than half
 the internal faces join cells more than a 1024-cell run apart, and over
 twice as many as along a Cuthill-McKee order of the cells. On such a level
 the DIC smoother blocks (item 1 below) are cut from the Cuthill-McKee
@@ -628,7 +632,9 @@ pitzDaily and airFoil2D give the same results with and without the
 switch; there the Cuthill-McKee order would cost V-cycles (pitzDaily
 agglomerated in it: 1904 instead of 993). `VELA_GAMG_LOCAL_ORDER=2`
 applies the order on every level. Results do not depend on the thread
-count, and differ from the default within the solver tolerances.
+count, and differ from those without it within the solver tolerances.
+On a GPU build, or with any OpenFOAM solver, `renumberMesh` on such a
+mesh gives the same gain for every solver.
 
 ## GPU-motivated differences from OpenFOAM
 
