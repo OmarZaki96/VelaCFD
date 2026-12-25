@@ -187,10 +187,30 @@ static void testSolverControls() {
     notices().clear();
 }
 
+// A re-read file (a rebuilt solver) keeps a "$name;"-only entry as a
+// template: watching the new copy must not mark it read (simpleRotor:
+// pcorrFinal { $pcorr; } with correctPhi off).
+static void testTemplateDictReread() {
+    notices().clear();
+    const char* text = "solvers { tmpl { a 1; } use1 { $tmpl; c 3; } }\n";
+    Dictionary d1 = parseDictionary(text, "/case/system/fvSolution");
+    CHECK(d1.subDict("solvers").subDict("use1").get<int>("c") == 3);
+    notices().setCaseDir("/case");
+    notices().watch(d1, "/case/system/fvSolution", {{"solvers/*", UnreadLevel::quiet}});
+    Dictionary d2 = parseDictionary(text, "/case/system/fvSolution");
+    notices().watch(d2, "/case/system/fvSolution", {{"solvers/*", UnreadLevel::quiet}});
+    CHECK(d2.subDict("solvers").findEntry("tmpl", false, false, false)->referencedOnly());
+    notices().scanUnread();
+    const Notice* a = findNotice(NoticeKind::unread, "solvers/tmpl/a");
+    CHECK(a && a->quiet);
+    notices().clear();
+}
+
 static void run() {
     testGlob();
     testReadTracking();
     testTemplateDict();
+    testTemplateDictReread();
     testCaseSupport();
     testSolverControls();
 }

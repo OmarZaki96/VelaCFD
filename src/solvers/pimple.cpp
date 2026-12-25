@@ -7,16 +7,16 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
-#include <typeinfo>
 #include <map>
 #include <ostream>
+#include <typeinfo>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc_smooth.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
-#include "vela/io/notices.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 namespace vela::solvers {
@@ -46,12 +46,14 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const 
     setupMeshMotion();
     if (schemes_.ddt("default").kind == fv::DdtScheme::Kind::localEuler) {
         if (!io::foundationDialect() || typeid(*this) != typeid(PimpleSolver))
-            io::refuse("localEuler", "local time stepping (localEuler) in this solver is only implemented for "
-                                     "OpenFOAM 13 incompressibleFluid cases");
+            io::refuse("localEuler",
+                       "local time stepping (localEuler) in this solver is only implemented for "
+                       "OpenFOAM 13 incompressibleFluid cases");
         if (meshDynamic()) io::refuse("localEuler", "local time stepping on a moving mesh is not supported");
         if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
-            io::refuse("localEuler", "local time stepping across coupled (cyclic or processor) faces is not "
-                                     "supported in incompressibleFluid yet");
+            io::refuse("localEuler",
+                       "local time stepping across coupled (cyclic or processor) faces is not "
+                       "supported in incompressibleFluid yet");
         lts_ = true;
         ltsStartIndex_ = time_->timeIndex();
         // READ_IF_PRESENT, otherwise 1; boundary = the owner cell's value

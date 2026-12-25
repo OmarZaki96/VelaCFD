@@ -154,6 +154,12 @@ std::vector<bool> fixedInternalValuePatches(const io::FieldData& data);
 // patches). With couplings (from buildCouplings), the wave crosses cyclic
 // patches like OpenFOAM's FaceCellWave, carrying the wall point through the
 // patch transform.
+// The step that creates a field's old level: OpenFOAM copies the field at
+// its first oldTime() call (in the equation's ddt), after the wall function
+// has set the wall cells, so the old level (written as <name>_0) holds the
+// wall-cell values. Copies them into the fresh old level (once).
+void freshOldTimeWallCells(fv::volScalarField& f, const WallData& w);
+
 struct WallDistance {
     std::vector<scalar> cells;          // [nCells]
     std::vector<scalar> boundary;       // [nBoundaryFaces]
@@ -282,6 +288,7 @@ public:
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
     void bound(fv::volScalarField& psi, scalar psiMin);
+    void boundOversetV2412(fv::volScalarField& psi, scalar psiMin, const fv::Overset& ov);
     // epsilonWallFunction/omegaWallFunction start-up: the face values are
     // the patch cells' (OpenFOAM's constructors apply zero gradient, so a
     // "value uniform 0" from createBaffles does not trigger bounding).
@@ -905,6 +912,7 @@ public:
     // functions; S2 = 2|dev(symm(grad U))|^2.
     using KEpsilon::correctNut;
     void correctNut(const fv::volTensorField& gradU);
+    void oversetNut(const fv::Overset& ov, const Tensor* gradU);
 
 private:
     scalar A0_ = 4.0;
@@ -1122,8 +1130,9 @@ public:
                Clambda = 2.495, CmuStd = 0.09, Prtheta = 0.85, Sigmak = 1, Sigmaw = 1.17;
         scalar kMin = rasMinDefault(), omegaMin = rasMinDefault();
         // ROOTVSMALL: v1912 1e-150, OpenFOAM 13 sqrt(DBL_MIN).
-        scalar rootVSmall = io::foundationDialect() && sizeof(scalar) == 8 ? scalar(1.4916681462400413e-154)
-                                                                          : (sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150));
+        scalar rootVSmall = io::foundationDialect() && sizeof(scalar) == 8
+                                ? scalar(1.4916681462400413e-154)
+                                : (sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150));
     };
 
     // Public for nvcc (device lambdas).
