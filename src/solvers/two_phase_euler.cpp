@@ -4924,7 +4924,14 @@ void TwoPhaseEulerSolver::correctEnergyTransport(int i) {
             nb, VELA_LAMBDA(label b) { ab[b] = wp[b] < 0 ? ab[b] : rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
     for (auto& w : ph.pcWalls) phaseChangeWallAlphat(i, *w);
     if (of13_) of13BoilingAlphat(i);
-    for (label p = 0; p < ph.alphat->nPatches(); ++p) models::EddyViscosity::fixPatchValues(*ph.alphat, p);
+    // OpenFOAM 13 alphat_ = rho nut/Prt is a field assignment that a
+    // fixedValue condition ignores (an inlet's alphat stays as read).
+    for (label p = 0; p < ph.alphat->nPatches(); ++p) {
+        if (of13_)
+            models::EddyViscosity::fixAlphatPatchValues(*ph.alphat, p);
+        else
+            models::EddyViscosity::fixPatchValues(*ph.alphat, p);
+    }
     ph.alphat->correctBoundaryConditions();
 }
 

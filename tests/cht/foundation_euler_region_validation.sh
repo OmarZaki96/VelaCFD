@@ -21,6 +21,10 @@
 # solvers. Compared: T.oil, T.water and the solid's T relative to their
 # largest change from the start, U.oil, U.water, alpha.oil and p_rgh
 # relative to their ranges; tolerance 1e-8.
+# A second case makes the water turbulent (kOmegaSST, eddyDiffusivity with
+# Prt 1, alphat wall functions on the walls and a fixedValue 0 alphat at
+# the inlet, which OpenFOAM 13's alphat = rho nut/Prt leaves alone); its
+# reference is in turbulent/, with k.water compared too.
 # Must-fail control: a run with the solid's kappa 190 (reference 200).
 #
 # The meshes (OpenFOAM 13 blockMesh + splitMeshRegions -cellZones) are
@@ -36,7 +40,9 @@ BUILD=$(cd "${1:?usage: foundation_euler_region_validation.sh <build-dir> [work-
 WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
-REF="$HERE/data/foundationEulerRegion"
+REF0="$HERE/data/foundationEulerRegion"
+REF=$REF0
+TURB=0
 END=0.03
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
@@ -113,10 +119,12 @@ divSchemes
     div(alphaRhoPhi,K)              Gauss linear;
     div(alphaRhoPhi,(p|rho))        Gauss linear;
     div((((alpha*rho)*nuEff)*dev2(T(grad(U))))) Gauss linear;
+    "div\(alphaRhoPhi,(k|omega)\)" Gauss upwind;
 }
 laplacianSchemes { default Gauss linear corrected; }
 interpolationSchemes { default linear; }
 snGradSchemes { default corrected; }
+wallDist { method meshWave; }
 X
     } > "$d/system/fluid/fvSchemes"
     { header dictionary fvSolution; cat <<'X'
@@ -124,7 +132,7 @@ solvers
 {
     "alpha.*" { nCorrectors 1; nSubCycles 1; }
     "p_rgh.*" { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 2000; }
-    "(U|e).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 200; }
+    "(U|e|k|omega).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 200; }
 }
 PIMPLE
 {
@@ -219,8 +227,17 @@ mixture
 }
 X
         } > "$d/constant/fluid/physicalProperties.$1"
-        { header dictionary "momentumTransport.$1"; echo "simulationType laminar;"; } \
-            > "$d/constant/fluid/momentumTransport.$1"
+        if [ "$TURB" = 1 ] && [ "$1" = water ]; then
+            { header dictionary momentumTransport.water
+              echo "simulationType RAS; RAS { model kOmegaSST; turbulence on; }"; } \
+                > "$d/constant/fluid/momentumTransport.water"
+            { header dictionary thermophysicalTransport.water
+              echo "RAS { model eddyDiffusivity; Prt 1; }"; } \
+                > "$d/constant/fluid/thermophysicalTransport.water"
+        else
+            { header dictionary "momentumTransport.$1"; echo "simulationType laminar;"; } \
+                > "$d/constant/fluid/momentumTransport.$1"
+        fi
     done
     { header uniformDimensionedVectorField g; printf 'dimensions [0 1 -2 0 0 0 0];\nvalue (0 -9.81 0);\n'; } \
         > "$d/constant/fluid/g"
@@ -263,6 +280,25 @@ X
     fluid_to_solid { type multiphaseCoupledTemperature; value \$internalField; }"
         : "$o"
     done
+    if [ "$TURB" = 1 ]; then
+        # The inlet's alphat stays as read (fixedValue 0): OpenFOAM 13's
+        # alphat = rho nut/Prt leaves fixedValue patches alone.
+        field "$f/k.water" volScalarField "[0 2 -2 0 0 0 0]" 1e-5 "
+    inlet  { type fixedValue; value uniform 1e-5; }
+    outlet { type inletOutlet; phi phi.water; inletValue uniform 1e-5; value uniform 1e-5; }
+    \"(top|fluid_to_solid)\" { type kqRWallFunction; value uniform 1e-5; }"
+        field "$f/omega.water" volScalarField "[0 0 -1 0 0 0 0]" 1 "
+    inlet  { type fixedValue; value uniform 1; }
+    outlet { type inletOutlet; phi phi.water; inletValue uniform 1; value uniform 1; }
+    \"(top|fluid_to_solid)\" { type omegaWallFunction; value uniform 1; }"
+        field "$f/nut.water" volScalarField "[0 2 -1 0 0 0 0]" 0 "
+    \"(inlet|outlet)\" { type calculated; value uniform 0; }
+    \"(top|fluid_to_solid)\" { type nutkWallFunction; value uniform 0; }"
+        field "$f/alphat.water" volScalarField "[1 -1 -1 0 0 0 0]" 0 "
+    inlet  { type fixedValue; value uniform 0; }
+    outlet { type calculated; value uniform 0; }
+    \"(top|fluid_to_solid)\" { type compressible::alphatWallFunction; Prt 0.85; value uniform 0; }"
+    fi
     field "$f/p_rgh" volScalarField "[1 -1 -2 0 0 0 0]" 1e5 "
     outlet { type prghPressure; p \$internalField; value \$internalField; }
     \".*\"   { type fixedFluxPressure; value \$internalField; }"
@@ -279,18 +315,25 @@ FIELDS="fluid/T.oil fluid/T.water solid/T fluid/U.oil fluid/U.water fluid/alpha.
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v foamMultiRun >/dev/null || { echo "OpenFOAM 13 is not sourced"; exit 1; }
-    rm -rf "${REF:?}"; mkdir -p "$REF"
-    setup "$WORK/ref" 200
-    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 &&
-        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
-        foamMultiRun > log.foamMultiRun 2>&1)
-    mkdir -p "$REF/fluid" "$REF/solid"
-    for f in $FIELDS; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
-    for r in fluid solid; do
-        mkdir -p "$REF/mesh/$r"
-        for f in $MESHFILES; do gzip -9 -n -c "$WORK/ref/constant/$r/polyMesh/$f" > "$REF/mesh/$r/$f.gz"; done
+    rm -rf "${REF0:?}"
+    for TURB in 0 1; do
+        REF=$REF0
+        [ $TURB = 1 ] && REF=$REF0/turbulent
+        mkdir -p "$REF"
+        setup "$WORK/ref$TURB" 200
+        (cd "$WORK/ref$TURB" && blockMesh > log.blockMesh 2>&1 &&
+            splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+            foamMultiRun > log.foamMultiRun 2>&1)
+        mkdir -p "$REF/fluid" "$REF/solid"
+        fields=$FIELDS
+        [ $TURB = 1 ] && fields="$FIELDS fluid/k.water"
+        for f in $fields; do gzip -9 -n -c "$WORK/ref$TURB/$END/$f" > "$REF/$f.gz"; done
     done
-    echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
+    for r in fluid solid; do
+        mkdir -p "$REF0/mesh/$r"
+        for f in $MESHFILES; do gzip -9 -n -c "$WORK/ref0/constant/$r/polyMesh/$f" > "$REF0/mesh/$r/$f.gz"; done
+    done
+    echo "reference written to $REF0 (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
 
@@ -299,7 +342,7 @@ run() {
     setup "$1" "$2"
     for r in fluid solid; do
         mkdir -p "$1/constant/$r/polyMesh"
-        for f in $MESHFILES; do gunzip -c "$REF/mesh/$r/$f.gz" > "$1/constant/$r/polyMesh/$f"; done
+        for f in $MESHFILES; do gunzip -c "$REF0/mesh/$r/$f.gz" > "$1/constant/$r/polyMesh/$f"; done
     done
     (cd "$1" && OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1) || {
         echo "   vela failed (see $1/log.vela)"
@@ -345,6 +388,21 @@ else
     echo "   FAILED"
     FAILED="$FAILED case"
 fi
+
+echo "-- the same with turbulent water (kOmegaSST, eddyDiffusivity alphat, fixedValue inlet alphat)"
+TURB=1
+REF=$REF0/turbulent
+SAVED=$FIELDS
+FIELDS="$FIELDS fluid/k.water"
+if run "$WORK/turbulent" 200 && compare "$WORK/turbulent"; then
+    echo "   PASS"
+else
+    echo "   FAILED"
+    FAILED="$FAILED turbulent"
+fi
+TURB=0
+REF=$REF0
+FIELDS=$SAVED
 
 echo "-- control: the solid's kappa 190 (must FAIL)"
 if ! run "$WORK/control" 190; then
