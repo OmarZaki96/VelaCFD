@@ -100,10 +100,6 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
     readTurbulenceDensity();
     createTurbulence(nullptr, !rhoVariable_);
     setupCorrectPhiAndMotion();
-    if (isoControls_.v2412 && parallel::nRanks() > 1)
-        io::refuse("isoAdvectionV2412",
-                   "the v2412 isoAdvection (reconstructionScheme) on decomposed meshes is "
-                   "not implemented yet");
     refuseIsoContactAngle(isoControls_, *alpha1_);
     iso_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
     // The `interface` sampled surface (v2412 reconstructionScheme).
@@ -124,6 +120,10 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
             iso_->interfaceSurface(cells, faces);
         };
     if (porosity_) iso_->setPorosity(porosity_->internalToHost());
+    // Before the first reconstruction: the v2412 stencil reaches across
+    // the processor patches.
+    if (parallel::nRanks() > 1)
+        iso_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
     if (isoControls_.v2412 && isoControls_.plicRDF && refinement_ && io::caseOverlay() &&
         case_.hasField("velaPlicNormal", startTimeName_)) {
         // Rebuilt after a refinement: the mapped planes and RDF.
@@ -139,8 +139,6 @@ InterIsoSolver::InterIsoSolver(const std::string& caseDir, std::ostream& log)
         a.resize(static_cast<std::size_t>(ctx_->nCells()));
         iso_->initPlicRdf(a, alpha1_->boundaryToHost());
     }
-    if (parallel::nRanks() > 1)
-        iso_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();

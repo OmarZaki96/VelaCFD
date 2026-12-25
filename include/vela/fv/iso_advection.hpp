@@ -31,6 +31,8 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/remote_cells.hpp"
+#include "vela/parallel/shared_points.hpp"
 
 namespace vela::functionObjects {
 class CellPointInterpolation;
@@ -266,6 +268,33 @@ private:
     std::vector<char> rdfMirror_;  // per boundary face: symmetry/wedge
     bool rdfReady_ = false;
     std::vector<parallel::ProcessorPatch> procPatches_;
+    // v2412 zoneCPCStencil on a decomposed mesh: the stencil also holds the
+    // cells and boundary faces of other processors that share a point with
+    // the cell. Stencil entries from remoteCellBase_ are remote cells (slot
+    // e - remoteCellBase_), from remoteBFaceBase_ remote boundary faces.
+    // Their positions are fetched once, their values before each use
+    // (fetchRemote*, collective).
+    label remoteCellBase_ = 0, remoteBFaceBase_ = 0;
+    std::unique_ptr<parallel::SharedPoints> sharedPoints_;
+    std::unique_ptr<parallel::RemoteCells> remoteCells_, remoteBFaces_;
+    std::vector<Vec3> remoteCC_, remoteFC_;
+    std::vector<scalar> remoteCellVals_, remoteBFVals_;
+    std::vector<Vec3> remoteNormal_, remoteCentre_;
+    bool remoteStencil() const { return remoteCells_ != nullptr; }
+    void buildRemoteStencil(const std::vector<std::vector<label>>& pointCells,
+                            const std::vector<std::vector<label>>& pointBFaces);
+    void fetchRemoteValues(const std::vector<scalar>& cells, const std::vector<scalar>& bfaces);
+    void fetchRemotePlanes();
+    // Stencil entry e (not a local boundary face): its cell centre.
+    bool stencilIsCell(label e) const {
+        return e < mesh_.nCells || (e >= remoteCellBase_ && e < remoteBFaceBase_ && remoteStencil());
+    }
+    // OpenFOAM's syncFaceList with orEqOp on the processor faces (flags per
+    // boundary face). Collective.
+    void orProcFaces(std::vector<char>& faceFlags) const;
+    // syncProcPatches returning the faces whose values came from the
+    // neighbour (v2412 limitFluxes' synced faces).
+    std::vector<label> syncProcPatchesFaces(std::vector<scalar>& dVf) const;
     std::vector<char> procFace_;          // per boundary face
     mutable std::vector<char> procMark_;  // per boundary face: send at the next sync
     void markProc(label f) const {
