@@ -2605,3 +2605,10 @@ title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal int
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationFinancial"
+title = "OpenFOAM 13/14 financialFoam set file (postProcessing/financialFoam/<time>/financialFoam.xy) byte-identical to stored OpenFOAM 13 output"
+shard = "solvers-1"
+script = "tests/solvers/foundation_financial_validation.sh"
+estimate = 1
