@@ -758,8 +758,12 @@ void printHelp() {
 // and its FoamFile header has no version entry, which v1912 requires.
 bool foundationLegacyCase(const std::string& caseDir, const io::ControlDict& c) {
     if (!c.application.empty() || c.dict.findEntry("solver")) return false;
-    std::ifstream in(caseDir + "/system/controlDict");
-    const std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::string s;
+    try {
+        s = io::readFileContents(caseDir + "/system/controlDict");
+    } catch (const std::exception&) {
+        return false;
+    }
     const std::size_t h = s.find("FoamFile");
     if (h == std::string::npos) return false;
     const std::size_t open = s.find('{', h), close = s.find('}', h);
@@ -815,6 +819,15 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
     }
     if (module == "fluid" || module == "isothermalFluid") {
         io::setFoundationIsothermal(module == "isothermalFluid");
+        // PIMPLE `flow off` (OpenFOAM 13/14): only the thermophysics is
+        // solved on the frozen flow, as thermoFoam.
+        try {
+            const io::Dictionary sol = io::readDictionary(caseDir + "/system/fvSolution");
+            const io::Dictionary* pd = sol.findDict("PIMPLE");
+            if (!pd) pd = sol.findDict("SIMPLE");
+            if (pd && module == "fluid" && !pd->getOrDefault<bool>("flow", true)) return "thermoFoam";
+        } catch (const std::exception&) {
+        }
         // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
         if (hasG && steady) io::setFoundationSteadyCorrectors(true);
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";

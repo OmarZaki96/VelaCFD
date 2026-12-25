@@ -55,6 +55,14 @@ ThermoSolver::ThermoSolver(const std::string& caseDir, std::ostream& log)
     for (const char* k : {"pRefCell", "pRefValue", "pRefPoint"})
         if (const io::Entry* e = algorithmDict().findEntry(k)) e->markUsed();
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
+    if (io::foundationDialect()) {
+        // OpenFOAM 13/14 fluid with `flow off`: the radiation fvModel is
+        // corrected at the start of each iteration (fvModels().correct()),
+        // before the energy equation; momentumPredictor is read and unused.
+        radiationBeforeEnergy_ = true;
+        for (const char* k : {"flow", "momentumPredictor"})
+            if (const io::Entry* e = algorithmDict().findEntry(k)) e->markUsed();
+    }
     reportNotices(false);
 }
 

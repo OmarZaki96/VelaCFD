@@ -429,6 +429,13 @@ coded entries and evaluated once, on the cells or, as the value of
 refused. `$name` in coded code is expanded from the dictionary, as
 OpenFOAM does. Gates `of14Wave` and `of14CodedField`.
 
+A `fluid` case with PIMPLE `flow off` (OpenFOAM 13/14) solves only the
+energy equation on the fluid at rest, like thermoFoam, with the radiation
+fvModel corrected first. OpenFOAM 13/14 fvDOM grey diffusive walls take
+their incident flux from the rays' `qin` as each ray last set it. A missing
+`system/controlDict` is read from `controlDict.orig` when that file has an
+OpenFOAM Foundation banner. Gate `of14FlowOffRadiation`.
+
 The `atmosphericBoundaryLayer` field functions (`internalField` of U, k and
 epsilon), the `atmosphericBoundaryLayerVelocity`, `...TurbulentKineticEnergy`
 and `...TurbulentEpsilon` inlets and `nutAtmosphericBoundaryLayerWallFunction`

@@ -1,0 +1,3 @@
+- OpenFOAM 13/14 `fluid` cases with PIMPLE `flow off` now solve only the thermophysics on the fluid at rest, with the radiation fvModel corrected before the energy equation (OpenFOAM 14 concentricCylinders). Before, they stopped on the missing momentum schemes.
+- OpenFOAM 13/14 fvDOM grey diffusive walls take the incident flux as the sum of the rays' `qin` as each ray last set it, as OpenFOAM 13/14 do (v1912 sums the rays' current wall intensities). With reflecting walls the radiation intensities were about 1% off.
+- OpenFOAM 13/14 cases whose `system/controlDict` ships only as `controlDict.orig` are read from that file, as OpenFOAM 13/14 read a missing file's `.orig`.

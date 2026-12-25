@@ -750,7 +750,7 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                         if (o.found(k)) o.lookupStream(k);
                     r.parcelClouds.push_back(n);
                 } else if (type == "radiation" &&
-                           fs::exists(fs::path(caseDir) / "constant" / region / "radiationProperties")) {
+                           fileExists((fs::path(caseDir) / "constant" / region / "radiationProperties").string())) {
                     // the applications run the radiation model of radiationProperties
                     r.radiation = true;
                 } else if (!translateFoundationModel(n, type, o, caseDir, region, r, foundationSelection)) {
