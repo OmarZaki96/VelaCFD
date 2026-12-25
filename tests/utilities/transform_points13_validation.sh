@@ -101,8 +101,10 @@ done
 
 surface "$WORK/surf" || true
 sfail=0
-for f in surf.stl surf.obj log.surface; do
-    cmp -s <(gunzip -c "$REF/$f.gz") "$WORK/surf/$f" || { echo "FAIL surfaceTransformPoints: $f differs"; sfail=1; }
+for f in surf.stl surf.obj log.surface; do  # (the OBJ's first line is its write time)
+    cmp -s <(gunzip -c "$REF/$f.gz" | sed '/^# Wavefront OBJ file written/d') \
+        <(sed '/^# Wavefront OBJ file written/d' "$WORK/surf/$f") ||
+        { echo "FAIL surfaceTransformPoints: $f differs"; sfail=1; }
 done
 if [ $sfail = 0 ]; then echo "PASS surfaceTransformPoints $SURF_SPEC"; else fail=1; fi
 
