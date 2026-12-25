@@ -267,6 +267,8 @@ public:
     void setActive(label i) {
         if (!active_.empty()) active_[static_cast<std::size_t>(i)] = 1;
     }
+    // OpenFOAM's syncSpeciesActive across the processes (collective).
+    void syncActive();
     // TDAC's TabulationResults field (written at every write time): 0 at
     // the start, then per cell 0 (added to the table), 1 (grown) or 2
     // (retrieved, and every cell without tabulation).

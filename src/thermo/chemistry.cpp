@@ -24,6 +24,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::thermo {
 
@@ -2718,6 +2719,15 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
     buildGathers(mech);
 }
 
+void Chemistry::syncActive() {
+    // OpenFOAM's syncSpeciesActive: a specie active on any process is active
+    // on all of them, so every process solves the same species equations.
+    if (active_.empty() || parallel::nRanks() < 2) return;
+    std::vector<scalar> a(active_.begin(), active_.end());
+    parallel::max(a.data(), static_cast<int>(a.size()));
+    for (std::size_t i = 0; i < a.size(); ++i) active_[i] = a[i] > 0 ? 1 : 0;
+}
+
 void Chemistry::buildGathers(const Mechanism& mech) {
     // Replays omegaAll's and ChemOde::jacobian's scatter loops, keeping each
     // target's terms in the order the one-thread code adds them.
@@ -2828,6 +2838,7 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
             return a.toHost();
         };
         solveTdac13(deltaTUniform, deltaTCells ? host(deltaTCells) : std::vector<scalar>(), host(rho0), host(p0));
+        syncActive();
         return;
     }
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
@@ -2917,6 +2928,7 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     if (!settings_.on) return;
     if (settings_.tdac) {
         solveTdac(deltaTUniform, deltaTCells);
+        syncActive();
         return;
     }
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
