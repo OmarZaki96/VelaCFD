@@ -1,0 +1,1 @@
+- decomposePar and the decomposed OpenFOAM 13 refiner stitch non-conformal couples that are not stitched yet (no fvMesh/polyFaces), so that each processor gets its nonConformalProcessorCyclic patches.
