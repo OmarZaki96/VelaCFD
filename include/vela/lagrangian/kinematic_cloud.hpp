@@ -316,9 +316,13 @@ public:
     // kind: a thermo / reacting cloud (ReactingCloud, ReactingMultiphaseCloud)
     // also reads the carrier's constant/thermophysicalProperties (liquids).
     // spray: a SprayCloud (sprayFoam's basicSprayCloud; kind reacting).
+    // thermoPhase: the carrier is that phase of a two-phase mixture
+    // (OpenFOAM 13 VoFClouds): its thermo is physicalProperties.<phase> and
+    // its rho, mu, T, Cp and kappa are named <field>.<phase>.
     KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log,
                    const std::string& phase = "", bool mppic = false, CloudKind kind = CloudKind::kinematic,
-                   bool spray = false, const std::string& muName = "", bool colliding = true);
+                   bool spray = false, const std::string& muName = "", bool colliding = true,
+                   const std::string& thermoPhase = "");
     CloudKind kind() const { return reacting_.kind; }
     const ReactingSettings& reactingSettings() const { return reacting_; }
     ReactingSettings& reactingSettings() { return reacting_; }
@@ -596,6 +600,7 @@ private:
     std::string name_, phase_;
     // Name of the carrier viscosity field (interpolationSchemes key).
     std::string muName_;
+    std::string thermoPhase_;
     ReactingSettings reacting_;
     // Thermo carrier (setThermoCarrier).
     const Array<scalar>*Tc_ = nullptr, *Cpc_ = nullptr, *kappac_ = nullptr, *pc_ = nullptr;
@@ -947,6 +952,9 @@ private:
     // OpenFOAM's particle counter is one static shared by every cloud of
     // a run (shareParticleCounter links the clouds).
     std::shared_ptr<label> origCounter_ = std::make_shared<label>(0);
+    // OpenFOAM 13: the particle ids its injection models take to locate
+    // their positions at construction (after a restart's particleCount too).
+    label foundationLocateIds_ = 0;
 
     ParcelArrays parcels_;
     const Array<scalar>* rho_ = nullptr;

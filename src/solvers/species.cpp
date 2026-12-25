@@ -409,6 +409,10 @@ void CompressibleSolver::correctReaction() {
         // then the chemistry over tauStar.
         const scalar* kc = turbulence_->findField("k")->internal().data();
         const scalar* mu = thermo_->mu().internal().data();
+        // OpenFOAM 13: turbulence nu() = mu/rho of the thermo (psi p for
+        // hePsiThermo), not the solver's continuity rho.
+        const fv::volScalarField* nuThermo = laminarViscosityField();
+        const scalar* nuT = nuThermo ? nuThermo->internal().data() : nullptr;
         Array<scalar> tauStar(nc), tc;
         const bool v2016 = chem_.edcVersion == 3;
         if (v2016) {
@@ -421,7 +425,7 @@ void CompressibleSolver::correctReaction() {
         parallel_for(
             nc, VELA_LAMBDA(label i) {
                 const scalar rho = rhoS[i];
-                const scalar nu = mu[i] / (rho + small);
+                const scalar nu = nuT ? nuT[i] : mu[i] / (rho + small);
                 const scalar k2 = kc[i] * kc[i];
                 scalar gammaL;
                 if (v2016) {
@@ -448,7 +452,17 @@ void CompressibleSolver::correctReaction() {
                     kap[i] = v > 0 ? v : scalar(0);
                 }
             });
-        if (chemistry_) chemistry_->solve(tauStar.data());
+        if (chemistry_ && chem_.of13) {
+            // OpenFOAM 13: chemistryModel::solve(tauStar) from the old-time
+            // state (rho, p, T, Y old levels), as in laminar::correct.
+            rho0_.ensure0(rho_->internal(), rho_->boundary());
+            const fv::volScalarField& pf = buoyant_ ? *pt_ : *p_;
+            TimeLevels<scalar>& pl = ptLevels();
+            pl.ensure0(pf.internal(), pf.boundary());
+            chemistry_->solveFoundation(0, tauStar.data(), rho0_.c0.data(), pl.c0.data());
+        } else if (chemistry_) {
+            chemistry_->solve(tauStar.data());
+        }
     } else if (chem_.of13) {
         correctReaction13();
         profileMark("chemistry");

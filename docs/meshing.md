@@ -55,7 +55,9 @@ fixes and the GPU paths are still to come. What is implemented:
 The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL;
 `box`, `sphere`, `cylinder` (or `searchableBox`, `searchableSphere`,
 `searchableCylinder`) and `searchableSurfaceCollection` of those, scaled
-and placed by `transform { origin e1 e3 }`, one region per instance: walls,
+and placed by `transform { origin e1 e3 }`, with OpenFOAM's region names
+(`mergeSubRegions true`: one per instance, `<instance>_<index>`, e.g.
+`twoFridgeFreezers_seal_0`; otherwise `<instance>_region0`): walls,
 triangulated to a third of the finest cube, when listed under refinement
 surfaces; a box otherwise is a refinement region), `domain { min max cellSize patches { zMin { name ground; type wall; } } }` (cellSize h, or (hx hy hz)
 for box-shaped cells: meshed as cubes in coordinates stretched per axis and
@@ -363,6 +365,30 @@ the right cells but faceZone faces that step round the rims.
 Skewed faces on the box's sides: a baffle ending on a side of the domain
 box cuts small faces there; they join a neighbouring face of their own
 patch like any skewed wall face (opposite_walls now passes checkMesh).
+
+Flow results against snappyHexMesh (2026-12-24, same Vela solver on both
+meshes, each tutorial to its normal end):
+
+| Tutorial | Result | snappyHexMesh | poly-hexcore |
+|---|---|---|---|
+| rotorDisk | rotor lift / drag | 1237 / -130.6 | 1249 / -129.4 (+1.0%, -0.9%) |
+| rotorDisk | inlet pressure | 0.2846 | 0.2847 |
+| turbineSiting | disk 1 / disk 2 mean Ux (m/s) | 15.48 / 9.74 | 15.34 / 9.39 (-0.9%, -3.6%) |
+| injectorPipe | tracer through planes 0.25 / 0.45 / 0.55 | 5.08 / 4.80 / 5.06 e-3 | 5.21 / 5.01 / 5.04 e-3 |
+| injectorPipe | entrainment inlet suction | 28.0 Pa | 29.6 Pa |
+| iglooWithFridges | mean air warming over 265 K | 7.6 K | 6.3 K |
+| simpleCarSolarPanel | (50 steps only) peak speed | 0.1087 | 0.1099 |
+
+The igloo is mesh sensitive: one more fridge level moves snappyHexMesh's
+warming from 7.6 to 9.7 K. These runs found and fixed: side faces round the
+foot of a body standing on the domain's side took the body's patch;
+`searchableSurfaceCollection` regions were not named as OpenFOAM names them;
+ground faces that layers lift a little were given a nearby wall's patch;
+boxes had only corner points, so no layers grew on them; pipe walls beside
+the inlet disc that closes them took the inlet's patch (injectorPipe's air
+inlet 82% too large, now 3% short); a layers entry that matches no patch still switched
+off sharp edges. Inlet discs closing thin-walled pipes are still up to 13%
+short at their rims.
 
 Known limits (11 of the 40 tutorials surveyed on 2026-12-24 fail a check):
 

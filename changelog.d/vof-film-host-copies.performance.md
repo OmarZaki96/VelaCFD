@@ -1,0 +1,1 @@
+- OpenFOAM 13 VoFFilmTransfer: the transfer test and rates between a compressibleVoF region and its film stay on the device, copying only the film patch's values: VoFToFilm 2.77 to 0.08 MB per step, cylinderVoF 4.5 to 1.3 MB, results identical.

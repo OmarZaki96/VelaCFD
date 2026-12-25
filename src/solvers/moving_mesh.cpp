@@ -1022,10 +1022,10 @@ std::unique_ptr<NonConformalMeshPhiCorrection> IncompressibleSolver::meshPhiCorr
 // face velocity and the fluxes at every level.
 void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayout& before,
                                                    const NonConformalStitchLayout& after, double deltaT) {
-    if (setup_.pressureName != "p" || !setup_.stitchMovingCouples)
+    if (!setup_.stitchMovingCouples)
         io::refuse("nonConformalCyclic",
                    "OpenFOAM 13 non-conformal couples on moving meshes are supported in "
-                   "incompressibleFluid and fluid only");
+                   "incompressibleFluid, fluid and incompressibleVoF only");
     const label nf = ctx_->nFaces();
     if (meshPhiPrev_.size() == nf) remapNonConformalMeshFlux(&before, after, meshPhiPrev_);
     {
@@ -1089,7 +1089,8 @@ void IncompressibleSolver::stitchedFaceVelocity(const NonConformalStitchLayout& 
     // topology changer (meshToMesh) runs: then preSolve stores rhoU = rho*U
     // every step and rhoUf is the interpolate of it.
     std::unique_ptr<fv::volVectorField> rhoU;
-    if (compressible_) {
+    // (compressibleVoF keeps the velocity Uf: re-interpolated from U.)
+    if (momentumUf_) {
         const fv::volScalarField* rho = meshToMesh_ ? ctx_->registry().scalarField("rho") : nullptr;
         if (!rho) return;
         rhoU = std::make_unique<fv::volVectorField>(*ctx_, "rhoU", Vec3{}, "calculated");

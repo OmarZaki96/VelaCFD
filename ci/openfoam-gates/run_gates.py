@@ -70,6 +70,7 @@ def check(gates, jobs):
         if s not in listed and s not in workflow:
             errors.append(f"{s} is not run by CI: add it to {MANIFEST.relative_to(ROOT)}")
     errors += check_required(workflow)
+    errors += check_references(gates)
     for e in errors:
         print(f"::error file={MANIFEST.relative_to(ROOT)}::{e}")
     if errors:
@@ -91,6 +92,33 @@ def check_required(workflow):
     gate_jobs = {j for j, needs in jobs.items() if "gates-build" in needs and j != "openfoam-compat"}
     return [f"ci.yml job {j} runs gates but openfoam-compat does not need it: "
             "a failure there would not block a merge" for j in sorted(gate_jobs - jobs["openfoam-compat"])]
+
+
+def check_references(gates):
+    """Stored references keep OpenFOAM's names (postProcessing/, processor*/,
+    *.log), which .gitignore ignores elsewhere: a reference left out of git
+    makes its gate fail on CI, or pass without comparing anything. Checks that
+    .gitignore keeps tests/*/data/ in git, and that every tests/<dir>/data/<name>
+    a gate script names exists and holds files."""
+    errors = []
+    probes = ["postProcessing/0/a.dat", "processor0/0/U", "log.run.log", "case/postProcessing/x/0/b.dat"]
+    for probe in probes:
+        path = f"tests/io/data/gateRefProbe/{probe}"
+        r = subprocess.run(["git", "check-ignore", "-q", "--no-index", path], cwd=ROOT)
+        if r.returncode == 0:
+            errors.append(f".gitignore ignores {path}: stored gate references would be left out of git")
+    for g in gates:
+        script = ROOT / g["script"]
+        if not script.is_file():
+            continue
+        here = script.parent
+        for name in sorted(set(re.findall(r"\$\{?HERE\}?/data/([A-Za-z0-9_.-]+)", script.read_text(errors="replace")))):
+            ref = here / "data" / name
+            if not ref.exists() and not any(here.glob(f"data/{name}*")):
+                errors.append(f"{g['name']}: {ref.relative_to(ROOT)} is missing")
+            elif ref.is_dir() and not any(f.is_file() for f in ref.rglob("*")):
+                errors.append(f"{g['name']}: {ref.relative_to(ROOT)} holds no files")
+    return errors
 
 
 def fmt(seconds):

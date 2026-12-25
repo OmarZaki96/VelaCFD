@@ -1,0 +1,1 @@
+- DPMFoam and MPPICFoam run on a static mesh and ignore a `constant/dynamicMeshDict`, as OpenFOAM does (v2412's MPPICDyMFoam/column tutorial runs MPPICFoam with one), instead of refusing the case. In v2412 mode MPPIC parcels keep and write their last velocity correction `UCorrect`, as v2412 does. MPPICDyMFoam/column now matches v2412.

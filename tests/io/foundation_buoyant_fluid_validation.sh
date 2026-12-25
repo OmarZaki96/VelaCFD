@@ -27,6 +27,15 @@
 # comms/data.out before each energy equation. Must-fail control: the
 # external program's first values 300 -> 301.
 #
+# Case "boussinesq": the room with OpenFOAM 13's Boussinesq equation of
+# state (rho0 1.2, beta 3e-4; pRefCell for the incompressible thermo),
+# whose enthalpy depends on p (p/rho). OpenFOAM 13's gradientEnergy and
+# mixedEnergy walls take the face cells' energy at the cells' own pressure
+# (BasicThermo::he(T, cells)), so the zeroGradient side walls add
+# deltaCoeffs*(h(pw, Tw) - h(pc, Tw)) to the energy gradient; with the
+# wall pressure in both terms Vela was 1.4e-6 off in T. Must-fail control:
+# Cp 1000 -> 1010.
+#
 # The case also runs wallHeatFlux and a later sets function object that
 # samples p and wallHeatFlux on lineFace sets (OpenFOAM 13 stores the
 # wallHeatFlux field, so the sample finds it); the .xy files are compared.
@@ -79,8 +88,12 @@ heaterT() {  # 10 x 5 x 10 cells (x fastest), the heater cells at 600 K
     printf ')\n'
 }
 
-setUp() {  # dir C1 [external ceiling h | coupled]
-    local c=$1 hExt=${3:-}
+setUp() {  # dir C1 [external ceiling h | coupled | boussinesq] [Cp]
+    local c=$1 hExt=${3:-} cp=${4:-1000} eos="equationOfState perfectGas;" eosCoeffs=""
+    if [ "$hExt" = boussinesq ]; then
+        eos="equationOfState Boussinesq;"
+        eosCoeffs="equationOfState { rho0 1.2; T0 300; beta 3e-4; }"
+    fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF2'
@@ -144,17 +157,20 @@ solvers
 PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
 EOF2
     } > "$c/system/fvSolution"
+    # Boussinesq is incompressible: OpenFOAM 13 needs a pressure reference.
+    [ "$hExt" = boussinesq ] && sed -i 's/nNonOrthogonalCorrectors 0;/& pRefCell 0; pRefValue 1e5;/' "$c/system/fvSolution"
     { header dictionary physicalProperties
-      cat <<'EOF2'
+      cat <<EOF2
 thermoType
 {
     type heRhoThermo; mixture pureMixture; transport const; thermo hConst;
-    equationOfState perfectGas; specie specie; energy sensibleEnthalpy;
+    $eos specie specie; energy sensibleEnthalpy;
 }
 mixture
 {
     specie { molWeight 28.9; }
-    thermodynamics { Cp 1000; hf 0; }
+    $eosCoeffs
+    thermodynamics { Cp $cp; hf 0; }
     transport { mu 1.8e-05; Pr 0.7; }
 }
 EOF2
@@ -171,7 +187,7 @@ EOF2
         field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
             'type externalCoupledTemperature; commsDir "${FOAM_CASE}/comms"; file "data"; initByExternal yes; log true; value uniform 300;' \
             'type zeroGradient;'
-    elif [ -n "$hExt" ]; then
+    elif [ -n "$hExt" ] && [ "$hExt" != boussinesq ]; then
         field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
             "type externalTemperature; Ta constant 280; h uniform $hExt; thicknessLayers (0.1); kappaLayers (0.5); relaxation 0.8; value uniform 300;" \
             'type externalTemperature; Ta constant 290; Q constant -500; emissivity 0.5; value uniform 300;'
@@ -210,6 +226,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/refCpl" && foamRun > log.foamRun 2>&1) || { tail -20 "$WORK"/refCpl/log.*; exit 1; }
     kill "$spid" 2>/dev/null || true; wait "$spid" 2>/dev/null || true
     for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refCpl/$END/$f" > "$REF/coupled/$f.gz"; done
+    mkdir -p "$REF/boussinesq"
+    setUp "$WORK/refBq" 1.44 boussinesq
+    (cd "$WORK/refBq" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -20 "$WORK"/refBq/log.*; echo "OpenFOAM failed"; exit 1; }
+    for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refBq/$END/$f" > "$REF/boussinesq/$f.gz"; done
     gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
     mkdir -p "$REF/sample"
     for s in floorLine wallLine; do cp "$WORK/ref/postProcessing/sample/$END/$s.xy" "$REF/sample/"; done
@@ -309,6 +330,26 @@ if python3 "$FIELDS" "$WORK/controlCpl/$END" "$rc" "$TOL" $NAMES > "$WORK/contro
     echo "must-fail control PASSED: the comparison cannot see the external values"; fail=1
 else
     echo "PASS must-fail control (first external values 300 -> 301)"
+fi
+rb="$WORK/referenceBq/$END"
+rm -rf "$WORK/referenceBq"; mkdir -p "$rb"
+for f in $NAMES; do f=${f%@*}; gunzip -c "$REF/boussinesq/$f.gz" > "$rb/$f"; done
+setUp "$WORK/boussinesq" 1.44 boussinesq
+runVela "$WORK/boussinesq"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/boussinesq/$END" "$rb" "$TOL" $NAMES; then
+    echo "PASS boussinesq (energy gradient at the face cells' pressure)"
+else
+    echo "FAIL boussinesq (energy gradient at the face cells' pressure)"; fail=1
+fi
+setUp "$WORK/controlBq" 1.44 boussinesq 1010
+runVela "$WORK/controlBq"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/controlBq/$END" "$rb" "$TOL" $NAMES > "$WORK/controlBq/compare.log" 2>&1; then
+    cat "$WORK/controlBq/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see Cp"; fail=1
+else
+    echo "PASS must-fail control (Boussinesq Cp 1000 -> 1010)"
 fi
 [ "$fail" = 0 ] && echo "== foundation buoyant fluid validation: PASS" ||
     { echo "== foundation buoyant fluid validation: FAIL"; exit 1; }
