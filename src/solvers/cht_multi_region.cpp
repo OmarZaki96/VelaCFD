@@ -458,6 +458,7 @@ private:
     std::vector<double> AoV_, htcHost_;
     std::vector<double> htcAvHost_;  // OpenFOAM 13 master: htc*Av without the overlap mask
     Array<scalar> htc_;
+    bool slaveMapped_ = false;  // neighbour (not master): htc_ mapped at least once
     double htcTime_ = std::numeric_limits<double>::quiet_NaN();
     // variableHeatTransfer coefficients.
     double a_ = 0, b_ = 0, c_ = 0, ds_ = 0, Pr_ = 0;
@@ -1384,9 +1385,14 @@ void InterRegionHeatTransfer::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) 
     } else {
         // The master's htc of this step, mapped to this region (0 where
         // nothing overlaps).
+        // A constant htc is set once at the master's initialisation, so its
+        // mapped values are copied to the device only once.
         nbrModel_->correctHtc();
-        const std::vector<double> h = mapped(foundation_ ? nbrModel_->htcAvHost_ : nbrModel_->htcHost_);
-        htc_.assign(std::vector<scalar>(h.begin(), h.end()));
+        if (!(nbrModel_->kind_ == constant && slaveMapped_)) {
+            const std::vector<double> h = mapped(foundation_ ? nbrModel_->htcAvHost_ : nbrModel_->htcHost_);
+            htc_.assign(std::vector<scalar>(h.begin(), h.end()));
+            slaveMapped_ = true;
+        }
     }
     const fv::volScalarField& T = r_.temperature();
     interRegionHeatKernel(eqn, offsets_.data(), cells_.data(), weights_.data(), htc_.data(), T.internal().data(),
@@ -1515,34 +1521,45 @@ public:
         addCellDiagSource(eqn, diagD_.data(), srcD_.data());
     }
 
-private:
+    // (public: nvcc's extended device lambdas need a public enclosing function)
     // OpenFOAM 13 interRegionPorosityForce: the porosity resistance in this
     // region's own cells, over the cells the neighbour overlaps (filter >
     // small, OpenFOAM's <name>:porous zone), times the overlap fraction
     // filter: eqn -= filter*(V tr(Cd) U - V (Cd - I tr(Cd)) & U) with Cd =
     // mu D + rho |U| F (mu the thermo's, rho the solver's).
     void addFoundation(const fv::volScalarField& rho, fv::fvVectorMatrix& eqn) {
-        const std::vector<Vec3> U = eqn.psi().internalToHost();
-        const std::vector<scalar> rhoC = rho.internalToHost();
+        // On the device: the zone's cells only (diag and source are 0
+        // elsewhere, and stay so from the first call).
         if (!host_.mu) throw std::runtime_error(name() + ": no dynamic viscosity for the porosity");
-        const std::vector<scalar> muC = host_.mu->internalToHost();
-        const std::vector<scalar>& V = host_.ctx.mesh().hostGeometry().cellVolumes;
-        const std::size_t n = filter_.size();
-        std::vector<scalar> diag(n, 0);
-        std::vector<Vec3> src(n, Vec3{0, 0, 0});
-        const Tensor I{1, 0, 0, 0, 1, 0, 0, 0, 1};
-        for (const label cz : zone_) {
-            const std::size_t c = static_cast<std::size_t>(cz);
-            const Tensor Cd = muC[c] * D_ + (rhoC[c] * mag(U[c])) * F_;
-            const scalar iso = tr(Cd);
-            diag[c] = filter_[c] * (V[c] * iso);
-            src[c] = filter_[c] * (-(V[c] * dot(Cd - I * iso, U[c])));
+        const label n = static_cast<label>(filter_.size());
+        if (diagD_.size() != n) {
+            diagD_.assign(std::vector<scalar>(static_cast<std::size_t>(n), scalar(0)));
+            srcD_.assign(std::vector<Vec3>(static_cast<std::size_t>(n), Vec3{0, 0, 0}));
+            zoneD_.assign(zone_);
+            filterD_.assign(filter_);
         }
-        diagD_.assign(diag);
-        srcD_.assign(src);
+        const Vec3* U = eqn.psi().internal().data();
+        const scalar* rhoC = rho.internal().data();
+        const scalar* muC = host_.mu->internal().data();
+        const label* zone = zoneD_.data();
+        const scalar* filter = filterD_.data();
+        const FvMeshView m = host_.ctx.mesh().view();
+        const Tensor D = D_, F = F_;
+        scalar* diag = diagD_.data();
+        Vec3* src = srcD_.data();
+        parallel_for(
+            static_cast<label>(zoneD_.size()), VELA_LAMBDA(label i) {
+                const label c = zone[i];
+                const Tensor I{1, 0, 0, 0, 1, 0, 0, 0, 1};
+                const Tensor Cd = muC[c] * D + (rhoC[c] * mag(U[c])) * F;
+                const scalar iso = tr(Cd);
+                diag[c] = filter[c] * (m.V[c] * iso);
+                src[c] = filter[c] * (-(m.V[c] * dot(Cd - I * iso, U[c])));
+            });
         addCellDiagSource(eqn, diagD_.data(), srcD_.data());
     }
 
+private:
     void initialise() {
         const std::string where = "fvOptions " + name() + ": ";
         ChtMultiRegionSolver::Region* nbr = nullptr;
@@ -1596,6 +1613,8 @@ private:
     std::vector<scalar> VN_;
     Array<scalar> diagD_;
     Array<Vec3> srcD_;
+    Array<label> zoneD_;
+    Array<scalar> filterD_;
 };
 
 std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, const RegionList& regions,
