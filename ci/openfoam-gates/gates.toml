@@ -2397,6 +2397,20 @@ script = "tests/utilities/snappy_hex_mesh2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "snappyLayersOuter2412"
+title = "snappyHexMesh layers in v2412 outer iterations (nOuterIter 3 on walls and a faceZone: slice thickness, layers carried between passes, faceZone points merged at the end, side-face zone flips) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/snappy_layers_outer2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "PDRsetFields2412"
+title = "PDRsetFields on v2412 cases (simplePipeCage with and without an outer sphere region, blow-off panels: U, nut, ground patch, outer cells, panel thresholds) against stored v2412 log and file sums"
+shard = "utilities"
+script = "tests/utilities/pdr_set_fields2412_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "snappyHexMeshParallel"
 title = "snappyHexMesh -parallel (the serial mesher on a decomposed case, decomposed again) against the serial route, and per-processor topoSet, checkMesh and patchSummary -parallel"
 shard = "utilities"

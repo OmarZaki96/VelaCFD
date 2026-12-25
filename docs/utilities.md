@@ -4520,10 +4520,20 @@ writes them. The v1912 arithmetic is kept as it is, including its
 order-dependent scratch arrays and the cuboid trim that measures the
 overhang from the obstacle origin.
 
+In an OpenFOAM v2412 case it writes v2412's forms: `U` instead of `Ubet`,
+the kinematic `nut` instead of `mut`, the ground patch `ground` instead of
+`seaGround` (both names can be set in `patchNames { ground ..; outer ..; }`),
+the panels' `minThresholdValue`, PDRMeshDict's `wallPatch` and
+`cyclicMasterPatch`, v2412's zero-thickness rule for blow-off panels (below
+0.01) and its log (the outer region report, the block sizes). There an
+`outer` region of `system/PDRblockMeshDict` is accepted: the cells that
+`vela PDRblockMesh` adds around the block get the default values, as in
+v2412.
+
 The legacy obstacle and mesh tables (`-legacy`, `legacyObsSpec`,
-`legacyMeshSpec`), an `outer` region, a missing time directory (where
-OpenFOAM silently writes no fields) and a mesh in a time directory are
-refused.
+`legacyMeshSpec`), an `outer` region in a v1912 case, a missing time
+directory (where OpenFOAM silently writes no fields) and a mesh in a time
+directory are refused.
 
 ### Validation
 
@@ -4535,6 +4545,11 @@ partly outside boxes, gratings, x/y/z cylinders, diagonal beams, patches,
 louvres, groups and every option, plus `-time`, `-dry-run` and no
 obstacles: all identical. It also runs a must-fail control and three cases
 both tools reject.
+
+`tests/utilities/pdr_set_fields2412_validation.sh` runs the simplePipeCage
+tutorial as a v2412 case, with and without an outer sphere region, and a
+synthetic case with blow-off panels, each from PDRblockMesh on, and checks
+the log and every written file against stored v2412 output: identical.
 
 ## PDRblockMesh
 
