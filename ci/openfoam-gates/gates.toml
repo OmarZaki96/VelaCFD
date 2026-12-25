@@ -843,6 +843,13 @@ script = "tests/coded/v2412_stored_field_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412UniformScalar"
+title = "uniformDimensionedScalarField in coded function objects (thisDb, Time::constant, store, lookupObjectRef, Info form) against a stored OpenFOAM v2412 log"
+shard = "multiphase-b"
+script = "tests/coded/v2412_uniform_scalar_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412CodeFieldGrad"
 title = "Gradients of fields that coded function objects make (mesh C copy, Gauss linear and leastSquares, volTensorField write), postProcess -constant with the controlDict functions and readFields of fields written there, against stored OpenFOAM v2412 results"
 shard = "multiphase-b"

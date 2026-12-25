@@ -968,6 +968,9 @@ public:
     scalar endTimeValue() const { return c_->endTime; }
     label timeIndex() const { return static_cast<label>(c_->timeIndex); }
     word timeName() const { return c_->timeName; }
+    // The instances of the case's directories (IOobject instance).
+    word constant() const { return "constant"; }
+    word system() const { return "system"; }
     // OpenFOAM 13's Time::name() (the time directory's name).
     word name() const { return c_->timeName; }
     // The case directory (OpenFOAM's globalPath / path; serial runs).
@@ -996,10 +999,30 @@ private:
     scalar dt_;
 };
 
+class uniformDimensionedScalarField;
+
+// The run's registry as coded code sees it (mesh().thisDb(), io.db()):
+// the time, and the uniformDimensionedScalarFields the code stored.
 class objectRegistry {
 public:
     explicit objectRegistry(const VelaCodedContext& c) : time_(c) {}
     const Time& time() const { return time_; }
+    template <class F>
+    F* getObjectPtr(const word& name) const;
+    template <class F>
+    const F* findObject(const word& name) const {
+        return getObjectPtr<F>(name);
+    }
+    template <class F>
+    bool foundObject(const word& name) const {
+        return getObjectPtr<F>(name) != nullptr;
+    }
+    template <class F>
+    F& lookupObjectRef(const word& name) const;
+    template <class F>
+    const F& lookupObject(const word& name) const {
+        return lookupObjectRef<F>(name);
+    }
 
 private:
     Time time_;
@@ -1255,14 +1278,21 @@ public:
     }
     const word& name() const { return name_; }
     writeOption writeOpt() const { return w_; }
+    // The registry given to the constructor (mesh().thisDb()).
+    const objectRegistry& db() const {
+        if (!db_) throw std::runtime_error("IOobject " + name_ + ": no registry given (mesh().thisDb())");
+        return *db_;
+    }
 
 private:
     template <class X>
     void take(const X& x) {
         if constexpr (std::is_same_v<X, writeOption>) w_ = x;
+        if constexpr (std::is_same_v<X, objectRegistry>) db_ = &x;
     }
     word name_;
     writeOption w_ = NO_WRITE;
+    const objectRegistry* db_ = nullptr;
 };
 
 class fvMesh;
@@ -1650,6 +1680,60 @@ private:
     word name_;
     vector v_;
 };
+// A uniform scalar the code makes and stores (regIOobject::store): later
+// calls of the run find it with getObjectPtr/lookupObjectRef.
+class uniformDimensionedScalarField {
+public:
+    uniformDimensionedScalarField(const IOobject& io, const dimensionSet& d, scalar v)
+        : name_(io.name()), dims_(d), v_(v) {}
+    uniformDimensionedScalarField(const IOobject& io, const dimensioned<scalar>& d)
+        : name_(io.name()), dims_(d.dimensions()), v_(d.value()) {}
+    const word& name() const { return name_; }
+    const dimensionSet& dimensions() const { return dims_; }
+    const scalar& value() const { return v_; }
+    scalar& value() { return v_; }
+    // The registry takes the object, which was made with new.
+    void store();
+
+private:
+    word name_;
+    dimensionSet dims_;
+    scalar v_;
+};
+namespace detail {
+inline std::map<word, std::unique_ptr<uniformDimensionedScalarField>>& uniformScalars() {
+    static std::map<word, std::unique_ptr<uniformDimensionedScalarField>> m;
+    return m;
+}
+}  // namespace detail
+inline void uniformDimensionedScalarField::store() {
+    auto& p = detail::uniformScalars()[name_];
+    if (p.get() != this) p.reset(this);
+}
+// name [dimensions] value, as OpenFOAM writes a UniformDimensionedField.
+inline Ostream& operator<<(Ostream& os, const uniformDimensionedScalarField& f) {
+    os << f.name() << ' ' << '[';
+    for (int i = 0; i < 7; ++i) {
+        if (i) os << ' ';
+        os << f.dimensions().e[i];
+    }
+    os << ']' << ' ' << f.value();
+    return os;
+}
+template <class F>
+F* objectRegistry::getObjectPtr(const word& name) const {
+    static_assert(std::is_same_v<F, uniformDimensionedScalarField>,
+                  "VelaCFD coded code finds only uniformDimensionedScalarFields in the registry (thisDb())");
+    auto& m = detail::uniformScalars();
+    const auto it = m.find(name);
+    return it == m.end() ? nullptr : it->second.get();
+}
+template <class F>
+F& objectRegistry::lookupObjectRef(const word& name) const {
+    F* f = getObjectPtr<F>(name);
+    if (!f) throw std::runtime_error("lookupObject: no uniformDimensionedScalarField " + name + " in this run");
+    return *f;
+}
 // A faceZone: its faces (OpenFOAM's face labels) and flipMap.
 class faceZone : public labelList {
 public:
@@ -1731,6 +1815,11 @@ public:
     const scalarField& Vsc() const { return V_; }
     label nCells() const { return C_.size(); }
     const Time& time() const { return time_; }
+    // The registry of the run (IOobject(name, instance, mesh().thisDb())).
+    const objectRegistry& thisDb() const {
+        if (!db_) db_ = std::make_unique<objectRegistry>(*c_);
+        return *db_;
+    }
     const polyBoundaryMesh& boundaryMesh() const { return boundaryMesh_; }
     const std::vector<fvPatch>& boundary() const { return boundary_; }
     const cellZoneMesh& cellZones() const { return cellZones_; }
@@ -1771,12 +1860,15 @@ private:
     static word typeName() {
         if constexpr (std::is_same_v<F, surfaceScalarField>) return "surfaceScalarField";
         if constexpr (std::is_same_v<F, uniformDimensionedVectorField>) return "uniformDimensionedVectorField";
+        if constexpr (std::is_same_v<F, uniformDimensionedScalarField>) return "uniformDimensionedScalarField";
         if constexpr (std::is_same_v<F, volSymmTensorField>) return "volSymmTensorField";
         return std::is_same_v<F, volScalarField> ? "volScalarField" : "volVectorField";
     }
     template <class F>
     F* find(const word& name) const {
-        if constexpr (std::is_same_v<F, surfaceScalarField> || std::is_same_v<F, uniformDimensionedVectorField>)
+        if constexpr (std::is_same_v<F, uniformDimensionedScalarField>)
+            return thisDb().getObjectPtr<F>(name);
+        else if constexpr (std::is_same_v<F, surfaceScalarField> || std::is_same_v<F, uniformDimensionedVectorField>)
             return findOther<F>(name);
         else
             return findVol<F>(name);
@@ -1890,6 +1982,7 @@ private:
     cellZoneMesh cellZones_;
     faceZoneMesh faceZones_;
     mutable std::shared_ptr<surfaceScalarField> magSf_;
+    mutable std::unique_ptr<objectRegistry> db_;
     struct Cached {
         word key;
         std::shared_ptr<void> ptr;
