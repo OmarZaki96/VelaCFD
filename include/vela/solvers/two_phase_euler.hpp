@@ -346,6 +346,12 @@ public:
         // E1, E2; K is given directly (no CdRe, no swarm correction).
         int afGas = -1, afLiquid = -1, afSolid = -1;
         scalar E1 = 0, E2 = 0;
+        // OpenFOAM 13 aerosolDrag (type 15): the gas mean free path from
+        // sigma, and the Cunningham coefficients A1-A3.
+        scalar aeroSigma = 0, A1 = scalar(2.514), A2 = scalar(0.8), A3 = scalar(0.55);
+        // OpenFOAM 13 timeScaleFiltered (> 0: minRelaxTime): CdRe limited to
+        // d^2 rho_d/(0.75 Cs rho_c nu_c minRelaxTime).
+        scalar minRelaxTime = 0;
     };
     // AttouFerschneider's K of the pair (a, b) (any order).
     void attouFerschneiderK(const DragModel& dm, int a, int b, fv::volScalarField& K) const;
@@ -368,7 +374,8 @@ public:
                         fv::volScalarField& out) const;
     // A heat transfer model's K of phase disp in phase cont (cells):
     // 0 RanzMarshall, 1 spherical, 2 constantNu.
-    void heatTransferK(int type, scalar Nu, int disp, int cont, scalar residualAlpha, bool cpv, scalar* out) const;
+    void heatTransferK(int type, scalar Nu, int disp, int cont, scalar residualAlpha, bool cpv, scalar* out,
+                       scalar minRelaxTime = 0) const;
 
     // Drag K (cells and boundary faces), virtual mass and heat transfer
     // coefficients (cells).
@@ -456,6 +463,9 @@ public:
         int htType[2] = {0, 0};
         scalar htNu[2] = {0, 0};
         scalar htResidualAlpha[2] = {0, 0};
+        // OpenFOAM 13 timeScaleFiltered (> 0: minRelaxTime): K limited to
+        // max(alpha_d, ra) Cp_d rho_d/minRelaxTime.
+        scalar htMinRelax[2] = {0, 0};
         // OpenFOAM 13 two-resistance heat transfer (a_dispersedIn_b_inThe_c):
         // htSide[s][k], s the side (0 phase a, 1 phase b), k the dispersed
         // phase (0 a in b, 1 b in a); the same model types as ht (3:
@@ -655,7 +665,7 @@ public:
         // (heatTransferLimitedPhaseChange), linearised into p_rgh's equation.
         bool pressureImplicit = false;
         Array<scalar> dmDotdp;
-        // kind 2: wallBoiling.
+        // kind 2: wallBoiling; kind 3: reactionDrivenPhaseChange (species).
         std::unique_ptr<Of13WallBoiling> wb;
         // massDiffusionLimitedPhaseChange (kind 1): the interface
         // temperature Ts, nIter, the model's species, and per side (0: p1,
@@ -707,6 +717,11 @@ public:
     void of13NormaliseY(int i);
     void of13CorrectReactions();
     bool of13PhaseChangeMass(int i, Array<scalar>& m) const;
+    // reactionDrivenPhaseChange (kind 3): the rate of specie q of the model
+    // (q < 0: the total) from the current alpha1 and reaction rates; the
+    // rate a model gives now (kind 3 into scratch, otherwise the stored mDot).
+    void of13ReactionMDot(const Of13PhaseChange& pc, int q, Array<scalar>& out) const;
+    const scalar* of13PhaseChangeRate(const Of13PhaseChange& pc, Array<scalar>& scratch) const;
     void of13PhaseChangeMomentum(int i, fv::fvVectorMatrix& M) const;
     // massTransfer::addSup(alpha, rho, field) for a phase's turbulence
     // field (k, epsilon, omega): posPart(S) field_other + fvm::Sp(negPart(S), field).
@@ -776,6 +791,9 @@ public:
     void correctPopBal13(bool finalIter);
     void popBal13Sources();
     void popBal13Diameter();
+    void popBal13Shape(std::size_t b, std::size_t e, bool finalIter);
+    void popBal13PhaseChangeSources();
+    void popBal13CollisionDiameters();
     int popBal13Group(int phase) const;
     void popBal13Mixture();
     void addPopBal13Momentum(int i, fv::fvVectorMatrix& M) const;
@@ -1040,13 +1058,46 @@ private:
         std::unique_ptr<fv::volVectorField> U;
         std::vector<std::unique_ptr<fv::volScalarField>> f;
         std::vector<io::FieldData> fData;
+        // shapeModel fractal (every velocity group): per size group the
+        // fractal dimension Df and prefactor alphaC, the surface area to
+        // volume ratio kappa<i>.<phase>, its coalescence and breakup source
+        // (the shape model's src) and the collision diameter dColl (the
+        // group's d(), updated by its correct()).
+        bool fractal = false;
+        std::vector<scalar> Df, alphaC;
+        std::vector<std::unique_ptr<fv::volScalarField>> kappa;
+        std::vector<io::FieldData> kappaData;
+        std::vector<Array<scalar>> kappaSu, dColl;
+        // KochFriedlanderSintering (fvModels): tau = Cs dp^n T^m exp(Ta/T
+        // (1 - dpMin/dp)), dp = 6/max(6/dSph, kappa).
+        struct Sintering {
+            std::string name;
+            scalar Cs = 0, n = 0, m = 0, Ta = 0, dpMin = 0;
+        };
+        std::vector<Sintering> sintering;
+        // Phase change into or out of a velocity group phase (OpenFOAM 13
+        // fvSpecificSource with the size groups' `sources`): per model, the
+        // phase-change entry's index, each group's share eta_i of the rate
+        // (distributionSizeGroup: etaV(i, distribution), fixedValue
+        // distributions) and, fractal, kappa's uniformValue
+        // (uniformFixedValueSurfaceAreaVolumeRatio: eta_i uniformValue).
+        struct PcSource {
+            std::size_t pc = 0;
+            std::vector<scalar> eta;
+            std::vector<std::shared_ptr<fv::Function1<scalar>>> kappaValue;
+        };
+        std::vector<PcSource> pcSources;
+        bool pcBuilt = false;
         // Coalescence models in the order given (their rates are summed):
-        // 0 AdachiStuartFokkink, 1 LehrMilliesMewes, 2 PrinceBlanch.
+        // 0 AdachiStuartFokkink, 1 LehrMilliesMewes, 2 PrinceBlanch,
+        // 3 DahnekeInterpolation (Brownian and ballistic collisions, with the
+        // gas mean free path from sigma and the Cunningham A1-A3).
         struct Coalescence {
             int type = 0;
             scalar uCrit = scalar(0.08), alphaMax = scalar(0.6);
             scalar C1 = scalar(0.356), h0 = scalar(1e-4), hf = scalar(1e-8);
             bool turbulence = false, buoyancy = false, laminarShear = false;
+            scalar sigma = 0, A1 = scalar(2.514), A2 = scalar(0.8), A3 = scalar(0.55);
         };
         std::vector<Coalescence> coalescence;
         struct Kusters {
@@ -1063,6 +1114,9 @@ private:
         std::vector<Array<scalar>> expansion, dilErr;  // per phase
         long counter = 0;
     };
+    // The phase-change rate S (kg/m^3/s, + into the phase) of model q of
+    // pcSources for phase p (empty when the model does not touch it).
+    bool popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const;
     PopBal13 pb13_;
     // populationBalanceTwoPhaseSystem: one population balance with one
     // velocity group (the phase whose diameterModel is velocityGroup).

@@ -280,7 +280,16 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   copyExcept(c, {"type", "libs", "phaseLimitStabilisationCoeffs"}) + "}\n";
         return true;
     }
-    if (type == "heatTransferLimitedPhaseChange" || type == "massDiffusionLimitedPhaseChange" || type == "wallBoiling") {
+    if (type == "KochFriedlanderSintering") {
+        // OpenFOAM 13 population balance sintering: the Euler solver's
+        // fractal size groups read it (the option adds nothing itself).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationPopulationBalanceSource;\nmodel " + type + ";\n" +
+                  copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "heatTransferLimitedPhaseChange" || type == "massDiffusionLimitedPhaseChange" || type == "wallBoiling" ||
+        type == "reactionDrivenPhaseChange") {
         // OpenFOAM 13 multiphaseEuler phase change: the Euler solver reads
         // the model (foundationPhaseChange options add nothing themselves).
         const Dictionary& c = coeffsOf(o, type);

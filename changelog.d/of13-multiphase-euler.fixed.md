@@ -5,3 +5,5 @@
 - Euler-Euler momentum convection with `linearUpwind <grad scheme>` now uses the named gradient scheme (for example `limited`), not `grad(U)`'s.
 - OpenFOAM 13 `mappedInternal` inlets sample the lower-numbered cell when the sample point lies on a face between two cells, as OpenFOAM 13's cell search does (bubblePipe's recycled inlet sat exactly on a cell face).
 - OpenFOAM 13 `phaseTurbulenceStabilisation` skips another phase whose fractions equal this phase's in every cell, as OpenFOAM 13 does (it compares the fraction values).
+- OpenFOAM 13 heat transfer models default `residualAlpha` to the square root of the two phases' (v1912: the dispersed phase's); it matters where the dispersed fraction is below its residual value.
+- `system/functions` (OpenFOAM Foundation's function object file) is read as Foundation syntax, so `#includeFunc` calls with dictionary arguments such as `cellZone={...}` work.

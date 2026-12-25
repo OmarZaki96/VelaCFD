@@ -173,7 +173,11 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
                     (void)side(p, pr);
                 }
     for (const PairEntry& p : thermalPhaseChange_ ? std::vector<PairEntry>{} : pairTable(pp, "heatTransfer", false)) {
-        const std::string type = p.dict.get<std::string>("type");
+        // OpenFOAM 13 timeScaleFiltered: the inner heatTransferModel, limited.
+        const bool filtered = io::foundationDialect() && p.dict.get<std::string>("type") == "timeScaleFiltered";
+        const io::Dictionary* inner = filtered ? p.dict.findDict("heatTransferModel") : &p.dict;
+        if (!inner) throw std::runtime_error(src + ": timeScaleFiltered heat transfer: heatTransferModel not found");
+        const std::string type = inner->get<std::string>("type");
         const int ht = type == "RanzMarshall" ? 0 : type == "spherical" ? 1 : type == "constantNu" ? 2 : -1;
         if (p.kind != "in" || ht < 0)
             io::refuse("heatTransferModel", src + ": heat transfer model " + type + " for (" + p.first + " " + p.kind +
@@ -184,9 +188,16 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         const int k = side(p, pr);
         pr->ht[k] = true;
         pr->htType[k] = ht;
-        if (ht == 2) pr->htNu[k] = entryValue(p.dict, "Nu");
-        pr->htResidualAlpha[k] = p.dict.findEntry("residualAlpha")
-                                     ? entryValue(p.dict, "residualAlpha")
+        if (ht == 2) pr->htNu[k] = entryValue(*inner, "Nu");
+        if (filtered) pr->htMinRelax[k] = entryValue(p.dict, "minRelaxTime");
+        // OpenFOAM 13 heatTransferModel: residualAlpha defaults to the sqrt
+        // of the two phases' (timeScaleFiltered's own entry, passed to the
+        // inner model); v1912: the dispersed phase's.
+        const scalar raA = phases_[static_cast<std::size_t>(pr->a)].residualAlpha;
+        const scalar raB = phases_[static_cast<std::size_t>(pr->b)].residualAlpha;
+        pr->htResidualAlpha[k] = p.dict.findEntry("residualAlpha") ? entryValue(p.dict, "residualAlpha")
+                                 : io::foundationDialect()
+                                     ? std::sqrt(raA * raB)
                                      : phases_[static_cast<std::size_t>(k == 0 ? pr->a : pr->b)].residualAlpha;
     }
     // OpenFOAM 13 two-resistance heat transfer: heatTransfer.<phase> tables
@@ -500,7 +511,7 @@ void TwoPhaseEulerSolver::pairHeatTransfer(const MPair& pr, Array<scalar>& Kh) c
         const int disp = k == 0 ? pr.a : pr.b, cont = k == 0 ? pr.b : pr.a;
         Array<scalar>& out = K[static_cast<std::size_t>(k)];
         out = Array<scalar>(nc);
-        heatTransferK(pr.htType[k], pr.htNu[k], disp, cont, pr.htResidualAlpha[k], true, out.data());
+        heatTransferK(pr.htType[k], pr.htNu[k], disp, cont, pr.htResidualAlpha[k], true, out.data(), pr.htMinRelax[k]);
     }
     Kh = Array<scalar>(nc);
     scalar* o = Kh.data();

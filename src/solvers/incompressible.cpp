@@ -783,6 +783,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             // interpolate(rAU) and the ddtCorr old-time flux add OpenFOAM's
             // skewness correction.
             if (e->keyword() == "default" && ctx_->skewCorrectedInterpolation()) continue;
+            // OpenFOAM 13 multiphaseEuler: "fi" is the fractal size groups'
+            // flux interpolation, which the population balance reads.
+            if (e->keyword() == "fi" && io::foundationDialect() &&
+                io::fileExists(case_.constantDir() + "/phaseProperties"))
+                continue;
             if (!e->isStream() || io::toString(e->stream()) != "linear")
                 io::notices().approximated(is->sourceName(), "interpolationSchemes/" + e->keyword(),
                                            "face interpolation is always linear");

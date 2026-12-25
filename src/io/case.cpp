@@ -205,7 +205,13 @@ ControlDict readControlDict(const std::string& caseDir) {
         // OpenFOAM Foundation: function objects in system/functions; OpenFOAM
         // 13 ignores controlDict's functions when that file exists.
         {
-            Dictionary f = readDictionary(ff, po);
+            // Only OpenFOAM Foundation reads system/functions: its
+            // #includeFunc calls are Foundation ones (dictionary arguments
+            // such as cellZone={...} included), whatever the dialect flag says
+            // this early.
+            ParseOptions fpo = po;
+            fpo.foundation = true;
+            Dictionary f = readDictionary(ff, fpo);
             f.setSourceName(ff);
             c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
         }

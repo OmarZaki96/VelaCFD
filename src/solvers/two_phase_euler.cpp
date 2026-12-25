@@ -118,7 +118,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     for (const auto& o : fvOptions_->options())
         if (o->type() != "scalarSemiImplicitSource" && o->type() != "vectorSemiImplicitSource" &&
             o->type() != "limitTemperature" &&
-            !((o->type() == "foundationMassSource" || o->type() == "foundationPhaseChange") && io::foundationDialect()))
+            !((o->type() == "foundationMassSource" || o->type() == "foundationPhaseChange" ||
+               o->type() == "foundationPopulationBalanceSource") &&
+              io::foundationDialect()))
             io::refuse("twoPhaseEulerFoamFvOptions", "fvOptions " + o->name() + ": type " + o->type() +
                                                          " in twoPhaseEulerFoam cases is not implemented yet "
                                                          "(scalarSemiImplicitSource, vectorSemiImplicitSource, "
@@ -726,11 +728,24 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         pb13_.vgs.push_back(me);
         pb13_.vgBegin.push_back(pb13_.x.size());
         const std::string shape = c->getOrDefault<std::string>("shapeModel", "spherical");
-        if (shape != "spherical")
+        if (shape != "spherical" && shape != "fractal")
             io::refuse("shapeModel", d.sourceName() + ": " + ph.name + ": shapeModel " + shape +
-                                         " is not implemented (spherical)");
+                                         " is not implemented (spherical, fractal)");
+        const bool fractal = shape == "fractal";
+        if (pb13_.vgs.size() > 1 && fractal != pb13_.fractal)
+            throw std::runtime_error(d.sourceName() + ": " + ph.name + ": the " + shape +
+                                     " shapeModel requires all phases of the population balance to have it");
+        pb13_.fractal = fractal;
         for (const NamedDict& g : namedDictList(*c, "sizeGroups")) {
             const scalar ds = entryValue(g.dict, "dSph");
+            if (fractal) {
+                if (g.dict.found("kappa"))
+                    throw std::runtime_error(d.sourceName() + ": " + ph.name +
+                                             ": a 'kappa' entry should not be specified for a size group; "
+                                             "initialise it within the kappa field instead");
+                pb13_.Df.push_back(entryValue(g.dict, "Df"));
+                pb13_.alphaC.push_back(entryValue(g.dict, "alphaC"));
+            }
             if (g.dict.found("value"))
                 throw std::runtime_error(d.sourceName() + ": " + ph.name +
                                          ": a 'value' entry should not be specified for a size group");
@@ -4697,7 +4712,10 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
         if (ph.kappai) ph.kappai->storeOldTime();
         if (ph.velocityGroup && pb13_.on)
             for (std::size_t g = 0; g < pb13_.f.size(); ++g)
-                if (pb13_.gph[g] == static_cast<int>(&ph - phases_.data())) pb13_.f[g]->storeOldTime();
+                if (pb13_.gph[g] == static_cast<int>(&ph - phases_.data())) {
+                    pb13_.f[g]->storeOldTime();
+                    if (pb13_.fractal) pb13_.kappa[g]->storeOldTime();
+                }
         if (ph.hasAlpha0) {
             ph.alpha0 = ph.alpha->internal().clone();
             ph.alpha0B = ph.alpha->boundary().clone();
@@ -5261,6 +5279,9 @@ const fv::volScalarField* TwoPhaseEulerSolver::findExtraScalarField(const std::s
         if (ph.velocityGroup && pb13_.on)
             for (const auto& f : pb13_.f)
                 if (name == f->name()) return f.get();
+        if (ph.velocityGroup && pb13_.on)
+            for (const auto& k : pb13_.kappa)
+                if (name == k->name()) return k.get();
         if (pb13_.alphas && name == pb13_.alphas->name()) return pb13_.alphas.get();
         if (pb13_.dsm && name == pb13_.dsm->name()) return pb13_.dsm.get();
         if (popBal_.alphas && name == popBal_.alphas->name()) return popBal_.alphas.get();
@@ -5486,6 +5507,10 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             for (std::size_t g = 0; g < pb13_.f.size(); ++g)
                 if (pb13_.gph[g] == static_cast<int>(&ph - phases_.data()))
                     data.push_back(toFieldData(*pb13_.f[g], pb13_.fData[g]));
+            if (pb13_.fractal)
+                for (std::size_t g = 0; g < pb13_.kappa.size(); ++g)
+                    if (pb13_.gph[g] == static_cast<int>(&ph - phases_.data()))
+                        data.push_back(toFieldData(*pb13_.kappa[g], pb13_.kappaData[g]));
             data.push_back(toFieldData(*ph.dIate, dimensions(0, 1, 0), "calculated"));
         } else if (ph.velocityGroup) {
             // f.<phase>.<balance> (as read), its size groups and the Sauter
@@ -5548,7 +5573,7 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         }
         if (pc.kind == 2)
             of13WallBoilingWrite(pc, data);
-        else
+        else if (pc.kind != 3)
             internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
     }
     if (thermalPhaseChange_)

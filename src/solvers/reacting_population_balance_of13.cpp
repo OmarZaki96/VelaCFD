@@ -195,11 +195,22 @@ void TwoPhaseEulerSolver::readPopBal13(const io::Dictionary& pp) {
             cm.turbulence = d.get<bool>("turbulence");
             cm.buoyancy = d.get<bool>("buoyancy");
             cm.laminarShear = d.get<bool>("laminarShear");
+        } else if (m.first == "DahnekeInterpolation") {
+            cm.type = 3;
+            cm.sigma = entryScalar(d, "sigma");
+            cm.A1 = entryScalarOr(d, "A1", cm.A1);
+            cm.A2 = entryScalarOr(d, "A2", cm.A2);
+            cm.A3 = entryScalarOr(d, "A3", cm.A3);
         } else {
             io::refuse("coalescenceModel", c->sourceName() + ": coalescence model " + m.first +
                                                " is not implemented on OpenFOAM 13's population balance "
-                                               "(AdachiStuartFokkink, LehrMilliesMewes, PrinceBlanch)");
+                                               "(AdachiStuartFokkink, LehrMilliesMewes, PrinceBlanch, "
+                                               "DahnekeInterpolation)");
         }
+        if (pb.fractal && cm.type != 3)
+            io::refuse("coalescenceModel", c->sourceName() + ": coalescence model " + m.first +
+                                               " with the fractal shape model is not implemented "
+                                               "(DahnekeInterpolation)");
         pb.coalescence.push_back(cm);
     }
     for (const auto& m : modelList(*c, "binaryBreakupModels", store)) {
@@ -226,6 +237,31 @@ void TwoPhaseEulerSolver::readPopBal13(const io::Dictionary& pp) {
         k.Df = entryScalar(d, "Df");
         k.C4 = entryScalarOr(d, "C4", scalar(18.25));
         pb.kusters.push_back(k);
+    }
+    if (pb.fractal && (pb.lehrBinary > 0 || !pb.kusters.empty()))
+        io::refuse("breakupModel", c->sourceName() + ": breakup with the fractal shape model is not implemented");
+    // fvModels KochFriedlanderSintering of this population balance (the
+    // fractal groups' kappa equations).
+    pb.sintering.clear();
+    for (const auto& o : fvOptions_->options()) {
+        if (o->type() != "foundationPopulationBalanceSource") continue;
+        const io::Dictionary& od = o->optionDict();
+        const std::string model = od.get<std::string>("model");
+        if (model != "KochFriedlanderSintering")
+            io::refuse("fvModel", "fvModels/" + o->name() + ": " + model + " is not implemented");
+        if (od.get<std::string>("populationBalance") != pb.name)
+            throw std::runtime_error("fvModels/" + o->name() + ": unknown population balance " +
+                                     od.get<std::string>("populationBalance"));
+        if (!pb.fractal)
+            io::refuse("fvModel", "fvModels/" + o->name() + ": KochFriedlanderSintering without fractal size groups");
+        PopBal13::Sintering sm;
+        sm.name = o->name();
+        sm.Cs = entryScalar(od, "Cs");
+        sm.n = entryScalar(od, "n");
+        sm.m = entryScalar(od, "m");
+        sm.Ta = entryScalar(od, "Ta");
+        sm.dpMin = entryScalarOr(od, "dpMin", 0);
+        pb.sintering.push_back(sm);
     }
     for (const char* k : {"coalescenceModels", "binaryBreakupModels", "breakupModels", "continuousPhase"})
         if (const io::Entry* e = c->findEntry(k)) e->markUsed();
@@ -265,6 +301,34 @@ void TwoPhaseEulerSolver::initPopBal13() {
         pb.fData.push_back(std::move(data));
         pb.f.push_back(std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, pb.fData.back())));
         ctx_->registry().add(*pb.f.back());
+    }
+    // fractal: kappa<i>.<phase>, else kappaDefault.<phase> (MUST_READ).
+    pb.kappa.clear();
+    pb.kappaData.clear();
+    pb.kappaSu.clear();
+    pb.dColl.clear();
+    if (pb.fractal) {
+        for (std::size_t i = 0; i < n; ++i) {
+            const Phase& ph = phases_[static_cast<std::size_t>(pb.gph[i])];
+            const std::string name = "kappa" + std::to_string(i) + "." + ph.name;
+            io::FieldData data;
+            if (case_.hasField(name, startTimeName_)) {
+                log_ << "Reading field " << name << "\n\n";
+                data = case_.readField(name, startTimeName_);
+            } else {
+                data = case_.readField("kappaDefault." + ph.name, startTimeName_);
+                data.name = name;
+            }
+            pb.kappaData.push_back(std::move(data));
+            pb.kappa.push_back(std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, pb.kappaData.back())));
+            ctx_->registry().add(*pb.kappa.back());
+            Array<scalar> a, b;
+            zeroedArrayS(a, nc);
+            zeroedArrayS(b, nc);
+            pb.kappaSu.push_back(std::move(a));
+            pb.dColl.push_back(std::move(b));
+        }
+        popBal13CollisionDiameters();
     }
     pb.Su.clear();
     pb.Sp.clear();
@@ -364,6 +428,17 @@ void TwoPhaseEulerSolver::popBal13Diameter() {
             const SW a = wr(sumF);
             const SW b = wr(sumA);
             const scalar xi = pb.x[i];
+            if (pb.fractal) {
+                // a = kappa x
+                const SP kap = rd(*pb.kappa[i]);
+                cellsAndFaces(
+                    ctx, VELA_LAMBDA(label k, bool bf) {
+                        const scalar m = f(k, bf) > rvs ? f(k, bf) : rvs;
+                        a(k, bf) = a(k, bf) + m;
+                        b(k, bf) = b(k, bf) + (m * (kap(k, bf) * xi)) / xi;
+                    });
+                continue;
+            }
             const scalar ai = (scalar(6) / pb.dSph[i]) * xi;
             cellsAndFaces(
                 ctx, VELA_LAMBDA(label k, bool bf) {
@@ -376,6 +451,23 @@ void TwoPhaseEulerSolver::popBal13Diameter() {
         const SP b = rd(sumA);
         const SW o = wr(*ph.dIate);
         cellsAndFaces(ctx, VELA_LAMBDA(label k, bool bf) { o(k, bf) = (scalar(6) * a(k, bf)) / b(k, bf); });
+    }
+}
+
+void TwoPhaseEulerSolver::popBal13CollisionDiameters() {
+    // fractal::dColl(): 6/kappa (x kappa^3/(36 pi alphaC))^(1/Df).
+    PopBal13& pb = pb13_;
+    const label nc = ctx_->nCells();
+    const scalar pi36 = static_cast<scalar>(36 * kPi);
+    for (std::size_t i = 0; i < pb.x.size(); ++i) {
+        const scalar* k = pb.kappa[i]->internal().data();
+        scalar* o = pb.dColl[i].data();
+        const scalar xi = pb.x[i], aC = pb.alphaC[i], rDf = scalar(1) / pb.Df[i];
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar k3 = k[c] * (k[c] * k[c]);
+                o[c] = (scalar(6) / k[c]) * std::pow((xi * k3) / (pi36 * aC), rDf);
+            });
     }
 }
 
@@ -461,7 +553,14 @@ void TwoPhaseEulerSolver::popBal13Sources() {
         scalar* d = f.dmdtf.data();
         parallel_for(nc, VELA_LAMBDA(label c) { d[c] = 0; });
     }
+    // The shape models' reset(): src = 0.
+    for (Array<scalar>& a : pb.kappaSu) {
+        scalar* d = a.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { d[c] = 0; });
+    }
     if (pb.coalescence.empty() && pb.kusters.empty() && pb.lehrBinary == 0) return;
+    bool needEps = !pb.kusters.empty() || pb.lehrBinary > 0;
+    for (const PopBal13::Coalescence& cm : pb.coalescence) needEps = needEps || cm.type != 3;
     // continuousTurbulence().epsilon(): the k-epsilon models' field, or
     // kOmegaSST's betaStar k omega.
     const fv::volScalarField* epsF = pc.turbulence ? pc.turbulence->findField("epsilon") : nullptr;
@@ -475,10 +574,10 @@ void TwoPhaseEulerSolver::popBal13Sources() {
         const scalar bs = sst->betaStar();
         parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (bs * k[c]) * w[c]; });
     }
-    if (!epsF && !sst)
+    if (needEps && !epsF && !sst)
         io::refuse("populationBalance", "the coalescence and breakup models need the continuous phase " + pc.name +
                                             "'s turbulence epsilon (k-epsilon or kOmegaSST models)");
-    const scalar* eps = epsF ? epsF->internal().data() : epsSST.data();
+    const scalar* eps = epsF ? epsF->internal().data() : sst ? epsSST.data() : nullptr;
     if (std::getenv("VELA_OF13_DEBUG")) {
         const auto dbg = [&](const std::string& k, const scalar* x) {
             Array<scalar> t(nc);
@@ -493,7 +592,11 @@ void TwoPhaseEulerSolver::popBal13Sources() {
         };
         if (pb.alphas) dbg("pbAlphas", pb.alphas->internal().data());
         for (std::size_t i = 0; i < n; ++i) dbg("pbF" + std::to_string(i), pb.f[i]->internal().data());
-        dbg("pbEps", eps);
+        if (eps) dbg("pbEps", eps);
+        for (std::size_t i = 0; i < pb.kappa.size(); ++i) {
+            dbg("pbKappa" + std::to_string(i), pb.kappa[i]->internal().data());
+            dbg("pbDColl" + std::to_string(i), pb.dColl[i].data());
+        }
     }
     fv::volScalarField nucF = calculated(ctx, "nu");
     phaseNu(pb.cont, nucF);
@@ -560,6 +663,41 @@ void TwoPhaseEulerSolver::popBal13Sources() {
         }
         const scalar* shear = shearA.data();
         const scalar magG = magV(g_);
+        // DahnekeInterpolation: BrownianCollisions::precompute, the mean free
+        // path lambda = k T_c/(sqrt(2) pi p sigma^2); the groups' diameters
+        // d() (fractal: dColl; spherical: dSph).
+        bool dahneke = false;
+        for (const PopBal13::Coalescence& cm : pb.coalescence) dahneke = dahneke || cm.type == 3;
+        std::vector<Array<scalar>> lambdaA;
+        std::vector<Array<scalar>> dSphA;
+        Array<scalar> brA(dahneke ? nc : 0), baA(dahneke ? nc : 0);
+        const scalar kB = scalar(1.38065e-23);
+        const scalar* Tc = pc.thermo->T().internal().data();
+        const scalar* muc = pc.thermo->mu().internal().data();
+        if (dahneke) {
+            const scalar* pp = pc.thermo->p().internal().data();
+            const scalar s2pi = static_cast<scalar>(std::sqrt(2.0) * kPi);
+            for (const PopBal13::Coalescence& cm : pb.coalescence) {
+                Array<scalar> l(cm.type == 3 ? nc : 0);
+                if (cm.type == 3) {
+                    scalar* o = l.data();
+                    const scalar sig2 = cm.sigma * cm.sigma;
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (kB * Tc[c]) / ((s2pi * pp[c]) * sig2); });
+                }
+                lambdaA.push_back(std::move(l));
+            }
+            if (!pb.fractal)
+                for (std::size_t i = 0; i < n; ++i) {
+                    Array<scalar> a(nc);
+                    scalar* o = a.data();
+                    const scalar d = pb.dSph[i];
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = d; });
+                    dSphA.push_back(std::move(a));
+                }
+        }
+        const auto dOf = [&](std::size_t i) -> const scalar* {
+            return pb.fractal ? pb.dColl[i].data() : dSphA[i].data();
+        };
         // popBal_.alphas(): the velocity groups' fraction (with one group,
         // its phase's current fraction; with more, as of the last correct).
         const scalar* alphas =
@@ -573,8 +711,36 @@ void TwoPhaseEulerSolver::popBal13Sources() {
                 const scalar* aj = alphaOf(j);
                 const scalar dij = pb.dSph[i] + pb.dSph[j];
                 parallel_for(nc, VELA_LAMBDA(label c) { rate[c] = 0; });
-                for (const PopBal13::Coalescence& cm : pb.coalescence) {
-                    if (cm.type == 0) {
+                for (std::size_t q = 0; q < pb.coalescence.size(); ++q) {
+                    const PopBal13::Coalescence& cm = pb.coalescence[q];
+                    if (cm.type == 3) {
+                        // BrownianCollisions: 8 k T_c/(3 mu_c) (d_i + d_j)
+                        // (Cc_i/d_i + Cc_j/d_j), Cc = 1 + lambda/d (A1 + A2
+                        // exp(-A3 d/lambda)); ballisticCollisions: sqrt(3 k
+                        // T_c/rho_i) (d_i + d_j)^2 sqrt(1/d_i^3 + 1/d_j^3);
+                        // rate += Br (1 + Kn)/(1 + 2 Kn + 2 Kn^2), Kn = Br/(2
+                        // ba).
+                        const scalar* lam = lambdaA[q].data();
+                        const scalar* di = dOf(i);
+                        const scalar* dj = dOf(j);
+                        const scalar* rhoI = phi.thermo->rhoField()->internal().data();
+                        const scalar A1 = cm.A1, A2 = cm.A2, mA3 = -cm.A3;
+                        const scalar k8 = scalar(8) * kB, k3 = scalar(3) * kB;
+                        parallel_for(
+                            nc, VELA_LAMBDA(label c) {
+                                const scalar l = lam[c], a = di[c], b = dj[c];
+                                const scalar Cci = scalar(1) + (l / a) * (A1 + A2 * std::exp((mA3 * a) / l));
+                                const scalar Ccj = scalar(1) + (l / b) * (A1 + A2 * std::exp((mA3 * b) / l));
+                                const scalar br =
+                                    ((((k8 * Tc[c]) / (scalar(3) * muc[c])) * (a + b)) * (Cci / a + Ccj / b));
+                                const scalar ab = a + b;
+                                const scalar ba = (std::sqrt((k3 * Tc[c]) / rhoI[c]) * (ab * ab)) *
+                                                  std::sqrt(scalar(1) / (a * (a * a)) + scalar(1) / (b * (b * b)));
+                                const scalar kn = br / (scalar(2) * ba);
+                                rate[c] = rate[c] + (br * (scalar(1) + kn)) /
+                                                        ((scalar(1) + scalar(2) * kn) + scalar(2) * (kn * kn));
+                            });
+                    } else if (cm.type == 0) {
                         // AdachiStuartFokkink: (4/3) sqrt(0.3 pi epsilon/nu) (d_i + d_j)^3
                         const scalar c03pi = static_cast<scalar>(0.3 * kPi);
                         parallel_for(
@@ -663,12 +829,19 @@ void TwoPhaseEulerSolver::popBal13Sources() {
                     scalar* dj = ifaceOf(k, j, sj);
                     const scalar ci = static_cast<scalar>((si * static_cast<double>(pb.x[i])) / v);
                     const scalar cj = static_cast<scalar>((sj * static_cast<double>(pb.x[j])) / v);
+                    // fractal (SecondaryPropertyModel::addCoalescence):
+                    // src_k += (kappa_i x_i + kappa_j x_j)/(x_i + x_j) Sui.
+                    scalar* ks = pb.fractal ? pb.kappaSu[k].data() : nullptr;
+                    const scalar* ki = pb.fractal ? pb.kappa[i]->internal().data() : nullptr;
+                    const scalar* kj = pb.fractal ? pb.kappa[j]->internal().data() : nullptr;
+                    const scalar xI = pb.x[i], xJ = pb.x[j], xIJ = pb.x[i] + pb.x[j];
                     parallel_for(
                         nc, VELA_LAMBDA(label c) {
                             const scalar sui = ((((s * rate[c]) * fi[c]) * ai[c]) * fj[c]) * aj[c];
                             su[c] = su[c] + sui;
                             if (di) di[c] = di[c] + (ci * sui) * ri[c];
                             if (dj) dj[c] = dj[c] + (cj * sui) * rj[c];
+                            if (ks) ks[c] = ks[c] + ((ki[c] * xI + kj[c] * xJ) / xIJ) * sui;
                         });
                 }
                 // deathByCoalescence(i, j)
@@ -809,6 +982,7 @@ void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
     // dilatation error), the expansion rate (precomputeExpansion: -(ddt(alpha,
     // rho) + div(alphaRhoPhi))/rho + ddt(alpha) + div(alphaPhi)) and
     // computeDilatationErrors' first part ddt(alpha) + div(alphaPhi) - S/rho.
+    popBal13PhaseChangeSources();
     std::vector<Array<scalar>> massS(np), ddDiv(np);
     std::vector<char> hasMass(np, 0);
     for (int p : pb.vgs) {
@@ -817,6 +991,8 @@ void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
         if (fvOptions_ && !fvOptions_->options().empty())
             for (const auto& o : fvOptions_->options()) {
                 if (!o->isActive()) continue;
+                // phase change: the size groups' sources, below.
+                if (o->type() == "foundationPhaseChange" || o->type() == "foundationPopulationBalanceSource") continue;
                 const bool onPhase =
                     o->applyToField(ph.alpha->name()) >= 0 || o->applyToField("thermo:rho." + ph.name) >= 0;
                 if (!onPhase) continue;
@@ -850,10 +1026,28 @@ void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
                 e[c] = ((-(A + d1[c])) / r[c] + C) + d2[c];
                 dd[c] = C + d2[c];
             });
+        if (std::getenv("VELA_OF13_DEBUG")) {
+            const std::vector<scalar> h = pb.expansion[pu].toHost();
+            long double t = 0;
+            long np = 0;
+            for (scalar y : h) {
+                t += std::fabs(static_cast<long double>(y));
+                if (y > 0) ++np;
+            }
+            char buf[64];
+            std::snprintf(buf, sizeof buf, "%.17g", static_cast<double>(t));
+            log_ << "DBG pbER " << buf << " npos " << np << "\n";
+        }
         if (hasMass[pu]) {
             const scalar* ms = massS[pu].data();
             const scalar* V = v.m.V;
             parallel_for(nc, VELA_LAMBDA(label c) { dd[c] = dd[c] - (ms[c] / V[c]) / r[c]; });
+        }
+        for (const PopBal13::PcSource& q : pb.pcSources) {
+            Array<scalar> S;
+            if (!popBal13PcRate(q, p, S)) continue;
+            const scalar* sc = S.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { dd[c] = dd[c] - sc[c] / r[c]; });
         }
     }
     const std::vector<scalar>& x = pb.x;
@@ -1029,6 +1223,16 @@ void TwoPhaseEulerSolver::solvePopBal13(bool finalIter) {
             M.addSuSp(suspA);
             M.addSource(su, 1);
             M.addSp(rhsSp);
+            for (const PopBal13::PcSource& q : pb.pcSources) {
+                // fvSpecificSource: S eta_i (distributionSizeGroup, internal
+                // coefficient 0), divided by rho.
+                Array<scalar> S;
+                if (!popBal13PcRate(q, pb.gph[i], S)) continue;
+                const scalar* sc = S.data();
+                const scalar eta = q.eta[i];
+                scalar* ms = M.source().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { ms[c] += ((sc[c] * eta) * v.m.V[c]) / r[c]; });
+            }
             if (hasMass[pu]) {
                 // fvModels.source(alpha, rho, f)/rho.
                 fv::fvScalarMatrix Mo(f);
@@ -1121,11 +1325,199 @@ void TwoPhaseEulerSolver::addPopBal13Momentum(int i, fv::fvVectorMatrix& M) cons
         });
 }
 
+void TwoPhaseEulerSolver::popBal13Shape(std::size_t b, std::size_t e, bool finalIter) {
+    // fractal::correct() of size groups [b, e) (sizeGroup::correct, before
+    // the velocity group's scale): with alphaFi = alpha f_i and alphaFiPhi =
+    // max(interpolate(f_i, "fi"), small) alphaPhi,
+    //   ddt(alpha, f_i, kappa) + div(alphaFiPhi, kappa)
+    //   == src + Sp(Sp_i f_i, kappa) + expansionSu(i, f kappa)
+    //    + Sp(expansionSp_i f_i, kappa) + fvModels.source(alphaFi, rho,
+    //    kappa)/rho - correction(Sp(max(ra - alpha f_i, 0)/deltaT, kappa)),
+    // then kappa = min(max(kappa, 6/dSph_i), 6/dSph_0) and dColl.
+    PopBal13& pb = pb13_;
+    if (!pb.fractal) return;
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nif = ctx.nInternalFaces(), nf = ctx.mesh().nFaces();
+    const std::size_t n = pb.x.size();
+    const RDt rt = rdt();
+    const scalar small = std::numeric_limits<scalar>::epsilon();
+    // interpolationSchemes fi: upwind on a phase flux.
+    std::string fiFlux;
+    if (const io::Dictionary* is = case_.fvSchemes().findDict("interpolationSchemes"))
+        if (const io::Entry* en = is->findEntry("fi")) {
+            en->markUsed();
+            const io::TokenList& t = en->stream();
+            if (t.size() == 2 && t[0].isWord() && t[0].text == "upwind" && t[1].isWord()) fiFlux = t[1].text;
+            else
+                io::refuse("populationBalance", case_.fvSchemes().sourceName() +
+                                                    ": interpolationSchemes fi: only upwind <phase flux> is "
+                                                    "implemented for the fractal kappa fluxes");
+        }
+    if (fiFlux.empty())
+        io::refuse("populationBalance", case_.fvSchemes().sourceName() +
+                                            ": interpolationSchemes fi: the default (linear) interpolation of the "
+                                            "fractal kappa fluxes is not implemented (upwind <phase flux>)");
+    for (std::size_t i = b; i < e; ++i) {
+        const std::size_t pu = static_cast<std::size_t>(pb.gph[i]);
+        Phase& ph = phases_[pu];
+        const fv::surfaceScalarField* up = nullptr;
+        for (const Phase& q : phases_)
+            if (q.alphaRhoPhi && q.alphaRhoPhi->name() == fiFlux) up = q.alphaRhoPhi.get();
+            else if (q.alphaPhi && q.alphaPhi->name() == fiFlux) up = q.alphaPhi.get();
+            else if (q.phi && q.phi->name() == fiFlux) up = q.phi.get();
+        if (!up)
+            io::refuse("populationBalance", case_.fvSchemes().sourceName() + ": interpolationSchemes fi: flux " +
+                                                fiFlux + " is not a phase flux");
+        fv::volScalarField& f = *pb.f[i];
+        fv::volScalarField& kap = *pb.kappa[i];
+        if (kap.nOldTimes() == 0) kap.storeOldTime();
+        // alphaFiPhi
+        const std::string phiName = "alphaF" + std::to_string(i) + "Phi." + ph.name;
+        fv::surfaceScalarField aFP(ctx, phiName, scalar(0));
+        {
+            scalar* o = aFP.values().data();
+            const scalar* w = up->values().data();
+            const scalar* ap = ph.alphaPhi->values().data();
+            const scalar* fc = f.internal().data();
+            const scalar* fb = f.boundary().data();
+            const label* own = v.m.owner;
+            const label* nei = v.m.neighbour;
+            parallel_for(
+                nf, VELA_LAMBDA(label k) {
+                    const scalar ff = k < nif ? (w[k] >= 0 ? fc[own[k]] : fc[nei[k]]) : fb[k - nif];
+                    o[k] = (ff > small ? ff : small) * ap[k];
+                });
+        }
+        const std::string kn = kap.name();
+        const fv::DivScheme ds = schemes_.div("div(" + phiName + "," + kn + ")");
+        const fv::GradScheme gk = schemes_.grad("grad(" + kn + ")");
+        const fv::GradScheme dg = ds.interp.gradName.empty() ? gk : schemes_.grad(ds.interp.gradName);
+        if (schemes_.ddt("ddt(" + ph.alpha->name() + "," + f.name() + "," + kn + ")").kind != fv::DdtScheme::Kind::Euler)
+            io::refuse("populationBalance", "OpenFOAM 13's fractal kappa equations need the Euler ddt scheme");
+        fv::fvScalarMatrix M = fv::fvm::div(aFP, kap, ds, dg);
+        const scalar* a = ph.alpha->internal().data();
+        const scalar* a0 = ph.alpha0.data();
+        const scalar* fc = f.internal().data();
+        const scalar* fo = f.oldTime().data();
+        const scalar* r = ph.thermo->rhoField()->internal().data();
+        const scalar resA = ph.residualAlpha;
+        {
+            scalar* md = M.ldu().diag().data();
+            scalar* ms = M.source().data();
+            const scalar* ko = kap.oldTime().data();
+            const scalar* kc = kap.internal().data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = v.m.V[c];
+                    md[c] += ((rt[c] * a[c]) * fc[c]) * V;
+                    ms[c] += (((rt[c] * a0[c]) * fo[c]) * ko[c]) * V;
+                    const scalar af = a[c] * fc[c];
+                    const scalar cr = rt.byDt(resA - af > 0 ? resA - af : scalar(0), c);
+                    md[c] += V * cr;
+                    ms[c] += (V * cr) * kc[c];
+                });
+        }
+        // expansionSu(i, flds): the neighbours' f kappa.
+        const auto erOf = [&](std::size_t j) { return pb.expansion[static_cast<std::size_t>(pb.gph[j])].data(); };
+        Array<scalar> su(nc), sp1(nc), sp2(nc);
+        {
+            scalar* o = su.data();
+            const scalar* ks = pb.kappaSu[i].data();
+            parallel_for(nc, VELA_LAMBDA(label c) { o[c] = ks[c]; });
+            const scalar xi = pb.x[i];
+            if (i != 0) {
+                const scalar* er = erOf(i - 1);
+                const scalar* fm = pb.f[i - 1]->internal().data();
+                const scalar* km = pb.kappa[i - 1]->internal().data();
+                const scalar dm = pb.x[i] - pb.x[i - 1];
+                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] + ((posPartS(er[c]) * xi) / dm) * (fm[c] * km[c]); });
+            }
+            if (i != n - 1) {
+                const scalar* er = erOf(i + 1);
+                const scalar* fp = pb.f[i + 1]->internal().data();
+                const scalar* kp = pb.kappa[i + 1]->internal().data();
+                const scalar dp = pb.x[i + 1] - pb.x[i];
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) { o[c] = o[c] + ((-negPartS(er[c]) * xi) / dp) * (fp[c] * kp[c]); });
+            }
+            // Sp(Sp_i f_i) and Sp(expansionSp(i) f_i), on the right-hand side.
+            scalar* s1 = sp1.data();
+            scalar* s2 = sp2.data();
+            const scalar* spi = pb.Sp[i].data();
+            const scalar* er = erOf(i);
+            const bool lo = i != 0, hi = i != n - 1;
+            const scalar dm = lo ? pb.x[i] - pb.x[i - 1] : scalar(1), dp = hi ? pb.x[i + 1] - pb.x[i] : scalar(1);
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    scalar es = lo ? (negPartS(er[c]) * xi) / dm : negPartS(er[c]);
+                    if (hi)
+                        es = es - (posPartS(er[c]) * xi) / dp;
+                    else
+                        es = es + posPartS(er[c]);
+                    s1[c] = -(spi[c] * fc[c]);
+                    s2[c] = -(es * fc[c]);
+                });
+        }
+        M.addSource(su, 1);
+        M.addSp(sp1);
+        M.addSp(sp2);
+        // Phase change: S eta_i uniformValue
+        // (uniformFixedValueSurfaceAreaVolumeRatio), divided by rho.
+        for (const PopBal13::PcSource& q : pb.pcSources) {
+            Array<scalar> S;
+            if (!popBal13PcRate(q, pb.gph[i], S)) continue;
+            const scalar* sc = S.data();
+            const scalar val = q.eta[i] * static_cast<scalar>(q.kappaValue[i]->value(time_->value()));
+            scalar* ms = M.source().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { ms[c] += ((sc[c] * val) * v.m.V[c]) / r[c]; });
+        }
+        // KochFriedlanderSintering: R = alphaFi rho/tau; source R 6/dSph -
+        // Sp(R, kappa), divided by rho.
+        for (const PopBal13::Sintering& sm : pb.sintering) {
+            const scalar* T = ph.thermo->T().internal().data();
+            const scalar* kc = kap.internal().data();
+            const scalar dS = pb.dSph[i], r6 = scalar(6) / dS;
+            const scalar Cs = sm.Cs, en = sm.n, em = sm.m, Ta = sm.Ta, dpMin = sm.dpMin;
+            scalar* md = M.ldu().diag().data();
+            scalar* ms = M.source().data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar dpc = scalar(6) / (r6 > kc[c] ? r6 : kc[c]);
+                    const scalar tau = ((Cs * std::pow(dpc, en)) * std::pow(T[c], em)) *
+                                       std::exp((Ta / T[c]) * (scalar(1) - dpMin / dpc));
+                    const scalar R = ((a[c] * fc[c]) * r[c]) / tau;
+                    const scalar V = v.m.V[c];
+                    ms[c] += (V * ((R * scalar(6)) / dS)) / r[c];
+                    md[c] += (V * R) / r[c];
+                });
+        }
+        const double relax = fv::relaxFactor(case_.fvSolution(), "equations", kn, finalIter);
+        if (relax > 0) M.relax(static_cast<scalar>(relax));
+        const auto res = M.solve(linearSolver(finalIter ? kn + "Final" : kn));
+        logSolve(res);
+        // kappa = min(max(kappa, 6/dSph_i), 6/dSph_0), cells and patches.
+        {
+            const scalar lo = scalar(6) / pb.dSph[i], hi = scalar(6) / pb.dSph[0];
+            const SW o = wr(kap);
+            cellsAndFaces(
+                ctx, VELA_LAMBDA(label k, bool bf) {
+                    const scalar x = o(k, bf) > lo ? o(k, bf) : lo;
+                    o(k, bf) = x < hi ? x : hi;
+                });
+            kap.correctBoundaryConditions();
+        }
+    }
+    popBal13CollisionDiameters();
+}
+
 void TwoPhaseEulerSolver::correctPopBal13(bool finalIter) {
     PopBal13& pb = pb13_;
     const io::Dictionary& sd = io::solverDict(case_.fvSolution(), pb.name);
     const fv::FvContext& ctx = *ctx_;
     if (!sd.getOrDefault<bool>("solveOnFinalIterOnly", false) || finalIter) {
+        if (!sd.getOrDefault<bool>("scale", true))
+            for (std::size_t g = 0; g < pb.vgs.size(); ++g) popBal13Shape(pb.vgBegin[g], pb.vgBegin[g + 1], finalIter);
         if (sd.getOrDefault<bool>("scale", true)) {
             // velocityGroup::scale() of each group: f = max(f, 0), f /= sum
             // f over its size groups; fixed-value patches keep their values.
@@ -1141,6 +1533,7 @@ void TwoPhaseEulerSolver::correctPopBal13(bool finalIter) {
             };
             for (std::size_t g = 0; g < pb.vgs.size(); ++g) {
                 const std::size_t b = pb.vgBegin[g], e = pb.vgBegin[g + 1];
+                popBal13Shape(b, e, finalIter);
                 for (std::size_t i = b; i < e; ++i) {
                     fv::volScalarField& f = *pb.f[i];
                     Array<scalar> keep = f.boundary().clone();
@@ -1174,6 +1567,110 @@ void TwoPhaseEulerSolver::correctPopBal13(bool finalIter) {
     }
     // populationBalanceModel::correct(): every outer corrector.
     popBal13Mixture();
+}
+
+bool TwoPhaseEulerSolver::popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const {
+    const Of13PhaseChange& pc = of13Pc_[q.pc];
+    if (pc.p1 != p && pc.p2 != p) return false;
+    const label nc = ctx_->nCells();
+    Array<scalar> scratch;
+    const scalar* d = of13PhaseChangeRate(pc, scratch);
+    const scalar s = pc.p1 == p ? scalar(-1) : scalar(1);
+    S = Array<scalar>(nc);
+    scalar* o = S.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = s * d[c]; });
+    return true;
+}
+
+void TwoPhaseEulerSolver::popBal13PhaseChangeSources() {
+    // The size groups' `sources` entries of each phase change into or out
+    // of a velocity group phase (read once).
+    PopBal13& pb = pb13_;
+    if (pb.pcBuilt) return;
+    pb.pcBuilt = true;
+    pb.pcSources.clear();
+    const std::size_t n = pb.x.size();
+    const double small = std::numeric_limits<double>::epsilon();
+    const double rootVSmall = std::sqrt(std::numeric_limits<double>::min());
+    for (std::size_t m = 0; m < of13Pc_.size(); ++m) {
+        const Of13PhaseChange& pc = of13Pc_[m];
+        bool touches = false;
+        for (int g : pb.vgs) touches = touches || g == pc.p1 || g == pc.p2;
+        if (!touches) continue;
+        PopBal13::PcSource q;
+        q.pc = m;
+        q.eta.assign(n, scalar(0));
+        q.kappaValue.resize(n);
+        for (std::size_t vg = 0; vg < pb.vgs.size(); ++vg) {
+            const int ph = pb.vgs[vg];
+            if (ph != pc.p1 && ph != pc.p2) continue;
+            const std::size_t gb = pb.vgBegin[vg], ge = pb.vgBegin[vg + 1];
+            for (std::size_t i = gb; i < ge; ++i) {
+                const io::FieldData& fd = pb.fData[i];
+                const std::string where = startTimeName_ + "/" + fd.name + ": sources/" + pc.name;
+                const io::Dictionary* src = fd.extra.findDict("sources");
+                const io::Entry* e = src ? src->findEntry(pc.name) : nullptr;
+                if (!e || !e->isDict())
+                    throw std::runtime_error(where + ": no source condition for fvModel " + pc.name);
+                const io::Dictionary& sd = e->dict();
+                const std::string type = sd.get<std::string>("type");
+                if (type != "distributionSizeGroup")
+                    io::refuse("populationBalance",
+                               where + ": type " + type + " is not implemented (distributionSizeGroup)");
+                const io::Dictionary& dd = sd.subDict("distribution");
+                const std::string dt = dd.get<std::string>("type");
+                if (dt != "fixedValue")
+                    io::refuse("populationBalance", where + ": distribution " + dt + " is not implemented (fixedValue)");
+                const double val = dd.get<double>("value");
+                // etaV over groups [a, b] of the whole balance: the basis
+                // function's integral against a delta at val (fixedValue
+                // integralPDFxPow = pos(x - value) value^e).
+                const auto etaV = [&](std::size_t a, std::size_t b) {
+                    const bool first = a == 0, last = b == n - 1;
+                    const double ds[4] = {first ? val * (1 - small) : double(pb.dSph[a - 1]), double(pb.dSph[a]),
+                                          double(pb.dSph[b]), last ? val * (1 + small) : double(pb.dSph[b + 1])};
+                    const double vm3 = 1 / (val * val * val);
+                    double I0[4], Iv[4];
+                    for (int k = 0; k < 4; ++k) {
+                        const double ps = ds[k] - val >= 0 ? 1.0 : 0.0;
+                        I0[k] = ps * 1.0;
+                        Iv[k] = ps * vm3 * 6 / M_PI;
+                    }
+                    double c0a = 1, c0b = 0, c1a = 1, c1b = 0;
+                    if (a != 0) {
+                        const double x0 = 1 / double(pb.x[a - 1]), xi = 1 / double(pb.x[a]);
+                        c0a = -x0 / (xi - x0);
+                        c0b = 1 / (xi - x0);
+                    }
+                    if (b != n - 1) {
+                        const double xi = 1 / double(pb.x[b]), x1 = 1 / double(pb.x[b + 1]);
+                        c1a = x1 / (x1 - xi);
+                        c1b = -1 / (x1 - xi);
+                    }
+                    return c0a * (I0[1] - I0[0]) + c0b * (Iv[1] - Iv[0]) + I0[2] - I0[1] + c1a * (I0[3] - I0[2]) +
+                           c1b * (Iv[3] - Iv[2]);
+                };
+                const double sg = etaV(i, i), vgI = etaV(gb, ge - 1);
+                const double sgSmall = rootVSmall / double(ge - gb);
+                q.eta[i] = static_cast<scalar>(std::max(sg, sgSmall) / std::max(vgI, rootVSmall));
+                if (pb.fractal) {
+                    const io::FieldData& kd = pb.kappaData[i];
+                    const std::string kw = startTimeName_ + "/" + kd.name + ": sources/" + pc.name;
+                    const io::Dictionary* ks = kd.extra.findDict("sources");
+                    const io::Entry* ke = ks ? ks->findEntry(pc.name) : nullptr;
+                    if (!ke || !ke->isDict())
+                        throw std::runtime_error(kw + ": no source condition for fvModel " + pc.name);
+                    const std::string kt = ke->dict().get<std::string>("type");
+                    if (kt != "uniformFixedValueSurfaceAreaVolumeRatio")
+                        io::refuse("populationBalance",
+                                   kw + ": type " + kt +
+                                       " is not implemented (uniformFixedValueSurfaceAreaVolumeRatio)");
+                    q.kappaValue[i] = fv::Function1<scalar>::New("uniformValue", ke->dict());
+                }
+            }
+        }
+        pb.pcSources.push_back(std::move(q));
+    }
 }
 
 }  // namespace vela::solvers
