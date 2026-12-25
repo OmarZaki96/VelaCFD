@@ -541,6 +541,7 @@ public:
     const std::vector<MPair>& multiphasePairs() const { return mpairs_; }
     void readMultiphaseModels(const io::Dictionary& pp);
     void foundationMultiphaseEulerNotices(const std::string& why);
+    void markIsothermalEnergySolversUsed();
     // f1 weights "a in b" (b continuous), f2 "b in a".
     void pairBlending(int model, const MPair& pr, fv::volScalarField& f1, fv::volScalarField& f2) const;
     // phiF_i = sum over the pairs' blended lift and wall-lubrication forces

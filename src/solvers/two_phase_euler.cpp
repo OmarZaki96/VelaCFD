@@ -181,6 +181,7 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             for (Phase& ph : phases_) ph.thermo->setStoreCpKappa(true);
             of13ReadControls();
             of13ReadExternalWalls();
+            markIsothermalEnergySolversUsed();
         } else {
             if (alphaSubCyclesFunction_)
                 io::refuse("nSubCycles",
@@ -315,12 +316,19 @@ void TwoPhaseEulerSolver::foundationMultiphaseEulerNotices(const std::string& wh
     // step on the Courant number only) and the energy solvers of isothermal
     // phases.
     (void)case_.control().dict.findEntry("maxAlphaCo");
+    markIsothermalEnergySolversUsed();
+}
+
+void TwoPhaseEulerSolver::markIsothermalEnergySolversUsed() {
+    // OpenFOAM reads no energy solver when every phase is isothermal
+    // (mixerVessel2D keeps a "(h|e).*" entry).
     bool allIsothermal = true;
     for (const Phase& ph : phases_) allIsothermal = allIsothermal && ph.isothermalPhase;
     if (const io::Dictionary* sv = case_.fvSolution().findDict("solvers"); sv && allIsothermal)
         for (const Phase& ph : phases_)
-            if (const io::Entry* e = sv->findEntry("e." + ph.name); e && e->isDict())
-                for (const io::Entry* x : e->dict().entries()) x->markUsed();
+            for (const char* pre : {"e.", "h."})
+                if (const io::Entry* e = sv->findEntry(pre + ph.name); e && e->isDict())
+                    for (const io::Entry* x : e->dict().entries()) x->markUsed();
 }
 
 void TwoPhaseEulerSolver::readPhaseProperties() {

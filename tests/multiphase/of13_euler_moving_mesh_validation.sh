@@ -23,6 +23,7 @@
 #   - the error faces of a moving-wall original patch take
 #     movingWallSlipVelocity; the mesh flux in the momentum convection, the
 #     alpha dilatation and pEqnComp; old-time volumes in the ddt terms;
+#   - an energy solver entry with isothermal phases is not reported unread
 #   - constant/pRef in p = p_rgh + rho gh + pRef; gh and ghf recomputed
 #     from the moved cell and face centres;
 #   - the reference phase (water) as 1 - air, in the ghost cells of the
@@ -105,6 +106,8 @@ solvers
     p_rghFinal { \$p_rgh; }
     "pcorr.*" { \$p_rgh; }
     "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
+    // Unread by OpenFOAM with isothermal phases (the tutorial keeps it).
+    "(h|e).*" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-8; relTol 0; minIter 1; maxIter 10; }
 }
 PIMPLE
 {
