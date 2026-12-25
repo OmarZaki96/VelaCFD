@@ -11,6 +11,7 @@
 #endif
 #include <unistd.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -389,6 +390,88 @@ EntryFunction load(const Source& src, std::ostream& log) {
 #endif
 }
 
+namespace {
+// A number as text that reads back as the same double.
+std::string exactNumber(double x) {
+    char buf[64];
+    for (int prec = 15; prec <= 17; ++prec) {
+        std::snprintf(buf, sizeof buf, "%.*g", prec, x);
+        if (std::strtod(buf, nullptr) == x) break;
+    }
+    return buf;
+}
+
+// $name, ${name} and $<type>name in code become the value of that entry
+// of the coded dictionary (or an enclosing one), as OpenFOAM's
+// dynamicCodeContext expands them; a name that is not an entry is kept.
+// A typed list of numbers becomes a value of that type: vector(1, 2, 3).
+std::string expandCode(const io::Dictionary& d, const std::string& raw) {
+    std::string out;
+    for (std::size_t i = 0; i < raw.size();) {
+        if (raw[i] != '$') {
+            out += raw[i++];
+            continue;
+        }
+        std::size_t j = i + 1;
+        std::string type, name;
+        if (j < raw.size() && raw[j] == '<') {
+            const std::size_t e = raw.find('>', j);
+            if (e != std::string::npos && e - j < 64) {
+                type = raw.substr(j + 1, e - j - 1);
+                j = e + 1;
+            }
+        }
+        if (j < raw.size() && raw[j] == '{') {
+            const std::size_t e = raw.find('}', j);
+            if (e == std::string::npos) {
+                out += raw[i++];
+                continue;
+            }
+            name = raw.substr(j + 1, e - j - 1);
+            j = e + 1;
+        } else {
+            while (j < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[j])) || raw[j] == '_' ||
+                                      raw[j] == '.' || raw[j] == ':' || raw[j] == '/'))
+                name += raw[j++];
+        }
+        const io::Entry* e = name.empty() ? nullptr : d.findScoped(name, false);
+        if (!e || e->isDict()) {
+            out += raw[i++];
+            continue;
+        }
+        const io::TokenList& vs = e->stream();
+        const bool numberList = !type.empty() && vs.size() >= 3 && vs.front().isPunct('(') &&
+                                vs.back().isPunct(')') &&
+                                std::all_of(vs.begin() + 1, vs.end() - 1,
+                                            [](const io::Token& t) { return t.isScalar() || t.isLabel(); });
+        if (numberList) {
+            out += type + "(";
+            for (std::size_t k = 1; k + 1 < vs.size(); ++k) {
+                if (k > 1) out += ", ";
+                out += exactNumber(vs[k].isScalar() ? vs[k].scalarValue : static_cast<double>(vs[k].labelValue));
+            }
+            out += ")";
+        } else {
+            bool first = true;
+            for (const io::Token& v : vs) {
+                if (!first) out += ' ';
+                first = false;
+                if (v.isScalar())
+                    out += exactNumber(v.scalarValue);
+                else if (v.isLabel())
+                    out += std::to_string(v.labelValue);
+                else if (v.isPunct())
+                    out += v.punct;
+                else
+                    out += v.text;
+            }
+        }
+        i = j;
+    }
+    return out;
+}
+}  // namespace
+
 std::string codeEntry(const io::Dictionary& d, const std::string& key) {
     const io::Entry* e = d.findEntry(key);
     if (!e) return {};
@@ -399,7 +482,7 @@ std::string codeEntry(const io::Dictionary& d, const std::string& key) {
         if (!text.empty()) text += ' ';
         text += (t.type == io::Token::Type::Verbatim || t.type == io::Token::Type::String) ? t.text : t.toString();
     }
-    return text;
+    return text.find('$') == std::string::npos ? text : expandCode(d, text);
 }
 
 namespace {

@@ -639,6 +639,8 @@ using vectorField = Field<vector>;
 using pointField = Field<vector>;
 using labelField = Field<label>;
 using labelList = Field<label>;
+template <class T>
+using List = Field<T>;
 
 template <class T>
 class Field {
@@ -1856,6 +1858,19 @@ public:
     }
 };
 
+// The mesh's patches (OpenFOAM's fvBoundaryMesh): a list of fvPatch that
+// also looks patches up by name.
+class fvBoundaryMesh : public std::vector<fvPatch> {
+public:
+    label findPatchID(const word& name) const {
+        for (std::size_t i = 0; i < size(); ++i)
+            if ((*this)[i].name() == name) return static_cast<label>(i);
+        return -1;
+    }
+    // OpenFOAM 13's name for findPatchID.
+    label findIndex(const word& name) const { return findPatchID(name); }
+};
+
 class fvMesh {
 public:
     explicit fvMesh(const VelaCodedContext& c)
@@ -1904,7 +1919,7 @@ public:
     label nCells() const { return C_.size(); }
     const Time& time() const { return time_; }
     const polyBoundaryMesh& boundaryMesh() const { return boundaryMesh_; }
-    const std::vector<fvPatch>& boundary() const { return boundary_; }
+    const fvBoundaryMesh& boundary() const { return boundary_; }
     const cellZoneMesh& cellZones() const { return cellZones_; }
     // The registry (OpenFOAM v2412's thisDb()): the mesh itself here.
     const fvMesh& thisDb() const { return *this; }
@@ -2060,7 +2075,7 @@ private:
     scalarField V_;
     Time time_;
     polyBoundaryMesh boundaryMesh_;
-    std::vector<fvPatch> boundary_;
+    fvBoundaryMesh boundary_;
     cellZoneMesh cellZones_;
     faceZoneMesh faceZones_;
     mutable std::shared_ptr<surfaceScalarField> magSf_;
@@ -2939,6 +2954,10 @@ public:
     }
     codedFieldFunctionField& operator=(const dimensioned<T>& v) { return *this = v.value(); }
     codedFieldFunctionField& operator=(const tmp<Field<T>>& f) { return *this = f(); }
+    // The field's values (OpenFOAM's internal-field accessors).
+    Field<T>& primitiveFieldRef() { return *this; }
+    Field<T>& ref() { return *this; }
+    const Field<T>& primitiveField() const { return *this; }
 };
 template <class T>
 class codedFieldFunctionBase {

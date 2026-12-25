@@ -1402,6 +1402,24 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
             }
             if (!e || e->isDict()) lx.error("#calc: $" + name + " is not a value entry");
             e->markUsed();
+            // A component of a vector, "$<vector>{c}.x()" (OpenFOAM 14): that
+            // number alone.
+            {
+                const TokenList& vs = e->stream();
+                const bool vec = vs.size() == 5 && vs.front().isPunct('(') && vs.back().isPunct(')');
+                if (vec && i + 4 <= raw.size() && raw[i] == '.' && raw.compare(i + 2, 2, "()") == 0 &&
+                    (raw[i + 1] == 'x' || raw[i + 1] == 'y' || raw[i + 1] == 'z')) {
+                    const Token& v = vs[static_cast<std::size_t>(1 + raw[i + 1] - 'x')];
+                    if (v.isScalar() || v.isLabel()) {
+                        char buf[64];
+                        std::snprintf(buf, sizeof(buf), "%.17g",
+                                      v.isScalar() ? v.scalarValue : static_cast<double>(v.labelValue));
+                        expr += std::string(" (") + buf + ")";
+                        i += 4;
+                        continue;
+                    }
+                }
+            }
             expr += (type == "scalar" || type == "label") ? " " + type + "(" : " (";
             for (const Token& v : e->stream()) {
                 if (v.isScalar()) {
@@ -1556,10 +1574,12 @@ std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const
         std::size_t j = i + 1;
         std::string name;
         bool typed = false;
+        std::string typeName;
         if (j < raw.size() && raw[j] == '<') {
             const std::size_t e = raw.find('>', j);
             if (e != std::string::npos && e - j < 64) {
                 typed = true;
+                typeName = raw.substr(j + 1, e - j - 1);
                 j = e + 1;
             }
         }
@@ -1582,6 +1602,25 @@ std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const
         }
         if (e->isDict()) lx.error("#codeStream: $" + name + " is a dictionary");
         e->markUsed();
+        // A typed list of numbers, $<vector>c = ( 5 2 0 ), is a value of
+        // that type in the code: vector(5, 2, 0).
+        const TokenList& vs = e->stream();
+        const bool numberList = typed && vs.size() >= 3 && vs.front().isPunct('(') && vs.back().isPunct(')') &&
+                                std::all_of(vs.begin() + 1, vs.end() - 1,
+                                            [](const Token& t) { return t.isScalar() || t.isLabel(); });
+        if (numberList) {
+            out += typeName + "(";
+            for (std::size_t k = 1; k + 1 < vs.size(); ++k) {
+                if (k > 1) out += ", ";
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.17g",
+                              vs[k].isScalar() ? vs[k].scalarValue : static_cast<double>(vs[k].labelValue));
+                out += buf;
+            }
+            out += ")";
+            i = j;
+            continue;
+        }
         bool first = true;
         for (const Token& v : e->stream()) {
             if (!first) out += ' ';

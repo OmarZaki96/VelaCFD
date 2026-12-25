@@ -1451,8 +1451,13 @@ PressureInletOutletVelocityPatchField::PressureInletOutletVelocityPatchField(con
     std::vector<Vec3> tv{Vec3{0, 0, 0}};
     if (spec.dict) {
         if (spec.dict->found("tangentialVelocity")) {
-            // OpenFOAM 13: a Function1 of time (uniform over the patch).
-            if (io::foundationDialect() || spec.dict->findEntry("tangentialVelocity")->isDict()) {
+            // OpenFOAM 13: a Function1 of time (uniform over the patch);
+            // OpenFOAM 14 also writes per-face values (`nonuniform List`,
+            // as its decomposePar does).
+            const io::Entry* te = spec.dict->findEntry("tangentialVelocity");
+            const bool faceValues =
+                !te->isDict() && !te->stream().empty() && te->stream().front().isWord("nonuniform");
+            if (!faceValues && (io::foundationDialect() || te->isDict())) {
                 tangentialFn_ = Function1<Vec3>::New("tangentialVelocity", *spec.dict);
                 tv.assign(static_cast<std::size_t>(size_), tangentialFn_->value(ctx_.registry().time()));
             } else {
