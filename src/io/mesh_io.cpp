@@ -304,11 +304,16 @@ bool nonConformalMeshMoves(const std::string& dir) {
     const fs::path pm(dir);
     std::error_code ec;
     // constant/polyMesh, <time>/polyMesh, or OpenFOAM 13's meshToMesh meshes
-    // constant/meshes/<time>/polyMesh.
+    // constant/meshes/<time>/polyMesh (constant/meshes/<time>/<region>/polyMesh).
     std::vector<fs::path> dicts{pm.parent_path() / "dynamicMeshDict",
                                 pm.parent_path().parent_path() / "constant" / "dynamicMeshDict"};
     if (pm.parent_path().parent_path().filename() == "meshes")
         dicts.insert(dicts.begin(), pm.parent_path().parent_path().parent_path() / "dynamicMeshDict");
+    // A region's meshToMesh meshes: constant/meshes/<time>/<region>/polyMesh
+    // move with constant/<region>/dynamicMeshDict.
+    if (pm.parent_path().parent_path().parent_path().filename() == "meshes")
+        dicts.insert(dicts.begin(), pm.parent_path().parent_path().parent_path().parent_path() /
+                                        pm.parent_path().filename() / "dynamicMeshDict");
     for (const fs::path& f : dicts) {
         if (!fs::exists(f, ec)) continue;
         ParseOptions po;

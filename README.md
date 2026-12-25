@@ -17,7 +17,8 @@ OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
 > **Status: 0.8 released, early development.** `vela` runs 102 of OpenFOAM v1912's 103 solver
 > applications and 154 of its 158 utilities, each checked against OpenFOAM on its tutorials (see
-> the [supported-features matrix](docs/features.md)). Cases written for OpenFOAM v2412 and the
+> the [supported-features matrix](docs/features.md) and the
+> [tutorial compatibility list](docs/tutorial-compatibility.md)). Cases written for OpenFOAM v2412 and the
 > Foundation's v11 to v13 are read too ([newer versions](docs/openfoam-versions.md)).
 > Settings VelaCFD does not apply exactly are reported, never skipped
 > silently. On a 1M-cell case an A100 runs about 18x faster than one

@@ -200,7 +200,8 @@ private:
             n(1);
             return CV::scalar(num(a[0], f));
         }
-        if (f == "label") {
+        // C++'s int(...) cast in OpenFOAM 14's #calc code: truncation, as label.
+        if (f == "label" || f == "int") {
             n(1);
             return CV::integer(static_cast<long long>(num(a[0], f)));
         }

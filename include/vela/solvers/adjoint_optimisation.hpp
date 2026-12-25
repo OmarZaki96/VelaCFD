@@ -17,10 +17,15 @@
 
 namespace vela::solvers {
 
+class Isqp;
+
 // A scalar list entry of the v2412 uniform files: "uniform v" when every
 // value is the same (and uniformAllowed), else "nonuniform List<scalar>",
 // binary when the case writes binary (the caller appends ";").
 std::string v2412ScalarList(const std::vector<scalar>& v, const io::WriteOptions& o, bool uniformAllowed = true);
+
+// updateMethod::inv: the inverse of a row-major m x m matrix.
+std::vector<scalar> denseInverse(std::vector<scalar> a, std::size_t m);
 
 class AdjointOptimisationSolver : public SimpleSolver {
 public:
@@ -51,6 +56,9 @@ public:
         // objective's patches): dJ/dp, dJ/dv, dJ/dvn, dJ/dvt.
         std::vector<Vec3> dJdp, dJdv, dJdvt;
         std::vector<scalar> dJdvn;
+        // force and moment with adjointkOmegaSST: dJ/dnut on the boundary
+        // faces (objectiveForce/Moment::update_boundarydJdnut).
+        std::vector<scalar> dJdnut;
         // force and moment: direction, reference values, the moment's
         // rotation centre; 1/denominator of the coefficient.
         Vec3 direction{}, centre{};
@@ -75,6 +83,8 @@ public:
         bool normalise = false, hasNormFactor = false;
         // target (v2412): subtracted from JCycle when the objective is a constraint.
         bool hasTarget = false;
+        bool hasTargetLeft = false;  // v2412 double-sided constraint: the left bound
+        scalar targetLeft = 0;
         scalar target = 0;
         scalar normFactor = 1;
         // flowRatePartition: inlet patches, target fractions, the outlet
@@ -120,6 +130,13 @@ public:
     // adjointOutletNuaTilda (farField false) and adjointFarFieldNuaTilda
     // (farField true) values.
     void adjointOutletNuaTildaValue(label patchi, bool farField, scalar* out) const;
+    // adjointOutletKa/Wa (farField false) and adjointFarFieldTMVar1/2
+    // (farField true) values; var 1 is ka, 2 is wa.
+    void adjointTMVarValue(label patchi, int var, bool farField, scalar* out) const;
+    // The primal flux over all faces (host).
+    const scalar* primalPhi() const;
+    // fvc::grad of the primal U on the boundary faces (adjointkOmegaSST).
+    std::vector<Tensor> sstPatchGradU() const;
 
     // Adjoint Spalart-Allmaras (adjointRASModel adjointSpalartAllmaras).
     // Fields over cells then boundary faces (nCells + nBoundaryFaces).
@@ -135,6 +152,29 @@ public:
         std::vector<SymmTensor> symmProdU;
         std::vector<Vec3> gradNuTilda;
         std::vector<scalar> Stilda, r, fw, prodDestr, Cdnut;
+        bool primalChanged = true;
+    };
+    // Adjoint k-omega SST (v2412 adjointkOmegaSST). Fields over cells then
+    // boundary faces, as the OpenFOAM member fields (calculated patches).
+    struct AdjointSST {
+        scalar kappa = scalar(0.41), alphaK1 = scalar(0.85), alphaK2 = 1, alphaOmega1 = scalar(0.5),
+               alphaOmega2 = scalar(0.856), gamma1 = scalar(5.0 / 9.0), gamma2 = scalar(0.44), beta1 = scalar(0.075),
+               beta2 = scalar(0.0828), betaStar = scalar(0.09), a1 = scalar(0.31), b1 = 1, c1 = 10;
+        std::vector<scalar> zeroFirstCell;
+        std::vector<label> firstCells;
+        std::vector<Tensor> gradU;
+        std::vector<Vec3> gradOmega, gradK;
+        std::vector<scalar> S2, S, GbyNu0, CDkOmega, CDkOmegaPlus, F1, F2, alphaK, alphaOmega, beta, gamma;
+        std::vector<scalar> c1F1, c2F1, c3F1, c4F1, c1Pk, c2Pk, c3Pk, c1nut, c2nut, c3nut, c1GP, c2GP;
+        std::vector<scalar> dnutdomega, dnutdk, DOmegaEff, DkEff;
+        // OpenFOAM class of each patch condition (isA<zeroGradient>: 0,
+        // isA<fixedValue>: 1, other: 2) of k, omega, nut and U, and the
+        // omegaWallFunction / nutkWallFunction patches.
+        std::vector<int> kBc, omegaBc, nutBc, UBc;
+        std::vector<char> omegaWF, nutkWF, kaqRWF;
+        // Interpolation of the named adjointkOmegaSST terms: reverseLinear
+        // unless interpolationSchemes names them.
+        bool revCoeffsDiff = true, revDivDRdGradOmega = true, revDivDRdGradK = true, revSource = true;
         bool primalChanged = true;
     };
 
@@ -176,6 +216,11 @@ private:
         // BezierFI: the Laplace solves of dx/db (dxdbSolver).
         label dxdbIters = 1000;
         scalar dxdbTolerance = 1e-7;
+        // v2412 sensitivitySurface::smoothSensitivities.
+        bool smooth = false;
+        label smoothIters = 500;
+        scalar smoothTolerance = 1e-6, smoothRadius = -1, radiusMultiplier = 10;
+        std::string suffix;  // v2412 single types: appended to <solver>(E)SI
     };
     std::vector<SensitivitySpec> sensSpecs_;
     bool multipleSens_ = false;
@@ -195,12 +240,25 @@ private:
     // sensitivitySurface: faceSensNormal<suffix> (and with
     // writeAllSurfaceFiles faceSensVec, faceSensNormalVec) per boundary face.
     struct FaceSensFields {
+        std::string prefix = "faceSensNormal";
         std::string suffix;
         std::vector<label> patches;
         std::vector<scalar> normal;
         std::vector<Vec3> vec, normalVec;
     };
     std::vector<FaceSensFields> faceSensFields_;
+    // v2412 sensitivityMultiple: the point fields of each surface type.
+    struct PointSensFields {
+        std::string suffix;
+        std::vector<scalar> normal;
+        std::vector<Vec3> vec, normalVec;
+    };
+    std::vector<PointSensFields> pointSensFields_;
+    // Smooths the face sensitivities (per boundary face; the sensitivity
+    // patches' entries are replaced); returns their normal components.
+    std::vector<scalar> smoothSurfaceSens(const SensitivitySpec& sp, std::vector<Vec3>& faceSens);
+    std::vector<Vec3> v2412PointToFaceSens(const SensitivitySpec& sp, const std::vector<Vec3>& pointSens,
+                                           const std::vector<scalar>& pointMagSf) const;
     bool writeAllSurfaceFiles_ = false;
     std::vector<std::pair<std::string, std::string>> derivativeFiles_;  // path, content
     scalar operatingPointWeight_ = 1;
@@ -208,6 +266,12 @@ private:
     // steadyOptimisation: the shape optimisation loop (shapeOptimisation
     // with a volumetricBSplines mesh movement).
     bool steadyOpt_ = false;
+    // designVariables type shape, shapeType volumetricBSplines (v2412 writes
+    // uniform/volumetricBSplinesDesignVariables even in sensitivity runs).
+    bool volBSplinesDesignVars_ = false;
+    // v2412 Bezier displacement by laplacianMotionSolver: its (zero)
+    // pointMotionU/cellMotionU are written with every time.
+    bool laplacianMotionFields_ = false;
     label primalInitialIters_ = 0, adjointInitialIters_ = 0;
     long long cycleStartIndex_ = 0;  // time index before the first cycle
     bool writeEachMesh_ = false, updateGeometry_ = true;
@@ -237,6 +301,27 @@ private:
     // hessianInv_, dumpingThreshold in dampingGamma_) and constraintProjection.
     std::vector<std::vector<scalar>> constraintSensOld_;
     std::vector<scalar> lamdas_;
+    // v2412 updateMethod ISQP for shape designs (adjoint_shape_isqp.cpp);
+    // its coefficients (updateMethod::coeffsDict) and the design
+    // variables' bounds (volumetricBSplinesDesignVariables).
+    std::shared_ptr<Isqp> isqp_;
+    const io::Dictionary* isqpCoeffs_ = nullptr;
+    struct ShapeBoundSpec {
+        bool hasList = false, hasScalar = false, hasCP = false;
+        std::vector<scalar> list;
+        scalar value = 0;
+        Vec3 cp{};
+    } boundSpec_[2];  // lower, upper
+    bool nonOverlappingCPs_ = false, updateBounds_ = true, boundsRead_ = false, boundsInit_ = false;
+    std::vector<scalar> dvLower_, dvUpper_;  // empty: no bound
+    // v2412 optimisation/convergence (designVariablesUpdate::checkConvergence).
+    struct {
+        bool designVariables = false, objective = false;
+        scalar designVariablesTol = 0, objectiveTol = 0, feasibilityTol = 1e-6;
+    } convergence_;
+    bool objectiveOldSet_ = false, optimisationConverged_ = false;
+    scalar objectiveOld_ = 0;
+    bool checkConvergenceV2412(const std::vector<scalar>& correction);
     scalar mu_ = 0, sqpDelta_ = 0.1, objectiveValue_ = 0;
     bool useCorrection_ = true, meritFileStarted_ = false;
     // Line search (ArmijoConditions with a bisection or quadratic step
@@ -265,6 +350,10 @@ private:
     const models::SpalartAllmaras* primalSA_ = nullptr;
     io::FieldData nuaData_;
     std::unique_ptr<fv::volScalarField> nuaTilda_;
+    std::unique_ptr<AdjointSST> sst_;
+    models::KOmegaSST* primalSST_ = nullptr;
+    io::FieldData kaData_, waData_;
+    std::unique_ptr<fv::volScalarField> ka_, wa_;
     std::vector<Vec3> adjMomentumBCSource_;  // per boundary face
     // Adjoint eikonal equation (distance sensitivities).
     bool includeDistance_ = false;
@@ -281,7 +370,7 @@ private:
     // active one; the others wait in adjointStates_ (swapped in and out).
     struct AdjointState {
         std::string name, fieldSuffix;
-        bool isConstraint = false, isNull = false;
+        bool isConstraint = false, isDoubleSided = false, isNull = false, inactive = false, noSens = false;
         label iters = 0, initialIters = 0;
         const io::Dictionary* residualControl = nullptr;
         const io::Dictionary* controls = nullptr;
@@ -303,6 +392,9 @@ private:
         std::unique_ptr<AdjointSA> sa;
         io::FieldData nuaData, daData;
         std::unique_ptr<fv::volScalarField> nuaTilda, da;
+        std::unique_ptr<AdjointSST> sst;
+        io::FieldData kaData, waData;
+        std::unique_ptr<fv::volScalarField> ka, wa;
         std::vector<Vec3> adjMomentumBCSource;
         bool daCreated = false, daWritten = false;
     };
@@ -314,7 +406,11 @@ private:
     void aggregateSensitivities();
     std::string fieldSuffix_;    // the active solver's field suffix (useSolverNameForFields)
     bool isConstraint_ = false;  // the active solver is a constraint
+    bool isDoubleSided_ = false;  // ... a v2412 double-sided constraint (isConstraint_ false)
     bool isNullAdjoint_ = false;  // the active solver is a v2412 adjointNull
+    // v2412 `active false`: fields and objectives exist, the equations are
+    // never solved; `computeSensitivities false`: no sensitivities.
+    bool adjointInactive_ = false, noSensitivities_ = false;
     void swapAdjointState(AdjointState& s);
     void activateAdjoint(label i);
     label nAdjointSolvers() const { return static_cast<label>(adjointStates_.size()); }
@@ -368,8 +464,15 @@ private:
     scalar meritFunction();
     scalar objectiveAndConstraintValues();  // prints, sets objectiveValue_ and constraintValues_
     std::vector<scalar> sqpCorrection();
-    void writeMeritFunction();
+    void writeMeritFunction(double cycle = -1);  // cycle: the row label (default time - 1)
     void lineSearchUpdate(std::vector<scalar>& direction);
+    void readShapeBounds(const io::Dictionary& meshMovement);
+    void initShapeBounds();
+    void updateShapeBounds();
+    std::vector<scalar> shapeDesignVariables() const;
+    std::vector<scalar> shapeIsqpCorrection();
+    void ensureShapeIsqp();
+    void writeShapeBounds(std::string& designVariablesFile, const io::WriteOptions& o) const;
     // Bounded control-point movement of a correction (one entry per control
     // point of all boxes).
     std::vector<Vec3> controlPointMovement(const std::vector<scalar>& correction) const;
@@ -401,12 +504,16 @@ private:
     // named <name>Mean, and scheme names (div(-phiMean,Ua), grad(UMean))
     // follow the field names.
     std::string primalName(const std::string& n) const { return mean_.swapped ? n + "Mean" : n; }
-    scalar JCycle(const Objective& o) const {
+    // negate: the left side of a double-sided constraint, targetLeft - J.
+    scalar JCycle(const Objective& o, bool negate = false) const {
         scalar j = mean_.average ? o.JMean : o.J;
-        if (o.hasTarget) j -= o.target;
+        if (o.hasTarget) j = negate ? -j + o.targetLeft : j - o.target;
         return o.hasNormFactor ? j / o.normFactor : j;
     }
     void readAdjointFields();
+    // The constraint values: one per single-sided constraint solver, then
+    // two per double-sided one (adjointSolverManager::nConstraints).
+    label nConstraintValues() const;
     bool criteriaSatisfied(const io::Dictionary* rc) const;
     void computeObjectives(bool updateDerivatives);
     void normaliseObjectives();
@@ -416,21 +523,37 @@ private:
     std::unique_ptr<TopO> topO_;
     void readTopO(const io::Dictionary& designVariables);
     void topOUpdate(const std::vector<scalar>& correction);
-    void topORegularise(const std::vector<scalar>& source, std::vector<scalar>& result, bool isTopoField);
+    void topORegularise(const std::vector<scalar>& source, std::vector<scalar>& result, bool isTopoField,
+                        scalar minSetValue = 0, bool fixValues = true);
+    void readLevelSet(const io::Dictionary& designVariables);
+    void levelSetUpdate(const std::vector<scalar>& correction, bool initial = false);
     void topOSensitivities();
     void topOUpdateDesign();
     std::vector<scalar> nullSpaceCorrection();
     void writeTopOUniform() const;
     void readTopOLoop(const io::Dictionary& opt);
     void writeTopOFields(std::vector<io::FieldData>& data) const;
-    void writeTopOIsoSurface() const;
+    // An origin of the level-set distance wave: a mesh face, the point it
+    // starts from and its squared distance from it.
+    struct TopOSeed {
+        label face;
+        Vec3 origin;
+        scalar distSqr;
+    };
+    void writeTopOIsoSurface(std::vector<TopOSeed>* seeds = nullptr) const;
+    // FaceCellWave of wallPointData from the seeds: each cell's squared
+    // distance to its nearest seed origin (negative when unreached).
+    std::vector<scalar> topOSeedWave(const std::vector<TopOSeed>& seeds) const;
     scalar partialVolumePatchSum(label patchi) const;
     void allAdjointObjectives(double t);
     void forceObjective(Objective& o, const std::vector<Tensor>& devReff, bool updateDerivatives);
     void writeObjectiveInstant(double t) const;
     void writeObjectiveFile(double t) const;
     void writeObjectiveFileV2412(double t) const;
-    void writeUniformV2412() const;
+    // solverDictsOnly: only the adjoint solvers' dictionaries (v2412
+    // adjointSolverManager forcing the solver's own write).
+    void writeUniformV2412(bool solverDictsOnly = false) const;
+    void markNoSensitivities(label k);
     void writeShapeUniformV2412() const;
     bool meshMoved_ = false;
     void writeCpuCostRow(label lineSearchIters, bool header);
@@ -472,6 +595,22 @@ private:
     void saWallFunctionMomentumSource(fv::fvVectorMatrix& M) const;
     void saCorrect();
     std::vector<Tensor> saFISensitivityTerm() const;
+    // Adjoint k-omega SST (adjoint_komega_sst.cpp).
+    void sstRead(const io::Dictionary& adjointRASProperties);
+    void sstReadFields();
+    void sstUpdatePrimalRelatedFields();
+    Array<Vec3> sstMeanFlowSource();
+    void sstCorrect();
+    std::vector<Tensor> sstFISensitivityTerm() const;
+    std::vector<scalar> sstDNutdbMultU(const std::vector<Vec3>& Ua) const;
+    std::vector<scalar> sstDNutdbMult(const fv::volScalarField& primal, const std::vector<scalar>& adjoint,
+                                      const std::vector<scalar>& coeff) const;
+    std::vector<scalar> sstCoeffsDifferentiation(const fv::volScalarField& primal, const std::vector<scalar>& adjoint,
+                                                 const std::vector<int>& bc) const;
+    std::vector<scalar> sstDRdnut() const;
+    std::vector<scalar> sstDRdF1() const;
+    std::vector<scalar> sstF1Source(int var) const;
+    std::vector<scalar> sstCDkOmegaSource(int var) const;
     std::vector<scalar> saDistanceSensitivities() const;
     std::vector<Vec3> saWallShapeSensitivities() const;
     // The adjoint eikonal equation: solves for da with the source; the

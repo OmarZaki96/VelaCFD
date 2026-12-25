@@ -63,6 +63,9 @@ public:
 private:
     template <class T>
     void add(FvMatrix<T>& eqn) {
+        // v2412 getSource: no source before the design variables exist (the
+        // wall distance of the turbulence model's construction).
+        if (!bound_ && eqn.psi().name() == "yWall") return;
         if (!bound_)
             io::refuse("topOSource", name_ +
                                          ": topOSource needs the topology optimisation of adjointOptimisationFoam "

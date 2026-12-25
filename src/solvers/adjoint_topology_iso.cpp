@@ -35,10 +35,12 @@ namespace {
 constexpr scalar kSmall = 1e-6f;
 constexpr scalar kVSmall = 1e-37f;
 constexpr scalar kRootVSmall = 1e-18f;
+constexpr scalar kGreatIso = 1e6f;
 #else
 constexpr scalar kSmall = 1e-15;
 constexpr scalar kVSmall = 1e-300;
 constexpr scalar kRootVSmall = 1e-150;
+constexpr scalar kGreatIso = 1e15;
 #endif
 
 inline std::size_t sz(label i) { return static_cast<std::size_t>(i); }
@@ -299,7 +301,7 @@ void writeStlTriangle(std::ostream& os, const Vec3& n, const Vec3& a, const Vec3
 
 }  // namespace
 
-void AdjointOptimisationSolver::writeTopOIsoSurface() const {
+void AdjointOptimisationSolver::writeTopOIsoSurface(std::vector<TopOSeed>* seeds) const {
     const TopO& t = *topO_;
     const PolyMesh& pm = *polyMesh_;
     if (parallel::nRanks() > 1) {
@@ -308,14 +310,16 @@ void AdjointOptimisationSolver::writeTopOIsoSurface() const {
                               "not written");
         return;
     }
-    const scalar isoValue = scalar(-0.5);
+    // Porosity designs: -beta at -0.5; level-set designs: aTilda at 0.
+    const scalar isoValue = t.levelSet ? scalar(0) : scalar(-0.5);
     const label nFaces = pm.nFaces(), nInternal = pm.nInternalFaces();
     const label nCells = static_cast<label>(t.alpha.size());
 
     // pointY: the point interpolation of -beta.
     const functionObjects::CellPointInterpolation interp(pm);
-    std::vector<scalar> pointY = interp.pointValues(*t.beta);
-    for (scalar& v : pointY) v = -v;
+    std::vector<scalar> pointY = interp.pointValues(t.levelSet ? *t.aTilda : *t.beta);
+    if (!t.levelSet)
+        for (scalar& v : pointY) v = -v;
     const MeshGeometry& geo = interp.geometry();
 
     // Cell faces in OpenFOAM's order (owned faces, then neighbour faces).
@@ -361,16 +365,37 @@ void AdjointOptimisationSolver::writeTopOIsoSurface() const {
 
     IsoSurface surf;
     surf.cuttingFaces.assign(sz(nFaces), {});
-    std::set<label> visited;  // meshFaceToChangedFace
+    // meshFaceToChangedFace, and the origins of the distance wave (the
+    // point of each cut face's plane nearest to it on the cutting face of
+    // a cut cell, the nearest such when several cut cells share it).
+    std::map<label, label> visited;
+    std::vector<TopOSeed> seedList;
     IsoCutter cutter(pm, geo, pointY);
     IsoFaceCut fcut;
     for (label c = 0; c < nCells; ++c) {
         if (cutter.cutCell(cellFaces[sz(c)], isoValue) != 0) continue;
+        const Vec3 cuttingCf = cutter.faceCentre();
+        Vec3 cuttingNf = cutter.faceArea();
+        {
+            const scalar mn = mag(cuttingNf);
+            cuttingNf = mn < kRootVSmall ? Vec3{} : cuttingNf / mn;
+        }
         std::vector<label> cellCutFaces;
         for (label f : cellFaces[sz(c)]) {
             if (cutter.cutFace(f, isoValue, fcut) != 0) continue;
+            const Vec3& Cf = geo.faceCentres[sz(f)];
+            const scalar dn = dot(Cf - cuttingCf, cuttingNf);
+            const scalar distSqr = dn * dn;
+            const Vec3 lsPoint = Cf + dot(cuttingCf - Cf, cuttingNf) * cuttingNf;
             cellCutFaces.push_back(f);
-            if (visited.count(f)) continue;
+            if (const auto it = visited.find(f); it != visited.end()) {
+                TopOSeed& sd = seedList[sz(it->second)];
+                if (distSqr < sd.distSqr) {
+                    sd.origin = lsPoint;
+                    sd.distSqr = distSqr;
+                }
+                continue;
+            }
             // addCutBoundaryFaceToIsoline.
             bool added = false;
             if (f >= nInternal) {
@@ -381,7 +406,10 @@ void AdjointOptimisationSolver::writeTopOIsoSurface() const {
                     added = true;
                 }
             }
-            if (f < nInternal || added) visited.insert(f);
+            if (f < nInternal || added) {
+                visited[f] = static_cast<label>(seedList.size());
+                seedList.push_back({f, lsPoint, distSqr});
+            }
         }
         if (surf.add(cutter.facePoints(), nSerialPatches, cellCutFaces))
             for (label f : cellCutFaces) surf.cuttingFaces[sz(f)].push_back(static_cast<label>(surf.faces.size()) - 1);
@@ -397,12 +425,19 @@ void AdjointOptimisationSolver::writeTopOIsoSurface() const {
             bool fluid = true;
             for (label k = 0; k < n; ++k) fluid = fluid && pointY[sz(v[k])] >= isoValue;
             if (!fluid || visited.count(f)) continue;
+            // Wall faces of the domain in the fluid: distance origins too.
+            if (isWallPatchType(p.type)) {
+                visited[f] = static_cast<label>(seedList.size());
+                seedList.push_back({f, geo.faceCentres[sz(f)], scalar(0)});
+            }
             std::vector<Vec3> fp;
             for (label k = 0; k < n; ++k) fp.push_back(pm.points[sz(v[k])]);
             if (surf.add(fp, pi, faceFaces(f)))
                 surf.cuttingFaces[sz(f)].push_back(static_cast<label>(surf.faces.size()) - 1);
         }
     }
+
+    if (seeds) *seeds = std::move(seedList);
 
     // writeSurfaceFiles.
     const std::string dir = case_.dataDir() + "/optimisation/topOIsoSurfaces";
@@ -448,7 +483,7 @@ void AdjointOptimisationSolver::writeTopOIsoSurface() const {
             if (!isCoupledType(p.type) && p.type != "empty") names.push_back(p.name);
         names.push_back("topOPatch");
         std::ofstream os(base + ".stl");
-        os.precision(6);
+        os.precision(static_cast<std::streamsize>(case_.control().writeOptions().precision));
         std::size_t faceIndex = 0;
         for (std::size_t zi = 0; zi < names.size(); ++zi) {
             os << "solid " << names[zi] << '\n';
@@ -466,6 +501,79 @@ void AdjointOptimisationSolver::writeTopOIsoSurface() const {
             os << "endsolid " << names[zi] << '\n';
         }
     }
+}
+
+std::vector<scalar> AdjointOptimisationSolver::topOSeedWave(const std::vector<TopOSeed>& seeds) const {
+    const PolyMesh& pm = *polyMesh_;
+    const MeshGeometry geo = computeGeometry(pm);
+    const label nC = pm.nCells, nF = pm.nFaces(), nIn = pm.nInternalFaces();
+    // wallPoint: origin and squared distance (invalid below -SMALL).
+    struct Info {
+        Vec3 origin{};
+        scalar distSqr = -kGreatIso;
+        bool valid() const { return distSqr > -kSmall; }
+        bool same(const Info& o) const {
+            return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
+        }
+        // wallPoint::update with FaceCellWave's propagation tolerance 0.01.
+        bool update(const Vec3& pt, const Info& w2) {
+            const scalar dist2 = magSqr(pt - w2.origin);
+            if (valid()) {
+                const scalar diff = distSqr - dist2;
+                if (diff < 0) return false;
+                if (diff < kSmall || (distSqr > kSmall && diff / distSqr < scalar(0.01))) return false;
+            }
+            distSqr = dist2;
+            origin = w2.origin;
+            return true;
+        }
+    };
+    std::vector<std::vector<label>> cellFaces(sz(nC));
+    for (label f = 0; f < nF; ++f) cellFaces[sz(pm.owner[sz(f)])].push_back(f);
+    for (label f = 0; f < nIn; ++f) cellFaces[sz(pm.neighbour[sz(f)])].push_back(f);
+    std::vector<Info> faceInfo(sz(nF)), cellInfo(sz(nC));
+    std::vector<char> faceChanged(sz(nF), 0), cellChanged(sz(nC), 0);
+    std::vector<label> changedFaces, changedCells;
+    for (const TopOSeed& s : seeds) {
+        faceInfo[sz(s.face)].origin = s.origin;
+        faceInfo[sz(s.face)].distSqr = s.distSqr;
+        if (!faceChanged[sz(s.face)]) {
+            faceChanged[sz(s.face)] = 1;
+            changedFaces.push_back(s.face);
+        }
+    }
+    for (label iter = 0; iter <= nC; ++iter) {
+        for (label f : changedFaces) {
+            const Info& info = faceInfo[sz(f)];
+            const label cs[2] = {pm.owner[sz(f)], f < nIn ? pm.neighbour[sz(f)] : label(-1)};
+            for (label c : cs) {
+                if (c < 0 || cellInfo[sz(c)].same(info)) continue;
+                if (cellInfo[sz(c)].update(geo.cellCentres[sz(c)], info) && !cellChanged[sz(c)]) {
+                    cellChanged[sz(c)] = 1;
+                    changedCells.push_back(c);
+                }
+            }
+            faceChanged[sz(f)] = 0;
+        }
+        changedFaces.clear();
+        if (changedCells.empty()) break;
+        for (label c : changedCells) {
+            const Info& info = cellInfo[sz(c)];
+            for (label f : cellFaces[sz(c)]) {
+                if (faceInfo[sz(f)].same(info)) continue;
+                if (faceInfo[sz(f)].update(geo.faceCentres[sz(f)], info) && !faceChanged[sz(f)]) {
+                    faceChanged[sz(f)] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+            cellChanged[sz(c)] = 0;
+        }
+        changedCells.clear();
+        if (changedFaces.empty()) break;
+    }
+    std::vector<scalar> d(sz(nC));
+    for (label c = 0; c < nC; ++c) d[sz(c)] = cellInfo[sz(c)].valid() ? cellInfo[sz(c)].distSqr : scalar(-1);
+    return d;
 }
 
 }  // namespace vela::solvers

@@ -333,7 +333,7 @@ InterfaceTracking::InterfaceTracking(const fv::MeshMotion& motion, const io::Cas
         if (!io::fileExists(gf)) throw std::runtime_error(gf + " not found (interfaceTrackingFvMesh reads g)");
         io::ParseOptions po;
         po.caseDir = c.dir();
-        static io::Dictionary gd;
+        static thread_local io::Dictionary gd;
         gd = io::readDictionary(gf, po);
         io::notices().watch(gd, gf, {{"dimensions", io::UnreadLevel::silent}});
         g_ = gd.get<Vec3>("value");
@@ -408,7 +408,7 @@ void InterfaceTracking::setupFiniteArea(const io::Case& c, const io::Dictionary&
         if (!io::fileExists(gf)) throw std::runtime_error(gf + " not found (interfaceTrackingFvMesh reads g)");
         io::ParseOptions po;
         po.caseDir = c.dir();
-        static io::Dictionary gd;
+        static thread_local io::Dictionary gd;
         gd = io::readDictionary(gf, po);
         io::notices().watch(gd, gf, {{"dimensions", io::UnreadLevel::silent}});
         g_ = gd.get<Vec3>("value");

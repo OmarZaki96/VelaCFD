@@ -1,0 +1,1 @@
+- v2412 cases that run `rhoCentralFoam` on a moving mesh (v2412 merged `rhoCentralDyMFoam` into it, as in the movingCone tutorial) run as `rhoCentralDyMFoam`.

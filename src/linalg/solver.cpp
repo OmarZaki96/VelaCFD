@@ -33,6 +33,7 @@ std::string SolverPerformance::str(int precision) const {
 
 scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
                   Span<scalar> tmp) {
+    if (A.noNorm()) return 1;
     const label n = A.nCells();
     // Over all processes of a decomposed run: the average of x and the sum.
     scalar sx[2] = {sum(x), scalar(n)};
@@ -104,7 +105,7 @@ scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const s
             return e;
         });
     sumMagR = t.v[1];
-    return t.v[0] + detail::normSmall;
+    return A.noNorm() ? scalar(1) : t.v[0] + detail::normSmall;
 }
 
 std::vector<SolverPerformance> LinearSolver::solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,

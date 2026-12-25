@@ -85,6 +85,12 @@ private:
     std::vector<scalar> geometric_;
     scalar kappa_ = 0.41, Aplus_ = 26, Cdelta_ = 0.158;
     label calcInterval_ = 1;
+    // The wall faces (in patch order) with their boundary slots and owner
+    // cells: only their values come to the host, gathered on the device.
+    std::vector<label> wallFaces_;
+    Array<label> wallBoundary_, wallCells_;
+    mutable Array<Vec3> gatherU_, gatherUb_;
+    mutable Array<scalar> gatherNut_, gatherNu_;
 };
 
 // The geometric deltas on their own (host, per cell).

@@ -24,6 +24,10 @@ template <class T>
 SurfaceField<T> interpolate(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& scheme,
                             const GradScheme& gradScheme = {});
 
+// CoBlended's face blending factor of scheme1 for the flux phi (scheme
+// kind Interp::CoBlended, its LocalBlendedScheme).
+Array<scalar> coBlendedFactor(const surfaceScalarField& phi, const LocalBlendedScheme& d);
+
 // Face flux interpolate(U) & Sf (zero on empty faces); with
 // skew-corrected default interpolation (FvContext) the skewness correction
 // is added to interpolate(U).

@@ -76,8 +76,9 @@ bool equalV(double a, double b) { return std::abs(a - b) <= kVSmall; }
 // Parameters (PDRsetFieldsDict).
 
 struct Params {
-    // v2412: the ground and outer patch names (patchNames { ground ..;
-    // outer ..; }); v1912 writes seaGround and outer.
+    // OpenFOAM v2412 forms: patchNames (ground, outer), U and nut (v1912:
+    // seaGround, Ubet, mut), wallPatch/cyclicMasterPatch, minThresholdValue.
+    bool v2412 = false;
     std::string groundName = "seaGround", outerName = "outer";
     std::string obsDir;
     std::vector<std::string> obsFiles;
@@ -1751,13 +1752,11 @@ void Arrays::addBlockage(const Obstacle& obs, std::vector<PatchDef>& patches, in
             p.type = obs.blowoffType;
             p.blowoffPress = obs.wa;
             p.blowoffTime = obs.wb;
-            // (zero thickness: v1912 below 1e-5, v2412 below 0.01)
-            const double thin = io::v2412Dialect() ? 0.01 : 1e-5;
-            if (obs.span[0] < thin)
+            if (obs.span[0] < 1e-5)
                 indir = 1;
-            else if (obs.span[1] < thin)
+            else if (obs.span[1] < 1e-5)
                 indir = 2;
-            else if (obs.span[2] < thin)
+            else if (obs.span[2] < 1e-5)
                 indir = 3;
             else
                 fatal("Blowoff panel should have zero thickness");
@@ -1946,10 +1945,9 @@ struct MeshIndex {
 };
 
 MeshIndex classifyMesh(const PolyMesh& mesh, const Block& blk, double relTol, int prec) {
-    const bool v24 = io::v2412Dialect();
     std::cout << "Mesh\n  nPoints:" << mesh.nPoints() << "  nCells:" << mesh.nCells << "  nFaces:" << mesh.nFaces()
               << "\nPDRblock\n";
-    if (v24) {
+    if (io::v2412Dialect()) {
         // (v2412: the block's sizes too)
         const label nx = blk.size(0), ny = blk.size(1), nz = blk.size(2);
         std::cout << "  nPoints:" << (nx + 1) * (ny + 1) * (nz + 1) << "  nCells:" << nx * ny * nz
@@ -1972,10 +1970,11 @@ MeshIndex classifyMesh(const PolyMesh& mesh, const Block& blk, double relTol, in
         if (!ok) r = L3{{-1, -1, -1}};
         pointIndex[static_cast<std::size_t>(p)] = r;
     }
-    static const char* names[] = {"x", "y", "z"};
     MeshIndex mi;
     const MeshGeometry geo = computeGeometry(mesh);
-    auto cellIndexOf = [&](label c) {
+    mi.cellIndex.resize(static_cast<std::size_t>(mesh.nCells));
+    std::vector<char> found(static_cast<std::size_t>(blk.size(0) * blk.size(1) * blk.size(2)), 0);
+    for (label c = 0; c < mesh.nCells; ++c) {
         const Vec3& x = geo.cellCentres[static_cast<std::size_t>(c)];
         const double xyz[3] = {x.x, x.y, x.z};
         L3 r;
@@ -1985,24 +1984,26 @@ MeshIndex classifyMesh(const PolyMesh& mesh, const Block& blk, double relTol, in
         if (inside) {
             for (int d = 0; d < 3; ++d) r[d] = blk.g[d].findLower(xyz[d]);
         }
-        return r;
-    };
-    auto good = [](const L3& r) { return r[0] >= 0 && r[1] >= 0 && r[2] >= 0; };
-    std::vector<L3> cellIdx(static_cast<std::size_t>(mesh.nCells));
-    for (label c = 0; c < mesh.nCells; ++c) cellIdx[static_cast<std::size_t>(c)] = cellIndexOf(c);
+        mi.cellIndex[static_cast<std::size_t>(c)] = r;
+        if (r[0] >= 0 && r[1] >= 0 && r[2] >= 0)
+            found[static_cast<std::size_t>(r[0] + blk.size(0) * (r[1] + blk.size(1) * r[2]))] = 1;
+    }
+    static const char* names[] = {"x", "y", "z"};
     mi.faceIndex.resize(static_cast<std::size_t>(mesh.nFaces()));
     mi.faceOrient.resize(static_cast<std::size_t>(mesh.nFaces()));
+    const auto good = [&](label c) {
+        const L3& r = mi.cellIndex[static_cast<std::size_t>(c)];
+        return r[0] >= 0 && r[1] >= 0 && r[2] >= 0;
+    };
     for (label f = 0; f < mesh.nFaces(); ++f) {
-        if (v24) {
-            // v2412: a face between cells outside the block (an outer
-            // region) gets no index.
-            const label own = mesh.owner[static_cast<std::size_t>(f)];
-            const label nei = f < mesh.nInternalFaces() ? mesh.neighbour[static_cast<std::size_t>(f)] : own;
-            if (!good(cellIdx[static_cast<std::size_t>(own)]) && !good(cellIdx[static_cast<std::size_t>(nei)])) {
-                mi.faceIndex[static_cast<std::size_t>(f)] = L3{};
-                mi.faceOrient[static_cast<std::size_t>(f)] = 0;
-                continue;
-            }
+        // Faces between cells outside the i-j-k block (a v2412 PDRblockMesh
+        // outer region) have no index (v2412 PDRmeshArrays::classify).
+        const label own = mesh.owner[static_cast<std::size_t>(f)];
+        const label nei = f < mesh.nInternalFaces() ? mesh.neighbour[static_cast<std::size_t>(f)] : own;
+        if (!good(own) && !good(nei)) {
+            mi.faceIndex[static_cast<std::size_t>(f)] = L3{};
+            mi.faceOrient[static_cast<std::size_t>(f)] = 0;
+            continue;
         }
         label lo[3], hi[3];
         for (int c = 0; c < 3; ++c) {
@@ -2029,14 +2030,6 @@ MeshIndex classifyMesh(const PolyMesh& mesh, const Block& blk, double relTol, in
         if (nPlane != 1) fatal("Face " + std::to_string(f) + " not in an x/y/z plane?");
         mi.faceOrient[static_cast<std::size_t>(f)] = inPlane;
         mi.faceIndex[static_cast<std::size_t>(f)] = L3{{lo[0], lo[1], lo[2]}};
-    }
-    mi.cellIndex.resize(static_cast<std::size_t>(mesh.nCells));
-    std::vector<char> found(static_cast<std::size_t>(blk.size(0) * blk.size(1) * blk.size(2)), 0);
-    for (label c = 0; c < mesh.nCells; ++c) {
-        const L3 r = cellIdx[static_cast<std::size_t>(c)];
-        mi.cellIndex[static_cast<std::size_t>(c)] = r;
-        if (r[0] >= 0 && r[1] >= 0 && r[2] >= 0)
-            found[static_cast<std::size_t>(r[0] + blk.size(0) * (r[1] + blk.size(1) * r[2]))] = 1;
     }
     for (std::size_t i = 0; i < found.size(); ++i)
         if (!found[i]) {
@@ -2269,8 +2262,7 @@ void writePU(const FieldOut& fo) {
     const std::vector<PatchDef>& patches = *fo.patches;
     {
         Writer w;
-        // (v2412 writes U, v1912 Ubet)
-        const std::string uName = io::v2412Dialect() ? "U" : "Ubet";
+        const std::string uName = P.v2412 ? "U" : "Ubet";
         w.out = header("", "volVectorField", uName);
         w.entry("dimensions", "[0 1 -1 0 0 0 0]");
         w.out += "\n";
@@ -2304,7 +2296,7 @@ void writePU(const FieldOut& fo) {
                 w.entry("cyclicPatch", p.name + "Cyclic_half0");
                 w.entry("openFraction", "0");
                 w.entry("openingTime", fmtNum(p.blowoffTime, 8));
-                if (io::v2412Dialect()) w.entry("minThresholdValue", fmtNum(p.blowoffPress, 8));
+                if (P.v2412) w.entry("minThresholdValue", fmtNum(p.blowoffPress, 8));
                 w.entry("maxOpenFractionDelta", "0.1");
                 w.entry("forceBased", "false");
                 w.entry("opening", "true");
@@ -2625,13 +2617,11 @@ void calculateAndWrite(Arrays& arr, const MeshIndex& mi, const PolyMesh& mesh, c
         for (const PatchDef& p : patches)
             if (p.type > 0) {
                 w.begin(p.name + "Set");
-                if (io::v2412Dialect()) {
-                    w.entry("wallPatch", p.name + "Wall");
+                w.entry(P.v2412 ? "wallPatch" : "wallPatchName", p.name + "Wall");
+                if (P.v2412)
                     w.entry("cyclicMasterPatch", p.name + "Cyclic_half0");
-                } else {
-                    w.entry("wallPatchName", p.name + "Wall");
+                else
                     w.entry("cyclicMasterPatchName", p.name);
-                }
                 w.end();
             }
         w.end();
@@ -2733,8 +2723,7 @@ void calculateAndWrite(Arrays& arr, const MeshIndex& mi, const PolyMesh& mesh, c
     writeUniform(fo, "RPers", 0, "zeroGradient", "[0 0 -1 0 0 0 0]");
     writePU(fo);
     writeUniform(fo, "alphat", 0, "nutkWallFunction", "[1 -1 -1 0 0 0 0]");
-    // (v2412: the kinematic nut)
-    if (io::v2412Dialect())
+    if (P.v2412)
         writeUniform(fo, "nut", 0, "nutkWallFunction", "[0 2 -1 0 0 0 0]");
     else
         writeUniform(fo, "mut", 0, "mutkWallFunction", "[1 -1 -1 0 0 0 0]");
@@ -2770,14 +2759,6 @@ Params readParams(const io::Dictionary& d, const std::string& caseDir) {
     for (const char* k : {"legacyMeshSpec", "legacyObsSpec"})
         if (d.getOrDefault<bool>(k, false))
             io::refuse(kTool, std::string(k) + " (legacy mesh/obstacle tables) is not supported");
-    if (io::v2412Dialect()) {
-        p.groundName = "ground";
-        if (d.isDict("patchNames")) {
-            const io::Dictionary& pn = d.subDict("patchNames");
-            pn.readIfPresent("ground", p.groundName);
-            pn.readIfPresent("outer", p.outerName);
-        }
-    }
     d.readIfPresent("two_d", p.twoD);
     d.readIfPresent("yCyclic", p.yCyclic);
     d.readIfPresent("deluge", p.deluge);
@@ -2785,6 +2766,14 @@ Params readParams(const io::Dictionary& d, const std::string& caseDir) {
     d.readIfPresent("noIntersectN", p.noIntersectN);
     d.readIfPresent("blockedFacesWallFn", p.blockedFacesWallFn);
     p.outerOrthog = d.found("outer_orthog");
+    p.v2412 = io::v2412Dialect();
+    if (p.v2412) {
+        p.groundName = "ground";
+        if (const io::Dictionary* n = d.findDict("patchNames")) {
+            n->readIfPresent("ground", p.groundName);
+            n->readIfPresent("outer", p.outerName);
+        }
+    }
     label v = 0;
     if (d.readIfPresent("nFacesToBlockC", v)) p.nFacesToBlockC = static_cast<int>(v);
     if (d.readIfPresent("nPairsToBlockC", v)) p.nPairsToBlockC = static_cast<int>(v);
@@ -2868,11 +2857,8 @@ int runPDRsetFields(const std::vector<std::string>& argv) {
         {
             const io::Dictionary bd =
                 io::readDictionary((fs::path(caseDir) / "system" / "PDRblockMeshDict").string(), popts);
-            // (v2412 meshes an outer region around the PDRblock, whose
-            // cells are classified outside the block.)
-            if (bd.found("outer") && !io::v2412Dialect()) io::refuse(kTool, "an 'outer' region in PDRblockMeshDict");
             const auto grid = readPDRblockGrid(bd, prec);
-            if (io::v2412Dialect()) std::cout << pdrOuterReport(bd, prec);
+            if (pars.v2412) std::cout << pdrOuterReport(bd, prec);
             blk.minEdge = kGreat;
             for (int c = 0; c < 3; ++c) {
                 blk.g[c].p = grid[static_cast<std::size_t>(c)];

@@ -195,6 +195,10 @@ private:
     FieldSource readSource(const io::Dictionary& e, const std::string& field, bool vec) const {
         FieldSource s;
         s.type = e.get<std::string>("type");
+        // OpenFOAM 14's names of the same conditions.
+        if (s.type == "turbulentKineticEnergy") s.type = "turbulentIntensityKineticEnergy";
+        if (s.type == "turbulentEpsilon") s.type = "turbulentMixingLengthDissipationRate";
+        if (s.type == "turbulentOmega") s.type = "turbulentMixingLengthFrequency";
         const auto uniform = [&](const char* key) {
             if (vec)
                 s.vValue = Function1<Vec3>::New(key, e);

@@ -223,6 +223,97 @@ script = "tests/lagrangian/kinematic_validation.sh"
 estimate = 75
 
 [[gate]]
+name = "v2412GeneralizedNewtonian"
+title = "Laminar generalizedNewtonian powerLaw (v2412) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_generalized_newtonian_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412FunctionObjects"
+title = "Function objects in their v2412 forms and the CoBlended scheme against stored v2412 output"
+shard = "solvers-2"
+script = "tests/functionObjects/v2412_function_objects_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412Atmospheric"
+title = "v2412 atmospheric boundary layer, atmNutkWallFunction and actuationDiskSource against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_atmospheric_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412AtmosphericModels"
+title = "v2412 atmosphericModels (atm fvOptions, atm wall functions, kL, ObukhovLength) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_atmospheric_models_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412PatchExpressions"
+title = "v2412 PatchFunction1 expression and uniformMixed against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_patch_expressions_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412SemiImplicitExpr"
+title = "v2412 semiImplicitSource exprField and Function1 sources in a compressible scalarTransport against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_semi_implicit_expr_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412Sorption"
+title = "v2412 speciesSorption, enthalpySorption and patchCellsSource in rhoReactingFoam against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_sorption_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412AdiabaticDDES"
+title = "v2412 rhoPimpleAdiabaticFoam with SpalartAllmarasDDES, vanDriest and pressureInletOutletVelocity against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_adiabatic_ddes_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "stabilityBlendingUnused"
+title = "localBlended with a stabilityBlendingFactor dropped for a missing quality field (zero blending field kept) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/functionObjects/stability_blending_unused_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412WallDistPatchValues"
+title = "kOmegaSST wall distance on inlet and outlet patches: v2412 cell values against stored v2412 output, v1912 wave face distances against v1912"
+shard = "solvers-2"
+script = "tests/solvers/wall_distance_patch_values_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412PorousAxisAngle"
+title = "v2412 rhoPorousSimpleFoam with an axisAngle porosity frame, fluxSummary cellZoneAndDirection and per-surface formats and transforms against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_porous_axis_angle_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412TopoCuttingPlane"
+title = "v2412 cuttingPlane topo algorithm (surfaces, filters, snap, offsets, bounds, sampled surfaceFieldValue) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_topo_cutting_plane_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412CuttingPlaneFaces"
+title = "Cutting planes on a layer of mesh faces (stored planes, surfaceFieldValue) against stored v2412 output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_cutting_plane_faces_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "kinematicParcel"
 title = "kinematicParcelFoam (v2412) against a stored v2412 reference and v1912 pimpleFoam"
 shard = "compressible-2"
@@ -377,6 +468,13 @@ script = "tests/functionObjects/hydrostatic_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "PDRsetFields2412"
+title = "v2412 PDRsetFields on a mesh with a PDRblockMesh outer region (outer cells, patchNames, U and nut) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/pdr_set_fields2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "cylindricalFO"
 title = "Cylindrical momentum and coordinate-transform function objects validation against OpenFOAM"
 shard = "solvers-2"
@@ -473,7 +571,7 @@ estimate = 1
 
 [[gate]]
 name = "streamlinesOF13"
-title = "streamlines (OpenFOAM 13) tracks against stored OpenFOAM 13 output"
+title = "streamlines (OpenFOAM 13) tracks against stored OpenFOAM 13 output, serial and decomposed"
 shard = "utilities"
 script = "tests/utilities/streamlines_of13_validation.sh"
 estimate = 1
@@ -885,6 +983,13 @@ script = "tests/fv/v2412_grad_schemes_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2606GradSchemes"
+title = "OpenFOAM v2606 gradient-scheme change (cellLimited over iterativeGauss is cellLimited Gauss linear; a cached iterativeGauss gradient iterates only when first computed) against stored v2606 results"
+shard = "multiphase-b"
+script = "tests/fv/v2606_grad_schemes_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "coded"
 title = "Coded conditions and sources validation against OpenFOAM"
 shard = "multiphase-b"
@@ -1228,6 +1333,13 @@ script = "tests/heatTransfer/v2412_hot_room_thermal_shell_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2606HotRoomThermalShell"
+title = "OpenFOAM v2606 thermal shell names (no region suffix, Tprimary, h entry, faOptions in system/finite-area, suffixing) on the hotRoomWithThermalShell gate case against stored v2606 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2606_hot_room_thermal_shell_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
@@ -1464,6 +1576,13 @@ title = "OpenFOAM 13 non-conformal couples between regions (nonConformalMappedWa
 shard = "heat-b"
 script = "tests/io/foundation_region_ncc_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationEngineCht"
+title = "OpenFOAM 13 multiRegion/CHT/engine2Valve2D (fluid swap mesh moving with multiValveEngine, valve couples and couples to the moving solids stitched again at every move, rho*U re-interpolated onto the couple faces) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_engine_cht_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "foundationEngineRegions"
@@ -2110,6 +2229,20 @@ script = "tests/multiphase/inter_iso_v2412_validation.sh"
 estimate = 6
 
 [[gate]]
+name = "interDensityV2412"
+title = "OpenFOAM v2412 interFoam with density variable turbulence (damBreak RAS, rho-weighted k-epsilon) against stored v2412 references"
+shard = "multiphase-b"
+script = "tests/multiphase/inter_density_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "permeableV2412"
+title = "OpenFOAM v2412 phase-permeable walls (prghPermeableAlphaTotalPressure, permeableAlphaPressureInletOutletVelocity; damBreak RAS) and the combined-wall near-wall distance against stored v2412 references"
+shard = "multiphase-b"
+script = "tests/multiphase/permeable_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "icoReactingMultiphase"
 title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam)"
 shard = "multiphase-a"
@@ -2185,6 +2318,13 @@ title = "externalCoupled with externalCoupledTemperature in rhoPimpleFoam agains
 shard = "compressible-2"
 script = "tests/solvers/external_coupled_validation.sh"
 estimate = 4
+
+[[gate]]
+name = "v2412ExternalCoupled"
+title = "OpenFOAM v2412 externalCoupledTemperature with a time-varying Tref (Function1) and statusDone, against stored v2412 results"
+shard = "compressible-2"
+script = "tests/solvers/v2412_external_coupled_validation.sh"
+estimate = 6
 
 [[gate]]
 name = "energyJump"
@@ -2293,10 +2433,10 @@ estimate = 240
 
 [[gate]]
 name = "adjointShapeV2412"
-title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, CG with normalisation, Bezier) vs stored v2412 references"
+title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, ISQP with line search and bounds, CG with normalisation, Bezier) vs stored v2412 references"
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_shape_validation.sh"
-estimate = 240
+estimate = 330
 
 [[gate]]
 name = "v2412WallFunctions"
@@ -2314,9 +2454,16 @@ estimate = 15
 
 [[gate]]
 name = "adjointTopologyV2412"
-title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nullSpace, Darcy, BorrvallPetersson, 3-D interface surfaces) vs stored v2412 references"
+title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nullSpace, Darcy, BorrvallPetersson, 3-D interface surfaces, ISQP, Spalart-Allmaras) vs stored v2412 references"
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
+estimate = 120
+
+[[gate]]
+name = "adjointKOmegaSSTV2412"
+title = "adjointOptimisationFoam v2412 adjoint k-omega SST (duct with wall functions, NACA0012 lift with far-field conditions) vs stored v2412 references"
+shard = "solvers-1"
+script = "tests/adjoint/adjoint_v2412_ksst_validation.sh"
 estimate = 120
 
 [[gate]]
@@ -2332,6 +2479,13 @@ title = "avalanche module (slopeMesh, releaseAreaMapping, faSavageHutterFoam; ev
 shard = "solvers-2"
 script = "tests/finiteArea/avalanche_validation.sh"
 estimate = 10
+
+[[gate]]
+name = "v2412InletOutlet"
+title = "OpenFOAM release switch: v2412 inletOutlet without a value starts from the cells (rhoSimpleFoam channel) vs stored v2412 references"
+shard = "compressible-1"
+script = "tests/compressible/v2412_inlet_outlet_validation.sh"
+estimate = 15
 
 [[gate]]
 name = "filmShell"
@@ -2369,6 +2523,13 @@ script = "tests/io/foundation_stack_plume_flow_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "v2412FiniteArea"
+title = "surfactantFoam on a v2412 case (finite-area/ file layout, v2412 point area normals and skew correction on a bent area mesh) vs stored v2412 references"
+shard = "solvers-2"
+script = "tests/finiteArea/v2412_finite_area_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "mapFields2412"
 title = "mapFields without -consistent on OpenFOAM v2412 cases (volume fields, mixed patch, a Lagrangian cloud) against stored v2412 output"
 shard = "utilities"
@@ -2395,6 +2556,13 @@ title = "collapseEdges, mergeOrSplitBaffles and extrudeToRegionMesh on OpenFOAM 
 shard = "utilities"
 script = "tests/utilities/mesh_tidy2412_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "of13TutorialGaps2"
+title = "OpenFOAM 13 rules of T3A (kOmegaSSTLM order, bound on patches, kMin), diffuserIntake (shockFluid energy from old fields, vanAlbada clip) ductSecondaryFlow (meanVelocityForce boundary values, adjustPhi over cyclics) and fluid pitzDaily (backward first-step rule, LES kMin) lockExchange (harmonic rhoConst mixing), launderSharma (boundEpsilon), motorBikeSA (nearWallDist), elipsekkLOmega (kkLOmega fTaul and nutl), potentialFreeSurfaceOscillatingBox (isothermalFluid without energy, waveSurfacePressure with rho), potentialFreeSurfaceMovingOscillatingBox (single-region isothermalFluid mesh motion), planarPoiseuille (cellPoint sets across cyclics) and a floating body with interfaceCompression walls (evaluated on read) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/of13_tutorial_gaps2_validation.sh"
+estimate = 40
 
 [[gate]]
 name = "foundationZeroDimensional"
@@ -2425,10 +2593,10 @@ script = "tests/utilities/snappy_layers_outer2412_validation.sh"
 estimate = 1
 
 [[gate]]
-name = "PDRsetFields2412"
+name = "PDRsetFields2412Cases"
 title = "PDRsetFields on v2412 cases (simplePipeCage with and without an outer sphere region, blow-off panels: U, nut, ground patch, outer cells, panel thresholds) against stored v2412 log and file sums"
 shard = "utilities"
-script = "tests/utilities/pdr_set_fields2412_validation.sh"
+script = "tests/utilities/pdr_set_fields2412_cases_validation.sh"
 estimate = 2
 
 [[gate]]
@@ -2558,6 +2726,27 @@ script = "tests/utilities/decomposition_constraints2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412IsoSurfaceCell"
+title = "isoSurfaceCell sampled surfaces (v2412 porousDamBreak form) under -strict, against stored OpenFOAM v2412 results"
+shard = "multiphase-a"
+script = "tests/solvers/v2412_iso_surface_cell_validation.sh"
+estimate = 8
+
+[[gate]]
+name = "probesV2412"
+title = "v2412 probe file layout (left-aligned columns, includeOutOfBounds) vs stored v2412 files"
+shard = "solvers-2"
+script = "tests/functionObjects/probes_v2412_validation.sh"
+estimate = 5
+
+[[gate]]
+name = "interfaceHeightV2412"
+title = "interfaceHeight function object (damBreak, cellPoint and cell, a line ending on the obstacle and one through it) vs stored v2412 files"
+shard = "solvers-2"
+script = "tests/functionObjects/interface_height_v2412_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "foundationComfort"
 title = "OpenFOAM 13 steady buoyant fluid (hotRoomComfort physics: net-force relaxation, alphatJayatilleke) with the age and comfort function objects against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -2605,3 +2794,10 @@ title = "smoothSolver fallback (PBiCGStab DILU, then natural order) for divergin
 shard = "solvers-2"
 script = "tests/solvers/gauss_seidel_fallback_validation.sh"
 estimate = 30
+
+[[gate]]
+name = "of14CaseSyntax"
+title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/of14_case_syntax_validation.sh"
+estimate = 1

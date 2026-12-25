@@ -1,0 +1,9 @@
+#target      1e-05       
+#normFactor  0.00978848  
+#inletFlowRate 0.008       
+#outlet1Tar  0.3         
+#outlet2Tar  0.7         
+#    J            JCycle       outlet1Ratio outlet2Ratio 
+1    0.00979848   1            0.201013     0.798987     
+2    0.00287078   0.29226      0.24642      0.75358      
+3    0.000456323  0.0455968    0.278638     0.721362     

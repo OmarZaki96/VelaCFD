@@ -49,7 +49,6 @@ private:
     double Ds_ = 0;
     bool laplacianCorrected_ = true;
     int precision_ = 6;
-    bool areaSubdir_ = false;  // v2412: area fields in <time>/finite-area/
     double cpu0_ = 0;
     double startTime_ = 0;
     std::unique_ptr<functionObjects::AreaFunctionObjects> functions_;
@@ -93,7 +92,6 @@ private:
     bool adjustTimeStep_ = false;
     double maxCo_ = 1, maxDeltaT_ = 1e300;
     int precision_ = 6;
-    bool areaSubdir_ = false;  // v2412: area fields in <time>/finite-area/
     double cpu0_ = 0;
     double startTime_ = 0;
     std::unique_ptr<functionObjects::AreaFunctionObjects> functions_;

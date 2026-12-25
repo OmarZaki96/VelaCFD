@@ -135,6 +135,9 @@ public:
     // wall-function weights of the nonOverlapPatch faces follow them (the
     // wall distance, as OpenFOAM's wallDist, does not).
     virtual void acmiAreasChanged() {}
+    // The wall distance computed again from scratch (as at construction,
+    // no warm start), its equation's sources now set up.
+    virtual void recomputeWallDistance() { meshMoved(); }
     // v1912's turbulenceModel keeps its nearWallDist (the wall functions'
     // y) until a correct() while the mesh is changing recomputes it. The
     // design updates of adjointOptimisationFoam move the mesh without that,
@@ -249,6 +252,30 @@ public:
 
 private:
     fv::volScalarField nuEff_;
+};
+
+// simulationType laminar, laminar model generalizedNewtonian (OpenFOAM
+// v2412): nuEff = viscosityModel(nu, sqrt(2)|symm(grad(U))|), written as
+// generalizedNewtonian:nu (powerLaw viscosity model).
+class LaminarGeneralizedNewtonian : public LaminarStokes {
+public:
+    LaminarGeneralizedNewtonian(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "generalizedNewtonian"; }
+    bool supportsMeshMotion() const override { return false; }
+    const fv::volScalarField& nuEff() const override { return gnNu_; }
+    void correct(bool finalIter) override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "generalizedNewtonian:nu") return &gnNu_;
+        return LaminarStokes::findField(name);
+    }
+
+    // Public: nvcc needs an extended __device__ lambda's enclosing function to be.
+    void update();
+
+private:
+    fv::volScalarField gnNu_;
+    scalar n_ = 1, nuMin_ = 0, nuMax_ = 0;
 };
 
 // simulationType laminar, laminarModel Maxwell (OpenFOAM v1912

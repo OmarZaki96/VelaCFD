@@ -127,7 +127,7 @@ prepare "$c" distributedDIC 0
 runVela "$c" || { echo "vela failed"; tail -20 "$c/log.vela"; exit 1; }
 check "$c" || fail=1
 for n in "distributedDICPCG:  Solving for p" "distributedDILUPBiCGStab:  Solving for Ux" \
-    "distributedDIC runs as DIC" "parProfiling runs its baseSolver PCG" "parProfiling is not supported"; do
+    "distributedDIC runs as DIC" "parProfiling runs its baseSolver PCG" "parProfiling (communication timing) is not reported"; do
     grep -q "$n" "$c/log.vela" || { echo "log lacks: $n"; fail=1; }
 done
 

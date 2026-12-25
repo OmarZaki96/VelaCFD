@@ -17,8 +17,10 @@
 // (kappaMethod fluidThermo: htc = kappaEff deltaCoeffs of the gas wall plus
 // the layers' conductance 1/sum(t/k), applied once per time index across
 // all shells and solves, as v2412). Host-side, double precision, operation
-// for operation as v2412. Refused: other faOptions and selection modes,
-// decomposed runs.
+// for operation as v2412. v2606 cases use v2606's names: no region suffix
+// unless `suffixing` asks for one, the Ts/h/qs entries, faOptions under
+// finite-area/ first. Refused: other faOptions and selection modes, several
+// area meshes, decomposed runs.
 #pragma once
 
 #include <memory>

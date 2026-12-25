@@ -404,17 +404,19 @@ double cellVof2412(const PolyMesh& mesh, const std::vector<label>& faces, double
 }  // namespace
 
 int runSetAlphaField(const std::vector<std::string>& args) {
-    std::string caseDir = ".";
+    std::string caseDir = ".", dictArg;
     try {
         for (std::size_t i = 0; i < args.size(); ++i) {
             const std::string& s = args[i];
             const bool more = i + 1 < args.size();
             if (s == "-case" && more) {
                 caseDir = args[++i];
+            } else if (s == "-dict" && more) {
+                dictArg = args[++i];
             } else if (s == "-decomposeParDict" && more) {
                 ++i;  // only read in parallel runs
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela setAlphaField [-case <dir>]\n"
+                std::cout << "Usage: vela setAlphaField [-case <dir>] [-dict <file>]\n"
                              "Set a volume fraction field from a plane, sphere, cylinder or sine wave\n"
                              "(system/setAlphaFieldDict), as OpenFOAM's setAlphaField does.\n";
                 return 0;
@@ -460,10 +462,23 @@ int runSetAlphaField(const std::vector<std::string>& args) {
         if (static_cast<label>(pts.size()) != mesh.nPoints()) throw std::runtime_error("points: unexpected size");
 
         // The dictionary.
-        std::cout << (esi2412 ? "Reading setAlphaFieldDict\n" : "Reading setAlphaFieldDict\n\n");
+        // -dict: another dictionary, relative to the case (OpenFOAM's
+        // IOobject::selectIO; a directory holds setAlphaFieldDict). The log
+        // names its file.
+        fs::path dictPath = root / "system" / "setAlphaFieldDict";
+        std::string dictName = "setAlphaFieldDict";
+        if (!dictArg.empty()) {
+            fs::path p(dictArg);
+            if (p.is_relative()) p = root / p;
+            std::error_code dec;
+            if (fs::is_directory(p, dec)) p /= "setAlphaFieldDict";
+            dictPath = p;
+            dictName = p.filename().string();
+        }
+        std::cout << "Reading " << dictName << (esi2412 ? "\n" : "\n\n");
         io::ParseOptions po;
         po.caseDir = caseDir;
-        const io::Dictionary d = io::readDictionary((root / "system" / "setAlphaFieldDict").string(), po);
+        const io::Dictionary d = io::readDictionary(dictPath.string(), po);
         const std::string fieldName = d.get<std::string>("field");
         const std::string type = d.get<std::string>("type");
         if (!esi2412 && type != "plane" && type != "sphere" && type != "cylinder" && type != "sin")

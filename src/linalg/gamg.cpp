@@ -2625,8 +2625,12 @@ struct SharedHierarchy {
     std::string key;
     std::weak_ptr<GAMGHierarchy> h;
 };
+// One registry per host thread: `vela ensemble` runs cases on several
+// threads at once, and a shared vector was erased and grown by all of them
+// without a lock (a double free in test_determinism). A hierarchy is only
+// ever shared between the solvers of one case, which run on one thread.
 std::vector<SharedHierarchy>& sharedHierarchies() {
-    static std::vector<SharedHierarchy> v;
+    static thread_local std::vector<SharedHierarchy> v;
     return v;
 }
 // VELA_GAMG_SHARE=0: one hierarchy per solver, as before.

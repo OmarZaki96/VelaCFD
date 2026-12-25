@@ -1,6 +1,3 @@
-- OpenFOAM v2412 finite-area cases: area fields in `<time>/finite-area/`,
-  `setFields` on area fields (with `clipPlaneToFace`/`clipPlaneToCell`
-  sources), the `surfaceCourantNumber` function object, and areaWrite
-  output under the area mesh name `region0`. The planeTransport,
-  sphereTransport and liquidFilmFoam cylinder tutorials now run their
-  whole Allrun.
+- v2412 finite-area cases: surfactantFoam, sphereSurfactantFoam and liquidFilmFoam read `system/finite-area/faSchemes|faSolution` and `<time>/finite-area/` fields and write area fields there, and with the v2412 banner the area mesh uses v2412's point area normals and always-on skew correction. The planeTransport and sphereTransport v2412 tutorials match to round-off (gate `v2412FiniteArea`).
+- The v2412 `surfaceCourantNumber` function object in surfactantFoam, sphereSurfactantFoam and liquidFilmFoam (its .dat file and result field), and `faSolution` `cache` entries are read; the v2412 liquidFilmFoam cylinder tutorial matches.
+- v2412 `setFields` on area fields (with `clipPlaneToFace`/`clipPlaneToCell` sources) and areaWrite output under the area mesh name `region0`: the planeTransport, sphereTransport and liquidFilmFoam cylinder tutorials now run their whole Allrun.

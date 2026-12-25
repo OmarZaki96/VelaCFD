@@ -31,6 +31,7 @@
 #endif
 
 #include "solver_main.hpp"
+#include "vela/core/case_local.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/core/memory.hpp"
 
@@ -182,6 +183,9 @@ inline int runEnsemble(const std::vector<std::string>& args,
         if (ompThreads > 0) omp_set_num_threads(ompThreads);
 #endif
         for (int i = next++; i < nCases; i = next++) {
+            // The case's own settings (dialect, geometry rules, ...), as when it runs alone.
+            CaseFrame frame;
+            const CaseFrameScope caseFrame(&frame);
             Options o = e.base;
             o.caseDir = e.cases[i];
             Result& r = results[i];

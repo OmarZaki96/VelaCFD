@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh`: a lattice point snapped onto the surface beside a sharp corner now moves onto the corner instead of the mean of its crossings, so walls next to box and building edges no longer lean across the corner (by up to 14 degrees where a roof lies on a cube plane).

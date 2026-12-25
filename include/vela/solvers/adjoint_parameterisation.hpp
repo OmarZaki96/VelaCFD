@@ -55,6 +55,9 @@ public:
     void setControlPoints(const std::vector<Vec3>& cps) { cps_ = cps; }
     // 3 entries per control point: free to move in x, y, z.
     const std::vector<char>& activeDesignVariables() const { return activeDV_; }
+    // Control points per direction (u, v, w) and the index of point (i, j, k).
+    label nCPsDir(int d) const { return d == 0 ? bu_.nCPs() : d == 1 ? bv_.nCPs() : bw_.nCPs(); }
+    label cpIndex(label i, label j, label k) const { return cpId(i, j, k); }
     bool activeControlPoint(label cp) const {
         return activeDV_[3 * cp] || activeDV_[3 * cp + 1] || activeDV_[3 * cp + 2];
     }

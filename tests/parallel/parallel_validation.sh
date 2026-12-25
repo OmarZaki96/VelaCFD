@@ -182,6 +182,14 @@ cyclicCases "$WORK"
 cases+=("channelCyclic pimpleFoam 0.1 2_1_2 4 U p phi")
 cases+=("ductCyclicKEpsilon simpleFoam 20 1_1_2 2 U p phi k epsilon nut")
 cases+=("ductCyclicKOmegaSST simpleFoam 20 2_1_2 4 U p phi k omega nut")
+# The channel with CrankNicolson 0.9: the ddtCorr flux correction
+# interpolates its stored ddt0(U) on the processor and processorCyclic faces
+# (ghost values; they were once read past the end of the array). Like the
+# Euler channel it is compared with OpenFOAM's serial run (serialRef below).
+cCNc="$WORK/channelCyclicCrankNicolson"
+rm -rf "$cCNc" && cp -r "$WORK/channelCyclic" "$cCNc"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$cCNc/system/fvSchemes"
+cases+=("channelCyclicCrankNicolson pimpleFoam 0.1 2_1_2 4 U p phi")
 
 # LES pitzDaily with a recycled inlet (mappedPatch, as in tests/solvers) from
 # 20 OpenFOAM pisoFoam steps, cut in x so that the inlet faces and the cells
@@ -1100,7 +1108,7 @@ cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi ce
 # the cells next to the processor faces (its displacement solve reports a
 # "solution singularity" there, from the 1/SMALL wall diffusivity), while
 # VelaCFD's serial run matches OpenFOAM's serial run exactly.
-serialRef=" channelCyclic pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
+serialRef=" channelCyclic channelCyclicCrankNicolson pipeCyclicRotational movingChannel_inverseDistance simpleRotorOverset4 filmEvap "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe

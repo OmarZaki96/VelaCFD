@@ -1,0 +1,1 @@
+- In OpenFOAM v2412 cases, the meshWave wall distance on inlet, outlet and other non-wall, non-coupled patches now takes the cells' distance (v2412's `y.correctBoundaryConditions()`), as kOmegaSST's F2 and the inlet nut beside a wall read it. v1912 cases keep the face distance. Before, kOmegaSST channels with wall functions were 1e-3 off in U after one step in v2412 cases.

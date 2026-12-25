@@ -26,6 +26,7 @@
 // step. Everything else is refused by name. Host code; serial runs only.
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -153,6 +154,9 @@ private:
         bool massFlowRate = true;
         int uniformSize = 0;
         scalar rho = 0;
+        // The sources as OpenFOAM 13 writes them (the entries of the
+        // source's dictionary at the given precision), by field.
+        std::map<std::string, std::function<std::string(int)>> sources;
     };
 
     void readModels(const io::Case& c);
@@ -184,6 +188,17 @@ private:
     int maxDiscreteEddies_ = 32;
     Random13 turbRnd_, turbRndStart_;
     std::vector<bool> patchIsWall_;
+    // The LagrangianModels in order, for their uniform/<name>State files:
+    // kind 0 no state, 1 a patchInjection (index), 2 turbulentDispersion.
+    struct ModelState {
+        std::string name;
+        int kind = 0;
+        std::size_t injection = 0;
+    };
+    std::vector<ModelState> modelStates_;
+    // The boundaryField entries of the fields as OpenFOAM 13 writes them,
+    // by field and patch (calculated where not given).
+    std::map<std::string, std::vector<std::function<std::string(int)>>> patchEntries_;
     // The carrier of a coupled solve (host copies) and the source.
     std::vector<scalar> rhoc_, muc_, kc_, epsc_;
     std::vector<Vec3> carrierSu_;

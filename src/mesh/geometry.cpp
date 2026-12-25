@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 
+#include "vela/core/case_local.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/mesh/geometry_kernels.hpp"
 
@@ -17,10 +18,8 @@ constexpr scalar pi = 3.14159265358979323846;
 }  // namespace
 
 namespace {
-bool& foundationGeometryFlag() {
-    static bool on = false;
-    return on;
-}
+CaseLocal<bool> foundationGeometryValue(false);  // per case (vela ensemble)
+bool& foundationGeometryFlag() { return foundationGeometryValue.get(); }
 }  // namespace
 
 void setFoundationGeometry(bool on) { foundationGeometryFlag() = on; }

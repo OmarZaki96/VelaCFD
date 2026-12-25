@@ -19,6 +19,8 @@
 #include <stdexcept>
 
 #include "ensight_file.hpp"
+#include "vela/fa/fa_fields.hpp"
+#include "vela/fa/fa_io.hpp"
 #include "vela/fa/fa_mesh.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/writer.hpp"
@@ -108,14 +110,17 @@ struct WriteControl {
     }
 };
 
-// The area mesh's name: v1912 "faMesh", v2412 the region "region0".
-std::string areaMeshName() { return !io::foundationDialect() && io::esiVersion() >= 2412 ? "region0" : "faMesh"; }
-
 void markTree(const io::Entry& e) {
     e.markUsed();
     if (e.isDict())
         for (const io::Entry* x : e.dict().entries()) markTree(*x);
 }
+
+}  // namespace
+
+namespace {
+// The area mesh's name: v1912 "faMesh", v2412 the region "region0".
+std::string areaMeshName() { return !io::foundationDialect() && io::esiVersion() >= 2412 ? "region0" : "faMesh"; }
 
 }  // namespace
 
@@ -144,18 +149,16 @@ struct AreaFunctionObjects::Item {
     std::vector<std::pair<std::string, std::string>> props;
 };
 
-// v2412 surfaceCourantNumber (regionFaModels): Co = 0.5 deltaT
-// sum(|phis|)/S per area face, logged and written to
-// postProcessing/<name>/<startTime>/surfaceCourantNumber.dat each step,
-// the field (zeroGradient) at write times.
-struct AreaFunctionObjects::CourantItem {
-    std::string name, result = "surfaceCo", phis = "phis";
+// v2412 surfaceCourantNumber (regionFaModels).
+struct AreaFunctionObjects::Courant {
+    std::string name;
+    std::string result = "surfaceCo", phis = "phis";
+    WriteControl execute, write;
     double timeStart = -kVGreat, timeEnd = kVGreat;
-    bool log = true, toFile = true;
+    bool toFile = true, log = true;
     int precision = 6;
+    bool warned = false;
     std::unique_ptr<std::ofstream> file;
-    std::vector<double> co;  // last values
-    bool hasValues = false;
 };
 
 AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, bool adjustTimeStep) : case_(c) {
@@ -166,40 +169,56 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();
         const std::string type = d.get<std::string>("type");
-        if (type == "surfaceCourantNumber" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        if (type == "surfaceCourantNumber") {
             e->markUsed();
             if (!d.getOrDefault<bool>("enabled", true)) continue;
-            auto ci = std::make_unique<CourantItem>();
-            ci->name = e->keyword();
-            for (const char* k : {"libs", "useUserTime"})
+            auto co = std::make_unique<Courant>();
+            co->name = e->keyword();
+            d.readIfPresent("result", co->result);
+            d.readIfPresent("phis", co->phis);
+            // rho divides only a mass flux (phis in kg/s); the finite-area
+            // solvers' phis are volume fluxes.
+            co->log = d.getOrDefault<bool>("log", true);
+            for (const char* k : {"libs", "rho", "useUserTime", "area"}) {
                 if (const io::Entry* x = d.findEntry(k)) x->markUsed();
-            for (const char* k : {"region", "area"})
-                if (d.found(k) && d.get<std::string>(k) != "region0")
-                    io::refuse(app, d.path() + ": surfaceCourantNumber " + k + " " + d.get<std::string>(k));
-            d.readIfPresent("result", ci->result);
-            d.readIfPresent("phis", ci->phis);
-            if (const io::Entry* x = d.findEntry("rho")) x->markUsed();  // only for a mass flux
-            ci->log = d.getOrDefault<bool>("log", true);
-            ci->toFile = d.getOrDefault<bool>("writeToFile", true);
-            ci->precision = d.getOrDefault<int>("writePrecision", 6);
-            d.readIfPresent("timeStart", ci->timeStart);
-            d.readIfPresent("timeEnd", ci->timeEnd);
-            const std::string ec = d.getOrDefault<std::string>("executeControl", "timeStep");
-            const int ei = d.getOrDefault<int>("executeInterval", 1);
-            const std::string wc = d.getOrDefault<std::string>("writeControl", "timeStep");
-            const double wi = d.getOrDefault<double>("writeInterval", 1);
-            if (ec != "timeStep" || ei != 1)
-                io::refuse(app, d.path() + ": surfaceCourantNumber executeControl other than timeStep 1");
-            if (wc != "writeTime" && !(wc == "timeStep" && wi == 1))
-                io::refuse(app, d.path() + ": surfaceCourantNumber writeControl " + wc + " (writeTime only)");
-            if (wc == "timeStep") io::refuse(app, d.path() + ": surfaceCourantNumber writeControl timeStep");
+            }
+            if (const io::Entry* x = d.findEntry("region")) {
+                if (d.get<std::string>("region") != "region0")
+                    io::refuse(app, d.path() + ": surfaceCourantNumber region");
+                x->markUsed();
+            }
+            co->toFile = d.getOrDefault<bool>("writeToFile", true);
+            d.readIfPresent("writePrecision", co->precision);
+            d.readIfPresent("timeStart", co->timeStart);
+            d.readIfPresent("timeEnd", co->timeEnd);
+            using K = WriteControl::Kind;
+            const auto controlOf = [&](const char* key, const char* intervalKey, const char* dflt, WriteControl& wc) {
+                const std::string kind = d.getOrDefault<std::string>(key, dflt);
+                d.readIfPresent(intervalKey, wc.interval);
+                if (kind == "timeStep") {
+                    wc.kind = K::timeStep;
+                } else if (kind == "writeTime" || kind == "outputTime") {
+                    wc.kind = K::writeTime;
+                } else if (kind == "runTime" || (kind == "adjustableRunTime" && !adjustTimeStep)) {
+                    wc.kind = K::runTime;
+                    if (wc.interval <= 0) io::refuse(app, d.path() + ": " + intervalKey + " " + num(wc.interval, 6));
+                } else if (kind == "onEnd") {
+                    wc.kind = K::onEnd;
+                } else if (kind == "none") {
+                    wc.kind = K::none;
+                } else {
+                    io::refuse(app, d.path() + ": surfaceCourantNumber " + key + " " + kind);
+                }
+            };
+            controlOf("executeControl", "executeInterval", "timeStep", co->execute);
+            controlOf("writeControl", "writeInterval", "timeStep", co->write);
             if (parallel::nRanks() > 1) io::refuse(app, "surfaceCourantNumber in a decomposed run");
-            courant_.push_back(std::move(ci));
+            courant_.push_back(std::move(co));
             continue;
         }
         if (type != "areaWrite")
             io::refuse(app, "function object " + e->keyword() + " of type " + type +
-                                " (finiteArea solvers run areaWrite only)");
+                                " (finiteArea solvers run areaWrite and surfaceCourantNumber only)");
         e->markUsed();
         if (!d.getOrDefault<bool>("enabled", true)) continue;
         auto item = std::make_unique<Item>();
@@ -246,7 +265,7 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
             io::notices().approximated(item->sourceFile, scope + "/verbose",
                                        "areaWrite: verbose writes no log lines in Vela");
 
-        // areas / area: the area mesh (one: v1912 "faMesh", v2412 "region0").
+        // areas / area: the faMesh (v1912 has one area mesh, "faMesh").
         std::vector<std::string> areas;
         if (!d.readIfPresent("areas", areas) || areas.empty()) {
             std::string a = areaMeshName();
@@ -255,9 +274,8 @@ AreaFunctionObjects::AreaFunctionObjects(const io::Case& c, const char* app, boo
         }
         item->active = matches(areas, areaMeshName());
         if (!item->active)
-            io::notices().ignored(
-                item->sourceFile, scope + "/area",
-                "areaWrite: no area mesh of that name (the area mesh is " + areaMeshName() + "); nothing is written");
+            io::notices().ignored(item->sourceFile, scope + "/area",
+                                  "areaWrite: no area mesh of that name (the area mesh is faMesh); nothing is written");
 
         item->fields = d.get<std::vector<std::string>>("fields");
         {
@@ -416,87 +434,93 @@ void printTimes(std::ostream& os, int set, const std::vector<double>& times, con
 
 }  // namespace
 
-void AreaFunctionObjects::runCourant(const fa::FaMesh& mesh, const Step& step) {
-    for (auto& cp : courant_) {
-        CourantItem& c = *cp;
-        // functionObject timeStart/timeEnd (half a step either side).
-        if (step.time < c.timeStart - 0.5 * step.deltaT || step.time > c.timeEnd + 0.5 * step.deltaT) continue;
-        const auto it = fluxes_.find(c.phis);
-        if (it == fluxes_.end() || !it->second)
-            io::refuse("surfaceCourantNumber", c.name + ": no edge flux field " + c.phis);
-        const std::vector<double>& phis = *it->second;
-        const std::size_t nf = static_cast<std::size_t>(mesh.nFaces());
-        std::vector<double> sum(nf, 0.0);
-        for (std::size_t e = 0; e < mesh.owner.size(); ++e) {
-            const double a = std::abs(phis[e]);
-            sum[static_cast<std::size_t>(mesh.owner[e])] += a;
-            if (e < mesh.neighbour.size()) sum[static_cast<std::size_t>(mesh.neighbour[e])] += a;
-        }
-        c.co.assign(nf, 0.0);
-        const double halfDt = 0.5 * step.deltaT;
-        double mn = kVGreat, mx = -kVGreat, total = 0;
-        for (std::size_t i = 0; i < nf; ++i) {
-            c.co[i] = halfDt * sum[i] / mesh.S[i];
-            mn = std::min(mn, c.co[i]);
-            mx = std::max(mx, c.co[i]);
-            total += c.co[i];
-        }
-        c.hasValues = true;
-        const double mean = nf ? total / static_cast<double>(nf) : 0.0;
-        // (Info at the controlDict writePrecision.)
-        const int ip = std::max(1, case_.control().writePrecision);
-        if (c.log) std::cout << "Surface Courant number: mean: " << num(mean, ip) << " max: " << num(mx, ip) << "\n";
-        if (c.toFile) {
-            const int w = c.precision + 8;
-            auto padTo = [&](std::string t) {
-                if (static_cast<int>(t.size()) < w) t.append(static_cast<std::size_t>(w) - t.size(), ' ');
-                return t;
-            };
-            if (!c.file) {
-                const fs::path dir =
-                    fs::path(case_.dir()) / "postProcessing" / c.name / io::timeName(step.startTime, case_.control());
-                fs::create_directories(dir);
-                c.file = std::make_unique<std::ofstream>(dir / "surfaceCourantNumber.dat");
-                *c.file << "# Surface Courant Number\n"
-                        << padTo("# Time") << "\t" << padTo("min") << "\t" << padTo("max") << "\t" << padTo("mean")
-                        << "\n";
-            }
-            auto sci = [&](double v) {
-                char buf[64];
-                std::snprintf(buf, sizeof buf, "%.*e", c.precision, v);
-                return std::string(buf);
-            };
-            *c.file << padTo(step.timeName) << "\t" << sci(mn) << "\t" << sci(mx) << "\t" << sci(mean) << std::endl;
-        }
-        if (step.writeTime) {
-            io::FieldData fd;
-            fd.name = c.result;
-            fd.className = "areaScalarField";
-            fd.nComponents = 1;
-            fd.internal = c.co;
-            fd.internalUniform = false;
-            for (const fa::FaPatch& p : mesh.patches) {
-                io::PatchFieldData pd;
-                pd.name = p.name;
-                const bool constraint = p.type == "symmetry" || p.type == "empty" || p.type == "wedge";
-                if (p.type == "processor" || p.type == "cyclic")
-                    io::refuse("surfaceCourantNumber", "an area mesh with " + p.type + " patches");
-                pd.type = constraint ? p.type : "zeroGradient";
-                pd.hasValue = false;
-                fd.patches.push_back(std::move(pd));
-            }
-            case_.writeSubFields(step.time, "finite-area", {&fd});
-            if (c.log) std::cout << "surfaceCourantNumber " << c.name << " write: " << c.result << "\n";
-        }
-    }
-}
-
 void AreaFunctionObjects::afterStep(const fa::FaMesh& mesh, const Step& step, const FieldSource& fields,
                                     const std::vector<std::string>& otherNames) {
-    runCourant(mesh, step);
     const io::ControlDict& control = case_.control();
     const double time = step.time;
     const std::string& timeName = step.timeName;
+    // surfaceCourantNumber::execute and write (in the controlDict order of
+    // OpenFOAM's list does not matter: neither reads the other's output).
+    for (auto& cop : courant_) {
+        Courant& co = *cop;
+        if (time < co.timeStart || time > co.timeEnd) continue;
+        const bool exec = co.execute.check(time, step.startTime, step.deltaT, step.timeIndex, step.writeTime);
+        const bool wr = co.write.check(time, step.startTime, step.deltaT, step.timeIndex, step.writeTime);
+        if (!exec && !wr) continue;
+        const std::vector<double>* phis = nullptr;
+        for (const auto& [n, v] : step.edgeFields)
+            if (n == co.phis) phis = v;
+        if (!phis) {
+            if (!co.warned)
+                io::notices().ignored(case_.control().file, "functions/" + co.name + "/phis",
+                                      "surfaceCourantNumber: no edge flux field " + co.phis);
+            co.warned = true;
+            continue;
+        }
+        // 0.5 deltaT fac::edgeSum(mag(phis))/S: every edge adds to its
+        // owner, an internal edge also to its neighbour.
+        const std::size_t nf = static_cast<std::size_t>(mesh.nFaces());
+        std::vector<double> c(nf, 0.0);
+        for (std::size_t e = 0; e < mesh.owner.size(); ++e) {
+            const double a = std::fabs((*phis)[e]);
+            c[static_cast<std::size_t>(mesh.owner[e])] += a;
+            if (e < static_cast<std::size_t>(mesh.nInternalEdges()))
+                c[static_cast<std::size_t>(mesh.neighbour[e])] += a;
+        }
+        for (std::size_t f = 0; f < nf; ++f) c[f] = 0.5 * step.deltaT * c[f] / mesh.S[f];
+        if (exec && co.log && nf > 0) {
+            // (Info at the controlDict writePrecision.)
+            double hi = c[0], sum = 0;
+            for (double x : c) {
+                hi = std::max(hi, x);
+                sum += x;
+            }
+            const int ip = std::max(1, control.writePrecision);
+            std::cout << "Surface Courant number: mean: " << num(sum / static_cast<double>(nf), ip)
+                      << " max: " << num(hi, ip) << "\n";
+        }
+        if (exec && co.toFile && nf > 0) {
+            double lo = c[0], hi = c[0], sum = 0;
+            for (double x : c) {
+                lo = std::min(lo, x);
+                hi = std::max(hi, x);
+                sum += x;
+            }
+            const int w = co.precision + 8;
+            const auto padTo = [w](const std::string& t) {
+                return t.size() < static_cast<std::size_t>(w) ? t + std::string(w - t.size(), ' ') : t;
+            };
+            if (!co.file) {
+                const fs::path dir =
+                    fs::path(case_.dataDir()) / "postProcessing" / co.name / io::timeName(step.startTime, control);
+                fs::create_directories(dir);
+                co.file = std::make_unique<std::ofstream>(dir / "surfaceCourantNumber.dat");
+                *co.file << "# Surface Courant Number\n" << padTo("# Time");
+                for (const char* t : {"min", "max", "mean"}) *co.file << '\t' << padTo(t);
+                *co.file << "\n";
+            }
+            char buf[64];
+            *co.file << padTo(timeName);
+            for (double x : {lo, hi, sum / static_cast<double>(nf)}) {
+                std::snprintf(buf, sizeof buf, "%.*e", co.precision, x);
+                *co.file << '\t' << buf;
+            }
+            *co.file << "\n";
+            co.file->flush();
+        }
+        if (wr) {
+            fa::AreaField<double> f(mesh, co.result, io::DimensionSet{}, 0.0, fa::BcKind::ZeroGradient);
+            f.internal = c;
+            f.evaluate();
+            const bool sub = fs::exists(fs::path(case_.dir()) / "system" / "finite-area");
+            const std::string loc = sub ? timeName + "/finite-area" : timeName;
+            const fs::path dir = fs::path(case_.dataDir()) / loc;
+            fs::create_directories(dir);
+            io::WriteOptions opts = control.writeOptions();
+            io::writeField((dir / co.result).string(), fa::areaFieldData(f), loc, opts);
+            if (co.log) std::cout << "surfaceCourantNumber " << co.name << " write: " << co.result << "\n";
+        }
+    }
     std::vector<AreaFieldValues> values;
     bool made = false;
     for (auto& itp : items_) {
@@ -727,10 +751,10 @@ void AreaFunctionObjects::end(const fa::FaMesh& mesh, const Step& step, const Fi
     Step s = step;
     s.timeIndex = 0;
     s.writeTime = false;
-    std::vector<std::unique_ptr<CourantItem>> courant;
-    courant.swap(courant_);  // executed with the step already
+    auto courant = std::move(courant_);  // surfaceCourantNumber has no onEnd output
+    courant_.clear();
     afterStep(mesh, s, fields, otherNames);
-    courant.swap(courant_);
+    courant_ = std::move(courant);
     for (std::size_t i = 0; i < items_.size(); ++i) items_[i]->control.kind = kinds[i];
 }
 

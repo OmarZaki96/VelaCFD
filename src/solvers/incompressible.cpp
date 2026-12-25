@@ -232,14 +232,21 @@ public:
     // An incompressible model (no density field) takes the kinematic
     // sources even where the momentum sources are density-weighted
     // (interFoam: fvOptions(k) of the mixture's incompressible model).
+    // (None yet while the turbulence model is built: the v2412 wall
+    // distance equation asks for them.)
     void addSources(fv::fvScalarMatrix& eqn) override {
+        if (!s_.fvOptions_) return;
         if (s_.densityField())
             s_.fvOptions_->addSup(eqn);
         else
             s_.fvOptions_->addSupKinematic(eqn);
     }
-    void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
-    void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
+    void constrain(fv::fvScalarMatrix& eqn) override {
+        if (s_.fvOptions_) s_.fvOptions_->constrain(eqn);
+    }
+    void correctField(fv::volScalarField& psi) override {
+        if (s_.fvOptions_) s_.fvOptions_->correct(psi);
+    }
     void addSources(fv::FvMatrix<SymmTensor>& eqn) override {
         if (s_.densityField())
             s_.fvOptions_->addSup(eqn);
@@ -1680,6 +1687,22 @@ void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
             parallel_sum<scalar>(pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] > 0 ? ph[s0 + k] : scalar(0); });
         massIn += in;
         (fixedForAdjustPhi(pf) ? fixedOut : adjOut) += out;
+    }
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 skips only processor patches in the sums (v1912 and
+        // v2412 every coupled one): a cyclic's flux counts as inflow and
+        // adjustable outflow. It still scales only the plain patches.
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            const std::string& t = ctx_->patches()[i].type;
+            if (pf.isEmpty() || !pf.coupled() || pf.size() == 0 || t == "processor" || t == "processorCyclic") continue;
+            if (!ctx_->mesh().coupledPatch(i)) continue;
+            const label f0 = ctx_->mesh().coupledFace(i, 0);
+            massIn += parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[f0 + k] < 0 ? -ph[f0 + k] : scalar(0); });
+            adjOut += parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[f0 + k] > 0 ? ph[f0 + k] : scalar(0); });
+        }
     }
     scalar sums[3] = {static_cast<scalar>(massIn), static_cast<scalar>(fixedOut), static_cast<scalar>(adjOut)};
     parallel::sum(sums, 3);

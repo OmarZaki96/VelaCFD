@@ -120,6 +120,61 @@ elif sys.argv[1] == 'box':
             o.write('f %d %d %d\n' % tuple(i + 1 for i in f))
     vol = sum(sum(x * y for x, y in zip(V[f[0]], cross(V[f[1]], V[f[2]]))) for f in F) / 6
     print('%.17g' % vol)
+elif sys.argv[1] == 'ledge':
+    # A block with a ledge narrower than the cubes: profile in x-z (a step
+    # 0.04 wide and 0.28 high at x = 0.57..0.61), from y = -0.6 to 0.6, in
+    # place of the sphere: two sharp edges fall in one cube.
+    case = sys.argv[2]
+    prof = [(-0.61, -0.59), (0.61, -0.59), (0.61, 0.13), (0.57, 0.13), (0.57, 0.41), (-0.61, 0.41), (-0.61, 0.13)]
+    caps = [[0, 1, 2, 3, 6], [6, 3, 4, 5]]  # convex parts of the profile
+    ys = (-0.6, 0.6)
+    V = [(x, y, z) for y in ys for (x, z) in prof]
+    n = len(prof)
+    F = []
+    for i in range(n):
+        j = (i + 1) % n
+        F += [(i, j, n + j), (i, n + j, n + i)]
+    for c in caps:
+        for k in range(1, len(c) - 1):
+            F.append((c[0], c[k + 1], c[k]))
+            F.append((n + c[0], n + c[k], n + c[k + 1]))
+    vol = sum(sum(a * b for a, b in zip(V[f[0]], cross(V[f[1]], V[f[2]]))) for f in F) / 6
+    if vol < 0:
+        F = [(f[0], f[2], f[1]) for f in F]
+        vol = -vol
+    d = os.path.join(case, 'constant', 'triSurface')
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, 'sphere.obj'), 'w') as o:
+        for v in V:
+            o.write('v %.17g %.17g %.17g\n' % v)
+        o.write('g sphere\n')
+        for f in F:
+            o.write('f %d %d %d\n' % tuple(i + 1 for i in f))
+    print('%.17g' % vol)
+elif sys.argv[1] == 'slanted':
+    # Area of a patch's faces whose normal is more than 25 degrees off every
+    # axis (a sharp edge cut across).
+    d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
+    pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    bnd = re.findall(r'\n\s*(\S+)\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);', open(d + '/boundary').read())
+    for name, nf, st in bnd:
+        if name != sys.argv[3]:
+            continue
+        total = slanted = 0.0
+        for i in range(int(st), int(st) + int(nf)):
+            p = [pts[q] for q in faces[i]]
+            avg = tuple(sum(q[j] for q in p) / len(p) for j in range(3))
+            a = [0.0, 0.0, 0.0]
+            for q in range(len(p)):
+                c = cross(sub(p[q], avg), sub(p[(q + 1) % len(p)], avg))
+                for j in range(3):
+                    a[j] += 0.5 * c[j]
+            ma = math.sqrt(sum(x * x for x in a))
+            total += ma
+            if ma > 0 and max(abs(x) for x in a) < 0.9 * ma:
+                slanted += ma
+        print('%.17g %.17g' % (total, slanted))
 elif sys.argv[1] == 'sheet':
     case, offset = sys.argv[2], float(sys.argv[3])
     path = os.path.join(case, 'constant', 'triSurface', 'sphere.obj')

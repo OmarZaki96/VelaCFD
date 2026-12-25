@@ -17,19 +17,30 @@
 #               (the update method's state, the box control points, the
 #               mesh points and the sensitivities are read back)
 #   sqp         SQP with a partial-volume constraint (null adjoint solver)
+#   isqp        the sqp case run with ISQP, an Armijo line search (quadratic
+#               step update), the volume as a double-sided constraint
+#               (target 0.002, targetLeft -0.002), control-point bounds from
+#               nonOverlappingCPs (updated each cycle) and a convergence
+#               criterion on the objective, 4 cycles
 #   cg          conjugate gradient with normalised uniformityPatch and
 #               flowRate objectives (v2412 only)
 #   bezier      Bezier parameterisation, E-SI, SI and FI derivatives of one
 #               sensitivity run (sensitivityType multiple)
+#   bezierSA    the same on the turbulent (Spalart-Allmaras) primalAdjoint
+#               tutorial: E-SI adds the wall distance's term to its own
+#               gradDxDbMult, which the following SI must not see
 # Further: serial, linear solvers tightened to tolerance 1e-15, relTol 0
 # (maxIter 5000), 15 iterations per solver.
 # Compared within 1e-8 of each file's largest value: the objective files, the
 # last cycle's control-point derivatives (optimisation/derivatives and
-# morphingBoxConstraintDerivatives) and control points, the update method's
-# eta, counter and correction, and every adjoint solver's sensitivities;
+# morphingBoxConstraintDerivatives), control points and control-point bounds,
+# the merit function and line-search state, the update method's
+# eta, counter and correction (isqp: within 1e-6, as ISQP's interior point
+# multiplies round-off about 1e6 times), and every adjoint solver's sensitivities;
 # number layout must match.
-# Must-fail controls: bfgs with maxInitChange 1e-6 relative larger, and cg
-# without the normalisation of uniformityPatch, must FAIL.
+# Must-fail controls: bfgs with maxInitChange 1e-6 relative larger, cg
+# without the normalisation of uniformityPatch, and isqp with targetLeft
+# -0.002002, must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -87,7 +98,7 @@ def drop_block(s, key, start=0):
 p = case + '/system/optimisationDict'
 s = open(p).read()
 s = re.sub(r'nIters\s+\d+;', f'nIters {nIters};', s)
-if name == 'bezier':
+if name in ('bezier', 'bezierSA'):
     dv = ('designVariables\n    {\n        type shape;\n        shapeType Bezier;\n'
           '        sensitivityType multiple;\n        sensitivityTypes (FI ESI SI);\n'
           '        patches (lower upper);\n'
@@ -107,7 +118,7 @@ else:
                   'type shape;\n        shapeType volumetricBSplines;\n        sensitivityType shapeFI;\n'
                   f'        maxInitChange {step};', sens)
     s = s[:b] + sens + s[e:]
-if name == 'sqp':
+if name in ('sqp', 'isqp'):
     s = re.sub(r'\n[ \t]*useSolverNameForFields\s+true;', '', s)
     b, e = block(s, 'vol', s.index('adjointSolvers'))
     vol = s[b:e]
@@ -116,6 +127,15 @@ if name == 'sqp':
     vol = drop_block(vol, 'ATCModel')
     vol = drop_block(vol, 'solutionControls')
     s = s[:b] + vol + s[e:]
+if name == 'isqp':
+    s = s.replace('isConstraint           true;', 'isDoubleSidedConstraint true;')
+    s = re.sub(r'(type\s+partialVolume;)', r'\1\n                            target 0.002;\n'
+               r'                            targetLeft -0.002;', s)
+    s = re.sub(r'(maxInitChange\s+[^;]+;)', r'\1\n        nonOverlappingCPs true;', s)
+    upd = ('updateMethod\n    {\n        method ISQP;\n        delta 1;\n'
+           '        lineSearch { type ArmijoConditions; stepUpdateType quadratic; minRatio 0.05; }\n    }\n'
+           '    convergence\n    {\n        objective 1.e-04;\n    }')
+    s = replace_block(s, 'updateMethod', upd)
 if name == 'cg':
     s = re.sub(r'method\s+steepestDescent;', 'method conjugateGradient;', s)
     objs = ('objectiveNames\n                    {\n'
@@ -143,24 +163,28 @@ PY
 
 # prepare <case> <dir> <cycles>: the v1912 tutorial written the v2412 way
 prepare() {
-    local n=$1 c=$2 t
+    local n=$1 c=$2 t flow=laminar
     case $n in
         bfgs | bfgsRestart) t=opt/unconstrained/BFGS ;;
-        sqp) t=opt/constrained/SQP ;;
+        sqp | isqp) t=opt/constrained/SQP ;;
         cg) t=opt/unconstrained/SD ;;
         bezier) t=primalAdjoint ;;
+        bezierSA) t=primalAdjoint flow=turbulent ;;
     esac
     rm -rf "${c:?}"
     mkdir -p "$c"
-    cp -r "$TUT/shapeOptimisation/sbend/laminar/$t/0" "$TUT/shapeOptimisation/sbend/laminar/$t/constant" \
-        "$TUT/shapeOptimisation/sbend/laminar/$t/system" "$c/"
+    cp -r "$TUT/shapeOptimisation/sbend/$flow/$t/0" "$TUT/shapeOptimisation/sbend/$flow/$t/constant" \
+        "$TUT/shapeOptimisation/sbend/$flow/$t/system" "$c/"
     rm -f "$c/system/decomposeParDict"
     cp -r "$TUT/resources/meshes/sbend/polyMesh" "$c/constant/"
-    [ "$n" = bezier ] && cp -f "$TUT/resources/param/sbend/"* "$c/0/"
+    case $n in bezier*) cp -f "$TUT/resources/param/sbend/"* "$c/0/" ;; esac
     chmod -R u+w "$c"
     to2412 "$c" "$n"
-    [ "$n" = bezier ] ||
-        sed -i -E "s/^endTime +[0-9.]+;/endTime ${3:-3};/; s/^(writeInterval +)[0-9.]+;/\11;/" "$c/system/controlDict"
+    local end=${3:-3}
+    [ "$n" = isqp ] && end=4
+    case $n in bezier*) ;; *)
+        sed -i -E "s/^endTime +[0-9.]+;/endTime $end;/; s/^(writeInterval +)[0-9.]+;/\11;/" "$c/system/controlDict" ;;
+    esac
 }
 
 # extract <case dir> <out dir> <start time>: the compared outputs as text
@@ -189,7 +213,7 @@ for sub in ('derivatives', 'morphingBoxConstraintDerivatives'):
 cd = os.path.join(case, 'optimisation', 'controlPoints')
 if os.path.isdir(cd):
     for f in sorted(os.listdir(cd)):
-        if f.endswith(last + '.csv'):
+        if re.search(r'(cpsBsplines|lowerBounds|upperBounds)' + re.escape(last) + r'\.csv$', f):
             shutil.copy(os.path.join(cd, f), os.path.join(out, 'controlPoints_' + f))
 def body(t):
     return t.split('// * * *', 1)[-1] if t else ''
@@ -197,6 +221,14 @@ um = body(read(os.path.join(case, last, 'uniform', 'updateMethodDict')))
 if um:
     keep = [m.group(0) for m in re.finditer(r'\b(eta|counter|correction)\s+[^;]*;', um)]
     open(os.path.join(out, 'updateMethod'), 'w').write('\n'.join(keep) + '\n')
+ls = body(read(os.path.join(case, last, 'uniform', 'lineSearch')))
+if ls:
+    keep = [m.group(0) for m in re.finditer(r'\b(prevMeritDeriv|iter)\s+[^;]*;', ls)]
+    open(os.path.join(out, 'lineSearch'), 'w').write('\n'.join(keep) + '\n')
+dv = body(read(os.path.join(case, last, 'uniform', 'volumetricBSplinesDesignVariables')))
+m = re.search(r'lowerBounds\s+[^;]*;\s*upperBounds\s+[^;]*;', dv or '')
+if m:
+    open(os.path.join(out, 'bounds'), 'w').write(m.group(0) + '\n')
 sd = os.path.join(case, last, 'uniform', 'solvers')
 for f in sorted(os.listdir(sd)):
     m = re.search(r'sensitivities\s+[^;]*;', body(read(os.path.join(sd, f))))
@@ -205,11 +237,12 @@ for f in sorted(os.listdir(sd)):
 PY
 }
 
-# compare <reference dir> <extracted dir> <tolerance>
+# compare <reference dir> <extracted dir> <tolerance> [<file>=<tolerance> ...]
 compare() {
-    python3 - "$1" "$2" "$3" <<'PY'
+    python3 - "$@" <<'PY'
 import os, re, sys
 ref, got, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+own = {k: float(v) for k, v in (a.split('=') for a in sys.argv[4:])}
 num = r'-?\d+\.?\d*(?:[eE][-+]?\d+)?'
 ok = True
 for f in sorted(set(os.listdir(ref)) | set(os.listdir(got))):
@@ -226,14 +259,14 @@ for f in sorted(set(os.listdir(ref)) | set(os.listdir(got))):
         continue
     scale = max((abs(x) for x in na), default=0) or 1
     d = max((abs(x - y) for x, y in zip(na, nb)), default=0)
-    good = d <= tol * scale
+    good = d <= own.get(f, tol) * scale
     ok &= good
     print(f'  {f}: max |diff| / max |ref| = {d / scale:.2e} {"ok" if good else "FAIL"}')
 sys.exit(0 if ok else 1)
 PY
 }
 
-CASES="bfgs bfgsRestart sqp cg bezier"
+CASES=${VELA_SHAPE_CASES:-"bfgs bfgsRestart sqp isqp cg bezier bezierSA"}
 
 # run <case> <dir> <command...>: the case run as the gate runs it
 run() {
@@ -268,7 +301,9 @@ for n in $CASES; do
     echo "== $n"
     run "$n" "$WORK/$n" vela
     extract "$WORK/$n" "$WORK/$n.out" "$(startTime "$n")"
-    compare "$DATA/$n" "$WORK/$n.out" 1e-8 || fail=1
+    # ISQP's interior point multiplies round-off of its inputs by about 1e6:
+    # eta, from the first correction, is compared within 1e-6.
+    compare "$DATA/$n" "$WORK/$n.out" 1e-8 $([ "$n" = isqp ] && echo updateMethod=1e-6) || fail=1
 done
 
 echo "== must-fail control: bfgs with maxInitChange 1e-6 relative larger"
@@ -294,5 +329,14 @@ grep -q "uniformityPatch; patches (Outlet); }" "$c/system/optimisationDict"
 (cd "$c" && vela > log.run 2>&1) || { echo "vela failed in $c"; exit 1; }
 extract "$c" "$c.out" 0
 if compare "$DATA/cg" "$c.out" 1e-8; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
+
+echo "== must-fail control: isqp with targetLeft -0.002002"
+c="$WORK/control_left"
+prepare isqp "$c"
+sed -i 's/targetLeft -0.002;/targetLeft -0.002002;/' "$c/system/optimisationDict"
+grep -q "targetLeft -0.002002;" "$c/system/optimisationDict"
+(cd "$c" && vela > log.run 2>&1) || { echo "vela failed in $c"; exit 1; }
+extract "$c" "$c.out" 0
+if compare "$DATA/isqp" "$c.out" 1e-8 updateMethod=1e-6; then echo "control PASSED (must FAIL)"; fail=1; else echo "control FAILS as required"; fi
 
 [ $fail = 0 ] && echo "adjoint_v2412_shape_validation: PASS" || { echo "adjoint_v2412_shape_validation: FAIL"; exit 1; }

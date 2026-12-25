@@ -30,7 +30,7 @@ struct DatabaseLink {
 };
 
 std::vector<DatabaseLink*>& databaseLinks() {
-    static std::vector<DatabaseLink*> links;
+    static thread_local std::vector<DatabaseLink*> links;
     return links;
 }
 

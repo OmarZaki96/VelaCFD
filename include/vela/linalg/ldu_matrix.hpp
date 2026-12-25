@@ -155,12 +155,17 @@ public:
     // the interface entries and adds d[c] instead. Device array of nCells,
     // or null; set only around a solve.
     void setSumAInterfaces(const scalar* d) { sumAInterfaces_ = d; }
+    // v2412 `norm none` of the solved field: the residual normalisation
+    // factor is 1. Set only around a solve.
+    void setNoNorm(bool v) { noNorm_ = v; }
+    bool noNorm() const { return noNorm_; }
 
 private:
     const LduAddressing* addr_ = nullptr;
     const scalar* normShift_ = nullptr;
     const scalar* sumAInterfaces_ = nullptr;
     bool asymmetric_ = false;
+    bool noNorm_ = false;
     Array<scalar> diag_, upper_, lower_;
     mutable Array<scalar> rowValues_;
     mutable bool rowValuesValid_ = false;

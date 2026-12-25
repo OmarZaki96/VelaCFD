@@ -436,7 +436,8 @@ VELA_HD inline void mixAdd(ThermoProperties& m, scalar& Ym, const ThermoProperti
             m.R = scalar(1) / (a / m.R + b / s.R);
             m.rho0 = a * m.rho0 + b * s.rho0;
         } else if (m.eos == ThermoProperties::rhoConst) {
-            m.rho0 = a * m.rho0 + b * s.rho0;
+            // OpenFOAM 13 mixes the densities harmonically (v1912 by mass).
+            m.rho0 = m.foundationEosH ? scalar(1) / (a / m.rho0 + b / s.rho0) : a * m.rho0 + b * s.rho0;
         } else if (m.eos == ThermoProperties::incompressiblePerfectGas) {
             m.pRef = a * m.pRef + b * s.pRef;
         } else if (m.eos == ThermoProperties::Boussinesq) {
@@ -731,6 +732,10 @@ public:
     // fractions, one per specie; empty for a pure mixture.
     bool multiComponent() const { return !Y_.empty(); }
     label nSpecies() const { return static_cast<label>(Y_.size()); }
+    // The mixture molecular weight at n cells (OpenFOAM thermo.W()) and
+    // specie k's sensible enthalpy Hs(p, T) at n points (device arrays).
+    void cellW(label n, const label* cells, scalar* W) const;
+    void specieHs(label k, label n, const scalar* p, const scalar* T, scalar* Hs) const;
     fv::volScalarField& Y(label i) { return *Y_[static_cast<std::size_t>(i)]; }
     const fv::volScalarField& Y(label i) const { return *Y_[static_cast<std::size_t>(i)]; }
     const io::FieldData& Ydata(label i) const { return Ydata_[static_cast<std::size_t>(i)]; }

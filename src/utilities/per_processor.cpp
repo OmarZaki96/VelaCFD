@@ -72,8 +72,7 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     }
     fs::path root = fs::absolute(caseDir).lexically_normal();
     if (root.filename().empty()) root = root.parent_path();
-    if (io::fileHandler::hasCollated(root.string()))
-        io::refuse(tool, "-parallel with collated processor data");
+    if (io::fileHandler::hasCollated(root.string())) io::refuse(tool, "-parallel with collated processor data");
     int nProcs = 0;
     while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
     // Without an MPI launcher the one process does every processor in turn
@@ -167,8 +166,9 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     if (rank == 0) {
         std::cout << "Finalising parallel run\n";
         io::notices().approximated((root / "system").string(), "-parallel",
-                                   tool + " ran on each processor mesh on its own; the report above is "
-                                          "processor 0's (OpenFOAM reports the totals of all processors)");
+                                   tool +
+                                       " ran on each processor mesh on its own; the report above is "
+                                       "processor 0's (OpenFOAM reports the totals of all processors)");
         io::notices().print(std::cerr, false);
     }
     return rc;

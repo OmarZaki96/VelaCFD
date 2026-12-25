@@ -6,11 +6,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <queue>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace vela::mesher {
 
@@ -44,22 +47,23 @@ double rayTriangle(const V3& o, const V3& d, const V3& a, const V3& b, const V3&
     return t > 0 ? t : -1;
 }
 
-// Triangles binned on a uniform grid by their bounding boxes.
+// Triangles binned by their bounding boxes on two sparse grids: small
+// triangles (a finely triangulated part) on one eight times finer than the
+// other, so a ray through them tests only those near its path.
 class Bins {
 public:
     Bins(const std::vector<V3>& pts, const std::vector<std::array<int, 3>>& tris, double cell) {
-        lo_ = hi_ = pts.empty() ? V3{0, 0, 0} : pts[0];
+        lo_ = pts.empty() ? V3{0, 0, 0} : pts[0];
+        V3 hi = lo_;
         for (const V3& p : pts)
             for (int k = 0; k < 3; ++k) {
                 lo_[k] = std::min(lo_[k], p[k]);
-                hi_[k] = std::max(hi_[k], p[k]);
+                hi[k] = std::max(hi[k], p[k]);
             }
         double ext = 0;
-        for (int k = 0; k < 3; ++k) ext = std::max(ext, hi_[k] - lo_[k]);
-        h_ = std::max(cell, ext / 256.0 + 1e-300);
-        for (int k = 0; k < 3; ++k) n_[k] = std::max(1, static_cast<int>(std::ceil((hi_[k] - lo_[k]) / h_)) + 1);
-        bins_.resize(static_cast<std::size_t>(n_[0]) * static_cast<std::size_t>(n_[1]) *
-                     static_cast<std::size_t>(n_[2]));
+        for (int k = 0; k < 3; ++k) ext = std::max(ext, hi[k] - lo_[k]);
+        h_[0] = std::max(cell, ext / 256.0 + 1e-300);
+        h_[1] = h_[0] / 8;
         for (std::size_t t = 0; t < tris.size(); ++t) {
             V3 a = pts[static_cast<std::size_t>(tris[t][0])], b = a;
             for (int j = 1; j < 3; ++j)
@@ -67,42 +71,58 @@ public:
                     a[k] = std::min(a[k], pts[static_cast<std::size_t>(tris[t][j])][k]);
                     b[k] = std::max(b[k], pts[static_cast<std::size_t>(tris[t][j])][k]);
                 }
-            forBins(a, b, [&](std::size_t i) { bins_[i].push_back(static_cast<int>(t)); });
+            double size = 0;
+            for (int k = 0; k < 3; ++k) size = std::max(size, b[k] - a[k]);
+            const int g = size <= 2 * h_[1] ? 1 : 0;
+            forBins(g, a, b, [&](std::uint64_t i) { bins_[g][i].push_back(static_cast<int>(t)); });
         }
         mark_.assign(tris.size(), 0);
     }
+    // Triangles whose bins the segment o + s d (0 <= s <= len) passes,
+    // each once: the segment in pieces a bin long, each piece's box.
     template <class F>
-    void query(const V3& a, const V3& b, F&& f) {
+    void queryRay(const V3& o, const V3& d, double len, F&& f) {
         ++stamp_;
-        forBins(a, b, [&](std::size_t i) {
-            for (int t : bins_[i]) {
-                if (mark_[static_cast<std::size_t>(t)] == stamp_) continue;
-                mark_[static_cast<std::size_t>(t)] = stamp_;
-                f(t);
+        for (int g = 0; g < 2; ++g) {
+            if (bins_[g].empty()) continue;
+            const int n = std::max(1, static_cast<int>(std::ceil(len / h_[g])));
+            for (int i = 0; i < n; ++i) {
+                const V3 a = add(o, mul(len * i / n, d)), b = add(o, mul(len * (i + 1) / n, d));
+                V3 lo = a, hi = a;
+                for (int k = 0; k < 3; ++k) {
+                    lo[k] = std::min(a[k], b[k]);
+                    hi[k] = std::max(a[k], b[k]);
+                }
+                forBins(g, lo, hi, [&](std::uint64_t key) {
+                    const auto it = bins_[g].find(key);
+                    if (it == bins_[g].end()) return;
+                    for (int t : it->second) {
+                        if (mark_[static_cast<std::size_t>(t)] == stamp_) continue;
+                        mark_[static_cast<std::size_t>(t)] = stamp_;
+                        f(t);
+                    }
+                });
             }
-        });
+        }
     }
 
 private:
     template <class F>
-    void forBins(const V3& a, const V3& b, F&& f) const {
-        int i0[3], i1[3];
+    void forBins(int g, const V3& a, const V3& b, F&& f) const {
+        long i0[3], i1[3];
         for (int k = 0; k < 3; ++k) {
-            i0[k] = std::clamp(static_cast<int>(std::floor((a[k] - lo_[k]) / h_)), 0, n_[k] - 1);
-            i1[k] = std::clamp(static_cast<int>(std::floor((b[k] - lo_[k]) / h_)), 0, n_[k] - 1);
+            i0[k] = static_cast<long>(std::floor((a[k] - lo_[k]) / h_[g]));
+            i1[k] = static_cast<long>(std::floor((b[k] - lo_[k]) / h_[g]));
         }
-        for (int z = i0[2]; z <= i1[2]; ++z)
-            for (int y = i0[1]; y <= i1[1]; ++y)
-                for (int x = i0[0]; x <= i1[0]; ++x)
-                    f(static_cast<std::size_t>(x) +
-                      static_cast<std::size_t>(n_[0]) *
-                          (static_cast<std::size_t>(y) +
-                           static_cast<std::size_t>(n_[1]) * static_cast<std::size_t>(z)));
+        for (long z = i0[2]; z <= i1[2]; ++z)
+            for (long y = i0[1]; y <= i1[1]; ++y)
+                for (long x = i0[0]; x <= i1[0]; ++x)
+                    f((static_cast<std::uint64_t>(x + (1 << 20)) << 42) |
+                      (static_cast<std::uint64_t>(y + (1 << 20)) << 21) | static_cast<std::uint64_t>(z + (1 << 20)));
     }
-    V3 lo_{}, hi_{};
-    double h_ = 1;
-    int n_[3] = {1, 1, 1};
-    std::vector<std::vector<int>> bins_;
+    V3 lo_{};
+    double h_[2] = {1, 1};
+    std::unordered_map<std::uint64_t, std::vector<int>> bins_[2];
     std::vector<unsigned> mark_;
     unsigned stamp_ = 0;
 };
@@ -214,18 +234,22 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
     // Room in front of every vertex: the nearest triangle (not touching the
     // vertex) along its normal.
     if (reach > 0 && s.maxGapFraction > 0) {
-        Bins bins(points, tris, reach / s.maxGapFraction);
+        // Bins about one mean reach across (by the largest, a few thick
+        // layers far from a finely triangulated part made bins holding
+        // most of its triangles); longer rays just cross more bins.
+        double sumT = 0;
+        std::size_t nT0 = 0;
+        for (double x : t)
+            if (x > 0) {
+                sumT += x;
+                ++nT0;
+            }
+        Bins bins(points, tris, sumT / static_cast<double>(std::max<std::size_t>(1, nT0)) / s.maxGapFraction);
         for (std::size_t v = 0; v < nP; ++v) {
             if (t[v] <= 0) continue;
             const double len = t[v] / s.maxGapFraction;
-            const V3 end = add(points[v], mul(len, normal[v]));
-            V3 lo = points[v], hi = points[v];
-            for (int k = 0; k < 3; ++k) {
-                lo[k] = std::min(lo[k], end[k]);
-                hi[k] = std::max(hi[k], end[k]);
-            }
             double best = len;
-            bins.query(lo, hi, [&](int tri) {
+            bins.queryRay(points[v], normal[v], len, [&](int tri) {
                 const auto& tr = tris[static_cast<std::size_t>(tri)];
                 if (tr[0] == static_cast<int>(v) || tr[1] == static_cast<int>(v) || tr[2] == static_cast<int>(v))
                     return;
@@ -262,11 +286,18 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
     // surface (min-plus propagation from every vertex), so layers taper
     // over a distance that scales with their thickness, however small the
     // triangles are.
-    auto limitSlope = [&]() {
+    // seeds: the vertices whose thickness went down since the last call
+    // (from a state that already meets the limit only those can push it
+    // anywhere: the same result as starting from every vertex); empty:
+    // all.
+    auto limitSlope = [&](const std::vector<std::size_t>& seeds) {
         if (s.maxSlope <= 0) return;
         using Item = std::pair<double, std::size_t>;
         std::priority_queue<Item, std::vector<Item>, std::greater<Item>> heap;
-        for (std::size_t v = 0; v < nP; ++v) heap.push({t[v], v});
+        if (seeds.empty())
+            for (std::size_t v = 0; v < nP; ++v) heap.push({t[v], v});
+        else
+            for (std::size_t v : seeds) heap.push({t[v], v});
         while (!heap.empty()) {
             const auto [tv, v] = heap.top();
             heap.pop();
@@ -280,7 +311,7 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
             }
         }
     };
-    limitSlope();
+    limitSlope({});
 
     // Offset triangles must keep their orientation.
     auto offset = [&]() {
@@ -307,9 +338,13 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
         }
         if (!any) break;
         ++stats.flipPasses;
+        std::vector<std::size_t> seeds;
         for (std::size_t v = 0; v < nP; ++v)
-            if (shrink[v]) t[v] = pass < 10 ? 0.5 * t[v] : 0.0;
-        limitSlope();
+            if (shrink[v] && t[v] > 0) {
+                t[v] = pass < 10 ? 0.5 * t[v] : 0.0;
+                seeds.push_back(v);
+            }
+        if (!seeds.empty()) limitSlope(seeds);
         q = offset();
     }
 

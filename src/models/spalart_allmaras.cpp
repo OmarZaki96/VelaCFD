@@ -80,6 +80,13 @@ void SpalartAllmaras::meshMoved() {
     yBoundary_ = std::move(wd.boundary);
 }
 
+void SpalartAllmaras::recomputeWallDistance() {
+    EddyViscosity::meshMoved();
+    WallDistance wd = caseWallDistance(mc_, "SpalartAllmaras");
+    y_.assign(wd.cells);
+    yBoundary_ = std::move(wd.boundary);
+}
+
 void SpalartAllmaras::validate() { correctNut(); }
 
 void SpalartAllmaras::storeOldTimes() { nuTilda_.storeOldTime(); }

@@ -23,6 +23,9 @@
 # inlet, the escaping ones on the outlet and the rebounding ones on the
 # walls (each patch crossing, after the rebound; ranges growing as samples
 # come, the sums re-binned): the files must be identical to OpenFOAM 13's.
+# The cloud files as written (boundary conditions, sources, the injection's
+# and drag's state, the surface distributions' sums) must equal OpenFOAM 13's
+# apart from the values compared above.
 # Must-fail control: wall friction mu 0.05 -> 0.06.
 # Determinism: a second run writes the same files.
 #
@@ -43,6 +46,11 @@ CMP="$HERE/compare_lagrangian13.py"
 TOL=${VELA_LAGRANGIAN_CLOUD_TOL:-1e-12}
 END=0.6
 FIELDS="cell face faceTri coordinates U d age"
+# The files as written (boundary conditions, sources, the models' and the
+# surface distributions' state dictionaries), values aside.
+FILES="U d age uniform/inletState uniform/dragState uniform/inletDistributionProperties
+uniform/outletDistributionProperties uniform/wallsDistributionProperties"
+CMPF="$HERE/compare_lagrangian13_files.py"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -56,6 +64,10 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
     (cd "$WORK/of" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1)
     for f in $FIELDS; do
         gzip -9nc "$WORK/of/$END/Lagrangian/cloud/$f" > "$REF/$f.gz"
+    done
+    mkdir -p "$REF/uniform"
+    for f in $FILES; do
+        case $f in uniform/*) gzip -9nc "$WORK/of/$END/Lagrangian/cloud/$f" > "$REF/$f.gz" ;; esac
     done
     rm -rf "${REF:?}/distributions"
     for d in "$WORK/of/postProcessing"/*/; do
@@ -79,6 +91,9 @@ fresh "$WORK/vela"
 run "$WORK/vela"
 echo "== cloud at $END s"
 python3 "$CMP" "$REF" "$WORK/vela/$END/Lagrangian/cloud" "$TOL" $FIELDS
+echo "== the cloud files as OpenFOAM 13 writes them"
+# shellcheck disable=SC2086
+python3 "$CMPF" "$REF" "$WORK/vela/$END/Lagrangian/cloud" $FILES
 echo "== distributions at $END s"
 n=0
 for g in "$REF/distributions"/*/*.xy.gz; do
@@ -99,6 +114,10 @@ grep -q 'mu 0.06;' "$WORK/control/0/Lagrangian/cloud/U"
 run "$WORK/control"
 if python3 "$CMP" "$REF" "$WORK/control/$END/Lagrangian/cloud" "$TOL" coordinates U; then
     echo "control passed: the comparison does not see the wall friction"
+    exit 1
+fi
+if python3 "$CMPF" "$REF" "$WORK/control/$END/Lagrangian/cloud" U > /dev/null; then
+    echo "control passed: the file comparison does not see the wall friction"
     exit 1
 fi
 

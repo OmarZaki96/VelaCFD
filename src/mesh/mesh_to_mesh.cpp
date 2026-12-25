@@ -8,6 +8,7 @@
 #include <limits>
 #include <unordered_map>
 
+#include "vela/core/case_local.hpp"
 #include "vela/mesh/coupling.hpp"
 
 namespace vela {
@@ -268,7 +269,8 @@ MeshOverlaps cellOverlapVolumes(const PolyMesh& src, const MeshGeometry& gs, con
         grid.forRange(ts[c].lo, ts[c].hi, [&](long long k) { grid.bins[k].push_back(c); });
 
     std::vector<std::vector<std::pair<label, std::array<double, 4>>>> rows(static_cast<std::size_t>(src.nCells));
-#pragma omp parallel for schedule(dynamic, 64)
+    const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(dynamic, 64) firstprivate(velaOmpFrame_)
     for (label c = 0; c < src.nCells; ++c) {
         const CellShape a = cellShape(src, gs, c, cfs[c]);
         const double tol = 1e-9 * std::cbrt(std::abs(double(gs.cellVolumes[c])));

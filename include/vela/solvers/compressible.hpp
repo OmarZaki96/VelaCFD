@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <initializer_list>
+
 // Pressure-based compressible solvers reading OpenFOAM cases:
 //   RhoSimpleSolver  steady SIMPLE / SIMPLEC     (rhoSimpleFoam equivalent)
 //   RhoPimpleSolver  transient PISO / PIMPLE     (rhoPimpleFoam equivalent)
@@ -133,6 +135,19 @@ public:
     // lambdas inside private or protected member functions.
 
     DdtCoeffs ddtCoeffs(const std::string& term = "ddt(rho,U)") const;
+    // OpenFOAM 13 backwardDdtScheme: Euler (deltaT0 great) while the field
+    // vf has fewer than two old levels, and every evaluation makes the
+    // old-old level of the fields it reads (`touched`, a copy of the old
+    // one). So on the run's first step only a field's first backward ddt
+    // is Euler; later ones (the pressure equation's fvc::ddt(rho) after the
+    // rho equation, the outer correctors) are backward with deltaT0 =
+    // deltaT. Fields are keyed by address. Other dialects: ddtCoeffs(term).
+    // fieldSeen: the field's old-old level was already made elsewhere (an
+    // advective condition's backward form reads it: VolField::backwardDdtSeen).
+    DdtCoeffs ddtCoeffs(const std::string& term, const void* vf, std::initializer_list<const void*> touched,
+                        bool fieldSeen = false) const;
+    mutable std::vector<const void*> bwSeen13_;
+    mutable long long bwSeenStep13_ = -1;
     // rho = thermo.rho() (cells and boundary faces).
     void rhoFromThermo();
     // K = 0.5 |U|^2 (cells and boundary faces).

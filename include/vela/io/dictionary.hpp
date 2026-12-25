@@ -217,6 +217,8 @@ public:
 
 private:
     std::string contextFor(std::string_view key) const;
+    // findEntry without OpenFOAM 14's "<type>Coeffs" -> "<type>" fallback.
+    const Entry* findEntryExact(std::string_view key, bool recursive, bool patterns, bool mark) const;
     void reindex();
     void adopt(Entry& e);
 
@@ -238,6 +240,11 @@ inline void markAllUsed(const Entry& e) {
 
 // Whether a (quoted) keyword should be treated as a regular expression.
 bool looksLikePattern(std::string_view key);
+// OpenFOAM 14: model coefficients may be in a sub-dictionary named by the
+// model's type instead of "<type>Coeffs": with this set (OpenFOAM 14
+// cases), looking up an absent "<type>Coeffs" finds a "<type>"
+// sub-dictionary.
+void setTypeDictFallback(bool on);
 
 // Write a single primitive entry "keyword   value;" with OpenFOAM alignment.
 void writeEntry(std::ostream& os, int indent, const std::string& keyword, const std::string& value);

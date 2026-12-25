@@ -63,6 +63,9 @@ public:
         // fd is reduced by the nuTilda and vorticity wall-normal gradients.
         bool zdes = false, usefP2 = false;
         scalar Cd3 = 25, Cd4 = 0.03, betaZDES = 2.5;
+        // psi without the low-Re correction: 1 in v1912, 0 in v2412 (its
+        // psi field starts at zero and only the correction fills it).
+        scalar psiUncorrected = 1;
         DesMode mode;
         IddesCoeffs iddes;
     };
@@ -76,7 +79,7 @@ private:
     std::unique_ptr<VanDriestDelta> vanDriest_;  // delta vanDriest
     std::unique_ptr<VorticityDelta> vortDelta_;  // delta DeltaOmegaTilde or SLADelta (v2412)
     void updateVorticityDelta();
-    Array<Vec3> wallN_;                           // ZDES2020: wallDist n [nCells]
+    Array<Vec3> wallN_;  // ZDES2020: wallDist n [nCells]
 
 public:
     // ZDES2020: grad(nuTilda) & n and grad(mag(curl(U))) & n per cell.

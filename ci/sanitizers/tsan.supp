@@ -1,0 +1,5 @@
+# ThreadSanitizer suppressions for the weekly ensemble job.
+# libstdc++'s std::ctype<char>::narrow fills a per-locale cache on first use
+# with plain stores of the same values from every thread (std::regex reads it).
+# The race is benign and inside the uninstrumented standard library.
+race:std::ctype<char>::narrow

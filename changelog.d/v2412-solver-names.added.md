@@ -1,0 +1,1 @@
+- OpenFOAM v2412 `distributedDIC`/`distributedDILU` preconditioners (run as DIC/DILU), the `parProfiling` solver wrapper (runs its `baseSolver`) and function object, and the v2412 names in coded code (`IOobject::REGISTER`, `mesh.thisDb()`, `fvPatchFieldBase::zeroGradientType()`, `sleep()`). The v2412 IO/cavity_parProfiling tutorial matches v2412.

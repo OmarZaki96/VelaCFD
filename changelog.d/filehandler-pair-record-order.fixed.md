@@ -1,0 +1,1 @@
+- The fileHandler gate compares Lagrangian pair collision records per particle in (origProc, origId) order, the key OpenFOAM looks them up by, so it no longer fails when two runs store the same records in a different order.

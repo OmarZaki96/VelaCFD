@@ -53,6 +53,11 @@ GeneratedZone generateZone(const PolyMesh& mesh, io::MeshExtras& extras, const s
                            const io::Dictionary& dict, const std::string& caseDir, const char* defaultZoneType,
                            const std::string& defaultsName = "");
 
+// Lets readField evaluate OpenFOAM 14's `internalField { type zonal; ... }`
+// (DimensionedFieldFunctions::Zonal): defaultValue everywhere, then each
+// zone's value on the cells its zone generator selects, in order. The
+// zones are generated on the mesh of the field's case (or region).
+void registerZonalInternalField();
 // controlDict InfoSwitches/writeOptionalEntries set.
 bool writeOptionalEntries(const std::string& caseDir);
 
