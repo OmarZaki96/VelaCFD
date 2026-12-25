@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -2591,6 +2592,21 @@ void KinematicCloud::readProperties() {
     }
     cellValueSourceCorrection_ = coupled_ && sol.getOrDefault<bool>("cellValueSourceCorrection", false);
     if (cellValueSourceCorrection_) cellV_.assign(mesh_.geometry().cellVolumes);
+    // VELA_PARALLEL_CELL_VALUE_CORRECTION=1 (opt-in, not OpenFOAM's result):
+    // the parcels move in parallel, each seeing the carrier corrected by the
+    // sources as they stood at the start of the move instead of those of
+    // the parcels moved before it in the same move.
+    if (cellValueSourceCorrection_) {
+        const char* e = std::getenv("VELA_PARALLEL_CELL_VALUE_CORRECTION");
+        parallelCorrection_ = e && std::atoi(e) == 1;
+        if (parallelCorrection_)
+            io::notices().approximated(
+                rel, "solution/cellValueSourceCorrection",
+                "cloud " + name_ +
+                    ": parcels move in parallel (VELA_PARALLEL_CELL_VALUE_CORRECTION=1); each parcel sees the "
+                    "carrier corrected by the sources at the start of the move, not by the parcels moved before "
+                    "it, so results differ from OpenFOAM's");
+    }
     maxCo_ = static_cast<scalar>(sol.getOrDefault<double>("maxCo", 0.3));
     {
         const io::Dictionary* is = sol.findDict("interpolationSchemes");
@@ -3343,8 +3359,8 @@ bool KinematicCloud::sequentialMove(bool correct) const {
     // splashBai draws random numbers too (ThermoSurfaceFilm on a film), and
     // flux cloud functions sum the crossings in parcel order.
     const bool splash = film_.interaction == 2 && film_.patch >= 0;
-    return (coupled_ && cellValueSourceCorrection_) || dispersion_ || breakupDraws() || kids || splash ||
-           (coupled_ && !transient_) || exactSources() || !fluxFns_.empty();
+    return (coupled_ && cellValueSourceCorrection_ && !parallelCorrection_) || dispersion_ || breakupDraws() || kids ||
+           splash || (coupled_ && !transient_) || exactSources() || !fluxFns_.empty();
 }
 
 void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, bool correct,
@@ -3779,7 +3795,37 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     scalar* hcS = seqT ? hsCoeff_.data() : nullptr;
     scalar* rtS = seqT ? rhoTrans_.data() : nullptr;
     const int* mGid = seqT ? srcMGid_.data() : nullptr;
-    const int nCarr = seqT ? static_cast<int>(nCarrier_) : 0;
+    // cellValueSourceCorrection reads the sources: the live sums (in order),
+    // or with the parallel option the sums at the start of the move (no
+    // parcel writes them during a parallel move).
+    const bool cvscT = cvsc && thermoCloud;
+    const Vec3* utR = cvsc ? UTrans_.data() : nullptr;
+    const scalar* hsR = cvscT ? hsTrans_.data() : nullptr;
+    const scalar* rtR = cvscT ? rhoTrans_.data() : nullptr;
+    const int nCarrR = cvscT ? static_cast<int>(nCarrier_) : 0;
+    // Parallel option: a parcel of rank r among the N parcels starting in
+    // its cell (in parcel order) also sees r/N of the cell's sources of the
+    // last step, an estimate of what the parcels before it add.
+    const label nCellsR = mesh_.mesh().nCells;
+    const bool parCorr = cvsc && !seq && parallelCorrection_ && prevUTrans_.size() == nCellsR;
+    if (parCorr) {
+        const TrackState* stC = P.state.data();
+        detail::deviceBuckets(
+            n, nCellsR, VELA_LAMBDA(label k) { return stC[k].cell; }, rankOff_, rankList_, rankFill_, rankTot_);
+        if (rankFrac_.size() < n) rankFrac_.resize(n);
+        const label* ro = rankOff_.data();
+        const label* rl = rankList_.data();
+        scalar* rf = rankFrac_.data();
+        parallel_for(
+            nCellsR, VELA_LAMBDA(label c) {
+                const label b = ro[c], nIn = ro[c + 1] - b;
+                for (label k = 0; k < nIn; ++k) rf[rl[b + k]] = scalar(k) / scalar(nIn);
+            });
+    }
+    const scalar* rankF = parCorr ? rankFrac_.data() : nullptr;
+    const Vec3* prU = parCorr ? prevUTrans_.data() : nullptr;
+    const scalar* prHs = parCorr && cvscT && prevHsTrans_.size() > 0 ? prevHsTrans_.data() : nullptr;
+    const scalar* prRt = parCorr && cvscT && prevRhoTrans_.size() > 0 ? prevRhoTrans_.data() : nullptr;
     const bool radSrc = seqT && reacting_.radiation;
     if (radSrc && radAreaP_.size() != mesh_.mesh().nCells) resetRadiationSources();
     scalar* raS = radSrc ? radAreaP_.data() : nullptr;
@@ -4075,7 +4121,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                         }
                         // cellValueSourceCorrection: Uc += UTrans/(rhoc V)
                         // (KinematicParcel)
-                        if (cvsc && !thermoCloud) Uc = Uc + utS[s.cell] / (rhoc * Vc[s.cell]);
+                        // (parallel option: plus rank/N of the last step's sources)
+                        const scalar frR = rankF ? rankF[i] : scalar(0);
+                        if (cvsc && !thermoCloud)
+                            Uc = Uc + (prU ? utR[s.cell] + prU[s.cell] * frR : utR[s.cell]) / (rhoc * Vc[s.cell]);
                         if (lcP && !thermoCloud) {
                             scalar* l = lcP + kLastCarrier * i;
                             l[0] = rhoc;
@@ -4097,10 +4146,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                 // ThermoParcel::cellValueSourceCorrection.
                                 const label c = s.cell;
                                 const scalar massCell = rhoc * Vc[c];
-                                Uc = Uc + utS[c] / massCell;
+                                Uc = Uc + (prU ? utR[c] + prU[c] * frR : utR[c]) / massCell;
                                 double TcK = RK.Tc[c];
                                 if (TcK < RK.TMin) TcK = RK.TMin;
-                                TcK += double(hsS[c] / (RK.Cpc[c] * massCell));
+                                TcK += double((prHs ? hsR[c] + prHs[c] * frR : hsR[c]) / (RK.Cpc[c] * massCell));
                                 if (TcK < RK.TMin) TcK = RK.TMin;
                                 KC.corrected = true;
                                 KC.TcCorr = TcK;
@@ -4108,8 +4157,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             } else if (cvsc) {
                                 const label c = s.cell;
                                 double added = 0, maxM = 0;
-                                for (int k = 0; k < nCarr; ++k) {
-                                    const double dm = rtS[static_cast<std::size_t>(k) * nCellsK + c];
+                                for (int k = 0; k < nCarrR; ++k) {
+                                    const std::size_t kc = static_cast<std::size_t>(k) * nCellsK + c;
+                                    const double dm = prRt ? rtR[kc] + prRt[kc] * frR : rtR[kc];
                                     const double am = dm < 0 ? -dm : dm;
                                     if (am > maxM) maxM = am;
                                     added += dm;
@@ -4122,14 +4172,16 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                     const double massCell = double(rhoc) * Vc[c];
                                     rhoc = scalar(double(rhoc) + added / Vc[c]);
                                     const double massCellNew = massCell + added;
-                                    const Vec3 Um = Uc * scalar(massCell) + utS[c];
+                                    const Vec3 Um = Uc * scalar(massCell) + (prU ? utR[c] + prU[c] * frR : utR[c]);
                                     Uc = Um / scalar(massCellNew);
                                     double CpEff = 0;
-                                    for (int k = 0; k < nCarr; ++k)
-                                        CpEff += double(rtS[static_cast<std::size_t>(k) * nCellsK + c]) / added *
-                                                 double(RK.gas.sp[k].Cp(scalar(pcK), scalar(TcK)));
+                                    for (int k = 0; k < nCarrR; ++k)
+                                        CpEff += double(prRt ? rtR[static_cast<std::size_t>(k) * nCellsK + c] +
+                                                                   prRt[static_cast<std::size_t>(k) * nCellsK + c] * frR
+                                                             : rtR[static_cast<std::size_t>(k) * nCellsK + c]) /
+                                                 added * double(RK.gas.sp[k].Cp(scalar(pcK), scalar(TcK)));
                                     const double Cpc = (massCell * double(RK.Cpc[c]) + added * CpEff) / massCellNew;
-                                    TcK += double(hsS[c]) / (Cpc * massCellNew);
+                                    TcK += double(prHs ? hsR[c] + prHs[c] * frR : hsR[c]) / (Cpc * massCellNew);
                                     if (TcK < RK.TMin) TcK = RK.TMin;
                                     KC.corrected = true;
                                     KC.TcCorr = TcK;
@@ -7870,6 +7922,13 @@ void KinematicCloud::resetRadiationSources() {
 void KinematicCloud::resetSources() {
     // resetSourceTerms
     const label nc = mesh_.mesh().nCells;
+    if (parallelCorrection_ && UTrans_.size() == nc) {
+        // The parallel cellValueSourceCorrection estimates the sources of
+        // the parcels before a parcel from the last step's totals.
+        prevUTrans_ = UTrans_.clone();
+        if (hsTrans_.size() > 0) prevHsTrans_ = hsTrans_.clone();
+        if (rhoTrans_.size() > 0) prevRhoTrans_ = rhoTrans_.clone();
+    }
     if (UTrans_.size() != nc) {
         UTrans_.resize(nc);
         UCoeff_.resize(nc);
