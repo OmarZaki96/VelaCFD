@@ -118,10 +118,21 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         }
         const fs::path root(caseDir);
         fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
-        if (dictPath.empty())
+        if (dictPath.empty()) {
             dictPath = (root / "system" / regionPath / "createBafflesDict").string();
-        else if (fs::path(dictPath).is_relative())
+        } else if (io::isFoundationCase(caseDir) && fs::path(dictPath).filename() == fs::path(dictPath) &&
+                   !fs::is_directory(root / dictPath)) {
+            // OpenFOAM 13: a bare file name is read from system/[<region>/]
+            // (system/meshes/<name>[/<region>]/ under -mesh <name>).
+            dictPath = (root / "system" / (meshName.empty() ? fs::path() : fs::path("meshes") / meshName) / regionPath /
+                        dictPath)
+                           .string();
+        } else if (fs::is_directory(fs::path(dictPath).is_relative() ? root / dictPath : fs::path(dictPath))) {
+            dictPath = ((fs::path(dictPath).is_relative() ? root / dictPath : fs::path(dictPath)) / "createBafflesDict")
+                           .string();
+        } else if (fs::path(dictPath).is_relative()) {
             dictPath = (root / dictPath).string();
+        }
         // OpenFOAM 13 -mesh <name>: the mesh in constant/meshes/<name>[/<region>]
         // (the dictionary stays system/[<region>/]).
         const std::string regionArg = region;  // as given, for the log
@@ -241,10 +252,16 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             const label existing = patchIndex(name);
             if (existing >= 0) {
                 if (foundation) {
-                    // (settings beyond the name and patchFields: OpenFOAM 13 warns)
-                    for (const std::string& k : info.keys())
-                        if (k != "name") io::refuse(kTool, "settings for the existing patch " + name);
+                    // Settings beyond the name and patchFields: OpenFOAM 13
+                    // warns and leaves the patch as it is.
                     patchLines.push_back("Patch '" + name + "' already exists in the mesh");
+                    for (const std::string& k : info.keys())
+                        if (k != "name" && k != "patchFields") {
+                            std::cerr << "--> FOAM Warning : Patch settings found in " << dictPath << " for patch '"
+                                      << name << "', but this patch already exists so these settings will not be "
+                                      << "used\n";
+                            break;
+                        }
                 } else if (esi2412) {
                     patchLines.push_back("Patch '" + name +
                                          "' already exists.  Only moving patch faces - type will remain the same");

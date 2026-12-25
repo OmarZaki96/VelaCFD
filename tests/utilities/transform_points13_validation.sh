@@ -9,6 +9,9 @@
 # make_create_patch13_cases.py (made with vela blockMesh, gated by
 # blockMesh13); the transformations: an anisotropic scale with a zero
 # factor, translate/Rx/translate, Ra about a skew axis then scale, Rz.
+# surfaceTransformPoints "<transformations>" <in> <out> (OpenFOAM 13's form,
+# planingHullW3's Allmesh): a box surface (STL) written as STL and OBJ, and
+# its log, must be identical too.
 #
 # The points from their FoamFile line on and the log from "Create time" on
 # (the case path replaced by CASE) must be identical. Must-fail control:
@@ -42,6 +45,29 @@ run() {  # case dir, transformations
     (cd "$1" && "${CMD[@]}" blockMesh > log.blockMesh 2>&1 && "${CMD[@]}" transformPoints "$2" > log.transformPoints 2>&1)
 }
 
+SURF_SPEC="translate=(-0.586 0 -0.156), Ry=-3.485, translate=(0.586 0 0.156)"
+surface() {  # dir
+    rm -rf "$1"; mkdir -p "$1"
+    python3 - "$1/in.stl" <<'PY'
+import sys
+P = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+F = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6),
+     (3, 0, 4), (3, 4, 7)]
+with open(sys.argv[1], "w") as f:
+    f.write("solid box\n")
+    for t in F:
+        f.write(" facet normal 0 0 0\n  outer loop\n")
+        for v in t:
+            x, y, z = P[v]
+            f.write("   vertex %.6g %.6g %.6g\n" % (0.3 * x + 0.1, 0.7 * y - 0.2, 0.5 * z + 0.05))
+        f.write("  endloop\n endfacet\n")
+    f.write("endsolid box\n")
+PY
+    (cd "$1" && "${CMD[@]}" surfaceTransformPoints "$SURF_SPEC" in.stl surf.stl > log.stl 2>&1 &&
+        "${CMD[@]}" surfaceTransformPoints "$SURF_SPEC" in.stl surf.obj > log.obj 2>&1 &&
+        sed -n '/^Reading surf/,$p' log.stl > log.surface)
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v transformPoints >/dev/null || { echo "OpenFOAM 13 is not sourced"; exit 1; }
     rm -rf "${REF:?}"
@@ -52,6 +78,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         logBody "$d" < "$d/log.transformPoints" | gzip -9n > "$REF/log$k.gz"
         body < "$d/constant/polyMesh/points" | gzip -9n > "$REF/points$k.gz"
     done
+    surface "$WORK/surf"
+    for f in surf.stl surf.obj log.surface; do gzip -9n -c "$WORK/surf/$f" > "$REF/$f.gz"; done
     echo "reference written to $REF"
     exit 0
 fi
@@ -70,6 +98,13 @@ for k in "${!SPECS[@]}"; do
         echo "FAIL ${SPECS[$k]}"; tail -5 "$d/log.transformPoints" || true; fail=1
     fi
 done
+
+surface "$WORK/surf" || true
+sfail=0
+for f in surf.stl surf.obj log.surface; do
+    cmp -s <(gunzip -c "$REF/$f.gz") "$WORK/surf/$f" || { echo "FAIL surfaceTransformPoints: $f differs"; sfail=1; }
+done
+if [ $sfail = 0 ]; then echo "PASS surfaceTransformPoints $SURF_SPEC"; else fail=1; fi
 
 if run "$WORK/control" "Rz=-45.0001" && compare 3 "$WORK/control"; then
     echo "control (Rz=-45.0001) unexpectedly PASSED"; fail=1

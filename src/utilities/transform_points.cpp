@@ -311,33 +311,9 @@ std::vector<double> numbers13(const std::string& what, const std::string& v) {
     return r;
 }
 
-// OpenFOAM 13's transformPoints "<transformations>" [-pointZone|-pointSet].
-int runTransformPoints13(const std::vector<std::string>& argv) {
-    std::string caseDir = ".", region, spec, pointZone, pointSet, meshName;
-    bool haveSpec = false;
-    for (std::size_t i = 0; i < argv.size(); ++i) {
-        const std::string& s = argv[i];
-        const bool more = i + 1 < argv.size();
-        if (s == "-case" && more) {
-            caseDir = argv[++i];
-        } else if (s == "-region" && more) {
-            region = argv[++i];
-        } else if (s == "-mesh" && more) {
-            meshName = argv[++i];
-        } else if (s == "-pointZone" && more) {
-            pointZone = argv[++i];
-        } else if (s == "-pointSet" && more) {
-            pointSet = argv[++i];
-        } else if (!s.empty() && s[0] == '-') {
-            io::refuse(kTool, s + " is not supported yet with OpenFOAM 13 cases");
-        } else if (!haveSpec) {
-            spec = s;
-            haveSpec = true;
-        } else {
-            throw std::runtime_error("unexpected argument " + s + " (vela transformPoints -help)");
-        }
-    }
-    if (!haveSpec) throw std::runtime_error("Wrong number of arguments, expected 1 found 0");
+// OpenFOAM 13's transformation string ("translate=(..), Ry=.., ...", applied
+// left to right) as one transformer.
+Transformer13 parseTransformations13(const std::string& spec, const char* tool) {
     Transformer13 tr;
     const double degToRad = 3.14159265358979323846 / 180;
     for (const auto& arg : namedArgs13(spec)) {
@@ -374,10 +350,41 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
                  ax * ay * (1 - c) + az * sn, ay * ay * (1 - c) + c, ay * az * (1 - c) - ax * sn,
                  ax * az * (1 - c) - ay * sn, ay * az * (1 - c) + ax * sn, az * az * (1 - c) + c});
         } else {
-            io::refuse(kTool, "transformation " + name + " with OpenFOAM 13 cases (translate, scale, Rx, Ry, Rz, Ra)");
+            io::refuse(tool, "transformation " + name + " with OpenFOAM 13 cases (translate, scale, Rx, Ry, Rz, Ra)");
         }
         tr = compose(x, tr);
     }
+    return tr;
+}
+
+// OpenFOAM 13's transformPoints "<transformations>" [-pointZone|-pointSet].
+int runTransformPoints13(const std::vector<std::string>& argv) {
+    std::string caseDir = ".", region, spec, pointZone, pointSet, meshName;
+    bool haveSpec = false;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        const std::string& s = argv[i];
+        const bool more = i + 1 < argv.size();
+        if (s == "-case" && more) {
+            caseDir = argv[++i];
+        } else if (s == "-region" && more) {
+            region = argv[++i];
+        } else if (s == "-mesh" && more) {
+            meshName = argv[++i];
+        } else if (s == "-pointZone" && more) {
+            pointZone = argv[++i];
+        } else if (s == "-pointSet" && more) {
+            pointSet = argv[++i];
+        } else if (!s.empty() && s[0] == '-') {
+            io::refuse(kTool, s + " is not supported yet with OpenFOAM 13 cases");
+        } else if (!haveSpec) {
+            spec = s;
+            haveSpec = true;
+        } else {
+            throw std::runtime_error("unexpected argument " + s + " (vela transformPoints -help)");
+        }
+    }
+    if (!haveSpec) throw std::runtime_error("Wrong number of arguments, expected 1 found 0");
+    const Transformer13 tr = parseTransformations13(spec, kTool);
 
     const io::ControlDict control = io::readControlDict(caseDir);
     const io::WriteOptions wo = control.writeOptions();
@@ -768,6 +775,17 @@ int runTransformPoints2412(const std::vector<std::string>& argv) {
 }
 
 }  // namespace
+
+// OpenFOAM 13 transformation string -> T (row-major 3x3), t; position = (T & p) + t
+// (T only when transforms, t only when translates).
+void foundationTransformer(const std::string& spec, const char* tool, std::array<double, 9>& T,
+                           std::array<double, 3>& t, bool& transforms, bool& translates) {
+    const Transformer13 tr = parseTransformations13(spec, tool);
+    T = tr.T;
+    t = tr.t;
+    transforms = tr.transforms;
+    translates = tr.translates;
+}
 
 int runTransformPoints(const std::vector<std::string>& argv) {
     if (!io::foundationDialect() && io::esiVersion() >= 2412) {
