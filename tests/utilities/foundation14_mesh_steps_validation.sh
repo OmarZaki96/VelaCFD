@@ -74,10 +74,11 @@ steps() {  # case dir, out dir
 STEPS="blockMesh mirrorMesh splitMeshRegions decomposePar"
 makeSweep() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.sweep('$1')"; }
 makeCoded() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.coded('$1')"; }
+makeAbl() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.abl('$1')"; }
 makeSurfaces() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.surfaces('$1')"; }
-fieldValues() {  # case dir, out file, "fields", patch, field: the internal fields per processor, then the patch integral
+fieldValues() {  # case dir, out file, "fields", patch, field: the internal fields per processor, then the patch integral (patch - for none)
     (cd "$1" && "${V[@]}" blockMesh > log.blockMesh 2>&1 && "${V[@]}" decomposePar > log.decomposePar 2>&1 &&
-        "${V[@]}" foamPostProcess -func "patchIntegrate($5, patch=$4)" -time 0 > log.patchIntegrate 2>&1)
+        { [ "$4" = - ] || "${V[@]}" foamPostProcess -func "patchIntegrate($5, patch=$4)" -time 0 > log.patchIntegrate 2>&1; })
     python3 - "$1" "$2" "$3" <<'PY'
 import glob, os, re, sys
 case, out, fields = sys.argv[1], sys.argv[2], sys.argv[3].split()
@@ -87,16 +88,52 @@ for p in sorted(glob.glob(os.path.join(case, "processor*"))):
         s = open(os.path.join(p, "0", f)).read()
         i = s.index("internalField")
         m = re.search(r"List<\w+>\s*(\d+)\s*\(", s[i:])
-        body = s[i + m.end():]
-        body = body[: body.index("\n)\n")]
+        if m and s[i:].index("\n") > m.start():
+            body = s[i + m.end():]
+            body = body[: body.index("\n)\n")]
+        else:  # (uniform)
+            body = s[i + len("internalField"): s.index(";", i)].replace("uniform", "")
         lines.append(os.path.basename(p) + "/" + f + " " + " ".join(re.findall(r"[-+0-9.eE]+", body)))
-dat = glob.glob(os.path.join(case, "postProcessing", "*", "0", "surfaceFieldValue.dat"))[0]
-lines.append("patchIntegrate " + open(dat).read().strip().splitlines()[-1].split()[-1])
+dat = glob.glob(os.path.join(case, "postProcessing", "*", "0", "surfaceFieldValue.dat"))
+if dat:
+    lines.append("patchIntegrate " + open(dat[0]).read().strip().splitlines()[-1].split()[-1])
 open(out, "w").write("\n".join(lines) + "\n")
 PY
 }
 surfacesValues() { fieldValues "$1" "$2" a left a; }
 codedValues() { fieldValues "$1" "$2" "U T" inlet T; }
+ablValues() {  # case dir, out file: fieldValues, then the patch values and the cloud files per processor
+    fieldValues "$1" "$2" "U k epsilon" - - || return 1
+    python3 - "$1" "$2" <<'PY'
+import glob, os, re, sys
+case, out = sys.argv[1], sys.argv[2]
+lines = []
+for p in sorted(glob.glob(os.path.join(case, "processor*"))):
+    proc = os.path.basename(p)
+    for f, patch, key in [("U", "inletWind", "value"), ("U", "outlet", "value"), ("k", "inletWind", "value"),
+                          ("epsilon", "inletWind", "value")]:
+        s = open(os.path.join(p, "0", f)).read()
+        i = s.index("boundaryField")
+        m = re.search(r"\n    %s\n    \{(.*?)\n    \}" % patch, s[i:], re.S)
+        if not m:
+            continue
+        e = m.group(1)
+        k = e.index(key)
+        body = e[k:]
+        body = body[: body.index(";")]
+        nums = re.findall(r"[-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?", body.split("List<", 1)[-1].split(">", 1)[-1])
+        if "List<" in body:
+            nums = nums[1:]  # (the size)
+        lines.append(f"{proc}/{f}/{patch}/{key} " + " ".join(nums))
+    for f in ["U", "d", "face", "coordinates", "cell", "faceTri"]:
+        s = open(os.path.join(p, "0", "Lagrangian", "cloud", f)).read()
+        body = s[s.index("}", s.index("FoamFile")) + 1:]
+        types = re.findall(r"\n    (\S+)\n    \{\s*type\s+(\w+);", body)
+        empty = "0();" in body or "\n0()" in body
+        lines.append(f"{proc}/cloud/{f}:" + ",".join(f"{a}={b}" for a, b in types) + (":empty" if empty else ":?"))
+open(out, "a").write("\n".join(lines) + "\n")
+PY
+}
 compareValues() {  # reference name, values file -> 0 when within 1e-12 of OpenFOAM 14's
     python3 - "$REF/$1.gz" "$2" "$1" <<'PY'
 import gzip, sys
@@ -134,6 +171,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     gzip -9n -c "$WORK/out/surfaces" > "$REF/surfaces.gz"
     rm -rf "$WORK/coded"; makeCoded "$WORK/coded"; codedValues "$WORK/coded" "$WORK/out/coded"
     gzip -9n -c "$WORK/out/coded" > "$REF/coded.gz"
+    rm -rf "$WORK/abl"; makeAbl "$WORK/abl"; ablValues "$WORK/abl" "$WORK/out/abl"
+    gzip -9n -c "$WORK/out/abl" > "$REF/abl.gz"
     echo "reference written to $REF"
     exit 0
 fi
@@ -189,6 +228,17 @@ if compareValues surfaces "$WORK/out/surfaces"; then echo "PASS surfaces field f
 rm -rf "$WORK/coded"; makeCoded "$WORK/coded"
 codedValues "$WORK/coded" "$WORK/out/coded" || { echo "vela failed on the coded case"; tail -5 "$WORK"/coded/log.*; exit 1; }
 if compareValues coded "$WORK/out/coded"; then echo "PASS coded field function and #calc"; else echo "FAIL coded field function and #calc"; fail=1; fi
+rm -rf "$WORK/abl"; makeAbl "$WORK/abl"
+ablValues "$WORK/abl" "$WORK/out/abl" || { echo "vela failed on the abl case"; tail -n 5 "$WORK"/abl/log.*; exit 1; }
+if compareValues abl "$WORK/out/abl"; then echo "PASS atmospheric boundary layer functions and Lagrangian cloud"; else echo "FAIL atmospheric boundary layer functions and Lagrangian cloud"; fail=1; fi
+rm -rf "$WORK/ablControl"; makeAbl "$WORK/ablControl"
+sed -i 's/^Cmu 0.087;/Cmu 0.09;/' "$WORK/ablControl/constant/atmosphericBoundaryLayerProperties"
+ablValues "$WORK/ablControl" "$WORK/out-control-abl" > /dev/null 2>&1 || true
+if compareValues abl "$WORK/out-control-abl" > /dev/null 2>&1; then
+    echo "FAIL must-fail control (abl): a changed Cmu still matched"; fail=1
+else
+    echo "PASS must-fail control (abl)"
+fi
 echo "== must-fail control (cylinder radius 1% larger)"
 rm -rf "$WORK/surfacesControl"; makeSurfaces "$WORK/surfacesControl"
 sed -i 's/radius 0.11;/radius 0.1111;/' "$WORK/surfacesControl/0/a"

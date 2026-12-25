@@ -228,5 +228,56 @@ def coded(root):
           "    walls { type zeroGradient; }\n}\n")
 
 
+def abl(root):
+    """A 2-D-ish box (6 x 4 x 8 cells, 20 m high) with OpenFOAM 14's
+    atmospheric boundary layer field functions for U, k and epsilon (the
+    internal field, an inlet patch of that type and a freestream outlet
+    value) and an empty Lagrangian cloud whose fields have boundary conditions by pattern
+    and group, decomposed on 2 processors."""
+    write(root, "system/controlDict", "dictionary", "controlDict",
+          "solver fluid;\nstartFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 1;\ndeltaT 1;\n"
+          "writeControl timeStep;\nwriteInterval 1;\nwriteFormat ascii;\nwritePrecision 15;\n")
+    write(root, "system/blockMeshDict", "dictionary", "blockMeshDict",
+          "vertices\n(\n    (0 0 0) (30 0 0) (30 10 0) (0 10 0)\n"
+          "    (0 0 20) (30 0 20) (30 10 20) (0 10 20)\n);\n"
+          "blocks\n(\n    hex (0 1 2 3 4 5 6 7) (6 4 8) simpleGrading (1 1 3)\n);\n"
+          "boundary\n(\n"
+          "    inletWind { type patch; faces ((0 4 7 3)); }\n"
+          "    outlet { type patch; faces ((1 2 6 5)); }\n"
+          "    ground { type wall; faces ((0 3 2 1)); }\n"
+          "    sides { type patch; faces ((0 1 5 4) (3 7 6 2) (4 5 6 7)); }\n"
+          ");\n")
+    write(root, "system/decomposeParDict", "dictionary", "decomposeParDict",
+          "numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n")
+    write(root, "constant/atmosphericBoundaryLayerProperties", "dictionary",
+          "atmosphericBoundaryLayerProperties",
+          "flowDir (1 0.2 0);\nzDir (0 0 1);\nUref 7;\nZref 12;\nz0 constant 0.05;\nzGround constant 0.5;\n"
+          "kappa 0.4;\nCmu 0.087;\n")
+    for name, cls, dims, fn, extra in [
+            ("U", "volVectorField", "[velocity]", "Velocity",
+             "    ground { type noSlip; }\n"
+             "    outlet\n    {\n        type freestreamVelocity;\n        freestreamValue\n        {\n"
+             "            $internalField;\n        }\n    }\n"
+             "    sides { type slip; }\n"),
+            ("k", "volScalarField", "[0 2 -2 0 0 0 0]", "TurbulentKineticEnergy",
+             "    \"(outlet|sides|ground)\" { type zeroGradient; }\n"),
+            ("epsilon", "volScalarField", "[0 2 -3 0 0 0 0]", "TurbulentEpsilon",
+             "    \"(outlet|sides|ground)\" { type zeroGradient; }\n")]:
+        write(root, "0/" + name, cls, name,
+              f"dimensions {dims};\n"
+              f"internalField\n{{\n    type atmosphericBoundaryLayer{fn};\n"
+              "    libs (\"libatmosphericModels.so\");\n}\n"
+              "boundaryField\n{\n    #includeEtc \"caseDicts/setConstraintTypes\"\n"
+              "    inletWind\n    {\n        $internalField;\n    }\n" + extra + "}\n")
+    for name, cls, dims, value in [("U", "LagrangianVectorField", "[velocity]", "(0 0 0)"),
+                                   ("d", "LagrangianScalarField", "[length]", "0")]:
+        write(root, "0/Lagrangian/cloud/" + name, cls, name,
+              f"dimensions {dims};\ninternalField uniform {value};\n"
+              "boundaryField\n{\n    #includeEtc \"caseDicts/setConstraintTypes\"\n"
+              "    \".*\" { type escapeVelocity; }\n    wall { type stickVelocity; }\n}\n"
+              "sources\n{\n    stack\n    {\n        type uniformFixedValue;\n"
+              f"        uniformValue constant {value};\n    }}\n}}\n")
+
+
 if __name__ == "__main__":
     main()

@@ -1141,6 +1141,91 @@ std::string cloudListText(const std::vector<std::string>& items) {
 // same original face and the tet point mirrored when the face's owner
 // side differs (particle::procTetPt), written in coordinates form; every
 // IOField of the cloud picked in the same order. ASCII clouds only.
+// OpenFOAM 14's Lagrangian clouds (<time>/Lagrangian/<cloud>): a cloud
+// with no particles yet (no coordinates, uniform fields, as a case starts)
+// gives every processor empty particle lists: the geometry files (cell,
+// face, faceTri, coordinates) and each field with an empty internal field,
+// its boundary conditions spelled out for the processor's patches and its
+// sources kept.
+void decomposeLagrangian14(const fs::path& dir, const std::vector<ProcMesh>& procs, const fs::path& root,
+                           const fs::path& rel, const io::WriteOptions& opts, const char* tool) {
+    std::vector<fs::path> clouds;
+    for (const auto& e : fs::directory_iterator(dir))
+        if (e.is_directory()) clouds.push_back(e.path());
+    std::sort(clouds.begin(), clouds.end());
+    static const std::map<std::string, std::pair<std::string, int>> classes = {
+        {"LagrangianScalarField", {"scalar", 1}},       {"LagrangianVectorField", {"vector", 3}},
+        {"LagrangianSymmTensorField", {"symmTensor", 6}}, {"LagrangianTensorField", {"tensor", 9}},
+        {"LagrangianSphericalTensorField", {"sphericalTensor", 1}}};
+    for (const fs::path& cdir : clouds) {
+        const std::string cloud = cdir.filename().string();
+        for (const char* g : {"coordinates", "positions", "cell", "face", "faceTri"})
+            if (fs::exists(cdir / g))
+                io::refuse(tool, "OpenFOAM 14 Lagrangian cloud " + cloud + " with particles (" + (cdir / g).string() +
+                                     ") is not supported yet");
+        std::vector<fs::path> files;
+        for (const auto& e : fs::directory_iterator(cdir))
+            if (e.is_regular_file()) files.push_back(e.path());
+        std::sort(files.begin(), files.end());
+        std::cout << "Identified Lagrangian data set: \"" << cloud << "\"\n";
+        const std::string loc = (rel / "Lagrangian" / cloud).generic_string();
+        for (std::size_t p = 0; p < procs.size(); ++p) {
+            const fs::path out = root / ("processor" + std::to_string(p)) / rel / "Lagrangian" / cloud;
+            fs::create_directories(out);
+            for (const auto& [obj, cls] : std::vector<std::pair<std::string, std::string>>{
+                     {"face", "labelField"}, {"coordinates", "barycentricField"}, {"cell", "labelField"},
+                     {"faceTri", "labelField"}})
+                io::writeFileContents((out / obj).string(), io::fileHeader(cls, loc, obj, opts) + "0()" + io::fileFooter(),
+                                      false);
+        }
+        for (const fs::path& f : files) {
+            io::FileHeader header;
+            const io::Dictionary d = io::readDictionary(f.string(), {}, &header);
+            const auto it = classes.find(header.className);
+            if (it == classes.end()) continue;
+            const auto& [type, nc] = it->second;
+            io::TokenStream its(d.lookupStream("internalField"), f.string() + ": internalField");
+            bool uniform = true;
+            std::vector<double> v;
+            io::readFieldValue(its, nc, uniform, v);
+            if (!uniform || !its.eof())
+                io::refuse(tool, f.string() + ": a non-uniform OpenFOAM 14 Lagrangian field is not supported yet");
+            io::TokenStream dts(d.lookupStream("dimensions"), f.string() + ": dimensions");
+            const std::string dims = io::readDimensions(dts).toString();
+            const io::Dictionary& bf = d.subDict("boundaryField");
+            for (std::size_t p = 0; p < procs.size(); ++p) {
+                io::Dictionary outBf;
+                for (const io::PatchInfo& pi : procs[p].extras.patches) {
+                    if (pi.type == "processor" || pi.type == "processorCyclic") {
+                        io::Dictionary pp;
+                        pp.setText("type", pi.type);
+                        outBf.set(pi.name, pp);
+                        continue;
+                    }
+                    const io::Dictionary* pd = io::findPatchEntry(bf, pi);
+                    if (!pd)
+                        throw std::runtime_error(f.string() + ": no boundary condition for patch " + pi.name);
+                    outBf.set(pi.name, *pd);
+                }
+                std::string s = io::fileHeader(header.className, loc, f.filename().string(), opts);
+                s += "dimensions      " + dims + ";\n\n";
+                s += "internalField   nonuniform List<" + type + "> 0();\n\n";
+                s += "boundaryField\n{\n";
+                io::writeDictionary(s, outBf, 4, opts);
+                s += "}\n";
+                if (const io::Dictionary* src = d.findDict("sources")) {
+                    s += "\nsources\n{\n";
+                    io::writeDictionary(s, *src, 4, opts);
+                    s += "}\n";
+                }
+                s += io::fileFooter();
+                const fs::path out = root / ("processor" + std::to_string(p)) / rel / "Lagrangian" / cloud;
+                io::writeFileContents((out / f.filename()).string(), s, false);
+            }
+        }
+    }
+}
+
 void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, const PolyMesh& mesh,
                         const std::vector<ProcMesh>& procs, const fs::path& root, const fs::path& rel,
                         const io::WriteOptions& opts, const char* tool) {
@@ -2948,8 +3033,11 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     continue;
                 }
                 if (a.noFields) continue;
-                if (fs::is_directory(tdir / "lagrangian", ec) || fs::is_directory(tdir / "Lagrangian", ec))
+                if (fs::is_directory(tdir / "lagrangian", ec))
                     io::refuse(tool, "lagrangian fields in an OpenFOAM 13 case are not supported yet");
+                if (fs::is_directory(tdir / "Lagrangian", ec))
+                    decomposeLagrangian14(tdir / "Lagrangian", procs, root,
+                                          a.region.empty() ? fs::path(t) : fs::path(t) / rdir, opts, tool);
                 std::map<std::string, std::string> plain;
                 for (const auto& [name, cls] : fields)
                     if (!(name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0)) plain[name] = cls;
@@ -3043,6 +3131,11 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (path.size() > 5 && path.compare(path.size() - 5, 5, ".orig") == 0)
                     f.name = name;  // (the object read)
                 if (esi24 && !hooks) codedPatchLog2412(f, path, -1, codedSeen, root, tool);
+                // (OpenFOAM 13/14 flowRateInletVelocity without a value: the
+                // constructor evaluates it)
+                if (of13 && kind == FieldKind::vol && f.nComponents == 3)
+                    evaluateUnsetPatchValues(f, f.internalValues(static_cast<std::size_t>(mesh.nCells)), 3, mesh, opts,
+                                             path, tool, "flowRateInletVelocity");
                 if (internalCls) {
                     // A DimensionedField: its cells' values per processor.
                     if (kind != FieldKind::vol || !of13) io::refuse(tool, path + ": class " + cls);

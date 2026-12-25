@@ -1433,6 +1433,83 @@ void registerZonalInternalField() {
         }
         // (OpenFOAM 14's wave field functions: the waves at the file's time.)
         const std::string type = spec.getOrDefault<std::string>("type", "zonal");
+        if (type == "atmosphericBoundaryLayerVelocity" || type == "atmosphericBoundaryLayerTurbulentKineticEnergy" ||
+            type == "atmosphericBoundaryLayerTurbulentEpsilon") {
+            // OpenFOAM 14's atmospheric boundary layer field functions: the
+            // log-law profiles of constant/atmosphericBoundaryLayerProperties
+            // at the cell centres (Richards and Hoxey's neutral layer).
+            const bool vel = type == "atmosphericBoundaryLayerVelocity";
+            if (nComp != (vel ? 3 : 1))
+                throw std::runtime_error(path + ": " + type + " needs a " + (vel ? "vector" : "scalar") + " field");
+            const fs::path propsFile = caseDir / "constant" / region / "atmosphericBoundaryLayerProperties";
+            const io::Dictionary props = io::readDictionary(propsFile.string());
+            auto vec = [&](const char* k) {
+                const std::vector<double> v = props.get<std::vector<double>>(k);
+                if (v.size() != 3) throw std::runtime_error(propsFile.string() + ": " + k + " must be a vector");
+                const double m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                if (m < 1e-15) throw std::runtime_error(propsFile.string() + ": " + k + " must not be zero");
+                return std::array<double, 3>{v[0] / m, v[1] / m, v[2] / m};
+            };
+            // A Function2 of the flow-direction and cross coordinates; only
+            // constant values are supported.
+            auto constant2 = [&](const char* k) {
+                using T = io::Token::Type;
+                const io::TokenList& toks = props.lookupStream(k);
+                auto num = [](const io::Token& t) {
+                    return t.type == T::Label ? double(t.labelValue) : t.scalarValue;
+                };
+                auto isNum = [](const io::Token& t) { return t.type == T::Label || t.type == T::Scalar; };
+                if (toks.size() == 1 && isNum(toks[0])) return num(toks[0]);
+                if (toks.size() == 2 && toks[0].type == T::Word && toks[0].text == "constant" && isNum(toks[1]))
+                    return num(toks[1]);
+                io::refuse("fieldFunction", propsFile.string() + ": " + k +
+                                                " other than a constant value is not supported yet");
+                return 0.0;
+            };
+            const auto n = vec("flowDir"), zd = vec("zDir");
+            const double kappa = props.getOrDefault<double>("kappa", 0.41);
+            const double Cmu = props.getOrDefault<double>("Cmu", 0.09);
+            const double Uref = props.get<double>("Uref"), Zref = props.get<double>("Zref");
+            const double z0 = constant2("z0"), zGround = constant2("zGround");
+            const bool offset = props.found("Ulower");
+            const double Ulower = props.getOrDefault<double>("Ulower", 0.0);
+            const double kLower = props.getOrDefault<double>("kLower", 0.0);
+            const double epsLower = props.getOrDefault<double>("epsilonLower", 0.0);
+            const double Ustar = kappa * Uref / std::log((Zref + z0) / z0);
+            // (cell centres, or the patch's face centres for a patch value)
+            const PolyMesh mesh = io::readPolyMesh((caseDir / "constant" / region / "polyMesh").string());
+            std::vector<Vec3> centres;
+            if (patch.empty()) {
+                centres = computePolyGeometry(mesh).cellCentres;
+            } else {
+                const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                             [&](const Patch& p) { return p.name == patch; });
+                if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
+                for (label f = it->start; f < it->start + it->size; ++f) {
+                    Vec3 fc, fa;
+                    faceCentreAndArea(mesh, f, fc, fa);
+                    centres.push_back(fc);
+                }
+            }
+            values.clear();
+            for (const auto& x : centres) {
+                double c[3];
+                for (int k = 0; k < 3; ++k) c[k] = double(FieldTraits<Vec3>::cmpt(x, k));
+                const double z = zd[0] * c[0] + zd[1] * c[1] + zd[2] * c[2];
+                const double zmg = z - zGround;
+                if (vel) {
+                    const double Un = Ustar / kappa * std::log(std::max(zmg + z0, z0) / z0) + (offset ? Ulower : 0.0);
+                    for (int k = 0; k < 3; ++k) values.push_back(n[k] * Un);
+                } else if (type == "atmosphericBoundaryLayerTurbulentKineticEnergy") {
+                    const double k = Ustar * Ustar / std::sqrt(Cmu);
+                    values.push_back(offset && zmg < 0 ? kLower : k);
+                } else {
+                    const double e = Ustar * Ustar * Ustar / (kappa * (zmg + z0));
+                    values.push_back(offset && zmg < 0 ? epsLower : e);
+                }
+            }
+            return;
+        }
         if (type == "coded") {
             // OpenFOAM 14's coded field function: `evaluate` sets `field` from
             // the cell centres (or the patch's face centres) C and the time t.

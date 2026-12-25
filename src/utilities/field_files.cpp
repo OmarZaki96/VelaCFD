@@ -2094,6 +2094,26 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
             // along the face normals (rho = rhoInlet without a registered rho).
             const io::Dictionary& d = pd.dict;
             const bool volumetric = d.findEntry("volumetricFlowRate", false, false) != nullptr;
+            if (io::foundationDialect() && d.findEntry("meanVelocity", false, false) &&
+                !d.findEntry("profile", false, false)) {
+                // (OpenFOAM 13/14 meanVelocity: -n*U(t) on every face)
+                const std::string where = path + ": patch " + mp.name;
+                const double u = evaluateFunction1(d, "meanVelocity", 1, tool, where)[0];
+                if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+                std::vector<double> v;
+                for (label i = 0; i < mp.size; ++i) {
+                    const Vec3 a = geo->faceAreas[mp.start + i];
+                    const Vec3 n = a / mag(a);
+                    v.push_back(-u * double(n.x));
+                    v.push_back(-u * double(n.y));
+                    v.push_back(-u * double(n.z));
+                }
+                pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
+                pd.value = v;
+                pd.valueUniform = false;
+                pd.hasValue = true;
+                continue;
+            }
             const std::string rhoName = d.getOrDefault<std::string>("rho", "rho");
             const bool extrapolate = [&] {
                 const std::string w = d.getOrDefault<std::string>("extrapolateProfile", "false");
