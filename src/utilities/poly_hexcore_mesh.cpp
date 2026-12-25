@@ -842,8 +842,8 @@ struct CutStats {
     std::set<mesher::Lattice> unsnap;  // on points of cubes that could not be cut
     std::size_t pockets = 0, splitWalls = 0, cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0,
                 unmatched = 0, merged = 0, agglomerated = 0, joined = 0, sheetWalls = 0, sheetSnapped = 0,
-                invertedWalls = 0, skewJoined = 0, skewMerged = 0, sheetFallback = 0, featurePoints = 0,
-                featureSplits = 0;
+                invertedWalls = 0, cornerSnapped = 0, skewJoined = 0, skewMerged = 0, sheetFallback = 0,
+                featurePoints = 0, featureSplits = 0;
 };
 
 // Crossings of the segment a-b with the surface: parameters t in (0, 1)
@@ -1270,6 +1270,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             int n = 0;
             double meanFrom = 0;
             bool near = true;
+            std::vector<D3> xs;  // the crossings (for snapping onto a sharp corner)
             for (const Lattice& q : nbrs) {
                 const auto cq = cls.find(q);
                 if (cq == cls.end() || cq->second == cp->second) continue;
@@ -1285,10 +1286,80 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 }
                 meanFrom += fromP;
                 const D3 a = tree.point(k.first), b = tree.point(k.second);
-                sum = add(sum, add(a, mul(s, sub(b, a))));
+                xs.push_back(add(a, mul(s, sub(b, a))));
+                sum = add(sum, xs.back());
                 ++n;
             }
-            if (near && n > 0 && meanFrom < snapFraction * n) snapped.emplace(p, mul(1.0 / n, sum));
+            if (!(near && n > 0 && meanFrom < snapFraction * n)) continue;
+            D3 target = mul(1.0 / n, sum);
+            // Crossings on surfaces that meet at a sharp edge (a box's roof
+            // and side, for the point beside the corner): their mean lies on
+            // neither, and the walls through it lean across the corner.
+            // Snap onto the corner instead: the point nearest the mean on
+            // all the crossings' planes (least squares, the mean as a weak
+            // tie-break along the edge), if it is within half an edge.
+            if (featureAngle > 0 && n >= 2) {
+                const D3 p0 = tree.point(p);
+                const D3 d0 = sub(tree.point(nbrs.front()), p0);
+                const double hEdge = std::sqrt(dot(d0, d0));
+                std::vector<D3> nrm(xs.size(), D3{0, 0, 0});
+                std::vector<int> near3;
+                bool zoneNear = false;  // zone surfaces keep the mean (their walls are joined in pairs)
+                for (std::size_t i = 0; i < xs.size(); ++i) {
+                    const D3 e{1e-6 * hEdge, 1e-6 * hEdge, 1e-6 * hEdge};
+                    grid.query(sub(xs[i], e), add(xs[i], e), near3);
+                    double best = std::numeric_limits<double>::max();
+                    for (int t : near3) {
+                        const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                        const D3 c = closestOnTriangle(xs[i], tr.p[0], tr.p[1], tr.p[2]);
+                        const double d2 = dot(sub(c, xs[i]), sub(c, xs[i]));
+                        if (d2 < 1e-12 * hEdge * hEdge) zoneNear = zoneNear || tr.zone;
+                        if (d2 < best) {
+                            best = d2;
+                            const D3 nn = cross(sub(tr.p[1], tr.p[0]), sub(tr.p[2], tr.p[0]));
+                            nrm[i] = mul(1.0 / std::max(1e-300, std::sqrt(dot(nn, nn))), nn);
+                        }
+                    }
+                }
+                const double cosF = std::cos(featureAngle * 3.14159265358979323846 / 180.0);
+                bool sharp = false;
+                for (std::size_t i = 0; i < xs.size() && !sharp && !zoneNear; ++i)
+                    for (std::size_t j = i + 1; j < xs.size() && !sharp; ++j)
+                        sharp = dot(nrm[i], nrm[i]) > 0.5 && dot(nrm[j], nrm[j]) > 0.5 &&
+                                std::abs(dot(nrm[i], nrm[j])) < cosF;
+                if (sharp) {
+                    // (sum n n^T + w I) x = sum n (n.c) + w mean
+                    const double w = 1e-6;
+                    std::array<std::array<double, 3>, 3> M{{{w, 0, 0}, {0, w, 0}, {0, 0, w}}};
+                    D3 r = mul(w, target);
+                    for (std::size_t i = 0; i < xs.size(); ++i) {
+                        const double nc = dot(nrm[i], xs[i]);
+                        for (int u = 0; u < 3; ++u) {
+                            r[u] += nrm[i][u] * nc;
+                            for (int v = 0; v < 3; ++v) M[u][v] += nrm[i][u] * nrm[i][v];
+                        }
+                    }
+                    auto det3 = [](const std::array<std::array<double, 3>, 3>& A) {
+                        return A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) -
+                               A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+                               A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+                    };
+                    const double det = det3(M);
+                    if (std::abs(det) > 1e-300) {
+                        D3 x;
+                        for (int u = 0; u < 3; ++u) {
+                            auto Mu = M;
+                            for (int a2 = 0; a2 < 3; ++a2) Mu[a2][u] = r[a2];
+                            x[u] = det3(Mu) / det;
+                        }
+                        if (dot(sub(x, p0), sub(x, p0)) < 0.25 * hEdge * hEdge) {
+                            target = x;
+                            ++stats.cornerSnapped;
+                        }
+                    }
+                }
+            }
+            snapped.emplace(p, target);
         }
     for (const auto& [p, x] : snapped) {
         (void)x;
@@ -5828,6 +5899,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 if (st.featurePoints)
                     std::cout << ", " << st.featurePoints << " sharp-edge points (" << st.featureSplits
                               << " walls split along an edge)";
+                if (st.cornerSnapped) std::cout << ", " << st.cornerSnapped << " points snapped onto a sharp corner";
                 if (st.skewMerged)
                     std::cout << ", " << st.skewMerged << " cells with a skewed wall face merged with a neighbour";
                 if (st.unmatched) std::cout << ", " << st.unmatched << " unmatched faces made walls";
