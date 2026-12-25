@@ -197,6 +197,11 @@ DatFile& DatFile::word(const std::string& w) {
     return *this;
 }
 
+DatFile& DatFile::tabbed(const std::string& w) {
+    os_ << "\t" << padded(w, static_cast<std::size_t>(width()));
+    return *this;
+}
+
 void DatFile::endRow() { os_ << std::endl; }
 
 // ============================================================== FunctionObject

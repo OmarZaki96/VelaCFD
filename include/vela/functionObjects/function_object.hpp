@@ -393,6 +393,7 @@ public:
     DatFile& operator<<(double v);                                   // "\t1.000000e+00"
     DatFile& operator<<(const Vec3& v);                              // "\t(x y z)"
     DatFile& word(const std::string& w);                             // "\tword"
+    DatFile& tabbed(const std::string& w);                           // "\tword" padded to the column width
     void endRow();
     std::string fmt(double v) const;
     std::string fmt(const Vec3& v) const;

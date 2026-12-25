@@ -15,10 +15,14 @@ SolverInfo::SolverInfo(Host& host, std::string name, const io::Dictionary& dict,
     : FunctionObject(host, std::move(name), dict), residualsOnly_(residualsOnly) {
     fields_ = dict.get<std::vector<std::string>>("fields");
     writeResidualFields_ = dict.getOrDefault<bool>("writeResidualFields", false);
-    // OpenFOAM keeps the selection in a hash set; VelaCFD writes the fields
-    // in sorted (ASCII) order, which is what v1912 gives for (p U).
-    std::sort(fields_.begin(), fields_.end());
-    fields_.erase(std::unique(fields_.begin(), fields_.end()), fields_.end());
+    // The Foundation's residuals keeps the list as given. OpenFOAM v1912
+    // keeps the selection in a hash set; VelaCFD writes the fields in sorted
+    // (ASCII) order, which is what v1912 gives for (p U).
+    foundation_ = residualsOnly_ && io::foundationDialect();
+    if (!foundation_) {
+        std::sort(fields_.begin(), fields_.end());
+        fields_.erase(std::unique(fields_.begin(), fields_.end()), fields_.end());
+    }
 }
 
 // v1912 makes the residual fields at its first execute (after the first
@@ -68,6 +72,49 @@ std::vector<io::FieldData> SolverInfo::writeData() const {
 void SolverInfo::write() {
     const auto& perf = host_.solverPerformance();
     DatFile& f = file(residualsOnly_ ? "residuals" : "solverInfo");
+    if (foundation_) {
+        // A column per solved component of every listed field that exists
+        // (vectors: the directions the mesh solves), N/A where the field
+        // was not solved in this step (and in the start-time row).
+        if (!headerWritten_) {
+            std::vector<std::string> cols;
+            for (const std::string& name : fields_) {
+                std::vector<std::string> c;
+                if (scalarField(name)) {
+                    c.push_back(name);
+                } else if (vectorField(name)) {
+                    for (int d = 0; d < 3; ++d)
+                        if (host_.context().solveDirection(d)) c.push_back(name + "xyz"[d]);
+                } else if (auto it = perf.find(name); it != perf.end() && !it->second.empty()) {
+                    for (const auto& r : it->second.front()) c.push_back(r.fieldName);
+                }
+                cols.insert(cols.end(), c.begin(), c.end());
+                columnNames_.push_back(std::move(c));
+            }
+            f.header("Residuals");
+            f.columns(cols);
+            headerWritten_ = true;
+        }
+        f.time(host_.timeName());
+        for (std::size_t i = 0; i < fields_.size(); ++i) {
+            const std::vector<std::string>& c = columnNames_[i];
+            auto it = perf.find(fields_[i]);
+            for (const std::string& col : c) {
+                const linalg::SolverPerformance* r = nullptr;
+                if (it != perf.end() && !it->second.empty())
+                    for (const auto& x : it->second.front())
+                        if (x.fieldName == col || (c.size() == 1 && x.fieldName == fields_[i])) r = &x;
+                if (!r) {
+                    f.tabbed("N/A");
+                    continue;
+                }
+                namedResults_[col + "_initial"] = {static_cast<double>(r->initialResidual)};
+                f << r->initialResidual;
+            }
+        }
+        f.endRow();
+        return;
+    }
     if (!headerWritten_) {
         // Columns from the fields solved in this (first) time step.
         std::vector<std::string> cols;

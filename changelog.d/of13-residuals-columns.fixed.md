@@ -1,0 +1,1 @@
+- The Foundation's `residuals` function object in OpenFOAM 13 and 14 cases: columns in the listed order, a column per solved component, and the N/A row at the start time.

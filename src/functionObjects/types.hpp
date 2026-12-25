@@ -304,6 +304,7 @@ public:
     SolverInfo(Host& host, std::string name, const io::Dictionary& dict, bool residualsOnly);
     std::string type() const override { return residualsOnly_ ? "residuals" : "solverInfo"; }
     bool supportsMeshChange() const override { return true; }
+    bool foundationExecuteAtStart() const override { return residualsOnly_; }
     void execute() override;
     void write() override;
     std::vector<io::FieldData> writeData() const override;
@@ -316,6 +317,10 @@ private:
     std::vector<std::string> fields_;
     bool headerWritten_ = false;
     std::vector<std::string> columnFields_;  // fields in the header
+    // The Foundation's residuals: the columns of each listed field, in the
+    // listed order, known before any solve.
+    bool foundation_ = false;
+    std::vector<std::vector<std::string>> columnNames_;
 };
 
 // yPlus (wall patches): from the nut wall function where there is one
