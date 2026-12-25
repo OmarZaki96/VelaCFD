@@ -700,6 +700,9 @@ public:
     // OpenFOAM 13 forms (Foundation cases; public: device lambdas).
     void foundationOmegaWallFunction(Array<scalar>& G);
     void boundOmega13();
+    void constructionBounds() override {
+        if (foundation_) boundOmega13();
+    }
     // Hooks of the derived models (OpenFOAM kOmegaSSTBase::Pk, epsilonByk),
     // on cells. Production of k from G: min(G, c1 betaStar k omega).
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;

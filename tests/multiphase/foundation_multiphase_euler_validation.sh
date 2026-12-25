@@ -55,6 +55,11 @@
 # corrector's explicit force fluxes). Must-fail control: Burns sigma 1%
 # higher.
 #
+# Seventh case (wedge): the forces case on a 5 degree axisymmetric wedge
+# (an annulus about the column's axis): the wedge values of the momentum
+# H, HbyA and force fields, which carry no flux through the wedge patches.
+# Must-fail control: the virtual-mass coefficient 1% higher.
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
 #
@@ -590,6 +595,35 @@ open(p, "w").write(s2)
 PYEOF
 }
 
+writeCaseWedge() {  # dir
+    local c=$1
+    writeCaseForces "$c"
+    python3 - "$c" <<'PYEOF'
+import glob, math, sys
+c = sys.argv[1]
+# A 5 degree axisymmetric wedge about the column's axis (y), an annulus from
+# r = 0.005 to 0.075 with walls on both radii, front and back wedge patches.
+ca, sa = math.cos(math.radians(2.5)), math.sin(math.radians(2.5))
+v = []
+for z in (-1, 1):
+    for r, y in ((0.005, 0), (0.075, 0), (0.075, 0.5), (0.005, 0.5)):
+        v.append("(%.17g %.17g %.17g)" % (r * ca, y, z * r * sa))
+p = c + "/system/blockMeshDict"
+s = open(p).read()
+i, j = s.index("vertices"), s.index("blocks")
+s = s[:i] + "vertices\n(\n    " + " ".join(v) + "\n);\n" + s[j:]
+s2 = s.replace("frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }",
+               "front { type wedge; faces ((0 3 2 1)); }\n    back { type wedge; faces ((4 5 6 7)); }")
+assert s2 != s, p
+open(p, "w").write(s2)
+for f in glob.glob(c + "/0/*"):
+    s = open(f).read()
+    s2 = s.replace("frontAndBack { type empty; }", "front { type wedge; } back { type wedge; }")
+    assert s2 != s, f
+    open(f, "w").write(s2)
+PYEOF
+}
+
 writeCaseMass() {  # dir
     local c=$1
     writeCase "$c"
@@ -633,6 +667,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseMass "$c"; mkdir -p "$REF/mass"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mass)"; exit 1; }
     for f in $STORE_MASS; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/mass/$f.gz"; done
+    c=$WORK/caseWedge
+    rm -rf "${c:?}"; writeCaseWedge "$c"; mkdir -p "$REF/wedge"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (wedge)"; exit 1; }
+    for f in $STORE_SST; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/wedge/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -801,6 +839,33 @@ if compareMs "$ctlMs" > "$ctlMs/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the mass source"; fail=1
 else
     echo "PASS must-fail control (massFlowRate +1%)"
+fi
+
+# wedge.
+refW=$WORK/refWedge
+rm -rf "${refW:?}"; mkdir -p "$refW"
+for f in $STORE_SST; do gunzip -c "$REF/wedge/$f.gz" > "$refW/$f"; done
+cW=$WORK/caseWedge
+rm -rf "${cW:?}"; writeCaseWedge "$cW"
+(cd "$cW" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (wedge)"; exit 1; }
+(cd "$cW" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (wedge)"; tail -20 "$cW/log.vela"; exit 1; }
+if grep -q "\[approximated\]" "$cW/log.vela"; then
+    echo "FAIL: wedge ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$cW/log.vela" | head -3; exit 1
+fi
+compareW() {  # dir
+    python3 "$FIELDS" "$1/$END_TIME" "$refW" "$TOL" $COMPARE_SST
+}
+if compareW "$cW"; then echo "PASS wedge"; else echo "FAIL wedge"; fail=1; fi
+ctlW=$WORK/controlWedge
+rm -rf "${ctlW:?}"; cp -r "$cW" "$ctlW"; rm -rf "${ctlW:?}/$END_TIME"
+sed -i 's/Cvm 0.5;/Cvm 0.505;/' "$ctlW/constant/momentumTransfer"
+grep -q "Cvm 0.505;" "$ctlW/constant/momentumTransfer" || { echo "control edit failed (wedge)"; exit 1; }
+(cd "$ctlW" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the wedge control"; exit 1; }
+if compareW "$ctlW" > "$ctlW/compare.log" 2>&1; then
+    cat "$ctlW/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the virtual mass"; fail=1
+else
+    echo "PASS must-fail control (wedge Cvm +1%)"
 fi
 
 [ $fail = 0 ] && echo "foundationMultiphaseEuler: all cases passed" || { echo "foundationMultiphaseEuler: FAILED"; exit 1; }

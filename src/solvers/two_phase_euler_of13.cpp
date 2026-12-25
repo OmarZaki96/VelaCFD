@@ -47,15 +47,11 @@ using namespace euler;  // NOLINT(google-build-using-namespace)
 namespace {
 
 constexpr int kOf13MaxPhases = 6;
-#ifdef VELA_SINGLE_PRECISION
-constexpr scalar kOf13VSmall = 1e-37f;
-constexpr scalar kOf13RootVSmall = 1e-18f;
-constexpr scalar kOf13Small = 1e-6f;
-#else
-constexpr scalar kOf13VSmall = 1e-300;
-constexpr scalar kOf13RootVSmall = 1e-150;
-constexpr scalar kOf13Small = 1e-15;
-#endif
+// OpenFOAM 13's small (machine epsilon), vSmall (the smallest normal
+// number) and rootVSmall, for either precision (v1912's are 1e-15, 1e-300).
+constexpr scalar kOf13VSmall = std::numeric_limits<scalar>::min();
+constexpr scalar kOf13RootVSmall = std::is_same_v<scalar, float> ? scalar(1.0842022e-19) : scalar(1.4916681462400413e-154);
+constexpr scalar kOf13Small = std::numeric_limits<scalar>::epsilon();
 
 // The n x n matrices M_ij (pointers to n*n arrays, row-major), inverted in
 // place at every index k with OpenFOAM's LUDecompose (Crout with implicit
@@ -291,7 +287,9 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     }
     for (const MPair& pr : mpairs_) {
         for (int k = 0; k < 2; ++k) {
-            if (pr.drag[k] && (pr.dragM[k].type != 0 || pr.dragM[k].swarm)) return no("the drag model");
+            // drag: SchillerNaumann, IshiiZuber (the same CdRe in OpenFOAM 13)
+            if (pr.drag[k] && ((pr.dragM[k].type != 0 && pr.dragM[k].type != 6) || pr.dragM[k].swarm))
+                return no("the drag model");
             if (pr.vm[k] && pr.vmLamb[k]) return no("the Lamb virtual mass");
             if (pr.ht[k] && pr.htType[k] != 0) return no("the heat transfer model");
             // lift: constantCoefficient, Tomiyama, wallDamped of those;
@@ -432,6 +430,7 @@ void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
                 const VW o = wr(F);
                 cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) + (sgn * w(kk, b)) * Fm(kk, b); });
             }
+            evaluateWedgePatches(F);
             // correctFixedFluxBCs: zero where either phase's flux is fixed.
             if (nb > 0) {
                 const scalar* fa = phases_[static_cast<std::size_t>(pr.a)].phiFixed.data();
@@ -1826,7 +1825,7 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
         }
         // ddtCorr_i = c rDeltaT (interpolate(alpha0 rho0) phi0 - Sf .
         // interpolate(alpha0 rho0 U0)), c = 1 - min(|phi0 - Sf . interpolate(U0)|
-        // /(|phi0| + SMALL), 1) (0 on the boundary); VmDdtCorrection adds
+        // /(|phi0| + small), 1) (0 on the boundary; OpenFOAM 13's small); VmDdtCorrection adds
         // interpolate(Vm_i) (ddtCorr0_i - ddtCorr0_j), ddtCorr0 = c rDeltaT
         // (phi0 - Sf . interpolate(U0)).
         std::vector<Array<scalar>> ddtC(I(n)), plain(I(n));
@@ -1862,7 +1861,7 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             const scalar* fu = flU0.values().data();
             const scalar* wf = ar0f.values().data();
             const scalar* fa = flAr.values().data();
-            const scalar small = kSmallValue;
+            const scalar small = kOf13Small;
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
                     if (f >= ni) {
@@ -1906,7 +1905,6 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                 const VW o = wr(Hv);
                 cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = hh[b ? own[ni + k] : k]; });
             }
-            evaluateSymmetryPatches(Hv);
             {
                 const SP al = rd(*ph.alpha);
                 const SP rho = rd(*ph.thermo->rhoField());
@@ -1922,6 +1920,9 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                         o(k, b) = x;
                     });
             }
+            // OpenFOAM's sum takes the constraint values of its terms (H(),
+            // U.oldTime(), HVm): the cell values mirrored or rotated.
+            evaluateSymmetryPatches(Hv);
             const fv::surfaceScalarField fH = fv::fvc::flux(Hv);
             phiH[I(i)] = Array<scalar>(nf);
             scalar* o = phiH[I(i)].data();

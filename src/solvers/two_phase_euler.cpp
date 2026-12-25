@@ -1610,6 +1610,9 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         // No validate(): v1912's phase models never call it, so nut keeps
         // the values read until the first correct().
         ph.turbulence->correctViscosity();
+        // OpenFOAM 13's constructors do bound their fields (omega >=
+        // k/(nutMaxCoeff nu)), with nut left as read.
+        if (io::foundationDialect()) ph.turbulence->constructionBounds();
         if (reacting_) createPhaseAlphat(i);
         // The Johnson-Jackson wall conditions read the kinetic theory's
         // alphaMax.
@@ -4737,7 +4740,9 @@ void TwoPhaseEulerSolver::createPhaseAlphat(int i) {
             readPhaseChangeWall(i, p, pd.dict, pd.type == "compressible::alphatWallBoilingWallFunction");
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
-        } else if (pd.type.find("alphat") != std::string::npos) {
+        } else if (pd.type.find("alphat") != std::string::npos && !(ph.isothermalPhase && io::foundationDialect())) {
+            // (an isothermal Foundation phase solves no energy: its alphat
+            // conditions only keep their values)
             io::refuse("bc", "alphat." + ph.name + " patch " + ctx.patches()[p].name + ": " + pd.type +
                                  " is not implemented in reacting Euler cases "
                                  "(compressible::alphatWallFunction, alphatPhaseChangeJayatillekeWallFunction "
