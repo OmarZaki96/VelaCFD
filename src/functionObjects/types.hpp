@@ -165,6 +165,36 @@ private:
 // and electrostaticDeposition:h when V has electrostaticDeposition walls.
 // graphFunctionObject (OpenFOAM v2412): the results of other function
 // objects against time, written as an SVG graph at every write.
+// foamReport (OpenFOAM v2412): a text template filled with run information
+// (built-ins, log matches, dictionary entries, results) at every write.
+class FoamReport : public FunctionObject {
+public:
+    FoamReport(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "foamReport"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Model {
+        std::string type, path, object, sectionSeparator, separator = " ";
+        bool lastMatch = true;
+        std::map<std::string, std::string> entries;  // cleaned key -> value
+    };
+    struct Key {
+        std::string name;
+        int model = -1;  // -1: a built-in
+        std::vector<std::size_t> lines;
+    };
+    bool substitute(const Model& m, const std::string& key, std::string& line) const;
+    std::string templateFile_, extension_;
+    std::vector<Model> models_;
+    std::vector<Key> keys_;
+    std::vector<std::string> lines_;
+    std::map<std::string, std::string> builtins_;
+    int precision_ = 6;
+    bool debugKeys_ = false;
+};
+
 class GraphFunctionObject : public FunctionObject {
 public:
     GraphFunctionObject(Host& host, std::string name, const io::Dictionary& dict);
@@ -310,6 +340,7 @@ public:
     std::vector<io::FieldData> writeData() const override;
 
 private:
+    double storedDigits(double x) const;
     bool residualsOnly_;
     bool writeResidualFields_ = false;
     bool residualsInitialised_ = false;

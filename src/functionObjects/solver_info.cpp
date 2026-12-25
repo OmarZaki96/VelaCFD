@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
 // solverInfo and residuals: linear-solver statistics per time step.
+#include <regex>
+#include <cstdio>
+#include <cstdlib>
 #include <algorithm>
 #include <ostream>
 
@@ -69,6 +72,13 @@ std::vector<io::FieldData> SolverInfo::writeData() const {
     return out;
 }
 
+double SolverInfo::storedDigits(double x) const {
+    if (foundation_) return x;
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.*g", std::max(1, host_.caseRef().control().writePrecision), x);
+    return std::strtod(buf, nullptr);
+}
+
 void SolverInfo::write() {
     const auto& perf = host_.solverPerformance();
     DatFile& f = file(residualsOnly_ ? "residuals" : "solverInfo");
@@ -128,9 +138,24 @@ void SolverInfo::write() {
         return;
     }
     if (!headerWritten_) {
-        // Columns from the fields solved in this (first) time step.
-        std::vector<std::string> cols;
+        // Columns from the fields solved in this (first) time step. A
+        // pattern selects every solved field it matches, in sorted order
+        // (OpenFOAM's solverFieldSelection against the solver performance
+        // dictionary).
+        std::vector<std::string> selected;
         for (const auto& name : fields_) {
+            if (!isPattern(name)) {
+                selected.push_back(name);
+                continue;
+            }
+            const std::regex re(name);
+            for (const auto& kv : perf)
+                if (std::regex_match(kv.first, re)) selected.push_back(kv.first);
+        }
+        std::sort(selected.begin(), selected.end());
+        selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
+        std::vector<std::string> cols;
+        for (const auto& name : selected) {
             auto it = perf.find(name);
             if (it == perf.end() || it->second.empty()) continue;
             columnFields_.push_back(name);
@@ -164,13 +189,19 @@ void SolverInfo::write() {
         const bool vector = first.size() > 1 || first.front().fieldName != name;
         if (!residualsOnly_) f.word(first.front().solverName);
         for (const auto& c : first) {
+            // OpenFOAM keeps the performance in the mesh's solver
+            // performance dictionary, set through a text stream at the
+            // controlDict writePrecision, so the numbers read back from it
+            // carry that many significant digits.
+            const double ri = storedDigits(static_cast<double>(c.initialResidual));
+            const double rf = storedDigits(static_cast<double>(c.finalResidual));
             // v2412 publishes the numbers as results (graphFunctionObject).
-            namedResults_[c.fieldName + "_initial"] = {static_cast<double>(c.initialResidual)};
-            namedResults_[c.fieldName + "_final"] = {static_cast<double>(c.finalResidual)};
+            namedResults_[c.fieldName + "_initial"] = {ri};
+            namedResults_[c.fieldName + "_final"] = {rf};
             namedResults_[c.fieldName + "_iters"] = {static_cast<double>(c.nIterations)};
-            f << c.initialResidual;
+            f << ri;
             if (!residualsOnly_) {
-                f << c.finalResidual;
+                f << rf;
                 f.os() << "\t" << c.nIterations;
             }
         }

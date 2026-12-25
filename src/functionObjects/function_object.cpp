@@ -849,6 +849,7 @@ std::vector<std::string> availableTypes() {
                                   "scalarTransport",
                                   "electricPotential",
                                   "graphFunctionObject",
+                                  "foamReport",
                                   "setFlow",
                                   "setTimeStep",
                                   "setTimeStepFaRegion",
@@ -999,6 +1000,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
     if (type == "electricPotential") return std::make_unique<ElectricPotential>(host, name, dict);
     if (type == "graphFunctionObject") return std::make_unique<GraphFunctionObject>(host, name, dict);
+    if (type == "foamReport") return std::make_unique<FoamReport>(host, name, dict);
     if (type == "age") return std::make_unique<Age>(host, name, dict);
     if (type == "comfort") return std::make_unique<Comfort>(host, name, dict);
     if (type == "solverInfo") return std::make_unique<SolverInfo>(host, name, dict, false);
