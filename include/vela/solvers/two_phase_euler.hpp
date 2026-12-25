@@ -296,6 +296,8 @@ public:
         // The nut wall function coefficients of each patch (nutkWallFunction
         // and the others; Cmu, kappa, E), for wall boiling.
         std::vector<std::array<scalar, 3>> of13NutWall;
+        // OpenFOAM 13 compressible::alphatJayatillekeWallFunction patches (patch, Prt).
+        std::vector<std::pair<label, scalar>> of13JayWalls;
     };
     const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
     // reactingTwoPhaseEulerFoam's algorithm (phaseProperties names a phase
@@ -701,6 +703,10 @@ public:
         // controlDict's cacheTemporaryObjects keeps it (else null), as last
         // evaluated (the energy equation), for writeObjects.
         std::vector<std::unique_ptr<fv::volScalarField>> cachedMDot;
+        // kind 4: multiphaseEuler::cavitation (Kunz), constant pSat.
+        struct Cavitation {
+            scalar pSat = 0, UInf = 0, tInf = 0, Cc = 0, Cv = 0;
+        } cav;
         struct Entry {
             std::string name;
             label specie = -1;  // in this side's phase
@@ -725,6 +731,8 @@ public:
     void of13MassDiffusionRate(const Of13PhaseChange& pc, Array<scalar>& out, const std::string& name = {}) const;
     void of13MassDiffusionK(const Of13PhaseChange& pc, int side, Array<scalar>& K) const;
     void of13PressurePhaseChange();
+    void of13CavitationCoeffs(const Of13PhaseChange& pc, Array<scalar>& c, Array<scalar>& v) const;
+    void of13CavitationMDot(const Of13PhaseChange& pc, Array<scalar>& out) const;
     void of13ReadMassDiffusion(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
     bool of13ReadPhaseChangeField(const std::string& name, Array<scalar>& out) const;
     void of13PhaseChangeSpecies(int i, label k, fv::fvScalarMatrix& M) const;
@@ -774,12 +782,14 @@ public:
     void of13BoilingAlphat(int i);
     void of13WallBoilingWrite(const Of13PhaseChange& pc, std::vector<io::FieldData>& data) const;
     bool wallBoilingPropertyField(const std::string& property, io::FieldData& out) const override;
+    bool phaseYPlusPatch(const std::string& phase, label patchi, scalar* out) const override;
     // multiphaseExternalTemperature: read, and the mixed coefficients of
     // phase i's walls before its energy equation.
     void of13ReadExternalWalls();
     void of13ExternalWallCoeffs(int i);
     // Stored Cp and kappa of the boundary faces after a thermo correct.
     void of13StoreBoundaryCpKappa(int i);
+    void of13JayatillekeAlphat(int i);
     void of13ReadNutWalls(int i);
     bool of13NeedsBoundaryCp_ = false;
     std::vector<Of13PhaseChange> of13Pc_;
@@ -1247,6 +1257,7 @@ private:
     std::unique_ptr<fv::volScalarField> rho_;
     Array<scalar> dgdt_;
     scalar pMin_ = 0;
+    scalar pMax_ = std::numeric_limits<scalar>::max();  // OF13 limitPressure max
     // Surface tension of the pair (IATE).
     scalar sigma_ = 0;
     // p_rgh's old level: OpenFOAM stores it the first time the pressure

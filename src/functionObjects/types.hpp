@@ -351,9 +351,10 @@ public:
     }
     void execute() override;
     void write() override;
-    // OpenFOAM 13 runs it at the start time too (0/wallShearStress, the
-    // first rows of its file), before the function objects that use it.
-    bool foundationExecuteAtStart() const override { return kind_ == Kind::wallShearStress; }
+    // OpenFOAM 13 runs it at the start time too (0/wallShearStress or
+    // 0/yPlus, the first rows of its file), before the function objects
+    // that use it.
+    bool foundationExecuteAtStart() const override { return kind_ != Kind::wallHeatFlux; }
     bool supportsMeshChange() const override { return kind_ != Kind::wallHeatFlux; }
     void releaseMesh() override;
     void attachMesh() override { makeFields(); }
@@ -381,6 +382,8 @@ private:
     // wallHeatFlux in icoReactingMultiphaseInterFoam (OpenFOAM v2412): no
     // single thermo; q = kappaEff snGrad(T) with the phase mixture's kappaEff.
     bool multiphase_ = false;
+    // yPlus(phase=...) (OpenFOAM 13 multiphaseEuler): the phase's y+.
+    std::string phase_;
 };
 
 // The cell of each point on this processor: -1 if another processor holds
@@ -522,6 +525,8 @@ public:
     std::string type() const override { return "surfaceFieldValue"; }
     void execute() override {}
     void write() override;
+    // OpenFOAM 13: the first row is the start time's.
+    bool foundationExecuteAtStart() const override { return true; }
     // Patches only; the header is written again after a mesh change, with
     // the new faces and area (OpenFOAM v1912).
     bool supportsMeshChange() const override { return disabled_ || (patch_ >= 0 && !sampled_); }
@@ -845,6 +850,8 @@ public:
     std::string type() const override { return "volFieldValue"; }
     void execute() override {}
     void write() override;
+    // OpenFOAM 13: the first row is the start time's.
+    bool foundationExecuteAtStart() const override { return true; }
     // The header keeps the starting mesh's cells and volume (OpenFOAM
     // v1912); the values are of the current mesh.
     bool supportsMeshChange() const override { return true; }
@@ -2635,6 +2642,45 @@ private:
 // that each slab holds about the same number of cells; cells that span
 // several slabs are cut by the slab planes and shared by volume. Written as
 // a raw graph postProcessing/<name>/<time>/cutLayerAverage.xy.
+// patchCutLayerAverage (OpenFOAM 13): area-weighted averages of patch face
+// values in slabs along a direction, the slab bounds moved so each holds
+// about the same number of faces (the direction form, slab averages).
+class PatchCutLayerAverage13 : public FunctionObject {
+public:
+    PatchCutLayerAverage13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "patchCutLayerAverage"; }
+    void execute() override {}
+    void write() override;
+    // OpenFOAM 13 writes the start time's graph too.
+    bool foundationExecuteAtStart() const override { return true; }
+
+private:
+    struct Weight {
+        label face;  // index in the patch
+        label layer;
+        double value;
+    };
+    void calcWeights();
+    std::vector<Weight> layerWeights(const std::vector<double>& plot, bool normalise) const;
+    std::vector<double> apply(const std::vector<double>& faceValues) const;
+
+    std::string patchName_;
+    label patchi_ = -1;
+    Vec3 direction_{};
+    label nLayers_ = 0;
+    int nOptimiseIter_ = 2;
+    std::vector<std::string> fields_;
+    std::string axis_ = "default";
+    bool calculated_ = false;
+    std::vector<double> pointX_;  // all mesh points
+    std::vector<double> faceMinX_, faceMaxX_, faceArea_;
+    std::vector<Vec3> faceNormal_, faceCentre_;
+    std::vector<label> faceOrder_;  // by faceMinX_
+    std::vector<Weight> weights_;
+    std::vector<double> distance_, thickness_;
+    std::vector<Vec3> position_;
+};
+
 class CutLayerAverage13 : public FunctionObject {
 public:
     CutLayerAverage13(Host& host, std::string name, const io::Dictionary& dict);

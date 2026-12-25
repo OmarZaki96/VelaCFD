@@ -145,7 +145,12 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
     multiphase_ = kind_ == Kind::wallHeatFlux && !host.thermo() && host.context().registry().boundaryKappaEff() &&
                   host.findScalarField("T");
-    if (host.compressible() && !host.thermo() && !multiphase_) {
+    if (kind_ == Kind::yPlus && dict.found("phase")) {
+        phase_ = dict.get<std::string>("phase");
+        if (!host.phaseYPlus(phase_, -1, nullptr))
+            io::refuse("functionObjects", "yPlus(phase=" + phase_ + "): no such phase in an OpenFOAM 13 multiphaseEuler case");
+    }
+    if (host.compressible() && !host.thermo() && !multiphase_ && phase_.empty()) {
         io::refuse("functionObjects", type() + " in this compressible solver: no thermophysical model");
     }
     if (kind_ == Kind::wallHeatFlux && !host.thermo() && !multiphase_) {
@@ -188,7 +193,8 @@ void WallFunctionObject::makeFields() {
     const fv::FvContext& ctx = host_.context();
     if (kind_ == Kind::yPlus) {
         y_.assign(models::nearWallDistance(host_.polyMesh(), ctx.mesh().hostGeometry().cellCentres));
-        yPlus_ = std::make_unique<fv::volScalarField>(ctx, "yPlus", scalar(0), "calculated");
+        yPlus_ = std::make_unique<fv::volScalarField>(ctx, phase_.empty() ? "yPlus" : "yPlus." + phase_, scalar(0),
+                                                      "calculated");
     } else if (kind_ == Kind::wallHeatFlux) {
         q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
         // OpenFOAM stores the field: a later function object (a sets or
@@ -269,6 +275,10 @@ void WallFunctionObject::wallViscosities(std::vector<scalar>& nuW, std::vector<s
 
 void WallFunctionObject::computeYPlus() {
     const fv::FvContext& ctx = host_.context();
+    if (!phase_.empty()) {
+        for (label i : patches_) host_.phaseYPlus(phase_, i, yPlus_->boundary().data());
+        return;
+    }
     const auto& pl = ctx.patches();
     const fv::volVectorField& U = host_.U();
     const fv::volScalarField* nut = host_.findScalarField("nut");
@@ -382,7 +392,7 @@ void WallFunctionObject::write() {
         computeYPlus();
         if (writeFields_) writeField(solvers::toFieldData(*yPlus_, solvers::dimensions(0, 0, 0)));
         const std::vector<scalar> yb = yPlus_->boundaryToHost();
-        DatFile& f = file("yPlus");
+        DatFile& f = file(phase_.empty() ? "yPlus" : "yPlus." + phase_);
         if (!headerWritten_) {
             f.header("y+ ()");
             f.columns({"patch", "min", "max", "average"});

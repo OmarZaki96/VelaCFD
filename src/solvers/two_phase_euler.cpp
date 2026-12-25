@@ -371,11 +371,17 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
         // the PIMPLE controls after translation), else no lower limit.
         pMin_ = -std::numeric_limits<scalar>::max();
         if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
-            if (d->found("pMinFactor") || d->found("pMaxFactor") || d->found("pMax"))
+            if (d->found("pMinFactor") || d->found("pMaxFactor"))
                 io::refuse("foundationDialect", d->sourceName() +
                                                     ": limitPressure in a multiphaseEuler case is supported with "
-                                                    "`min` only");
+                                                    "`min` and `max` only");
             if (d->found("pMin")) pMin_ = static_cast<scalar>(d->get<double>("pMin"));
+            if (d->found("pMax")) {
+                // OpenFOAM 13 multiphaseEuler only (the v1912 steps have no upper limit).
+                if (!io::foundationCompressibleForms())
+                    io::refuse("foundationDialect", d->sourceName() + ": limitPressure max needs OpenFOAM 13's steps");
+                pMax_ = static_cast<scalar>(d->get<double>("pMax"));
+            }
         }
     } else {
         pMin_ = entryValue(pp, "pMin");
@@ -1428,7 +1434,12 @@ void TwoPhaseEulerSolver::initFields() {
         // reactingEulerFoam has no createDDtU: its DUDt is first evaluated
         // with the virtual mass (with Crank-Nicolson, ddt0(U) must not
         // exist before the first step).
-        if (!(reacting_ && cn_)) substantiveDerivative(i, false);
+        // (OpenFOAM 13 cases without virtual mass have no div(phi.<phase>,U)
+        // scheme: DDtU is only for the virtual mass.)
+        bool vm = !io::foundationDialect();
+        for (const MPair& pr : mpairs_)
+            if ((pr.a == i || pr.b == i) && (pr.vm[0] || pr.vm[1])) vm = true;
+        if (!(reacting_ && cn_) && vm) substantiveDerivative(i, false);
     }
     readAlphaSettings();
     // TwoResistanceHeatTransferPhaseSystem: the initial interface
@@ -5031,6 +5042,12 @@ void TwoPhaseEulerSolver::createPhaseAlphat(int i) {
             readPhaseChangeWall(i, p, pd.dict, pd.type == "compressible::alphatWallBoilingWallFunction");
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
+        } else if (io::foundationCompressibleForms() && pd.type == "compressible::alphatJayatillekeWallFunction") {
+            // OpenFOAM 13 (multiphaseEuler steps only): set in
+            // of13JayatillekeAlphat from the nut wall function's y+.
+            ph.of13JayWalls.push_back({p, static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85))});
+            const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
+            for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
         } else if (io::foundationDialect() && pd.type == "alphatBoilingWallFunction") {
             // OpenFOAM 13: the wallBoiling fvModel's alphat of this phase.
             if (const io::Entry* e = pd.dict.findEntry("libs")) e->markUsed();
@@ -5070,6 +5087,12 @@ void TwoPhaseEulerSolver::correctEnergyTransport(int i) {
             nb, VELA_LAMBDA(label b) { ab[b] = wp[b] < 0 ? ab[b] : rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
     for (auto& w : ph.pcWalls) phaseChangeWallAlphat(i, *w);
     if (of13_) of13BoilingAlphat(i);
+    if (!ph.of13JayWalls.empty()) {
+        if (!of13_)
+            io::refuse("bc", "alphat." + ph.name +
+                                 ": compressible::alphatJayatillekeWallFunction needs OpenFOAM 13's multiphaseEuler steps");
+        of13JayatillekeAlphat(i);
+    }
     // OpenFOAM 13 alphat_ = rho nut/Prt is a field assignment that a
     // fixedValue condition ignores (an inlet's alphat stays as read).
     for (label p = 0; p < ph.alphat->nPatches(); ++p) {

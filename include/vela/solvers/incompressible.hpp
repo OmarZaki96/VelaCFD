@@ -804,6 +804,9 @@ protected:
     virtual bool phaseForceFields(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
     // The wallBoilingProperty function object's field (OpenFOAM 13
     // multiphaseEuler); false if the solver has none.
+    virtual bool phaseYPlusPatch(const std::string& /*phase*/, label /*patchi*/, scalar* /*out*/) const {
+        return false;
+    }
     virtual bool wallBoilingPropertyField(const std::string& /*property*/, io::FieldData& /*out*/) const {
         return false;
     }

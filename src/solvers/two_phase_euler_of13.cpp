@@ -2983,13 +2983,16 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
         // p = max(p_rgh + rho gh, pMin); p_rgh = p - rho gh; the
         // compressible phases' densities follow p_rgh; rho and p_rgh again.
         {
-            const scalar pMin = pMin_;
+            // (limitPressure: max(p, min), then min(p, max).)
+            const scalar pMin = pMin_, pMax = pMax_;
             const SP pr = rd(p);
             const SP r = rd(*rho_);
             const SP gh = rd(*gh_);
             Array<scalar> tb(nb);
             const SW o = {pStatic_->internal().data(), tb.data()};
-            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = maxS(pr(k, b) + r(k, b) * gh(k, b), pMin); });
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) {
+                o(k, b) = minS(maxS(pr(k, b) + r(k, b) * gh(k, b), pMin), pMax);
+            });
             assignBoundary(*pStatic_, tb);
             // The static pressure reference: p += pRefValue - p[pRefCell].
             if (of13PRefCell_ >= 0) {
@@ -3655,7 +3658,7 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
         const std::string src = "fvModels/" + o->name();
         const std::string model = d.get<std::string>("model");
         if (model != "heatTransferLimitedPhaseChange" && model != "massDiffusionLimitedPhaseChange" &&
-            model != "wallBoiling" && model != "reactionDrivenPhaseChange")
+            model != "wallBoiling" && model != "reactionDrivenPhaseChange" && model != "cavitation")
             io::refuse("fvModel", src + ": phase change model " + model +
                                       " is not implemented (heatTransferLimitedPhaseChange, "
                                       "massDiffusionLimitedPhaseChange, reactionDrivenPhaseChange, wallBoiling)");
@@ -3672,6 +3675,31 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
         for (std::size_t q = 0; q < mpairs_.size(); ++q) {
             const MPair& pr = mpairs_[q];
             if ((pr.a == pc.p1 && pr.b == pc.p2) || (pr.a == pc.p2 && pr.b == pc.p1)) pc.mpair = static_cast<int>(q);
+        }
+        if (model == "cavitation") {
+            // multiphaseEuler::cavitation (phases (liquid vapour)): mDot =
+            // c (p - pSat) - v (p - pSat) from the compressible cavitation
+            // model's mDotcvP (c, v), evaluated where it is used; all the
+            // latent heat goes to the liquid (Lfraction 0); the pressure
+            // equations of both phases get correction(Sp(c - v, p_rgh)).
+            pc.kind = 4;
+            pc.semiImplicit = d.get<bool>("energySemiImplicit");
+            const std::string cm = d.get<std::string>("cavitationModel");
+            if (cm != "Kunz")
+                io::refuse("fvModel", src + ": cavitation model " + cm + " is not implemented on OpenFOAM 13's "
+                                            "multiphaseEuler (Kunz)");
+            if (d.findDict("pSat"))
+                io::refuse("fvModel", src + ": pSat as a saturation pressure model is not implemented (a constant)");
+            pc.cav.pSat = static_cast<scalar>(d.get<double>("pSat"));
+            pc.cav.UInf = static_cast<scalar>(d.get<double>("UInf"));
+            pc.cav.tInf = static_cast<scalar>(d.get<double>("tInf"));
+            pc.cav.Cc = static_cast<scalar>(d.get<double>("Cc"));
+            pc.cav.Cv = static_cast<scalar>(d.get<double>("Cv"));
+            pc.pressureImplicit = true;
+            zeroedArrayS(pc.mDot, nc);
+            zeroedArrayS(pc.dmDotdp, nc);
+            of13Pc_.push_back(std::move(pc));
+            continue;
         }
         if (model == "reactionDrivenPhaseChange") {
             // mDot(specie) = alpha1 R(specie) of the first phase's reactions,
@@ -3859,7 +3887,7 @@ void TwoPhaseEulerSolver::of13CorrectMDot(Of13PhaseChange& pc) {
 
 void TwoPhaseEulerSolver::of13CorrectPhaseChange() {
     for (Of13PhaseChange& pc : of13Pc_) {
-        if (pc.kind == 3) continue;
+        if (pc.kind == 3 || pc.kind == 4) continue;
         if (pc.kind == 1)
             of13CorrectMassDiffusion(pc);
         else if (pc.kind == 2)
@@ -3897,7 +3925,61 @@ void TwoPhaseEulerSolver::of13ReactionMDot(const Of13PhaseChange& pc, int q, Arr
     }
 }
 
+void TwoPhaseEulerSolver::of13CavitationCoeffs(const Of13PhaseChange& pc, Array<scalar>& c, Array<scalar>& v) const {
+    // compressible::cavitationModels::Kunz::mDotcvP, as mDot12P (c, v):
+    // c = mcCoeff alphav sqr(alphal) pos0(p - pSat)/max(p - pSat, 0.01 pSat),
+    // v = -mvCoeff alphal neg(p - pSat); mcCoeff = Cc rhov/tInf, mvCoeff =
+    // Cv rhov/(0.5 rhol sqr(UInf) tInf); alphas clipped to [0, 1], p the
+    // static pressure.
+    const label nc = ctx_->nCells();
+    if (c.size() != nc) c = Array<scalar>(nc);
+    if (v.size() != nc) v = Array<scalar>(nc);
+    const Phase& l = phases_[static_cast<std::size_t>(pc.p1)];
+    const Phase& g = phases_[static_cast<std::size_t>(pc.p2)];
+    const scalar* al = l.alpha->internal().data();
+    const scalar* av = g.alpha->internal().data();
+    const scalar* rl = l.thermo->rhoField()->internal().data();
+    const scalar* rv = g.thermo->rhoField()->internal().data();
+    const scalar* p = pStatic_->internal().data();
+    const Of13PhaseChange::Cavitation k = pc.cav;
+    // mDot12P: the interface orders its phases by index, so the liquid is
+    // its phase 2 (the pair reversed) when it comes after the vapour.
+    const bool rev = pc.p1 > pc.p2;
+    scalar* oc = c.data();
+    scalar* ov = v.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label i) {
+            const scalar a1 = minS(maxS(al[i], scalar(0)), scalar(1));
+            const scalar a2 = minS(maxS(av[i], scalar(0)), scalar(1));
+            const scalar dp = p[i] - k.pSat;
+            const scalar mc = (k.Cc * rv[i]) / k.tInf;
+            const scalar mv = (k.Cv * rv[i]) / (((scalar(0.5) * rl[i]) * (k.UInf * k.UInf)) * k.tInf);
+            const scalar cc = (((mc * a2) * (a1 * a1)) * (dp >= 0 ? scalar(1) : scalar(0))) / maxS(dp, scalar(0.01) * k.pSat);
+            const scalar vv = -((mv * a1) * (dp < 0 ? scalar(1) : scalar(0)));
+            oc[i] = rev ? vv : cc;
+            ov[i] = rev ? cc : vv;
+        });
+}
+
+void TwoPhaseEulerSolver::of13CavitationMDot(const Of13PhaseChange& pc, Array<scalar>& out) const {
+    // multiphaseEulerCavitation::mDot() = c (p - pSat1) - v (p - pSat2).
+    Array<scalar> c, v;
+    of13CavitationCoeffs(pc, c, v);
+    const label nc = ctx_->nCells();
+    if (out.size() != nc) out = Array<scalar>(nc);
+    const scalar* p = pStatic_->internal().data();
+    const scalar ps = pc.cav.pSat;
+    const scalar* cc = c.data();
+    const scalar* vv = v.data();
+    scalar* o = out.data();
+    parallel_for(nc, VELA_LAMBDA(label i) { o[i] = cc[i] * (p[i] - ps) - vv[i] * (p[i] - ps); });
+}
+
 const scalar* TwoPhaseEulerSolver::of13PhaseChangeRate(const Of13PhaseChange& pc, Array<scalar>& scratch) const {
+    if (pc.kind == 4) {
+        of13CavitationMDot(pc, scratch);
+        return scratch.data();
+    }
     if (pc.kind != 3) return pc.mDot.data();
     of13ReactionMDot(pc, -1, scratch);
     return scratch.data();
@@ -3910,6 +3992,16 @@ void TwoPhaseEulerSolver::of13PressurePhaseChange() {
     // equation after correct().
     for (Of13PhaseChange& pc : of13Pc_) {
         if (pc.kind == 3) continue;
+        if (pc.kind == 4) {
+            // The pressure linearisation c - v, from the current state.
+            Array<scalar> c, v;
+            of13CavitationCoeffs(pc, c, v);
+            scalar* dd = pc.dmDotdp.data();
+            const scalar* cc = c.data();
+            const scalar* vv = v.data();
+            parallel_for(ctx_->nCells(), VELA_LAMBDA(label k) { dd[k] = cc[k] - vv[k]; });
+            continue;
+        }
         if (pc.kind == 1) {
             if (pc.pressureIndex == 0) of13MassDiffusionMDot(pc);
             ++pc.pressureIndex;
@@ -4056,12 +4148,15 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
             phaseKappa(pc.p2, k2);
             H1 = k1.internal().clone();
             H2 = k2.internal().clone();
-        } else if (pc.kind != 2) {
+        } else if (pc.kind != 2 && pc.kind != 4) {
             of13PhaseChangeH(pc, scalar(-1), H1, H2);
         }
-        const bool wallLf = pc.kind == 2;
+        // Lfraction 0: wall boiling, cavitation (all the heat to the liquid).
+        const bool wallLf = pc.kind == 2 || pc.kind == 4;
         Array<scalar> totalRate;
         const scalar* tot = pc.kind == 3 ? of13PhaseChangeRate(pc, totalRate) : nullptr;
+        Array<scalar> cavRate;
+        if (pc.kind == 4) of13CavitationMDot(pc, cavRate);
         const Phase& p1 = phases_[static_cast<std::size_t>(pc.p1)];
         const Phase& p2 = phases_[static_cast<std::size_t>(pc.p2)];
         const thermo::FluidThermo::MixtureView m1 = p1.thermo->mixtureView();
@@ -4089,7 +4184,7 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
                 of13ReactionMDot(pc, static_cast<int>(q), mNow);
                 if (pc.cachedMDot[q]) pc.cachedMDot[q]->setInternal(mNow);
             }
-            const scalar* d = perSpecie ? mNow.data() : pc.mDot.data();
+            const scalar* d = perSpecie ? mNow.data() : pc.kind == 4 ? cavRate.data() : pc.mDot.data();
             const scalar* ts = pc.kind == 1 ? pc.Ts.data() : nullptr;
             const label k1 = perSpecie ? of13PhaseChangeSpecie(pc, 0, pc.species[q]) : -1;
             const label k2 = perSpecie ? of13PhaseChangeSpecie(pc, 1, pc.species[q]) : -1;
