@@ -955,6 +955,7 @@ void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDic
     readRestartOldTimes();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
+    functionObjectsStarted();
     if (refinement_) {
         std::string list;
         for (const auto& n : functionObjects_->withoutMeshChange()) list += (list.empty() ? "" : ", ") + n;

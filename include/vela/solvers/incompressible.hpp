@@ -509,6 +509,9 @@ public:
     // The same from another dictionary's `functions` (the entries of one
     // region of a multi-region case).
     void startFunctionObjects(const io::Dictionary& controlDict);
+    // After the function objects' start-time execution (OpenFOAM 13/14
+    // executeAtStart), before the first time step.
+    virtual void functionObjectsStarted() {}
     void executeFunctionObjects();
     // Adaptive refinement: hands the function objects (released from this
     // mesh, their fields mapped by `map`) to the rebuilt solver, which

@@ -234,6 +234,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
     mkdir -p "$REF/sample"
     for s in floorLine wallLine; do cp "$WORK/ref/postProcessing/sample/$END/$s.xy" "$REF/sample/"; done
+    cp "$WORK/ref/postProcessing/wallHeatFlux/0/wallHeatFlux.dat" "$REF/sample/"
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -276,6 +277,28 @@ EOF2
         echo "FAIL sample $s (p, wallHeatFlux)"; fail=1
     fi
 done
+# The wallHeatFlux file: OpenFOAM 13's columns (with the patch-mean q),
+# the time as a number, and a row at the start time from the alphat as
+# read (laminar flux: the wall functions have not run yet).
+if python3 - "$WORK/case/postProcessing/wallHeatFlux/0/wallHeatFlux.dat" "$REF/sample/wallHeatFlux.dat" "$TOL" <<'EOF2'
+import sys
+def split(p):
+    h, r = [], []
+    for l in open(p):
+        (h if l.startswith('#') else r).append(l.rstrip('\n').split('\t'))
+    return h, r
+(ha, a), (hb, b), tol = split(sys.argv[1]), split(sys.argv[2]), float(sys.argv[3])
+assert ha == hb, (ha, hb)
+assert [r[:2] for r in a] == [r[:2] for r in b], "time/patch columns differ"
+d = max(abs(float(x) - float(y)) / max(abs(float(y)), 1.0) for r, q in zip(a, b) for x, y in zip(r[2:], q[2:]))
+print("  wallHeatFlux.dat: %d rows, max rel diff %.3e" % (len(a), d))
+sys.exit(0 if d < tol and len(a) == len(b) else 1)
+EOF2
+then
+    echo "PASS wallHeatFlux file (start row, OpenFOAM 13 columns)"
+else
+    echo "FAIL wallHeatFlux file"; fail=1
+fi
 setUp "$WORK/control" 1.45
 runVela "$WORK/control"
 # shellcheck disable=SC2086

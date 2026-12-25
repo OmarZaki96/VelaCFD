@@ -358,7 +358,9 @@ public:
     void write() override;
     // OpenFOAM 13 runs it at the start time too (0/wallShearStress, the
     // first rows of its file), before the function objects that use it.
-    bool foundationExecuteAtStart() const override { return kind_ == Kind::wallShearStress; }
+    bool foundationExecuteAtStart() const override {
+        return kind_ == Kind::wallShearStress || kind_ == Kind::wallHeatFlux;
+    }
     bool supportsMeshChange() const override { return kind_ != Kind::wallHeatFlux; }
     void releaseMesh() override;
     void attachMesh() override { makeFields(); }
@@ -411,6 +413,7 @@ class FieldMinMax : public FunctionObject {
 public:
     FieldMinMax(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "fieldMinMax"; }
+    bool foundationExecuteAtStart() const override { return true; }
     bool supportsMeshChange() const override { return true; }
     void releaseMesh() override { skipFace_ = Array<int>(); }
     void attachMesh() override { setSkipFaces(); }
@@ -771,6 +774,7 @@ public:
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override;
     void write() override;
 
@@ -1028,6 +1032,7 @@ class SetsOF13 : public FunctionObject {
 public:
     SetsOF13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "sets"; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 
@@ -1439,6 +1444,7 @@ public:
     // columns cpu and clock, values unformatted).
     TimeInfo(Host& host, std::string name, const io::Dictionary& dict, bool foundation = false);
     std::string type() const override { return foundation_ ? "time" : "timeInfo"; }
+    bool foundationExecuteAtStart() const override { return true; }
     bool supportsMeshChange() const override { return true; }
     void execute() override;
     void write() override;
