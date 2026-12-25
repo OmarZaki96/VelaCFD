@@ -1547,7 +1547,7 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
 
 void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, fv::volScalarField& K) const {
     // v1912 AttouFerschneider::K(), by the pair's phases:
-    // gas-liquid E2 mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
+    // gas-liquid E2 (OpenFOAM 14: E1) mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
     //            + E2 rho_g |U_g - U_l| (1 - a_g)/d_s R,
     //   oms = max(1 - a_g, ra_l), R = cbrt(max(a_s, ra_s)/oms);
     // gas-solid  E1 mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
@@ -1585,6 +1585,7 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
     const VP Ul = rd(*pl.U);
     const scalar rag = pg.residualAlpha, ral = pl.residualAlpha, ras = ps.residualAlpha;
     const scalar E1 = dm.E1, E2 = dm.E2;
+    const scalar Egl = dm.afGasLiquidE1 ? E1 : E2;
     const SW o = wr(K);
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool bf) {
@@ -1597,7 +1598,7 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
             const scalar oms = maxS(scalar(1) - aG, kind == 0 ? ral : ras);
             const scalar R = cbrtS(maxS(aS, ras) / oms);
             const scalar mag = kind == 0 ? magV(Ug(k, bf) - Ul(k, bf)) : magV(Ug(k, bf));
-            o(k, bf) = (kind == 0 ? E2 : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
+            o(k, bf) = (kind == 0 ? Egl : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
                        E2 * rg(k, bf) * mag * (scalar(1) - aG) / d * R;
         });
 }
@@ -1828,6 +1829,7 @@ TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::str
         m.afSolid = idx("solid");
         m.E1 = entryValue(d, "E1");
         m.E2 = entryValue(d, "E2");
+        m.afGasLiquidE1 = io::foundationBannerVersion(case_.dir()) >= 14;
     }
     // OpenFOAM Foundation dropped residualRe from SchillerNaumann, WenYu,
     // GidaspowErgunWenYu and GidaspowSchillerNaumann: v1912's max(Re,

@@ -373,6 +373,9 @@ public:
         // OpenFOAM 13 timeScaleFiltered (> 0: minRelaxTime): CdRe limited to
         // d^2 rho_d/(0.75 Cs rho_c nu_c minRelaxTime).
         scalar minRelaxTime = 0;
+        // OpenFOAM 14 corrected the gas-liquid viscous term's coefficient
+        // from E2 (v1912, OpenFOAM 13) to E1.
+        bool afGasLiquidE1 = false;
     };
     // AttouFerschneider's K of the pair (a, b) (any order).
     void attouFerschneiderK(const DragModel& dm, int a, int b, fv::volScalarField& K) const;
