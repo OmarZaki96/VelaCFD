@@ -33,8 +33,8 @@
 # fill (f5 ~ 2e-5), amplifies round-off; OpenFOAM 13 itself drifts 2e-7 in
 # f5 when the start fraction is nudged by 1e-12 (Vela: 3e-8; every other
 # field 3e-9 or better).
-# Must-fail controls: the rate constant A 1 % higher; the sintering
-# activation temperature Ta 1 % higher.
+# Must-fail controls: the rate constant A 1 % higher (fields and size
+# distributions); the sintering activation temperature Ta 1 % higher.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
@@ -57,6 +57,8 @@ NG=6
 SG=""
 for i in $(seq 0 $((NG - 1))); do SG="$SG f$i.particles kappa$i.particles"; done
 STORE="alpha.particles alpha.vapour U.particles U.vapour p_rgh T.particles T.vapour TiCl4.vapour O2.vapour Cl2.vapour d.particles$SG"
+SD="nd ac"
+MDOT="tmp<reactionDrivenPhaseChange:mDot_TiO2>"
 COMPARE="alpha.particles alpha.vapour U.particles U.vapour p_rgh T.particles@1300 T.vapour@1300 TiCl4.vapour O2.vapour Cl2.vapour d.particles$SG"
 
 header() {  # class object
@@ -111,8 +113,35 @@ writePrecision 17;
 timeFormat general;
 timePrecision 8;
 adjustTimeStep no;
+cacheTemporaryObjects ( reactionDrivenPhaseChange:mDot_TiO2 );
 EOF
     } > "$c/system/controlDict"
+    # populationBalanceSizeDistribution: a log-transformed, normalised number
+    # density over a cylinder zone, and an area concentration over a box.
+    { header dictionary functions
+      cat <<'EOF'
+nd
+{
+    type populationBalanceSizeDistribution; libs ("libmultiphaseEulerFunctionObjects.so");
+    writeControl writeTime; populationBalance aggregates; setFormat raw;
+    cellZone { type cylinder; point1 (0.01 0.0025 0.0005); point2 (0.04 0.0025 0.0005); radius 0.002; }
+    functionType numberDensity; coordinateType projectedAreaDiameter;
+    allCoordinates yes; normalise yes; logTransform yes;
+}
+ac
+{
+    type populationBalanceSizeDistribution; libs ("libmultiphaseEulerFunctionObjects.so");
+    writeControl writeTime; populationBalance aggregates; setFormat raw;
+    cellZone { type box; min (0.02 0 0); max (0.05 1 1); }
+    functionType areaConcentration; coordinateType area; weightType volumeConcentration;
+}
+mDot
+{
+    type writeObjects; libs ("libutilityFunctionObjects.so");
+    writeControl writeTime; objects ( reactionDrivenPhaseChange:mDot_TiO2 );
+}
+EOF
+    } > "$c/system/functions"
     { header dictionary fvSchemes
       cat <<'EOF'
 ddtSchemes { default Euler; }
@@ -388,6 +417,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     writeCase "$c"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
     for f in $STORE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/$f.gz"; done
+    gzip -9 -n -c "$c/$END_TIME/$MDOT" > "$REF/mDot_TiO2.gz"
+    for d in $SD; do gzip -9 -n -c "$c/postProcessing/$d/$END_TIME/$d.xy" > "$REF/$d.xy.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -396,6 +427,30 @@ fail=0
 ref=$WORK/ref
 rm -rf "${ref:?}"; mkdir -p "$ref"
 for f in $STORE; do gunzip -c "$REF/$f.gz" > "$ref/$f"; done
+for d in $SD; do gunzip -c "$REF/$d.xy.gz" > "$ref/$d.xy"; done
+gunzip -c "$REF/mDot_TiO2.gz" > "$ref/$MDOT"
+# The size distributions: every column within TOL of its largest value.
+compareDistributions() {  # case
+    local rc=0
+    for d in $SD; do
+        python3 - "$1/postProcessing/$d/$END_TIME/$d.xy" "$ref/$d.xy" "$TOL" <<'EOF' || rc=1
+import sys
+def rd(p):
+    rows = [l.split() for l in open(p)]
+    return rows[0][1:], [list(map(float, r)) for r in rows[1:]]
+hv, v = rd(sys.argv[1]); hr, r = rd(sys.argv[2]); tol = float(sys.argv[3])
+if hv != hr or len(v) != len(r):
+    print("  %s: header or row count differs" % sys.argv[2]); sys.exit(1)
+worst = 0.0
+for c in range(len(hr)):
+    sc = max(abs(x[c]) for x in r) or 1.0
+    worst = max(worst, max(abs(a[c] - b[c]) / sc for a, b in zip(v, r)))
+print("  %s: max column-relative diff %.2e" % (sys.argv[2].split("/")[-1], worst))
+sys.exit(0 if worst <= tol else 1)
+EOF
+    done
+    return $rc
+}
 c=$WORK/titania
 rm -rf "${c:?}"
 writeCase "$c"
@@ -405,6 +460,8 @@ if grep -q "\[approximated\]" "$c/log.vela"; then
     echo "FAIL: ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$c/log.vela" | head -3; exit 1
 fi
 if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" $COMPARE; then echo "PASS titania"; else echo "FAIL titania"; fail=1; fi
+if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" "$MDOT"; then echo "PASS titania cached mDot_TiO2"; else echo "FAIL titania cached mDot_TiO2"; fail=1; fi
+if compareDistributions "$c"; then echo "PASS titania size distributions"; else echo "FAIL titania size distributions"; fail=1; fi
 # Must-fail controls.
 for k in rate sintering; do
     ctl=$WORK/control-$k
@@ -423,6 +480,14 @@ for k in rate sintering; do
         echo "must-fail control PASSED: the comparison cannot see the change ($what)"; fail=1
     else
         echo "PASS must-fail control ($what)"
+    fi
+    if [ $k = rate ]; then
+        if compareDistributions "$ctl" > "$ctl/compare-sd.log" 2>&1; then
+            cat "$ctl/compare-sd.log"
+            echo "must-fail control PASSED: the size distributions cannot see the change ($what)"; fail=1
+        else
+            echo "PASS must-fail control on the size distributions ($what)"
+        fi
     fi
 done
 

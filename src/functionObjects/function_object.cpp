@@ -927,6 +927,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "pointHistory") return std::make_unique<PointHistory>(host, name, dict);
     if (type == "writeFreeSurface") return std::make_unique<WriteFreeSurface>(host, name, dict);
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
+    if (type == "populationBalanceSizeDistribution")
+        return std::make_unique<PopulationBalanceSizeDistribution13>(host, name, dict);
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "wallBoilingProperty") return std::make_unique<WallBoilingProperty13>(host, name, dict);
     if (type == "removeObjects") return std::make_unique<RemoveObjects13>(host, name, dict);

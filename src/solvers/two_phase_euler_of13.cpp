@@ -3436,6 +3436,20 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
                 (void)of13PhaseChangeSpecie(pc, 1, sp);
             }
             zeroedArrayS(pc.mDot, nc);
+            // cacheTemporaryObjects: the rates OpenFOAM keeps for function
+            // objects (writeObjects writes them as tmp<name>).
+            std::vector<std::string> cached;
+            if (const io::Entry* ce = case_.control().dict.findEntry("cacheTemporaryObjects"); ce && ce->isStream())
+                for (const io::Token& t : ce->stream())
+                    if (t.isStringOrWord()) cached.push_back(t.text);
+            pc.cachedMDot.resize(pc.species.size());
+            for (std::size_t q = 0; q < pc.species.size(); ++q) {
+                const std::string n = pc.name + ":mDot_" + pc.species[q];
+                if (std::find(cached.begin(), cached.end(), n) == cached.end()) continue;
+                pc.cachedMDot[q] = std::make_unique<fv::volScalarField>(calculated(*ctx_, n));
+                ctx_->registry().add(n, *pc.cachedMDot[q]);
+                ctx_->registry().setModelSource(n, {1, -3, -1, 0, 0, 0, 0});
+            }
             of13Pc_.push_back(std::move(pc));
             continue;
         }
@@ -3817,7 +3831,10 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
         for (std::size_t q = 0; q < nSp; ++q) {
             Array<scalar> mNow;
             if (pc.kind == 1) of13MassDiffusionRate(pc, mNow, pc.species[q]);
-            if (pc.kind == 3) of13ReactionMDot(pc, static_cast<int>(q), mNow);
+            if (pc.kind == 3) {
+                of13ReactionMDot(pc, static_cast<int>(q), mNow);
+                if (pc.cachedMDot[q]) pc.cachedMDot[q]->setInternal(mNow);
+            }
             const scalar* d = perSpecie ? mNow.data() : pc.mDot.data();
             const scalar* ts = pc.kind == 1 ? pc.Ts.data() : nullptr;
             const label k1 = perSpecie ? of13PhaseChangeSpecie(pc, 0, pc.species[q]) : -1;

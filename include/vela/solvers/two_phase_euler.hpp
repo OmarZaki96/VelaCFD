@@ -681,6 +681,10 @@ public:
         int pressureIndex = 0;
         MBlending blending;
         std::vector<std::string> species;
+        // reactionDrivenPhaseChange: <name>:mDot_<specie> per specie when
+        // controlDict's cacheTemporaryObjects keeps it (else null), as last
+        // evaluated (the energy equation), for writeObjects.
+        std::vector<std::unique_ptr<fv::volScalarField>> cachedMDot;
         struct Entry {
             std::string name;
             label specie = -1;  // in this side's phase

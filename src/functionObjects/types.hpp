@@ -1455,6 +1455,34 @@ private:
     std::vector<label> cells_;
 };
 
+// populationBalanceSizeDistribution (OpenFOAM 13 multiphaseEuler): a
+// population balance's size distribution over the mesh or a cell zone,
+// written as a raw set per write time.
+class PopulationBalanceSizeDistribution13 : public FunctionObject {
+public:
+    PopulationBalanceSizeDistribution13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "populationBalanceSizeDistribution"; }
+    bool foundationExecuteAtStart() const override { return true; }
+    void execute() override {}
+    void write() override;
+
+private:
+    enum class Fn { numberConcentration, numberDensity, volumeConcentration, volumeDensity, areaConcentration, areaDensity };
+    enum class Coord { volume, area, diameter, projectedAreaDiameter };
+    enum class Weight { numberConcentration, volumeConcentration, areaConcentration, cellVolume };
+    double average(const PopulationBalanceView::SizeGroup& g, Coord c, const std::vector<scalar>& alpha,
+                   const std::vector<scalar>& f) const;
+    double zoneSum(const std::vector<double>& perCell) const;
+    Fn fn_ = Fn::numberDensity;
+    Coord coord_ = Coord::volume;
+    Weight weight_ = Weight::numberConcentration;
+    bool allCoordinates_ = false, normalise_ = false, logTransform_ = false;
+    std::string popBal_;
+    bool all_ = true;
+    std::vector<label> cells_;
+    double V_ = 0;
+};
+
 // runTimeControl: stops the run (writing the fields) when its conditions
 // hold: equationInitialResidual, equationMaxIter, maxDuration, minTimeStep.
 class RunTimeControl : public FunctionObject {
