@@ -205,6 +205,9 @@ public:
     virtual void correct(volScalarField& /*psi*/) {}
     virtual void constrain(FvMatrix<SymmTensor>& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(VolField<SymmTensor>& /*psi*/) {}
+    // OpenFOAM 13 fvModel::correct (fvModels().correct() at the start of an
+    // outer corrector, before the equations are assembled).
+    virtual void correctModel() {}
     // Writes option state (uniform/<name>Properties) into a time directory.
     virtual void write(const std::string& /*timeDir*/) const {}
     // A field the option writes with the solution fields (rotorDisk force).
@@ -334,6 +337,7 @@ public:
     void constrain(fvScalarMatrix& eqn);
     void correct(volVectorField& psi);
     void correct(volScalarField& psi);
+    void correctModels();  // every active option's correctModel()
     // The same for a field whose options name it differently from its own
     // name (the Euler-Euler phases' energy, e.<phase>).
     void constrain(fvScalarMatrix& eqn, const std::string& field);

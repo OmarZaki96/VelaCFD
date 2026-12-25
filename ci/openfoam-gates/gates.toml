@@ -1424,6 +1424,13 @@ script = "tests/io/foundation_region_ncc_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14ElectricalHeating"
+title = "OpenFOAM 14 solidElectricalConduction (T-dependent conductivity, Joule heating) in a steady foamMultiRun case with a kOmegaSST fluid across a nonConformalMappedWall couple (wall distance from the couple's faces) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/cht/of14_electrical_heating_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationEngineCht"
 title = "OpenFOAM 13 multiRegion/CHT/engine2Valve2D (fluid swap mesh moving with multiValveEngine, valve couples and couples to the moving solids stitched again at every move, rho*U re-interpolated onto the couple faces) against stored OpenFOAM 13 results"
 shard = "heat-b"

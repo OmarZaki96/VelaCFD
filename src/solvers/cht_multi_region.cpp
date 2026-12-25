@@ -455,6 +455,34 @@ private:
     std::unique_ptr<fv::Function1<scalar>> sigmaVsT_;
 };
 
+// OpenFOAM 14 solidElectricalConduction (fvModels of a solid region): in
+// fvModel::correct, laplacian(sigma, phi) = 0 is solved for the electric
+// potential phi (0/<region>/phi, solver "phi", nCorr + 1 solutions) and the
+// current I is the flux of the last equation; the energy equation gets
+// fvc::div(I*interpolate(phi)) (Joule heating). sigma is a constant or a
+// fieldFunction of T (a Function1, evaluated on the cells and the patch
+// faces from T as it stands before the equations are assembled).
+class SolidElectricalConduction : public fv::FvOption {
+public:
+    SolidElectricalConduction(ChtMultiRegionSolver::Region& r, const std::string& name, const std::string& type,
+                              const io::Dictionary& dict, const fv::OptionsHost& host);
+    void correctModel() override;
+    void addSup(fv::fvScalarMatrix& eqn, label fieldi) override;
+    std::vector<io::FieldData> writeData() const override;
+    ~SolidElectricalConduction() override;
+
+private:
+    ChtMultiRegionSolver::Region& r_;
+    io::FieldData phiData_;
+    // phi, sigma, the current I and (from the first energy equation on)
+    // the heating div(I*interpolate(phi)) are registered in the region, as
+    // OpenFOAM's, for function objects.
+    std::unique_ptr<fv::volScalarField> phi_, sigma_, heating_;
+    std::unique_ptr<fv::surfaceScalarField> I_;
+    std::unique_ptr<fv::Function1<scalar>> sigmaVsT_;
+    bool writeSigma_ = false;
+};
+
 // ------------------------------------------------ interRegion heat transfer
 
 using RegionList = std::vector<std::unique_ptr<ChtMultiRegionSolver::Region>>;
@@ -1008,6 +1036,122 @@ std::vector<io::FieldData> JouleHeatingSource::writeData() const {
         out.push_back(toFieldData(*sigma_, d));
     } else {
         out.push_back(toFieldData(*sigma_, sigmaData_));
+    }
+    return out;
+}
+
+namespace {
+// A value of a coefficient (`sigma 3.55e7;`, `sigma 3.55e7 [units];`,
+// `sigma [dims] 3.55e7;` or `sigma sigma [dims] 3.55e7;`): its number
+// outside the brackets.
+double dimensionedNumber(const io::Dictionary& d, const std::string& key) {
+    const io::TokenList& ts = d.lookupStream(key);
+    int depth = 0;
+    for (const io::Token& t : ts) {
+        if (t.isPunct('[')) ++depth;
+        if (t.isPunct(']')) --depth;
+        if (depth == 0 && t.isNumber()) return t.number();
+    }
+    throw std::runtime_error(d.path() + "/" + key + ": expected a number");
+}
+}  // namespace
+
+SolidElectricalConduction::SolidElectricalConduction(ChtMultiRegionSolver::Region& r, const std::string& name,
+                                                     const std::string& type, const io::Dictionary& dict,
+                                                     const fv::OptionsHost& host)
+    : FvOption(name, type, dict, host), r_(r) {
+    const io::Dictionary& c = coeffs();
+    for (const char* k : {"sigma<tensor>", "sigma<scalar>"})
+        if (c.found(k))
+            io::refuse("fvModels", c.path() + "/" + k +
+                                       ": only `sigma` (a scalar or a fieldFunction of T) is "
+                                       "supported");
+    if (!c.found("sigma")) throw std::runtime_error(c.path() + ": sigma not found");
+    setFieldNames({r.thermo->he().name()});
+    sigma_ = std::make_unique<fv::volScalarField>(*r.ctx, "sigma", scalar(0), "calculated");
+    if (c.isDict("sigma")) {
+        const io::Dictionary& f = c.subDict("sigma");
+        const std::string ft = f.get<std::string>("type");
+        if (ft != "fieldFunction")
+            io::refuse("fvModels", f.path() + ": sigma of type " + ft + " (constant and fieldFunction are supported)");
+        const std::string field = f.get<std::string>("field");
+        if (field != "T") io::refuse("fvModels", f.path() + ": a fieldFunction of " + field + " (T is supported)");
+        sigmaVsT_ = fv::Function1<scalar>::New("function", f);
+    } else {
+        const scalar v = static_cast<scalar>(dimensionedNumber(c, "sigma"));
+        sigma_->setInternal(std::vector<scalar>(static_cast<std::size_t>(r.ctx->nCells()), v));
+        sigma_->boundary().assign(std::vector<scalar>(static_cast<std::size_t>(r.ctx->nBoundaryFaces()), v));
+    }
+    writeSigma_ = c.getOrDefault<bool>("writeSigma", false);
+    phiData_ = r.cs->readField("phi", host.startTime);
+    phi_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*r.ctx, phiData_));
+    I_ = std::make_unique<fv::surfaceScalarField>(*r.ctx, "I", scalar(0));
+    r.ctx->registry().add("phi", *phi_);
+    r.ctx->registry().add("sigma", *sigma_);
+    r.ctx->registry().add("I", *I_);
+}
+
+SolidElectricalConduction::~SolidElectricalConduction() {
+    for (const char* n : {"phi", "sigma", "I", "div((I*interpolate(phi)))"}) r_.ctx->registry().remove(n);
+}
+
+void SolidElectricalConduction::correctModel() {
+    if (sigmaVsT_) {
+        std::vector<scalar> T = r_.temperature().internalToHost();
+        for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
+        sigma_->setInternal(T);
+        T = r_.temperature().boundaryToHost();
+        for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
+        sigma_->boundary().assign(T);
+        sigma_->updateGhosts();
+    }
+    const io::Dictionary* sd = r_.cs->fvSolution().findDict("solvers");
+    label nCorr = 0;
+    if (sd)
+        if (const io::Dictionary* pd = sd->findDict("phi")) nCorr = pd->getOrDefault<label>("nCorr", 0);
+    for (label i = 0; i <= nCorr; ++i) {
+        fv::fvScalarMatrix E = fv::fvm::laplacian(*sigma_, *phi_, r_.schemes->laplacian("laplacian(sigma,phi)"),
+                                                  r_.schemes->grad("grad(phi)"));
+        // The negated operator has a positive diagonal (same solution); its
+        // flux is the negated current.
+        E.negate();
+        for (const auto& perf : E.solve(r_.linearSolver(r_.finalIter ? "phiFinal" : "phi")))
+            host_.log << perf.str(std::max(1, r_.cs->control().writePrecision)) << "\n";
+        if (i == nCorr) {
+            *I_ = E.flux();
+            I_->setName("I");
+            scalar* v = I_->values().data();
+            parallel_for(r_.ctx->nFaces(), VELA_LAMBDA(label f) { v[f] = -v[f]; });
+        }
+    }
+}
+
+void SolidElectricalConduction::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) {
+    // eqn += fvc::div(I*interpolate(phi)).
+    fv::surfaceScalarField F = fv::fvc::interpolateDefault(*phi_);
+    {
+        scalar* fv = F.values().data();
+        const scalar* i = I_->values().data();
+        parallel_for(r_.ctx->nFaces(), VELA_LAMBDA(label f) { fv[f] *= i[f]; });
+    }
+    heating_ = std::make_unique<fv::volScalarField>(fv::fvc::div(F));
+    r_.ctx->registry().add("div((I*interpolate(phi)))", *heating_);
+    const FvMeshView m = r_.ctx->mesh().view();
+    const scalar* dv = heating_->internal().data();
+    scalar* S = eqn.source().data();
+    parallel_for(r_.ctx->nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * dv[c]; });
+}
+
+std::vector<io::FieldData> SolidElectricalConduction::writeData() const {
+    std::vector<io::FieldData> out;
+    out.push_back(toFieldData(*phi_, phiData_));
+    io::DimensionSet current;  // [A]
+    current.exponents = {0, 0, 0, 0, 0, 1, 0};
+    out.push_back(toFieldData(*I_, current));
+    if (writeSigma_) {
+        io::DimensionSet d;  // [A^2 s^3/(kg m^3)]
+        d.exponents = {-1, -3, 3, 0, 0, 2, 0};
+        out.push_back(toFieldData(*sigma_, d));
     }
     return out;
 }
@@ -1685,6 +1829,12 @@ std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, 
                                         ": jouleHeatingSource is supported in the solid regions of chtMultiRegion "
                                         "cases");
         return std::make_unique<JouleHeatingSource>(r, name, type, dict, host);
+    }
+    if (type == "foundationSolidElectricalConduction") {
+        if (!r.solid)
+            io::refuse("fvModels",
+                       "region " + r.name + ": " + name + ": solidElectricalConduction is supported in solid regions");
+        return std::make_unique<SolidElectricalConduction>(r, name, "solidElectricalConduction", dict, host);
     }
     if (type == "constantHeatTransfer" || type == "variableHeatTransfer" || type == "tabulatedHeatTransfer" ||
         type == "foundationInterRegionHeatTransfer")
@@ -3932,6 +4082,8 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     // v2412 with implicitly coupled walls: one assembly, solved with the
     // other regions (solveCoupledEnergy).
     const label nLoops = implicitEnergy_ ? 1 : r.nCorr > 0 ? r.nCorr : r.nNonOrthCorr + 1;
+    // fvModels().correct() (OpenFOAM 13/14 solid::prePredictor).
+    if (io::foundationDialect()) r.options->correctModels();
     for (label nonOrth = 0; nonOrth < nLoops; ++nonOrth) {
         // solidFoam corrects the thermo after every energy solution.
         if (solidFoam_ && nonOrth > 0) th.rho(*r.rho);

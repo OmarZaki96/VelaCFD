@@ -101,7 +101,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     const auto& patches = mc.U.context().patches();
     const label nIn = mc.U.context().nInternalFaces();  // fv numbering, like patches
     std::vector<bool> omegaWall(patches.size(), false);
-    std::vector<scalar> beta1(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
+    std::vector<scalar> beta1(static_cast<std::size_t>(mc.U.context().nBoundaryFaces()), 0);
     std::vector<scalar> blended(beta1.size(), 0);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& ot = omegaData_.patches[i].type;
