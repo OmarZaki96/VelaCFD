@@ -2455,7 +2455,8 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
                                                         "nProcsSimpleSum",
                                                         "maxThreadFileBufferSize",
                                                         "maxMasterFileBufferSize",
-                                                        "fileHandler"};
+                                                        "fileHandler",
+                                                        "useCombinedWallPatch"};
             if (!known.count(e->keyword())) io::refuse(tool, "OptimisationSwitches entry " + e->keyword());
             std::string v;
             for (const io::Token& t : e->stream()) v += (v.empty() ? "" : " ") + t.toString();

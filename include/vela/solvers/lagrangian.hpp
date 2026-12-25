@@ -63,6 +63,9 @@ private:
 // lazyOld: U.oldTime() is created only when a wall hit asks for it (solvers
 // that never otherwise use it); else the old level is the previous call's
 // (U's wall values change only when the mesh moves).
+// The receiving face of each cyclicAMI face for particles that cross it
+// (refuses tracking across other cyclic patches); again after each move.
+void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh& tm);
 void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicCloud& cloud, bool lazyOld = true);
 
 class IcoUncoupledKinematicParcelDyMSolver : public IcoUncoupledKinematicParcelSolver {

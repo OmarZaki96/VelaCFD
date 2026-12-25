@@ -335,6 +335,13 @@ script = "tests/lagrangian/v2412_mppic_validation.sh"
 estimate = 5
 
 [[gate]]
+name = "dpmAmi"
+title = "OpenFOAM v2412 DPMDyMFoam with parcels crossing a turning cyclicAMI (mixerVessel slab) against stored v2412 references, v1912 refused"
+shard = "compressible-2"
+script = "tests/lagrangian/dpm_ami_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "v2412Forms"
 title = "OpenFOAM v2412 hConst Tref default (sonicFoam prism) and 2-D fvDOM solid angle (fireFoam smallPoolFire2D) against stored v2412 references"
 shard = "compressible-2"
@@ -367,6 +374,13 @@ name = "v2412ScalarTransport"
 title = "OpenFOAM v2412 scalarTransport with a phase in interFoam (alphaPhiUn flux, written by the object, tolerance) against a stored v2412 reference"
 shard = "multiphase-a"
 script = "tests/multiphase/v2412_scalar_transport_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "heatResistanceV2412"
+title = "OpenFOAM v2412 interCondensatingEvaporatingFoam interfaceHeatResistance (cut-cell interface area, spread pressure source) against a stored v2412 reference"
+shard = "compressible-2"
+script = "tests/multiphase/heat_resistance_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2215,6 +2229,13 @@ script = "tests/functionObjects/graph_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "floatingObjectV2412"
+title = "OpenFOAM v2412 floatingObject (interFoam, rigidBodyMotion relaxation table, once-per-step Crank-Nicolson, open atmosphere) against stored v2412 references"
+shard = "multiphase-b"
+script = "tests/multiphase/floating_object_v2412_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "interIsoV2412"
 title = "Geometric VOF reconstruction schemes (interIsoFoam, OpenFOAM v2412)"
 shard = "multiphase-b"
@@ -2248,6 +2269,20 @@ title = "icoReactingMultiphaseInterFoam in the v2412 dialect (rotating mixer, ev
 shard = "multiphase-a"
 script = "tests/multiphase/ico_reacting_v2412_validation.sh"
 estimate = 30
+
+[[gate]]
+name = "icoPhaseChangeV2412"
+title = "OpenFOAM v2412 icoReactingMultiphaseInterFoam interface models (interfaceOxideRate with a timeVaryingMassSorption wall, kineticGasEvaporation, diffusionGasEvaporation, includeVolChange, addDiffusion) against stored v2412 references"
+shard = "multiphase-a"
+script = "tests/multiphase/ico_phase_change_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "icoReactingMovingV2412"
+title = "OpenFOAM v2412 icoReactingMultiphaseInterFoam on a moving mesh (alpha solve before the motion, ddtCorr without Uf, two outer correctors) against a stored v2412 reference"
+shard = "multiphase-a"
+script = "tests/multiphase/ico_reacting_moving_v2412_validation.sh"
+estimate = 1
 
 [[gate]]
 name = "interMRF"

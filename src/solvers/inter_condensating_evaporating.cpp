@@ -8,11 +8,14 @@
 // comparable.
 #include "vela/solvers/inter_condensating_evaporating.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <ostream>
 #include <stdexcept>
 
+#include "../functionObjects/point_interpolation.hpp"
+#include "../fv/iso_cell_cut.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
@@ -20,6 +23,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -122,6 +126,35 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     initRhoCp();
     rhoCp0_ = rhoCp_->internal().clone();
 
+    if (heatResistance_) {
+        // The model's constructor calls correct().
+        const PolyMesh& pm = polyMeshRef();
+        pointInterp_ = std::make_unique<functionObjects::CellPointInterpolation>(pm);
+        cellFaces_.assign(static_cast<std::size_t>(pm.nCells), {});
+        for (label f = 0; f < pm.nFaces(); ++f)
+            cellFaces_[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)])].push_back(f);
+        for (label f = 0; f < pm.nInternalFaces(); ++f)
+            cellFaces_[static_cast<std::size_t>(pm.neighbour[static_cast<std::size_t>(f)])].push_back(f);
+        // D = spread / sqr(gAverage(nonOrthDeltaCoeffs)) over the internal
+        // faces.
+        const MeshGeometry& geo = pointInterp_->geometry();
+        scalar sum = 0;
+        const label ni = pm.nInternalFaces();
+        for (label f = 0; f < ni; ++f) {
+            const std::size_t fi = static_cast<std::size_t>(f);
+            const Vec3 n = geo.faceAreas[fi] / mag(geo.faceAreas[fi]);
+            const Vec3 d = geo.cellCentres[static_cast<std::size_t>(pm.neighbour[fi])] -
+                           geo.cellCentres[static_cast<std::size_t>(pm.owner[fi])];
+            sum += scalar(1) / std::max(dot(n, d), scalar(0.05) * mag(d));
+        }
+        const scalar avg = ni > 0 ? sum / static_cast<scalar>(ni) : scalar(0);
+        spreadD_ = spread_ / (avg * avg);
+        const label nc = ctx.nCells();
+        for (Array<scalar>* a : {&interfaceArea_, &mDotc_, &mDote_, &mDotcSpread_, &mDoteSpread_})
+            *a = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(0)));
+        correctHeatResistance(false);
+    }
+
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -164,9 +197,25 @@ void InterCondensatingEvaporatingSolver::readThermo() {
     readCaseDict(pcFile, case_.dir(), pc);
     const io::Dictionary& pcd = pc;
     const std::string type = pcd.get<std::string>("phaseChangeTwoPhaseModel");
+    const bool v2412 = !io::foundationDialect() && io::v2412Dialect();
+    if (type == "interfaceHeatResistance" && v2412) {
+        // v2412: R and spread from interfaceHeatResistanceCoeffs if present,
+        // else from the top level (optionalSubDict).
+        log_ << "Selecting phaseChange model " << type << "\n";
+        const io::Dictionary* cd = pcd.findDict(type + "Coeffs");
+        const io::Dictionary& c = cd ? *cd : pcd;
+        R_ = entryValue(c, "R");
+        spread_ = entryValue(c, "spread");
+        heatResistance_ = true;
+        if (parallel::nRanks() > 1)
+            io::refuse("phaseChangeTwoPhaseModel",
+                       pcFile + ": " + type + " in decomposed runs is not implemented yet (serial only)");
+        return;
+    }
     if (type != "constant")
         io::refuse("phaseChangeTwoPhaseModel",
-                   pcFile + ": phase change model " + type + " is not implemented (constant only, as v1912)");
+                   pcFile + ": phase change model " + type + " is not implemented (constant" +
+                       (v2412 ? std::string(" and interfaceHeatResistance") : std::string(" only, as v1912")) + ")");
     log_ << "Selecting phaseChange model " << type << "\n";
     const io::Dictionary* cd = pcd.findDict(type + "Coeffs");
     if (!cd) throw std::runtime_error(pcFile + ": " + type + "Coeffs not found");
@@ -201,7 +250,17 @@ void InterCondensatingEvaporatingSolver::mDotFields(fv::volScalarField& c, fv::v
 }
 
 void InterCondensatingEvaporatingSolver::extraWriteData(std::vector<io::FieldData>& data) const {
-    if (v2412_) {
+    if (heatResistance_) {
+        // interfaceHeatResistance writes interfaceArea, mDotc and mDote.
+        const std::pair<const char*, const Array<scalar>*> fs[] = {
+            {"interfaceArea", &interfaceArea_}, {"mDotc", &mDotc_}, {"mDote", &mDote_}};
+        for (const auto& [name, a] : fs) {
+            fv::volScalarField f(*ctx_, name, scalar(0), "calculated");
+            f.internal().assign(a->toHost());
+            const bool area = std::string(name) == "interfaceArea";
+            data.push_back(toFieldData(f, area ? dimensions(0, -1, 0) : dimensions(1, -3, -1), "calculated"));
+        }
+    } else if (v2412_) {
         // v2412's constant model writes mDotC and mDotE at write times.
         fv::volScalarField c(*ctx_, "mDotC", scalar(0), "calculated");
         fv::volScalarField e(*ctx_, "mDotE", scalar(0), "calculated");
@@ -221,10 +280,9 @@ void InterCondensatingEvaporatingSolver::extraWriteData(std::vector<io::FieldDat
 // ============================================================== mixture
 
 void InterCondensatingEvaporatingSolver::correctMixture() {
-    if (mixtureEnabled_)
-        InterSolver::correctMixture();
-    else if (v2412_)
-        correctInterface();  // v2412: interface.correct() after alphaEqnSubCycle
+    // v2412 corrects the interface once, after alphaEqnSubCycle (step()),
+    // not after each alpha corrector.
+    if (mixtureEnabled_) InterSolver::correctMixture();
 }
 
 // ============================================================== phase change
@@ -270,9 +328,30 @@ void InterCondensatingEvaporatingSolver::alphaEqnStart(const fv::surfaceScalarFi
     // mDotAlphal with alphalCoeff = 1/rho1 - alpha1 (1/rho1 - 1/rho2).
     const auto d = fv::fvc::div(*phi_);
     divU_ = d.internal().clone();
+    const label nc = ctx_->nCells();
+    if (heatResistance_) {
+        // interfaceHeatResistance::vDotAlphal: (mDotc/rho1)/(alpha2 +
+        // SMALL), -(mDote/rho1)/(alpha1 + SMALL).
+        SpAlpha_ = Array<scalar>(nc);
+        SuAlpha_ = Array<scalar>(nc);
+        scalar* sp = SpAlpha_.data();
+        scalar* su = SuAlpha_.data();
+        const scalar* mc = mDotc_.data();
+        const scalar* me = mDote_.data();
+        const scalar* a1 = alpha1_->internal().data();
+        const scalar* a2 = alpha2_->internal().data();
+        const scalar r1 = scalar(1) / rho1_, small = fv::isocut::kSmall;
+        parallel_for(
+            nc, VELA_LAMBDA(label i) {
+                const scalar vc = (r1 * mc[i]) / (a2[i] + small);
+                const scalar vv = -((r1 * me[i]) / (a1[i] + small));
+                sp[i] = vv - vc;
+                su[i] = vc;
+            });
+        return;
+    }
     Array<scalar> c, v;
     mDotAlphal(c, v);
-    const label nc = ctx_->nCells();
     SpAlpha_ = Array<scalar>(nc);
     scalar* sp = SpAlpha_.data();
     scalar* cc = c.data();
@@ -303,7 +382,13 @@ void InterCondensatingEvaporatingSolver::addPRghSources(fv::fvScalarMatrix& pEqn
     const label nc = ctx_->nCells();
     if (firstNonOrth) {
         Array<scalar> c, v;
-        mDot(c, v);
+        if (heatResistance_) {
+            // interfaceHeatResistance::vDot: the spread rates.
+            c = mDotcSpread_.clone();
+            v = mDoteSpread_.clone();
+        } else {
+            mDot(c, v);
+        }
         pSrc_ = Array<scalar>(nc);
         scalar* sr = pSrc_.data();
         const scalar* cc = c.data();
@@ -315,6 +400,88 @@ void InterCondensatingEvaporatingSolver::addPRghSources(fv::fvScalarMatrix& pEqn
     scalar* S = pEqn.source().data();
     const scalar* sr = pSrc_.data();
     parallel_for(nc, VELA_LAMBDA(label i) { S[i] -= v.m.V[i] * sr[i]; });
+}
+
+// ============================================================== interfaceHeatResistance
+
+void InterCondensatingEvaporatingSolver::correctHeatResistance(bool finalIter) {
+    // updateInterface(): |isoface area| / V of the cells cut by the 0.5
+    // isosurface of volPointInterpolation(alpha1) (cutCellIso), else 0.
+    const PolyMesh& pm = polyMeshRef();
+    const MeshGeometry& geo = pointInterp_->geometry();
+    const std::vector<scalar> ap = pointInterp_->pointValues(*alpha1_);
+    fv::isocut::IsoCutter cutter(pm, geo, ap);
+    const std::size_t nc = static_cast<std::size_t>(ctx_->nCells());
+    std::vector<scalar> area(nc, scalar(0));
+    for (std::size_t c = 0; c < nc; ++c)
+        if (cutter.cutCell(cellFaces_[c], scalar(0.5)) == 0) area[c] = mag(cutter.faceArea()) / geo.cellVolumes[c];
+    // mDotc = interfaceArea R max(TSat - T, 0)/L, mDote = interfaceArea R
+    // max(T - TSat, 0)/L, L = |Hf2 - Hf1|.
+    const std::vector<scalar> T = T_->internalToHost();
+    const scalar L = std::abs(hc_), Ts = TSat_;
+    std::vector<scalar> c(nc), e(nc);
+    scalar cMax = 0, eMax = 0;
+    for (std::size_t i = 0; i < nc; ++i) {
+        const scalar aR = area[i] * R_;
+        c[i] = aR * std::max(Ts - T[i], scalar(0)) / L;
+        e[i] = aR * std::max(T[i] - Ts, scalar(0)) / L;
+        cMax = std::max(cMax, c[i]);
+        eMax = std::max(eMax, e[i]);
+    }
+    interfaceArea_.assign(area);
+    mDotc_.assign(c);
+    mDote_.assign(e);
+    // The spread rates (kept from before when no rate exceeds 1e-3).
+    const scalar mDotMin = scalar(1e-3);
+    if (cMax > mDotMin) spreadSource(c, mDotcSpread_, finalIter);
+    if (eMax > mDotMin) spreadSource(e, mDoteSpread_, finalIter);
+}
+
+void InterCondensatingEvaporatingSolver::spreadSource(const std::vector<scalar>& mDotIn, Array<scalar>& out,
+                                                      bool finalIter) {
+    // fvc::spreadSource: solve fvm::Sp(1, s) - fvm::laplacian(D, s) == mDotIn
+    // (s zeroGradient, from 0), then the rates rescaled to the integral of
+    // mDotIn in the cells with alpha1 < 1e-3 (vapour) and > 1 - 1e-3
+    // (liquid), with opposite signs, and 0 in the interface cells.
+    const fv::FvContext& ctx = *ctx_;
+    fv::volScalarField smear(ctx, "mDotSmear", scalar(0), "zeroGradient");
+    fv::fvScalarMatrix M = fv::fvm::Sp(scalar(1), smear);
+    M -= fv::fvm::laplacian(spreadD_, smear, schemes_.laplacian("laplacian(D,mDotSmear)"),
+                            schemes_.grad("grad(mDotSmear)"));
+    M.addSource(Array<scalar>(mDotIn), scalar(1));
+    logSolve(M.solve(linearSolver(finalIter ? "mDotSmearFinal" : "mDotSmear")));
+
+    const std::vector<scalar> sm = smear.internalToHost();
+    const std::vector<scalar> a1 = alpha1_->internalToHost();
+    const std::vector<scalar> a2 = alpha2_->internalToHost();
+    const std::vector<scalar>& V = pointInterp_->geometry().cellVolumes;
+    const std::size_t nc = sm.size();
+    const scalar cutoff = scalar(1e-3);
+    scalar intV = 0, intL = 0, int0 = 0;
+    for (std::size_t i = 0; i < nc; ++i) {
+        if (a1[i] < cutoff)
+            intV += a2[i] * sm[i] * V[i];
+        else if (a1[i] > scalar(1) - cutoff)
+            intL += a1[i] * sm[i] * V[i];
+    }
+    for (std::size_t i = 0; i < nc; ++i) int0 += V[i] * mDotIn[i];
+#ifdef VELA_SINGLE_PRECISION
+    const scalar vSmall = scalar(1e-37);
+#else
+    const scalar vSmall = scalar(1e-300);
+#endif
+    const scalar Nv = intV > vSmall ? int0 / intV : scalar(0);
+    const scalar Nl = intL > vSmall ? int0 / intL : scalar(0);
+    std::vector<scalar> o(nc);
+    for (std::size_t i = 0; i < nc; ++i) {
+        if (a1[i] < cutoff)
+            o[i] = Nv * (scalar(1) - a1[i]) * sm[i];
+        else if (a1[i] > scalar(1) - cutoff)
+            o[i] = -Nl * a1[i] * sm[i];
+        else
+            o[i] = 0;
+    }
+    out.assign(o);
 }
 
 // ============================================================== density
@@ -454,7 +621,21 @@ void InterCondensatingEvaporatingSolver::solveT(bool finalIter) {
     M += fv::fvm::div(rhoCpPhi, T, ds, dg);
     M.addSp(negContErr);
     M -= fv::fvm::laplacian(*kappaEff_, T, schemes_.laplacian("laplacian(" + kappaEff_->name() + "," + n + ")"), gs);
-    if (v2412_) {
+    if (heatResistance_) {
+        // interfaceHeatResistance::TSource(): fvm::Sp(IHR, T) - IHR TSat,
+        // IHR = interfaceArea R.
+        scalar* D = M.ldu().diag().data();
+        scalar* S = M.source().data();
+        const scalar* ia = interfaceArea_.data();
+        const scalar R = R_, Ts = TSat_;
+        parallel_for(
+            nc, VELA_LAMBDA(label i) {
+                const scalar V = v.m.V[i];
+                const scalar k = ia[i] * R;
+                D[i] += V * k;
+                S[i] += V * (k * Ts);
+            });
+    } else if (v2412_) {
         // mixture->TSource(): fvm::Sp(Vcoeff, T) - Vcoeff TSat + fvm::Sp(Ccoeff,
         // T) - Ccoeff TSat, Vcoeff = coeffE rho1 alpha1 L pos(T - TSat),
         // Ccoeff = coeffC rho2 alpha2 L pos(TSat - T), L = Hf2 - Hf1, from
@@ -509,8 +690,10 @@ void InterCondensatingEvaporatingSolver::step() {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         storePrevIter();
-        // mixture->correct() is empty for the constant model.
+        // mixture->correct() (empty for the constant model).
+        if (heatResistance_) correctHeatResistance(final);
         solveAlpha(final);
+        if (v2412_) correctInterface();  // interface.correct()
         if (!v2412_) solveRho();  // v2412 keeps rho = alpha1 rho1 + alpha2 rho2
         continuityError();
         auto UEqn = assembleUEqn(final);

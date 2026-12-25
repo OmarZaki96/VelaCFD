@@ -83,6 +83,13 @@ struct TrackMeshView {
     // (cyclicAMIPolyPatch::pointFace), -1 if none, -2 for faces of other
     // patches. Null without cyclicAMI patches.
     const label* amiReceive = nullptr;
+    // v2412 (cyclicAMIPolyPatch::pointFace): per boundary face, the faces
+    // of the neighbour patch it overlaps in AMI addressing order (CSR,
+    // polyMesh face indices) and whether its patch is the AMI owner.
+    const label* amiCandOffsets = nullptr;
+    const label* amiCandFaces = nullptr;
+    const label* amiOwner = nullptr;
+    const scalar* amiFraction = nullptr;  // the patch's fraction
     // particle::stepFractionSpan: in a sub-cycle of the time step (the
     // move-collide sub-cycles of a colliding cloud) the tets move over the
     // part [spanStart, spanStart + spanScale] of the mesh motion.
@@ -419,6 +426,107 @@ VELA_HD inline Roots3 cubicRoots(scalar a, scalar b, scalar c, scalar d) {
     set(2, r[1]);
     return out;
 }
+// OpenFOAM v2412's linearEqn, quadraticEqn and cubicEqn roots: leading
+// terms below VSMALL drop the degree, the discriminants are formed with
+// fma and zeroed below VSMALL, two equal real cubic roots need
+// |p| > sqrt(SMALL), and where the cubic has one real root and two complex
+// ones only the real one is returned (the v1912 form above also returns
+// the quadratic's roots, which can be real).
+VELA_HD inline Root1 linearRootV2412(scalar a, scalar b) {
+    if ((a < 0 ? -a : a) < kTrackVSmall) return {0, kRootNan};
+    const scalar ab = b / kTrackVGreat;
+    if ((ab < 0 ? -ab : ab) >= (a < 0 ? -a : a)) return {0, signOF(a) == signOF(b) ? kRootNegInf : kRootPosInf};
+    return {-b / a, kRootReal};
+}
+VELA_HD inline void quadraticRootsV2412(scalar a, scalar b, scalar c, Root1 r[2]) {
+    if ((a < 0 ? -a : a) < kTrackVSmall) {
+        r[0] = linearRootV2412(b, c);
+        r[1] = {0, kRootNan};
+        return;
+    }
+    const scalar w = a * c;
+    const scalar num = std::fma(-a, c, w) + std::fma(b, b / 4, -w);
+    const scalar disc = (num < 0 ? -num : num) > kTrackVSmall ? num : scalar(0);
+    if (disc > 0) {
+        const scalar x = -b / 2 - signOF(b) * std::sqrt(disc);
+        r[0] = linearRootV2412(-a, x);
+        r[1] = linearRootV2412(-x, c);
+    } else if (disc < 0) {
+        r[0] = r[1] = {0, kRootComplex};
+    } else {
+        r[0] = r[1] = linearRootV2412(a, b / 2);
+    }
+}
+VELA_HD inline Roots3 cubicRootsV2412(scalar a, scalar b, scalar c, scalar d) {
+    Roots3 out;
+    auto set = [&out](int i, Root1 r) {
+        out.v[i] = r.v;
+        out.t[i] = r.t;
+    };
+    if ((a < 0 ? -a : a) < kTrackVSmall) {
+        Root1 r[2];
+        quadraticRootsV2412(b, c, d, r);
+        set(0, r[0]);
+        set(1, r[1]);
+        set(2, {0, kRootNan});
+        return out;
+    }
+    const scalar w0 = a * c;
+    const scalar p = -(std::fma(-a, c, w0) + std::fma(b, b / scalar(3), -w0));
+    const scalar q = b * b * b * scalar(2) / 27 - b * c * a / 3 + d * a * a;
+    const scalar num = p * p * p / 27 + q * q / 4;
+    const scalar disc = (num < 0 ? -num : num) > kTrackVSmall ? num : scalar(0);
+    const bool threeReal = disc < 0, oneRealTwoComplex = disc > 0;
+    const bool twoReal = (p < 0 ? -p : p) > std::sqrt(kTrackSmall) && !(threeReal || oneRealTwoComplex);
+    const scalar sqrt3 = std::sqrt(scalar(3));
+    scalar x = 0;
+    if (threeReal) {
+        const scalar wCbRe = -q / 2, wCbIm = std::sqrt(-disc);
+        const scalar wAbs = std::cbrt(std::hypot(wCbRe, wCbIm));
+        const scalar wArg = std::atan2(wCbIm, wCbRe) / 3;
+        const scalar wRe = wAbs * std::cos(wArg), wIm = wAbs * std::sin(wArg);
+        if (b > 0)
+            x = -wRe - (wIm < 0 ? -wIm : wIm) * sqrt3 - b / 3;
+        else
+            x = 2 * wRe - b / 3;
+    } else if (oneRealTwoComplex) {
+        const scalar wCb = -q / 2 - signOF(q) * std::sqrt(disc);
+        const scalar w = std::cbrt(wCb);
+        const scalar t = w - p / (3 * w);
+        if (p + t * b < 0) {
+            x = t - b / 3;
+        } else {
+            const scalar xRe = -t / 2 - b / 3, xIm = sqrt3 / 2 * (w + p / 3 / w);
+            set(0, {-a * d / (xRe * xRe + xIm * xIm), kRootReal});
+            set(1, {xRe, kRootComplex});
+            set(2, {xIm, kRootComplex});
+            return out;
+        }
+    } else if (twoReal) {
+        if (q * b > 0) {
+            x = -2 * std::cbrt(q / 2) - b / 3;
+        } else {
+            x = std::cbrt(q / 2) - b / 3;
+            const Root1 r = linearRootV2412(-a, x);
+            set(0, r);
+            set(1, r);
+            set(2, linearRootV2412(x * x, a * d));
+            return out;
+        }
+    } else {
+        const Root1 r = linearRootV2412(a, b / 3);
+        set(0, r);
+        set(1, r);
+        set(2, r);
+        return out;
+    }
+    set(0, linearRootV2412(-a, x));
+    Root1 r[2];
+    quadraticRootsV2412(-x * x, c * x + a * d, d * x, r);
+    set(1, r[0]);
+    set(2, r[1]);
+    return out;
+}
 // cubicEqn::value and cubicEqn::derivative
 VELA_HD inline scalar cubicValue(scalar a, scalar b, scalar c, scalar d, scalar x) {
     return x * (x * (x * a + b) + c) + d;
@@ -469,7 +577,8 @@ VELA_HD inline scalar trackToMovingTri(const TrackMeshView& m, TrackState& s, co
                          : ((std::isnormal(detA[0]) && detA[0] <= 0) ? kTrackVGreat : scalar(1) / detA[0]);
     const scalar hitTol = m.v2412 ? -detA[0] * kTrackSmall : scalar(0);
     for (int i = 0; i < 4; ++i) {
-        const Roots3 mu = cubicRoots(hA[i], hB[i], hC[i], hD[i]);
+        const Roots3 mu =
+            m.v2412 ? cubicRootsV2412(hA[i], hB[i], hC[i], hD[i]) : cubicRoots(hA[i], hB[i], hC[i], hD[i]);
         for (int j = 0; j < 3; ++j) {
             if (mu.t[j] == kRootReal && cubicDerivative(hA[i], hB[i], hC[i], mu.v[j]) < hitTol) {
                 if (0 <= mu.v[j] && mu.v[j] < muH) {
@@ -762,11 +871,249 @@ VELA_HD inline void locateInCell(const TrackMeshView& m, TrackState& s, const Ve
     if (ok) track(m, s, sN, 0, ok);
 }
 
+// OpenFOAM's pointHit as the v2412 AMI crossing uses it.
+struct AmiHit {
+    bool hit = false, eligible = false;
+    Vec3 pt{0, 0, 0};
+    scalar dist = scalar(1e300);  // GREAT
+};
+
+VELA_HD inline scalar amiMag(const Vec3& v) { return std::sqrt(dotOF(v, v)); }
+
+// triangle::nearestPointClassify (Ericson): hit when the nearest point is
+// inside the triangle; the misses are eligible.
+VELA_HD inline AmiHit triNearestOF(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p) {
+    const scalar rootVSmall = scalar(1e-150);
+    AmiHit r;
+    auto miss = [&](const Vec3& x) {
+        r.hit = false;
+        r.eligible = true;
+        r.pt = x;
+        r.dist = amiMag(x - p);
+        return r;
+    };
+    const Vec3 ab = b - a, ac = c - a, ap = p - a;
+    const scalar d1 = dotOF(ab, ap), d2 = dotOF(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return miss(a);
+    const Vec3 bp = p - b;
+    const scalar d3 = dotOF(ab, bp), d4 = dotOF(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return miss(b);
+    const scalar vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        if ((d1 - d3) < rootVSmall) return miss(a);
+        const scalar v = d1 / (d1 - d3);
+        return miss(a + v * ab);
+    }
+    const Vec3 cp = p - c;
+    const scalar d5 = dotOF(ab, cp), d6 = dotOF(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return miss(c);
+    const scalar vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+        if ((d2 - d6) < rootVSmall) return miss(a);
+        const scalar w = d2 / (d2 - d6);
+        return miss(a + w * ac);
+    }
+    const scalar va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+        if (((d4 - d3) + (d5 - d6)) < rootVSmall) return miss(b);
+        const scalar w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return miss(b + w * (c - b));
+    }
+    if ((va + vb + vc) < rootVSmall) {
+        r.hit = true;
+        r.pt = (a + b + c) / scalar(3);
+        r.dist = amiMag(r.pt - p);
+        return r;
+    }
+    const scalar denom = scalar(1.0) / (va + vb + vc);
+    const scalar v = vb * denom, w = vc * denom;
+    r.hit = true;
+    r.pt = a + ab * v + ac * w;
+    r.dist = amiMag(r.pt - p);
+    return r;
+}
+
+// triangle::ray, algorithm VISIBLE: the intersection from the fast
+// FULL_RAY routine (tolerance 0), a hit only if the ray runs against the
+// triangle's normal; a miss gets the nearest point and the distance to the
+// plane intersection.
+VELA_HD inline AmiHit triRayVisibleOF(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& p, const Vec3& q) {
+    AmiHit r;
+    r.pt = p;
+    const Vec3 E0 = b - a, E1 = c - a;
+    const Vec3 n = scalar(0.5) * crossOF(E0, E1);
+    const scalar area = amiMag(n);
+    if (area < scalar(1e-300)) {
+        r.eligible = false;
+        r.pt = a;
+        r.dist = amiMag(a - p);
+        return r;
+    }
+    const Vec3 q1 = q / amiMag(q);
+    bool hit = false;
+    Vec3 pInter;
+    {
+        const Vec3 pv = crossOF(q1, E1);
+        const scalar det = dotOF(E0, pv);
+        if (!(det > -scalar(1e-150) && det < scalar(1e-150))) {
+            const scalar invDet = scalar(1.0) / det;
+            const Vec3 tv = p - a;
+            const scalar u = dotOF(tv, pv) * invDet;
+            if (!(u < 0 || u > scalar(1.0))) {
+                const Vec3 qv = crossOF(tv, E0);
+                const scalar v = dotOF(q1, qv) * invDet;
+                if (!(v < 0 || u + v > scalar(1.0))) {
+                    hit = true;
+                    pInter = a + u * E0 + v * E1;
+                }
+            }
+        }
+        if (!hit) pInter = p + dotOF(q1, a - p) * q1;
+    }
+    const scalar dist = dotOF(q1, pInter - p);
+    const bool eligible = dotOF(q1, n) < -scalar(1e-300);
+    if (hit && eligible) {
+        r.hit = true;
+        r.pt = pInter;
+        r.dist = dist;
+    } else {
+        r.hit = false;
+        r.eligible = eligible;
+        r.pt = triNearestOF(a, b, c, p).pt;
+        r.dist = amiMag(pInter - p);
+    }
+    return r;
+}
+
+// face::ray (VISIBLE) on the current points: the triangles about the
+// points' average; nearest hit, else the eligible miss whose plane point
+// is nearest (measured along the unnormalised direction n, as OpenFOAM).
+VELA_HD inline AmiHit faceRayOF(const TrackMeshView& m, label face, const Vec3& p, const Vec3& n) {
+    const label* f = m.faceVertices + m.faceOffsets[face];
+    const label np = m.faceOffsets[face + 1] - m.faceOffsets[face];
+    if (np == 3) return triRayVisibleOF(m.points[f[0]], m.points[f[1]], m.points[f[2]], p, n);
+    Vec3 ctr{0, 0, 0};
+    for (label k = 0; k < np; ++k) ctr = ctr + m.points[f[k]];
+    ctr = ctr / scalar(np);
+    scalar nearestHitDist = scalar(1e300), nearestMissDist = scalar(1e300);
+    bool eligible = false;
+    AmiHit nearest;
+    nearest.pt = p;
+    for (label k = 0; k < np; ++k) {
+        const Vec3& next = m.points[f[(k + 1) % np]];
+        const AmiHit cur = triRayVisibleOF(m.points[f[k]], next, ctr, p, n);
+        if (cur.hit) {
+            if (std::abs(cur.dist) < std::abs(nearestHitDist)) {
+                nearestHitDist = cur.dist;
+                nearest.hit = true;
+                nearest.eligible = false;
+                nearest.pt = cur.pt;
+            }
+        } else if (!nearest.hit && cur.eligible) {
+            eligible = true;
+            const scalar missDist = amiMag(cur.pt - (p + cur.dist * n));
+            if (missDist < nearestMissDist) {
+                nearestMissDist = missDist;
+                nearest.dist = cur.dist;
+                nearest.pt = cur.pt;
+            }
+        }
+    }
+    if (nearest.hit) {
+        nearest.dist = nearestHitDist;
+    } else {
+        nearest.eligible = eligible;
+    }
+    return nearest;
+}
+
+// face::nearestPoint on the current points: the triangles about
+// face::centre (area-weighted).
+VELA_HD inline AmiHit faceNearestOF(const TrackMeshView& m, label face, const Vec3& p) {
+    const label* f = m.faceVertices + m.faceOffsets[face];
+    const label np = m.faceOffsets[face + 1] - m.faceOffsets[face];
+    if (np == 3) return triNearestOF(m.points[f[0]], m.points[f[1]], m.points[f[2]], p);
+    Vec3 cp{0, 0, 0};
+    for (label k = 0; k < np; ++k) cp = cp + m.points[f[k]];
+    cp = cp / scalar(np);
+    scalar sumA = 0;
+    Vec3 sumAc{0, 0, 0};
+    for (label k = 0; k < np; ++k) {
+        const Vec3& a = m.points[f[k]];
+        const Vec3& b = m.points[f[(k + 1) % np]];
+        const Vec3 ttc = a + b + cp;
+        const scalar ta = amiMag(crossOF(a - cp, b - cp));
+        sumA += ta;
+        sumAc = sumAc + ta * ttc;
+    }
+    const Vec3 ctr = sumA > scalar(1e-300) ? sumAc / (scalar(3.0) * sumA) : cp;
+    AmiHit nearest;
+    nearest.pt = p;
+    for (label k = 0; k < np; ++k) {
+        const AmiHit cur = triNearestOF(m.points[f[k]], m.points[f[(k + 1) % np]], ctr, p);
+        if (std::abs(cur.dist) < std::abs(nearest.dist)) {
+            nearest.dist = cur.dist;
+            nearest.hit = cur.hit;
+            nearest.eligible = !cur.hit;
+            nearest.pt = cur.pt;
+        }
+    }
+    return nearest;
+}
+
+// v2412 cyclicAMIPolyPatch::pointFace (no transform): the first face of
+// the AMI addressing the ray along `n` hits (p moved onto it); else, from
+// the owner side (tgtPointFace) the face nearest p, from the other side
+// (srcPointFace) the miss with the smallest ray distance. -1: none.
+VELA_HD inline label amiPointFaceV2412(const TrackMeshView& m, label face, const Vec3& n, Vec3& p) {
+    const label bf = face - m.nInternalFaces;
+    const label k0 = m.amiCandOffsets[bf], k1 = m.amiCandOffsets[bf + 1];
+    const bool owner = m.amiOwner[bf] != 0;
+    AmiHit nearest;
+    label nearestFace = -1;
+    for (label k = k0; k < k1; ++k) {
+        const label nf = m.amiCandFaces[k];
+        const AmiHit ray = faceRayOF(m, nf, p, n);
+        if (ray.hit) {
+            p = ray.pt;
+            return nf;
+        }
+        if (owner) {
+            const AmiHit near = faceNearestOF(m, nf, p);
+            if (near.dist < nearest.dist) nearest = near, nearestFace = nf;
+        } else if (ray.dist < nearest.dist) {
+            nearest = ray;
+            nearestFace = nf;
+        }
+    }
+    if (nearest.hit || nearest.eligible) {
+        p = nearest.pt;
+        return nearestFace;
+    }
+    return -1;
+}
+
 // particle::hitCyclicAMIPatch (no transform): the particle moves to the
 // receiving face's cell, located from that cell's centre to its position,
 // and stays on a face so that the next track continues from it. Returns
 // false if the patch face has no receiving face (the particle is lost).
-VELA_HD inline bool hitCyclicAMI(const TrackMeshView& m, TrackState& s, const Vec3& direction, bool& ok) {
+// `displacement` (v2412): the displacement of the track that hit the face.
+VELA_HD inline bool hitCyclicAMI(const TrackMeshView& m, TrackState& s, const Vec3& direction, bool& ok,
+                                 const Vec3& displacement) {
+    if (m.v2412 && m.amiCandOffsets) {
+        // v2412: the receiving face from a ray along the displacement, the
+        // particle moved onto it, advanced by the patch's fraction of the
+        // displacement (that part of the step done untracked) and located.
+        Vec3 pos = position(m, s);
+        const scalar fraction = m.amiFraction[s.face - m.nInternalFaces];
+        const label recv = amiPointFaceV2412(m, s.face, displacement, pos);
+        if (recv < 0) return false;
+        s.face = s.tetFace = recv;
+        s.stepFraction += fraction;
+        locateInCell(m, s, pos + fraction * displacement, displacement, m.owner[recv], ok);
+        s.face = s.tetFace;
+        return true;
+    }
     const label recv = m.amiReceive[s.face - m.nInternalFaces];
     if (recv < 0) return false;
     const Vec3 pos = position(m, s);

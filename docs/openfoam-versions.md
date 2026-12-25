@@ -31,7 +31,13 @@ the volumetric B-spline product order of adjoint shape optimisation;
 particle tracking (a new particle is located from its cell's centre
 starting in the tet a trial track goes furthest in, tet faces are hit only
 below `-detA*SMALL`, and a particle that tracks backwards through 10 tets
-stops); MPPIC damping and packing corrections applied inside each tracking
+stops; on a moving mesh the tet moves with the mesh's own cell centres,
+not each cell's, and the hit cubic is solved as v2412's `cubicEqn` does,
+fused multiply-adds included; a particle that hits a cyclicAMI face is
+moved to where a ray along the whole step's displacement meets the faces
+the AMI weights name, then on by the patch's `fraction` of that
+displacement, untracked, and the AMI's point values enter the cell-point
+interpolation, gate `dpmAmi`); MPPIC damping and packing corrections applied inside each tracking
 step from fields built before the injection, the normal size distribution
 (`mu`, `sigma`) sampled through the normal CDF, and the patch-injection
 point's random draws in v2412's order; DSMC's random points in a tet
@@ -67,6 +73,11 @@ wall-distance and wall-function details listed with the adjoint and
 the volumetric B-spline product order of adjoint shape optimisation; and
 `regionSizeDistribution`'s files (v2412's set writers, raw `.xy` or
 gnuplot `.gplt`, one file per field) and its droplet volume pi d^3/6; and
+and the interface curvature corrected once per outer iteration, after the
+phase fraction (and its `interfaceHeatResistance` model, see
+[multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases));
+`OptimisationSwitches { useCombinedWallPatch 0; }` in the controlDict keeps
+the per-patch near-wall distance; and
 the wall-distance and wall-function details listed with the adjoint and
 interIsoFoam sections below; the meshWave wall distance on patches that
 are not walls is their cell's distance (v2412 ends with
@@ -280,6 +291,23 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   cyclicACMI or periodic AMI, `lowWeightCorrection` and faces that
   overlap nothing are refused. Gate `amiTopology2412` (a 2-D annulus, 5
   steps, 1e-13; the same case without the split fails it).
+- **Crank-Nicolson `ddt0`** (every field, ddtCorr's U and phi,
+  ddt(rho,U), the mesh flux): advanced at the first call of a time step
+  only; v1912 advances it again on every call (every outer corrector).
+- **VoF `alphaEqn.H`** (interFoam, compressibleInterFoam and the others
+  that share it, not MPPICInterFoam): with Crank-Nicolson the high-order
+  alpha flux is `flux(phi, alpha1)`, not v1912's `phiCN` and alpha blend.
+- **rigidBodyMotion `accelerationRelaxation`**: a Function1 of the motion
+  state's (new) time; v1912 reads a number. floatingObject matches v2412
+  to 1e-8 over 10 steps once the body moves. Gate `floatingObjectV2412`.
+- **movingWallVelocity old face centres**: `face::centre` of the old
+  points, whose rounding differs from the mesh face centres, so a wall at
+  rest gets a round-off velocity; at an open `pressureInletOutletVelocity`
+  atmosphere the sign of the resulting first-step flux picks inflow or
+  outflow. v1912 computes the same, but Vela keeps the mesh face centres
+  there: on a closed domain the round-off wall flux passes adjustPhi in
+  OpenFOAM only together with the round-off point motion of its rigid-body
+  transform, which Vela does not reproduce bit for bit.
 
 Gate `ami2412` (stored v2412 results of an annular-sector case with a
 curved non-conformal AMI and corner wall cells) checks the first two; the

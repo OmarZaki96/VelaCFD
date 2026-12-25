@@ -59,7 +59,7 @@ private:
 // host's (FvContext).
 void gamgFaceAreaWeights(const Vec3* Sf, label n, scalar* weights, scalar* magnitudes);
 
-// movingWallVelocity on faces start .. start+n-1: Up = (Cf - Cf0)/dt (zero
+// movingWallVelocity on faces start .. start+n-1: Up = (Cf - Cf0)/dt (zero; Cf0 per patch face, from 0)
 // when atRest) with its normal component replaced by the mesh flux's,
 // meshPhi/(|Sf| + 1e-300); written to up[0 .. n-1].
 void movingWallVelocity(const Vec3* Cf, const Vec3* Cf0, const Vec3* Sf, const scalar* meshPhi, label start, label n,

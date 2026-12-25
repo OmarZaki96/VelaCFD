@@ -83,6 +83,9 @@ private:
     std::unique_ptr<fv::volScalarField> porosity_;
     io::FieldData porosityData_;
     scalar porAlpha_ = 0, porBeta_ = 0, porD50_ = 0, porKC_ = 0, porGammaP_ = 0;
+    // Set when porosityProperties has no JensenEtAl2014Coeffs (an error at
+    // the first momentum equation, as in v2412).
+    std::string porCoeffsMissing_;
 };
 
 // v2412 reconstructionSchemes output: with writeFields interfaceNormal.<phase>

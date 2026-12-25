@@ -392,6 +392,12 @@ void TrackMesh::movePoints(const std::vector<Vec3>& oldPoints) {
         ccOldHost_ = prevCentres_;
         ccNewHost_ = geometry_.cellCentres;
         prevCentres_ = geometry_.cellCentres;
+    } else if (io::v2412Dialect()) {
+        // v2412 movingTetGeometry: the mesh's cell centres (oldCellCentres
+        // and cellCentres, primitiveMesh's construction) at the old and
+        // the new points. v1912: cell::centre of each cell.
+        ccOldHost_ = computeGeometry(mesh_, oldPointsHost_.data()).cellCentres;
+        ccNewHost_ = computeGeometry(mesh_, mesh_.points.data()).cellCentres;
     } else {
         for (label c = 0; c < nc; ++c) {
             ccOldHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, oldPointsHost_);
@@ -410,6 +416,22 @@ void TrackMesh::setAmiReceive(const std::vector<label>& receive) {
     amiReceiveHost_ = receive;
     amiReceive_ = Array<label>(static_cast<label>(receive.size()));
     if (!receive.empty()) amiReceive_.assign(receive);
+}
+
+void TrackMesh::setAmiCandidates(const std::vector<label>& offsets, const std::vector<label>& faces,
+                                 const std::vector<label>& owner, const std::vector<scalar>& fraction) {
+    amiFractionHost_ = fraction;
+    amiFraction_ = Array<scalar>(static_cast<label>(fraction.size()));
+    if (!fraction.empty()) amiFraction_.assign(fraction);
+    amiCandOffsetsHost_ = offsets;
+    amiCandFacesHost_ = faces;
+    amiOwnerHost_ = owner;
+    amiCandOffsets_ = Array<label>(static_cast<label>(offsets.size()));
+    amiCandFaces_ = Array<label>(static_cast<label>(faces.size()));
+    amiOwner_ = Array<label>(static_cast<label>(owner.size()));
+    if (!offsets.empty()) amiCandOffsets_.assign(offsets);
+    if (!faces.empty()) amiCandFaces_.assign(faces);
+    if (!owner.empty()) amiOwner_.assign(owner);
 }
 
 TrackMeshView TrackMesh::view() const {
@@ -434,6 +456,12 @@ TrackMeshView TrackMesh::view() const {
         v.cellCentresNew = ccNew_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceive_.data();
+    if (!amiCandOffsetsHost_.empty()) {
+        v.amiCandOffsets = amiCandOffsets_.data();
+        v.amiCandFaces = amiCandFaces_.data();
+        v.amiOwner = amiOwner_.data();
+        v.amiFraction = amiFraction_.data();
+    }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
     v.v2412 = io::v2412Dialect();
@@ -462,6 +490,12 @@ TrackMeshView TrackMesh::hostView() const {
         v.cellCentresNew = ccNewHost_.data();
     }
     if (!amiReceiveHost_.empty()) v.amiReceive = amiReceiveHost_.data();
+    if (!amiCandOffsetsHost_.empty()) {
+        v.amiCandOffsets = amiCandOffsetsHost_.data();
+        v.amiCandFaces = amiCandFacesHost_.data();
+        v.amiOwner = amiOwnerHost_.data();
+        v.amiFraction = amiFractionHost_.data();
+    }
     v.spanStart = spanStart_;
     v.spanScale = spanScale_;
     v.v2412 = io::v2412Dialect();

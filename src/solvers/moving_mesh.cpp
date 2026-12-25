@@ -362,10 +362,13 @@ const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
         meshPhiCN0_ = Array<scalar>(nf);
         scalar* m0 = meshPhiCN0_.data();
         parallel_for(nf, VELA_LAMBDA(label f) { m0[f] = 0; });
-    } else if (ti != meshPhiCNHold_) {
+        meshPhiCNEvaluated_ = ti;
+    } else if (ti != meshPhiCNHold_ && !(io::v2412Dialect() && meshPhiCNEvaluated_ == ti)) {
         // meshPhiCN_0 = coef0 meshPhi.oldTime() - ocCoeff meshPhiCN_0;
         // OpenFOAM 13 once per step (the assignment updates the field's
-        // time index), v1912 at every call.
+        // time index), v2412 at the first call of a step, v1912 at every
+        // call.
+        meshPhiCNEvaluated_ = ti;
         if (io::foundationDialect()) meshPhiCNHold_ = ti;
         const scalar c0 = ti > meshPhiCNStart_ + 1 ? 1 + oc : scalar(1);
         scalar* m0 = meshPhiCN0_.data();
@@ -396,6 +399,30 @@ void IncompressibleSolver::restartMovingWalls() {
     if (!meshMoving() || !case_.hasField("meshPhi", startTimeName_)) return;
     if (updateMovingWallVelocity(true)) U_->correctFixedValueBoundaries();
 }
+
+namespace {
+// OpenFOAM's face::centre (v1912 and v2412): a triangle's vertex mean
+// (1/3)(a+b+c); otherwise the fan triangles about the vertex average,
+// weighted by twice their areas |(p - c) x (next - c)|.
+Vec3 faceCentreFaceForm(const std::vector<Vec3>& p) {
+    const std::size_t n = p.size();
+    if (n == 3) return (scalar(1) / scalar(3)) * (p[0] + p[1] + p[2]);
+    Vec3 c{0, 0, 0};
+    for (const Vec3& x : p) c += x;
+    c /= scalar(n);
+    scalar sumA = 0;
+    Vec3 sumAc{0, 0, 0};
+    for (std::size_t k = 0; k < n; ++k) {
+        const Vec3& a = p[k];
+        const Vec3& b = p[(k + 1) % n];
+        const Vec3 ttc = a + b + c;
+        const scalar ta = mag(cross(a - c, b - c));
+        sumA += ta;
+        sumAc += ta * ttc;
+    }
+    return sumA > scalar(1e-300) ? sumAc / (scalar(3) * sumA) : c;
+}
+}  // namespace
 
 // movingWallVelocity: Up = (Cf - Cf0)/deltaT with its normal component
 // replaced by the mesh flux's, Un = meshPhi/|Sf| (fvc::meshPhi(U), one call
@@ -455,12 +482,38 @@ bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
         if (!mp || (mp->type() != "movingWallVelocity" && !noSlip)) continue;
         any = true;
         if (mp->size() == 0) continue;
-        // On the device, where the moved mesh's geometry is (the same
-        // arithmetic as the host's, bit for bit).
+        // The old centres as OpenFOAM's face::centre of the step-start
+        // points (its arithmetic differs in rounding from the mesh face
+        // centres, so a mesh at rest gets a round-off wall velocity, as
+        // OpenFOAM's). v1912 does the same, but there a round-off wall
+        // flux on a closed domain needs OpenFOAM's round-off point motion
+        // too (its rigid-body transform; adjustPhi divides by the total
+        // flux), which Vela does not reproduce: v1912 runs keep the mesh
+        // face centres. The rest on the device, where the moved mesh's
+        // geometry is (the same arithmetic as the host's, bit for bit).
+        const label n = mp->size();
+        const bool faceForm = io::v2412Dialect();
+        Array<Vec3> oldFc;
+        if (faceForm) oldFc = Array<Vec3>(n);
+        if (faceForm && !atRest) {
+            std::vector<Vec3> h(static_cast<std::size_t>(n));
+            const std::vector<label>& pf = mesh_->polyFaces();
+            const PolyMesh& pm = *movedMesh_;
+            std::vector<Vec3> fp;
+            for (label k = 0; k < n; ++k) {
+                const label f = pf[static_cast<std::size_t>(mp->start() + k)];
+                fp.clear();
+                for (label j = pm.faceOffsets[f]; j < pm.faceOffsets[f + 1]; ++j)
+                    fp.push_back(stepStartPoints_[static_cast<std::size_t>(pm.faceVertices[j])]);
+                h[static_cast<std::size_t>(k)] = faceCentreFaceForm(fp);
+            }
+            oldFc.assign(h);
+        }
         const FvMeshView v = mesh_->view();
         Array<Vec3>& up = mp->refValue();
-        movingWallVelocity(v.Cf, mesh_->oldFaceCentresDevice().data(), v.Sf, ddtMeshPhi().data(), mp->start(),
-                           mp->size(), static_cast<scalar>(dt), atRest || noSlip, up.data());
+        const Vec3* cf0 = faceForm ? oldFc.data() : mesh_->oldFaceCentresDevice().data() + mp->start();
+        movingWallVelocity(v.Cf, cf0, v.Sf, ddtMeshPhi().data(), mp->start(), n, static_cast<scalar>(dt),
+                           atRest || noSlip, up.data());
         if (!atRest && !noSlip && stitchedOriginalPatch(i)) stitchedWallVelocity(i, dt, up);
     }
     return any;
@@ -741,8 +794,10 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
                                                 : updateMovingWallVelocity();
     if (!stitchMeshPhi.empty()) stitchedFaceVelocity(nonConformalStitchLayout(*mesh_), newStep);
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
-    // (the others when U is next corrected).
-    if (walls && !correctPhi && !moveKeepsUBoundary_) U.correctFixedValueBoundaries();
+    // (the others when U is next corrected). The update looks up the field
+    // named "U" only: a velocity named otherwise (DPMFoam's U.air) keeps
+    // its boundary values until it is next corrected.
+    if (walls && !correctPhi && !moveKeepsUBoundary_ && U.name() == "U") U.correctFixedValueBoundaries();
     if (amiTopo_) {
         // dynamicMotionSolverFvMeshAMI::update: U.correctBoundaryConditions(),
         // Uf = fvc::interpolate(U).
@@ -762,8 +817,10 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         // correctUphiBCs (inside CorrectPhi): the patches that fix U are
         // evaluated with this absolute flux (their coefficients updated
         // again).
-        refreshMovingWallsCN(true);
-        U.correctFixedValueBoundaries();
+        if (correctPhiRuns()) {
+            refreshMovingWallsCN(true);
+            U.correctFixedValueBoundaries();
+        }
         correctPhiAfterMotion();
         makeFluxRelative(*phi_);
     }

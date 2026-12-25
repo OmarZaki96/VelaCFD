@@ -20,6 +20,10 @@
 
 #include "vela/solvers/inter.hpp"
 
+namespace vela::functionObjects {
+class CellPointInterpolation;
+}
+
 namespace vela::solvers {
 
 class InterCondensatingEvaporatingSolver : public InterSolver {
@@ -54,6 +58,15 @@ public:
     // v2412's mDotC and mDotE (written at write times), cells and boundary.
     void mDotFields(fv::volScalarField& c, fv::volScalarField& e) const;
 
+    // v2412's interfaceHeatResistance model: correct() (the interface area
+    // of the cells cut by the 0.5 isosurface of the point-interpolated
+    // alpha1, the mass rates and their spread), at start-up and before each
+    // outer iteration's phase fraction.
+    void correctHeatResistance(bool finalIter);
+    // fvc::spreadSource of a mass rate into out (left unchanged when no
+    // cell's rate exceeds 1e-3).
+    void spreadSource(const std::vector<scalar>& mDotIn, Array<scalar>& out, bool finalIter);
+
     // rhoCp from rho and the limited fraction (constructor; a member
     // function because nvcc's device lambdas cannot live in constructors).
     void initRhoCp();
@@ -72,6 +85,13 @@ private:
     // interface corrected after the phase fraction.
     bool v2412_ = false;
     scalar TSat_ = 0, coeffC_ = 0, coeffE_ = 0, Prt_ = 1;
+    // phaseChangeTwoPhaseModel interfaceHeatResistance (v2412): R, spread,
+    // the diffusivity of the spread, the point interpolation and the fields.
+    bool heatResistance_ = false;
+    scalar R_ = 0, spread_ = 0, spreadD_ = 0;
+    std::unique_ptr<functionObjects::CellPointInterpolation> pointInterp_;
+    std::vector<std::vector<label>> cellFaces_;
+    Array<scalar> interfaceArea_, mDotc_, mDote_, mDotcSpread_, mDoteSpread_;
     scalar Cp1_ = 0, Cp2_ = 0, kappa1_ = 0, kappa2_ = 0, hc_ = 0;
     io::FieldData Tdata_, rhoData_;
     std::unique_ptr<fv::volScalarField> T_, rhoCp_, kappaEff_;

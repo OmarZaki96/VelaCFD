@@ -128,6 +128,7 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("rotationCentre", c.rotationCentre);
     if (d.readIfPresent("rotationAngle", c.rotationAngle)) c.hasRotationAngle = true;
     d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
+    d.readIfPresent("fraction", c.fraction);
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
     d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
     c.hasScale = d.found("scale");

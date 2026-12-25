@@ -186,7 +186,7 @@ void movingWallVelocity(const Vec3* Cf, const Vec3* Cf0, const Vec3* Sf, const s
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
-            const Vec3 Uc = atRest ? Vec3{} : (Cf[f] - Cf0[f]) / dt;
+            const Vec3 Uc = atRest ? Vec3{} : (Cf[f] - Cf0[k]) / dt;
             const scalar magSf = mag(Sf[f]);
             const Vec3 nf = Sf[f] / magSf;
             const scalar Un = meshPhi[f] / (magSf + scalar(1e-300));

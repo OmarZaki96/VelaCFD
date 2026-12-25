@@ -146,6 +146,15 @@ AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& geometry, la
 // Faces kept for a non-conformal patch on a moving mesh (stitched again at
 // every move): the stitched ones, then placeholders.
 label nonConformalGhostCapacity(label nOrig, label nNbrOrig);
+// Per face of the untransformed cyclicAMI patch `patchIndex`: the faces of
+// its neighbour patch it overlaps (local indices, CSR in offsets) and the
+// normalised weights that interpolate the neighbour's face values onto it
+// (OpenFOAM's AMI interpolateToSource/ToTarget).
+struct AmiPatchWeights {
+    std::vector<label> offsets{0}, faces;
+    std::vector<double> weights;
+};
+AmiPatchWeights amiPatchWeights(const PolyMesh& mesh, const MeshGeometry& geometry, label patchIndex);
 
 // The AMI of the cyclicAMI patch `patchIndex` over its neighbour: per face
 // (CSR offsets), the neighbour faces it overlaps in OpenFOAM's walk order

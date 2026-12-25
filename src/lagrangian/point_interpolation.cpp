@@ -8,7 +8,9 @@
 #include <vector>
 
 #include "vela/core/exec.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/shared_points.hpp"
@@ -16,6 +18,104 @@
 namespace vela::lagrangian {
 
 PointInterpolation::~PointInterpolation() = default;
+
+namespace {
+
+// One term of the separated contributions: point `to` gets coeff times
+// the value of point `from` (on the neighbour side of a cyclicAMI patch).
+struct SeparatedLink {
+    label to, from;
+    double coeff;
+};
+
+bool linkedPoint(const std::vector<SeparatedLink>& links, label p) {
+    for (const SeparatedLink& l : links)
+        if (l.to == p) return true;
+    return false;
+}
+
+// The terms of cyclicAMIPointPatchField::swapAddSeparated for every
+// untransformed cyclicAMI couple: owner points from the neighbour's points
+// and back (primitivePatchInterpolation: point-to-face is the face's point
+// average, face-to-point the inverse face-centre distance weights).
+std::vector<SeparatedLink> separatedLinks(const PolyMesh& mesh, const MeshGeometry& g) {
+    using sz = std::size_t;
+    std::vector<SeparatedLink> links;
+    struct Side {
+        std::vector<label> pts;                                  // patch points
+        std::vector<std::vector<label>> facePts;                 // per face: local points
+        std::vector<std::vector<std::pair<label, double>>> f2p;  // per local point: (face, weight)
+    };
+    auto side = [&](const Patch& pt) {
+        Side s;
+        std::vector<long> local(static_cast<sz>(mesh.nPoints()), -1);
+        s.facePts.resize(static_cast<sz>(pt.size));
+        for (label i = 0; i < pt.size; ++i) {
+            const label f = pt.start + i;
+            for (label k = mesh.faceOffsets[static_cast<sz>(f)]; k < mesh.faceOffsets[static_cast<sz>(f) + 1]; ++k) {
+                const label q = mesh.faceVertices[static_cast<sz>(k)];
+                if (local[static_cast<sz>(q)] < 0) {
+                    local[static_cast<sz>(q)] = static_cast<long>(s.pts.size());
+                    s.pts.push_back(q);
+                }
+                s.facePts[static_cast<sz>(i)].push_back(static_cast<label>(local[static_cast<sz>(q)]));
+            }
+        }
+        s.f2p.resize(s.pts.size());
+        for (label i = 0; i < pt.size; ++i)
+            for (const label lq : s.facePts[static_cast<sz>(i)]) {
+                const Vec3 d = mesh.points[static_cast<sz>(s.pts[static_cast<sz>(lq)])] -
+                               g.faceCentres[static_cast<sz>(pt.start + i)];
+                s.f2p[static_cast<sz>(lq)].push_back(
+                    {i, 1.0 / std::sqrt(double(d.x) * d.x + double(d.y) * d.y + double(d.z) * d.z)});
+            }
+        for (auto& l : s.f2p) {
+            double sum = 0;
+            for (const auto& x : l) sum += x.second;
+            for (auto& x : l) x.second /= sum;
+        }
+        return s;
+    };
+    // to-side points from the from-side points through the AMI weights of
+    // the to-side faces.
+    auto addLinks = [&](const Side& to, const Side& from, const AmiPatchWeights& w) {
+        for (std::size_t lp = 0; lp < to.pts.size(); ++lp) {
+            std::vector<std::pair<label, double>> acc;
+            for (const auto& [face, wf] : to.f2p[lp])
+                for (label k = w.offsets[static_cast<sz>(face)]; k < w.offsets[static_cast<sz>(face) + 1]; ++k) {
+                    const label nf = w.faces[static_cast<sz>(k)];
+                    const std::vector<label>& fp = from.facePts[static_cast<sz>(nf)];
+                    const double c = wf * w.weights[static_cast<sz>(k)] / double(fp.size());
+                    for (const label lq : fp) {
+                        const label q = from.pts[static_cast<sz>(lq)];
+                        auto it = std::find_if(acc.begin(), acc.end(), [q](const auto& x) { return x.first == q; });
+                        if (it == acc.end())
+                            acc.push_back({q, c});
+                        else
+                            it->second += c;
+                    }
+                }
+            for (const auto& [q, c] : acc) links.push_back({to.pts[lp], q, c});
+        }
+    };
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        const Patch& p = mesh.patches[i];
+        if (p.type != "cyclicAMI" || p.size == 0 || p.coupling.transform == "rotational" ||
+            p.coupling.transform == "translational")
+            continue;
+        const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                     [&](const Patch& q) { return q.name == p.coupling.neighbourPatch; });
+        if (it == mesh.patches.end()) continue;
+        const std::size_t j = static_cast<std::size_t>(it - mesh.patches.begin());
+        if (j < i) continue;  // the owner side does both directions
+        const Side a = side(p), b = side(*it);
+        addLinks(a, b, amiPatchWeights(mesh, g, static_cast<label>(i)));
+        addLinks(b, a, amiPatchWeights(mesh, g, static_cast<label>(j)));
+    }
+    return links;
+}
+
+}  // namespace
 
 PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry& geometry,
                                        const io::MeshExtras* extras) {
@@ -82,12 +182,52 @@ PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry&
         sums[static_cast<sz>(p)] = sum;
     }
     if (shared_) shared_->sum(sums, 1);
+    // Separated coupled patches (cyclicAMIPointPatchField::swapAddSeparated):
+    // each side's point sums go to the neighbour's faces (face average of
+    // its points), are AMI-interpolated across and spread to the points
+    // (inverse face-centre distances), and are added: to the weight sums
+    // first, then to the interpolated values. All linear, so the
+    // neighbour's normalised point weights are folded into each point's.
+    const std::vector<SeparatedLink> links =
+        parallel::active() ? std::vector<SeparatedLink>{} : separatedLinks(mesh, geometry);
+    if (!links.empty()) {
+        std::vector<double> add(static_cast<sz>(nPoints_), 0.0);
+        for (const SeparatedLink& l : links) add[static_cast<sz>(l.to)] += l.coeff * sums[static_cast<sz>(l.from)];
+        for (label p = 0; p < nPoints_; ++p) sums[static_cast<sz>(p)] += add[static_cast<sz>(p)];
+    }
+    std::vector<std::vector<std::pair<label, double>>> eff(static_cast<sz>(nPoints_));
     for (label p = 0; p < nPoints_; ++p) {
         const auto& s = src[static_cast<sz>(p)];
         const std::vector<double>& wp = wps[static_cast<sz>(p)];
-        for (std::size_t i = 0; i < s.size(); ++i) {
-            ids.push_back(s[i]);
-            w.push_back(static_cast<scalar>(wp[i] / sums[static_cast<sz>(p)]));
+        for (std::size_t i = 0; i < s.size(); ++i)
+            eff[static_cast<sz>(p)].push_back({s[i], wp[i] / sums[static_cast<sz>(p)]});
+    }
+    if (!links.empty()) {
+        const std::vector<std::vector<std::pair<label, double>>> own = eff;
+        for (const SeparatedLink& l : links)
+            for (const auto& [id, wq] : own[static_cast<sz>(l.from)]) {
+                auto& e = eff[static_cast<sz>(l.to)];
+                auto it = std::find_if(e.begin(), e.end(), [id = id](const auto& x) { return x.first == id; });
+                if (it == e.end())
+                    e.push_back({id, l.coeff * wq});
+                else
+                    it->second += l.coeff * wq;
+            }
+        // v2412 (volPointInterpolation::interpolateOne): the boundary
+        // points' values are scaled by the inverse of the interpolated one.
+        if (io::v2412Dialect())
+            for (label p = 0; p < nPoints_; ++p) {
+                auto& e = eff[static_cast<sz>(p)];
+                double one = 0;
+                for (const auto& x : e) one += x.second;
+                if (!linkedPoint(links, p) || one <= 0) continue;
+                for (auto& x : e) x.second /= one;
+            }
+    }
+    for (label p = 0; p < nPoints_; ++p) {
+        for (const auto& [id, wv] : eff[static_cast<sz>(p)]) {
+            ids.push_back(id);
+            w.push_back(static_cast<scalar>(wv));
         }
         off[static_cast<sz>(p) + 1] = static_cast<label>(ids.size());
     }

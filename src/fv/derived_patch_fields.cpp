@@ -3236,6 +3236,86 @@ void UniformFixedValuePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     set_ = true;
 }
 
+// -------------------------------------------------- timeVaryingMassSorption
+namespace {
+VELA_HD inline scalar pos0Part(scalar x) { return x > 0 ? x : scalar(0); }
+}  // namespace
+
+TimeVaryingMassSorptionPatchField::TimeVaryingMassSorptionPatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, MixedPatchField<scalar>::Kind::fixedValue, spec, "timeVaryingMassSorption") {
+    const std::string t = "timeVaryingMassSorption";
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, t);
+    kabs_ = d.get<scalar>("kabs");
+    max_ = d.get<scalar>("max");
+    kdes_ = d.getOrDefault<scalar>("kdes", scalar(0));
+    if (kabs_ < 0 || max_ < 0 || kdes_ < 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " kabs, max and kdes must be >= 0");
+    if (spec.value.empty()) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " needs a value");
+    value0_ = Array<scalar>(this->size_);
+    if (const auto* sch = ctx.registry().schemes(); sch && !spec.fieldName.empty()) {
+        const DdtScheme::Kind k = sch->ddt(spec.fieldName).kind;
+        if (k != DdtScheme::Kind::Euler && k != DdtScheme::Kind::CrankNicolson)
+            io::refuse("boundaryConditions", "patch " + patchName(ctx, patchi) + ": " + t +
+                                                 " with a ddt scheme other than Euler or CrankNicolson");
+    }
+}
+
+void TimeVaryingMassSorptionPatchField::source(const scalar* internal, scalar* out) const {
+    const label n = this->size_;
+    if (n == 0) return;
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    const scalar* cp = this->refValue().data();
+    const scalar kabs = kabs_, mx = max_, kdes = kdes_;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar ci = internal[m.owner[start + i]];
+            const scalar w = pos0Part(1 - cp[i] / mx);
+            out[i] = -kabs * w * pos0Part(ci - cp[i]) + kdes * pos0Part(cp[i] - ci);
+        });
+}
+
+void TimeVaryingMassSorptionPatchField::beginSubStep(scalar dt) {
+    const label n = this->size_;
+    scalar* v0 = value0_.data();
+    const scalar* cp = this->refValue().data();
+    if (n > 0) parallel_for(n, VELA_LAMBDA(label i) { v0[i] = cp[i]; });
+    timeIndex_ = this->ctx_.registry().timeIndex();
+    subDt_ = dt;
+}
+
+void TimeVaryingMassSorptionPatchField::endSubCycle() {
+    subDt_ = -1;
+    timeIndex_ = -1;
+}
+
+void TimeVaryingMassSorptionPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    const label n = this->size_;
+    if (!args.internal || n == 0) return;
+    scalar* cp = this->refValue().data();
+    // The old-time value: the value at the end of the last time step.
+    const long long ti = this->ctx_.registry().timeIndex();
+    scalar* v0 = value0_.data();
+    if (ti != timeIndex_ && subDt_ < 0) {
+        parallel_for(n, VELA_LAMBDA(label i) { v0[i] = cp[i]; });
+        timeIndex_ = ti;
+    }
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    const scalar* internal = static_cast<const scalar*>(args.internal);
+    const scalar dt = subDt_ > 0 ? subDt_ : static_cast<scalar>(this->ctx_.registry().deltaT());
+    const scalar kabs = kabs_, mx = max_, kdes = kdes_;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar ci = internal[m.owner[start + i]];
+            const scalar w = pos0Part(1 - cp[i] / mx);
+            scalar d = kabs * w * pos0Part(ci - cp[i]) * dt;
+            d -= kdes * pos0Part(cp[i] - ci) * dt;
+            cp[i] = v0[i] + d;
+        });
+}
+
 // --------------------------------------------------------- scaledFixedValue
 template <class T>
 ScaledFixedValuePatchField<T>::ScaledFixedValuePatchField(const FvContext& ctx, label patchi,

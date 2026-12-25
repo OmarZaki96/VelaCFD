@@ -1069,6 +1069,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
     }
     if (t == "kLowReWallFunction") return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
+    if (t == "timeVaryingMassSorption") {
+        if constexpr (std::is_same_v<T, scalar>) {
+            return std::make_unique<TimeVaryingMassSorptionPatchField>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar");
+        }
+    }
     if (t == "uniformFixedValue") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");

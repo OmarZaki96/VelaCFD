@@ -575,6 +575,21 @@ momentum and time-step handling are those of interPhaseChangeFoam cases
   direction and the surface tension curvature keep their start-up values.
   The mixture viscosity is frozen as in interPhaseChangeFoam cases. VelaCFD
   reproduces both.
+- **interfaceHeatResistance** (v2412 cases only; refused under v1912):
+  `phaseChangeTwoPhaseModel interfaceHeatResistance;` with `R` and `spread`
+  (in `interfaceHeatResistanceCoeffs` or at the top level). Before each
+  outer iteration's phase fraction (and once at start-up) the interface area
+  per volume is the isoface area of the cells cut by the 0.5 isosurface of
+  the point-interpolated alpha, and the rates are `interfaceArea R max(TSat
+  - T, 0)/L` (condensation) and `interfaceArea R max(T - TSat, 0)/L`
+  (evaporation), `L = |hf.vapour - hf.liquid|`. The alpha sources divide them
+  by `rho_l (alpha + SMALL)`, the latent heat is `Sp(interfaceArea R, T) -
+  interfaceArea R TSat`, and the p_rgh source uses the rates spread by
+  `fvc::spreadSource` (a solve of `s - laplacian(D, s) = mDot` named
+  `mDotSmear`, `D = spread/sqr(gAverage(nonOrthDeltaCoeffs))`, rescaled into
+  the pure phases) once a rate exceeds 1e-3. `interfaceArea`, `mDotc` and
+  `mDote` are written. Serial runs only. Gate `heatResistanceV2412`
+  (`tests/multiphase/heat_resistance_v2412_validation.sh`).
 - `p` is written as `p_rgh + rho g.h` from the first pressure corrector on;
   the `p` file of the start time is not used (it would only set a reference
   level).
@@ -2402,6 +2417,23 @@ differs from v1912's:
 - `kineticGasEvaporation` (Hertz-Knudsen, with the interface area from the
   cells cut by the `isoAlpha` iso-surface of the point-interpolated phase
   fraction; serial runs);
+- `interfaceOxideRate` (oxideFormation): `mDot = C Salpha Soxide ST`,
+  `Salpha` 1 in those cut cells, `Soxide = max((oxideCrit - alpha_to)/oxideCrit, 0)`,
+  `ST = exp(1 - 1/max((T - Tsolidus)/(Tliquidus - Tsolidus), 1e-6))`, plus
+  `rho_to source()` in the cells next to `timeVaryingMassSorption` patches
+  of the oxide fraction (that condition steps its value explicitly from the
+  old-time value; inside the alpha sub-cycle each sub-step counts as a time
+  step, as in v2412);
+- `diffusionGasEvaporation` (poolEvaporationMultiComponent): `mDot =
+  -pos(T - Tactivate) C rho_gas D_v (grad(Ygm) . nVolHatfv) area/(1 - YvSat)`,
+  `Ygm = max(alpha_from YvSat + alpha_to Y_v, 0)`, YvSat from an Antoine
+  `saturationPressure` (other types refused), `D_v = alphah/rho/Le`. Neither
+  it nor interfaceOxideRate has a linearisation: their dmdt goes into the T
+  equation explicitly;
+- a multi-component phase's `addDiffusion true` (with `Sct`, default 1)
+  adds v2412's turbulent diffusion step `fvm::ddt(Y) - fvc::ddt(Y) -
+  laplacian(alpha nut/Sct, Y)` (solver `diffusion<Y field>`) after the
+  species MULES solve;
 - tabulated thermo (`icoTabulated` density, `hTabulated` heat capacity,
   `tabulated` viscosity and conductivity, on non-uniform temperature tables
   of up to 8 rows);
@@ -2416,6 +2448,11 @@ agree to 1e-10); a changed evaporation coefficient and a single sub-cycle
 must fail. The v2412 mixerVesselAMI2D and solidMelting2D tutorials match
 v2412 to 1e-10 too; poolEvaporation needs externalWallHeatFluxTemperature,
 which this solver refuses.
+`tests/multiphase/ico_phase_change_v2412_validation.sh <build-dir>` compares
+four 2-D cases (oxide with a sorption wall and alpha sub-cycling, kinetic
+with and without the volume change, diffusion with kEpsilon and
+addDiffusion) with stored v2412 results within 1e-8; kabs, C and the
+Antoine A raised, or addDiffusion off, must fail.
 
 `tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `icoReactingMultiphaseInterFoam` and `vela -strict` with

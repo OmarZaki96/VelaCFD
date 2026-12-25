@@ -1487,6 +1487,25 @@ std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh) {
     return w;
 }
 
+AmiPatchWeights amiPatchWeights(const PolyMesh& mesh, const MeshGeometry& g, label patchIndex) {
+    const Patch& p = mesh.patches[static_cast<std::size_t>(patchIndex)];
+    const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                 [&](const Patch& q) { return q.name == p.coupling.neighbourPatch; });
+    if (it == mesh.patches.end())
+        throw std::runtime_error("patch " + p.name + ": neighbourPatch '" + p.coupling.neighbourPatch + "' not found");
+    bool isIdentity = true;
+    const Tensor R = forwardTransform(mesh, g, p, *it, isIdentity);
+    const PointMap map = pointMap(g, p, *it, R, isIdentity);
+    if (!isIdentity || mag(map.shift) != 0)
+        throw std::logic_error("amiPatchWeights: transformed cyclicAMI patch " + p.name);
+    const AmiWeights w = amiWeights(mesh, g, p, *it, map);
+    AmiPatchWeights out;
+    out.offsets = w.offsets;
+    out.faces = w.faces;
+    out.weights.assign(w.weights.begin(), w.weights.end());
+    return out;
+}
+
 AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& g, label patchIndex) {
     const Patch& p = mesh.patches[static_cast<std::size_t>(patchIndex)];
     const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),

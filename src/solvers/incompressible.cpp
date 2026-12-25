@@ -21,6 +21,7 @@
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -1524,9 +1525,10 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
         }
     }
     if (cnCorrSteps_ == 1) return;
-    // OpenFOAM 13 assigns ddt0 with its time index, so advances it once per
-    // step (v1912: at every pressure corrector).
-    if (io::foundationDialect()) {
+    // OpenFOAM 13 assigns ddt0 with its time index, and v2412's evaluate()
+    // stamps it, so both advance it once per step (v1912: at every
+    // pressure corrector).
+    if (io::foundationDialect() || io::v2412Dialect()) {
         if (cnCorrEvaluated_ == U.timeIndex()) return;
         cnCorrEvaluated_ = U.timeIndex();
     }

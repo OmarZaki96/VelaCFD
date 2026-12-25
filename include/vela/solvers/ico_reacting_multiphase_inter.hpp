@@ -113,6 +113,14 @@ public:
     // kineticGasEvaporation: interfaceArea (cutCellIso of the point
     // interpolated alpha_from at isoAlpha, |isoface area|/V) and htc.
     void kineticInterface(std::size_t m);
+    // cutCellIso of volPointInterpolation(alpha_k) at iso: per cell
+    // |isoface area|/V (0 when not cut); cut marks the cut cells.
+    std::vector<scalar> interfaceAreaV2412(label k, scalar iso, std::vector<char>* cut = nullptr);
+    // Kexp of the v2412 explicit interface models (interfaceOxideRate,
+    // diffusionGasEvaporation) on cells; zero on the boundary.
+    void interfaceKexpV2412(std::size_t m, Array<scalar>& cells, Array<scalar>& boundary);
+    // multiphaseInterSystem::nVolHatfv(alpha_a, alpha_b) on cells.
+    std::vector<Vec3> nVolHatV2412(label a, label b) const;
     void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;
     fv::surfaceScalarField pRghFaceForce() const override;
     void alphaCourantNumber(scalar& mean, scalar& max) const override;
@@ -162,11 +170,17 @@ private:
         Array<scalar> Su, Sp;
         bool moving() const { return kind == Kind::pureMoving || kind == Kind::multiComponentMoving; }
     };
-    // A mass transfer model (Lee or, OpenFOAM v2412,
-    // kineticGasEvaporation), ordered from -> to.
+    // A mass transfer model, ordered from -> to: Lee (v1912 and v2412) or
+    // one of the v2412 interface models.
+    enum class MassModel { lee, interfaceOxideRate, kineticGasEvaporation, diffusionGasEvaporation };
     struct MassTransfer {
+        MassModel model = MassModel::lee;
         label from = -1, to = -1;
-        bool kinetic = false;
+        bool kinetic = false;  // model == kineticGasEvaporation
+        // interfaceOxideRate: Tsolidus, Tliquidus, oxideCrit;
+        // diffusionGasEvaporation: Antoine A, B, C and Le.
+        scalar Tsolidus = 0, Tliquidus = 0, oxideCrit = 0;
+        scalar antoineA = 0, antoineB = 0, antoineC = 0, Le = 1;
         bool includeVolChange = true;
         scalar C = 0, Tactivate = 0, alphaMin = 0;
         scalar isoAlpha = scalar(0.5), Mv = 0;  // kineticGasEvaporation
@@ -193,6 +207,9 @@ private:
     // follows the mesh motion).
     std::unique_ptr<fv::IsoAdvection> isoCut_;
     label isoCutTimeIndex_ = -1;
+    // v2412 MultiComponentPhaseModel addDiffusion and Sct per phase.
+    std::vector<char> addDiffusion_;
+    std::vector<scalar> Sct_;
     std::vector<Porous> porous_;
     scalar Prt_ = 1;
     label nAlphaCorrectors_ = 1;

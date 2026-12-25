@@ -454,6 +454,7 @@ protected:
     void correctVoFSources();
     // The momentum transport's copy of the mixture viscosity, refreshed.
     void refreshLaminarNu();
+    long long rhoUCnEvaluated_ = -1;  // v2412: the step whose first call advanced
     // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
     // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
     Array<scalar> alphaPhi10Old_;

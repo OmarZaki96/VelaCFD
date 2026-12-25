@@ -2380,12 +2380,17 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
     // advances it once per assembly:
     //   ddt0 = coef0 (psi0 - psi00)/dt0 - offCentre ddt0,
     // coef0 = 1 in the second step and 1 + offCentre after it.
+    // OpenFOAM v2412's evaluate() stamps the time index, so ddt0 advances
+    // only at the first call of each step; later calls reuse it.
     auto& cn_ = f.crankNicolsonState();
     const long long timeIndex_ = f.timeIndex();
     if (cn_.index != timeIndex_) {
         ++cn_.steps;
         cn_.index = timeIndex_;
+    } else if (cn_.evaluatedOnce && io::v2412Dialect()) {
+        return cn_;
     }
+    cn_.evaluatedOnce = true;
     // OpenFOAM's scheme asks for V00 on every call on a moving mesh (it is
     // created from V0 on the first one).
     const FvMesh& mesh = f.context().mesh();
