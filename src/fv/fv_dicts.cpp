@@ -54,7 +54,7 @@ DivScheme FvSchemes::div(const std::string& term) const {
     // GAM limiter off. The entry text cannot tell `10` from `10.0`, so look
     // at the token: nutLim is the entry's last number.
     if (s.interp.des && s.interp.des->nutLimGiven) {
-        const io::TokenList& tl = io::schemeFor(*dict_, "divSchemes", term);
+        const io::TokenList tl = io::schemeFor(*dict_, "divSchemes", term);  // a copy: gcc -Wdangling-reference
         for (auto it = tl.rbegin(); it != tl.rend(); ++it) {
             if (it->type == io::Token::Type::Label) {
                 auto d = std::make_shared<DesHybridScheme>(*s.interp.des);

@@ -89,6 +89,9 @@ private:
     Array<Vec3> wallN_, wallNb_;
     mutable Array<scalar> yBoundaryDevice_;
     void updateVorticityDelta();
+
+public:
+    // Public: nvcc needs the parent of an extended __device__ lambda public.
     void updateWallNormals();
 };
 
