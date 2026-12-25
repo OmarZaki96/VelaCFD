@@ -518,7 +518,7 @@ void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& fa
     io::writeFileContents((fs::path(faMeshDir) / "faBoundary").string(), fb, false);
 }
 
-FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
+FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges, const std::string& area) {
     const std::string polyDir = io::polyMeshDir(caseDir);
     io::MeshExtras extras;
     const PolyMesh mesh = io::readPolyMesh(polyDir, &extras, false);
@@ -548,7 +548,9 @@ FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
     // v2412's layout: constant/finite-area/faMesh (chosen by the files
     // present, as a case of the system/finite-area layout has no banner
     // to tell; constant/faMesh wins when both exist with v1912 banners).
-    {
+    if (!area.empty() && area != "region0") {
+        faDir = fs::path(caseDir) / "constant" / "finite-area" / area / "faMesh";
+    } else {
         const fs::path v2412Dir = fs::path(caseDir) / "constant" / "finite-area" / "faMesh";
         if (fs::exists(v2412Dir / "faceLabels") &&
             (io::esiVersion() >= 2412 || !fs::exists(faDir / "faceLabels")))
