@@ -265,6 +265,47 @@ def zones(root):
           "print;\n")
 
 
+def features(root):
+    """surfaceFeatures on a folded strip of two groups (a 1 degree fold on
+    the region edge between them, 40 degree folds inside each) with two fins
+    on one edge (a 4-face non-manifold edge) and nonManifoldEdges no:
+    OpenFOAM 14 calls a region edge flat only within 0.1 degrees (13: 0.1
+    radians)."""
+    import math
+    write(root, "system/controlDict", "dictionary", "controlDict",
+          "startFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 1;\ndeltaT 1;\n"
+          "writeControl timeStep;\nwriteInterval 1;\nwritePrecision 10;\n")
+    write(root, "system/surfaceFeaturesDict", "dictionary", "surfaceFeaturesDict",
+          'surfaces ("strip.obj");\nincludedAngle 150;\n'
+          "subsetFeatures\n{\n    nonManifoldEdges no;\n    openEdges yes;\n}\n")
+    # Fold lines at x = 1..4; the slope angle (degrees) of each panel.
+    slopes = [0, 40, 42, 43, 5]
+    xs, zs = [0.0], [0.0]
+    for k, a in enumerate(slopes):
+        xs.append(xs[-1] + math.cos(math.radians(a)))
+        zs.append(zs[-1] + math.sin(math.radians(a)))
+    pts = []
+    for x, z in zip(xs, zs):
+        pts += [(x, 0.0, z), (x, 1.0, z)]
+    # Fins up and down on the panel edge x index 1 (points 2, 3).
+    fin = len(pts)
+    pts += [(xs[1], 0.0, zs[1] + 0.7), (xs[1], 1.0, zs[1] + 0.7), (xs[1], 0.0, zs[1] - 0.7),
+            (xs[1], 1.0, zs[1] - 0.7)]
+    lines = ["# strip with fins"] + ["v %.12g %.12g %.12g" % p for p in pts]
+    for g, panels in (("left", range(0, 3)), ("right", range(3, 5))):
+        lines.append("g " + g)
+        for i in panels:
+            a, b, c, d = 2 * i + 1, 2 * i + 3, 2 * i + 4, 2 * i + 2
+            lines += ["f %d %d %d" % (a, b, c), "f %d %d %d" % (a, c, d)]
+    lines.append("g fins")
+    p2, p3 = 3, 4  # (1-based) the edge at x index 1
+    lines += ["f %d %d %d" % (p2, p3, fin + 2), "f %d %d %d" % (p2, fin + 2, fin + 1),
+              "f %d %d %d" % (p2, fin + 3, p3), "f %d %d %d" % (p3, fin + 3, fin + 4)]
+    os.makedirs(os.path.join(root, "constant/geometry"), exist_ok=True)
+    with open(os.path.join(root, "constant/geometry/strip.obj"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 def abl(root):
     """A 2-D-ish box (6 x 4 x 8 cells, 20 m high) with OpenFOAM 14's
     atmospheric boundary layer field functions for U, k and epsilon (the

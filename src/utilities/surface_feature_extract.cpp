@@ -425,9 +425,6 @@ void processSurface(const Surface& surf, const Options& opt, const std::string& 
             // the feature angle, or if a face of the second bin has no face
             // of the first bin with the same region and the opposite
             // direction along the edge; else it is dropped.
-            if (!opt.nonManifoldEdges && io::foundationDialect())
-                io::refuse(kTool,
-                           name + ": nonManifoldEdges no with edges of more than two faces is not supported yet");
             if (!opt.nonManifoldEdges && fs.size() % 2 == 0) {
                 std::vector<D3> normals;
                 std::vector<std::vector<std::size_t>> bins;
@@ -1570,7 +1567,10 @@ int runSurfaceFeatures(const std::vector<std::string>& args) {
         for (const io::Dictionary* dp : sets) {
             const io::Dictionary& d = *dp;
             Options opt;
-            opt.cosFlat = std::cos(0.1);
+            // OpenFOAM 13 initialises extendedEdgeMesh's cos(degToRad(0.1))
+            // before its degree unit exists (0.1 stays radians); OpenFOAM 14
+            // converts it.
+            opt.cosFlat = io::foundationVersion() >= 14 ? std::cos(0.1 * kPi / 180.0) : std::cos(0.1);
             opt.includedAngle = d.get<double>("includedAngle");
             if (d.getOrDefault<bool>("geometricTestOnly", false))
                 io::refuse(kTool13, "geometricTestOnly yes is not supported yet");
@@ -1583,8 +1583,6 @@ int runSurfaceFeatures(const std::vector<std::string>& args) {
             if (const io::Dictionary* sub = d.findDict("subsetFeatures")) {
                 opt.nonManifoldEdges = sub->getOrDefault<bool>("nonManifoldEdges", true);
                 opt.openEdges = sub->getOrDefault<bool>("openEdges", true);
-                if (!opt.nonManifoldEdges || !opt.openEdges)
-                    io::refuse(kTool13, "subsetFeatures removing edges is not supported yet");
                 for (const char* k : {"insideBox", "outsideBox", "plane"})
                     if (sub->found(k))
                         io::refuse(kTool13, std::string("subsetFeatures ") + k + " is not supported yet");

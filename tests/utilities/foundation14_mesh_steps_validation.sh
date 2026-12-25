@@ -75,6 +75,12 @@ STEPS="blockMesh mirrorMesh splitMeshRegions decomposePar"
 makeSweep() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.sweep('$1')"; }
 makeCoded() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.coded('$1')"; }
 makeZones() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.zones('$1')"; }
+makeFeatures() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.features('$1')"; }
+featuresOut() {  # case dir, out file: the classification and the extended edge mesh
+    (cd "$1" && "${V[@]}" surfaceFeatures > log.surfaceFeatures 2>&1) || return 1
+    { sed -n '/^Final feature set/,/multiply connected/p' "$1/log.surfaceFeatures"
+      sed '1,/^}/d' "$1/constant/extendedFeatureEdgeMesh/strip.extendedFeatureEdgeMesh"; } > "$2"
+}
 makeAbl() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.abl('$1')"; }
 makeSurfaces() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.surfaces('$1')"; }
 fieldValues() {  # case dir, out file, "fields", patch, field: the internal fields per processor, then the patch integral (patch - for none)
@@ -180,6 +186,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     gzip -9n -c "$WORK/out/coded" > "$REF/coded.gz"
     rm -rf "$WORK/abl"; makeAbl "$WORK/abl"; ablValues "$WORK/abl" "$WORK/out/abl"
     gzip -9n -c "$WORK/out/abl" > "$REF/abl.gz"
+    rm -rf "$WORK/features"; makeFeatures "$WORK/features"; featuresOut "$WORK/features" "$WORK/out/features"
+    gzip -9n -c "$WORK/out/features" > "$REF/features.gz"
     echo "reference written to $REF"
     exit 0
 fi
@@ -240,6 +248,13 @@ codedValues "$WORK/coded" "$WORK/out/coded" || { echo "vela failed on the coded 
 if compareValues coded "$WORK/out/coded"; then echo "PASS coded field function and #calc"; else echo "FAIL coded field function and #calc"; fail=1; fi
 rm -rf "$WORK/abl"; makeAbl "$WORK/abl"
 ablValues "$WORK/abl" "$WORK/out/abl" || { echo "vela failed on the abl case"; tail -n 5 "$WORK"/abl/log.*; exit 1; }
+rm -rf "$WORK/features"; makeFeatures "$WORK/features"
+featuresOut "$WORK/features" "$WORK/out/features" || { echo "vela failed on the features case"; tail -n 5 "$WORK/features/log.surfaceFeatures"; exit 1; }
+if cmp -s <(gunzip -c "$REF/features.gz") "$WORK/out/features"; then
+    echo "PASS surfaceFeatures nonManifoldEdges no, region edge flat tolerance"
+else
+    echo "FAIL surfaceFeatures nonManifoldEdges no, region edge flat tolerance"; fail=1
+fi
 if compareValues abl "$WORK/out/abl"; then echo "PASS atmospheric boundary layer functions and Lagrangian cloud"; else echo "FAIL atmospheric boundary layer functions and Lagrangian cloud"; fail=1; fi
 rm -rf "$WORK/ablControl"; makeAbl "$WORK/ablControl"
 sed -i 's/^Cmu 0.087;/Cmu 0.09;/' "$WORK/ablControl/constant/atmosphericBoundaryLayerProperties"
