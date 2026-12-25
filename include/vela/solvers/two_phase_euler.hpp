@@ -624,6 +624,10 @@ public:
     // The blended turbulent dispersion D of a pair (OpenFOAM 13 models;
     // zero on the boundary faces where either phase's flux is fixed).
     void of13TurbulentDispersion(const MPair& pr, fv::volScalarField& D);
+    void of13PairForce(int model, const MPair& pr, fv::volVectorField& F, std::vector<Vec3>* procF = nullptr,
+                       bool* pinF = nullptr);
+    // OpenFOAM 13/14 phaseForces: each force summed over the phase's pairs.
+    void of13PhaseForceFields(int p, std::vector<io::FieldData>& out);
     void of13TurbulenceStabilisation(int i, fv::fvScalarMatrix& eqn) const;
     void stepOf13(bool finalIter, const io::Dictionary* pimple);
     const io::Dictionary* of13Pimple() const;

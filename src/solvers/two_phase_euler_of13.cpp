@@ -584,6 +584,70 @@ void TwoPhaseEulerSolver::of13TurbulentDispersion(const MPair& pr, fv::volScalar
     }
 }
 
+void TwoPhaseEulerSolver::of13PairForce(int model, const MPair& pr, fv::volVectorField& F, std::vector<Vec3>* procF,
+                                        bool* pinF) {
+    // The blended lift (3) or wall lubrication (4) force F of a pair (on
+    // its first phase a, minus on b), zero where either phase's flux is fixed.
+    // procF/pinF (decomposed runs): F's processor-patch values as OpenFOAM
+    // forms them (sum of sgn f Fk with each Fk's patch value, which keeps the
+    // neighbour's undamped force; see pairForce), and whether any Fk zeroed
+    // its wall cells (then the caller pins them for the flux).
+    const fv::FvContext& ctx = *ctx_;
+    const label npg = procF ? ctx.nProcessorGhosts() : 0, pg0 = ctx.nCells() + ctx.processorGhostOffset();
+    const label nb = ctx.nBoundaryFaces();
+    const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
+    fv::volScalarField f1 = calculated(ctx, "f1");
+    fv::volScalarField f2 = calculated(ctx, "f2");
+    of13Blending(model, pr, &f1, &f2);
+    {
+        const VW o = wr(F);
+        cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = Vec3{}; });
+    }
+    for (int k = 0; k < 2; ++k) {
+        if (!ms[k].present) continue;
+        fv::volVectorField Fk = calculatedV(ctx, "Fk");
+        const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
+        unzeroedProcGhosts_.clear();
+        pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fk);
+        if (npg > 0) {
+            fv::volScalarField& wk = k == 0 ? f1 : f2;
+            ctx.fillGhosts(wk.internal().data());
+            const std::vector<scalar> wh = wk.internal().toHost();
+            std::vector<Vec3> fg;
+            if (!unzeroedProcGhosts_.empty()) {
+                fg = unzeroedProcGhosts_;
+                if (pinF) *pinF = true;
+            } else {
+                ctx.fillGhosts(Fk.internal().data());
+                const std::vector<Vec3> fh = Fk.internal().toHost();
+                fg.assign(fh.begin() + pg0, fh.begin() + pg0 + npg);
+            }
+            if (procF->empty()) procF->assign(static_cast<std::size_t>(npg), Vec3{});
+            const scalar sg = k == 0 ? scalar(1) : scalar(-1);
+            for (label g = 0; g < npg; ++g)
+                (*procF)[static_cast<std::size_t>(g)] =
+                    (*procF)[static_cast<std::size_t>(g)] +
+                    (sg * wh[static_cast<std::size_t>(pg0 + g)]) * fg[static_cast<std::size_t>(g)];
+        }
+        const VP Fm = rd(Fk);
+        const SP w = rd(k == 0 ? f1 : f2);
+        const scalar sgn = k == 0 ? scalar(1) : scalar(-1);
+        const VW o = wr(F);
+        cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) + (sgn * w(kk, b)) * Fm(kk, b); });
+    }
+    evaluateWedgePatches(F);
+    // correctFixedFluxBCs: zero where either phase's flux is fixed.
+    if (nb > 0) {
+        const scalar* fa = phases_[static_cast<std::size_t>(pr.a)].phiFixed.data();
+        const scalar* fb = phases_[static_cast<std::size_t>(pr.b)].phiFixed.data();
+        Vec3* xb = F.boundary().data();
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                if (fa[b] != 0 || fb[b] != 0) xb[b] = Vec3{};
+            });
+    }
+}
+
 void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -593,64 +657,10 @@ void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
         for (int model = 3; model <= 4; ++model) {
             const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
             if (!ms[0].present && !ms[1].present) continue;
-            fv::volScalarField f1 = calculated(ctx, "f1");
-            fv::volScalarField f2 = calculated(ctx, "f2");
-            of13Blending(model, pr, &f1, &f2);
             fv::volVectorField F = calculatedV(ctx, "F");
-            {
-                const VW o = wr(F);
-                cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = Vec3{}; });
-            }
-            // Decomposed runs: F's processor-patch values as OpenFOAM forms
-            // them (sum of sgn f Fk with each Fk's patch value, which keeps
-            // the neighbour's undamped force; see pairForce), when any Fk
-            // zeroed its wall cells.
-            const label npg = ctx.nProcessorGhosts(), pg0 = ctx.nCells() + ctx.processorGhostOffset();
             std::vector<Vec3> procF;
             bool pinF = false;
-            for (int k = 0; k < 2; ++k) {
-                if (!ms[k].present) continue;
-                fv::volVectorField Fk = calculatedV(ctx, "Fk");
-                const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
-                unzeroedProcGhosts_.clear();
-                pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fk);
-                if (npg > 0) {
-                    fv::volScalarField& wk = k == 0 ? f1 : f2;
-                    ctx.fillGhosts(wk.internal().data());
-                    const std::vector<scalar> wh = wk.internal().toHost();
-                    std::vector<Vec3> fg;
-                    if (!unzeroedProcGhosts_.empty()) {
-                        fg = unzeroedProcGhosts_;
-                        pinF = true;
-                    } else {
-                        ctx.fillGhosts(Fk.internal().data());
-                        const std::vector<Vec3> fh = Fk.internal().toHost();
-                        fg.assign(fh.begin() + pg0, fh.begin() + pg0 + npg);
-                    }
-                    if (procF.empty()) procF.assign(static_cast<std::size_t>(npg), Vec3{});
-                    const scalar sgn = k == 0 ? scalar(1) : scalar(-1);
-                    for (label g = 0; g < npg; ++g)
-                        procF[static_cast<std::size_t>(g)] =
-                            procF[static_cast<std::size_t>(g)] +
-                            (sgn * wh[static_cast<std::size_t>(pg0 + g)]) * fg[static_cast<std::size_t>(g)];
-                }
-                const VP Fm = rd(Fk);
-                const SP w = rd(k == 0 ? f1 : f2);
-                const scalar sgn = k == 0 ? scalar(1) : scalar(-1);
-                const VW o = wr(F);
-                cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) + (sgn * w(kk, b)) * Fm(kk, b); });
-            }
-            evaluateWedgePatches(F);
-            // correctFixedFluxBCs: zero where either phase's flux is fixed.
-            if (nb > 0) {
-                const scalar* fa = phases_[static_cast<std::size_t>(pr.a)].phiFixed.data();
-                const scalar* fb = phases_[static_cast<std::size_t>(pr.b)].phiFixed.data();
-                Vec3* xb = F.boundary().data();
-                parallel_for(
-                    nb, VELA_LAMBDA(label b) {
-                        if (fa[b] != 0 || fb[b] != 0) xb[b] = Vec3{};
-                    });
-            }
+            of13PairForce(model, pr, F, &procF, &pinF);
             if (pinF) ctx.pinGhosts(F.internal().data(), ctx.processorGhostOffset(), procF);
             const fv::surfaceScalarField phiF = fv::fvc::flux(F);
             if (pinF) ctx.unpinGhosts(F.internal().data());
