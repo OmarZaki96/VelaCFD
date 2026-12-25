@@ -1928,6 +1928,13 @@ script = "tests/solvers/turbulent_flat_plate_validation.sh"
 estimate = 120
 
 [[gate]]
+name = "straightDuctImplicit"
+title = "porousSimpleFoam straightDuctImplicit (foamyHexMesh, collapseEdges, implicit porosity) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/straight_duct_implicit_validation.sh"
+estimate = 360
+
+[[gate]]
 name = "bump2D"
 title = "simpleFoam bump2D (kEpsilonPhitF, epsilonWallFunction lowReCorrection, pressure coefficient) against OpenFOAM"
 shard = "solvers-2"
