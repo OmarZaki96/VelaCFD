@@ -467,8 +467,12 @@ void printReadPointMesh2412(const std::vector<std::pair<std::string, std::string
 
 void copyDir(const fs::path& from, const fs::path& to) {
     std::error_code ec;
+    // A processor's uniform/ linked to the root's ("../../<time>/uniform",
+    // as decomposePar makes it): already in place.
+    if (fs::exists(to, ec) && fs::equivalent(from, to, ec)) return;
     fs::create_directories(to, ec);
-    fs::copy(from, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+    const fs::path src = fs::is_symlink(from, ec) ? fs::canonical(from, ec) : from;
+    fs::copy(src, to, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
     if (ec) throw std::runtime_error("cannot copy " + from.string() + " to " + to.string() + ": " + ec.message());
 }
 
@@ -2713,6 +2717,13 @@ void collateProcessors(const fs::path& root, int nProcs) {
             cloud::writeList(tmp.string(), cloud::emptyLike(full), fs::path(rel).parent_path().generic_string(), o);
             std::string t = io::readFileContents(tmp.string());
             fs::remove(tmp, ec);
+            // v2412 writes an empty field list as "0()", an empty
+            // Cloud<...> positions list as "0\n(\n)\n".
+            const std::size_t sep = t.find("// * * *");
+            const std::size_t body = sep == std::string::npos ? sep : t.find('\n', sep);
+            const bool cloudClass = std::regex_search(head, std::regex(R"(class\s+Cloud<)"));
+            if (body != std::string::npos)
+                t = t.substr(0, body + 1) + (cloudClass ? "\n0\n(\n)\n" : "\n0()") + io::fileFooter();
             return t;
         }
         return std::string();

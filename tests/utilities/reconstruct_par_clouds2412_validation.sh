@@ -35,6 +35,10 @@
 #            processor0/1 directories holding an earlier time beside it,
 #            reconstructPar -fileHandler collated -latestTime takes the
 #            latest time of both (v2412's collated handler), processors2's
+#            files then the processor directories' own
+#   redistributeLinked  the redistribute case again, its root time now
+#            written and each processor's uniform/ a link to it (as
+#            decomposePar leaves it): the same files
 # Must-fail controls: the select run without -lagrangianFields must FAIL
 # (it writes every field), and so must reconstructPar on the redistribute
 # case (it keeps the coordinates and writes the empty cloud).
@@ -267,5 +271,28 @@ fail=0
 compare "$WORK/all" all || fail=1
 compare "$WORK/select" select || fail=1
 compare "$WORK/binary" binary || fail=1
-
+compare "$WORK/redistribute" redistribute || fail=1
+cmp -s <(procfiles "$WORK/redecompose") <(zcat "$REF/redecompose.gz") || { echo "  redecompose: the processor files differ"; fail=1; }
+cmp -s <(collatedfiles "$WORK/collated") <(zcat "$REF/collated.gz") || { echo "  collated: the processors2 files differ"; fail=1; }
+cmp -s <(cd "$WORK/collatedRecon" && ls -d 0.* && find 0.1 -type f | sort &&
+    for f in $(find 0.1 -type f | grep -v /uniform/ | sort); do sed -n '/^FoamFile/,$p' "$f"; done) \
+    <(zcat "$REF/collatedRecon.gz") || { echo "  collatedRecon: the reconstruction differs"; fail=1; }
+# redistributeLinked: the root time exists, the processors' uniform/ link to it.
+rm -rf "$WORK/redistributeLinked"
+cp -r "$WORK/redistribute" "$WORK/redistributeLinked"
+for d in "$WORK"/redistributeLinked/processor*/0.1; do
+    rm -rf "$d/uniform"
+    ln -s ../../0.1/uniform "$d/uniform"
+done
+redistribute "$WORK/redistributeLinked"
+compare "$WORK/redistributeLinked" redistribute || fail=1
+[ $fail = 0 ] || { echo "reconstruct_par_clouds2412_validation.sh: FAIL"; exit 1; }
+echo "all, select, binary, redistribute(+Linked), redecompose and collated match v2412"
+if compare "$WORK/control" select > /dev/null; then
+    echo "FAIL: the control (no -lagrangianFields) matched the select reference"; exit 1
+fi
+if compare "$WORK/redistributeControl" redistribute > /dev/null; then
+    echo "FAIL: the control (reconstructPar on the redistribute case) matched its reference"; exit 1
+fi
+echo "controls differ, as they must"
 echo "reconstruct_par_clouds2412_validation.sh: PASS"
