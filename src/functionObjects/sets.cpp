@@ -1635,7 +1635,7 @@ void Surfaces::build() {
             surfaces_.push_back(std::move(s));
             continue;
         }
-        if (type == "sampledTriSurfaceMesh" || type == "triSurfaceMesh") {
+        if (type == "sampledTriSurfaceMesh" || type == "triSurfaceMesh" || type == "meshedSurface") {
             buildTriSurface(e->keyword(), d);
             continue;
         }
@@ -1951,7 +1951,6 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
         io::refuse("functionObjects",
                    d.path() + ": sampledTriSurfaceMesh source " + source + " is not implemented (cells, insideCells)");
     }
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh in decomposed runs");
     if (d.getOrDefault<bool>("interpolate", false))
         io::refuse("functionObjects", d.path() + ": sampledTriSurfaceMesh with interpolate true");
     const std::string surf = d.get<std::string>("surface");
@@ -1983,6 +1982,9 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
         fc[k] = Vec3{static_cast<scalar>(c[0] / 3), static_cast<scalar>(c[1] / 3), static_cast<scalar>(c[2] / 3)};
     }
     std::vector<label> cellOf(nTri, -1);
+    // Squared distance of each triangle's centre to its cell (decomposed
+    // runs keep the triangle on the processor with the nearest).
+    std::vector<double> nearD2(nTri, std::numeric_limits<double>::max());
     if (source == "cells") {
         // v1912 searches an octree holding only the cells whose bounding
         // box overlaps the surface's (intersected with the mesh's, grown by
@@ -2006,6 +2008,11 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
         for (const Vec3& p : mesh.points) {
             lo(mMin, p);
             hi(mMax, p);
+        }
+        // (the whole mesh's bounds in decomposed runs: polyMesh::bounds())
+        if (parallel::nRanks() > 1) {
+            mMin = Vec3{parallel::min(mMin.x), parallel::min(mMin.y), parallel::min(mMin.z)};
+            mMax = Vec3{parallel::max(mMax.x), parallel::max(mMax.y), parallel::max(mMax.z)};
         }
         Vec3 bMin = sMin, bMax = sMax;
         hi(bMin, mMin);
@@ -2063,10 +2070,33 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
                 }
             }
             cellOf[static_cast<std::size_t>(k)] = bc;
+            if (bc >= 0) nearD2[static_cast<std::size_t>(k)] = best;
         }
     } else {
         const std::vector<label> found = findCells(host, fc);
-        for (std::size_t k = 0; k < nTri; ++k) cellOf[k] = found[k] >= 0 ? found[k] : -1;
+        for (std::size_t k = 0; k < nTri; ++k) {
+            cellOf[k] = found[k] >= 0 ? found[k] : -1;
+            if (found[k] >= 0) nearD2[k] = 0;
+        }
+    }
+    // Decomposed (v2412 sampledMeshedSurface::update): each triangle goes to
+    // the processor whose nearest cell is nearest, the lowest such processor
+    // on a tie; a triangle no processor finds is left out.
+    if (parallel::nRanks() > 1) {
+        const std::vector<double> all = parallel::allGathervOf(nearD2);
+        const int me = parallel::myRank();
+        for (std::size_t k = 0; k < nTri; ++k) {
+            int win = -1;
+            double bestD = std::numeric_limits<double>::max();
+            for (int r = 0; r < parallel::nRanks(); ++r) {
+                const double v = all[static_cast<std::size_t>(r) * nTri + k];
+                if (v < bestD) {
+                    bestD = v;
+                    win = r;
+                }
+            }
+            if (win != me) cellOf[k] = -1;
+        }
     }
     // Kept triangles, stably sorted by region.
     std::vector<std::size_t> order;
@@ -2099,7 +2129,7 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
         st.Sf.push_back(cross(b - a, c - a) * scalar(0.5));
     }
     st.cells = cells;
-    st.nFaces = static_cast<long long>(cells.size());
+    st.nFaces = parallel::sum(static_cast<long long>(cells.size()));
     s.faces.assign(cells);
     if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false)))
         host.functionObjectSurfaces[name_ + "." + name] = std::move(st);

@@ -2011,6 +2011,8 @@ void FieldAverage::writeSurface() const {
             }
             if (nc == 3) out += ')';
             out += ";\n";
+        } else if (n == 0) {
+            out += "nonuniform 0();\n";  // (a processor without faces of the surface)
         } else {
             out += std::string("nonuniform List<") + (nc == 3 ? "vector" : "scalar") + "> ";
             if (!opts.binary) out += "\n";

@@ -1,0 +1,1 @@
+- Sampled triangulated surfaces (`sampledTriSurfaceMesh`, v2412's `meshedSurface`) in decomposed runs: each triangle on the processor with the nearest cell, as OpenFOAM; v2412's injectorPipe tutorial runs its own Allrun with VelaCFD alone.

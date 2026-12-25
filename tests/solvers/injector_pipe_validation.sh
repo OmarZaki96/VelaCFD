@@ -26,6 +26,11 @@
 #    the nearly uniform energy and velocity regions flips limiters from the
 #    second iteration, in OpenFOAM against itself too.)
 #
+# 3) Decomposed (hierarchical 2 2 1, mpirun -np 4, upwind, four
+#    iterations): each sampled triangle on the processor with the nearest
+#    cell; the function objects' .dat output and each processor's surface
+#    means to 1e-8. Skipped without mpirun or a VelaCFD built with MPI.
+#
 # Must-fail control: plane-0.25.stl moved by 2 mm along x in the VelaCFD
 # copy (other cells sampled).
 #
@@ -162,6 +167,49 @@ compareFOs() {  # <vela-case>
     return $ok
 }
 compareFOs "$WORK/upwind_vela" || fail=1
+
+echo "== 3) decomposed, upwind, 4 iterations, function objects"
+MPIRUN="mpirun --oversubscribe"
+[ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+if ! command -v mpirun > /dev/null; then
+    echo "  SKIPPED (mpirun not found)"
+elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "  SKIPPED (VelaCFD built without MPI)"
+else
+    o="$WORK/decomposed" v="$WORK/decomposed_vela"
+    setup "$o" 4 1
+    cat > "$o/system/decomposeParDict" << 'EOF'
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      decomposeParDict;
+}
+numberOfSubdomains 4;
+method          hierarchical;
+coeffs
+{
+    n           (2 2 1);
+}
+EOF
+    (cd "$o" && decomposePar > log.decomposePar 2>&1) || { echo "decomposePar failed"; tail "$o/log.decomposePar"; exit 1; }
+    rm -rf "${v:?}"
+    cp -r "$o" "$v"
+    (cd "$o" && LD_PRELOAD="$PRELOAD" $MPIRUN -np 4 -x LD_PRELOAD rhoSimpleFoam -parallel > log.rhoSimpleFoam 2>&1) ||
+        { echo "rhoSimpleFoam -parallel failed"; tail "$o/log.rhoSimpleFoam"; exit 1; }
+    (cd "$v" && $MPIRUN -np 4 "$BUILD/vela" -parallel -strict > log.vela 2>&1) ||
+        { echo "vela -parallel failed"; tail -20 "$v/log.vela"; exit 1; }
+    for f in "$o"/postProcessing/*/0/*.dat "$o"/processor*/4/functionObjectObjects/*/*; do
+        r=${f#"$o"/}
+        [ -f "$v/$r" ] || { echo "  $r: missing"; fail=1; continue; }
+        numbers "$v/$r" "$f" || fail=1
+        # (an empty surface field: the written form)
+        if grep -q "^value *nonuniform 0()" "$f" && ! cmp -s <(grep "^value" "$f") <(grep "^value" "$v/$r"); then
+            echo "  $r: empty field written as $(grep "^value" "$v/$r")  FAILED"; fail=1
+        fi
+    done
+fi
 
 c="$WORK/upwind_control"
 setup "$c" 4 1

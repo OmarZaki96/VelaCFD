@@ -513,15 +513,18 @@ true` a plane or cuttingPlane is kept for `surfaceFieldValue`
 functionObjectSurface`, `fieldAverage` `subRegion`); a `store` given
 beside `surfaces` is every surface's default. A surface with `enabled
 false` is skipped (not sampled, not written), as v1912. `sampledTriSurfaceMesh`
-(`surface <file>` in `constant/triSurface`, STL or OBJ, `source cells` or
+(v2412: `meshedSurface`; `surface <file>` in `constant/triSurface`, STL or OBJ, `source cells` or
 `insideCells`) samples a triangulated surface with the cell value of each
 triangle, faces sorted by region: with `source cells` the cell is, as in
 v1912, the one with the nearest centre among the cells whose bounding box
 meets the surface's (intersected with the mesh's, grown by half its span
 each way and by 1e-6 of its diagonal), which matters where the surface lies
 on mesh faces; `insideCells` keeps the triangles whose centre is in a cell.
-It is refused with `interpolate true`, `source boundaryFaces` and in
-decomposed runs. `sampleOnExecute` and
+In decomposed runs the box uses the whole mesh's bounds and each triangle
+goes to the processor whose cell is nearest (the lower processor on a tie),
+as OpenFOAM; a processor without faces writes its surface means as
+`nonuniform 0()`. It is refused with `interpolate true` and `source
+boundaryFaces`. `sampleOnExecute` and
 `removeFieldsOnExecute` change nothing here (the mesh does not move, and
 fields of function objects are recomputed when those run).
 
