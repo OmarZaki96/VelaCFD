@@ -31,6 +31,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -421,24 +422,27 @@ std::string bareListText(const std::string& file) {
         if (text[i] == '}' && --depth == 0) break;
     }
     if (i >= text.size()) return {};
-    std::size_t p = i + 1;
-    // Skip blanks and comments.
-    for (;;) {
-        while (p < text.size() && std::isspace(static_cast<unsigned char>(text[p]))) ++p;
-        if (text.compare(p, 2, "//") == 0) {
-            p = text.find('\n', p);
-            if (p == std::string::npos) return {};
-        } else if (text.compare(p, 2, "/*") == 0) {
-            p = text.find("*/", p);
-            if (p == std::string::npos) return {};
-            p += 2;
-        } else {
-            break;
+    // Skip blanks and comments (also between the size and the list, as in
+    // "N // entry0", the form foamDictionary writes).
+    auto skip = [&text](std::size_t p) -> std::size_t {
+        for (;;) {
+            while (p < text.size() && std::isspace(static_cast<unsigned char>(text[p]))) ++p;
+            if (text.compare(p, 2, "//") == 0) {
+                p = text.find('\n', p);
+                if (p == std::string::npos) return text.size();
+            } else if (text.compare(p, 2, "/*") == 0) {
+                p = text.find("*/", p);
+                if (p == std::string::npos) return text.size();
+                p += 2;
+            } else {
+                return p;
+            }
         }
-    }
+    };
+    const std::size_t p = skip(i + 1);
     std::size_t q = p;
     while (q < text.size() && std::isdigit(static_cast<unsigned char>(text[q]))) ++q;
-    while (q < text.size() && std::isspace(static_cast<unsigned char>(text[q]))) ++q;
+    q = skip(q);
     if (q >= text.size() || text[q] != '(') return {};
     const std::size_t close = text.rfind(')');
     if (close == std::string::npos || close <= q) return {};
@@ -842,6 +846,18 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             s += std::to_string(e->dict().entries().size()) + " // entry0\n(\n";
             writeEntries(s, e->dict(), 1, false);
             s += ")\n";
+            s += io::fileFooter();
+            io::writeFileContents(file, s, false);
+        } else if (changed && io::isFoundationCase(fs::current_path().string()) &&
+                   dict.findEntry("FoamFile", false, false)) {
+            // OpenFOAM 13 writes the header, then the divider (v1912 writes
+            // the divider first: FoamFile is one of the dictionary's entries).
+            std::string s = banner();
+            io::Dictionary body = dict;
+            writeEntry(s, *dict.findEntry("FoamFile", false, false), 0);
+            s += divider() + "\n";
+            body.remove("FoamFile");
+            writeEntries(s, body, 0, true);
             s += io::fileFooter();
             io::writeFileContents(file, s, false);
         } else if (changed) {
