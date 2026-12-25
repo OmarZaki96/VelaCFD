@@ -1515,7 +1515,11 @@ void registerZonalInternalField() {
             const bool vel = type == "atmosphericBoundaryLayerVelocity";
             if (nComp != (vel ? 3 : 1))
                 throw std::runtime_error(path + ": " + type + " needs a " + (vel ? "vector" : "scalar") + " field");
-            const fs::path propsFile = caseDir / "constant" / region / "atmosphericBoundaryLayerProperties";
+            fs::path propsFile = caseDir / "constant" / region / "atmosphericBoundaryLayerProperties";
+            // A processor case reads the case's own constant directory, as
+            // OpenFOAM does for every file but the mesh.
+            if (!fs::exists(propsFile) && caseDir.filename().string().rfind("processor", 0) == 0)
+                propsFile = caseDir.parent_path() / "constant" / region / "atmosphericBoundaryLayerProperties";
             const io::Dictionary props = io::readDictionary(propsFile.string());
             auto vec = [&](const char* k) {
                 const std::vector<double> v = props.get<std::vector<double>>(k);
