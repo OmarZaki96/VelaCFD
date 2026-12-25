@@ -689,6 +689,17 @@ public:
     // massTransfer::addSup(alpha, rho, field) for a phase's turbulence
     // field (k, epsilon, omega): posPart(S) field_other + fvm::Sp(negPart(S), field).
     void of13PhaseChangeTurbulence(int i, fv::fvScalarMatrix& M) const;
+    // The `sources { <phase change model> {...} }` entry of a turbulence
+    // field whose other phase lacks the field (OpenFOAM 13 fvFieldSource):
+    // type 0 uniformInletOutlet (inflow takes the value, outflow is
+    // implicit), 1 uniformFixedValue (all flow takes the value), 2
+    // internal (all flow implicit). Read on first use.
+    struct Of13FieldSource {
+        int type = 0;
+        std::unique_ptr<fv::Function1<scalar>> value;
+    };
+    const Of13FieldSource& of13FieldSource(const std::string& field, const std::string& model) const;
+    mutable std::vector<std::pair<std::string, Of13FieldSource>> of13FieldSources_;
     void of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) const;
     void of13PhaseChangeH(const Of13PhaseChange& pc, scalar residualAlpha, Array<scalar>& H1, Array<scalar>& H2) const;
     // The saturation temperature of the model at n pressures (constant or

@@ -36,9 +36,13 @@
 # CO2, H2 added, the water-gas shift reaction CO + H2O = CO2 + H2 by
 # EulerImplicit chemistry, combustion model laminar): the reaction rates in
 # the species equations and alpha Qdot in the energy.
+# Case keps: as reacting, with kEpsilon in the gas and a laminar liquid:
+# the phase change enters k.gas and epsilon.gas through their `sources`
+# entries (uniformInletOutlet, uniformFixedValue), since the liquid has no
+# such fields.
 # Must-fail controls: Lewis number 1.05 (linear), nIter 1 (antoine),
 # Henry constant 0.018 for 0.015 (henry), rate constant A 1.1e11 for 1e11
-# (reacting).
+# (reacting), epsilon.gas source value 1.5e-3 for 1.5e-4 (keps).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced (blockMesh, foamRun) rewrites
 # the stored reference.
@@ -426,6 +430,53 @@ EOF
           echo "walls { type zeroGradient; } $fb }"
         } > "$c/0/Ydefault.gas"
     fi
+    if [ -n "${KEPS:-}" ]; then
+        # keps: kEpsilon in the gas, the liquid laminar; the phase change
+        # into k.gas and epsilon.gas comes from their `sources` entries.
+        { header dictionary momentumTransport.gas; echo "simulationType RAS; RAS { model kEpsilon; turbulence on; }"; } \
+            > "$c/constant/momentumTransport.gas"
+        python3 - "$c/system/fvSchemes" "$c/system/fvSolution" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace("    div(alphaRhoPhi,(p|rho)) Gauss upwind;",
+              "    div(alphaRhoPhi,(p|rho)) Gauss upwind;\n    \"div\\(alphaRhoPhi,(k|epsilon)\\)\" Gauss upwind;", 1)
+s = s.replace("laplacianSchemes { default Gauss linear uncorrected; }",
+              "laplacianSchemes { default Gauss linear uncorrected; }\nwallDist { method meshWave; }", 1)
+open(p, "w").write(s)
+p = sys.argv[2]
+s = open(p).read()
+s = s.replace('    "Yi.*" {', '    "(k|epsilon).*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; minIter 1; }\n    "Yi.*" {', 1)
+open(p, "w").write(s)
+PYEOF
+        grep -q "alphaRhoPhi,(k|epsilon)" "$c/system/fvSchemes" || { echo "keps edit failed"; exit 1; }
+        { header volScalarField k.gas
+          echo "dimensions [0 2 -2 0 0 0 0]; internalField uniform 3.75e-5; boundaryField {"
+          echo "inlet { type fixedValue; value uniform 3.75e-5; }"
+          echo "outlet { type inletOutlet; phi phi.gas; inletValue uniform 3.75e-5; value uniform 3.75e-5; }"
+          echo "walls { type kqRWallFunction; value uniform 3.75e-5; } $fb }"
+          echo "sources { phaseChange { type uniformInletOutlet; uniformInletValue 3.75e-5; } }"
+        } > "$c/0/k.gas"
+        { header volScalarField epsilon.gas
+          echo "dimensions [0 2 -3 0 0 0 0]; internalField uniform 1.5e-4; boundaryField {"
+          echo "inlet { type fixedValue; value uniform 1.5e-4; }"
+          echo "outlet { type inletOutlet; phi phi.gas; inletValue uniform 1.5e-4; value uniform 1.5e-4; }"
+          echo "walls { type epsilonWallFunction; value uniform 1.5e-4; } $fb }"
+          echo "sources { phaseChange { type uniformFixedValue; uniformValue 1.5e-4; } }"
+        } > "$c/0/epsilon.gas"
+        { header volScalarField nut.gas
+          echo "dimensions [0 2 -1 0 0 0 0]; internalField uniform 0; boundaryField {"
+          echo "inlet { type calculated; value uniform 0; }"
+          echo "outlet { type calculated; value uniform 0; }"
+          echo "walls { type nutkWallFunction; value uniform 0; } $fb }"
+        } > "$c/0/nut.gas"
+        { header volScalarField alphat.gas
+          echo "dimensions [1 -1 -1 0 0 0 0]; internalField uniform 0; boundaryField {"
+          echo "inlet { type calculated; value uniform 0; }"
+          echo "outlet { type calculated; value uniform 0; }"
+          echo "walls { type compressible::alphatWallFunction; Prt 0.85; value uniform 0; } $fb }"
+        } > "$c/0/alphat.gas"
+    fi
     [ -n "${HENRY:-}" ] || return 0
     # henry: a multi-component liquid with dissolved air.
     sed -i 's/    type purePhaseModel;/    type multicomponentPhaseModel;/' "$c/constant/phaseProperties"
@@ -485,25 +536,30 @@ ANTOINE="pSat { type Antoine; A 23.196; B -3816.44; C -46.13; }"
 writeLinear() { writeCase "$1" yes "$ARDEN" 1 "${2:-1}" "type Frossling; Le 1;" heatAndDiffusiveMassTransfer; }
 writeAntoine() { writeCase "$1" no "$ANTOINE" "${2:-2}" 1 "type Frossling; Le 0.9;" default; }
 writeHenry() { HENRY=${2:-0.015} writeCase "$1" yes "$ARDEN" 1 1 "type Frossling; Le 1;" heatAndDiffusiveMassTransfer; }
+writeKeps() { KEPS=1 REACT=${2:-1e11} writeCase "$1" yes "$ARDEN" 1 1 "type Frossling; Le 1;" heatAndDiffusiveMassTransfer; }
 writeReacting() { REACT=${2:-1e11} writeCase "$1" yes "$ARDEN" 1 1 "type Frossling; Le 1;" heatAndDiffusiveMassTransfer; }
 writeKind() {  # kind dir
     case $1 in
         linear) writeLinear "$2" ;; antoine) writeAntoine "$2" ;; henry) writeHenry "$2" ;;
-        reacting) writeReacting "$2" ;;
+        reacting) writeReacting "$2" ;; keps) writeKeps "$2" ;;
     esac
 }
 storeOf() {
-    case $1 in henry) echo "$STORE air.liquid" ;; reacting) echo "$STORE CO.gas CO2.gas H2.gas" ;; *) echo "$STORE" ;; esac
+    case $1 in
+        henry) echo "$STORE air.liquid" ;; reacting) echo "$STORE CO.gas CO2.gas H2.gas" ;;
+        keps) echo "$STORE CO.gas CO2.gas H2.gas k.gas epsilon.gas" ;; *) echo "$STORE" ;;
+    esac
 }
 compareOf() {
     case $1 in
-        henry) echo "$COMPARE air.liquid" ;; reacting) echo "$COMPARE CO.gas CO2.gas H2.gas" ;; *) echo "$COMPARE" ;;
+        henry) echo "$COMPARE air.liquid" ;; reacting) echo "$COMPARE CO.gas CO2.gas H2.gas" ;;
+        keps) echo "$COMPARE CO.gas CO2.gas H2.gas k.gas epsilon.gas" ;; *) echo "$COMPARE" ;;
     esac
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
-    for k in linear antoine henry reacting; do
+    for k in linear antoine henry reacting keps; do
         c=$WORK/$k
         rm -rf "${c:?}"
         writeKind $k "$c"
@@ -516,7 +572,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
 fi
 
 fail=0
-for k in linear antoine henry reacting; do
+for k in linear antoine henry reacting keps; do
     ref=$WORK/ref-$k
     rm -rf "${ref:?}"; mkdir -p "$ref"
     for f in $(storeOf $k); do gunzip -c "$REF/$k/$f.gz" > "$ref/$f"; done
@@ -542,6 +598,10 @@ for k in linear antoine henry reacting; do
     elif [ $k = henry ]; then
         writeHenry "$ctl" 0.018; what="Henry constant 0.018"
         grep -q "k (0.018)" "$ctl/constant/fvModels" || { echo "control edit failed ($k)"; exit 1; }
+    elif [ $k = keps ]; then
+        writeKeps "$ctl"; what="epsilon.gas source 1.5e-3"
+        sed -i 's/uniformValue 1.5e-4;/uniformValue 1.5e-3;/' "$ctl/0/epsilon.gas"
+        grep -q "uniformValue 1.5e-3;" "$ctl/0/epsilon.gas" || { echo "control edit failed ($k)"; exit 1; }
     else
         writeReacting "$ctl" 1.1e11; what="rate constant A 1.1e11"
         grep -q "A 1.1e11;" "$ctl/constant/chemistryProperties.gas" || { echo "control edit failed ($k)"; exit 1; }

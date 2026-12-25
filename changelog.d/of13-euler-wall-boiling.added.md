@@ -11,3 +11,8 @@
 - OpenFOAM 13 multiphaseEuler reads the phases' `thermophysicalTransport.<phase>`
   files (Fourier, eddyDiffusivity with Prt: the temperature-gradient heat
   flux with OpenFOAM's implicit correction).
+- OpenFOAM 13 multiphaseEuler: phase change into a turbulence field that
+  only one phase has (a laminar liquid under a kEpsilon gas) takes the
+  field's `sources` entry (uniformInletOutlet, uniformFixedValue,
+  internal). bubbleColumnEvaporatingReacting now runs with OpenFOAM 13's
+  algorithm (1e-9 over 5 steps with upwind and tight solvers).

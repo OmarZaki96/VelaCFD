@@ -3399,6 +3399,38 @@ void TwoPhaseEulerSolver::of13PhaseChangeMomentum(int i, fv::fvVectorMatrix& M) 
     }
 }
 
+const TwoPhaseEulerSolver::Of13FieldSource& TwoPhaseEulerSolver::of13FieldSource(const std::string& field,
+                                                                                 const std::string& model) const {
+    const std::string key = field + "/" + model;
+    for (const auto& e : of13FieldSources_)
+        if (e.first == key) return e.second;
+    const io::FieldData fd = case_.readField(field, startTimeName_);
+    const std::string where = startTimeName_ + "/" + field + ": sources/" + model;
+    const io::Dictionary* src = fd.extra.findDict("sources");
+    const io::Entry* e = src ? src->findEntry(model) : nullptr;
+    if (!e || !e->isDict())
+        io::refuse("of13PhaseChangeField", "fvModels " + model + ": phase change into " + field +
+                                               ": the other phase has no such field, and " + startTimeName_ + "/" +
+                                               field + " has no sources/" + model + " entry");
+    const io::Dictionary& sd = e->dict();
+    const std::string type = sd.get<std::string>("type");
+    Of13FieldSource fs;
+    if (type == "uniformInletOutlet") {
+        fs.type = 0;
+        fs.value = fv::Function1<scalar>::New("uniformInletValue", sd);
+    } else if (type == "uniformFixedValue") {
+        fs.type = 1;
+        fs.value = fv::Function1<scalar>::New("uniformValue", sd);
+    } else if (type == "internal") {
+        fs.type = 2;
+    } else {
+        io::refuse("of13PhaseChangeField",
+                   where + ": type " + type + " is not implemented (uniformInletOutlet, uniformFixedValue, internal)");
+    }
+    of13FieldSources_.emplace_back(key, std::move(fs));
+    return of13FieldSources_.back().second;
+}
+
 void TwoPhaseEulerSolver::of13PhaseChangeTurbulence(int i, fv::fvScalarMatrix& M) const {
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
@@ -3412,21 +3444,33 @@ void TwoPhaseEulerSolver::of13PhaseChangeTurbulence(int i, fv::fvScalarMatrix& M
         if (pc.p1 != i && pc.p2 != i) continue;
         const Phase& other = phases_[static_cast<std::size_t>(pc.p1 == i ? pc.p2 : pc.p1)];
         const fv::volScalarField* of = other.turbulence ? other.turbulence->findField(member) : nullptr;
-        if (!of)
-            io::refuse("of13PhaseChangeField", "fvModels " + pc.name + ": phase change into " + psiName + " needs " +
-                                                   member + "." + other.name +
-                                                   " (a field source specification is not implemented)");
         const scalar s = pc.p1 == i ? scalar(-1) : scalar(1);
-        const scalar* fo = of->internal().data();
         const scalar* d = pc.mDot.data();
         scalar* D = M.ldu().diag().data();
         scalar* S = M.source().data();
+        if (of) {
+            const scalar* fo = of->internal().data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar x = s * d[c];
+                    const scalar V = v.m.V[c];
+                    S[c] += V * maxS(x, scalar(0)) * fo[c];
+                    D[c] += V * -minS(x, scalar(0));
+                });
+            continue;
+        }
+        // fvSpecificSource: S (1 - ic) value + Sp(S ic, psi), ic the
+        // field source's internal coefficient (uniformInletOutlet: neg0(S)).
+        const Of13FieldSource& fs = of13FieldSource(psiName, pc.name);
+        const int type = fs.type;
+        const scalar val = fs.value ? static_cast<scalar>(fs.value->value(time_->value())) : scalar(0);
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const scalar x = s * d[c];
                 const scalar V = v.m.V[c];
-                S[c] += V * maxS(x, scalar(0)) * fo[c];
-                D[c] += V * -minS(x, scalar(0));
+                const scalar ic = type == 2 ? scalar(1) : type == 1 ? scalar(0) : (x <= 0 ? scalar(1) : scalar(0));
+                S[c] += V * x * (scalar(1) - ic) * val;
+                D[c] -= V * x * ic;
             });
     }
 }
