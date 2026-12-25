@@ -133,14 +133,19 @@ void refuseControlDictLibs(const std::string& caseDir, const char* tool, const i
 // zero-length lists. Coupled patches are the caller's to refuse.
 // The values patch field constructors compute when the file has none
 // (flowRateInletVelocity, cyclicAMI on a zero stencil), set as value.
+// `fvFaces`: patches whose finite volume faces are other poly faces
+// (OpenFOAM 13 nonConformalMappedWall: their fvMesh/polyFaces, by patch;
+// null for the others). Those patches are left to rewritePatchesAsRead.
 void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
-                              const io::WriteOptions& wo, const std::string& path, const char* tool);
+                              const io::WriteOptions& wo, const std::string& path, const char* tool,
+                              const std::vector<const std::vector<label>*>* fvFaces = nullptr);
 // The controlDict `libs` names (read as text when the dictionary cannot be
 // expanded).
 std::vector<std::string> controlDictLibNames(const std::filesystem::path& root, const std::string& caseDir);
 void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
                           const io::WriteOptions& wo, const std::string& path, const char* tool,
-                          const std::string& fieldName);
+                          const std::string& fieldName,
+                          const std::vector<const std::vector<label>*>* fvFaces = nullptr);
 
 // Patch field types of OpenFOAM's finiteVolume and meshTools libraries
 // (the ones a utility knows without the case's `libs`).

@@ -19,6 +19,9 @@ struct PolyFacesPatch {
     std::string name;
     std::string type;                           // the patch's type
     const std::vector<label>* faces = nullptr;  // non-conformal patches: their poly faces
+    // A processor's nonConformalMappedWall patch: where each neighbour
+    // processor's block starts (procOffsets); null or empty for none.
+    const std::vector<label>* procOffsets = nullptr;
 };
 
 // The file's text, patches in boundary order.

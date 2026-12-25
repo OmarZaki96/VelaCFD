@@ -43,6 +43,9 @@ struct ProcMesh {
     // this processor, and for nonConformalProcessorCyclic patches the cell
     // (complete numbering) across.
     std::vector<std::vector<label>> ncFaces, ncPolyFaces, ncAcross;
+    // nonConformalMappedWall patches: where each neighbour processor's block
+    // of faces starts (one per processor; empty for the other patches).
+    std::vector<std::vector<label>> ncProcOffsets;
 };
 
 // Build the processor meshes. Cyclic patches split between processors
@@ -51,7 +54,11 @@ struct ProcMesh {
 // the poly faces of every non-conformal patch (by patch index); every pair
 // of processors holding the two original patches of a couple gets a
 // nonConformalProcessorCyclic patch, in OpenFOAM 13's order.
+// `mappedNbrProc`: for each nonConformalMappedWall patch (by patch index),
+// the processor of the neighbour region's cell behind each of its poly
+// faces; the processor's faces go in blocks by that processor.
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
-                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces = nullptr);
+                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces = nullptr,
+                                const std::vector<std::vector<label>>* mappedNbrProc = nullptr);
 
 }  // namespace vela::utilities

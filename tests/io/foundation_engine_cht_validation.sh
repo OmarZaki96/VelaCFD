@@ -24,6 +24,13 @@
 # start), 1e-12 for the solid temperatures (relative to their values).
 # Must-fail control: 60 -> 66 rpm.
 #
+# Also decomposePar -allRegions of the case (hierarchical (2 2 1) on 4
+# processors), the processor meshes, poly faces and initial fields against
+# OpenFOAM 13's: the mapped walls' faces go on each processor in blocks by the
+# processor of the neighbour region's cell (procOffsets), their field values
+# per finite volume face, and the inlet's csv table and the outlet's table
+# with units in OpenFOAM 13's written forms. Must-fail control: (1 4 1).
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
 # (from the stored case).
 #
@@ -50,6 +57,37 @@ unset VELA_V1912_FORMS
 export VELA_NATURAL_DIC=1
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
 
+REGIONS="fluid $SOLIDS"
+# The files compared after decomposePar, per processor.
+decomposedFiles() {
+    for i in 0 1 2 3; do
+        for r in $REGIONS; do
+            for f in fvMesh/polyFaces polyMesh/boundary polyMesh/cellProcAddressing polyMesh/faceProcAddressing; do
+                echo "processor$i/constant/$r/$f"
+            done
+            echo "processor$i/0/$r/T"
+        done
+        echo "processor$i/0/fluid/U"
+        echo "processor$i/0/fluid/p"
+    done
+}
+
+setUpDecomposed() {  # dir n
+    setUp "$1"
+    cat > "$1/system/decomposeParDict" << EOF
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      decomposeParDict;
+}
+numberOfSubdomains 4;
+decomposer      hierarchical;
+distributor     none;
+hierarchicalCoeffs { n $2; order xyz; }
+EOF
+}
+
 setUp() {  # dir [rpm]
     rm -rf "${1:?}"
     mkdir -p "$1"
@@ -68,6 +106,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     mkdir -p "$DATA/fluid"
     for f in U p T; do gzip -9 -n -c "$WORK/ref/$END/fluid/$f" > "$DATA/fluid/$f.gz"; done
     for r in $SOLIDS; do mkdir -p "$DATA/$r" && gzip -9 -n -c "$WORK/ref/$END/$r/T" > "$DATA/$r/T.gz"; done
+    setUpDecomposed "$WORK/refd" "(2 2 1)"
+    (cd "$WORK/refd" && decomposePar -allRegions > log.decomposePar 2>&1) ||
+        { tail -n 20 "$WORK/refd/log.decomposePar"; echo "OpenFOAM decomposePar failed"; exit 1; }
+    # shellcheck disable=SC2046
+    (cd "$WORK/refd" && tar -cf - $(decomposedFiles)) | gzip -9 -n > "$DATA/decomposed.tar.gz"
     echo "reference written to $DATA (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -89,7 +132,37 @@ compare() {  # dir
     for r in $SOLIDS; do python3 "$FIELDS" "$1/$END/$r" "$WORK/reference/$r" "$TOL_SOLID" T || return 1; done
 }
 
+# A file's text after its header (the banners differ).
+body() { sed -n '/^\/\/ \* \* \*/,$p' "$1" | sed 1d | grep -v '^$'; }
+
+decomposeVela() {  # dir
+    (cd "$1" && "$BUILD/vela" decomposePar -allRegions > log.decomposePar 2>&1) ||
+        { tail -n 20 "$1/log.decomposePar"; exit 1; }
+}
+
+compareDecomposed() {  # dir: quiet; the first differing file on stdout
+    local f
+    for f in $(decomposedFiles); do
+        [ -f "$1/$f" ] || { echo "missing $f"; return 1; }
+        cmp -s <(body "$1/$f") <(body "$WORK/refd/$f") || { echo "differs: $f"; return 1; }
+    done
+}
+
 fail=0
+rm -rf "$WORK/refd"
+mkdir -p "$WORK/refd"
+gunzip -c "$DATA/decomposed.tar.gz" | tar -xf - -C "$WORK/refd"
+setUpDecomposed "$WORK/dec" "(2 2 1)"
+decomposeVela "$WORK/dec"
+if compareDecomposed "$WORK/dec"; then echo "PASS decomposePar -allRegions (mapped walls)"; else
+    echo "FAIL decomposePar -allRegions (mapped walls)"; fail=1; fi
+setUpDecomposed "$WORK/decControl" "(1 4 1)"
+decomposeVela "$WORK/decControl"
+if compareDecomposed "$WORK/decControl" > /dev/null; then
+    echo "must-fail control PASSED: the decomposition comparison cannot see the change"; fail=1
+else
+    echo "PASS must-fail control (decomposition (1 4 1))"
+fi
 setUp "$WORK/case"
 runVela "$WORK/case"
 if compare "$WORK/case"; then echo "PASS engine2Valve2D moving valve couples"; else

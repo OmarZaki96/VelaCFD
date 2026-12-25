@@ -6,6 +6,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -347,14 +348,110 @@ bool isValueTokens(const io::TokenList& t, std::size_t from, int nc) {
 
 void setFunction1Time(double t) { gFunction1Time = t; }
 
+namespace {
+
+// A unit as OpenFOAM 13 writes it back (unitConversion::write): its
+// dimensions, then ": :" and the factor to SI. Named units (and prefixed
+// ones) only.
+std::string unitConversionText(const std::string& name, const std::string& at, const char* tool) {
+    struct U {
+        const char* name;
+        std::array<int, 7> dims;
+    };
+    // [mass length time temperature moles current luminous intensity]
+    static const U units[] = {
+        {"m", {0, 1, 0, 0, 0, 0, 0}},     {"s", {0, 0, 1, 0, 0, 0, 0}},     {"kg", {1, 0, 0, 0, 0, 0, 0}},
+        {"g", {1, 0, 0, 0, 0, 0, 0}},     {"K", {0, 0, 0, 1, 0, 0, 0}},     {"Pa", {1, -1, -2, 0, 0, 0, 0}},
+        {"bar", {1, -1, -2, 0, 0, 0, 0}}, {"atm", {1, -1, -2, 0, 0, 0, 0}}, {"N", {1, 1, -2, 0, 0, 0, 0}},
+        {"J", {1, 2, -2, 0, 0, 0, 0}},    {"W", {1, 2, -3, 0, 0, 0, 0}},    {"min", {0, 0, 1, 0, 0, 0, 0}},
+        {"h", {0, 0, 1, 0, 0, 0, 0}},     {"hr", {0, 0, 1, 0, 0, 0, 0}},    {"day", {0, 0, 1, 0, 0, 0, 0}},
+        {"l", {0, 3, 0, 0, 0, 0, 0}},     {"L", {0, 3, 0, 0, 0, 0, 0}}};
+    std::string n = name;
+    while (!n.empty() && n.back() == ' ') n.pop_back();
+    const U* hit = nullptr;
+    for (const U& u : units)
+        if (n == u.name) hit = &u;
+    static const char prefixes[] = "kMGcmun";
+    if (!hit && n.size() > 1 && std::string(prefixes).find(n[0]) != std::string::npos)
+        for (const U& u : units)
+            if (n.substr(1) == u.name && std::string(u.name) != "kg") hit = &u;
+    static const U userTime{"", {0, 0, 1, 0, 0, 0, 0}};
+    double factor = 1;
+    if (!hit && n == "CAD") hit = &userTime;
+    if (!hit || !io::unitFactor(n, factor)) io::refuse(tool, at + ": the unit [" + n + "] of a table");
+    if (factor == 1) io::refuse(tool, at + ": an SI unit [" + n + "] of a table");
+    std::string text = "[";
+    for (std::size_t k = 0; k < 7; ++k) text += (k ? " " : "") + std::to_string(hit->dims[k]);
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.15g", factor);
+    return text + " : : " + buf + "]";
+}
+
+// OpenFOAM 13 Table with `format csv` (TableBase::write, then
+// TableReaders::Csv::write): outOfBounds unless clamp, interpolationScheme
+// unless linear, format, file, units as unit conversions, then the csv
+// reader's entries; the rows are read again from the file.
+io::Dictionary csvTableOf13(const io::Dictionary& C, const std::string& at, const char* tool) {
+    for (const std::string& k : C.keys())
+        if (k != "type" && k != "format" && k != "file" && k != "units" && k != "nHeaderLine" && k != "columns" &&
+            k != "separator" && k != "mergeSeparators" && k != "outOfBounds" && k != "interpolationScheme")
+            io::refuse(tool, at + ": the " + k + " entry of a csv table");
+    io::Dictionary sub;
+    sub.setText("type", "table");
+    const std::string ob = C.getOrDefault<std::string>("outOfBounds", "clamp");
+    if (ob != "clamp" && ob != "error" && ob != "warn" && ob != "repeat") io::refuse(tool, at + ": outOfBounds " + ob);
+    if (ob != "clamp") sub.setText("outOfBounds", ob);
+    const std::string is = C.getOrDefault<std::string>("interpolationScheme", "linear");
+    if (is != "linear") io::refuse(tool, at + ": interpolationScheme " + is);
+    sub.setText("format", "csv");
+    sub.setText("file", "\"" + C.get<std::string>("file") + "\"");
+    if (C.found("units")) {
+        const io::TokenList& u = C.lookupStream("units");
+        std::vector<std::string> texts;
+        std::size_t k = 0;
+        if (k < u.size() && u[k].isPunct('(')) ++k;
+        while (k < u.size() && u[k].isPunct('[')) {
+            std::string text;
+            for (++k; k < u.size() && !u[k].isPunct(']'); ++k) {
+                if (!u[k].isWord()) io::refuse(tool, at + ": units of a csv table other than unit names");
+                text += u[k].text;
+            }
+            ++k;
+            texts.push_back(text);
+        }
+        if (texts.size() != 2) io::refuse(tool, at + ": units of a csv table");
+        sub.setText("units",
+                    "(" + unitConversionText(texts[0], at, tool) + " " + unitConversionText(texts[1], at, tool) + ")");
+    }
+    sub.setText("nHeaderLine", std::to_string(C.getOrDefault<label>("nHeaderLine", 0)));
+    const io::Entry* cols = C.findEntry("columns", false, false);
+    if (!cols || !cols->isStream()) io::refuse(tool, at + ": a csv table without columns");
+    std::string ct;
+    for (const io::Token& t : cols->stream()) {
+        if (t.isLabel())
+            ct += (ct.empty() || ct.back() == '(' ? "" : " ") + std::to_string(t.labelValue);
+        else if (t.isPunct('(') || t.isPunct(')'))
+            ct += t.punct;
+        else
+            io::refuse(tool, at + ": csv columns");
+    }
+    sub.setText("columns", ct);
+    sub.setText("separator", "\"" + C.getOrDefault<std::string>("separator", ",") + "\"");
+    sub.setText("mergeSeparators", C.getOrDefault<bool>("mergeSeparators", false) ? "true" : "false");
+    return sub;
+}
+
+}  // namespace
+
 void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc, io::Dictionary& out,
                         const io::WriteOptions& wo, const char* tool, const std::string& where) {
     const std::string at = where + ": " + key;
     const io::Entry* e = d.findEntry(key, false, false);
     if (!e) io::refuse(tool, at + " missing");
+    double scale = 1;  // the values' unit (a table's units entry)
     auto num = [&](double v) {
         std::string s;
-        io::appendScalar(s, v, wo.precision);
+        io::appendScalar(s, v * scale, wo.precision);
         return s;
     };
     // A value: a number, or nc numbers in parentheses; i advanced past it.
@@ -383,9 +480,13 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
         C = &e->dict();
         if (!C->found("type")) io::refuse(tool, at + ": Function1 dictionary without a type");
         type = C->get<std::string>("type");
+        if (type == "table" && C->getOrDefault<std::string>("format", "foam") == "csv") {
+            out.set(key, csvTableOf13(*C, at, tool));
+            return;
+        }
         for (const std::string& k : C->keys())
             if (k != "type" && k != "values" && k != "value" && k != "coeffs" && k != "outOfBounds" &&
-                k != "interpolationScheme")
+                k != "interpolationScheme" && !(k == "units" && type == "table"))
                 io::refuse(tool, at + ": the " + k + " entry of a Function1");
         const char* lk = type == "table" ? "values" : type == "constant" ? "value" : "coeffs";
         if (const io::Entry* le = C->findEntry(lk, false, false); le && le->isStream()) body = le->stream();
@@ -425,6 +526,35 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
             const std::string is = C->getOrDefault<std::string>("interpolationScheme", "linear");
             if (is != "linear") io::refuse(tool, at + ": interpolationScheme " + is);
         }
+        // `units ([x-unit] [value-unit])`: OpenFOAM 13 reads the table into
+        // SI values and arguments in user time (the arguments of a
+        // Function1 of time), and writes it without the entry.
+        double xScale = 1;
+        if (C && C->found("units")) {
+            const io::TokenList& u = C->lookupStream("units");
+            std::vector<std::string> texts;
+            std::size_t k = 0;
+            if (k < u.size() && u[k].isPunct('(')) ++k;
+            while (k < u.size() && u[k].isPunct('[')) {
+                std::string text;
+                for (++k; k < u.size() && !u[k].isPunct(']'); ++k) {
+                    if (u[k].isWord())
+                        text += u[k].text;
+                    else if (u[k].isNumber())
+                        text += num(u[k].number() / scale);
+                    else if (u[k].isPunct())
+                        text += u[k].punct;
+                    text += ' ';
+                }
+                ++k;
+                texts.push_back(text);
+            }
+            double fx = 1, fv = 1;
+            if (texts.size() != 2 || !io::unitFactor(texts[0], fx) || !io::unitFactor(texts[1], fv))
+                io::refuse(tool, at + ": units of a table");
+            xScale = fx / io::userTimeUnitSeconds();
+            scale = fv;
+        }
         // List<Tuple2<scalar, Type>>: not contiguous, one entry per line.
         std::size_t i = 0;
         if (i < body.size() && body[i].isLabel()) ++i;
@@ -435,7 +565,12 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
             std::string x, v;
             if (!body[i].isPunct('(') || i + 1 >= body.size() || !body[i + 1].isNumber())
                 io::refuse(tool, at + ": table values");
-            x = num(body[i + 1].number());
+            {
+                const double vs = scale;
+                scale = 1;
+                x = num(body[i + 1].number() * xScale);
+                scale = vs;
+            }
             i += 2;
             if (!value(body, i, v) || i >= body.size() || !body[i].isPunct(')'))
                 io::refuse(tool, at + ": table values");
@@ -2011,10 +2146,12 @@ bool hasProcessorPatches(const PolyMesh& mesh) {
 // flowRateInletVelocity (-Q/sum(rho*magSf) along the normals) and
 // cyclicAMI on an all-zero stencil. Sets the value entry.
 void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
-                              const io::WriteOptions& wo, const std::string& path, const char* tool) {
+                              const io::WriteOptions& wo, const std::string& path, const char* tool,
+                              const std::vector<const std::vector<label>*>* fvFaces) {
     std::unique_ptr<MeshGeometry> geo;
     std::unique_ptr<Couplings> couplings;
     for (std::size_t p = 0; p < f.patches.size() && p < mesh.patches.size(); ++p) {
+        if (fvFaces && p < fvFaces->size() && (*fvFaces)[p]) continue;
         io::PatchFieldData& pd = f.patches[p];
         const Patch& mp = mesh.patches[p];
         std::vector<double> pi;
@@ -2253,19 +2390,27 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
 
 void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
                           const io::WriteOptions& wo, const std::string& path, const char* tool,
-                          const std::string& fieldName) {
-    evaluateUnsetPatchValues(f, original, nc, mesh, wo, path, tool);
+                          const std::string& fieldName, const std::vector<const std::vector<label>*>* fvFaces) {
+    evaluateUnsetPatchValues(f, original, nc, mesh, wo, path, tool, fvFaces);
     std::unique_ptr<MeshGeometry> geo;
     for (std::size_t p = 0; p < f.patches.size(); ++p) {
         io::PatchFieldData& pd = f.patches[p];
         const Patch& mp = mesh.patches[p];
+        const std::vector<label>* fv = fvFaces && p < fvFaces->size() ? (*fvFaces)[p] : nullptr;
         std::vector<double> pi;
-        for (label i = 0; i < mp.size; ++i) {
-            const label o = mesh.owner[static_cast<std::size_t>(mp.start + i)];
+        const label size = fv ? static_cast<label>(fv->size()) : mp.size;
+        for (label i = 0; i < size; ++i) {
+            const label o =
+                mesh.owner[static_cast<std::size_t>(fv ? (*fv)[static_cast<std::size_t>(i)] : mp.start + i)];
             for (int k = 0; k < nc; ++k) pi.push_back(original[static_cast<std::size_t>(o) * nc + k]);
         }
+        if (fv) {
+            // A mapped wall: its value must be given (nothing is evaluated).
+            if (pd.type == "mixed")
+                io::refuse(tool, path + ": patch " + mp.name + ": " + pd.type + " on a non-conformal mapped wall");
+        }
         std::vector<double> dc;
-        if (pd.type == "mixed") {
+        if (pd.type == "mixed" && !fv) {
             if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
             for (label i = 0; i < mp.size; ++i) {
                 const label face = mp.start + i;
@@ -2274,11 +2419,11 @@ void rewritePatchesAsRead(io::FieldData& f, const std::vector<double>& original,
                 dc.push_back(1.0 / double(mag(delta)));
             }
         }
-        writtenForm(pd, pi, nc, mp.size, true, wo, path + ": patch " + mp.name, tool, fieldName,
+        writtenForm(pd, pi, nc, size, true, wo, path + ": patch " + mp.name, tool, fieldName,
                     dc.empty() ? nullptr : &dc);
         if (pd.type != "cyclicAMI" && pd.type != "cyclicACMI" && noValuePatchTypes().count(pd.type))
             pd.hasValue = false;
-        if (mp.size == 0) {
+        if (size == 0) {
             static const char* names[10] = {"", "scalar", "", "vector", "", "", "symmTensor", "", "", "tensor"};
             const std::string empty = emptyListText(names[nc], wo.binary);
             std::vector<std::string> keys;

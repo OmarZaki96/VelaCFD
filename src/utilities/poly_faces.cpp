@@ -47,6 +47,32 @@ std::string polyFacesText(const std::vector<PolyFacesPatch>& patches, const std:
         for (label x : v) out += std::to_string(x) + "\n";
         return out + ")\n;";
     };
+    // A List<label> entry (List::writeEntry): N{v} when every value is the
+    // same, else N(...), the values in a column past ten.
+    auto list = [&](const std::vector<label>& v) {
+        auto raw = [](label x) {
+            const std::int32_t y = static_cast<std::int32_t>(x);
+            return std::string(reinterpret_cast<const char*>(&y), sizeof y);
+        };
+        bool uniform = v.size() > 1;
+        for (label x : v) uniform = uniform && x == v[0];
+        std::string out = "List<label> ";
+        if (uniform)
+            return out + std::to_string(v.size()) + "{" + (opts.binary ? raw(v[0]) : std::to_string(v[0])) + "}";
+        if (opts.binary) {
+            out += std::to_string(v.size()) + "(";
+            for (label x : v) out += raw(x);
+            return out + ")";
+        }
+        if (v.size() <= 10) {
+            out += std::to_string(v.size()) + "(";
+            for (std::size_t i = 0; i < v.size(); ++i) out += (i ? " " : "") + std::to_string(v[i]);
+            return out + ")";
+        }
+        out += "\n" + std::to_string(v.size()) + "\n(\n";
+        for (label x : v) out += std::to_string(x) + "\n";
+        return out + ")\n";
+    };
     const std::vector<label> none;
     for (const PolyFacesPatch& p : patches) {
         text += "    " + p.name + "\n    {\n";
@@ -61,8 +87,9 @@ std::string polyFacesText(const std::vector<PolyFacesPatch>& patches, const std:
         text += p.type == "nonConformalMappedWall"
                     ? std::string("        type            nonConformalMappedPolyFaces;\n")
                     : "        type            nonConformalPolyFaces;\n        patchType       " + p.type + ";\n";
-        text += "        size            " + std::to_string(v.size()) + ";\n        value           " + labels(v) +
-                "\n    }\n";
+        text += "        size            " + std::to_string(v.size()) + ";\n";
+        if (p.procOffsets && !p.procOffsets->empty()) text += "        procOffsets     " + list(*p.procOffsets) + ";\n";
+        text += "        value           " + labels(v) + "\n    }\n";
     }
     return text + "}\n" + io::fileFooter();
 }
