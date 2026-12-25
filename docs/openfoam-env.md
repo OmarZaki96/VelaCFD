@@ -75,6 +75,7 @@ set up with.
 | `foamLog <log>` | the log's time history in `logs/`: `<field>_<k>` initial residuals (k-th solve in a step), `<field>FinalRes_<k>`, `<field>Iters_<k>`, Courant numbers, continuity errors, execution and clock time, as `time value` lines |
 | `foamSequenceVTKFiles [-dir] [-out] [-vtk\|-vtp\|-vtu]` | links `sequencedVTK/<name>.0000.vtk`, ... to VTK files written per time, for ParaView |
 | `paraFoam [-touch]` | writes `<case>.foam`; starts ParaView when `paraview` is on `PATH`, else says so and returns success |
+| `wmake`, `wclean` | say that VelaCFD cannot build OpenFOAM source code, and fail (the script's later steps go on) |
 
 `foamMergeCase` and `foamUnMergeCase` (OpenFOAM Foundation tutorials
 that build a case from another) are `vela` utilities: `foamMergeCase
@@ -96,5 +97,5 @@ files from other tutorials, and VelaCFD ships no tutorials.
 ## Not provided
 
 Tools outside OpenFOAM that some scripts use (`gnuplot`, `paste`,
-`mktemp`, ParaView) come from the system; `wmake` and tutorials that
-compile their own applications cannot run.
+`mktemp`, ParaView) come from the system. Tutorials that compile their own
+applications (`wmake`) cannot run those steps.
