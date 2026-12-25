@@ -23,6 +23,7 @@
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -266,6 +267,13 @@ inline std::vector<std::string> selectTimes(const Options& o) {
 
 // Runs `Solver` on the case, reporting errors as OpenFOAM does. The log goes
 // to `out`: std::cout, or the case's own log file in `vela ensemble`.
+namespace detail {
+template <class S, class = void>
+struct HasResumeState : std::false_type {};
+template <class S>
+struct HasResumeState<S, std::void_t<decltype(std::declval<S&>().takeResumeState())>> : std::true_type {};
+}  // namespace detail
+
 template <class Solver>
 int runSolver(const Options& o, const char* name, std::ostream& out = std::cout) {
     io::notices().setShowAll(o.noticesAll);
@@ -299,6 +307,21 @@ int runSolver(const Options& o, const char* name, std::ostream& out = std::cout)
         if constexpr (std::is_base_of_v<solvers::IncompressibleSolver, Solver>) {
             // Adaptive refinement rebuilds the solver on each new mesh; the
             // rebuilt solver continues the time step (its set-up is not logged).
+            std::ostream log(out.rdbuf());
+            auto solver = std::make_unique<Solver>(o.caseDir, log);
+            int rc = solver->run();
+            while (auto state = solver->takeResumeState()) {
+                solver.reset();
+                log.rdbuf(nullptr);
+                solver = std::make_unique<Solver>(o.caseDir, log);
+                log.rdbuf(out.rdbuf());
+                solver->resume(std::move(state));
+                rc = solver->run();
+            }
+            solver.reset();
+            return fileHandlerRun.finish(rc);
+        } else if constexpr (detail::HasResumeState<Solver>::value) {
+            // The multi-region solver is rebuilt at a region's mesh swap.
             std::ostream log(out.rdbuf());
             auto solver = std::make_unique<Solver>(o.caseDir, log);
             int rc = solver->run();

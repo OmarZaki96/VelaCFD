@@ -75,6 +75,11 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// A legacy application on an OpenFOAM Foundation case (no foamRun module):
+// OpenFOAM 13's libraries (geometry, number reading, fvModels and
+// fvConstraints files) without the solver modules' forms.
+void setFoundationLegacy(bool on);
+bool foundationLegacy();
 // True for an OpenFOAM Foundation case (controlDict with the Foundation's
 // banner, application foamRun/foamMultiRun or a `solver` entry): utilities
 // then read and write in OpenFOAM 13's dialect.
@@ -143,6 +148,12 @@ struct FoundationOptions {
     // OpenFOAM Foundation compressibleVoF applies them.
     std::vector<std::pair<std::string, std::string>> vofCavitation;
     std::vector<std::string> vofCavitationTypes;  // the type of each vofCavitation entry
+    // fvModels `VoFFilmTransfer` of a foamMultiRun compressibleVoF region:
+    // entry name, file (the region solver applies it with its film).
+    std::vector<std::pair<std::string, std::string>> vofFilmTransfer;
+    // fvModels `VoFClouds` of a foamMultiRun compressibleVoF region: entry
+    // name, file.
+    std::vector<std::pair<std::string, std::string>> vofClouds;
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;

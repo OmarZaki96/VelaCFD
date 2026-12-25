@@ -1786,7 +1786,9 @@ FlowRateOutletVelocityPatchField::FlowRateOutletVelocityPatchField(const FvConte
         throw std::runtime_error("patch " + pn + ": flowRateOutletVelocity needs volumetricFlowRate or massFlowRate");
     }
     d.found("rhoOutlet");  // only used with massFlowRate
-    fileValue_ = !spec.value.empty();
+    // The file's value entry, also an empty list (a processor without faces of
+    // the patch): every processor must agree, the update takes part in sums.
+    fileValue_ = d.found("value");
     area_ = patchArea(ctx, patchi);
 }
 
@@ -3954,13 +3956,17 @@ void adjointPressureKernel(const FvMeshView m, label start, label n, const scala
 }
 
 void adjointVelocityKernel(const FvMeshView m, label start, label n, const scalar* phia, const Vec3* U, Vec3* out) {
+    // SMALL: v1912 1e-15, OpenFOAM 13 small (DBL_EPSILON).
+    const scalar small = io::foundationDialect() || io::foundationLegacy()
+                             ? scalar(std::numeric_limits<double>::epsilon())
+                             : scalar(1e-15);
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const Vec3 Sf = m.Sf[start + i];
             const scalar ms = m.magSf[start + i];
             const Vec3 nf = Sf / ms;
             const scalar Un = absS(dot(nf, U[i]));
-            const Vec3 UtHat = (U[i] - nf * Un) / (Un + scalar(1e-15));
+            const Vec3 UtHat = (U[i] - nf * Un) / (Un + small);
             out[i] = phia[i] * Sf / (ms * ms) + UtHat;
         });
 }

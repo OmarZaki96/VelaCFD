@@ -238,7 +238,7 @@ estimate = 5
 
 [[gate]]
 name = "v2412MPPIC"
-title = "OpenFOAM v2412 MPPIC (MPPICFoam column and injectionChannel) against stored v2412 references"
+title = "OpenFOAM v2412 MPPIC (MPPICFoam column with an unread dynamicMeshDict, parcel UCorrect, and injectionChannel) against stored v2412 references"
 shard = "compressible-2"
 script = "tests/lagrangian/v2412_mppic_validation.sh"
 estimate = 5
@@ -892,6 +892,13 @@ script = "tests/multiphase/foundation_compressible_vof_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "foundationBallValve"
+title = "OpenFOAM 13 compressibleVoF ballValve (moving non-conformal couples, cavitation) against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/multiphase/foundation_ball_valve_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "foundationVoFCavitation"
 title = "OpenFOAM 13 incompressibleVoF VoFCavitation cases against stored OpenFOAM 13 results"
 shard = "multiphase-a"
@@ -1201,7 +1208,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationNonConformal"
-title = "OpenFOAM 13 non-conformal couples (stitched static and moving meshes, fan jump, kEpsilon walls on a sliding couple, rotated couples on a periodic sector, incompressibleFluid and fluid) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 non-conformal couples (stitched static and moving meshes, fan jump, kEpsilon and kOmegaSST walls on a sliding couple, rotated couples on a periodic sector, incompressibleFluid, fluid, incompressibleVoF with VoFCavitation) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_non_conformal_validation.sh"
 estimate = 3
@@ -1319,6 +1326,13 @@ script = "tests/io/foundation_ou_force_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationLegacyApps"
+title = "OpenFOAM 13 legacy applications (laplacianFoam on warped faces, rhoPorousSimpleFoam with fvConstraints, adjointShapeOptimisationFoam) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_legacy_apps_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationRAS"
 title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, wall functions, stress form) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -1355,7 +1369,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationIsothermalFilm"
-title = "OpenFOAM 13 isothermalFilm solver (film panel and incline, gravitational contact angle) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 isothermalFilm solver (film panel and incline, gravitational contact angle; serial and decomposed) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_isothermal_film_validation.sh"
 estimate = 1
@@ -1382,6 +1396,13 @@ script = "tests/io/foundation_multicomponent_region_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationChemistry13"
+title = "OpenFOAM 13 chemistryModel (mass-fraction ODE, analytic jacobian, every rate form, reaction Tlow/Thigh; EulerImplicit and seulex) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_chemistry13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationReverseBurner"
 title = "OpenFOAM 13 multi-region burner (coarse reverseBurner: nonUnityLewisEddyDiffusivity, P1 radiation, externalTemperature, ignition fraction) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -1397,7 +1418,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationRegionNcc"
-title = "OpenFOAM 13 non-conformal couples between regions (nonConformalMappedWall, partly overlapping faces, static and sliding with kEpsilon) in foamMultiRun against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 non-conformal couples between regions (nonConformalMappedWall, partly overlapping faces, static, sliding with kEpsilon, and across a fluid meshToMesh swap) in foamMultiRun against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_region_ncc_validation.sh"
 estimate = 1
@@ -1502,9 +1523,23 @@ estimate = 1
 
 [[gate]]
 name = "foundationFilmClouds"
-title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 clouds fvModel in a multicomponentFluid region with cloud/film transfer (absorb, splashBai) and film dripping in foamMultiRun, serial and decomposed, against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_film_clouds_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "foundationVoFFilm"
+title = "OpenFOAM 13 VoFFilmTransfer and filmVoFTransfer between a compressibleVoF region and a film in foamMultiRun against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_vof_film_validation.sh"
+estimate = 2
+
+[[gate]]
+name = "foundationVoFClouds"
+title = "OpenFOAM 13 VoFClouds (a thermoCloud in a compressibleVoF region) with filmCloudTransfer and filmVoFTransfer in foamMultiRun against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_vof_clouds_validation.sh"
 estimate = 2
 
 [[gate]]
@@ -1879,6 +1914,13 @@ script = "tests/finiteArea/finite_area_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "adjointMotorBike"
+title = "adjointOptimisationFoam motorBike sensitivity maps and shape optimisation against OpenFOAM"
+shard = "solvers-1"
+script = "tests/adjoint/adjoint_motorbike_validation.sh"
+estimate = 240
+
+[[gate]]
 name = "adjointUtilities"
 title = "Adjoint optimisation utilities (writeMorpherCPs, writeActiveDesignVariables, computeSensitivities) against OpenFOAM"
 shard = "solvers-2"
@@ -1933,6 +1975,13 @@ title = "simpleFoam turbulentFlatPlate (kOmegaSST, kEpsilon, yPlus, wallShearStr
 shard = "solvers-2"
 script = "tests/solvers/turbulent_flat_plate_validation.sh"
 estimate = 120
+
+[[gate]]
+name = "straightDuctImplicit"
+title = "porousSimpleFoam straightDuctImplicit (foamyHexMesh, collapseEdges, implicit porosity) against OpenFOAM"
+shard = "solvers-2"
+script = "tests/solvers/straight_duct_implicit_validation.sh"
+estimate = 360
 
 [[gate]]
 name = "bump2D"
@@ -2192,6 +2241,13 @@ title = "OpenFOAM release switch: a v2412-banner case follows v2412's nutUBlende
 shard = "solvers-2"
 script = "tests/solvers/v2412_wall_functions_validation.sh"
 estimate = 30
+
+[[gate]]
+name = "v2412TutorialRules"
+title = "OpenFOAM v2412 rules that v2412 tutorials rely on (wall functions, baffles, engine and PDR kEpsilon), run on four v1912 tutorials with a v2412 banner against stored v2412 results"
+shard = "solvers-2"
+script = "tests/solvers/v2412_tutorial_rules_validation.sh"
+estimate = 15
 
 [[gate]]
 name = "adjointTopologyV2412"

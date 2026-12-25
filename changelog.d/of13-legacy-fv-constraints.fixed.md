@@ -1,0 +1,1 @@
+- Legacy applications on OpenFOAM 13 cases read the case's fvModels and fvConstraints files (translated as for the solver modules) instead of refusing them, and find the energy variable in constant/physicalProperties (rhoPorousSimpleFoam angledDuctImplicit now runs).

@@ -134,6 +134,8 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
                       // compressibleInterFoam's UEqn has no MRF.correctBoundaryVelocity.
                       d.mrf = MRFUse::noBoundaryVelocity;
                       d.layerChanges = movingMesh;
+                      // OpenFOAM 13 compressibleVoF: fvMeshStitcher at each move.
+                      d.stitchMovingCouples = movingMesh;
                       return d;
                   }()),
       dym_(movingMesh) {
@@ -364,6 +366,8 @@ void CompressibleInterSolver::readThermo() {
             pBound_ = static_cast<scalar>(min);
         }
         readCavitation(fo.vofCavitation);
+        readFilmTransfer(fo.vofFilmTransfer);
+        readVoFClouds(fo.vofClouds);
         const std::string pRefFile = case_.constantDir() + "/pRef";
         if (io::fileExists(pRefFile)) {
             static thread_local io::Dictionary pr;
@@ -503,6 +507,13 @@ void CompressibleInterSolver::initCompressibleFields() {
         const scalar* di = d.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { o[c] = a[c] * di[c]; });
     }
+    // OpenFOAM 13 writes vDot and reads it back on a restart: the first step's
+    // alpha sources then use the last pressure correction's dgdt.
+    if (foundation_ && case_.hasField("vDot", startTimeName_)) {
+        std::vector<scalar> c, b;
+        readCellFieldValues<scalar>(ctx, case_.readField("vDot", startTimeName_), c, b);
+        dgdt_.assign(c);
+    }
     // alphaPhi0.<phase1>: read on a restart, else phi interpolate(alpha1).
     const std::string apName = "alphaPhi0." + phase1_;
     if (case_.hasField(apName, startTimeName_)) {
@@ -541,6 +552,7 @@ void CompressibleInterSolver::extraWriteData(std::vector<io::FieldData>& data) c
     data.push_back(thermo1_->TwriteData());
     data.push_back(thermo2_->TwriteData());
     data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
+    if (foundation_) data.push_back(cellFieldData<scalar>(*ctx_, "vDot", dimensions(0, 0, -1), dgdt_.toHost(), {}));
     if (staticUf_) data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
     phaseTransportWriteData(data);
     if (vofMelting_)
@@ -628,7 +640,7 @@ bool CompressibleInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, 
     // OpenFOAM 13 compressibleVoF::divergent(): without a compressible
     // phase (or an fvModel adding to a phase density) the phase-fraction
     // equation has no sources and no divergence term at all.
-    if (foundation_ && cavitation_.model < 0) {
+    if (foundation_ && cavitation_.model < 0 && !filmTransfer_.active && !vofCloud_) {
         const auto incompressible = [](const thermo::FluidThermo& t) {
             using P = thermo::ThermoProperties;
             const int e = t.properties().eos;
@@ -662,8 +674,9 @@ bool CompressibleInterSolver::alphaSources(const fv::surfaceScalarField& phiCN, 
                 });
         } else {
         // OpenFOAM 13 alphaSuSp: Su and Sp start from the fvModels' terms.
-        const bool cav = cavitation_.model >= 0;
-        if (cav) cavitationAlphaSuSp(Su, Sp);
+        const bool cav = cavitation_.model >= 0 || filmTransfer_.active;
+        if (cavitation_.model >= 0) cavitationAlphaSuSp(Su, Sp);
+        if (filmTransfer_.active) filmTransferAlphaSuSp(Su, Sp);
         const scalar res = vDotResidualAlpha_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
@@ -1151,8 +1164,9 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
     // OpenFOAM 13: p_rghEqnIncomp == sum_i sourceProxy(alpha_i, rho_i, p_rgh)/rho_i.
     Array<scalar> srcD, srcS;
-    const bool cavP = foundation_ && cavitation_.model >= 0;
-    if (cavP) cavitationPressureSource(srcD, srcS);
+    const bool cavP = foundation_ && (cavitation_.model >= 0 || filmTransfer_.active);
+    if (foundation_ && cavitation_.model >= 0) cavitationPressureSource(srcD, srcS);
+    if (foundation_ && filmTransfer_.active) filmTransferPressureSource(srcD, srcS);
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         // p_rghEqnIncomp = div(phiHbyA) - laplacian(rAUf, p_rgh), then the
@@ -1508,6 +1522,10 @@ void CompressibleInterSolver::prePredictorStage(label outer, bool final) {
         solveIsoAlpha(outer == 1, nOuter > 1);
     else
         solveAlpha(final);
+    // OpenFOAM 13 twoPhaseSolver::prePredictor: mixture.correct() after the
+    // phase fraction (rho and nu = (alpha1 mu1 + alpha2 mu2)/rho; a film
+    // next to the region reads them before this region's momentum).
+    if (foundation_ && !isoAdv_) updateViscosity();
     if (!phaseTransport_.empty()) correctPhasePhi();
     // OpenFOAM keeps the old density, temperature, kinetic energy and
     // the phases' densities from where they are first asked for: in the
@@ -1700,8 +1718,9 @@ void CompressibleInterSolver::foundationPrePredictor() {
     const scalar* d2i = d2.internal().data();
     // - fvModels().source(alpha_i, rho_i) & rho_i
     Array<scalar> S1, S2;
-    const bool cav = cavitation_.model >= 0;
-    if (cav) cavitationContinuity(S1, S2);
+    const bool cav = cavitation_.model >= 0 || filmTransfer_.active;
+    if (cavitation_.model >= 0) cavitationContinuity(S1, S2);
+    if (filmTransfer_.active) filmTransferContinuity(S1, S2);
     const scalar* s1 = S1.data();
     const scalar* s2 = S2.data();
     parallel_for(
@@ -1788,6 +1807,12 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
     const fv::GradScheme gs = schemes_.grad("grad(T)");
     const bool moving = fdym_ && meshMoving();
 
+    // VoFFilmTransfer: the transfer phase's energy source.
+    Array<scalar> eSourceA, eSourceRhs, sourceWork;
+    if (filmTransfer_.active) {
+        filmTransferEnergy(eSourceA, eSourceRhs);
+        filmTransferWork(sourceWork);
+    }
     // Cv_i (ddt(alpha_i, rho_i, T) + div(alphaRhoPhi_i, T) - Sp(contErr_i, T))
     const auto phaseMatrix = [&](int phase) {
         const fv::surfaceScalarField& arp = phase == 1 ? *alphaRhoPhi1_ : *alphaRhoPhi2_;
@@ -1801,13 +1826,15 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
         const scalar* r0 = phase == 1 ? rho1Old_.data() : rho2Old_.data();
         const scalar* t0 = Told_.data();
         const scalar* ce = phase == 1 ? contErr1_.data() : contErr2_.data();
+        // - (Sp(contErr_i, T) + Sp(e_iSource.A(), T)) where e_iSource has a diagonal.
+        const scalar* eA = filmTransfer_.active && filmTransfer_.phase == phase ? eSourceA.data() : nullptr;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const scalar V = v.m.V[c];
                 const scalar V0 = moving ? v.m.V0[c] : V;
                 D[c] = rDt * a[c] * r[c] * V + D[c];
                 S[c] = rDt * a0[c] * r0[c] * t0[c] * V0 + S[c];
-                D[c] -= V * ce[c];
+                D[c] -= eA ? V * ce[c] + V * eA[c] : V * ce[c];
             });
         scaleRows(M, phase == 1 ? cv1_ : cv2_);
         return M;
@@ -1921,20 +1948,24 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
             const scalar* c1 = contErr1_.data();
             const scalar* c2 = contErr2_.data();
             // - (U & (fvModels.source(rho, U) & U)): the work of the
-            // momentum sources (porosityForce). The porosity adds its
-            // resistance P to the left-hand side, so the source is -P.
-            Array<scalar> sourceWork;
+            // momentum sources (porosityForce, VoFFilmTransfer). The porosity
+            // adds its resistance P to the left-hand side, so the source is -P.
+            if (porosity_ && filmTransfer_.active)
+                io::refuse("VoFFilmTransfer", "VoFFilmTransfer together with a porosity force is not supported yet");
+            Array<scalar> porosityWork;
             if (porosity_) {
                 fv::fvVectorMatrix P(*U_);
                 fvOptions_->addSup(P);
                 const Array<Vec3> PU = P.applyToPsi();
-                sourceWork = Array<scalar>(nc);
+                porosityWork = Array<scalar>(nc);
                 const Vec3* pu = PU.data();
                 const Vec3* u = U_->internal().data();
-                scalar* w = sourceWork.data();
+                scalar* w = porosityWork.data();
                 parallel_for(nc, VELA_LAMBDA(label c) { w[c] = -dot(u[c], pu[c]); });
             }
-            const scalar* sw = porosity_ ? sourceWork.data() : nullptr;
+            const scalar* sw = porosity_              ? porosityWork.data()
+                               : filmTransfer_.active ? sourceWork.data()
+                                                      : nullptr;
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar ddtK = moving ? rDt * (r[c] * k[c] - r0[c] * k0[c] * v.m.V0[c] / v.m.V[c])
@@ -1956,6 +1987,12 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
             const scalar* d = dphi.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * (p[c] * d[c]); });
         }
+    }
+    // == (e1Source & e1) + (e2Source & e2)
+    if (filmTransfer_.active) {
+        scalar* S = M.source().data();
+        const scalar* m = eSourceRhs.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * m[c]; });
     }
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", T.name(), finalIter);
     if (alpha > 0) M.relax(static_cast<scalar>(alpha));
@@ -1980,6 +2017,9 @@ void CompressibleInterSolver::boundPressure() {
     // min)) pos0(-p), min) per cell, and max(p_b, p_P pos0(-p_b), min) on
     // the boundary faces (forced, ==).
     fv::volScalarField& p = *pStatic_;
+    // The coupled faces' neighbour values (patchNeighbourField) are this
+    // solve's: the ghosts are refreshed first.
+    if (p.context().nGhosts() > 0) p.updateGhosts();
     const fv::FvView v = p.context().view();
     const label nc = v.m.nCells, nb = v.nActiveBoundaryFaces;
     scalar* pi = p.internal().data();
