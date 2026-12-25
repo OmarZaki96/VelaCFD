@@ -264,7 +264,8 @@ void InterSolver::addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) {
 
 void InterSolver::vofCavitationContinuity() {
     // fvc::ddt(rho) + fvc::div(rhoPhi), rho's old level from the start of
-    // the time step.
+    // the time step; on a moving mesh the Euler ddt takes the old level
+    // times V0/V.
     const label nc = ctx_->nCells();
     const auto dv = fv::fvc::div(*rhoPhi_);
     vofCavContErr_ = Array<scalar>(nc);
@@ -273,6 +274,11 @@ void InterSolver::vofCavitationContinuity() {
     const scalar* r0 = rho0_.data();
     const scalar* d = dv.internal().data();
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    if (meshMoving()) {
+        const fv::FvView v = ctx_->view();
+        parallel_for(nc, VELA_LAMBDA(label i) { o[i] = rDt * (r[i] - r0[i] * v.m.V0[i] / v.m.V[i]) + d[i]; });
+        return;
+    }
     parallel_for(nc, VELA_LAMBDA(label i) { o[i] = rDt * (r[i] - r0[i]) + d[i]; });
 }
 

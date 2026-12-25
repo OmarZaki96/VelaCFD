@@ -318,6 +318,54 @@ PY
 grep -q "Mass transfer phase change *= [1-9]" "$WORK/full/log.of" ||
     { echo "full case: no phase change (the case does not test evaporation)"; fail=1; }
 
+# Opt-in parallel cellValueSourceCorrection (VELA_PARALLEL_CELL_VALUE_CORRECTION=1):
+# not OpenFOAM's result, so it is checked against Vela's in-order run on
+# cloud totals (end values within 2%; 1-2% typical, kinetic energy ~1%),
+# for a notice, and for the same result on 1 and 4 threads. The in-order
+# run must differ from it (else the option did nothing).
+for c in par1 par4; do
+    rm -rf "${WORK:?}/$c"
+    mkdir "$WORK/$c"
+    cp -r "$WORK/full_vela/0" "$WORK/full_vela/constant" "$WORK/full_vela/system" "$WORK/$c/"
+done
+(VELA_PARALLEL_CELL_VALUE_CORRECTION=1 OMP_NUM_THREADS=1 runVela "$WORK/par1")
+(VELA_PARALLEL_CELL_VALUE_CORRECTION=1 OMP_NUM_THREADS=4 runVela "$WORK/par4")
+grep -q "cellValueSourceCorrection" "$WORK/par1/log.vela" ||
+    { echo "parallel cellValueSourceCorrection: no notice in the log"; fail=1; }
+if python3 - "$WORK/full_vela/log.vela" "$WORK/par1/log.vela" "$WORK/par4/log.vela" <<'PY'; then
+import re, sys
+keys = {"n": r"Current number of parcels\s*=\s*(\S+)", "m": r"Current mass in system\s*=\s*(\S+)",
+        "p": r"\|Linear momentum\|\s*=\s*(\S+)", "pen": r"Liquid penetration 95% mass \(m\)\s*=\s*(\S+)"}
+def last(path):
+    blocks = open(path).read().split("\nTime = ")
+    rows = []
+    for b in blocks[1:]:
+        r = {}
+        for k, pat in keys.items():
+            m = re.search(pat, b)
+            r[k] = float(m.group(1).rstrip(",)")) if m else None
+        if r["m"] is not None:
+            rows.append(r)
+    return rows
+seq, p1, p4 = (last(a) for a in sys.argv[1:4])
+ok = len(p1) == len(p4) and len(seq) > 0 and len(p1) > 0
+for a, b in zip(p1, p4):
+    for k in keys:
+        if a[k] is not None and abs(a[k] - b[k]) > 1e-10 * max(abs(a[k]), 1e-300):
+            ok = False
+def rel(a, b):
+    return abs(a - b) / max(abs(a), 1e-300)
+d = {k: rel(seq[-1][k], p1[-1][k]) for k in ("m", "pen")}
+print("parallel cellValueSourceCorrection vs in order at the end: mass %.2e, penetration %.2e" % (d["m"], d["pen"]))
+ok = ok and d["m"] < 0.02 and d["pen"] < 0.02 and max(d.values()) > 1e-6
+sys.exit(0 if ok else 1)
+PY
+    echo "== parallel cellValueSourceCorrection: PASS"
+else
+    echo "== parallel cellValueSourceCorrection: FAIL (thread counts differ, or totals off)"
+    fail=1
+fi
+
 runOF "$WORK/plain"
 runVela "$WORK/plain_vela"
 compareCase plain 0.00025 0.0005

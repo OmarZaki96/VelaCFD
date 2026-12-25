@@ -211,6 +211,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
+  src/solvers/steady_residual_notice.cpp
   src/solvers/srf.cpp
   src/solvers/adjoint_optimisation.cpp
   src/solvers/adjoint_turbulence.cpp
@@ -252,6 +253,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/compressible_vof_cavitation.cpp
+  src/solvers/compressible_vof_film_transfer.cpp
+  src/solvers/compressible_vof_clouds.cpp
   src/solvers/inter_vof_cavitation.cpp
   src/solvers/inter_phase_transport.cpp
   src/solvers/compressible_inter_iso.cpp

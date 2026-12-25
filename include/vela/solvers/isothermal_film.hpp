@@ -94,6 +94,8 @@ public:
     // the parcels a cloud of the neighbouring fluid region gives the film.
     bool cloudTransfer() const { return cloudTransfer_; }
     label surfacePatch() const { return surfacePatch_; }
+    // Face owners in FvMesh numbering (coupled faces before the boundary).
+    const std::vector<label>& hostOwner() const { return hostOwner_; }
     // resetFromCloudFields + parcelFromCloud after a cloud evolve: per face
     // of the surface patch, the mass, momentum and energy the cloud put on
     // its neighbour face, each divided by that face's area. The film's
@@ -114,6 +116,21 @@ public:
         std::vector<Vec3> U;
     };
     Ejected ejectedToCloud() const;
+    // OpenFOAM 13 filmVoFTransfer (the film side of a compressibleVoF
+    // region's VoFFilmTransfer). correct(): transferRate = coeff/deltaT in
+    // the surface faces' cells where delta > 2 deltaFactorToVoF/
+    // deltaCoeffsVoF or alphaVoF > alphaToVoF (per surface face, the VoF
+    // patch values mapped to it). The VoF's rates (VoFFilmTransfer::
+    // rho/he/UTransferRate, per surface face) become the film's explicit
+    // sources over the cells' volumes, and the transfer rate its implicit
+    // loss (fvm::Sp(rho rate, alpha), Sp(alpha rho rate, he|U)).
+    bool vofTransfer() const { return vofTransfer_; }
+    void correctVoFTransfer(const std::vector<scalar>& alphaVoF, const std::vector<scalar>& deltaCoeffsVoF);
+    void setVoFTransferRates(const std::vector<scalar>& mass, const std::vector<scalar>& energy,
+                             const std::vector<Vec3>& momentum);
+    // filmVoFTransfer::TransferRate per surface face: alpha rate V f, with
+    // f = rho, rho he, rho U of the film.
+    void vofTransferRates(std::vector<scalar>& mass, std::vector<scalar>& energy, std::vector<Vec3>& momentum) const;
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -135,6 +152,8 @@ private:
     // 1 on the faces of filmWall and filmSurface patches (boundary faces).
     Array<scalar> filmFace_;
     std::vector<label> wallPatches_;
+    // Face owners/neighbours in the FvMesh numbering (host copies).
+    std::vector<label> hostOwner_, hostNeighbour_;
     label surfacePatch_ = -1;
     Array<scalar> contErr_, alpha0_, rho0_, he0_;
     Array<Vec3> U0_;
@@ -180,6 +199,18 @@ private:
     lagrangian::Distribution13 dripDist_;
     Array<scalar> ejRate_;
     std::vector<double> ejDiameter_, magSfH_;
+    // filmVoFTransfer: its coefficients. The VoF's rates use the cloud
+    // source arrays as rates per volume (not per time step); with a cloud
+    // too (filmCloudTransfer) the arrays hold the sum of the cloud's
+    // sources over deltaT and the VoF's rates, each kept here per cell.
+    bool vofTransfer_ = false;
+    double deltaFactorToVoF_ = 1, alphaToVoF_ = 0.5, vofRateCoeff_ = 0.1;
+    std::vector<scalar> cloudPartA_, cloudPartE_, vofPartA_, vofPartE_;
+    std::vector<Vec3> cloudPartU_, vofPartU_;
+    void assignTransferSources();
+    // The divisor of the cloud source arrays: deltaT for a cloud's
+    // per-step sources, 1 for the VoF transfer's rates.
+    scalar cloudDt() const { return vofTransfer_ ? scalar(1) : static_cast<scalar>(time_->deltaT()); }
 };
 
 // OpenFOAM 13's film module (`solver film;`): the thermal film.

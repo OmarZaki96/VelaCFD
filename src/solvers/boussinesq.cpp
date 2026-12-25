@@ -18,6 +18,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/steady_residual_notice.hpp"
 
 namespace vela::solvers {
 
@@ -329,6 +330,8 @@ bool BoussinesqSimpleSolver::converged() const {
 int BoussinesqSimpleSolver::run() {
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
+    SteadyResidualHistory residualHistory;
+    bool met = false, stopped = false;
     while (time_->running()) {
         time_->increment();
         ctx_->registry().setTime(time_->value());
@@ -341,18 +344,24 @@ int BoussinesqSimpleSolver::run() {
         if (time_->writeTime()) writeFields();
         logExecutionTime();
         const bool done = converged();
+        residualHistory.record(algorithmDict().findDict("residualControl"), residuals_);
+        met = done;
         if (done) {
             log_ << "\nSIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
             time_->forceWrite();
             writeFields();
         }
         executeFunctionObjects();
-        if (stopAfterFunctionObjects(done, [this] { writeFields(); })) break;
+        if (stopAfterFunctionObjects(done, [this] { writeFields(); })) {
+            stopped = !done;
+            break;
+        }
         if (nIterations_ == 1) reportNotices(true);
         if (done) break;
     }
     endFunctionObjects();
     reportNotices(true);
+    if (!met && !stopped) residualHistory.report(log_, "system/fvSolution SIMPLE");
     logTimingSummary();
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;

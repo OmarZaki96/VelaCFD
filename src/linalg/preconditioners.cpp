@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/linalg/preconditioners.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 
@@ -280,6 +281,22 @@ bool naturalDICRequested() {
 #endif
 }
 
+label naturalDICBlocks(label nCells) {
+    const char* e = std::getenv("VELA_NATURAL_DIC_BLOCKS");
+    if (!e || !*e) return 1;
+    const std::string v(e);
+#if defined(_OPENMP) && !defined(VELA_ENABLE_CUDA)
+    if (v == "threads") return std::max(1, omp_get_max_threads());
+#else
+    if (v == "threads") return 1;
+#endif
+    // "nN": N blocks whatever the thread count (results don't depend on it).
+    if (v.size() > 1 && v[0] == 'n') return std::max<label>(1, std::min<label>(nCells, std::atol(e + 1)));
+    const long size = std::atol(e);
+    if (size <= 0) return 1;
+    return std::max<label>(1, static_cast<label>((nCells + size - 1) / size));
+}
+
 bool NaturalDILUPreconditioner::usable(const LduMatrix& A) {
 #if defined(VELA_ENABLE_CUDA)
     (void)A;
@@ -304,38 +321,179 @@ void NaturalDILUPreconditioner::update(const LduMatrix& A) {
         return;
     }
     const label n = A.nCells();
+    request_ = naturalDICBlocks(n);
+    const label request = request_;
+    nBlocks_ = request > 1 ? A.addressing().blockColoring(request, BlockMode::ranges).nBlocks : 1;
+    if (nBlocks_ == 1) {
+        serial_.update(A);
+        return;
+    }
+    // Host loops: kernels still queued for an automatic graph (the matrix's
+    // assembly) run first.
+    detail::flushDeferredLaunches();
     const auto& l = A.addressing().hostLower();
     const auto& u = A.addressing().hostUpper();
     const scalar* d = A.diag().data();
     const scalar* up = A.upper().data();
     const scalar* lo = A.lower().data();
+    const BlockColoring& bc = A.addressing().blockColoring(request, BlockMode::ranges);
+    const label nb = nBlocks_;
     rD_.assign(d, d + n);
-    for (std::size_t f = 0; f < l.size(); ++f) rD_[u[f]] -= up[f] * lo[f] / rD_[l[f]];
-    for (label c = 0; c < n; ++c) rD_[c] = scalar(1) / rD_[c];
+    scalar* rD = rD_.data();
+    const label* F = bc.hostBlockFaces.data();
+    const label* fo = bc.hostBlockFaceStart.data();
+    // The ranges' first cells (as BlockColoring's blockStart, on the host).
+    rangeStart_.resize(static_cast<std::size_t>(nBlocks_) + 1);
+    for (label b = 0; b <= nBlocks_; ++b) rangeStart_[b] = static_cast<label>(std::int64_t(n) * b / nBlocks_);
+    const label* co = rangeStart_.data();
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static) if (nb > 1)
+#endif
+    for (label bb = 0; bb < nb; ++bb) {
+        for (label k = fo[bb]; k < fo[bb + 1]; ++k) {
+            const label f = F[k];
+            rD[u[f]] -= up[f] * lo[f] / rD[l[f]];
+        }
+        for (label c = co[bb]; c < co[bb + 1]; ++c) rD[c] = scalar(1) / rD[c];
+    }
 }
 
 void NaturalDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, const scalar* lower,
                                       const scalar* upper) const {
+    detail::flushDeferredLaunches();  // r is written by queued kernels
     const label n = A_->nCells();
     const auto& l = A_->addressing().hostLower();
     const auto& u = A_->addressing().hostUpper();
     scalar* W = w.data();
     const scalar* R = r.data();
     const scalar* rD = rD_.data();
-    for (label c = 0; c < n; ++c) W[c] = rD[c] * R[c];
-    const std::size_t nf = l.size();
-    for (std::size_t f = 0; f < nf; ++f) W[u[f]] -= rD[u[f]] * lower[f] * W[l[f]];
-    for (std::size_t f = nf; f-- > 0;) W[l[f]] -= rD[l[f]] * upper[f] * W[u[f]];
+    (void)n;
+    const BlockColoring& bc = A_->addressing().blockColoring(request_, BlockMode::ranges);
+    const label nb = bc.nBlocks;
+    const label* F = bc.hostBlockFaces.data();
+    const label* fo = bc.hostBlockFaceStart.data();
+    const label* co = rangeStart_.data();
+#if defined(_OPENMP)
+#pragma omp parallel for schedule(static) if (nb > 1)
+#endif
+    for (label bb = 0; bb < nb; ++bb) {
+        for (label c = co[bb]; c < co[bb + 1]; ++c) W[c] = rD[c] * R[c];
+        for (label k = fo[bb]; k < fo[bb + 1]; ++k) {
+            const label f = F[k];
+            W[u[f]] -= rD[u[f]] * lower[f] * W[l[f]];
+        }
+        for (label k = fo[bb + 1]; k-- > fo[bb];) {
+            const label f = F[k];
+            W[l[f]] -= rD[l[f]] * upper[f] * W[u[f]];
+        }
+    }
 }
 
 void NaturalDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
     if (!natural_) return fallback_.precondition(w, r);
+    if (nBlocks_ == 1) return serial_.precondition(w, r);
     sweep(w, r, A_->lower().data(), A_->upper().data());
 }
 
 void NaturalDILUPreconditioner::preconditionT(Span<scalar> w, Span<const scalar> r) const {
     if (!natural_) return fallback_.preconditionT(w, r);
+    if (nBlocks_ == 1) return serial_.preconditionT(w, r);
     sweep(w, r, A_->upper().data(), A_->lower().data());
 }
+
+label blockDICSize() {
+    const char* e = std::getenv("VELA_BLOCK_DIC");
+    return e && *e ? std::max<label>(static_cast<label>(std::atol(e)), 0) : label(0);
+}
+
+void BlockColoredDILUPreconditioner::update(const LduMatrix& A) {
+    A_ = &A;
+    const label n = A.nCells();
+    if (rDinv_.size() != n) rDinv_ = Array<scalar>(n);
+    const BlockColoring& bc = A.addressing().blockColoring(blockSize_);
+    const LduMatrixView M = A.view();
+    const label nE = bc.entCol.size();
+    if (coef_.size() != nE) {
+        coef_ = Array<scalar>(nE);
+        coefT_ = Array<scalar>(nE);
+    }
+    const label* er = bc.entRow.data();
+    scalar* cf = coef_.data();
+    scalar* ct = coefT_.data();
+    parallel_for(
+        nE, VELA_LAMBDA(label k) {
+            const label e = M.addr.rowEntries[er[k]];
+            cf[k] = M.offDiag(e);
+            ct[k] = M.offDiag(~e);
+        });
+    const label* start = bc.blockStart.data();
+    const label* cells = bc.cells.data();
+    const label* es = bc.entStart.data();
+    const label* us = bc.upperStart.data();
+    const label* ec = bc.entCol.data();
+    const label* rank = bc.rank.data();
+    scalar* rDinv = rDinv_.data();
+    // rD[p] = a_cc - sum_{j earlier} a_cj a_jc / rD[j], block by block.
+    for (label k = 0; k < bc.nColors; ++k) {
+        const label b0 = bc.hostColorStart[k];
+        parallel_for(
+            bc.hostColorStart[k + 1] - b0, VELA_LAMBDA(label i) {
+                const label b = b0 + i;
+                for (label p = start[b]; p < start[b + 1]; ++p) {
+                    scalar d = M.diag[cells[p]];
+                    for (label q = es[p]; q < us[p]; ++q) d -= cf[q] * ct[q] * rDinv[rank[ec[q]]];
+                    rDinv[p] = scalar(1) / d;
+                }
+            });
+    }
+}
+
+std::vector<const void*> BlockColoredDILUPreconditioner::graphKey() const {
+    const BlockColoring& bc = A_->addressing().blockColoring(blockSize_);
+    return {this, rDinv_.data(), coef_.data(), coefT_.data(), &A_->addressing(), bc.cells.data()};
+}
+
+void BlockColoredDILUPreconditioner::sweep(Span<scalar> w, Span<const scalar> r, bool transposed) const {
+    const BlockColoring& bc = A_->addressing().blockColoring(blockSize_);
+    const label* start = bc.blockStart.data();
+    const label* cells = bc.cells.data();
+    const label* es = bc.entStart.data();
+    const label* us = bc.upperStart.data();
+    const label* ec = bc.entCol.data();
+    const scalar* cf = transposed ? coefT_.data() : coef_.data();
+    const scalar* rDinv = rDinv_.data();
+    scalar* pw = w.data();
+    const scalar* pr = r.data();
+    // Forward: (D* + L) y = r, earlier positions first.
+    for (label k = 0; k < bc.nColors; ++k) {
+        const label b0 = bc.hostColorStart[k];
+        parallel_for(
+            bc.hostColorStart[k + 1] - b0, VELA_LAMBDA(label i) {
+                const label b = b0 + i;
+                for (label p = start[b]; p < start[b + 1]; ++p) {
+                    scalar s = pr[cells[p]];
+                    for (label q = es[p]; q < us[p]; ++q) s -= cf[q] * pw[ec[q]];
+                    pw[cells[p]] = rDinv[p] * s;
+                }
+            });
+    }
+    // Backward: (I + D*^{-1} U) w = y, later positions first.
+    for (label k = bc.nColors - 1; k >= 0; --k) {
+        const label b0 = bc.hostColorStart[k];
+        parallel_for(
+            bc.hostColorStart[k + 1] - b0, VELA_LAMBDA(label i) {
+                const label b = b0 + i;
+                for (label p = start[b + 1] - 1; p >= start[b]; --p) {
+                    scalar s = 0;
+                    for (label q = us[p]; q < es[p + 1]; ++q) s += cf[q] * pw[ec[q]];
+                    pw[cells[p]] -= rDinv[p] * s;
+                }
+            });
+    }
+}
+
+void BlockColoredDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const { sweep(w, r, false); }
+
+void BlockColoredDILUPreconditioner::preconditionT(Span<scalar> w, Span<const scalar> r) const { sweep(w, r, true); }
 
 }  // namespace vela::linalg

@@ -8,14 +8,12 @@
 // for rho, and OpenFOAM's pressure limits. Every field operation is a device
 // kernel; the floating-point operations follow OpenFOAM's order so that
 // results agree to round-off.
-#include "vela/io/case.hpp"
-#include "vela/solvers/pimple_residual_control.hpp"
 #include "vela/solvers/compressible.hpp"
 
-#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -32,12 +30,15 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvc_smooth.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/pimple_residual_control.hpp"
+#include "vela/solvers/steady_residual_notice.hpp"
 
 namespace vela::solvers {
 
@@ -248,6 +249,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // OpenFOAM 13 (Foundation) cases: its viscous stress form and, for e,
     // its pressure work div(phi, p/rho).
     foundationStress_ = foundationPressureWork_ = io::foundationCompressibleForms();
+    // Legacy applications on OpenFOAM 13 cases: OpenFOAM 13's momentum
+    // transport library (its stress form), with the application's own
+    // energy equation.
+    if (io::foundationLegacy()) foundationStress_ = true;
     buoyant_ = buoyant;
     cnMotion_ = crankNicolsonMotion;
     rhoIO_ = rhoIO;
@@ -267,7 +272,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
     // OpenFOAM 13: alphaEff = kappa/Cpv + alphat (v1912 scales alphat by Cp/Cv too).
-    thermo_->setUnscaledAlphat(foundationPressureWork_);
+    // (A thermophysical transport library rule: legacy applications on
+    // OpenFOAM 13 cases too.)
+    thermo_->setUnscaledAlphat(foundationPressureWork_ || io::foundationLegacy());
     // Refinement is checked against v1912 for single-component flow,
     // laminar or with these RAS models.
     if (refinement_) {
@@ -3472,12 +3479,13 @@ void CompressibleSolver::correctRhoUf() {
 // iteration (from the nut of the previous turbulence correction).
 RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log)
     : CompressibleSolver(caseDir, log, "SIMPLE") {
-    alphatAtPredict_ = foundationStress_;
+    // (Also OpenFOAM 13's legacy rhoPorousSimpleFoam: predict() first.)
+    alphatAtPredict_ = foundationStress_ || io::foundationLegacy();
 }
 
 RhoSimpleSolver::RhoSimpleSolver(const std::string& caseDir, std::ostream& log, bool overset)
     : CompressibleSolver(caseDir, log, "SIMPLE", false, "", true, overset, false, overset) {
-    alphatAtPredict_ = foundationStress_;
+    alphatAtPredict_ = foundationStress_ || io::foundationLegacy();
 }
 
 void RhoSimpleSolver::iterate() {
@@ -3522,6 +3530,8 @@ bool CompressibleSolver::simpleConverged() const {
 int RhoSimpleSolver::run() {
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
+    SteadyResidualHistory residualHistory;
+    bool met = false, stopped = false;
     while (time_->running()) {
         storePrevIterRho();
         time_->increment();
@@ -3535,18 +3545,24 @@ int RhoSimpleSolver::run() {
         if (time_->writeTime()) writeFieldsRho();
         logExecutionTime();
         const bool done = converged();
+        residualHistory.record(algorithmDict().findDict("residualControl"), residuals_);
+        met = done;
         if (done) {
             log_ << "\nSIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
             time_->forceWrite();
             writeFieldsRho();
         }
         executeFunctionObjects();
-        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) break;
+        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) {
+            stopped = !done;
+            break;
+        }
         if (nIterations_ == 1) reportNotices(true);
         if (done) break;
     }
     endFunctionObjects();
     reportNotices(true);
+    if (!met && !stopped) residualHistory.report(log_, "system/fvSolution SIMPLE");
     logTimingSummary();
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;
@@ -3861,6 +3877,8 @@ void RhoPorousSimpleSolver::correctVelocityImplicit(fv::fvVectorMatrix& UEqn) {
 
 void RhoPorousSimpleSolver::iterate() {
     clearSolverRecords();
+    // OpenFOAM 13 (legacy rhoPorousSimpleFoam): thermophysicalTransport->predict().
+    if (alphatAtPredict_ && alphat_) updateAlphat();
     const io::Dictionary& d = algorithmDict();
     auto UEqn = assembleMomentumRho(false);
     if (implicit_) {
@@ -3924,9 +3942,17 @@ void RhoPorousSimpleSolver::correctPressurePorous(fv::fvVectorMatrix& UEqn, labe
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
     }
-    // phiHbyA = flux(rho*HbyA).
+    // phiHbyA = flux(rho*HbyA) (v1912); OpenFOAM 13's legacy
+    // rhoPorousSimpleFoam: interpolate(rho)*flux(HbyA).
     fv::surfaceScalarField phiHbyA(ctx, "phiHbyA", scalar(0));
-    {
+    if (io::foundationLegacy()) {
+        const fv::surfaceScalarField fl = fv::fvc::flux(HbyA);
+        const fv::surfaceScalarField rf = fv::fvc::interpolate(*rho_);
+        const scalar* a = fl.values().data();
+        const scalar* r = rf.values().data();
+        scalar* o = phiHbyA.values().data();
+        parallel_for(static_cast<label>(phiHbyA.values().size()), VELA_LAMBDA(label f) { o[f] = r[f] * a[f]; });
+    } else {
         fv::volVectorField rhoHbyA(ctx, "(rho*HbyA)", Vec3{}, "calculated");
         const scalar* rc = rho_->internal().data();
         const scalar* rb = rho_->boundary().data();

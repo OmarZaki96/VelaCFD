@@ -85,8 +85,11 @@ private:
 // OpenFOAM's DIC/DILU in its natural (face) order, on the host: rD[u] -=
 // upper lower / rD[l] over the faces, then sequential forward and backward
 // substitutions over the faces, as OpenFOAM's DICPreconditioner and
-// DILUPreconditioner do. The CPU default (VELA_NATURAL_DIC=0 turns it
-// off, see docs/numerics.md): it converges like OpenFOAM's (on structured meshes
+// DILUPreconditioner do. One block runs SequentialDILUPreconditioner in
+// face order (fvSolution's sequentialDIC); several blocks
+// (VELA_NATURAL_DIC_BLOCKS) sweep index ranges in parallel. The CPU default
+// (VELA_NATURAL_DIC=0 turns it off, see docs/numerics.md): it converges like
+// OpenFOAM's (on structured meshes
 // the multicolour order is red-black, which takes up to ~4x the PCG
 // iterations), but every sweep is serial.
 class NaturalDILUPreconditioner final : public Preconditioner {
@@ -105,16 +108,55 @@ private:
     void sweep(Span<scalar> w, Span<const scalar> r, const scalar* lower, const scalar* upper) const;
     const LduMatrix* A_ = nullptr;
     std::vector<scalar> rD_;
+    // Block mode (VELA_NATURAL_DIC_BLOCKS): LduAddressing::blockColoring's
+    // index ranges, swept in parallel, natural order inside each.
+    label nBlocks_ = 1;
+    label request_ = 1;  // the block count asked of blockColoring
+    std::vector<label> rangeStart_;
     // A matrix whose faces are not in that order (checked once per
     // addressing) gets the multicolour factorisation instead.
     std::uint64_t checkedId_ = 0;
     bool natural_ = false;
     MulticolorDILUPreconditioner fallback_;
+    // One block: the fvSolution sequentialDIC implementation (face order
+    // for both sweeps, the same arithmetic for DIC and DILU).
+    SequentialDILUPreconditioner serial_{true};
 };
 
 // CPU builds, unless VELA_NATURAL_DIC=0: DIC/DILU use
 // NaturalDILUPreconditioner where it is usable. Always false on GPU builds.
 bool naturalDICRequested();
+// VELA_NATURAL_DIC_BLOCKS: unset or 0 = one serial sweep; "threads" = one
+// block per OpenMP thread; "nN" = N blocks; a number = blocks of that many
+// cells.
+label naturalDICBlocks(label nCells);
+
+// DIC/DILU in block multicolour order (LduAddressing::blockColoring): the
+// same factorisation as MulticolorDILUPreconditioner, with "earlier" meaning
+// an earlier position in the block order. Each sweep runs one kernel per
+// block colour with one thread per block. Opt-in on every backend
+// (VELA_BLOCK_DIC=<block size>, see docs/numerics.md).
+class BlockColoredDILUPreconditioner final : public Preconditioner {
+public:
+    explicit BlockColoredDILUPreconditioner(label blockSize) : blockSize_(blockSize) {}
+    void update(const LduMatrix& A) override;
+    void precondition(Span<scalar> w, Span<const scalar> r) const override;
+    void preconditionT(Span<scalar> w, Span<const scalar> r) const override;
+    std::vector<const void*> graphKey() const override;
+
+    // The sweeps (public: they hold device lambdas).
+    void sweep(Span<scalar> w, Span<const scalar> r, bool transposed) const;
+
+private:
+    label blockSize_;
+    const LduMatrix* A_ = nullptr;
+    Array<scalar> rDinv_;         // by position
+    Array<scalar> coef_, coefT_;  // a_cj and a_jc of BlockColoring's entries
+};
+
+// VELA_BLOCK_DIC=<n> (n > 0): DIC/DILU use BlockColoredDILUPreconditioner
+// with blocks of n cells; 0 when unset.
+label blockDICSize();
 
 // Multicolour Gauss-Seidel sweeps on A x = b (in place).
 // forward: colours ascending; backward: descending.

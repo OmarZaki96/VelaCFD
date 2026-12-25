@@ -53,6 +53,8 @@ RealizableKE::RealizableKE(const ModelContext& mc, const io::Dictionary& coeffs)
 void RealizableKE::validate() { correctNut(fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"))); }
 
 void RealizableKE::correctNut(const fv::volTensorField& gradU) {
+    // OpenFOAM 13 bounds epsilon before each nut update.
+    if (foundation_) boundEpsilon13();
     const fv::FvView v = k_.context().view();
     const scalar A0 = A0_;
     const Tensor* gi = gradU.internal().data();
@@ -130,9 +132,14 @@ void RealizableKE::correct(bool finalIter) {
         eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
-        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        // OpenFOAM 13: the wall cells' fractions on stitched walls.
+        setWallValues(eqn, finalIter);
         solve(eqn, finalIter);
-        bound(epsilon_, epsilonMin_);
+        // OpenFOAM 13 boundEpsilon: max(epsilon, 0.09 k^2/(nutMaxCoeff nu)).
+        if (foundation_)
+            boundEpsilon13();
+        else
+            bound(epsilon_, epsilonMin_);
     }
 
     // Turbulent kinetic energy equation.

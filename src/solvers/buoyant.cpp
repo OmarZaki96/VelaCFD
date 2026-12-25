@@ -21,6 +21,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/steady_residual_notice.hpp"
 #include "vela/solvers/external_coupled.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -927,6 +928,8 @@ void BuoyantSimpleSolver::iteratePressure() {
 int BuoyantSimpleSolver::run() {
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
+    SteadyResidualHistory residualHistory;
+    bool met = false, stopped = false;
     while (time_->running()) {
         storePrevIterRho();
         time_->increment();
@@ -940,18 +943,24 @@ int BuoyantSimpleSolver::run() {
         if (time_->writeTime()) writeFieldsRho();
         logExecutionTime();
         const bool done = converged();
+        residualHistory.record(algorithmDict().findDict("residualControl"), residuals_);
+        met = done;
         if (done) {
             log_ << "\nSIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
             time_->forceWrite();
             writeFieldsRho();
         }
         executeFunctionObjects();
-        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) break;
+        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) {
+            stopped = !done;
+            break;
+        }
         if (nIterations_ == 1) reportNotices(true);
         if (done) break;
     }
     endFunctionObjects();
     reportNotices(true);
+    if (!met && !stopped) residualHistory.report(log_, "system/fvSolution SIMPLE");
     logTimingSummary();
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;
@@ -1041,9 +1050,12 @@ void BuoyantPimpleSolver::foundationMoveMesh(bool final) {
         io::refuse("dynamicMesh", "moveMeshOuterCorrectors in a foamMultiRun region");
     // fluid::preSolve: divrhoU = div(absolute(phi)) on the mesh before the
     // move, for correctPhi.
+    // (After a meshToMesh swap the rebuilt solver has the divrhoU of the
+    // old mesh, mapped.)
     const bool correctPhi = d.getOrDefault<bool>("correctPhi", true);
-    if (correctPhi) storeDivRhoU();
+    if (correctPhi && !(topoChanged_ && divRhoUMapped_)) storeDivRhoU();
     moveMesh(correctPhi, final);
+    topoChanged_ = false;
 }
 
 void BuoyantSolver::foundationMomentum(bool final) {

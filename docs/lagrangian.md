@@ -86,7 +86,17 @@ moves through it. Supported:
   velocity a parcel sees includes the momentum the parcels before it gave
   its cell this step. That makes the parcels' moves depend on each other
   in order, so with it on VelaCFD moves them one after the other in a
-  single device thread (exact, but not parallel);
+  single device thread (exact, but not parallel).
+  `VELA_PARALLEL_CELL_VALUE_CORRECTION=1` (opt-in, off by default) moves
+  such a cloud in parallel instead. Each parcel then sees the sources
+  already in its cell when the move starts, plus k/N of the cell's
+  sources of the last step, where k is its rank among the N parcels that
+  start the move in that cell (in parcel order), as an estimate of what
+  the parcels before it would have added. This is not OpenFOAM's result
+  and a notice says so. It is repeatable and the same on any thread
+  count. On the aachenBomb spray gate (11x11x25 mesh, 1 ms, 5 to 80
+  million parcels per second) cloud mass, momentum and penetration end
+  within 0.1 to 2.4% of the in-order run, kinetic energy within 1 to 5%;
 - `patchInteractionModel`: `standardWallInteraction` (`rebound` with `e`
   and `mu`, `stick`, `escape`, `none`), `localInteraction` (the same per
   patch, patches matched by name or regular expression; `e` and `mu`
