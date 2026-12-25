@@ -559,8 +559,7 @@ void TimeInfo::write() {
                 f.columns({"cpu", "clock"});
             headerWritten_ = true;
         }
-        const double wall =
-            std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         f.time(host_.timeName());
         // elapsedCpuTime (the process's, formatted) and elapsedClockTime
         // (whole seconds, an integer).

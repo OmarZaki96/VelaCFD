@@ -2488,7 +2488,9 @@ struct ChemOde13 {
 // returns the step and sets subDeltaT. Work: see eulerImplicit13Work.
 VELA_HD inline label eulerImplicit13Work(int n) {
     const label N = n + 2;
-    return jacobian13Work(n) + N + N * N + 2 * static_cast<label>(n) + static_cast<label>(n) * n + n;
+    // eulerImplicitStep13: Yj c v ha Cp (5 n) row R cTp (3 N) J (N N) src vv
+    // (2 n) E (n n).
+    return 5 * static_cast<label>(n) + 3 * N + N * N + 2 * static_cast<label>(n) + static_cast<label>(n) * n;
 }
 
 VELA_HD inline scalar eulerImplicitStep13(const MechView& m, SV Y, scalar p, scalar& T, scalar deltaT,

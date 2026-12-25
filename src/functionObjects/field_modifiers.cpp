@@ -3144,12 +3144,24 @@ void LayerAverage13::write() {
                 std::vector<double> x(d.size());
                 for (std::size_t c = 0; c < d.size(); ++c) {
                     switch (k) {
-                        case 0: x[c] = d[c].x; break;
-                        case 1: x[c] = o[c].x; break;
-                        case 2: x[c] = o[c].y; break;
-                        case 3: x[c] = d[c].y; break;
-                        case 4: x[c] = o[c].z; break;
-                        default: x[c] = d[c].z; break;
+                        case 0:
+                            x[c] = d[c].x;
+                            break;
+                        case 1:
+                            x[c] = o[c].x;
+                            break;
+                        case 2:
+                            x[c] = o[c].y;
+                            break;
+                        case 3:
+                            x[c] = d[c].y;
+                            break;
+                        case 4:
+                            x[c] = o[c].z;
+                            break;
+                        default:
+                            x[c] = d[c].z;
+                            break;
                     }
                 }
                 names.push_back(f + cn[k]);

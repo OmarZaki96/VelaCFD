@@ -138,6 +138,10 @@ bool foundationIsothermal();
 // reconstructionScheme, ...; setV2412Dialect).
 void setV2412Dialect(bool on);
 bool v2412Dialect();
+// The OpenFOAM version in a file's banner comment ("Version:  v2412" ->
+// 2412), 0 when it has none or the file cannot be read. ESI tutorials and
+// the files their utilities write carry it.
+int bannerVersion(const std::string& path);
 // OpenFOAM 13's own discretisation of a Foundation case (its viscous stress
 // form, its pressure work div(phi, p/rho), SMALL, the VoF interface
 // correction after mesh motion): on unless the

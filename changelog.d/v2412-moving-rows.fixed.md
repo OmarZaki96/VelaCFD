@@ -1,0 +1,3 @@
+- OpenFOAM v2412 moving-mesh tutorials: the `inverseDistance` motion diffusivity takes the wall-distance wave's face values on the listed patches only (the other patches take their cell's distance, as v2412), so `potentialFreeSurfaceDyMFoam/oscillatingBox` matches v2412; `rigidBodyMotion` reads `accelerationRelaxation` as a function of time in v2412 cases (`interFoam/RAS/floatingObject` matches v2412).
+- The first written `epsilon_0`/`omega_0` of a run holds the wall-function cell values, as OpenFOAM (which creates the old level at its first use in the step).
+- `surfaceFieldValue` accepts `writeTotalArea`, an old keyword no current OpenFOAM reads.

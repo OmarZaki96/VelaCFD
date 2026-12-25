@@ -27,7 +27,8 @@ enum VelaCodedKind {
     // coded Function1: value(x) of the argument x into value[0..nComponents)
     VELA_CODED_FUNCTION1 = 11,  // value(x), x = time for a time Function1
     // coded PatchFunction1: value(x) on the patch (nFaces values)
-    VELA_CODED_PATCH_FUNCTION1 = 12
+    VELA_CODED_PATCH_FUNCTION1 = 12,
+    VELA_CODED_MOTION = 13  // coded motion solver: curPoints()
 };
 
 struct VelaCodedContext {
@@ -177,6 +178,12 @@ struct VelaCodedContext {
     // IOField; instance "" is the current time). 0 on failure.
     int (*writeIOField)(void* host, const char* instance, const char* name, int nComponents, long n,
                         const double* values);
+    // Coded motion solver: the initial points (3 per point) and the
+    // current ones; curPoints() writes the new points.
+    long nPoints;
+    const double* points0;
+    const double* points;
+    double* newPoints;
 };
 }
-#define VELA_CODED_ABI 10
+#define VELA_CODED_ABI 11

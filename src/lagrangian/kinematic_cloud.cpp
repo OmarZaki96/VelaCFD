@@ -4248,8 +4248,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const scalar gm = std::sqrt(dotOF(gk, gk));
                                         const scalar gd = gm + kTrackSmall;
                                         const Vec3 dir{-gk.x / gd, -gk.y / gd, -gk.z / gd};
-                                        const scalar gn =
-                                            scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
+                                        const scalar gn = scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
                                         const scalar fac = nSolD == 2 ? gn : (gn < 0 ? -gn : gn);
                                         UT = (sigma * fac) * dir;
                                     } else {
@@ -4258,8 +4257,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const scalar u = 2 * scalar(r13D ? r13D[0].scalar01() : rg.sample01()) - 1;
                                         const scalar a = std::sqrt(1 - u * u);
                                         const Vec3 dir{a * std::cos(theta), a * std::sin(theta), u};
-                                        const scalar gn =
-                                            scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
+                                        const scalar gn = scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
                                         UT = (sigma * (gn < 0 ? -gn : gn)) * dir;
                                         if (r13D) {
                                             // OpenFOAM 13: constrainDirection(solutionD).
@@ -8039,8 +8037,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // (OpenFOAM's order). OpenFOAM 13 does not move parcels at
                 // injection: the batch stays together (setNumberOfParticles).
                 if (!foundation_ && (dispersion_ || film_.interaction == 2 ||
-                    (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 || reacting_.breakup == 6 ||
-                                         reacting_.atomization == 2))))
+                                     (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 ||
+                                                          reacting_.breakup == 6 || reacting_.atomization == 2))))
                     flushInjected();
             }
             if (foundation_) {
@@ -8233,8 +8231,7 @@ void KinematicCloud::injectSteadyFoundationPatch(Injector& in, HostParcels& hn) 
             sum = 0;
             for (const double v : all) sum += v;
         }
-        for (std::size_t k = firstNew; k < hn.size(); ++k)
-            hn.nParticle[k] = static_cast<scalar>(mass / vol(k) / sum);
+        for (std::size_t k = firstNew; k < hn.size(); ++k) hn.nParticle[k] = static_cast<scalar>(mass / vol(k) / sum);
     }
     double massAdded = 0;
     for (std::size_t k = firstNew; k < hn.size(); ++k)
@@ -8268,7 +8265,7 @@ void KinematicCloud::injectSteady(double time) {
     hn.nSpray = parcels_.nSpray;
     std::vector<Vec3> pos;
     std::vector<scalar> pHost;  // the carrier pressure (spray parcels)
-    HostParcels hd;  // OpenFOAM 13 parcels, placed by their coordinates
+    HostParcels hd;             // OpenFOAM 13 parcels, placed by their coordinates
     hd.nY = parcels_.nY;
     hd.nSpray = parcels_.nSpray;
     for (Injector& in : injectors_) {

@@ -2242,7 +2242,8 @@ void boundaryRandomSeeds(const SampleMesh& sm, const std::vector<label>& seedPat
         const label cell = m.owner[static_cast<std::size_t>(tr.face)];
         const Vec3& cc = sm.geo.cellCentres[static_cast<std::size_t>(cell)];
         const double w = 1 - rootSmall;
-        const Vec3 x = scalar(rootSmall) * cc + scalar(w * (1 - s - t)) * P(tr.a) + scalar(w * s) * P(tr.b) + scalar(w * t) * P(tr.c);
+        const Vec3 x = scalar(rootSmall) * cc + scalar(w * (1 - s - t)) * P(tr.a) + scalar(w * s) * P(tr.b) +
+                       scalar(w * t) * P(tr.c);
         seeds.x.push_back(x);
         seeds.cell.push_back(cell);
     }

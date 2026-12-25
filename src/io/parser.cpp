@@ -724,7 +724,63 @@ bool splitFunctionCall(const std::string& call, std::string& name, std::vector<s
 // The OpenFOAM 13 function configuration files that VelaCFD carries for
 // runs without an OpenFOAM etc directory: the same entries and defaults,
 // written out in full (no #includeEtc).
-const char* builtinFoundationFunction(const std::string& name) { return foundationFunctionConfig(name); }
+const char* builtinFoundationFunctionInline(const std::string& name) {
+    if (name == "graphCutLayerAverage")
+        return "type cutLayerAverage;\nlibs (\"libfieldFunctionObjects.so\");\nwriteControl writeTime;\n"
+               "writeInterval 1;\nsetFormat raw;\ncellZone all;\ndirection <direction>;\nnPoints <nPoints>;\n"
+               "interpolate no;\naxis default;\nfields (<fieldNames>);\n";
+    if (name == "cutPlaneSurface")
+        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
+               "interpolationScheme cellPoint;\npoint <point>;\nnormal <normal>;\nfields (<fieldNames>);\n"
+               "interpolate true;\nsurfaces\n{\n    cutPlane\n    {\n        type cutPlane;\n"
+               "        interpolate $interpolate;\n        planeType pointAndNormal;\n        point $point;\n"
+               "        normal $normal;\n    }\n}\n";
+    if (name == "patchSurface")
+        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
+               "interpolationScheme cellPoint;\npatch <patchName>;\nfields (<fieldNames>);\n"
+               "interpolate true;\nsurfaces\n{\n    patch\n    {\n        type patch;\n"
+               "        interpolate $interpolate;\n        patches ($patch);\n    }\n}\n";
+    if (name == "isoSurface")
+        return "type surfaces;\nlibs (\"libsampling.so\");\nwriteControl writeTime;\nsurfaceFormat vtk;\n"
+               "interpolationScheme cellPoint;\nisoField <isoFieldName>;\nisoValue <isoValue>;\n"
+               "fields (<fieldNames>);\ninterpolate true;\nsurfaces\n{\n    isoSurface\n    {\n"
+               "        type isoSurface;\n        interpolate $interpolate;\n        isoField $isoField;\n"
+               "        isoValue $isoValue;\n    }\n}\n";
+    if (name == "reconstruct")
+        return "type reconstruct;\nlibs (\"libfieldFunctionObjects.so\");\nfield <fieldName>;\n"
+               "executeControl writeTime;\nwriteControl writeTime;\n";
+    static const std::string streamlines =
+        "type streamlines;\nlibs (\"libfieldFunctionObjects.so\");\nexecuteControl writeTime;\n"
+        "writeControl writeTime;\nsetFormat vtk;\nlifeTime 10000;\nnSubCycle 5;\ncloudName particleTracks;\n";
+    static const std::string line =
+        "start <point>;\nend <point>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n"
+        "direction both;\n" +
+        streamlines +
+        "seedSampleSet\n{\n    type lineUniform;\n    start $start;\n"
+        "    end $end;\n    nPoints $nPoints;\n}\n";
+    static const std::string patch = "patch <patch>;\nnPoints <nPoints>;\nfields (<fieldNames>);\ndirection both;\n" +
+                                     streamlines +
+                                     "seedSampleSet\n{\n    type boundaryRandom;\n    patches ($patch);\n"
+                                     "    nPoints $nPoints;\n}\n";
+    static const std::string surfaceValue =
+        "type surfaceFieldValue;\nlibs (\"libfieldFunctionObjects.so\");\nwriteControl timeStep;\n"
+        "writeInterval 1;\nwriteFields false;\n";
+    static const std::string patchAverage =
+        "patch <patchName>;\nfields (<fieldNames>);\noperation areaAverage;\n" + surfaceValue;
+    static const std::string patchIntegrate =
+        "patch <patchName>;\nfields (<fieldNames>);\noperation areaIntegrate;\n" + surfaceValue;
+    static const std::string patchFlowRate = "patch <patchName>;\nfields (phi);\noperation sum;\n" + surfaceValue;
+    if (name == "patchAverage") return patchAverage.c_str();
+    if (name == "patchIntegrate") return patchIntegrate.c_str();
+    if (name == "patchFlowRate") return patchFlowRate.c_str();
+    if (name == "streamlinesLine") return line.c_str();
+    if (name == "streamlinesPatch") return patch.c_str();
+    return nullptr;
+}
+const char* builtinFoundationFunction(const std::string& name) {
+    if (const char* c = foundationFunctionConfig(name)) return c;
+    return builtinFoundationFunctionInline(name);
+}
 
 std::string expandConfigFile(const std::string& rest, const std::string& fileDir,
                              const std::vector<std::string>& etcDirs, bool& found, std::string& error,
@@ -948,8 +1004,8 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
     // string::stripInvalid<word>
     std::string word;
     for (char c : entryName)
-        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != '/' && c != ';' &&
-            c != '{' && c != '}')
+        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != '/' && c != ';' && c != '{' &&
+            c != '}')
             word += c;
 
     static const std::regex placeholder("<[A-Za-z][A-Za-z0-9_]*>");
@@ -959,7 +1015,8 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
             unset.push_back(x.key);
     for (const auto& k : unset)
         if (k != "fields" && k != "objects") {
-            error = directiveName + call + ": " + (path.empty() ? "built-in " + name : path) + " needs " + k + " (not set by the arguments)";
+            error = directiveName + call + ": " + (path.empty() ? "built-in " + name : path) + " needs " + k +
+                    " (not set by the arguments)";
             return "";
         }
     // Unset "fields"/"objects" become empty lists.
@@ -1789,11 +1846,10 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         std::string file = name.substr(0, bang);
         const std::string key = name.substr(bang + 1);
         if (!fs::path(file).is_absolute()) {
-            const std::string& top =
-                ctx.topDict().sourceName().empty() ? lx.sourceName() : ctx.topDict().sourceName();
+            const std::string& top = ctx.topDict().sourceName().empty() ? lx.sourceName() : ctx.topDict().sourceName();
             const std::string fromTop = (fs::path(top).parent_path() / file).string();
-            file = fileExists(fromTop) ? fromTop
-                                       : (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
+            file =
+                fileExists(fromTop) ? fromTop : (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
         }
         if (!fileExists(file)) lx.error("undefined variable $" + name + ": cannot find file " + file);
         if (depth_ >= kMaxIncludeDepth) lx.error("$" + name + ": nesting too deep");
@@ -2302,8 +2358,8 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             }
             bool found = false;
             std::string error;
-            const std::string text = expandConfigFile(rest, fileDir, dirs, found, error,
-                                                      d == "includeModel" ? "fvModels" : "fvConstraints");
+            const std::string text =
+                expandConfigFile(rest, fileDir, dirs, found, error, d == "includeModel" ? "fvModels" : "fvConstraints");
             if (!error.empty()) lx.error(error);
             if (!text.empty()) {
                 Lexer sub(text, "<#" + d + rest + ">");

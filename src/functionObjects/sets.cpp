@@ -1588,12 +1588,14 @@ void Surfaces::build() {
                 throw std::runtime_error(key + ": invalid plane type " + planeType +
                                          " (planeEquation, embeddedPoints and pointAndNormal)");
             }
-            if (nv[0] == 0 && nv[1] == 0 && nv[2] == 0) throw std::runtime_error(key + ": plane normal has zero length");
+            if (nv[0] == 0 && nv[1] == 0 && nv[2] == 0)
+                throw std::runtime_error(key + ": plane normal has zero length");
             const PolyMesh& mesh = host.polyMesh();
             std::vector<double> alpha(mesh.points.size());
             for (std::size_t k = 0; k < alpha.size(); ++k) {
                 const Vec3& x = mesh.points[k];
-                alpha[k] = (double(x.x) - pt[0]) * nv[0] + (double(x.y) - pt[1]) * nv[1] + (double(x.z) - pt[2]) * nv[2];
+                alpha[k] =
+                    (double(x.x) - pt[0]) * nv[0] + (double(x.y) - pt[1]) * nv[1] + (double(x.z) - pt[2]) * nv[2];
             }
             const std::vector<label>* zone = nullptr;
             if (d.found("zone")) {
@@ -1604,8 +1606,8 @@ void Surfaces::build() {
             }
             const bool interpolate = d.getOrDefault<bool>("interpolate", false);
             if (interpolate && scheme != "cellPoint")
-                io::refuse("functionObjects", key + ": cutPlane with interpolationScheme " + scheme +
-                                                  " (cellPoint is supported)");
+                io::refuse("functionObjects",
+                           key + ": cutPlane with interpolationScheme " + scheme + " (cellPoint is supported)");
             CutPlane13 cut = cutPlane13(mesh, alpha, zone);
             Surface s;
             s.name = e->keyword();
@@ -2776,7 +2778,6 @@ void writeVtpData(std::ostream& os, const std::vector<T>& v, bool ascii, int P) 
 }
 }  // namespace
 
-
 namespace {
 
 // OpenFOAM 13's legacy ascii vtk surface (vtkSurfaceWriter): single
@@ -2851,8 +2852,7 @@ void writeLegacyVtk13(const fs::path& path, const std::vector<Vec3>& points, con
         count = 0;
     };
     const auto flt = [](double v) { return fmtG(static_cast<float>(v), 6); };
-    os << "# vtk DataFile Version 2.0\nsampleSurface\nASCII\nDATASET POLYDATA\nPOINTS " << points.size()
-       << " float\n";
+    os << "# vtk DataFile Version 2.0\nsampleSurface\nASCII\nDATASET POLYDATA\nPOINTS " << points.size() << " float\n";
     for (const Vec3& x : points) {
         put(flt(x.x));
         put(flt(x.y));

@@ -2061,6 +2061,20 @@ script = "tests/compressible/overset_validation.sh"
 estimate = 240
 
 [[gate]]
+name = "oversetV2412"
+title = "OpenFOAM v2412 overset solvers (overLaplacian, overPimple, overInter, overInterPhaseChange, overCompressibleInter, overRho, overBuoyant) against stored v2412 results"
+shard = "multiphase-b"
+script = "tests/solvers/overset_v2412_validation.sh"
+estimate = 420
+
+[[gate]]
+name = "sphereDropV2412"
+title = "OpenFOAM v2412 compressibleInterDyMFoam sphereDrop (sixDoF gravity from constant/g, TEqn without the contErr p term, layers added in a running case) against stored v2412 results"
+shard = "multiphase-b"
+script = "tests/multiphase/sphere_drop_v2412_validation.sh"
+estimate = 180
+
+[[gate]]
 name = "finiteArea"
 title = "Finite-area mesh tools and solvers (surfactantFoam, liquidFilmFoam) against OpenFOAM"
 shard = "solvers-2"
@@ -2236,6 +2250,13 @@ script = "tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh"
 estimate = 135
 
 [[gate]]
+name = "icoReactingV2412"
+title = "icoReactingMultiphaseInterFoam in the v2412 dialect (rotating mixer, evaporation, tabulated thermo)"
+shard = "multiphase-a"
+script = "tests/multiphase/ico_reacting_v2412_validation.sh"
+estimate = 30
+
+[[gate]]
 name = "interMRF"
 title = "MRF zones in the interFoam family"
 shard = "multiphase-a"
@@ -2248,6 +2269,20 @@ title = "Free-surface inlet/outlet conditions (weirOverflow, DTCHull)"
 shard = "multiphase-a"
 script = "tests/multiphase/inter_free_surface_bcs_openfoam_validation.sh"
 estimate = 180
+
+[[gate]]
+name = "v2412PointSmoothing"
+title = "OpenFOAM v2412 displacementPointSmoothing and multiDisplacement motion solvers (smoothers, relaxation, feature-edge point conditions) against stored v2412 points"
+shard = "solvers-2"
+script = "tests/solvers/v2412_point_smoothing_validation.sh"
+estimate = 15
+
+[[gate]]
+name = "v2412CodedMotion"
+title = "OpenFOAM v2412 coded motion solver (twistingColumn, no time directory) against stored v2412 points"
+shard = "solvers-2"
+script = "tests/solvers/v2412_coded_motion_validation.sh"
+estimate = 2
 
 [[gate]]
 name = "pointMotionBC"
