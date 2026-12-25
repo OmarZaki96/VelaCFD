@@ -14,6 +14,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include "vela/core/case_local.hpp"
+
 namespace vela::mesher {
 
 namespace {
@@ -65,7 +67,8 @@ std::vector<char> badCells(const std::vector<D3>& pts, const std::vector<const F
     const std::size_t nF = facePtrs.size();
     auto face = [&](std::size_t i) -> const Face& { return *facePtrs[i]; };
     std::vector<D3> fc(nF), fa(nF);
-#pragma omp parallel for schedule(static)
+    const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(static) firstprivate(velaOmpFrame_)
     for (long long ii = 0; ii < static_cast<long long>(nF); ++ii) {
         const auto i = static_cast<std::size_t>(ii);
         faceGeom(pts, face(i).v, fc[i], fa[i]);
@@ -99,7 +102,7 @@ std::vector<char> badCells(const std::vector<D3>& pts, const std::vector<const F
     // their layers at once.
     // Per face: the bits for its owner and its neighbour, OR-ed in after.
     std::vector<std::array<char, 2>> bits(nF, std::array<char, 2>{0, 0});
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) firstprivate(velaOmpFrame_)
     for (long long ii = 0; ii < static_cast<long long>(nF); ++ii) {
         const auto i = static_cast<std::size_t>(ii);
         const Face& fi = face(i);
@@ -425,7 +428,8 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
             if (!isWallFace[f]) other.push_back(f);
         faces.resize(other.size());
         std::vector<char> touched(other.size(), 0);
-#pragma omp parallel for schedule(static)
+        const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(static) firstprivate(velaOmpFrame_)
         for (long long ii = 0; ii < static_cast<long long>(other.size()); ++ii) {
             const auto i = static_cast<std::size_t>(ii);
             Face& g = faces[i];
@@ -529,7 +533,8 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         // Internal faces owner < neighbour; faces between the same two cells
         // (layer cells of two wall faces that share more than one edge) are
         // joined into one, or their cells lose their layers.
-#pragma omp parallel for schedule(static)
+        const ::vela::OmpCaseFrame velaOmpFrame_;  // the case's settings (vela ensemble)
+#pragma omp parallel for schedule(static) firstprivate(velaOmpFrame_)
         for (long long ii = 0; ii < static_cast<long long>(faces.size()); ++ii) {
             Face& f = faces[static_cast<std::size_t>(ii)];
             if (f.nei >= 0 && f.own > f.nei) {
@@ -543,7 +548,7 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         for (std::size_t c = 0; c < cellPoints.size(); ++c)
             if (!cellPoints[c].empty()) act[c] = 1;
         std::vector<char> changed(faces.size(), 0);
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) firstprivate(velaOmpFrame_)
         for (long long ii = 0; ii < static_cast<long long>(faces.size()); ++ii) {
             const auto i = static_cast<std::size_t>(ii);
             for (label q : faces[i].v) {
