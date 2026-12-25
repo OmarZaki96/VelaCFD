@@ -2166,6 +2166,31 @@ inline VelaCodedContext& foContext(const char* what) {
 }
 }  // namespace detail
 
+// A list of values without dimensions or patches (OpenFOAM's IOField:
+// scalarIOField, vectorIOField, ...), written to <time>/<name>.
+template <class T>
+class IOField : public Field<T> {
+public:
+    IOField(const IOobject& io, const Field<T>& f) : Field<T>(f), name_(io.name()) {}
+    IOField(const IOobject& io, label n) : Field<T>(n), name_(io.name()) {}
+    const word& name() const { return name_; }
+    bool write() const {
+        VelaCodedContext& c = detail::foContext("write()");
+        constexpr int nc = detail::nComponents<T>();
+        std::vector<double> v(static_cast<std::size_t>(nc * this->size()));
+        detail::writeField(v.data(), static_cast<const Field<T>&>(*this));
+        // mode 3: a plain list; dims[0] carries its length (no boundary).
+        const double dims[7] = {static_cast<double>(this->size()), 0, 0, 0, 0, 0, 0};
+        return c.writeField(c.host, name_.c_str(), nc, v.data(), nullptr, dims, 3) != 0;
+    }
+
+private:
+    word name_;
+};
+using scalarIOField = IOField<scalar>;
+using vectorIOField = IOField<vector>;
+using tensorIOField = IOField<tensor>;
+
 template <class T>
 bool volField<T>::write() const {
     VelaCodedContext& c = detail::foContext("write()");

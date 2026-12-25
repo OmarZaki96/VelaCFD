@@ -843,6 +843,13 @@ script = "tests/utilities/refine_mesh13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "refineSector13"
+title = "OpenFOAM 13 refine-in-sector workflow (coded vectorIOField directions, foamDictionary -set substitutions and -output, fieldBased refineMesh) against stored OpenFOAM 13 output"
+shard = "utilities"
+script = "tests/utilities/refine_sector13_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "extrudeToRegionMesh13"
 title = "extrudeToRegionMesh on OpenFOAM 13 cases (patches, intrude, coupling patch names and types, adaptMesh zones, oneD, -noOverwrite) against stored OpenFOAM 13 output"
 shard = "utilities"

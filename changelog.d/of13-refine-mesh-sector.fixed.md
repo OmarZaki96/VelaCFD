@@ -1,0 +1,3 @@
+- `vela refineMesh` on OpenFOAM 13 cases now cuts wedge cells, drops the loops OpenFOAM 13 rejects as bad cuts (with its warning) and cuts those cells in later passes, as OpenFOAM 13's refinement iterator does. The incompressibleVoF/nozzleFlow2D and mesh/refineMesh/sector meshes are now identical to OpenFOAM 13's.
+- `vela foamDictionary` supports `-output <file>` and `-set "a/b=value, c=value"` substitutions without `-entry`. On OpenFOAM 13 cases it prints `New entry` for `-entry ... -set` and writes the divider after `FoamFile`, as OpenFOAM 13 does.
+- Coded function objects can use `tensor::I` and write `scalarIOField`, `vectorIOField` and `tensorIOField` files in OpenFOAM 13's layout.
