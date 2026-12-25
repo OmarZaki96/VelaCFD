@@ -64,6 +64,25 @@ struct LduMatrixViewT {
         }
         return s;
     }
+    // rowOffDiagProduct of v with v[i] = coarse[agg[i]] (the prolongation of
+    // coarse), without forming v: the same products in the same order. Not
+    // for rows with halo columns.
+    VELA_HD T rowOffDiagProductOf(label c, const T* coarse, const label* agg) const {
+        T s = 0;
+        if (rowValues) {
+            for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k)
+                s += rowValues[k] * coarse[agg[addr.rowCols[k]]];
+        } else if (addr.rowWeights) {
+            for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) {
+                s += offDiag(addr.rowEntries[k]) * static_cast<T>(addr.rowWeights[k]) * coarse[agg[addr.rowCols[k]]];
+            }
+        } else {
+            for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) {
+                s += offDiag(addr.rowEntries[k]) * coarse[agg[addr.rowCols[k]]];
+            }
+        }
+        return s;
+    }
 };
 
 using LduMatrixView = LduMatrixViewT<scalar>;

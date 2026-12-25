@@ -829,6 +829,66 @@ void scaledCorrection(const LduMatrixViewT<V>& M, const V* r, const V* t, V* q, 
         });
 }
 
+// prolong(coarse -> t) and scaledCorrection in one kernel less: the
+// scaling sums' kernel reads t's values through agg (same products in the
+// same order) and stores t for the correction. No halo columns.
+template <class V>
+void prolongScaledCorrection(const LduMatrixViewT<V>& M, const label* agg, const V* coarse, const V* r, V* t, V* q,
+                             V* x, bool add, Dot2* sums) {
+    parallel_sum_to_global<Dot2>(
+        M.addr.nCells,
+        VELA_LAMBDA(label c) {
+            const V tc = coarse[agg[c]];
+            t[c] = tc;
+            const V At = M.diag[c] * tc + M.rowOffDiagProductOf(c, coarse, agg);
+            q[c] = At;
+            return Dot2{scalar(tc) * scalar(r[c]), scalar(tc) * scalar(At)};
+        },
+        sums);
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) {
+            const V sf = static_cast<V>(scaleFactor(*sums));
+            const V dx = sf * t[c] + (r[c] - sf * q[c]) / M.diag[c];
+            x[c] = add ? x[c] + dx : dx;
+        });
+}
+
+// restrictSum into level c and from there into level cc in one kernel:
+// each cc cell sums its c cells' sums (stored in c too), in the same order.
+template <class V>
+void restrictSum2(const CycleLevel<V>& c, const CycleLevel<V>& cc, const V* fine, V* zeroC, V* zeroCC) {
+    const label* off1 = c.cellOffsets;
+    const label* fc1 = c.fineCells;
+    const label* off2 = cc.cellOffsets;
+    const label* fc2 = cc.fineCells;
+    V* b1 = c.b;
+    V* b2 = cc.b;
+    parallel_for(
+        cc.M.addr.nCells, VELA_LAMBDA(label i) {
+            V s2 = 0;
+            for (label k2 = off2[i]; k2 < off2[i + 1]; ++k2) {
+                const label j = fc2[k2];
+                V s = 0;
+                for (label k = off1[j]; k < off1[j + 1]; ++k) s += fine[fc1[k]];
+                b1[j] = s;
+                if (zeroC) zeroC[j] = V(0);
+                s2 += s;
+            }
+            b2[i] = s2;
+            if (zeroCC) zeroCC[i] = V(0);
+        });
+}
+
+// Opt-in kernel merges in the V-cycle (VELA_GAMG_MERGE: 1 prolongation into
+// the correction sums, 2 two restrictions at once, 3 both); same results.
+int mergeKernels() {
+    static const int m = [] {
+        const char* e = std::getenv("VELA_GAMG_MERGE");
+        return e && *e ? std::atoi(e) : 0;
+    }();
+    return m;
+}
+
 // r = b - A x, returning sum |r| (one kernel instead of two).
 scalar residualSumMag(const LduMatrix& A, scalar* r, const scalar* x, const scalar* b) {
     A.addressing().updateHalo(x);
@@ -2337,7 +2397,7 @@ bool preSmoothed(const CycleSetup<V>& S, label l) {
 // zeroed: the level's pre-smoothing start vector was set to 0 by the
 // restriction into it.
 template <class V>
-void runCycle(const CycleSetup<V>& S, label l, bool zeroed = false) {
+void runCycle(const CycleSetup<V>& S, label l, bool zeroed = false, bool restricted = false) {
     const prof::ScopedTag tag(prof::kernelTiming() ? "GAMG level " + std::to_string(l) : std::string());
     const label L = static_cast<label>(S.lv.size()) - 1;
     const CycleLevel<V>& a = S.lv[l];
@@ -2375,14 +2435,29 @@ void runCycle(const CycleSetup<V>& S, label l, bool zeroed = false) {
         smoothLevel(a, a.nPre, true, fromT);
         residualRestrict(a, c, cStart);
         r = a.r;
+        runCycle(S, l + 1, zeroCoarse);
+    } else if (restricted) {
+        // c.b (and its pre-smoothing start) came from the restriction pair.
+        runCycle(S, l + 1, zeroCoarse);
+    } else if ((mergeKernels() & 2) && l + 2 <= L && !(l + 1 == S.fuseStart && S.inv) && c.nPre == 0 && !c.halo &&
+               !a.halo) {
+        // Level l + 1 restricts its right-hand side unchanged (no
+        // pre-smoothing), so both restrictions run here.
+        const CycleLevel<V>& cc = S.lv[l + 2];
+        const bool zeroCC = preSmoothed(S, l + 2);
+        V* ccStart = zeroCC ? (sweepsFromT(cc, cc.nPre) ? cc.t : cc.x) : nullptr;
+        restrictSum2(c, cc, r, cStart, ccStart);
+        runCycle(S, l + 1, zeroCoarse, true);
     } else {
         restrictSum(c.M.addr.nCells, c.cellOffsets, c.fineCells, r, c.b, cStart);
+        runCycle(S, l + 1, zeroCoarse);
     }
 
-    runCycle(S, l + 1, zeroCoarse);
-
     const bool postFromT = sweepsFromT(a, a.nPost);
-    if (a.scale) {
+    if (a.scale && (mergeKernels() & 1) && !a.halo && !a.M.addr.halo) {
+        prolongScaledCorrection(a.M, c.agg, static_cast<const V*>(c.x), r, a.t, a.q, a.x, a.nPre > 0, S.sums + l);
+        smoothLevel(a, a.nPost, a.postForward);
+    } else if (a.scale) {
         // Prolongate: t = P x_coarse
         prolong(n, c.agg, c.x, a.t);
         updateLevelHalo(a, static_cast<const V*>(a.t));
