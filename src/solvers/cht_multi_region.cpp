@@ -3981,6 +3981,47 @@ void multiphaseFluidSideKernel(label n, label s0, const FvMeshView me, const FvM
         });
 }
 
+// The fluid's phase sums on its own patch faces, times its deltaCoeffs:
+// the columns a solid beside it gathers in a decomposed run.
+void phaseSumsDeltaKernel(label n, label s0, const FvMeshView m, const scalar* sK, const scalar* sKT, scalar* S,
+                          scalar* ST) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const scalar d = m.deltaCoeffs[s0 + k];
+            S[k] = sK[k] * d;
+            ST[k] = sKT[k] * d;
+        });
+}
+
+// As multiphaseSolidSideKernel, with the neighbour's sums (times its
+// deltaCoeffs) already matched to this patch's faces.
+void multiphaseSolidSideGatheredKernel(label n, label s0, const FvMeshView me, const scalar* kappaB, const scalar* S,
+                                       const scalar* ST, scalar* refValue, scalar* refGrad, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = s0 + k;
+            vf[k] = S[k] / (kappaB[f - me.nInternalFaces] * me.deltaCoeffs[f] + S[k]);
+            refValue[k] = ST[k] / S[k];
+            refGrad[k] = 0;
+        });
+}
+
+// As multiphaseFluidSideKernel, with the solid's kappa deltaCoeffs and
+// face-cell T already matched to this patch's faces.
+void multiphaseFluidSideGatheredKernel(label n, label s0, const FvMeshView me, const scalar* KN, const scalar* TN,
+                                       const scalar* aI, const scalar* kI, const scalar* sK, const scalar* sKT,
+                                       bool others, scalar* refValue, scalar* refGrad, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const scalar d = me.deltaCoeffs[s0 + k];
+            const scalar S = (others ? sK[k] * d : scalar(0)) + KN[k];
+            const scalar ST = (others ? sKT[k] * d : scalar(0)) + KN[k] * TN[k];
+            vf[k] = S / (aI[k] * kI[k] * d + S);
+            refValue[k] = ST / S;
+            refGrad[k] = 0;
+        });
+}
+
 }  // namespace
 
 void ChtMultiRegionSolver::updateMultiphaseCoupling(Region& r, Coupling& c) {
@@ -3988,10 +4029,10 @@ void ChtMultiRegionSolver::updateMultiphaseCoupling(Region& r, Coupling& c) {
     Region& e = r.solid ? s : r;
     fv::volScalarField& T = r.solid ? r.temperature() : r.euler->phaseThermo(c.phase).T();
     auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
-    if (c.gathered)
+    if (c.gathered && c.ami)
         io::refuse("coupledTemperature",
-                   "region " + r.name + ": multiphaseCoupledTemperature walls in decomposed runs");
-    if (mp.size() == 0) return;
+                   "region " + r.name + ": multiphaseCoupledTemperature walls on AMI couples in decomposed runs");
+    if (!c.gathered && mp.size() == 0) return;
     const label ePatch = r.solid ? c.nbrPatch : c.patch;
     Array<scalar> a, k, Tc, aI, kI, sK, sKT;
     bool first = true;
@@ -4007,6 +4048,56 @@ void ChtMultiRegionSolver::updateMultiphaseCoupling(Region& r, Coupling& c) {
         }
         accumulatePhaseKernel(a.size(), first, a.data(), k.data(), Tc.data(), sK.data(), sKT.data());
         first = false;
+    }
+    if (c.gathered) {
+        // Decomposed: every processor samples its part of the neighbour
+        // patch (also when its own part of this patch is empty), and the
+        // gathered columns are matched to this patch's faces.
+        const Patch& q = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)];
+        const label nq = q.size;
+        Array<scalar> cols(2 * nq);
+        if (r.solid) {
+            // The fluid's sums over all phases (computed above on its patch).
+            phaseSumsDeltaKernel(nq, q.start, s.ctx->mesh().view(), sK.data(), sKT.data(), cols.data(),
+                                 cols.data() + nq);
+        } else {
+            updateBoundaryKappa(s);
+            sampleFacesKernel(nq, q.start, s.ctx->mesh().view(), s.kappaB.data(), s.temperature().internal().data(),
+                              s.temperature().boundary().data(), false, cols.data() + nq, cols.data());
+        }
+        std::vector<int> counts;
+        const std::vector<scalar> all = parallel::allGathervOf(cols.toHost(), &counts);
+        if (r.solid) updateBoundaryKappa(r);
+        if (mp.size() == 0) return;
+        // Each processor's block holds its first column, then its second.
+        std::vector<std::size_t> blockAt(counts.size() + 1, 0);
+        for (std::size_t i = 0; i < counts.size(); ++i)
+            blockAt[i + 1] = blockAt[i] + static_cast<std::size_t>(counts[i]);
+        std::vector<scalar> A(c.nbrFaceHost.size()), B(c.nbrFaceHost.size());
+        for (std::size_t m = 0; m < A.size(); ++m) {
+            // nbrFaceHost: the index in the gathered patch (processor blocks
+            // of nq faces each, in rank order).
+            std::size_t g = static_cast<std::size_t>(c.nbrFaceHost[m]), i = 0, off = 0;
+            while (g >= off + static_cast<std::size_t>(counts[i] / 2)) {
+                off += static_cast<std::size_t>(counts[i] / 2);
+                ++i;
+            }
+            const std::size_t at = blockAt[i], nqi = static_cast<std::size_t>(counts[i] / 2);
+            A[m] = all[at + (g - off)];
+            B[m] = all[at + nqi + (g - off)];
+        }
+        Array<scalar> dA, dB;
+        dA.assign(A);
+        dB.assign(B);
+        if (r.solid)
+            multiphaseSolidSideGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), dA.data(),
+                                              dB.data(), mp.refValue().data(), mp.refGrad().data(),
+                                              mp.valueFraction().data());
+        else
+            multiphaseFluidSideGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), dA.data(), dB.data(),
+                                              aI.data(), kI.data(), sK.data(), sKT.data(), !first, mp.refValue().data(),
+                                              mp.refGrad().data(), mp.valueFraction().data());
+        return;
     }
     if (r.solid) {
         updateBoundaryKappa(r);

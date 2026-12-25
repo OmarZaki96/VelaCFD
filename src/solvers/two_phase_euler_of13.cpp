@@ -322,7 +322,14 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     if (implicitPhasePressure_)
         for (const MPair& pr : mpairs_)
             if (pr.td[0].present || pr.td[1].present) return no("implicitPhasePressure with turbulent dispersion");
-    if (ctx_->nGhosts() > 0) return no("coupled patches or decomposed runs");
+    {
+        // Decomposed runs: processor patches only (their ghosts are filled
+        // by the halo exchange); cyclic and AMI couples are not ported.
+        const Couplings& cp = ctx_->mesh().couplings();
+        for (std::size_t i = 0; i < cp.patchGhostStart.size(); ++i)
+            if (cp.patchGhostStart[i] >= 0 && (cp.patchNeighbProc.empty() || cp.patchNeighbProc[i] < 0))
+                return no("coupled patches");
+    }
     if (meshMoving()) return no("a moving mesh");
     // fvModels: phase mass sources (continuity, momentum and energy) and
     // phase change (heatTransferLimitedPhaseChange).

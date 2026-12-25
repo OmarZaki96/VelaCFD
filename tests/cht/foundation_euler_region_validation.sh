@@ -25,6 +25,11 @@
 # Prt 1, alphat wall functions on the walls and a fixedValue 0 alphat at
 # the inlet, which OpenFOAM 13's alphat = rho nut/Prt leaves alone); its
 # reference is in turbulent/, with k.water compared too.
+# A third case runs the laminar one decomposed on 2 processors (the fluid
+# split in x, the solid in y, so processor 0 holds none of the solid's
+# coupled faces and its fluid faces sample processor 1's), from OpenFOAM
+# 13's decomposed input, against OpenFOAM 13's own 2-processor run.
+# Skipped when mpirun is missing.
 # Must-fail control: a run with the solid's kappa 190 (reference 200).
 #
 # The meshes (OpenFOAM 13 blockMesh + splitMeshRegions -cellZones) are
@@ -311,6 +316,11 @@ X
 }
 
 MESHFILES="boundary faces owner neighbour points"
+
+decomposeDict() {  # <file> <simple n>
+    { header dictionary decomposeParDict
+      printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n %s; }\n' "$2"; } > "$1"
+}
 FIELDS="fluid/T.oil fluid/T.water solid/T fluid/U.oil fluid/U.water fluid/alpha.oil fluid/p_rgh"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -328,6 +338,26 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         fields=$FIELDS
         [ $TURB = 1 ] && fields="$FIELDS fluid/k.water"
         for f in $fields; do gzip -9 -n -c "$WORK/ref$TURB/$END/$f" > "$REF/$f.gz"; done
+    done
+    # The decomposed case: OpenFOAM 13 decomposePar's processor meshes and
+    # fields (input) and its 2-processor run (reference).
+    TURB=0
+    P=$WORK/refpar
+    setup "$P" 200
+    cp -r "$WORK/ref0/constant/fluid/polyMesh" "$P/constant/fluid/"
+    cp -r "$WORK/ref0/constant/solid/polyMesh" "$P/constant/solid/"
+    # One region at a time (OpenFOAM 13's decomposePar reads only
+    # system/decomposeParDict): the fluid split in x, the solid in y.
+    decomposeDict "$P/system/decomposeParDict" "(2 1 1)"
+    (cd "$P" && decomposePar -region fluid > log.decomposePar.fluid 2>&1)
+    decomposeDict "$P/system/decomposeParDict" "(1 2 1)"
+    (cd "$P" && decomposePar -region solid > log.decomposePar.solid 2>&1)
+    mkdir -p "$REF0/parallel"
+    (cd "$P" && tar --sort=name --mtime=@0 --owner=0 --group=0 -czf "$REF0/parallel/case.tgz" processor0 processor1)
+    (cd "$P" && mpirun -np 2 foamMultiRun -parallel > log.foamMultiRun 2>&1)
+    for n in 0 1; do
+        mkdir -p "$REF0/parallel/processor$n/fluid" "$REF0/parallel/processor$n/solid"
+        for f in $FIELDS; do gzip -9 -n -c "$P/processor$n/$END/$f" > "$REF0/parallel/processor$n/$f.gz"; done
     done
     for r in fluid solid; do
         mkdir -p "$REF0/mesh/$r"
@@ -403,6 +433,32 @@ fi
 TURB=0
 REF=$REF0
 FIELDS=$SAVED
+
+echo "-- the laminar case decomposed on 2 processors (fluid split in x, solid in y)"
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+if ! command -v mpirun > /dev/null; then
+    echo "   SKIPPED (mpirun not found)"
+else
+    P=$WORK/parallel
+    setup "$P" 200
+    tar xzf "$REF0/parallel/case.tgz" -C "$P"
+    if (cd "$P" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+        pok=1
+        for n in 0 1; do
+            REF=$REF0/parallel/processor$n
+            compare "$P/processor$n" || pok=0
+        done
+        REF=$REF0
+        if [ $pok = 1 ]; then echo "   PASS"; else echo "   FAILED"; FAILED="$FAILED parallel"; fi
+    else
+        echo "   vela failed (see $P/log.vela)"
+        tail -5 "$P/log.vela" || true
+        FAILED="$FAILED parallel"
+    fi
+fi
 
 echo "-- control: the solid's kappa 190 (must FAIL)"
 if ! run "$WORK/control" 190; then

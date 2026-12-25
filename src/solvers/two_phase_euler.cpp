@@ -1808,7 +1808,7 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
                     }
                     if (pt.type != "fixedValue" && pt.type != "zeroGradient" && pt.type != "inletOutlet" &&
                         pt.type != "calculated" && pt.type != "empty" && pt.type != "symmetry" &&
-                        pt.type != "symmetryPlane" && pt.type != "wedge")
+                        pt.type != "symmetryPlane" && pt.type != "wedge" && pt.type != "processor")
                         io::refuse("mixtureKEpsilon", "patch " + pt.name + ": boundary condition " + pt.type +
                                                           " of " + n + " is not implemented");
                 }
