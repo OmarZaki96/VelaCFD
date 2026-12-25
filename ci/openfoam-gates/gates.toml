@@ -2444,3 +2444,10 @@ title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal int
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "v2606FusedModels"
+title = "OpenFOAM v2606 fused incompressible models and schemes (incompressibleKOmegaSST, incompressibleKEpsilon, fusedGauss, fusedLeastSquares) against stored v2606 fields"
+shard = "solvers-1"
+script = "tests/solvers/v2606_fused_models_validation.sh"
+estimate = 1

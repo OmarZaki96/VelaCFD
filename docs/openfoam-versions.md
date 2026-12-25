@@ -199,6 +199,11 @@ is `cellLimited Gauss linear k` (`cellMDLimited` and the face limiters still
 iterate). A bare `iterativeGauss` gradient listed in fvSolution `cache` is
 updated the same way, so it iterates only the first time it is computed.
 
+v2606's fused incompressible models `incompressibleKOmegaSST` and
+`incompressibleKEpsilon` (`libs (fusedTurbulenceModels)`) run as kOmegaSST
+and kEpsilon, and `fusedLeastSquares` runs as `leastSquares`: v2606 gives
+bit-identical fields for them (pitzDaily_fused).
+
 OpenFOAM 14 cases (`| Version:  14 |` in the banner of `system/controlDict`)
 are run with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: run
 with OpenFOAM 13 forms (controlDict header)` and an approximated notice is

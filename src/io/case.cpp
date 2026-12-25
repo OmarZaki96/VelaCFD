@@ -1015,6 +1015,13 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
         refuse("momentumTransport", t.file + ": " + t.simulationType + "/viscosityModel " + viscosityModel +
                                         " (generalised Newtonian) is not supported; only Newtonian");
     if (const Dictionary* c = sub.findDict(t.model + "Coeffs")) t.coeffs = *c;
+    // OpenFOAM v2606's fused incompressible models (libfusedTurbulenceModels):
+    // kEpsilon and kOmegaSST with their loops fused. v2606 gives bit-identical
+    // fields to the plain models (checked on pitzDaily_fused), so they run as
+    // those, with the coefficients read from the fused model's dictionary.
+    if (!foundationDialect() && t.simulationType == "RAS" &&
+        (t.model == "incompressibleKOmegaSST" || t.model == "incompressibleKEpsilon"))
+        t.model = t.model == "incompressibleKOmegaSST" ? "kOmegaSST" : "kEpsilon";
     if (foundationDialect()) foundationThermophysicalTransport(t);
     return t;
 }
@@ -1038,6 +1045,7 @@ void Case::reloadSystem() {
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
     // OpenFOAM v2412's fusedGauss grad, div and laplacian schemes are Gauss
     // with the loops fused (libfusedFiniteVolume): the same discretisation.
+    // fusedLeastSquares is leastSquares the same way.
     for (const char* section : {"gradSchemes", "divSchemes", "laplacianSchemes"}) {
         const Dictionary* d = fvSchemes_.findDict(section);
         if (!d) continue;
@@ -1045,6 +1053,7 @@ void Case::reloadSystem() {
             if (!e->isStream()) continue;
             for (Token& t : const_cast<Entry*>(e)->stream())
                 if (t.isWord("fusedGauss")) t.text = "Gauss";
+                else if (t.isWord("fusedLeastSquares")) t.text = "leastSquares";
         }
     }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();

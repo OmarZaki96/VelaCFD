@@ -441,6 +441,7 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
     if (knownPatchFieldType(c, type, 0)) return LibraryPatchType::builtIn;
     // Libraries defining no patch fields.
     static const std::set<std::string> none = {"fusedFiniteVolume",
+                                               "fusedTurbulenceModels",
                                                "sampling",
                                                "forces",
                                                "utilityFunctionObjects",

@@ -343,6 +343,7 @@ bool knownLibraries(const Entry& e) {
         // core, turbulence, atmospheric and fvOptions libraries.
         static const std::set<std::string> known = {"fieldFunctionObjects",
                                                     "fusedFiniteVolume",  // v2412 fusedGauss = Gauss
+                                                    "fusedTurbulenceModels",  // v2606 fused kEpsilon/kOmegaSST
                                                     "solverFunctionObjects",
                                                     "initialisationFunctionObjects",
                                                     "sampling",

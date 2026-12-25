@@ -1,0 +1,1 @@
+- OpenFOAM v2606's fused incompressible models `incompressibleKOmegaSST` and `incompressibleKEpsilon` (libfusedTurbulenceModels) run as kOmegaSST and kEpsilon, and `fusedLeastSquares` runs as leastSquares, like `fusedGauss` runs as Gauss. In v2606 these give bit-identical fields to the plain models and schemes (pitzDaily_fused).
