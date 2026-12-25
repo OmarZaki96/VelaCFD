@@ -68,6 +68,8 @@ public:
         Vec3 origin, Omega;
     };
     std::vector<Frame> frames(double t) const;
+    // The same zone's angular velocity and origin.
+    bool zoneFrame(const std::string& name, double t, Vec3& Omega, Vec3& origin) const;
 
     struct Zone;
 

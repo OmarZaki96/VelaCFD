@@ -4042,6 +4042,44 @@ void MrfFreestreamVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) 
     FreestreamVelocityPatchField::updateCoeffs(args);
 }
 
+MrfSlipPatchField::MrfSlipPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "MRFslip") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "MRFslip");
+    fromFile_ = d.found("value");
+    zone_ = d.getOrDefault<std::string>("MRFZoneName", "");
+}
+
+void MrfSlipPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    if (!args.internal)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": MRFslip needs the cell values");
+    const MRFZoneList* mrf = activeMrfZones();
+    Vec3 Omega{}, origin{};
+    if (!mrf || !mrf->zoneFrame(zone_, ctx_.registry().time(), Omega, origin))
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": MRFslip needs " +
+                                 (zone_.empty() ? std::string("a single MRF zone") : "the MRF zone " + zone_));
+    const FvMeshView m = ctx_.mesh().view();
+    const Vec3* uc = static_cast<const Vec3*>(args.internal);
+    Vec3* o = refValue().data();
+    const label s0 = start_;
+    parallel_for(
+        size_, VELA_LAMBDA(label k) {
+            const label f = s0 + k;
+            const Vec3 n = m.Sf[f] / m.magSf[f];
+            const Vec3 r = cross(Omega, m.Cf[f] - origin);
+            const Vec3 u = uc[m.owner[f]] - r;
+            // transform(I - 2 sqr(n), u), with OpenFOAM's tensor arithmetic.
+            const scalar txx = scalar(1) - scalar(2) * (n.x * n.x), txy = -(scalar(2) * (n.x * n.y)),
+                         txz = -(scalar(2) * (n.x * n.z)), tyx = -(scalar(2) * (n.y * n.x)),
+                         tyy = scalar(1) - scalar(2) * (n.y * n.y), tyz = -(scalar(2) * (n.y * n.z)),
+                         tzx = -(scalar(2) * (n.z * n.x)), tzy = -(scalar(2) * (n.z * n.y)),
+                         tzz = scalar(1) - scalar(2) * (n.z * n.z);
+            const Vec3 t{txx * u.x + txy * u.y + txz * u.z, tyx * u.x + tyy * u.y + tyz * u.z,
+                         tzx * u.x + tzy * u.y + tzz * u.z};
+            o[k] = (u + t) / scalar(2) + r;
+        });
+}
+
 // ------------------------------------------------------------- SRF
 namespace {
 const SrfFrame& needSrf(const FvContext& ctx, label patchi, const char* type) {
@@ -5060,19 +5098,24 @@ scalar unitCoefficient(const FvContext& ctx, label patchi, const io::Dictionary&
     return x;
 }
 
+// OpenFOAM 13: nut is the kinetic part alone (v1912: nut - nuFric) and
+// small is the machine epsilon.
 void jjSlipKernel(const FvMeshView m, label start, label n, scalar spec, scalar alphaMax, const scalar* alpha,
-                  const scalar* gs0, const scalar* nu, const scalar* nuFric, const scalar* Theta, scalar* vf) {
+                  const scalar* gs0, const scalar* nu, const scalar* nuFric, const scalar* Theta, scalar* vf,
+                  bool f13) {
+    const scalar sm = f13 ? std::numeric_limits<scalar>::epsilon() : jjSmall;
     parallel_for(
         n, VELA_LAMBDA(label i) {
-            const scalar c = jjPi * alpha[i] * gs0[i] * spec * std::sqrt(3 * Theta[i]) /
-                             maxS(6 * (nu[i] - nuFric[i]) * alphaMax, jjSmall);
+            const scalar nk = f13 ? nu[i] : nu[i] - nuFric[i];
+            const scalar c = jjPi * alpha[i] * gs0[i] * spec * std::sqrt(3 * Theta[i]) / maxS(6 * nk * alphaMax, sm);
             vf[i] = c / (c + m.deltaCoeffs[start + i]);
         });
 }
 
 void jjThetaKernel(const FvMeshView m, label start, label n, scalar e, scalar spec, scalar alphaMax,
                    const scalar* internal, const scalar* alpha, const Vec3* U, const scalar* gs0, const scalar* kappa,
-                   scalar* rv, scalar* rg, scalar* vf) {
+                   scalar* rv, scalar* rg, scalar* vf, bool f13) {
+    const scalar jjSm = f13 ? std::numeric_limits<scalar>::epsilon() : jjSmall;
     const bool elastic = e == scalar(1.0);
     const scalar e2 = scalar(1) - e * e;
     parallel_for(
@@ -5084,13 +5127,13 @@ void jjThetaKernel(const FvMeshView m, label start, label n, scalar e, scalar sp
                 rv[i] = scalar(2.0 / 3.0) * spec * u2 / e2;
                 rg[i] = 0;
                 const scalar c =
-                    jjPi * alpha[i] * gs0[i] * e2 * std::sqrt(3 * th) / maxS(4 * kappa[i] * alphaMax, jjSmall);
+                    jjPi * alpha[i] * gs0[i] * e2 * std::sqrt(3 * th) / maxS(4 * kappa[i] * alphaMax, jjSm);
                 vf[i] = c / (c + m.deltaCoeffs[f]);
             } else {
                 rv[i] = 0;
-                const scalar p0 = alpha[i] - jjSmall >= 0 ? scalar(1) : scalar(0);
+                const scalar p0 = alpha[i] - jjSm >= 0 ? scalar(1) : scalar(0);
                 rg[i] = p0 * jjPi * spec * alpha[i] * gs0[i] * std::sqrt(3 * th) * u2 /
-                        maxS(6 * kappa[i] * alphaMax, jjSmall);
+                        maxS(6 * kappa[i] * alphaMax, jjSm);
                 vf[i] = 0;
             }
         });
@@ -5131,7 +5174,8 @@ void JohnsonJacksonParticleSlipPatchField::updateCoeffs(const PatchUpdateArgs&) 
     const scalar* alpha = patchValues("alpha" + g);
     const scalar* theta = reg.scalarField(thetaName) ? patchValues(thetaName) : alpha;
     jjSlipKernel(ctx_.mesh().view(), start_, size_, specularity_, alphaMax_, alpha, patchValues("gs0" + g),
-                 patchValues("nut" + g), patchValues("nuFric" + g), theta, valueFraction_.data());
+                 patchValues("nut" + g), patchValues("nuFric" + g), theta, valueFraction_.data(),
+                 io::foundationCompressibleForms());
 }
 
 JohnsonJacksonParticleThetaPatchField::JohnsonJacksonParticleThetaPatchField(const FvContext& ctx, label patchi,
@@ -5158,7 +5202,7 @@ void JohnsonJacksonParticleThetaPatchField::updateCoeffs(const PatchUpdateArgs& 
     jjThetaKernel(ctx_.mesh().view(), start_, size_, restitution_, specularity_, alphaMax_,
                   static_cast<const scalar*>(args.internal), patchValues("alpha" + g), patchVectorValues("U" + g),
                   patchValues("gs0" + g), patchValues("kappa" + g), refValue().data(), refGrad().data(),
-                  valueFraction().data());
+                  valueFraction().data(), io::foundationCompressibleForms());
 }
 
 // ---------------------------------------------------- freestream (freestreamBC)

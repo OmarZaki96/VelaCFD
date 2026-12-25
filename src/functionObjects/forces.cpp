@@ -204,7 +204,7 @@ void PatchForces::compute(const Vec3& CofR, Vec3& force, Vec3& moment) {
 
 // ============================================================== Forces
 
-Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs)
+Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs, const std::string& logType)
     : FunctionObject(host, std::move(name), dict), coeffs_(coeffs) {
     patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
     direct_ = dict.getOrDefault<bool>("directForceDensity", false);
@@ -265,7 +265,11 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
     }
     if (!direct_) pRef_ = dict.getOrDefault<scalar>("pRef", 0);
     v2412_ = io::v2412Dialect();
-    if (v2412_) {
+    if (logType == "propellerInfo") {
+        // propellerInfo sets its own (cylindrical) system about `origin`:
+        // moments are taken about it, forces stay global.
+        CofR_ = dict.get<Vec3>("origin");
+    } else if (v2412_) {
         readCoordinateSystem2412(dict);
     } else if (dict.found("CofR")) {
         CofR_ = dict.get<Vec3>("CofR");
@@ -343,7 +347,7 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
 
     setFaces();
 
-    host.log() << type() << " " << name_ << ":\n";
+    host.log() << (logType.empty() ? type() : logType) << " " << name_ << ":\n";
     if (direct_) {
         if (dict.found("fD")) host.log() << "    fD: " << fDName_ << "\n";
     } else {

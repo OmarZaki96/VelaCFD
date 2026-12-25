@@ -158,6 +158,9 @@ private:
 // solver's initial points, kept across rebuilds (layer_topology.cpp).
 struct LayerTopology;
 struct MeshToMeshChanger;
+// dynamicMotionSolverFvMeshAMI: the original mesh and the motion's
+// reference points, kept across rebuilds (mesh_refinement.cpp).
+struct AmiTopology;
 
 struct ResumeState {
     ResumeState();
@@ -166,6 +169,7 @@ struct ResumeState {
     std::shared_ptr<MeshRefinement> refinement;
     std::shared_ptr<LayerTopology> layers;
     std::shared_ptr<MeshToMeshChanger> meshToMesh;
+    std::shared_ptr<AmiTopology> amiTopology;
     std::shared_ptr<const io::CaseOverlay> overlay;
     long long nIterations = 0;
     scalar cumulativeContErr = 0;
@@ -687,6 +691,13 @@ public:
     bool meshToMeshActive() const { return meshToMesh_ != nullptr; }
     // Writes the swapped mesh at the first write time after a swap.
     void writeMeshToMeshMesh() const;
+    // ---- split cyclicAMI faces (v2412 dynamicMotionSolverFvMeshAMI) ----
+    void createAmiTopology();
+    // Start of a time step: the AMI of the original faces at the new
+    // points, the mesh with the faces split 1-to-1 (at the current points).
+    // True: run() must return (the solver is rebuilt as for refinement).
+    bool changeAmiTopology();
+    void writeAmiMesh() const;
     // Fields of the snapshot a rebuilt solver starts from (the written
     // fields plus solver state that is not written, e.g. interFoam's rAU).
     virtual void snapshotExtraData(std::vector<io::FieldData>& /*data*/) const {}
@@ -992,6 +1003,7 @@ protected:
     std::shared_ptr<MeshRefinement> refinement_;
     std::shared_ptr<LayerTopology> layers_;
     std::shared_ptr<MeshToMeshChanger> meshToMesh_;
+    std::shared_ptr<AmiTopology> amiTopo_;
     bool topoChanged_ = false;
     bool resuming_ = false;
     std::unique_ptr<ResumeState> resumeOut_;

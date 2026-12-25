@@ -253,7 +253,7 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
     for (const auto& n : names) {
         const bool isRegex = n.find_first_of(".*+?[](){}|^$\\") != std::string::npos;
         std::regex re;
-        if (isRegex) re = std::regex(n);
+        if (isRegex) re = io::foamRegex(n);
         bool any = false;
         for (std::size_t i = 0; i < patches.size(); ++i) {
             bool m = patches[i].name == n || (isRegex && std::regex_match(patches[i].name, re));
@@ -339,7 +339,7 @@ std::vector<std::string> FunctionObject::registeredNames() const {
     for (const auto& kv : reg.vectorFields()) names.insert(kv.first);
     for (const auto& kv : host_.functionObjectScalars) names.insert(kv.first);
     for (const auto& kv : host_.functionObjectVectors) names.insert(kv.first);
-    names.insert(host_.U().name());
+    if (host_.hasU()) names.insert(host_.U().name());
     // Solver and transport-model fields that need not be in the registry.
     for (const char* n : {"p", "p_rgh", "k",        "epsilon",  "omega",  "nut", "nuTilda", "kl",    "kt", "v2",
                           "f", "phit",  "ReThetat", "gammaInt", "alphat", "T",   "rho",     "nuSgs", "s",  "delta"}) {
@@ -354,10 +354,12 @@ void FunctionObject::selectVolFields(const std::vector<std::string>& selection, 
     vectors.clear();
     for (const std::string& f : selection) {
         if (isPattern(f)) {
-            const std::regex re(f);
+            const std::regex re = io::foamRegex(f);
             // OpenFOAM's singlePhaseTransportModel registers a constant
             // laminar viscosity as the field nu; VelaCFD keeps it a number.
-            if (!host_.compressible() && !host_.nuIsField() && std::regex_match(std::string("nu"), re)) {
+            // (A solid region's host has no flow and no viscosity.)
+            if (host_.hasU() && !host_.compressible() && !host_.nuIsField() &&
+                std::regex_match(std::string("nu"), re)) {
                 io::notices().approximated(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
                                            who +
                                                ": the constant viscosity nu, which OpenFOAM's "
@@ -559,12 +561,15 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         } else if (d.findEntry("region")) {
             const std::string region = d.get<std::string>("region");
             if (region != "region0") {
-                Host* rh = RegionHost::supports(type) ? host.regionHost(region) : nullptr;
+                // A solid region of a multi-region vtkWrite (`regions`, set
+                // up by the multi-region solver) runs on the region's host.
+                const bool ok = RegionHost::supports(type) || (type == "vtkWrite" && d.found("vtkWriteRegion"));
+                Host* rh = ok ? host.regionHost(region) : nullptr;
                 if (!rh)
                     io::refuse("functionObjectRegion",
                                "functions/" + name + ": region " + region + " (" +
-                                   (RegionHost::supports(type) ? std::string("this case has no such region")
-                                                               : "a " + type + " function object in another region") +
+                                   (ok ? std::string("this case has no such region")
+                                       : "a " + type + " function object in another region") +
                                    " is not supported)");
                 foHost = rh;
             }
@@ -839,6 +844,7 @@ std::vector<std::string> availableTypes() {
                                   "pressure",
                                   "probes",
                                   "processorField",
+                                  "propellerInfo",
                                   "proudmanAcousticPower",
                                   "psiReactionThermoMoleFractions",
                                   "psiSpecieReactionRates",
@@ -999,6 +1005,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "sizeDistribution") return std::make_unique<SizeDistribution>(host, name, dict);
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
+    if (type == "propellerInfo") return std::make_unique<PropellerInfo>(host, name, dict);
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "checkMesh" && io::foundationDialect()) return std::make_unique<CheckMesh13>(host, name, dict);
     if (type == "stopAtTimeStep" && io::foundationDialect())

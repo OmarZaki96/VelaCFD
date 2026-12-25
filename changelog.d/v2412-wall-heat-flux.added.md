@@ -1,1 +1,0 @@
-- `externalWallHeatFluxTemperature` in single-region compressible solvers (rhoSimpleFoam, rhoPimpleFoam, buoyant solvers): modes power, flux and coefficient with layers, `kappaMethod fluidThermo`. OpenFOAM v2412's airRecirculationRoom/steady tutorial now runs.

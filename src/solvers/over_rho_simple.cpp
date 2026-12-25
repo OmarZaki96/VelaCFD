@@ -231,6 +231,7 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
             if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             copyBoundaryKernelORS(pf.size(), pf.boundaryStart(), ub, hbb);
         }
+        detail::assignHbyAThroughU(U, HbyA);
     }
 
     // phiHbyA = interpolate(rho)*flux(HbyA)
