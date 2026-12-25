@@ -1,0 +1,1 @@
+- `vela reconstructPar` now joins OpenFOAM 13 clouds (barycentric `positions`) as OpenFOAM 13 does: the processors' particles in processor order, the cell, tet face and tet point mapped to the whole mesh, every field by class, uniform lists as `N{value}`, and the same log. Before, OpenFOAM 13 clouds were left on the processors.

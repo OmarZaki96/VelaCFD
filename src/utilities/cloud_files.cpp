@@ -330,9 +330,11 @@ ListFile readListText(const std::string& text, const std::string& path) {
     std::string type;
     bool compact = false;
     bool cloudForm = false;
-    if (f.cls.rfind("Cloud<", 0) == 0) {
+    if (f.cls.rfind("Cloud<", 0) == 0 || f.cls == "IOPosition") {
         cloudForm = true;
-        if (f.object == "coordinates") {
+        // OpenFOAM 13's positions (IOPosition) are barycentric, as
+        // coordinates.
+        if (f.object == "coordinates" || f.cls == "IOPosition") {
             f.kind = ListFile::Kind::coordinates;
             f.nScalar = 4;
             f.nLabel = 3;
@@ -431,6 +433,12 @@ std::string listText(const ListFile& f, const std::string& location, const io::W
         off.l = f.offsets.empty() ? std::vector<long long>{0} : f.offsets;
         writeElements(s, off, 0, off.l.size(), o.binary, false, o.precision);
         writeElements(s, f, 0, elements(f), o.binary, false, o.precision);
+    } else if (f.uniformForm && !o.binary && f.kind == ListFile::Kind::plain && f.size() > 1 &&
+               std::equal(f.s.begin(), f.s.end() - f.nScalar, f.s.begin() + f.nScalar) &&
+               std::equal(f.l.begin(), f.l.end() - f.nLabel, f.l.begin() + f.nLabel)) {
+        std::string one;
+        appendAscii(one, f, 0, false, o.precision);
+        s += std::to_string(f.size()) + "{" + one + "}\n";
     } else {
         writeElements(s, f, 0, elements(f), o.binary, cloudForm, o.precision);
     }

@@ -44,10 +44,11 @@
 #include "vela/lagrangian/cloud_files.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/lagrangian/tracking.hpp"
-#include "vela/mesh/geometry.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/utilities/cloud_files.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/foam_hash.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 
 namespace vela::utilities {
@@ -4915,6 +4916,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 // the tet point reversed where the face's orientation relative
                 // to the cell differs (particle::procTetPt); the barycentric
                 // coordinates kept. positions is recomputed on the whole mesh.
+                // OpenFOAM 13 keeps the barycentric form in positions (no
+                // coordinates file) and names the fields by class, in the
+                // order of its object table.
+                const std::string coordName = of13 ? "positions" : "coordinates";
                 std::set<std::string> clouds;
                 for (int p = 0; p < nProcs; ++p)
                     for (const auto& e : fs::directory_iterator(procDir(p) / t / "lagrangian", ec))
@@ -4922,7 +4927,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 for (const std::string& cloudName : clouds) {
                     bool any = false;
                     for (int p = 0; p < nProcs && !any; ++p)
-                        any = io::fileExists((procDir(p) / t / "lagrangian" / cloudName / "coordinates").string());
+                        any = io::fileExists((procDir(p) / t / "lagrangian" / cloudName / coordName).string());
                     if (!any) continue;
                     std::cout << "Reconstructing lagrangian fields for cloud " << cloudName << "\n";
                     const std::string loc = t + "/lagrangian/" + cloudName;
@@ -4934,7 +4939,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     std::map<std::string, cloud::ListFile> joined;
                     for (int p = 0; p < nProcs; ++p) {
                         const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
-                        const std::string cpath = (cdir / "coordinates").string();
+                        const std::string cpath = (cdir / coordName).string();
                         if (io::fileExists(cpath)) {
                             cloud::ListFile c = cloud::readList(cpath);
                             if (!haveCoords) {
@@ -4974,6 +4979,45 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             }
                             for (std::size_t k = 0; k < part.size(); ++k) cloud::appendElement(it->second, part, k);
                         }
+                    }
+                    if (of13) {
+                        coords.object = "positions";
+                        cloud::writeList((outDir / "positions").string(), coords, loc, opts);
+                        // The fields by class (label, scalar, vector,
+                        // sphericalTensor, symmTensor, tensor), each class in
+                        // the order of IOobjectList::lookupClass: the cloud's
+                        // objects (positions too) on the first processor
+                        // that has it, in a 128-bucket table, picked into a
+                        // table as large as that list.
+                        std::vector<std::string> objects{"positions"};
+                        for (int p = 0; p < nProcs; ++p) {
+                            const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
+                            if (!io::fileExists((cdir / coordName).string())) continue;
+                            objects.clear();
+                            for (const auto& e : fs::directory_iterator(cdir, ec))
+                                if (e.is_regular_file(ec)) objects.push_back(e.path().filename().string());
+                            std::sort(objects.begin(), objects.end());
+                            break;
+                        }
+                        utilities::FoamHashOrder all;
+                        for (const std::string& o : objects) all.insert(o);
+                        for (const char* cls : {"labelField", "scalarField", "vectorField", "sphericalTensorField",
+                                                "symmTensorField", "tensorField"}) {
+                            utilities::FoamHashOrder picked(objects.size());
+                            for (const std::string& o : all.keys())
+                                if (joined.count(o) && joined[o].cls == cls) picked.insert(o);
+                            const std::vector<std::string> ks = picked.keys();
+                            if (ks.empty()) continue;
+                            const std::string kind = std::string(cls).substr(0, std::string(cls).size() - 5);
+                            std::cout << "\n    Reconstructing lagrangian " << kind << "Fields\n\n";
+                            for (const std::string& n : ks) {
+                                std::cout << "        " << n << "\n";
+                                joined[n].uniformForm = true;
+                                cloud::writeList((outDir / n).string(), joined[n], loc, opts);
+                            }
+                        }
+                        std::cout << "\n";
+                        continue;
                     }
                     cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
                     // positions: the points on the whole mesh, with the cell

@@ -72,7 +72,8 @@
 # (cell, tet face and point, barycentric coordinates), U, d and age of every
 # particle. Decomposed on 3 processors, a ray may hit a face of another
 # processor: the particle is sent there with the hit point. Each processor's
-# particles, in their order, must equal OpenFOAM 13's own decomposed run.
+# particles, in their order, must equal OpenFOAM 13's own decomposed run,
+# and reconstructPar must join them as OpenFOAM 13's does.
 # Must-fail control: U0 (3 0.5 0) -> (3 0.505 0).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -732,8 +733,13 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluid/$ROTEND/$f" > "$REF/fluid/$f.gz"; done
     (cd "$WORK/refcloudpar" && blockMesh > log.blockMesh 2>&1 &&
         createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && decomposePar > log.decomposePar 2>&1 &&
-        mpirun -np 3 foamRun -parallel > log.foamRun 2>&1) || { echo "OpenFOAM failed for refcloudpar"; exit 1; }
+        mpirun -np 3 foamRun -parallel > log.foamRun 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "OpenFOAM failed for refcloudpar"; exit 1; }
     for f in $CLOUDFIELDS; do gzip -9 -n -c "$WORK/refcloud/$ROTEND/lagrangian/cloud/$f" > "$REF/cloud/$f.gz"; done
+    mkdir -p "$REF/cloud/reconstructed"
+    for f in $CLOUDFIELDS; do
+        gzip -9 -n -c "$WORK/refcloudpar/$ROTEND/lagrangian/cloud/$f" > "$REF/cloud/reconstructed/$f.gz"
+    done
     for p in 0 1 2; do
         mkdir -p "$REF/cloud/processor$p"
         for f in $CLOUDFIELDS; do
@@ -767,7 +773,7 @@ rc="$WORK/reference/fluid/$ROTEND"
 mkdir -p "$rc"
 for f in $FLUIDFIELDS; do gunzip -c "$REF/fluid/$f.gz" > "$rc/$f"; done
 rp="$WORK/reference/cloud"
-for d in "" /processor0 /processor1 /processor2; do
+for d in "" /processor0 /processor1 /processor2 /reconstructed; do
     mkdir -p "$rp$d"
     for f in $CLOUDFIELDS; do gunzip -c "$REF/cloud$d/$f.gz" > "$rp$d/$f"; done
 done
@@ -1009,6 +1015,8 @@ if command -v mpirun > /dev/null; then
     for p in 0 1 2; do
         python3 "$CLOUD" "$rp/processor$p" "$WORK/cloudparallel/processor$p/$ROTEND/lagrangian/cloud" 1e-12 || ok=0
     done
+    # reconstructPar joins the processors' particles in processor order.
+    python3 "$CLOUD" "$rp/reconstructed" "$WORK/cloudparallel/$ROTEND/lagrangian/cloud" 1e-12 || ok=0
     if [ "$ok" = 1 ]; then
         echo "PASS particles crossing a rotating non-conformal couple between 3 processors"
     else
