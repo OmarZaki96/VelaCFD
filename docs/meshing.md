@@ -153,9 +153,21 @@ two patches meet, are kept in the cut. Where such an edge crosses a cube
 face, the face's chord between the two crossings is bent through the
 point where the edge crosses, on both cubes of the face; the wall in the
 cube is then split along the edge into one face on each side, where the
-cell stays convex across it (around a convex solid corner the fluid cell
-is reflex, and a split there inverts face pyramids, so the wall stays one
-face). A lattice point snapped onto the surface beside a sharp corner,
+cell stays convex across it. Around a convex solid corner (a box's
+vertical edge inside a cube) the fluid cell is reflex there, and one
+cell with a wall bent across the edge acts as a chamfer up to a cube
+wide; instead, where the edge crosses two opposite faces of the cube, the
+runs on both faces are split from the edge's point to the face's corner
+opposite the solid one (both cubes of each face split it the same way),
+and the cube becomes two convex cells, each with a flat wall, joined by
+the quad between the edge and that cube edge. A cube split this way next
+to a cell that ends up with a skewed face (a thin half merged into a long
+cell) is left whole on a retry. On a 28 m box at 16 cubes across, this
+took the drag's spread over four positions on the lattice from ±4% to
+±0.9% (48.1-49.0 kN, snappyHexMesh 48.1-48.4 kN), one level finer from
+46.5 to 49.6 kN (snappyHexMesh 49.4), and windAroundBuildings from 856k
+to 886k N (snappyHexMesh 893k). It is on wherever sharp edges
+are (`sharpEdgeAngle` > 0, the default without surface layers). A lattice point snapped onto the surface beside a sharp corner,
 whose crossings lie on two faces of the corner (a box's roof and side),
 moves onto the corner itself rather than to the mean of the crossings,
 which lies on neither and tilted the walls next to it across the corner.
@@ -470,7 +482,7 @@ poly-hexcore mesh with the same levels:
 | Tutorial | Compared | poly-hexcore against snappyHexMesh |
 |---|---|---|
 | motorBike (simpleFoam) | drag coefficient | +0.4% at the tutorial's levels (0.4172 against 0.4156) |
-| windAroundBuildings | building drag | -4.6%; -1.2% with `edgeRefinement { levels 2; }` (below) |
+| windAroundBuildings | building drag | -0.8% (was -4.6% before corner cubes were split; below) |
 | rotorDisk | rotor lift, drag | +1.0%, -0.9% |
 | turbineSiting | flow speed at the two turbines (1500 iterations) | -1.0%, -0.1% |
 | injectorPipe | tracer flow through 3 planes | within the planes' own sampling error (both meshes miss the exact 0.005 kg/s by up to 5%) |
@@ -487,9 +499,10 @@ layers on boxes, an inlet's area); the gate now checks what a case's
 - **Thin parts and plates** thinner than the local cells: cut cells lose
   their area (a warning names each patch more than 10% short). Refine
   there, use `thinRefinement`, or wrap the part.
-- **Sharp-edged bodies with steps smaller than the cells:** without
-  `edgeRefinement` the cut chamfers those edges (windAroundBuildings 4.6%
-  low; with it 1.2% low). With layers, as on motorBike, the tutorial's
+- **Sharp-edged bodies with steps smaller than the cells:** corner cubes
+  are split along the edge, but where a cube holds two edges (a ledge
+  narrower than a cube) the cut can still chamfer them; `edgeRefinement`
+  refines there (windAroundBuildings 0.8% low by default). With layers, as on motorBike, the tutorial's
   levels are enough without it.
 - **Sharp edges at coarse levels:** with layers on, sharp edges are
   rounded off and some area is lost at them.
@@ -568,7 +581,8 @@ faces and refines their cubes:
 | Mesh | Cells | Fx (N) |
 |---|---|---|
 | poly-hexcore, surface (3 3) | 259k | 852k |
-| poly-hexcore, (3 3), `edgeRefinement { levels 1; }` | 264k | 875k |
+| poly-hexcore, (3 3), corner snapping and corner cubes split (default now) | 260k | 886k |
+| poly-hexcore, (3 3), `edgeRefinement { levels 1; }` (before corner splits) | 264k | 875k |
 | poly-hexcore, (3 3), `edgeRefinement { levels 2; }` | 274k | 883k |
 | poly-hexcore, (3 3), nCellsBetweenLevels 1 | 128k | 843k |
 
