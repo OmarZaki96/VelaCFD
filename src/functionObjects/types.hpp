@@ -1120,7 +1120,7 @@ private:
         std::vector<label> cells;
         std::vector<int> priority;
         std::vector<CellPointInterpolation::Weights> weights;  // cellPoint
-        std::vector<CellPointFaceWeights> faceWeights;        // cellPointFace (uniform and cloud sets)
+        std::vector<CellPointFaceWeights> faceWeights;         // cellPointFace (uniform and cloud sets)
         Array<label> deviceCells;
     };
     std::vector<std::string> fields_;

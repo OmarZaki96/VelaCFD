@@ -936,7 +936,8 @@ void Sets::write() {
             const std::size_t fs = static_cast<std::size_t>(f);
             const Vec3& Sf = g.faceAreas[fs];
             const Vec3& Cf = g.faceCentres[fs];
-            const double so = std::abs(static_cast<double>(dot(Sf, Cf - g.cellCentres[static_cast<std::size_t>(pm.owner[fs])])));
+            const double so =
+                std::abs(static_cast<double>(dot(Sf, Cf - g.cellCentres[static_cast<std::size_t>(pm.owner[fs])])));
             const double sn =
                 std::abs(static_cast<double>(dot(Sf, g.cellCentres[static_cast<std::size_t>(pm.neighbour[fs])] - Cf)));
             lambda[fs] = sn / (so + sn);
