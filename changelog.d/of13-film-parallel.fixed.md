@@ -1,1 +1,0 @@
-- OpenFOAM 13 isothermalFilm cases run decomposed (and with cyclic patches) and match OpenFOAM 13's own decomposed runs: the film's face loops now read processor neighbours, and the contact line takes their thickness as OpenFOAM 13 does. Lookup-table injection in decomposed runs injects from the processor that holds each position instead of stopping.

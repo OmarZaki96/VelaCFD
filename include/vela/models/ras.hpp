@@ -472,6 +472,9 @@ public:
     void correctNutPlus(const fv::volScalarField* extra);
     // OpenFOAM 13 boundEpsilon (public: holds device lambdas).
     void boundEpsilon13();
+    void constructionBounds() override {
+        if (foundation_) boundEpsilon13();
+    }
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
@@ -490,6 +493,8 @@ protected:
 
     scalar Cmu_ = 0.09, C1_ = 1.44, C2_ = 1.92, C3_ = 0, sigmak_ = 1.0, sigmaEps_ = 1.3;
     scalar kMin_ = rasMinDefault(), epsilonMin_ = rasMinDefault();
+    // OpenFOAM 13's mixtureKEpsilon::correctNut does not bound epsilon.
+    bool correctNutBounds13_ = true;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
     // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
@@ -601,6 +606,8 @@ public:
     void correct(bool) override {}
     std::vector<io::FieldData> writeData() const override;
     scalar alphaMax() const { return alphaMax_; }
+    // OpenFOAM 13: the phase's alphaMax (phaseProperties).
+    void setAlphaMax(scalar a) { alphaMax_ = a; }
     scalar preAlphaExp() const { return preAlphaExp_; }
     scalar expMax() const { return expMax_; }
     scalar g0() const { return g0_; }
@@ -678,9 +685,16 @@ public:
     scalar sigmaEps() const { return sigmaEps_; }
     scalar kMin() const { return kMin_; }
     scalar epsilonMin() const { return epsilonMin_; }
+    // OpenFOAM 13: bubble production only where alpha_gas <= alphap; the
+    // mixture's epsilon bound nutMaxCoeff.
+    scalar alphap() const { return alphap_; }
+    scalar nutMaxCoeff() const { return nutMaxCoeff13_; }
+    // OpenFOAM 13's constructor bounds k only (no epsilon bound).
+    void constructionBounds() override {}
 
 private:
     scalar Cp_ = 0.25;
+    scalar alphap_ = 1;
 };
 
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,
@@ -735,6 +749,9 @@ public:
     // OpenFOAM 13 forms (Foundation cases; public: device lambdas).
     void foundationOmegaWallFunction(Array<scalar>& G);
     void boundOmega13();
+    void constructionBounds() override {
+        if (foundation_) boundOmega13();
+    }
     // Hooks of the derived models (OpenFOAM kOmegaSSTBase::Pk, epsilonByk),
     // on cells. Production of k from G: min(G, c1 betaStar k omega).
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;

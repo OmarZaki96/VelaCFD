@@ -1,1 +1,0 @@
-- `polyHexcoreMesh`: closed refinement surfaces with snappyHexMesh's `faceZone` / `cellZone` / `cellZoneInside` keys become cell and face zones (for MRF, porous zones) instead of walls. The mesh conforms to the surface, and the zones are written to `constant/polyMesh/cellZones` and `faceZones`. Open zone surfaces and `faceType` other than `internal` are refused.

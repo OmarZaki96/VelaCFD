@@ -1,1 +1,0 @@
-- OpenFOAM 13 non-conformal couples with a transform (rotational, translational) are stitched as OpenFOAM 13 does, on static and moving meshes, including original patches that end on cyclics (periodic sectors); gate case of a rotating sector in `foundationNonConformal`.

@@ -1032,6 +1032,13 @@ script = "tests/multiphase/foundation_plic_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13MultiphaseEuler"
+title = "OpenFOAM 13 multiphaseEuler module (phase-system alpha solve, implicit drag and virtual-mass pressure corrector, OF13 blending, energy and compressibility equations) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/foundation_multiphase_euler_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13Waves"
 title = "OpenFOAM 13 wave conditions, wave damping fvModels and incompressibleVoF step forms against stored OpenFOAM 13 results"
 shard = "multiphase-a"
@@ -1204,6 +1211,34 @@ name = "ami2412Start"
 title = "OpenFOAM v2412 cyclicAMI walk start (source face 0, target face 0) on a target patch split by a baffle, against stored v2412 results"
 shard = "heat-a"
 script = "tests/solvers/ami2412_start_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "amiTopology2412"
+title = "OpenFOAM v2412 dynamicMotionSolverFvMeshAMI (cyclicAMI faces split 1-to-1 at every update) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/ami_topology_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "moveDynamicMesh2412"
+title = "OpenFOAM v2412 surfaceDisplacement clip and displacementSBRStress gradient (SnakeRiverCanyon) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/move_dynamic_mesh_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "implicitAMI2412"
+title = "OpenFOAM v2412 implicit cyclicAMI coupling (useImplicit) in the pressure equation, against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/implicit_ami_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "propellerInfo2412"
+title = "propellerInfo function object (OpenFOAM v2412: propeller performance, wake files, vtk disk) against stored v2412 results"
+shard = "heat-a"
+script = "tests/functionObjects/propeller_info_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1607,7 +1642,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412AutoPatch"
-title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers) against stored v2412 results"
+title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers, vtkWrite of several regions) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_auto_patch_validation.sh"
 estimate = 1
