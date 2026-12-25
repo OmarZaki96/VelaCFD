@@ -34,18 +34,15 @@ namespace {
 
 #ifdef VELA_SINGLE_PRECISION
 constexpr scalar kSmall = 1e-6f;
-constexpr scalar kVSmall = 1e-37f;
 constexpr scalar kRootVSmall = 1e-18f;
 constexpr scalar kGreatIso = 1e6f;
 #else
 constexpr scalar kSmall = 1e-15;
-constexpr scalar kVSmall = 1e-300;
 constexpr scalar kRootVSmall = 1e-150;
 constexpr scalar kGreatIso = 1e15;
 #endif
 
 inline std::size_t sz(label i) { return static_cast<std::size_t>(i); }
-inline scalar signOf(scalar x) { return x >= 0 ? scalar(1) : scalar(-1); }
 
 bool isCoupledType(const std::string& t) {
     return t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicSlip" || t == "processor" ||
