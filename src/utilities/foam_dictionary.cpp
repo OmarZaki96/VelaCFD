@@ -936,4 +936,192 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// foamMergeCase / foamUnMergeCase (OpenFOAM Foundation tutorial scripts)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr const char* kManifest = ".foamMergeCase";
+
+// What a case copy leaves out: scripts, documentation, results.
+bool skippedInCopy(const fs::path& rel) {
+    const std::string top = rel.begin()->string();
+    if (top.rfind("All", 0) == 0 || top.rfind("README", 0) == 0 || top.rfind("log.", 0) == 0) return true;
+    if (top.rfind("processor", 0) == 0 || top == "postProcessing" || top == "dynamicCode" || top == "VTK" ||
+        top == kManifest)
+        return true;
+    if (rel.begin() == std::prev(rel.end())) return false;  // a top-level file
+    // Time directories other than 0
+    char* end = nullptr;
+    const double t = std::strtod(top.c_str(), &end);
+    return end && *end == '\0' && !top.empty() && t != 0;
+}
+
+bool isVariantFile(const fs::path& p) { return p.extension() == ".orig"; }
+
+// Merges the entries of `variant` into `target` as foamMergeCase does: a
+// sub-dictionary (the FoamFile header too) is merged into the one of the
+// same name, any other entry replaces the target's, and `~name` removes the
+// target's entry name.
+void mergeVariant(io::Dictionary& target, const io::Dictionary& variant) {
+    for (const io::Entry* e : variant.entries()) {
+        const std::string& k = e->keyword();
+        if (!k.empty() && k[0] == '~') {
+            target.remove(k.substr(1));
+            continue;
+        }
+        if (e->isDict()) {
+            if (io::Entry* t = target.findEntry(k, false, false); t && t->isDict()) {
+                mergeVariant(t->dict(), e->dict());
+                continue;
+            }
+            auto copy = std::make_unique<io::Entry>(k, e->isPattern(), std::make_unique<io::Dictionary>(e->dict()));
+            copy->setQuoted(e->quoted());
+            target.add(std::move(copy), io::Dictionary::MergeMode::Overwrite);
+            continue;
+        }
+        auto copy = std::make_unique<io::Entry>(k, e->isPattern(), e->stream());
+        copy->setQuoted(e->quoted());
+        target.add(std::move(copy), io::Dictionary::MergeMode::Overwrite);
+    }
+}
+
+void writeMerged(const std::string& file, const io::Dictionary& dict) {
+    std::string s = banner();
+    io::Dictionary body = dict;
+    if (const io::Entry* h = dict.findEntry("FoamFile", false, false)) {
+        writeEntry(s, *h, 0);
+        body.remove("FoamFile");
+    }
+    s += divider() + "\n";
+    writeEntries(s, body, 0, true);
+    s += io::fileFooter();
+    io::writeFileContents(file, s, false);
+}
+
+// Files of a case directory (relative paths) that a merge copies.
+std::vector<fs::path> caseFiles(const fs::path& dir) {
+    std::vector<fs::path> out;
+    for (auto it = fs::recursive_directory_iterator(dir); it != fs::recursive_directory_iterator(); ++it) {
+        const fs::path rel = fs::relative(it->path(), dir);
+        if (skippedInCopy(rel)) {
+            if (it->is_directory()) it.disable_recursion_pending();
+            continue;
+        }
+        if (it->is_regular_file()) out.push_back(rel);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+int mergeUsage(const char* tool, bool undo) {
+    std::cout << "Usage: vela " << tool << " <source case> [<variant case> ...]\n"
+              << (undo ? "Reverses foamMergeCase with the same arguments: removes the files it wrote.\n"
+                       : "Copies the source case into this directory and merges the differences of each variant case,\n"
+                         "then of this case, into it: a file <name>.orig holds entries that change <name>\n"
+                         "(sub-dictionaries are merged, other entries replaced, ~<entry> removes one); other files\n"
+                         "of a variant case are copied. The files written are listed in .foamMergeCase.\n");
+    return 0;
+}
+
+}  // namespace
+
+int runFoamMergeCase(const std::vector<std::string>& args) {
+    std::vector<fs::path> dirs;
+    for (const std::string& a : args) {
+        if (a == "-help" || a == "-h") return mergeUsage("foamMergeCase", false);
+        if (!a.empty() && a[0] == '-') {
+            std::cerr << "--> VelaCFD FATAL ERROR (vela foamMergeCase):\nunknown option " << a << "\n";
+            return 1;
+        }
+        dirs.emplace_back(a);
+    }
+    try {
+        if (dirs.empty()) throw std::runtime_error("no source case given");
+        for (const fs::path& d : dirs)
+            if (!fs::is_directory(d)) throw std::runtime_error("no case directory " + d.string());
+        const fs::path here = fs::current_path();
+        // This case's own files: never overwritten, its .orig files merged last.
+        std::vector<fs::path> own = caseFiles(here);
+        auto isOwn = [&own](const fs::path& rel) { return std::binary_search(own.begin(), own.end(), rel); };
+        std::vector<std::string> written;
+        auto record = [&written](const fs::path& rel) {
+            if (std::find(written.begin(), written.end(), rel.generic_string()) == written.end())
+                written.push_back(rel.generic_string());
+        };
+        auto copyFile = [&](const fs::path& from, const fs::path& rel) {
+            fs::create_directories((here / rel).parent_path());
+            fs::copy_file(from, here / rel, fs::copy_options::overwrite_existing);
+            record(rel);
+        };
+        // A variant case: its .orig files merged, its other files copied.
+        auto applyVariant = [&](const fs::path& dir, const std::vector<fs::path>& files, bool ownCase) {
+            for (const fs::path& rel : files) {
+                if (!isVariantFile(rel)) {
+                    if (!ownCase && !isOwn(rel)) copyFile(dir / rel, rel);
+                    continue;
+                }
+                fs::path target = rel;
+                target.replace_extension();
+                if (isOwn(target)) continue;
+                if (!fs::exists(here / target)) {
+                    // Nothing to change: a file the case's scripts set up
+                    // (kept as <name>.orig)
+                    if (!ownCase && !isOwn(rel)) copyFile(dir / rel, rel);
+                    continue;
+                }
+                io::Dictionary merged = readWithHeader((here / target).string());
+                const io::Dictionary diff = readWithHeader((dir / rel).string());
+                mergeVariant(merged, diff);
+                writeMerged((here / target).string(), merged);
+                record(target);
+            }
+        };
+        // The source case, copied (without this case's own files); its
+        // <name>.orig files (fields set up by its scripts) become <name>.
+        const std::vector<fs::path> source = caseFiles(dirs[0]);
+        for (const fs::path& rel : source) {
+            fs::path target = rel;
+            if (isVariantFile(rel)) {
+                target.replace_extension();
+                if (std::binary_search(source.begin(), source.end(), target)) continue;
+            }
+            if (!isOwn(target)) copyFile(dirs[0] / rel, target);
+        }
+        for (std::size_t i = 1; i < dirs.size(); ++i) applyVariant(dirs[i], caseFiles(dirs[i]), false);
+        applyVariant(here, own, true);
+        std::string list;
+        for (const std::string& w : written) list += w + "\n";
+        io::writeFileContents((here / kManifest).string(), list, false);
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela foamMergeCase):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+}
+
+int runFoamUnMergeCase(const std::vector<std::string>& args) {
+    for (const std::string& a : args)
+        if (a == "-help" || a == "-h") return mergeUsage("foamUnMergeCase", true);
+    try {
+        const fs::path here = fs::current_path();
+        if (!fs::exists(here / kManifest)) return 0;  // nothing merged
+        std::istringstream in(io::readFileContents((here / kManifest).string()));
+        for (std::string rel; std::getline(in, rel);) {
+            if (rel.empty()) continue;
+            fs::path p = here / rel;
+            fs::remove(p);
+            // Directories the merge made and left empty
+            for (p = p.parent_path(); p != here && fs::is_directory(p) && fs::is_empty(p); p = p.parent_path())
+                fs::remove(p);
+        }
+        fs::remove(here / kManifest);
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela foamUnMergeCase):\n" << e.what() << "\n";
+        return 1;
+    }
+}
+
 }  // namespace vela::utilities

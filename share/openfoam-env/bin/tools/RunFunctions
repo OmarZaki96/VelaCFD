@@ -1,0 +1,293 @@
+#!/bin/sh
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# VelaCFD's tutorial run functions: the shell functions that OpenFOAM
+# tutorial scripts (Allrun, Allrun.pre, ...) call after
+#     . ${WM_PROJECT_DIR:?}/bin/tools/RunFunctions
+# with the same names, options and log files, written for VelaCFD (see
+# docs/openfoam-env.md). Works for OpenFOAM.com (v1912, v2412) and
+# OpenFOAM Foundation (13) tutorials. POSIX sh: Allrun scripts run under
+# /bin/sh as well as bash.
+
+# isTest [args]: true when the script was given -test (shorter runs)
+isTest() {
+    for _vela_a; do
+        case "$_vela_a" in -test) return 0 ;; esac
+    done
+    return 1
+}
+notTest() { ! isTest "$@"; }
+
+# isParallel [args]: true when -parallel is among the arguments
+isParallel() {
+    for _vela_a; do
+        case "$_vela_a" in -parallel) return 0 ;; esac
+    done
+    return 1
+}
+
+# isTrue <value>: OpenFOAM switch words
+isTrue() {
+    case "$1" in
+    t | y | true | yes | on | 1) return 0 ;;
+    esac
+    return 1
+}
+
+# _vela_entry <file> <keyword>: the value of a top-level `keyword value;`
+_vela_entry() {
+    [ -f "$1" ] || return 1
+    sed -ne "s/^[ \t]*$2[ \t][ \t]*\([^ \t;]*\)[ \t]*;.*/\1/p" "$1" | head -n 1
+}
+
+# getApplication: the program that runs this case. `application` in
+# system/controlDict; OpenFOAM Foundation cases without one run foamRun
+# (a `solver` entry) or foamMultiRun (`regionSolvers`).
+getApplication() {
+    _vela_app=$(_vela_entry system/controlDict application)
+    if [ -n "$_vela_app" ]; then
+        echo "$_vela_app"
+    elif grep -q "^[ \t]*regionSolvers" system/controlDict 2>/dev/null; then
+        echo foamMultiRun
+    elif [ -n "$(_vela_entry system/controlDict solver)" ]; then
+        echo foamRun
+    else
+        echo "Error retrieving application from system/controlDict" 1>&2
+        echo "application-not-found"
+        return 1
+    fi
+}
+
+# getSolver: the solver module of an OpenFOAM Foundation case
+getSolver() {
+    _vela_s=$(_vela_entry system/controlDict solver)
+    if [ -n "$_vela_s" ]; then
+        echo "$_vela_s"
+    else
+        echo "Error retrieving solver from system/controlDict" 1>&2
+        return 1
+    fi
+}
+
+# getNumberOfProcessors [dict]: numberOfSubdomains of system/decomposeParDict
+# (or of the given dictionary, a name in system/ or a path)
+getNumberOfProcessors() {
+    _vela_d=${1:-system/decomposeParDict}
+    case "$_vela_d" in
+    */*) ;;
+    *) _vela_d=system/$_vela_d ;;
+    esac
+    _vela_n=$(_vela_entry "$_vela_d" numberOfSubdomains)
+    if [ -z "$_vela_n" ]; then
+        echo "Error retrieving numberOfSubdomains from $_vela_d" 1>&2
+        echo 1
+        return 1
+    fi
+    echo "$_vela_n"
+}
+
+# getNumberOfPatchFaces <patch> [region]: the face count of a patch in the
+# mesh's boundary file
+getNumberOfPatchFaces() {
+    _vela_b=constant/${2:+$2/}polyMesh/boundary
+    [ -f "$_vela_b" ] || { echo "No boundary file $_vela_b" 1>&2; return 1; }
+    _vela_n=$(awk -v p="$1" '
+        $1 == p { inside = 1; next }
+        inside && $1 == "nFaces" { sub(";", "", $2); print $2; exit }
+        inside && $1 == "}" { inside = 0 }' "$_vela_b")
+    [ -n "$_vela_n" ] || { echo "No patch $1 in $_vela_b" 1>&2; return 1; }
+    echo "$_vela_n"
+}
+
+# runApplication [-a|-append] [-o|-overwrite] [-s|-suffix <s>]
+#     [-decomposeParDict <dict>] <program> [args]: runs the program with
+# its output in log.<program>[.<suffix>]. A log already there means the
+# step has run: it is not run again (unless -append or -overwrite).
+runApplication() {
+    _vela_mode=new
+    _vela_suffix=
+    _vela_dict=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+        -a | -append) _vela_mode=append ;;
+        -o | -overwrite) _vela_mode=overwrite ;;
+        -s | -suffix) _vela_suffix=".$2"; shift ;;
+        -decomposeParDict) _vela_dict="$2"; shift ;;
+        -np | -n) shift ;;  # serial
+        '') ;;
+        *) break ;;
+        esac
+        shift
+    done
+    _vela_prog=$1
+    shift
+    _vela_name=${_vela_prog##*/}
+    _vela_log=log.$_vela_name$_vela_suffix
+    if [ -f "$_vela_log" ] && [ "$_vela_mode" = new ]; then
+        echo "$_vela_name already run on $PWD:"
+        echo "    remove log file '$_vela_log' to re-run"
+        return 1
+    fi
+    echo "Running $_vela_name on $PWD"
+    if [ -n "$_vela_dict" ]; then
+        set -- -decomposeParDict "$_vela_dict" "$@"
+    fi
+    if [ "$_vela_mode" = append ]; then
+        "$_vela_prog" "$@" >> "$_vela_log" 2>&1
+    else
+        "$_vela_prog" "$@" > "$_vela_log" 2>&1
+    fi
+}
+
+# runParallel [-a|-append] [-o|-overwrite] [-s|-suffix <s>] [-np|-n <n>]
+#     [-decomposeParDict <dict>] <program> [args]: the same with
+# mpirun -np <n> <program> -parallel; <n> from the decomposition dictionary
+# when not given. VELA_MPIRUN overrides the launcher (default mpirun, with
+# --oversubscribe for Open MPI).
+runParallel() {
+    _vela_mode=new
+    _vela_suffix=
+    _vela_dict=
+    _vela_np=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+        -a | -append) _vela_mode=append ;;
+        -o | -overwrite) _vela_mode=overwrite ;;
+        -s | -suffix) _vela_suffix=".$2"; shift ;;
+        -np | -n) _vela_np="$2"; shift ;;
+        -decomposeParDict) _vela_dict="$2"; shift ;;
+        '') ;;
+        *) break ;;
+        esac
+        shift
+    done
+    _vela_prog=$1
+    shift
+    [ -n "$_vela_np" ] || _vela_np=$(getNumberOfProcessors $_vela_dict)
+    _vela_name=${_vela_prog##*/}
+    _vela_log=log.$_vela_name$_vela_suffix
+    if [ -f "$_vela_log" ] && [ "$_vela_mode" = new ]; then
+        echo "$_vela_name already run on $PWD:"
+        echo "    remove log file '$_vela_log' to re-run"
+        return 1
+    fi
+    echo "Running $_vela_name ($_vela_np processes) on $PWD"
+    if [ -n "$_vela_dict" ]; then
+        set -- -decomposeParDict "$_vela_dict" "$@"
+    fi
+    if [ -z "${VELA_MPIRUN:-}" ]; then
+        VELA_MPIRUN=mpirun
+        mpirun --version 2>/dev/null | grep -q "Open MPI" && VELA_MPIRUN="mpirun --oversubscribe"
+    fi
+    if [ "$_vela_mode" = append ]; then
+        $VELA_MPIRUN -np "$_vela_np" "$_vela_prog" -parallel "$@" < /dev/null >> "$_vela_log" 2>&1
+    else
+        $VELA_MPIRUN -np "$_vela_np" "$_vela_prog" -parallel "$@" < /dev/null > "$_vela_log" 2>&1
+    fi
+}
+
+# Tutorials that compile their own code (wmake) cannot run with VelaCFD.
+compileApplication() {
+    echo "Compiling $1: VelaCFD cannot build OpenFOAM source code" 1>&2
+    return 1
+}
+
+# canCompile: VelaCFD evaluates #calc, #eval and coded entries itself (or
+# refuses the code it cannot run), so tutorials take their coded path.
+canCompile() { return 0; }
+
+# _vela_copyCase <from> <to> <dirs...>
+_vela_copyCase() {
+    _vela_from=$1
+    _vela_to=$2
+    shift 2
+    mkdir -p "$_vela_to" || return 1
+    for _vela_d; do
+        [ -e "$_vela_from/$_vela_d" ] && cp -r "$_vela_from/$_vela_d" "$_vela_to"
+    done
+    return 0
+}
+
+# cloneCase <from> <to>: a new case with the 0, system and constant
+# directories of another (not its results)
+cloneCase() {
+    if [ -e "$2" ]; then
+        echo "Case already cloned: remove case directory $2 to clone"
+        return 1
+    fi
+    [ -d "$1" ] || { echo "No case $1 to clone" 1>&2; return 1; }
+    echo "Cloning $2 case from $1"
+    _vela_copyCase "$1" "$2" 0 0.orig system constant
+}
+
+# cloneParallelCase <from> <to> [times...]: the same with the processor
+# directories (only the given times, or all of them)
+cloneParallelCase() {
+    if [ -e "$2" ]; then
+        echo "Case already cloned: remove case directory $2 to clone"
+        return 1
+    fi
+    [ -d "$1" ] || { echo "No case $1 to clone" 1>&2; return 1; }
+    echo "Cloning $2 parallel case from $1"
+    _vela_src=$1
+    _vela_dst=$2
+    shift 2
+    _vela_copyCase "$_vela_src" "$_vela_dst" system constant || return 1
+    for _vela_p in "$_vela_src"/processor*; do
+        [ -d "$_vela_p" ] || continue
+        _vela_q=$_vela_dst/${_vela_p##*/}
+        if [ "$#" -gt 0 ]; then
+            mkdir -p "$_vela_q"
+            for _vela_t in constant "$@"; do
+                [ -e "$_vela_p/$_vela_t" ] && cp -r "$_vela_p/$_vela_t" "$_vela_q"
+            done
+        else
+            cp -r "$_vela_p" "$_vela_dst"
+        fi
+    done
+    return 0
+}
+
+# cloneMesh <from> <to>: copies the mesh (constant/polyMesh and the
+# region meshes) of one case into another; fails when <from> has none
+cloneMesh() {
+    _vela_found=
+    for _vela_m in "$1"/constant/polyMesh "$1"/constant/*/polyMesh; do
+        [ -f "$_vela_m/faces" ] || [ -f "$_vela_m/faces.gz" ] || continue
+        _vela_found=yes
+        _vela_rel=${_vela_m#"$1"/}
+        mkdir -p "$2/${_vela_rel%/polyMesh}"
+        rm -rf "${2:?}/$_vela_rel"
+        cp -r "$_vela_m" "$2/$_vela_rel"
+    done
+    if [ -z "$_vela_found" ]; then
+        echo "No mesh in case $1 to clone" 1>&2
+        return 1
+    fi
+    echo "Cloned the mesh of $1 into $2"
+    return 0
+}
+
+# restore0Dir [-processor]: 0/ copied from 0.orig/ (into every processor
+# directory with -processor)
+restore0Dir() {
+    if [ "$1" = -processor ]; then
+        echo "Restore 0/ from 0.orig/ for processor directories"
+        [ -d 0.orig ] || { echo "    No 0.orig/ to restore..." 1>&2; return 0; }
+        for _vela_p in processor*; do
+            [ -d "$_vela_p" ] || continue
+            rm -rf "$_vela_p/0"
+            cp -r 0.orig "$_vela_p/0"
+        done
+    else
+        echo "Restore 0/ from 0.orig/"
+        if [ -d 0.orig ]; then
+            rm -rf 0
+            cp -r 0.orig 0
+        else
+            echo "    No 0.orig/ to restore..." 1>&2
+        fi
+    fi
+    return 0
+}

@@ -2215,6 +2215,13 @@ script = "tests/solvers/distributed_dic2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "openfoamEnv"
+title = "VelaCFD's OpenFOAM run environment: v1912 icoFoam cavity Allrun and Allclean unchanged against OpenFOAM, runParallel, foamLog, foamMergeCase, foamRunTutorials"
+shard = "utilities"
+script = "tests/utilities/openfoam_env_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "ensemble"
 title = "Ensemble runs (vela ensemble) bit-identical to single runs"
 shard = "solvers-2"

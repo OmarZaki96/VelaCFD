@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -702,6 +703,8 @@ void printHelp() {
         << "  surfaceRefineRedGreen  split every triangle of a surface into four\n"
         << "  surfaceTransformPoints translate, rotate and scale the points of a surface\n"
         << "  foamDictionary   print, query and change entries of a dictionary file\n"
+        << "  foamMergeCase    build this case from a source case and the differences in its .orig files\n"
+        << "  foamUnMergeCase  remove the files foamMergeCase wrote\n"
         << "  foamListTimes    list (or remove) the time directories of a case\n"
         << "  foamListRegions  list the regions of constant/regionProperties\n"
         << "  patchSummary     the boundary condition types of the fields on each patch\n"
@@ -1358,6 +1361,29 @@ void perProcessorTopoSetCheck(const std::vector<std::string>& args) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // `vela -listCommands`: the OpenFOAM application names `vela -solver`
+    // runs and the utilities, one per line ("solver <name>" or "utility
+    // <name>"); the OpenFOAM run environment (share/openfoam-env) makes its
+    // command shims from it.
+    if (argc == 2 && std::string(argv[1]) == "-listCommands") {
+        for (const Application& a : applications) std::cout << "solver " << a.name << "\n";
+        std::ostringstream help;
+        std::streambuf* old = std::cout.rdbuf(help.rdbuf());
+        printHelp();
+        std::cout.rdbuf(old);
+        std::istringstream in(help.str());
+        bool utilities = false;
+        for (std::string line; std::getline(in, line);) {
+            if (line.rfind("Utilities", 0) == 0) {
+                utilities = true;
+                continue;
+            }
+            if (utilities && !line.empty() && line[0] != ' ') break;  // the next section
+            if (!utilities || line.size() < 3 || line[0] != ' ' || line[1] != ' ' || line[2] == ' ') continue;
+            std::cout << "utility " << line.substr(2, line.find(' ', 2) - 2) << "\n";
+        }
+        return 0;
+    }
     // -fileHandler, -ioRanks and -roots (any application or utility).
     try {
         io::fileHandler::takeOptions(argc, argv);
@@ -1645,6 +1671,10 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "foamDictionary")
         return utilities::runFoamDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamMergeCase")
+        return utilities::runFoamMergeCase(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamUnMergeCase")
+        return utilities::runFoamUnMergeCase(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceTransformPoints")
         return utilities::runSurfaceTransformPoints(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceRefineRedGreen")

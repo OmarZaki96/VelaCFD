@@ -923,7 +923,23 @@ int runMapFields(const std::vector<std::string>& argv) {
                 if (std::abs(t.value - v) <= 1e-12 * std::max(1.0, std::abs(v))) sTime = t.name;
             if (sTime.empty()) throw std::runtime_error(src.string() + ": no time " + a.sourceTime);
         }
-        const std::string tTime = io::startTimeDir(a.caseDir, tgtControl).name;
+        // OpenFOAM's target time is startTime itself (startFrom startTime),
+        // whether or not its directory exists; target fields are looked
+        // up there or in the latest earlier time that has them.
+        const std::string tTime = tgtControl.startFrom == "startTime" ? io::timeName(tgtControl.startTime, tgtControl)
+                                                                      : io::startTimeDir(a.caseDir, tgtControl).name;
+        const double tValue = std::stod(tTime);
+        auto targetField = [&](const std::string& name) -> fs::path {
+            const fs::path here = fs::path(a.caseDir) / tTime / name;
+            if (io::fileExists(here.string()) || io::fileExists(here.string() + ".gz")) return here;
+            const auto times = io::listTimes(a.caseDir);
+            for (auto t = times.rbegin(); t != times.rend(); ++t) {
+                if (t->value > tValue + 1e-12 * std::max(1.0, std::abs(tValue))) continue;
+                const fs::path f = fs::path(a.caseDir) / t->name / name;
+                if (io::fileExists(f.string()) || io::fileExists(f.string() + ".gz")) return f;
+            }
+            return {};
+        };
         std::cout << "Source: " << src.string() << "\nTarget: " << a.caseDir << "\n\nSource time: " << sTime
                   << "\nTarget time: " << tTime << "\nCreate meshes\n\n";
         const MeshData S = readMesh(src.string());
@@ -978,13 +994,13 @@ int runMapFields(const std::vector<std::string>& argv) {
             const int nc = sf.nComponents;
             const auto sc = sf.internalValues(static_cast<std::size_t>(S.mesh.nCells));
             const auto sb = boundaryValues(S, sf, sc);
-            const bool haveTarget =
-                io::fileExists((tdir / name).string()) || io::fileExists((tdir / name).string() + ".gz");
+            const fs::path targetFile = targetField(name);
+            const bool haveTarget = !targetFile.empty();
             io::FieldData tf;
             if (haveTarget) {
-                tf = io::readField((tdir / name).string(), &T.extras.patches, &T.sizes, T.mesh.nCells);
+                tf = io::readField(targetFile.string(), &T.extras.patches, &T.sizes, T.mesh.nCells);
                 if (tf.className != sf.className)
-                    throw std::runtime_error((tdir / name).string() + ": class " + tf.className + ", source has " +
+                    throw std::runtime_error(targetFile.string() + ": class " + tf.className + ", source has " +
                                              sf.className);
             } else {
                 // A new field with the source's patch types.

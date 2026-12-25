@@ -702,6 +702,10 @@ set(CMAKE_INSTALL_DOCDIR "share/doc/velacfd" CACHE PATH "Documentation directory
 include(GNUInstallDirs)
 install(FILES README.md LICENSE.md COMMERCIAL.md CHANGELOG.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(DIRECTORY docs/ DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs PATTERN "maintainers" EXCLUDE)
+# The OpenFOAM run environment (docs/openfoam-env.md): source
+# <prefix>/share/velacfd/openfoam-env/etc/bashrc to run OpenFOAM tutorial
+# scripts unchanged.
+install(DIRECTORY share/openfoam-env/ DESTINATION share/velacfd/openfoam-env USE_SOURCE_PERMISSIONS)
 
 if(VELA_ENABLE_CUDA)
   set(_vela_pkg_flavour "cuda")
