@@ -20,6 +20,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -174,6 +175,7 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
     const std::string pName = p.name();
     const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
     const fv::volScalarField& psi = thermo_->psi();
+    const bool v24 = io::v2412Dialect();
 
     // rAU = 1/A, A interpolated by its boundary evaluation; the boundary
     // values are 1/A of the owner.
@@ -182,12 +184,16 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
         Array<scalar> A = UEqn.A();
         overset_->interpolate(A.data());
         reciprocalKernelORS(nc, A.data(), rAU.internal().data());
+        // v2412: the 1.0/A result is interpolated at the acceptors (every
+        // field result is; see vela/fv/overset.hpp).
+        if (v24) overset_->interpolate(rAU.internal().data());
         rAU.evaluateBoundaries();
     }
     // rhorAUf = faceMask*interpolate(rho*rAU)
     fv::volScalarField rhorAU(ctx, "(rho*rAU)", scalar(0), "calculated");
     productKernelORS(nc, nb, rho_->internal().data(), rho_->boundary().data(), rAU.internal().data(),
                      rAU.boundary().data(), rhorAU.internal().data(), rhorAU.boundary().data());
+    if (v24) overset_->interpolate(rhorAU.internal().data());
     fv::surfaceScalarField rhorAUf = fv::fvc::interpolate(rhorAU);
     scaleFacesKernelORS(ctx.nFaces(), faceMask_.data(), rhorAUf.values().data());
 
@@ -198,10 +204,30 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
         overset_->interpolate(H.data());
         maskedHbyAKernelORS(v, cellMask_.data(), rAU.internal().data(), rAU.boundary().data(), H.data(),
                             HbyA.internal().data(), HbyA.boundary().data());
+        Vec3* hb = HbyA.internal().data();
+        if (v24) {
+            // (cellMask*rAU)*H: one pass per product.
+            Array<scalar> t(nc);
+            scalar* tp = t.data();
+            const scalar* cm = cellMask_.data();
+            const scalar* ri = rAU.internal().data();
+            const Vec3* hp = H.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = cm[c] * ri[c]; });
+            overset_->interpolate(tp);
+            parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = tp[c] * hp[c]; });
+            overset_->interpolate(hb);
+        }
         const Vec3* ub = U.boundary().data();
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
+            // v2412: flux(HbyA) on an overset patch is the cell's value.
+            if (v24 && pf.type() == "overset") {
+                const label b0 = pf.boundaryStart();
+                const label* own = v.m.owner;
+                parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = hb[own[ni + b0 + k]]; });
+                continue;
+            }
             if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             copyBoundaryKernelORS(pf.size(), pf.boundaryStart(), ub, hbb);
         }
@@ -272,6 +298,23 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
         correctUKernelORS(v, cellMask_.data(), HbyA.internal().data(), rAU.internal().data(), gp.internal().data(),
                           U.internal().data(), HbyA.boundary().data(), rAU.boundary().data(), gp.boundary().data(),
                           rhs.data());
+        if (v24) {
+            // HbyA - (rAU*cellMask)*grad(p): one pass per operation
+            // (grad(p) itself is suppressed).
+            Array<scalar> t(nc);
+            scalar* tp = t.data();
+            const scalar* cm = cellMask_.data();
+            const scalar* ri = rAU.internal().data();
+            const Vec3* g = gp.internal().data();
+            const Vec3* hb = HbyA.internal().data();
+            Vec3* u = U.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = ri[c] * cm[c]; });
+            overset_->interpolate(tp);
+            parallel_for(nc, VELA_LAMBDA(label c) { u[c] = tp[c] * g[c]; });
+            overset_->interpolate(u);
+            parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - u[c]; });
+            overset_->interpolate(u);
+        }
         Vec3* ub = U.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
@@ -296,9 +339,31 @@ void OverRhoSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
     }
     if (pLimited || closedVolume) p.correctBoundaryConditions();
     rhoFromThermo();
+    // v2412: thermo.rho() (psi*p) is a field result, interpolated at the
+    // acceptors.
+    if (v24) overset_->interpolate(rho_->internal().data());
     const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), false);
-    if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
-        relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
+    if (a >= 0 && rhoPrevC_.size() == rho_->internal().size()) {
+        if (v24) {
+            // rho.relax(): prev + a*(rho - prev), one pass per operation.
+            const Array<scalar> rhoNew(rho_->internal().clone());
+            relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
+            std::vector<scalar> d(static_cast<std::size_t>(nc));
+            mem::synchronize();
+            const scalar* rn = rhoNew.data();
+            const scalar* rp = rhoPrevC_.data();
+            for (label c = 0; c < nc; ++c) d[c] = rn[c] - rp[c];
+            overset_->interpolate(d.data());
+            for (label c = 0; c < nc; ++c) d[c] *= static_cast<scalar>(a);
+            overset_->interpolate(d.data());
+            scalar* r = rho_->internal().data();
+            for (label c = 0; c < nc; ++c) r[c] = rp[c] + d[c];
+            overset_->interpolate(r);
+            rho_->updateGhosts();
+        } else {
+            relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
+        }
+    }
 }
 
 }  // namespace vela::solvers

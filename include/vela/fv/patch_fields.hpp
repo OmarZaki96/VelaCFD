@@ -77,6 +77,12 @@ public:
     // Coupled patches (cyclic, ...): the patch faces are coupled internal
     // faces of the FvMesh, and these boundary faces are inactive copies.
     virtual bool coupled() const { return false; }
+    // OpenFOAM v2412 oversetFvPatchField fluxCorrection (massCorrection):
+    // true, with the zone it applies to (-1: all zones).
+    virtual bool oversetFluxCorrection(label& /*zone*/) const { return false; }
+    // OpenFOAM v2412 oversetFvPatchField setHoleCellValue: the value the
+    // hole (and special) cells take after each interpolation, or null.
+    virtual const T* oversetHoleCellValue() const { return nullptr; }
     // False if the condition prescribes the face value, so a derived field
     // (e.g. HbyA in the pressure equation) must take this field's boundary
     // value instead of its own (OpenFOAM's fvPatchField::assignable()).

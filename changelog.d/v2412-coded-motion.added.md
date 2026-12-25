@@ -1,0 +1,1 @@
+- OpenFOAM v2412's coded motion solver (`motionSolver coded`): the case's `curPoints()` code gives the mesh points, with `boundBox` and `tmp<T>::New` in the coded interface. Runs now start from controlDict's `startTime` when the case has no time directory, as OpenFOAM's do (v2412 twistingColumn matches v2412 to the last bit).

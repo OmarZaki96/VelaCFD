@@ -382,8 +382,9 @@ public:
     // phi -= interpolate(rho)*meshPhi (fvc::makeRelative(phi, rho, U)).
     void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) override;
     // fvc::correctRhoUf: rhoUf = interpolate(rho*U) with its normal part
-    // from the absolute mass flux.
-    void correctRhoUf();
+    // from the absolute mass flux. `rhoUPass` (overset v2412) is applied to
+    // the cell values of rho*U before the face interpolation.
+    void correctRhoUf(const std::function<void(Vec3*)>& rhoUPass = {});
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -517,6 +518,9 @@ protected:
     Array<Vec3> cnRhoUf_;
     Array<scalar> divRhoU_;  // moving mesh with correctPhi
     bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
+    // overBuoyantPimpleDyMFoam v2412 solves pcorr without the overset rows
+    // (mesh.fvMesh::solve; the overset patches zero gradient).
+    bool pcorrOversetRows_ = true;
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;

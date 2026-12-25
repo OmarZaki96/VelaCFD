@@ -1,0 +1,1 @@
+- Decomposed OpenFOAM v2412 overset runs now match the serial run. They no longer build a start-up stencil, which v2412 doesn't do. They find the overset patches by name, because face numbers shift on a processor mesh. They interpolate the old-time values at the acceptors, and they apply the hole-cell value rule after each overset solve.

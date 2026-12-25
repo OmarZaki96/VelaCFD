@@ -22,8 +22,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
-#include "vela/solvers/external_coupled.hpp"
 #include "vela/solvers/steady_residual_notice.hpp"
+#include "vela/solvers/external_coupled.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
@@ -71,7 +71,6 @@ const std::string& allowSingleRegionExternalTemperature(const std::string& caseD
 }
 }  // namespace
 
-
 bool BuoyantSolver::foundationNonBuoyantRegion(const std::string& caseDir, const std::string& region) {
     // OpenFOAM 13's fluid module is buoyant only when the region has a
     // p_rgh field (buoyancy::New): without one it solves p and ignores g.
@@ -97,7 +96,8 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
                          !foundationNonBuoyantRegion(caseDir, region), region, !overset, movingMesh, false, overset,
                          false, algorithm == "PIMPLE" && region.empty() && !movingMesh && !overset && !reacting,
                          reacting),
-      reacting_(reacting), nonBuoyant_(!buoyant_) {
+      reacting_(reacting),
+      nonBuoyant_(!buoyant_) {
     fv::setSingleRegionExternalTemperatureActive(false);
     if (nonBuoyant_ && (algorithm != "PIMPLE" || reacting))
         io::refuse("foundationDialect", "region " + region +
@@ -202,7 +202,8 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
         pt0_.ensure0(pt_->internal(), pt_->boundary());
     // OpenFOAM 13 isothermalFluid: netForce from the initial fields (steady
     // runs too).
-    if (io::foundationCompressibleForms() && !nonBuoyant_) netForce_ = std::make_unique<fv::volVectorField>(pRghForce());
+    if (io::foundationCompressibleForms() && !nonBuoyant_)
+        netForce_ = std::make_unique<fv::volVectorField>(pRghForce());
     reportNotices(false);
     mem::synchronize();
 }

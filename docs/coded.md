@@ -240,6 +240,19 @@ time, `this->patch().Cf()` as the patch points and sets the values with
 `operator==` (XiDyMFoam oscillatingCylinder, validated in
 `tests/combustion/xi_validation.sh`).
 
+A coded motion solver (OpenFOAM v2412's `motionSolver coded`, in
+`constant/dynamicMeshDict` with `name`, `code`, `codeInclude` and
+`localCode`) gives the new mesh points: `code` is the body of
+`curPoints()` and returns a `tmp<pointField>`, with `points0()` (the
+initial points), `mesh().time()` and `mesh().points()` (the current ones).
+`boundBox(points, doReduce)` (`min()`, `max()`, `span()`, `centre()`,
+`mag()`) and `tmp<T>::New(...)` are available for it. It runs in
+`moveDynamicMesh` and the solvers that move a mesh with a motion solver
+(the v2412 twistingColumn tutorial matches v2412 to the last bit; gate
+v2412CodedMotion, `tests/solvers/v2412_coded_motion_validation.sh`). As
+in v2412, such a case needs no time directory: the run starts from
+controlDict's `startTime`.
+
 `vela -postProcess -dict <file>` runs the `functions` of another file
 instead of controlDict's, as OpenFOAM's `-postProcess -dict` (tutorials
 such as rutlandVortex2D initialise their fields this way).

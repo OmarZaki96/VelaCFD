@@ -1,0 +1,1 @@
+- `-strict` no longer stops on the entries of a `$name;`-only solver dictionary (such as `pcorr` merged into `pcorrFinal` with `correctPhi` off) after the solver re-reads `system/fvSolution`.

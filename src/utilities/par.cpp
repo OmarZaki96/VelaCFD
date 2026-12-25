@@ -3928,6 +3928,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     // themselves (their written form): only point
                     // uniformFixedValue (fvMotionSolvers) is decoded.
                     for (std::size_t q = 0; q < f.patches.size(); ++q) {
+                        if (q >= mesh.patches.size()) break;  // meshPoint patches: as read
                         if (kind == FieldKind::point && f.patches[q].type == "uniformFixedValue" &&
                             !f.patches[q].hasValue && mesh.patches[q].type != "empty" &&
                             libraryPatchType(cls, "uniformFixedValue", libNames) == LibraryPatchType::library) {

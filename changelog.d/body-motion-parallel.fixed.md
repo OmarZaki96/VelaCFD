@@ -1,0 +1,1 @@
+- Decomposed runs of sixDoF and rigid-body mesh motion on overset meshes no longer move the mesh regions that never touch the body, such as an overset background mesh. Solid-body motions that select their cells with a `cellSet` now read each processor's own decomposed set, so they no longer read undecomposed cell labels and crash.

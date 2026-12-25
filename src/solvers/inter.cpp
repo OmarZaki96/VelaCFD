@@ -161,16 +161,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         io::refuse("VoFCavitation", "VoFCavitation needs OpenFOAM 13's incompressibleVoF forms (not VELA_V1912_FORMS)");
     }
     initFields();
-    if (overset) {
-        if (!meshMoving())
-            io::refuse("dynamicMesh", "overInterDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
-        overset_ = detail::createCaseOverset(case_, *ctx_, startTimeName_);
-        ctx_->setOverset(overset_);
-        const label n = ctx_->nCells();
-        cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
-        interpolatedCells_ =
-            Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
-    }
+    if (overset) setupOverset();
     startTimeIndex_ = time_->timeIndex();
     if (lts_) {
         fillArray(rDeltaT_, ctx_->nCells(), scalar(1));
@@ -181,8 +172,15 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
     }
     readTurbulenceDensity();
     if (overset_) {
+        // v2412 overInterDyMFoam builds incompressible::turbulenceModel on
+        // phi and never reads turbulenceProperties' `density` (interFoam's
+        // incompressibleInterPhaseTransportModel does): its tutorials carry
+        // `density variable` with no effect.
+        if (io::v2412Dialect()) (void)turbulenceProps_->dict.getOrDefault<std::string>("density", "uniform");
         createTurbulence(nullptr, false);
-        detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
+        // realizableKE is validated in v2412 (rigidBodyHull).
+        if (!(io::v2412Dialect() && turbulence_->type() == "realizableKE"))
+            detail::refuseOversetTurbulence("overInterDyMFoam", turbulence_->type());
         if (turbulence_->type() != "Stokes") {
             // The stencil exists before turbulence->validate() (which
             // interpolates nut in the interpolated cells).
@@ -200,7 +198,8 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, bool ove
         // first step's momentum sees nut as read.
         createTurbulence(nullptr, !rhoVariable_);
     }
-    setupCorrectPhiAndMotion();
+    // v2412's overInterDyMFoam has no initial flux correction.
+    setupCorrectPhiAndMotion(!(overset_ && io::v2412Dialect()));
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -221,12 +220,14 @@ void InterSolver::setupAcmiScaling() {
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
     : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
+          allowOversetPatches(d.overset);
           Setup s{d.pressureName, true, d.compressible};
           s.pressureReference = d.pressureReference;
           s.noPressureReference = d.noPressureReference;
-          s.movingMesh = d.movingMesh;
-          s.refiningMesh = d.refiningMesh;
+          s.movingMesh = d.movingMesh || d.overset;
+          s.refiningMesh = d.refiningMesh && !d.overset;
           s.layerChanges = d.layerChanges;
+          s.overset = d.overset;
           s.stitchMovingCouples = d.stitchMovingCouples;
           s.region = d.region;
           return s;
@@ -724,7 +725,21 @@ void InterSolver::updateRho() {
     const scalar* a1b = alpha1_->boundary().data();
     const scalar* a2 = alpha2_->internal().data();
     const scalar* a2b = alpha2_->boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1 + a2[i] * r2; });
+    if (acceptorPasses()) {
+        // v2412 overset: alpha1*rho1, alpha2*rho2 and their sum are field
+        // results, each interpolated at the acceptors (it shows where an
+        // acceptor's donor is an acceptor at the free surface: rigidBodyHull).
+        Array<scalar> t(nc);
+        scalar* tp = t.data();
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1; });
+        acceptorPass(ri);
+        parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = a2[i] * r2; });
+        acceptorPass(tp);
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = ri[i] + tp[i]; });
+        acceptorPass(ri);
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1 + a2[i] * r2; });
+    }
     parallel_for(nb, VELA_LAMBDA(label i) { rb[i] = a1b[i] * r1 + a2b[i] * r2; });
     if (ctx_->nGhosts() > 0) rho_->updateGhosts();
 }
@@ -970,6 +985,12 @@ void InterSolver::solveAlpha(bool finalIter) {
     profileMark("alpha equation");
 }
 
+void InterSolver::correctAlpha2() { oneMinus(*alpha2_, *alpha1_); }
+
+void InterSolver::blendAlphaCorrection(scalar* ai, const scalar* a10) {
+    parallel_for(ctx_->nCells(), VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
+}
+
 void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -1121,7 +1142,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         }
         // interPhaseChangeFoam leaves alpha2 at its start-of-equation value
         // until the first corrector (the compression flux uses it).
-        if (!phaseChangeForm) oneMinus(*alpha2_, alpha1);
+        if (!phaseChangeForm) correctAlpha2();
         correctMixture();
     }
 
@@ -1266,7 +1287,24 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 scalar* o = SuC.data();
                 const scalar* sp = Sp.data();
                 const scalar* ai = alpha1.internal().data();
-                if (phaseChangeForm) {
+                if (phaseChangeForm && acceptorPasses()) {
+                    // v2412 overset: alpha10 - alpha100, divU*(...),
+                    // vDotvmcAlphal*alpha10 and the difference are field
+                    // results (one acceptor pass each).
+                    const scalar* du = divU.data();
+                    const scalar* a100 = alpha10Prev.data();
+                    Array<scalar> w(nc);
+                    scalar* wp = w.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = ai[c] - a100[c]; });
+                    acceptorPass(o);
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = du[c] * o[c]; });
+                    acceptorPass(o);
+                    parallel_for(nc, VELA_LAMBDA(label c) { wp[c] = sp[c] * ai[c]; });
+                    acceptorPass(wp);
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] - wp[c]; });
+                    acceptorPass(o);
+                    alpha10Prev = alpha1.internal().clone();
+                } else if (phaseChangeForm) {
                     const scalar* du = divU.data();
                     const scalar* a100 = alpha10Prev.data();
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = du[c] * (ai[c] - a100[c]) - sp[c] * ai[c]; });
@@ -1274,8 +1312,11 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 } else {
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = -sp[c] * ai[c]; });
                 }
-                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
-                                   Sp.data(), SuC.data(), mRho);
+                // interPhaseChangeFoam passes the accumulated alpha flux as
+                // the limiter's phi (outflow test on boundary faces); the VoF
+                // solvers pass the unlimited high-order flux.
+                fv::mules::correct(alpha1, rDt, phaseChangeForm ? *alphaPhi10_ : alphaPhiUn, corr, alphaMax_, 0,
+                                   mulesControls_, alphaRDeltaT(), Sp.data(), SuC.data(), mRho);
             } else {
                 fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(), nullptr,
                                    nullptr, mRho);
@@ -1286,11 +1327,9 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += c[f]; });
             } else {
                 // Under-relax the correction for all but the first corrector.
-                scalar* ai = alpha1.internal().data();
                 scalar* ab = alpha1.boundary().data();
-                const scalar* a10 = alpha10.data();
                 const scalar* a10b = alpha10B.data();
-                parallel_for(nc, VELA_LAMBDA(label i) { ai[i] = scalar(0.5) * ai[i] + scalar(0.5) * a10[i]; });
+                blendAlphaCorrection(alpha1.internal().data(), alpha10.data());
                 // GeometricField assignment: v1912's mixedFvPatchField (and
                 // the conditions derived from it, e.g. variableHeightFlowRate)
                 // ignores it and keeps its last evaluated values;
@@ -1330,7 +1369,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                                          alphaRDeltaT(), nullptr, nullptr, mRho, mRho0);
             }
         }
-        oneMinus(*alpha2_, alpha1);
+        correctAlpha2();
         correctMixture();
     }
 
@@ -1556,11 +1595,16 @@ fv::surfaceScalarField InterSolver::pRghFaceForce() const {
             parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = sbv[i] * kb[i]; });
         }
     }
+    // v2412 overset: sigma*K is a field result, interpolated at the acceptors.
+    if (overset_ && io::v2412Dialect() && !overset_->solving()) overset_->interpolate(sigmaK.internal().data());
     const auto sigmaKf = fv::fvc::interpolate(sigmaK);
     const std::string aName = alpha1_->name();
     const auto snA =
         fv::fvc::snGrad(*alpha1_, schemes_.snGrad("snGrad(" + aName + ")"), schemes_.grad("grad(" + aName + ")"));
-    const auto snR = fv::fvc::snGrad(*rho_, schemes_.snGrad("snGrad(rho)"), schemes_.grad("grad(rho)"));
+    const std::unique_ptr<fv::volScalarField> dens = faceForceDensity();
+    const fv::volScalarField& rhoF = dens ? *dens : *rho_;
+    const auto snR = fv::fvc::snGrad(rhoF, schemes_.snGrad("snGrad(" + rhoF.name() + ")"),
+                                     schemes_.grad("grad(" + rhoF.name() + ")"));
     fv::surfaceScalarField out(ctx, "faceForce");
     scalar* o = out.values().data();
     const scalar* sk = sigmaKf.values().data();
