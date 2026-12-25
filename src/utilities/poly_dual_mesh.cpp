@@ -922,6 +922,7 @@ void writeObjPoint(std::ostream& os, const PPoint& p) { os << "v " << p[0] << ' 
 
 int runPolyDualMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
+    bool noOverwrite = false;
     bool overwrite = false, splitAllFaces = false, concaveMultiCells = false, doNotPreserveFaceZones = false;
     std::vector<std::string> positional;
     try {
@@ -930,6 +931,8 @@ int runPolyDualMesh(const std::vector<std::string>& argv) {
             if (s == "-case") {
                 if (i + 1 >= argv.size()) throw std::runtime_error("-case needs a value");
                 caseDir = argv[++i];
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-splitAllFaces") {
@@ -939,7 +942,7 @@ int runPolyDualMesh(const std::vector<std::string>& argv) {
             } else if (s == "-doNotPreserveFaceZones") {
                 doNotPreserveFaceZones = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela polyDualMesh [-case <dir>] [-overwrite] [-splitAllFaces] "
+                std::cout << "Usage: vela polyDualMesh [-case <dir>] [-overwrite] [-noOverwrite] [-splitAllFaces] "
                              "[-concaveMultiCells] [-doNotPreserveFaceZones] <featureAngle>\n"
                              "Creates the dual of a polyMesh, adhering to all the feature and patch edges, as "
                              "OpenFOAM's polyDualMesh does.\n";
@@ -955,6 +958,12 @@ int runPolyDualMesh(const std::vector<std::string>& argv) {
             throw std::runtime_error("expected one argument: <featureAngle> (vela polyDualMesh -help)");
         const double featureAngle = std::stod(positional[0]);
         const fs::path root(caseDir);
+        // OpenFOAM 13 overwrites by default; -noOverwrite writes the mesh to
+        // the next time.
+        if (io::isFoundationCase(caseDir))
+            overwrite = !noOverwrite;
+        else if (noOverwrite)
+            io::refuse(kTool, "-noOverwrite outside OpenFOAM 13 cases");
         const io::ControlDict control = io::readControlDict(caseDir);
         const std::string meshDir = io::polyMeshDir(caseDir, "");
         io::MeshExtras extras;

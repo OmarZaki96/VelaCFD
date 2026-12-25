@@ -2495,6 +2495,13 @@ script = "tests/utilities/mesh_path13_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13MeshOverwrite"
+title = "OpenFOAM 13 mesh utilities overwrite by default (collapseEdges, autoPatch, splitMeshRegions, -noOverwrite) and the seven-line file banner tutorial scripts splice by line number"
+shard = "utilities"
+script = "tests/utilities/of13_mesh_overwrite_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "adjointParallel"
 title = "adjointOptimisationFoam decomposed on 4 processors and continued from a BFGS state (sbend BFGS-continuation)"
 shard = "solvers-1"
