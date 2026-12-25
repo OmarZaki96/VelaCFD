@@ -4545,15 +4545,12 @@ int uncollateProcessors(const fs::path& root, const char* tool) {
         const std::string text = io::readFileContents(it->path().string());
         const std::string where = it->path().string();
         if (!std::regex_search(text.substr(0, 4096), std::regex(R"(class\s+decomposedBlockData\s*;)"))) {
-            // A global object (uniformDimensioned fields such as hexRef8's
-            // level0Edge) is one plain file that every processor reads.
-            // So is what a time's uniform/ directory holds (time,
-            // cloud output properties), which the master writes.
-            bool inUniform = false;
-            for (const auto& part : rel) inUniform = inUniform || part == "uniform";
-            if (!inUniform &&
-                !std::regex_search(text.substr(0, 4096), std::regex(R"(class\s+uniformDimensioned\w*\s*;)")))
-                io::refuse(tool, where + ": not a decomposedBlockData file");
+            // A plain file is one object every processor reads whole (v2412's
+            // collated reader takes a file that is not decomposedBlockData
+            // as a global one): uniformDimensioned fields such as hexRef8's
+            // level0Edge, a time's uniform/ directory (time, cloud output
+            // properties), and a field an Allrun wrote there itself
+            // (iglooWithFridges' processors<N>/0).
             for (int p = 0; p < nProcs; ++p)
                 io::writeFileContents((root / ("processor" + std::to_string(p)) / rel).string(), text, false);
             continue;
