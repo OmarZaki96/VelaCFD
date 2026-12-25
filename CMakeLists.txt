@@ -391,6 +391,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/fa_mesh_tools.cpp
   src/fa/fa_mesh.cpp
   src/fa/fa_operators.cpp
+  src/fa/film_ibm.cpp
   src/fa/kinematic_thin_film.cpp
   src/fa/external_file_source.cpp
   src/fa/kirchhoff_shell.cpp

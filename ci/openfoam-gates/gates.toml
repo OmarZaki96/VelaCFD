@@ -1501,6 +1501,13 @@ script = "tests/heatTransfer/v2412_solid_moving_cone_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2606MultiSolidAniso"
+title = "OpenFOAM v2606 multi-material solids (solidFoam pureZoneMixture, constAnIso, directionalSolidThermo walls) against stored v2606 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2606_multi_solid_aniso_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationCoolingCylinder2D"
 title = "OpenFOAM 13 coolingCylinder2D (foamMultiRun water/solid, kOmegaSST, eddyDiffusivity heat flux in T, coupledTemperature, heatSource) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -2359,6 +2366,13 @@ name = "foundationPotential"
 title = "OpenFOAM 13 potentialFoam command line, coded findIndex and blockMesh angle/helical arcs against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/solvers/foundation_potential_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "filmIbmV2606"
+title = "v2606 kinematicThinFilmIBM (immersed moving bodies on a velocityFilmShell film: sine and constant rotation, direct and inverse-distance stencils) vs stored v2606 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_ibm_v2606_validation.sh"
 estimate = 1
 
 [[gate]]

@@ -502,7 +502,7 @@ Use OpenFOAM's own for these: VelaCFD reads and writes the same files.
 | `v2WallFunction` | wall functions as their base types |
 | `variableHeightFlowRate` |  |
 | `variableHeightFlowRateInletVelocity` |  |
-| `velocityFilmShell` | OpenFOAM v2412 kinematicThinFilm |
+| `velocityFilmShell` | OpenFOAM v2412 kinematicThinFilm; v2606 kinematicThinFilmIBM |
 | `vibrationShell` | OpenFOAM v2412 KirchhoffShell |
 | `wallHeatTransfer` |  |
 | `waveAlpha` | interFoam family; constant/waveProperties |

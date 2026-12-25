@@ -340,7 +340,10 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                     of13Thermo() ? "homogeneousMixture, inhomogeneousMixture, "
                                    "leanInhomogeneousMixture, inhomogeneousEGRMixture"
                                  : "homogeneousMixture, inhomogeneousMixture");
-    if (!premixed && mixture != "pureMixture" && !multi)
+    // OpenFOAM v2606 pureZoneMixture: per-cellZone solid properties.
+    const bool zoneMix = mixture == "pureZoneMixture";
+    if (zoneMix && s.type != "heSolidThermo") refuseModel("mixture", mixture + " with " + s.type, "heSolidThermo");
+    if (!premixed && mixture != "pureMixture" && !multi && !zoneMix)
         refuseModel("mixture", mixture,
                     "pureMixture, multiComponentMixture, reactingMixture, singleStepReactingMixture");
     if (multi && s.type == "heSolidThermo") refuseModel("mixture", mixture + " with heSolidThermo", "pureMixture");
@@ -706,6 +709,18 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             for (const char* k : {"reactants", "products"})
                 if (const io::Entry* e = s.dict.findEntry(k); e && e->isDict()) markAll(e->dict());
         }
+    } else if (zoneMix) {
+        // One sub-dictionary per cellZone, and "none" for unzoned cells.
+        s.zoneMixture = true;
+        const io::Dictionary& md = s.dict.subDict("mixture");
+        for (const io::Entry* e : md.entries()) {
+            if (!e->isDict()) continue;
+            s.zoneNames.push_back(e->keyword());
+            s.zoneProps.push_back(readSpecie(e->dict()));
+            s.zoneKappaTensor.push_back(s.kappaTensor);
+        }
+        if (s.zoneProps.empty()) throw std::runtime_error(s.file + ": pureZoneMixture has no zone entries");
+        s.props = s.zoneProps.front();
     } else if (!multi) {
         s.props = readSpecie(s.dict.subDict("mixture"));
     } else {
@@ -845,9 +860,40 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std:
                          fv::volScalarField& p)
     : FluidThermo(ctx, c, startTime, p, readThermophysicalProperties(c)) {}
 
+namespace {
+// pureZoneMixture: each cell's zone from the case's cellZones (OpenFOAM
+// v2606: zones in mesh order, a later zone overriding an earlier one; cells
+// in no zone take "none", which must then be given).
+ThermoSettings withZoneCells(const ThermoSettings& s, const io::Case& c, label nCells) {
+    if (!s.zoneMixture) return s;
+    ThermoSettings z = s;
+    const auto index = [&](const std::string& name) {
+        for (std::size_t i = 0; i < z.zoneNames.size(); ++i)
+            if (z.zoneNames[i] == name) return static_cast<int>(i);
+        return -1;
+    };
+    const int none = index("none");
+    z.zoneOfCell.assign(static_cast<std::size_t>(nCells), -1);
+    for (const io::Zone& cz : c.meshExtras().cellZones) {
+        const int k = index(cz.name);
+        if (k < 0) throw std::runtime_error(s.file + ": pureZoneMixture has no entry for cellZone " + cz.name);
+        for (label l : cz.labels) z.zoneOfCell[static_cast<std::size_t>(l)] = k;
+    }
+    for (std::size_t i = 0; i < z.zoneOfCell.size(); ++i) {
+        if (z.zoneOfCell[i] >= 0) continue;
+        if (none < 0)
+            throw std::runtime_error(s.file + ": pureZoneMixture: cell " + std::to_string(i) +
+                                     " is in no cellZone and the mixture has no \"none\" entry");
+        z.zoneOfCell[i] = none;
+    }
+    return z;
+}
+}  // namespace
+
 FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
                          fv::volScalarField& p, const ThermoSettings& s)
-    : FluidThermo(ctx, s, c.readField("T", startTime), p, readMassFractions(c, startTime, s),
+    : FluidThermo(ctx, withZoneCells(s, c, ctx.nCells()), c.readField("T", startTime), p,
+                  readMassFractions(c, startTime, s),
                   s.type == "heheuPsiThermo" ? c.readField("Tu", startTime) : io::FieldData{}) {}
 
 std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, const std::string& startTime,
@@ -875,6 +921,12 @@ std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, con
 // mixed-derived conditions (inletOutlet, ...) ignore: their face values stay
 // as read, so a fixedValue fuel inlet next to a calculated inert specie
 // keeps a sum above one there until the inert specie is next recomputed.
+// Zone of each boundary face = zone of its owner cell. A named namespace-scope
+// function: nvcc refuses extended device lambdas inside constructors.
+void boundaryFaceZones(const FvMeshView& m, const int* zc, int* zf, label nb) {
+    parallel_for(nb, VELA_LAMBDA(label b) { zf[b] = zc[m.owner[m.nInternalFaces + b]]; });
+}
+
 void FluidThermo::normaliseMassFractions() {
     if (Y_.empty()) return;
     const std::size_t nc = static_cast<std::size_t>(ctx_.nCells());
@@ -934,6 +986,19 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
         YcPtr_.assign(pc);
         YbPtr_.assign(pb);
         speciesDev_.assign(settings_.speciesProps);
+    } else if (settings_.zoneMixture) {
+        if (static_cast<label>(settings_.zoneOfCell.size()) != ctx.nCells())
+            io::refuse("thermophysicalProperties",
+                       settings_.file + ": pureZoneMixture here (it needs the case's cellZones)");
+        zonesDev_.assign(settings_.zoneProps);
+        zoneKappaDev_.assign(settings_.zoneKappaTensor);
+        zoneCell_.assign(settings_.zoneOfCell);
+        // A boundary face takes its cell's zone (patchFaceMixture).
+        zoneFace_ = Array<int>(ctx.nBoundaryFaces());
+        const FvMeshView m = ctx.mesh().view();
+        const int* zc = zoneCell_.data();
+        int* zf = zoneFace_.data();
+        boundaryFaceZones(m, zc, zf, ctx.nBoundaryFaces());
     } else {
         pureDev_.assign(std::vector<ThermoProperties>{settings_.props});
     }
@@ -1053,6 +1118,10 @@ FluidThermo::MixtureView FluidThermo::mixtureView() const {
         v.premixed = settings_.premixed;
         v.stoic = settings_.stoicRatio;
         v.wilke = settings_.wilke;
+    } else if (settings_.zoneMixture) {
+        v.zones = zonesDev_.data();
+        v.zoneC = zoneCell_.data();
+        v.zoneB = zoneFace_.data();
     } else {
         v.pureDev = pureDev_.data();
     }

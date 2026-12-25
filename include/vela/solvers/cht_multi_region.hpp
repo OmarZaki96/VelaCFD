@@ -102,6 +102,11 @@ public:
     void solveSolid(Region& r, bool finalIter);
     void correctSolidThermo(Region& r);  // thermo.correct() and the Min/max T line
     fv::volSymmTensorField anisotropicAlpha(Region& r);
+    // pureZoneMixture solids (v2606 solidThermo::heatDiffusion): the implicit
+    // laplacian of h, less its explicit value, plus laplacian(kappa, T).
+    fv::fvScalarMatrix zoneHeatDiffusion(Region& r);
+    // kappaMethod directionalSolidThermo walls: kappaB on patch patchi.
+    void directionalWallKappa(Region& r, label patchi);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);
     // OpenFOAM v2412 useImplicit coupled walls: every region's energy
     // equation (assembled by solveFluid/solveSolid) solved as one system
@@ -147,6 +152,7 @@ private:
     std::vector<std::string> solveOrder_;
     int runFoamMultiRun();
     // OpenFOAM 13 steady foamMultiRun: all regions' residualControl met.
+    bool solidSimpleConverged() const;
     bool foamMultiRunConverged(const std::vector<Region*>& order);
     std::map<std::string, io::Dictionary> regionFvSolution_;  // fluid regions' fvSolution (read once)
     // A stop the external program asked for (v1912 Time::stopAt): writeNow
