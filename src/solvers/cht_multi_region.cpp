@@ -59,6 +59,7 @@
 #include "vela/solvers/external_coupled.hpp"
 #include "vela/solvers/isothermal_film.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
+#include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 #include "vela/thermo/liquid_properties.hpp"
@@ -88,6 +89,13 @@ struct ChtMultiRegionSolver::Coupling {
     // side and of the neighbour's: each lowers the neighbour's
     // kappa*deltaCoeffs, KD -> KD h/(h + KD), the neighbour's first (0: none).
     scalar hOwn = 0, hNbr = 0;
+    // displacementGapHeatTransferCoefficient: this side's h is
+    // kappa/max(gap, small) per face, the gap -n & D of this region's
+    // displacement. hMeF/hNbrF hold the per-face h of this side and of the
+    // neighbour's (mapped onto this patch), refreshed at each update.
+    bool hGap = false, nbrGap = false;
+    scalar hGapKappa = 0;
+    Array<scalar> hMeF, hNbrF;
     // Decomposed runs: the sample patch faces of all processors, gathered in
     // rank order each time the condition is updated; nbrFace then indexes
     // that list, and nbrT/nbrKDelta hold, per face of this patch, the
@@ -316,6 +324,9 @@ struct ChtMultiRegionSolver::Region {
     // motion, its solver, the moved points, the mesh flux (swept volume /
     // deltaT) and PIMPLE meshFluxCorrection.
     std::unique_ptr<fv::MeshMotion> motion;
+    // A foamMultiRun solidDisplacement region: a solid for the energy, and
+    // its displacement, solved after the energy.
+    std::unique_ptr<SolidDisplacementSolver> disp;
     std::unique_ptr<LaplacianMotion> lapMotion;
     std::unique_ptr<PolyMesh> moved;
     Array<scalar> meshPhi;
@@ -650,6 +661,9 @@ std::vector<std::pair<std::string, std::vector<std::string>>> readRegionProperti
             // compressibleVoF: a two-phase fluid region.
             // multiphaseEuler: an Euler-Euler fluid region.
             if (type == "multicomponentFluid" || type == "compressibleVoF" || type == "multiphaseEuler") type = "fluid";
+            // solidDisplacement: a solid region whose displacement is solved
+            // after the energy (Region::disp).
+            if (type == "solidDisplacement") type = "solid";
             auto it = std::find_if(out.begin(), out.end(), [&](const auto& g) { return g.first == type; });
             if (it == out.end()) {
                 out.push_back({type, {}});
@@ -712,7 +726,8 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
                               const scalar* kappaNbrB, scalar contactRes, bool layersInSeries, const scalar* TNbrC,
                               const scalar* TNbrB, const label* nbrFace, const scalar* qrMeB, const scalar* qrNbrB,
                               scalar* refValue, scalar* refGrad, scalar* valueFraction, bool baffleLayers = false,
-                              scalar layerR = 0, scalar nbrLayerR = 0, scalar hOwn = 0, scalar hNbr = 0) {
+                              scalar layerR = 0, scalar nbrLayerR = 0, scalar hOwn = 0, scalar hNbr = 0,
+                              const scalar* hOwnF = nullptr, const scalar* hNbrF = nullptr) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -729,8 +744,11 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
             }
             const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
             scalar kn = kappaNbrB[gb] * nbr.deltaCoeffs[g];
-            if (hNbr > 0) kn *= hNbr / (hNbr + kn);
-            if (hOwn > 0) kn *= hOwn / (hOwn + kn);
+            // The neighbour's h on its own sums first, then this side's.
+            if (hNbrF) kn = kn * hNbrF[k] / (hNbrF[k] + kn);
+            else if (hNbr > 0) kn *= hNbr / (hNbr + kn);
+            if (hOwnF) kn = kn * hOwnF[k] / (hOwnF[k] + kn);
+            else if (hOwn > 0) kn *= hOwn / (hOwn + kn);
             const bool wallT = contactRes > 0 && !layersInSeries;
             const scalar nbrKDelta =
                 contactRes > 0 ? (layersInSeries ? kn * contactRes / (kn + contactRes) : contactRes) : kn;
@@ -2333,6 +2351,14 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         r.rho = std::make_unique<fv::volScalarField>(*r.ctx, "rho", scalar(0), "calculated");
         r.thermo->rho(*r.rho);
         refuseSolidRadiation(*r.cs, r.name);
+        if (const io::Dictionary* rs = case_->control().dict.findDict("regionSolvers");
+            rs && io::foundationDialect() && rs->found(r.name) && rs->get<std::string>(r.name) == "solidDisplacement") {
+            if (solidFoam_ || r.motion || parallel::active())
+                io::refuse("foundationDialect", "region " + r.name +
+                                                    ": solidDisplacement regions that move or run decomposed are "
+                                                    "not supported yet");
+            r.disp = std::make_unique<SolidDisplacementSolver>(caseDir, log_, r.name);
+        }
 
         // Finite-volume options of the region (createSolidFields.H).
         fv::OptionsHost host{*r.ctx,
@@ -2438,7 +2464,8 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 const bool twoPhase = pf.type() == fv::twoPhaseCoupledTemperatureType();
                 bool wantQr = false, wantQrNbr = false, inertia = false;
                 double resistance = 0;
-                scalar hOwn14 = 0;
+                scalar hOwn14 = 0, gapKappa14 = 0;
+                bool gap14 = false;
                 int tpLiquid = -1, tpVapour = -1;
                 const Region* sampled = nullptr;
                 for (const auto& q : regions_)
@@ -2549,7 +2576,18 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                     // thicknessLayers/kappaLayers are no longer read.
                     const bool of14 = rad && io::foundationDialect() && io::foundationBannerVersion(caseDir_) >= 14;
                     if (of14) {
-                        hOwn14 = readFoundationContactH(pd, where);
+                        if (pd.isDict("h") && pd.subDict("h").get<std::string>("type") ==
+                                                  "displacementGapHeatTransferCoefficient") {
+                            // kappa/max(gap, small) from this region's displacement.
+                            if (!r.disp)
+                                throw std::runtime_error(where +
+                                                         "h displacementGapHeatTransferCoefficient needs a "
+                                                         "solidDisplacement region (D)");
+                            gap14 = true;
+                            gapKappa14 = static_cast<scalar>(pd.subDict("h").get<double>("kappa"));
+                        } else {
+                            hOwn14 = readFoundationContactH(pd, where);
+                        }
                         if (pd.found("thicknessLayers") || pd.found("kappaLayers")) {
                             for (const char* key : {"thicknessLayers", "kappaLayers"})
                                 if (const io::Entry* e = pd.findEntry(key)) e->markUsed();
@@ -2596,7 +2634,9 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 c.wantQrNbr = wantQrNbr;
                 c.thermalInertia = inertia;
                 c.hOwn = hOwn14;
-                if (hOwn14 > 0 && inertia) io::refuse("coupledTemperature", where + "h with thermalInertia");
+                c.hGap = gap14;
+                c.hGapKappa = gapKappa14;
+                if ((hOwn14 > 0 || gap14) && inertia) io::refuse("coupledTemperature", where + "h with thermalInertia");
                 if (inertia) c.Told.resize(p.size);
                 // v2412: the wall coupled implicitly (one energy system).
                 c.implicit = pd.getOrDefault<bool>("useImplicit", false);
@@ -2761,12 +2801,13 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         for (Coupling& c : rp->couplings) {
             if (c.nbrRegion < 0) continue;
             for (const Coupling& o : regions_[static_cast<std::size_t>(c.nbrRegion)]->couplings)
-                if (o.patch == c.nbrPatch && o.hOwn > 0) {
+                if (o.patch == c.nbrPatch && (o.hOwn > 0 || o.hGap)) {
                     if (c.ami || c.thermalInertia)
                         io::refuse("coupledTemperature", "region " + rp->name + ", patch " +
                                                              rp->ctx->patches()[c.patch].name +
                                                              ": a neighbour with h and AMI or thermalInertia");
                     c.hNbr = o.hOwn;
+                    c.nbrGap = o.hGap;
                 }
         }
     for (auto& rp : regions_) {
@@ -4066,6 +4107,9 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                     if (!Qall.empty()) Qf[k] = Qall[static_cast<std::size_t>(c.nbrFaceHost[k])];
                 }
             }
+            if (c.hGap || c.nbrGap)
+                io::refuse("coupledTemperature", "region " + r.name + ", patch " + r.ctx->patches()[c.patch].name +
+                                                     ": h displacementGapHeatTransferCoefficient with a decomposed coupling");
             c.nbrT.assign(Tf);
             c.nbrKDelta.assign(Kf);
             if (c.qrNbr) c.nbrQr.assign(Qf);
@@ -4142,6 +4186,9 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                 Tf[k] = static_cast<scalar>(kt / kd);
                 if (!qh.empty()) Qf[k] = static_cast<scalar>(qq / w);
             }
+            if (c.hGap || c.nbrGap)
+                io::refuse("coupledTemperature", "region " + r.name + ", patch " + r.ctx->patches()[c.patch].name +
+                                                     ": h displacementGapHeatTransferCoefficient with a method intersection coupling");
             c.nbrT.assign(Tf);
             c.nbrKDelta.assign(Kf);
             if (c.qrNbr) {
@@ -4158,12 +4205,34 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
         if (mp.size() == 0) continue;
         updateBoundaryKappa(s);
         const fv::volScalarField& Tn = s.temperature();
+        if (c.hGap || c.nbrGap) {
+            // displacementGapHeatTransferCoefficient: h = kappa/max(gap,
+            // small) per face from the region's current displacement.
+            const auto gapH = [](const Region& g, const Coupling& gc) {
+                std::vector<scalar> h = g.disp->patchNormalGap(gc.patch);
+                for (scalar& v : h) v = gc.hGapKappa / std::max(v, scalar(1e-15));
+                return h;
+            };
+            if (c.hGap) c.hMeF.assign(gapH(r, c));
+            if (c.nbrGap) {
+                const Coupling* nc = nullptr;
+                for (const Coupling& o : s.couplings)
+                    if (o.patch == c.nbrPatch) nc = &o;
+                const std::vector<scalar> hn = gapH(s, *nc);
+                const std::vector<label> g = c.nbrFace.toHost();
+                const label s0 = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)].start;
+                std::vector<scalar> m(g.size());
+                for (std::size_t k = 0; k < g.size(); ++k) m[k] = hn[static_cast<std::size_t>(g[k] - s0)];
+                c.hNbrF.assign(m);
+            }
+        }
         coupledTemperatureKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(), r.kappaB.data(),
                                  s.kappaB.data(), c.contactRes, c.layersInSeries, Tn.internal().data(),
                                  Tn.boundary().data(), c.nbrFace.data(), c.qr ? c.qr->boundary().data() : nullptr,
                                  c.qrNbr ? c.qrNbr->boundary().data() : nullptr, mp.refValue().data(),
                                  mp.refGrad().data(), mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR,
-                                 c.hOwn, c.hNbr);
+                                 c.hOwn, c.hNbr, c.hGap ? c.hMeF.data() : nullptr,
+                                 c.nbrGap ? c.hNbrF.data() : nullptr);
         if (c.thermalInertia) {
             // The wall temperature of the previous time step.
             if (c.toldIndex != time_->timeIndex()) {
@@ -5027,6 +5096,7 @@ void ChtMultiRegionSolver::write() {
         }
         for (const auto& d : md) fields.push_back(&d);
         r.cs->writeTime(time_->value(), fields, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
+        if (r.disp) r.disp->writeRegionFields();
         if (solidFoam_) {
             if (r.moved) {
                 // The moved points: <time>/polyMesh/points, as OpenFOAM.
@@ -5172,6 +5242,10 @@ void ChtMultiRegionSolver::resume(std::shared_ptr<ResumeState> st) {
 
 int ChtMultiRegionSolver::run() {
     if (!filmRegionNames_.empty() || vofRegions_) return runFoamMultiRun();
+    // solidDisplacement regions: foamMultiRun's step order (their D after
+    // the energy).
+    for (const auto& rp : regions_)
+        if (rp->disp) return runFoamMultiRun();
     // OpenFOAM 13 multiphaseEuler fluid regions: foamMultiRun's loop.
     for (const auto& rp : regions_)
         if (rp->euler && rp->euler->of13()) return runFoamMultiRun();
@@ -5479,6 +5553,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
                 if (r->film13) r->film13->regionIncrementTime(time_->deltaT());
                 if (r->fluid) r->fluid->regionIncrementTime(time_->deltaT());
                 if (r->vof) r->vof->regionIncrementTime(time_->deltaT());
+                if (r->disp) r->disp->regionIncrementTime(time_->deltaT());
                 if (r->euler) r->euler->regionIncrementTime(time_->deltaT());
             }
             // (OpenFOAM 13 prints the user time unit: CAD for an engine time)
@@ -5539,7 +5614,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
                         r->vof->thermophysicalPredictorStage(finalIter);
                     else if (r->euler)
                         r->euler->of13StageEnergy(finalIter);
-                    else
+                    else if (!r->disp || r->disp->thermalStress())
                         solveSolid(*r, finalIter && transient_);
                 }
             }
@@ -5552,6 +5627,12 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
                     if (finalIter && r->pimple) f->rhoFromThermo();
                 }
                 if (r->vof) r->vof->pressureCorrectorStage(finalIter);
+                if (r->disp) {
+                    // solidDisplacement::pressureCorrector, with the
+                    // region's temperature (thermal stress).
+                    r->disp->setTemperature(r->thermo->T().internalToHost(), r->thermo->T().boundaryToHost());
+                    r->disp->solveRegionDisplacement(finalIter);
+                }
             }
             for (Region* r : order)
                 if (r->euler) r->euler->of13StagePressure(finalIter);

@@ -1,0 +1,1 @@
+- OpenFOAM 14 `solidDisplacement` regions in `foamMultiRun` (multiRegion/CHT/thermalBending): thermal stress from the region's temperature, OpenFOAM 14's repeated displacement solve (PIMPLE `nCorrectors` and `D` tolerance), properties without a `thermoType`, and the `h` layer of `coupledTemperature` (`displacementGapHeatTransferCoefficient`, `wallLayersHeatTransferCoefficient`).

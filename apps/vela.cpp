@@ -924,13 +924,13 @@ std::string applicationOf(const std::string& caseDir) {
         for (const io::Entry* e : rs->entries()) {
             const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
             if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid" && m != "compressibleVoF" &&
-                m != "multiphaseEuler")
+                m != "multiphaseEuler" && m != "solidDisplacement")
                 io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
                                                     " uses module " + m +
                                                     " (fluid, multicomponentFluid, compressibleVoF, multiphaseEuler, "
-                                                    "solid and film regions are supported)");
+                                                    "solid, solidDisplacement and film regions are supported)");
             anyEuler = anyEuler || m == "multiphaseEuler";
-            anyOther = anyOther || (m != "solid" && m != "multiphaseEuler");
+            anyOther = anyOther || (m != "solid" && m != "solidDisplacement" && m != "multiphaseEuler");
         }
         if (anyEuler) {
             // multiphaseEuler fluid regions beside solids: the multi-region
@@ -946,6 +946,29 @@ std::string applicationOf(const std::string& caseDir) {
             return "chtMultiRegionTwoPhaseEulerFoam";
         }
         bool steady = false;
+        // No fluid region: steady when every region's ddt is steadyState
+        // (the solids' PIMPLE loop runs in SIMPLE mode).
+        bool anyFluidModule = false;
+        for (const io::Entry* e : rs->entries())
+            if (const std::string m = rs->get<std::string>(e->keyword());
+                m == "fluid" || m == "multicomponentFluid" || m == "compressibleVoF" || m == "film")
+                anyFluidModule = true;
+        if (!anyFluidModule) {
+            bool allSteady = !rs->entries().empty();
+            for (const io::Entry* e : rs->entries()) {
+                bool st = false;
+                try {
+                    const io::Dictionary sch = io::readDictionary(caseDir + "/system/" + e->keyword() + "/fvSchemes");
+                    if (const io::Dictionary* d = sch.findDict("ddtSchemes"); d && d->findEntry("default")) {
+                        const io::TokenList& t = d->lookupStream("default");
+                        st = !t.empty() && t[0].isWord("steadyState");
+                    }
+                } catch (const std::exception&) {
+                }
+                allSteady = allSteady && st;
+            }
+            steady = allSteady;
+        }
         for (const io::Entry* e : rs->entries()) {
             if (const std::string m = rs->get<std::string>(e->keyword()); m != "fluid" && m != "multicomponentFluid")
                 continue;
