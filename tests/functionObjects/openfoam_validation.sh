@@ -384,6 +384,15 @@ setFunctions "$c" '
             cpCloud { type cloud; axis xyz; points ((0.02 0.001 0.0003) (0.12 -0.005 -0.0002) (0.25 0.01 0) (-0.02 0.02 0.0004)); }
         );
     }
+    sets3
+    {
+        type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPointFace; setFormat raw; fields (p U);
+        sets
+        (
+            cpfUniform { type uniform; axis distance; start (0.01 -0.02 0.0001); end (0.01 0.02 0.0001); nPoints 9; }
+            cpfCloud { type cloud; axis xyz; points ((0.02 0.001 0.0003) (0.12 -0.005 -0.0002) (0.25 0.01 0) (-0.02 0.02 0.0004) (0.0611 0.0123 0)); }
+        );
+    }
     streamlines
     {
         type streamLine; libs ("libfieldFunctionObjects.so"); writeControl writeTime; setFormat vtk;

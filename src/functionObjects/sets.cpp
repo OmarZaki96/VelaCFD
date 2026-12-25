@@ -619,7 +619,11 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
             "sets: setFormat " + format + " is not implemented (raw and vtk are) and the sets are not written");
         disabled_ = true;
     }
-    if (interp == "cellPoint") {
+    if (interp == "cellPoint" || interp == "cellPointFace") {
+        // cellPointFace (uniform and cloud sets): the tet of the cell centre,
+        // the nearest face centre and two of its points, as OpenFOAM's
+        // interpolationCellPointFace; its point values are cellPoint's.
+        cellPointFace_ = interp == "cellPointFace";
         cellPointScheme_ = true;
         cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
         if (cellPoint_->coupledPoints()) {
@@ -677,6 +681,7 @@ void Sets::buildSets() {
     const MeshGeometry polyGeo = cellPoint_ ? MeshGeometry{} : computeGeometry(mesh);
     const MeshGeometry& geo = cellPoint_ ? cellPoint_->geometry() : polyGeo;  // PolyMesh numbering
     const label nInt = mesh.nInternalFaces();
+    std::unique_ptr<CellPointFaceSampler> faceSampler;
     for (const io::Entry* e : sets.entries()) {
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();
@@ -859,6 +864,16 @@ void Sets::buildSets() {
             set.priority.push_back(s.priority);
             if (cellPoint_) set.weights.push_back(cellPoint_->weights(s.x, s.cell));
         }
+        if (cellPointFace_ && (set.type == "uniform" || set.type == "cloud")) {
+            if (!faceSampler) faceSampler = std::make_unique<CellPointFaceSampler>(mesh);
+            for (std::size_t k = 0; k < set.points.size(); ++k)
+                set.faceWeights.push_back(faceSampler->weights(set.points[k], set.cells[k], -1));
+        } else if (cellPointFace_ && firstBuild) {
+            io::notices().approximated(file, scope + "/interpolationScheme",
+                                       "sets: cellPointFace on a " + set.type +
+                                           " set uses cellPoint interpolation (cellPointFace is implemented for "
+                                           "uniform and cloud sets)");
+        }
         set.deviceCells.assign(set.cells);
         sets_.push_back(std::move(set));
     }
@@ -907,6 +922,61 @@ void Sets::write() {
             vPoints.push_back(cellPoint_->pointValues(vCells.back(), f->boundaryToHost()));
         }
     }
+    // cellPointFace: face values by linear interpolation (surfaceInterpolation
+    // weights), the boundary value on boundary faces, the cell value on
+    // faces of empty patches.
+    std::vector<std::vector<scalar>> sFaces;
+    std::vector<std::vector<Vec3>> vFaces;
+    if (cellPointFace_ && cellPoint_) {
+        const PolyMesh& pm = host_.polyMesh();
+        const MeshGeometry& g = cellPoint_->geometry();
+        const label nInt = pm.nInternalFaces();
+        std::vector<double> lambda(static_cast<std::size_t>(nInt));
+        for (label f = 0; f < nInt; ++f) {
+            const std::size_t fs = static_cast<std::size_t>(f);
+            const Vec3& Sf = g.faceAreas[fs];
+            const Vec3& Cf = g.faceCentres[fs];
+            const double so = std::abs(static_cast<double>(dot(Sf, Cf - g.cellCentres[static_cast<std::size_t>(pm.owner[fs])])));
+            const double sn =
+                std::abs(static_cast<double>(dot(Sf, g.cellCentres[static_cast<std::size_t>(pm.neighbour[fs])] - Cf)));
+            lambda[fs] = sn / (so + sn);
+        }
+        auto faces = [&](const auto& field, const auto& cells) {
+            using T = std::decay_t<decltype(cells[0])>;
+            std::vector<T> out(static_cast<std::size_t>(pm.nFaces()), T{});
+            for (label f = 0; f < nInt; ++f) {
+                const std::size_t fs = static_cast<std::size_t>(f);
+                const auto w = static_cast<scalar>(lambda[fs]);
+                out[fs] = w * cells[static_cast<std::size_t>(pm.owner[fs])] +
+                          (scalar(1) - w) * cells[static_cast<std::size_t>(pm.neighbour[fs])];
+            }
+            const auto bnd = field.boundaryToHost();
+            for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+                const Patch& pp = pm.patches[pi];
+                const label b0 = field.patchField(static_cast<label>(pi)).boundaryStart();
+                for (label k = 0; k < pp.size; ++k) {
+                    const label f = pp.start + k;
+                    out[static_cast<std::size_t>(f)] =
+                        pp.type == "empty" ? cells[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)])]
+                                           : bnd[static_cast<std::size_t>(b0 + k)];
+                }
+            }
+            return out;
+        };
+        for (std::size_t j = 0; j < sf.size(); ++j) sFaces.push_back(faces(*sf[j], sCells[j]));
+        for (std::size_t j = 0; j < vf.size(); ++j) vFaces.push_back(faces(*vf[j], vCells[j]));
+    }
+    auto cpfValue = [](const CellPointFaceWeights& q, label cell, const auto& cells, const auto& points,
+                       const auto& faces) {
+        using T = std::decay_t<decltype(cells[0])>;
+        const T fv = faces[static_cast<std::size_t>(q.face)];
+        if (q.mode == 2) return fv;
+        T v = static_cast<scalar>(q.phi[0]) * points[static_cast<std::size_t>(q.p[0])] +
+              static_cast<scalar>(q.phi[1]) * points[static_cast<std::size_t>(q.p[1])] +
+              static_cast<scalar>(q.phi[2]) * fv;
+        if (q.mode == 0) v = v + static_cast<scalar>(q.phi[3]) * cells[static_cast<std::size_t>(cell)];
+        return v;
+    };
     for (const Set& set : sets_) {
         // Row per sample: key, priority, x, y, z, scalars..., vectors...
         const std::size_t width = 5 + sf.size() + 3 * vf.size();
@@ -920,7 +990,20 @@ void Sets::write() {
             r[3] = set.points[static_cast<std::size_t>(k)].y;
             r[4] = set.points[static_cast<std::size_t>(k)].z;
         }
-        if (n > 0 && cellPoint_) {
+        if (n > 0 && cellPoint_ && !set.faceWeights.empty()) {
+            for (label k = 0; k < n; ++k) {
+                const CellPointFaceWeights& q = set.faceWeights[static_cast<std::size_t>(k)];
+                const label c = set.cells[static_cast<std::size_t>(k)];
+                double* r = rows.data() + static_cast<std::size_t>(k) * width + 5;
+                for (std::size_t j = 0; j < sf.size(); ++j) r[j] = cpfValue(q, c, sCells[j], sPoints[j], sFaces[j]);
+                for (std::size_t j = 0; j < vf.size(); ++j) {
+                    const Vec3 v = cpfValue(q, c, vCells[j], vPoints[j], vFaces[j]);
+                    r[sf.size() + 3 * j] = v.x;
+                    r[sf.size() + 3 * j + 1] = v.y;
+                    r[sf.size() + 3 * j + 2] = v.z;
+                }
+            }
+        } else if (n > 0 && cellPoint_) {
             for (std::size_t j = 0; j < sf.size(); ++j) {
                 for (label k = 0; k < n; ++k) {
                     rows[static_cast<std::size_t>(k) * width + 5 + j] = CellPointInterpolation::interpolate(

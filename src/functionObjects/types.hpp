@@ -15,6 +15,7 @@
 #include <set>
 
 #include "../fv/coded/coded_library.hpp"
+#include "cell_point_face.hpp"
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
@@ -1119,11 +1120,13 @@ private:
         std::vector<label> cells;
         std::vector<int> priority;
         std::vector<CellPointInterpolation::Weights> weights;  // cellPoint
+        std::vector<CellPointFaceWeights> faceWeights;        // cellPointFace (uniform and cloud sets)
         Array<label> deviceCells;
     };
     std::vector<std::string> fields_;
     std::vector<Set> sets_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
+    bool cellPointFace_ = false;  // interpolationScheme cellPointFace
     bool disabled_ = false;
     bool vtk_ = false;  // setFormat vtk (else raw)
 };

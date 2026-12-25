@@ -37,6 +37,7 @@
 #include <sstream>
 #include <tuple>
 
+#include "cell_point_face.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/functionObjects/tet_base_points13.hpp"
@@ -1400,6 +1401,25 @@ CellPointFaceWeight cellPointFaceWeight(const SampleMesh& sm, const Vec3& x, lab
 }
 
 }  // namespace
+
+struct CellPointFaceSampler::Impl {
+    explicit Impl(const PolyMesh& pm) : sm(pm) {}
+    SampleMesh sm;
+};
+
+CellPointFaceSampler::CellPointFaceSampler(const PolyMesh& mesh) : impl_(std::make_unique<Impl>(mesh)) {}
+CellPointFaceSampler::~CellPointFaceSampler() = default;
+
+CellPointFaceWeights CellPointFaceSampler::weights(const Vec3& x, label cell, label face) const {
+    const CellPointFaceWeight w = cellPointFaceWeight(impl_->sm, x, cell, face);
+    CellPointFaceWeights out;
+    out.mode = w.mode;
+    out.p[0] = w.p[0];
+    out.p[1] = w.p[1];
+    out.face = w.face;
+    for (int k = 0; k < 4; ++k) out.phi[k] = w.phi[k];
+    return out;
+}
 
 std::vector<label> tetBasePointsOF13(const PolyMesh& mesh, const MeshGeometry& geometry) {
     return tetBasePts13(mesh, geometry);
