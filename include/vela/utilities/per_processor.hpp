@@ -29,6 +29,10 @@ int launcherSize();
 int runPerProcessor(const std::string& tool, const std::vector<std::string>& args,
                     const std::function<int(const std::vector<std::string>&)>& run);
 
+// OpenFOAM's name of the case's run time: the case directory's name, and in
+// a runPerProcessor run the case's name followed by processor<rank>.
+std::string perProcessorCaseName(const std::string& caseDir);
+
 // Copies the undecomposed mesh directory `rootMesh` to `to`: the mesh, its
 // zones and those other files (pointLevel, cellLevel, sets, ...) that the
 // processor mesh directory `procMesh` has too.

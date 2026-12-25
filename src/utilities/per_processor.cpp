@@ -43,6 +43,17 @@ int launcherSize() {
     return 1;
 }
 
+namespace {
+std::string g_caseName;
+}
+
+std::string perProcessorCaseName(const std::string& caseDir) {
+    if (!g_caseName.empty()) return g_caseName;
+    fs::path p = fs::absolute(caseDir).lexically_normal();
+    if (p.filename().empty()) p = p.parent_path();
+    return p.filename().string();
+}
+
 int runPerProcessor(const std::string& tool, const std::vector<std::string>& args,
                     const std::function<int(const std::vector<std::string>&)>& run) {
     std::string caseDir = ".";
@@ -123,6 +134,10 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     }
     std::vector<std::string> sargs = {"-case", work.string()};
     sargs.insert(sargs.end(), serial.begin(), serial.end());
+    struct NameGuard {
+        explicit NameGuard(std::string n) { g_caseName = std::move(n); }
+        ~NameGuard() { g_caseName.clear(); }
+    } nameGuard(root.filename().string() + "processor" + std::to_string(rank));
     std::streambuf* old = nullptr;
     static std::ostream null(nullptr);
     if (rank != 0) old = std::cout.rdbuf(null.rdbuf());
@@ -382,9 +397,10 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         const std::string dict = io::fileHeader("dictionary", "system", "decomposeParDict", io::WriteOptions{}) +
                                  "\nnumberOfSubdomains " + std::to_string(nProcs) +
                                  ";\nmethod manual;\nmanualCoeffs\n{\n    dataFile \"velaCellProc\";\n}\n";
-        for (const fs::path& d :
-             {fs::path("system/controlDict"), fs::path("system/fvSchemes"), fs::path("system/fvSolution")})
-            if (fs::exists(merged / d)) fs::copy_file(merged / d, sp / d);
+        // (The whole system directory: controlDict may include files of it.)
+        if (fs::is_directory(merged / "system"))
+            fs::copy(merged / "system", sp / "system",
+                     fs::copy_options::recursive | fs::copy_options::overwrite_existing);
         io::writeFileContents((sp / "system/decomposeParDict").string(), dict, false);
         if (!outRegion.empty()) {
             fs::create_directories(sp / "system" / outRegion);

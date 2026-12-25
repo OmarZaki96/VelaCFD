@@ -1009,7 +1009,10 @@ tutorials and sphereDrop give the same sets, zones and log as v2412;
 setsToFaceZone orientation warnings still come in face order. A third
 case ("more": cyclic ends, writePrecision 12) covers haloToCell,
 targetVolumeToCell, cellToFaceZone, faceZoneToCell, regionToFace, the
-sphere/cylinder face and point sources and missing-patch warnings.
+sphere/cylinder face and point sources, missing-patch warnings and
+searchableSurfaceToCell. searchableSurfaceToCell takes the cells whose
+centre a box, sphere or cylinder encloses (boundary included, as v2412's
+volume test); other surface types and `transform` are refused.
 
 ## createPatch
 
@@ -3845,8 +3848,10 @@ processor patches match face for face:
 
 The log is v2412's (warning text, each processor database with the
 controlDict switch overrides, `Reconstructing addressing ...`, one block
-per processor). Refused on v2412 cases: `-fullMatch`, `-procMatch`,
-`-cellDist`, `-region`, processorCyclic patches (v2412 crashes on them) and
+per processor). `-region` and `-allRegions` (the regionProperties
+regions, one `region=` block each) merge each region as v2412 does.
+Refused on v2412 cases: `-fullMatch`, `-procMatch`,
+`-cellDist`, processorCyclic patches (v2412 crashes on them) and
 elements in more than one zone. Bit-identical with v2412 on the
 gap_detection, turbineSiting, blob, flange and mixerVessel tutorials.
 
@@ -3856,7 +3861,8 @@ gap_detection, turbineSiting, blob, flange and mixerVessel tutorials.
 `reconstructParMesh2412`) compares the log, the merged mesh and every
 processor's addressing with stored v2412 output for two synthetic cases
 split by `vela decomposePar` (ASCII on 4 processors with cyclics kept
-together; binary with zones, hexRef8 files and cellSets). A must-fail
+together; binary with zones, hexRef8 files and cellSets; that case split
+into its two cellZones and merged with `-allRegions`). A must-fail
 control moves one vertex by 0.01.
 
 The `reconstructParMesh` section of `tests/utilities/openfoam_validation.sh`

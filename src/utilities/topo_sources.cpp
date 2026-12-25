@@ -247,11 +247,11 @@ std::string boxesText(const std::vector<Box>& boxes) {
 void warn(const std::string& msg) { std::cerr << "--> VelaCFD Warning: " << msg << "\n"; }
 
 const std::vector<std::string>& cellSources() {
-    static const std::vector<std::string> v = {"boxToCell",    "rotatedBoxToCell",   "sphereToCell",   "cylinderToCell",
-                                               "labelToCell",  "cellToCell",         "zoneToCell",     "nearestToCell",
-                                               "fieldToCell",  "nbrToCell",          "faceToCell",     "pointToCell",
-                                               "regionToCell", "regionsToCell",      "boundaryToCell", "patchToCell",
-                                               "shapeToCell",  "targetVolumeToCell", "faceZoneToCell"};
+    static const std::vector<std::string> v = {
+        "boxToCell",   "rotatedBoxToCell", "sphereToCell",       "cylinderToCell", "labelToCell",
+        "cellToCell",  "zoneToCell",       "nearestToCell",      "fieldToCell",    "nbrToCell",
+        "faceToCell",  "pointToCell",      "regionToCell",       "regionsToCell",  "boundaryToCell",
+        "patchToCell", "shapeToCell",      "targetVolumeToCell", "faceZoneToCell", "searchableSurfaceToCell"};
     return v;
 }
 const std::vector<std::string>& faceSources() {
@@ -551,6 +551,54 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
                         ", p2 = " + formatVector(p2) + ", radius = " + formatNumber(r);
         if (ri > 0) s += ", innerRadius = " + formatNumber(ri);
         return s;
+    }
+    if (type == "searchableSurfaceToCell") {
+        // Cells whose centre the closed analytic surface encloses (OpenFOAM
+        // v2412's getVolumeType of box, sphere and cylinder).
+        if (dict.found("transform")) io::refuse("topoSet", dict.path() + ": searchableSurfaceToCell transform");
+        std::string st =
+            dict.found("surfaceType") ? dict.get<std::string>("surfaceType") : dict.get<std::string>("surface");
+        if (st.rfind("searchable", 0) == 0 && st.size() > 10)
+            st = std::string(1, static_cast<char>(std::tolower(static_cast<unsigned char>(st[10])))) + st.substr(11);
+        std::string full;
+        if (st == "cylinder") {
+            const Vec3 p1 = dict.get<Vec3>(std::string_view("point1"));
+            const Vec3 p2 = dict.get<Vec3>(std::string_view("point2"));
+            const double r = dict.get<double>("radius");
+            const Vec3 dir = p2 - p1;
+            const double magDir = std::sqrt(magSqr(dir));
+            const Vec3 unit = dir / static_cast<scalar>(magDir);
+            for (label c = 0; c < nCells; ++c) {
+                Vec3 v = centres[c] - p1;
+                const double par = dot(v, unit);
+                if (par < 0 || par > magDir) continue;
+                v = v - static_cast<scalar>(par) * unit;
+                if (std::sqrt(magSqr(v)) <= r) selected[c] = 1;
+            }
+            full = "searchableCylinder";
+        } else if (st == "sphere") {
+            const Vec3 o = dict.get<Vec3>(std::string_view(firstKey(dict, {"origin", "centre"})));
+            const double r = dict.get<double>("radius");
+            const double r2 = r * r;
+            for (label c = 0; c < nCells; ++c)
+                if (magSqr(centres[c] - o) <= r2) selected[c] = 1;
+            full = "searchableSphere";
+        } else if (st == "box") {
+            const Vec3 lo = dict.get<Vec3>(std::string_view("min"));
+            const Vec3 hi = dict.get<Vec3>(std::string_view("max"));
+            for (label c = 0; c < nCells; ++c) {
+                const Vec3& p = centres[c];
+                if (p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && p.z >= lo.z && p.z <= hi.z)
+                    selected[c] = 1;
+            }
+            full = "searchableBox";
+        } else {
+            io::refuse("topoSet", dict.path() + ": searchableSurfaceToCell surfaceType " + st +
+                                      " (box, sphere and cylinder are supported)");
+        }
+        const std::string name = dict.getOrDefault<std::string>("surfaceName", ctx.caseName);
+        return "Adding cells enclosed by surface '" + (name.empty() ? std::string("surface") : name) +
+               "' (type: " + full + ") ...";
     }
     if (type == "sphereToFace" || type == "cylinderToFace")
         return sphereCylinderSource(type, dict, ctx, kind, selected);

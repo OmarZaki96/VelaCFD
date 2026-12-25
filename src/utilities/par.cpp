@@ -899,9 +899,11 @@ int runRegionPasses(const std::vector<std::string>& argv, const Args& a, bool de
 
 // OpenFOAM v2412 -allRegions: constant/regionProperties' regions, region
 // types in sorted order, each type's regions as listed.
-std::vector<std::string> regionPropertiesNames(const std::string& caseDir) {
+}  // namespace
+
+std::vector<std::string> regionPropertiesNames(const std::string& caseDir, const std::string& tool) {
     const fs::path file = fs::path(caseDir) / "constant" / "regionProperties";
-    if (!io::fileExists(file.string())) io::refuse("decomposePar", "-allRegions without constant/regionProperties");
+    if (!io::fileExists(file.string())) io::refuse(tool, "-allRegions without constant/regionProperties");
     io::ParseOptions po;
     po.caseDir = caseDir;
     const io::Dictionary d = io::readDictionary(file.string(), po);
@@ -929,9 +931,11 @@ std::vector<std::string> regionPropertiesNames(const std::string& caseDir) {
     expect(')');
     std::vector<std::string> out;
     for (const auto& [type, names] : byType) out.insert(out.end(), names.begin(), names.end());
-    if (out.empty()) io::refuse("decomposePar", "-allRegions with no regions in constant/regionProperties");
+    if (out.empty()) io::refuse(tool, "-allRegions with no regions in constant/regionProperties");
     return out;
 }
+
+namespace {
 
 // OpenFOAM v2412 decomposes the regions one after the other: the header
 // once ("Using all regions: (a b)"), each region's pass from "Decomposing
@@ -940,7 +944,7 @@ int decomposeAllRegions2412(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     for (std::size_t i = 0; i + 1 < argv.size(); ++i)
         if (argv[i] == "-case") caseDir = argv[i + 1];
-    const std::vector<std::string> names = regionPropertiesNames(caseDir);
+    const std::vector<std::string> names = regionPropertiesNames(caseDir, "decomposePar");
     std::string header, body;
     for (std::size_t r = 0; r < names.size(); ++r) {
         std::vector<std::string> args;
@@ -2584,7 +2588,7 @@ int reconstructAllRegions2412(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     for (std::size_t i = 0; i + 1 < argv.size(); ++i)
         if (argv[i] == "-case") caseDir = argv[i + 1];
-    const std::vector<std::string> names = regionPropertiesNames(caseDir);
+    const std::vector<std::string> names = regionPropertiesNames(caseDir, "reconstructPar");
     std::string header, body;
     for (std::size_t r = 0; r < names.size(); ++r) {
         std::vector<std::string> args;
