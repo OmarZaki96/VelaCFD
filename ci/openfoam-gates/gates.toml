@@ -1410,6 +1410,13 @@ script = "tests/io/foundation_region_ncc_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationEngineCht"
+title = "OpenFOAM 13 multiRegion/CHT/engine2Valve2D (fluid swap mesh moving with multiValveEngine, valve couples and couples to the moving solids stitched again at every move, rho*U re-interpolated onto the couple faces) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_engine_cht_validation.sh"
+estimate = 2
+
+[[gate]]
 name = "foundationEngineRegions"
 title = "OpenFOAM 13 engine foamMultiRun regions (engine user time, sliding solid with a crankConnectingRodMotion scale Function1 from another file, intersection mapped walls, non-buoyant fluid with a csv table inlet) against stored OpenFOAM 13 results"
 shard = "heat-b"
