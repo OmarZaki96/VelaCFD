@@ -970,10 +970,23 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
         of13Dbg(log_, "aSp" + std::to_string(i), Sp[I(i)].data(), nc);
         of13Dbg(log_, "aSu" + std::to_string(i), Su[I(i)].data(), nc);
     }
-    // Boundary faces of each phase where the fraction is fixed (limitSumCorr).
-    std::vector<Array<scalar>> fixedB(I(np));
+    // Boundary faces of each phase where the fraction is fixed (limitSumCorr),
+    // rebuilt only when a patch's fixed state changes.
+    std::vector<char> sig;
+    for (int i = 0; i < np; ++i) {
+        const fv::volScalarField& a = *phases_[I(i)].alpha;
+        for (label p = 0; p < a.nPatches(); ++p) {
+            const fv::PatchField<scalar>& pf = a.patchField(p);
+            sig.push_back(pf.size() != 0 && of13AlphaFixed(pf) ? 1 : 0);
+        }
+    }
+    const bool rebuildMasks = sig != of13AlphaFixedSig_ || of13FixedB_.size() != I(np);
+    std::vector<Array<scalar>>& fixedB = of13FixedB_;
     std::vector<int> patchFixedCount;
-    {
+    if (rebuildMasks) {
+        of13AlphaFixedSig_ = sig;
+        fixedB.clear();
+        fixedB.resize(I(np));
         const fv::volScalarField& a0 = *phases_[0].alpha;
         patchFixedCount.assign(static_cast<std::size_t>(a0.nPatches()), 0);
         for (int i = 0; i < np; ++i) {
@@ -990,8 +1003,8 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
     }
     // Per boundary face: 1 when every phase's fraction is fixed there (the
     // patch is skipped), else 0.
-    Array<scalar> allFixedB;
-    {
+    Array<scalar>& allFixedB = of13AllFixedB_;
+    if (rebuildMasks) {
         std::vector<scalar> h(static_cast<std::size_t>(nb), scalar(0));
         const fv::volScalarField& a0 = *phases_[0].alpha;
         for (label p = 0; p < a0.nPatches(); ++p) {
@@ -2031,8 +2044,21 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAf," + pName + ")");
     const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
     // The faces of the velocity patches that take no assignment.
-    std::vector<Array<scalar>> uFixed(I(n));
+    // (Cached; rebuilt when a patch's assignability changes.)
+    std::vector<char> usig;
     for (int i = 0; i < n; ++i) {
+        const fv::volVectorField& U = *phases_[I(i)].U;
+        for (label pi = 0; pi < U.nPatches(); ++pi)
+            usig.push_back(U.patchField(pi).size() != 0 && !U.patchField(pi).assignable() ? 1 : 0);
+    }
+    std::vector<Array<scalar>>& uFixed = of13UFixed_;
+    const bool rebuildU = usig != of13UFixedSig_ || uFixed.size() != I(n);
+    if (rebuildU) {
+        of13UFixedSig_ = usig;
+        uFixed.clear();
+        uFixed.resize(I(n));
+    }
+    for (int i = 0; i < n && rebuildU; ++i) {
         std::vector<scalar> h(static_cast<std::size_t>(nb), scalar(0));
         const fv::volVectorField& U = *phases_[I(i)].U;
         for (label pi = 0; pi < U.nPatches(); ++pi) {

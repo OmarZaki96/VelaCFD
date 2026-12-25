@@ -1088,6 +1088,11 @@ private:
     bool of13_ = false;
     const io::Entry* referencePhaseEntry_ = nullptr;
     int of13Reference_ = -1;
+    // Fixed-patch face masks of the phase fractions and velocities, cached
+    // with the per-patch flags they were built from.
+    std::vector<char> of13AlphaFixedSig_, of13UFixedSig_;
+    std::vector<Array<scalar>> of13FixedB_, of13UFixed_;
+    Array<scalar> of13AllFixedB_;
     bool of13MulesCorr_ = false, of13Clip_ = true, of13DragCorrection_ = false, of13VmDdtCorrection_ = false;
     // OpenFOAM 13 pressureReference: when every phase is incompressible and
     // p_rgh has no fixed level (-1 otherwise).
