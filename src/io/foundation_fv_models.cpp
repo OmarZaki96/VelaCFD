@@ -487,6 +487,26 @@ Dictionary readFoundationPhaseProperties(const std::string& constantDir, const P
         for (const Entry* e : d.entries()) {
             if (e->keyword() == "blending") continue;
             e->markUsed();
+            // a_b_displacedBy_c: the general model of the interface (a, b)
+            // where a third phase c displaces them (drag only), written
+            // "(a disp b) { displacingPhase c; ... }".
+            const std::size_t dp = e->keyword().rfind("_displacedBy_");
+            if (dp != std::string::npos) {
+                const std::string c = e->keyword().substr(dp + 13);
+                const std::string inner = foundationInterface(e->keyword().substr(0, dp), phases);
+                const bool general = !inner.empty() && inner.find(" and ") != std::string::npos &&
+                                     e->keyword().find("_segregatedWith_") == std::string::npos;
+                if (std::find(phases.begin(), phases.end(), c) == phases.end() || !general || values ||
+                    src.find(": drag") == std::string::npos || !e->isDict())
+                    refuse("foundationDialect", src + ": " + e->keyword() +
+                                                    ": displaced interfaces are supported for general drag models "
+                                                    "only (a_b_displacedBy_c)");
+                if (e->dict().getOrDefault<std::string>("type", "") == "none") continue;
+                std::string ab = inner;
+                ab.replace(ab.find(" and "), 5, " disp ");
+                out += ab + "\n{\ndisplacingPhase " + c + ";\n" + withoutAspectRatio(e->dict(), inner, src) + "}\n";
+                continue;
+            }
             const std::string pair = foundationInterface(e->keyword(), phases);
             if (pair.empty())
                 refuse("foundationDialect", src + ": " + e->keyword() +

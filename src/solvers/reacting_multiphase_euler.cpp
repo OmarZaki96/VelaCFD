@@ -110,6 +110,28 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             for (const Phase& ph : phases_) b.full.push_back(entryValue(*d, "minContinuousAlpha." + ph.name));
         } else if (type == "linear") {
             for (const Phase& ph : phases_) {
+                // OpenFOAM 13: `none` for a phase that is never continuous.
+                const auto isNone = [&](const std::string& key) {
+                    const io::Entry* e = d->findEntry(key);
+                    return e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord() &&
+                           e->stream()[0].text == "none";
+                };
+                const std::string kf = "minFullyContinuousAlpha." + ph.name;
+                const std::string kp = "minPartlyContinuousAlpha." + ph.name;
+                if (isNone(kf) || isNone(kp)) {
+                    if (!(isNone(kf) && isNone(kp)))
+                        throw std::runtime_error(src +
+                                                 ": blending: both minimum fully and partly continuous alpha "
+                                                 "must be supplied for phases that can become continuous (" +
+                                                 ph.name + ")");
+                    d->findEntry(kf)->markUsed();
+                    d->findEntry(kp)->markUsed();
+                    if (b.canCont.empty()) b.canCont.assign(phases_.size(), 1);
+                    b.canCont[b.full.size()] = 0;
+                    b.full.push_back(0);
+                    b.part.push_back(0);
+                    continue;
+                }
                 const scalar f = entryValue(*d, "minFullyContinuousAlpha." + ph.name);
                 const scalar q = entryValue(*d, "minPartlyContinuousAlpha." + ph.name);
                 if (f < q)
@@ -134,6 +156,17 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
     };
     for (const PairEntry& p : pairTable(pp, "drag", false)) {
         const std::string type = p.dict.get<std::string>("type");
+        if (p.kind == "disp") {
+            const int c = phaseIndex(p.dict.get<std::string>("displacingPhase"));
+            const std::string name =
+                "(" + p.first + " and " + p.second + " displaced by " + phases_[static_cast<std::size_t>(c)].name + ")";
+            if (type != "AttouFerschneider")
+                io::refuse("dragModel",
+                           src + ": drag model " + type + " for " + name + " is not implemented (AttouFerschneider)");
+            MPair& pr = pairOf(phaseIndex(p.first), phaseIndex(p.second));
+            pr.dispDrag.emplace_back(c, readDragModel(src, p.dict, name, phaseIndex(p.first)));
+            continue;
+        }
         if (p.kind == "and") {
             if (type != "segregated")
                 io::refuse("dragModel", src + ": drag model " + type + " for (" + p.first + " and " + p.second +
