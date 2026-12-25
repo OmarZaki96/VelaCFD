@@ -1635,7 +1635,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412AutoPatch"
-title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers) against stored v2412 results"
+title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers, vtkWrite of several regions) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_auto_patch_validation.sh"
 estimate = 1
