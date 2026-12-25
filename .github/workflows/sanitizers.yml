@@ -1,11 +1,16 @@
-# Weekly AddressSanitizer run: a CPU build with -fsanitize=address runs the
-# decomposed-run gate and the cyclic gates, where ghost-cell indexing lives.
+# Weekly sanitizer runs. AddressSanitizer: a CPU build with -fsanitize=address
+# runs the decomposed-run gate and the cyclic gates, where ghost-cell indexing
+# lives, and the gates where a sweep of every gate found faults (v2412
+# extrudeMesh, OpenFOAM 13 snappyHexMesh layers, OpenFOAM 13 non-conformal
+# couples). ThreadSanitizer: `vela ensemble`, the one place where cases share
+# a process, runs its gate in a -fsanitize=thread build.
 # Two out-of-bounds reads (the Crank-Nicolson ddtCorr derivative on
 # processor and cyclic faces, the LES filter width on ghost cells) passed
 # every field comparison and were found this way. Kept out of ci.yml so it
 # is never a required check and never waits in the pull-request queue; an
 # AddressSanitizer report makes vela exit non-zero, so the gate fails.
-# About 40 min to build and 70 min for the gates on 4 cores.
+# About 40 min to build and 80 min for the gates on 4 cores (ASan); about
+# 40 min to build and 15 min for the gate (TSan).
 name: Sanitizers
 
 on:
@@ -22,7 +27,7 @@ concurrency:
 
 jobs:
   asan:
-    name: AddressSanitizer (parallel and cyclic gates)
+    name: AddressSanitizer (parallel, cyclic and mesh-utility gates)
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -52,7 +57,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/asan"
           source /usr/share/openfoam/etc/bashrc || true
-          python3 - "$RUNNER_TEMP/gates" parallel foundationPrghCyclic v2412ImplicitCyclic <<'PY'
+          python3 - "$RUNNER_TEMP/gates" parallel foundationPrghCyclic v2412ImplicitCyclic \
+            extrudeMesh2412 snappyHexMesh13 foundationNonConformal <<'PY'
           import os, subprocess, sys, tomllib
           work, names = sys.argv[1], sys.argv[2:]
           gates = {g["name"]: g for g in tomllib.load(open("ci/openfoam-gates/gates.toml", "rb"))["gate"]}
@@ -83,5 +89,52 @@ jobs:
         with:
           name: asan-reports
           path: ${{ runner.temp }}/asan
+          if-no-files-found: ignore
+          retention-days: 14
+
+  tsan:
+    name: ThreadSanitizer (vela ensemble)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - name: Restore the OpenFOAM packages
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/apt-archives
+          key: openfoam-debs-ubuntu-24.04-v1
+      - name: Install OpenFOAM
+        timeout-minutes: 55  # the ensemble gate copies the OpenFOAM tutorials
+        run: ci/install-openfoam.sh
+      - name: Build with ThreadSanitizer
+        # OpenMP off: libgomp is not instrumented, so its threads would give
+        # false reports; vela ensemble's own threads are std::thread.
+        run: |
+          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF -DVELA_ENABLE_OPENMP=OFF \
+                -DVELA_BUILD_TESTS=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+                -DCMAKE_CXX_FLAGS="-fsanitize=thread" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread"
+          cmake --build build -j "$(nproc)" --target vela_cli
+      - name: Ensemble gate under ThreadSanitizer
+        env:
+          # A report makes vela exit 66, so the gate fails.
+          TSAN_OPTIONS: log_path=${{ runner.temp }}/tsan/vela suppressions=${{ github.workspace }}/ci/sanitizers/tsan.supp
+          OMP_NUM_THREADS: "3"
+        run: |
+          mkdir -p "$RUNNER_TEMP/tsan"
+          source /usr/share/openfoam/etc/bashrc || true
+          bash tests/ensemble/ensemble_validation.sh build "$RUNNER_TEMP/ensemble"
+      - name: ThreadSanitizer reports
+        if: always()
+        run: |
+          if ls "$RUNNER_TEMP"/tsan/vela* > /dev/null 2>&1; then
+            for f in "$RUNNER_TEMP"/tsan/vela*; do echo "== $f"; head -n 60 "$f"; done
+          else
+            echo "no ThreadSanitizer reports"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tsan-reports
+          path: ${{ runner.temp }}/tsan
           if-no-files-found: ignore
           retention-days: 14

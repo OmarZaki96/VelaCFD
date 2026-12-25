@@ -2251,10 +2251,10 @@ estimate = 240
 
 [[gate]]
 name = "adjointShapeV2412"
-title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, CG with normalisation, Bezier) vs stored v2412 references"
+title = "adjointOptimisationFoam v2412 shape optimisation (BFGS, restart, SQP, ISQP with line search and bounds, CG with normalisation, Bezier) vs stored v2412 references"
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_shape_validation.sh"
-estimate = 240
+estimate = 330
 
 [[gate]]
 name = "v2412WallFunctions"
@@ -2272,9 +2272,16 @@ estimate = 15
 
 [[gate]]
 name = "adjointTopologyV2412"
-title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nullSpace, Darcy, BorrvallPetersson, 3-D interface surfaces) vs stored v2412 references"
+title = "adjointOptimisationFoam v2412 porosity-based topology optimisation (nullSpace, Darcy, BorrvallPetersson, 3-D interface surfaces, ISQP, Spalart-Allmaras) vs stored v2412 references"
 shard = "compressible-2"
 script = "tests/adjoint/adjoint_v2412_topology_validation.sh"
+estimate = 120
+
+[[gate]]
+name = "adjointKOmegaSSTV2412"
+title = "adjointOptimisationFoam v2412 adjoint k-omega SST (duct with wall functions, NACA0012 lift with far-field conditions) vs stored v2412 references"
+shard = "solvers-1"
+script = "tests/adjoint/adjoint_v2412_ksst_validation.sh"
 estimate = 120
 
 [[gate]]

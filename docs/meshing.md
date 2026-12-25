@@ -52,7 +52,7 @@ fixes and the GPU paths are still to come. What is implemented:
   mesh 0.414). Tapered (wedge) layer ends, `mixedFaceLayers 1`, still
   make OpenFOAM diverge with either method.
 
-The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL;
+The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL/VTK;
 `box`, `sphere`, `cylinder` (or `searchableBox`, `searchableSphere`,
 `searchableCylinder`) and `searchableSurfaceCollection` of those, scaled
 and placed by `transform { origin e1 e3 }`, with OpenFOAM's region names
@@ -422,7 +422,13 @@ pass, adjoint motorBike goes from 2 to 1, but simpleFoam's motorBike from
 2 to 3, and meshing takes up to 4x longer (LES motorBike 149 to 582 s),
 so it is off by default. On the 7 distinct tutorial surfaces of the
 robustness sweep that kept skewed faces, it clears all of them for
-0.01-0.7% more cells):
+0.01-0.7% more cells. Each round redoes the whole cut: on simpleFoam's
+motorBike a round costs about 16 s, of which the cut itself is 9 s, so
+recutting only the cubes near the skewed cells could save at most about
+half; two levels of refinement per round instead of one leave more
+skewed faces (BLADES 15 or 8, against none after 4 single rounds). With
+layers, the remaining skewed faces come from the layers themselves, which
+refining the cut does not touch):
 
 - **Skewed wall triangles** (motorBike variants 2-23 faces, mixerVesselAMI
   2): tiny cut triangles whose every merge makes a concave cell. These
@@ -437,9 +443,19 @@ robustness sweep that kept skewed faces, it clears all of them for
   would need over 1e9 cubes).
 - **addLayersToFaceZone**: `castellatedMesh false`, layers on an existing
   mesh, which is snappyHexMesh's job, not a mesher's.
+- **Parts smaller than the cubes** (rigidBodyHull blades: 13 faces;
+  propeller tips, fan, annularCombustorTurbine blade: 1-3): the same
+  tiny wall triangles where thin parts cross cubes. Refine on the part.
 - **foamyHexMesh blob and flange**: their snappyHexMeshDict works on
   foamyHexMesh's mesh; poly-hexcore meshes both surfaces directly (Mesh
   OK).
+
+Every surface file of the v2412 and OpenFOAM 13 tutorials (199 distinct
+files, 2026-12-25), meshed alone with default settings (about 100 cubes
+across the body at the surface level, fluid outside it): none fails, 187
+pass every check, 10 have 1-13 skewed wall faces (the limits above), and
+2 VTK files hold lines only (blockMesh projection curves), which are
+refused with a message.
 
 `cutCells false` writes the staircase core only.
 
@@ -622,6 +638,31 @@ limit, takes the layers back there, and the case runs:
 layer coverage from 63% to 41% and moves Cd from 0.4172 to 0.4253. Set
 it when layers on a sharp-edged body make the solver diverge.
 
+A single sharp-edged body: a 28 m cube in windAroundBuildings' domain
+(no layers, 400 iterations on 4 CPU threads, a box around it one level
+coarser than the surface; converged drag about 52 kN from both meshers'
+finest meshes):
+
+| Mesh | Cells | Meshing + solve | Fx (kN) |
+|---|---|---|---|
+| snappyHexMesh, surface level 4 | 167k | 1.8 min | 49.4 |
+| snappyHexMesh, surface level 5 | 575k | 8.1 min | 51.7 |
+| snappyHexMesh, surface level 6 (box region 4) | 811k | 13 min | 51.9 |
+| poly-hexcore, surface level 4 | 238k | 2.3 min | 49.6 |
+| poly-hexcore, surface level 5 | 753k | 9.4 min | 51.5 |
+| poly-hexcore, surface level 6 (box region 4) | 1.17M | 15.6 min | 51.6 |
+
+With corner cubes split along the box's edges (above), poly-hexcore
+follows snappyHexMesh level for level: within 0.5% at every level here,
+and within 1% of the converged drag from level 5, like snappyHexMesh, for
+about 30% more cells and time at the same level. Before the split it was
+2-6% low at every level (46.3 kN at level 4, 51.0 at level 6) and
+depended on where the box sat on the lattice by ±4%. windAroundBuildings,
+default levels (3 3) and one finer (4 4): 886k and 884k N, against
+snappyHexMesh's 893k and 905k. `edgeRefinement` is no longer needed for
+single edges; it still helps where a ledge narrower than a cube puts two
+edges in one cube.
+
 ### Why cut cells rather than a tetrahedral gap
 
 Two designs were weighed:
@@ -651,7 +692,7 @@ other meshers to polyhedra.
 easily:
 
 ```
-geometry          // triangulated surfaces (STL, OBJ), searchable boxes
+geometry          // triangulated surfaces (STL, OBJ, legacy VTK), searchable boxes
 {
     motorBike.obj { type triSurfaceMesh; name motorBike; }
     refinementBox { type searchableBox; min (-1 -0.7 0); max (8 0.7 2.5); }
