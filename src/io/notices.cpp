@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <ostream>
 #include <set>
@@ -138,9 +139,13 @@ namespace {
 void carryUsed(const Dictionary& from, const Dictionary& to) {
     for (const Entry* e : from.entries()) {
         if (!e->used()) continue;
-        const Entry* t = to.findEntry(e->keyword(), false, false);
+        const Entry* t = to.findEntry(e->keyword(), false, false, false);
         if (!t) continue;
-        t->markUsed();
+        // A "$name;"-only entry stays so in the re-read copy.
+        if (e->referencedOnly())
+            t->markReferenced();
+        else
+            t->markUsed();
         if (e->isDict() && t->isDict()) carryUsed(e->dict(), t->dict());
     }
 }
@@ -433,15 +438,19 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
 
     // Solvers that v1912 builds on a static mesh (createMesh.H) never read
     // dynamicMeshDict: PDRFoam (the file is for PDRFoamAutoRefine), the
-    // SIMPLE solvers, potentialFoam, icoFoam, pisoFoam (a case such as
+    // SIMPLE solvers, potentialFoam, icoFoam and pisoFoam (a case such as
     // lumpedPointMotion/building keeps the file for its later transient run),
     // DPMFoam and MPPICFoam (v2412's MPPICDyMFoam/column runs MPPICFoam).
+    // adjointOptimisationFoam too: its shape optimisations read the file's
+    // morphing boxes themselves, and v2412's 3DBox reEval cases keep a
+    // dynamicRefineFvMesh dictionary that nothing reads.
     std::string application;
     control.readIfPresent("application", application);
     static const std::set<std::string> staticMeshApps{"PDRFoam",           "simpleFoam",    "porousSimpleFoam",
                                                       "SRFSimpleFoam",     "rhoSimpleFoam", "rhoPorousSimpleFoam",
                                                       "buoyantSimpleFoam", "potentialFoam", "icoFoam",
-                                                      "pisoFoam",          "DPMFoam",       "MPPICFoam"};
+                                                      "pisoFoam",          "DPMFoam",       "MPPICFoam",
+                                                      "adjointOptimisationFoam"};
     const bool staticApp = staticMeshApps.count(application) > 0;
     if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && !staticApp) {
         const Dictionary d = readDynamicMeshDict(p.string(), po);
@@ -468,7 +477,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         }
         const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh" ||
                                 type == "dynamicOversetFvMesh" || type == "dynamicMotionSolverTopoFvMesh";
-        const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh") ||
+        const bool supported = (movingMesh && motionType) || (movingMesh && type == "staticOversetFvMesh") ||
+                               (refiningMesh && type == "dynamicRefineFvMesh") ||
                                (interfaceTracking && type == "interfaceTrackingFvMesh");
         if (orgMotion || (type != "staticFvMesh" && !supported))
             refuse(

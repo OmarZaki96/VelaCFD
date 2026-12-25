@@ -16,6 +16,7 @@
 #include <regex>
 #include <sstream>
 
+#include "vela/core/case_local.hpp"
 #include "vela/io/calc_expression.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
@@ -717,11 +718,12 @@ const char* builtinFoundationFunction(const std::string& name) {
     static const std::string streamlines =
         "type streamlines;\nlibs (\"libfieldFunctionObjects.so\");\nexecuteControl writeTime;\n"
         "writeControl writeTime;\nsetFormat vtk;\nlifeTime 10000;\nnSubCycle 5;\ncloudName particleTracks;\n";
-    static const std::string line = "start <point>;\nend <point>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n"
-                                    "direction both;\n" +
-                                    streamlines +
-                                    "seedSampleSet\n{\n    type lineUniform;\n    start $start;\n"
-                                    "    end $end;\n    nPoints $nPoints;\n}\n";
+    static const std::string line =
+        "start <point>;\nend <point>;\nnPoints <nPoints>;\nfields (<fieldNames>);\n"
+        "direction both;\n" +
+        streamlines +
+        "seedSampleSet\n{\n    type lineUniform;\n    start $start;\n"
+        "    end $end;\n    nPoints $nPoints;\n}\n";
     static const std::string patch = "patch <patch>;\nnPoints <nPoints>;\nfields (<fieldNames>);\ndirection both;\n" +
                                      streamlines +
                                      "seedSampleSet\n{\n    type boundaryRandom;\n    patches ($patch);\n"
@@ -955,8 +957,8 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
     // string::stripInvalid<word>
     std::string word;
     for (char c : entryName)
-        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != '/' && c != ';' &&
-            c != '{' && c != '}')
+        if (!std::isspace(static_cast<unsigned char>(c)) && c != '"' && c != '\'' && c != '/' && c != ';' && c != '{' &&
+            c != '}')
             word += c;
 
     static const std::regex placeholder("<[A-Za-z][A-Za-z0-9_]*>");
@@ -966,7 +968,8 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
             unset.push_back(x.key);
     for (const auto& k : unset)
         if (k != "fields" && k != "objects") {
-            error = directiveName + call + ": " + (path.empty() ? "built-in " + name : path) + " needs " + k + " (not set by the arguments)";
+            error = directiveName + call + ": " + (path.empty() ? "built-in " + name : path) + " needs " + k +
+                    " (not set by the arguments)";
             return "";
         }
     // Unset "fields"/"objects" become empty lists.
@@ -983,10 +986,8 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
 // the text is not a unit expression (a dimension set "[0 2 -1 0 0]" is
 // accepted with factor 1, as it only states the dimensions).
 // The user-time unit (setUserTimeUnit): name and seconds.
-std::pair<std::string, double>& userTimeUnit() {
-    static std::pair<std::string, double> u;
-    return u;
-}
+CaseLocal<std::pair<std::string, double>> userTimeUnitValue;  // per case (vela ensemble)
+std::pair<std::string, double>& userTimeUnit() { return userTimeUnitValue.get(); }
 
 class UnitParser {
 public:
@@ -1720,11 +1721,10 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
         std::string file = name.substr(0, bang);
         const std::string key = name.substr(bang + 1);
         if (!fs::path(file).is_absolute()) {
-            const std::string& top =
-                ctx.topDict().sourceName().empty() ? lx.sourceName() : ctx.topDict().sourceName();
+            const std::string& top = ctx.topDict().sourceName().empty() ? lx.sourceName() : ctx.topDict().sourceName();
             const std::string fromTop = (fs::path(top).parent_path() / file).string();
-            file = fileExists(fromTop) ? fromTop
-                                       : (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
+            file =
+                fileExists(fromTop) ? fromTop : (fs::path(opts_.caseDir.empty() ? "." : opts_.caseDir) / file).string();
         }
         if (!fileExists(file)) lx.error("undefined variable $" + name + ": cannot find file " + file);
         if (depth_ >= kMaxIncludeDepth) lx.error("$" + name + ": nesting too deep");
@@ -2223,8 +2223,8 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             }
             bool found = false;
             std::string error;
-            const std::string text = expandConfigFile(rest, fileDir, dirs, found, error,
-                                                      d == "includeModel" ? "fvModels" : "fvConstraints");
+            const std::string text =
+                expandConfigFile(rest, fileDir, dirs, found, error, d == "includeModel" ? "fvModels" : "fvConstraints");
             if (!error.empty()) lx.error(error);
             if (!text.empty()) {
                 Lexer sub(text, "<#" + d + rest + ">");

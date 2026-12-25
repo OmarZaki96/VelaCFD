@@ -2371,11 +2371,51 @@ multi-component phases, Lee phase change and melting solids.
   models OpenFOAM v1912 builds for this solver.
 - **Closed domains:** when no boundary fixes `p_rgh`, the level is set with
   `pRefCell`/`pRefPoint` and `pRefValue` (PIMPLE), as in interFoam cases.
+- **Moving meshes:** `constant/dynamicMeshDict` with a motion solver (for
+  example solidBody rotation with cyclicAMI between the rotor and the
+  stator) moves the mesh once per time step, after the phase fractions and
+  before the PIMPLE loop (or in every outer iteration with
+  `moveMeshOuterCorrectors`); `correctPhi` rebuilds the flux from `Uf`.
 - **Not yet:** other mass transfer models, more than one model per specie,
-  `nYiSubCycles` > 1, `nOuterCorrectors` > 1, fvOptions, LTS and ddt schemes
-  other than Euler and coupled patches other than processor patches are
+  `nYiSubCycles` > 1, fvOptions, LTS and ddt schemes other than Euler are
   refused. Decomposed runs (`-parallel`) match OpenFOAM v1912's decomposed
   runs.
+
+### OpenFOAM v2412 cases
+
+A case written by OpenFOAM v2412 (its banner) follows v2412's solver, which
+differs from v1912's:
+
+- the alpha sub-cycles (`nAlphaSubCycles`) repeat the whole phase-system
+  solve (compression fluxes, mass-transfer sources, limiter, implicit
+  predictor and MULES correction) on a part of the time step each, and the
+  mixture mass flux is their time average; v1912 sub-cycles only the
+  explicit MULES step;
+- the PIMPLE loop has no continuity solve (rho is the mixture density of
+  the new phase fractions) and solves species and temperature before the
+  momentum equation, which sees the phase properties of the new
+  temperature;
+- the latent heat of the mass-transfer models goes in implicitly (`Sp`/`Su`
+  of each model, with the latent heat of the direction of the net transfer)
+  and the pressure equation gets the volume change only when every model
+  has `includeVolChange` on;
+- `kineticGasEvaporation` (Hertz-Knudsen, with the interface area from the
+  cells cut by the `isoAlpha` iso-surface of the point-interpolated phase
+  fraction; serial runs);
+- tabulated thermo (`icoTabulated` density, `hTabulated` heat capacity,
+  `tabulated` viscosity and conductivity, on non-uniform temperature tables
+  of up to 8 rows);
+- the point values next to a cyclicAMI also take the contributions from the
+  other side of it (also for every point interpolation of a v2412 case).
+
+`tests/multiphase/ico_reacting_v2412_validation.sh <build-dir>` builds a
+four-phase rotating mixer (the mesh of the v1912 mixerVesselAMI2D tutorial)
+with evaporation, surface tension, tabulated phases and 3 alpha sub-cycles,
+and compares 3 time steps with results stored from OpenFOAM v2412 (they
+agree to 1e-10); a changed evaporation coefficient and a single sub-cycle
+must fail. The v2412 mixerVesselAMI2D and solidMelting2D tutorials match
+v2412 to 1e-10 too; poolEvaporation needs externalWallHeatFluxTemperature,
+which this solver refuses.
 
 `tests/multiphase/ico_reacting_multiphase_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `icoReactingMultiphaseInterFoam` and `vela -strict` with

@@ -293,7 +293,7 @@ void initComponents(const LduMatrix& A, const std::vector<Span<const scalar>>& d
         });
     nf.assign(nc, 0);
     for (int d = 0; d < nc; ++d) {
-        nf[d] = S.nf[d] + detail::normSmall;
+        nf[d] = A.noNorm() ? scalar(1) : S.nf[d] + detail::normSmall;
         perfs[d].initialResidual = S.res[d] / nf[d];
         perfs[d].finalResidual = perfs[d].initialResidual;
     }
@@ -1072,7 +1072,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
         precon_->update(A);
         A.cacheRowValues();
         copy(r0, cspan(r));
-        if (precon_->deviceResident() && pbicgstabOnDevice()) {
+        if (precon_->deviceResident() && pbicgstabOnDevice() && !A.hasPsiAdjust()) {
             solveOnDevice(A, x, nf, perf);
             perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
             return perf;
@@ -1650,8 +1650,7 @@ SolverPerformance PBiCG::solve(const LduMatrix& A, Span<scalar> x, Span<const sc
     SolverPerformance perf;
     perf.solverName = controls_.preconditioner + "PBiCG";
     for (Array<scalar>* a : {&rA_, &rT_, &wA_, &wT_, &pA_, &pT_}) ensureSize(*a, n);
-    Span<scalar> rA = rA_.span(), rT = rT_.span(), wA = wA_.span(), wT = wT_.span(), pA = pA_.span(),
-                 pT = pT_.span();
+    Span<scalar> rA = rA_.span(), rT = rT_.span(), wA = wA_.span(), wT = wT_.span(), pA = pA_.span(), pT = pT_.span();
     // A x, A^T x; rA = b - A x, rT = b - A^T x
     A.Amul(wA, cspan(x));
     A.Tmul(wT, cspan(x));

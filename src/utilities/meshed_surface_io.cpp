@@ -219,7 +219,7 @@ bool isWordStart(const std::string& w) {
 
 }  // namespace
 
-MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, const char* tool) {
+MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, const char* tool, bool readRegions) {
     VtkCursor c{text, 0, file, tool};
     c.line();  // header
     c.line();  // title
@@ -228,6 +228,7 @@ MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, co
     if (dataType != "ASCII") io::refuse(tool, file + ": VTK data type " + dataType + " (only ASCII is read)");
     MeshedSurface s;
     long nLines = 0, wanted = -1;
+    bool cellData = false;
     while (!c.atEnd()) {
         const std::size_t mark = c.pos;
         const std::string tag = c.token();
@@ -278,6 +279,7 @@ MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, co
             c.integers(c.integer());
             nLines += n;
         } else if (tag == "POINT_DATA" || tag == "CELL_DATA") {
+            cellData = tag == "CELL_DATA";
             wanted =
                 tag == "POINT_DATA" ? static_cast<long>(s.points.size()) : static_cast<long>(s.faces.size()) + nLines;
             const long n = c.integer();
@@ -291,8 +293,21 @@ MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, co
                 const std::string name = c.token();
                 const long nComp = c.integer(), nTuples = c.integer();
                 const std::string ty = c.token();
-                if (name == "region" || name == "STLSolidLabeling")
-                    io::refuse(tool, file + ": VTK region field " + name);
+                const bool region = name == "region" || name == "STLSolidLabeling";
+                if (region && readRegions && cellData && nLines == 0 && nComp == 1 &&
+                    nTuples == static_cast<long>(s.faces.size())) {
+                    // Polygon regions (readRegions: zones without names).
+                    s.zone.resize(s.faces.size());
+                    int nz = 0;
+                    for (int& z : s.zone) {
+                        z = static_cast<int>(c.number());
+                        if (z < 0) io::refuse(tool, file + ": negative VTK region");
+                        nz = std::max(nz, z + 1);
+                    }
+                    s.zoneNames.assign(static_cast<std::size_t>(nz), "");
+                    continue;
+                }
+                if (region) io::refuse(tool, file + ": VTK region field " + name);
                 if (wanted != -1 && nTuples != wanted)
                     throw std::runtime_error(file + ": Expected " + std::to_string(wanted) + " tuples but only have " +
                                              std::to_string(nTuples));
@@ -325,8 +340,11 @@ MeshedSurface readMeshedVtk(const std::string& text, const std::string& file, co
         for (int v : f)
             if (v < 0 || static_cast<std::size_t>(v) >= s.points.size())
                 io::refuse(tool, file + ": face vertex " + std::to_string(v) + " out of range");
-    s.zone.assign(s.faces.size(), 0);
-    s.zoneNames = {"zone0"};
+    if (s.zone.size() != s.faces.size()) {
+        s.zone.assign(s.faces.size(), 0);
+        s.zoneNames = {"zone0"};
+    } else
+        for (std::size_t z = 0; z < s.zoneNames.size(); ++z) s.zoneNames[z] = "zone" + std::to_string(z);
     return s;
 }
 

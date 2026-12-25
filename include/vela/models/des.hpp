@@ -59,6 +59,9 @@ public:
         scalar Ctrans = 67.7;
         // v2412 IDDES `fe false`: the Gritskevich et al. (2011) form.
         bool fe = true;
+        // psi without the low-Re correction: 1 in v1912, 0 in v2412 (its
+        // psi field starts at zero and only the correction fills it).
+        scalar psiUncorrected = 1;
         DesMode mode;
         IddesCoeffs iddes;
     };

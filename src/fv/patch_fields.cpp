@@ -680,6 +680,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "atmBoundaryLayerInletVelocity",
             "atmBoundaryLayerInletK",
             "atmBoundaryLayerInletEpsilon",
+            "atmBoundaryLayerInletOmega",
             "inletOutlet",
             "zeroInletOutlet (OpenFOAM 13)",
             "uniformInletOutlet",
@@ -768,6 +769,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "syringePressure",
             "scaledFixedValue",
             "exprFixedValue, exprMixed (scalars and vectors)",
+            "uniformMixed (scalars and vectors; OpenFOAM v2412)",
             "mapped",
             "mappedMixedField (OpenFOAM v2412, between worlds: -world)",
             "mappedValue (OpenFOAM Foundation)",
@@ -837,6 +839,83 @@ template <class T>
     throw std::runtime_error("boundary condition " + t + " on patch " + p.name + " applies to " + needed +
                              " fields, not " + rankName(FieldTraits<T>::nComponents) + " fields");
 }
+
+// overset: zero gradient. OpenFOAM v2412's oversetFvPatchField is a
+// coupled patch with a zero neighbour: no convection through it, and its
+// laplacian coefficients those of a zero value on the face; v1912's acts
+// as zero gradient.
+template <class T>
+class OversetPatchField : public MixedPatchField<T> {
+public:
+    OversetPatchField(const FvContext& ctx, label patchi, typename MixedPatchField<T>::Kind kind,
+                      const PatchFieldSpec<T>& spec, const std::string& type)
+        : MixedPatchField<T>(ctx, patchi, kind, spec, type) {
+        if (spec.dict) {
+            const io::Dictionary& d = *spec.dict;
+            if (d.found("fluxCorrection"))
+                fluxCorrection_ = d.template get<bool>("fluxCorrection");
+            else if (d.found("massCorrection"))
+                fluxCorrection_ = d.template get<bool>("massCorrection");
+            if (d.found("zone")) zone_ = d.template get<label>("zone");
+            if (d.found("setHoleCellValue") && d.template get<bool>("setHoleCellValue")) {
+                if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+                    holeValue_ = d.template get<T>("holeCellValue");
+                    setHole_ = true;
+                } else {
+                    io::refuse("overset", "overset setHoleCellValue: only scalar and vector fields");
+                }
+            }
+        }
+        if (fluxCorrection_ && FieldTraits<T>::nComponents != 1)
+            io::refuse("overset", "overset fluxCorrection: only scalar fields");
+    }
+    bool oversetFluxCorrection(label& zone) const override {
+        zone = zone_;
+        return fluxCorrection_;
+    }
+    const T* oversetHoleCellValue() const override { return setHole_ ? &holeValue_ : nullptr; }
+
+private:
+    bool fluxCorrection_ = false;
+    label zone_ = -1;
+    bool setHole_ = false;
+    T holeValue_{};
+
+public:
+    void valueInternalCoeffs(T* out) const override {
+        if (io::v2412Dialect()) {
+            zeroPatch(this->bstart_, this->size_, out);
+        } else {
+            MixedPatchField<T>::valueInternalCoeffs(out);
+        }
+    }
+    void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override {
+        if (io::v2412Dialect()) {
+            zeroPatch(this->bstart_, this->size_, out);
+        } else {
+            MixedPatchField<T>::valueBoundaryCoeffs(internal, boundary, out);
+        }
+    }
+    // v2412 laplacian: coupledFvPatchField's -deltaCoeffs on the diagonal,
+    // with the (zero) neighbour value as the boundary side.
+    void gradientInternalCoeffs(T* out) const override {
+        if (!io::v2412Dialect()) {
+            MixedPatchField<T>::gradientInternalCoeffs(out);
+            return;
+        }
+        const FvMeshView m = this->ctx_.mesh().view();
+        const label start = this->start_;
+        T* o = out + this->bstart_;
+        parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(-m.deltaCoeffs[start + i]); });
+    }
+    void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override {
+        if (io::v2412Dialect()) {
+            zeroPatch(this->bstart_, this->size_, out);
+        } else {
+            MixedPatchField<T>::gradientBoundaryCoeffs(internal, boundary, out);
+        }
+    }
+};
 
 }  // namespace
 
@@ -950,6 +1029,18 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "activeBaffleVelocity" || t == "activePressureForceBaffleVelocity") {
             io::refuse("jumpCyclic", "patch " + p.name + ": boundary condition " + t + " is not implemented");
         }
+        // v2412 useImplicit: the cyclicAMI faces assembled into the matrix
+        // (lduPrimitiveMeshAssembly), each source face split into its
+        // overlaps with the source-side coefficient times the source
+        // weight on both sides. The target rows then differ from the
+        // interpolated coupling Vela solves with (1% in p on the
+        // implicitAMI tutorial), so it is refused rather than approximated.
+        if (spec.dict && (p.type == "cyclicAMI" || p.type == "cyclicACMI") &&
+            spec.dict->template getOrDefault<bool>("useImplicit", false))
+            io::refuse("useImplicit",
+                       "patch " + p.name +
+                           ": useImplicit true (OpenFOAM v2412's implicit AMI coupling, "
+                           "where the target faces take the source faces' coefficients) is not supported");
         return std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
     }
     if (t == "cyclic") {
@@ -1079,6 +1170,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                                                                               : "mappedInternalValue");
         }
     }
+    if (t == "uniformMixed") {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            return std::make_unique<UniformMixedPatchField<T>>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar or vector");
+        }
+    }
     if (t == "exprFixedValue" || t == "exprMixed") {
         if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
             return std::make_unique<ExprPatchField<T>>(ctx, patchi, spec, t == "exprMixed");
@@ -1123,6 +1221,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         } else {
             spec.value = {FieldTraits<T>::uniform(0)};
             return std::make_unique<M>(ctx, patchi, K::fixedValue, spec, t);
+        }
+    }
+    if (t == "atmTurbulentHeatFluxTemperature" && io::v2412Dialect()) {
+        if constexpr (std::is_same_v<T, scalar>) {
+            return std::make_unique<AtmTurbulentHeatFluxTemperaturePatchField>(ctx, patchi, spec);
+        } else {
+            wrongRank<T>(t, p, "scalar");
         }
     }
     if (t == "fixedMeanOutletInlet" || t == "uniformFixedGradient" || t == "fixedProfile" ||
@@ -1176,7 +1281,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             throw std::runtime_error("patch " + p.name + ": overset condition on a patch of type " + p.type +
                                      " (the mesh patch must be of type overset)");
         }
-        return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
+        return std::make_unique<OversetPatchField<T>>(ctx, patchi, K::zeroGradient, spec, t);
     }
     if (t == "fixedGradient") return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec);
     // fixedFluxPressure: the gradient is set by the pressure solver each
@@ -1224,10 +1329,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
         t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "nutkRoughWallFunction" ||
-        t == "nutkAtmRoughWallFunction" || t == "nutURoughWallFunction" || t == "nutTabulatedWallFunction" ||
-        t == "epsilonWallFunction" || t == "omegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction" ||
-        t == "compressible::alphatWallFunction" || t == "compressible::alphatJayatillekeWallFunction" ||
-        t == "alphatJayatillekeWallFunction" || t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
+        t == "nutkAtmRoughWallFunction" || t == "atmNutkWallFunction" || t == "nutURoughWallFunction" ||
+        t == "nutTabulatedWallFunction" || t == "epsilonWallFunction" || t == "omegaWallFunction" ||
+        t == "atmEpsilonWallFunction" || t == "atmOmegaWallFunction" || t == "atmAlphatkWallFunction" ||
+        t == "v2WallFunction" || t == "fWallFunction" || t == "compressible::alphatWallFunction" ||
+        t == "compressible::alphatJayatillekeWallFunction" || t == "alphatJayatillekeWallFunction" ||
+        t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
         t == "compressible::alphatWallBoilingWallFunction" || t == "nutkFilmWallFunction" ||
         t == "alphatFilmWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
@@ -1417,9 +1524,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     if (t == "freestream") {
         // inletOutlet towards freestreamValue.
-        if (spec.dict && spec.dict->found("freestreamBC")) {
-            io::refuse("freestreamBC",
-                       "patch " + p.name + ": freestream with freestreamBC is not supported yet; give freestreamValue");
+        if (spec.dict && spec.dict->found("freestreamBC") && !spec.dict->found("freestreamValue")) {
+            if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+                return std::make_unique<FreestreamBCPatchField<T>>(ctx, patchi, spec);
+            } else {
+                io::refuse("freestreamBC",
+                           "patch " + p.name + ": freestream with freestreamBC on tensor fields is not supported");
+            }
         }
         if (!spec.dict || !spec.dict->found("freestreamValue")) {
             throw std::runtime_error("patch " + p.name + ": freestream needs freestreamValue");
@@ -1444,6 +1555,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<SpecieTransferTemperature13PatchField>(ctx, patchi, spec);
         if (t == "semiPermeableBaffleMassFraction")
             return std::make_unique<SemiPermeableBaffleMassFractionPatchField>(ctx, patchi, spec);
+        if (t == "speciesSorption") return std::make_unique<SpeciesSorptionPatchField>(ctx, patchi, spec);
+        if (t == "enthalpySorption") return std::make_unique<EnthalpySorptionPatchField>(ctx, patchi, spec);
         if (t == "outletMachNumberPressure")
             return std::make_unique<OutletMachNumberPressurePatchField>(ctx, patchi, spec);
         if (t == "variableHeightFlowRate") return std::make_unique<VariableHeightFlowRatePatchField>(ctx, patchi, spec);
@@ -1508,6 +1621,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "atmBoundaryLayerInletEpsilon")
             return std::make_unique<AtmBoundaryLayerInletPatchField<scalar>>(
                 ctx, patchi, spec, AtmBoundaryLayerInletPatchField<scalar>::Quantity::epsilon);
+        if (t == "atmBoundaryLayerInletOmega")
+            return std::make_unique<AtmBoundaryLayerInletPatchField<scalar>>(
+                ctx, patchi, spec, AtmBoundaryLayerInletPatchField<scalar>::Quantity::omega);
         if (t == "turbulentIntensityKineticEnergyInlet")
             return std::make_unique<TI>(ctx, patchi, TI::Model::intensityK, spec);
         if (t == "turbulentMixingLengthDissipationRateInlet")
@@ -1527,8 +1643,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "variableHeightFlowRate" || t == "multiphaseEuler::alphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
             t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure" ||
-            t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" || t == "rotatingTotalPressure" ||
-            t == "plenumPressure")
+            t == "atmBoundaryLayerInletK" || t == "atmBoundaryLayerInletEpsilon" || t == "atmBoundaryLayerInletOmega" ||
+            t == "rotatingTotalPressure" || t == "plenumPressure")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {

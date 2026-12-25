@@ -2529,6 +2529,15 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             opts.precision = std::max(opts.precision, hooks->minPrecision);
         std::vector<ProcMesh> procs;
         bool groupsWarned = false;
+        // v2412 point patches (constant/polyMesh/pointMesh/boundary, from
+        // surfaceMeshExtract): each processor gets the mesh's patches, the
+        // meshPoint patches restricted to its points, then its processor
+        // patches. As v2412's meshPointPatch mapping, each kept constraint
+        // becomes one constraint (1) of the same direction.
+        std::vector<io::PointBoundaryPatch> pointPatches;
+        const fs::path pointBoundary = root / "constant" / rdir / "polyMesh/pointMesh/boundary";
+        if (!io::foundationDialect() && fs::exists(pointBoundary))
+            pointPatches = io::readPointMeshBoundary(pointBoundary.string());
         if (load) {
             const fs::path cellProcFile = fs::path(io::polyMeshDir(a.caseDir, a.region)) / "cellProc";
             if (!io::fileExists(cellProcFile.string()) ||
@@ -2828,6 +2837,52 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (!io::foundationDialect())
                     writeLabelList(pmDir / "boundaryProcAddressing", "labelList", "boundaryProcAddressing", loc,
                                    pm.patchAddr, opts);
+                if (!pointPatches.empty()) {
+                    std::vector<label> local(static_cast<std::size_t>(mesh.nPoints()), -1);
+                    for (std::size_t k = 0; k < pm.pointAddr.size(); ++k)
+                        local[static_cast<std::size_t>(pm.pointAddr[k])] = static_cast<label>(k);
+                    std::vector<io::PointBoundaryPatch> out;
+                    std::vector<label> addr;
+                    for (std::size_t q = 0; q < pm.mesh.patches.size(); ++q) {
+                        if (pm.patchAddr[q] < 0) continue;
+                        const std::string& name = pm.mesh.patches[q].name;
+                        std::size_t j = 0;
+                        while (j < pointPatches.size() && pointPatches[j].name != name) ++j;
+                        if (j == pointPatches.size())
+                            throw std::runtime_error(pointBoundary.string() + ": no point patch " + name);
+                        out.push_back(pointPatches[j]);
+                        addr.push_back(static_cast<label>(j));
+                    }
+                    for (std::size_t j = 0; j < pointPatches.size(); ++j) {
+                        const io::PointBoundaryPatch& sp = pointPatches[j];
+                        if (!sp.meshPoint) continue;
+                        io::PointBoundaryPatch lp;
+                        lp.name = sp.name;
+                        lp.meshPoint = true;
+                        for (std::size_t k = 0; k < sp.meshPoints.size(); ++k) {
+                            const label l = local[static_cast<std::size_t>(sp.meshPoints[k])];
+                            if (l < 0) continue;
+                            lp.meshPoints.push_back(l);
+                            lp.constraints.emplace_back(1, sp.constraints[k].second);
+                        }
+                        out.push_back(std::move(lp));
+                        addr.push_back(static_cast<label>(j));
+                    }
+                    for (std::size_t q = 0; q < pm.mesh.patches.size(); ++q) {
+                        if (pm.patchAddr[q] >= 0) continue;
+                        io::PointBoundaryPatch lp;
+                        lp.name = pm.mesh.patches[q].name;
+                        lp.dict.setText("type", pm.mesh.patches[q].type);
+                        lp.dict.setText("inGroups", "1(" + pm.mesh.patches[q].type + ")");
+                        out.push_back(std::move(lp));
+                        addr.push_back(-1);
+                    }
+                    const fs::path ppDir = pmDir / "pointMesh";
+                    fs::create_directories(ppDir, ec);
+                    io::writePointMeshBoundary((ppDir / "boundary").string(), out, opts);
+                    writeLabelList(ppDir / "boundaryProcAddressing", "labelList", "boundaryProcAddressing",
+                                   loc + "/pointMesh", addr, opts);
+                }
                 // v2412 constructs each processor's Time (printing the
                 // switches again) before its statistics.
                 if (esi24) printOptimisationSwitches(control, tool);
@@ -3122,8 +3177,22 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                                        : mesh.nPoints();
                 io::ParseOptions po;
                 po.caseDir = a.caseDir;
-                io::FieldData f =
-                    io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues, po);
+                // Point fields also hold the meshPoint patches (after the
+                // mesh's patches here).
+                std::vector<io::PatchInfo> pointInfos;
+                const bool withMeshPoints = kind == FieldKind::point && !pointPatches.empty();
+                if (withMeshPoints) {
+                    pointInfos = extras.patches;
+                    for (const io::PointBoundaryPatch& bp : pointPatches) {
+                        if (!bp.meshPoint) continue;
+                        io::PatchInfo info;
+                        info.name = bp.name;
+                        info.type = "meshPoint";
+                        pointInfos.push_back(info);
+                    }
+                }
+                io::FieldData f = io::readField(path, withMeshPoints ? &pointInfos : &extras.patches,
+                                                kind == FieldKind::point ? nullptr : &sizes, nValues, po);
                 if (esi24 && !hooks) codedPatchLog2412(f, path, -1, codedSeen, root, tool);
                 if (internalCls) {
                     // A DimensionedField: its cells' values per processor.
@@ -3151,6 +3220,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     // themselves (their written form): only point
                     // uniformFixedValue (fvMotionSolvers) is decoded.
                     for (std::size_t q = 0; q < f.patches.size(); ++q) {
+                        if (q >= mesh.patches.size()) break;  // meshPoint patches: as read
                         if (kind == FieldKind::point && f.patches[q].type == "uniformFixedValue" &&
                             !f.patches[q].hasValue && mesh.patches[q].type != "empty" &&
                             libraryPatchType(cls, "uniformFixedValue", libNames) == LibraryPatchType::library) {
@@ -3295,8 +3365,16 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         for (label fi = 0; fi < pm.mesh.nInternalFaces(); ++fi)
                             for (int k = 0; k < nc; ++k) out.internal.push_back(internal[pm.faces[fi].orig * nc + k]);
                     }
+                    bool meshPointsAdded = false;
                     for (std::size_t q = 0; q < pm.mesh.patches.size(); ++q) {
                         const Patch& pp = pm.mesh.patches[q];
+                        if (withMeshPoints && !meshPointsAdded && pm.patchAddr[q] < 0) {
+                            // v2412 pointBoundaryMesh order: the meshPoint patches
+                            // before the processor patches, as read.
+                            for (std::size_t j = mesh.patches.size(); j < f.patches.size(); ++j)
+                                out.patches.push_back(f.patches[j]);
+                            meshPointsAdded = true;
+                        }
                         io::PatchFieldData pd;
                         pd.name = pp.name;
                         pd.valueUniform = false;
@@ -3547,6 +3625,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         }
                         out.patches.push_back(std::move(pd));
                     }
+                    if (withMeshPoints && !meshPointsAdded)
+                        for (std::size_t j = mesh.patches.size(); j < f.patches.size(); ++j)
+                            out.patches.push_back(f.patches[j]);
                     const fs::path pdir = root / ("processor" + std::to_string(p)) / t / rdir;
                     fs::create_directories(pdir, ec);
                     io::writeField((pdir / name).string(), out, t + rsuf, opts);

@@ -45,6 +45,7 @@ endif()
 set(VELA_HOST_SOURCES
   src/thermo/chemistry_isat.cpp
   src/core/profile.cpp
+  src/core/case_local.cpp
   src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp
@@ -78,6 +79,7 @@ set(VELA_HOST_SOURCES
   src/io/writer.cpp
   src/io/file_handler.cpp
   src/io/mesh_io.cpp
+  src/io/point_mesh_boundary.cpp
   src/io/field_io.cpp
   src/io/case.cpp
   src/io/foundation_fv_models.cpp
@@ -179,6 +181,8 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_ou_force.cpp
   src/fv/fv_option_wave_damping.cpp
   src/fv/fv_option_solid_thermal_equilibrium.cpp
+  src/fv/fv_option_atm.cpp
+  src/fv/sorption_patch_fields.cpp
   src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
@@ -198,12 +202,14 @@ set(VELA_CUDA_SOURCES
   src/models/k_omega_sst_sas.cpp
   src/models/v2f.cpp
   src/models/k_epsilon_phit_f.cpp
+  src/models/k_l.cpp
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
   src/models/les_filter.cpp
   src/models/dynamic_k_eqn.cpp
   src/models/dynamic_lagrangian.cpp
   src/models/reynolds_stress.cpp
+  src/models/generalized_newtonian.cpp
   src/models/maxwell.cpp
   src/models/des.cpp
   src/models/k_omega_sst_lm.cpp
@@ -220,6 +226,10 @@ set(VELA_CUDA_SOURCES
   src/solvers/adjoint_shape.cpp
   src/solvers/adjoint_topology.cpp
   src/solvers/adjoint_topology_iso.cpp
+  src/solvers/adjoint_isqp.cpp
+  src/solvers/adjoint_mma.cpp
+  src/solvers/adjoint_komega_sst.cpp
+  src/solvers/adjoint_shape_isqp.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
@@ -233,6 +243,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/coded_motion.cpp
+  src/solvers/point_smoothing_motion.cpp
   src/solvers/lumped_point_movement.cpp
   src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
@@ -246,7 +258,9 @@ set(VELA_CUDA_SOURCES
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/over_buoyant.cpp
+  src/solvers/inter_overset.cpp
   src/solvers/over_inter.cpp
+  src/solvers/over_inter_phase_change.cpp
   src/solvers/over_rho_pimple.cpp
   src/solvers/over_rho_simple.cpp
   src/solvers/mesh_refinement.cpp
@@ -341,6 +355,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_functions.cpp
   src/functionObjects/zone_sub_mesh.cpp
   src/functionObjects/field_operations.cpp
+  src/functionObjects/obukhov_length.cpp
   src/functionObjects/field_utilities.cpp
   src/functionObjects/euler_function_objects.cpp
   src/functionObjects/map_fields.cpp
@@ -531,6 +546,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/sets.cpp
   src/functionObjects/sets_of13.cpp
   src/functionObjects/iso_surface_cell.cpp
+  src/functionObjects/iso_surface_topo.cpp
   src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
   src/functionObjects/ensight_write.cpp

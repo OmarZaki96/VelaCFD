@@ -1,0 +1,1 @@
+- `AMIWeights` `writeFields yes`: each AMI pair's weight sums as `postProcessing/<name>/<time>/<patch>_src.vtp` and `<neighbour>_tgt.vtp` (serial runs).

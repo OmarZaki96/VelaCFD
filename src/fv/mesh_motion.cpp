@@ -7,10 +7,12 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
 
+#include "vela/core/case_local.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/table_file.hpp"
 #include "vela/io/case.hpp"
@@ -18,6 +20,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
 
@@ -426,7 +429,9 @@ private:
 }  // namespace
 
 DrivenLinearMotion::DrivenLinearMotion(const io::Dictionary& d)
-    : velocityName_(d.get<std::string>("CofGvelocity")), normal_(d.found("normal") ? d.get<Vec3>("normal") : Vec3{}) {}
+    : velocityName_(d.found("cOfGdisplacement") ? std::string() : d.get<std::string>("CofGvelocity")),
+      displacementName_(d.found("cOfGdisplacement") ? d.get<std::string>("cOfGdisplacement") : std::string()),
+      normal_(d.found("normal") ? d.get<Vec3>("normal") : Vec3{}) {}
 
 void DrivenLinearMotion::advance(const Vec3& velocity, double deltaT) {
     const Vec3 v = velocity - normal_ * dot(velocity, normal_);
@@ -480,13 +485,13 @@ void MeshMotion::parseList(const io::Dictionary& sl, const PolyMesh& mesh, const
                 if (q->bodyMotion())
                     io::refuse("dynamicMesh", sub.path() + ": more than one moving body in a list of "
                                                            "motion solvers is not supported yet");
-            if (part->solver_ != "sixDoFRigidBodyMotion")
+            if (part->solver_ != "sixDoFRigidBodyMotion" && part->solver_ != "rigidBodyMotion")
                 io::refuse("dynamicMesh", sub.path() + ": " + part->solver_ + " in a list of motion solvers");
             part->zonePoints_ = part->selectedPoints(*part->coeffs_, mesh, extras);
         } else {
             io::refuse("dynamicMesh", sub.path() + ": motionSolver " + part->solver_ +
-                                          " in a list of motion solvers is not supported yet (solidBody "
-                                          "and sixDoFRigidBodyMotion are)");
+                                          " in a list of motion solvers is not supported yet (solidBody, "
+                                          "sixDoFRigidBodyMotion and rigidBodyMotion are)");
         }
         part->description_ = e->keyword() + ": " + part->description_ + " (" +
                              std::to_string(part->zonePoints_.size()) + " points)";
@@ -501,10 +506,10 @@ void MeshMotion::parseList(const io::Dictionary& sl, const PolyMesh& mesh, const
     description_ += ")";
 }
 
-bool& MeshMotion::motionSolverOnly() {
-    static bool only = false;
-    return only;
-}
+namespace {
+CaseLocal<bool> motionSolverOnlyValue(false);  // per case (vela ensemble)
+}  // namespace
+bool& MeshMotion::motionSolverOnly() { return motionSolverOnlyValue.get(); }
 
 std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const PolyMesh& mesh,
                                             const io::MeshExtras& extras, const std::string& region) {
@@ -548,7 +553,20 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     io::notices().watch(dict, "constant/dynamicMeshDict");
     dict.findEntry("dynamicFvMeshLibs");  // libraries: nothing to load
     const std::string type = dict.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
+    // staticOversetFvMesh: an overset mesh that does not move (the stencil
+    // is built once; the overset solver sets it up itself).
     if (type == "staticFvMesh") return nullptr;
+    if (type == "staticOversetFvMesh") {
+        // OpenFOAM ignores its motion solver entries too.
+        std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
+            for (const io::Entry* e : d.entries()) {
+                e->markUsed();
+                if (e->isDict()) markAll(e->dict());
+            }
+        };
+        markAll(dict);
+        return nullptr;
+    }
     if (type == "dynamicMultiMotionSolverFvMesh") {
         // One motion solver per cellZone, applied in order to the zone's
         // points (a point in two zones takes the later solver's position).
@@ -642,6 +660,32 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         parseList(*sl, mesh, extras);
         return;
     }
+    if (solver == "multiDisplacement") {
+        // OpenFOAM v2412: the listed displacement solvers in turn, each on
+        // the points and displacement the previous one left.
+        const io::Dictionary* sl = dict.findDict("solvers");
+        if (!sl) throw std::runtime_error(dict.path() + ": multiDisplacement without a solvers dictionary");
+        std::string desc;
+        for (const io::Entry* e : sl->entries()) {
+            if (!e->isDict()) continue;
+            const io::Dictionary& sub = *sl->findDict(e->keyword());
+            auto part = std::unique_ptr<MeshMotion>(new MeshMotion);
+            part->caseDir_ = caseDir_;
+            part->parse(sub, mesh, extras);
+            const std::string& s = part->solver_;
+            if (s != "displacementLaplacian" && s != "displacementPointSmoothing")
+                io::refuse("dynamicMesh", sub.path() + ": motionSolver " + s +
+                                              " in multiDisplacement is not supported yet (displacementLaplacian "
+                                              "and displacementPointSmoothing are)");
+            desc += (desc.empty() ? "" : ", ") + e->keyword();
+            sequence_.emplace_back(e->keyword(), std::move(part));
+        }
+        if (sequence_.empty()) throw std::runtime_error(sl->path() + ": no motion solvers");
+        coeffs_ = &dict;
+        solver_ = solver;
+        description_ = "multiDisplacement (" + desc + ")";
+        return;
+    }
     if (solver == "multiValveEngine" && io::foundationDialect()) {
         // OpenFOAM 13's mover (io::readDynamicMeshDict names it as a motion
         // solver); moved by solvers::newMultiValveEngineMotion.
@@ -665,7 +709,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         return;
     }
     if (solver == "displacementLaplacian" || solver == "velocityLaplacian" || solver == "displacementSBRStress" ||
-        solver == "displacementLayeredMotion") {
+        solver == "displacementLayeredMotion" || solver == "displacementPointSmoothing" || solver == "coded") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
         coeffs_ = &lc;
@@ -731,13 +775,14 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         return;
     }
     if (solver != "solidBody" && solver != "solidBodyDisplacementLaplacian") {
-        io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
-                                      " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
-                                      "multiSolidBodyMotionSolver, motionSolverList, velocityComponentLaplacian, velocityLaplacian, "
-                                      "displacementComponentLaplacian, displacementLaplacian, displacementSBRStress, "
-                                      "displacementLayeredMotion, "
-                                      "sixDoFRigidBodyMotion and "
-                                      "rigidBodyMotion are)");
+        io::refuse("dynamicMesh",
+                   "constant/dynamicMeshDict: motionSolver " + solver +
+                       " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
+                       "multiSolidBodyMotionSolver, motionSolverList, velocityComponentLaplacian, velocityLaplacian, "
+                       "displacementComponentLaplacian, displacementLaplacian, displacementSBRStress, "
+                       "displacementLayeredMotion, displacementPointSmoothing, multiDisplacement, coded, "
+                       "sixDoFRigidBodyMotion and "
+                       "rigidBodyMotion are)");
     }
     // solidBodyDisplacementLaplacian: displacementLaplacian on top of the
     // solid-body motion (points = moved initial points + displacement).
@@ -788,7 +833,16 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
 
 std::vector<label> MeshMotion::readCellSet(const std::string& name, const std::string& where) const {
     namespace fs = std::filesystem;
-    const fs::path f = fs::path(caseDir_) / "constant" / "polyMesh" / "sets" / name;
+    fs::path f = fs::path(caseDir_) / "constant" / "polyMesh" / "sets" / name;
+    // Decomposed runs: the processor's own set (decomposePar decomposes
+    // the sets; the case's set has undecomposed cell labels).
+    if (parallel::nRanks() > 1) {
+        f = fs::path(caseDir_) / ("processor" + std::to_string(parallel::myRank())) / "constant" / "polyMesh" / "sets" /
+            name;
+        if (!fs::exists(f))
+            io::refuse("dynamicMesh", where + "/cellSet: decomposed run without " + f.string() +
+                                          " (decompose the case with its sets, or select the cells with a cellZone)");
+    }
     if (!fs::exists(f)) throw std::runtime_error(where + "/cellSet: cannot find " + f.string());
     return io::readSetLabels(f.string());
 }

@@ -210,7 +210,7 @@ public:
     // Building blocks (public: nvcc's device lambdas).
     void stepOverset();
     // mesh.update() and the masking that follows it.
-    void updateOverset();
+    void updateOverset(bool correctPhi);
     // rhoEqn.H with the overset rows.
     void solveContinuityOverset(bool finalIter);
     void correctPressureOverset(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o, bool ddtCorr);

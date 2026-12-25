@@ -56,6 +56,7 @@
 #include "vela/solvers/mppic_inter.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
+#include "vela/solvers/over_inter_phase_change.hpp"
 #include "vela/solvers/pdr.hpp"
 #include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/reacting.hpp"
@@ -262,6 +263,8 @@ enum class Kind {
     overPimple,
     overBuoyantPimple,
     overInter,
+    overInterPhaseChange,
+    overCompressibleInter,
     overRhoPimple,
     overRhoSimple,
     rhoCentralDyM,
@@ -459,6 +462,10 @@ const std::vector<Application> applications = {
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"overInterDyMFoam", Kind::overInter, "interFoam on moving overset meshes (cellVolumeWeight, inverseDistance)"},
+    {"overCompressibleInterDyMFoam", Kind::overCompressibleInter,
+     "compressibleInterFoam on moving overset meshes (OpenFOAM v2412)"},
+    {"overInterPhaseChangeDyMFoam", Kind::overInterPhaseChange,
+     "interPhaseChangeFoam (cavitation) on moving overset meshes (OpenFOAM v2412)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
     {"interPhaseChangeDyMFoam", Kind::interPhaseChange,
@@ -499,8 +506,8 @@ const std::vector<Application> applications = {
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
      "N compressible non-isothermal immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS)"},
     {"icoReactingMultiphaseInterFoam", Kind::icoReactingMultiphaseInter,
-     "N incompressible non-isothermal phases with species, VOF with MULES, Lee mass transfer, melting solids (laminar, "
-     "RAS)"},
+     "N incompressible non-isothermal phases with species, VOF with MULES, Lee and (v2412) kinetic gas evaporation, "
+     "melting solids, moving meshes (laminar, RAS)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
     {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
@@ -1096,6 +1103,20 @@ int runCase(const apps::Options& o, std::ostream& out) {
             io::setFoundationDialect(true);
         }
         selectEsiVersion(o.caseDir, out);
+        // v2412 merged rhoCentralDyMFoam into rhoCentralFoam (the same
+        // algorithm, plus LTS on a static mesh): a moving mesh runs as
+        // rhoCentralDyMFoam.
+        if (app == "rhoCentralFoam" && io::v2412Dialect()) {
+            const std::filesystem::path dm = std::filesystem::path(o.caseDir) / "constant" / "dynamicMeshDict";
+            if (std::filesystem::exists(dm)) {
+                io::ParseOptions po;
+                po.caseDir = o.caseDir;
+                const io::Dictionary d = io::readDynamicMeshDict(dm.string(), po);
+                std::string type = "staticFvMesh";
+                d.readIfPresent("dynamicFvMesh", type);
+                if (type != "staticFvMesh") app = "rhoCentralDyMFoam";
+            }
+        }
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).
         platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
@@ -1224,6 +1245,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str(), out);
             case Kind::overInter:
                 return apps::runSolver<solvers::OverInterSolver>(o, label.c_str(), out);
+            case Kind::overInterPhaseChange:
+                return apps::runSolver<solvers::OverInterPhaseChangeSolver>(o, label.c_str(), out);
+            case Kind::overCompressibleInter:
+                return apps::runSolver<solvers::OverCompressibleInterSolver>(o, label.c_str(), out);
             case Kind::overRhoPimple:
                 return apps::runSolver<solvers::OverRhoPimpleSolver>(o, label.c_str(), out);
             case Kind::overRhoSimple:

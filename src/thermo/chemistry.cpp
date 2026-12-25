@@ -17,6 +17,7 @@
 #include <type_traits>
 
 #include "chemistry_isat.hpp"
+#include "vela/core/case_local.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/host_parallel.hpp"
 #include "vela/fv/fv_context.hpp"
@@ -2487,7 +2488,9 @@ struct ChemOde13 {
 // returns the step and sets subDeltaT. Work: see eulerImplicit13Work.
 VELA_HD inline label eulerImplicit13Work(int n) {
     const label N = n + 2;
-    return jacobian13Work(n) + N + N * N + 2 * static_cast<label>(n) + static_cast<label>(n) * n + n;
+    // eulerImplicitStep13: Yj c v ha Cp (5 n) row R cTp (3 N) J (N N) src vv
+    // (2 n) E (n n).
+    return 5 * static_cast<label>(n) + 3 * N + N * N + 2 * static_cast<label>(n) + static_cast<label>(n) * n;
 }
 
 VELA_HD inline scalar eulerImplicitStep13(const MechView& m, SV Y, scalar p, scalar& T, scalar deltaT,
@@ -4088,7 +4091,12 @@ void Chemistry::finishHostChemistry(const std::vector<label>& cells) {
         if (f) failed = 1;
     };
     std::vector<std::thread> pool;
-    for (int t = 1; t < nt; ++t) pool.emplace_back(run);
+    CaseFrame* const frame = currentCaseFrame();
+    for (int t = 1; t < nt; ++t)
+        pool.emplace_back([&run, frame] {
+            const CaseFrameScope caseFrame(frame);  // the case's settings (vela ensemble)
+            run();
+        });
     run();
     for (std::thread& th : pool) th.join();
     // Back into the device arrays: per host cell its rates, time steps and work.
