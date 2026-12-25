@@ -177,7 +177,7 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
             foundationNames[1], case_, *trackMesh_, g_, log_, "", false,
             foundationCloudKind(case_, foundationNames[1], true),
             foundationCloudType(case_, foundationNames[1]) == "sprayCloud");
-        limestone_->shareParticleCounter(*cloud_);
+        limestone_->adoptParticleCounter(*cloud_);
     }
     for (lagrangian::KinematicCloud* c : {cloud_.get(), limestone_.get()}) {
         if (!c) continue;

@@ -8017,7 +8017,12 @@ void KinematicCloud::inject(double time, double deltaT) {
                 st.face = -1;
                 st.stepFraction = 0;
                 if (direct) st = st13;
-                pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, in.injectorId);
+                pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, newTypeId(in));
+                // OpenFOAM 13/14 SprayCloud::checkParcelProperties: injector =
+                // the injection model's index (v1912 keeps the constructor's 1).
+                if (foundation_ && hn.nSpray)
+                    hn.spray[(hn.size() - 1) * static_cast<std::size_t>(kSprayFields) + spInjector] =
+                        static_cast<scalar>(ii);
                 if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
                 if (in.type == 6) setLookupProperties(in, lookupEntry, hn, hn.size() - 1);
                 if (reacting_.spray) {
@@ -8226,7 +8231,7 @@ void KinematicCloud::injectSteadyFoundationPatch(Injector& in, HostParcels& hn) 
         Vec3 U = in.U0;
         const scalar npS = static_cast<scalar>(in.parcelBasis == 2 ? in.nParticleFixed : 0.0);
         pushNewParcel(hn, st13, U, static_cast<scalar>(dk), static_cast<scalar>(rho0_), npS, (*origCounter_)++,
-                      in.injectorId);
+                      newTypeId(in));
         if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
         hn.state.back().stepFraction = 0;
         ++added;
@@ -8356,7 +8361,7 @@ void KinematicCloud::injectSteady(double time) {
             st.face = -1;
             st.stepFraction = 0;
             pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, (*origCounter_)++,
-                          in.injectorId);
+                          newTypeId(in));
             if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
             if (reacting_.spray) {
                 // SprayCloud: the liquids' Cp, sigma and mu;

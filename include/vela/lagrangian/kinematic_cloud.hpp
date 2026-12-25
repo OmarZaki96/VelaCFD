@@ -444,6 +444,15 @@ public:
     // Shares this cloud's particle counter (origId source) with other, as
     // OpenFOAM's static particle::particleCount_ does for all clouds.
     void shareParticleCounter(const KinematicCloud& other) { origCounter_ = other.origCounter_; }
+    // As shareParticleCounter, keeping this cloud's count: OpenFOAM's one
+    // global particle counter restarts at each cloud's construction (0, or
+    // the stored particleCount), so after a second cloud is built the count
+    // is that cloud's (OpenFOAM 13/14 manualInjection numbers its positions
+    // at construction).
+    void adoptParticleCounter(const KinematicCloud& other) {
+        *other.origCounter_ = *origCounter_;
+        origCounter_ = other.origCounter_;
+    }
     // The carrier volume fraction the drag force reads (ErgunWenYuDrag
     // etc.: their alphac; empty if none) and its cell values.
     const std::string& alphacName() const { return alphacName_; }
@@ -909,6 +918,9 @@ private:
     };
     std::unique_ptr<SteadyState> steadyCopy_;
     std::vector<Injector> injectors_;
+    // A new parcel's typeId: the injector's injectorID, or (checkParcelProperties,
+    // typeId == -1) constantProperties/parcelTypeId.
+    label newTypeId(const Injector& in) const { return in.injectorId >= 0 ? in.injectorId : parcelTypeId_; }
     // Injection models of the restart's OutputProperties that are no longer
     // configured: OpenFOAM keeps the restored entries and writes them back.
     struct StaleInjector {
