@@ -367,17 +367,19 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
         return s;
     };
     // A value: a number, or nc numbers in parentheses; i advanced past it.
+    double yScale = 1;  // a table's value unit (units ([x] [y])), to SI
     auto value = [&](const io::TokenList& t, std::size_t& i, std::string& text) {
         if (nc == 1) {
             if (i >= t.size() || !t[i].isNumber()) return false;
-            text = num(t[i++].number());
+            text = num(yScale == 1 ? t[i++].number() : t[i++].number() * yScale);
             return true;
         }
         if (i + static_cast<std::size_t>(nc) + 1 >= t.size() || !t[i].isPunct('(')) return false;
         text = "(";
         for (int k = 0; k < nc; ++k) {
             if (!t[i + 1 + static_cast<std::size_t>(k)].isNumber()) return false;
-            text += (k ? " " : "") + num(t[i + 1 + static_cast<std::size_t>(k)].number());
+            const double c = t[i + 1 + static_cast<std::size_t>(k)].number();
+            text += (k ? " " : "") + num(yScale == 1 ? c : c * yScale);
         }
         if (!t[i + static_cast<std::size_t>(nc) + 1].isPunct(')')) return false;
         i += static_cast<std::size_t>(nc) + 2;
@@ -394,8 +396,35 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
         type = C->get<std::string>("type");
         for (const std::string& k : C->keys())
             if (k != "type" && k != "values" && k != "value" && k != "coeffs" && k != "outOfBounds" &&
-                k != "interpolationScheme")
+                k != "interpolationScheme" && !(k == "units" && type == "table"))
                 io::refuse(tool, at + ": the " + k + " entry of a Function1");
+        if (type == "table" && C->found("units")) {
+            // OpenFOAM 13 writes the values converted to SI and no units; the
+            // arguments stay as read (VelaCFD: time arguments only, [s] or
+            // the engine's [CAD]).
+            const io::TokenList& u = C->lookupStream("units");
+            std::vector<std::string> units;
+            for (std::size_t j = 0; j < u.size(); ++j) {
+                if (!u[j].isPunct('[')) continue;
+                std::string text;
+                for (++j; j < u.size() && !u[j].isPunct(']'); ++j) {
+                    if (u[j].isWord())
+                        text += u[j].text;
+                    else if (u[j].isLabel())
+                        text += std::to_string(u[j].labelValue);
+                    else if (u[j].isPunct())
+                        text += u[j].punct;
+                    else
+                        io::refuse(tool, at + ": units of a table");
+                    text += ' ';
+                }
+                while (!text.empty() && text.back() == ' ') text.pop_back();
+                units.push_back(text);
+            }
+            if (units.size() != 2 || (units[0] != "s" && units[0] != "CAD"))
+                io::refuse(tool, at + ": units of a table other than ([s|CAD] [value unit])");
+            if (!io::unitFactor(units[1], yScale)) io::refuse(tool, at + ": the unit [" + units[1] + "] of a table");
+        }
         const char* lk = type == "table" ? "values" : type == "constant" || type == "uniform" ? "value" : "coeffs";
         if (const io::Entry* le = C->findEntry(lk, false, false); le && le->isStream()) body = le->stream();
     } else {
@@ -1240,6 +1269,13 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 io::Dictionary pr;
                 pr.setText("type", ts[0].text);
                 out.set("profile", pr);
+            }
+            // OpenFOAM 13's turbulentBL writes its exponent (default 1/7).
+            if (io::Dictionary* pr = out.findDict("profile");
+                pr && pr->getOrDefault<std::string>("type", "") == "turbulentBL" && !pr->found("exponent")) {
+                std::string x;
+                io::appendScalar(x, 1.0 / 7.0, wo.precision);
+                pr->setText("exponent", x);
             }
         }
         if (std::string(rate) == "massFlowRate") {

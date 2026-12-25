@@ -36,6 +36,7 @@
 #include "primitive_patch.hpp"
 #include "vela/fa/fa_mesh.hpp"
 #include "vela/io/case.hpp"
+#include "vela/solvers/incompressible.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/file_handler.hpp"
 #include "vela/io/notices.hpp"
@@ -543,8 +544,17 @@ struct Args {
 };
 
 bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, bool decompose) {
+    // OpenFOAM 13 -mesh <name>: the mesh in constant/meshes/<name>[/<region>]
+    // (and its fields in <time>/meshes/<name>[/<region>]), handled as that
+    // region path.
+    std::string meshName;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& s = args[i];
+        if (s == "-mesh" && io::foundationDialect()) {
+            if (i + 1 >= args.size()) throw std::runtime_error(s + " needs a value");
+            meshName = args[++i];
+            continue;
+        }
         auto value = [&]() -> std::string {
             if (i + 1 >= args.size()) throw std::runtime_error(s + " needs a value");
             return args[++i];
@@ -660,6 +670,11 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
         } else {
             throw std::runtime_error(std::string("unknown option ") + s + " (vela " + tool + " -help)");
         }
+    }
+    if (!meshName.empty()) {
+        if (a.allRegions) io::refuse(tool, "-mesh with -allRegions");
+        a.region = "meshes/" + meshName + (a.region.empty() ? std::string() : "/" + a.region);
+        a.regionOption = true;
     }
     return true;
 }
@@ -2950,6 +2965,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         const fs::path rdir = a.region.empty() ? fs::path() : fs::path(a.region);
         const std::string rsuf = a.region.empty() ? std::string() : "/" + a.region;
         const io::ControlDict control = io::readControlDict(a.caseDir);
+        // OpenFOAM 13 engine cases: Function1 tables in [CAD] (the user time).
+        solvers::foundationUserTimeScale(control);
         // (OpenFOAM v2412: a region's dictionary is system/<region>/decomposeParDict.)
         const std::string dictPath =
             !a.dict.empty() ? a.dict
@@ -3038,7 +3055,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 throw std::runtime_error("Case is already decomposed with " + std::to_string(nProcs0) +
                                          " domains, use the -force option or manually\nremove processor "
                                          "directories before decomposing.");
-            } else if (nProcs0 && !a.fieldsOnly) {
+            } else if (nProcs0 && !a.fieldsOnly && !(a.regionOption && a.region.rfind("meshes/", 0) == 0)) {
+                // (-mesh <name> adds that mesh's processor meshes beside the
+                // case's: what OpenFOAM 13's engine Allruns do.)
                 io::refuse(tool,
                            "decomposing over existing processor directories (OpenFOAM 13 keeps their "
                            "other files)");
@@ -3207,7 +3226,22 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 nonConformal = true;
             }
         std::vector<std::vector<label>> ncPolyFaces;
+        // A mesh never stitched (the engine Allruns' constant/meshes/<n>)
+        // has no fvMesh/polyFaces and no faces in its couples: OpenFOAM 13
+        // decomposes it so, its processor meshes without polyFaces either.
+        bool unstitched = false;
         if (nonConformal) {
+            const fs::path pf0 = fs::path(io::polyMeshDir(a.caseDir, a.region)).parent_path() / "fvMesh/polyFaces";
+            if (!io::fileExists(pf0.string())) {
+                unstitched = true;
+                for (std::size_t q = 0; q < mesh.patches.size() && q < extras.patches.size(); ++q)
+                    if (extras.patches[q].type.rfind("nonConformal", 0) == 0 && mesh.patches[q].size != 0)
+                        unstitched = false;
+            }
+        }
+        if (nonConformal && unstitched) {
+            ncPolyFaces.resize(mesh.patches.size());
+        } else if (nonConformal) {
             const fs::path pf = fs::path(io::polyMeshDir(a.caseDir, a.region)).parent_path() / "fvMesh/polyFaces";
             if (!io::fileExists(pf.string()))
                 throw std::runtime_error(pf.string() + ": missing (the non-conformal couples' poly faces)");
@@ -3488,7 +3522,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::vector<label> fpa;
                 for (const auto& f : pm.faces) fpa.push_back(f.flip ? -(f.orig + 1) : f.orig + 1);
                 writeLabelList(pmDir / "faceProcAddressing", "labelList", "faceProcAddressing", loc, fpa, opts);
-                if (nonConformal) {
+                if (nonConformal && !unstitched) {
                     // fvMesh/polyFaces of the processor mesh.
                     std::vector<PolyFacesPatch> pf;
                     for (std::size_t q = 0; q < pm.mesh.patches.size(); ++q)
