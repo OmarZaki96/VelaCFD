@@ -120,12 +120,13 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
     // Probes (files without extension) start at the time they are made,
     // other tables at the controlDict start time (the same in a normal run).
     // Another region: postProcessing/<region>/<name> (OpenFOAM's writeFile),
-    // probes postProcessing/<name>/<region>.
+    // v1912 probes postProcessing/<name>/<region> (the Foundation's probes
+    // also <region>/<name>).
     const std::string region = host.regionName();
     fs::path base = fs::path(host.postProcessingDir());
     if (region.empty())
         base /= foName;
-    else if (extension.empty())
+    else if (extension.empty() && !io::foundationDialect())
         base = base / foName / region;
     else
         base = base / region / foName;
@@ -585,8 +586,8 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
             }
         }
         host_.functionObjectsByName[item->fo->name()] = item->fo.get();
-        item->atStart = io::foundationDialect() && item->fo->foundationExecuteAtStart() &&
-                        d.getOrDefault<bool>("executeAtStart", true);
+        const bool executeAtStart = d.getOrDefault<bool>("executeAtStart", true);
+        item->atStart = io::foundationDialect() && item->fo->foundationExecuteAtStart() && executeAtStart;
         items_.push_back(std::move(item));
     }
     // OpenFOAM 13 functionObjectList::start: execute and write once (not

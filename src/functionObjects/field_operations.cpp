@@ -1088,7 +1088,17 @@ void VolFieldValue::attachMesh() { setCells(); }
 
 void VolFieldValue::write() {
     if (operation_ == "none") return;
-    DatFile& file = this->file("volFieldValue");
+    // The Foundation's writeFile makes the file at the first write, in that
+    // time's directory; a write that finds none of the fields (say, at the
+    // start time, before the solver makes them) writes nothing.
+    std::string timeDir;
+    if (io::foundationDialect() && !headerWritten_) {
+        if (std::none_of(fields_.begin(), fields_.end(),
+                         [&](const std::string& f) { return scalarField(f) || vectorField(f); }))
+            return;
+        timeDir = host_.timeName();
+    }
+    DatFile& file = this->file("volFieldValue", ".dat", timeDir);
     const auto& V = host_.context().mesh().hostGeometry().cellVolumes;
     std::vector<double> w;
     if (!weightField_.empty()) {

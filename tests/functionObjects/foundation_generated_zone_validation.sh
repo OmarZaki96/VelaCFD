@@ -15,7 +15,9 @@
 #   weightedAverages  areaAverage of p and U on movingWall, weightFields (p p)
 #   weightedMean      average of p on fixedWalls, weightField p
 # and the Foundation's residuals (res, fields (p U)): the columns in the
-# listed order, U's solved components only, an N/A row at the start time.
+# listed order, U's solved components only, an N/A row at the start time;
+# and a volFieldValue of a field made only after the start (mag(U) with
+# executeAtStart no): its file in the first step's time directory.
 # on a laminar 2-D lid-driven cavity (OpenFOAM 13 incompressibleFluid, 4
 # steps, linear schemes, tight tolerances). OpenFOAM v1912, which CI
 # installs, is not OpenFOAM 13, so the output files are compared with the
@@ -38,8 +40,14 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationGeneratedZone"
-FOS="lidAvg wallsSum weightedSum weightedAverages weightedMean res"
-datFile() { [ "$1" = res ] && echo residuals.dat || echo surfaceFieldValue.dat; }
+FOS="lidAvg wallsSum weightedSum weightedAverages weightedMean res volMagU"
+datFile() {  # the file under postProcessing/<name>/
+    case $1 in
+        res) echo 0/residuals.dat ;;
+        volMagU) echo 0.005/volFieldValue.dat ;;
+        *) echo 0/surfaceFieldValue.dat ;;
+    esac
+}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 header() { printf 'FoamFile { format ascii; class %s; object %s; }\n' "$1" "$2"; }
@@ -105,6 +113,13 @@ functions
         operation areaAverage;
         fields (p U);
         weightFields (p p);
+    }
+    magU { type mag; libs ("libfieldFunctionObjects.so"); field U; executeAtStart no; }
+    volMagU
+    {
+        type volFieldValue; libs ("libfieldFunctionObjects.so");
+        writeControl timeStep; writeInterval 1; writeFields no;
+        operation volIntegrate; cellZone all; fields (mag(U));
     }
     res
     {
@@ -175,7 +190,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
     setup "$WORK/ref" 0.07
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1)
-    for f in $FOS; do gzip -9 -n -c "$WORK/ref/postProcessing/$f/0/$(datFile $f)" > "$REF/$f.dat.gz"; done
+    for f in $FOS; do gzip -9 -n -c "$WORK/ref/postProcessing/$f/$(datFile $f)" > "$REF/$f.dat.gz"; done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
     exit 0
 fi
@@ -198,8 +213,8 @@ ok = True
 for fo in fos:
     a = gzip.open(f"{ref}/{fo}.dat.gz", "rt").read().splitlines()
     try:
-        dat = "residuals.dat" if fo == "res" else "surfaceFieldValue.dat"
-        b = open(f"{out}/postProcessing/{fo}/0/{dat}").read().splitlines()
+        dat = {"res": "0/residuals.dat", "volMagU": "0.005/volFieldValue.dat"}.get(fo, "0/surfaceFieldValue.dat")
+        b = open(f"{out}/postProcessing/{fo}/{dat}").read().splitlines()
     except OSError:
         print(f"   {fo}: no output"); ok = False; continue
     ha = [l for l in a if l.startswith("#")]
