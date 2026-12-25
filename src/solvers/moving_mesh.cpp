@@ -1035,7 +1035,8 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
     if (laplacianMotion_)
         for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
     if (surfactantC_) data.push_back(toFieldData(*surfactantC_, surfactantCData_));
-    if (bodyMotion_) data.push_back(bodyMotion_->writeData());
+    if (bodyMotion_)
+        if (io::FieldData d = bodyMotion_->writeData(); !d.name.empty()) data.push_back(std::move(d));
     for (const auto& lm : partMotions_)
         if (lm)
             for (auto& d : lm->writeData()) data.push_back(std::move(d));

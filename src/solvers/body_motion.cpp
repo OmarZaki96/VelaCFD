@@ -171,6 +171,12 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         sizes.push_back(static_cast<label>(pp.size()));
         pts.push_back(std::move(pp));
     }
+    if (!readPointConditions) {
+        fixedPoint.assign(points0.size(), 0);
+        fixedValue.assign(points0.size(), Vec3{});
+        points = points0;
+        return;
+    }
     const std::string path = c.dataDir() + "/" + startTime + "/pointDisplacement";
     pointData = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
     std::vector<label> symmetryPatches;
@@ -322,6 +328,7 @@ void BodyPoints::constrain(std::vector<Vec3>& points) const {
 }
 
 io::FieldData BodyPoints::writeData() const {
+    if (!readPointConditions) return {};
     io::FieldData p = pointData;
     p.internalUniform = false;
     p.internal.clear();

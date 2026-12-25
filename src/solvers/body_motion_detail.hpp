@@ -255,6 +255,9 @@ struct BodyPoints {
     std::vector<PatchCondition> conditions;  // patch order
     std::vector<label> cornerPts;
     std::vector<Tensor> cornerT;
+    // OpenFOAM 14's point movers read no pointDisplacement: no patch
+    // conditions, and nothing to write.
+    bool readPointConditions = true;
 
     // what: the motion solver's name (for messages).
     void init(const io::Dictionary& coeffs, const std::vector<std::string>& patches, double innerDistance,

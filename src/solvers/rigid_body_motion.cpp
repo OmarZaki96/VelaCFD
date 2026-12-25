@@ -229,6 +229,15 @@ public:
     std::vector<double> pointWeights() const override {
         return forceBodies_.size() == 1 ? bodies_[forceBodies_[0]].mesh.scale : std::vector<double>{};
     }
+    using Q = std::array<double, 4>;
+    void updatePoints14();
+    void transforms14(std::vector<Q>& r, std::vector<V>& t) const;
+    static void average14(const std::vector<const std::vector<double>*>& scales, std::size_t i, const std::vector<Q>& r,
+                          const std::vector<V>& t, std::vector<double>& w, Q& sr, V& st);
+    std::vector<const std::vector<double>*> scales14() const;
+    bool topoChange14(const PolyMesh& newMesh, const std::vector<label>& pointMap, const std::vector<Vec3>& oldPoints0,
+                      const std::vector<double>& oldWeights, std::vector<Vec3>& newPoints0,
+                      std::vector<double>& newWeights) const;
     void setHeldDisplacement(const std::vector<Vec3>& d) override {
         heldDisplacement_ = d;
         updatePoints();
@@ -292,6 +301,13 @@ private:
     std::vector<Restraint> restraints_;
     Vn q_, qd_, qdd_, q0_, qd0_, qdd0_;
     BodyPoints pointsWriter_;   // the combined points (first moving body's patch conditions)
+    // OpenFOAM 14's multiRigidBody point mover: the SLERP-like average of
+    // the body transformations and the stationary exterior's, weighted by
+    // w/(1 - w)^0.62; no pointDisplacement.
+    bool of14_ = false;
+    int writePrecision_ = 0;  // the case's (OpenFOAM 13/14 state files)
+    BodyPoints exterior_;     // its weights (all 0 without `exterior`)
+    std::vector<std::string> exteriorPatches_;
     std::vector<Vec3> heldDisplacement_;  // of points of zero weight (empty: none)
     double time_ = 0, dt_ = 0;  // the time step being solved (prescribedRotation)
     std::vector<V> forceOrigins_;  // where the fluid moments were taken
@@ -467,6 +483,8 @@ Vn RigidBodyMotion::dynamics(const Vn& q, const Vn& qd, const std::vector<V>& F,
 RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionary& c, const PolyMesh& mesh,
                                  const std::vector<Vec3>& points0, const io::Case& cs, const std::string& startTime,
                                  const Vec3* gravity) {
+    of14_ = io::foundationBannerVersion(cs.dir()) >= 14;
+    writePrecision_ = cs.control().writeOptions().precision;
     c.getOrDefault<bool>("report", false);
     // v1912 reads rho from the coefficients and rhoInf from the dictionary itself.
     rhoName_ = c.getOrDefault<std::string>("rho", "rho");
@@ -568,7 +586,9 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
         nq_ += body.joints.size();
         if (b.found("patches")) {
             body.patches = b.get<std::vector<std::string>>("patches");
-            distances.emplace_back(b.get<scalar>("innerDistance"), b.get<scalar>("outerDistance"));
+            // OpenFOAM 14: innerDistance defaults to 0.
+            distances.emplace_back(of14_ ? b.getOrDefault<scalar>("innerDistance", 0) : b.get<scalar>("innerDistance"),
+                                   b.get<scalar>("outerDistance"));
             forceBodies_.push_back(bodies_.size());
         }
         bodies_.push_back(std::move(body));
@@ -667,13 +687,55 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
     frames0_.assign(k0.begin(), k0.end());
     for (std::size_t fb = 0; fb < forceBodies_.size(); ++fb) {
         Body& body = bodies_[forceBodies_[fb]];
+        body.mesh.readPointConditions = !of14_;
         body.mesh.init(c, body.patches, distances[fb].first, distances[fb].second, mesh, points0, cs, startTime,
                        "rigidBodyMotion");
     }
     pointsWriter_ = bodies_[forceBodies_[0]].mesh;
+    if (of14_) {
+        // The exterior: by default every non-constraint patch that is not a
+        // body's; without the dictionary it holds no weight.
+        exterior_.readPointConditions = false;
+        if (const io::Dictionary* ed = c.findDict("exterior")) {
+            std::vector<std::string> patches;
+            if (ed->found("patches")) {
+                patches = ed->get<std::vector<std::string>>("patches");
+            } else {
+                static const char* const kConstraint[] = {"empty",
+                                                          "wedge",
+                                                          "symmetry",
+                                                          "symmetryPlane",
+                                                          "cyclic",
+                                                          "cyclicAMI",
+                                                          "cyclicACMI",
+                                                          "cyclicSlip",
+                                                          "cyclicRepeatAMI",
+                                                          "processor",
+                                                          "processorCyclic",
+                                                          "nonConformalCyclic",
+                                                          "nonConformalError",
+                                                          "nonConformalProcessorCyclic",
+                                                          "nonConformalMapped"};
+                for (const Patch& pt : mesh.patches) {
+                    if (std::find(std::begin(kConstraint), std::end(kConstraint), pt.type) != std::end(kConstraint))
+                        continue;
+                    bool onBody = false;
+                    for (const std::size_t fb : forceBodies_)
+                        for (const std::string& n : bodies_[fb].patches) onBody = onBody || n == pt.name;
+                    if (!onBody) patches.push_back(pt.name);
+                }
+            }
+            exteriorPatches_ = patches;
+            exterior_.init(*ed, patches, ed->getOrDefault<scalar>("innerDistance", 0), ed->get<scalar>("outerDistance"),
+                           mesh, points0, cs, startTime, "rigidBodyMotion");
+        } else {
+            exterior_.points0 = points0;
+            exterior_.scale.assign(points0.size(), 0.0);
+        }
+    }
     // A point moved by two bodies would need v1912's weighted average of
-    // their transformations.
-    for (std::size_t i = 0; i < points0.size(); ++i) {
+    // their transformations (OpenFOAM 14's is ported).
+    for (std::size_t i = 0; i < points0.size() && !of14_; ++i) {
         int nb = 0;
         for (const std::size_t b : forceBodies_) {
             const BodyPoints& m = bodies_[b].mesh;
@@ -741,7 +803,31 @@ void RigidBodyMotion::solveStep(double dt, const std::vector<Vec3>& fluidForce, 
     }
 }
 
+namespace {
+// OpenFOAM's quaternion arithmetic (w, x, y, z) for the OpenFOAM 14 average.
+using Q = std::array<double, 4>;
+Q qmul(const Q& a, const Q& b) {
+    const V av{a[1], a[2], a[3]}, bv{b[1], b[2], b[3]};
+    const V c = vcross(av, bv);
+    return {a[0] * b[0] - (av[0] * bv[0] + av[1] * bv[1] + av[2] * bv[2]), a[0] * bv[0] + b[0] * av[0] + c[0],
+            a[0] * bv[1] + b[0] * av[1] + c[1], a[0] * bv[2] + b[0] * av[2] + c[2]};
+}
+// quaternion::transform: (mulq0v(u)*conjugate(q)).v().
+V qtransform(const Q& q, const V& u) {
+    const V qv{q[1], q[2], q[3]};
+    const V c = vcross(qv, u);
+    const Q m{-(qv[0] * u[0] + qv[1] * u[1] + qv[2] * u[2]), q[0] * u[0] + c[0], q[0] * u[1] + c[1],
+              q[0] * u[2] + c[2]};
+    const Q r = qmul(m, Q{q[0], -q[1], -q[2], -q[3]});
+    return {r[1], r[2], r[3]};
+}
+}  // namespace
+
 void RigidBodyMotion::updatePoints() {
+    if (of14_) {
+        updatePoints14();
+        return;
+    }
     const bool of13 = io::foundationDialect();
     const double small = std::numeric_limits<double>::epsilon();
     const Kin k = kin(q_, qd_);
@@ -779,6 +865,145 @@ void RigidBodyMotion::updatePoints() {
     if (!forceBodies_.empty()) bodies_[forceBodies_.front()].mesh.constrain(points);
 }
 
+// OpenFOAM 14 multiRigidBody: the bodies' septernions (the exterior's the
+// identity, last) and, per point, the weights w_b/(1 - w_b)^0.62 of the
+// bodies and the exterior, limited by 1/(1 + their sum), the exterior taking
+// the rest; the point's transformation is the weighted average.
+void RigidBodyMotion::transforms14(std::vector<Q>& r, std::vector<V>& t) const {
+    const Kin k = kin(q_, qd_);
+    const std::size_t nb = forceBodies_.size();
+    r.assign(nb + 1, Q{1, 0, 0, 0});
+    t.assign(nb + 1, V{0, 0, 0});
+    for (std::size_t j = 0; j < nb; ++j) {
+        const std::size_t b = forceBodies_[j];
+        const M Rrel = mm(k[b].R, mT(frames0_[b].R));
+        t[j] = vsub(frames0_[b].o, mv(mT(Rrel), k[b].o));
+        r[j] = quaternionOfOf13(Rrel);
+    }
+}
+
+void RigidBodyMotion::average14(const std::vector<const std::vector<double>*>& scales, std::size_t i,
+                                const std::vector<Q>& r, const std::vector<V>& t, std::vector<double>& w, Q& sr,
+                                V& st) {
+    const double small = std::numeric_limits<double>::epsilon();
+    const std::size_t nb = scales.size() - 1;
+    w.resize(nb + 1);
+    double sumw = 1;
+    for (std::size_t j = 0; j <= nb; ++j) {
+        const double wb = (*scales[j])[i];
+        w[j] = wb / std::pow(std::max(1 - wb, small), 0.62);
+        sumw += w[j];
+    }
+    const double lambda = 1 / sumw;
+    sumw = 0;
+    for (std::size_t j = 0; j < nb; ++j) {
+        w[j] = lambda * w[j];
+        sumw += w[j];
+    }
+    w[nb] = 1 - sumw;
+    st = vscale(w[0], t[0]);
+    sr = Q{w[0] * r[0][0], w[0] * r[0][1], w[0] * r[0][2], w[0] * r[0][3]};
+    for (std::size_t j = 1; j <= nb; ++j) {
+        st = vadd(st, vscale(w[j], t[j]));
+        const double d = sr[0] * r[j][0] + (sr[1] * r[j][1] + sr[2] * r[j][2] + sr[3] * r[j][3]);
+        const double sg = d > 0 ? 1.0 : -1.0;
+        for (int c = 0; c < 4; ++c) sr[c] += sg * (w[j] * r[j][c]);
+    }
+    const double mq = std::sqrt(sr[0] * sr[0] + (sr[1] * sr[1] + sr[2] * sr[2] + sr[3] * sr[3]));
+    for (double& c : sr) c /= mq;
+}
+
+std::vector<const std::vector<double>*> RigidBodyMotion::scales14() const {
+    std::vector<const std::vector<double>*> sc;
+    for (const std::size_t b : forceBodies_) sc.push_back(&bodies_[b].mesh.scale);
+    sc.push_back(&exterior_.scale);
+    return sc;
+}
+
+// OpenFOAM 14 multiRigidBody::newPoints.
+void RigidBodyMotion::updatePoints14() {
+    std::vector<Q> r;
+    std::vector<V> t;
+    transforms14(r, t);
+    std::vector<Vec3>& points = pointsWriter_.points;
+    const std::vector<Vec3>& points0 = pointsWriter_.points0;
+    const std::vector<const std::vector<double>*> sc = scales14();
+    std::vector<double> w;
+    points.resize(points0.size());
+    for (std::size_t i = 0; i < points0.size(); ++i) {
+        Q sr;
+        V st;
+        average14(sc, i, r, t, w, sr, st);
+        points[i] = toVec(qtransform(sr, vsub(toV(points0[i]), st)));
+    }
+}
+
+// OpenFOAM 14 multiRigidBody::topoChange: a kept point keeps its points0 and
+// weights; a new point takes the weights of the distances from its points0
+// (three passes, from its current position) and the inverse average
+// transformation of its position. The weights are carried as one list per
+// body and the exterior, back to back.
+bool RigidBodyMotion::topoChange14(const PolyMesh& newMesh, const std::vector<label>& pointMap,
+                                   const std::vector<Vec3>& oldPoints0, const std::vector<double>& oldWeights,
+                                   std::vector<Vec3>& newPoints0, std::vector<double>& newWeights) const {
+    const std::size_t nb = forceBodies_.size();
+    std::vector<const BodyPoints*> meshes;
+    std::vector<const std::vector<std::string>*> patches;
+    for (const std::size_t b : forceBodies_) {
+        meshes.push_back(&bodies_[b].mesh);
+        patches.push_back(&bodies_[b].patches);
+    }
+    meshes.push_back(&exterior_);
+    patches.push_back(&exteriorPatches_);
+    const std::size_t nOld = oldPoints0.size();
+    std::vector<double> w0 = oldWeights;
+    if (w0.empty())
+        for (const BodyPoints* m : meshes) w0.insert(w0.end(), m->scale.begin(), m->scale.end());
+    if (w0.size() != (nb + 1) * nOld) throw std::logic_error("RigidBodyMotion::topoChange14: wrong weights");
+    const std::vector<Vec3>& points = newMesh.points;
+    const std::size_t n = points.size();
+    newPoints0 = points;
+    std::vector<std::vector<double>> weight(nb + 1, std::vector<double>(n, 0.0));
+    for (std::size_t j = 0; j <= nb; ++j)
+        for (std::size_t i = 0; i < n; ++i)
+            if (pointMap[i] >= 0) weight[j][i] = w0[j * nOld + static_cast<std::size_t>(pointMap[i])];
+    std::vector<Q> r;
+    std::vector<V> t;
+    transforms14(r, t);
+    std::vector<const std::vector<double>*> sc;
+    for (const auto& v : weight) sc.push_back(&v);
+    const double pi = 3.14159265358979323846;
+    std::vector<double> w;
+    for (int iter = 0; iter < 3; ++iter) {
+        for (std::size_t j = 0; j <= nb; ++j) {
+            const double di = meshes[j]->innerDistance, dO = meshes[j]->outerDistance;
+            if (dO <= 0) {
+                std::fill(weight[j].begin(), weight[j].end(), 0.0);
+                continue;
+            }
+            const std::vector<scalar> wave = pointEdgeWaveDistance(newMesh, *patches[j], &newPoints0, dO);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (pointMap[i] >= 0) continue;
+                const double lin = std::min(std::max((dO - double(wave[i])) / (dO - di), 0.0), 1.0);
+                weight[j][i] = std::min(std::max(0.5 - 0.5 * std::cos(lin * pi), 0.0), 1.0);
+            }
+        }
+        for (std::size_t i = 0; i < n; ++i)
+            if (pointMap[i] >= 0) newPoints0[i] = oldPoints0[static_cast<std::size_t>(pointMap[i])];
+        for (std::size_t i = 0; i < n; ++i) {
+            if (pointMap[i] >= 0) continue;
+            Q sr;
+            V st;
+            average14(sc, i, r, t, w, sr, st);
+            // septernion::invTransformPoint: t + r.invTransform(v).
+            newPoints0[i] = toVec(vadd(st, qtransform(Q{sr[0], -sr[1], -sr[2], -sr[3]}, toV(points[i]))));
+        }
+    }
+    newWeights.clear();
+    for (const auto& v : weight) newWeights.insert(newWeights.end(), v.begin(), v.end());
+    return true;
+}
+
 std::vector<double> RigidBodyMotion::state() const {
     std::vector<double> s{time_, dt_};
     for (const Vn* v : {&q_, &qd_, &qdd_, &q0_, &qd0_, &qdd0_}) {
@@ -805,6 +1030,18 @@ void RigidBodyMotion::setState(const std::vector<double>& s) {
 // transformation scaled by its weight (slerp), the weights from the
 // point-edge wave distance over the new initial points, three times over.
 void RigidBodyMotion::setWeights(const std::vector<double>& w) {
+    if (of14_) {
+        // One list per body and the exterior (topoChange14).
+        const std::size_t n = exterior_.scale.size(), nb = forceBodies_.size();
+        if (w.size() != (nb + 1) * n) throw std::logic_error("RigidBodyMotion::setWeights: wrong size");
+        for (std::size_t j = 0; j <= nb; ++j) {
+            std::vector<double>& s = j < nb ? bodies_[forceBodies_[j]].mesh.scale : exterior_.scale;
+            s.assign(w.begin() + static_cast<std::ptrdiff_t>(j * n),
+                     w.begin() + static_cast<std::ptrdiff_t>((j + 1) * n));
+        }
+        updatePoints();
+        return;
+    }
     Body& body = bodies_[forceBodies_.at(0)];
     if (w.size() != body.mesh.scale.size()) throw std::logic_error("RigidBodyMotion::setWeights: wrong size");
     body.mesh.scale = w;
@@ -815,6 +1052,7 @@ void RigidBodyMotion::setWeights(const std::vector<double>& w) {
 bool RigidBodyMotion::topoChangePoints0(const PolyMesh& newMesh, const std::vector<label>& pointMap,
                                         const std::vector<Vec3>& oldPoints0, const std::vector<double>& oldWeights,
                                         std::vector<Vec3>& newPoints0, std::vector<double>& newWeights) const {
+    if (of14_) return topoChange14(newMesh, pointMap, oldPoints0, oldWeights, newPoints0, newWeights);
     if (forceBodies_.size() != 1) return false;
     const std::size_t b = forceBodies_[0];
     const Body& body = bodies_[b];
@@ -873,8 +1111,27 @@ void RigidBodyMotion::writeState(const std::string& timeDir, const std::string& 
         return o + ")";
     };
     const std::string tn = location.substr(0, location.find('/'));
-    s += "\nq               " + list(q_) + ";\n\nqDot            " + list(qd_) + ";\n\nqDdot           " + list(qdd_) +
-         ";\n\nt               " + tn + ";\n\n" + io::fileFooter();
+    if (io::foundationDialect()) {
+        // OpenFOAM 13/14 rigidBodyModelState::write: "N ( a b )" lists, t
+        // and deltaT, at the case's writePrecision.
+        const int p = writePrecision_ > 0 ? writePrecision_ : 6;
+        const auto flist = [p](const Vn& v) {
+            std::string o = std::to_string(v.size()) + " (";
+            for (const double x : v) {
+                o += " ";
+                io::appendScalar(o, x, p);
+            }
+            return o + " )";
+        };
+        std::string tv, dtv;
+        io::appendScalar(tv, time_, p);
+        io::appendScalar(dtv, dt_, p);
+        s += "\nq               " + flist(q_) + ";\n\nqDot            " + flist(qd_) + ";\n\nqDdot           " +
+             flist(qdd_) + ";\n\nt               " + tv + ";\n\ndeltaT          " + dtv + ";\n\n\n" + io::fileFooter();
+    } else {
+        s += "\nq               " + list(q_) + ";\n\nqDot            " + list(qd_) + ";\n\nqDdot           " +
+             list(qdd_) + ";\n\nt               " + tn + ";\n\n" + io::fileFooter();
+    }
     std::filesystem::create_directories(std::filesystem::path(timeDir) / "uniform");
     io::writeFileContents((std::filesystem::path(timeDir) / "uniform" / "rigidBodyMotionState").string(), s, false);
 }
