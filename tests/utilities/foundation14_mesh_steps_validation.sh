@@ -26,6 +26,11 @@
 #    plane blended in turn, and a functionalFixedValue patch cut by a
 #    cylinder): the decomposed internal field and the patch integral
 #    within 1e-12.
+#  - the coded field function (make_foundation14_mesh_steps_case.py's coded
+#    case: velocity and temperature from the cell and face centres with
+#    OpenFOAM 14's named dimensions) on a mesh whose length is a #calc of
+#    a typed variable in degrees: the decomposed fields and the inlet
+#    integral within 1e-12.
 # Must-fail controls: a wave amplitude 1% larger must FAIL; a sweep
 # rotation fraction 0.5 for 1 must FAIL; a cylinder radius 1% larger must
 # FAIL.
@@ -68,27 +73,32 @@ steps() {  # case dir, out dir
 }
 STEPS="blockMesh mirrorMesh splitMeshRegions decomposePar"
 makeSweep() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.sweep('$1')"; }
+makeCoded() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.coded('$1')"; }
 makeSurfaces() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.surfaces('$1')"; }
-surfacesValues() {  # case dir, out file: the internal field per processor, then the patch integral
+fieldValues() {  # case dir, out file, "fields", patch, field: the internal fields per processor, then the patch integral
     (cd "$1" && "${V[@]}" blockMesh > log.blockMesh 2>&1 && "${V[@]}" decomposePar > log.decomposePar 2>&1 &&
-        "${V[@]}" foamPostProcess -func "patchIntegrate(a, patch=left)" -time 0 > log.patchIntegrate 2>&1)
-    python3 - "$1" "$2" <<'PY'
+        "${V[@]}" foamPostProcess -func "patchIntegrate($5, patch=$4)" -time 0 > log.patchIntegrate 2>&1)
+    python3 - "$1" "$2" "$3" <<'PY'
 import glob, os, re, sys
-case, out = sys.argv[1:]
+case, out, fields = sys.argv[1], sys.argv[2], sys.argv[3].split()
 lines = []
 for p in sorted(glob.glob(os.path.join(case, "processor*"))):
-    s = open(os.path.join(p, "0", "a")).read()
-    i = s.index("internalField")
-    m = re.search(r"List<scalar>\s*(\d+)\s*\(", s[i:])
-    v = s[i + m.end():].split(")")[0].split()[: int(m.group(1))]
-    lines.append(os.path.basename(p) + " " + " ".join(v))
+    for f in fields:
+        s = open(os.path.join(p, "0", f)).read()
+        i = s.index("internalField")
+        m = re.search(r"List<\w+>\s*(\d+)\s*\(", s[i:])
+        body = s[i + m.end():]
+        body = body[: body.index("\n)\n")]
+        lines.append(os.path.basename(p) + "/" + f + " " + " ".join(re.findall(r"[-+0-9.eE]+", body)))
 dat = glob.glob(os.path.join(case, "postProcessing", "*", "0", "surfaceFieldValue.dat"))[0]
 lines.append("patchIntegrate " + open(dat).read().strip().splitlines()[-1].split()[-1])
 open(out, "w").write("\n".join(lines) + "\n")
 PY
 }
-compareSurfaces() {  # values file -> 0 when within 1e-12 of OpenFOAM 14's
-    python3 - "$REF/surfaces.gz" "$1" <<'PY'
+surfacesValues() { fieldValues "$1" "$2" a left a; }
+codedValues() { fieldValues "$1" "$2" "U T" inlet T; }
+compareValues() {  # reference name, values file -> 0 when within 1e-12 of OpenFOAM 14's
+    python3 - "$REF/$1.gz" "$2" "$1" <<'PY'
 import gzip, sys
 ref = gzip.open(sys.argv[1], "rt").read().split("\n")
 got = open(sys.argv[2]).read().split("\n")
@@ -100,7 +110,7 @@ for a, b in zip(ref, got):
         ok = False
         continue
     d = max([d] + [abs(float(x) - float(y)) for x, y in zip(a[1:], b[1:])])
-print(f"  surfaces: max |diff| {d:.2e}")
+print(f"  {sys.argv[3]}: max |diff| {d:.2e}")
 sys.exit(0 if ok and d <= 1e-12 else 1)
 PY
 }
@@ -122,6 +132,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     gzip -9n -c "$WORK/out/sweep" > "$REF/sweep.gz"
     rm -rf "$WORK/surfaces"; makeSurfaces "$WORK/surfaces"; surfacesValues "$WORK/surfaces" "$WORK/out/surfaces"
     gzip -9n -c "$WORK/out/surfaces" > "$REF/surfaces.gz"
+    rm -rf "$WORK/coded"; makeCoded "$WORK/coded"; codedValues "$WORK/coded" "$WORK/out/coded"
+    gzip -9n -c "$WORK/out/coded" > "$REF/coded.gz"
     echo "reference written to $REF"
     exit 0
 fi
@@ -173,12 +185,15 @@ sweepMesh "$WORK/sweep" "$WORK/out" || { echo "vela blockMesh failed on the swee
 if compareSweep "$WORK/out/sweep"; then echo "PASS sweep faces"; else echo "FAIL sweep faces"; fail=1; fi
 rm -rf "$WORK/surfaces"; makeSurfaces "$WORK/surfaces"
 surfacesValues "$WORK/surfaces" "$WORK/out/surfaces" || { echo "vela failed on the surfaces case"; tail -5 "$WORK"/surfaces/log.*; exit 1; }
-if compareSurfaces "$WORK/out/surfaces"; then echo "PASS surfaces field function"; else echo "FAIL surfaces field function"; fail=1; fi
+if compareValues surfaces "$WORK/out/surfaces"; then echo "PASS surfaces field function"; else echo "FAIL surfaces field function"; fail=1; fi
+rm -rf "$WORK/coded"; makeCoded "$WORK/coded"
+codedValues "$WORK/coded" "$WORK/out/coded" || { echo "vela failed on the coded case"; tail -5 "$WORK"/coded/log.*; exit 1; }
+if compareValues coded "$WORK/out/coded"; then echo "PASS coded field function and #calc"; else echo "FAIL coded field function and #calc"; fail=1; fi
 echo "== must-fail control (cylinder radius 1% larger)"
 rm -rf "$WORK/surfacesControl"; makeSurfaces "$WORK/surfacesControl"
 sed -i 's/radius 0.11;/radius 0.1111;/' "$WORK/surfacesControl/0/a"
 surfacesValues "$WORK/surfacesControl" "$WORK/out-control-surfaces" > /dev/null 2>&1 || true
-if compareSurfaces "$WORK/out-control-surfaces" > /dev/null 2>&1; then
+if compareValues surfaces "$WORK/out-control-surfaces" > /dev/null 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the cylinder"; fail=1
 else
     echo "PASS must-fail control (surfaces)"

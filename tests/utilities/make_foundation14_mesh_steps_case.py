@@ -188,5 +188,45 @@ def surfaces(root):
           "    walls { type zeroGradient; }\n}\n")
 
 
+def coded(root):
+    """A box (8 x 6 x 4 cells) whose length is a #calc of a typed variable
+    in degrees (OpenFOAM 14 hands the variable to the code with all of its
+    digits), with OpenFOAM 14's coded field function for the internal
+    field and, through functionalFixedValue, an inlet patch."""
+    write(root, "system/controlDict", "dictionary", "controlDict",
+          "startFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 1;\ndeltaT 1;\n"
+          "writeControl timeStep;\nwriteInterval 1;\nwriteFormat ascii;\nwritePrecision 15;\n")
+    write(root, "system/blockMeshDict", "dictionary", "blockMeshDict",
+          "half 30.0000001 [deg];\n"
+          "L #calc \"2*sin($<scalar>half)\";\n"
+          "vertices\n(\n    (0 -0.3 -0.2) ($L -0.3 -0.2) ($L 0.3 -0.2) (0 0.3 -0.2)\n"
+          "    (0 -0.3 0.2) ($L -0.3 0.2) ($L 0.3 0.2) (0 0.3 0.2)\n);\n"
+          "blocks\n(\n    hex (0 1 2 3 4 5 6 7) (8 6 4) simpleGrading (2 1 0.5)\n);\n"
+          "boundary\n(\n"
+          "    inlet { type patch; faces ((0 4 7 3)); }\n"
+          "    walls { type wall; faces ((1 2 6 5) (0 1 5 4) (3 7 6 2) (0 3 2 1) (4 5 6 7)); }\n"
+          ");\n")
+    write(root, "system/decomposeParDict", "dictionary", "decomposeParDict",
+          "numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n")
+    write(root, "0/U", "volVectorField", "U",
+          "dimensions [velocity];\n"
+          "internalField\n{\n    type coded;\n\n    evaluate\n    #{\n"
+          "        field = velocity(1, 0, 0) + (C ^ rate(2, 0, 0)) + (C & C)*velocity(0, 0, 0.5)/area(0.25);\n"
+          "    #};\n}\n"
+          "boundaryField\n{\n"
+          "    inlet\n    {\n        type functionalFixedValue;\n        value\n        {\n"
+          "            $internalField;\n        }\n    }\n"
+          "    walls { type noSlip; }\n}\n")
+    write(root, "0/T", "volScalarField", "T",
+          "dimensions [temperature];\n"
+          "internalField\n{\n    type coded;\n\n    evaluate\n    #{\n"
+          "        field = temperature(300) + mag(C)/length(0.1)*temperature(10);\n"
+          "    #};\n}\n"
+          "boundaryField\n{\n"
+          "    inlet\n    {\n        type functionalFixedValue;\n        value\n        {\n"
+          "            $internalField;\n        }\n    }\n"
+          "    walls { type zeroGradient; }\n}\n")
+
+
 if __name__ == "__main__":
     main()

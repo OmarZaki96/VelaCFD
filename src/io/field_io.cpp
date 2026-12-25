@@ -260,10 +260,11 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         // OpenFOAM 14: a field function sets the internal values.
         const std::string type = spec->found("type") ? spec->get<std::string>("type") : "";
         if (!internalFieldFunction() ||
-            (type != "zonal" && type != "waveAlpha" && type != "waveVelocity" && type != "surfaces"))
+            (type != "zonal" && type != "waveAlpha" && type != "waveVelocity" && type != "surfaces" &&
+             type != "coded"))
             refuse("fieldFunction", ctx + ": internalField of type '" + type +
                                         "' (an OpenFOAM 14 field function) is not supported; only zonal, "
-                                        "surfaces, waveAlpha and waveVelocity are");
+                                        "surfaces, coded, waveAlpha and waveVelocity are");
         internalFieldFunction()(path, *spec, f.nComponents, "", f.internal);
         f.internalUniform = false;
         if (nValues >= 0 &&
@@ -310,9 +311,9 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
             // (a value already evaluated, as Vela's decomposePar writes it)
             if (!spec && pd->found("value")) continue;
             const std::string type = spec && spec->found("type") ? spec->get<std::string>("type") : "";
-            if (!spec || (type != "zonal" && type != "surfaces") || !internalFieldFunction())
+            if (!spec || (type != "zonal" && type != "surfaces" && type != "coded") || !internalFieldFunction())
                 refuse("fieldFunction", ctx + ": boundaryField/" + k + ": functionalFixedValue with a value function of type '" +
-                                            type + "' is not supported; only zonal and surfaces are");
+                                            type + "' is not supported; only zonal, surfaces and coded are");
             if (looksLikePattern(k))
                 refuse("fieldFunction", ctx + ": boundaryField/" + k +
                                             ": functionalFixedValue under a patch-name pattern is not supported");

@@ -1379,8 +1379,11 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
             expr += (type == "scalar" || type == "label") ? " " + type + "(" : " (";
             for (const Token& v : e->stream()) {
                 if (v.isScalar()) {
+                    // (OpenFOAM 13 and 14 hand the variable's value to the
+                    // code with all of its digits.)
                     char buf[64];
-                    std::snprintf(buf, sizeof(buf), "%.*g", expansionPrecision(opts_.evalPrecision), v.scalarValue);
+                    std::snprintf(buf, sizeof(buf), "%.*g",
+                                  foundationDialect() ? 17 : expansionPrecision(opts_.evalPrecision), v.scalarValue);
                     expr += buf;
                 } else if (v.isLabel()) {
                     expr += std::to_string(v.labelValue);

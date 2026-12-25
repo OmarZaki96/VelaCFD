@@ -1307,6 +1307,72 @@ private:
 };
 using dimensionedScalar = dimensioned<scalar>;
 using dimensionedVector = dimensioned<vector>;
+
+// OpenFOAM 14's named dimensions (Foam::dimensions): a dimension set that,
+// called with values, makes a dimensioned value of them (one value: a
+// scalar, three: a vector).
+namespace dimensions {
+struct namedDimension : dimensionSet {
+    using dimensionSet::dimensionSet;
+    dimensioned<scalar> operator()(scalar a) const { return dimensioned<scalar>(*this, a); }
+    dimensioned<vector> operator()(scalar x, scalar y, scalar z) const {
+        return dimensioned<vector>(*this, vector(x, y, z));
+    }
+    dimensioned<vector> operator()(const vector& v) const { return dimensioned<vector>(*this, v); }
+};
+inline const namedDimension dimless(0, 0, 0);
+inline const namedDimension mass(1, 0, 0);
+inline const namedDimension length(0, 1, 0);
+inline const namedDimension time(0, 0, 1);
+inline const namedDimension temperature(0, 0, 0, 1);
+inline const namedDimension moles(0, 0, 0, 0, 1);
+inline const namedDimension current(0, 0, 0, 0, 0, 1);
+inline const namedDimension luminousIntensity(0, 0, 0, 0, 0, 0, 1);
+inline const namedDimension area(0, 2, 0);
+inline const namedDimension volume(0, 3, 0);
+inline const namedDimension rate(0, 0, -1);
+inline const namedDimension velocity(0, 1, -1);
+inline const namedDimension momentum(1, 1, -1);
+inline const namedDimension acceleration(0, 1, -2);
+inline const namedDimension density(1, -3, 0);
+inline const namedDimension momentumDensity(1, -2, -1);
+inline const namedDimension force(1, 1, -2);
+inline const namedDimension energy(1, 2, -2);
+inline const namedDimension energyDensity(1, -1, -2);
+inline const namedDimension specificEnergy(0, 2, -2);
+inline const namedDimension kineticEnergy(1, 2, -2);
+inline const namedDimension kineticEnergyDensity(1, -1, -2);
+inline const namedDimension power(1, 2, -3);
+inline const namedDimension powerDensity(1, -1, -3);
+inline const namedDimension specificPower(0, 2, -3);
+inline const namedDimension entropy(1, 2, -2, -1);
+inline const namedDimension specificEntropy(0, 2, -2, -1);
+inline const namedDimension heatCapacity(1, 2, -2, -1);
+inline const namedDimension specificHeatCapacity(0, 2, -2, -1);
+inline const namedDimension gasConstant(1, 2, -2, -1, -1);
+inline const namedDimension pressure(1, -1, -2);
+inline const namedDimension kinematicPressure(0, 2, -2);
+inline const namedDimension compressibility(0, -2, 2);
+inline const namedDimension kinematicViscosity(0, 2, -1);
+inline const namedDimension dynamicViscosity(1, -1, -1);
+inline const namedDimension kinematicDiffusivity(0, 2, -1);
+inline const namedDimension dynamicDiffusivity(1, -1, -1);
+inline const namedDimension thermalConductivity(1, 1, -3, -1);
+inline const namedDimension turbulentKineticEnergy(0, 2, -2);
+inline const namedDimension kinematicStress(0, 2, -2);
+inline const namedDimension ReynoldsStress(0, 2, -2);
+inline const namedDimension turbulentEpsilon(0, 2, -3);
+inline const namedDimension turbulentOmega(0, 0, -1);
+inline const namedDimension turbulentViscosity(0, 2, -1);
+inline const namedDimension volumetricFlux(0, 3, -1);
+inline const namedDimension volumetricFluxDensity(0, 1, -1);
+inline const namedDimension massFlux(1, 0, -1);
+inline const namedDimension massFluxDensity(1, -2, -1);
+inline const namedDimension heatFlux(1, 2, -3);
+inline const namedDimension heatFluxDensity(1, 0, -3);
+inline const namedDimension charge(0, 0, 1, 0, 0, 1);
+inline const namedDimension chargeDensity(0, -3, 1, 0, 0, 1);
+}  // namespace dimensions
 template <class T>
 Ostream& operator<<(Ostream& os, const dimensioned<T>& d) {
     os << d.name() << ' ' << '[';
@@ -2773,6 +2839,38 @@ private:
     std::unique_ptr<fvMesh> mesh_;
     objectRegistry db_;
 };
+
+// OpenFOAM 14's coded field function: evaluate() sets `field` at the
+// locations C (cell centres, or face centres on a patch) at time t.
+// (Dimensions are carried by the values but not checked against the
+// field's.)
+template <class T>
+class codedFieldFunctionField : public Field<T> {
+public:
+    using Field<T>::Field;
+    codedFieldFunctionField& operator=(const Field<T>& f) {
+        checkSizes(static_cast<const Field<T>&>(*this), f, "=");
+        Field<T>::operator=(f);
+        return *this;
+    }
+    codedFieldFunctionField& operator=(const T& v) {
+        for (label i = 0; i < this->size(); ++i) (*this)[i] = v;
+        return *this;
+    }
+    codedFieldFunctionField& operator=(const dimensioned<T>& v) { return *this = v.value(); }
+    codedFieldFunctionField& operator=(const tmp<Field<T>>& f) { return *this = f(); }
+};
+template <class T>
+class codedFieldFunctionBase {
+public:
+    explicit codedFieldFunctionBase(VelaCodedContext& c)
+        : t("t", dimTime, static_cast<scalar>(c.time)),
+          C(detail::readField<vector>(c.Cf, c.nFaces)),
+          field(static_cast<label>(c.nFaces)) {}
+    const dimensionedScalar t;
+    const Field<vector> C;
+    codedFieldFunctionField<T> field;
+};
 }  // namespace Foam
 // Coded Function1: value(x) with x = c->time, written to c->value
 // (nComponents values).
@@ -2846,6 +2944,10 @@ int velaCodedRun(VelaCodedContext* c) {
                     b.setValue(eqn, c->fieldIndex);
                 eqn.store(*c);
             }
+        } else if constexpr (std::is_base_of_v<Foam::codedFieldFunctionBase<T>, Body>) {
+            Body b(*c);
+            b.evaluate();
+            Foam::detail::writeField(c->value, static_cast<const Foam::Field<T>&>(b.field));
         } else if constexpr (std::is_base_of_v<Foam::codedPatchFunction1Base<T>, Body>) {
             const Body b(*c);
             const Foam::tmp<Foam::Field<T>> v = b.value(static_cast<Foam::scalar>(c->x));

@@ -36,6 +36,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "../fv/coded/coded_library.hpp"
 #include "field_files.hpp"
 #include "searchable_surface_line.hpp"
 #include "tri_surface_io.hpp"
@@ -1432,6 +1433,69 @@ void registerZonalInternalField() {
         }
         // (OpenFOAM 14's wave field functions: the waves at the file's time.)
         const std::string type = spec.getOrDefault<std::string>("type", "zonal");
+        if (type == "coded") {
+            // OpenFOAM 14's coded field function: `evaluate` sets `field` from
+            // the cell centres (or the patch's face centres) C and the time t.
+            if (nComp != 1 && nComp != 3)
+                throw std::runtime_error(path + ": a coded field function is supported for scalar and vector "
+                                                "fields only");
+            const PolyMesh mesh = io::readPolyMesh((caseDir / "constant" / region / "polyMesh").string());
+            std::vector<double> C;
+            if (patch.empty()) {
+                const MeshGeometry g = computePolyGeometry(mesh);
+                for (const auto& x : g.cellCentres)
+                    for (int k = 0; k < 3; ++k) C.push_back(double(FieldTraits<Vec3>::cmpt(x, k)));
+            } else {
+                const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                             [&](const Patch& p) { return p.name == patch; });
+                if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
+                for (label f = it->start; f < it->start + it->size; ++f) {
+                    Vec3 fc, fa;
+                    faceCentreAndArea(mesh, f, fc, fa);
+                    for (int k = 0; k < 3; ++k) C.push_back(double(FieldTraits<Vec3>::cmpt(fc, k)));
+                }
+            }
+            fv::coded::Source src;
+            src.kind = fv::coded::Source::Kind::fieldFunction;
+            const std::string fieldName = file.filename().string();
+            if (!spec.readIfPresent("name", src.name)) src.name = fieldName + "_" + (patch.empty() ? "internalField" : patch);
+            src.fieldType = nComp == 1 ? "scalar" : "vector";
+            src.code = fv::coded::codeEntry(spec, "evaluate");
+            src.codeInclude = fv::coded::codeEntry(spec, "codeInclude");
+            src.localCode = fv::coded::codeEntry(spec, "localCode");
+            if (src.code.empty()) throw std::runtime_error(path + ": a coded field function needs `evaluate`");
+            if (spec.found("update"))
+                io::notices().ignored(spec, "update",
+                                      "the field is set once from `evaluate`; VelaCFD does not update it in time");
+            io::notices().ignored(spec, "codeOptions",
+                                  "VelaCFD compiles the code against its own interface header; compiler options for "
+                                  "OpenFOAM libraries do not apply");
+            io::notices().ignored(spec, "codeLibs", "VelaCFD does not link OpenFOAM libraries into coded code");
+            src.where = path + (patch.empty() ? std::string("/internalField") : "/boundaryField/" + patch + "/value");
+            src.caseDir = caseDir.string();
+            const fv::coded::EntryFunction entry = fv::coded::load(src, std::cout);
+            const long n = static_cast<long>(C.size() / 3);
+            values.assign(static_cast<std::size_t>(n * nComp), 0.0);
+            VelaCodedContext c{};
+            c.kind = VELA_CODED_PATCH_FUNCTION1;
+            c.nComponents = nComp;
+            c.nFaces = n;
+            c.Cf = C.data();
+            c.value = values.data();
+            c.patchIndex = -1;
+            c.patchName = patch.c_str();
+            c.fieldName = fieldName.c_str();
+            const std::string timeName = file.parent_path().filename().string() == region && !region.empty()
+                                             ? file.parent_path().parent_path().filename().string()
+                                             : file.parent_path().filename().string();
+            double t = 0;
+            try {
+                t = std::stod(timeName);
+            } catch (const std::exception&) {
+            }
+            fv::coded::run(entry, c, src.where, t, 0, 0, 0, timeName);
+            return;
+        }
         if (type == "surfaces") {
             const PolyMesh mesh = io::readPolyMesh((caseDir / "constant" / region / "polyMesh").string());
             const auto nc = static_cast<std::size_t>(nComp);
