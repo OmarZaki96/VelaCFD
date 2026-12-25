@@ -5776,7 +5776,13 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             of13SurfaceBoilingWrite(pc, data);
         else if (pc.kind == 6)
             of14WallCondensationWrite(pc, data);
-        else if (pc.kind != 3)
+        else if (pc.kind == 7) {
+            internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
+            Array<scalar> zero(ctx_->nCells());
+            scalar* z = zero.data();
+            parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { z[c] = 0; });
+            internalField(zero, pc.name + ":mDotDy", dimensions(1, -3, -1));
+        } else if (pc.kind != 3)
             internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
     }
     if (thermalPhaseChange_)

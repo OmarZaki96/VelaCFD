@@ -3928,11 +3928,11 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
         const std::string model = d.get<std::string>("model");
         if (model != "heatTransferLimitedPhaseChange" && model != "massDiffusionLimitedPhaseChange" &&
             model != "wallBoiling" && model != "reactionDrivenPhaseChange" && model != "cavitation" &&
-            model != "phaseSurfaceBoiling" && model != "wallCondensation")
+            model != "phaseSurfaceBoiling" && model != "wallCondensation" && model != "phaseSurfaceCondensation")
             io::refuse("fvModel", src + ": phase change model " + model +
                                       " is not implemented (heatTransferLimitedPhaseChange, "
                                       "massDiffusionLimitedPhaseChange, reactionDrivenPhaseChange, wallBoiling, "
-                                      "phaseSurfaceBoiling, wallCondensation)");
+                                      "phaseSurfaceBoiling, wallCondensation, phaseSurfaceCondensation)");
         Of13PhaseChange pc;
         pc.name = o->name();
         const auto names = d.get<std::vector<std::string>>("phases");
@@ -4004,6 +4004,17 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
                 ctx_->registry().add(n, *pc.cachedMDot[q]);
                 ctx_->registry().setModelSource(n, {1, -3, -1, 0, 0, 0, 0});
             }
+            of13Pc_.push_back(std::move(pc));
+            continue;
+        }
+        if (model == "phaseSurfaceCondensation") {
+            // OpenFOAM 14: condensation of one specie of the first phase
+            // (the vapour) on the surface of a stationary solid phase.
+            pc.kind = 7;
+            pc.semiImplicit = d.get<bool>("energySemiImplicit");
+            zeroedArrayS(pc.mDot, nc);
+            of13ReadPhaseChangeField(pc.name + ":mDot", pc.mDot);
+            of14ReadSurfaceCondensation(pc, d, src);
             of13Pc_.push_back(std::move(pc));
             continue;
         }
@@ -4187,6 +4198,8 @@ void TwoPhaseEulerSolver::of13CorrectPhaseChange() {
             of13CorrectWallBoiling(pc);
         else if (pc.kind == 6)
             of14CorrectWallCondensation(pc);
+        else if (pc.kind == 7)
+            of14CorrectSurfaceCondensation(pc);
         else if (pc.kind == 5)
             of13CorrectSurfaceBoiling(pc);
         else
@@ -4307,6 +4320,8 @@ void TwoPhaseEulerSolver::of13PressurePhaseChange() {
             of13CorrectWallBoiling(pc);
         } else if (pc.kind == 6) {
             of14CorrectWallCondensation(pc);
+        } else if (pc.kind == 7) {
+            of14CorrectSurfaceCondensation(pc);
         } else if (pc.kind == 5) {
             of13CorrectSurfaceBoiling(pc);
         } else {
@@ -4438,6 +4453,13 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
     for (const Of13PhaseChange& pc : of13Pc_) {
+        if (pc.kind == 7 && (i == pc.wb->solid || i == pc.p1)) {
+            // phaseSurfaceCondensation: the vapour gains, the solid loses q.
+            const scalar sg = i == pc.wb->solid ? scalar(-1) : scalar(1);
+            scalar* S = M.source().data();
+            const scalar* q = pc.wb->cQe.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (sg * q[c]); });
+        }
         if (pc.kind == 5 && (i == pc.wb->solid || i == pc.p1)) {
             // phaseSurfaceBoiling: the liquid gains, the solid loses qE + qQ.
             const scalar sg = i == pc.wb->solid ? scalar(-1) : scalar(1);
@@ -4458,13 +4480,13 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
             phaseKappa(pc.p2, k2);
             H1 = k1.internal().clone();
             H2 = k2.internal().clone();
-        } else if (pc.kind != 2 && pc.kind != 4 && pc.kind != 5 && pc.kind != 6) {
+        } else if (pc.kind != 2 && pc.kind != 4 && pc.kind != 5 && pc.kind != 6 && pc.kind != 7) {
             of13PhaseChangeH(pc, scalar(-1), H1, H2);
         }
         // Lfraction 0: wall boiling, cavitation (all the heat to the liquid),
         // phaseSurfaceBoiling.
         // (wallCondensation: all of it to the vapour, Lfraction 0.)
-        const bool wallLf = pc.kind == 2 || pc.kind == 4 || pc.kind == 5 || pc.kind == 6;
+        const bool wallLf = pc.kind == 2 || pc.kind == 4 || pc.kind == 5 || pc.kind == 6 || pc.kind == 7;
         Array<scalar> totalRate;
         const scalar* tot = pc.kind == 3 ? of13PhaseChangeRate(pc, totalRate) : nullptr;
         Array<scalar> cavRate;
@@ -4488,7 +4510,7 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
         // reactionDrivenPhaseChange: one source per specie, Tchange from the
         // total rate's sign.
         // wallCondensation: its one specie, at the stored rate.
-        const bool perSpecie = pc.kind == 1 || pc.kind == 3 || pc.kind == 6;
+        const bool perSpecie = pc.kind == 1 || pc.kind == 3 || pc.kind == 6 || pc.kind == 7;
         const std::size_t nSp = perSpecie ? pc.species.size() : 1;
         for (std::size_t q = 0; q < nSp; ++q) {
             Array<scalar> mNow;
@@ -4497,10 +4519,10 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
                 of13ReactionMDot(pc, static_cast<int>(q), mNow);
                 if (pc.cachedMDot[q]) pc.cachedMDot[q]->setInternal(mNow);
             }
-            const scalar* d = pc.kind == 6   ? pc.mDot.data()
-                              : perSpecie    ? mNow.data()
-                              : pc.kind == 4 ? cavRate.data()
-                                             : pc.mDot.data();
+            const scalar* d = (pc.kind == 6 || pc.kind == 7) ? pc.mDot.data()
+                              : perSpecie                    ? mNow.data()
+                              : pc.kind == 4                 ? cavRate.data()
+                                                             : pc.mDot.data();
             const scalar* ts = pc.kind == 1 ? pc.Ts.data() : nullptr;
             const label k1 = perSpecie ? of13PhaseChangeSpecie(pc, 0, pc.species[q]) : -1;
             const label k2 = perSpecie ? of13PhaseChangeSpecie(pc, 1, pc.species[q]) : -1;

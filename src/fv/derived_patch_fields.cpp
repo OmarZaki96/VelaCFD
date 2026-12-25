@@ -2456,6 +2456,38 @@ void specieTransferSum(const FvContext& ctx, label patchi, Array<scalar>& sum) {
 }
 }  // namespace
 
+namespace {
+PatchFieldSpec<scalar> meanInletOutletSpec(const PatchFieldSpec<scalar>& spec) {
+    PatchFieldSpec<scalar> s = spec;
+    s.inletValue = spec.value.empty() ? std::vector<scalar>{scalar(0)} : spec.value;
+    return s;
+}
+}  // namespace
+
+MeanInletOutletPatchField::MeanInletOutletPatchField(const FvContext& ctx, label patchi,
+                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::inletOutlet, meanInletOutletSpec(spec), "meanInletOutlet") {
+    // OpenFOAM's dictionary constructor: valueFraction 0, refGradient 0,
+    // refValue = value.
+    startFromCells();
+}
+
+void MeanInletOutletPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (args.internal) {
+        const scalar* in = static_cast<const scalar*>(args.internal);
+        const FvMeshView m = ctx_.mesh().view();
+        const label s0 = start_;
+        const scalar sA = parallel::sum(parallel_sum<scalar>(size_, VELA_LAMBDA(label i) { return m.magSf[s0 + i]; }));
+        const scalar sAx = parallel::sum(
+            parallel_sum<scalar>(size_, VELA_LAMBDA(label i) { return m.magSf[s0 + i] * in[m.owner[s0 + i]]; }));
+        const scalar mean = sA > 0 ? minS(maxS(sAx / sA, scalar(0)), scalar(1)) : scalar(0);
+        Array<scalar>& rv = refValue();
+        scalar* r = rv.data();
+        parallel_for(size_, VELA_LAMBDA(label i) { r[i] = mean; });
+    }
+    MixedPatchField<scalar>::updateCoeffs(args);
+}
+
 SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(const FvContext& ctx, label patchi,
                                                                                const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, semiPermeableSpec(ctx, patchi, spec),

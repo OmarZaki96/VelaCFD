@@ -744,6 +744,9 @@ public:
         std::string name;
         int p1 = 0, p2 = 0;  // the `phases` pair (mDot > 0: from p1 to p2)
         int mpair = -1;
+        // phaseSurfaceCondensation (kind 7): the pair whose diffusive mass
+        // transfer K the model uses (vapour, solid); -1: mpair.
+        int dmPair = -1;
         bool semiImplicit = false;
         scalar relax = 1;
         int satType = 0;  // 0 constant (Tsat), 2 table (satX, satY)
@@ -867,6 +870,8 @@ public:
     void of14ReadWallCondensation(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
     void of14CorrectWallCondensation(Of13PhaseChange& pc);
     void of14WallCondensationWrite(const Of13PhaseChange& pc, std::vector<io::FieldData>& data) const;
+    void of14ReadSurfaceCondensation(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
+    void of14CorrectSurfaceCondensation(Of13PhaseChange& pc);
     void of13WallBoilingWrite(const Of13PhaseChange& pc, std::vector<io::FieldData>& data) const;
     bool wallBoilingPropertyField(const std::string& property, io::FieldData& out) const override;
     bool phaseMapField(io::FieldData& out) const override;
