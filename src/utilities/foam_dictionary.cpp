@@ -201,12 +201,20 @@ std::string tokens(const io::TokenList& tl) {
         const io::Token& t = tl[i];
         const bool glue = i > 0 && t.glued && (t.isPunct(']') || t.isPunct('[')) && tl[i - 1].isWord();
         if (i && !glue) o += ' ';
-        // A one-element List<word> (inGroups): OpenFOAM writes it "N(a)".
-        if (t.isWord() && t.text.rfind("List<", 0) == 0 && i + 4 < tl.size() && tl[i + 1].isLabel() &&
-            tl[i + 1].labelValue == 1 && tl[i + 2].isPunct('(') && tl[i + 3].isWord() && tl[i + 4].isPunct(')')) {
-            o += t.text + " 1(" + tl[i + 3].text + ")";
-            i += 4;
-            continue;
+        // A short List<word> (inGroups): OpenFOAM writes up to 10 words
+        // on one line, "N(a b)".
+        if (t.isWord() && t.text.rfind("List<", 0) == 0 && i + 3 < tl.size() && tl[i + 1].isLabel() &&
+            tl[i + 1].labelValue >= 0 && tl[i + 1].labelValue <= 10 && tl[i + 2].isPunct('(')) {
+            const auto n = static_cast<std::size_t>(tl[i + 1].labelValue);
+            bool words = i + 3 + n < tl.size() && tl[i + 3 + n].isPunct(')');
+            for (std::size_t k = 0; words && k < n; ++k) words = tl[i + 3 + k].isWord();
+            if (words) {
+                o += t.text + " " + std::to_string(n) + "(";
+                for (std::size_t k = 0; k < n; ++k) o += (k ? " " : "") + tl[i + 3 + k].text;
+                o += ")";
+                i += 3 + n;
+                continue;
+            }
         }
         if (t.isWord() && t.text.find('/') != std::string::npos) {
             for (char c : t.text) {
