@@ -3215,6 +3215,14 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
         };
         rename("absorptionEmissionModel", "greyMeanCombustion", "greyMeanAbsorptionEmission",
                "greyMeanCombustionCoeffs", "greyMeanAbsorptionEmissionCoeffs");
+        // OpenFOAM 14 renamed it greyMeanReaction (coefficients in a
+        // greyMeanReactionCoeffs or greyMeanReaction dictionary).
+        if (fd.getOrDefault<std::string>("absorptionEmissionModel", "") == "greyMeanReaction" &&
+            !fd.findDict("greyMeanReactionCoeffs"))
+            if (const io::Dictionary* cd = fd.findDict("greyMeanReaction"))
+                fd.set("greyMeanReactionCoeffs", io::Dictionary(*cd));
+        rename("absorptionEmissionModel", "greyMeanReaction", "greyMeanAbsorptionEmission", "greyMeanReactionCoeffs",
+               "greyMeanAbsorptionEmissionCoeffs");
         rename("sootModel", "mixtureFraction", "mixtureFractionSoot<gasHThermoPhysics>", "mixtureFractionCoeffs",
                "mixtureFractionSootCoeffs");
     }
