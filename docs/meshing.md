@@ -502,6 +502,22 @@ the time (building the cut cells and numbering them) still runs on one
 thread. `VELA_PHC_TIMING=1` prints each cut-cell stage's time and
 resident memory.
 
+Larger meshes, same machine, 4 threads, background cubes scaled down
+further (measured 2026-12-25):
+
+| poly-hexcore cells | time | peak memory |
+|---|---|---|
+| 3.79M | 108 s | 4.9 GB |
+| 6.01M | 188 s | 7.4 GB |
+| 8.99M | 258 s | 11.2 GB |
+
+Time grows about linearly (roughly 30 s per million cells on 4 threads)
+and memory at about 1.25 kB per cell, so 15 GB of RAM holds about 11M
+cells. The peak is in the layer stage, which holds the core mesh and the
+layered mesh at once; without layers the peak is the end of the cut-cell
+stage (6.1 GB at 6M cells). snappyHexMesh was not run above 2M cells: at
+1.89M it already took 25 minutes.
+
 ### Flow results against snappyHexMesh
 
 Each tutorial was run to its normal end (or longer, where its
