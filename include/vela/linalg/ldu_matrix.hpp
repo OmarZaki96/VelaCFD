@@ -112,7 +112,7 @@ public:
     void cacheRowValues() const;
     // cacheRowValues() plus the colour-ordered (sliced ELLPACK) copy of the
     // coefficients used by multicolour Gauss-Seidel sweeps, see
-    // Coloring::ellSrc. Builds the colouring if needed (not while a graph
+    // Coloring::ellStart. Builds the colouring if needed (not while a graph
     // is recorded). sweepValues() is null until then.
     void cacheSweepValues() const;
     const scalar* sweepValues() const { return ellValuesValid_ ? ellValues_.data() : nullptr; }

@@ -79,11 +79,18 @@ void LduMatrix::cacheSweepValues() const {
     }
     scalar* ev = ellValues_.data();
     if (rowValuesValid_) {
+        // Entry e of position p is row entry rowOffsets[cells[p]] + e.
         const scalar* rv = rowValues_.data();
-        const label* src = col.ellSrc.data();
+        const label* ro = addr_->view().rowOffsets;
+        const label* cells = col.cells.data();
+        const label* es = col.ellStart.data();
+        const label* el = col.ellLen.data();
         parallel_for(
-            col.nEll, VELA_LAMBDA(label q) {
-                if (src[q] >= 0) ev[q] = rv[src[q]];
+            static_cast<label>(col.cells.size()), VELA_LAMBDA(label p) {
+                const label k0 = ro[cells[p]];
+                label q = es[p];
+                const label len = el[p];
+                for (label e = 0; e < len; ++e, q += Coloring::ellSlice) ev[q] = rv[k0 + e];
             });
         ellValuesValid_ = true;
         return;
