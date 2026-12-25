@@ -342,10 +342,12 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     }
     if (pb13_.on && ctx_->nGhosts() > 0) return no("population balances in decomposed runs");
     // fvModels: phase mass sources (continuity, momentum and energy) and
-    // phase change (heatTransferLimitedPhaseChange).
+    // phase change (heatTransferLimitedPhaseChange), and scalar
+    // semiImplicitSources (OpenFOAM's ignore the phase fraction).
     for (const auto& o : fvOptions_->options())
         if (o->type() != "foundationMassSource" && o->type() != "foundationPhaseChange" &&
-            o->type() != "foundationPopulationBalanceSource" && o->type() != "limitTemperature")
+            o->type() != "foundationPopulationBalanceSource" && o->type() != "limitTemperature" &&
+            o->type() != "scalarSemiImplicitSource")
             return no("fvModels");
     if (static_cast<int>(phases_.size()) > kOf13MaxPhases) return no("more than six phases");
     for (const Phase& ph : phases_) {
@@ -2215,6 +2217,7 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
         log_ << "min T." << ph.name << " " << num(mn) << "\n";
     }
     for (int i = 0; i < np; ++i) continuityErrors(i);
+    of13PublishContinuityErrors();
     (void)nf;
     profileMark("energy");
 }
@@ -3543,6 +3546,15 @@ void TwoPhaseEulerSolver::of13StagePre(bool finalIter) {
     for (int i = 0; i < nPhases(); ++i)
         if (phases_[static_cast<std::size_t>(i)].iate) correctIATEOf13(i, finalIter);
     for (int i = 0; i < nPhases(); ++i) continuityErrors(i);
+    of13PublishContinuityErrors();
+}
+
+void TwoPhaseEulerSolver::of13PublishContinuityErrors() {
+    for (Phase& ph : phases_) {
+        if (!ph.contErrField || ph.contErr.empty()) continue;
+        ph.contErrField->setInternal(ph.contErr);
+        ph.contErrField->correctBoundaryConditions();
+    }
 }
 
 void TwoPhaseEulerSolver::of13StageMomentum(bool finalIter) { of13Momentum(finalIter); }
@@ -3571,6 +3583,10 @@ void TwoPhaseEulerSolver::of13StageTransport(bool finalIter) {
     // pimple.correctTransport(): on the final outer corrector unless
     // transportCorrectionFinal (turbOnFinalIterOnly) is off.
     const io::Dictionary* pimple = of13Pimple();
+    // (transportPredictionFirst: the phases' transport predictors do
+    // nothing here, RAS and Stokes predict() are empty and multiphaseEuler
+    // moved the thermophysical one into the energy correctors.)
+    if (pimple) (void)pimple->getOrDefault<bool>("transportPredictionFirst", true);
     const bool corrFinal = pimple ? (pimple->found("transportCorrectionFinal")
                                          ? pimple->getOrDefault<bool>("transportCorrectionFinal", true)
                                          : pimple->getOrDefault<bool>("turbOnFinalIterOnly", true))
@@ -3889,10 +3905,12 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
         const std::string src = "fvModels/" + o->name();
         const std::string model = d.get<std::string>("model");
         if (model != "heatTransferLimitedPhaseChange" && model != "massDiffusionLimitedPhaseChange" &&
-            model != "wallBoiling" && model != "reactionDrivenPhaseChange" && model != "cavitation")
+            model != "wallBoiling" && model != "reactionDrivenPhaseChange" && model != "cavitation" &&
+            model != "phaseSurfaceBoiling")
             io::refuse("fvModel", src + ": phase change model " + model +
                                       " is not implemented (heatTransferLimitedPhaseChange, "
-                                      "massDiffusionLimitedPhaseChange, reactionDrivenPhaseChange, wallBoiling)");
+                                      "massDiffusionLimitedPhaseChange, reactionDrivenPhaseChange, wallBoiling, "
+                                      "phaseSurfaceBoiling)");
         Of13PhaseChange pc;
         pc.name = o->name();
         const auto names = d.get<std::vector<std::string>>("phases");
@@ -3963,6 +3981,16 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
                 ctx_->registry().add(n, *pc.cachedMDot[q]);
                 ctx_->registry().setModelSource(n, {1, -3, -1, 0, 0, 0, 0});
             }
+            of13Pc_.push_back(std::move(pc));
+            continue;
+        }
+        if (model == "phaseSurfaceBoiling") {
+            pc.kind = 5;
+            pc.semiImplicit = d.get<bool>("energySemiImplicit");
+            zeroedArrayS(pc.mDot, nc);
+            of13ReadPhaseChangeField(pc.name + ":mDot", pc.mDot);
+            of13ReadSaturation(pc, d, src);
+            of13ReadSurfaceBoiling(pc, d, src);
             of13Pc_.push_back(std::move(pc));
             continue;
         }
@@ -4123,6 +4151,8 @@ void TwoPhaseEulerSolver::of13CorrectPhaseChange() {
             of13CorrectMassDiffusion(pc);
         else if (pc.kind == 2)
             of13CorrectWallBoiling(pc);
+        else if (pc.kind == 5)
+            of13CorrectSurfaceBoiling(pc);
         else
             of13CorrectMDot(pc);
     }
@@ -4238,6 +4268,8 @@ void TwoPhaseEulerSolver::of13PressurePhaseChange() {
             ++pc.pressureIndex;
         } else if (pc.kind == 2) {
             of13CorrectWallBoiling(pc);
+        } else if (pc.kind == 5) {
+            of13CorrectSurfaceBoiling(pc);
         } else {
             of13CorrectMDot(pc);
         }
@@ -4367,6 +4399,14 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
     for (const Of13PhaseChange& pc : of13Pc_) {
+        if (pc.kind == 5 && (i == pc.wb->solid || i == pc.p1)) {
+            // phaseSurfaceBoiling: the liquid gains, the solid loses qE + qQ.
+            const scalar sg = i == pc.wb->solid ? scalar(-1) : scalar(1);
+            scalar* S = M.source().data();
+            const scalar* qe = pc.wb->cQe.data();
+            const scalar* qq = pc.wb->cQq.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (sg * (qe[c] + qq[c])); });
+        }
         if (pc.p1 != i && pc.p2 != i) continue;
         const bool first = pc.p1 == i;
         const scalar s = first ? scalar(-1) : scalar(1);
@@ -4379,11 +4419,12 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
             phaseKappa(pc.p2, k2);
             H1 = k1.internal().clone();
             H2 = k2.internal().clone();
-        } else if (pc.kind != 2 && pc.kind != 4) {
+        } else if (pc.kind != 2 && pc.kind != 4 && pc.kind != 5) {
             of13PhaseChangeH(pc, scalar(-1), H1, H2);
         }
-        // Lfraction 0: wall boiling, cavitation (all the heat to the liquid).
-        const bool wallLf = pc.kind == 2 || pc.kind == 4;
+        // Lfraction 0: wall boiling, cavitation (all the heat to the liquid),
+        // phaseSurfaceBoiling.
+        const bool wallLf = pc.kind == 2 || pc.kind == 4 || pc.kind == 5;
         Array<scalar> totalRate;
         const scalar* tot = pc.kind == 3 ? of13PhaseChangeRate(pc, totalRate) : nullptr;
         Array<scalar> cavRate;
@@ -4498,6 +4539,11 @@ void TwoPhaseEulerSolver::of13PhaseAv(int phase, Array<scalar>& out) const {
         io::refuse("reactions", "phaseSurfaceArrhenius on phase " + ph.name +
                                     ": its diameter model's surface area is not implemented (constant diameter, "
                                     "velocityGroup)");
+    if (ph.residualDiameter) {
+        const scalar d = ph.d, dr = ph.dResidual, ra = ph.residualAlpha;
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = 6 * a[c] / (a[c] - ra >= 0 ? d : dr); });
+        return;
+    }
     const scalar d = ph.d;
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = 6 * a[c] / d; });
 }

@@ -1,0 +1,2 @@
+- OpenFOAM 13 and 14 multiphaseEuler: the moving-phase fraction sum on boundary faces next to a stationary phase now follows OpenFOAM 13 (it kept v1912's fixed-value faces, which gave an infinite mixture density at inlets where a phase is absent).
+- OpenFOAM 13 `prghTotalPressure` no longer reports its `p` entry as unused.

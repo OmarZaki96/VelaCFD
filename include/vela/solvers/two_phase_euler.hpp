@@ -167,6 +167,10 @@ public:
         // Tsat(p) between (Tsub1, d1) and (Tsub2, d2), clipped to [d1, d2];
         // d1 without a saturation model.
         bool linearTsub = false;
+        // OpenFOAM 13 residualDiameter: d (above), dResidual where alpha <
+        // residualAlpha.
+        bool residualDiameter = false;
+        scalar dResidual = 0;
         std::string tsubLiquid;
         scalar tsubD1 = 0, tsubD2 = 0, tsubT1 = 0, tsubT2 = 0;
         scalar dMax = 0, dMin = 0, iateResidualAlpha = 0;
@@ -280,6 +284,9 @@ public:
         long long of13ChemTimeIndex = -1;
         // OpenFOAM 13: Qdot.<phase>, registered for the Qdot function object.
         std::unique_ptr<fv::volScalarField> QdotField;
+        // OpenFOAM 13: continuityError.<phase> of a moving phase, for
+        // function objects (the last correctContinuityError()).
+        std::unique_ptr<fv::volScalarField> contErrField;
         thermo::ChemistrySettings chem;
         std::unique_ptr<thermo::Chemistry> chemistry;
         // phaseSurfaceArrhenius: per surface phase of the mechanism the
@@ -700,6 +707,13 @@ public:
             Array<scalar> wet, dDep, fDep, N, qQ, qE, atL, atV, mDot;
         };
         std::vector<WallPatch> patches;
+        // phaseSurfaceBoiling (kind 5): boiling on the surface of the
+        // (stationary) phase `solid`, per cell: the liquid-solid pair (its
+        // two-resistance heat transfer), the model's state and OpenFOAM
+        // 14's latent heat (both enthalpies at Tsat).
+        int solid = -1, lsPair = -1;
+        bool latentAtTsat = false;
+        Array<scalar> cWet, cDep, cFDep, cN, cQq, cQe;
     };
     struct Of13PhaseChange {
         std::string name;
@@ -715,7 +729,8 @@ public:
         // (heatTransferLimitedPhaseChange), linearised into p_rgh's equation.
         bool pressureImplicit = false;
         Array<scalar> dmDotdp;
-        // kind 2: wallBoiling; kind 3: reactionDrivenPhaseChange (species).
+        // kind 2: wallBoiling; kind 3: reactionDrivenPhaseChange (species);
+        // kind 5: phaseSurfaceBoiling.
         std::unique_ptr<Of13WallBoiling> wb;
         // massDiffusionLimitedPhaseChange (kind 1): the interface
         // temperature Ts, nIter, the model's species, and per side (0: p1,
@@ -808,6 +823,10 @@ public:
     // wallBoiling (two_phase_euler_of13_boiling.cpp).
     void of13ReadWallBoiling(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
     void of13CorrectWallBoiling(Of13PhaseChange& pc);
+    void of13PublishContinuityErrors();
+    void of13ReadSurfaceBoiling(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
+    void of13CorrectSurfaceBoiling(Of13PhaseChange& pc);
+    void of13SurfaceBoilingWrite(const Of13PhaseChange& pc, std::vector<io::FieldData>& data) const;
     void of13WallBoilingPatch(Of13PhaseChange& pc, Of13WallBoiling::WallPatch& w);
     // alphatBoilingWallFunction faces of phase i take the wall boiling's
     // alphat (liquid or vapour).

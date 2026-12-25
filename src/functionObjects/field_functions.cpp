@@ -2944,7 +2944,9 @@ void WriteObjects::write() {
             for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(n, 1) : n); ++c)
                 d.internal.push_back(double(v[c]));
             writeField(d);
-        } else if (const fv::volScalarField* f = host_.findScalarField(o)) {
+        } else if (const fv::volScalarField* f = host_.findScalarField(o)
+                                                     ? host_.findScalarField(o)
+                                                     : host_.context().registry().scalarField(o)) {
             // Dimensions of the fields a run can hold but not write.
             io::DimensionSet dims = solvers::dimensions(0, 0, 0);
             if (o == "nut" || o == "nuEff" || o == "nuTilda" || o == "nu")
@@ -2955,6 +2957,8 @@ void WriteObjects::write() {
                 dims = solvers::dimensions(0, 2, -3);
             else if (o == "omega")
                 dims = solvers::dimensions(0, 0, -1);
+            else if (o.rfind("continuityError.", 0) == 0)
+                dims = solvers::dimensions(1, -3, -1);
             writeField(solvers::toFieldData(*f, dims));
         } else if (const std::array<double, 7>* sd = host_.context().registry().modelSource(o);
                    sd && host_.context().registry().vectorField(o)) {
