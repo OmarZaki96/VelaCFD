@@ -108,7 +108,7 @@ std::string Host::postProcessingDir() const { return (fs::path(caseRef().dir()) 
 std::string Host::regionName() const { return caseRef().region(); }
 
 bool RegionHost::supports(const std::string& type) {
-    return type == "fieldExtents" || type == "fieldMinMax" || type == "probes" || type == "volFieldValue" ||
+    return type == "fieldExtents" || type == "fieldMinMax" || type == "probes" || type == "sets" || type == "volFieldValue" ||
            type == "surfaceFieldValue" || type == "filmFlux";
 }
 

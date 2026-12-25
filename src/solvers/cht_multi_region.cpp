@@ -446,6 +446,12 @@ public:
                        const io::Dictionary& dict, const fv::OptionsHost& host);
     void addSup(fv::fvScalarMatrix& eqn, label fieldi) override;
     std::vector<io::FieldData> writeData() const override;
+    // V or sigma by name (function objects); null for other names.
+    const fv::volScalarField* field(const std::string& n) const {
+        if (V_ && n == Vname_) return V_.get();
+        if (sigma_ && n == sigmaName_) return sigma_.get();
+        return nullptr;
+    }
 
 private:
     ChtMultiRegionSolver::Region& r_;
@@ -2452,9 +2458,95 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     log_ << "\nStarting time loop\n\n";
 }
 
+// The time and log of a case without fluid regions (v2412 jouleHeatingSolid)
+// for function objects of its solid regions: the time database only, on
+// the first solid region's mesh; the solids' fields through regionHost().
+class ChtMultiRegionSolver::SolidsHost final : public functionObjects::Host {
+public:
+    SolidsHost(ChtMultiRegionSolver& s, Region& first, std::string startName, double startValue)
+        : s_(s), r_(first), startName_(std::move(startName)), startValue_(startValue) {}
+    const io::Case& caseRef() const override { return *s_.case_; }
+    const fv::FvContext& context() const override { return *r_.ctx; }
+    const PolyMesh& polyMesh() const override { return r_.cs->polyMesh(); }
+    const fv::FvSchemes& schemes() const override { return *r_.schemes; }
+    std::ostream& log() override { return s_.log_; }
+    std::string num(double x) const override { return s_.num(x); }
+    double time() const override { return s_.time_->value(); }
+    const std::string& timeName() const override { return s_.time_->timeName(); }
+    long long timeIndex() const override { return s_.time_->timeIndex(); }
+    const std::string& startTimeName() const override { return startName_; }
+    double startTime() const override { return startValue_; }
+    bool writeTime() const override { return s_.time_->writeTime(); }
+    double deltaT() const override { return s_.time_->deltaT(); }
+    double deltaT0() const override { return s_.time_->deltaT0(); }
+    bool transient() const override { return s_.transient_; }
+    double endTime() const override { return s_.time_->endTime(); }
+    bool hasU() const override { return false; }
+    const fv::volVectorField& U() const override { throw unavailable("U"); }
+    const fv::volScalarField& p() const override { throw unavailable("p"); }
+    const fv::surfaceScalarField& phi() const override { throw unavailable("phi"); }
+    const models::IncompressibleMomentumTransport& turbulence() const override { throw unavailable("turbulence"); }
+    scalar nu() const override { throw unavailable("nu"); }
+    const fv::volScalarField* findScalarField(const std::string& name) const override {
+        if (const auto it = functionObjectScalars.find(name); it != functionObjectScalars.end()) return it->second;
+        return nullptr;
+    }
+    linalg::LinearSolver& linearSolver(const std::string& name) override { throw unavailable("solver " + name); }
+    void logSolve(const std::vector<linalg::SolverPerformance>& /*perf*/) override {}
+    const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
+        const override {
+        return perf_;
+    }
+    functionObjects::Host* regionHost(const std::string& region) override { return s_.solidRegionHost(*this, region); }
+
+private:
+    std::runtime_error unavailable(const std::string& what) const {
+        return std::runtime_error("function objects of a case without fluid regions: " + what +
+                                  " is not available");
+    }
+    ChtMultiRegionSolver& s_;
+    Region& r_;
+    std::string startName_;
+    double startValue_;
+    std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> perf_;
+};
+
+// The view of solid region `region` for function objects (null if it is
+// not a solid region): its mesh, schemes, T, p, rho and the fields of its
+// jouleHeatingSource options, with the primary's time and log.
+functionObjects::Host* ChtMultiRegionSolver::solidRegionHost(functionObjects::Host& primary,
+                                                             const std::string& region) {
+    for (auto& o : regions_) {
+        if (o->name != region || !o->solid || !o->cs) continue;
+        auto& h = solidFunctionHosts_[region];
+        if (!h) {
+            functionObjects::RegionHost::Region rr;
+            rr.name = region;
+            rr.mesh = &o->cs->polyMesh();
+            rr.context = o->ctx;
+            rr.schemes = o->schemes.get();
+            rr.cs = o->cs.get();
+            Region* sr = o.get();
+            rr.scalar = [sr](const std::string& n) -> const fv::volScalarField* {
+                if (sr->thermo && n == sr->thermo->T().name()) return &sr->thermo->T();
+                if (sr->p && n == sr->p->name()) return sr->p;
+                if (sr->rho && n == sr->rho->name()) return sr->rho.get();
+                if (sr->options)
+                    for (const auto& opt : sr->options->options())
+                        if (const auto* j = dynamic_cast<const JouleHeatingSource*>(opt.get()))
+                            if (const fv::volScalarField* f = j->field(n)) return f;
+                return nullptr;
+            };
+            h = std::make_unique<functionObjects::RegionHost>(primary, std::move(rr));
+        }
+        return h.get();
+    }
+    return nullptr;
+}
+
 // controlDict functions: externalCoupled runs; function objects with
 // `region <name>` run in that region (fluid regions: by the region's solver;
-// solid regions: probes, volFieldValue, fieldMinMax and fieldExtents of the
+// solid regions: probes, sets, volFieldValue, fieldMinMax and fieldExtents of the
 // solid's fields, run by the first fluid region's solver). Other function
 // objects (the default region, two-phase Euler and film regions, other
 // types in solids) are not run (reported as ignored).
@@ -2492,10 +2584,11 @@ void ChtMultiRegionSolver::createFunctionObjects() {
             auto copy = std::make_unique<io::Dictionary>(d);
             copy->remove("region");
             addTo(region, e->keyword(), std::move(copy));
-        } else if (rp->solid && rp->cs && firstFluid && functionObjects::RegionHost::supports(type)) {
+        } else if (rp->solid && rp->cs && functionObjects::RegionHost::supports(type)) {
             // Run by the first fluid region's solver, on the solid's mesh
-            // and fields (regionHostHook below).
-            addTo(firstFluid->name, e->keyword(), std::make_unique<io::Dictionary>(d));
+            // and fields (regionHostHook below); without fluid regions, by
+            // the solids' own host (SolidsHost).
+            addTo(firstFluid ? firstFluid->name : std::string(), e->keyword(), std::make_unique<io::Dictionary>(d));
         } else {
             // Not run (two-phase Euler and film regions, other types in
             // solid regions): reported as ignored below.
@@ -2507,31 +2600,18 @@ void ChtMultiRegionSolver::createFunctionObjects() {
         if (!r->fluid) continue;
         r->fluid->regionHostHook = [this](functionObjects::Host& primary,
                                           const std::string& region) -> functionObjects::Host* {
-            for (auto& o : regions_) {
-                if (o->name != region || !o->solid || !o->cs) continue;
-                auto& h = solidFunctionHosts_[region];
-                if (!h) {
-                    functionObjects::RegionHost::Region rr;
-                    rr.name = region;
-                    rr.mesh = &o->cs->polyMesh();
-                    rr.context = o->ctx;
-                    rr.schemes = o->schemes.get();
-                    rr.cs = o->cs.get();
-                    Region* sr = o.get();
-                    rr.scalar = [sr](const std::string& n) -> const fv::volScalarField* {
-                        if (sr->thermo && n == sr->thermo->T().name()) return &sr->thermo->T();
-                        if (sr->p && n == sr->p->name()) return sr->p;
-                        if (sr->rho && n == sr->rho->name()) return sr->rho.get();
-                        return nullptr;
-                    };
-                    h = std::make_unique<functionObjects::RegionHost>(primary, std::move(rr));
-                }
-                return h.get();
-            }
-            return nullptr;
+            return solidRegionHost(primary, region);
         };
     }
     for (auto& [region, dict] : regionFunctions) {
+        if (region.empty()) {
+            Region* firstSolid = nullptr;
+            for (auto& r : regions_)
+                if (r->solid && r->cs && !firstSolid) firstSolid = r.get();
+            solidsHost_ = std::make_unique<SolidsHost>(*this, *firstSolid, time_->timeName(), time_->value());
+            solidFunctions_ = std::make_unique<functionObjects::FunctionObjectList>(*solidsHost_, dict);
+            continue;
+        }
         for (auto& r : regions_)
             if (r->name == region) r->fluid->startFunctionObjects(dict);
     }
@@ -2559,8 +2639,8 @@ void ChtMultiRegionSolver::createFunctionObjects() {
             io::notices().ignored(*fos, e->keyword(),
                                   "function object " + e->keyword() + " (" + type +
                                       "): multi-region cases run externalCoupled, function objects of a "
-                                      "fluid region, and probes, volFieldValue, fieldMinMax and fieldExtents "
-                                      "of a solid region");
+                                      "fluid region, and probes, sets, volFieldValue, fieldMinMax and "
+                                      "fieldExtents of a solid region");
             continue;
         }
         if (external_)
@@ -4422,6 +4502,7 @@ int ChtMultiRegionSolver::run() {
         // next loop, and once more with end() after the last step).
         for (auto& rp : regions_)
             if (rp->fluid) rp->fluid->executeFunctionObjects();
+        if (solidFunctions_) solidFunctions_->execute();
         if (syncObjects_ && parallel::multiWorld()) fv::syncMappedDatabases();
         if (external_) {
             external_->execute(time_->timeIndex());
@@ -4443,6 +4524,7 @@ int ChtMultiRegionSolver::run() {
     }
     for (auto& rp : regions_)
         if (rp->fluid) rp->fluid->endFunctionObjects();
+    if (solidFunctions_) solidFunctions_->end();
     if (external_) external_->end();
     log_ << "End\n\n" << std::flush;
     // Notices recorded during the run (a linear-solver fallback, say).
@@ -4636,6 +4718,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
         log_ << buf;
         for (Region* r : order)
             if (r->fluid) r->fluid->executeFunctionObjects();
+        if (solidFunctions_) solidFunctions_->execute();
         if (converged) {
             log_ << "\nPIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
             break;
@@ -4643,6 +4726,7 @@ int ChtMultiRegionSolver::runFoamMultiRun() {
     }
     for (Region* r : order)
         if (r->fluid) r->fluid->endFunctionObjects();
+    if (solidFunctions_) solidFunctions_->end();
     log_ << "End\n\n" << std::flush;
     // Notices recorded during the run (a linear-solver fallback, say).
     io::notices().print(std::cerr, io::notices().showAll());

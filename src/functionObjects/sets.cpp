@@ -890,7 +890,9 @@ void Sets::write() {
     // fields exist (a kOmegaSST field list in a kEpsilon setup).
     if (sf.empty() && vf.empty()) return;
     const int P = host_.caseRef().control().writePrecision;
-    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    // OpenFOAM: postProcessing/<name>/<region>/<time> for another region.
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.regionName() /
+                         host_.timeName();
     if (parallel::master()) fs::create_directories(dir);
     // cellPoint: host copies of the cell and point values.
     std::vector<std::vector<scalar>> sCells, sPoints;
@@ -3441,6 +3443,7 @@ void Surfaces::write() {
     for (Surface& s : surfaces_)
         if (s.iso) cutIso(s);
     const int P = host_.caseRef().control().writePrecision;
+    // OpenFOAM v2412 surfaces: postProcessing/<name>/<time> in any region.
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
     bool rawDir = surfaces_.empty();
     for (const Surface& s : surfaces_)
