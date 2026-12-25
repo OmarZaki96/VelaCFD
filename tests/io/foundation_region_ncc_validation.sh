@@ -316,6 +316,9 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in U p T k epsilon nut; do gzip -9 -n -c "$WORK/refMoving/$END/fluid/$f" > "$REF/moving/fluid/$f.gz"; done
     gzip -9 -n -c "$WORK/refMoving/$END/solid/T" > "$REF/moving/solid/T.gz"
     for r in fluid solid; do
+        gzip -9 -n -c "$WORK/refMoving/$END/$r/fvMesh/polyFaces" > "$REF/moving/$r/polyFaces.gz"
+    done
+    for r in fluid solid; do
         for f in $MESH; do gzip -9 -n -c "$WORK/ref/constant/$r/polyMesh/$f" > "$REF/mesh/$r/$f.gz"; done
     done
     echo "reference written to $REF (OpenFOAM $WM_PROJECT_VERSION)"
@@ -363,6 +366,16 @@ if compare "$WORK/moving" "$WORK/referenceMoving" "$MOVING_NAMES" "$TOL_MOVING";
 else
     echo "FAIL moving inter-region non-conformal couple"; fail=1
 fi
+# The stitched faces as OpenFOAM 13 writes them at the time (without them
+# OpenFOAM 13 cannot read the time's fields).
+for r in fluid solid; do
+    if cmp -s <(sed -n '/^dimensions/,$p' "$WORK/moving/$END/$r/fvMesh/polyFaces" 2>/dev/null) \
+        <(gunzip -c "$REF/moving/$r/polyFaces.gz" | sed -n '/^dimensions/,$p'); then
+        echo "PASS moving couple's $END/$r/fvMesh/polyFaces"
+    else
+        echo "FAIL moving couple's $END/$r/fvMesh/polyFaces differs from OpenFOAM 13's"; fail=1
+    fi
+done
 setUp "$WORK/movingControl" 50 0.14
 runVela "$WORK/movingControl"
 if compare "$WORK/movingControl" "$WORK/referenceMoving" "$MOVING_NAMES" "$TOL_MOVING" > "$WORK/movingControl/compare.log" 2>&1; then

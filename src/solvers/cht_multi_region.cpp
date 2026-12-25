@@ -20,6 +20,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "../utilities/poly_faces.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
@@ -44,8 +45,8 @@
 #include "vela/mesh/geometry_kernels.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/comm.hpp"
-#include "vela/parallel/split_ncc.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/split_ncc.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/compressible_inter.hpp"
@@ -3886,6 +3887,10 @@ void ChtMultiRegionSolver::write() {
                 const std::string rel = time_->timeName() + "/" + r.name + "/polyMesh";
                 io::writePoints(r.moved->points, case_->dataDir() + "/" + rel, rel, case_->control().writeOptions());
             }
+            // Its couples stitched again (also when only the other side moves).
+            if (r.mesh)
+                utilities::writeStitchedPolyFaces(*r.mesh, case_->dataDir(), time_->timeName() + "/" + r.name,
+                                                  case_->control().writeOptions());
         }
     }
 }

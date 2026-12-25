@@ -24,6 +24,7 @@
 #include <ostream>
 
 #include "../mesh/ncc/stitcher.hpp"
+#include "../utilities/poly_faces.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
@@ -1047,6 +1048,9 @@ void IncompressibleSolver::writeMovedPoints() const {
     // (foamMultiRun regions: <time>/<region>/polyMesh)
     const std::string rel = time_->timeName() + (setup_.region.empty() ? "" : "/" + setup_.region) + "/polyMesh";
     io::writePoints(movedMesh_->points, case_.dataDir() + "/" + rel, rel, case_.control().writeOptions());
+    utilities::writeStitchedPolyFaces(*mesh_, case_.dataDir(),
+                                      time_->timeName() + (setup_.region.empty() ? "" : "/" + setup_.region),
+                                      case_.control().writeOptions());
     if (interfaceTracking_)
         interfaceTracking_->write(tdir, io::timeName(time_->value(), case_.control()), case_.control().writeOptions());
     writeBodyState();

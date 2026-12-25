@@ -13,6 +13,10 @@
 #include "vela/core/config.hpp"
 #include "vela/io/writer.hpp"
 
+namespace vela {
+class FvMesh;
+}
+
 namespace vela::utilities {
 
 struct PolyFacesPatch {
@@ -24,6 +28,19 @@ struct PolyFacesPatch {
 // The file's text, patches in boundary order.
 std::string polyFacesText(const std::vector<PolyFacesPatch>& patches, const std::string& location,
                           const io::WriteOptions& opts);
+
+// <time>/fvMesh/polyFaces of a mesh whose OpenFOAM 13 non-conformal couples
+// are stitched again as it moves (OpenFOAM 13 writes it at every write
+// time; without it OpenFOAM 13 cannot read the time's fields): the stitched
+// faces' poly faces, or "" for a mesh without moving couples.
+std::string stitchedPolyFacesText(const FvMesh& mesh, const std::string& location, const io::WriteOptions& opts);
+
+// Writes it as <dataDir>/<rel>/fvMesh/polyFaces (rel: the time, and the
+// region of a foamMultiRun region). Serial runs only: a processor's file
+// (its processor patches and the processor blocks of the couples between
+// regions) is not written yet.
+void writeStitchedPolyFaces(const FvMesh& mesh, const std::string& dataDir, const std::string& rel,
+                            const io::WriteOptions& opts);
 
 // The poly faces of every non-conformal patch of a polyFaces file, by patch
 // name.

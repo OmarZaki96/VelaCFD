@@ -1,0 +1,1 @@
+- Serial OpenFOAM 13 runs with moving non-conformal couples now write `<time>/fvMesh/polyFaces` (per region in `foamMultiRun`), as OpenFOAM 13 does, so OpenFOAM 13 can post-process and restart from VelaCFD's results. Decomposed runs do not write it yet.

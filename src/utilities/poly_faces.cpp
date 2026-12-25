@@ -13,6 +13,8 @@
 
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
+#include "vela/mesh/fv_mesh.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::utilities {
 
@@ -65,6 +67,42 @@ std::string polyFacesText(const std::vector<PolyFacesPatch>& patches, const std:
                 "\n    }\n";
     }
     return text + "}\n" + io::fileFooter();
+}
+
+std::string stitchedPolyFacesText(const FvMesh& mesh, const std::string& location, const io::WriteOptions& opts) {
+    const std::vector<Patch>& patches = mesh.patches();
+    bool moving = false;
+    for (const Patch& p : patches) moving = moving || (p.type.rfind("nonConformal", 0) == 0 && p.coupling.stitchMoving);
+    if (!moving) return {};
+    const Couplings& cp = mesh.couplings();
+    const std::vector<label>& polyFace = mesh.polyFaces();
+    std::vector<std::vector<label>> faces(patches.size());
+    std::vector<PolyFacesPatch> out;
+    for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+        const Patch& p = patches[pi];
+        PolyFacesPatch e{p.name, p.type, nullptr};
+        if (p.type.rfind("nonConformal", 0) == 0) {
+            const label i = static_cast<label>(pi);
+            const label n = mesh.writtenPatchSize(i);
+            std::vector<label>& v = faces[pi];
+            v.reserve(static_cast<std::size_t>(n));
+            const bool ghosts = cp.patchGhostStart.size() > pi && cp.patchGhostStart[pi] >= 0;
+            for (label k = 0; k < n; ++k)
+                v.push_back(ghosts ? cp.ghostFace[static_cast<std::size_t>(cp.patchGhostStart[pi] + k)]
+                                   : polyFace[static_cast<std::size_t>(p.start + k)]);
+            e.faces = &v;
+        }
+        out.push_back(e);
+    }
+    return polyFacesText(out, location, opts);
+}
+
+void writeStitchedPolyFaces(const FvMesh& mesh, const std::string& dataDir, const std::string& rel,
+                            const io::WriteOptions& opts) {
+    if (parallel::nRanks() > 1) return;
+    const std::string text = stitchedPolyFacesText(mesh, rel + "/fvMesh", opts);
+    if (text.empty()) return;
+    io::writeFileContents(dataDir + "/" + rel + "/fvMesh/polyFaces", text, opts.compress);
 }
 
 std::map<std::string, std::vector<label>> readNonConformalPolyFaces(const std::string& path) {
