@@ -1,0 +1,1 @@
+- v2412 interIsoFoam cases with `porosityEnabled true` and no `JensenEtAl2014Coeffs` run again when the flow is frozen (`frozenFlow yes`), as in OpenFOAM v2412, which reads the coefficients only with the momentum equation (the discInConstantPorousFlow tutorial).

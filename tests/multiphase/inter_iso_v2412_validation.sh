@@ -23,6 +23,10 @@
 #               (constant/porosityProperties, JensenEtAl2014 coefficients)
 #               and a porosity field falling from 1 at x = 0 to 0.4 at x = 1
 #               (1 - 0.6 x per cell column), 20 steps
+#   porousDisc  rdfDisc's frozen flow with isoAlpha through the same kind
+#               of porosity field, and porosityProperties without
+#               JensenEtAl2014Coeffs (v2412 reads them only with the
+#               momentum equation, which a frozen flow never assembles)
 #   rdfCyclic   32 x 32 cells, cyclic left and right sides, frozen flow
 #               (1 0.25 0) carrying a disc of radius 0.2 at (0.75 0.5)
 #               across the cyclic pair, plicRDF, 50 steps of 5 ms
@@ -172,10 +176,12 @@ EOF
     { header dictionary turbulenceProperties
       echo "simulationType laminar;"
     } > "$c/constant/turbulenceProperties"
-    if [ "${6:-}" = porous ]; then
+    if [ "${6:-}" = porous ] || [ "${6:-}" = porousFrozen ]; then
         { header dictionary porosityProperties
           echo "porosityEnabled true;"
-          echo "JensenEtAl2014Coeffs { alpha 500; beta 2; gamma_p 0.34; d50 0.0159; KC 128; }"
+          # A frozen flow never reads the coefficients (v2412 reads them
+          # with the momentum equation): discInConstantPorousFlow has none.
+          [ "$6" = porous ] && echo "JensenEtAl2014Coeffs { alpha 500; beta 2; gamma_p 0.34; d50 0.0159; KC 128; }"
         } > "$c/constant/porosityProperties"
         { header volScalarField porosity
           echo "dimensions [0 0 0 0 0 0 0];"
@@ -303,6 +309,7 @@ cases=(
     "rdfSlosh slosh plicRDF true 0.004"
     "rdfDisc disc plicRDF false 0.008"
     "porousSlosh slosh isoAlpha false 0.004 porous"
+    "porousDisc disc isoAlpha false 0.008 porousFrozen"
 )
 # name kind endTime (plicRDF, made after the cases above)
 extras=(
@@ -395,5 +402,7 @@ control rdfSlosh 's/nu 1e-06; rho 1000;/nu 1.01e-06; rho 1000;/' constant/transp
 control rdfDisc 's/clip true;/clip true; iterations 1;/' system/fvSolution "plicRDF 1 iteration" 0.008 plicRDF false
 control porousSlosh 's/gamma_p 0.34;/gamma_p 0.3434;/' constant/porosityProperties "gamma_p x 1.01" \
     0.004 isoAlpha false
+control porousDisc 's/porosityEnabled true;/porosityEnabled false;/' constant/porosityProperties "porosity off" \
+    0.008 isoAlpha false
 
 [ $fail = 0 ] && echo "interIsoFoam (v2412) validation: PASS" || { echo "interIsoFoam (v2412) validation: FAIL"; exit 1; }
