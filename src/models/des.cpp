@@ -130,9 +130,9 @@ VELA_HD inline scalar ddesFd(const SpalartAllmarasDES::DesCoeffs& d, scalar nuEf
     const scalar GO = -gw * std::sqrt(nuTilda / maxS(pow3(magGradU), small));
     const scalar a = (scalar(7.0 / 6.0) * d.Cd4 - GO) / (d.Cd4 / scalar(6.0));
     const scalar step = scalar(1.0) / (1 + std::exp(minS(-6 * a / maxS(1 - sqr(a), small), scalar(50))));
-    const scalar fR = (d.Cd4 - GO > 0 ? scalar(1) : scalar(0)) +
-                      step * (4 * d.Cd4 / scalar(3.0) - GO > 0 ? scalar(1) : scalar(0)) *
-                          (GO - d.Cd4 > 0 ? scalar(1) : scalar(0));
+    const scalar fR =
+        (d.Cd4 - GO > 0 ? scalar(1) : scalar(0)) +
+        step * (4 * d.Cd4 / scalar(3.0) - GO > 0 ? scalar(1) : scalar(0)) * (GO - d.Cd4 > 0 ? scalar(1) : scalar(0));
     if (d.usefP2) fdG *= (1 - std::tanh(std::pow(d.Cd1 * d.betaZDES * rd, d.Cd2))) / maxS(fd, small);
     fd *= 1 - (1 - fdG) * fR;
     return fd;
@@ -340,9 +340,9 @@ void SpalartAllmarasDES::correct(bool finalIter) {
                 const scalar f2 = 1 - chi / (1 + chi * f1);
                 const scalar ft2 = d.ft2 ? d.Ct3 * std::exp(-d.Ct4 * sqr(chi)) : scalar(0);
                 const scalar Omega = std::sqrt(scalar(2)) * std::sqrt(magSqr(detail::skew(gu[i])));
-                const scalar dTilda = saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i],
-                                               std::sqrt(magSqr(gu[i])), ne[i], nt, zn ? zn[i] : scalar(0),
-                                               zw ? zw[i] : scalar(0));
+                const scalar dTilda =
+                    saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i],
+                             std::sqrt(magSqr(gu[i])), ne[i], nt, zn ? zn[i] : scalar(0), zw ? zw[i] : scalar(0));
                 const scalar kd2 = sqr(c.kappa * dTilda);
                 scalar Sdes = Omega;
                 if (d.useSigma) {
@@ -350,7 +350,8 @@ void SpalartAllmarasDES::correct(bool finalIter) {
                     const scalar Ss = sigmaStrain(gu[i], d.Ctrans);
                     if (d.mode == DesMode::DDES) {
                         const scalar lLES = saPsi(c, d, f1, f2, ft2) * d.CDES * dl[i];
-                        const scalar fd = ddesFd(d, ne[i], std::sqrt(magSqr(gu[i])), c.kappa, y[i], nt, zn ? zn[i] : scalar(0), zw ? zw[i] : scalar(0));
+                        const scalar fd = ddesFd(d, ne[i], std::sqrt(magSqr(gu[i])), c.kappa, y[i], nt,
+                                                 zn ? zn[i] : scalar(0), zw ? zw[i] : scalar(0));
                         Sdes = Omega - fd * (y[i] - lLES > 0 ? scalar(1) : scalar(0)) * (Omega - Ss);
                     } else {
                         const scalar p = dTilda - y[i] > 0 ? scalar(1) : scalar(0);
@@ -418,9 +419,9 @@ bool SpalartAllmarasDES::lesRegion(scalar* out) const {
             const scalar f1 = chi3 / (chi3 + pow3(c.Cv1));
             const scalar f2 = 1 - chi / (1 + chi * f1);
             const scalar ft2 = d.ft2 ? d.Ct3 * std::exp(-d.Ct4 * sqr(chi)) : scalar(0);
-            const scalar dTilda = saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i],
-                                           std::sqrt(magSqr(gu[i])), ne[i], nt, zn ? zn[i] : scalar(0),
-                                           zw ? zw[i] : scalar(0));
+            const scalar dTilda =
+                saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i], std::sqrt(magSqr(gu[i])),
+                         ne[i], nt, zn ? zn[i] : scalar(0), zw ? zw[i] : scalar(0));
             out[i] = dTilda < y[i] ? scalar(1) : scalar(0);
         });
     return true;

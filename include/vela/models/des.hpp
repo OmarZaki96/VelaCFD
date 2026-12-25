@@ -76,7 +76,7 @@ private:
     std::unique_ptr<VanDriestDelta> vanDriest_;  // delta vanDriest
     std::unique_ptr<VorticityDelta> vortDelta_;  // delta DeltaOmegaTilde or SLADelta (v2412)
     void updateVorticityDelta();
-    Array<Vec3> wallN_;                           // ZDES2020: wallDist n [nCells]
+    Array<Vec3> wallN_;  // ZDES2020: wallDist n [nCells]
 
 public:
     // ZDES2020: grad(nuTilda) & n and grad(mag(curl(U))) & n per cell.

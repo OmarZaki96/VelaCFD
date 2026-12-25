@@ -705,9 +705,8 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
         return maxS(sMax * std::tanh(std::pow(A, CH1)), sMin);
     };
     parallel_for(
-        ctx.nCells(), VELA_LAMBDA(label c) {
-            fc[c] = sigmaOf(g[c], nu[c], nt ? nt[c] : scalar(0), nl ? nl[c] : nuLam0, dl[c]);
-        });
+        ctx.nCells(),
+        VELA_LAMBDA(label c) { fc[c] = sigmaOf(g[c], nu[c], nt ? nt[c] : scalar(0), nl ? nl[c] : nuLam0, dl[c]); });
     // Boundary values: OpenFOAM evaluates the same expression on the patch
     // values of grad(U), nut, nu and the LES delta, whose uncoupled patches
     // keep their initial SMALL (calculated). They feed the boundary faces
@@ -1731,7 +1730,14 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         g.boundary() = c.boundary().clone();
         return g;
     }
-    auto stored = std::make_shared<G>(gradUncached(vf, s));
+    // OpenFOAM v2606 updates a cached gradient in place (calcGrad(res,
+    // vsf)), which iterativeGauss does not override: an update of a bare
+    // iterativeGauss gradient after its first evaluation is the plain Gauss
+    // gradient. (cellMDLimited and the face limiters keep the iterations:
+    // they fall back to the full evaluation.)
+    GradScheme su = s;
+    if (it != cache.end() && io::esiVersion() >= 2606 && !s.cellLimited && !s.faceLimited) su.iterations = 0;
+    auto stored = std::make_shared<G>(gradUncached(vf, su));
     auto g = derivedField<GradType<T>>(ctx, stored->name());
     g.internal() = stored->internal().clone();
     g.boundary() = stored->boundary().clone();

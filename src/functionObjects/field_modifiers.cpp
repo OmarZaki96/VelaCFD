@@ -1203,8 +1203,7 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
     field_ = dict.get<std::string>("field");
     const std::string phi = dict.getOrDefault<std::string>("phi", "phi");
     tolerance_ = dict.getOrDefault<double>("tolerance", 1e-3);
-    if (!(tolerance_ > 0 && tolerance_ < 1))
-        throw std::runtime_error(dict.path() + "/tolerance: must be in (0, 1)");
+    if (!(tolerance_ > 0 && tolerance_ < 1)) throw std::runtime_error(dict.path() + "/tolerance: must be in (0, 1)");
     const std::string term = "div(" + phi + "," + field_ + ")";
     const io::Dictionary& div = host.schemes().dict().subDict("divSchemes");
     const io::Entry* e = div.findEntry(term);
@@ -1274,9 +1273,12 @@ void BlendingFactor::write() {
     if (des_) {
         const std::vector<scalar> v = result_->internal().toHost();
         for (label c = 0; c < host_.context().nCells(); ++c) {
-            if (v[c] < tolerance_) ++n1;
-            else if (v[c] > 1 - tolerance_) ++n2;
-            else ++nb;
+            if (v[c] < tolerance_)
+                ++n1;
+            else if (v[c] > 1 - tolerance_)
+                ++n2;
+            else
+                ++nb;
         }
     } else {
         n1 = static_cast<long long>(host_.context().nCells());
@@ -1296,8 +1298,8 @@ void BlendingFactor::write() {
     }
     writeField(solvers::toFieldData(*result_, dims_, "zeroGradient"));
     if (log_) {
-        host_.log() << "    scheme 1 cells :  " << n1 << "\n    scheme 2 cells :  " << n2 << "\n    blended cells  :  "
-                    << nb << "\n\n";
+        host_.log() << "    scheme 1 cells :  " << n1 << "\n    scheme 2 cells :  " << n2
+                    << "\n    blended cells  :  " << nb << "\n\n";
     }
     DatFile& f = file("blendingFactor");
     if (!headerWritten_) {

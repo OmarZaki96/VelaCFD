@@ -269,6 +269,7 @@ struct ParcelArrays {
     // Appends the parcels k of o with keepHost[k] != 0, in order, on the
     // device (as download, HostParcels::append and upload; keep = 1).
     void appendKept(const ParcelArrays& o, const std::vector<label>& keepHost);
+    void keepOnly(const std::vector<label>& keepHost);  // drops the others, in order
 };
 
 // A Function1 of time as the injection models read it: constant, or a
@@ -916,6 +917,10 @@ private:
     // includes the momentum the parcels before it gave the cell, so the
     // parcels move one after the other (in order, one device thread).
     bool cellValueSourceCorrection_ = false;
+    bool parallelCorrection_ = false;  // VELA_PARALLEL_CELL_VALUE_CORRECTION=1
+    Array<Vec3> prevUTrans_;           // its last step's sources
+    Array<scalar> prevHsTrans_, prevRhoTrans_, rankFrac_;
+    Array<label> rankOff_, rankList_, rankFill_, rankTot_;
     Array<scalar> cellV_;
     label escapedParcels_ = 0;  // through non-wall patches
     // MultiInteraction: the sub-models in dictionary order

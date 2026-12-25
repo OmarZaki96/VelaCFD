@@ -161,7 +161,8 @@ const FvContext::ImplicitAmi& FvContext::implicitAmi(const std::vector<label>& o
         if (np < 0 || cp.patchGhostStart.at(static_cast<std::size_t>(np)) < 0)
             throw std::runtime_error("implicit cyclicAMI: neighbour patch " + nn + " is not coupled");
         const label g0 = cp.patchGhostStart[static_cast<std::size_t>(np)];
-        for (label i = 0; i < patches[static_cast<std::size_t>(np)].size; ++i) nbrSide[static_cast<std::size_t>(g0 + i)] = 1;
+        for (label i = 0; i < patches[static_cast<std::size_t>(np)].size; ++i)
+            nbrSide[static_cast<std::size_t>(g0 + i)] = 1;
     }
     auto out = std::make_unique<ImplicitAmi>();
     std::vector<label> hFace, hOff{0}, hOF, hOC;
@@ -181,7 +182,8 @@ const FvContext::ImplicitAmi& FvContext::implicitAmi(const std::vector<label>& o
     };
     for (label g = 0; g < cp.nGhosts; ++g) {
         const label row = o[static_cast<std::size_t>(nPI + g)];
-        const label d0 = cp.donorOffsets[static_cast<std::size_t>(g)], d1 = cp.donorOffsets[static_cast<std::size_t>(g + 1)];
+        const label d0 = cp.donorOffsets[static_cast<std::size_t>(g)],
+                    d1 = cp.donorOffsets[static_cast<std::size_t>(g + 1)];
         if (nbrSide[static_cast<std::size_t>(g)]) {
             // The overlaps of this face, from the owner side's entries.
             hFace.push_back(nPI + g);
@@ -192,8 +194,10 @@ const FvContext::ImplicitAmi& FvContext::implicitAmi(const std::vector<label>& o
                     throw std::runtime_error("implicit cyclicAMI: a neighbour-side overlap without its owner face");
                 const label go = it->second;
                 scalar w = -1;
-                for (label q = cp.donorOffsets[static_cast<std::size_t>(go)]; q < cp.donorOffsets[static_cast<std::size_t>(go + 1)]; ++q)
-                    if (cp.donorFaces[static_cast<std::size_t>(q)] == cp.ghostFace[static_cast<std::size_t>(g)]) w = cp.donorWeights[static_cast<std::size_t>(q)];
+                for (label q = cp.donorOffsets[static_cast<std::size_t>(go)];
+                     q < cp.donorOffsets[static_cast<std::size_t>(go + 1)]; ++q)
+                    if (cp.donorFaces[static_cast<std::size_t>(q)] == cp.ghostFace[static_cast<std::size_t>(g)])
+                        w = cp.donorWeights[static_cast<std::size_t>(q)];
                 if (w < 0) throw std::runtime_error("implicit cyclicAMI: overlap missing on the owner side");
                 const label ocell = o[static_cast<std::size_t>(nPI + go)];
                 push(go, row, ocell, w, w);
@@ -211,7 +215,9 @@ const FvContext::ImplicitAmi& FvContext::implicitAmi(const std::vector<label>& o
         for (label k = d0; k < d1; ++k) {
             const scalar w = cp.donorWeights[static_cast<std::size_t>(k)];
             push(g, row, cp.donorCells[static_cast<std::size_t>(k)], w,
-                 uncovered[static_cast<std::size_t>(g)] ? scalar(1) : wSum > 0 ? w / wSum : w);
+                 uncovered[static_cast<std::size_t>(g)] ? scalar(1)
+                 : wSum > 0                             ? w / wSum
+                                                        : w);
         }
     }
     if (!faceAddressing_) {

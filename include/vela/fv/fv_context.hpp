@@ -489,12 +489,12 @@ public:
     // transposed, and per neighbour-side coupled face its overlaps.
     struct ImplicitAmi {
         std::unique_ptr<linalg::LduAddressing> ldu;
-        label nFaces = 0;              // neighbour-side coupled faces
-        Array<label> face;             // [nFaces] coupled (ldu) face index
-        Array<label> offsets;          // [nFaces + 1] CSR into the overlaps
-        Array<label> ownerFace;        // per overlap: owner-side coupled face
-        Array<label> ownerCell;        // per overlap: its cell
-        Array<scalar> weight;          // per overlap: w(f, g)
+        label nFaces = 0;        // neighbour-side coupled faces
+        Array<label> face;       // [nFaces] coupled (ldu) face index
+        Array<label> offsets;    // [nFaces + 1] CSR into the overlaps
+        Array<label> ownerFace;  // per overlap: owner-side coupled face
+        Array<label> ownerCell;  // per overlap: its cell
+        Array<scalar> weight;    // per overlap: w(f, g)
     };
     // For the owner-side cyclicAMI patches listed (their neighbour patches
     // are the neighbour sides). Cached until the addressing changes.

@@ -1193,8 +1193,8 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
                 // below ROOTVSMALL), as triangle::unitNormal.
                 const auto& f = lt[static_cast<std::size_t>(idx)];
                 const Vec3 a = lp[static_cast<std::size_t>(f[0])];
-                const Vec3 an = scalar(0.5) * cross(lp[static_cast<std::size_t>(f[1])] - a,
-                                                    lp[static_cast<std::size_t>(f[2])] - a);
+                const Vec3 an =
+                    scalar(0.5) * cross(lp[static_cast<std::size_t>(f[1])] - a, lp[static_cast<std::size_t>(f[2])] - a);
                 const scalar m = mag(an);
                 d.normals[c] = m < scalar(1e-150) ? Vec3{} : Vec3{an.x / m, an.y / m, an.z / m};
             }

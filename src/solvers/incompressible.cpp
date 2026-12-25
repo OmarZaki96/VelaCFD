@@ -1397,7 +1397,11 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
     if (U_ && phi_ && case_.hasField("ddtCorrDdt0(" + U_->name() + ")", t) && case_.hasField(fluxCorr, t)) {
         std::vector<Vec3> c, b;
         readCellFieldValues<Vec3>(*ctx_, case_.readField("ddtCorrDdt0(" + U_->name() + ")", t), c, b);
+        // The ghost slots (coupled and processor faces read them as the
+        // neighbour values) are filled from the owned values.
+        c.resize(static_cast<std::size_t>(ctx_->nCellsWithGhosts()), Vec3{});
         cnCorrU_.assign(c);
+        if (ctx_->nGhosts() > 0) ctx_->fillGhosts(cnCorrU_.data());
         cnCorrUB_.assign(b);
         if (meshDynamic()) {
             cnCorrUf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(fluxCorr, t)));
@@ -1497,7 +1501,11 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     // D(phi) stays zero until the third step; U's old-old level is the
     // initial field.
     const fv::volVectorField& U = *U_;
-    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
+    // ddtCorrDdt0(U) keeps its ghost values too: the flux correction
+    // interpolates it on coupled and processor faces, whose neighbours are
+    // ghosts. They follow from the ghosts of U's old levels, as OpenFOAM's
+    // patch neighbour values do.
+    const label nc = ctx_->nCellsWithGhosts(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
     if (cnCorrIndex_ != U.timeIndex()) {
         ++cnCorrSteps_;
         cnCorrIndex_ = U.timeIndex();
@@ -1653,6 +1661,22 @@ void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
             parallel_sum<scalar>(pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] > 0 ? ph[s0 + k] : scalar(0); });
         massIn += in;
         (fixedForAdjustPhi(pf) ? fixedOut : adjOut) += out;
+    }
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 skips only processor patches in the sums (v1912 and
+        // v2412 every coupled one): a cyclic's flux counts as inflow and
+        // adjustable outflow. It still scales only the plain patches.
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            const std::string& t = ctx_->patches()[i].type;
+            if (pf.isEmpty() || !pf.coupled() || pf.size() == 0 || t == "processor" || t == "processorCyclic") continue;
+            if (!ctx_->mesh().coupledPatch(i)) continue;
+            const label f0 = ctx_->mesh().coupledFace(i, 0);
+            massIn += parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[f0 + k] < 0 ? -ph[f0 + k] : scalar(0); });
+            adjOut += parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[f0 + k] > 0 ? ph[f0 + k] : scalar(0); });
+        }
     }
     scalar sums[3] = {static_cast<scalar>(massIn), static_cast<scalar>(fixedOut), static_cast<scalar>(adjOut)};
     parallel::sum(sums, 3);
