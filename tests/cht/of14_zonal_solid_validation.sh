@@ -15,6 +15,15 @@
 #          the thermo after each non-orthogonal corrector.
 # Vela and OpenFOAM 14 agree to 1e-15 here, tolerance 1e-10. Must-fail
 # control: steel kappa 80.4 -> 81.
+#   zonal_par  the zonal bar on 2 processors (simple 2 1 1, so the steel and
+#          copper boundary lies on the processor boundary): vela decomposePar
+#          -allRegions, mpirun -np 2 vela -parallel, vela reconstructPar,
+#          against the SERIAL OpenFOAM 14 result. OpenFOAM 14's own 2-rank
+#          run of this split differs from its serial run by 2e-4 K next to
+#          the processor boundary (a 1 3 1 split that keeps each zone's
+#          boundary inside one processor matches its serial run to 1e-16);
+#          Vela gives the serial result for both splits. Skipped without
+#          mpirun or an MPI build.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 14 sourced rewrites the stored reference.
 #
@@ -168,5 +177,43 @@ for k in $CASES; do
         echo "PASS must-fail control ($k)"
     fi
 done
+if [[ " $CASES " == *" zonal "* ]]; then
+    if [ -z "${MPIRUN:-}" ]; then
+        MPIRUN="mpirun --oversubscribe"
+        [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+    fi
+    mkdir -p "$WORK/none"
+    if ! command -v mpirun > /dev/null; then
+        echo "== zonal_par: SKIPPED (mpirun not found)"
+    elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+        echo "== zonal_par: SKIPPED (VelaCFD built without MPI)"
+    else
+        r="$WORK/reference-zonal/$END"
+        for k in par control_par; do
+            c="$WORK/case-zonal_$k"
+            if [ "$k" = par ]; then setUp "$c" zonal; else setUp "$c" zonal 81; fi
+            { header dictionary decomposeParDict
+              echo 'numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); delta 0.001; }'
+            } > "$c/system/decomposeParDict"
+            cp "$c/system/decomposeParDict" "$c/system/solid/"
+            (cd "$c" && "$BUILD/vela" blockMesh -region solid > log.blockMesh 2>&1 &&
+                gunzip -c "$REF/zonal/points.gz" > constant/solid/polyMesh/points &&
+                "$BUILD/vela" decomposePar -allRegions > log.decomposePar 2>&1 &&
+                $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 &&
+                "$BUILD/vela" reconstructPar -allRegions -latestTime > log.reconstructPar 2>&1) ||
+                { tail -n 20 "$c"/log.*; echo "FAIL zonal_$k (run)"; fail=1; continue; }
+        done
+        if python3 "$FIELDS" "$WORK/case-zonal_par/$END/solid" "$r" "$TOL" T; then
+            echo "PASS zonal_par"
+        else
+            echo "FAIL zonal_par"; fail=1
+        fi
+        if python3 "$FIELDS" "$WORK/case-zonal_control_par/$END/solid" "$r" "$TOL" T > "$WORK/control_par.log" 2>&1; then
+            cat "$WORK/control_par.log"; echo "must-fail control PASSED (zonal_par)"; fail=1
+        else
+            echo "PASS must-fail control (zonal_par)"
+        fi
+    fi
+fi
 [ "$fail" = 0 ] && echo "== OpenFOAM 14 zonalMixture solid validation: PASS" ||
     { echo "== OpenFOAM 14 zonalMixture solid validation: FAIL"; exit 1; }

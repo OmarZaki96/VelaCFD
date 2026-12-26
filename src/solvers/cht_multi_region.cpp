@@ -4076,10 +4076,10 @@ fv::fvScalarMatrix ChtMultiRegionSolver::zoneHeatDiffusion(Region& r) {
     // the same matrix as v2606's heatDiffusion.
     const bool foundation = io::foundationDialect() && th.settings().zonalZones;
     if ((!solidFoam_ && !foundation) || (io::foundationDialect() && !foundation) || r.betav || implicitEnergy_ ||
-        parallel::active() || r.moved)
+        r.moved)
         io::refuse("thermophysicalProperties",
                    "region " + r.name +
-                       ": zone mixtures outside a serial solidFoam or OpenFOAM 14 solid run without betavSolid "
+                       ": zone mixtures outside a solidFoam or OpenFOAM 14 solid run without betavSolid "
                        "or a moving mesh");
     fv::volScalarField& h = th.he();
     const fv::volScalarField& T = th.T();
