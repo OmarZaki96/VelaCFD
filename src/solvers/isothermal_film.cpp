@@ -1200,8 +1200,27 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
                     }
                 });
         }
-        // alphaf, alpharAUf (constrained), phig, phi.
+        // alphaf, alpharAUf (constrained), phig, phi. OpenFOAM 13
+        // interpolates alpha again in every corrector.
         Array<scalar> alphaf = t.alphaf.clone();
+        if (corr > 1) {
+            alpha.updateGhosts();
+            const scalar* ai = alpha.internal().data();
+            const scalar* ab = alpha.boundary().data();
+            const scalar* act = v.boundaryActive;
+            scalar* af = alphaf.data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (f < m.nInternalFaces) {
+                        const label o = m.owner[f], n = m.neighbour[f];
+                        const scalar w = m.weights[f];
+                        af[f] = w * (ai[o] - ai[n]) + ai[n];
+                    } else {
+                        const label b = f - m.nInternalFaces;
+                        af[f] = act[b] == scalar(0) ? scalar(0) : ab[b];
+                    }
+                });
+        }
         constrainFaces(alphaf);
         Array<scalar> alpharAUf(nf), phig(nf);
         {
