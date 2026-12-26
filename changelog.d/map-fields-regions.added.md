@@ -1,1 +1,2 @@
 - `vela mapFields -consistent` accepts `-sourceRegion` and `-targetRegion` in v1912, v2412, OpenFOAM 13 and OpenFOAM 14 cases, with each version's log.
+- `vela mapFields -consistent -subtract` subtracts the mapped source from the target fields in v2412 cases, as v2412 does.

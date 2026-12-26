@@ -868,6 +868,8 @@ struct Args {
     // -sourceRegion / -targetRegion ("" = the default region).
     std::string sourceRegion, targetRegion;
     bool consistent = false;
+    // -subtract (v2412): target -= mapped source.
+    bool subtract = false;
     bool methodGiven = false;
 };
 
@@ -895,6 +897,8 @@ int runMapFields(const std::vector<std::string>& argv) {
                 a.sourceRegion = value();
             else if (s == "-targetRegion")
                 a.targetRegion = value();
+            else if (s == "-subtract" && !io::foundationDialect() && io::esiVersion() >= 2412)
+                a.subtract = true;
             else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela mapFields <source case> -consistent [-case <dir>]\n"
                              "                       [-sourceTime <time|latestTime>]\n"
@@ -928,6 +932,7 @@ int runMapFields(const std::vector<std::string>& argv) {
         const bool regions = !a.sourceRegion.empty() || !a.targetRegion.empty();
         if (regions && !a.consistent)
             io::refuse("mapFields", "-sourceRegion/-targetRegion without -consistent");
+        if (a.subtract && !a.consistent) io::refuse("mapFields", "-subtract without -consistent");
         if (!a.consistent && !io::foundationDialect() && io::esiVersion() >= 2412)
             return mapSubMesh2412(a.caseDir, a.source, a.sourceTime, a.method, a.methodGiven);
         // v1912 without -consistent (meshToMesh0 with system/mapFieldsDict):
@@ -1000,6 +1005,7 @@ int runMapFields(const std::vector<std::string>& argv) {
             std::cout << "Target: " << quotedPath(tgt.parent_path()) << " \"" << tgt.filename().string() << "\""
                       << (a.targetRegion.empty() || !v24 ? "" : " (region " + a.targetRegion + ")") << "\n";
             if (!a.targetRegion.empty() && !v24) std::cout << "Target region: " << a.targetRegion << "\n";
+            if (a.subtract) std::cout << "Subtracting mapped source field from target\n";
             if (a.methodGiven) std::cout << "Mapping method: " << a.method << "\n";
             std::cout << "\nCreate databases as time\n";
             printOptimisationSwitches(srcControl, "mapFields");
@@ -1159,6 +1165,8 @@ int runMapFields(const std::vector<std::string>& argv) {
             const auto sb = boundaryValues(S, sf, sc);
             const fs::path targetFile = targetField(name);
             const bool haveTarget = !targetFile.empty();
+            if (a.subtract && !haveTarget)
+                io::refuse("mapFields", "-subtract with no target field " + name);
             io::FieldData tf;
             if (haveTarget) {
                 tf = io::readField(targetFile.string(), &T.extras.patches, &T.sizes, T.mesh.nCells);
@@ -1191,6 +1199,14 @@ int runMapFields(const std::vector<std::string>& argv) {
                 }
             }
             std::vector<double> cells = tf.internalValues(static_cast<std::size_t>(T.mesh.nCells));
+            // -subtract: the target's values before mapping.
+            const std::vector<double> before = a.subtract ? cells : std::vector<double>{};
+            std::vector<std::vector<double>> patchBefore;
+            if (a.subtract)
+                for (std::size_t q = 0; q < T.mesh.patches.size(); ++q)
+                    patchBefore.push_back(tf.patches[q].hasValue
+                                              ? tf.patchValues(q, static_cast<std::size_t>(T.mesh.patches[q].size))
+                                              : std::vector<double>{});
             std::vector<double> pointVals;
             if (cellPoint && (a.method == "cellPointInterpolate" || anyCutting)) {
                 // Component by component.
@@ -1246,7 +1262,8 @@ int runMapFields(const std::vector<std::string>& argv) {
                             w.w[2] * pointVals[static_cast<std::size_t>(w.p[1]) * nc + k] +
                             w.w[3] * pointVals[static_cast<std::size_t>(w.p[2]) * nc + k];
                     }
-                    cells[static_cast<std::size_t>(c) * nc + k] = v;
+                    const std::size_t at = static_cast<std::size_t>(c) * nc + k;
+                    cells[at] = a.subtract ? before[at] - v : v;
                 }
             }
             tf.internal = std::move(cells);
@@ -1279,6 +1296,8 @@ int runMapFields(const std::vector<std::string>& argv) {
                 pd.value.clear();
                 for (label sfc : faceOf[q])
                     for (int k = 0; k < nc; ++k) pd.value.push_back(sb[static_cast<std::size_t>(sfc - sInt) * nc + k]);
+                if (a.subtract)
+                    for (std::size_t i = 0; i < pd.value.size(); ++i) pd.value[i] = patchBefore[q][i] - pd.value[i];
                 pd.valueUniform = false;
             }
             std::cout << "    interpolating " << name << "\n";
