@@ -1759,6 +1759,7 @@ private:
     double L_ = 1;
     std::vector<label> index_;  // v1912 cellAddr: the cell gathered to FFT slot a
     std::vector<label> bin_;    // v1912's wave-number bin of FFT slot a
+    bool parallel_ = false;     // decomposed: cells in processor order, scattered to their slots
 };
 
 // AMIWeights: per cyclicAMI pair (owner side), the min, max and average of
