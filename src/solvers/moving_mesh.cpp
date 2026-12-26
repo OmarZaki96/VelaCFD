@@ -359,7 +359,8 @@ void IncompressibleSolver::setupMeshMotion() {
 }
 
 const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
-    if (!crankNicolsonMeshPhi()) return meshPhi_;
+    // backward: (1 + c) meshPhi - c meshPhi.oldTime() from the second step
+    if (!crankNicolsonMeshPhi()) return meshPhiBackward_ ? meshPhiDdt_ : meshPhi_;
     const label nf = ctx_->nFaces();
     const long long ti = timeIndex >= 0 ? timeIndex : time_->timeIndex();
     const scalar oc = meshPhiPsi_;
