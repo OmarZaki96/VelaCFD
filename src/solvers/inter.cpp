@@ -939,7 +939,13 @@ void InterSolver::solveAlpha(bool finalIter) {
         const fv::FvContext& ctx = *ctx_;
         const label nf = ctx.nFaces();
         fv::surfaceScalarField sum(ctx, "rhoPhiSum", scalar(0));
-        if (trackAlphaPhiMean_) zeroedArray(alphaPhiMean_, nf);
+        // OpenFOAM 13/14 (twoPhaseSolver::alphaPredictor) keep the sub-cycles'
+        // time-weighted mean as the step's alpha flux, which is what they
+        // write and what the next step's Crank-Nicolson old flux is; the
+        // OpenFOAM.com solvers keep the last sub-cycle's.
+        const bool meanFlux = io::foundationDialect();
+        const bool trackMean = trackAlphaPhiMean_ || meanFlux;
+        if (trackMean) zeroedArray(alphaPhiMean_, nf);
         const scalar dts = dt / static_cast<scalar>(nAlphaSubCycles_);
         // The interface corrections inside a sub-cycle see the sub-cycle's
         // time (time-varying contact angles), as OpenFOAM's subCycleTime:
@@ -969,7 +975,7 @@ void InterSolver::solveAlpha(bool finalIter) {
                 alphaEqn(dts, finalIter);
             }
             const scalar w = dts / dt;
-            if (trackAlphaPhiMean_) {
+            if (trackMean) {
                 scalar* m = alphaPhiMean_.data();
                 const scalar* a = alphaPhi10_->values().data();
                 parallel_for(nf, VELA_LAMBDA(label f) { m[f] += w * a[f]; });
@@ -982,6 +988,7 @@ void InterSolver::solveAlpha(bool finalIter) {
         reg.setTime(time_->value());
         reg.setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         rhoPhi_->values() = std::move(sum.values());
+        if (meanFlux) alphaPhi10_->values() = alphaPhiMean_.clone();
         // The step's old time is the value at its start again.
         alphaOld_ = alphaStepOld_.clone();
     } else {

@@ -33,6 +33,9 @@
 # a restart, so ddt0(rho,U) advances with rho00 = rho0 = the density after
 # the first alpha solve (5e-2 off before). Control: no
 # CrankNicolson:ddt0(rho,U) must FAIL.
+# Also: capillaryRise with 2 alpha sub-cycles for one step, where the
+# written alphaPhi.water must be the sub-cycles' mean, as OpenFOAM 13/14
+# keep it (VelaCFD wrote the last sub-cycle's). Control: 3 sub-cycles.
 #
 # Usage: tests/solvers/of14_restart_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -116,6 +119,31 @@ if ! run "$WORK/capControl"; then
     FAILED="$FAILED capControl"
 elif compare "$WORK/capControl" > "$WORK/capControl.log" 2>&1; then
     echo "   control: the comparison passed with another contact angle"; FAILED="$FAILED capControl"
+else
+    echo "   control: FAILED as it must"
+fi
+
+# Same stored case with 2 alpha sub-cycles, one step: OpenFOAM 13/14 keep
+# the sub-cycles' time-weighted mean alpha flux (and write it); VelaCFD
+# wrote the last sub-cycle's (2e-3 off on the faces at the walls).
+echo "== OpenFOAM 14's capillaryRise, 2 alpha sub-cycles: the written alphaPhi.water is the sub-cycle mean"
+REF="$HERE/data/of14CapillaryRestart"
+unpack "$WORK/capSub"
+REF="$HERE/data/of14CapillarySubcycle"
+FIELDS="U alpha.water alphaPhi.water"
+END=4e-05
+sed -i "s/^endTime .*/endTime $END;/; s/^writeInterval .*/writeInterval 1;/" "$WORK/capSub/system/controlDict"
+sed -i "s/nSubCycles      polynomial (0 4);/nSubCycles      2;/" "$WORK/capSub/system/fvSolution"
+grep -q "nSubCycles      2;" "$WORK/capSub/system/fvSolution" || { echo "   could not set 2 sub-cycles"; FAILED="$FAILED capSubData"; }
+if run "$WORK/capSub" && compare "$WORK/capSub"; then echo "   PASS"; else echo "   FAILED"; FAILED="$FAILED capSub"; fi
+echo "-- control: 3 sub-cycles (must FAIL)"
+cp -r "$WORK/capSub" "$WORK/capSubControl"
+rm -rf "${WORK:?}/capSubControl/$END"
+sed -i "s/nSubCycles      2;/nSubCycles      3;/" "$WORK/capSubControl/system/fvSolution"
+if ! run "$WORK/capSubControl"; then
+    FAILED="$FAILED capSubControl"
+elif compare "$WORK/capSubControl" > "$WORK/capSubControl.log" 2>&1; then
+    echo "   control: the comparison passed with 3 sub-cycles"; FAILED="$FAILED capSubControl"
 else
     echo "   control: FAILED as it must"
 fi
