@@ -900,6 +900,13 @@ script = "tests/solvers/move_dynamic_mesh_overwrite2606_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "createPatchAcmi2606"
+title = "createPatch making cyclicACMI couples on an OpenFOAM v2606 case (new patches before the empty patch, empty added patches kept) and checkMesh on it (ACMI coverage, scaled areas) against stored v2606 output"
+shard = "utilities"
+script = "tests/utilities/create_patch_acmi2606_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "refineMesh2412"
 title = "refineMesh on an OpenFOAM v2412 case (cellMap and refinedCells as v2412 labelIOLists, ASCII and binary) against stored v2412 output"
 shard = "utilities"

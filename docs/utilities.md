@@ -881,8 +881,12 @@ lowWeightCorrection, v2412's bounding-box warning) and writes the
 face-area weight sums of both sides to postProcessing/checkMesh as vtk
 surfaces (`<patch>-src_<time>.vtp` and `<patch>-tgt_<time>.vtp` for v2412,
 `patch<i>-src_`/`-tgt_` for v1912). `-allGeometry` with cyclicPeriodicAMI
-or processor patches and any check of a mesh with cyclicACMI faces are
-refused for now.
+or processor patches is refused for now. On a v2412-or-later case a mesh
+with cyclicACMI couples is checked as OpenFOAM reads it: each couple's AMI
+is built (and its coverage logged) as the mesh is read, from the unscaled
+face areas, and the checks see the coupled faces scaled by their coverage
+and the blockage faces by the rest (gate `createPatchAcmi2606`; refused on
+v1912 cases, with several regions or with moved points).
 
 On an OpenFOAM v2412 case (controlDict banner) the report follows v2412:
 the options listed under "Check mesh...", a `".*"` row for the whole
@@ -1148,10 +1152,15 @@ mesh`, each new patch's dictionary with `nFaces 0; startFace 0;`,
   written sorted, as v2412's mesh change does.
 - An `AMIMethod` in `patchInfo` adds `requireMatch false`.
 
+v2412 puts each new patch before the first processor patch, v2606 before
+the first processor or empty patch, and v2606 keeps the new patches that
+end up with no faces (the patch indices in the log follow). The AMI of a
+cyclicACMI couple is logged from the unscaled face areas (a partly covered
+face counts as blended).
+
 Refused in v2412: `patchFields` in `patchInfo` (v2412 rewrites the fields),
-`pointSync true` with coupled patches, cyclicACMI patches (reading them
-logs the ACMI coverage), a face in two patch sources (v2412 duplicates it)
-and an empty coupled patch whose neighbour has faces.
+`pointSync true` with coupled patches and an empty coupled patch whose
+neighbour has faces.
 
 In every dialect the mesh is written with at least 10 significant digits
 (boundary scalars included), as createPatch raises the stream precision.

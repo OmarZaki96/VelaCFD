@@ -770,6 +770,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             auto isAuto = [](const io::Dictionary& e) { return e.get<std::string>("constructFrom") == "autoPatch"; };
             // The patches the dictionary names (autoPatch: the ones it makes).
             std::set<std::string> added;
+            std::set<std::string> created;  // the patches this run made (v2606 keeps them)
             // v2412 polyBoundaryMesh::patchSet: per matcher the patch names,
             // else (patterns or exact) the group names; a warning for each
             // matcher matching nothing. Ascending patch indices.
@@ -796,8 +797,10 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                         std::cout << "--> FOAM Warning : \n    From Foam::labelHashSet "
                                      "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) "
                                      "const\n    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line "
-                                  << (anyGroups ? "1112\n    Cannot find any patch or group names"
-                                                : "1118\n    Cannot find any patch names")
+                                  << (anyGroups ? (io::esiVersion() >= 2606 ? "1152" : "1112")
+                                                : (io::esiVersion() >= 2606 ? "1158" : "1118"))
+                                  << (anyGroups ? "\n    Cannot find any patch or group names"
+                                                : "\n    Cannot find any patch names")
                                   << " matching " << m.text << "\n";
                 }
                 std::vector<label> out;
@@ -859,6 +862,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                         np.start = mesh.nFaces();
                         infos.push_back(autoPatchEntry(t.name, info, t.sampleRegion, t.samplePatch, overset));
                         printNew(t.name, info);
+                        created.insert(t.name);
                         patches.push_back(np);
                     }
                     continue;
@@ -881,9 +885,30 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                 np.start = mesh.nFaces();
                 infos.push_back(patchEntry(name, info, "createPatch", overset));
                 printNew(name, info);
+                created.insert(name);
                 patches.push_back(np);
             }
             std::cout << "\n";
+            // v2412 fvMeshTools::addPatch inserts each new patch before the
+            // first processor patch, v2606 before the first processor or
+            // empty patch: disp maps this list's indices to that order.
+            const std::size_t nOldPatches = mesh.patches.size();
+            std::vector<label> disp(patches.size());
+            for (std::size_t p = 0; p < disp.size(); ++p) disp[p] = static_cast<label>(p);
+            if (esi24) {
+                std::size_t ins = nOldPatches;
+                for (std::size_t p = 0; p < nOldPatches; ++p) {
+                    const std::string& t = mesh.patches[p].type;
+                    if (t == "processor" || t == "processorCyclic" || (io::esiVersion() >= 2606 && t == "empty")) {
+                        ins = p;
+                        break;
+                    }
+                }
+                const std::size_t nNew = patches.size() - nOldPatches;
+                for (std::size_t p = 0; p < patches.size(); ++p)
+                    disp[p] = static_cast<label>(p < nOldPatches ? (p < ins ? p : p + nNew) : ins + (p - nOldPatches));
+            }
+            auto dispOf = [&](label q) { return q >= 0 ? disp[static_cast<std::size_t>(q)] : q; };
             if (esi24) std::cout << "\n\nRepatching mesh " << meshName << "\n\n";
             // Move the faces.
             std::vector<label> repatched;
@@ -894,9 +919,10 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             std::vector<char> marked(static_cast<std::size_t>(nBoundary), 0);
             std::vector<std::pair<label, label>> duplicates;  // (old face, patch)
             const MeshGeometry geo0 = esi24 ? computeGeometry(mesh) : MeshGeometry{};
-            auto vecText6 = [](const Vec3& v) {
+            // (Serr's precision: writePrecision, set by Time.)
+            auto vecText6 = [&control](const Vec3& v) {
                 std::ostringstream os;
-                os.precision(6);
+                os.precision(control.writePrecision);
                 os << '(' << v.x << ' ' << v.y << ' ' << v.z << ')';
                 return os.str();
             };
@@ -914,9 +940,9 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                                  "Foam::labelList&, Foam::label, Foam::bitSet&, Foam::polyTopoChange&)\n"
                                  "    in file createPatch.C at line 435\n    Face "
                               << f << " at " << vecText6(geo0.faceCentres[static_cast<std::size_t>(f)])
-                              << " marked for patch " << dest << " name "
-                              << patches[static_cast<std::size_t>(dest)].name << " is already marked for patch " << was
-                              << " name " << patches[static_cast<std::size_t>(was)].name
+                              << " marked for patch " << dispOf(dest) << " name "
+                              << patches[static_cast<std::size_t>(dest)].name << " is already marked for patch "
+                              << dispOf(was) << " name " << patches[static_cast<std::size_t>(was)].name
                               << ". Creating duplicate face. Suppressing further warnings\n";
                 }
                 duplicates.emplace_back(f, dest);
@@ -953,7 +979,8 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                     }
                     for (label pl : chosen) {
                         const std::size_t p = static_cast<std::size_t>(pl);
-                        std::cout << "Moving faces from patch " << patches[p].name << " to patch " << dest << "\n";
+                        std::cout << "Moving faces from patch " << patches[p].name << " to patch " << dispOf(dest)
+                                  << "\n";
                         // (A patch added by the dictionary has no faces yet.)
                         if (p >= mesh.patches.size()) continue;
                         for (label k = 0; k < mesh.patches[p].size; ++k) assign(mesh.patches[p].start + k, dest);
@@ -1012,6 +1039,24 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             std::vector<std::vector<label>> faces(patches.size());  // per patch: old face labels
             for (label b = 0; b < nBoundary; ++b)
                 faces[static_cast<std::size_t>(patchOf[static_cast<std::size_t>(b)])].push_back(b + nInternal);
+            bool reordered = false;
+            for (std::size_t p = 0; p < disp.size(); ++p) reordered = reordered || disp[p] != static_cast<label>(p);
+            if (reordered) {
+                // (the new patches in fvMeshTools::addPatch's places)
+                std::vector<Patch> rp(patches.size());
+                std::vector<io::PatchInfo> ri(infos.size());
+                std::vector<std::vector<label>> rf(faces.size());
+                for (std::size_t p = 0; p < patches.size(); ++p) {
+                    const auto q = static_cast<std::size_t>(disp[p]);
+                    rp[q] = std::move(patches[p]);
+                    ri[q] = std::move(infos[p]);
+                    rf[q] = std::move(faces[p]);
+                }
+                patches = std::move(rp);
+                infos = std::move(ri);
+                faces = std::move(rf);
+                for (auto& d : duplicates) d.second = dispOf(d.second);
+            }
             std::vector<label> rotateBy(static_cast<std::size_t>(mesh.nFaces()), 0);
 
             std::cout << (esi24 ? "" : "\n") << "Doing topology modification to order faces.\n\n";
@@ -1085,7 +1130,8 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             };
             for (std::size_t p = 0; p < patches.size(); ++p) {
                 // (v2412 fvMeshTools::removeEmptyPatches: every empty patch.)
-                if (esi24 && faces[p].empty()) {
+                // (v2606: except the patches it added.)
+                if (esi24 && faces[p].empty() && !(io::esiVersion() >= 2606 && created.count(patches[p].name))) {
                     if (coupled(patches[p].type)) {
                         const std::string nb = infos[p].dict.getOrDefault<std::string>("neighbourPatch", "");
                         for (std::size_t q = 0; q < patches.size(); ++q)

@@ -1171,6 +1171,27 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         } else {
             std::cout << "Create mesh for time = " << t0 << "\n";
         }
+        // A cyclicACMI couple builds its AMI (and logs it) with its patch,
+        // as the mesh is read.
+        bool anyAcmi = false;
+        for (const std::string& r : regions) {
+            region = r;
+            for (const io::PatchInfo& p : io::readBoundary(instancesAt(t0).first))
+                anyAcmi = anyAcmi || (p.type == "cyclicACMI" && p.dict.getOrDefault<int64_t>("nFaces", 0) > 0);
+        }
+        if (anyAcmi) {
+            if (!esi24) io::refuse("checkMesh", "cyclicACMI patches on an OpenFOAM v1912 case");
+            if (regions.size() > 1) io::refuse("checkMesh", "cyclicACMI patches with several regions");
+            region = regions.front();
+            io::MeshExtras ex;
+            const auto [pmDir0, pointsDir0] = instancesAt(t0);
+            if (pointsDir0 != pmDir0) io::refuse("checkMesh", "cyclicACMI patches with moved points");
+            PolyMesh m0 = io::readPolyMesh(pmDir0, &ex, false);
+            std::vector<const io::Dictionary*> dicts;
+            for (const io::PatchInfo& info : ex.patches) dicts.push_back(&info.dict);
+            readPatchCouplings(m0, dicts);
+            logAllAmiCreation(m0, computeGeometry(m0), "checkMesh", true);
+        }
         if (esi24) printSolverSyntaxUpgrades(caseDir);
         std::cout << "\n";
         if (esi24) {
@@ -1246,11 +1267,13 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 }
                 const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces(),
                             nPoints = mesh.nPoints();
-                // OpenFOAM builds the ACMI interpolation (and logs it) and scales the
-                // coupled face areas by their coverage.
-                for (const Patch& p : mesh.patches)
-                    if (p.type == "cyclicACMI" && p.size > 0)
-                        io::refuse("checkMesh", "cyclicACMI patch " + p.name + " (OpenFOAM scales its face areas)");
+                // OpenFOAM scales the cyclicACMI face areas by their coverage
+                // (and the blockage faces by the rest): the geometry does.
+                if (anyAcmi) {
+                    std::vector<const io::Dictionary*> dicts;
+                    for (const io::PatchInfo& info : extras.patches) dicts.push_back(&info.dict);
+                    readPatchCouplings(mesh, dicts);
+                }
                 g_nCells = nCells;
                 g_nFaces = nFaces;
                 g_nPoints = nPoints;
