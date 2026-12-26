@@ -868,7 +868,14 @@ void Sets::buildSets() {
             set.points.push_back(s.x);
             set.cells.push_back(s.cell);
             set.priority.push_back(s.priority);
-            if (cellPoint_) set.weights.push_back(cellPoint_->weights(s.x, s.cell));
+            if (cellPoint_) {
+                CellPointInterpolation::Weights w = cellPoint_->weights(s.x, s.cell);
+                // A sample on a face of its cell (a line's end on a wall):
+                // the cell centre's barycentric weight is round-off, which
+                // OpenFOAM's tet coordinates leave at 0 there.
+                if (std::abs(static_cast<double>(w.w[0])) < 1e-14) w.w[0] = 0;
+                set.weights.push_back(w);
+            }
         }
         set.deviceCells.assign(set.cells);
         sets_.push_back(std::move(set));

@@ -429,6 +429,7 @@ public:
     const std::string& fileStartTimeName() const override { return fileStartName_; }
     double startTime() const override { return startValue_; }
     bool writeTime() const override { return true; }
+    bool writesState() const override { return false; }
     double deltaT() const override { return deltaT_; }
     double deltaT0() const override { return deltaT_; }
     bool transient() const override { return transient_; }

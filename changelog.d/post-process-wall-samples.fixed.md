@@ -1,0 +1,1 @@
+- A line sample that ends on a wall takes the wall's interpolated value exactly (the cell centre's round-off weight is dropped, as in OpenFOAM), and standalone `postProcess` no longer writes `uniform/functionObjects` into the start time.

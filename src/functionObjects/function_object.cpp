@@ -745,7 +745,7 @@ void FunctionObjectList::execute() {
         }
     }
     for (auto& it : items_) it->fo->afterStep();
-    if (host_.writeTime()) writeState();
+    if (host_.writeTime() && host_.writesState()) writeState();
 }
 
 void FunctionObjectList::writeState() const {
