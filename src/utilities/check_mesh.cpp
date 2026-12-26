@@ -240,6 +240,12 @@ std::string g_region;
 // -writeSets <format> (v2412, vtk only): each face/cell set written as a
 // surface to <case>/postProcessing/<points instance>/<set>/<set>.vtp.
 std::string g_writeSets, g_caseDir, g_pointsInstance;
+// OpenFOAM 13/14: -writeSurfaces (legacy vtk surfaces of the face/cell sets
+// in postProcessing/[<region>/]checkMesh/<points instance>), and the
+// -nonOrthThreshold / -skewThreshold limits.
+bool g_writeSurfaces = false;
+double g_nonOrthThreshold = 70, g_skewThreshold = 4;
+void writeSetSurface13(const std::string& cls, const std::string& name, const std::vector<label>& v);
 const PolyMesh* g_mesh = nullptr;
 void writeSetSurface(const std::string& cls, const std::string& name, const std::vector<label>& v);
 
@@ -250,6 +256,7 @@ void writeSet(const fs::path& dir, const std::string& cls, const std::string& na
 // Writes the labels in the given (hash-table) order.
 void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::string& name,
                      const std::vector<label>& v, bool always) {
+    if (g_of13 && g_writeSurfaces && (cls == "faceSet" || cls == "cellSet")) writeSetSurface13(cls, name, v);
     // (OpenFOAM 13 writes only -meshQuality's set: `always`.)
     if (g_of13 && !always) return;
     std::error_code ec;
@@ -592,6 +599,66 @@ void writeMappedAmiWeights(const PolyMesh& mesh, const MeshGeometry& geo, const 
     report("target", tgt);
     writeAmiSurface(dir / (p.name + "-src" + tn + ".vtp"), p.name + "-src" + tn, mesh, p, src);
     writeAmiSurface(dir / (q.name + "-tgt" + tn + ".vtp"), q.name + "-tgt" + tn, *nm, q, tgt);
+}
+
+// The faces of a set as v2412/OpenFOAM 13 pick them (see writeSetSurface).
+std::vector<label> setSurfaceFaces(const PolyMesh& mesh, const std::string& cls, const std::vector<label>& v) {
+    std::vector<label> faces;
+    if (cls == "faceSet") {
+        faces = v;
+        std::sort(faces.begin(), faces.end());
+        return faces;
+    }
+    std::vector<char> in(static_cast<std::size_t>(mesh.nCells), 0);
+    for (label c : v) in[static_cast<std::size_t>(c)] = 1;
+    const label nInt = mesh.nInternalFaces();
+    for (label f = 0; f < nInt; ++f)
+        if (in[static_cast<std::size_t>(mesh.owner[f])] != in[static_cast<std::size_t>(mesh.neighbour[f])])
+            faces.push_back(f);
+    for (label f = nInt; f < mesh.nFaces(); ++f)
+        if (in[static_cast<std::size_t>(mesh.owner[f])]) faces.push_back(f);
+    return faces;
+}
+
+// OpenFOAM 13/14's vtk surfaceWriter (ascii): title sampleSurface, the
+// faces' points in order of first use, values at precision 6 separated by a
+// space, a new line after the 11th, 21st, ... value and at the end.
+void writeSetSurface13(const std::string& cls, const std::string& name, const std::vector<label>& v) {
+    const PolyMesh& mesh = *g_mesh;
+    if (g_setOptions.binary) io::refuse("checkMesh", "-writeSurfaces in a binary case");
+    const std::vector<label> faces = setSurfaceFaces(mesh, cls, v);
+    std::vector<label> map(static_cast<std::size_t>(mesh.nPoints()), -1), order;
+    std::vector<label> conn;
+    for (const label f : faces) {
+        conn.push_back(mesh.faceSize(f));
+        for (label k = 0; k < mesh.faceSize(f); ++k) {
+            label& m = map[static_cast<std::size_t>(mesh.face(f)[k])];
+            if (m < 0) {
+                m = static_cast<label>(order.size());
+                order.push_back(mesh.face(f)[k]);
+            }
+            conn.push_back(m);
+        }
+    }
+    std::ostringstream os;
+    os.precision(6);
+    const auto block = [&os](const auto& values) {
+        for (std::size_t i = 0; i < values.size(); ++i)
+            os << values[i] << (i > 0 && i % 10 == 0 ? '\n' : ' ');
+        os << '\n';
+    };
+    os << "# vtk DataFile Version 2.0\nsampleSurface\nASCII\nDATASET POLYDATA\nPOINTS " << order.size() << " float\n";
+    // (Points as float, as the header says.)
+    std::vector<float> xyz;
+    for (const label p : order)
+        for (double c : {mesh.points[p].x, mesh.points[p].y, mesh.points[p].z})
+            xyz.push_back(c == 0 ? 0.0f : static_cast<float>(c));
+    block(xyz);
+    os << "POLYGONS " << faces.size() << ' ' << conn.size() << "\n";
+    block(conn);
+    const fs::path dir = fs::path(g_caseDir) / "postProcessing" / g_region / "checkMesh" / g_pointsInstance;
+    fs::create_directories(dir.lexically_normal());
+    io::writeFileContents((dir / (name + ".vtk")).lexically_normal().string(), os.str(), false);
 }
 
 void writeAmiWeights(const PolyMesh& mesh, const MeshGeometry& geo, const std::string& caseDir,
@@ -1048,6 +1115,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     g_region.clear();
     g_writeSets.clear();
+    g_writeSurfaces = false;
+    g_nonOrthThreshold = 70;
+    g_skewThreshold = 4;
     bool constantTime = false;
     bool allGeometry = false, allTopology = false, meshQuality = false, noTopology = false;
     // -writeFields: the cell fields to write, sorted (as v2412 lists them).
@@ -1103,6 +1173,12 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 meshQuality = true;
             } else if (s == "-noTopology") {
                 noTopology = true;
+            } else if (s == "-writeSurfaces" && io::foundationDialect()) {
+                g_writeSurfaces = true;
+            } else if (s == "-nonOrthThreshold" && io::foundationDialect() && i + 1 < argv.size()) {
+                g_nonOrthThreshold = std::stod(argv[++i]);
+            } else if (s == "-skewThreshold" && io::foundationDialect() && i + 1 < argv.size()) {
+                g_skewThreshold = std::stod(argv[++i]);
             } else if (s == "-writeSets" && i + 1 < argv.size()) {
                 g_writeSets = argv[++i];
             } else if (s == "-writeSets" || s == "-writeFields" ||
@@ -1267,6 +1343,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             if (allTopology) std::cout << "Enabling all (cell, face, edge, point) topology checks.\n\n";
             if (allGeometry) std::cout << "Enabling all geometry checks.\n\n";
             if (meshQuality) std::cout << "Enabling user-defined geometry checks.\n\n";
+            if (g_writeSurfaces)
+                std::cout << "Reconstructing and writing surface representation of the faceSets and cellSets of "
+                             "problem faces in vtk format\n\n";
             // wordHashSet output (one field supported).
             if (!fields.empty()) std::cout << "Writing mesh quality as fields 1(" << *fields.begin() << ")\n\n";
         }
@@ -2230,7 +2309,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 // Non-orthogonality (polyMesh::checkFaceOrthogonality): every
                 // internal and coupled face counts towards the set, the statistics
                 // take internal faces and the master side of coupled ones.
-                const double cosSevere = std::cos(70.0 * M_PI / 180.0);
+            const double cosSevere = std::cos(g_nonOrthThreshold * M_PI / 180.0);
                 double minDDotS = 1e300, sumCos = 0;
                 label nSummed = 0, severe = 0, errors = 0;
                 std::set<label> nonOrthoFaces;
@@ -2283,7 +2362,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                               << " average: " << deg(sumCos / nSummed) << "\n";
                 }
                 if (severe > 0)
-                    std::cout << "   *Number of severely non-orthogonal (> 70 degrees) faces: " << severe << ".\n";
+                std::cout << "   *Number of severely non-orthogonal (> " << g_nonOrthThreshold
+                          << " degrees) faces: " << severe << ".\n";
                 if (errors > 0) {
                     std::cout << " ***Number of non-orthogonality errors: " << errors << ".\n";
                     ++failed;
@@ -2385,7 +2465,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         const double sk = mag(sv) / fd;
                         maxSkew = std::max(maxSkew, sk);
                         qd.faceSkew[static_cast<std::size_t>(f)] = sk;
-                        if (sk > 4) {
+                    if (sk > g_skewThreshold) {
                             skewFaces.insert(f);
                             if (f < nInt || !slave[f - nInt]) ++nSkew;
                         }
