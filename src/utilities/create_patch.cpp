@@ -1152,7 +1152,14 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                 for (const auto& info : outInfos) dicts.push_back(&info.dict);
                 readPatchCouplings(amiMesh, dicts);
                 const MeshGeometry amiGeo = computeGeometry(amiMesh);
-                for (int pass = 0; pass < 2; ++pass) logAllAmiCreation(amiMesh, amiGeo, "createPatch");
+                // (A cyclicAMI couple builds its AMI lazily: only when the
+                // start time's fields are mapped is it built and logged; a
+                // cyclicACMI couple builds it with its patch.)
+                bool anyField = false;
+                std::error_code fec;
+                for (const auto& f : fs::directory_iterator(fs::path(caseDir) / start.name / regionPath, fec))
+                    anyField = anyField || f.is_regular_file();
+                for (int pass = 0; pass < 2; ++pass) logAllAmiCreation(amiMesh, amiGeo, "createPatch", !anyField);
                 std::cout << held.str();
             }
             for (io::Zone& z : extras.faceZones)

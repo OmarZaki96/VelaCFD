@@ -315,6 +315,36 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
         }
     }
 
+    // v2412 (volPointInterpolation::makeWeights): with separated coupled
+    // patches (any coupled point patch but processor), every boundary
+    // point's value is divided by the interpolation of one there (the
+    // normalised weights summed, synchronised and added across the
+    // separated patches, like the values).
+    if (io::v2412Dialect()) {
+        bool separated = false;
+        for (const Patch& p : mesh.patches)
+            separated = separated || (isCoupledPatchType(p.type) && p.type != "processor");
+        if (parallel::nRanks() > 1) separated = parallel::any(separated);
+        if (separated) {
+            std::vector<char> boundaryPoint(sz(nPoints), 0);
+            for (label f = nInt; f < nFaces; ++f) {
+                const label* v = mesh.face(f);
+                for (label i = 0; i < mesh.faceSize(f); ++i) boundaryPoint[sz(v[i])] = 1;
+            }
+            std::vector<scalar> one(sz(nPoints), 0);
+            for (label p = 0; p < nPoints; ++p) {
+                if (!boundaryPoint[sz(p)]) continue;
+                scalar sum = 0;
+                for (label i = pointOffsets_[sz(p)]; i < pointOffsets_[sz(p) + 1]; ++i) sum += pointWeights_[sz(i)];
+                one[sz(p)] = sum;
+            }
+            syncPoints(one);
+            separatedNorm_.assign(sz(nPoints), 1);
+            for (label p = 0; p < nPoints; ++p)
+                if (boundaryPoint[sz(p)]) separatedNorm_[sz(p)] = scalar(1) / one[sz(p)];
+        }
+    }
+
     makeConstraints();
 
     // Faces of every cell.
@@ -641,6 +671,10 @@ std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellVal
         out[static_cast<std::size_t>(p)] = v;
     }
     syncPoints(out);
+    if (!separatedNorm_.empty())
+        for (label p = 0; p < nPoints; ++p)
+            out[static_cast<std::size_t>(p)] =
+                out[static_cast<std::size_t>(p)] * separatedNorm_[static_cast<std::size_t>(p)];
     if constexpr (std::is_same_v<T, Vec3>) constrain(out);
     return out;
 }

@@ -2038,12 +2038,14 @@ void Surfaces::build() {
                 const std::string key = scope + "/surfaces/" + e->keyword();
                 if (parallel::nRanks() > 1)
                     io::refuse("functionObjects", d.path() + ": v2412 isoSurface (topo) in a decomposed run");
-                for (const Patch& pp : host.polyMesh().patches) {
-                    if (pp.type == "cyclic" || pp.type == "cyclicAMI" || pp.type == "cyclicACMI" ||
-                        pp.type == "cyclicSlip")
+                // (The cut's point values come from volPointInterpolation:
+                // coupled patches whose points it does not couple here, and
+                // cyclicACMI faces, which the cut ignores, are refused.)
+                if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+                for (const Patch& pp : host.polyMesh().patches)
+                    if (pp.type == "cyclicACMI" || (cellPoint_->coupledPoints() && pp.type != "processor"))
                         io::refuse("functionObjects",
                                    d.path() + ": v2412 isoSurface (topo) on a mesh with " + pp.type + " patches");
-                }
                 for (const char* k : {"zone", "zones"})
                     if (d.found(k))
                         io::refuse("functionObjects", d.path() + "/" + k + ": v2412 isoSurface (topo) on cellZones");
@@ -2656,6 +2658,10 @@ void Surfaces::fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate) {
         s.interpolate = true;
         s.cutPoints = s.geomPoints;
         if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+        if (cellPoint_->coupledPoints())
+            io::refuse("functionObjects", "surfaces/" + s.name +
+                                              ": interpolated values of a v2412 topological cut next to coupled "
+                                              "patches other than translational cyclics and cyclicAMI");
         s.pointCellWeights.resize(s.cutPoints.size());
         for (std::size_t i = 0; i < s.cutPoints.size(); ++i)
             s.pointCellWeights[i] = cellPoint_->weights(s.cutPoints[i], firstCell[i]);

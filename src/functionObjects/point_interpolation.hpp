@@ -87,6 +87,9 @@ private:
     // normalised weights.
     std::vector<label> pointOffsets_, pointSources_;
     std::vector<scalar> pointWeights_;
+    // OpenFOAM v2412 volPointInterpolation with separated coupled patches:
+    // per point, 1 / (interpolated one) on boundary points (empty otherwise).
+    std::vector<scalar> separatedNorm_;
     std::vector<label> cellFaceOffsets_, cellFaces_;
     bool coupledPoints_ = false;
     label nShared_ = 0;               // points shared with other processors

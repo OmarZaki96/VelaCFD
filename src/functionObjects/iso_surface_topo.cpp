@@ -524,11 +524,11 @@ TopoIsoSurface topoCuttingPlane(const PolyMesh& mesh, const MeshGeometry& geo, c
                                 const Vec3& point, const Vec3& normal) {
     if (parallel::nRanks() > 1)
         io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) in a decomposed run");
-    for (const Patch& pp : mesh.patches) {
-        if (pp.type == "cyclic" || pp.type == "cyclicAMI" || pp.type == "cyclicACMI" || pp.type == "cyclicSlip")
-            io::refuse("functionObjects",
-                       d.path() + ": v2412 cuttingPlane (topo) on a mesh with " + pp.type + " patches");
-    }
+    // (isoSurfaceBase: coupled patches are boundary faces like any other;
+    // cyclicACMI faces, which the cut ignores, are not ported.)
+    for (const Patch& pp : mesh.patches)
+        if (pp.type == "cyclicACMI")
+            io::refuse("functionObjects", d.path() + ": v2412 cuttingPlane (topo) on a mesh with cyclicACMI patches");
     const std::vector<label> base = tetBasePointsOF13(mesh, geo);
     const TopoFilter filter = topoFilter(d.found("regularise") ? d.get<std::string>("regularise") : std::string(),
                                          d.found("regularise"), TopoFilter::diagcell);
