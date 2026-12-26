@@ -5688,7 +5688,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 io::refuse(kTool, "cellZoneInside inside/outside on a surface that is not closed");
                             // OpenFOAM 13 warns and leaves the surface to the walk.
                             rs.closed = false;
-                            std::cerr << "--> FOAM Warning : \n";
+                            std::cout << "--> FOAM Warning : \n";
                             std::cout << "    From function Foam::surfaceZonesInfo::surfaceZonesInfo(const "
                                          "Foam::searchableSurface&, const Foam::dictionary&)\n    in file "
                                          "refinementSurfaces/surfaceZonesInfo.C at line 99\n    Reading \""
@@ -5741,7 +5741,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (of13 || !io::v2412Dialect() || !dictPath.empty())
                     io::refuse(kTool, "refinementSurfaces entries that name no geometry");
                 const int a = dictStartLine(*sd), b = dictEndLine(*sd);
-                std::cerr << "--> FOAM Warning : \n";
+                std::cout << "--> FOAM Warning : \n";
                 std::cout << "    From Foam::refinementSurfaces::refinementSurfaces(const Foam::searchableSurfaces&, "
                              "const Foam::dictionary&, Foam::label, bool)\n    in file "
                              "refinementSurfaces/refinementSurfaces.C at line 523\n    Reading "
@@ -7688,7 +7688,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                         bool foundPath = outsideCell != -1 && cellDist[static_cast<std::size_t>(outsideCell)] != -1;
                         if (outsideCell != -1 && !foundPath && (!v2412Leak || iter == 0)) {
-                            std::cerr << "--> FOAM Warning : \n";
+                            std::cout << "--> FOAM Warning : \n";
                             std::cout << "    Point " << out.vec(outsidePt) << " not reachable by walk from "
                                       << out.vec(insidePt)
                                       << ". Probably mesh has island/regions. Skipped route detection.\n\n";
@@ -7744,7 +7744,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         }
                     }
                     if (v2412Leak && iter == 50) {
-                        std::cerr << "--> FOAM Warning : \n";
+                        std::cout << "--> FOAM Warning : \n";
                         std::cout << "    Did not manage to close gap using " << iter
                                   << " leak paths\nThis can cause problems when using the paths to close leaks\n\n";
                     }
@@ -10290,7 +10290,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (patch == -1)
                             io::refuse(kTool, "an exposed face out of reach of every patch (v2412 nearestFace)");
                         if (nUnpatched == 0) {
-                            std::cerr << "--> FOAM Warning : \n";
+                            std::cout << "--> FOAM Warning : \n";
                             std::cout << "    From Foam::autoPtr<Foam::mapPolyMesh> "
                                          "Foam::meshRefinement::splitMesh(Foam::label, const Foam::labelList&, const "
                                          "Foam::labelList&, Foam::labelList&, Foam::labelList&, Foam::labelList&)\n    "
@@ -10303,7 +10303,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         ++nUnpatched;
                     }
                     if (patch == -1) {
-                        std::cerr << "--> FOAM Warning : \n";
+                        std::cout << "--> FOAM Warning : \n";
                         std::cout << "    For exposed face " << f
                                   << " fc:" << out.vec(g.faceCentres[static_cast<std::size_t>(f)])
                                   << " found no patch.\n    Taking patch " << defaultPatch << " instead.\n";
@@ -10380,7 +10380,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     if (t.first == -1) {
                         if (!warned) {
                             const MeshGeometry g = computeGeometry(mesh);
-                            std::cerr << "--> FOAM Warning : \n";
+                            std::cout << "--> FOAM Warning : \n";
                             std::cout << "    From void Foam::meshRefinement::nearestFace(const Foam::labelUList&, "
                                          "const Foam::bitSet&, Foam::autoPtr<Foam::mapDistribute>&, "
                                          "Foam::labelList&, Foam::label) const\n    in file "
@@ -11707,7 +11707,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (faceDist[f] == -1) {
                     if (!warned) {
                         const MeshGeometry g = computeGeometry(mesh);
-                        std::cerr << "--> FOAM Warning : \n";
+                        std::cout << "--> FOAM Warning : \n";
                         if (of13Mode())  // OpenFOAM 13 nearestPatch: the location lines and its wording
                             std::cout << "    From function Foam::labelList Foam::meshRefinement::nearestPatch(const "
                                          "Foam::labelList&) const\n    in file "
@@ -14930,7 +14930,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     static label nWarn = 0;  // v1912: one counter for the whole run
                     for (std::size_t i = 0; i < nPP; ++i)
                         if (snapSurf[i] == -1 && nWarn < 100) {
-                            std::cerr << "--> FOAM Warning : \n";
+                            std::cout << "--> FOAM Warning : \n";
                             if (io::v2412Dialect())
                                 std::cout << "    From static Foam::vectorField "
                                              "Foam::snappySnapDriver::calcNearestSurface(bool, const "
@@ -14941,7 +14941,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             std::cout << "    For point:" << i << " coordinate:" << out.vec(lp[i])
                                       << " did not find any surface within:" << out.num(snapDist[i]) << " metre.\n";
                             if (++nWarn == 100) {
-                                std::cerr << "--> FOAM Warning : \n";
+                                std::cout << "--> FOAM Warning : \n";
                                 if (io::v2412Dialect())
                                     std::cout << "    From static Foam::vectorField "
                                                  "Foam::snappySnapDriver::calcNearestSurface(bool, const "
@@ -15166,7 +15166,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 const label reg = hitRegion(sh, best);
                                 facePatch[f] = rs.regions[static_cast<std::size_t>(reg)].patch;
                             } else if (of13 || nWarnF < 100) {
-                                std::cerr << "--> FOAM Warning : \n";
+                                std::cout << "--> FOAM Warning : \n";
                                 if (of13)
                                     std::cout << "    From function void "
                                                  "Foam::snappySnapDriver::calcNearestFace(Foam::label, "
@@ -15191,7 +15191,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 if (v24) esiFrom(zonedS ? 338 : 414, zonedS ? 351 : 420);
                                 std::cout << "    Did not find surface near face centre " << out.vec(fc) << "\n";
                                 if (++nWarnF == 100 && !of13) {
-                                    std::cerr << "--> FOAM Warning : \n";
+                                    std::cout << "--> FOAM Warning : \n";
                                     if (v24) esiFrom(zonedS ? 344 : 421, zonedS ? 357 : 427);
                                     std::cout << "    Reached warning limit " << nWarnF
                                               << ". Suppressing further warnings.\n";
@@ -16510,7 +16510,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const bool meshOk = scaleLoop(allFaces, nInitErrors, "Iteration ");
                 std::cout << "Moved mesh in = " << timer.increment() << " s\n\n\n";
                 if (!meshOk) {
-                    std::cerr << "--> FOAM Warning : \n";
+                    std::cout << "--> FOAM Warning : \n";
                     if (of13)
                         std::cout << "    From function void Foam::snappySnapDriver::doSnap(const Foam::dictionary&, "
                                      "const Foam::dictionary&, Foam::scalar, Foam::scalar, const "

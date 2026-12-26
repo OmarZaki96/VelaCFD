@@ -20,6 +20,9 @@
 #   mergeMeshes -addCases path as given; OpenFOAM 13 createBaffles keeps
 #   polyMesh/sets; v2412 checkMesh empty cellZone box; v2412 foamToVTK
 #   memory log lines, "Including fields" and 9 items per ascii line.
+#   snappyHexMesh (v2412 castellation with its nearestFace warning, v2412
+#   and OpenFOAM 13 layers, OpenFOAM 13 zones): warning headers on stdout
+#   where OpenFOAM writes them.
 # Every file OpenFOAM wrote must match (numbers within 1e-9 of the column
 # scale), VelaCFD must write no other file, and the logs must have the same
 # lines after dropping banners, timings and paths.

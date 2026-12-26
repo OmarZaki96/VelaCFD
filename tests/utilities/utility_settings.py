@@ -73,6 +73,7 @@ def logLines(t, case):
         l = re.sub(r'^TotalTime = .*', 'TotalTime', l)
         l = re.sub(r'\b\d+ kB\b', 'N kB', l)
         l = re.sub(r'(Wrote in|End:|VTK mesh topology:) [-+0-9.eE]+ s', r'\1 T s', l)
+        l = re.sub(r' in = [-+0-9.eE]+ s', ' in = T s', l)
         l = l.replace(case, 'CASE').replace('"%s"' % os.path.basename(case), '"CASE"')
         l = l.replace(os.path.dirname(case), 'RUN')
         out.append(re.sub(r'\s+', ' ', l).strip())
