@@ -395,7 +395,10 @@ OpenFOAM v1912 unless noted:
   `exponential` and `fsm` switches on the forward-stepwise blend. `mean` and
   `R` are v2412 PatchFunction1 entries: a value, or `mappedFile` (fields in
   `constant/boundaryData/<patch>`, `mapMethod` nearest or planar,
-  `fieldTable`, times interpolated linearly). `turbulentDFSEMInlet` takes
+  `fieldTable`, times interpolated linearly). It also takes scalar fields:
+  `L` then holds one time and two plane scales, `R` is the variance (the
+  filtered noise is scaled by `sqrt(R)`) and the mean is added with no
+  flow-rate correction. `turbulentDFSEMInlet` takes
   `U`, `R` and `L` the same way, scaled by `Uref`/`Lref`, with v2412's eddy
   intensity `scale (10 v0)^m / sqrt(nEddy)`, its closed support and its
   draw order. Both seed their random generators from the clock, as v2412

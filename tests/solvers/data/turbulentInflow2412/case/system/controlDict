@@ -48,7 +48,17 @@ adjustTimeStep  false;
 
 // Allow one-third of time for initialisation before sampling
 
-functions {}
+functions
+{
+    T
+    {
+        type            scalarTransport;
+        libs            (solverFunctionObjects);
+        field           T;
+        D               1e-4;
+        writeControl    writeTime;
+    }
+}
 
 
 

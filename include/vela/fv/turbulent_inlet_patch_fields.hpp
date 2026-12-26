@@ -44,9 +44,13 @@ private:
 // by area-weighted overlaps with the virtual nx x ny patch
 // (faceAreaWeightAMI), followed by the forward-stepwise blend (fsm), the
 // Lund-Wu-Squires transform of R, the mean and the flow-rate correction.
-class TurbulentDigitalFilterInlet2412PatchField : public MixedPatchField<Vec3> {
+// A scalar field takes one time and two plane scales in L, R as its
+// variance (the fluctuation scaled by sqrt(R)) and the mean added with no
+// flow-rate correction, as v2412 does.
+template <class T>
+class TurbulentDigitalFilterInlet2412PatchField : public MixedPatchField<T> {
 public:
-    TurbulentDigitalFilterInlet2412PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    TurbulentDigitalFilterInlet2412PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
     ~TurbulentDigitalFilterInlet2412PatchField() override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
@@ -56,6 +60,9 @@ private:
     std::unique_ptr<State> s_;
     label curTimeIndex_ = -1;
 };
+
+extern template class TurbulentDigitalFilterInlet2412PatchField<scalar>;
+extern template class TurbulentDigitalFilterInlet2412PatchField<Vec3>;
 
 }  // namespace vela::fv
 

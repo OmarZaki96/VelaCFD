@@ -1082,6 +1082,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<UniformFixedValuePatchField<T>>(ctx, patchi, spec);
         }
     }
+    // v2412's turbulentDigitalFilterInlet also takes scalar fields (the
+    // vector form is with the other velocity conditions).
+    if (t == "turbulentDigitalFilterInlet" && io::v2412Dialect()) {
+        if constexpr (std::is_same_v<T, scalar>)
+            return std::make_unique<TurbulentDigitalFilterInlet2412PatchField<scalar>>(ctx, patchi, spec);
+    }
     if (t == "codedFixedValue" || t == "codedMixed") {
         if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -1717,7 +1723,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "turbulentDFSEMInlet") return std::make_unique<TurbulentDfsemInletPatchField>(ctx, patchi, spec);
         if (t == "turbulentDigitalFilterInlet") {
             if (io::v2412Dialect())
-                return std::make_unique<TurbulentDigitalFilterInlet2412PatchField>(ctx, patchi, spec);
+                return std::make_unique<TurbulentDigitalFilterInlet2412PatchField<Vec3>>(ctx, patchi, spec);
             return std::make_unique<TurbulentDigitalFilterInletPatchField>(ctx, patchi, spec);
         }
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);

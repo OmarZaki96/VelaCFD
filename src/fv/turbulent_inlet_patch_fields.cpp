@@ -1231,22 +1231,25 @@ double clippedArea(std::vector<std::array<double, 2>> poly, double y0, double y1
 
 }  // namespace
 
-struct TurbulentDigitalFilterInlet2412PatchField::State {
+namespace {
+
+// The v2412 IntegralScaleBox of a field with nc components (1 or 3).
+struct DigitalFilter2412Box {
     std::string where;
+    int nc = 3;
     bool gaussian = true, fsm = false, initialised = false;
     long nx = 0, ny = 0;
-    double Lin[9] = {};
+    std::vector<double> Lin;  // time scales, then the two plane directions; nc each
     // Local axes (e1 along the inward normal).
     D3 e1, e2, e3;
     double bbSpan[3] = {}, bbMin[3] = {};
     double delta[2] = {};
-    long spans[9] = {};
+    std::vector<long> spans;
     std::vector<std::vector<double>> kernel, box;
     // AMI from the virtual patch: per face, virtual faces and weights.
     std::vector<label> amiStart, amiFace;
     std::vector<double> amiWeight;
-    D3 C1, C2;
-    std::vector<D3> slice;
+    std::vector<double> C1, C2, slice;
     std::vector<D3> Cf, Sf;
     std::vector<double> magSf;
     D3 patchNormal;
@@ -1254,39 +1257,43 @@ struct TurbulentDigitalFilterInlet2412PatchField::State {
     std::unique_ptr<GaussRng> rnd;
     std::unique_ptr<PatchFunction1Values> mean, R;
 
-    void convert(double deltaT, double* Ls) const {
-        for (int i = 0; i < 9; ++i) Ls[i] = Lin[i];
-        for (int dir = 0; dir < 3; ++dir) {
-            Ls[dir] /= deltaT;
-            Ls[dir + 3] /= delta[0];
-            Ls[dir + 6] /= delta[1];
+    std::size_t ix(int i) const { return static_cast<std::size_t>(i); }
+    std::vector<double> convert(double deltaT) const {
+        std::vector<double> Ls(Lin);
+        for (int dir = 0; dir < nc; ++dir) {
+            Ls[ix(dir)] /= deltaT;
+            Ls[ix(dir + nc)] /= delta[0];
+            Ls[ix(dir + 2 * nc)] /= delta[1];
         }
+        return Ls;
     }
     void calcC1C2(double deltaT) {
-        double Ls[9];
-        convert(deltaT, Ls);
+        const std::vector<double> Ls = convert(deltaT);
         constexpr double c1 = -0.25 * kPi, c2 = -0.5 * kPi;
-        for (int i = 0; i < 3; ++i) {
-            C1[i] = std::exp(c1 / Ls[i]);
-            C2[i] = std::sqrt(1.0 - std::exp(c2 / Ls[i]));
+        C1.assign(ix(nc), 0.0);
+        C2.assign(ix(nc), 0.0);
+        for (int i = 0; i < nc; ++i) {
+            C1[ix(i)] = std::exp(c1 / Ls[ix(i)]);
+            C2[ix(i)] = std::sqrt(1.0 - std::exp(c2 / Ls[ix(i)]));
         }
     }
     void initialise(double deltaT);
-    std::vector<D3> convolve() const;
+    // The box convolved: nc values per virtual face.
+    std::vector<double> convolve() const;
 };
 
-void TurbulentDigitalFilterInlet2412PatchField::State::initialise(double deltaT) {
-    double Ls[9];
-    convert(deltaT, Ls);
+void DigitalFilter2412Box::initialise(double deltaT) {
+    const int nL = 3 * nc;
+    const std::vector<double> Ls = convert(deltaT);
     // calcSpans
     const long slice3[3] = {1, nx, ny};
-    for (int i = 0; i < 9; ++i) spans[i] = 1;
-    for (int i = fsm ? 3 : 0; i < 9; ++i) spans[i] = slice3[i / 3] + 4 * long(std::ceil(Ls[i]));
+    spans.assign(ix(nL), 1);
+    for (int i = fsm ? nc : 0; i < nL; ++i) spans[ix(i)] = slice3[i / nc] + 4 * long(std::ceil(Ls[ix(i)]));
     // calcKernel
-    kernel.assign(9, std::vector<double>(1, 1.0));
+    kernel.assign(ix(nL), std::vector<double>(1, 1.0));
     constexpr double C = -0.5 * kPi;
-    for (int dir = fsm ? 3 : 0; dir < 9; ++dir) {
-        const long n = long(std::ceil(Ls[dir]));
+    for (int dir = fsm ? nc : 0; dir < nL; ++dir) {
+        const long n = long(std::ceil(Ls[ix(dir)]));
         std::vector<double>& k = kernel[static_cast<std::size_t>(dir)];
         k.resize(static_cast<std::size_t>(4 * n + 1));
         for (std::size_t i = 0; i < k.size(); ++i) k[i] = -2 * double(n) + double(i);
@@ -1309,28 +1316,28 @@ void TurbulentDigitalFilterInlet2412PatchField::State::initialise(double deltaT)
         }
     }
     // calcBox
-    box.resize(3);
-    for (int dir = 0; dir < 3; ++dir) {
-        std::vector<double>& b = box[static_cast<std::size_t>(dir)];
-        b.resize(static_cast<std::size_t>(spans[dir] * spans[dir + 3] * spans[dir + 6]));
+    box.resize(ix(nc));
+    for (int dir = 0; dir < nc; ++dir) {
+        std::vector<double>& b = box[ix(dir)];
+        b.resize(static_cast<std::size_t>(spans[ix(dir)] * spans[ix(dir + nc)] * spans[ix(dir + 2 * nc)]));
         for (double& x : b) x = rnd->gauss();
     }
     if (fsm) {
         calcC1C2(deltaT);
-        slice.assign(Cf.size(), D3{});
+        slice.assign(Cf.size() * ix(nc), 0.0);
     }
     initialised = true;
 }
 
-std::vector<D3> TurbulentDigitalFilterInlet2412PatchField::State::convolve() const {
-    std::vector<D3> outFld(static_cast<std::size_t>(nx * ny));
-    for (int dir = 0; dir < 3; ++dir) {
+std::vector<double> DigitalFilter2412Box::convolve() const {
+    std::vector<double> outFld(static_cast<std::size_t>(nx * ny) * ix(nc));
+    for (int dir = 0; dir < nc; ++dir) {
         const std::vector<double>& in = box[static_cast<std::size_t>(dir)];
         const std::vector<double>& kernel1 = kernel[static_cast<std::size_t>(dir)];
-        const std::vector<double>& kernel2 = kernel[static_cast<std::size_t>(dir + 3)];
-        const std::vector<double>& kernel3 = kernel[static_cast<std::size_t>(dir + 6)];
+        const std::vector<double>& kernel2 = kernel[ix(dir + nc)];
+        const std::vector<double>& kernel3 = kernel[ix(dir + 2 * nc)];
         const long szk1 = long(kernel1.size()), szk2 = long(kernel2.size()), szk3 = long(kernel3.size());
-        const long sz1 = spans[dir], sz2 = spans[dir + 3], sz3 = spans[dir + 6];
+        const long sz1 = spans[ix(dir)], sz2 = spans[ix(dir + nc)], sz3 = spans[ix(dir + 2 * nc)];
         const long sz23 = sz2 * sz3, sz123 = sz1 * sz23;
         const long validSlice2 = sz2 - (szk2 - 1), validSlice3 = sz3 - (szk3 - 1);
         const auto at = [](const std::vector<double>& v, long i) { return v[static_cast<std::size_t>(i)]; };
@@ -1380,7 +1387,7 @@ std::vector<D3> TurbulentDigitalFilterInlet2412PatchField::State::convolve() con
                         sum += at(tmp, i1) * at(kernel1, k);
                         i1 += sz23;
                     }
-                    outFld[static_cast<std::size_t>(i3)][dir] = sum;
+                    outFld[static_cast<std::size_t>(i3) * ix(nc) + ix(dir)] = sum;
                     ++i3;
                 }
                 i2 += sz2;
@@ -1390,13 +1397,23 @@ std::vector<D3> TurbulentDigitalFilterInlet2412PatchField::State::convolve() con
     return outFld;
 }
 
-TurbulentDigitalFilterInlet2412PatchField::~TurbulentDigitalFilterInlet2412PatchField() = default;
+}  // namespace
 
-TurbulentDigitalFilterInlet2412PatchField::TurbulentDigitalFilterInlet2412PatchField(const FvContext& ctx, label patchi,
-                                                                                     const PatchFieldSpec<Vec3>& spec)
-    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, spec, "turbulentDigitalFilterInlet"),
+template <class T>
+struct TurbulentDigitalFilterInlet2412PatchField<T>::State : DigitalFilter2412Box {};
+
+template <class T>
+TurbulentDigitalFilterInlet2412PatchField<T>::~TurbulentDigitalFilterInlet2412PatchField() = default;
+
+template <class T>
+TurbulentDigitalFilterInlet2412PatchField<T>::TurbulentDigitalFilterInlet2412PatchField(const FvContext& ctx,
+                                                                                        label patchi,
+                                                                                        const PatchFieldSpec<T>& spec)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, spec, "turbulentDigitalFilterInlet"),
       s_(std::make_unique<State>()) {
     State& s = *s_;
+    s.nc = FieldTraits<T>::nComponents;
+    s.Lin.assign(static_cast<std::size_t>(3 * s.nc), 0.0);
     const std::string type = "turbulentDigitalFilterInlet";
     const Patch& p = ctx.patches()[patchi];
     s.where = "patch " + p.name + ": " + type;
@@ -1438,7 +1455,7 @@ TurbulentDigitalFilterInlet2412PatchField::TurbulentDigitalFilterInlet2412PatchF
         ts.expectPunct('(');
         for (double& x : s.Lin) io::readValue(ts, x);
         ts.expectPunct(')');
-        if (*std::min_element(std::begin(s.Lin), std::end(s.Lin)) < kRootVSmall)
+        if (*std::min_element(s.Lin.begin(), s.Lin.end()) < kRootVSmall)
             throw std::runtime_error(s.where + ": integral scale set contains a very small input");
     }
     // v2412 seeds its generator with time(0).
@@ -1575,10 +1592,14 @@ TurbulentDigitalFilterInlet2412PatchField::TurbulentDigitalFilterInlet2412PatchF
         s.facePolys.shrink_to_fit();
     }
     const std::string bdDir = ctx.registry().dataDir() + "/constant/boundaryData/" + p.name;
-    s.mean = std::make_unique<PatchFunction1Values>(d, "mean", 3, n, bdDir, s.Cf, type, s.where);
-    s.R = std::make_unique<PatchFunction1Values>(d, "R", 6, n, bdDir, s.Cf, type, s.where);
+    s.mean = std::make_unique<PatchFunction1Values>(d, "mean", s.nc, n, bdDir, s.Cf, type, s.where);
+    s.R = std::make_unique<PatchFunction1Values>(d, "R", s.nc == 3 ? 6 : 1, n, bdDir, s.Cf, type, s.where);
     // checkStresses
-    {
+    if (s.nc == 1) {
+        const std::vector<double> R = s.R->value(ctx.registry().time());
+        if (!R.empty() && *std::min_element(R.begin(), R.end()) <= 0)
+            throw std::runtime_error(s.where + ": Reynolds stresses contain at least one nonpositive element");
+    } else {
         const std::vector<double> R = s.R->value(ctx.registry().time());
         for (label i = 0; i < n; ++i) {
             const auto k = static_cast<std::size_t>(i);
@@ -1596,36 +1617,46 @@ TurbulentDigitalFilterInlet2412PatchField::TurbulentDigitalFilterInlet2412PatchF
     }
 }
 
-void TurbulentDigitalFilterInlet2412PatchField::updateCoeffs(const PatchUpdateArgs&) {
+template <class T>
+void TurbulentDigitalFilterInlet2412PatchField<T>::updateCoeffs(const PatchUpdateArgs&) {
     State& s = *s_;
-    const FieldRegistry& reg = ctx_.registry();
+    const FieldRegistry& reg = this->ctx_.registry();
     if (curTimeIndex_ == reg.timeIndex()) return;
     const double deltaT = reg.deltaT();
     if (!s.initialised) s.initialise(deltaT);
-    const label n = size_;
-    const auto N = static_cast<std::size_t>(n);
+    const int nc = s.nc;
+    const auto NC = static_cast<std::size_t>(nc);
+    const auto N = static_cast<std::size_t>(this->size_);
     // mapL
-    const std::vector<D3> src = s.convolve();
-    for (int dir = 0; dir < 3; ++dir) {
+    const std::vector<double> src = s.convolve();
+    for (int dir = 0; dir < nc; ++dir) {
         std::vector<double>& b = s.box[static_cast<std::size_t>(dir)];
-        const long sliceSpan = s.spans[dir + 3] * s.spans[dir + 6];
+        const long sliceSpan = s.spans[s.ix(dir + nc)] * s.spans[s.ix(dir + 2 * nc)];
         std::rotate(b.begin(), b.end() - sliceSpan, b.end());
         for (long i = 0; i < sliceSpan; ++i) b[static_cast<std::size_t>(i)] = s.rnd->gauss();
     }
-    std::vector<D3> U(N);
+    std::vector<double> U(N * NC, 0.0);
     for (std::size_t i = 0; i < N; ++i)
-        for (label k = s.amiStart[i]; k < s.amiStart[i + 1]; ++k)
-            U[i] = U[i] + s.amiWeight[static_cast<std::size_t>(k)] * src[static_cast<std::size_t>(s.amiFace[k])];
+        for (label k = s.amiStart[i]; k < s.amiStart[i + 1]; ++k) {
+            const double w = s.amiWeight[static_cast<std::size_t>(k)];
+            const auto v = static_cast<std::size_t>(s.amiFace[static_cast<std::size_t>(k)]);
+            for (std::size_t c = 0; c < NC; ++c) U[i * NC + c] = U[i * NC + c] + w * src[v * NC + c];
+        }
     if (s.fsm) {
         s.calcC1C2(deltaT);
-        for (std::size_t i = 0; i < N; ++i) {
-            for (int c = 0; c < 3; ++c) U[i][c] = s.slice[i][c] * s.C1[c] + U[i][c] * s.C2[c];
-            s.slice[i] = U[i];
-        }
+        for (std::size_t i = 0; i < U.size(); ++i) U[i] = s.slice[i] * s.C1[i % NC] + U[i] * s.C2[i % NC];
+        s.slice = U;
     }
-    // mapR (Lund-Wu-Squires)
     const double t = reg.time();
-    {
+    if (nc == 1) {
+        // mapR: the standard deviation; mapMean: the mean added, with no
+        // flow-rate correction.
+        const std::vector<double> R = s.R->value(t);
+        for (std::size_t i = 0; i < N; ++i) U[i] *= std::sqrt(R[i]);
+        const std::vector<double> M = s.mean->value(t);
+        for (std::size_t i = 0; i < N; ++i) U[i] += M[i];
+    } else {
+        // mapR (Lund-Wu-Squires)
         const std::vector<double> R = s.R->value(t);
         for (std::size_t i = 0; i < N; ++i) {
             double xx = R[6 * i], xy = R[6 * i + 1], xz = R[6 * i + 2], yy = R[6 * i + 3], yz = R[6 * i + 4],
@@ -1636,14 +1667,12 @@ void TurbulentDigitalFilterInlet2412PatchField::updateCoeffs(const PatchUpdateAr
             yy = std::sqrt(yy - xy * xy);
             yz = (yz - xy * xz) / yy;
             zz = std::sqrt(zz - xz * xz - yz * yz);
-            D3& u = U[i];
-            u.z = u.x * xz + u.y * yz + u.z * zz;
-            u.y = u.x * xy + u.y * yy;
-            u.x = u.x * xx;
+            double* u = &U[3 * i];
+            u[2] = u[0] * xz + u[1] * yz + u[2] * zz;
+            u[1] = u[0] * xy + u[1] * yy;
+            u[0] = u[0] * xx;
         }
-    }
-    // mapMean with the flow-rate correction.
-    {
+        // mapMean with the flow-rate correction.
         const std::vector<double> M = s.mean->value(t);
         D3 sumMA;
         double sumA = 0;
@@ -1661,16 +1690,21 @@ void TurbulentDigitalFilterInlet2412PatchField::updateCoeffs(const PatchUpdateAr
             den += dot(m, D3{-s.Sf[i].x, -s.Sf[i].y, -s.Sf[i].z});
         }
         const double correct = num / den;
-        for (std::size_t i = 0; i < N; ++i) {
-            const D3 m{M[3 * i], M[3 * i + 1], M[3 * i + 2]};
-            U[i] = (U[i] + m) * correct;
-        }
+        for (std::size_t i = 0; i < U.size(); ++i) U[i] = (U[i] + M[i]) * correct;
     }
-    std::vector<Vec3> out(N);
-    for (std::size_t i = 0; i < N; ++i) out[i] = Vec3{scalar(U[i].x), scalar(U[i].y), scalar(U[i].z)};
-    refValue().assign(out);
+    std::vector<T> out(N);
+    for (std::size_t i = 0; i < N; ++i) {
+        if constexpr (FieldTraits<T>::nComponents == 1)
+            out[i] = scalar(U[i]);
+        else
+            out[i] = Vec3{scalar(U[3 * i]), scalar(U[3 * i + 1]), scalar(U[3 * i + 2])};
+    }
+    this->refValue().assign(out);
     curTimeIndex_ = reg.timeIndex();
 }
+
+template class TurbulentDigitalFilterInlet2412PatchField<scalar>;
+template class TurbulentDigitalFilterInlet2412PatchField<Vec3>;
 
 }  // namespace vela::fv
 
