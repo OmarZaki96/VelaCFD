@@ -131,7 +131,11 @@ def check(vela, data, work, names):
         log, rc = '', 0
         for st in open(os.path.join(w, 'steps')).read().splitlines():
             if not st.strip(): continue
-            p = subprocess.run([vela] + shlex.split(st), cwd=v, env=env, capture_output=True, text=True)
+            words = shlex.split(st)
+            # "@np2 <utility> -parallel": a decomposed run on 2 processes
+            cmd = ([os.environ.get('MPIRUN', 'mpirun'), '--allow-run-as-root', '--oversubscribe', '-np', '2', vela]
+                   + words[1:] if words[0] == '@np2' else [vela] + words)
+            p = subprocess.run(cmd, cwd=v, env=env, capture_output=True, text=True)
             log += p.stdout + p.stderr; rc = p.returncode
             if rc: break
         open(os.path.join(w, 'v.log'), 'w').write(log)
