@@ -24,6 +24,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::thermo {
 
@@ -2815,6 +2816,17 @@ void Chemistry::setReactionRatesFromFuel(const std::vector<const scalar*>& Rijk,
     }
 }
 
+// Decomposed runs: a specie that TDAC's reduction made active on any
+// processor is active on all of them, as it is over the whole mesh in a
+// serial run. (Each processor's own set would leave them solving different
+// species equations, whose global reductions then no longer pair up.)
+void Chemistry::syncActiveSpecies() {
+    if (active_.empty() || !parallel::active()) return;
+    std::vector<scalar> a(active_.begin(), active_.end());
+    parallel::max(a.data(), static_cast<int>(a.size()));
+    for (std::size_t i = 0; i < a.size(); ++i) active_[i] = a[i] > 0 ? 1 : 0;
+}
+
 void Chemistry::solve(scalar deltaT) { solveImpl(deltaT, nullptr); }
 
 void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells, const scalar* rho0, const scalar* p0) {
@@ -2828,6 +2840,7 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
             return a.toHost();
         };
         solveTdac13(deltaTUniform, deltaTCells ? host(deltaTCells) : std::vector<scalar>(), host(rho0), host(p0));
+        syncActiveSpecies();
         return;
     }
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
@@ -2917,6 +2930,7 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     if (!settings_.on) return;
     if (settings_.tdac) {
         solveTdac(deltaTUniform, deltaTCells);
+        syncActiveSpecies();
         return;
     }
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
