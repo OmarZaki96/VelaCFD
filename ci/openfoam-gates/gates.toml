@@ -3145,3 +3145,10 @@ title = "Utility settings from the settings sweep (OpenFOAM 13 topoSet/setFields
 shard = "heat-b"
 script = "tests/utilities/utility_settings_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationFoamToVtk"
+title = "OpenFOAM 13 foamToVTK legacy VTK files (internal, patches, allPatches, face zones; ascii and binary; polyhedra modes; -fields/-noPointValues/-nearCellValue/-excludePatches/-noInternal/-useTimeName/-time/-region) on cavity, a polyDualMesh, a short run and a cyclic channel against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/utilities/foundation_foam_to_vtk_validation.sh"
+estimate = 1

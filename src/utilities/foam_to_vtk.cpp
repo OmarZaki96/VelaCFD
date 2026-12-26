@@ -28,6 +28,10 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <unordered_map>
+#include <memory>
+#include <cstring>
+#include <cmath>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -43,6 +47,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/utilities/foam_hash.hpp"
 
 namespace vela::utilities {
 
@@ -292,6 +297,59 @@ private:
     std::vector<double> sum_;
 };
 
+// A volume field and its patch face values as foamToVTK writes them: the
+// stated value, zero for noSlip, the owner cell's value otherwise, and on
+// cyclic faces the interpolate of the cells on both sides.
+Field loadVolField(const fs::path& file, const std::string& name, int nc, const PolyMesh& mesh,
+                   const io::MeshExtras& extras, const std::vector<label>& sizes, const Couplings& cyclics) {
+    const label nCells = mesh.nCells, nInt = mesh.nInternalFaces();
+    const io::FieldData fd =
+        io::readField(file.string(), &extras.patches, &sizes, mesh.nCells);
+    Field f{name, nc, fd.internalValues(static_cast<std::size_t>(nCells)), {}};
+    f.boundary.assign(static_cast<std::size_t>(mesh.nBoundaryFaces()) * nc, 0.0);
+    for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
+        const Patch& p = mesh.patches[q];
+        const io::PatchFieldData& pd = fd.patches[q];
+        const auto n = static_cast<std::size_t>(p.size);
+        std::vector<double> v;
+        if (pd.hasValue && pd.type != "empty") v = fd.patchValues(q, n);
+        const bool cyclic = p.type == "cyclic";
+        for (label i = 0; i < p.size; ++i) {
+            const label face = p.start + i;
+            for (int k = 0; k < nc; ++k) {
+                double x;
+                if (!v.empty() && !cyclic)
+                    x = v[i * nc + k];
+                else if (pd.type == "noSlip")
+                    x = 0;
+                else
+                    x = f.cells[static_cast<std::size_t>(mesh.owner[face]) * nc + k];
+                f.boundary[static_cast<std::size_t>(face - nInt) * nc + k] = x;
+            }
+        }
+    }
+    // Cyclic faces: the interpolate of the cells on both sides
+    // (neighbour values rotated onto this side).
+    for (label g = 0; g < cyclics.nGhosts; ++g) {
+        const label face = cyclics.ghostFace[static_cast<std::size_t>(g)];
+        const label pi = mesh.whichPatch(face);
+        if (mesh.patches[static_cast<std::size_t>(pi)].type != "cyclic") continue;
+        const std::size_t d0 = static_cast<std::size_t>(cyclics.donorOffsets[g]);
+        const label nbr = cyclics.donorCells[d0];
+        const double w = cyclics.weight[static_cast<std::size_t>(g)];
+        const label tr = cyclics.ghostTransform[static_cast<std::size_t>(g)];
+        std::array<double, 9> a{}, b{};
+        for (int k = 0; k < nc; ++k) {
+            a[k] = f.cells[static_cast<std::size_t>(mesh.owner[face]) * nc + k];
+            b[k] = f.cells[static_cast<std::size_t>(nbr) * nc + k];
+        }
+        if (tr >= 0) b = rotate(cyclics.transforms[static_cast<std::size_t>(tr)], b, nc);
+        for (int k = 0; k < nc; ++k)
+            f.boundary[static_cast<std::size_t>(face - nInt) * nc + k] = w * a[k] + (1 - w) * b[k];
+    }
+    return f;
+}
+
 struct Options {
     std::string caseDir = ".";
     bool ascii = false, internal = true, boundary = true, pointData = true, overwrite = false;
@@ -365,6 +423,796 @@ void buildVtuCells(const PolyMesh& mesh, std::vector<std::int32_t>& conn, std::v
     if (!anyPoly) faceOffsets.clear();
 }
 
+// ---------------------------------------------------------------------------
+// OpenFOAM 13 foamToVTK: legacy VTK files (VTK/<case>_<index>.vtk, one file
+// per patch and face zone), written in VelaCFD's own code to the layout
+// OpenFOAM 13 writes.
+
+// OpenFOAM 13 writes values as 4-byte words, big-endian in binary files. In
+// ascii each value is followed by a space, or by a new line after values
+// 10, 20, 30, ... (counted from 0), and the list ends with a new line.
+class LegacyWriter {
+public:
+    LegacyWriter(const fs::path& file, bool binary) : os_(file, std::ios::binary), binary_(binary) {
+        if (!os_) throw std::runtime_error("cannot write " + file.string());
+    }
+    std::ostream& os() { return os_; }
+    void header(const std::string& title, const char* dataset) {
+        os_ << "# vtk DataFile Version 2.0\n"
+            << title << "\n"
+            << (binary_ ? "BINARY" : "ASCII") << "\nDATASET " << dataset << "\n";
+    }
+    template <class T>
+    void values(const std::vector<T>& v) {
+        static_assert(sizeof(T) == 4, "4-byte words");
+        if (binary_) {
+            std::vector<char> bytes(v.size() * 4);
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                unsigned char b[4];
+                std::memcpy(b, &v[i], 4);
+                for (int k = 0; k < 4; ++k) bytes[i * 4 + k] = static_cast<char>(b[3 - k]);
+            }
+            os_.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        } else {
+            for (std::size_t i = 0; i < v.size(); ++i) os_ << v[i] << ((i > 0 && i % 10 == 0) ? '\n' : ' ');
+        }
+        os_ << "\n";
+    }
+
+private:
+    std::ofstream os_;
+    bool binary_;
+};
+
+// Values are written as floats, clipped to +-1e37; minus zero is written as
+// zero.
+float legacyFloat(double x) {
+    const double m = std::min(std::fabs(x), 1e37);
+    return static_cast<float>(x >= 0 || std::isnan(x) ? m : -m);
+}
+
+// Appends tuple i of v (nc components, OpenFOAM order) in VTK order.
+void appendLegacy(std::vector<float>& out, const std::vector<double>& v, std::size_t i, int nc) {
+    for (int k = 0; k < nc; ++k) out.push_back(legacyFloat(component(v, i, nc, k)));
+}
+
+// Cells as OpenFOAM 13's foamToVTK sends them to VTK. With polyhedra "none"
+// every cell that is not a hexahedron, prism, pyramid or tetrahedron is
+// split into pyramids (quadrilateral faces) and tetrahedra (other faces,
+// triangulated) about a point added at the cell centre; the first piece
+// keeps the cell's index, the others follow the original cells. "polyhedra"
+// writes those cells as VTK polyhedra instead, "all" every cell.
+struct LegacyTopo {
+    std::vector<std::vector<std::int32_t>> verts;  // per VTK cell
+    std::vector<std::int32_t> types;
+    std::vector<label> addPointCells;  // cell of each added point
+    std::vector<label> superCells;     // original cell of each added VTK cell
+    bool approximateSplit = false;     // a face of more than four points was split
+};
+
+LegacyTopo buildLegacyTopo(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres, int polyhedra) {
+    (void)cellCentres;
+    LegacyTopo t;
+    const label nCells = mesh.nCells;
+    const std::vector<std::vector<label>> cellFaces = functionObjects::shapes::cellFaces(mesh);
+    t.verts.resize(static_cast<std::size_t>(nCells));
+    t.types.resize(static_cast<std::size_t>(nCells));
+    std::vector<label> pts;
+    for (label c = 0; c < nCells; ++c) {
+        const std::vector<label>& cf = cellFaces[static_cast<std::size_t>(c)];
+        std::int32_t type = vtkPolyhedron;
+        if (polyhedra != 2) {
+            switch (functionObjects::shapes::shape(mesh, c, cf, pts)) {
+                case functionObjects::shapes::Kind::hex:
+                    type = vtkHexahedron;
+                    break;
+                case functionObjects::shapes::Kind::prism:
+                    type = vtkWedge;
+                    break;
+                case functionObjects::shapes::Kind::pyramid:
+                    type = vtkPyramid;
+                    break;
+                case functionObjects::shapes::Kind::tet:
+                    type = vtkTetra;
+                    break;
+                case functionObjects::shapes::Kind::poly:
+                    break;
+            }
+            if (type != vtkPolyhedron && std::find(pts.begin(), pts.end(), label(-1)) != pts.end())
+                type = vtkPolyhedron;
+        }
+        if (type != vtkPolyhedron) {
+            t.types[static_cast<std::size_t>(c)] = type;
+            for (label p : pts) t.verts[static_cast<std::size_t>(c)].push_back(static_cast<std::int32_t>(p));
+            continue;
+        }
+        if (polyhedra == 0) {
+            const auto apex = static_cast<std::int32_t>(mesh.points.size() + t.addPointCells.size());
+            t.addPointCells.push_back(c);
+            bool first = true;
+            auto piece = [&](std::vector<std::int32_t> v, std::int32_t vtkType) {
+                std::size_t slot;
+                if (first) {
+                    slot = static_cast<std::size_t>(c);
+                    first = false;
+                } else {
+                    slot = t.verts.size();
+                    t.verts.emplace_back();
+                    t.types.push_back(0);
+                    t.superCells.push_back(c);
+                }
+                v.push_back(apex);
+                t.verts[slot] = std::move(v);
+                t.types[slot] = vtkType;
+            };
+            for (label f : cf) {
+                const label* fp = mesh.face(f);
+                const label n = mesh.faceSize(f);
+                const bool own = mesh.owner[static_cast<std::size_t>(f)] == c;
+                if (n == 4) {
+                    std::vector<std::int32_t> q(fp, fp + 4);
+                    if (own) std::reverse(q.begin(), q.end());
+                    piece(std::move(q), vtkPyramid);
+                    continue;
+                }
+                if (n > 4) t.approximateSplit = true;
+                for (label k = 0; k + 2 < n; ++k) {
+                    std::vector<std::int32_t> tri{static_cast<std::int32_t>(fp[0]), static_cast<std::int32_t>(fp[k + 1]),
+                                                  static_cast<std::int32_t>(fp[k + 2])};
+                    if (own) std::reverse(tri.begin(), tri.end());
+                    piece(std::move(tri), vtkTetra);
+                }
+            }
+            continue;
+        }
+        std::vector<std::int32_t>& v = t.verts[static_cast<std::size_t>(c)];
+        t.types[static_cast<std::size_t>(c)] = vtkPolyhedron;
+        v.push_back(static_cast<std::int32_t>(cf.size()));
+        for (label f : cf) {
+            const label* fp = mesh.face(f);
+            const label n = mesh.faceSize(f);
+            v.push_back(static_cast<std::int32_t>(n));
+            if (mesh.owner[static_cast<std::size_t>(f)] == c)
+                for (label k = 0; k < n; ++k) v.push_back(static_cast<std::int32_t>(fp[k]));
+            else
+                for (label k = n - 1; k >= 0; --k) v.push_back(static_cast<std::int32_t>(fp[k]));
+        }
+    }
+    return t;
+}
+
+// The points of a set of mesh faces in order of first appearance and the
+// faces in those local labels (OpenFOAM's PrimitivePatch).
+struct LocalFaces {
+    std::vector<label> meshPoints;
+    std::vector<std::vector<std::int32_t>> faces;
+};
+
+LocalFaces localFaces(const PolyMesh& mesh, const std::vector<label>& faceList) {
+    LocalFaces lf;
+    std::unordered_map<label, std::int32_t> local;
+    for (label f : faceList) {
+        std::vector<std::int32_t> lfc;
+        for (label k = 0; k < mesh.faceSize(f); ++k) {
+            const label g = mesh.face(f)[k];
+            auto [it, added] = local.emplace(g, static_cast<std::int32_t>(lf.meshPoints.size()));
+            if (added) lf.meshPoints.push_back(g);
+            lfc.push_back(it->second);
+        }
+        lf.faces.push_back(std::move(lfc));
+    }
+    return lf;
+}
+
+// Face to point values on a patch: weights 1/|x_point - Cf|.
+std::vector<double> faceToPoint(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<label>& faceList,
+                                const LocalFaces& lf, const std::vector<double>& faceValues, int nc) {
+    std::vector<double> w(lf.meshPoints.size(), 0.0), s(lf.meshPoints.size() * nc, 0.0);
+    for (std::size_t k = 0; k < faceList.size(); ++k) {
+        const Vec3& cf = geo.faceCentres[static_cast<std::size_t>(faceList[k])];
+        for (std::int32_t lp : lf.faces[k]) {
+            const double wi = 1.0 / static_cast<double>(mag(mesh.points[static_cast<std::size_t>(lf.meshPoints[lp])] - cf));
+            w[lp] += wi;
+            for (int c = 0; c < nc; ++c) s[lp * nc + c] += wi * faceValues[k * nc + c];
+        }
+    }
+    for (std::size_t i = 0; i < w.size(); ++i)
+        for (int c = 0; c < nc; ++c) s[i * nc + c] /= w[i];
+    return s;
+}
+
+void writePolys(LegacyWriter& w, const PolyMesh& mesh, const std::vector<LocalFaces>& parts) {
+    std::size_t nPts = 0, nFaces = 0, nData = 0;
+    for (const LocalFaces& lf : parts) {
+        nPts += lf.meshPoints.size();
+        nFaces += lf.faces.size();
+        for (const auto& f : lf.faces) nData += f.size() + 1;
+    }
+    w.os() << "POINTS " << nPts << " float\n";
+    std::vector<float> xyz;
+    xyz.reserve(3 * nPts);
+    for (const LocalFaces& lf : parts)
+        for (label g : lf.meshPoints) {
+            const Vec3& x = mesh.points[static_cast<std::size_t>(g)];
+            for (double v : {double(x.x), double(x.y), double(x.z)}) xyz.push_back(legacyFloat(v));
+        }
+    w.values(xyz);
+    w.os() << "POLYGONS " << nFaces << ' ' << nData << "\n";
+    std::vector<std::int32_t> conn;
+    conn.reserve(nData);
+    std::int32_t offset = 0;
+    for (const LocalFaces& lf : parts) {
+        for (const auto& f : lf.faces) {
+            conn.push_back(static_cast<std::int32_t>(f.size()));
+            for (std::int32_t p : f) conn.push_back(p + offset);
+        }
+        offset += static_cast<std::int32_t>(lf.meshPoints.size());
+    }
+    w.values(conn);
+}
+
+// OpenFOAM's list output: n(a b) for at most one entry, else one entry a line.
+std::string foamWordList(const std::vector<std::string>& v) {
+    if (v.size() <= 1) return std::to_string(v.size()) + "(" + (v.empty() ? "" : v[0]) + ")";
+    std::string s = "\n" + std::to_string(v.size()) + "\n(\n";
+    for (const std::string& x : v) s += x + "\n";
+    return s + ")\n";
+}
+
+struct LegacyField {
+    std::string name;
+    int nc = 1;
+    std::vector<double> cells;     // vol and vol internal fields
+    std::vector<double> boundary;  // vol fields (patch faces)
+    std::vector<double> points;    // point fields; vol fields: interpolated
+};
+
+int runFoamToVTK13(const std::vector<std::string>& argv) {
+    std::string caseDir = ".", region;
+    bool binary = true, internal = true, pointValues = true, allPatches = false, faceZones = true,
+         useTimeName = false, nearCellValue = false, latest = false, noZero = false, constant = false,
+         fieldsGiven = false;
+    int polyhedra = 0;
+    std::vector<std::string> times, fields, exclude, excludeShown;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        const std::string& s = argv[i];
+        auto value = [&]() -> std::string {
+            if (i + 1 >= argv.size()) throw std::runtime_error(s + " needs a value");
+            return argv[++i];
+        };
+        if (s == "-case") {
+            caseDir = value();
+        } else if (s == "-region") {
+            region = value();
+        } else if (s == "-ascii") {
+            binary = false;
+        } else if (s == "-fields") {
+            fields = wordList(value());
+            fieldsGiven = true;
+        } else if (s == "-noInternal") {
+            internal = false;
+        } else if (s == "-noPointValues") {
+            pointValues = false;
+        } else if (s == "-allPatches") {
+            allPatches = true;
+        } else if (s == "-excludePatches") {
+            // wordRes: plain words, quoted regular expressions.
+            const std::string text = value();
+            static const std::regex tok(R"re("([^"]*)"|([^\s()"]+))re");
+            for (auto it = std::sregex_iterator(text.begin(), text.end(), tok); it != std::sregex_iterator(); ++it) {
+                const bool quoted = (*it)[1].matched;
+                const std::string w = quoted ? (*it)[1].str() : (*it)[2].str();
+                exclude.push_back(quoted ? w : std::regex_replace(w, std::regex(R"([.^$|()\[\]{}*+?\\])"), R"(\$&)"));
+                excludeShown.push_back(quoted ? "\"" + w + "\"" : w);
+            }
+        } else if (s == "-noFaceZones") {
+            faceZones = false;
+        } else if (s == "-noLinks" || s == "-noFunctionObjects") {
+        } else if (s == "-useTimeName") {
+            useTimeName = true;
+        } else if (s == "-nearCellValue") {
+            nearCellValue = true;
+        } else if (s == "-polyhedra") {
+            const std::string v = value();
+            if (v == "none")
+                polyhedra = 0;
+            else if (v == "polyhedra")
+                polyhedra = 1;
+            else if (v == "all")
+                polyhedra = 2;
+            else
+                throw std::runtime_error("-polyhedra " + v + ": expected none, polyhedra or all");
+        } else if (s == "-time") {
+            times = wordList(value());
+        } else if (s == "-latestTime") {
+            latest = true;
+        } else if (s == "-noZero") {
+            noZero = true;
+        } else if (s == "-constant") {
+            constant = true;
+        } else if (s == "-cellSet" || s == "-faceSet" || s == "-pointSet" || s == "-surfaceFields" ||
+                   s == "-parallel") {
+            io::refuse("foamToVTK", s + " is not supported yet for OpenFOAM 13 cases");
+        } else {
+            throw std::runtime_error("unknown option " + s + " (vela foamToVTK -help)");
+        }
+    }
+
+    std::cout << "Create time\n\n";
+    if (nearCellValue)
+        std::cout << "--> FOAM Warning : \n    From function int main(int, char**)\n    in file foamToVTK.C at line "
+                     "358\n    Using neighbouring cell value instead of patch value\n\n";
+    if (!pointValues)
+        std::cout << "--> FOAM Warning : \n    From function int main(int, char**)\n    in file foamToVTK.C at line "
+                     "367\n    Outputting cell values only\n\n";
+    if (!excludeShown.empty() || std::find(argv.begin(), argv.end(), "-excludePatches") != argv.end())
+        std::cout << "Not including patches " << foamWordList(excludeShown) << "\n\n";
+
+    // Times: all, or -time values (the nearest time) and ranges, -latestTime.
+    std::vector<io::TimeDir> all = io::listTimes(caseDir);
+    if (constant) {
+        io::TimeDir c;
+        c.name = "constant";
+        c.value = 0;
+        all.insert(all.begin(), c);
+    }
+    std::vector<io::TimeDir> sel;
+    std::vector<char> keep(all.size(), times.empty() ? 1 : 0);
+    for (const std::string& list : times) {
+        std::string tok;
+        std::istringstream in(list);
+        while (std::getline(in, tok, ',')) {
+            if (tok.empty()) continue;
+            const std::size_t colon = tok.find(':');
+            try {
+                if (colon == std::string::npos) {
+                    const double v = std::stod(tok);
+                    std::size_t best = all.size();
+                    for (std::size_t k = 0; k < all.size(); ++k)
+                        if (all[k].name != "constant" &&
+                            (best == all.size() || std::fabs(all[k].value - v) < std::fabs(all[best].value - v)))
+                            best = k;
+                    if (best < all.size()) keep[best] = 1;
+                } else {
+                    const std::string a = tok.substr(0, colon), b = tok.substr(colon + 1);
+                    for (std::size_t k = 0; k < all.size(); ++k)
+                        if (all[k].name != "constant" && (a.empty() || all[k].value >= std::stod(a)) &&
+                            (b.empty() || all[k].value <= std::stod(b)))
+                            keep[k] = 1;
+                }
+            } catch (const std::invalid_argument&) {
+                throw std::runtime_error("-time: cannot read '" + tok + "'");
+            }
+        }
+    }
+    for (std::size_t k = 0; k < all.size(); ++k) {
+        if (!keep[k] && !(constant && all[k].name == "constant")) continue;
+        if (noZero && all[k].name != "constant" && all[k].value == 0) continue;
+        sel.push_back(all[k]);
+    }
+    if (latest && !sel.empty()) sel.erase(sel.begin(), sel.end() - 1);
+    if (sel.empty()) {
+        std::cout << "--> FOAM Warning : \n    From static Foam::instantList Foam::timeSelector::select0(Foam::Time&, "
+                     "const Foam::argList&)\n    in file db/Time/timeSelector.C at line 271\n    No time specified "
+                     "or available, selecting 'constant'\n";
+        io::TimeDir c;
+        c.name = "constant";
+        c.value = 0;
+        sel.push_back(c);
+    }
+    std::cout << "Create mesh " << (region.empty() ? "" : region + " ") << "for time = " << sel.front().name << "\n\n";
+
+    io::MeshExtras extras;
+    const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir, region), &extras);
+    const MeshGeometry geo = computeGeometry(mesh);
+    std::vector<label> sizes;
+    for (const auto& p : mesh.patches) sizes.push_back(p.size);
+    const label nCells = mesh.nCells, nInt = mesh.nInternalFaces();
+    const std::size_t nPoints = mesh.points.size();
+
+    fs::path casePath = fs::absolute(caseDir).lexically_normal();
+    if (casePath.filename().empty()) casePath = casePath.parent_path();
+    const std::string caseName = casePath.filename().string();
+    fs::path vtkDir = casePath / "VTK";
+    if (!region.empty()) vtkDir /= region;
+    if (fs::is_directory(vtkDir)) {
+        if (!times.empty() || latest || !region.empty()) {
+            std::cout << "Keeping old VTK files in \"" << vtkDir.string() << "\"\n\n";
+        } else {
+            std::cout << "Deleting old VTK files in \"" << vtkDir.string() << "\"\n\n";
+            fs::remove_all(vtkDir);
+        }
+    }
+    fs::create_directories(vtkDir);
+
+    // Clouds are not written yet: say so rather than leave them out silently.
+    for (const io::TimeDir& td : sel) {
+        const fs::path lag = fs::path(caseDir) / td.name / region / "lagrangian";
+        std::error_code ec;
+        if (fs::is_directory(lag, ec)) {
+            std::cerr << "vela foamToVTK: notice: the Lagrangian clouds in " << lag.string()
+                      << " are not written (OpenFOAM 13 writes VTK/lagrangian/<cloud>/<cloud>_<index>.vtk)\n";
+            break;
+        }
+    }
+
+    Couplings cyclics;
+    for (const Patch& p : mesh.patches)
+        if (p.type == "cyclic") {
+            cyclics = buildCouplings(mesh, geo);
+            break;
+        }
+    std::unique_ptr<functionObjects::CellPointInterpolation> cellPoint;
+    std::unique_ptr<CyclicPointValues> cyclicPoints;
+    std::unique_ptr<LegacyTopo> topo;
+
+    // Patches written: all but empty and non-conformal ones.
+    auto selectPatches = [&]() {
+        std::vector<label> ids;
+        std::cout << "Combining patches:\n";
+        for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
+            const Patch& p = mesh.patches[q];
+            if (p.type == "empty" || p.type.rfind("nonConformal", 0) == 0) {
+                std::cout << "    discarding empty/nonConformal/processor patch " << q << " " << p.name << "\n";
+            } else if (matches(exclude, p.name)) {
+                std::cout << "    excluding patch " << q << " " << p.name << "\n";
+            } else {
+                ids.push_back(static_cast<label>(q));
+                std::cout << "    patch " << q << " " << p.name << "\n";
+            }
+        }
+        return ids;
+    };
+
+    for (std::size_t ti = 0; ti < sel.size(); ++ti) {
+        const io::TimeDir& td = sel[ti];
+        const fs::path tdir = fs::path(caseDir) / td.name / region;
+        long long index = static_cast<long long>(ti);
+        if (io::fileExists((tdir / "uniform" / "time").string())) {
+            const io::Dictionary tdict = io::readDictionary((tdir / "uniform" / "time").string());
+            if (tdict.found("index")) index = tdict.get<std::int64_t>("index");
+        }
+        const std::string timeDesc = useTimeName ? td.name : std::to_string(index);
+        std::cout << "Time: " << td.name << "\n";
+
+        // The time's objects in the order OpenFOAM 13's IOobjectList gives
+        // them: a 128-bucket hash table of the file names, then a table per
+        // class sized by the number of objects.
+        std::vector<std::string> names;
+        std::map<std::string, std::string> cls, file;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(tdir, ec)) {
+            if (!e.is_regular_file(ec)) continue;
+            std::string name = e.path().filename().string();
+            if (name.size() > 3 && name.compare(name.size() - 3, 3, ".gz") == 0) name.resize(name.size() - 3);
+            if (name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0) {
+                name.resize(name.size() - 5);
+                if (cls.count(name) || fs::exists(tdir / name) || fs::exists(tdir / (name + ".gz"))) continue;
+            }
+            const std::string c = fileClass(e.path());
+            if (c.empty() || cls.count(name)) continue;
+            cls[name] = c;
+            file[name] = e.path().string();
+            names.push_back(name);
+        }
+        std::sort(names.begin(), names.end());
+        FoamHashOrder allObjects;
+        for (const std::string& n : names) allObjects.insert(n);
+        auto ofClass = [&](const std::string& c) {
+            FoamHashOrder table(names.size());
+            for (const std::string& n : allObjects.keys())
+                if (cls[n] == c && (!fieldsGiven || std::find(fields.begin(), fields.end(), n) != fields.end()))
+                    table.insert(n);
+            return table.keys();
+        };
+        static const char* kinds[5] = {"Scalar", "Vector", "SphericalTensor", "SymmTensor", "Tensor"};
+        static const int kindNc[5] = {1, 3, 1, 6, 9};
+        const bool anyFields = !(fieldsGiven && fields.empty());
+
+        std::vector<LegacyField> volInternal, vol, point, surf;
+        if (anyFields) {
+            static const char* labels[5] = {"    volScalarField::Internal   :", "    volVectorField::Internal   :",
+                                            "    volSphericalTensorFields::Internal   :",
+                                            "    volSymmTensorFields::Internal        :",
+                                            "    volTensorFields::Internal  :"};
+            for (int k = 0; k < 5; ++k) {
+                const std::vector<std::string> list = ofClass(std::string("vol") + kinds[k] + "Field::Internal");
+                if (list.empty()) continue;
+                std::cout << labels[k];
+                for (const std::string& n : list) {
+                    std::cout << ' ' << n;
+                    const io::FieldData fd = io::readField(file[n], nullptr, nullptr, nCells);
+                    volInternal.push_back({n, kindNc[k], fd.internalValues(static_cast<std::size_t>(nCells)), {}, {}});
+                }
+                std::cout << "\n";
+            }
+            static const char* vlabels[5] = {
+                "    volScalarFields            :", "    volVectorFields            :",
+                "    volSphericalTensorFields   :", "    volSymmTensorFields        :",
+                "    volTensorFields            :"};
+            for (int k = 0; k < 5; ++k) {
+                const std::vector<std::string> list = ofClass(std::string("vol") + kinds[k] + "Field");
+                if (list.empty()) continue;
+                std::cout << vlabels[k];
+                for (const std::string& n : list) {
+                    std::cout << ' ' << n;
+                    Field f = loadVolField(file[n], n, kindNc[k], mesh, extras, sizes, cyclics);
+                    vol.push_back({n, kindNc[k], std::move(f.cells), std::move(f.boundary), {}});
+                }
+                std::cout << "\n";
+            }
+        }
+        if (!pointValues)
+            std::cout << "    pointScalarFields : switched off (\"-noPointValues\" (at your option)\n"
+                         "    pointVectorFields : switched off (\"-noPointValues\" (at your option)\n";
+        if (pointValues && anyFields) {
+            static const char* plabels[5] = {
+                "    pointScalarFields          :", "    pointVectorFields          :",
+                "    pointSphericalTensorFields :", "    pointSymmTensorFields      :",
+                "    pointTensorFields          :"};
+            for (int k = 0; k < 5; ++k) {
+                const std::vector<std::string> list = ofClass(std::string("point") + kinds[k] + "Field");
+                if (list.empty()) continue;
+                std::cout << plabels[k];
+                for (const std::string& n : list) {
+                    std::cout << ' ' << n;
+                    const io::FieldData fd = io::readField(file[n], nullptr, nullptr, static_cast<label>(nPoints));
+                    point.push_back({n, kindNc[k], {}, {}, fd.internalValues(nPoints)});
+                }
+                std::cout << "\n";
+            }
+        }
+        std::cout << "\n";
+
+        // Point values of the volume fields.
+        if (pointValues && !vol.empty()) {
+            if (cyclics.nGhosts > 0 && !cyclicPoints)
+                cyclicPoints = std::make_unique<CyclicPointValues>(mesh, geo, cyclics);
+            else if (cyclics.nGhosts == 0 && !cellPoint)
+                cellPoint = std::make_unique<functionObjects::CellPointInterpolation>(mesh);
+            for (LegacyField& f : vol) {
+                if (cyclicPoints) {
+                    f.points = cyclicPoints->values(f.cells, f.boundary, f.nc);
+                    continue;
+                }
+                f.points.assign(nPoints * f.nc, 0.0);
+                for (int k = 0; k < f.nc; ++k) {
+                    std::vector<scalar> c(static_cast<std::size_t>(nCells)),
+                        b(static_cast<std::size_t>(mesh.nBoundaryFaces()));
+                    for (std::size_t i = 0; i < c.size(); ++i) c[i] = f.cells[i * f.nc + k];
+                    for (std::size_t i = 0; i < b.size(); ++i) b[i] = f.boundary[i * f.nc + k];
+                    const std::vector<scalar> pv = cellPoint->pointValues(c, b);
+                    for (std::size_t i = 0; i < nPoints; ++i) f.points[i * f.nc + k] = pv[i];
+                }
+            }
+        }
+
+        if (internal) {
+            const fs::path vtkFile = vtkDir / (caseName + "_" + timeDesc + ".vtk");
+            std::cout << "    Internal  : \"" << vtkFile.string() << "\"\n";
+            if (!topo) {
+                topo = std::make_unique<LegacyTopo>(buildLegacyTopo(mesh, geo.cellCentres, polyhedra));
+                if (polyhedra == 0)
+                    std::cout << "    Original cells:" << nCells << " points:" << nPoints
+                              << "   Additional cells:" << topo->superCells.size()
+                              << "  additional points:" << topo->addPointCells.size() << "\n\n";
+                if (topo->approximateSplit)
+                    std::cerr << "vela foamToVTK: notice: polyhedral cells with faces of more than four points are "
+                                 "split into tetrahedra by a fan from each face's first point, which can differ "
+                                 "from OpenFOAM 13's triangulation (cell values are the same)\n";
+            }
+            const std::size_t nVtk = topo->verts.size(), nAdd = topo->addPointCells.size();
+            LegacyWriter w(vtkFile, binary);
+            w.header(caseName, "UNSTRUCTURED_GRID");
+            w.os() << "POINTS " << nPoints + nAdd << " float\n";
+            std::vector<float> xyz;
+            for (const Vec3& x : mesh.points)
+                for (double v : {double(x.x), double(x.y), double(x.z)}) xyz.push_back(legacyFloat(v));
+            for (label c : topo->addPointCells) {
+                const Vec3& x = geo.cellCentres[static_cast<std::size_t>(c)];
+                for (double v : {double(x.x), double(x.y), double(x.z)}) xyz.push_back(legacyFloat(v));
+            }
+            w.values(xyz);
+            std::size_t nData = 0;
+            for (const auto& v : topo->verts) nData += v.size() + 1;
+            w.os() << "CELLS " << nVtk << ' ' << nData << "\n";
+            std::vector<std::int32_t> conn;
+            conn.reserve(nData);
+            for (const auto& v : topo->verts) {
+                conn.push_back(static_cast<std::int32_t>(v.size()));
+                conn.insert(conn.end(), v.begin(), v.end());
+            }
+            w.values(conn);
+            w.os() << "CELL_TYPES " << nVtk << "\n";
+            w.values(topo->types);
+            w.os() << "CELL_DATA " << nVtk << "\nFIELD attributes " << 1 + volInternal.size() + vol.size() << "\n";
+            w.os() << "cellID 1 " << nVtk << " int\n";
+            std::vector<std::int32_t> ids;
+            for (label c = 0; c < nCells; ++c) ids.push_back(static_cast<std::int32_t>(c));
+            for (label c : topo->superCells) ids.push_back(static_cast<std::int32_t>(c));
+            w.values(ids);
+            auto cellData = [&](const LegacyField& f) {
+                w.os() << f.name << ' ' << f.nc << ' ' << nVtk << " float\n";
+                std::vector<float> v;
+                v.reserve(nVtk * f.nc);
+                for (std::size_t c = 0; c < static_cast<std::size_t>(nCells); ++c) appendLegacy(v, f.cells, c, f.nc);
+                for (label c : topo->superCells) appendLegacy(v, f.cells, static_cast<std::size_t>(c), f.nc);
+                w.values(v);
+            };
+            for (const LegacyField& f : volInternal) cellData(f);
+            for (const LegacyField& f : vol) cellData(f);
+            if (pointValues) {
+                w.os() << "POINT_DATA  " << nPoints + nAdd << "\nFIELD attributes " << vol.size() + point.size()
+                       << "\n";
+                // Point fields: added points get the average of their cell's points.
+                for (const LegacyField& f : point) {
+                    w.os() << f.name << ' ' << f.nc << ' ' << nPoints + nAdd << " float\n";
+                    std::vector<float> v;
+                    for (std::size_t i = 0; i < nPoints; ++i) appendLegacy(v, f.points, i, f.nc);
+                    for (label c : topo->addPointCells) {
+                        std::set<label> cp;
+                        for (label fc : functionObjects::shapes::cellFaces(mesh)[static_cast<std::size_t>(c)])
+                            for (label k = 0; k < mesh.faceSize(fc); ++k) cp.insert(mesh.face(fc)[k]);
+                        std::vector<double> avg(static_cast<std::size_t>(f.nc), 0.0);
+                        for (label p : cp)
+                            for (int k = 0; k < f.nc; ++k) avg[k] += f.points[static_cast<std::size_t>(p) * f.nc + k];
+                        for (double& a : avg) a /= static_cast<double>(cp.size());
+                        appendLegacy(v, avg, 0, f.nc);
+                    }
+                    w.values(v);
+                }
+                for (const LegacyField& f : vol) {
+                    w.os() << f.name << ' ' << f.nc << ' ' << nPoints + nAdd << " float\n";
+                    std::vector<float> v;
+                    for (std::size_t i = 0; i < nPoints; ++i) appendLegacy(v, f.points, i, f.nc);
+                    for (label c : topo->addPointCells) appendLegacy(v, f.cells, static_cast<std::size_t>(c), f.nc);
+                    w.values(v);
+                }
+            }
+        }
+
+        const std::vector<label> patchIds = selectPatches();
+        // Patch face values of a volume field: the patch values, or the
+        // owner cells' values with -nearCellValue.
+        auto patchFaceValues = [&](const LegacyField& f, const Patch& p) {
+            std::vector<double> v;
+            v.reserve(static_cast<std::size_t>(p.size) * f.nc);
+            for (label k = 0; k < p.size; ++k) {
+                const label face = p.start + k;
+                for (int c = 0; c < f.nc; ++c)
+                    v.push_back(nearCellValue
+                                    ? f.cells[static_cast<std::size_t>(mesh.owner[face]) * f.nc + c]
+                                    : f.boundary[static_cast<std::size_t>(face - nInt) * f.nc + c]);
+            }
+            return v;
+        };
+        auto writePatchFile = [&](const fs::path& out, const std::string& title, const std::vector<label>& ids,
+                                  bool combined) {
+            std::vector<LocalFaces> parts;
+            std::vector<std::vector<label>> faceLists;
+            std::size_t nFaces = 0, nPts = 0;
+            for (label pi : ids) {
+                const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
+                std::vector<label> fl;
+                for (label k = 0; k < p.size; ++k) fl.push_back(p.start + k);
+                parts.push_back(localFaces(mesh, fl));
+                nFaces += fl.size();
+                nPts += parts.back().meshPoints.size();
+                faceLists.push_back(std::move(fl));
+            }
+            LegacyWriter w(out, binary);
+            w.header(title, "POLYDATA");
+            writePolys(w, mesh, parts);
+            w.os() << "CELL_DATA " << nFaces << "\nFIELD attributes " << 1 + vol.size() << "\n";
+            w.os() << "patchID 1 " << nFaces << " float\n";
+            std::vector<float> pid;
+            for (label pi : ids)
+                for (label k = 0; k < mesh.patches[static_cast<std::size_t>(pi)].size; ++k)
+                    pid.push_back(static_cast<float>(pi));
+            w.values(pid);
+            for (const LegacyField& f : vol) {
+                w.os() << f.name << ' ' << f.nc << ' ' << nFaces << " float\n";
+                std::vector<float> v;
+                for (label pi : ids) {
+                    const std::vector<double> pv = patchFaceValues(f, mesh.patches[static_cast<std::size_t>(pi)]);
+                    for (std::size_t i = 0; i < pv.size() / f.nc; ++i) appendLegacy(v, pv, i, f.nc);
+                }
+                w.values(v);
+            }
+            if (!pointValues) return;
+            w.os() << "POINT_DATA  " << nPts << "\nFIELD attributes " << (combined ? 0 : vol.size()) + point.size()
+                   << "\n";
+            for (const LegacyField& f : point) {
+                w.os() << f.name << ' ' << f.nc << ' ' << nPts << " float\n";
+                std::vector<float> v;
+                for (const LocalFaces& lf : parts)
+                    for (label g : lf.meshPoints) appendLegacy(v, f.points, static_cast<std::size_t>(g), f.nc);
+                w.values(v);
+            }
+            if (combined) return;
+            for (const LegacyField& f : vol) {
+                w.os() << f.name << ' ' << f.nc << ' ' << nPts << " float\n";
+                std::vector<float> v;
+                for (std::size_t j = 0; j < ids.size(); ++j) {
+                    const std::vector<double> fv =
+                        patchFaceValues(f, mesh.patches[static_cast<std::size_t>(ids[j])]);
+                    const std::vector<double> pv = faceToPoint(mesh, geo, faceLists[j], parts[j], fv, f.nc);
+                    for (std::size_t i = 0; i < parts[j].meshPoints.size(); ++i) appendLegacy(v, pv, i, f.nc);
+                }
+                w.values(v);
+            }
+        };
+        if (allPatches) {
+            fs::create_directories(vtkDir / "allPatches");
+            const fs::path out = vtkDir / "allPatches" / ("allPatches_" + timeDesc + ".vtk");
+            std::cout << "    Combined patches     : \"" << out.string() << "\"\n";
+            // OpenFOAM 13 selects (and logs) the patches again for the file.
+            writePatchFile(out, "patches", selectPatches(), true);
+        } else {
+            for (label pi : patchIds) {
+                const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
+                fs::create_directories(vtkDir / p.name);
+                const fs::path out = vtkDir / p.name / (p.name + "_" + timeDesc + ".vtk");
+                std::cout << "    Patch     : \"" << out.string() << "\"\n";
+                writePatchFile(out, p.name, {pi}, false);
+            }
+        }
+
+        if (faceZones) {
+            // Surface fields on the zone faces (read and listed even with no zones).
+            static const char* slabels[2] = {"    surfScalarFields  :", "    surfVectorFields  :"};
+            static const char* skinds[2] = {"surfaceScalarField", "surfaceVectorField"};
+            std::vector<LegacyField> sf;
+            for (int k = 0; k < 2; ++k) {
+                const std::vector<std::string> list = ofClass(skinds[k]);
+                if (list.empty()) continue;
+                std::cout << slabels[k];
+                for (const std::string& n : list) {
+                    std::cout << ' ' << n;
+                    const int nc = k == 0 ? 1 : 3;
+                    const io::FieldData fd = io::readField(file[n], &extras.patches, &sizes, nInt);
+                    LegacyField f{n, nc, fd.internalValues(static_cast<std::size_t>(nInt)), {}, {}};
+                    f.boundary.assign(static_cast<std::size_t>(mesh.nBoundaryFaces()) * nc, 0.0);
+                    for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
+                        const Patch& p = mesh.patches[q];
+                        const io::PatchFieldData& pd = fd.patches[q];
+                        if (!pd.hasValue || pd.type == "empty") continue;
+                        const std::vector<double> v = fd.patchValues(q, static_cast<std::size_t>(p.size));
+                        std::copy(v.begin(), v.end(),
+                                  f.boundary.begin() + static_cast<std::ptrdiff_t>(p.start - nInt) * nc);
+                    }
+                    sf.push_back(std::move(f));
+                }
+                std::cout << "\n";
+            }
+            for (const io::Zone& z : extras.faceZones) {
+                fs::create_directories(vtkDir / z.name);
+                const fs::path out = vtkDir / z.name / (z.name + "_" + timeDesc + ".vtk");
+                std::cout << "    FaceZone  : \"" << out.string() << "\"\n";
+                std::vector<label> fl(z.labels.begin(), z.labels.end());
+                const LocalFaces lf = localFaces(mesh, fl);
+                LegacyWriter w(out, binary);
+                w.header(z.name, "POLYDATA");
+                writePolys(w, mesh, {lf});
+                w.os() << "CELL_DATA " << fl.size() << "\nFIELD attributes " << sf.size() << "\n";
+                for (const LegacyField& f : sf) {
+                    w.os() << f.name << ' ' << f.nc << ' ' << fl.size() << " float\n";
+                    std::vector<float> v;
+                    for (label face : fl) {
+                        if (face < nInt)
+                            appendLegacy(v, f.cells, static_cast<std::size_t>(face), f.nc);
+                        else
+                            appendLegacy(v, f.boundary, static_cast<std::size_t>(face - nInt), f.nc);
+                    }
+                    w.values(v);
+                }
+            }
+        }
+    }
+    std::cout << "End\n\n";
+    return 0;
+}
+
 }  // namespace
 
 void writeCellDistVtu(const std::string& file, const std::string& caseName, const PolyMesh& mesh,
@@ -399,6 +1247,17 @@ void writeCellDistVtu(const std::string& file, const std::string& caseName, cons
 int runFoamToVTK(const std::vector<std::string>& argv) {
     Options o;
     try {
+        // OpenFOAM 13 cases: OpenFOAM 13's legacy-format foamToVTK.
+        {
+            std::string caseDir = ".";
+            for (std::size_t i = 0; i + 1 < argv.size(); ++i)
+                if (argv[i] == "-case") caseDir = argv[i + 1];
+            if (std::find(argv.begin(), argv.end(), "-help") == argv.end() &&
+                io::fileExists((fs::path(caseDir) / "system" / "controlDict").string())) {
+                (void)io::readControlDict(caseDir);
+                if (io::foundationDialect()) return runFoamToVTK13(argv);
+            }
+        }
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
             auto value = [&]() -> std::string {
@@ -438,7 +1297,10 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                              "                      [-no-internal] [-no-boundary] [-no-point-data] [-name <dir>]\n"
                              "                      [-overwrite]\n"
                              "Write the mesh and volume fields of each time as VTK XML files (VTK/), as\n"
-                             "OpenFOAM's foamToVTK does.\n";
+                             "OpenFOAM's foamToVTK does. In OpenFOAM 13 cases it writes OpenFOAM 13's legacy\n"
+                             "VTK files (VTK/<case>_<index>.vtk and one file per patch and face zone) and takes\n"
+                             "OpenFOAM 13's options: -ascii, -fields, -noInternal, -noPointValues, -allPatches,\n"
+                             "-excludePatches, -nearCellValue, -noFaceZones, -useTimeName, -polyhedra, -region.\n";
                 return 0;
             } else if (s == "-legacy" || s == "-poly-decomp" || s == "-one-boundary" || s == "-surfaceFields" ||
                        s == "-faceZones" || s == "-cellSet" || s == "-cellZone" || s == "-faceSet" ||
@@ -602,50 +1464,7 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                 for (std::size_t k = 0; k < names.size(); ++k) std::cout << (k ? " " : "") << names[k];
                 std::cout << "\n";
                 for (const std::string& name : names) {
-                    const io::FieldData fd =
-                        io::readField((tdir / name).string(), &extras.patches, &sizes, mesh.nCells);
-                    Field f{name, nc, fd.internalValues(static_cast<std::size_t>(nCells)), {}};
-                    f.boundary.assign(static_cast<std::size_t>(mesh.nBoundaryFaces()) * nc, 0.0);
-                    for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
-                        const Patch& p = mesh.patches[q];
-                        const io::PatchFieldData& pd = fd.patches[q];
-                        const auto n = static_cast<std::size_t>(p.size);
-                        std::vector<double> v;
-                        if (pd.hasValue && pd.type != "empty") v = fd.patchValues(q, n);
-                        const bool cyclic = p.type == "cyclic";
-                        for (label i = 0; i < p.size; ++i) {
-                            const label face = p.start + i;
-                            for (int k = 0; k < nc; ++k) {
-                                double x;
-                                if (!v.empty() && !cyclic)
-                                    x = v[i * nc + k];
-                                else if (pd.type == "noSlip")
-                                    x = 0;
-                                else
-                                    x = f.cells[static_cast<std::size_t>(mesh.owner[face]) * nc + k];
-                                f.boundary[static_cast<std::size_t>(face - nInt) * nc + k] = x;
-                            }
-                        }
-                    }
-                    // Cyclic faces: the interpolate of the cells on both sides
-                    // (neighbour values rotated onto this side).
-                    for (label g = 0; g < cyclics.nGhosts; ++g) {
-                        const label face = cyclics.ghostFace[static_cast<std::size_t>(g)];
-                        const label pi = mesh.whichPatch(face);
-                        if (mesh.patches[static_cast<std::size_t>(pi)].type != "cyclic") continue;
-                        const std::size_t d0 = static_cast<std::size_t>(cyclics.donorOffsets[g]);
-                        const label nbr = cyclics.donorCells[d0];
-                        const double w = cyclics.weight[static_cast<std::size_t>(g)];
-                        const label tr = cyclics.ghostTransform[static_cast<std::size_t>(g)];
-                        std::array<double, 9> a{}, b{};
-                        for (int k = 0; k < nc; ++k) {
-                            a[k] = f.cells[static_cast<std::size_t>(mesh.owner[face]) * nc + k];
-                            b[k] = f.cells[static_cast<std::size_t>(nbr) * nc + k];
-                        }
-                        if (tr >= 0) b = rotate(cyclics.transforms[static_cast<std::size_t>(tr)], b, nc);
-                        for (int k = 0; k < nc; ++k)
-                            f.boundary[static_cast<std::size_t>(face - nInt) * nc + k] = w * a[k] + (1 - w) * b[k];
-                    }
+                    Field f = loadVolField(tdir / name, name, nc, mesh, extras, sizes, cyclics);
                     fields.push_back(std::move(f));
                 }
             }
