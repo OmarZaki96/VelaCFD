@@ -68,6 +68,22 @@ tight() { # case, solver dictionary keys...: converged linear solves
 fail=0
 
 # Copies the case's constant, system, 0 and the restart time directory.
+# vela_restart <dir> <log>: vela on a restart copy; PAR=1 runs it on two
+# processors (vela decomposePar of the restart time, reconstructPar).
+vela_restart() {
+    if [ "${PAR:-}" = 1 ]; then
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }' \
+            'numberOfSubdomains 2;' 'method simple;' 'coeffs { n (2 1 1); }' > "$1/system/decomposeParDict"
+        (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > "$2" 2>&1 < /dev/null &&
+            "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1)
+    else
+        "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    fi
+}
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+
 restart_copy() { # src dst time
     rm -rf "${2:?}"
     mkdir -p "$2"
@@ -101,7 +117,7 @@ restart_case() {
     (cd "$o" && $app > log.$app 2>&1) || { echo "  $app restart failed"; fail=1; return; }
 
     restart_copy "$c" "$v" "$tr"
-    "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; return; }
+    vela_restart "$v" "$v/log.vela" || { echo "  vela restart failed"; tail "$v/log.vela"; fail=1; return; }
     echo "  vela restart vs OpenFOAM restart:"
     python3 "$COMPARE" "$o/$te" "$v/$te" "$tol" $fields || fail=1
     for f in $n0; do
@@ -110,7 +126,7 @@ restart_case() {
 
     restart_copy "$c" "$n" "$tr"
     (cd "$n/$tr" && rm -f -- $pat)
-    "$BUILD/vela" -strict -case "$n" > "$n/log.vela" 2>&1 || { echo "  control run failed"; fail=1; return; }
+    vela_restart "$n" "$n/log.vela" || { echo "  control run failed"; fail=1; return; }
     if python3 "$COMPARE" "$o/$te" "$n/$te" "$tol" $fields > "$n/compare.txt"; then
         echo "  must-fail control (no $what files): PASSED the comparison, so the gate cannot see them"
         cat "$n/compare.txt"
@@ -245,6 +261,13 @@ if case_on channelCN; then
     channel "$WORK/channelCN" 0
     cn "$WORK/channelCN"
     KIND=cn restart_case channelCN "$WORK/channelCN" pimpleFoam 0.03 0.05 1e-10 U p
+fi
+# The same restarted on two processors: the read ddt0 has the ghost slots
+# too (it was zeroed before, 5e-2 off).
+if case_on channelCNParallel && command -v mpirun > /dev/null; then
+    channel "$WORK/channelCNParallel" 0
+    cn "$WORK/channelCNParallel"
+    PAR=1 KIND=cn restart_case channelCNParallel "$WORK/channelCNParallel" pimpleFoam 0.03 0.05 1e-10 U p
 fi
 if case_on channelKEpsilonCN; then
     channel "$WORK/channelKEpsilonCN" 1
