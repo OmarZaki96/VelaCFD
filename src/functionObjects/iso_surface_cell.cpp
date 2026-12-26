@@ -752,17 +752,16 @@ IsoSurface isoSurfaceCell(const PolyMesh& mesh, const MeshGeometry& geo, const s
     return cell.build(regularise, mergeTol);
 }
 
-IsoSurface distanceSurface(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<Vec3>& surfPoints,
-                           const std::vector<std::array<label, 3>>& surfTriangles, double distance,
-                           bool signedDistance, bool regularise) {
+DistanceFields distanceFields(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<Vec3>& surfPoints,
+                              const std::vector<std::array<label, 3>>& surfTriangles, double distance,
+                              bool signedDistance) {
 #ifdef VELA_SINGLE_PRECISION
     // The triangle search helpers are double-precision only (as the
     // surface utilities); single-precision builds refuse the surface.
-    (void)mesh, (void)geo, (void)surfPoints, (void)surfTriangles, (void)distance, (void)signedDistance,
-        (void)regularise;
+    (void)mesh, (void)geo, (void)surfPoints, (void)surfTriangles, (void)distance, (void)signedDistance;
     io::refuse("surfaces", "distanceSurface in single-precision builds (VELA_SINGLE_PRECISION); use a double-precision "
                            "build");
-    return IsoSurface{};
+    return DistanceFields{};
 #else
     const bool zero = std::fabs(distance) <= kVSmall;  // v1912 equal(distance, Zero)
     const bool isSigned = signedDistance || distance < 0 || zero;
@@ -828,7 +827,19 @@ IsoSurface distanceSurface(const PolyMesh& mesh, const MeshGeometry& geo, const 
         pDist[sz(p)] = value(mesh.points[sz(p)], hit, t);
     }
     if (std::find(ignore.begin(), ignore.end(), char{1}) == ignore.end()) ignore.clear();
-    return isoSurfaceCell(mesh, geo, cDist, pDist, distance, regularise, 1e-6, ignore);
+    return DistanceFields{std::move(cDist), std::move(pDist), std::move(ignore)};
+#endif
+}
+
+IsoSurface distanceSurface(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<Vec3>& surfPoints,
+                           const std::vector<std::array<label, 3>>& surfTriangles, double distance, bool signedDistance,
+                           bool regularise) {
+    const DistanceFields f = distanceFields(mesh, geo, surfPoints, surfTriangles, distance, signedDistance);
+#ifdef VELA_SINGLE_PRECISION
+    (void)regularise;
+    return IsoSurface{};
+#else
+    return isoSurfaceCell(mesh, geo, f.cells, f.points, distance, regularise, 1e-6, f.ignore);
 #endif
 }
 

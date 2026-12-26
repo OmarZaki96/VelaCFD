@@ -8,6 +8,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/des.hpp"
@@ -129,6 +130,18 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
         const scalar* nub = nuEff.boundary().data();
         const Tensor* gi = gradU.internal().data();
         const Tensor* gb = gradU.boundary().data();
+        // OpenFOAM v2412 overset: each field result on the way to the stress
+        // is interpolated at the acceptors. Matched on rotatingSquare's first
+        // step: fvc::grad's own pass, two more on grad(U) here, one on tau
+        // below. The count matters where an acceptor's donor is itself an
+        // acceptor.
+        Array<Tensor> gPassed;
+        const fv::Overset* ov0 = U.context().overset();
+        if (io::v2412Dialect() && ov0 && !ov0->solving()) {
+            gPassed = gradU.internal().clone();
+            for (int pass = 0; pass < 2; ++pass) ov0->interpolate(gPassed.data());
+            gi = gPassed.data();
+        }
         Tensor* ti = tau.internal().data();
         Tensor* tb = tau.boundary().data();
         // OpenFOAM 13 (Foundation cases): div(interpolate(nuEff) (Sf &
@@ -138,10 +151,38 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
         parallel_for(nc, VELA_LAMBDA(label c) { ti[c] = nuDev2T(split ? scalar(1) : nui[c], gi[c]); });
         parallel_for(nb, VELA_LAMBDA(label b) { tb[b] = nuDev2T(split ? scalar(1) : nub[b], gb[b]); });
     }
+    // OpenFOAM v2412 overset: the stress field takes donor values in the
+    // interpolated cells (v1912 keeps the product of the interpolated
+    // nuEff and grad(U) there).
+    if (io::v2412Dialect()) {
+        const fv::Overset* ov = U.context().overset();
+        if (ov && !ov->solving()) {
+            ov->interpolate(tau.internal().data());
+            // The stress's overset patch value is its (interpolated) cell value.
+            const fv::FvView v = U.context().view();
+            const Tensor* ti = tau.internal().data();
+            Tensor* tb = tau.boundary().data();
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const auto& pf = U.patchField(i);
+                if (pf.size() == 0 || pf.type() != "overset") continue;
+                const label start = pf.start();
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label j) {
+                        const label f = start + j;
+                        tb[f - v.m.nInternalFaces] = ti[v.m.owner[f]];
+                    });
+            }
+        }
+    }
     // div((nuEff*dev2(T(grad(U))))) is always Gauss linear (the only
     // scheme OpenFOAM cases use for it); a missing entry, as in icoFoam
     // cases, is accepted.
     auto divTau = foundation_ ? fv::fvc::div(nuEff, tau) : fv::fvc::div(tau);
+    // v2412 overset: div(tau) is a field result too (one more pass).
+    if (io::v2412Dialect()) {
+        const fv::Overset* ov = U.context().overset();
+        if (ov && !ov->solving()) ov->interpolate(divTau.internal().data());
+    }
 
     const fv::GradScheme lapGrad = schemes_.grad("grad(" + U.name() + ")");
     fv::fvVectorMatrix M =
@@ -168,6 +209,8 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
                        props.file + ": laminar model Maxwell is implemented for incompressible flow only");
         return std::make_unique<LaminarMaxwell>(mc, props.coeffs);
     }
+    if (props.simulationType == "laminar" && props.model == "generalizedNewtonian")
+        return std::make_unique<LaminarGeneralizedNewtonian>(mc, props.coeffs);
     if (props.simulationType == "laminar" && props.model == "generalisedNewtonian" && io::foundationDialect()) {
         if (mc.services.rho())
             io::refuse("laminarModel",
@@ -315,6 +358,9 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     }
     if (props.simulationType == "RAS" && props.model == "realizableKE") {
         return std::make_unique<RealizableKE>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kL" && io::v2412Dialect()) {
+        return std::make_unique<KL>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "SpalartAllmaras") {
         return std::make_unique<SpalartAllmaras>(mc, props.coeffs);

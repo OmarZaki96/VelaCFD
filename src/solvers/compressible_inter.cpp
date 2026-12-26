@@ -14,6 +14,7 @@
 #include <stdexcept>
 
 #include "../functionObjects/point_interpolation.hpp"
+#include "overset_common.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/fv_options.hpp"
@@ -125,12 +126,13 @@ void copyActiveFaces(const fv::FvView v, const Vec3* src, Vec3* dst) {
 // ============================================================== set-up
 
 CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std::ostream& log, bool movingMesh,
-                                                 bool isoAdvector, const std::string& region)
+                                                 bool isoAdvector, const std::string& region, bool overset)
     : InterSolver(caseDir, log,
                   [&] {
                       DeferSetup d;
                       d.movingMesh = movingMesh;
                       d.region = region;
+                      d.overset = overset;
                       // compressibleInterFoam's UEqn has no MRF.correctBoundaryVelocity.
                       d.mrf = MRFUse::noBoundaryVelocity;
                       d.layerChanges = movingMesh;
@@ -238,6 +240,8 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     momentumSp_ = &contErr_;
     // The model's laminar viscosity mu/rho needs the mixture mu.
     updateViscosity();
+    if (overset && (twoPhaseTransport || foundation_ || isoAdvector))
+        io::refuse("overset", "overCompressibleInterDyMFoam: one mixture turbulence model, OpenFOAM v2412 cases");
     if (twoPhaseTransport) {
         // A model per phase; the mixture model is a placeholder (laminar,
         // never used for the stress).
@@ -246,6 +250,21 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         createTurbulence();
         readPhaseTransport();
         correctPhasePhi();
+    } else if (overset) {
+        setupOverset();
+        // Validated against v2412 only (v1912 has no such solver).
+        if (!v24_)
+            io::refuse("overset",
+                       "overCompressibleInterDyMFoam: only OpenFOAM v2412 cases (a v2412 controlDict banner or "
+                       "the v2412 holeLayers/useLayer keys)");
+        createTurbulence(nullptr, false);
+        detail::refuseOversetTurbulence("overCompressibleInterDyMFoam", turbulence_->type());
+        if (turbulence_->type() != "Stokes") {
+            // The stencil exists before turbulence->validate() (which
+            // interpolates nut in the interpolated cells).
+            overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
+            turbulence_->validate();
+        }
     } else {
         createTurbulence();
     }
@@ -314,6 +333,11 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         // The mixture mu of the start (twoPhaseMixtureThermo constructor).
         updateViscosity();
     }
+    if (overset) {
+        // createUf.H (no correctPhi in the time loop).
+        setupMeshMotion();
+        restartMovingWalls();
+    }
     if (dym_ || fdym_) {
         if (!meshMoving())
             io::refuse("dynamicMesh", "compressibleInterDyMFoam needs a moving mesh (constant/dynamicMeshDict with a "
@@ -321,6 +345,15 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         // createUf.H.
         setupMeshMotion();
         correctPhiDivU_ = &divU0_;
+        if (dym_ && io::caseOverlay() && case_.hasField("divU0", startTimeName_) &&
+            case_.hasField("divUp", startTimeName_)) {
+            std::vector<scalar> cells, boundary;
+            readCellFieldValues(*ctx_, case_.readField("divU0", startTimeName_), cells, boundary);
+            divU0_ = Array<scalar>(cells);
+            readCellFieldValues(*ctx_, case_.readField("divUp", startTimeName_), cells, boundary);
+            divUp0_ = Array<scalar>(cells);
+            mappedDivergences_ = true;
+        }
         if (dym_) {
             // CorrectPhi(U, phi, p, rAUf = 1, divU): pcorr is fixed where p
             // (not p_rgh) is.
@@ -479,6 +512,36 @@ void CompressibleInterSolver::initCompressibleFields() {
     nHatf_ = std::make_unique<fv::surfaceScalarField>(ctx, "nHatf", scalar(0));
     correctInterface();
 
+    // Rebuilt on a changed mesh: the phases' densities as mapped. v1912 and
+    // v2412 update them by psi (p_rgh - p_rgh_0) in the pressure corrector,
+    // so they are not rho(p, T) of the mapped p and T.
+    if (!foundation_ && io::caseOverlay()) {
+        for (const auto& [t, phase] :
+             {std::make_pair(thermo1_.get(), phase1_), std::make_pair(thermo2_.get(), phase2_)}) {
+            fv::volScalarField* r = t->rhoField();
+            const std::string name = "thermo:rho." + phase;
+            if (!r || !case_.hasField(name, startTimeName_)) continue;
+            std::vector<scalar> cells, boundary;
+            readCellFieldValues(ctx, case_.readField(name, startTimeName_), cells, boundary);
+            std::vector<scalar> in = r->internal().toHost(), b = r->boundary().toHost();
+            for (std::size_t i = 0; i < in.size() && i < cells.size(); ++i) in[i] = cells[i];
+            // Values on plain patches; constraint patches (wedge, coupled)
+            // keep the values the thermo formed.
+            const label nInt = ctx.nInternalFaces();
+            for (label i = 0; i < r->nPatches(); ++i) {
+                const fv::PatchField<scalar>& pf = r->patchField(i);
+                if (fv::isConstraintPatchType(ctx.patches()[static_cast<std::size_t>(i)].type)) continue;
+                for (label k = 0; k < pf.size(); ++k) {
+                    const auto j = static_cast<std::size_t>(pf.start() - nInt + k);
+                    const auto q = static_cast<std::size_t>(pf.boundaryStart() + k);
+                    if (q < b.size() && j < boundary.size()) b[q] = boundary[j];
+                }
+            }
+            r->internal().assign(in);
+            r->boundary().assign(b);
+            if (ctx.nGhosts() > 0) r->updateGhosts();
+        }
+    }
     rho_ = std::make_unique<fv::volScalarField>(calculated(ctx, "rho"));
     updateRho();
     ctx_->registry().add(*rho_);
@@ -506,6 +569,13 @@ void CompressibleInterSolver::initCompressibleFields() {
         const scalar* a = alpha1_->internal().data();
         const scalar* di = d.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { o[c] = a[c] * di[c]; });
+    }
+    // Rebuilt on a changed mesh: dgdt (a registered field in v1912 and
+    // v2412) as mapped.
+    if (!foundation_ && io::caseOverlay() && case_.hasField("dgdt", startTimeName_)) {
+        std::vector<scalar> cells, boundary;
+        readCellFieldValues(ctx, case_.readField("dgdt", startTimeName_), cells, boundary);
+        dgdt_.assign(cells);
     }
     // OpenFOAM 13 writes vDot and reads it back on a restart: the first step's
     // alpha sources then use the last pressure correction's dgdt.
@@ -576,7 +646,19 @@ void CompressibleInterSolver::updateRho() {
     const scalar* r1b = r1.boundary().data();
     const scalar* r2i = r2.internal().data();
     const scalar* r2b = r2.boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1i[i] + a2[i] * r2i[i]; });
+    if (acceptorPasses()) {
+        // v2412 overset: alpha1*rho1, alpha2*rho2 and the sum, one pass each.
+        Array<scalar> t(nc);
+        scalar* tp = t.data();
+        parallel_for(nc, VELA_LAMBDA(label i) { tp[i] = a2[i] * r2i[i]; });
+        overset_->interpolate(tp);
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1i[i]; });
+        overset_->interpolate(ri);
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = ri[i] + tp[i]; });
+        overset_->interpolate(ri);
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label i) { ri[i] = a1[i] * r1i[i] + a2[i] * r2i[i]; });
+    }
     parallel_for(nb, VELA_LAMBDA(label i) { rb[i] = a1b[i] * r1b[i] + a2b[i] * r2b[i]; });
     if (ctx_->nGhosts() > 0) rho_->updateGhosts();
 }
@@ -628,7 +710,15 @@ void CompressibleInterSolver::updateKineticEnergy() {
     const Vec3* ub = U_->boundary().data();
     scalar* ki = KE_->internal().data();
     scalar* kb = KE_->boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label i) { ki[i] = scalar(0.5) * dot(ui[i], ui[i]); });
+    if (acceptorPasses()) {
+        // magSqr(U) and 0.5*that: one pass each.
+        parallel_for(nc, VELA_LAMBDA(label i) { ki[i] = dot(ui[i], ui[i]); });
+        overset_->interpolate(ki);
+        parallel_for(nc, VELA_LAMBDA(label i) { ki[i] = scalar(0.5) * ki[i]; });
+        overset_->interpolate(ki);
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label i) { ki[i] = scalar(0.5) * dot(ui[i], ui[i]); });
+    }
     parallel_for(nb, VELA_LAMBDA(label i) { kb[i] = scalar(0.5) * dot(ub[i], ub[i]); });
     if (ctx_->nGhosts() > 0) KE_->updateGhosts();
 }
@@ -793,8 +883,16 @@ void CompressibleInterSolver::correctPhiAfterMotion() {
 }
 
 void CompressibleInterSolver::storeDyMDivergences() {
+    if (mappedDivergences_) {
+        mappedDivergences_ = false;
+        return;
+    }
+    dyMDivergences(divU0_, divUp0_);
+}
+
+void CompressibleInterSolver::dyMDivergences(Array<scalar>& divU, Array<scalar>& divUp) const {
     // fvc::absolute(phi, U): phi + mesh.phi() once the mesh has moved.
-    const bool moved = stepCount_ > 1;
+    const bool moved = stepCount_ > 1 || (!foundation_ && nIterations_ > 0);
     fv::surfaceScalarField abs(*ctx_, moved ? "(phi+meshPhi)" : "phi", scalar(0));
     {
         scalar* o = abs.values().data();
@@ -802,10 +900,42 @@ void CompressibleInterSolver::storeDyMDivergences() {
         const scalar* m = meshPhi_.data();
         parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { o[f] = a[f] + m[f]; });
     }
-    divU0_ = fv::fvc::div(abs).internal().clone();
+    divU = fv::fvc::div(abs).internal().clone();
     if (!dym_) return;
     const auto dp = fv::fvc::div(abs, *pStatic_, schemes_.div(moved ? "div((phi+meshPhi),p)" : "div(phi,p)"));
-    divUp0_ = dp.internal().clone();
+    divUp = dp.internal().clone();
+}
+
+void CompressibleInterSolver::snapshotExtraData(std::vector<io::FieldData>& data) const {
+    InterSolver::snapshotExtraData(data);
+    if (!foundation_ && dgdt_.size() > 0)
+        data.push_back(cellFieldData<scalar>(*ctx_, "dgdt", dimensions(0, 0, -1), dgdt_.toHost(), {}));
+    if (!foundation_)
+        for (const auto& [t, phase] :
+             {std::make_pair(thermo1_.get(), phase1_), std::make_pair(thermo2_.get(), phase2_)})
+            if (const fv::volScalarField* r = t->rhoField()) {
+                std::vector<scalar> in = r->internal().toHost();
+                const std::vector<scalar> rb = r->boundary().toHost();
+                in.resize(static_cast<std::size_t>(ctx_->nCells()));
+                std::vector<scalar> b(static_cast<std::size_t>(ctx_->nBoundaryFaces()), scalar(0));
+                const label nInt = ctx_->nInternalFaces();
+                for (label i = 0; i < r->nPatches(); ++i) {
+                    const fv::PatchField<scalar>& pf = r->patchField(i);
+                    for (label k = 0; k < pf.size(); ++k)
+                        b[static_cast<std::size_t>(pf.start() - nInt + k)] =
+                            rb[static_cast<std::size_t>(pf.boundaryStart() + k)];
+                }
+                data.push_back(cellFieldData<scalar>(*ctx_, "thermo:rho." + phase, dimensions(1, -3, 0), in, b));
+            }
+    if (!dym_) return;
+    // compressibleInterDyMFoam forms divU0 and divUp at the top of the time
+    // loop, before mesh.update(): a topology change maps them (new cells
+    // take their master cell's values) rather than forming them again on
+    // the new mesh, where the added faces carry mapped fluxes.
+    Array<scalar> du, dup;
+    dyMDivergences(du, dup);
+    data.push_back(cellFieldData<scalar>(*ctx_, "divU0", dimensions(0, 0, -1), du.toHost(), {}));
+    data.push_back(cellFieldData<scalar>(*ctx_, "divUp", dimensions(1, -1, -3), dup.toHost(), {}));
 }
 
 void CompressibleInterSolver::rhoPhiFromAlphaFlux(const fv::surfaceScalarField& phiRho) {
@@ -851,8 +981,18 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
 
     // divUp = div(phi, p) (compressibleInterDyMFoam: of the start of the
     // step).
-    const Array<scalar> divUp =
-        dym_ ? divUp0_.clone() : fv::fvc::div(*phi_, *pStatic_, schemes_.div("div(phi,p)")).internal().clone();
+    Array<scalar> divUp;
+    if (overset_) {
+        // overCompressibleInterDyMFoam: divUp = div(absolute(phi), p).
+        fv::surfaceScalarField abs(ctx, "(phi+meshPhi)", scalar(0));
+        scalar* ab = abs.values().data();
+        const scalar* ph = phi_->values().data();
+        const scalar* m = meshPhi_.data();
+        parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { ab[f] = ph[f] + m[f]; });
+        divUp = fv::fvc::div(abs, *pStatic_, schemes_.div("div((phi+meshPhi),p)")).internal().clone();
+    } else {
+        divUp = dym_ ? divUp0_.clone() : fv::fvc::div(*phi_, *pStatic_, schemes_.div("div(phi,p)")).internal().clone();
+    }
     // ddt(rho, K) + div(rhoPhi, K).
     const auto divK = fv::fvc::div(*rhoPhi_, *KE_, schemes_.div("div(rhoPhi,K)"));
     // alphaEff = alpha1 CpByCpv1 (alpha1_thermo + alphat) + alpha2 (...)
@@ -873,6 +1013,19 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
         const scalar* e2b = e2.boundary().data();
         parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = a1[i] * e1i[i] + a2[i] * e2i[i]; });
         parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = a1b[i] * e1b[i] + a2b[i] * e2b[i]; });
+        if (acceptorPasses()) {
+            // v2412 overset: each phase's CpByCpv*(alpha + alphat) (the sum
+            // and the product), alpha_i times it and the mixture sum are
+            // field results, interpolated at the acceptors (the boundary
+            // values are unchanged).
+            Array<scalar> m1(nc), m2(nc);
+            phaseAlphaEffV24(*thermo1_, a1, m1);
+            phaseAlphaEffV24(*thermo2_, a2, m2);
+            const scalar* p1 = m1.data();
+            const scalar* p2 = m2.data();
+            parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = p1[i] + p2[i]; });
+            acceptorPass(oi);
+        }
         if (ctx.nGhosts() > 0) alphaEff.updateGhosts();
     }
     Array<scalar> cv1, cv1b, cv2, cv2b;
@@ -907,9 +1060,9 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
         scalar* S = M.source().data();
         const scalar* du = divUp.data();
         const bool moving = meshMoving();
-        // v2412 compressibleInterFoam (and compressibleInterIsoFoam) drop
-        // - contErr/rho p from the pressure work.
-        const bool noContErrP = isoAdv_ != nullptr || io::v2412Dialect();
+        // v2412 drops - contErr/rho p (every compressibleInterFoam variant
+        // shares its TEqn.H).
+        const bool noContErrP = isoAdv_ != nullptr || overset_ != nullptr || io::v2412Dialect();
         const scalar* ce = contErr_.data();
         const scalar* r = rho_->internal().data();
         const scalar* r0 = rho0_.data();
@@ -1012,14 +1165,14 @@ void CompressibleInterSolver::phaseCompressibility(int phase, Array<scalar>& dia
     const auto divAP = fv::fvc::div(ap);
     // OpenFOAM 13 on a moving mesh: + div(mesh.phi()) alpha, and the old
     // values weighted by V0/V.
-    const bool moving = fdym_ && meshMoving();
+    const bool moving = (fdym_ || overset_) && meshMoving();
     Array<scalar> divMesh;
-    if (moving) {
+    if (fdym_ && moving) {
         fv::surfaceScalarField mp(ctx, "meshPhi", scalar(0));
         mp.values() = meshPhi_.clone();
         divMesh = fv::fvc::div(mp).internal().clone();
     }
-    const scalar* dm = divMesh.data();
+    const scalar* dm = divMesh.size() > 0 ? divMesh.data() : nullptr;
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
     diag = Array<scalar>(nc);
     source = Array<scalar>(nc);
@@ -1047,7 +1200,7 @@ void CompressibleInterSolver::phaseCompressibility(int phase, Array<scalar>& dia
                 moving ? rDt * (a[c] * r[c] - alpha0[c] * rho0[c] * V0 / V) : rDt * (a[c] * r[c] - alpha0[c] * rho0[c]);
             const scalar ddtA = moving ? rDt * (a[c] - alpha0[c] * V0 / V) : rDt * (a[c] - alpha0[c]);
             scalar e = ((ddtAR + dapr[c]) / r[c] - ddtA) - dap[c];
-            if (moving) e += dm[c] * a[c];
+            if (dm) e += dm[c] * a[c];
             const scalar pos = a[c] > 0 ? scalar(1) : scalar(0);  // v1912 and OpenFOAM 13: pos(0) = 0
             D[c] = d0 * fct * pos;
             S[c] = (s1 * fct - V * e) * pos;
@@ -1123,7 +1276,7 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
     const Array<scalar> pRgh0 = p.internal().clone();
     const Array<scalar> pRgh0B = p.boundary().clone();
 
-    PRghFluxes fx = pRghFluxes(UEqn, o);
+    PRghFluxes fx = overset_ ? oversetPRghFluxes(UEqn) : pRghFluxes(UEqn, o);
     // compressibleInterDyMFoam: the fluxes relative to the mesh motion.
     if ((dym_ || fdym_) && meshMoving()) makeRelative(*fx.phiHbyA);
     const fv::volScalarField& rAU = *fx.rAU;
@@ -1235,7 +1388,22 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
                         g[c] = (q2 * x2[c]) / r2[c] - (q1 * x1[c]) / r1[c];
                     });
             } else {
-                parallel_for(nc, VELA_LAMBDA(label c) { g[c] = a1[c] * x2[c] - a2[c] * x1[c]; });
+                if (acceptorPasses()) {
+                    // M&p_rgh, the products and the difference: one pass each.
+                    const fv::Overset& ov = *overset_;
+                    ov.interpolate(m1.data());
+                    ov.interpolate(m2.data());
+                    Array<scalar> t(nc);
+                    scalar* tp = t.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = a2[c] * x1[c]; });
+                    ov.interpolate(tp);
+                    parallel_for(nc, VELA_LAMBDA(label c) { g[c] = a1[c] * x2[c]; });
+                    ov.interpolate(g);
+                    parallel_for(nc, VELA_LAMBDA(label c) { g[c] = g[c] - tp[c]; });
+                    ov.interpolate(g);
+                } else {
+                    parallel_for(nc, VELA_LAMBDA(label c) { g[c] = a1[c] * x2[c] - a2[c] * x1[c]; });
+                }
             }
         };
         // phi = phiHbyA + flux: OpenFOAM 13 takes the flux before the
@@ -1292,12 +1460,16 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
             scalar* pb = p.boundary().data();
             scalar* si = pStatic_->internal().data();
             scalar* sb = pStatic_->boundary().data();
-            parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    const scalar r = a1[c] * r1i[c] + a2[c] * r2i[c];
-                    si[c] = maxS(pi[c] + r * gi[c], pMin);
-                    pi[c] = si[c] - r * gi[c];
-                });
+            if (acceptorPasses()) {
+                mixtureStaticPressureV24();
+            } else {
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar r = a1[c] * r1i[c] + a2[c] * r2i[c];
+                        si[c] = maxS(pi[c] + r * gi[c], pMin);
+                        pi[c] = si[c] - r * gi[c];
+                    });
+            }
             if (pAssignable_.empty()) pAssignable_ = assignableFaces(p);  // the patch types stay
             const scalar* am = pAssignable_.data();
             parallel_for(
@@ -1324,7 +1496,9 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
             parallel_for(nf, VELA_LAMBDA(label f) { qo[f] = v.active(f) != 0 ? (pg[f] + b[f]) / ra[f] : scalar(0); });
         }
         const auto rec = fv::fvc::reconstruct(q);
-        {
+        if (overset_) {
+            correctVelocityOverset(HbyA, rAU, rec);
+        } else {
             Vec3* ui = U.internal().data();
             const Vec3* hb = HbyA.internal().data();
             const scalar* r = rAU.internal().data();
@@ -1338,7 +1512,7 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         motionRAU_->boundary() = rAU.boundary().clone();
         if (ctx.nGhosts() > 0) motionRAU_->updateGhosts();
     }
-    if (dym_ || fdym_) {
+    if (dym_ || fdym_ || overset_) {
         // Uf = interpolate(U) with the normal part of absolute(phi).
         fv::surfaceScalarField abs(ctx, "absolute(phi)", scalar(0));
         scalar* ab = abs.values().data();
@@ -1346,6 +1520,14 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         const scalar* m = meshPhi_.data();
         parallel_for(nf, VELA_LAMBDA(label f) { ab[f] = ph[f] + m[f]; });
         correctUf(&abs);
+        if (overset_) {
+            // phi relative, then phi *= faceMask.
+            makeRelative(*phi_);
+            const Array<scalar> fm = faceMask(cellMask_);
+            scalar* ph2 = phi_->values().data();
+            const scalar* m2 = fm.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { ph2[f] *= m2[f]; });
+        }
     } else if (staticUf_) {
         correctUf(nullptr);
     }
@@ -1362,7 +1544,15 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         const scalar* pb = p.boundary().data();
         const scalar* qi = pRgh0.data();
         const scalar* qb = pRgh0B.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = psc[c] * (pi[c] - qi[c]); });
+        if (acceptorPasses()) {
+            // (p_rgh - p_rgh_0) and psi*that: one pass each.
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = pi[c] - qi[c]; });
+            overset_->interpolate(oc);
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = psc[c] * oc[c]; });
+            overset_->interpolate(oc);
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = psc[c] * (pi[c] - qi[c]); });
+        }
         parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = psb[b] * (pb[b] - qb[b]); });
         th.correctRho(dc, db, -std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max());
     };
@@ -1404,6 +1594,19 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
                 nb, VELA_LAMBDA(label b) {
                     if (am[b] != 0) pb[b] = (sb[b] - rb[b] * gb[b]) - pRef;
                 });
+        } else if (acceptorPasses()) {
+            // rho*gh and p - that: one pass each (correctBoundaryConditions
+            // below a third).
+            Array<scalar> t(nc);
+            scalar* tp = t.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = ri[c] * gi[c]; });
+            overset_->interpolate(tp);
+            parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = si[c] - tp[c]; });
+            overset_->interpolate(pi);
+            parallel_for(
+                nb, VELA_LAMBDA(label b) {
+                    if (am[b] != 0) pb[b] = sb[b] - rb[b] * gb[b];
+                });
         } else {
             parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = si[c] - ri[c] * gi[c]; });
             parallel_for(
@@ -1414,6 +1617,233 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         p.correctBoundaryConditions();
     }
     updateKineticEnergy();
+}
+
+void CompressibleInterSolver::mixtureRhoGhV24(Array<scalar>& out) const {
+    // (alpha1*rho1 + alpha2*rho2)*gh: one acceptor pass per operation.
+    const label nc = ctx_->nCells();
+    const fv::Overset& ov = *overset_;
+    out = Array<scalar>(nc);
+    Array<scalar> t(nc);
+    scalar* o = out.data();
+    scalar* tp = t.data();
+    const scalar* a1 = alpha1_->internal().data();
+    const scalar* a2 = alpha2_->internal().data();
+    const scalar* r1 = thermo1_->rhoField()->internal().data();
+    const scalar* r2 = thermo2_->rhoField()->internal().data();
+    const scalar* gi = gh_->internal().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = a1[c] * r1[c]; });
+    ov.interpolate(o);
+    parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = a2[c] * r2[c]; });
+    ov.interpolate(tp);
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] + tp[c]; });
+    ov.interpolate(o);
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] * gi[c]; });
+    ov.interpolate(o);
+}
+
+void CompressibleInterSolver::mixtureStaticPressureV24() {
+    // p = max(p_rgh + (alpha1*rho1 + alpha2*rho2)*gh, pMin);
+    // p_rgh = p - (alpha1*rho1 + alpha2*rho2)*gh: cells, one pass per
+    // operation.
+    const label nc = ctx_->nCells();
+    const fv::Overset& ov = *overset_;
+    const scalar pMin = pMin_;
+    scalar* pi = p_->internal().data();
+    scalar* si = pStatic_->internal().data();
+    Array<scalar> rgh;
+    mixtureRhoGhV24(rgh);
+    const scalar* g = rgh.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { si[c] = pi[c] + g[c]; });
+    ov.interpolate(si);
+    parallel_for(nc, VELA_LAMBDA(label c) { si[c] = maxS(si[c], pMin); });
+    ov.interpolate(si);
+    mixtureRhoGhV24(rgh);
+    const scalar* g2 = rgh.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = si[c] - g2[c]; });
+    ov.interpolate(pi);
+}
+
+void CompressibleInterSolver::correctVelocityOverset(const fv::volVectorField& HbyA, const fv::volScalarField& rAU,
+                                                     const fv::volVectorField& rec) {
+    const label nc = ctx_->nCells();
+    Vec3* u = U_->internal().data();
+    const Vec3* hb = HbyA.internal().data();
+    const scalar* ra = rAU.internal().data();
+    const Vec3* rc = rec.internal().data();
+    const scalar* cm = cellMask_.data();
+    if (!acceptorPasses()) {
+        parallel_for(nc, VELA_LAMBDA(label c) { u[c] = cm[c] * (hb[c] + ra[c] * rc[c]); });
+        return;
+    }
+    // rAU*rec, HbyA + that, cellMask*that: one pass each.
+    Array<Vec3> z(nc);
+    Vec3* zp = z.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { zp[c] = ra[c] * rc[c]; });
+    overset_->interpolate(zp);
+    parallel_for(nc, VELA_LAMBDA(label c) { zp[c] = hb[c] + zp[c]; });
+    overset_->interpolate(zp);
+    parallel_for(nc, VELA_LAMBDA(label c) { u[c] = cm[c] * zp[c]; });
+    overset_->interpolate(u);
+}
+
+PRghFluxes CompressibleInterSolver::oversetPRghFluxes(fv::fvVectorMatrix& UEqn) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nf = ctx.nFaces();
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& p = *p_;
+    const bool passes = acceptorPasses();
+    PRghFluxes out;
+    // rAU = 1/A: A() and the reciprocal each a field result.
+    out.rAU = std::make_unique<fv::volScalarField>(ctx, "rAU", scalar(0), "zeroGradient");
+    fv::volScalarField& rAU = *out.rAU;
+    {
+        Array<scalar> A = UEqn.A();
+        if (passes) overset_->interpolate(A.data());
+        const scalar* pa = A.data();
+        scalar* r = rAU.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = scalar(1) / pa[c]; });
+        if (passes) overset_->interpolate(r);
+        rAU.evaluateBoundaries();
+    }
+    out.rAUf = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(rAU));
+    const fv::surfaceScalarField& rAUf = *out.rAUf;
+    // HbyA = constrainHbyA(rAU*H, U, p_rgh), constructed directly: H() and
+    // the product each a field result; the overset patches carry the cells.
+    out.HbyA = std::make_unique<fv::volVectorField>(ctx, "HbyA", Vec3{}, "zeroGradient");
+    fv::volVectorField& HbyA = *out.HbyA;
+    {
+        Array<Vec3> H = UEqn.H();
+        if (passes) overset_->interpolate(H.data());
+        const Vec3* ph = H.data();
+        const scalar* ri = rAU.internal().data();
+        const scalar* rb = rAU.boundary().data();
+        Vec3* hb = HbyA.internal().data();
+        Vec3* hbb = HbyA.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = ri[c] * ph[c]; });
+        const label ni = v.m.nInternalFaces;
+        parallel_for(nf - ni, VELA_LAMBDA(label b) { hbb[b] = rb[b] * ph[v.m.owner[ni + b]]; });
+        if (passes) overset_->interpolate(hb);
+        const Vec3* ub = U.boundary().data();
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (pf.size() == 0) continue;
+            const label b0 = pf.boundaryStart();
+            if (pf.type() == "overset") {
+                parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = hb[v.m.owner[ni + b0 + k]]; });
+                continue;
+            }
+            if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(p, i)) continue;
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
+        }
+    }
+    out.phiHbyA = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(HbyA));
+    fv::surfaceScalarField& phiHbyA = *out.phiHbyA;
+    out.phig = std::make_unique<fv::surfaceScalarField>(pRghFaceForce());
+    {
+        const Array<scalar> fm = faceMask(cellMask_);
+        scalar* pg = out.phig->values().data();
+        scalar* ph = phiHbyA.values().data();
+        const scalar* m = fm.data();
+        const scalar* ra = rAUf.values().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                if (v.active(f) == 0) return;
+                pg[f] = ((pg[f] * m[f]) * ra[f]) * v.m.magSf[f];
+                ph[f] += pg[f];
+            });
+    }
+    // constrainPressure: the fixedFluxPressure gradients only (p_rgh's
+    // acceptors keep their values).
+    for (label i = 0; i < p.nPatches(); ++i) {
+        auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
+        if (!mp || !fv::isFixedFluxPressure(*mp) || mp->size() == 0) continue;
+        const label s0 = mp->start(), b0 = mp->boundaryStart();
+        const scalar* ph = phiHbyA.values().data();
+        const Vec3* ub = U.boundary().data();
+        const scalar* ra = rAUf.values().data();
+        scalar* g = mp->refGrad().data();
+        parallel_for(
+            mp->size(), VELA_LAMBDA(label k) {
+                const label f = s0 + k;
+                g[k] = (ph[f] - dot(v.m.Sf[f], ub[b0 + k])) / (v.m.magSf[f] * ra[f]);
+            });
+    }
+    {
+        const Array<scalar> keep = p.internal().clone();
+        correctBoundaryKeepingFixedFluxValues(p);
+        p.internal().assign(keep.toHost());
+        p.updateGhosts();
+    }
+    return out;
+}
+
+void CompressibleInterSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
+    if (overset_)
+        oversetCourantNumber(meanCo, maxCo);
+    else
+        InterSolver::courantNumber(meanCo, maxCo);
+}
+
+void CompressibleInterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) const {
+    if (overset_)
+        oversetAlphaCourantNumber(meanCo, maxCo);
+    else
+        InterSolver::alphaCourantNumber(meanCo, maxCo);
+}
+
+void CompressibleInterSolver::interpolateOversetFields() {
+    // dynamicOversetFvMesh::interpolateFields(): the registered volume
+    // fields and their old levels (v2412).
+    const label nc = ctx_->nCells();
+    const fv::Overset& ov = *overset_;
+    const auto both = [&](scalar* x, Array<scalar>& old) {
+        ov.interpolate(x);
+        if (old.size() >= nc) ov.interpolate(old.data());
+    };
+    ov.interpolate(U_->internal().data());
+    if (U_->oldTimeRef().size() >= nc) ov.interpolate(U_->oldTimeRef().data());
+    both(p_->internal().data(), pRghOld_);
+    ov.interpolate(pStatic_->internal().data());
+    both(alpha1_->internal().data(), alphaOld_);
+    if (alphaStepOld_.size() >= nc) ov.interpolate(alphaStepOld_.data());
+    both(alpha2_->internal().data(), alpha2Old_);
+    both(rho_->internal().data(), rho0_);
+    both(T_->internal().data(), Told_);
+    both(KE_->internal().data(), KEold_);
+    ov.interpolate(dgdt_.data());
+    for (thermo::FluidThermo* th : {thermo1_.get(), thermo2_.get()}) {
+        ov.interpolate(th->T().internal().data());
+        ov.interpolate(th->he().internal().data());
+    }
+    both(thermo1_->rhoField()->internal().data(), rho1Old_);
+    both(thermo2_->rhoField()->internal().data(), rho2Old_);
+    ov.interpolate(nu_->internal().data());
+    ov.interpolate(mu_->internal().data());
+    detail::interpolateModelFields(ov, *turbulence_, nc);
+    if (alphat_) ov.interpolate(alphat_->internal().data());
+}
+
+void CompressibleInterSolver::phaseAlphaEffV24(const thermo::FluidThermo& th, const scalar* phaseAlpha,
+                                               Array<scalar>& out) const {
+    // alpha_i*(CpByCpv*(alpha + alphat)), one acceptor pass per operation.
+    const label nc = ctx_->nCells();
+    const Array<scalar> c = th.CpByCpvCells();
+    const scalar* cc = c.data();
+    const scalar* al = th.alpha().internal().data();
+    const scalar* at = alphat_ ? alphat_->internal().data() : nullptr;
+    scalar* o = out.data();
+    if (at) {
+        parallel_for(nc, VELA_LAMBDA(label i) { o[i] = al[i] + at[i]; });
+        acceptorPass(o);
+    } else {
+        parallel_for(nc, VELA_LAMBDA(label i) { o[i] = al[i]; });
+    }
+    parallel_for(nc, VELA_LAMBDA(label i) { o[i] = cc[i] * o[i]; });
+    acceptorPass(o);
+    parallel_for(nc, VELA_LAMBDA(label i) { o[i] = phaseAlpha[i] * o[i]; });
+    acceptorPass(o);
 }
 
 // ============================================================== time step
@@ -1449,7 +1879,12 @@ void CompressibleInterSolver::beginStepStage() {
     clearSolverRecords();
     storeOldTimes();
     ++stepCount_;
-    const bool first = stepCount_ == 1;
+    // The run's first time step, whose old-time fields OpenFOAM creates
+    // where they are first asked for. A solver rebuilt on a changed mesh
+    // continues a run: v1912's and v2412's old-time fields exist and were
+    // mapped (OpenFOAM Foundation rebuilds are not validated and keep the
+    // run's-first-step forms).
+    const bool first = stepCount_ == 1 && (foundation_ || nIterations_ == 0);
     stepFirst_ = first;
     if (dym_ || fdym_) storeDyMDivergences();
     alphaOld_ = alpha1_->internal().clone();
@@ -1501,6 +1936,10 @@ void CompressibleInterSolver::beginStepStage() {
     stepCorrectPhi_ = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
     stepMoveMeshOuter_ = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+    if (overset_ && (stepMoveMeshOuter_ || stepMomentumPredictor_))
+        io::refuse("overset",
+                   "overCompressibleInterDyMFoam: moveMeshOuterCorrectors and the momentum predictor are "
+                   "not supported yet");
 }
 
 void CompressibleInterSolver::prePredictorStage(label outer, bool final) {
@@ -1508,7 +1947,18 @@ void CompressibleInterSolver::prePredictorStage(label outer, bool final) {
     stepOuter_ = outer;
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     const label nOuter = d ? std::max<label>(1, d->getOrDefault<label>("nOuterCorrectors", 1)) : 1;
-    if (meshMoving() && (outer == 1 || stepMoveMeshOuter_)) {
+    if (overset_) {
+        if (outer == 1) {
+            // mesh.update() (fields interpolated), gh, the masks, Uf and
+            // phi blended with the old face mask, mixture.correct(),
+            // phi *= faceMask, made relative.
+            overset_->setSolving(true);
+            moveMesh(false, final);
+            overset_->setSolving(false);
+            updateOverset();
+            profileMark("mesh motion");
+        }
+    } else if (meshMoving() && (outer == 1 || stepMoveMeshOuter_)) {
         // mesh.update(); gh and ghf on the moved mesh; with correctPhi
         // phi = Sf & Uf, CorrectPhi (with divU of the step's start),
         // made relative, then the mixture.
@@ -1537,6 +1987,13 @@ void CompressibleInterSolver::prePredictorStage(label outer, bool final) {
     // phase fraction (OpenFOAM Foundation's continuity error).
     if (foundation_ && first && outer == 1 && nAlphaSubCycles_ == 1) alpha2Old_ = alpha2_->internal().clone();
     if (!foundation_) continuityError();
+    if (overset_) {
+        // rhoPhi *= faceMask (after the alpha sub-cycle's contErr).
+        const Array<scalar> fm = faceMask(cellMask_);
+        scalar* rp = rhoPhi_->values().data();
+        const scalar* m = fm.data();
+        parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { rp[f] *= m[f]; });
+    }
     if (film_) {
         // contErr -= posPart(Srho).
         scalar* ce = contErr_.data();

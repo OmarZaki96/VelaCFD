@@ -46,6 +46,30 @@ mesh() {  # case dir
   (cd "$1" && blockMesh > log.blockMesh 2>&1) || { tail "$1/log.blockMesh"; exit 1; }
   echo "$(basename "$1"): $(grep -m1 -oE 'nCells: [0-9]+' "$1/log.blockMesh")"
 }
+allrunPre() {  # case dir, LD_PRELOAD shim: the tutorial's Allrun.pre (else Allrun without its
+               # solver) with stand-in RunFunctions; Debian's OpenFOAM ships no bin/tools.
+  local c=$1 rf=/tmp/RunFunctions.stand-in script=Allrun.pre
+  cat > "$rf" <<'RF'
+runApplication() {
+  local suffix="" a
+  while [ "${1#-}" != "$1" ]; do case $1 in -s) suffix=.$2; shift 2 ;; *) shift ;; esac; done
+  a=$1; shift
+  echo "  $a $*"
+  LD_PRELOAD="$PRE_SHIM" "$a" "$@" > "log.$(basename "$a")$suffix" 2>&1 || { tail -5 "log.$(basename "$a")$suffix"; exit 1; }
+}
+runParallel() { runApplication "$@"; }
+restore0Dir() { rm -rf 0; cp -r 0.orig 0; }
+getApplication() { sed -n 's/^ *application *\([A-Za-z0-9_]*\);.*/\1/p' system/controlDict; }
+paraFoam() { :; }
+RF
+  [ -f "$c/$script" ] || script=Allrun
+  # (the solver line of an Allrun is dropped; the vela CLI runs the case)
+  sed -E '/runApplication +\$\(getApplication\)/d;/^\.\/Allrun\.pre/d' "$c/$script" |
+    sed -E "s#^\. .*/bin/tools/RunFunctions.*#. $rf#" > "$c/.prep.sh"
+  (cd "$c" && PRE_SHIM=$2 bash ./.prep.sh > log.prep 2>&1) ||
+    { echo "Allrun replay failed for $(basename "$c")"; tail -15 "$c/log.prep"; return 1; }
+  grep -h -m1 -oE 'nCells: [0-9]+' "$c"/log.blockMesh* 2>/dev/null | head -1 | sed "s/^/$(basename "$c"): /"
+}
 
 : > "$OUT/cases.txt.tmp"
 for f in $FACTORS; do
@@ -153,11 +177,13 @@ for spec in ${MORE_CASES:-}; do
           # reduced GRI or chemFoam h2's 10-species hydrogen one (CHEMKIN; the CH4 field becomes H2).
           # ref=<N> refines every 2-D block N x N in-plane and divides deltaT by N; keep writes the
           # final fields (ascii, 17 digits), which run.sh copies to results/fields/ with the
-          # case's input, so a CPU run can be compared with the GPU one.
+          # case's input, so a CPU run can be compared with the GPU one. pre runs the tutorial's
+          # Allrun.pre (or its Allrun, solver left out) with stand-in RunFunctions in place of
+          # blockMesh/topoSet/setFields, for cases meshed with subsetMesh, regions or baffles.
       name=${f%%=*}; rest=${f#*=}; rel=${rest%@*}; n=${rest##*@}; [ "$n" != "$rest" ] || n=30
-      setdt=""; ofapp=""; mech=""; tref=1; keep=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
+      setdt=""; ofapp=""; mech=""; tref=1; keep=""; pre=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
       for o in "${topts[@]:1}"; do
-        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; ref=*) tref=${o#ref=} ;; keep) keep=1 ;; esac
+        case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; mech=*) mech=${o#mech=} ;; ref=*) tref=${o#ref=} ;; keep) keep=1 ;; pre) pre=1 ;; esac
       done
       c="$OUT/$name"
       [ -d "$TUT/$rel" ] || { echo "WARNING: no tutorial $rel; $name skipped"; continue; }
@@ -203,11 +229,15 @@ for spec in ${MORE_CASES:-}; do
         fd -entry writePrecision -set 17 "$c/system/controlDict"
         touch "$c/.keep"
       fi
-      mesh "$c"
-      for u in topoSet setFields; do
-        [ -f "$c/system/${u}Dict" ] || continue
-        (cd "$c" && LD_PRELOAD="$SHIM" $u > log.$u 2>&1) || { echo "WARNING: $u failed for $name"; tail -5 "$c/log.$u"; }
-      done
+      if [ -n "$pre" ]; then
+        allrunPre "$c" "$SHIM" || exit 1
+      else
+        mesh "$c"
+        for u in topoSet setFields; do
+          [ -f "$c/system/${u}Dict" ] || continue
+          (cd "$c" && LD_PRELOAD="$SHIM" $u > log.$u 2>&1) || { echo "WARNING: $u failed for $name"; tail -5 "$c/log.$u"; }
+        done
+      fi
       if [ -n "$ofapp" ]; then
         echo "== OpenFOAM v1912 $ofapp (CPU, 1 core of the build runner) on $name"
         rm -rf "/tmp/of-$name"; cp -r "$c" "/tmp/of-$name"
@@ -244,6 +274,31 @@ for spec in ${MORE_CASES:-}; do
       (cd /tmp/of-$name && LD_PRELOAD="$SHIM" timeout 1500 pimpleFoam > log.pimpleFoam 2>&1) || echo "pimpleFoam exit $?"
       grep -E '^ExecutionTime' /tmp/of-$name/log.pimpleFoam | awk '{print NR, $3}' | tr '\n' ' '; echo
       tail -20 /tmp/of-$name/log.pimpleFoam
+      echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
+    of13mixer)  # of13mixer:N  OpenFOAM 13 incompressibleFluid mixerVessel2D: a rotor turning inside
+                # non-conformal couples (the mesh is stitched again every step), cell counts x N
+                # (N=6: 110,592 cells), deltaT 1e-3/N, 20 steps, run by the vela CLI. Meshed with
+                # OpenFOAM 13's own tools (the workflow installs it for any of13* entry).
+      name=of13MixerVessel2D_r$f; c="$OUT/$name"; of13=/opt/openfoam13
+      [ -f $of13/etc/bashrc ] || { echo "of13mixer: OpenFOAM 13 is not installed"; exit 1; }
+      cp -r $of13/tutorials/incompressibleFluid/mixerVessel2D "$c"; chmod -R u+w "$c"
+      cp $of13/tutorials/resources/blockMesh/mixerVessel2D "$c/system/blockMeshDict"
+      perl -pi -e "s/^(nCellsRootTip|nCellsMid|nCellsBladeBlade)(\\s+)(\\d+);/\$1.\$2.(\$3*$f).';'/e" "$c/system/blockMeshDict"
+      grep -E '^nCells' "$c/system/blockMeshDict"
+      dt=$(awk -v f="$f" 'BEGIN{printf "%.10g", 1e-3/f}')
+      (cd "$c" && env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "set --; source $of13/etc/bashrc > /dev/null 2>&1; set -e
+        blockMesh > log.blockMesh 2>&1; createBaffles -overwrite > log.createBaffles 2>&1
+        splitBaffles -overwrite > log.splitBaffles 2>&1
+        createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1
+        rm -f system/functions; foamDictionary -entry functions -set '{}' system/controlDict > /dev/null
+        foamDictionary -entry deltaT -set $dt system/controlDict > /dev/null
+        foamDictionary -entry endTime -set \$(awk -v d=$dt 'BEGIN{printf \"%.10g\", 20*d}') system/controlDict > /dev/null
+        foamDictionary -entry writeInterval -set 100000 system/controlDict > /dev/null
+        foamDictionary -entry writeControl -set timeStep system/controlDict > /dev/null
+        foamDictionary -entry adjustTimeStep -set no system/controlDict > /dev/null
+        foamDictionary -entry writeFormat -set binary system/controlDict > /dev/null") ||
+        { tail -5 "$c"/log.*; exit 1; }
+      echo "$name: $(grep -m1 -oE 'nCells: [0-9]+' "$c/log.blockMesh")"
       echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
     *) echo "unknown MORE_CASES entry $spec"; exit 1 ;;
   esac

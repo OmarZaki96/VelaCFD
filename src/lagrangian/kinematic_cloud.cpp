@@ -4248,8 +4248,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const scalar gm = std::sqrt(dotOF(gk, gk));
                                         const scalar gd = gm + kTrackSmall;
                                         const Vec3 dir{-gk.x / gd, -gk.y / gd, -gk.z / gd};
-                                        const scalar gn =
-                                            scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
+                                        const scalar gn = scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
                                         const scalar fac = nSolD == 2 ? gn : (gn < 0 ? -gn : gn);
                                         UT = (sigma * fac) * dir;
                                     } else {
@@ -4258,8 +4257,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                         const scalar u = 2 * scalar(r13D ? r13D[0].scalar01() : rg.sample01()) - 1;
                                         const scalar a = std::sqrt(1 - u * u);
                                         const Vec3 dir{a * std::cos(theta), a * std::sin(theta), u};
-                                        const scalar gn =
-                                            scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
+                                        const scalar gn = scalar(r13D ? standardNormal13(r13D[1]) : rg.GaussNormal());
                                         UT = (sigma * (gn < 0 ? -gn : gn)) * dir;
                                         if (r13D) {
                                             // OpenFOAM 13: constrainDirection(solutionD).
@@ -5846,17 +5844,29 @@ void KinematicCloud::setFilmState(const std::vector<scalar>& delta, const std::v
 }
 
 void KinematicCloud::setWallVelocity(const std::vector<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld) {
+    Array<Vec3> u;
+    u.assign(Uw1);
+    setWallVelocity(u, fixesValue, lazyOld);
+}
+
+void KinematicCloud::setWallVelocity(const Array<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld) {
     // Called before each evolve. The old level: the previous call's values
     // once U.oldTime() exists (lazy: only after a wall hit asked for it).
     if (wallVel_ && wallHit_.size() && wallHit_.toHost()[0] != 0) wallOldCreated_ = true;
     wallLazy_ = lazyOld;
-    std::vector<Vec3> w0 = Uw1;
-    if (wallPrevSet_ && (!wallLazy_ || wallOldCreated_)) w0 = wallUPrev_;
-    wallU1_.assign(Uw1);
-    wallU0_.assign(w0);
-    wallFix_.assign(fixesValue);
-    wallHit_.assign(std::vector<label>{0});
-    wallUPrev_ = Uw1;
+    Array<Vec3> u1 = Uw1.clone();
+    if (wallPrevSet_ && (!wallLazy_ || wallOldCreated_))
+        wallU0_ = std::move(wallU1_);  // the previous call's values
+    else
+        wallU0_ = u1.clone();
+    wallU1_ = std::move(u1);
+    if (fixesValue != wallFixHost_ || wallFix_.size() != label(fixesValue.size())) {
+        wallFix_.assign(fixesValue);
+        wallFixHost_ = fixesValue;
+    }
+    if (wallHit_.size() != 1) wallHit_ = Array<label>(1);
+    label* h = wallHit_.data();
+    parallel_for(1, VELA_LAMBDA(label) { h[0] = 0; });
     wallPrevSet_ = true;
     wallVel_ = true;
 }
@@ -8039,8 +8049,8 @@ void KinematicCloud::inject(double time, double deltaT) {
                 // (OpenFOAM's order). OpenFOAM 13 does not move parcels at
                 // injection: the batch stays together (setNumberOfParticles).
                 if (!foundation_ && (dispersion_ || film_.interaction == 2 ||
-                    (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 || reacting_.breakup == 6 ||
-                                         reacting_.atomization == 2))))
+                                     (reacting_.spray && (reacting_.breakup == 2 || reacting_.breakup == 5 ||
+                                                          reacting_.breakup == 6 || reacting_.atomization == 2))))
                     flushInjected();
             }
             if (foundation_) {
@@ -8233,8 +8243,7 @@ void KinematicCloud::injectSteadyFoundationPatch(Injector& in, HostParcels& hn) 
             sum = 0;
             for (const double v : all) sum += v;
         }
-        for (std::size_t k = firstNew; k < hn.size(); ++k)
-            hn.nParticle[k] = static_cast<scalar>(mass / vol(k) / sum);
+        for (std::size_t k = firstNew; k < hn.size(); ++k) hn.nParticle[k] = static_cast<scalar>(mass / vol(k) / sum);
     }
     double massAdded = 0;
     for (std::size_t k = firstNew; k < hn.size(); ++k)
@@ -8268,7 +8277,7 @@ void KinematicCloud::injectSteady(double time) {
     hn.nSpray = parcels_.nSpray;
     std::vector<Vec3> pos;
     std::vector<scalar> pHost;  // the carrier pressure (spray parcels)
-    HostParcels hd;  // OpenFOAM 13 parcels, placed by their coordinates
+    HostParcels hd;             // OpenFOAM 13 parcels, placed by their coordinates
     hd.nY = parcels_.nY;
     hd.nSpray = parcels_.nSpray;
     for (Injector& in : injectors_) {

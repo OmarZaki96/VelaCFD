@@ -128,14 +128,13 @@ struct Coloring {
     // positions p of `cells` are cut into slices of ellSlice consecutive
     // positions of one colour, and entry e of position p is element
     // ellStart[p] + e * ellSlice. Threads of a warp then read consecutive
-    // elements. ellSrc maps elements to the row entry (index into rowCols;
-    // -1 for padding), entries keep their row order.
+    // elements. Entries keep their row order: entry e of position p is row
+    // entry rowOffsets[cells[p]] + e.
     static constexpr label ellSlice = 32;
     label nEll = 0;
     Array<label> ellStart;  // [nCells] by position
     Array<label> ellLen;    // [nCells] by position: entries of the row
     Array<label> ellCols;   // [nEll]
-    Array<label> ellSrc;    // [nEll]
     // Cells renumbered by position (colour-ordered vectors): position of
     // each cell, and ellCols as positions (halo columns, >= nCells, kept).
     Array<label> position;    // [nCells]
@@ -144,12 +143,14 @@ struct Coloring {
     // non-interface entries of position p whose column has an earlier colour
     // (diluLower[p] of them), then those with a later colour (diluUpper[p]),
     // each group in row order; entry e is element diluStart[p] + e * ellSlice.
-    label nDilu = 0;
-    Array<label> diluStart;  // [nCells] by position
-    Array<label> diluLower;  // [nCells] by position
-    Array<label> diluUpper;  // [nCells] by position
-    Array<label> diluCols;   // [nDilu], cells
-    Array<label> diluSrc;    // [nDilu], row entry (-1 for padding)
+    // Only LduAddressing::diluColoring() fills these in (built on its first
+    // call: most coloured matrices, such as GAMG levels, never need them).
+    mutable bool diluBuilt = false;
+    mutable label nDilu = 0;
+    mutable Array<label> diluStart;  // [nCells] by position
+    mutable Array<label> diluLower;  // [nCells] by position
+    mutable Array<label> diluUpper;  // [nCells] by position
+    mutable Array<label> diluCols;   // [nDilu], cells
 };
 
 // Order for natural-order (OpenFOAM) incomplete-Cholesky sweeps restricted
@@ -281,6 +282,9 @@ public:
 
     // Lazily computed multicolour ordering (host setup, cached).
     const Coloring& coloring() const;
+    // coloring() with its multicolour DILU slices built (host setup, on the
+    // first call for this colouring).
+    const Coloring& diluColoring() const;
     // Lazily computed block incomplete-Cholesky order (host setup, cached
     // for the last block size asked for).
     const BlockSchedule& blockSchedule(label blockSize) const;
@@ -303,10 +307,30 @@ public:
     void setFaceAreas(std::vector<scalar> weights, std::vector<scalar> magSf = {}) {
         hFaceAreas_ = std::move(weights);
         hFaceMagSf_ = std::move(magSf);
+        dFaceAreas_ = Array<scalar>();
+        dFaceMagSf_ = Array<scalar>();
+    }
+    // The same, from device arrays: copied to the host only when a solver
+    // asks for them (GAMG agglomeration), not on every mesh move.
+    void setFaceAreas(Array<scalar> weights, Array<scalar> magSf) {
+        hFaceAreas_.clear();
+        hFaceMagSf_.clear();
+        dFaceAreas_ = std::move(weights);
+        dFaceMagSf_ = std::move(magSf);
     }
     const std::vector<scalar>& hostFaceAreas(bool magnitude = false) const {
+        if (!dFaceAreas_.empty()) {
+            hFaceAreas_ = dFaceAreas_.toHost();
+            hFaceMagSf_ = dFaceMagSf_.empty() ? std::vector<scalar>{} : dFaceMagSf_.toHost();
+            dFaceAreas_ = Array<scalar>();
+            dFaceMagSf_ = Array<scalar>();
+        }
         return magnitude && !hFaceMagSf_.empty() ? hFaceMagSf_ : hFaceAreas_;
     }
+    // A new identity for the same structure (a mesh moved without changing
+    // its faces): caches keyed by the identity (GAMG hierarchies) build
+    // again, as they did when the addressing was rebuilt.
+    void renewId() { id_ = nextId(); }
 
 private:
     void build();
@@ -319,8 +343,9 @@ private:
     InterfaceAddressing interfaces_;
     std::vector<label> hLower_, hUpper_, hRowOffsets_, hRowCols_, hRowEntries_;
     std::vector<scalar> hRowWeights_, hRowDiagShares_;
-    std::vector<scalar> hFaceAreas_;
-    std::vector<scalar> hFaceMagSf_;
+    mutable std::vector<scalar> hFaceAreas_;
+    mutable std::vector<scalar> hFaceMagSf_;
+    mutable Array<scalar> dFaceAreas_, dFaceMagSf_;
     Array<label> lower_, upper_, rowOffsets_, rowCols_, rowEntries_;
     Array<scalar> rowWeights_, rowDiagShares_;
     label nHalo_ = 0;

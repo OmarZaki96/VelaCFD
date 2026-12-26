@@ -61,6 +61,10 @@ struct WallData {
     // (below yPlusLam: epsilon = 2 k nu/y^2, G = 0), empty when no patch
     // has it. [nBoundaryFaces]
     Array<scalar> lowRe;
+    // Surface roughness z0 of each boundary face of an OpenFOAM v2412
+    // atmEpsilonWallFunction/atmOmegaWallFunction patch (y + z0 in their
+    // laws), empty when there is none. [nBoundaryFaces]
+    Array<scalar> z0;
     // OpenFOAM 13 on stitched (non-conformal) meshes: the fraction of each
     // wall cell that its wall functions constrain, from its wall faces'
     // stitched (fv) and original (poly) areas, max((fv/poly - 0.1)/0.9, 0).
@@ -150,6 +154,12 @@ std::vector<bool> fixedInternalValuePatches(const io::FieldData& data);
 // patches). With couplings (from buildCouplings), the wave crosses cyclic
 // patches like OpenFOAM's FaceCellWave, carrying the wall point through the
 // patch transform.
+// The step that creates a field's old level: OpenFOAM copies the field at
+// its first oldTime() call (in the equation's ddt), after the wall function
+// has set the wall cells, so the old level (written as <name>_0) holds the
+// wall-cell values. Copies them into the fresh old level (once).
+void freshOldTimeWallCells(fv::volScalarField& f, const WallData& w);
+
 struct WallDistance {
     std::vector<scalar> cells;          // [nCells]
     std::vector<scalar> boundary;       // [nBoundaryFaces]
@@ -166,7 +176,7 @@ struct WallDistance {
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
                                   const Couplings* couplings = nullptr, bool withNormals = false,
                                   const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0,
-                                  const std::vector<char>* skipWallFaces = nullptr);
+                                  const std::vector<char>* skipWallFaces = nullptr, const Vec3* direction = nullptr);
 
 // OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
 // distance to the nearest point of the triangulated wall faces (cells);
@@ -262,6 +272,7 @@ public:
     // OpenFOAM bound(): clips psi to psiMin, replacing negative values by
     // the local average of max(psi, psiMin).
     void bound(fv::volScalarField& psi, scalar psiMin);
+    void boundOversetV2412(fv::volScalarField& psi, scalar psiMin, const fv::Overset& ov);
     // epsilonWallFunction/omegaWallFunction start-up: the face values are
     // the patch cells' (OpenFOAM's constructors apply zero gradient, so a
     // "value uniform 0" from createBaffles does not trigger bounding).
@@ -362,6 +373,14 @@ protected:
     bool nutMapped_ = false;
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
+    // The epsilonWallFunction's coefficients: the nut wall function's in
+    // v1912, the epsilon condition's own (Cmu, kappa, E) in v2412.
+    WallFunctionCoeffs epsWf_;
+    bool epsOwnCoeffs_ = false;
+    const WallFunctionCoeffs& epsWf() const { return epsOwnCoeffs_ ? epsWf_ : wf_; }
+    // (Also omegaWallFunction's in v2412.)
+    void readEpsilonWallCoeffs(const io::FieldData& epsData, const std::vector<label>& patches,
+                               const std::string& model, const char* bc = "epsilonWallFunction");
     WallData wall_;  // set up by the derived model
     // Cells of the wall-patch faces (sorted) and the mesh topology they
     // belong to: meshMoved() copies only their centres from the device.
@@ -420,6 +439,10 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
 // Fills wall.lowRe from the epsilonWallFunction patches' lowReCorrection.
 void setLowReCorrection(WallData& wall, const io::FieldData& epsData, const fv::FvContext& ctx,
                         const std::vector<label>& patches);
+// Fills wall.z0 from the v2412 atmEpsilonWallFunction/atmOmegaWallFunction
+// patches' z0.
+void setWallRoughness(WallData& wall, const io::FieldData& data, const fv::FvContext& ctx,
+                      const std::vector<label>& patches);
 
 // Standard k-epsilon (Launder & Spalding), OpenFOAM kEpsilon, with
 // nutkWallFunction, epsilonWallFunction and kqRWallFunction.
@@ -449,6 +472,9 @@ public:
     void correctNutPlus(const fv::volScalarField* extra);
     // OpenFOAM 13 boundEpsilon (public: holds device lambdas).
     void boundEpsilon13();
+    void constructionBounds() override {
+        if (foundation_) boundEpsilon13();
+    }
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
@@ -467,6 +493,8 @@ protected:
 
     scalar Cmu_ = 0.09, C1_ = 1.44, C2_ = 1.92, C3_ = 0, sigmak_ = 1.0, sigmaEps_ = 1.3;
     scalar kMin_ = rasMinDefault(), epsilonMin_ = rasMinDefault();
+    // OpenFOAM 13's mixtureKEpsilon::correctNut does not bound epsilon.
+    bool correctNutBounds13_ = true;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
     // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
@@ -578,6 +606,8 @@ public:
     void correct(bool) override {}
     std::vector<io::FieldData> writeData() const override;
     scalar alphaMax() const { return alphaMax_; }
+    // OpenFOAM 13: the phase's alphaMax (phaseProperties).
+    void setAlphaMax(scalar a) { alphaMax_ = a; }
     scalar preAlphaExp() const { return preAlphaExp_; }
     scalar expMax() const { return expMax_; }
     scalar g0() const { return g0_; }
@@ -655,9 +685,16 @@ public:
     scalar sigmaEps() const { return sigmaEps_; }
     scalar kMin() const { return kMin_; }
     scalar epsilonMin() const { return epsilonMin_; }
+    // OpenFOAM 13: bubble production only where alpha_gas <= alphap; the
+    // mixture's epsilon bound nutMaxCoeff.
+    scalar alphap() const { return alphap_; }
+    scalar nutMaxCoeff() const { return nutMaxCoeff13_; }
+    // OpenFOAM 13's constructor bounds k only (no epsilon bound).
+    void constructionBounds() override {}
 
 private:
     scalar Cp_ = 0.25;
+    scalar alphap_ = 1;
 };
 
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,
@@ -712,6 +749,9 @@ public:
     // OpenFOAM 13 forms (Foundation cases; public: device lambdas).
     void foundationOmegaWallFunction(Array<scalar>& G);
     void boundOmega13();
+    void constructionBounds() override {
+        if (foundation_) boundOmega13();
+    }
     // Hooks of the derived models (OpenFOAM kOmegaSSTBase::Pk, epsilonByk),
     // on cells. Production of k from G: min(G, c1 betaStar k omega).
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;
@@ -763,6 +803,10 @@ protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;
+
+    // C1/C2 of the coefficients (read by v2412 atmospheric fvOptions).
+    const io::Entry* atmC1_ = nullptr;
+    const io::Entry* atmC2_ = nullptr;
 };
 
 // OpenFOAM kOmegaSSTSato (two-phase Euler liquids): kOmegaSST with the
@@ -869,6 +913,7 @@ public:
     // functions; S2 = 2|dev(symm(grad U))|^2.
     using KEpsilon::correctNut;
     void correctNut(const fv::volTensorField& gradU);
+    void oversetNut(const fv::Overset& ov, const Tensor* gradU);
 
 private:
     scalar A0_ = 4.0;
@@ -1086,8 +1131,9 @@ public:
                Clambda = 2.495, CmuStd = 0.09, Prtheta = 0.85, Sigmak = 1, Sigmaw = 1.17;
         scalar kMin = rasMinDefault(), omegaMin = rasMinDefault();
         // ROOTVSMALL: v1912 1e-150, OpenFOAM 13 sqrt(DBL_MIN).
-        scalar rootVSmall = io::foundationDialect() && sizeof(scalar) == 8 ? scalar(1.4916681462400413e-154)
-                                                                          : (sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150));
+        scalar rootVSmall = io::foundationDialect() && sizeof(scalar) == 8
+                                ? scalar(1.4916681462400413e-154)
+                                : (sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150));
     };
 
     // Public for nvcc (device lambdas).
@@ -1154,6 +1200,46 @@ protected:
     fv::volScalarField kZero_;  // k for nutkWallFunction patches (SA defines no k)
     Array<scalar> y_;
     std::vector<scalar> yBoundary_;
+};
+
+// kL (OpenFOAM v2412 atmosphericModels): one-equation k model with the
+// length scale L from the wall distance and the stratification, for
+// buoyant atmospheric boundary layers (needs T and constant/g).
+class KL : public EddyViscosity {
+public:
+    KL(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kL"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "k") return &k_;
+        if (name == "L") return &L_;
+        if (name == "Rt") return &Rt_;
+        return EddyViscosity::findField(name);
+    }
+
+    // Public for nvcc (device lambdas).
+    // nut = Cmu(Rt) sqrt(k) L on cells and boundary faces, then the nut wall
+    // functions.
+    void correctNut();
+    // L from the stratification (cells), then L = min(L, Lmax) everywhere.
+    void stratify(const fv::volScalarField& fBV);
+    void canopyFields(const scalar*& Cdi, const scalar*& Cdb, const scalar*& LADi, const scalar*& LADb) const;
+
+    struct Coeffs {
+        scalar kappa = 0.41, sigmak = 1.0, beta = 3.3e-3, Cmu0 = 0.556, Lmax = 1e15, CbStable = 0.25, CbUnstable = 0.35;
+    };
+
+protected:
+    Coeffs c_;
+    io::FieldData kData_, LData_, RtData_;
+    bool LRead_ = false, RtRead_ = false;
+    fv::volScalarField k_, L_, Rt_;
+    Array<scalar> y_;
+    Vec3 g_{0, 0, 0};
+    scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
 };
 
 // Base of the Reynolds-stress RAS models (OpenFOAM ReynoldsStress): the

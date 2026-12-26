@@ -1,0 +1,1 @@
+- The tutorial compatibility page lists OpenFOAM 14 and v2606 (new or changed tutorials) as early support, with the OpenFOAM 13 forms notice for OpenFOAM 14 cases stated plainly.

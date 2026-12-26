@@ -1,0 +1,2 @@
+- OpenFOAM v2412 VOF solvers (icoReactingMultiphaseInterFoam and the other InterSolver family members) now use the laminar generalizedNewtonian model's viscosity in the momentum equation instead of the mixture viscosity (inertMultiphaseMultiComponent was 100% off in U). The PIMPLE correctPhi entry on a static mesh and the T solver's residualAlpha are now marked read.
+- The generalizedNewtonian laminar model now refuses to run in a solver whose momentum equation does not take its viscosity, instead of running silently with the fluid viscosity.

@@ -22,7 +22,7 @@
 namespace vela::overset {
 
 // OpenFOAM's cellCellStencil::cellType values (also the written cellTypes).
-enum CellType : label { calculated = 0, interpolated = 1, hole = 2 };
+enum CellType : label { calculated = 0, interpolated = 1, hole = 2, porous = 4 };
 
 // The oversetInterpolation dictionary of system/fvSchemes.
 struct InverseDistanceSettings {
@@ -36,6 +36,17 @@ struct InverseDistanceSettings {
     Vec3 searchBoxMax{};
     bool hasSearchBoxDivisions{false};
     std::array<label, 3> searchBoxDivisions{1, 1, 1};
+    // OpenFOAM v2412 holeLayers/useLayer: the holes grow by useLayer - 1
+    // face-neighbour layers before the fringe is placed (1 = no growth).
+    label holeLayers{0};
+    label useLayer{1};
+    // OpenFOAM v2412: an interpolated cell whose nearest donor is a hole
+    // (or, without allowInterpolatedDonors, an interpolated cell) becomes
+    // POROUS: no stencil, solved like a calculated cell.
+    bool porousDonors{false};
+    bool allowInterpolatedDonors{true};
+    // trackingInverseDistance: voxelMeshSearch's voxel indexing.
+    bool tracking{false};
 };
 
 // The result of a stencil update.

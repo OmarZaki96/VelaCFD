@@ -181,7 +181,11 @@ bool oldLevelInterpolated(const std::string& name) {
 
 }  // namespace
 
-bool detail::oversetOldLevelInterpolated(const std::string& name) { return oldLevelInterpolated(name); }
+// v2412 interpolates the registered fields in name order (csorted), so a
+// field always comes before its old level and the old level is interpolated.
+bool detail::oversetOldLevelInterpolated(const std::string& name) {
+    return io::v2412Dialect() || oldLevelInterpolated(name);
+}
 
 OverBuoyantPimpleSolver::OverBuoyantPimpleSolver(const std::string& caseDir, std::ostream& log)
     : BuoyantPimpleSolver(caseDir, log, "", allowOverset(true), true) {
@@ -193,6 +197,7 @@ OverBuoyantPimpleSolver::OverBuoyantPimpleSolver(const std::string& caseDir, std
     // grad(p).
     overset_->suppress("grad(p_rgh)");
     ctx_->setOverset(overset_);
+    pcorrOversetRows_ = !io::v2412Dialect();
     const label n = ctx_->nCells();
     cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
     interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n + ctx_->nGhosts()), scalar(1)));
@@ -224,10 +229,22 @@ OverBuoyantPimpleSolver::~OverBuoyantPimpleSolver() { ctx_->setOverset(nullptr);
 Array<scalar> OverBuoyantPimpleSolver::faceMask(const Array<scalar>& cellMask) const {
     Array<scalar> fm(ctx_->nFaces());
     detail::oversetFaceMask(ctx_->view(), cellMask.data(), fm.data());
+    // v2412: localMin across the overset patches gives 0 there.
+    if (io::v2412Dialect()) {
+        // On the device (InterSolver::faceMask's form).
+        scalar* f = fm.data();
+        const label ni = ctx_->nInternalFaces();
+        for (label i = 0; i < U_->nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U_->patchField(i);
+            if (pf.type() != "overset" || pf.size() == 0) continue;
+            const label f0 = ni + pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { f[f0 + k] = 0; });
+        }
+    }
     return fm;
 }
 
-void OverBuoyantPimpleSolver::updateOverset() {
+void OverBuoyantPimpleSolver::updateOverset(bool correctPhi) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells();
@@ -253,7 +270,7 @@ void OverBuoyantPimpleSolver::updateOverset() {
     };
     ov.interpolate(U_->internal().data());
     if (oldLevelInterpolated(U_->name())) {
-        if (U_->oldTimeRef().size() == nc) ov.interpolate(U_->oldTimeRef().data());
+        if (U_->oldTimeRef().size() >= nc) ov.interpolate(U_->oldTimeRef().data());
         interpLevels(U0_);
     }
     interp(*p_);
@@ -275,10 +292,11 @@ void OverBuoyantPimpleSolver::updateOverset() {
     if (dpdt_) interp(*dpdt_);
     interp(*gh_);
     if (alphat_) interp(*alphat_);
+    if (correctPhi && divRhoU_.size() >= nc) ov.interpolate(divRhoU_.data());
     // The wall distance y is a registered field too (wallDist), so it is
     // interpolated after the motion recomputed it.
     if (const auto* sst = dynamic_cast<const models::KOmegaSST*>(turbulence_.get())) {
-        if (sst->yCells().size() == nc) ov.interpolate(const_cast<scalar*>(sst->yCells().data()));
+        if (sst->yCells().size() >= nc) ov.interpolate(const_cast<scalar*>(sst->yCells().data()));
     }
     detail::interpolateModelFields(ov, *turbulence_, nc);
 
@@ -305,9 +323,19 @@ void OverBuoyantPimpleSolver::updateOverset() {
             Vec3* ob = rhoU.boundary().data();
             parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * uc[c]; });
             parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = rb[b] * ub[b]; });
+            // v2412: the rho*U result is interpolated at the acceptors.
+            if (io::v2412Dialect()) ov.interpolate(oc);
         }
         const auto ri = fv::fvc::interpolate(rhoU);
         blendRhoUfKernel(v, fmo.data(), fm.data(), ri.values().data(), Uf_.data(), phi_->values().data());
+    }
+    if (io::v2412Dialect()) {
+        // v2412 correctRhoPhiFaceMask.H masks phi, then correctPhi.H adds
+        // the pcorr flux unmasked (masked again at the end of pEqn); U is
+        // not masked here.
+        if (correctPhi) correctPhiAfterMotion();
+        makeFluxRelative(*phi_);
+        return;
     }
     // U *= cellMask (cells, and the boundary values that accept assignment).
     scaleVecKernel(nc, cellMask_.data(), U_->internal().data());
@@ -315,13 +343,15 @@ void OverBuoyantPimpleSolver::updateOverset() {
         const std::vector<scalar> cm = cellMask_.toHost();
         std::vector<Vec3> ub = U_->boundary().toHost();
         const std::vector<label>& owner = polyMesh_->owner;
+        const std::vector<label>& polyFace = ctx_->mesh().polyFaces();
         const label ni = ctx.nInternalFaces();
         bool changed = false;
         for (label i = 0; i < U_->nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U_->patchField(i);
             if (!pf.assignable() || pf.isEmpty() || pf.coupled()) continue;
             for (label k = 0; k < pf.size(); ++k) {
-                const scalar m = cm[static_cast<std::size_t>(owner[pf.start() + k])];
+                const scalar m =
+                    cm[static_cast<std::size_t>(owner[polyFace[static_cast<std::size_t>(pf.start() + k)]])];
                 if (m == scalar(1)) continue;
                 ub[static_cast<std::size_t>(pf.boundaryStart() + k)] =
                     m * ub[static_cast<std::size_t>(pf.boundaryStart() + k)];
@@ -385,6 +415,9 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
     rhoFromThermo();
     fv::volScalarField psip0 = scalarTemp(ctx, "psip0");
     product(psip0, psi, *pt_);
+    const bool v24 = io::v2412Dialect();
+    // v2412: every field result is interpolated at the acceptors.
+    if (v24) overset_->interpolate(psip0.internal().data());
 
     // rAU = 1/A (A interpolated by its boundary evaluation), then
     // mesh.interpolate(rAU).
@@ -399,6 +432,7 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
     }
     fv::volScalarField rhorAU = scalarTemp(ctx, "(rho*rAU)");
     product(rhorAU, *rho_, rAU);
+    if (v24) overset_->interpolate(rhorAU.internal().data());
     const fv::surfaceScalarField rhorAUf = fv::fvc::interpolate(rhorAU);
 
     // HbyA = constrainHbyA(rAU*H, U, p_rgh), H interpolated.
@@ -412,10 +446,17 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         Vec3* hb = HbyA.internal().data();
         Vec3* hbb = HbyA.boundary().data();
         parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = ri[c] * ph[c]; });
+        if (v24) overset_->interpolate(hb);
         parallel_for(nb, VELA_LAMBDA(label b) { hbb[b] = rb[b] * ph[mv.owner[ni + b]]; });
         const Vec3* ub = U.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
+            // v2412: an overset patch takes the cell's value.
+            if (v24 && pf.type() == "overset") {
+                const label b0 = pf.boundaryStart();
+                parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = hb[mv.owner[ni + b0 + k]]; });
+                continue;
+            }
             if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             const label b0 = pf.boundaryStart();
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
@@ -447,13 +488,23 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         Vec3* ob = rhoHbyA.boundary().data();
         parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * hc[c]; });
         parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * hb[b]; });
+        if (v24) {
+            overset_->interpolate(oc);
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const fv::PatchField<Vec3>& pf = U.patchField(i);
+                if (pf.type() != "overset") continue;
+                const label b0 = pf.boundaryStart();
+                parallel_for(pf.size(), VELA_LAMBDA(label k) { ob[b0 + k] = oc[mv.owner[ni + b0 + k]]; });
+            }
+        }
         const fv::surfaceScalarField fl = fv::fvc::flux(rhoHbyA);
         const scalar* a = fl.values().data();
         const scalar* pg = phig.values().data();
         scalar* ph = phiHbyA.values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? a[f] + pg[f] : scalar(0); });
     }
-    if (ddtCorr) {
+    // v2412's overBuoyantPimpleDyMFoam pEqn has no ddtCorr.
+    if (ddtCorr && !v24) {
         const Array<scalar> fmo = faceMask(cellMaskOld_);
         addRhoDdtCorr(rhorAUf, phiHbyA, fmo.data(), true);
     }
@@ -508,7 +559,8 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
             parallel_for(
                 nf, VELA_LAMBDA(label f) { qo[f] = v.active(f) > 0 ? (pg[f] + b[f]) / ra[f] : scalar(0); });
         }
-        const auto rec = fv::fvc::reconstruct(q);
+        // reconstruct's own correctBoundaryConditions interpolates rec.
+        auto rec = fv::fvc::reconstruct(q);
         {
             Vec3* ui = U.internal().data();
             const Vec3* hb = HbyA.internal().data();
@@ -516,6 +568,15 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
             const Vec3* rc = rec.internal().data();
             const scalar* cm = cellMask_.data();
             parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = cm[c] * (hb[c] + r[c] * rc[c]); });
+            if (v24) {
+                // cellMask*(HbyA + rAU*rec): one pass per operation.
+                parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = r[c] * rc[c]; });
+                overset_->interpolate(ui);
+                parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = hb[c] + ui[c]; });
+                overset_->interpolate(ui);
+                parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = cm[c] * ui[c]; });
+                overset_->interpolate(ui);
+            }
             // The boundary values of the product that accept assignment.
             Array<Vec3> rhs(nb);
             Vec3* rv = rhs.data();
@@ -537,6 +598,19 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
 
     // p = p_rgh + rho*gh
     updateStaticPressure(false);
+    if (v24) {
+        // rho*gh, then the sum: one pass each.
+        Array<scalar> t(nc);
+        scalar* tp = t.data();
+        const scalar* ri = rho_->internal().data();
+        const scalar* gi = gh_->internal().data();
+        const scalar* pr = pRgh.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = ri[c] * gi[c]; });
+        overset_->interpolate(tp);
+        scalar* pi = pt_->internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = pr[c] + tp[c]; });
+        overset_->interpolate(pi);
+    }
     solveContinuityOverset(o.finalOuter);
     compressibleContinuityErrors();
     if (pRgh.needReference()) {
@@ -545,16 +619,33 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
         } else {
             fv::volScalarField psiP = scalarTemp(ctx, "(psi*p)");
             product(psiP, psi, *pt_);
+            if (v24) overset_->interpolate(psiP.internal().data());
             shiftThermoPressure((initialMass_ - domainIntegrate(ctx, psiP.internal().data())) / compressibility);
-            correctThermoRho(psip0);
+            correctThermoRho(psip0, false);  // thermo.correctRho(psi*p - psip0): no limits
             rhoFromThermo();
             pRghFromP();
+            if (v24) {
+                // p - rho*gh: one pass each.
+                Array<scalar> t(nc);
+                scalar* tp = t.data();
+                const scalar* ri = rho_->internal().data();
+                const scalar* gi = gh_->internal().data();
+                const scalar* pi = pt_->internal().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { tp[c] = ri[c] * gi[c]; });
+                overset_->interpolate(tp);
+                scalar* wi = pRgh.internal().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { wi[c] = pi[c] - tp[c]; });
+                overset_->interpolate(wi);
+            }
         }
     } else {
-        correctThermoRho(psip0);
+        correctThermoRho(psip0, false);  // thermo.correctRho(psi*p - psip0): no limits
     }
     rhoFromThermo();
-    correctRhoUf();
+    // v2412: the rho*U result is interpolated at the acceptors.
+    correctRhoUf([this](Vec3* c) {
+        if (io::v2412Dialect()) overset_->interpolate(c);
+    });
     updateDpdt();
     const Array<scalar> fm = faceMask(cellMask_);
     scaleKernelOB(nf, fm.data(), phi_->values().data());
@@ -562,6 +653,8 @@ void OverBuoyantPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, c
 
 void OverBuoyantPimpleSolver::stepOverset() {
     clearSolverRecords();
+    // divrhoU on the mesh before the move (v2412 correctPhi).
+    if (io::v2412Dialect() && algorithmDict().getOrDefault<bool>("correctPhi", true)) storeDivRhoU();
     storeOldTimesRho();
     const io::Dictionary& d = algorithmDict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
@@ -569,7 +662,9 @@ void OverBuoyantPimpleSolver::stepOverset() {
     const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
     const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
     const bool ddtCorr = d.getOrDefault<bool>("ddtCorr", true);
-    if (d.getOrDefault<bool>("correctPhi", false))
+    // createDyMControls.H: correctPhi defaults to mesh.dynamic() in v2412.
+    const bool correctPhi = d.getOrDefault<bool>("correctPhi", io::v2412Dialect());
+    if (correctPhi && !io::v2412Dialect())
         io::refuse("overset", "overBuoyantPimpleDyMFoam: correctPhi is not supported yet");
     if (d.getOrDefault<bool>("moveMeshOuterCorrectors", false))
         io::refuse("overset", "overBuoyantPimpleDyMFoam: moveMeshOuterCorrectors is not supported");
@@ -584,7 +679,7 @@ void OverBuoyantPimpleSolver::stepOverset() {
             overset_->setSolving(true);
             moveMesh(false, final);
             overset_->setSolving(false);
-            updateOverset();
+            updateOverset(correctPhi);
             profileMark("mesh motion");
         }
         storePrevIterRho();

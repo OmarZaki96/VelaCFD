@@ -144,6 +144,7 @@ std::string generateSource(const Source& src) {
     const std::string T = src.fieldType == "vector" ? "Foam::vector" : "Foam::scalar";
     const std::string id = identifier(src.name);
     const bool fo = src.kind == Source::Kind::functionObject;
+    const bool motion = src.kind == Source::Kind::motionSolver;
     const bool f1 = src.kind == Source::Kind::function1;
     const bool pf1 = src.kind == Source::Kind::patchFunction1;
     const char* typeName = src.kind == Source::Kind::fixedValue ? "codedFixedValue"
@@ -151,12 +152,14 @@ std::string generateSource(const Source& src) {
                            : fo                                 ? "coded function object"
                            : f1                                 ? "coded Function1"
                            : pf1                                ? "coded PatchFunction1"
+                           : motion                             ? "coded motion solver"
                                                                 : "codedSource";
     const std::string base = src.kind == Source::Kind::fixedValue ? "Foam::codedFixedValueBase<" + T + ">"
                              : src.kind == Source::Kind::mixed    ? "Foam::codedMixedBase<" + T + ">"
                              : fo                                 ? std::string("Foam::codedFunctionObjectBase")
                              : f1                                 ? "Foam::codedFunction1Base<" + T + ">"
                              : pf1                                ? "Foam::codedPatchFunction1Base<" + T + ">"
+                             : motion                             ? std::string("Foam::codedMotionSolverBase")
                                                                   : "Foam::codedSourceBase<" + T + ">";
     const std::string where = escapeLiteral(src.where);
     std::ostringstream os;
@@ -195,6 +198,8 @@ std::string generateSource(const Source& src) {
         method(T + " value(const Foam::scalar x) const", "code", src.code);
     } else if (pf1) {
         method("Foam::tmp<Foam::Field<" + T + ">> value(const Foam::scalar x) const", "code", src.code);
+    } else if (motion) {
+        method("Foam::tmp<Foam::pointField> curPoints() const", "code", src.code);
     } else {
         method("void updateCoeffs()", "code", src.code);
     }
@@ -317,7 +322,9 @@ EntryFunction load(const Source& src, std::ostream& log) {
                               "faceZone.H",
                               "fileName.H",
                               "fvModels.H",
-                              "emptyFvPatchField.H"})
+                              "emptyFvPatchField.H",
+                              "transformField.H",
+                              "boundBox.H"})
             writeIfChanged(dir / h, "#include \"vela_coded_api.H\"\n");
         for (const char* h : {"constants.H", "physicoChemicalConstants.H", "thermodynamicConstants.H",
                               "standardConstants.H", "fundamentalConstants.H"})
