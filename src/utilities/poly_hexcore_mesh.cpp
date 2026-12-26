@@ -8071,9 +8071,10 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             // The box's sides too (a baffle ending on one cuts small faces there).
             if (const std::size_t nm = mergeSkewedWallCells(mesh, 0, keepPatch, firstWall, true))
                 std::cout << "Skewed faces: " << nm << " joined to a neighbour face or cell\n";
-            // Those left: their short edges collapsed (box sides and zone
-            // surfaces keep their points).
-            std::vector<char> pinnedPatch(keepPatch);
+            // Those left: their short edges collapsed. Box sides keep their
+            // points; zone surfaces may lose a point, since both their sides
+            // share it and change together.
+            std::vector<char> pinnedPatch(keepPatch.size(), 0);
             for (label p = 0; p < firstWall && p < static_cast<label>(pinnedPatch.size()); ++p)
                 pinnedPatch[static_cast<std::size_t>(p)] = 1;
             if (dict.getOrDefault<bool>("collapseSkewedEdges", true))
