@@ -3192,7 +3192,14 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             if (of13) {
                 const std::vector<std::string> objects = foamHeadedFiles(tdir);
                 std::map<std::string, std::string> plain;
-                for (const auto& [name, cls] : fields) plain[name] = cls;
+                for (const auto& [name, cls] : fields)
+                    if (!(name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0)) plain[name] = cls;
+                // A lone <name>.orig point field as <name>, as the FV fields
+                // (DTCHullMoving's pointDisplacement.orig).
+                for (const auto& [name, cls] : fields)
+                    if (name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0 &&
+                        !plain.count(name.substr(0, name.size() - 5)))
+                        plain[name.substr(0, name.size() - 5)] = cls;
                 for (const char* group : {"pointScalarField", "pointVectorField", "pointSphericalTensorField",
                                           "pointSymmTensorField", "pointTensorField"})
                     for (const std::string& n : foamClassFieldOrder(objects, plain, group))

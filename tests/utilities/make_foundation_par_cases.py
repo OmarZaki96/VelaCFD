@@ -78,6 +78,13 @@ def case(root, fmt, nProcs):
         [("walls", ["type fixedValue", "value uniform 310.98765432101234"]),
          ("atmosphere", ["type inletOutlet", "inletValue uniform 300", "value uniform 300"]),
          ("frontAndBack", ["type empty"])]))
+    # A point field only as .orig (DTCHullMoving's pointDisplacement.orig):
+    # OpenFOAM 13 decomposes it as pointDisplacement.
+    write(f"{root}/0/pointDisplacement.orig", "pointVectorField", "0", field(
+        "pointVectorField", "[0 1 0 0 0 0 0]", "uniform (0 0 0)",
+        [("walls", ["type fixedValue", "value uniform (0 0.001 0)"]),
+         ("atmosphere", ["type calculated", "value uniform (0 0 0)"]),
+         ("frontAndBack", ["type empty"])]))
     write(f"{root}/0/uniform/time", "dictionary", "0/uniform",
           "value           0;\nname            \"0\";\nindex           0;\ndeltaT          0.01;\n")
     write(f"{root}/constant/g", "uniformDimensionedVectorField", "constant",
