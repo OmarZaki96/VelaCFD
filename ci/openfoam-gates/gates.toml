@@ -2247,7 +2247,7 @@ name = "icoReactingV2412"
 title = "icoReactingMultiphaseInterFoam in the v2412 dialect (rotating mixer, evaporation, tabulated thermo)"
 shard = "multiphase-a"
 script = "tests/multiphase/ico_reacting_v2412_validation.sh"
-estimate = 30
+estimate = 40
 
 [[gate]]
 name = "interMRF"
@@ -2653,4 +2653,11 @@ name = "of14CaseSyntax"
 title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13VoFPcorrNames"
+title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr settings, alphaPhi.<phase> and rho written, and a restart from OpenFOAM 13's own fields, against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
 estimate = 1
