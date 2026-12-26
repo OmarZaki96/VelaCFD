@@ -3302,7 +3302,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             if (of13) {
                 std::cout << "Selecting decomposer " << method << "\n";
                 if (!levels.empty()) {
-                    for (const auto& lv : levels) std::cout << "Selecting decomposer " << lv.method << "\n";
+                    for (const auto& lv : levels)
+                        std::cout << (io::foundationVersion() >= 14 ? "    " : "") << "Selecting decomposer " << lv.method
+                                  << "\n";  // (OpenFOAM 14 indents the levels)
                     std::cout << "decompositionMethod multiLevel :\n";
                     for (std::size_t i = 0; i < levels.size(); ++i)
                         std::cout << "    level " << i << " decomposing with " << levels[i].method << " into "

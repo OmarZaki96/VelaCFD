@@ -33,7 +33,7 @@
 #   IOobjectList order).
 # Every file OpenFOAM wrote must match (numbers within 1e-9 of the column
 # scale), VelaCFD must write no other file, and the logs must have the same
-# lines after dropping banners, timings and paths.
+# lines, spacing included, after dropping banners, timings and paths.
 # Must-fail control: OpenFOAM 13 topoSet sphere with radius 0.03 -> 0.031.
 #
 # The stored cases come from the settings sweep harness (one directory per

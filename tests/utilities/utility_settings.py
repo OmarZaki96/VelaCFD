@@ -76,7 +76,8 @@ def logLines(t, case):
         l = re.sub(r' in = [-+0-9.eE]+ s', ' in = T s', l)
         l = l.replace(case, 'CASE').replace('"%s"' % os.path.basename(case), '"CASE"')
         l = l.replace(os.path.dirname(case), 'RUN')
-        out.append(re.sub(r'\s+', ' ', l).strip())
+        # (whitespace kept: OpenFOAM's column alignment is compared too)
+        out.append(l.rstrip())
     return out
 
 def snapshot(case):
