@@ -585,6 +585,14 @@ set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTI
 # same way.
 set_source_files_properties(src/fv/dfsem_kernels.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 set_source_files_properties(src/mesh/overset_overlap_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+# Parcel tracking and injection: a parcel placed on a tet face (an
+# injector on a cell face) leaves it or slides along it depending on the last
+# bit of its barycentric coordinates, so the device must round as the host
+# (OpenFOAM) does.
+set_source_files_properties(src/lagrangian/kinematic_cloud.cpp src/lagrangian/cloud13.cpp src/lagrangian/track_mesh.cpp
+                            src/lagrangian/cloud_files.cpp src/lagrangian/point_interpolation.cpp
+                            src/lagrangian/mppic.cpp src/lagrangian/pair_collision.cpp src/solvers/lagrangian.cpp
+                            PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)
