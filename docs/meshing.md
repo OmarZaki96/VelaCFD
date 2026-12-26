@@ -8,6 +8,10 @@ on their meshes.
 
 ## Poly-hexcore mesher
 
+Settings by kind of geometry, a starter dictionary and the measured
+accuracy: [poly-hexcore-guide.md](poly-hexcore-guide.md). This section is
+the full reference.
+
 Status: experimental. Stages 1 to 3 and a first layer stage run on the host
 (`vela polyHexcoreMesh`, dictionary `system/polyHexcoreMeshDict`); quality
 fixes and the GPU paths are still to come. What is implemented:
