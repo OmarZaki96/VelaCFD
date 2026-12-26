@@ -4721,7 +4721,8 @@ RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, s
     for (label i = 0; i < U_->nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U_->patchField(i);
         const std::string t = pf.type();
-        if ((pf.coupled() && t != "processor") || t == "partialSlip" || t == "fixedNormalSlip" || t == "wedge" || t == "directionMixed")
+        if ((pf.coupled() && t != "processor") || t == "partialSlip" || t == "fixedNormalSlip" || t == "wedge" ||
+            t == "directionMixed")
             io::refuse("boundaryField", "U patch " + polyMesh_->patches[static_cast<std::size_t>(i)].name + ": type " +
                                             t + " is not supported in rhoPimpleAdiabaticFoam cases yet");
     }
