@@ -90,6 +90,7 @@ private:
     std::vector<label> cellFaceOffsets_, cellFaces_;
     bool coupledPoints_ = false;
     label nShared_ = 0;               // points shared with other processors
+    bool foundationRules_ = false;  // OpenFOAM 13 point synchronisation across cyclics
     std::vector<label> sharedEntry_;  // per point: entry among them, or -1
     std::vector<char> sharedMaster_;  // per point: this processor holds the master copy
     // processorCyclic patches of translational cyclics: per face vertex (in
