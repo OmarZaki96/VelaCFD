@@ -5,16 +5,19 @@
 # Validation gate of OpenFOAM v2412's topological cuttingPlane in a
 # decomposed run (the vortexShed tutorial's zNormal plane): each processor
 # cuts its own cells, and the processors' faces, written in processor order,
-# are v2412's merged surface face for face.
+# are v2412's merged surface face for face. Also the tutorial's forces with
+# writeFields: each processor writes its force and moment fields (v2412
+# names them without the "<object>:" prefix unless useNamePrefix is set).
 #
 # The case: one skewed, graded block (8 x 6 x 3 cells) decomposed simple
 # (2 2 1), scalar T and vector V fields set from the cell centres (stored,
-# with OpenFOAM v2412's raw surfaces of `postProcess -parallel`, in
+# with OpenFOAM v2412's raw surfaces of `pimpleFoam -postProcess -parallel`, in
 # tests/solvers/data/v2412TopoCutParallel). vela -postProcess -parallel
 # writes three cuttingPlanes (cell values; regularise diagcell, none and
 # cell); every number within 1e-12 of the largest reference magnitude of
-# its column.
-# Must-fail control: the planes moved by 1e-6 must FAIL.
+# its column. p and U are set from the cell centres too, for forces on the
+# walls (writeFields yes): each processor's force and moment files to 1e-12.
+# Must-fail control: the planes and the forces' CofR moved by 1e-6 must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -60,7 +63,12 @@ application pimpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTim
 writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 17;
 functions
 {
-    readTV { type readFields; libs (fieldFunctionObjects); fields (T V); }
+    readTV { type readFields; libs (fieldFunctionObjects); fields (T V p U); }
+    forces
+    {
+        type forces; libs (forces); writeControl writeTime;
+        patches (walls); CofR ($(python3 -c "print(0.5 + $s)") 0.5 0.05); writeFields yes; rho rhoInf; rhoInf 1;
+    }
     cuts
     {
         type surfaces; libs (sampling); writeControl writeTime;
@@ -84,7 +92,10 @@ interpolationSchemes { default linear; }
 snGradSchemes { default corrected; }
 X
     } > "$c/system/fvSchemes"
-    { hdr dictionary fvSolution; echo "solvers {}"; } > "$c/system/fvSolution"
+    { hdr dictionary fvSolution; echo "solvers {} PIMPLE { nCorrectors 1; pRefCell 0; pRefValue 0; }"; } \
+        > "$c/system/fvSolution"
+    { hdr dictionary transportProperties; echo "transportModel Newtonian; nu 0.01;"; } > "$c/constant/transportProperties"
+    { hdr dictionary turbulenceProperties; echo "simulationType laminar;"; } > "$c/constant/turbulenceProperties"
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -109,14 +120,22 @@ write('T', 'volScalarField', '[0 0 0 1 0 0 0]', 'scalar',
       ['%.17g' % (x * x + 3 * y + 7 * y * y * x + 11 * z * y) for x, y, z in cs])
 write('V', 'volVectorField', '[0 1 -1 0 0 0 0]', 'vector',
       ['(%.17g %.17g %.17g)' % (y * x, 2 * z - x * x, x + y * z) for x, y, z in cs])
+write('p', 'volScalarField', '[0 2 -2 0 0 0 0]', 'scalar',
+      ['%.17g' % (0.3 * x * y + z * z - 0.1 * x) for x, y, z in cs])
+write('U', 'volVectorField', '[0 1 -1 0 0 0 0]', 'vector',
+      ['(%.17g %.17g %.17g)' % (x * x - y, z + x * y, 0.5 * y * y) for x, y, z in cs])
 PY
     rm -f "$of/0/C" "$of/0/Cx" "$of/0/Cy" "$of/0/Cz"
-    (cd "$of" && decomposePar > log.decomposePar 2>&1 && $MPIRUN -np 4 postProcess -parallel -time 0 > log.run 2>&1) ||
+    (cd "$of" && decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 4 pimpleFoam -postProcess -parallel -time 0 > log.run 2>&1) ||
         { echo "OpenFOAM v2412 failed (see $of)"; exit 1; }
     rm -rf "${REF:?}"
-    mkdir -p "$REF/fields" "$REF/cuts"
-    cp "$of/0/T" "$of/0/V" "$REF/fields/"
+    mkdir -p "$REF/fields" "$REF/cuts" "$REF/forces"
+    cp "$of/0/T" "$of/0/V" "$of/0/p" "$of/0/U" "$REF/fields/"
     cp "$of/postProcessing/cuts/0/"*.raw "$REF/cuts/"
+    for p in 0 1 2 3; do
+        for f in force moment; do cp "$of/processor$p/0/$f" "$REF/forces/$f.$p"; done
+    done
     echo "references written to $REF"
     exit 0
 fi
@@ -147,29 +166,42 @@ PY
 }
 
 runCase() {  # <dir>
-    local c=$1 f
+    local c=$1
     cp "$REF/fields/"* "$c/0/"
-    # The solver's -postProcess (vela postProcess runs serially) reads the
-    # application's fields: uniform ones, not sampled.
-    for f in p U; do
-        { hdr "vol$([ $f = p ] && echo Scalar || echo Vector)Field" $f
-          echo "dimensions [0 2 -2 0 0 0 0]; internalField uniform $([ $f = p ] && echo 0 || echo '(0 0 0)');"
-          echo "boundaryField { walls { type zeroGradient; } fb { type zeroGradient; } }"; } > "$c/0/$f"
-    done
-    sed -i 's/^dimensions \[0 2 -2/dimensions [0 1 -1/' "$c/0/U"
-    { hdr dictionary transportProperties; echo "transportModel Newtonian; nu 0.01;"; } > "$c/constant/transportProperties"
-    { hdr dictionary turbulenceProperties; echo "simulationType laminar;"; } > "$c/constant/turbulenceProperties"
-    { hdr dictionary fvSolution; echo "solvers {} PIMPLE { nCorrectors 1; pRefCell 0; pRefValue 0; }"; } > "$c/system/fvSolution"
+    # (vela postProcess runs serially: the solver's -postProcess here.)
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
         "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
         $MPIRUN -np 4 "$BUILD/vela" -postProcess -parallel -time 0 > log.run 2>&1) ||
         { echo "vela failed in $c"; tail -20 "$c/log.run"; return 1; }
 }
 
+# The numbers of a field file (internal and boundary values, in order).
+fieldNumbers() {  # <file> <out>
+    python3 - "$1" "$2" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+s = s[s.index('internalField'):]
+nums = re.findall(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?', re.sub(r'List<vector>|procBoundary\d+to\d+', ' ', s))
+open(sys.argv[2], 'w').write('\n'.join(nums) + '\n')
+PY
+}
+
 compareAll() {  # <dir>
-    local c=$1 bad=0 f
+    local c=$1 bad=0 f p
     for f in "$REF/cuts/"*.raw; do
         compareTables "$c/postProcessing/cuts/0/$(basename "$f")" "$f" || bad=1
+    done
+    for p in 0 1 2 3; do
+        for f in force moment; do
+            if [ ! -f "$c/processor$p/0/$f" ]; then
+                echo "  processor$p/0/$f: missing  FAILED"
+                bad=1
+                continue
+            fi
+            fieldNumbers "$REF/forces/$f.$p" "$c/ref.$f.$p"
+            fieldNumbers "$c/processor$p/0/$f" "$c/vela.$f.$p"
+            compareTables "$c/vela.$f.$p" "$c/ref.$f.$p" || bad=1
+        done
     done
     return $bad
 }
@@ -187,10 +219,10 @@ makeCase "$ctl" 1e-6
 if runCase "$ctl"; then
     if compareAll "$ctl" > "$ctl/compare.log" 2>&1; then
         cat "$ctl/compare.log"
-        echo "must-fail control (planes moved by 1e-6) PASSED: the comparison cannot see it"
+        echo "must-fail control (planes and CofR moved by 1e-6) PASSED: the comparison cannot see it"
         fail=1
     else
-        echo "must-fail control (planes moved by 1e-6): FAIL as required"
+        echo "must-fail control (planes and CofR moved by 1e-6): FAIL as required"
     fi
 else
     fail=1

@@ -158,6 +158,9 @@ end points) and cumulative sums when asked.
 (patch face values of the selected patches, porous cell values, zero
 elsewhere), forceCoeffs only `<name>:forceCoeff` and `<name>:momentCoeff`
 (the same over Aref pDyn and Aref lRef pDyn), at its write times as v1912.
+In v2412 cases the names have no `<name>:` prefix unless `useNamePrefix`
+is set (`force`, `moment`, ...), and in decomposed runs each processor
+writes its own part (processor patches zero), as v2412.
 The force and moment fields exist from the start, so probes, patchProbes
 and surfaces can sample them every step (vortexShed probes `forces:force`).
 Refused in decomposed runs. Both objects set v1912's results (Cd, ...,
