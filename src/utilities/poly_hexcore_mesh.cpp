@@ -20,6 +20,9 @@
 // name for a single region); the box faces are patches xMin ... zMax.
 #include "vela/utilities/poly_hexcore_mesh.hpp"
 
+#if __has_include(<malloc.h>)
+#include <malloc.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -754,25 +757,35 @@ public:
         out.clear();
         std::array<int, 3> a{}, b{};
         range(lo, hi, a, b);
+        // Triangles whose bounding box misses the box are dropped as they
+        // are gathered, so that only the few left are sorted. A bin's list
+        // is in increasing order already, so one bin needs no sort.
+        int nBins = 0;
         for (int k = a[2]; k <= b[2]; ++k)
             for (int j = a[1]; j <= b[1]; ++j)
                 for (int i = a[0]; i <= b[0]; ++i) {
                     const std::uint64_t key = bin(i, j, k);
                     for (std::size_t h = slot(key); key_[h] != kEmpty; h = (h + 1) & mask_)
                         if (key_[h] == key) {
-                            out.insert(out.end(), tri_.begin() + static_cast<std::ptrdiff_t>(begin_[h]),
-                                       tri_.begin() + static_cast<std::ptrdiff_t>(end_[h]));
+                            const std::size_t n0 = out.size();
+                            for (std::size_t q = begin_[h]; q < end_[h]; ++q) {
+                                const Triangle& tr = tris_[static_cast<std::size_t>(tri_[q])];
+                                bool apart = false;
+                                for (int r = 0; r < 3; ++r) apart = apart || tr.lo[r] > hi[r] || tr.hi[r] < lo[r];
+                                if (!apart) out.push_back(tri_[q]);
+                            }
+                            nBins += out.size() > n0;
                             break;
                         }
                 }
-        std::sort(out.begin(), out.end());
-        out.erase(std::unique(out.begin(), out.end()), out.end());
+        if (nBins > 1) {
+            std::sort(out.begin(), out.end());
+            out.erase(std::unique(out.begin(), out.end()), out.end());
+        }
         std::size_t n = 0;
         for (int t : out) {
             const Triangle& tr = tris_[static_cast<std::size_t>(t)];
-            bool apart = false;
-            for (int q = 0; q < 3; ++q) apart = apart || tr.lo[q] > hi[q] || tr.hi[q] < lo[q];
-            if (!apart && triBoxOverlap(lo, hi, tr.p[0], tr.p[1], tr.p[2])) out[n++] = t;
+            if (triBoxOverlap(lo, hi, tr.p[0], tr.p[1], tr.p[2])) out[n++] = t;
         }
         out.resize(n);
     }
@@ -928,6 +941,91 @@ std::array<int, 2> readLevel(const io::Dictionary& d, const std::string& where) 
 // share edges form one cell (a cube can hold several). The same lattice
 // points and crossings give the same runs on both sides of a shared piece,
 // so the mesh stays conformal.
+
+// A face's point loop with room for six points in place: the cut makes
+// tens of millions of faces, nearly all with six points or fewer, and a
+// heap block for each (with the gaps freeing them leaves) was most of the
+// cut's memory.
+class FaceLoop {
+public:
+    static constexpr std::uint32_t kInline = 6;
+    FaceLoop() = default;
+    FaceLoop(const std::vector<label>& v) { assign(v.data(), v.data() + v.size()); }
+    FaceLoop(std::initializer_list<label> v) { assign(v.begin(), v.end()); }
+    FaceLoop(const FaceLoop& o) { assign(o.begin(), o.end()); }
+    FaceLoop(FaceLoop&& o) noexcept { take(o); }
+    FaceLoop& operator=(const FaceLoop& o) {
+        if (this != &o) assign(o.begin(), o.end());
+        return *this;
+    }
+    FaceLoop& operator=(FaceLoop&& o) noexcept {
+        if (this != &o) {
+            release();
+            take(o);
+        }
+        return *this;
+    }
+    FaceLoop& operator=(const std::vector<label>& v) {
+        assign(v.data(), v.data() + v.size());
+        return *this;
+    }
+    ~FaceLoop() { release(); }
+    explicit operator std::vector<label>() const { return std::vector<label>(begin(), end()); }
+    std::size_t size() const { return n_; }
+    bool empty() const { return n_ == 0; }
+    label* data() { return heap_ ? heap_ : buf_; }
+    const label* data() const { return heap_ ? heap_ : buf_; }
+    label* begin() { return data(); }
+    label* end() { return data() + n_; }
+    const label* begin() const { return data(); }
+    const label* end() const { return data() + n_; }
+    label& operator[](std::size_t i) { return data()[i]; }
+    const label& operator[](std::size_t i) const { return data()[i]; }
+    label& front() { return data()[0]; }
+    const label& front() const { return data()[0]; }
+    label& back() { return data()[n_ - 1]; }
+    const label& back() const { return data()[n_ - 1]; }
+    void clear() { n_ = 0; }
+    void reserve(std::size_t n) {
+        if (n <= cap()) return;
+        label* h = new label[n];
+        std::copy(begin(), end(), h);
+        delete[] heap_;
+        heap_ = h;
+        cap_ = static_cast<std::uint32_t>(n);
+    }
+    void push_back(label x) {
+        if (n_ == cap()) reserve(2 * cap());
+        data()[n_++] = x;
+    }
+    template <class It>
+    void assign(It b, It e) {
+        n_ = 0;
+        reserve(static_cast<std::size_t>(std::distance(b, e)));
+        for (; b != e; ++b) data()[n_++] = *b;
+    }
+
+private:
+    std::size_t cap() const { return heap_ ? cap_ : kInline; }
+    void release() {
+        delete[] heap_;
+        heap_ = nullptr;
+        cap_ = 0;
+        n_ = 0;
+    }
+    void take(FaceLoop& o) {
+        n_ = o.n_;
+        cap_ = o.cap_;
+        heap_ = o.heap_;
+        if (!heap_) std::copy(o.buf_, o.buf_ + n_, buf_);
+        o.heap_ = nullptr;
+        o.cap_ = 0;
+        o.n_ = 0;
+    }
+    label buf_[kInline];
+    std::uint32_t n_ = 0, cap_ = 0;
+    label* heap_ = nullptr;
+};
 
 struct LatticeKeyHash {
     std::size_t operator()(const mesher::Lattice& p) const {
@@ -2676,7 +2774,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         return dot(tr.normal, n) < 0 ? tr.patch : tris[static_cast<std::size_t>(tr.twin)].patch;
     };
     struct OutFace {
-        std::vector<label> v;
+        FaceLoop v;
         label own, nei, patch;
     };
     std::vector<OutFace> out;
@@ -2804,6 +2902,9 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     release(sheetSnapped);
     release(uncutRuns);
     release(runBegin);
+#if defined(__GLIBC__)
+    malloc_trim(0);  // the tables above and the cells' face lists
+#endif
     stage("before Agglomeration");
     // Agglomeration. Per cell: whether it is a cut piece, and the volume of
     // a whole cube of its level.
@@ -2858,7 +2959,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         // each empty side.
         {
             std::vector<int> nOld(static_cast<std::size_t>(n), 0);
-            for (label c = 0; c < nCellsOut; ++c) ++nOld[static_cast<std::size_t>(renum[static_cast<std::size_t>(find(c))])];
+            for (label c = 0; c < nCellsOut; ++c)
+                ++nOld[static_cast<std::size_t>(renum[static_cast<std::size_t>(find(c))])];
             std::map<std::pair<label, label>, std::vector<std::size_t>> sides;
             for (std::size_t i = 0; i < out.size(); ++i)
                 if (out[i].nei < 0 && out[i].patch < 6 && nOld[static_cast<std::size_t>(out[i].own)] > 1)
@@ -3067,7 +3169,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     // loop folding around a thin part of the surface) is split along a
     // diagonal into two faces whose pyramids are not, recursively.
     {
-        auto faceGeom = [&](const std::vector<label>& v, D3& fcOut, D3& faOut) {
+        auto faceGeom = [&](const auto& v, D3& fcOut, D3& faOut) {
             D3 avg{0, 0, 0};
             for (label q : v) avg = add(avg, points[static_cast<std::size_t>(q)]);
             avg = mul(1.0 / static_cast<double>(v.size()), avg);
@@ -3157,7 +3259,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 continue;
             }
             std::vector<std::vector<label>> parts;
-            if (!split(out[i].v, centre, parts)) {
+            if (!split(std::vector<label>(out[i].v), centre, parts)) {
                 badWallCells.insert(out[i].own);
                 continue;
             }
@@ -3235,7 +3337,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 std::multimap<std::vector<label>, std::size_t> zoneFaceAt;
                 for (std::size_t i = 0; i < out.size(); ++i)
                     if (out[i].nei < 0 && zonePatch[static_cast<std::size_t>(out[i].patch)]) {
-                        std::vector<label> key = out[i].v;
+                        std::vector<label> key(out[i].v.begin(), out[i].v.end());
                         std::sort(key.begin(), key.end());
                         zoneFaceAt.emplace(std::move(key), i);
                     }
@@ -3247,7 +3349,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     if (otherBad.count(c) || !badWallCells.count(c) || touched[static_cast<std::size_t>(c)]) continue;
                     std::vector<std::pair<std::size_t, std::size_t>> pairs;
                     for (std::size_t i : faces) {
-                        std::vector<label> key = out[i].v;
+                        std::vector<label> key(out[i].v.begin(), out[i].v.end());
                         std::sort(key.begin(), key.end());
                         // The partner: the other side's wall on the same
                         // points (sheet walls share their points).
@@ -3344,7 +3446,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         // within 45 degrees) when the joined face has a positive pyramid
         // and a lower skewness.
         {
-            auto wallSkew = [&](const std::vector<label>& v, const D3& centre) {
+            auto wallSkew = [&](const auto& v, const D3& centre) {
                 D3 c, a;
                 faceGeom(v, c, a);
                 const double ma = std::sqrt(dot(a, a));
@@ -3426,7 +3528,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             // the centre over it, when every face of the merged cell keeps a
             // positive pyramid and no face gets more skewed than it was or
             // than checkMesh allows.
-            auto intSkew = [&](const std::vector<label>& v, const D3& c, const D3& a, const D3& co, const D3& cn) {
+            auto intSkew = [&](const auto& v, const D3& c, const D3& a, const D3& co, const D3& cn) {
                 const D3 d = sub(cn, co), cpf = sub(c, co);
                 const double ad = dot(a, d);
                 if (std::abs(ad) <= 0) return 1e300;
@@ -3636,15 +3738,42 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             }
         }
     }
-    std::sort(out.begin(), out.end(), [](const OutFace& p, const OutFace& q) {
-        const bool pi = p.nei >= 0, qi = q.nei >= 0;
-        if (pi != qi) return pi;
-        if (pi) return std::tie(p.own, p.nei) < std::tie(q.own, q.nei);
-        return std::tie(p.patch, p.own) < std::tie(q.patch, q.own);
-    });
+    // Sorted through small keys: std::sort makes the same comparisons and
+    // moves whatever the element type, so the order (ties included) is the
+    // one sorting the faces themselves gives, without moving their lists.
+    {
+        struct Key {
+            label own, nei, patch;
+            std::uint32_t at;
+        };
+        std::vector<Key> keys(out.size());
+        for (std::size_t i = 0; i < out.size(); ++i)
+            keys[i] = {out[i].own, out[i].nei, out[i].patch, static_cast<std::uint32_t>(i)};
+        std::sort(keys.begin(), keys.end(), [](const Key& p, const Key& q) {
+            const bool pi = p.nei >= 0, qi = q.nei >= 0;
+            if (pi != qi) return pi;
+            if (pi) return std::tie(p.own, p.nei) < std::tie(q.own, q.nei);
+            return std::tie(p.patch, p.own) < std::tie(q.patch, q.own);
+        });
+        std::vector<OutFace> sorted;
+        sorted.reserve(out.size());
+        for (const Key& k : keys) sorted.push_back(std::move(out[k.at]));
+        out.swap(sorted);
+    }
     PolyMesh m;
     m.nCells = nCellsOut;
     std::vector<label> pointNew(points.size(), -1);
+    {
+        std::size_t nv = 0, ni = 0;
+        for (const OutFace& f : out) {
+            nv += f.v.size();
+            ni += f.nei >= 0;
+        }
+        m.faceVertices.reserve(nv);
+        m.faceOffsets.reserve(out.size() + 1);
+        m.owner.reserve(out.size());
+        m.neighbour.reserve(ni);
+    }
     m.faceOffsets.push_back(0);
     for (const OutFace& f : out) {
         for (label p : f.v) {
@@ -3662,13 +3791,16 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         if (f.nei >= 0) m.neighbour.push_back(f.nei);
     }
     label start = static_cast<label>(m.neighbour.size());
+    std::vector<label> patchSize(patchNames.size(), 0);
+    for (const OutFace& f : out)
+        if (f.nei < 0 && f.patch >= 0 && static_cast<std::size_t>(f.patch) < patchNames.size())
+            ++patchSize[static_cast<std::size_t>(f.patch)];
     for (std::size_t p = 0; p < patchNames.size(); ++p) {
         Patch pp;
         pp.name = patchNames[p];
         pp.type = patchTypes[p];
         pp.start = start;
-        for (const OutFace& f : out)
-            if (f.nei < 0 && f.patch == static_cast<label>(p)) ++pp.size;
+        pp.size = patchSize[p];
         start += pp.size;
         m.patches.push_back(pp);
     }
@@ -4520,6 +4652,22 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
             }
         if (nMerge == 0) break;
         total += nMerge;
+        // The geometry and the cells' face lists are not needed past here:
+        // freed, so that they do not add to the peak of the rebuild.
+        {
+            auto release = [](auto& x) { std::decay_t<decltype(x)>().swap(x); };
+            release(P);
+            release(fcv);
+            release(fav);
+            release(fDone);
+            release(cfStart);
+            release(cfList);
+            release(ccv);
+            release(cDone);
+            release(siPre);
+            release(keepFace);
+            release(touched);
+        }
         // The merged mesh: cells renumbered, faces between a merged pair
         // gone, internal faces in upper-triangular order, unused points
         // dropped.
@@ -4560,12 +4708,27 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
             }
             faces.push_back(g);
         }
-        std::stable_sort(faces.begin(), faces.end(), [](const F& a, const F& b) {
-            const bool ai = a.nei >= 0, bi = b.nei >= 0;
-            if (ai != bi) return ai;
-            if (ai) return std::tie(a.own, a.nei) < std::tie(b.own, b.nei);
-            return std::tie(a.patch, a.own) < std::tie(b.patch, b.own);
-        });
+        // Internal faces by (owner, neighbour), then boundary faces by
+        // (patch, owner), each stably: two counting passes per part (the
+        // order a stable comparison sort gives, in linear time).
+        {
+            std::vector<F> tmp(faces.size());
+            auto pass = [&](const F* b, const F* e, F* to, std::size_t nKeys, auto key) {
+                std::vector<std::size_t> at(nKeys + 1, 0);
+                for (const F* f = b; f != e; ++f) ++at[static_cast<std::size_t>(key(*f)) + 1];
+                for (std::size_t k = 0; k < nKeys; ++k) at[k + 1] += at[k];
+                for (const F* f = b; f != e; ++f) to[at[static_cast<std::size_t>(key(*f))]++] = *f;
+            };
+            const auto mid = std::stable_partition(faces.begin(), faces.end(), [](const F& f) { return f.nei >= 0; });
+            const auto nI = static_cast<std::size_t>(mid - faces.begin());
+            const auto nCk = static_cast<std::size_t>(nNew), nPk = m.patches.size();
+            pass(faces.data(), faces.data() + nI, tmp.data(), nCk, [](const F& f) { return f.nei; });
+            pass(tmp.data(), tmp.data() + nI, faces.data(), nCk, [](const F& f) { return f.own; });
+            pass(faces.data() + nI, faces.data() + faces.size(), tmp.data() + nI, nCk,
+                 [](const F& f) { return f.own; });
+            pass(tmp.data() + nI, tmp.data() + faces.size(), faces.data() + nI, nPk,
+                 [](const F& f) { return f.patch; });
+        }
         PolyMesh r;
         r.nCells = nNew;
         std::vector<label> pointNew(m.points.size(), -1);
@@ -5822,8 +5985,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             // (20 layers expanding 1.5 make a first layer 1/7400 of the
             // cube; the limit of 1000 refused every column).
             if (!(controls && controls->found("maxVolumeRatio"))) {
-                const double first =
-                    ls.finalLayerThickness / std::pow(ls.expansionRatio, std::max(ls.nLayers - 1, 0));
+                const double first = ls.finalLayerThickness / std::pow(ls.expansionRatio, std::max(ls.nLayers - 1, 0));
                 if (first > 0) ls.maxVolumeRatio = std::max(ls.maxVolumeRatio, 10.0 / first);
             }
             // Layers grow from the surface (default with cut cells) or out
@@ -6655,6 +6817,11 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     st = CutStats{};
                     mesh = cutCellMesh(tree, cut, seed, *gridPtr, tris, patchNames, patchTypes, clamp, snap,
                                        minVolumeFraction, wallFan, noSnap, st, cellSize, sharpAngle, noCornerSplit);
+#if defined(__GLIBC__)
+                    // The cut frees tens of millions of small blocks; handed
+                    // back here, they do not add to the stages below.
+                    malloc_trim(0);
+#endif
                     std::size_t added = 0, addedC = 0;
                     for (const auto& q : st.unsnap) added += noSnap.insert(q).second;
                     // Corner cubes split in two next to a cell with a
