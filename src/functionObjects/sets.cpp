@@ -872,7 +872,12 @@ void Sets::buildSets() {
     }
     // OpenFOAM v1912 (sampledSets::read) lists the sets once, and writes
     // nothing per sample.
-    if (!sets_.empty()) {
+    // v2412 (sampledSets::read): "Sampled set:" with each set's writer.
+    if (!sets_.empty() && io::v2412Dialect() && !io::foundationDialect()) {
+        host.log() << "Sampled set:\n";
+        for (const auto& s : sets_) host.log() << "    " << s.name << " -> " << (vtk_ ? "vtk" : "raw") << "\n";
+        host.log() << "\n";
+    } else if (!sets_.empty()) {
         host.log() << "Reading set description:\n";
         for (const auto& s : sets_) host.log() << "    " << s.name << "\n";
         host.log() << "\n";
@@ -883,7 +888,11 @@ void Sets::write() {
     if (disabled_) return;
     std::vector<const fv::volScalarField*> sf;
     std::vector<const fv::volVectorField*> vf;
-    std::vector<std::string> sNames, vNames;
+    std::vector<std::string> sNames, vNames, tNames;
+    // Symmetric tensors (turbulenceProperties:R read by postProcess, or
+    // published by turbulenceFields): cell and boundary values, six
+    // components (xx xy xz yy yz zz) per value.
+    std::vector<std::vector<double>> tCellsAll, tBoundaryAll;
     for (const auto& f : fields_) {
         if (const fv::volScalarField* s = scalarField(f)) {
             sf.push_back(s);
@@ -891,6 +900,22 @@ void Sets::write() {
         } else if (const fv::volVectorField* v = vectorField(f)) {
             vf.push_back(v);
             vNames.push_back(f);
+        } else if (const auto ht = host_.functionObjectSymmTensors.find(f);
+                   ht != host_.functionObjectSymmTensors.end() && ht->second.internal && ht->second.boundary) {
+            tNames.push_back(f);
+            tCellsAll.push_back(*ht->second.internal);
+            tBoundaryAll.push_back(*ht->second.boundary);
+        } else if (const fv::VolField<SymmTensor>* t = host_.context().registry().symmTensorField(f)) {
+            const auto flat = [](const std::vector<SymmTensor>& x) {
+                std::vector<double> o;
+                o.reserve(6 * x.size());
+                for (const SymmTensor& v : x)
+                    for (const scalar c : {v.xx, v.xy, v.xz, v.yy, v.yz, v.zz}) o.push_back(c);
+                return o;
+            };
+            tNames.push_back(f);
+            tCellsAll.push_back(flat(t->internalToHost()));
+            tBoundaryAll.push_back(flat(t->boundaryToHost()));
         } else {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
                                   "sets: field " + f + " not found");
@@ -898,7 +923,7 @@ void Sets::write() {
     }
     // OpenFOAM (v1912 and v2412) writes nothing, not even the time directory, when none of the
     // fields exist (a kOmegaSST field list in a kEpsilon setup).
-    if (sf.empty() && vf.empty()) return;
+    if (sf.empty() && vf.empty() && tNames.empty()) return;
     const int P = host_.caseRef().control().writePrecision;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
     if (parallel::master()) fs::create_directories(dir);
@@ -915,15 +940,33 @@ void Sets::write() {
             vPoints.push_back(cellPoint_->pointValues(vCells.back(), f->boundaryToHost()));
         }
     }
+    // Per tensor field: cell values, and point values for cellPoint (the
+    // constraint patches transform them, as OpenFOAM's do).
+    std::vector<std::vector<SymmTensor>> tCells, tPoints;
+    for (std::size_t j = 0; j < tNames.size(); ++j) {
+        const auto unflat = [](const std::vector<double>& x) {
+            std::vector<SymmTensor> o(x.size() / 6);
+            for (std::size_t i = 0; i < o.size(); ++i) {
+                const double* c = x.data() + 6 * i;
+                o[i] = SymmTensor(static_cast<scalar>(c[0]), static_cast<scalar>(c[1]), static_cast<scalar>(c[2]),
+                                  static_cast<scalar>(c[3]), static_cast<scalar>(c[4]), static_cast<scalar>(c[5]));
+            }
+            return o;
+        };
+        tCells.push_back(unflat(tCellsAll[j]));
+        if (cellPoint_) tPoints.push_back(cellPoint_->pointValues(tCells.back(), unflat(tBoundaryAll[j])));
+    }
+    const std::size_t tFirst = 5 + sf.size() + 3 * vf.size();
     struct Ensemble {
         std::vector<double> sum, mn, mx;
         long long size = 0;
     };
     const bool v2412Results = io::v2412Dialect() && !io::foundationDialect();
-    std::vector<Ensemble> ensemble(sf.size() + vf.size());
+    std::vector<Ensemble> ensemble(sf.size() + vf.size() + tNames.size());
     for (const Set& set : sets_) {
-        // Row per sample: key, priority, x, y, z, scalars..., vectors...
-        const std::size_t width = 5 + sf.size() + 3 * vf.size();
+        // Row per sample: key, priority, x, y, z, scalars..., vectors...,
+        // symmetric tensors...
+        const std::size_t width = tFirst + 6 * tNames.size();
         const label n = static_cast<label>(set.cells.size());
         std::vector<double> rows(static_cast<std::size_t>(n) * width, 0.0);
         for (label k = 0; k < n; ++k) {
@@ -971,6 +1014,20 @@ void Sets::write() {
                 }
             }
         }
+        for (std::size_t j = 0; j < tCells.size(); ++j)
+            for (label k = 0; k < n; ++k) {
+                const std::size_t ks = static_cast<std::size_t>(k);
+                const SymmTensor t = cellPoint_
+                                         ? CellPointInterpolation::interpolate(set.weights[ks], tCells[j], tPoints[j])
+                                         : tCells[j][static_cast<std::size_t>(set.cells[ks])];
+                double* r = rows.data() + ks * width + tFirst + 6 * j;
+                r[0] = t.xx;
+                r[1] = t.xy;
+                r[2] = t.xz;
+                r[3] = t.yy;
+                r[4] = t.yz;
+                r[5] = t.zz;
+            }
         // All processors' samples, in order along the set.
         if (parallel::nRanks() > 1) {
             const std::vector<long long> counts = parallel::allGather(static_cast<long long>(n));
@@ -1040,6 +1097,8 @@ void Sets::write() {
             };
             for (std::size_t j = 0; j < sf.size(); ++j) field(sNames[j], 5 + j, 1, j);
             for (std::size_t j = 0; j < vf.size(); ++j) field(vNames[j], 5 + sf.size() + 3 * j, 3, sf.size() + j);
+            for (std::size_t j = 0; j < tNames.size(); ++j)
+                field(tNames[j], tFirst + 6 * j, 6, sf.size() + vf.size() + j);
         }
         if (!parallel::master()) continue;
         // Axis coordinate(s).
@@ -1111,6 +1170,7 @@ void Sets::write() {
             };
             if (!sNames.empty()) writeVtk(sNames, 5, 1);
             if (!vNames.empty()) writeVtk(vNames, 5 + sNames.size(), 3);
+            if (!tNames.empty()) writeVtk(tNames, tFirst, 6);
             continue;
         }
         if (v2412Results) {
@@ -1119,7 +1179,8 @@ void Sets::write() {
             std::string fn = set.name;
             for (const auto& s : sNames) fn += "_" + s;
             for (const auto& v : vNames) fn += "_" + v;
-            if (!sNames.empty() || !vNames.empty()) writeFile(fn + ".xy", 5, sNames.size() + 3 * vNames.size());
+            for (const auto& t : tNames) fn += "_" + t;
+            writeFile(fn + ".xy", 5, sNames.size() + 3 * vNames.size() + 6 * tNames.size());
             continue;
         }
         if (!sNames.empty()) {
@@ -1132,11 +1193,20 @@ void Sets::write() {
             for (const auto& v : vNames) fn += "_" + v;
             writeFile(fn + ".xy", 5 + sNames.size(), 3 * vNames.size());
         }
+        if (!tNames.empty()) {
+            std::string fn = set.name;
+            for (const auto& t : tNames) fn += "_" + t;
+            writeFile(fn + ".xy", tFirst, 6 * tNames.size());
+        }
     }
     if (v2412Results && !sets_.empty()) {
         for (std::size_t j = 0; j < ensemble.size(); ++j) {
             const Ensemble& e = ensemble[j];
-            const std::string arg = "(" + (j < sf.size() ? sNames[j] : vNames[j - sf.size()]) + ")";
+            const std::string arg = "(" +
+                                    (j < sf.size()               ? sNames[j]
+                                     : j < sf.size() + vf.size() ? vNames[j - sf.size()]
+                                                                 : tNames[j - sf.size() - vf.size()]) +
+                                    ")";
             std::vector<double> avg = e.sum;
             if (e.size > 0)
                 for (double& x : avg) x /= static_cast<double>(e.size);

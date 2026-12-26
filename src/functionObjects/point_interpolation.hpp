@@ -142,6 +142,7 @@ private:
     std::vector<Vec3> cornerDir_;
     void makeConstraints();
     void constrain(std::vector<Vec3>& v) const;
+    void constrain(std::vector<SymmTensor>& v) const;
 };
 
 // Whether a patch type couples its faces to other cells (no patch values

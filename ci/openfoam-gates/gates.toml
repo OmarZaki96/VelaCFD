@@ -2976,3 +2976,10 @@ title = "OpenFOAM v2412 relaxed snGrad scheme (limited relaxed, snGrad(p) field 
 shard = "solvers-2"
 script = "tests/solvers/relaxed_sngrad2412_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "setsSymmTensor2412"
+title = "OpenFOAM v2412 sets on a symmetric-tensor field (cellPoint with symmetry/symmetryPlane point constraints, combined raw file, log) against stored v2412 files"
+shard = "solvers-2"
+script = "tests/functionObjects/sets_symm_tensor2412_validation.sh"
+estimate = 1

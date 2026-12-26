@@ -50,7 +50,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `mag`, `components`, `grad`, `div`, `Lambda2`, ... | fields | [field operations](#field-operations) |
 | `turbulenceFields` | `turbulenceProperties:<field>` fields | k, epsilon, omega, nuTilda, nut, nuEff, R, devReff, L, I |
 | `volFieldValue` | `volFieldValue.dat` | sums, averages, integrals, min/max and CoV over all cells |
-| `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format) |
+| `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format); scalar, vector and symmetric-tensor fields (such as `turbulenceProperties:R`), with cellPoint tensors transformed at symmetry, symmetryPlane and wedge points as in OpenFOAM |
 | `surfaces` | `<field>_<surface>.raw` or `<surface>.vtp` per write time | values on patches and plane cuts (raw or vtk format) |
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
 | `wallBoundedStreamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | tracks over wall faces along the near-wall velocity, from patch face seeds |

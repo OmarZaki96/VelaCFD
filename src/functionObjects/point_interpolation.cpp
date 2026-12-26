@@ -762,6 +762,59 @@ void CellPointInterpolation::constrain(std::vector<Vec3>& v) const {
     }
 }
 
+namespace {
+// OpenFOAM's transform(tensor, symmTensor) (rot & st & rot.T()), with its
+// order of operations; tt symmetric (I - n n, I - 2 n n or d d).
+SymmTensor transformSymm(const Tensor& tt, const SymmTensor& st) {
+    const scalar ax = tt.xx * st.xx + tt.xy * st.xy + tt.xz * st.xz;
+    const scalar bx = tt.xx * st.xy + tt.xy * st.yy + tt.xz * st.yz;
+    const scalar cx = tt.xx * st.xz + tt.xy * st.yz + tt.xz * st.zz;
+    const scalar ay = tt.yx * st.xx + tt.yy * st.xy + tt.yz * st.xz;
+    const scalar by = tt.yx * st.xy + tt.yy * st.yy + tt.yz * st.yz;
+    const scalar cy = tt.yx * st.xz + tt.yy * st.yz + tt.yz * st.zz;
+    const scalar az = tt.zx * st.xx + tt.zy * st.xy + tt.zz * st.xz;
+    const scalar bz = tt.zx * st.xy + tt.zy * st.yy + tt.zz * st.yz;
+    const scalar cz = tt.zx * st.xz + tt.zy * st.yz + tt.zz * st.zz;
+    return SymmTensor(ax * tt.xx + bx * tt.xy + cx * tt.xz, ax * tt.yx + bx * tt.yy + cx * tt.yz,
+                      ax * tt.zx + bx * tt.zy + cx * tt.zz, ay * tt.yx + by * tt.yy + cy * tt.yz,
+                      ay * tt.zx + by * tt.zy + cy * tt.zz, az * tt.zx + bz * tt.zy + cz * tt.zz);
+}
+// I - c n n
+Tensor minusSqr(const Vec3& n, scalar c) {
+    return Tensor{1 - c * (n.x * n.x), -c * (n.x * n.y), -c * (n.x * n.z), -c * (n.y * n.x),   1 - c * (n.y * n.y),
+                  -c * (n.y * n.z),    -c * (n.z * n.x), -c * (n.z * n.y), 1 - c * (n.z * n.z)};
+}
+}  // namespace
+
+// The same constraints for symmetric tensors (pointConstraints::
+// constrainCorners and the constraint point patch fields transform them).
+void CellPointInterpolation::constrain(std::vector<SymmTensor>& v) const {
+    for (const PointOp& op : patchOps_) {
+        for (std::size_t i = 0; i < op.points.size(); ++i) {
+            SymmTensor& x = v[static_cast<std::size_t>(op.points[i])];
+            const Vec3& n = op.normals[i];
+            if (op.project) {
+                x = transformSymm(minusSqr(n, 1), x);
+            } else {
+                x = (x + transformSymm(minusSqr(n, 2), x)) / scalar(2);
+            }
+        }
+    }
+    for (std::size_t i = 0; i < cornerPoints_.size(); ++i) {
+        SymmTensor& x = v[static_cast<std::size_t>(cornerPoints_[i])];
+        const Vec3& d = cornerDir_[i];
+        if (cornerRank_[i] == 1) {
+            x = transformSymm(minusSqr(d, 1), x);
+        } else if (cornerRank_[i] == 2) {
+            const Tensor dd{d.x * d.x, d.x * d.y, d.x * d.z, d.y * d.x, d.y * d.y,
+                            d.y * d.z, d.z * d.x, d.z * d.y, d.z * d.z};
+            x = transformSymm(dd, x);
+        } else {
+            x = SymmTensor{};
+        }
+    }
+}
+
 template <class T>
 std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellValues,
                                                    const std::vector<T>& boundaryValues) const {
@@ -783,7 +836,7 @@ std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellVal
         for (label p = 0; p < nPoints; ++p)
             out[static_cast<std::size_t>(p)] =
                 out[static_cast<std::size_t>(p)] * separatedNorm_[static_cast<std::size_t>(p)];
-    if constexpr (std::is_same_v<T, Vec3>) constrain(out);
+    if constexpr (std::is_same_v<T, Vec3> || std::is_same_v<T, SymmTensor>) constrain(out);
     return out;
 }
 
@@ -796,6 +849,8 @@ template std::vector<scalar> CellPointInterpolation::pointValues(const std::vect
                                                                  const std::vector<scalar>&) const;
 template std::vector<Vec3> CellPointInterpolation::pointValues(const std::vector<Vec3>&,
                                                                const std::vector<Vec3>&) const;
+template std::vector<SymmTensor> CellPointInterpolation::pointValues(const std::vector<SymmTensor>&,
+                                                                     const std::vector<SymmTensor>&) const;
 template std::vector<scalar> CellPointInterpolation::pointValues(const fv::VolField<scalar>&) const;
 template std::vector<Vec3> CellPointInterpolation::pointValues(const fv::VolField<Vec3>&) const;
 
