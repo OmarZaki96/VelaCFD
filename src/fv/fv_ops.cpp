@@ -244,8 +244,10 @@ void cellMDLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradT
                 }
             }
             GradType<T> G = g[c];
+            // Face by face in OpenFOAM's order (coupled faces with their
+            // patch): each projection starts from the previous one.
             for (label q = v.m.cellFaceOffsets[c]; q < v.m.cellFaceOffsets[c + 1]; ++q) {
-                const label f = v.m.cellFaces[q];
+                const label f = v.m.cellFacesFoam[q];
                 if (f >= v.m.nInternalFaces && v.boundaryActive[f - v.m.nInternalFaces] == 0) continue;
                 const Vec3 dcf = v.m.Cf[f] - v.m.C[c];
                 for (int d = 0; d < nc; ++d) {
@@ -282,8 +284,9 @@ void faceLimitKernel(const FvView v, const T* vi, const T* vb, const scalar* fix
             const T vc = vi[c];
             GradType<T> G = g[c];
             scalar lim = 1;
+            // faceMDLimited projects face by face: OpenFOAM's face order.
             for (label q = v.m.cellFaceOffsets[c]; q < v.m.cellFaceOffsets[c + 1]; ++q) {
-                const label f = v.m.cellFaces[q];
+                const label f = v.m.cellFacesFoam[q];
                 T vo, vn;
                 bool ownerSide = true;
                 if (f < v.m.nInternalFaces) {

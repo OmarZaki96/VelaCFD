@@ -339,7 +339,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology, bool deviceAssemble)
             bk[static_cast<std::size_t>(f - nInternalFaces_)] = nf - d * ndc[f];
     });
 
-    if (!sameTopology) uploadTopology(owner, neighbour, nPI);
+    if (!sameTopology) uploadTopology(owner, neighbour, nPI, nPF);
     Sf_.assign(g.faceAreas);
     Cf_.assign(g.faceCentres);
     C_.assign(C);
@@ -356,8 +356,11 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology, bool deviceAssemble)
 
 // The face cells and the cell -> faces CSR of a new topology (or new
 // coupled faces).
-void FvMesh::uploadTopology(const std::vector<label>& owner, const std::vector<label>& neighbour, label nPI) {
+void FvMesh::uploadTopology(const std::vector<label>& owner, const std::vector<label>& neighbour, label nPI,
+                            label nPF) {
     const Couplings& cp = couplings_;
+    const label nG = cp.nGhosts;
+    const std::vector<label>& polyFace = polyFace_;
     polyFaceDev_ = Array<label>();  // moveOnDevice uploads it again
     static std::atomic<std::uint64_t> versions{0};
     topologyVersion_ = ++versions;
@@ -392,6 +395,29 @@ void FvMesh::uploadTopology(const std::vector<label>& owner, const std::vector<l
     neighbour_.assign(neighbour);
     cellFaceOffsets_.assign(offsets);
     cellFaces_.assign(cellFaces);
+    // The same lists in OpenFOAM's face order, for order-dependent
+    // per-face updates (multi-directional limiters): the PolyMesh's
+    // internal faces, then its patches in order, the coupled faces
+    // where their patch is (cellFaces puts them right after the
+    // internal faces). Only coupled meshes differ.
+    if (nG > 0) {
+        const label nPlain = nPF + nG;
+        auto key = [&](label f) -> label { return f < nPlain ? polyFace[f] : nPlain + f; };
+        std::vector<label> order;
+        order.reserve(static_cast<std::size_t>(nFaces_));
+        for (label f = 0; f < nFaces_; ++f)
+            if (listed[f]) order.push_back(f);
+        std::stable_sort(order.begin(), order.end(), [&](label a, label b) { return key(a) < key(b); });
+        std::vector<label> foam(offsets.back());
+        std::vector<label> fill2(offsets.begin(), offsets.end() - 1);
+        for (const label f : order) {
+            foam[fill2[owner[f]]++] = f;
+            if (f < nPI) foam[fill2[neighbour[f]]++] = f;
+        }
+        cellFacesFoam_.assign(foam);
+    } else {
+        cellFacesFoam_ = Array<label>();
+    }
 }
 
 void FvMesh::setFaceAreas(const std::vector<std::pair<label, Vec3>>& faces) {
@@ -556,7 +582,7 @@ void FvMesh::buildOnDevice(const PolyMesh& mesh, bool sameTopology, label nPI, l
         for (label f = 0; f < nFaces_; ++f) owner[f] = mesh.owner[polyFace[f]];
         for (label f = 0; f < nPI; ++f) neighbour[f] = mesh.neighbour[f];
         for (label gi = 0; gi < nG; ++gi) neighbour[nPI + gi] = nCells_ + gi;
-        uploadTopology(owner, neighbour, nPI);
+        uploadTopology(owner, neighbour, nPI, mesh.nFaces());
     }
     if (polyFaceDev_.size() != nFaces_) polyFaceDev_.assign(polyFace_);
     if (nG > 0) {
@@ -1001,6 +1027,7 @@ FvMeshView FvMesh::view() const {
     v.nonOrthDeltaCoeffs = nonOrthDeltaCoeffs_.data();
     v.cellFaceOffsets = cellFaceOffsets_.data();
     v.cellFaces = cellFaces_.data();
+    v.cellFacesFoam = cellFacesFoam_.size() > 0 ? cellFacesFoam_.data() : cellFaces_.data();
     v.nGhosts = couplings_.nGhosts;
     return v;
 }

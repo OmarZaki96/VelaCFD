@@ -55,6 +55,10 @@ struct FvMeshView {
 
     const label* cellFaceOffsets{nullptr};  // nCells+1
     const label* cellFaces{nullptr};        // faces of each cell (internal and boundary, without empty patches)
+    // cellFaces in OpenFOAM's face order (internal faces, then the patches
+    // in order with the coupled ones where their patch is); the same array
+    // as cellFaces on meshes without coupled patches.
+    const label* cellFacesFoam{nullptr};
 
     // Ghost cells of coupled patches (see vela/mesh/coupling.hpp): cell
     // indices nCells .. nCells+nGhosts-1. Coupled faces are internal faces
@@ -282,7 +286,7 @@ private:
     // movePoints with the geometry on the device; false when the FvMesh
     // arrays must be built again on the host (new coupled faces).
     bool moveOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const Couplings* couplings);
-    void uploadTopology(const std::vector<label>& owner, const std::vector<label>& neighbour, label nPI);
+    void uploadTopology(const std::vector<label>& owner, const std::vector<label>& neighbour, label nPI, label nPF);
     void buildOnDevice(const PolyMesh& mesh, bool sameTopology, label nPI, label nG, label nE);
     bool moveStitchedOnDevice(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, const Couplings* couplings);
 
@@ -331,7 +335,7 @@ private:
     bool moving_ = false;
     bool presetV0_ = false;
     std::vector<scalar> topoOldV0_, topoOldV00_;
-    Array<label> cellFaceOffsets_, cellFaces_;
+    Array<label> cellFaceOffsets_, cellFaces_, cellFacesFoam_;
     Array<label> donorOffsets_, donorCells_, ghostTransform_, donorTransform_;
     Array<scalar> donorWeights_;
     Array<Tensor> transforms_;

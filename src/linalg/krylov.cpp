@@ -1687,10 +1687,6 @@ PBiCG::PBiCG(SolverControls c) : LinearSolver(std::move(c)) {}
 PBiCG::~PBiCG() = default;
 
 SolverPerformance PBiCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
-    if (A.addressing().hasInterfaces()) {
-        if (!coupled_) coupled_ = std::make_unique<PBiCGStab>(controls_);
-        return coupled_->solve(A, x, b);
-    }
     const label n = A.nCells();
     SolverPerformance perf;
     perf.solverName = controls_.preconditioner + "PBiCG";
