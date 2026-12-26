@@ -52,6 +52,7 @@ one is on `PATH`).
 | `getApplication` | `application` of `system/controlDict`; for OpenFOAM Foundation cases without one, `foamRun` (a `solver` entry) or `foamMultiRun` (`regionSolvers`) |
 | `getSolver`, `getNumberOfProcessors [dict]`, `getNumberOfPatchFaces <patch> [region]` | the solver module, the number of subdomains, a patch's face count |
 | `restore0Dir [-processor]` | `0/` from `0.orig/` (in every processor directory with `-processor`) |
+| `remove0DirFields [-region <r>] [--] <fields>` | delete those fields from `0/[<r>]` and every `processor*/0/[<r>]` (v2606 tutorials) |
 | `cloneCase`, `cloneParallelCase`, `cloneMesh` | copy a case's set-up, with its processor directories, or its mesh (fails when the source has none) |
 | `isTest`, `notTest`, `isParallel`, `isTrue` | argument and switch tests |
 | `canCompile` | true: VelaCFD evaluates `#calc`, `#eval` and coded entries itself or refuses what it cannot run |

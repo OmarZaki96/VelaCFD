@@ -294,3 +294,30 @@ restore0Dir() {
     fi
     return 0
 }
+
+# remove0DirFields [-region <r>] [--] <fields...>: deletes those field files
+# from 0/[<r>] and every processor*/0/[<r>] (OpenFOAM v2606 tutorials).
+remove0DirFields() {
+    _vela_region=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+        '') ;;
+        --) shift; break ;;
+        -region) _vela_region="$2"; shift ;;
+        *) break ;;
+        esac
+        shift
+    done
+    if [ "$#" -eq 0 ]; then
+        echo "No fields specified for ${_vela_region:+region=$_vela_region }" 1>&2
+        return 0
+    fi
+    echo "Remove 0/ fields${_vela_region:+ [$_vela_region]} : $*" 1>&2
+    for _vela_d in 0/"$_vela_region" processor*/0/"$_vela_region"; do
+        [ -d "$_vela_d" ] || continue
+        for _vela_f in $*; do
+            [ -f "$_vela_d/$_vela_f" ] && rm -f -- "$_vela_d/$_vela_f"
+        done
+    done
+    return 0
+}
