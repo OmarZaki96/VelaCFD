@@ -651,10 +651,13 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // The buoyant solvers (p_rgh) set a reference level in both cases.
     // OpenFOAM 13/14 (pressureReference): a transient run reads the level
     // too, and applies it when the thermo is incompressible.
-    const io::Dictionary* refDict = fvSol.findDict(algorithm_);
-    const bool foundationTransientRef = io::foundationDialect() && compressible_ && !setup_.twoPhase &&
-                                        setup_.pressureName == "p" && refDict &&
-                                        (refDict->found("pRefCell") || refDict->found("pRefPoint"));
+    // (Looked up without marking anything read: solvers that never use the
+    // algorithm dictionary leave it to the unread-entry report.)
+    const io::Entry* refEntry = fvSol.findEntry(algorithm_, false, false, false);
+    const io::Dictionary* refDict = refEntry && refEntry->isDict() ? &refEntry->dict() : nullptr;
+    const bool foundationTransientRef =
+        io::foundationDialect() && compressible_ && !setup_.twoPhase && setup_.pressureName == "p" && refDict &&
+        (refDict->findEntry("pRefCell", false, false, false) || refDict->findEntry("pRefPoint", false, false, false));
     if (hasPressure() && !setup_.noPressureReference && p_->needReference() &&
         (setup_.pressureReference || foundationTransientRef ||
          !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase)))) {
