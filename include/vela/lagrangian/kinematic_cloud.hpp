@@ -54,7 +54,7 @@ struct PatchRule {
     int symmetry = 0;    // symmetry, symmetryPlane: particle::hitSymmetryPatch
     int transfer = 0;    // 1: processor patch (the parcel moves to the neighbouring processor)
     int handled = 0;
-    int group = -1;  // statistics entry of the interaction model
+    int group = -1;   // statistics entry of the interaction model
     int recycle = 0;  // RecycleInteraction: 1 + the recyclePatches entry this patch is the outlet of
 };
 
@@ -550,6 +550,7 @@ public:
     // An MPPIC cloud with a packing or damping model (v1912 supports neither
     // on a moving mesh).
     bool mppicPackingOrDamping() const { return mppic_ && (mppic_->packingActive() || mppic_->dampingActive()); }
+    bool mppicDamping() const { return mppic_ && mppic_->dampingActive(); }
     void setImplicitPackingSolver(ImplicitPackingSolver s) {
         if (mppic_) mppic_->setImplicitPackingSolver(std::move(s));
     }
@@ -678,8 +679,8 @@ private:
     Array<int> srcMGid_;    // carrier specie of each srcM component
     Array<label> srcOffsets_, srcList_, srcFill_, srcTot_;
     scalar alphaMax_ = 1;
-    bool colliding_ = true;       // a CollidingCloud (basicKinematicCollidingCloud)
-    bool writeUCorrect_ = false;  // v2412 KinematicParcel writes UCorrect
+    bool colliding_ = true;        // a CollidingCloud (basicKinematicCollidingCloud)
+    bool writeUCorrect_ = false;   // v2412 KinematicParcel writes UCorrect
     bool v2412Injection_ = false;  // v2412 injection forms (coneInjection's injector shuffle)
     bool mppicCloud_ = false;
     std::unique_ptr<MPPIC> mppic_;

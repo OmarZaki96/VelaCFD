@@ -2886,8 +2886,7 @@ void KinematicCloud::readProperties() {
             if (fc.found("minDiameter")) film_.minDiameter = fc.get<double>("minDiameter");
             if (fc.found("parcelTypes") && !fc.get<std::vector<label>>("parcelTypes").empty())
                 refuse("surfaceFilmModel", rel + ": thermoSurfaceFilm parcelTypes is not supported yet");
-            if (reacting_.spray)
-                refuse("surfaceFilmModel", rel + ": " + fm + " in spray clouds is not supported yet");
+            if (reacting_.spray) refuse("surfaceFilmModel", rel + ": " + fm + " in spray clouds is not supported yet");
             if (it == "absorb")
                 film_.interaction = 0;
             else if (it == "bounce")
@@ -4705,8 +4704,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                             // axis of nf's smallest magnitude (first on
                                             // ties) crossed with nf.
                                             Vec3 u{};
-                                            const scalar ax = std::abs(nf.x), ay = std::abs(nf.y),
-                                                         az = std::abs(nf.z);
+                                            const scalar ax = std::abs(nf.x), ay = std::abs(nf.y), az = std::abs(nf.z);
                                             if (ax <= ay && ax <= az)
                                                 u.x = 1;
                                             else if (ay <= az)
@@ -7482,7 +7480,7 @@ void KinematicCloud::inject(double time, double deltaT) {
     std::vector<scalar> lagDt, sf0;
     std::vector<label> directNew;  // placed by coordinates: not located
     std::vector<label> fromInjector, injAdded(injectors_.size(), 0);
-    std::vector<scalar> pHost;  // the carrier pressure (spray parcels)
+    std::vector<scalar> pHost;         // the carrier pressure (spray parcels)
     std::vector<Vec3> UbHost, UcHost;  // patchInjection patchValue / zeroGradient velocities
     HostParcels keptNew;
     // Places the new parcels (particle(mesh, position, celli): tracking
@@ -7520,7 +7518,11 @@ void KinematicCloud::inject(double time, double deltaT) {
                 if (dn[i]) return;
                 TrackState s = ps[i];
                 bool ok = true;
-                if (!locateFromCentre(mv, s, px[i], ok)) failed[0] = 1;
+                // v2412 particle::locate (boundaryFail false): a position
+                // outside the mesh leaves the parcel on the boundary face
+                // the track from the centre reached, without a warning.
+                const bool inside = locateFromCentre(mv, s, px[i], ok);
+                if (!ok || (!inside && !mv.v2412)) failed[0] = 1;
                 ps[i] = s;
             });
         if (failed_.toHost()[0])
@@ -12120,11 +12122,11 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                    << fmt(filmMassTransferred0_ + filmMassTransferred_, prec) << ";\n        nParcelsSplashed "
                    << filmSplashed0_ + filmSplashed_ << ";\n    }\n}\n\n";
             else if (film_.interaction >= 0)
-                os << (film_.of13 ? "surfaceFilm" : "surfaceFilmModel") << "\n{\n    " << (film_.of13 ? "cloudFilmTransfer" : "thermoSurfaceFilm")
-                   << "\n    {\n        nParcelsTransferred "
-                   << filmTransferred0_ + filmTransferred_ << ";\n        nParcelsInjected "
-                   << filmInjected0_ + filmInjected_ << ";\n        nParcelsSplashed " << filmSplashed0_ + filmSplashed_
-                   << ";\n    }\n}\n\n";
+                os << (film_.of13 ? "surfaceFilm" : "surfaceFilmModel") << "\n{\n    "
+                   << (film_.of13 ? "cloudFilmTransfer" : "thermoSurfaceFilm")
+                   << "\n    {\n        nParcelsTransferred " << filmTransferred0_ + filmTransferred_
+                   << ";\n        nParcelsInjected " << filmInjected0_ + filmInjected_ << ";\n        nParcelsSplashed "
+                   << filmSplashed0_ + filmSplashed_ << ";\n    }\n}\n\n";
             if (foundation_) {
                 // OpenFOAM 13 StandardWallInteraction::info: the totals.
                 if (!interactionModel_.empty()) {
@@ -12141,47 +12143,47 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                        << ";\n        massStick       " << fmt(ms, prec) << ";\n    }\n}\n\n";
                 }
             } else {
-            os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
-               << fmt(escapedMass_.total(), prec) << ";\n";
-            auto modelLists = [&]() {
-                auto lists = [&](const char* key, auto get) {
-                    os << "        " << key;
-                    for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
-                    os << groupNames_.size() << " (";
-                    for (std::size_t i = 0; i < groupNames_.size(); ++i) os << " 1 ( " << get(i) << " )";
-                    os << " );\n";
+                os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
+                   << fmt(escapedMass_.total(), prec) << ";\n";
+                auto modelLists = [&]() {
+                    auto lists = [&](const char* key, auto get) {
+                        os << "        " << key;
+                        for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
+                        os << groupNames_.size() << " (";
+                        for (std::size_t i = 0; i < groupNames_.size(); ++i) os << " 1 ( " << get(i) << " )";
+                        os << " );\n";
+                    };
+                    os << "    " << interactionModel_ << "\n    {\n";
+                    lists("nEscape", [&](std::size_t i) { return std::to_string(escapeN_[i]); });
+                    lists("massEscape", [&](std::size_t i) { return fmt(escapeMass_[i].total(), prec); });
+                    lists("nStick", [&](std::size_t i) { return std::to_string(stickN_[i]); });
+                    lists("massStick", [&](std::size_t i) { return fmt(stickMass_[i].total(), prec); });
+                    os << "    }\n";
                 };
-                os << "    " << interactionModel_ << "\n    {\n";
-                lists("nEscape", [&](std::size_t i) { return std::to_string(escapeN_[i]); });
-                lists("massEscape", [&](std::size_t i) { return fmt(escapeMass_[i].total(), prec); });
-                lists("nStick", [&](std::size_t i) { return std::to_string(stickN_[i]); });
-                lists("massStick", [&](std::size_t i) { return fmt(stickMass_[i].total(), prec); });
-                os << "    }\n";
-            };
-            for (const std::string& m :
-                 multiInteraction_ ? multiModels_ : std::vector<std::string>{interactionModel_}) {
-                if (m.empty()) continue;
-                if (m != "recycleInteraction") {
-                    modelLists();
-                    continue;
+                for (const std::string& m :
+                     multiInteraction_ ? multiModels_ : std::vector<std::string>{interactionModel_}) {
+                    if (m.empty()) continue;
+                    if (m != "recycleInteraction") {
+                        modelLists();
+                        continue;
+                    }
+                    // RecycleInteraction: one list per recyclePatches entry with
+                    // one injector (the totals at the write's info()).
+                    auto rlists = [&](const char* key, auto get) {
+                        os << "        " << key;
+                        for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
+                        os << recycle_.size() << " (";
+                        for (const RecyclePair& rp : recycle_) os << " 1 ( " << get(rp) << " )";
+                        os << " );\n";
+                    };
+                    os << "    recycleInteraction\n    {\n";
+                    rlists("nRemoved", [](const RecyclePair& rp) { return std::to_string(rp.nRemovedW); });
+                    rlists("massRemoved", [&](const RecyclePair& rp) { return fmt(rp.massRemovedW, prec); });
+                    rlists("nInjected", [](const RecyclePair& rp) { return std::to_string(rp.nInjectedW); });
+                    rlists("massInjected", [&](const RecyclePair& rp) { return fmt(rp.massInjectedW, prec); });
+                    os << "    }\n";
                 }
-                // RecycleInteraction: one list per recyclePatches entry with
-                // one injector (the totals at the write's info()).
-                auto rlists = [&](const char* key, auto get) {
-                    os << "        " << key;
-                    for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
-                    os << recycle_.size() << " (";
-                    for (const RecyclePair& rp : recycle_) os << " 1 ( " << get(rp) << " )";
-                    os << " );\n";
-                };
-                os << "    recycleInteraction\n    {\n";
-                rlists("nRemoved", [](const RecyclePair& rp) { return std::to_string(rp.nRemovedW); });
-                rlists("massRemoved", [&](const RecyclePair& rp) { return fmt(rp.massRemovedW, prec); });
-                rlists("nInjected", [](const RecyclePair& rp) { return std::to_string(rp.nInjectedW); });
-                rlists("massInjected", [&](const RecyclePair& rp) { return fmt(rp.massInjectedW, prec); });
-                os << "    }\n";
-            }
-            os << "}\n\n";
+                os << "}\n\n";
             }
             // phaseChangeModel none writes nothing (inactive model).
             if (reacting_.kind != CloudKind::kinematic && reacting_.kind != CloudKind::thermo &&
@@ -12355,10 +12357,9 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
         // <time> or <time>/<region>.
         const std::filesystem::path td(timeDir);
         const std::string tn = td.filename().string();
-        const bool region = !tn.empty() && !(std::isdigit(static_cast<unsigned char>(tn[0])) || tn[0] == '-' ||
-                                             tn[0] == '.');
-        const double t0 =
-            userToSeconds(std::stod(region ? td.parent_path().filename().string() : tn));
+        const bool region =
+            !tn.empty() && !(std::isdigit(static_cast<unsigned char>(tn[0])) || tn[0] == '-' || tn[0] == '.');
+        const double t0 = userToSeconds(std::stod(region ? td.parent_path().filename().string() : tn));
         for (Injector& in : injectors_) in.time0 = t0;
         cdTime0_ = t0;  // PatchCollisionDensity time0
     } catch (const std::exception&) {
