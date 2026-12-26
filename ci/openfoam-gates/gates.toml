@@ -1277,6 +1277,13 @@ script = "tests/solvers/les2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "turbulentInflow2412"
+title = "OpenFOAM v2412 planeChannel LES inlets (turbulentDigitalFilterInlet DFM/FSM with mappedFile mean/R, v2412 turbulentDFSEMInlet, v2412 vanDriest) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/turbulent_inflow2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "redistributePar"
 title = "v1912 tutorial mesh/parallel/cavity step by step: renumberMesh -parallel, redistributePar 2 -> 5 processors and -reconstruct"
 shard = "heat-a"
