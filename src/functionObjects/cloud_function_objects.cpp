@@ -1250,9 +1250,13 @@ void DsmcFields::write() {
     double minRhoN = 1e300;
     for (std::size_t i = 0; i < n; ++i)
         if (used[i]) minRhoN = std::min(minRhoN, std::abs(static_cast<double>(rhoN[i])));
+    if (parallel::active()) minRhoN = parallel::min(static_cast<scalar>(minRhoN));  // gMin
     // VSMALL (OpenFOAM 13 vSmall: the smallest normal double).
     if (!(minRhoN > (io::foundationDialect() ? std::numeric_limits<double>::min() : 1e-300))) {
-        if (log_) {
+        if (log_ && io::v2412Dialect()) {
+            log << "dsmcFields " << name_ << " : Small value (" << host_.num(minRhoN)
+                << ") in rhoNMean field - not calculating to avoid division by zero\n";
+        } else if (log_) {
             // OpenFOAM prints the dimensioned min(mag(rhoNMean)).
             std::string dims;
             for (double e : dimensionsOf("rhoN").exponents) dims += (dims.empty() ? "" : " ") + host_.num(e);

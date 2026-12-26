@@ -1865,6 +1865,8 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     const bool meanDefault = dict.getOrDefault<bool>("mean", true);
     const bool prime2MeanDefault = dict.getOrDefault<bool>("prime2Mean", false);
     const std::string baseDefault = dict.getOrDefault<std::string>("base", "time");
+    const bool restartFlag =
+        dict.getOrDefault<bool>("restartOnRestart", false) || dict.getOrDefault<bool>("restartOnOutput", false);
     io::notices().ignored(dict, "restartOnRestart", "averaging always starts with the run");
     // Off is what VelaCFD does.
     if (dict.getOrDefault<bool>("restartOnOutput", false))
@@ -1951,9 +1953,15 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
                                    "an earlier run are not continued");
     }
     if (log_) {
-        host.log() << "fieldAverage " << name_ << ":\n    Starting averaging for fields:\n";
-        for (const auto& it : items_) {
-            host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName() << "\n";
+        // readAveragingProperties: with restartOnRestart or restartOnOutput
+        // one line, else each field (none stored: starting at this time).
+        host.log() << "fieldAverage " << name_ << ":\n";
+        if (restartFlag) {
+            host.log() << "    Starting averaging at time " << host.startTimeName() << "\n";
+        } else {
+            host.log() << "    Restarting averaging for fields:\n";
+            for (const auto& it : items_)
+                host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName() << "\n";
         }
         host.log() << "\n";
     }
@@ -2081,6 +2089,21 @@ void FieldAverage::execute() {
                                   "fieldAverage: field " + it.field + " not found");
             it.missing = true;
         }
+    }
+    if (log_) {
+        // calcAverages: initialize() at the first one (the mean fields, then
+        // the prime2Mean ones), then the line of every averaging step.
+        if (!initLogged_) {
+            host_.log() << "fieldAverage " << name_ << ":\n";
+            for (const auto& it : items_)
+                if (it.resolved) host_.log() << "    Reading/initialising field " << it.meanName << "\n";
+            for (const auto& it : items_)
+                if (it.resolved && it.prime2Mean)
+                    host_.log() << "    Reading/initialising field " << it.prime2MeanName << "\n";
+            host_.log() << "\n";
+            initLogged_ = true;
+        }
+        host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
     }
     const double dt = host_.deltaT();
     for (auto& it : items_) {
@@ -2263,13 +2286,28 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
     }
 }
 
+std::string FieldAverage::stateEntry() const {
+    // (v1912/v2412 functionObjectProperties, written with precision 16; a
+    // window's stored times and field names are left out.)
+    if (io::foundationDialect() || items_.empty()) return {};
+    std::string s = name_ + "\n{\n";
+    for (const auto& it : items_) {
+        s += "    " + it.field + "\n    {\n        totalIter       " + std::to_string(it.count) +
+             ";\n        totalTime       ";
+        io::appendScalar(s, it.totalTime, 16);
+        s += ";\n    }\n";
+    }
+    return s + "}\n";
+}
+
 void FieldAverage::write() {
-    if (log_) host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
     if (!subRegion_.empty()) {
+        if (log_) host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
         if (log_) host_.log() << "    Writing average fields\n\n";
         writeSurface();
         return;
     }
+    if (log_) host_.log() << "    Writing average fields\n\n";
     for (auto& it : items_) {
         if (!it.resolved) continue;
         // Dimensions of the field, and squared for the variances.

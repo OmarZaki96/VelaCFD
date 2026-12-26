@@ -618,6 +618,8 @@ public:
     std::string type() const override { return "fieldAverage"; }
     void execute() override;
     void write() override;
+    // writeAveragingProperties: each field's totalIter and totalTime.
+    std::string stateEntry() const override;
     // The means are mapped to the new mesh like the solver's fields.
     bool supportsMeshChange() const override { return true; }
     std::vector<io::FieldData> mappedFields() const override;
@@ -654,6 +656,7 @@ private:
     std::string subRegion_;  // a stored surface (functionObjectSurface) instead of the mesh
     std::vector<label> surfCells_;
     bool surfReady_ = false;
+    bool initLogged_ = false;  // initialize()'s log written
 };
 
 // vorticity (curl U) and Q (0.5 (tr(G)^2 - tr(G & G)), G = grad U), written

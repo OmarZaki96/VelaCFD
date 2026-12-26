@@ -27,6 +27,7 @@
 #include "vela/lagrangian/random.hpp"
 #include "vela/lagrangian/random13.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::lagrangian {
 
@@ -89,7 +90,8 @@ private:
     DsmcField makeField(const std::string& field, int nc, const io::DimensionSet& dims, double value,
                         const std::string& patchType) const;
     io::FieldData toFieldData(const DsmcField& f) const;
-    void evaluateBoundaries(DsmcField& f) const;
+    // coupled: processor patches take the neighbouring cells (correctBoundaryConditions).
+    void evaluateBoundaries(DsmcField& f, bool coupled = true) const;
     void readParcels(const std::string& timeDir);
 
     double gaussNormal();
@@ -135,6 +137,8 @@ private:
     bool hasGauss_ = false;
     double gauss_ = 0;
     std::vector<DsmcParcel> parcels_;
+    // Decomposed runs: this processor's processor patches.
+    std::vector<parallel::ProcessorPatch> procPatches_;
     label nextOrigId_ = 0;
     bool initialiseOnly_ = false;
     int precision_ = 6;

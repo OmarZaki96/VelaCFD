@@ -738,7 +738,8 @@ void FunctionObjectList::writeState() const {
         body.insert(resultsAt, "cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
     // OpenFOAM v1912/v2412 write the (possibly empty) properties at every
     // write time; OpenFOAM 13 keeps no such dictionary.
-    if ((body.empty() && io::foundationDialect()) || !parallel::master()) return;
+    // (Decomposed runs: every processor writes the same dictionary.)
+    if (body.empty() && io::foundationDialect()) return;
     const std::string& tn = host_.timeName();
     io::WriteOptions opts;
     opts.precision = std::max(1, host_.caseRef().control().writePrecision);

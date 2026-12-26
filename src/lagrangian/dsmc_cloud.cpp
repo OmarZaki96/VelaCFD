@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 
@@ -23,6 +24,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::lagrangian {
 
@@ -67,7 +69,24 @@ D3 reflect(const D3& n, const D3& U) {
     return {xx * U.x + xy * U.y + xz * U.z, yx * U.x + yy * U.y + yz * U.z, zx * U.x + zy * U.y + zz * U.z};
 }
 
-bool writesValue(const std::string& type) { return type == "calculated" || type == "fixedValue"; }
+// reduce(sumOp) over OpenFOAM's tree communication: process p takes the
+// sums of p + 2^j (2^j below p's lowest set bit), in order. n values each.
+std::vector<double> treeSum(const std::vector<double>& mine) {
+    if (!parallel::active()) return mine;
+    const std::size_t n = mine.size();
+    std::vector<double> all = parallel::allGathervOf(mine);
+    const std::size_t np = n ? all.size() / n : 0;
+    for (std::size_t step = 1; step < np; step *= 2)
+        for (std::size_t q = 0; q + step < np; q += 2 * step)
+            for (std::size_t j = 0; j < n; ++j) all[q * n + j] = all[q * n + j] + all[(q + step) * n + j];
+    return std::vector<double>(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n));
+}
+
+long long globalCount(long long n) { return parallel::active() ? parallel::sum(n) : n; }
+
+bool writesValue(const std::string& type) {
+    return type == "calculated" || type == "fixedValue" || type == "processor";
+}
 
 // fvPatchField types whose assignment operators are no-ops in v1912.
 bool assignmentIgnored(const std::string& type) { return type == "fixedValue"; }
@@ -87,6 +106,18 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
       startTime_(startTime),
       initialiseOnly_(initialise) {
     of13_ = io::foundationDialect();
+    // Decomposed runs: v1912 and v2412 seed each processor's generator with
+    // its number (rndGen_(Pstream::myProcNo())); OpenFOAM 13 seeds them all
+    // alike.
+    if (parallel::active()) {
+        rnd_.reset(static_cast<std::uint32_t>(parallel::myRank()));
+        procPatches_ = parallel::processorPatches(mesh.mesh(), c.meshExtras());
+        for (const parallel::ProcessorPatch& pp : procPatches_)
+            if (pp.referPatch >= 0)
+                io::refuse("dsmc processorCyclic",
+                           "processorCyclic patches are not supported yet by the DSMC cloud (parcels would have to "
+                           "be transferred across them)");
+    }
     if (of13_) {
         rnd13_ = Random13(initialise ? 971501 : 149382906);
         normal13_ = rnd13_.generator();
@@ -95,8 +126,7 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
     V_.assign(mesh_.geometry().cellVolumes.begin(), mesh_.geometry().cellVolumes.end());
     faceAreas_ = mesh_.geometry().faceAreas;
     for (const auto& p : pm.patches) {
-        if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "processor" ||
-            p.type == "processorCyclic")
+        if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "processorCyclic")
             io::refuse("dsmc " + p.type, "patch " + p.name + ": " + p.type +
                                              " patches are not supported yet by the DSMC cloud (parcels would have to "
                                              "be transferred across it)");
@@ -132,6 +162,12 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
         if (ax == m) solutionD_[0] = -1;
         if (ay == m) solutionD_[1] = -1;
         if (az == m) solutionD_[2] = -1;
+    }
+    if (parallel::active()) {
+        // (mesh.solutionD() is that of the whole mesh.)
+        scalar d[3] = {scalar(-solutionD_[0]), scalar(-solutionD_[1]), scalar(-solutionD_[2])};
+        parallel::max(d, 3);
+        for (int k = 0; k < 3; ++k) solutionD_[k] = d[k] > 0 ? -1 : solutionD_[k];
     }
 
     precision_ = case_.control().writePrecision;
@@ -269,7 +305,9 @@ DsmcField DsmcCloud::readField(const std::string& field, int nc) const {
         }
         f.patches[i] = std::move(v);
     }
-    evaluateBoundaries(f);
+    // (Read processor patches keep their values: only correctBoundaryConditions
+    // takes the neighbour's cells.)
+    evaluateBoundaries(f, false);
     return f;
 }
 
@@ -288,7 +326,8 @@ DsmcField DsmcCloud::makeField(const std::string& field, int nc, const io::Dimen
         const auto& p = pm.patches[i];
         io::PatchFieldData pd;
         pd.name = p.name;
-        pd.type = p.type == "empty" || p.type == "symmetryPlane" || p.type == "symmetry" || p.type == "cyclic"
+        pd.type = p.type == "empty" || p.type == "symmetryPlane" || p.type == "symmetry" || p.type == "cyclic" ||
+                          p.type == "processor"
                       ? p.type
                       : patchType;
         f.data.patches.push_back(pd);
@@ -302,9 +341,32 @@ DsmcField DsmcCloud::makeField(const std::string& field, int nc, const io::Dimen
 // fields: zeroGradient and symmetry take the cell values (a vector's
 // symmetry value is the mean of the cell value and its mirror image), the
 // others keep their values.
-void DsmcCloud::evaluateBoundaries(DsmcField& f) const {
+void DsmcCloud::evaluateBoundaries(DsmcField& f, bool coupled) const {
     const PolyMesh& pm = mesh_.mesh();
     const auto nc = static_cast<std::size_t>(f.nc);
+    if (coupled && !procPatches_.empty()) {
+        // processorFvPatchField::evaluate: the neighbouring processor's cells
+        // next to the patch, in the patch's face order.
+        std::vector<std::vector<double>> out(procPatches_.size());
+        parallel::Exchange ex;
+        for (std::size_t q = 0; q < procPatches_.size(); ++q) {
+            const parallel::ProcessorPatch& pp = procPatches_[q];
+            auto& in = f.patches[static_cast<std::size_t>(pp.patchi)];
+            in.resize(static_cast<std::size_t>(pp.size) * nc);
+            if (pp.size > 0) ex.receive(pp.neighbProcNo, 7451, in.data(), in.size() * sizeof(double));
+        }
+        for (std::size_t q = 0; q < procPatches_.size(); ++q) {
+            const parallel::ProcessorPatch& pp = procPatches_[q];
+            auto& o = out[q];
+            o.resize(static_cast<std::size_t>(pp.size) * nc);
+            for (label k = 0; k < pp.size; ++k) {
+                const auto c = static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pp.start + k)]);
+                for (std::size_t j = 0; j < nc; ++j) o[static_cast<std::size_t>(k) * nc + j] = f.cells[c * nc + j];
+            }
+            if (pp.size > 0) ex.send(pp.neighbProcNo, 7451, o.data(), o.size() * sizeof(double));
+        }
+        ex.waitAll();
+    }
     for (std::size_t i = 0; i < pm.patches.size(); ++i) {
         const auto& p = pm.patches[i];
         const std::string& t = f.data.patches[i].type;
@@ -434,7 +496,7 @@ void DsmcCloud::addNewParcel(const Vec3& pos, label cell, const Vec3& U, double 
     p.U = U;
     p.Ei = static_cast<scalar>(Ei);
     p.typeId = typeId;
-    p.origProc = 0;
+    p.origProc = parallel::active() ? static_cast<label>(parallel::myRank()) : 0;
     p.origId = nextOrigId_++;
     parcels_.push_back(p);
 }
@@ -686,7 +748,7 @@ void DsmcCloud::inflow(double deltaT) {
             }
         }
     }
-    log_ << "    Particles inserted              = " << inserted << "\n";
+    log_ << "    Particles inserted              = " << globalCount(inserted) << "\n";
 }
 
 void DsmcCloud::move(double deltaT) {
@@ -694,13 +756,11 @@ void DsmcCloud::move(double deltaT) {
     const Vec3 mid = mesh_.boundsMidpoint();
     const int* gD = mesh_.geometricD();
     const bool reduced = mesh_.nGeometricD() < 3;
-    std::vector<DsmcParcel> kept;
-    kept.reserve(parcels_.size());
-    for (DsmcParcel& p : parcels_) {
-        p.s.stepFraction = 0;
-        bool keep = true;
+    // DSMCParcel::move for one parcel: 0 deleted, 1 kept, 2 stopped on a
+    // processor face (switchProcessor).
+    auto track = [&](DsmcParcel& p) {
         bool ok = true;
-        for (int iter = 0; keep && p.s.stepFraction < 1 && iter < 1000000; ++iter) {
+        for (int iter = 0; p.s.stepFraction < 1 && iter < 1000000; ++iter) {
             // Tracking velocity constrained in the empty directions; the
             // deviation from the mesh centre of a reduced-D case.
             D3 Ut = d3(p.U);
@@ -727,6 +787,7 @@ void DsmcCloud::move(double deltaT) {
             }
             const auto patchi = static_cast<std::size_t>(view_.facePatch[p.s.face - view_.nInternalFaces]);
             const std::string& type = pm.patches[patchi].type;
+            if (type == "processor") return 2;
             if (type == "symmetryPlane" || type == "symmetry") {
                 const D3 nf = d3(faceTriUnitNormal(view_, p.s));
                 p.U = v3(reflect(nf, d3(p.U)));
@@ -754,11 +815,81 @@ void DsmcCloud::move(double deltaT) {
                                 double(T[6]) * u.x + double(T[7]) * u.y + double(T[8]) * u.z});
                 }
             } else {
-                keep = false;
+                return 0;
             }
         }
         if (!ok) throw std::runtime_error("cloud " + name_ + ": particle tracking failed (broken mesh topology)");
-        if (keep) kept.push_back(p);
+        return 1;
+    };
+    for (DsmcParcel& p : parcels_) p.s.stepFraction = 0;
+    // Cloud::move: the kept parcels stay in order; the ones that stopped on
+    // a processor face go to the neighbour (face index local to the patch),
+    // which appends them in the order of its neighbour processors and moves
+    // them on, until no parcel changes processor.
+    std::vector<DsmcParcel> kept, pending;
+    kept.reserve(parcels_.size());
+    pending.swap(parcels_);
+    for (int pass = 0;; ++pass) {
+        if (pass > 100000) throw std::runtime_error("cloud " + name_ + ": parcels keep changing processor");
+        std::vector<std::vector<DsmcParcel>> out(procPatches_.size());
+        for (DsmcParcel& p : pending) {
+            const int r = track(p);
+            if (r == 1) kept.push_back(p);
+            if (r != 2) continue;
+            std::size_t q = 0;
+            while (q < procPatches_.size() &&
+                   !(p.s.face >= procPatches_[q].start && p.s.face < procPatches_[q].start + procPatches_[q].size))
+                ++q;
+            if (q == procPatches_.size())
+                throw std::logic_error("cloud " + name_ + ": a parcel left through a face of no processor patch");
+            p.s.face -= procPatches_[q].start;  // prepareForParallelTransfer
+            out[q].push_back(p);
+        }
+        pending.clear();
+        if (!parallel::active()) break;
+        long long sent = 0;
+        for (const auto& o : out) sent += static_cast<long long>(o.size());
+        if (!parallel::any(sent > 0)) break;
+        std::vector<long long> nOut(procPatches_.size()), nIn(procPatches_.size(), 0);
+        for (std::size_t q = 0; q < out.size(); ++q) nOut[q] = static_cast<long long>(out[q].size());
+        {
+            parallel::Exchange ex;
+            for (std::size_t q = 0; q < procPatches_.size(); ++q)
+                ex.receive(procPatches_[q].neighbProcNo, 7452, &nIn[q], sizeof(long long));
+            for (std::size_t q = 0; q < procPatches_.size(); ++q)
+                ex.send(procPatches_[q].neighbProcNo, 7452, &nOut[q], sizeof(long long));
+            ex.waitAll();
+        }
+        std::vector<std::vector<DsmcParcel>> in(procPatches_.size());
+        {
+            parallel::Exchange ex;
+            for (std::size_t q = 0; q < procPatches_.size(); ++q) {
+                in[q].resize(static_cast<std::size_t>(nIn[q]));
+                if (nIn[q] > 0)
+                    ex.receive(procPatches_[q].neighbProcNo, 7453, in[q].data(), in[q].size() * sizeof(DsmcParcel));
+            }
+            for (std::size_t q = 0; q < procPatches_.size(); ++q)
+                if (nOut[q] > 0)
+                    ex.send(procPatches_[q].neighbProcNo, 7453, out[q].data(), out[q].size() * sizeof(DsmcParcel));
+            ex.waitAll();
+        }
+        // correctAfterParallelTransfer: the patch face, its cell, the tet
+        // point counted from the other end of the (reversed) face, reflected.
+        std::vector<std::size_t> order(procPatches_.size());
+        std::iota(order.begin(), order.end(), std::size_t(0));
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            return procPatches_[a].neighbProcNo < procPatches_[b].neighbProcNo;
+        });
+        for (std::size_t q : order)
+            for (DsmcParcel& p : in[q]) {
+                const label face = procPatches_[q].start + p.s.face;
+                p.s.face = face;
+                p.s.tetFace = face;
+                p.s.cell = pm.owner[static_cast<std::size_t>(face)];
+                p.s.tetPt = pm.faceSize(face) - 1 - p.s.tetPt;
+                reflect(p.s);
+                pending.push_back(p);
+            }
     }
     parcels_.swap(kept);
 }
@@ -985,6 +1116,8 @@ void DsmcCloud::collisions(double deltaT) {
         }
     }
     evaluateBoundaries(sigmaTcRMax_);
+    collisions = globalCount(collisions);
+    candidates = globalCount(candidates);
     if (candidates) {
         log_ << "    Collisions                      = " << collisions << "\n"
              << "    Acceptance rate                 = "
@@ -1029,7 +1162,6 @@ void DsmcCloud::calculateFields() {
 }
 
 void DsmcCloud::info() {
-    const double nMol = double(parcels_.size()) * nParticle_;
     D3 linearMomentum;
     double linearKE = 0, internalE = 0, mass = 0;
     for (const DsmcParcel& p : parcels_)
@@ -1044,12 +1176,24 @@ void DsmcCloud::info() {
     internalE = nParticle_ * internalE;
     for (const DsmcParcel& p : parcels_) mass += constProps_[static_cast<std::size_t>(p.typeId)].mass;
     mass = nParticle_ * mass;
+    const long long nParcels = globalCount(static_cast<long long>(parcels_.size()));
+    if (parallel::active()) {
+        // reduce(sumOp) of each, the counts first.
+        const std::vector<double> t =
+            treeSum({linearMomentum.x, linearMomentum.y, linearMomentum.z, linearKE, internalE, mass});
+        linearMomentum = D3{t[0], t[1], t[2]};
+        linearKE = t[3];
+        internalE = t[4];
+        mass = t[5];
+    }
+    const double nMolAll = double(nParcels) * nParticle_;
     const int pr = precision_;
     auto vec = [pr](const D3& v) {
         return "(" + cloudNumber(v.x, pr) + " " + cloudNumber(v.y, pr) + " " + cloudNumber(v.z, pr) + ")";
     };
-    log_ << "Cloud name: " << name_ << "\n    Number of dsmc particles        = " << parcels_.size() << "\n";
-    if (!parcels_.empty()) {
+    log_ << "Cloud name: " << name_ << "\n    Number of dsmc particles        = " << nParcels << "\n";
+    if (nParcels > 0) {
+        const double nMol = nMolAll;
         log_ << "    Number of molecules             = " << cloudNumber(nMol, pr) << "\n"
              << "    Mass in system                  = " << cloudNumber(mass, pr) << "\n"
              << "    Average linear momentum         = " << vec(linearMomentum / nMol) << "\n"
@@ -1141,7 +1285,14 @@ void DsmcCloud::write(const std::string& timeDir, int prec) const {
     writeCloudList(out + "/typeId", "labelField", loc, "typeId", tid);
     writeCloudList(out + "/origId", "labelField", loc, "origId", oid);
     writeCloudList(out + "/origProcId", "labelField", loc, "origProcId", opid);
-    writeCloudProperties(timeDir, name_, nextOrigId_);
+    // Cloud::writeCloudUniformProperties: every processor's particleCount.
+    std::vector<label> counts{nextOrigId_};
+    if (parallel::active()) {
+        counts.clear();
+        for (long long v : parallel::allGather(static_cast<long long>(nextOrigId_)))
+            counts.push_back(static_cast<label>(v));
+    }
+    writeCloudProperties(timeDir, name_, counts);
 }
 
 }  // namespace vela::lagrangian
