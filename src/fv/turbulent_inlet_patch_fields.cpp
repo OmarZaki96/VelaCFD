@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <ctime>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 
@@ -1070,9 +1071,17 @@ RandomTurbulentInletPatchField<T>::RandomTurbulentInletPatchField(const FvContex
     const std::string where = "patch " + p.name + ": turbulentInlet";
     if (!spec.dict) throw std::runtime_error(where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
-    // v1912 draws from one generator per process: the fluctuations of a
-    // decomposed run differ from a serial one.
-    if (parallel::active()) io::refuse("turbulentInlet", where + " in a decomposed run");
+    // Each processor's patch has its own generator and draws over its own
+    // faces, as OpenFOAM's, so a decomposed run gives OpenFOAM's decomposed
+    // fluctuations (which differ from its serial ones). OpenFOAM.com seeds
+    // every processor with 0; OpenFOAM 13/14's local randomGenerator offsets
+    // the seed by (2^64 - 1)/nProcs per processor.
+    if (io::foundationDialect() && parallel::active()) {
+        const std::uint64_t localS =
+            (std::numeric_limits<std::uint64_t>::max() / static_cast<std::uint64_t>(parallel::nRanks())) *
+            static_cast<std::uint64_t>(parallel::myRank());
+        s.rnd.setState((localS << 16) + 0x330EULL);
+    }
     s.scale = toArr(d.get<T>("fluctuationScale"));
     s.alpha = d.getOrDefault<double>("alpha", 0.1);
     const label n = p.size;
@@ -1080,7 +1089,8 @@ RandomTurbulentInletPatchField<T>::RandomTurbulentInletPatchField(const FvContex
     for (label i = 0; i < n; ++i) s.ref.push_back(toArr(ref[static_cast<std::size_t>(ref.size() == 1 ? 0 : i)]));
     // Starting values: `value` if given, else referenceField.
     const std::vector<T>& v0 = spec.value.empty() ? ref : spec.value;
-    if (ref.empty() || v0.empty()) throw std::runtime_error(where + ": referenceField and value need values");
+    if (n > 0 && (ref.empty() || v0.empty()))
+        throw std::runtime_error(where + ": referenceField and value need values");
     for (label i = 0; i < n; ++i) s.cur.push_back(toArr(v0[static_cast<std::size_t>(v0.size() == 1 ? 0 : i)]));
     if (spec.value.empty()) {
         std::vector<T> out;

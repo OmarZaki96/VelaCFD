@@ -49,8 +49,17 @@ VELA_HD inline T zeroOf() {
     return FieldTraits<T>::uniform(0);
 }
 
-// The value 1/(delta/2 + 1e-8) of filmWall faces (OpenFOAM 13 filmFvPatch).
-void filmDeltaCoeffsKernel(label n, const scalar* deltaB, scalar* out) {
+// The value 1/(delta/2 + 1e-8) of filmWall faces (OpenFOAM 13 filmFvPatch);
+// OpenFOAM 14 uses 1/(max(delta, 1e-8)/2).
+void filmDeltaCoeffsKernel(label n, const scalar* deltaB, scalar* out, bool of14) {
+    if (of14) {
+        parallel_for(
+            n, VELA_LAMBDA(label i) {
+                const scalar d = deltaB[i] > scalar(1e-8) ? deltaB[i] : scalar(1e-8);
+                out[i] = scalar(1) / (scalar(0.5) * d);
+            });
+        return;
+    }
     parallel_for(n, VELA_LAMBDA(label i) { out[i] = scalar(1) / (scalar(0.5) * deltaB[i] + scalar(1e-8)); });
 }
 
@@ -190,6 +199,7 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
                            }()),
       thermal_(thermal) {
     const fv::FvContext& ctx = *ctx_;
+    foundation14_ = io::foundationDialect() && io::foundationBannerVersion(caseDir) >= 14;
     if (!fvOptions_->empty())
         io::refuse("isothermalFilm", "fvModels/fvConstraints in isothermalFilm cases are not supported yet");
     {
@@ -485,7 +495,8 @@ void IsothermalFilmSolver::updateFilmDeltaCoeffs() {
         const Patch& p = patches[static_cast<std::size_t>(pi)];
         if (p.size == 0) continue;
         Array<scalar> dc(p.size);
-        filmDeltaCoeffsKernel(p.size, delta_->boundary().data() + (p.start - ctx.nInternalFaces()), dc.data());
+        filmDeltaCoeffsKernel(p.size, delta_->boundary().data() + (p.start - ctx.nInternalFaces()), dc.data(),
+                              foundation14_);
         mesh.setFaceDeltaCoeffs(p.start, dc);
     }
 }
@@ -1118,6 +1129,30 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
             });
         constrainFaces(phip);
         constrainFaces(pbGrad);
+    }
+    // OpenFOAM 14 constrainFixedFlux: no pressure-driven flux through the
+    // patches where U is not assignable (fixed-value inlets, walls).
+    if (foundation14_) {
+        if (nonAssignableU_.size() != nb) {
+            std::vector<scalar> mask(static_cast<std::size_t>(nb), scalar(0));
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const fv::PatchField<Vec3>& pf = U.patchField(i);
+                if (pf.assignable()) continue;
+                for (label k = 0; k < pf.size(); ++k)
+                    mask[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + k)] = 1;
+            }
+            nonAssignableU_ = Array<scalar>(mask);
+        }
+        const scalar* mk = nonAssignableU_.data();
+        const label nInt = ctx.nInternalFaces();
+        scalar *pp = phip.data(), *pg = pbGrad.data(), *pa = pbByAlphaf.data();
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                if (mk[b] == scalar(0)) return;
+                pp[nInt + b] = 0;
+                pg[nInt + b] = 0;
+                pa[nInt + b] = 0;
+            });
     }
     const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE");
     const label nNonOrth = pd ? pd->getOrDefault<label>("nNonOrthogonalCorrectors", 0) : 0;
