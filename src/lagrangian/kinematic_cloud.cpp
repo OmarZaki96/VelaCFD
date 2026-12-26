@@ -2885,8 +2885,7 @@ void KinematicCloud::readProperties() {
             if (fc.found("minDiameter")) film_.minDiameter = fc.get<double>("minDiameter");
             if (fc.found("parcelTypes") && !fc.get<std::vector<label>>("parcelTypes").empty())
                 refuse("surfaceFilmModel", rel + ": thermoSurfaceFilm parcelTypes is not supported yet");
-            if (reacting_.spray)
-                refuse("surfaceFilmModel", rel + ": " + fm + " in spray clouds is not supported yet");
+            if (reacting_.spray) refuse("surfaceFilmModel", rel + ": " + fm + " in spray clouds is not supported yet");
             if (it == "absorb")
                 film_.interaction = 0;
             else if (it == "bounce")
@@ -4690,8 +4689,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                             // axis of nf's smallest magnitude (first on
                                             // ties) crossed with nf.
                                             Vec3 u{};
-                                            const scalar ax = std::abs(nf.x), ay = std::abs(nf.y),
-                                                         az = std::abs(nf.z);
+                                            const scalar ax = std::abs(nf.x), ay = std::abs(nf.y), az = std::abs(nf.z);
                                             if (ax <= ay && ax <= az)
                                                 u.x = 1;
                                             else if (ay <= az)
@@ -7479,7 +7477,7 @@ void KinematicCloud::inject(double time, double deltaT) {
     std::vector<scalar> lagDt, sf0;
     std::vector<label> directNew;  // placed by coordinates: not located
     std::vector<label> fromInjector, injAdded(injectors_.size(), 0);
-    std::vector<scalar> pHost;  // the carrier pressure (spray parcels)
+    std::vector<scalar> pHost;         // the carrier pressure (spray parcels)
     std::vector<Vec3> UbHost, UcHost;  // patchInjection patchValue / zeroGradient velocities
     HostParcels keptNew;
     // Places the new parcels (particle(mesh, position, celli): tracking
@@ -7517,7 +7515,11 @@ void KinematicCloud::inject(double time, double deltaT) {
                 if (dn[i]) return;
                 TrackState s = ps[i];
                 bool ok = true;
-                if (!locateFromCentre(mv, s, px[i], ok)) failed[0] = 1;
+                // v2412 particle::locate (boundaryFail false): a position
+                // outside the mesh leaves the parcel on the boundary face
+                // the track from the centre reached, without a warning.
+                const bool inside = locateFromCentre(mv, s, px[i], ok);
+                if (!ok || (!inside && !mv.v2412)) failed[0] = 1;
                 ps[i] = s;
             });
         if (failed_.toHost()[0])
@@ -12320,10 +12322,9 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
         // <time> or <time>/<region>.
         const std::filesystem::path td(timeDir);
         const std::string tn = td.filename().string();
-        const bool region = !tn.empty() && !(std::isdigit(static_cast<unsigned char>(tn[0])) || tn[0] == '-' ||
-                                             tn[0] == '.');
-        const double t0 =
-            userToSeconds(std::stod(region ? td.parent_path().filename().string() : tn));
+        const bool region =
+            !tn.empty() && !(std::isdigit(static_cast<unsigned char>(tn[0])) || tn[0] == '-' || tn[0] == '.');
+        const double t0 = userToSeconds(std::stod(region ? td.parent_path().filename().string() : tn));
         for (Injector& in : injectors_) in.time0 = t0;
         cdTime0_ = t0;  // PatchCollisionDensity time0
     } catch (const std::exception&) {

@@ -222,11 +222,12 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log, bool movingM
     if (motion_) {
         if (turbulent_) io::refuse("dynamicMesh", "DPMDyMFoam with a turbulence model is not supported yet (laminar)");
         // MPPICCloud::motion: "MPPIC packing/damping modelling does not
-        // support moving meshes" (v1912 stops in the first step).
-        if (cloud_->mppicPackingOrDamping())
-            io::refuse("dynamicMesh", "constant/" + cloudName() +
-                                          "Properties: MPPIC packing and damping models do not support moving meshes "
-                                          "(as in OpenFOAM); use packingModel none and dampingModel none");
+        // support moving meshes" (v1912 stops in the first step). From
+        // v2412 on, OpenFOAM stops only for a damping model.
+        if (io::v2412Dialect() ? cloud_->mppicDamping() : cloud_->mppicPackingOrDamping())
+            io::refuse("dynamicMesh", "constant/" + cloudName() + "Properties: MPPIC " +
+                                          (io::v2412Dialect() ? "damping models do" : "packing and damping models do") +
+                                          " not support moving meshes (as in OpenFOAM)");
         const io::Dictionary* pd = case_.fvSolution().findDict("PIMPLE");
         // createDyMControls: correctPhi defaults to on for a dynamic mesh.
         if (pd && !pd->getOrDefault<bool>("correctPhi", true))
