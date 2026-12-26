@@ -100,6 +100,12 @@ if [ -s /opt/vela/cases/cases.txt ]; then
   printf '%s' "$summary"
 fi
 
+# PKG_MPI: install the released CUDA .deb of this tag and run a cavity with
+# mpirun -np 2 against a serial run (multi-GPU / multi-rank smoke test).
+if [ -n "${PKG_MPI:-}" ]; then
+  bash /opt/vela/src/ci/gpu/package-mpi-check.sh "$PKG_MPI" || rc=1
+fi
+
 # GATES: OpenFOAM validation gates (names from ci/openfoam-gates/gates.toml) run
 # with this GPU build against their stored OpenFOAM reference fields, so no
 # OpenFOAM install is needed on the pod. Each gate gets GATE_TIMEOUT seconds

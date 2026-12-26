@@ -43,6 +43,10 @@ on:
         description: "OpenFOAM gates to run with the GPU build against their stored references (names from ci/openfoam-gates/gates.toml, space-separated)"
         required: false
         default: ""
+      package_mpi:
+        description: "Release tag whose CUDA .deb is installed and run with mpirun -np 2 (e.g. v0.9.0)"
+        required: false
+        default: ""
       provider:
         description: "GPU provider: packet (packet.ai) or runpod (RunPod Secure Cloud, real NVIDIA driver)"
         type: choice
@@ -110,7 +114,7 @@ jobs:
       - name: Prepare solver timing cases
         # Meshes are generated here with OpenFOAM's blockMesh (free runner), so the
         # paid GPU pod only runs VelaCFD on them. Skipped until the solvers exist.
-        if: steps.count.outputs.ntests != '0' && hashFiles('apps/velaSimple.cpp') != '' && inputs.gates == ''
+        if: steps.count.outputs.ntests != '0' && hashFiles('apps/velaSimple.cpp') != '' && inputs.gates == '' && inputs.package_mpi == ''
         continue-on-error: true
         run: |
           # The CUDA image excludes /usr/share/doc from packages; the tutorials live there.
@@ -219,7 +223,7 @@ jobs:
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
-            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='${{ inputs.gates }}' timeout 3300 bash /tmp/remote-test.sh"
+            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='${{ inputs.gates }}' PKG_MPI='${{ inputs.package_mpi }}' timeout 3300 bash /tmp/remote-test.sh"
 
       - name: Fetch profiles
         if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'
