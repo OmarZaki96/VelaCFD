@@ -2661,3 +2661,10 @@ title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr sett
 shard = "multiphase-a"
 script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationRefusals"
+title = "Forms OpenFOAM 13 refuses are refused (bounded 01 scheme on a vector, nutUBlendedWallFunction, wall-distance model without wallDist); control case runs"
+shard = "solvers-1"
+script = "tests/io/foundation_refusals_validation.sh"
+estimate = 1
