@@ -12,7 +12,12 @@
 #     -overwrite -parallel`; Vela refines the merged case and decomposes it
 #     again by parent cell, so the processor meshes are compared as
 #     geometry: the same boundary and neighbour files, the same sorted face
-#     centres (1e-12) and the same sorted points.
+#     centres (1e-12) and the same sorted points;
+#   - parallel from the processor meshes alone (no undecomposed mesh), ASCII
+#     at writePrecision 6: Vela merges them first and must not stop on its
+#     merge tolerance (OpenFOAM's own -parallel run never merges); the same
+#     counts (points, cells, faces, each patch's faces) as OpenFOAM's
+#     parallel run (the merged case numbers faces its own way).
 # Must-fail control: the serial reference against a refinement in x only.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/refine_mesh_ami_parallel_validation.sh <build-dir> [work-dir]
@@ -31,7 +36,7 @@ MPIRUN=(mpirun -np 2)
 if [ "$(id -u)" = 0 ]; then MPIRUN=(mpirun --allow-run-as-root --oversubscribe -np 2); fi
 
 C="$WORK/case"
-rm -rf "${WORK:?}/case" "${WORK:?}/of" "${WORK:?}/vela" "${WORK:?}/ofPar" "${WORK:?}/velaPar" "${WORK:?}/velaX"
+rm -rf "${WORK:?}/case" "${WORK:?}/of" "${WORK:?}/vela" "${WORK:?}/ofPar" "${WORK:?}/velaPar" "${WORK:?}/velaX" "${WORK:?}/velaAscii6"
 mkdir -p "$C/system" "$C/constant"
 cat > "$C/system/controlDict" <<'EOF'
 FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
@@ -65,7 +70,7 @@ FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict;
 numberOfSubdomains 2; method simple; coeffs { n (1 2 1); }
 EOF
 (cd "$C" && blockMesh > log.blockMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1)
-for d in of vela ofPar velaPar velaX; do cp -r "$C" "$WORK/$d"; done
+for d in of vela ofPar velaPar velaX velaAscii6; do cp -r "$C" "$WORK/$d"; done
 
 (cd "$WORK/of" && refineMesh -overwrite > log.refineMesh 2>&1)
 (cd "$WORK/vela" && "$V" refineMesh -overwrite > log.refineMesh 2>&1)
@@ -73,6 +78,9 @@ for d in of vela ofPar velaPar velaX; do cp -r "$C" "$WORK/$d"; done
     "${MPIRUN[@]}" refineMesh -overwrite -parallel > log.refineMesh 2>&1)
 (cd "$WORK/velaPar" && "$V" decomposePar > log.decomposePar 2>&1 &&
     "${MPIRUN[@]}" "$V" refineMesh -overwrite -parallel > log.refineMesh 2>&1)
+(cd "$WORK/velaAscii6" && sed -i 's/writePrecision 17;/writePrecision 6;/' system/controlDict &&
+    "$V" decomposePar > log.decomposePar 2>&1 && rm -rf constant/polyMesh &&
+    "${MPIRUN[@]}" "$V" refineMesh -overwrite -parallel > log.refineMesh 2>&1) || true
 cat > "$WORK/velaX/system/refineMeshDict" <<'EOF'
 FoamFile { version 2.0; format ascii; class dictionary; object refineMeshDict; }
 set c0; coordinateSystem global; globalCoeffs { tan1 (1 0 0); tan2 (0 1 0); }
@@ -140,6 +148,21 @@ for p in 0 1; do
         echo "PASS: refineMesh -parallel processor$p = OpenFOAM (boundary, neighbour, geometry)"
     else
         echo "FAIL: refineMesh -parallel processor$p differs from OpenFOAM"
+        fail=1
+    fi
+done
+counts() {  # polyMesh dir: the owner note and each patch's name and size
+    grep -o 'nPoints:[0-9]* *nCells:[0-9]* *nFaces:[0-9]* *nInternalFaces:[0-9]*' "$1/owner"
+    tokens "$1/boundary" | awk '/^[A-Za-z]/ && prev == "" {} {prev = $0} $0 == "nFaces" {getline; print}'
+}
+for p in 0 1; do
+    a="$WORK/velaAscii6/processor$p/constant/polyMesh"
+    b="$WORK/ofPar/processor$p/constant/polyMesh"
+    if [ -f "$a/owner" ] && cmp -s <(counts "$a") <(counts "$b"); then
+        echo "PASS: refineMesh -parallel from ASCII-6 processor meshes, processor$p (mesh and patch sizes)"
+    else
+        echo "FAIL: refineMesh -parallel from ASCII-6 processor meshes, processor$p"
+        tail -3 "$WORK/velaAscii6/log.refineMesh"
         fail=1
     fi
 done

@@ -8,11 +8,14 @@
 # are make_decompose_par2412_cases.py's "cyclic" (with its cloud and its
 # finite-area mesh and fields), "region" (-region fluid, a uniform/ directory),
 # "regions" (-allRegions over fluid and solid, uniform/ in both places) and
-# "collated" (decomposed with -fileHandler collated: read from processors4/)
-# and "coded" ("region" with coded and expression patch fields, see coded()):
+# "collated" (decomposed with -fileHandler collated: read from processors4/),
+# "coded" ("region" with coded and expression patch fields, see coded())
+# and "regionsNew" ("regions" reconstructed with -allRegions -newTimes, its
+# processor files as a solver writes them, see solverWritten()):
 # meshed and decomposed (vela, or v2412 for the reference), each
 # processor's 0/ copied to 0.25/ (one value per processor changed), then
-# reconstructed with -time 0.25.
+# reconstructed with -time 0.25 ("regionsNew": every new time, 0.5 being
+# there already).
 #
 # The log from "Create time" on (the case path masked) and every file under
 # 0.25/ (from the FoamFile line) must be identical.
@@ -33,12 +36,13 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/reconstructPar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic region regions collated coded"
+CASES="cyclic region regions collated coded regionsNew"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 mkdir -p "$WORK/control"
 cp -r "$WORK/cases/cyclic" "$WORK/control/cyclic"
 cp -r "$WORK/cases/region" "$WORK/cases/coded"
+cp -r "$WORK/cases/regions" "$WORK/cases/regionsNew"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     BLOCK=(blockMesh); DECOMPOSE=(decomposePar); RECONSTRUCT=(reconstructPar); FAMESH=(makeFaMesh)
@@ -111,7 +115,48 @@ run() {  # case dir, extra shift
             : > "$1/dynamicCode/platforms/linux64GccDPInt32Opt/lib/libfrontU_0.so"
         fi
     fi
+    if [ "$(basename "$1")" = regionsNew ]; then
+        solverWritten "$1"
+        (cd "$1" && "${RECONSTRUCT[@]}" -allRegions -newTimes > log.reconstructPar 2>&1)
+        return
+    fi
     (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 "${recArgs[@]}" > log.reconstructPar 2>&1)
+}
+
+# "regionsNew": the solid's top patch field (a thermoTools type, generic to
+# reconstructPar) as the solver writes it: list entries with equal values
+# and its value before other entries; one internal value of p under
+# VSMALL (read as 0). Then 0.25/ copied to 0.5/ on every processor, and an
+# empty 0.5/ in the case, so that -newTimes reconstructs 0.25 only, for
+# both regions.
+solverWritten() {  # case dir
+    python3 - "$1"/processor[0-9]* << 'EOF'
+import re, sys
+for d in sys.argv[1:]:
+    b = open(d + "/constant/solid/polyMesh/boundary").read()
+    n = int(re.search(r"\btop\s*\{[^}]*nFaces\s+(\d+);", b).group(1))
+    lst = lambda v: "nonuniform List<scalar> %d\n(\n%s)\n" % (n, "".join("%s\n" % v for _ in range(n)))
+    f = d + "/0.25/solid/T"
+    t = open(f).read()
+    top = ("    top\n    {\n        type            compressible::turbulentTemperatureRadCoupledMixed;\n"
+           "        refValue        " + lst("301.5") + ";\n        refGradient     uniform 0;\n"
+           "        valueFraction   " + lst("0.015384615") + ";\n        source          uniform 0;\n"
+           "        value           " + lst("301.25") + ";\n        Tnbr            T;\n"
+           "        logInterval     -1;\n        kappaMethod     solidThermo;\n"
+           "        thicknessLayers ( 0.001 );\n        kappaLayers     ( 0.0005 );\n    }\n")
+    t, k = re.subn(r"    top\n    \{\n.*?\n    \}\n", lambda m: top, t, count=1, flags=re.S)
+    assert k == 1, f
+    open(f, "w").write(t)
+    f = d + "/0.25/fluid/p"
+    t = open(f).read()
+    m = re.search(r"internalField\s+nonuniform List<scalar>\s*\n(\d+)\n\(\n[^\n]+\n([^\n]+)\n", t)
+    assert m, f
+    t = t[:m.start(2)] + "1.25e-310" + t[m.end(2):]
+    open(f, "w").write(t)
+EOF
+    local p
+    for p in "$1"/processor[0-9]*; do cp -r "$p/0.25" "$p/0.5"; done
+    mkdir -p "$1/0.5"
 }
 
 # "coded": U's front patch a codedFixedValue, T's bottom patch a

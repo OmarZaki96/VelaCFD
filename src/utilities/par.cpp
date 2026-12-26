@@ -2641,12 +2641,13 @@ int reconstructAllRegions2412(const std::vector<std::string>& argv) {
 }
 
 int reconstructAllRegions(const std::vector<std::string>& argv, const Args& a) {
-    if ((a.newTimes && !io::foundationDialect()) || a.rm || a.noFields)
-        io::refuse("reconstructPar", "-allRegions with -newTimes, -rm or -noFields");
-    if (!io::foundationDialect()) return reconstructAllRegions2412(argv);
+    if (a.rm || a.noFields) io::refuse("reconstructPar", "-allRegions with -rm or -noFields");
+    if (!io::foundationDialect() && !a.newTimes) return reconstructAllRegions2412(argv);
     if (!a.newTimes) return runRegionPasses(argv, a, false);
-    // (OpenFOAM 13 reconstructs time by time, all regions at once: a time
-    // is new when the case had none before the run.)
+    // A time is new when the case had none before the run: OpenFOAM 13
+    // reconstructs time by time, all regions at once, and v2412 takes the
+    // case's times once, before its region loop, so a time the first
+    // region writes is still new for the others.
     std::string list;
     std::error_code ec;
     for (const auto& e : fs::directory_iterator(fs::path(a.caseDir), ec))
@@ -2654,6 +2655,7 @@ int reconstructAllRegions(const std::vector<std::string>& argv, const Args& a) {
     std::vector<std::string> args = argv;
     args.push_back("-vela-existing-times");
     args.push_back(list.empty() ? "," : list);
+    if (!io::foundationDialect()) return reconstructAllRegions2412(args);
     return runRegionPasses(args, a, false);
 }
 
@@ -5749,8 +5751,11 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                                 if (tk.isNumber()) tk = io::Token::makeLabel(0);
                             pds[q].dict.set("uniformValue", z);
                         }
+                    // (v2412 writes a patch field's list entries with
+                    // Field::writeEntry: uniform when every value is the
+                    // same, as after the ASCII round trip of a generic one.)
                     for (std::size_t e = 0; e < le[q].size(); ++e)
-                        setListEntry(pds[q].dict, le[q][e].key, lv[q][e], le[q][e].nc, le[q][e].type, opts);
+                        setFieldEntry(pds[q].dict, le[q][e].key, lv[q][e], le[q][e].nc, le[q][e].type, opts, esi24r);
                     // (v2412 genericPatchField: entries as primitiveEntry
                     // writes them; point ones the value too, where it stands.)
                     if (esi24r && !pds[q].type.empty() &&
@@ -5792,9 +5797,12 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     if (esi24r && kind == FieldKind::point && pds[q].dict.findEntry("value", false, false) &&
                         pds[q].dict.entries().back()->keyword() != "value")
                         pds[q].valueInPlace = true;
+                    // (genericFvPatchField::write puts the value last.)
                     if (esi24r && kind != FieldKind::point && pds[q].hasValue && !pds[q].value.empty() &&
                         pds[q].dict.findEntry("value", false, false) && !pds[q].dict.entries().empty() &&
-                        pds[q].dict.entries().back()->keyword() != "value") {
+                        pds[q].dict.entries().back()->keyword() != "value" &&
+                        !(!pds[q].type.empty() &&
+                          libraryPatchType(cls, pds[q].type, libNames) == LibraryPatchType::generic)) {
                         const std::string vt = cls.find("SphericalTensor") != std::string::npos ? "sphericalTensor"
                                                : nc == 1                                        ? "scalar"
                                                : nc == 3                                        ? "vector"

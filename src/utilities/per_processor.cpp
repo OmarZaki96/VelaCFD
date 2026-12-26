@@ -357,8 +357,15 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         }
         std::vector<std::string> rargs = {"-case", merged.string(), "-constant"};
         if (!region.empty()) rargs.insert(rargs.end(), {"-region", region});
-        if (quietly([&] { return runReconstructParMesh(rargs); }) != 0)
-            throw std::runtime_error("-parallel: merging the processor meshes failed");
+        // (Merged in binary: reconstructParMesh stops when an ASCII
+        // writePrecision is coarser than its merge tolerance. The case's
+        // own controlDict is back before the utility runs.)
+        const fs::path cd = merged / "system" / "controlDict";
+        const std::string cdText = fs::exists(cd) ? io::readFileContents(cd.string()) : std::string();
+        if (!cdText.empty()) io::writeFileContents(cd.string(), cdText + "\nwriteFormat binary;\n", false);
+        const int mrc = quietly([&] { return runReconstructParMesh(rargs); });
+        if (!cdText.empty()) io::writeFileContents(cd.string(), cdText, false);
+        if (mrc != 0) throw std::runtime_error("-parallel: merging the processor meshes failed");
         carryLevel0Edge(procMesh(root, 0).string(), (merged / meshRel).string());
         readAddressing(merged);
         for (label p = 0; p < nProcs; ++p) fs::remove_all(merged / ("processor" + std::to_string(p)));
