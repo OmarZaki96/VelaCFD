@@ -347,7 +347,16 @@ int runTopoSet(const std::vector<std::string>& argv) {
                                                    : std::string("topoSetDict"))
                       << "\n\n";
         }
-        std::cout << "Time = " << timeName << "\n    mesh not changed.\n";
+        if (!esiLog) {
+            // OpenFOAM 13/14: the run time is the start time, directory or
+            // not, printed with its unit.
+            if (timeName == "constant") timeName = startTimeOf(control, caseDir).name;
+            std::cout << "Create time\n\nCreate mesh " << (region.empty() ? std::string() : region + " ")
+                      << "for time = " << timeName << "\n\nReading \"" << fs::path(dictPath).filename().string()
+                      << "\"\n\nTime = " << timeName << "s\n    mesh not changed.\n";
+        } else {
+            std::cout << "Time = " << timeName << "\n    mesh not changed.\n";
+        }
         const io::TokenList& toks = dict.lookupStream("actions");
         // The actions: a list of dictionaries.
         std::vector<io::Dictionary> actions;
@@ -558,6 +567,14 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 for (label l : sourceOrder)
                     if (in[static_cast<std::size_t>(l)]) hash.insert(l);
                 for (label l : labels) hash.insert(l);
+                // OpenFOAM 13/14 pointSet::sync (after new, add and delete)
+                // moves the points into a new table sized to the set,
+                // inserted in point order.
+                if (io::foundationDialect() && st.kind == SetKind::point &&
+                    (action == "new" || action == "add" || action == "subtract")) {
+                    hash = LabelHashModel(static_cast<label>(labels.size()));
+                    for (label l : labels) hash.insert(l);
+                }
                 writeSetFile(setsDir, setsLocation, st.setClass, name, hash.keys(), wo);
             } else if (!zoneSetOrder.empty()) {
                 std::vector<label> ordered;
@@ -581,7 +598,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                                pmLocation);
             }
         }
-        std::cout << (esiLog ? "\nEnd\n\n" : "\nEnd\n");
+        std::cout << (esiLog ? "\nEnd\n\n" : "End\n\n");
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela topoSet):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

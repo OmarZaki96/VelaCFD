@@ -466,6 +466,9 @@ std::string applyPointSource(const std::string& type, const io::Dictionary& dict
             if (!hit) continue;
             for (label k = 0; k < mesh.faceSize(f); ++k) selected[mesh.face(f)[k]] = 1;
         }
+        // (OpenFOAM 13/14 name the one set read: cellToPoint, faceToPoint)
+        if (io::foundationDialect() && names.size() == 1)
+            return cells ? "Adding from " + names[0] + " ..." : "Adding points from face in faceSet " + names[0] + " ...";
         return cells ? "Adding points in cellSet " + listText(names)
                      : "Adding points from face in faceSet " + listText(names);
     }
@@ -1097,6 +1100,8 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
                 if (o != (internal ? cells[mesh.neighbour[f]] != 0 : neiIn[f - nInt] != 0)) selected[f] = 1;
             }
         }
+        if (io::foundationDialect() && names.size() == 1)
+            return "Adding faces according to cellSet " + names[0] + " ...";
         return "Adding faces according to cellSet " + listText(names);
     }
     if (type == "regionToCell" || type == "regionsToCell") {

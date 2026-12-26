@@ -24,7 +24,7 @@
 #  - decomposePar and renumberMesh -parallel of a mesh with cell, face and
 #    point sets (OpenFOAM 14's topoSet output, stored as sets.input.tar.gz):
 #    the processor sets (labelHashSets in table order) and meshes, and both
-#    logs.
+#    logs; Vela's own topoSet must write the same sets and log.
 # From their FoamFile line on, the files must be identical, and so must the
 # logs from "Create time" on (the intersection's cpu time cut, and the
 # openness statistics, which OpenFOAM 14 sums differently in parallel).
@@ -178,13 +178,33 @@ runSets() {  # case dir, out dir
         (cd "$c" && topoSet > log.topoSet 2>&1 &&
             tar czf "$REF/sets.input.tar.gz" --owner=0 --group=0 --mtime=@0 --sort=name constant/polyMesh/sets)
     else
+        # Vela's own topoSet makes the same sets (labelHashSet order) and log
+        rm -rf "$c.ts" && cp -r "$c" "$c.ts"
+        (cd "$c.ts" && "${V[@]}" topoSet > log.topoSet 2>&1 < /dev/null)
         (cd "$c" && tar xzf "$REF/sets.input.tar.gz")
+        local same=1 f
+        for f in "$c"/constant/polyMesh/sets/*; do  # (from FoamFile on: banners differ)
+            cmp -s <(sed -n '/^FoamFile/,$p' "$f") \
+                   <(sed -n '/^FoamFile/,$p' "$c.ts/constant/polyMesh/sets/${f##*/}" 2>/dev/null) || same=0
+        done
+        if [ "$same" = 1 ]; then
+            echo "topoSet sets identical" > "$o/topoSet"
+        else
+            echo "topoSet sets differ" > "$o/topoSet"
+        fi
     fi
+    local tsLog="$c.ts/log.topoSet"
+    if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+        echo "topoSet sets identical" > "$o/topoSet"
+        tsLog="$c/log.topoSet"
+    fi
+    sed -n '/^Create time/,$p' "$tsLog" >> "$o/topoSet"
     (cd "$c" && "${V[@]}" decomposePar -noFields > log.decomposePar 2>&1 < /dev/null)
     (cd "$c" && $MPIRUN -np 2 "${V[@]}" renumberMesh -parallel -noFields -overwrite > log.run 2>&1 < /dev/null)
     python3 "$HERE/case_bundle.py" "$c" "$o/files" processor0 processor1
     { sed -n '/^Create time/,$p' "$c/log.decomposePar" | grep -v '^Finished decomposition in '
-      sed -n '/^Create time/,$p' "$c/log.run"; } | grep -v '^--> VelaCFD notice' > "$o/log"
+      sed -n '/^Create time/,$p' "$c/log.run"
+      cat "$o/topoSet"; } | grep -v '^--> VelaCFD notice' > "$o/log"
 }
 
 CASES="curved:ncc dict:ncc zones:zones levels:levels sets:sets"
