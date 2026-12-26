@@ -5268,7 +5268,8 @@ void TwoPhaseEulerSolver::refuseLocalTimeStepping() const {
                                                ": twoPhaseEulerFoam has no local time stepping (OpenFOAM v1912 "
                                                "offers it in reactingTwoPhaseEulerFoam and "
                                                "reactingMultiphaseEulerFoam)");
-    if (multiphaseSystem_ && faceMomentum_)
+    // (OpenFOAM 13's multiphaseEuler has trDeltaTf.)
+    if (multiphaseSystem_ && faceMomentum_ && !io::foundationDialect())
         io::refuse("twoPhaseEulerFoamDdt", src +
                                                " with faceMomentum in reactingMultiphaseEulerFoam has no reference "
                                                "behaviour (OpenFOAM v1912 has no rDeltaTf field there and stops)");
@@ -5294,10 +5295,12 @@ void TwoPhaseEulerSolver::setRDeltaT() {
     Array<scalar> maxPhi(nf);
     {
         scalar* m = maxPhi.data();
-        if (multiphaseSystem_) {
+        if (multiphaseSystem_ || of13_) {
+            // OpenFOAM 13: max(phi, |phi_i|) over the moving phases.
             const scalar* ph = phi_->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { m[f] = ph[f]; });
             for (const Phase& p : phases_) {
+                if (of13_ && p.stationary) continue;
                 const scalar* q = p.phi->values().data();
                 parallel_for(nf, VELA_LAMBDA(label f) { m[f] = maxS(m[f], absS(q[f])); });
             }
@@ -5311,6 +5314,9 @@ void TwoPhaseEulerSolver::setRDeltaT() {
         scalar* rd = rDeltaT_->internal().data();
         const scalar* m = maxPhi.data();
         const scalar rMax = static_cast<scalar>(1.0 / maxDeltaT);
+        // OpenFOAM 13 clips to minDeltaT as well (rMin), after maxDeltaT.
+        const bool hasMin = of13_ && d.found("minDeltaT");
+        const scalar rMin = hasMin ? static_cast<scalar>(1.0 / d.get<double>("minDeltaT")) : scalar(0);
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 scalar sum = 0;
@@ -5318,8 +5324,17 @@ void TwoPhaseEulerSolver::setRDeltaT() {
                     const label f = v.m.cellFaces[k];
                     if (v.active(f) != 0) sum += m[f];
                 }
-                rd[c] = maxS(rMax, sum / ((2 * maxCo) * v.m.V[c]));
+                scalar r = maxS(rMax, sum / ((2 * maxCo) * v.m.V[c]));
+                if (hasMin) r = minS(r, rMin);
+                rd[c] = r;
             });
+        if (of13_ && !d.found("maxDeltaT")) {
+            const scalar mn = -parallel::max(
+                parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -rd[c]; }, -std::numeric_limits<scalar>::max()));
+            if (mn < static_cast<scalar>(1e-300))
+                io::refuse("of13LocalTimeStepping",
+                           "local time stepping with a zero flux cell needs PIMPLE maxDeltaT (OpenFOAM 13 stops here)");
+        }
     }
     {
         std::vector<scalar> h = rDeltaT_->internal().toHost();
@@ -5596,6 +5611,16 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
     if (!reacting_) data.push_back(toFieldData(*U_, dimensions(0, 1, -1), "calculated"));
     data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
     data.back().extra.setText("oriented", "oriented");
+    // OpenFOAM 13 local time stepping: rDeltaT (and rDeltaTf with
+    // faceMomentum) are AUTO_WRITE.
+    if (of13_ && lts_) {
+        data.push_back(toFieldData(*rDeltaT_, dimensions(0, 0, -1), "extrapolatedCalculated"));
+        if (faceMomentum_ && rDeltaTf_.size() == ctx_->nFaces()) {
+            fv::surfaceScalarField f(*ctx_, "rDeltaTf", scalar(0));
+            f.values() = rDeltaTf_.clone();
+            data.push_back(toFieldData(f, dimensions(0, 0, -1)));
+        }
+    }
     for (const Phase& ph : phases_) {
         data.push_back(ph.alphaFromFile ? toFieldData(*ph.alpha, ph.alphaData)
                                         : toFieldData(*ph.alpha, dimensions(0, 0, 0), "calculated"));

@@ -22,7 +22,13 @@
 #     corrector with blended drag (the hyperbolic blending's coefficients
 #     interpolated to the faces), ending with p_rgh's conditions evaluated
 #     on the final p_rgh, so the gas inlet's fixedFluxPressure value follows
-#     the density update.
+#     the density update;
+#   F A with local time stepping (localEuler; maxCo 0.002, maxDeltaT
+#     0.02, minDeltaT 1e-4 clipping a third of the cells,
+#     rDeltaTSmoothingCoeff 0.1) and nAlphaSubCycles 2: the cells' rDeltaT
+#     (times 2 in the alpha sub-cycles) in MULES, the momentum and energy
+#     equations, and interpolate(rDeltaT) in ddtCorr; rDeltaT itself is
+#     compared too.
 # Each of these used to drop to the v1912 algorithm (and stop on its
 # scheme names) or differ from OpenFOAM 13.
 # OpenFOAM 13 is not in CI, so its fields are stored gzipped in
@@ -30,8 +36,8 @@
 # Tolerance 1e-8 (Vela matches to 3e-9; OpenFOAM's own spread, a 1e-12
 # mesh nudge, is 8e-10 for A and 1.4e-9 for C).
 # Must-fail controls: A with the Lamb aspect ratio 0.7, B with Burns in
-# place of Gosman, D with MULESCorrRelax 0.5 and E with faceMomentum off
-# must each FAIL against the references; E with A's Lamb virtual mass
+# place of Gosman, D with MULESCorrRelax 0.5, E with faceMomentum off and
+# F with maxCo 0.0021 must each FAIL against the references; E with A's Lamb virtual mass
 # (not ported to the face corrector) must be refused; A with linear
 # blending that gives negative coefficients and B without fvSchemes
 # wallDist must be refused, as OpenFOAM 13 refuses them, and A with
@@ -60,11 +66,13 @@ STORE[B]="T.gas T.liquid U.gas U.liquid alpha.gas alpha.liquid k.liquid nut.liqu
 STORE[C]="T.air T.particles U.air U.particles alpha.air alpha.particles alphat.particles nut.particles p p_rgh"
 STORE[D]="${STORE[B]}"
 STORE[E]="${STORE[A]}"
+STORE[F]="${STORE[A]} rDeltaT"
 END[A]=0.015
 END[B]=0.003
 END[C]=0.0006
 END[D]=0.002
 END[E]=0.015
+END[F]=0.015
 
 mk() {  # mk <case> <dir>
     rm -rf "${2:?}"
@@ -104,7 +112,7 @@ refused() {  # refused <label> <dir> <pattern>: vela must stop with the pattern
 }
 
 fail=0
-for c in A B C D E; do
+for c in A B C D E F; do
     echo "== case $c"
     mk "$c" "$WORK/$c"
     run "$c" "$WORK/$c"
@@ -148,6 +156,13 @@ tar -xzf "$REF/caseA.tar.gz" -C "$d" ./constant/momentumTransfer
 grep -q "Lamb" "$d/constant/momentumTransfer"
 refused "E with virtual mass" "$d" "faceMomentum with virtual mass"
 
+d=$WORK/F_maxCo
+mk F "$d"
+sed -i 's/maxCo 0.002;/maxCo 0.0021;/' "$d/system/fvSolution"
+grep -q "maxCo 0.0021;" "$d/system/fvSolution"
+run F "$d"
+control "F with maxCo 0.0021" F "$d"
+
 d=$WORK/A_badLinear
 mk A "$d"
 python3 - "$d/constant/phaseProperties" <<'EOF'
@@ -178,5 +193,5 @@ d=$WORK/A_crankNicolson
 mk A "$d"
 sed -i 's/^\( *default *\)Euler;/\1CrankNicolson 0.9;/' "$d/system/fvSchemes"
 grep -q "CrankNicolson 0.9;" "$d/system/fvSchemes"
-refused "A with Crank-Nicolson (not on OpenFOAM 13's algorithm yet)" "$d" "multiphaseEuler with local time stepping or Crank-Nicolson"
+refused "A with Crank-Nicolson (not on OpenFOAM 13's algorithm yet)" "$d" "multiphaseEuler with Crank-Nicolson"
 exit $fail
