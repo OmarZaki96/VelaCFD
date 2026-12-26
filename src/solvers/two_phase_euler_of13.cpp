@@ -3042,7 +3042,7 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                     ph.of13PhiUf = ph.phi->values().clone();
                     mrf_->makeAbsolute(ph.of13PhiUf);
                 }
-                if (meshMoving()) of13CorrectUf(i);
+                if (meshMoving() || ph.of13Uf.size() == ctx.nFaces()) of13CorrectUf(i);
             }
         }
         of13Dbg(log_, "p_rgh", p.internal().data(), nc);

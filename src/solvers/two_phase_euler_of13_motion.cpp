@@ -141,6 +141,28 @@ void TwoPhaseEulerSolver::remapSolverStitchedFaceFields(const NonConformalStitch
     }
 }
 
+// OpenFOAM 13 with MRF zones on a static mesh: each moving phase keeps
+// Uf.<phase> (read when present, as on a restart, else interpolate(U);
+// written with the fields); its flux Sf . Uf is the old-time flux of
+// ddtCorr.
+void TwoPhaseEulerSolver::of13InitMrfUf() {
+    const fv::FvView v = ctx_->view();
+    for (Phase& ph : phases_) {
+        if (ph.stationary) continue;
+        const std::string n = "Uf." + ph.name;
+        if (case_.hasField(n, startTimeName_)) {
+            ph.of13Uf = Array<Vec3>(readSurfaceVectorValues(*ctx_, case_.readField(n, startTimeName_)));
+            ph.of13PhiUf = Array<scalar>(ctx_->nFaces());
+            const Vec3* uf = ph.of13Uf.data();
+            scalar* o = ph.of13PhiUf.data();
+            parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { o[f] = dot(v.m.Sf[f], uf[f]); });
+        } else {
+            ph.of13Uf = fv::fvc::interpolateDefault(*ph.U).values().clone();
+        }
+        ph.of13Uf0 = ph.of13Uf.clone();
+    }
+}
+
 // MovingPhaseModel::correctUf: Uf = interpolate(U) with its normal part
 // from the absolute phase flux.
 void TwoPhaseEulerSolver::of13CorrectUf(int i) {
@@ -148,7 +170,9 @@ void TwoPhaseEulerSolver::of13CorrectUf(int i) {
     if (ph.of13Uf.size() != ctx_->nFaces()) return;
     const fv::FvView v = ctx_->view();
     const auto Ui = fv::fvc::interpolateDefault(*ph.U);
-    const fv::surfaceScalarField phiAbs = of13Absolute(*ph.phi);
+    // MRF.absolute(fvc::absolute(phi, U))
+    fv::surfaceScalarField phiAbs = of13Absolute(*ph.phi);
+    if (!mrf_->empty()) mrf_->makeAbsolute(phiAbs.values());
     const Vec3* ui = Ui.values().data();
     const scalar* pa = phiAbs.values().data();
     Vec3* uf = ph.of13Uf.data();

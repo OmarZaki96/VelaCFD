@@ -636,6 +636,7 @@ public:
     // velocities (createUf, correctUf) and the mesh flux terms.
     bool of13MovingSupported(std::string& why) const;
     void of13InitUf();
+    void of13InitMrfUf();
     void of13MoveMesh(bool finalIter);
     void of13CorrectPhi(const Array<scalar>& divU0, bool finalIter);
     void of13CorrectUf(int i);

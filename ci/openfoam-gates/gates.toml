@@ -1102,6 +1102,13 @@ script = "tests/multiphase/of13_euler_decomposed_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13EulerRestart"
+title = "OpenFOAM 13 multiphaseEuler restarted from a written time (bubbleColumn: mixtureKEpsilon epsilonm walls written as the wall function, fieldAverage continuing the stored averages; mixerVessel2DMRF: Uf kept and read with MRF zones) against OpenFOAM 13's own restarted runs"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13EulerMovingMesh"
 title = "OpenFOAM 13 multiphaseEuler on a moving mesh (mixerVessel2D: phase face velocities, correctPhi, phase fluxes across restitched non-conformal couples, gh from the moved mesh, the reference phase in coupled ghost cells) against stored OpenFOAM 13 results"
 shard = "compressible-1"
