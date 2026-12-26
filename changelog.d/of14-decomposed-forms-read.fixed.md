@@ -1,2 +1,3 @@
 - OpenFOAM 14 cases: decomposed runs read the per-face `tangentialVelocity` list that decomposePar writes for `pressureInletOutletVelocity` (they stopped with "Function1 type 'nonuniform' is not supported").
 - OpenFOAM 13/14 `sets` function object: `lineUniform` sets work in decomposed runs (they were refused); each track starts on the lowest-numbered processor holding its point, as OpenFOAM does.
+- OpenFOAM 13/14 multiphaseEuler: the Crank-Nicolson refusal now says that OpenFOAM 13 and 14 stop on it too, and the backward refusal no longer points OpenFOAM 13/14 users at twoPhaseEulerFoam's schemes.

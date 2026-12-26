@@ -115,6 +115,10 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
         const fv::DdtScheme::Kind k = schemes_.ddt(term).kind;
         cn_ = k == fv::DdtScheme::Kind::CrankNicolson;
         lts_ = k == fv::DdtScheme::Kind::localEuler;
+        if (k != fv::DdtScheme::Kind::Euler && !cn_ && !lts_ && io::foundationDialect())
+            io::refuse("twoPhaseEulerFoamDdt", case_.fvSchemes().sourceName() +
+                                                   ": OpenFOAM 13/14 multiphaseEuler with this ddt scheme is not "
+                                                   "implemented yet (Euler and localEuler are)");
         if (k != fv::DdtScheme::Kind::Euler && !cn_ && !lts_)
             io::refuse("twoPhaseEulerFoamDdt", case_.fvSchemes().sourceName() +
                                                    ": twoPhaseEulerFoam cases need the Euler or CrankNicolson ddt "
@@ -308,6 +312,10 @@ void TwoPhaseEulerSolver::foundationMultiphaseEulerNotices(const std::string& wh
     // where stepOf13 does not cover the case (why), v1912
     // reactingMultiphaseEulerFoam's algorithm would give other results (and
     // needs scheme entries OpenFOAM 13 cases do not have): refused.
+    if (cn_)
+        io::refuse("of13MultiphaseEuler",
+                   "OpenFOAM 13 multiphaseEuler with Crank-Nicolson: OpenFOAM 13 and 14 stop on it too (their "
+                   "CrankNicolson ddtCorr is not implemented), so VelaCFD refuses it (Euler and localEuler run)");
     io::refuse("of13MultiphaseEuler", "OpenFOAM 13 multiphaseEuler with " + why +
                                           " is not implemented yet (VelaCFD runs OpenFOAM 13's algorithm only where "
                                           "it covers the case)");
