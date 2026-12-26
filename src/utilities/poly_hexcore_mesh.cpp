@@ -1639,6 +1639,12 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::unordered_map<label, Lattice> latOf;  // lattice point ids
     latticeId.reserve(nLeaves + nLeaves / 4);  // about one corner point per cube
     std::vector<char> isSheetPoint;            // on a sheet: crossings, sheet-snapped points
+    // Where a point not yet numbered goes, and whether it is snapped (1)
+    // or a sheet point (2), looked up with blockIds.
+    struct NewPoint {
+        D3 x;
+        char kind;
+    };
     auto latId = [&](const Lattice& p) {
         // Looked up first: emplace builds a node even when the key exists.
         if (const auto found = latticeId.find(p); found != latticeId.end()) return found->second;
@@ -1650,6 +1656,20 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             points.push_back(sp != snapped.end() ? sp->second : ss != sheetSnapped.end() ? ss->second : tree.point(p));
             pointOn.push_back(sp != snapped.end() || ss != sheetSnapped.end());
             if (ss != sheetSnapped.end()) {
+                isSheetPoint.resize(points.size(), 0);
+                isSheetPoint.back() = 1;
+            }
+        }
+        return it->second;
+    };
+    // latId for a point whose place was looked up beforehand.
+    auto latIdKnown = [&](const Lattice& p, const NewPoint& np) {
+        const auto [it, added] = latticeId.try_emplace(p, static_cast<label>(points.size()));
+        if (added) {
+            if (!edgeSheet.empty()) latOf.emplace(it->second, p);
+            points.push_back(np.x);
+            pointOn.push_back(np.kind != 0);
+            if (np.kind == 2) {
                 isSheetPoint.resize(points.size(), 0);
                 isSheetPoint.back() = 1;
             }
@@ -2244,6 +2264,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     constexpr std::size_t kBlock = 1 << 16;
     std::vector<std::vector<mesher::Octree::Piece>> blockPcs(kBlock);
     std::vector<std::vector<label>> blockIds(kBlock);  // see the faces loop
+    std::vector<std::vector<NewPoint>> blockNew(kBlock);
     for (std::size_t l = 0; l < nLeaves; ++l) {
         if (l % kBlock == 0) {
             const std::size_t l0 = l, l1 = std::min(nLeaves, l + kBlock);
@@ -2820,11 +2841,19 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     // Ids of points already numbered, looked up here in
                     // parallel (-1: numbered below, in order).
                     auto& ids = blockIds[q - c0];
+                    auto& nw = blockNew[q - c0];
                     ids.clear();
+                    nw.clear();
                     for (const auto& pc : blockPcs[q - c0])
                         for (const Lattice& x : pc.v) {
                             const auto it = latticeId.find(x);
                             ids.push_back(it != latticeId.end() ? it->second : -1);
+                            if (it != latticeId.end()) continue;
+                            const auto sp = snapped.find(x);
+                            const auto ss = sheetSnapped.find(x);
+                            nw.push_back(sp != snapped.end()        ? NewPoint{sp->second, 1}
+                                         : ss != sheetSnapped.end() ? NewPoint{ss->second, 2}
+                                                                    : NewPoint{tree.point(x), 0});
                         }
                 }
             }
@@ -2844,7 +2873,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 }
             if (simple) {
                 const auto& ids = blockIds[static_cast<std::size_t>(c) % kBlock];
-                std::size_t at = 0;
+                const auto& nw = blockNew[static_cast<std::size_t>(c) % kBlock];
+                std::size_t at = 0, atNew = 0;
                 for (const auto& pc : pcs) {
                     const std::size_t at0 = at;
                     at += pc.v.size();
@@ -2852,12 +2882,15 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     if (pc.nbr >= 0) {
                         const label o = cellOfLeaf[static_cast<std::size_t>(pc.nbr)];
                         no = o >= 0 ? newCell[static_cast<std::size_t>(o)] : -1;
-                        if (no >= 0 && nc > no) continue;
+                        if (no >= 0 && nc > no) {
+                            for (std::size_t i = 0; i < pc.v.size(); ++i) atNew += ids[at0 + i] < 0 ? 1 : 0;
+                            continue;
+                        }
                     }
-                    std::vector<label> v;
+                    FaceLoop v;
                     v.reserve(pc.v.size());
                     for (std::size_t i = 0; i < pc.v.size(); ++i)
-                        v.push_back(ids[at0 + i] >= 0 ? ids[at0 + i] : latId(pc.v[i]));
+                        v.push_back(ids[at0 + i] >= 0 ? ids[at0 + i] : latIdKnown(pc.v[i], nw[atNew++]));
                     if (pc.nbr < 0)
                         out.push_back({std::move(v), nc, -1, pc.boxFace});
                     else
@@ -2897,30 +2930,55 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
         std::vector<CellFace>().swap(cellFaces[static_cast<std::size_t>(c)]);
     }
-    decltype(cellFaces)().swap(cellFaces);
-    decltype(runCells)().swap(runCells);
     // The lattice tables are not needed past the faces: freed here, so they
-    // do not add to the peak of the stages below.
+    // do not add to the peak of the stages below. Freeing millions of hash
+    // nodes is slow, so the tables are freed side by side.
     auto release = [](auto& x) { std::decay_t<decltype(x)>().swap(x); };
-    release(pieces);
-    release(blockPcs);
-    release(cls);
-    release(adj);
-    release(edgeT);
-    release(edgeSheet);
-    release(edgeOrder);
-    release(edgeFromFirst);
-    release(pointRegions);
-    release(regionPoints);
-    release(regionLeaves);
-    release(region);
-    release(latticeId);
-    release(crossId);
-    release(latOf);
-    release(snapped);
-    release(sheetSnapped);
-    release(uncutRuns);
-    release(runBegin);
+#pragma omp parallel sections
+    {
+#pragma omp section
+        release(cellFaces);
+#pragma omp section
+        release(runCells);
+#pragma omp section
+        release(pieces);
+#pragma omp section
+        release(blockPcs);
+#pragma omp section
+        release(cls);
+#pragma omp section
+        release(adj);
+#pragma omp section
+        release(edgeT);
+#pragma omp section
+        release(edgeSheet);
+#pragma omp section
+        release(edgeOrder);
+#pragma omp section
+        release(edgeFromFirst);
+#pragma omp section
+        release(pointRegions);
+#pragma omp section
+        release(regionPoints);
+#pragma omp section
+        release(regionLeaves);
+#pragma omp section
+        release(region);
+#pragma omp section
+        release(latticeId);
+#pragma omp section
+        release(crossId);
+#pragma omp section
+        release(latOf);
+#pragma omp section
+        release(snapped);
+#pragma omp section
+        release(sheetSnapped);
+#pragma omp section
+        release(uncutRuns);
+#pragma omp section
+        release(runBegin);
+    }
 #if defined(__GLIBC__)
     malloc_trim(0);  // the tables above and the cells' face lists
 #endif
@@ -2945,41 +3003,55 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             while (rep[static_cast<std::size_t>(c)] != c) c = rep[static_cast<std::size_t>(c)];
             return c;
         };
+        // New number of each old cell (the parents are only read, so the
+        // faces are renumbered in parallel).
         std::vector<label> renum(static_cast<std::size_t>(nCellsOut), -1);
         label n = 0;
         for (label c = 0; c < nCellsOut; ++c)
-            if (find(c) == c) renum[static_cast<std::size_t>(c)] = n++;
+            if (rep[static_cast<std::size_t>(c)] == c) renum[static_cast<std::size_t>(c)] = n++;
+#pragma omp parallel for schedule(static)
+        for (long long cc = 0; cc < static_cast<long long>(nCellsOut); ++cc)
+            if (rep[static_cast<std::size_t>(cc)] != cc)
+                renum[static_cast<std::size_t>(cc)] = renum[static_cast<std::size_t>(find(static_cast<label>(cc)))];
         std::vector<char> cut2(static_cast<std::size_t>(n), 0);
         std::vector<double> ref2(static_cast<std::size_t>(n), 0.0);
         for (label c = 0; c < nCellsOut; ++c) {
-            const auto r = static_cast<std::size_t>(renum[static_cast<std::size_t>(find(c))]);
+            const auto r = static_cast<std::size_t>(renum[static_cast<std::size_t>(c)]);
             cut2[r] = cut2[r] || isCut[static_cast<std::size_t>(c)];
             ref2[r] = std::max(ref2[r], refVol[static_cast<std::size_t>(c)]);
         }
-        std::size_t w = 0;
-        for (std::size_t i = 0; i < out.size(); ++i) {
-            OutFace& f = out[i];
-            const label o = renum[static_cast<std::size_t>(find(f.own))];
+        std::vector<char> inside(out.size(), 0);
+#pragma omp parallel for schedule(static)
+        for (long long ii = 0; ii < static_cast<long long>(out.size()); ++ii) {
+            OutFace& f = out[static_cast<std::size_t>(ii)];
+            const label o = renum[static_cast<std::size_t>(f.own)];
             if (f.nei >= 0) {
-                const label q = renum[static_cast<std::size_t>(find(f.nei))];
-                if (o == q) continue;  // now inside a merged cell
+                const label q = renum[static_cast<std::size_t>(f.nei)];
+                if (o == q) {  // now inside a merged cell
+                    inside[static_cast<std::size_t>(ii)] = 1;
+                    continue;
+                }
                 if (o > q) std::reverse(f.v.begin() + 1, f.v.end());
                 f.own = std::min(o, q);
                 f.nei = std::max(o, q);
             } else {
                 f.own = o;
             }
-            if (w != i) out[w] = std::move(f);
+        }
+        std::size_t w = 0;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            if (inside[i]) continue;
+            if (w != i) out[w] = std::move(out[i]);
             ++w;
         }
         out.resize(w);
+        std::vector<char>().swap(inside);
         // A merged cell's faces on one box side become one polygon where
         // they share an edge, so a 2-D mesh keeps one face per cell on
         // each empty side.
         {
             std::vector<int> nOld(static_cast<std::size_t>(n), 0);
-            for (label c = 0; c < nCellsOut; ++c)
-                ++nOld[static_cast<std::size_t>(renum[static_cast<std::size_t>(find(c))])];
+            for (label c = 0; c < nCellsOut; ++c) ++nOld[static_cast<std::size_t>(renum[static_cast<std::size_t>(c)])];
             std::map<std::pair<label, label>, std::vector<std::size_t>> sides;
             for (std::size_t i = 0; i < out.size(); ++i)
                 if (out[i].nei < 0 && out[i].patch < 6 && nOld[static_cast<std::size_t>(out[i].own)] > 1)
@@ -3022,6 +3094,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         rep[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b);
         return true;
     };
+    std::vector<char> isActive;  // per face of out, this pass
     for (int pass = 0; pass < 30; ++pass) {
         std::vector<label> rep(static_cast<std::size_t>(nCellsOut));
         for (label c = 0; c < nCellsOut; ++c) rep[static_cast<std::size_t>(c)] = c;
@@ -3036,9 +3109,13 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         // single loop), else the cells merge (a saddle split one piece into
         // two runs between the same cells).
         {
+            isActive.assign(out.size(), 0);
+#pragma omp parallel for schedule(static)
+            for (long long ii = 0; ii < static_cast<long long>(out.size()); ++ii)
+                isActive[static_cast<std::size_t>(ii)] = active(out[static_cast<std::size_t>(ii)]) ? 1 : 0;
             std::vector<std::pair<std::uint64_t, std::size_t>> keys;
             for (std::size_t i = 0; i < out.size(); ++i)
-                if (out[i].nei >= 0 && active(out[i]))
+                if (isActive[i] && out[i].nei >= 0)
                     keys.emplace_back((static_cast<std::uint64_t>(out[i].own) << 32) |
                                           static_cast<std::uint64_t>(static_cast<std::uint32_t>(out[i].nei)),
                                       i);
@@ -3065,22 +3142,27 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             std::size_t w = 0;
             for (std::size_t i = 0; i < out.size(); ++i)
                 if (!drop[i]) {
-                    if (w != i) out[w] = std::move(out[i]);
+                    if (w != i) {
+                        out[w] = std::move(out[i]);
+                        isActive[w] = isActive[i];
+                    }
                     ++w;
                 }
             out.resize(w);
+            isActive.resize(w);
         }
         // Small or inverted cut pieces merge into the neighbour they share
         // the largest face with.
         std::vector<std::size_t> act;
         for (std::size_t i = 0; i < out.size(); ++i)
-            if (active(out[i])) act.push_back(i);
+            if (isActive[i]) act.push_back(i);
         std::vector<D3> fc(act.size()), fa(act.size());
         std::vector<D3> cEst(static_cast<std::size_t>(nCellsOut), D3{0, 0, 0});
         std::vector<int> nf(static_cast<std::size_t>(nCellsOut), 0);
-        for (std::size_t j = 0; j < act.size(); ++j) {
-            const OutFace& f = out[act[j]];
-            const auto& v = f.v;
+#pragma omp parallel for schedule(static)
+        for (long long jj = 0; jj < static_cast<long long>(act.size()); ++jj) {
+            const auto j = static_cast<std::size_t>(jj);
+            const auto& v = out[act[j]].v;
             D3 avg{0, 0, 0};
             for (label q : v) avg = add(avg, points[static_cast<std::size_t>(q)]);
             avg = mul(1.0 / static_cast<double>(v.size()), avg);
@@ -3097,6 +3179,9 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             }
             fc[j] = wsum > 0 ? mul(1.0 / wsum, cen) : avg;
             fa[j] = area;
+        }
+        for (std::size_t j = 0; j < act.size(); ++j) {
+            const OutFace& f = out[act[j]];
             for (label c : {f.own, f.nei})
                 if (c >= 0) {
                     cEst[static_cast<std::size_t>(c)] = add(cEst[static_cast<std::size_t>(c)], fc[j]);
