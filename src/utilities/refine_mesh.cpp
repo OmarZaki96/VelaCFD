@@ -52,6 +52,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -929,12 +930,114 @@ void printEdgeStats13(const PolyMesh& m, int precision) {
     std::cout.precision(old);
 }
 
+// hexRef8's files: cellLevel, pointLevel, level0Edge and the refinement
+// history (in the write format of the mesh).
+void writeHexRef8Files(const HexRefinement& hex, const fs::path& outDir, const std::string& location,
+                       const io::WriteOptions& wo, int precision, bool of14) {
+    const auto labels = [&](const char* object, const std::vector<label>& v) {
+        std::string s = io::fileHeader("labelList", location, object, wo);
+        s += "\n";
+        io::appendLabelList(s, v.data(), v.size(), wo);
+        if (!s.empty() && s.back() == '\n') s.pop_back();
+        s += io::fileFooter();
+        io::writeFileContents((outDir / object).string(), s, false);
+    };
+    labels("cellLevel", hex.cellLevel());
+    labels("pointLevel", hex.pointLevel());
+    {
+        std::ostringstream ls;
+        // (OpenFOAM 14 names the class localUniformDimensionedScalarField.)
+        ls << io::fileHeader(of14 ? "localUniformDimensionedScalarField" : "uniformDimensionedScalarField", location,
+                             "level0Edge", wo);
+        ls.precision(precision);
+        ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n\n" << io::fileFooter();
+        io::writeFileContents((outDir / "level0Edge").string(), ls.str(), false);
+    }
+    std::vector<std::pair<label, std::vector<label>>> splitCells;
+    std::vector<label> visible;
+    {
+        // OpenFOAM writes the history compacted (refinementHistory::compact):
+        // walking the cells, each visible entry is numbered, then (depth
+        // first) its parent and its children; then the entries not reached.
+        std::vector<std::pair<label, std::vector<label>>> raw;
+        std::vector<label> rawVisible;
+        hex.refinementHistory(raw, rawVisible, true);
+        std::vector<label> oldToNew(raw.size(), -1);
+        std::vector<label> order;
+        order.reserve(raw.size());
+        std::vector<label> stack;
+        const auto mark = [&](label root) {
+            // Iterative form of the recursion: an entry, then its parent's
+            // subtree walk, then each child's, in that order.
+            stack.assign(1, root);
+            while (!stack.empty()) {
+                const label i = stack.back();
+                stack.pop_back();
+                if (oldToNew[static_cast<std::size_t>(i)] >= 0) continue;
+                oldToNew[static_cast<std::size_t>(i)] = static_cast<label>(order.size());
+                order.push_back(i);
+                const auto& [parent, children] = raw[static_cast<std::size_t>(i)];
+                for (auto it = children.rbegin(); it != children.rend(); ++it)
+                    if (*it >= 0) stack.push_back(*it);
+                if (parent >= 0) stack.push_back(parent);
+            }
+        };
+        for (label v : rawVisible)
+            if (v >= 0 && (raw[static_cast<std::size_t>(v)].first != -1 || !raw[static_cast<std::size_t>(v)].second.empty()))
+                mark(v);
+        for (std::size_t i = 0; i < raw.size(); ++i)
+            if (raw[i].first != -1 || !raw[i].second.empty()) mark(static_cast<label>(i));
+        for (label i : order) {
+            auto e = raw[static_cast<std::size_t>(i)];
+            if (e.first >= 0) e.first = oldToNew[static_cast<std::size_t>(e.first)];
+            for (label& c : e.second)
+                if (c >= 0) c = oldToNew[static_cast<std::size_t>(c)];
+            splitCells.push_back(std::move(e));
+        }
+        visible = rawVisible;
+        for (label& v : visible)
+            if (v >= 0) v = oldToNew[static_cast<std::size_t>(v)];
+    }
+    const auto binaryList = [](std::string& o, const std::vector<label>& v) {
+        o += "\n" + std::to_string(v.size()) + "\n";
+        if (v.empty()) return;
+        o += "(";
+        for (label x : v) {
+            const std::int32_t y = static_cast<std::int32_t>(x);
+            o.append(reinterpret_cast<const char*>(&y), sizeof y);
+        }
+        o += ")";
+    };
+    std::string os = io::fileHeader("refinementHistory", location, "refinementHistory", wo);
+    os += "// splitCells\n\n" + std::to_string(splitCells.size()) + "\n(";
+    if (wo.binary) {
+        for (const auto& [parent, children] : splitCells) {
+            os += "\n" + std::to_string(parent) + " ";
+            binaryList(os, children);
+        }
+        os += "\n)\n\n// visibleCells\n";
+        binaryList(os, visible);
+        os += io::fileFooter();
+    } else {
+        os += "\n";
+        for (const auto& [parent, children] : splitCells) {
+            os += std::to_string(parent) + " " + std::to_string(children.size()) + "(";
+            for (std::size_t k = 0; k < children.size(); ++k) os += (k ? " " : "") + std::to_string(children[k]);
+            os += ")\n";
+        }
+        os += ")\n\n// visibleCells\n\n" + std::to_string(visible.size()) + "\n(\n";
+        for (label v : visible) os += std::to_string(v) + "\n";
+        os += ")\n" + io::fileFooter();
+    }
+    io::writeFileContents((outDir / "refinementHistory").string(), os, false);
+}
+
 // OpenFOAM 13's refineMesh: a cellSet, one zone (a generator or a cellZone)
 // or a sequence of zone generators, each refined on the mesh the previous
 // one left, with the zone's own coordinates (or the dictionary's).
 int runRefineMesh13(const std::vector<std::string>& argv) {
     gGeometry13 = true;
-    std::string caseDir = ".", dictArg;
+    std::string caseDir = ".", dictArg, region;
     bool overwrite = true, deprecatedOverwrite = false, all = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -943,6 +1046,8 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-dict" && i + 1 < argv.size()) {
                 dictArg = argv[++i];
+            } else if (s == "-region" && i + 1 < argv.size()) {
+                region = argv[++i];
             } else if (s == "-noOverwrite") {
                 overwrite = false;
             } else if (s == "-overwrite") {
@@ -950,7 +1055,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             } else if (s == "-all") {
                 all = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela refineMesh [-case <dir>] [-dict <file>] [-all] [-noOverwrite]\n"
+                std::cout << "Usage: vela refineMesh [-case <dir>] [-dict <file>] [-all] [-region <name>] [-noOverwrite]\n"
                              "Split cells in one or more directions, as OpenFOAM 13's refineMesh does.\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
@@ -964,18 +1069,20 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;
         const StartTime start = startTimeOf(control, caseDir);
+        const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
         std::error_code ec;
         for (const auto& e : fs::directory_iterator(root, ec)) {
             if (!e.is_directory()) continue;
             const std::string n = e.path().filename().string();
             if (n == "constant" || n == "system") continue;
-            if (fs::exists(e.path() / "polyMesh" / "points", ec) || fs::exists(e.path() / "polyMesh" / "faces", ec))
+            if (fs::exists(e.path() / regionPath / "polyMesh" / "points", ec) ||
+                fs::exists(e.path() / regionPath / "polyMesh" / "faces", ec))
                 io::refuse(kTool, "a mesh in time directory " + n);
         }
         std::cout << "Create time\n\n";
         printTimeDefaults(caseDir);
-        std::cout << "Create mesh for time = " << start.name << "\n\n";
-        const std::string pmDir = io::polyMeshDir(caseDir, "");
+        std::cout << "Create mesh " << (region.empty() ? "" : region + " ") << "for time = " << start.name << "\n\n";
+        const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         for (const Patch& p : mesh.patches)
@@ -1030,8 +1137,53 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         // multiDirRefinement of `cells` (in the order given) on the
         // current mesh. `refineDict` holds useHexTopology and geometricCut,
         // `coords` the coordinate system and its directions.
+        // hexRef8 yes: one hexRef8 engine for every zone, so that later
+        // zones see the levels earlier ones left. Each zone's cells are
+        // extended to keep 2:1 refinement (consistentRefinement), split
+        // 2x2x2 and numbered as OpenFOAM's polyTopoChange does.
+        std::unique_ptr<HexRefinement> hexEngine;
+        const auto hexRefineCells = [&](const std::vector<label>& cells) {
+            const label nCells0 = mesh.nCells;
+            HexRefinement& hex = *hexEngine;
+            std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
+            for (label c : cells) flags[static_cast<std::size_t>(c)] = 1;
+            hex.consistentRefinement(flags);
+            std::vector<label> refine;
+            for (label c = 0; c < mesh.nCells; ++c)
+                if (flags[static_cast<std::size_t>(c)]) refine.push_back(c);
+            if (!refine.empty()) {
+                const PolyMesh before = hex.mesh();
+                const std::vector<label> oldPointLevel = hex.pointLevel(), oldCellLevel = hex.cellLevel();
+                HexRefinementMap map;
+                {
+                    const MeshGeometry g = computeGeometry(hex.mesh());
+                    map = hex.refine(refine, g.cellCentres, g.faceCentres);
+                }
+                PolyMesh out = hex.mesh();
+                orderHexRefinementFaces(before, oldPointLevel, oldCellLevel, refine, out);
+                hex.adoptFaceStarts(out);
+                // Cell zones: a cell follows its parent.
+                std::vector<label> oldZone(static_cast<std::size_t>(nCells0), -1);
+                for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
+                    for (label c : extras.cellZones[z].labels)
+                        oldZone[static_cast<std::size_t>(c)] = static_cast<label>(z);
+                for (io::Zone& z : extras.cellZones) z.labels.clear();
+                for (label c = 0; c < out.nCells; ++c) {
+                    const label z = oldZone[static_cast<std::size_t>(map.cellMap[static_cast<std::size_t>(c)])];
+                    if (z >= 0) extras.cellZones[static_cast<std::size_t>(z)].labels.push_back(c);
+                }
+                mesh = std::move(out);
+                pts.clear();
+                for (const Vec3& q : mesh.points) pts.push_back({q.x, q.y, q.z});
+            }
+            std::cout << "    total number of cell increased from " << nCells0 << " to " << mesh.nCells << "\n\n";
+        };
         const auto refineCells = [&](std::vector<label> cells, const io::Dictionary& refineDict,
                                      const io::Dictionary& coords, bool countLine = true) {
+            if (hexEngine) {
+                hexRefineCells(cells);
+                return;
+            }
             const label nCells0 = mesh.nCells;
             const bool useHex = refineDict.getOrDefault<bool>("useHexTopology", false);
             const bool geometric = refineDict.getOrDefault<bool>("geometricCut", false);
@@ -1172,7 +1324,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             // systemDict("refineMeshDict"): -dict names a file in system/
             // when it is a plain name, else a path from the case.
             std::string shown = "refineMeshDict";
-            fs::path dictPath = root / "system" / "refineMeshDict";
+            fs::path dictPath = root / "system" / regionPath / "refineMeshDict";
             if (!dictArg.empty()) {
                 const fs::path given(dictArg);
                 const fs::path probe = given.is_absolute() ? given : root / given;
@@ -1188,9 +1340,17 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             io::ParseOptions po;
             po.caseDir = caseDir;
             const io::Dictionary d = io::readDictionary(dictPath.string(), po);
-            if (d.getOrDefault<bool>("hexRef8", false)) io::refuse(kTool, "hexRef8 yes");
+            if (d.getOrDefault<bool>("hexRef8", false)) {
+                try {
+                    hexEngine = std::make_unique<HexRefinement>(mesh);
+                } catch (const std::exception& e) {
+                    io::refuse(kTool, std::string("hexRef8 on this mesh (") + e.what() + ")");
+                }
+                std::cout << "Refining using hexRef8\n    cellLevel : min:0 max:0\n    pointLevel : min:0 max:0\n\n";
+            }
             const std::string defaults = writeOptionalEntries(caseDir) ? "system/" + shown : std::string();
             const auto coordsOf = [&](const io::Dictionary& zd) -> const io::Dictionary& {
+                if (hexEngine) return d;  // (not used by hexRef8)
                 if (const io::Dictionary* c = zd.findDict("coordinates")) return *c;
                 if (const io::Dictionary* c = d.findDict("coordinates")) return *c;
                 throw std::runtime_error(dictPath.string() + ": coordinates not found");
@@ -1198,7 +1358,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             if (d.found("set")) {
                 const std::string setName = d.get<std::string>("set");
                 for (const auto& t : io::listTimes(caseDir))
-                    if (fs::is_directory(root / t.name / "polyMesh" / "sets", ec))
+                    if (fs::is_directory(root / t.name / regionPath / "polyMesh" / "sets", ec))
                         io::refuse(kTool, "cell sets in time directory " + t.name);
                 const fs::path setPath = fs::path(pmDir) / "sets" / setName;
                 if (!fs::exists(setPath, ec) && !fs::exists(setPath.string() + ".gz", ec))
@@ -1214,7 +1374,8 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 LabelHashOrder h(cap, 1);
                 for (label c : cells) h.insert(c);
                 const std::vector<label> toc = h.order();
-                std::cout << "Refining " << toc.size() << " cells in set \"constant/polyMesh/sets/" << setName
+                std::cout << "Refining " << toc.size() << " cells in set \""
+                          << (fs::path("constant") / regionPath / "polyMesh" / "sets").string() << "/" << setName
                           << "\"\n";
                 refineCells(toc, d, coordsOf(d));
             } else if (d.found("zone")) {
@@ -1253,15 +1414,22 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         std::string location;
         if (overwrite) {
             outDir = pmDir;
-            location = "constant/polyMesh";
+            location = (fs::path("constant") / regionPath / "polyMesh").string();
         } else {
             const std::string outTime = io::timeName(start.value + control.deltaT, control);
-            outDir = root / outTime / "polyMesh";
-            location = outTime + "/polyMesh";
+            outDir = root / outTime / regionPath / "polyMesh";
+            location = (fs::path(outTime) / regionPath / "polyMesh").string();
         }
         extras.topoChangeNote = true;
         std::cout << "Writing mesh to \"" << location << "\"\n";
         io::writePolyMesh(mesh, outDir.string(), wo, &extras, location);
+        if (hexEngine) {
+            // OpenFOAM 13 writes the hexRef8 files after the mesh (with a
+            // line), OpenFOAM 14 with it (its hexRef8 is a mesh object).
+            const bool of14 = io::foundationBannerVersion(caseDir) >= 14;
+            if (!of14) std::cout << "Writing hexRef8 refinement level files to \"" << location << "\"\n";
+            writeHexRef8Files(*hexEngine, outDir, location, wo, control.writePrecision, of14);
+        }
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela refineMesh):\n" << e.what() << "\n";

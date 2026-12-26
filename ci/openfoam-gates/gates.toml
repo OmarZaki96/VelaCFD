@@ -626,6 +626,13 @@ script = "tests/utilities/of14_decompose_forms_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14RefineMesh"
+title = "OpenFOAM 13/14 refineMesh -region with hexRef8 over successive zones (box, hemispheres; multi-level 2:1 refinement, compacted refinementHistory) and blockMesh units [mm] against stored OpenFOAM 14 output"
+shard = "utilities"
+script = "tests/utilities/of14_refine_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13SetsDecomposed"
 title = "OpenFOAM 13 sets function object in decomposed runs (lineCell and lineFace tracks across processor patches, cell and cellPoint interpolation with shared processor points, start-time write) against stored OpenFOAM 13 4-processor output"
 shard = "utilities"

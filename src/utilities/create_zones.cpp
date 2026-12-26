@@ -959,6 +959,17 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
             return dot(dv, dv) <= r2;
         });
     }
+    if (type == "hemisphere") {
+        // OpenFOAM 13/14: |p - centre|^2 <= radius^2 and (p - centre) &
+        // (axis - centre) >= 0, the axis entry taken as given (a point, not
+        // normalised).
+        const Vec3 ce = vec(d, "centre"), ax = vec(d, "axis") - ce;
+        const double r = d.get<double>("radius"), r2 = r * r;
+        return volumeGenerate(d, c, [&](const Vec3& q) {
+            const Vec3 dv = q - ce;
+            return dot(dv, dv) <= r2 && dot(dv, ax) >= 0;
+        });
+    }
     if (type == "cylinder" || type == "annulus") {
         const Vec3 p1 = vec(d, "point1"), p2 = vec(d, "point2");
         const Vec3 ax = p2 - p1;

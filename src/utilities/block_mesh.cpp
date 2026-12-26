@@ -2681,6 +2681,15 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             scale = dict.get<double>("scale");
         else if (dict.found("convertToMeters"))
             scale = dict.get<double>("convertToMeters");
+        else if (io::foundationDialect() && dict.found("units")) {
+            // OpenFOAM 14: units [mm] (a length unit set) gives the scale.
+            std::string text;
+            for (const io::Token& t : dict.lookupStream("units")) {
+                if (t.isPunct('[') || t.isPunct(']')) continue;
+                text += (text.empty() ? "" : " ") + (t.isPunct() ? std::string(1, t.punct) : t.text);
+            }
+            if (!io::unitFactor(text, scale)) io::refuse("blockMesh", "units " + text + " (not a known unit)");
+        }
         // Projection works in the dictionary's units (OpenFOAM 13's
         // projectFace stop tolerance is absolute in them); scale comes after.
         // v2412 point transforms, applied to the final points in OpenFOAM's
