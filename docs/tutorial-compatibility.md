@@ -10,7 +10,7 @@ Counts include the cases in each release's tutorial tree, one row per case folde
 |---|---:|---:|---:|---:|---:|---:|
 | OpenFOAM v1912 | 345 | 0 | 0 | 0 | 48 | 393 |
 | OpenFOAM v2412 | 386 | 72 | 1 | 59 | 41 | 559 |
-| OpenFOAM 13 (Foundation) | 191 | 8 | 35 | 12 | 11 | 257 |
+| OpenFOAM 13 (Foundation) | 215 | 8 | 5 | 25 | 12 | 265 |
 | OpenFOAM 14 (Foundation, early support) | 138 | 16 | 6 | 98 | 22 | 280 |
 | OpenFOAM v2606 (ESI, early support) | 74 | 8 | 4 | 8 | 53 | 147 |
 
@@ -529,33 +529,34 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 
 | Status | Tutorials |
 |---|---:|
-| Matches OpenFOAM | 191 |
-| Coming: matches OpenFOAM once changes in review are released | 12 |
+| Matches OpenFOAM | 215 |
+| Coming: matches OpenFOAM once changes in review are released | 25 |
 | Runs; differences explained | 8 |
 | Mesh-only tutorial (the mesh is compared, no solver runs) | 10 |
 | Not a case on its own | 1 |
-| Refused (VelaCFD stops with a message) | 35 |
+| Refused (VelaCFD stops with a message) | 5 |
+| Not checked | 1 |
 
-### Matches OpenFOAM (191)
+### Matches OpenFOAM (215)
 
 <details><summary>Show the list</summary>
 
 | Application | Tutorials |
 |---|---|
-| XiFluid | 1D |
+| XiFluid | 1D, moriyoshiHomogeneous |
 | compressibleMultiphaseVoF | damBreak4phaseLaminar |
 | compressibleVoF | damBreak, depthCharge2D, depthCharge3D, sloshingTank2D |
-| fluid | BernardCells, aerofoilNACA0012, aerofoilNACA0012Steady, angledDuct, angledDuctExplicitFixedCoeff, angledDuctLTS, annularThermalMixer, blockedChannel, buoyantCavity, cavity, externalCoupledCavity, forwardStep, helmholtzResonance, hotRadiationRoom, hotRadiationRoomFvDOM, hotRoom, hotRoomBoussinesq, hotRoomBoussinesqSteady, hotRoomComfort, iglooWithFridges, mixerVessel2DMRF, nacaAirfoil, pitzDaily, prism, shockTube, squareBend, squareBendLiq, squareBendLiqSteady |
+| fluid | BernardCells, aerofoilNACA0012, aerofoilNACA0012Steady, angledDuct, angledDuctExplicitFixedCoeff, angledDuctLTS, annularThermalMixer, blockedChannel, buoyantCavity, cavity, externalCoupledCavity, forwardStep, helmholtzResonance, hotRadiationRoom, hotRadiationRoomFvDOM, hotRoom, hotRoomBoussinesq, hotRoomBoussinesqSteady, hotRoomComfort, iglooWithFridges, mixerVessel2DMRF, nacaAirfoil, pitzDaily, prism, roomHeating, shockTube, squareBend, squareBendLiq, squareBendLiqSteady, stackPlume |
 | fluid/decompressionTank | decompressionTank, decompressionTankFine |
 | fluid/helmholtzResonance | modelled, resolved |
 | incompressibleDenseParticleFluid | Goldschmidt, GoldschmidtMPPIC, column, cyclone, injectionChannel |
 | incompressibleDriftFlux | dahl, mixerVessel2DMRF, tank3D |
-| incompressibleFluid | T3A, TJunctionFan, airFoil2D, ballValve, blockedChannel, boxTurb16, cavity, cavityCoupledU, channel395, ductSecondaryFlow, elipsekkLOmega, flowWithOpenBoundary, impeller, mixerSRF, mixerVessel2D, mixerVessel2DMRF, mixerVesselHorizontal2DParticles, motorBikeSteady, movingCone, offsetCylinder, oscillatingInlet, pipeCyclic, pitzDaily, pitzDailyLES, pitzDailyLESDevelopedInlet, pitzDailyLTS, pitzDailyPulse, pitzDailyScalarTransport, pitzDailySteady, planarContraction, planarCouette, planarPoiseuille, porousBlockage, propeller, roomResidenceTime, rotor2D, rotor2DSRF, rotorDisk, simpleRushtonMRF, simpleRushtonNCC, turbineSiting, venturiTube, waveSubSurface, windAroundBuildings |
+| incompressibleFluid | T3A, TJunction, TJunctionFan, airFoil2D, ballValve, blockedChannel, boxTurb16, cavity, cavityCoupledU, channel395, ductSecondaryFlow, elipsekkLOmega, flowWithOpenBoundary, impeller, mixerSRF, mixerVessel2D, mixerVessel2DMRF, mixerVesselHorizontal2DParticles, motorBikeSteady, movingCone, offsetCylinder, oscillatingInlet, pipeCyclic, pitzDaily, pitzDailyLES, pitzDailyLESDevelopedInlet, pitzDailyLTS, pitzDailyPulse, pitzDailyScalarTransport, pitzDailySteady, planarContraction, planarCouette, planarPoiseuille, porousBlockage, propeller, roomResidenceTime, rotor2D, rotor2DSRF, rotorDisk, simpleRushtonMRF, simpleRushtonNCC, turbineSiting, venturiTube, waveSubSurface, windAroundBuildings |
 | incompressibleFluid/hopperParticles | hopperEmptying, hopperInitialState |
 | incompressibleFluid/motorBike | motorBike |
 | incompressibleFluid/wingMotion | wingMotion2D_steady, wingMotion2D_transient |
 | incompressibleMultiphaseVoF | damBreak4phase, damBreak4phaseFineLaminar, damBreak4phaseLaminar, mixerVessel2DMRF |
-| incompressibleVoF | DTCHull, capillaryRise, cavitatingBullet, containerDischarge2D, damBreak3D, damBreakLaminar, floatingObject, floatingObjectWaves, forcedUpstreamWave, mixerVessel, mixerVessel2DMRF, mixerVesselHorizontal2D, nozzleFlow2D, parshallFlume, planingHullW3, propeller, sloshingCylinder, sloshingTank2D, sloshingTank2D3DoF, sloshingTank3D, sloshingTank3D3DoF, sloshingTank3D6DoF, testTubeMixer, trayedPipe, waterChannel, wave, wave3D, weirOverflow |
+| incompressibleVoF | DTCHull, capillaryRise, cavitatingBullet, containerDischarge2D, damBreak, damBreak3D, damBreakLaminar, floatingObject, floatingObjectWaves, forcedUpstreamWave, mixerVessel, mixerVessel2DMRF, mixerVesselHorizontal2D, nozzleFlow2D, parshallFlume, planingHullW3, propeller, sloshingCylinder, sloshingTank2D, sloshingTank2D3DoF, sloshingTank3D, sloshingTank3D3DoF, sloshingTank3D6DoF, testTubeMixer, trayedPipe, waterChannel, wave, wave3D, weirOverflow |
 | isothermalFilm | rivuletPanel |
 | isothermalFluid | potentialFreeSurfaceMovingOscillatingBox, potentialFreeSurfaceOscillatingBox |
 | legacy/basic | financialFoam/europeanCall, laplacianFoam/flange |
@@ -564,31 +565,45 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | legacy/incompressible | adjointShapeOptimisationFoam/pitzDaily, icoFoam/cavity/cavity, icoFoam/cavity/cavityClipped, icoFoam/cavity/cavityFine, icoFoam/cavity/cavityGrade, icoFoam/cavity/cavityHighRe, icoFoam/elbow, porousSimpleFoam/angledDuctExplicit, porousSimpleFoam/angledDuctImplicit, shallowWaterFoam/squareBump |
 | legacy/lagrangian | dsmcFoam/freeSpacePeriodic, dsmcFoam/freeSpaceStream, dsmcFoam/supersonicCorner, dsmcFoam/wedge15Ma5, mdEquilibrationFoam/periodicCubeArgon, mdEquilibrationFoam/periodicCubeWater, mdFoam/nanoNozzle |
 | movingMesh | SnakeRiverCanyon |
-| multiRegion/CHT | VoFcoolingCylinder2D, circuitBoardCooling, coolingCylinder2D, heatExchanger, heatedDuct, misalignedDuct, notchedRoller, reverseBurner, shellAndTubeHeatExchanger |
-| multiRegion/film | cylinder, cylinderDripping, hotBoxes, rivuletBox, rivuletPanel, splashPanel |
-| multicomponentFluid | counterFlowFlame2D, counterFlowFlame2DLTS, filter, lockExchange, membrane, smallPoolFire2D, smallPoolFire3D, verticalChannel, verticalChannelLTS, verticalChannelSteady |
+| multiRegion/CHT | VoFcoolingCylinder2D, circuitBoardCooling, coolingCylinder2D, engine2Valve2D, heatExchanger, heatedDuct, misalignedDuct, notchedRoller, reverseBurner, shellAndTubeHeatExchanger |
+| multiRegion/film | VoFToFilm, cylinder, cylinderDripping, cylinderVoF, hotBoxes, rivuletBox, rivuletPanel, splashPanel |
+| multicomponentFluid | aachenBomb, counterFlowFlame2D, counterFlowFlame2DLTS, counterFlowFlame2DLTS_GRI_TDAC, counterFlowFlame2D_GRI, counterFlowFlame2D_GRI_TDAC, filter, lockExchange, membrane, nc7h16, simplifiedSiwek, smallPoolFire2D, smallPoolFire3D, verticalChannel, verticalChannelLTS, verticalChannelSteady |
+| multiphaseEuler | bed, bubbleColumnEvaporating, bubbleColumnEvaporatingDissolving, bubbleColumnEvaporatingReacting, bubblePipe, hydrofoil, mixerVessel2D, pipeBend, steamInjection, titaniaSynthesis, titaniaSynthesisSurface |
 | potentialFoam | cylinder, pitzDaily |
-| shockFluid | LadenburgJet60psi, biconic25-55Run35, diffuserIntake, forwardStep, movingCone, obliqueShock, shockTube, wedge15Ma5 |
+| shockFluid | LadenburgJet60psi, biconic25-55Run35, diffuserIntake, forwardStep, obliqueShock, shockTube, wedge15Ma5 |
 | solidDisplacement | beamEndLoad, plateHole |
 
 </details>
 
-### Coming: matches OpenFOAM once changes in review are released (12)
+### Coming: matches OpenFOAM once changes in review are released (25)
 
 | Tutorial | Reason |
 |---|---|
-| fluid/stackPlume | Matches: VelaCFD's difference after one step (nut 8e-3) is below OpenFOAM 13's own when its mesh is perturbed by 1e-15 (nut 0.14, limitedLinear ties on the uniform start); flow and cloud gated with upwind. The cloud files as OpenFOAM 13 writes them come with PR 592. |
-| incompressibleFluid/TJunction | Matches OpenFOAM 13 (flow 5e-11, particles 1e-10 after one step); the cloud files as OpenFOAM 13 writes them (boundary conditions, sources, random states) come with PR 592. |
-| incompressibleVoF/DTCHullWave | Fields match after one step on the 850k-cell mesh (worst nut 6.9e-8); its rigidBodyForces function object comes with the dynamic-mesh port after PR 530. |
-| multiRegion/CHT/engine2Valve2D | Matches with PR 589 (20 steps: U 1.2e-8). Before it the valve couples were stitched as static ones (U 7.5e-5 from the second step). |
-| multiphaseEuler/Grossetete | Matches with PR 581 (3 tight steps: U 3e-11, alpha 1e-9 in a few near-wall inlet cells). |
-| multiphaseEuler/bubbleColumnEvaporating | Matches OpenFOAM 13 to 1e-11 over 5 steps (upwind, tight pressure solver) on a branch over PR 581: multi-component phases and massDiffusionLimitedPhaseChange. Not yet in a pull request. |
-| multiphaseEuler/bubbleColumnEvaporatingDissolving | Matches OpenFOAM 13 to solver tolerance (Henry, rPolynomial liquid mixture) on a branch over PR 581. Not yet in a pull request. |
-| multiphaseEuler/bubbleColumnLaminar | Matches with PR 581 (OpenFOAM 13 multiphaseEuler algorithm). |
-| multiphaseEuler/damBreak4phase | Matches with PR 581 (OpenFOAM 13 multiphaseEuler algorithm). |
-| multiphaseEuler/injection | Matches with PR 581 (upwind 5e-10 over 3 steps; the tutorial limitedLinear ties on the uniform start are round-off noise). |
-| multiphaseEuler/mixerVessel2DMRF | Matches with PR 581 (OpenFOAM 13 multiphaseEuler algorithm). |
-| multiphaseEuler/steamInjection | Matches with PR 581 and the phase-change branch after it (upwind and tight solvers: 2e-12 over 23 steps; the tutorial as shipped is within 1% U at 1.2 s). |
+| incompressibleFluid/moodyChart | Matches OpenFOAM 13 (U 3.6e-13) with changes in review (#calc $file!key in an included file). |
+| incompressibleFluid/pitzDailySteadyExperimentalInlet | Matches OpenFOAM 13 (nut 5e-11) with changes in review (OpenFOAM's triangulation of the mapped inlet data). |
+| incompressibleFluid/pitzDailySteadyMappedToPart | Matches OpenFOAM 13 with changes in review (writeObjects of the cached kEpsilon:G). |
+| incompressibleVoF/DTCHullWave | Fields match after one step on the 850k-cell mesh (worst nut 6.9e-8); its rigidBodyForces function object comes with changes in review. |
+| incompressibleVoF/damBreakTracer | Matches OpenFOAM 13 (nut 3.5e-10, with the tracer) with changes in review (phaseScalarTransport). |
+| incompressibleVoF/rotatingCube | Runs serial and decomposed with the mesh mover and refiner together, with changes in review. |
+| multiRegion/CHT/multiphaseCoolingCylinder2D | Matches OpenFOAM 13 to 1e-12 with upwind (the tutorial's limitedLinear ties on the uniform start move the wall k), with changes in review. |
+| multiRegion/CHT/wallBoiling | Matches OpenFOAM 13 to 4e-9 over 6 steps serially and its 4-processor run to 1e-11, with changes in review. |
+| multiphaseEuler/Grossetete | Matches OpenFOAM 13 (3 steps: U 3e-11) with changes in review. |
+| multiphaseEuler/LBend | Matches OpenFOAM 13 (1.4e-10 over 3 steps, faceMomentum) with changes in review. |
+| multiphaseEuler/aeratedStirredTankMRF | Matches OpenFOAM 13 to 1e-11 over 2 steps with its own MULESCorr, with changes in review. |
+| multiphaseEuler/boilingBed | Surface boiling on a stationary bed comes with changes in review. |
+| multiphaseEuler/bubbleColumn | Matches OpenFOAM 13 (4e-10 over 3 steps, mixtureKEpsilon) with changes in review. |
+| multiphaseEuler/bubbleColumnIATE | Matches OpenFOAM 13 (4e-10 over 3 steps, IATE) with changes in review. |
+| multiphaseEuler/bubbleColumnLES | Matches OpenFOAM 13 (4e-10 over 3 steps, continuousGasKEqn and NicenoKEqn) with changes in review. |
+| multiphaseEuler/bubbleColumnLaminar | Matches OpenFOAM 13 with changes in review. |
+| multiphaseEuler/damBreak4phase | Matches OpenFOAM 13 with changes in review. |
+| multiphaseEuler/fluidisedBed | Matches OpenFOAM 13 (U 3e-9 over 5 steps, kineticTheory with Johnson-Jackson walls) with changes in review. |
+| multiphaseEuler/fluidisedBedLaminar | Matches OpenFOAM 13 (2e-11 with a converged alpha solve) with changes in review. |
+| multiphaseEuler/injection | Matches OpenFOAM 13 with changes in review. |
+| multiphaseEuler/mixerVessel2DMRF | Matches OpenFOAM 13 with changes in review. |
+| multiphaseEuler/wallBoilingIATE | Matches OpenFOAM 13 at 3e-10 from a cold start with changes in review (the IATE equation's linearUpwind gradient). |
+| multiphaseEuler/wallBoilingPolydisperse | Fields match OpenFOAM 13 to 1e-10 over 5 steps with changes in review. |
+| multiphaseEuler/wallBoilingPolydisperseTwoGroups | Wall boiling into a two-group population balance comes with changes in review. |
+| shockFluid/movingCone | Matches OpenFOAM 13 (1e-13) up to the mesh swap with changes in review; after it the boundary mapping differs by 1e-5, which the log reports. |
 
 ### Runs; differences explained (8)
 
@@ -598,9 +613,9 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | compressibleVoF/angledDuct | OpenFOAM 13's own result moves as much when its solver tolerance is tightened. |
 | compressibleVoF/climbingRod | Only fluxes of 1e-21 at the open top differ (round-off). |
 | compressibleVoF/throttle | OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16. |
-| incompressibleFluid/pitzDailySteadyExperimentalInlet | Two inlet faces differ: the mapped inlet data is nearly degenerate and VelaCFD takes the exact Delaunay triangulation, OpenFOAM 13 a tolerance-based one. |
 | incompressibleVoF/angledDuct | OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16. |
 | incompressibleVoF/climbingRod | Only fluxes of 1e-21 at the open top differ (round-off). |
+| multicomponentFluid/DLR_A_LTS | Runs; HO2 differs because OpenFOAM 13's ISAT tabulation is not reproduced exactly yet. |
 | multicomponentFluid/parcelInBox | The box is at rest (U 1e-8); OpenFOAM 13's own flux moves as much when its mesh is perturbed by 1e-15. |
 
 ### Mesh-only tutorial (the mesh is compared, no solver runs) (10)
@@ -612,9 +627,9 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | mesh/blockMesh/sphere |  |
 | mesh/blockMesh/sphere7 |  |
 | mesh/blockMesh/sphere7ProjectedEdges |  |
-| mesh/refineMesh/sector |  |
+| mesh/refineMesh/sector | Mesh-only tutorial; with changes in review every refineMesh step is identical to OpenFOAM 13 using only VelaCFD. |
 | mesh/snappyHexMesh/flange |  |
-| mesh/snappyHexMesh/pipe |  |
+| mesh/snappyHexMesh/pipe | Mesh-only tutorial; with changes in review its Allrun runs with only VelaCFD. |
 | mesh/spiralPipe |  |
 | multiRegion/CHT/coolingSphere |  |
 
@@ -624,45 +639,21 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 |---|---|
 | incompressibleFluid/cylinder | Part of a multi-case tutorial. |
 
-### Refused (VelaCFD stops with a message) (35)
+### Refused (VelaCFD stops with a message) (5)
 
 | Tutorial | Reason |
 |---|---|
 | XiFluid/engine2Valve2D | The multiValveEngineState function object with crank-angle time is not supported yet. |
 | XiFluid/kivaTest | The multiValveEngineState function object with crank-angle time is not supported yet. |
-| compressibleVoF/ballValve | Surface function objects on non-conformal couples stop the run (fix written, not merged). |
-| incompressibleVoF/DTCHullMoving | The rigidBodyForces function object is not supported yet (ported on a branch, lands after PR 530). |
-| incompressibleVoF/rotatingCube | A mesh mover combined with the refiner topology changer is not supported yet. |
-| multiRegion/CHT/multiphaseCoolingCylinder2D | The multiphaseEuler module is not supported yet. |
-| multiRegion/CHT/wallBoiling | The multiphaseEuler module is not supported yet. |
-| multiRegion/film/VoFToFilm | VoF-to-film transfer is not supported yet. |
-| multiRegion/film/cylinderVoF | VoF-to-film transfer is not supported yet. |
-| multicomponentFluid/DLR_A_LTS | OpenFOAM 13's ode chemistry solver is not supported yet. |
-| multicomponentFluid/aachenBomb | OpenFOAM 13's ode chemistry solver is not supported yet. |
-| multicomponentFluid/counterFlowFlame2DLTS_GRI_TDAC | OpenFOAM 13's ode chemistry solver is not supported yet. |
-| multicomponentFluid/counterFlowFlame2D_GRI | OpenFOAM 13's ode chemistry solver is not supported yet. |
-| multicomponentFluid/counterFlowFlame2D_GRI_TDAC | OpenFOAM 13's ode chemistry solver is not supported yet. |
-| multicomponentFluid/nc7h16 | OpenFOAM 13's ode chemistry solver is not supported yet. |
-| multicomponentFluid/simplifiedSiwek | OpenFOAM 13's ode chemistry solver is not supported yet. |
-| multiphaseEuler/LBend | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/aeratedStirredTankMRF | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/bed | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/boilingBed | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/bubbleColumn | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/bubbleColumnEvaporatingReacting | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/bubbleColumnIATE | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/bubbleColumnLES | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/bubblePipe | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/fluidisedBed | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/fluidisedBedLaminar | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/hydrofoil | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/mixerVessel2D | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/pipeBend | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/titaniaSynthesis | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/titaniaSynthesisSurface | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/wallBoilingIATE | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/wallBoilingPolydisperse | The multiphaseEuler module is not supported yet. |
-| multiphaseEuler/wallBoilingPolydisperseTwoGroups | The multiphaseEuler module is not supported yet. |
+| compressibleVoF/ballValve | Surface function objects on non-conformal couples stop the run (a fix is written). |
+| incompressibleVoF/DTCHullMoving | The rigidBodyForces function object is not supported yet (a port is in review). |
+| multicomponentFluid/SandiaD_LTS | ISAT tabulation (on hold). |
+
+### Not checked (1)
+
+| Tutorial | Reason |
+|---|---|
+| incompressibleFluid/drivaerFastback | Not checked: OpenFOAM 13's own snappyHexMesh setup of this car model does not finish within the sweep's 30 minutes here. |
 
 ## OpenFOAM 14 (Foundation, early support)
 
