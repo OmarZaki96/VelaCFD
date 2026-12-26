@@ -14,8 +14,11 @@
 # with OpenFOAM v2412's raw surfaces of `pimpleFoam -postProcess -parallel`, in
 # tests/solvers/data/v2412TopoCutParallel). vela -postProcess -parallel
 # writes three cuttingPlanes (cell values; regularise diagcell, none and
-# cell); every number within 1e-12 of the largest reference magnitude of
-# its column. p and U are set from the cell centres too, for forces on the
+# cell) and two with interpolate true (cellPoint point values across the
+# processor boundaries; v2412 merges the processors' boundary points), raw
+# and one as ascii vtk; every number within 1e-12 of the largest reference
+# magnitude of its column, the vtk file identical apart from its first two
+# lines. p and U are set from the cell centres too, for forces on the
 # walls (writeFields yes): each processor's force and moment files to 1e-12.
 # Must-fail control: the planes and the forces' CofR moved by 1e-6 must FAIL.
 #
@@ -78,7 +81,15 @@ functions
             a { type cuttingPlane; point (0.5 0.5 $(python3 -c "print(0.047 + $s)")); normal (0.1 0.05 1); }
             b { type cuttingPlane; point ($(python3 -c "print(0.52 + $s)") 0.4 0.05); normal (1 0.3 0.2); regularise none; }
             c { type cuttingPlane; point (0.3 $(python3 -c "print(0.61 + $s)") 0.05); normal (0.2 1 0.4); regularise cell; }
+            d { type cuttingPlane; point (0.5 0.5 $(python3 -c "print(0.047 + $s)")); normal (0.1 0.05 1); interpolate true; }
+            e { type cuttingPlane; point ($(python3 -c "print(0.52 + $s)") 0.4 0.05); normal (1 0.3 0.2); interpolate true; }
         }
+    }
+    vcuts
+    {
+        type surfaces; libs (sampling); writeControl writeTime;
+        surfaceFormat vtk; formatOptions { vtk { format ascii; } } fields (T V); interpolationScheme cellPoint;
+        surfaces { d { type cuttingPlane; point (0.5 0.5 $(python3 -c "print(0.047 + $s)")); normal (0.1 0.05 1); interpolate true; } }
     }
 }
 X
@@ -133,6 +144,7 @@ PY
     mkdir -p "$REF/fields" "$REF/cuts" "$REF/forces"
     cp "$of/0/T" "$of/0/V" "$of/0/p" "$of/0/U" "$REF/fields/"
     cp "$of/postProcessing/cuts/0/"*.raw "$REF/cuts/"
+    sed 1,2d "$of/postProcessing/vcuts/0/d.vtp" > "$REF/cuts/d.vtp"
     for p in 0 1 2 3; do
         for f in force moment; do cp "$of/processor$p/0/$f" "$REF/forces/$f.$p"; done
     done
@@ -191,6 +203,12 @@ compareAll() {  # <dir>
     for f in "$REF/cuts/"*.raw; do
         compareTables "$c/postProcessing/cuts/0/$(basename "$f")" "$f" || bad=1
     done
+    if cmp -s "$REF/cuts/d.vtp" <(sed 1,2d "$c/postProcessing/vcuts/0/d.vtp" 2> /dev/null); then
+        echo "  d.vtp: identical"
+    else
+        echo "  d.vtp: differs  FAILED"
+        bad=1
+    fi
     for p in 0 1 2 3; do
         for f in force moment; do
             if [ ! -f "$c/processor$p/0/$f" ]; then

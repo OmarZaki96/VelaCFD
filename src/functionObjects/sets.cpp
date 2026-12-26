@@ -2715,8 +2715,6 @@ void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const 
                                      const std::string& file, const std::string& key) {
     Host& host = host_;
     const bool interpolate = d.getOrDefault<bool>("interpolate", false);
-    if (interpolate && parallel::nRanks() > 1)
-        io::refuse("functionObjects", key + ": v2412 cuttingPlane (topo) with interpolate true in a decomposed run");
     const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), d, point, normal, true);
     if (interpolate && scheme_ != "cellPoint") {
         io::notices().approximated(file, key + "/interpolationScheme",
@@ -2761,7 +2759,11 @@ void Surfaces::fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate) {
     if (interpolate) {
         s.interpolate = true;
         s.cutPoints = s.geomPoints;
-        if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+        if (!cellPoint_)
+            cellPoint_ = parallel::nRanks() > 1
+                             ? std::make_unique<CellPointInterpolation>(
+                                   mesh, parallel::processorPatches(mesh, host_.caseRef().meshExtras()))
+                             : std::make_unique<CellPointInterpolation>(mesh);
         if (cellPoint_->coupledPoints())
             io::refuse("functionObjects", "surfaces/" + s.name +
                                               ": interpolated values of a v2412 topological cut next to coupled "
@@ -3073,6 +3075,110 @@ std::vector<label> mergeSurfacePoints13(double mergeDim, std::vector<Vec3>& poin
     points = std::move(merged);
     for (label& c : conn) c = map[static_cast<std::size_t>(c)];
     return map;
+}
+
+// OpenFOAM v2412 sampledSurfaces in a decomposed run (surfaceWriter merge:
+// PatchTools::gatherAndMerge, mergePoints): the processors' points in turn;
+// only the selected points (each processor's PrimitivePatch boundaryPoints,
+// local numbers applied to its point list as v2412 does) may merge, within
+// mergeDim. They are sorted (stable) by squared distance from their
+// component-wise minimum, a point joins the first earlier one in that order
+// within its band; every group keeps its lowest original point and the
+// points stay in their original order. Returns old to new (empty when
+// nothing merges).
+std::vector<label> mergeSurfacePoints2412(double mergeDim, std::vector<Vec3>& points, std::vector<label>& conn,
+                                          const std::vector<label>& selection) {
+    const std::size_t n = points.size(), ns = selection.size();
+    if (n == 0 || ns == 0) return {};
+    auto P = [&](std::size_t i) -> const Vec3& { return points[static_cast<std::size_t>(selection[i])]; };
+    double o[3] = {static_cast<double>(P(0).x), static_cast<double>(P(0).y), static_cast<double>(P(0).z)};
+    for (std::size_t i = 1; i < ns; ++i) {
+        o[0] = std::min(o[0], static_cast<double>(P(i).x));
+        o[1] = std::min(o[1], static_cast<double>(P(i).y));
+        o[2] = std::min(o[2], static_cast<double>(P(i).z));
+    }
+    std::vector<double> d2(ns);
+    for (std::size_t i = 0; i < ns; ++i) {
+        const double dx = static_cast<double>(P(i).x) - o[0], dy = static_cast<double>(P(i).y) - o[1],
+                     dz = static_cast<double>(P(i).z) - o[2];
+        d2[i] = dx * dx + dy * dy + dz * dz;
+    }
+    std::vector<std::size_t> order(ns);
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return d2[a] < d2[b]; });
+    std::vector<double> tol(ns);
+    for (std::size_t k = 0; k < ns; ++k) {
+        const Vec3& q = P(order[k]);
+        tol[k] = 2 * mergeDim *
+                 (std::abs(static_cast<double>(q.x) - o[0]) + std::abs(static_cast<double>(q.y) - o[1]) +
+                  std::abs(static_cast<double>(q.z) - o[2]));
+    }
+    const double tolSqr = mergeDim * mergeDim;
+    std::vector<label> group(ns, -1);
+    label nGroups = 0;
+    for (std::size_t k = 0; k < ns; ++k) {
+        const std::size_t i = order[k];
+        label match = -1;
+        for (std::size_t j = k; j-- > 0 && std::abs(d2[order[j]] - d2[i]) <= tol[k];) {
+            const Vec3 &a = P(i), &b = P(order[j]);
+            const double dx = static_cast<double>(a.x) - static_cast<double>(b.x),
+                         dy = static_cast<double>(a.y) - static_cast<double>(b.y),
+                         dz = static_cast<double>(a.z) - static_cast<double>(b.z);
+            if (dx * dx + dy * dy + dz * dz <= tolSqr) {
+                match = group[order[j]];
+                break;
+            }
+        }
+        group[i] = match >= 0 ? match : nGroups++;
+    }
+    if (static_cast<std::size_t>(nGroups) == ns) return {};
+    // Each group's lowest original point is kept.
+    std::vector<label> master(static_cast<std::size_t>(nGroups), -1);
+    for (std::size_t i = 0; i < ns; ++i) {
+        label& m = master[static_cast<std::size_t>(group[i])];
+        if (m < 0 || selection[i] < m) m = selection[i];
+    }
+    std::vector<label> to(n);
+    std::iota(to.begin(), to.end(), label{0});
+    for (std::size_t i = 0; i < ns; ++i)
+        to[static_cast<std::size_t>(selection[i])] = master[static_cast<std::size_t>(group[i])];
+    std::vector<label> map(n, -1);
+    std::vector<Vec3> merged;
+    for (std::size_t i = 0; i < n; ++i)
+        if (to[i] == static_cast<label>(i)) {
+            map[i] = static_cast<label>(merged.size());
+            merged.push_back(points[i]);
+        }
+    for (std::size_t i = 0; i < n; ++i) map[i] = map[static_cast<std::size_t>(to[i])];
+    points = std::move(merged);
+    for (label& c : conn) c = map[static_cast<std::size_t>(c)];
+    return map;
+}
+
+// PrimitivePatch::boundaryPoints of a surface: the points of edges used by
+// one face, in the patch's local numbering (first use in the faces),
+// ascending.
+std::vector<label> surfaceBoundaryPoints(const std::vector<label>& conn, const std::vector<label>& offsets) {
+    std::map<label, label> local;
+    for (label c : conn) local.emplace(c, static_cast<label>(local.size()));
+    std::map<std::pair<label, label>, int> edges;
+    label start = 0;
+    for (label e : offsets) {
+        const label m = e - start;
+        for (label k = 0; k < m; ++k) {
+            const label a = conn[static_cast<std::size_t>(start + k)],
+                        b = conn[static_cast<std::size_t>(start + (k + 1) % m)];
+            ++edges[{std::min(a, b), std::max(a, b)}];
+        }
+        start = e;
+    }
+    std::set<label> out;
+    for (const auto& [e, c] : edges)
+        if (c == 1) {
+            out.insert(local.at(e.first));
+            out.insert(local.at(e.second));
+        }
+    return std::vector<label>(out.begin(), out.end());
 }
 
 void writeLegacyVtk13(const fs::path& path, const std::vector<Vec3>& points, const std::vector<label>& conn,
@@ -3766,6 +3872,50 @@ void Surfaces::write() {
     // OpenFOAM 13/14 raw surfaces: rawSetWriter on the face centres (or
     // points), every field in one <surface>.xy.
     std::vector<std::vector<double>> raw13Xyz(surfaces_.size());
+    // v2412 in a decomposed run: each surface's points gathered and merged
+    // (on the master: old to new, and the merged points; collective).
+    std::vector<std::vector<label>> merge24(surfaces_.size());
+    std::vector<std::vector<Vec3>> merge24Points(surfaces_.size());
+    const bool esiMerge = parallel::nRanks() > 1 && io::esiVersion() >= 2412 && !io::foundationDialect();
+    if (esiMerge) {
+        // sampledSurfaces: mergeDim = 1e-10 of the mesh bounds' diagonal.
+        double span2 = 0;
+        {
+            const PolyMesh& mesh = host_.polyMesh();
+            scalar lo[3] = {scalar(1e300), scalar(1e300), scalar(1e300)}, hi[3] = {-lo[0], -lo[1], -lo[2]};
+            for (const Vec3& x : mesh.points) {
+                lo[0] = std::min(lo[0], x.x), lo[1] = std::min(lo[1], x.y), lo[2] = std::min(lo[2], x.z);
+                hi[0] = std::max(hi[0], x.x), hi[1] = std::max(hi[1], x.y), hi[2] = std::max(hi[2], x.z);
+            }
+            for (scalar& v : lo) v = -v;
+            parallel::max(lo, 3);
+            parallel::max(hi, 3);
+            for (int k = 0; k < 3; ++k) {
+                const double e = static_cast<double>(hi[k]) + static_cast<double>(lo[k]);
+                span2 += e * e;
+            }
+        }
+        for (std::size_t i = 0; i < surfaces_.size(); ++i) {
+            const Surface& s = surfaces_[i];
+            std::vector<double> xyz;
+            for (const Vec3& x : s.geomPoints) xyz.insert(xyz.end(), {x.x, x.y, x.z});
+            std::size_t firstPoint = 0;
+            xyz = gatherInOrder(xyz, 3, &firstPoint);
+            std::vector<label> conn = s.conn;
+            for (label& c : conn) c += static_cast<label>(firstPoint);
+            conn = gatherInOrder(conn, 1);
+            std::vector<label> sel = surfaceBoundaryPoints(s.conn, s.offsets);
+            for (label& c : sel) c += static_cast<label>(firstPoint);
+            sel = gatherInOrder(sel, 1);
+            if (!parallel::master()) continue;
+            std::vector<Vec3> pts;
+            for (std::size_t k = 0; k + 2 < xyz.size(); k += 3)
+                pts.push_back(Vec3(static_cast<scalar>(xyz[k]), static_cast<scalar>(xyz[k + 1]),
+                                   static_cast<scalar>(xyz[k + 2])));
+            merge24[i] = mergeSurfacePoints2412(1e-10 * std::sqrt(span2), pts, conn, sel);
+            merge24Points[i] = std::move(pts);
+        }
+    }
     for (const auto& field : fields_) {
         const fv::volScalarField* sfld = scalarField(field);
         const fv::volVectorField* vfld = sfld ? nullptr : vectorField(field);
@@ -4022,6 +4172,23 @@ void Surfaces::write() {
                 }
                 parallel::sum(all.data(), static_cast<int>(all.size()));
                 rows.assign(all.begin(), all.end());
+                const std::size_t si = static_cast<std::size_t>(&s - surfaces_.data());
+                if (parallel::master() && s.interpolate && !merge24[si].empty() &&
+                    merge24[si].size() == rows.size() / width) {
+                    // Point values follow their points (inplaceReorder: the
+                    // last duplicate's value), at the merged points.
+                    const std::vector<label>& map = merge24[si];
+                    std::vector<double> merged(merge24Points[si].size() * width, 0.0);
+                    for (std::size_t k = 0; k < map.size(); ++k)
+                        for (std::size_t c = 3; c < width; ++c)
+                            merged[static_cast<std::size_t>(map[k]) * width + c] = rows[k * width + c];
+                    for (std::size_t k = 0; k < merge24Points[si].size(); ++k) {
+                        merged[k * width] = merge24Points[si][k].x;
+                        merged[k * width + 1] = merge24Points[si][k].y;
+                        merged[k * width + 2] = merge24Points[si][k].z;
+                    }
+                    rows = std::move(merged);
+                }
             }
             if (!parallel::master()) continue;
             if (s.fmt.kind == Format::BoundaryData) {
@@ -4147,6 +4314,10 @@ void Surfaces::write() {
                         span2 += (b - a) * (b - a);
                     }
                     if (parallel::master()) pointMap = mergeSurfacePoints13(1e-10 * std::sqrt(span2), points, conn);
+                } else if (esiMerge && parallel::master() && !merge24[i].empty()) {
+                    // (point values were merged with their rows)
+                    points = merge24Points[i];
+                    for (label& c : conn) c = merge24[i][static_cast<std::size_t>(c)];
                 }
             }
             if (!parallel::master()) continue;
@@ -4238,7 +4409,7 @@ void Surfaces::write() {
             }
             const fs::path path = dir / (s.name + ".vtp");
             writeVtp(path, host_.timeName(), host_.time(), P, s.fmt.vtpAscii, points, conn, offsets, s.interpolate,
-                     arrays);
+                     arrays, 1, io::esiVersion() >= 2412 && !io::foundationDialect());
             if (log_) host_.log() << "    writing " << path.string() << "\n";
         }
     }
