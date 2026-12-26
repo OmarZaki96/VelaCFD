@@ -329,6 +329,9 @@ public:
     // Read <time>/<name>; the mesh must have been read first.
     FieldData readField(const std::string& name, const std::string& time) const;
     bool hasField(const std::string& name, const std::string& time) const;
+    // The file a field is stored under at a time: its name, or OpenFOAM
+    // 14's CrankNicolson:<name> for the scheme's ddt0 state.
+    std::string storedFieldName(const std::string& name, const std::string& time) const;
 
     // Write fields into <case>/<timeName>/ plus uniform/time, using the
     // controlDict write options unless `opts` is given. deltaT0: the

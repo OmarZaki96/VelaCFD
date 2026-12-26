@@ -1347,16 +1347,39 @@ std::string fieldPath(const std::string& dir, const std::string& region, const s
 }
 }  // namespace
 
+namespace {
+// OpenFOAM 14 writes the Crank-Nicolson scheme's state under the scheme's
+// name: CrankNicolson:ddt0(U), CrankNicolson:ddtCorrDdt0(phi).
+std::string crankNicolsonStateName(const std::string& name) {
+    if (foundationVersion() >= 14 && (name.rfind("ddt0(", 0) == 0 || name.rfind("ddtCorrDdt0(", 0) == 0))
+        return "CrankNicolson:" + name;
+    return std::string();
+}
+}  // namespace
+
+std::string Case::storedFieldName(const std::string& name, const std::string& time) const {
+    const CaseOverlay* o = caseOverlay();
+    auto exists = [&](const std::string& n) {
+        return fileExists(o && o->time.name == time ? o->fieldDir + "/" + n : fieldPath(dataDir_, region_, time, n));
+    };
+    if (exists(name)) return name;
+    const std::string cn = crankNicolsonStateName(name);
+    if (!cn.empty() && exists(cn)) return cn;
+    return name;
+}
+
 bool Case::hasField(const std::string& name, const std::string& time) const {
-    if (const CaseOverlay* o = caseOverlay(); o && o->time.name == time) return fileExists(o->fieldDir + "/" + name);
-    return fileExists(fieldPath(dataDir_, region_, time, name));
+    const std::string stored = storedFieldName(name, time);
+    if (const CaseOverlay* o = caseOverlay(); o && o->time.name == time) return fileExists(o->fieldDir + "/" + stored);
+    return fileExists(fieldPath(dataDir_, region_, time, stored));
 }
 
 FieldData Case::readField(const std::string& name, const std::string& time) const {
     if (!meshRead_) throw ParseError("Case::readField: read the mesh first");
     const CaseOverlay* o = caseOverlay();
+    const std::string stored = storedFieldName(name, time);
     const std::string path =
-        o && o->time.name == time ? o->fieldDir + "/" + name : fieldPath(dataDir_, region_, time, name);
+        o && o->time.name == time ? o->fieldDir + "/" + stored : fieldPath(dataDir_, region_, time, stored);
     FieldData f = io::readField(path, &extras_.patches, &patchSizes_, -1, parse_);
     // OpenFOAM names a field by its file (the IOobject), whatever the
     // header's `object` says (condensatingVessel's 0/U has `object U.air;`).
@@ -1397,7 +1420,16 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) throw ParseError("cannot create directory " + dir.string() + ": " + ec.message());
-    for (const FieldData* f : fields) writeField((dir / f->name).string(), *f, tn, opts);
+    for (const FieldData* f : fields) {
+        const std::string cn = crankNicolsonStateName(f->name);
+        if (cn.empty()) {
+            writeField((dir / f->name).string(), *f, tn, opts);
+        } else {
+            FieldData named = *f;
+            named.name = cn;
+            writeField((dir / cn).string(), named, tn, opts);
+        }
+    }
 
     // <time>/uniform/time: lets OpenFOAM and VelaCFD restart from this time.
     WriteOptions ascii = opts;
