@@ -626,6 +626,9 @@ public:
     std::vector<io::FieldData> mappedFields() const override;
     void releaseMesh() override;
     void setMappedFields(const std::vector<io::FieldData>& fields) override;
+    // v1912/v2412: per field its totalIter and totalTime (and v2412 window
+    // entries) in uniform/functionObjects/functionObjectProperties.
+    std::string stateEntry() const override;
 
 private:
     struct Item {
@@ -637,6 +640,10 @@ private:
         long long count = 0;
         double totalTime = 0;
         bool resolved = false, missing = false;  // field found / not found at the first execute
+        bool published = false;                  // the means are fields of the run (first execute)
+        // A restart continues this average (count and totalTime from the
+        // stored state); meanRead: the mean was read from the start time.
+        bool restarted = false, meanRead = false;
         std::vector<double> surfMean;            // subRegion: the mean on each face (nc per face)
         // Windowed averages (OpenFOAM v2412 fieldAverageItem): window > 0
         // with windowType approximate (beta = dt/window once the averaging
@@ -650,6 +657,7 @@ private:
     };
     void executeWindowExact(Item& it, double dt);
     bool resolve(Item& it);
+    void readRestartFields(Item& it);
     void unregister(const Item& it) const;
     void executeSurface();
     void writeSurface() const;
