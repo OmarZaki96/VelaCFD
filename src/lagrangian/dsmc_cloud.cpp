@@ -1187,7 +1187,12 @@ void DsmcCloud::info() {
     if (parallel::active()) {
         // Each system total summed over the processors.
         double r[6] = {linearMomentum.x, linearMomentum.y, linearMomentum.z, linearKE, internalE, mass};
+#ifdef VELA_SINGLE_PRECISION
+        // (single-precision builds: the sums in the build's scalar)
+        for (double& v : r) v = static_cast<double>(parallel::sum(static_cast<scalar>(v)));
+#else
         parallel::sum(r, 6);
+#endif
         linearMomentum = D3{r[0], r[1], r[2]};
         linearKE = r[3];
         internalE = r[4];

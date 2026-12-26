@@ -15,6 +15,7 @@
 // dictionary), environmentVariable, userValue and functionObjectValue (a
 // result another function object publishes).
 #include <algorithm>
+#include <limits>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -279,7 +280,8 @@ FoamReport::FoamReport(Host& host, std::string name, const io::Dictionary& dict)
     long long nEdges = static_cast<long long>(edges.size());
     long long nCells = static_cast<long long>(mesh.nCells);
     long long nPoints = static_cast<long long>(mesh.points.size());
-    constexpr double kHuge = 1e300;
+    // (the build's largest scalar: single-precision builds too)
+    constexpr scalar kHuge = std::numeric_limits<scalar>::max();
     Vec3 lo{kHuge, kHuge, kHuge}, hi{-kHuge, -kHuge, -kHuge};
     for (const Vec3& p : mesh.points) {
         lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};

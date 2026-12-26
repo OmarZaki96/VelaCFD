@@ -111,6 +111,9 @@ public:
     void foundationEnergy(bool final);
     void foundationPressure(bool final, bool turbulence);
 
+    // (public: CUDA device lambdas need a public enclosing function)
+    void syncWaveZeta();
+
 protected:
     std::unique_ptr<fv::fvVectorMatrix> stageUEqn_;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override;
@@ -133,7 +136,6 @@ protected:
     io::FieldData waveZetaData_;
     bool waveZetaFromFile_ = false;
     void setUpWaveZeta();
-    void syncWaveZeta();
     std::unique_ptr<FoundationExternalTemperatures> externalTemperatures_;
     // OpenFOAM 13 externalCoupledTemperature conditions that exchange their
     // values themselves (one per commsDir and file), before the energy
