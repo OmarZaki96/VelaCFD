@@ -26,7 +26,9 @@
 #   OpenFOAM 14: setFields leaves the v1912 defaultFieldValues/regions
 #   entries unread; topoSet keeps OpenFOAM 13's warning and wording;
 #   snappyHexMesh "Warning:" head and distance levels without a unit;
-#   extrudeMesh plane sides in no group.
+#   extrudeMesh plane sides in no group. OpenFOAM 13 extrudeMesh from two
+#   patches (long word list in the log); createBaffles patchFields (OpenFOAM
+#   13) and cyclic baffles (v2412).
 #   checkMesh -meshQuality (v2412, OpenFOAM 13): the meshQualityDict
 #   report and the meshQualityFaces set (OpenFOAM 13/14 write it too).
 #   OpenFOAM 13 transformPoints -rotateFields (fields per class in

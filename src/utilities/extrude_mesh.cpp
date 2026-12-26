@@ -1810,11 +1810,22 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
             printOptimisationSwitches(io::readControlDict(src), kTool);
             std::cout << "Create mesh for time = 0\n\nAdding overall 0 processor patches.\n";
         } else if (of13 || esi2412) {
-            std::cout << "Extruding patches " << sourcePatches.size() << "(";
-            for (std::size_t i = 0; i < sourcePatches.size(); ++i)
-                std::cout << (i ? " " : "")
-                          << (esi2412 && sourceMatchers[i].first ? "\"" + sourcePatches[i] + "\"" : sourcePatches[i]);
-            std::cout << ") on mesh \"" << srcShown << "\"\n\n";
+            std::cout << "Extruding patches ";
+            if (of13 && sourcePatches.size() > 1) {
+                // (OpenFOAM 13/14 write a list of words longer than one in
+                // the long form.)
+                std::cout << "\n" << sourcePatches.size() << "\n(\n";
+                for (const std::string& n : sourcePatches) std::cout << n << "\n";
+                std::cout << ")\n";
+            } else {
+                std::cout << sourcePatches.size() << "(";
+                for (std::size_t i = 0; i < sourcePatches.size(); ++i)
+                    std::cout << (i ? " " : "")
+                              << (esi2412 && sourceMatchers[i].first ? "\"" + sourcePatches[i] + "\""
+                                                                     : sourcePatches[i]);
+                std::cout << ")";
+            }
+            std::cout << " on mesh \"" << srcShown << "\"\n\n";
             // (v2412: the source case's Time reports its switches again.)
             if (esi2412) printOptimisationSwitches(io::readControlDict(src), kTool);
             std::cout << "Create mesh for time = 0\n\nAdding overall 0 processor patches.\n";
