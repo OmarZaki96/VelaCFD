@@ -847,7 +847,7 @@ hopperEmptying, 3300 parcels) is identical as well.
 
 ```
 vela checkMesh [-case <dir>] [-constant] [-time <t>] [-latestTime] [-noZero] [-allGeometry] [-allTopology]
-               [-writeFields '(<fields>)'] [-writeAllFields]
+               [-writeFields '(<fields>)'] [-writeAllFields] [-writeAllSurfaceFields]
 ```
 
 Prints the same report as OpenFOAM v1912's checkMesh with its default
@@ -902,8 +902,13 @@ cellDeterminant, aspectRatio, cellAspectRatio, cellShapes, cellVolume,
 cellVolumeRatio, minTetVolume, minPyrVolume, cellRegion, wallDistance
 (meshWave, written only when fvSchemes has a wallDist method), cellZone
 and faceZone (a surfaceScalarField). On OpenFOAM v1912 cases only
-nonOrthoAngle is matched. Meshes with AMI, ACMI, processor or overset
-patches, other wallDist methods and `-writeAllSurfaceFields` are refused.
+nonOrthoAngle is matched. On OpenFOAM v2606 cases `-writeAllSurfaceFields`
+adds the face values as surfaceScalarFields face_nonOrthoAngle,
+face_faceWeight, face_skewness, face_cellVolumeRatio and face_minPyrVolume,
+and the cell fields take v2606's forms (faceWeight keeps the larger value on
+patch faces; minPyrVolume takes each patch face's own pyramid; gate
+checkMesh2606). Meshes with AMI, ACMI, processor or overset patches, other
+wallDist methods and `-writeAllSurfaceFields` on older cases are refused.
 
 Times are picked as OpenFOAM's timeSelector does: constant with
 `-constant`, then every time directory (or those of `-time` /

@@ -879,6 +879,13 @@ script = "tests/utilities/apply_boundary_layer2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "checkMesh2606"
+title = "checkMesh -writeAllFields -writeAllSurfaceFields on OpenFOAM v2606 cases (face_ surface fields, v2606 faceWeight and minPyrVolume) against stored v2606 output"
+shard = "utilities"
+script = "tests/utilities/check_mesh2606_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "topoRefine2606"
 title = "topoSet (patchDistanceToCell, cylinderAnnulusToCell, zone sets) and refineMesh (user coordinate system, mesh in a time directory) on an OpenFOAM v2606 case against stored v2606 output"
 shard = "utilities"

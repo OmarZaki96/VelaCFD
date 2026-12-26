@@ -573,7 +573,7 @@ const std::vector<std::string>& qualityFieldNames() {
 // value) or zeroGradient (type only).
 void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io::MeshExtras& extras,
                         const std::string& caseDir, const std::string& timeName, const std::set<std::string>& fields,
-                        const QualityData& q, const io::WriteOptions& wo, bool esi24) {
+                        const QualityData& q, const io::WriteOptions& wo, bool esi24, bool faceFields) {
     std::cout << "\nWriting fields with mesh quality parameters\n";
     static const std::set<std::string> typeOnly = {"empty", "symmetry", "symmetryPlane",
                                                    "wedge", "cyclic",   "cyclicSlip"};
@@ -611,7 +611,7 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
     };
     const auto write = [&](const char* cls, const std::string& name, const char* dims,
                            const std::vector<double>& internal, Bnd bnd, const std::vector<double>& faces, double value,
-                           const char* message) {
+                           const char* message, bool quoted = false) {
         std::string s = io::fileHeader(cls, timeName, name, wo);
         s += std::string("dimensions      ") + dims + (esi24 ? ";\n\n" : ";\n\n\n");
         s += "internalField   " + valueText(internal) + "\nboundaryField\n{\n";
@@ -642,7 +642,8 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
         }
         s += "}\n" + io::fileFooter();
         io::writeFileContents((fs::path(caseDir) / timeName / name).string(), s, wo.compress);
-        std::cout << "    " << message << name << "\n";
+        // (A fileName prints quoted.)
+        std::cout << "    " << message << (quoted ? "\"" + name + "\"" : name) << "\n";
     };
     const auto maxOver = [&](const std::vector<double>& faces) {
         std::vector<double> c(static_cast<std::size_t>(nCells), -1e15);
@@ -658,12 +659,23 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
     };
     const std::string dimless = "[0 0 0 0 0 0 0]";
     constexpr double kRootVSmall = 1e-150, kVSmall = 1e-300, kGreat = 1e15;
+    // -writeAllSurfaceFields (v2606): the face values behind a cell field as
+    // a surfaceScalarField face_<name> (internal faces; the patches
+    // calculated 0, constraint patches their own type).
+    const auto writeFace = [&](const std::string& name, const std::vector<double>& faces) {
+        if (!faceFields) return;
+        std::vector<double> v(static_cast<std::size_t>(nFaces), 0.0);
+        std::copy(faces.begin(), faces.begin() + nInt, v.begin());
+        write("surfaceScalarField", "face_" + name, dimless.c_str(), std::vector<double>(v.begin(), v.begin() + nInt),
+              Bnd::surfaceFaces, v, 0, "Writing face data to ", true);
+    };
 
     for (const std::string& name : qualityFieldNames()) {
         if (!fields.count(name)) continue;
         if (name == "nonOrthoAngle") {
             write("volScalarField", name, dimless.c_str(), maxOver(q.faceAngle), Bnd::calculatedFaces, q.faceAngle, 0,
                   "Writing non-orthogonality (angle) to ");
+            writeFace(name, q.faceAngle);
         } else if (name == "faceWeight") {
             // surfaceInterpolation::makeWeights; 1 on uncoupled boundary faces.
             std::vector<double> w(static_cast<std::size_t>(nFaces), 1.0);
@@ -677,17 +689,27 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
                 const double dOwn = std::abs(dot(sf, cf - co)), dNei = std::abs(dot(sf, cn - cf));
                 w[static_cast<std::size_t>(f)] = dNei / (dOwn + dNei);
             }
-            // minFaceToCell (surface field): internal faces, then patch faces.
+            // minFaceToCell (surface field): internal faces, then patch faces
+            // (v2606 takes the larger value on patch faces).
+            const bool maxOnPatches = !io::foundationDialect() && io::esiVersion() >= 2606;
             std::vector<double> c(static_cast<std::size_t>(nCells), kGreat);
             for (label f = 0; f < nFaces; ++f) {
-                c[mesh.owner[f]] = std::min(c[mesh.owner[f]], w[static_cast<std::size_t>(f)]);
-                if (f < nInt) c[mesh.neighbour[f]] = std::min(c[mesh.neighbour[f]], w[static_cast<std::size_t>(f)]);
+                const double wf = w[static_cast<std::size_t>(f)];
+                if (f >= nInt && maxOnPatches) {
+                    if (mesh.patches[static_cast<std::size_t>(mesh.whichPatch(f))].type == "empty") continue;
+                    c[mesh.owner[f]] = std::max(c[mesh.owner[f]], wf);
+                    continue;
+                }
+                c[mesh.owner[f]] = std::min(c[mesh.owner[f]], wf);
+                if (f < nInt) c[mesh.neighbour[f]] = std::min(c[mesh.neighbour[f]], wf);
             }
             write("volScalarField", name, dimless.c_str(), c, Bnd::patchTypeFaces, w, 0,
                   "Writing face interpolation weights (0..0.5) to ");
+            writeFace(name, w);
         } else if (name == "skewness") {
             write("volScalarField", name, dimless.c_str(), maxOver(q.faceSkew), Bnd::calculatedFaces, q.faceSkew, 0,
                   "Writing face skewness to ");
+            writeFace(name, q.faceSkew);
         } else if (name == "cellDeterminant") {
             // primitiveMeshTools::cellDeterminant over internal and coupled faces.
             int nDims = 0, twoD = -1;
@@ -777,6 +799,7 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
             }
             write("volScalarField", name, dimless.c_str(), minOver(r), Bnd::calculatedFaces, r, 0,
                   "Writing cell volume ratio to ");
+            writeFace(name, r);
         } else if (name == "minTetVolume") {
             std::vector<double> v(static_cast<std::size_t>(nCells), kGreat);
             for (label f = 0; f < nFaces; ++f) {
@@ -826,18 +849,26 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
                 return -((1.0 / 3.0) * dot(area, apex - centre));
             };
             std::vector<double> v(static_cast<std::size_t>(nCells), kGreat);
+            std::vector<double> facePyr(static_cast<std::size_t>(nInt));
             for (label f = 0; f < nInt; ++f) {
-                v[mesh.owner[f]] = std::min(v[mesh.owner[f]], pyr(f, geo.cellCentres[mesh.owner[f]]));
-                v[mesh.neighbour[f]] = std::min(v[mesh.neighbour[f]], -pyr(f, geo.cellCentres[mesh.neighbour[f]]));
+                const double po = pyr(f, geo.cellCentres[mesh.owner[f]]);
+                const double pn = -pyr(f, geo.cellCentres[mesh.neighbour[f]]);
+                v[mesh.owner[f]] = std::min(v[mesh.owner[f]], po);
+                v[mesh.neighbour[f]] = std::min(v[mesh.neighbour[f]], pn);
+                facePyr[static_cast<std::size_t>(f)] = std::min(pn, po);
             }
+            // (v2606 takes each patch face's own pyramid.)
+            const bool ownFace = !io::foundationDialect() && io::esiVersion() >= 2606;
             for (const Patch& p : mesh.patches) {
                 if (p.type == "empty") continue;  // emptyFvPatch has no faces
                 for (label i = 0; i < p.size; ++i) {
                     const label c = mesh.owner[p.start + i];
-                    v[c] = std::min(v[c], pyr(p.start, geo.cellCentres[mesh.owner[p.start]]));
+                    const label f = ownFace ? p.start + i : p.start;
+                    v[c] = std::min(v[c], pyr(f, geo.cellCentres[mesh.owner[f]]));
                 }
             }
             write("volScalarField", name, dimless.c_str(), v, Bnd::zeroGradient, {}, 0, "Writing minPyrVolume to ");
+            writeFace(name, facePyr);
         } else if (name == "cellRegion") {
             std::vector<label> parent(static_cast<std::size_t>(nCells));
             std::iota(parent.begin(), parent.end(), 0);
@@ -963,6 +994,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
     // -writeFields: the cell fields to write, sorted (as v2412 lists them).
     std::set<std::string> fields;
     bool writeAll = false, latestTime = false, noZero = false;
+    bool writeSurface = false;  // -writeAllSurfaceFields (v2606)
     std::string timeArg;
     // OpenFOAM v2412 getAllRegionOptions: -allRegions, -regions, -region.
     std::string regionArg, regionsArg;
@@ -997,6 +1029,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 }
             } else if (s == "-writeAllFields") {
                 writeAll = true;
+            } else if (s == "-writeAllSurfaceFields") {
+                writeSurface = true;
             } else if (s == "-time" && i + 1 < argv.size()) {
                 timeArg = argv[++i];
             } else if (s == "-latestTime") {
@@ -1009,14 +1043,18 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 regionsArg = argv[++i];
             } else if (s == "-allRegions") {
                 allRegions = true;
-            } else if (s == "-noTopology" || s == "-writeSets" || s == "-writeFields" || s == "-meshQuality" ||
-                       s == "-writeAllSurfaceFields") {
+            } else if (s == "-noTopology" || s == "-writeSets" || s == "-writeFields" || s == "-meshQuality") {
                 io::refuse("checkMesh", s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela checkMesh -help)");
             }
         }
         const io::ControlDict control = io::readControlDict(caseDir);
+        if (writeSurface && (io::foundationDialect() || io::esiVersion() < 2606))
+            io::refuse("checkMesh", "-writeAllSurfaceFields outside OpenFOAM v2606 cases");
+        if (writeSurface && !writeAll && fields.empty())
+            throw std::runtime_error(
+                "Option 'writeAllSurfaceFields' only valid in combination with 'writeFields' or 'writeAllFields'");
         // Like OpenFOAM, numbers are printed with the case's writePrecision.
         struct PrecisionGuard {
             std::streamsize old = std::cout.precision();
@@ -2614,7 +2652,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     qd.nbrDelta = nbrDelta;
                     qd.nbrCell = nbrCell;
                     qd.geomD = geomD;
-                    writeQualityFields(mesh, geo, extras, caseDir, t, fields, qd, control.writeOptions(), esi24);
+                    writeQualityFields(mesh, geo, extras, caseDir, t, fields, qd, control.writeOptions(), esi24,
+                                       writeSurface);
                 }
                 std::cout << "\n";
             }
