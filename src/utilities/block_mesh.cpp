@@ -2076,6 +2076,7 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
     extras.patches = std::move(keepEntries);
 }
 
+#ifndef VELA_SINGLE_PRECISION
 namespace {
 
 namespace nc = vela::utilities::nc13;
@@ -2132,6 +2133,7 @@ std::size_t firstEar(const std::vector<nc::V3>& ps) {
 }
 
 }  // namespace
+#endif  // VELA_SINGLE_PRECISION
 
 // OpenFOAM 13 blockMesh mergePatchPairs (mergePatchPairs/polyPatchIntersection)
 // for a pair whose faces coincide: every face of the second (target) patch
