@@ -16,6 +16,9 @@
 #   moment, forceCoeff and momentCoeff without the "<name>:" prefix
 #   (useNamePrefix false); fieldAverage periodicRestart with an approximate
 #   window (pMean_w); surfaceFieldValue sumDirection; sets in csv.
+#   OpenFOAM 13 decomposed on 2 processors: sets (lineCellFace with
+#   cellPointFace, ordered and unordered points) sampled as OpenFOAM 13 does,
+#   on the master, with processor faces taking the value across the face.
 # Every stored postProcessing file and field must exist in VelaCFD's run with
 # the same words and numbers within VELA_FO_SETTINGS_TOL of the column (or
 # row) magnitude.
@@ -57,7 +60,19 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     exit 0
 fi
 
+MPIRUN=${MPIRUN:-mpirun --allow-run-as-root --oversubscribe}
+
 runVela() {  # tree dir
+    if [ "$1" = 13p ]; then
+        # The reference case was decomposed at writePrecision 6 (processor
+        # points at 10 digits) and run at 15.
+        sed -i 's/^writePrecision 15;/writePrecision 6;/' "$2/system/controlDict"
+        (cd "$2" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            sed -i 's/^writePrecision 6;/writePrecision 15;/' system/controlDict &&
+            $MPIRUN -np 2 "$BUILD/vela" -parallel > log.vela 2>&1) \
+            || { tail -n 20 "$2/log.vela" "$2/log.decomposePar" "$2/log.blockMesh" 2>/dev/null; return 1; }
+        return 0
+    fi
     (cd "$2" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" > log.vela 2>&1) \
         || { tail -n 20 "$2/log.vela" "$2/log.blockMesh" 2>/dev/null; return 1; }
 }
@@ -66,7 +81,10 @@ compare() {  # tree dir -> 0 when every reference file matches
     local ref="$WORK/expected$1"
     rm -rf "$ref"; mkdir -p "$ref"
     tar -C "$ref" -xzf "$DATA/ref$1.tar.gz"
-    python3 - "$ref" "$2" "$TOL" <<'EOF'
+    # the decomposed run's flow differs from OpenFOAM 13's by ~1e-9 (solver
+    # round-off across processors), far below a sampling mistake
+    local tol=$TOL; [ "$1" = 13p ] && tol=1e-8
+    python3 - "$ref" "$2" "$tol" <<'EOF'
 import os, re, sys
 ref, case, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
 NUM = re.compile(r'^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$')
@@ -92,6 +110,9 @@ for root, _, files in os.walk(ref):
         for ta, _ in rows:
             for i, s in enumerate(ta):
                 if NUM.match(s): col[i] = max(col.get(i, 0.0), abs(float(s)))
+        # round-off of a coordinate that is zero (1e-19 m) is judged against
+        # the file's largest number
+        whole = max(col.values() or [0.0])
         worst = 0.0
         for ta, tb in rows:
             if len(ta) != len(tb):
@@ -100,7 +121,7 @@ for root, _, files in os.walk(ref):
             ok = True
             for i, (s, t) in enumerate(zip(ta, tb)):
                 if NUM.match(s) and NUM.match(t):
-                    d = abs(float(s) - float(t)) / max(col.get(i, 0.0), 1e-4 * row, 1e-300)
+                    d = abs(float(s) - float(t)) / max(col.get(i, 0.0), 1e-4 * row, 1e-12 * whole, 1e-300)
                     worst = max(worst, d)
                     if d > tol: ok = False
                 elif s != t:
@@ -114,7 +135,9 @@ EOF
 }
 
 status=0
-for t in 13 2412; do
+trees="13 2412"
+if command -v mpirun > /dev/null; then trees="13 2412 13p"; else echo "== decomposed OpenFOAM 13 sets skipped (no mpirun)"; fi
+for t in $trees; do
     unpack "$t" "$WORK/v$t"
     runVela "$t" "$WORK/v$t"
     if compare "$t" "$WORK/v$t"; then
