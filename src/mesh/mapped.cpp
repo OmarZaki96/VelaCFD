@@ -150,6 +150,9 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
         // Patches sampling another region (multi-region cases) are coupled
         // by the multi-region solver; they have no sample cells here.
         // (Likewise patches sampling another world, v2412 multiWorld.)
+        if (p.type == "mappedInternal" && !m.sampleRegion.empty() && m.sampleRegion != thisRegion)
+            io::refuse("mappedSampleMode", "patch " + p.name + ": a mappedInternal patch sampling another region (" +
+                                               m.sampleRegion + ") is not supported yet");
         if ((!m.sampleRegion.empty() && m.sampleRegion != thisRegion) || !m.sampleWorld.empty()) {
             m.sampleCells.clear();
             continue;
@@ -237,6 +240,13 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
                     const scalar a = mag(g.faceAreas[q.start + i]);
                     c += g.faceCentres[q.start + i] * a;
                     area += a;
+                }
+                // (Over every rank: the patches may sit on different ranks.)
+                if (distributed) {
+                    scalar v[4] = {c.x, c.y, c.z, area};
+                    parallel::sum(v, 4);
+                    c = Vec3{v[0], v[1], v[2]};
+                    area = v[3];
                 }
                 return area > 0 ? c / area : c;
             };

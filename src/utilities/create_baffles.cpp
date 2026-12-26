@@ -33,6 +33,7 @@
 #include "coupled_order13.hpp"
 #include "field_files.hpp"
 #include "searchable_surface_line.hpp"
+#include "vela/utilities/create_zones.hpp"
 #ifndef VELA_SINGLE_PRECISION
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
