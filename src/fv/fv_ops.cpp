@@ -1033,7 +1033,11 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         }
         // OpenFOAM limits vector fields on magSqr(vf) and tensor fields on
         // tr(vf) by default (limitFuncs::magSqr).
-        auto l = derivedField<scalar>(ctx, "magSqr(" + vf.name() + ")");
+        // The limited field has calculated patches, as OpenFOAM's
+        // magSqr(U)/tr(sigma) result: they fix the value, so faceLimited and
+        // faceMDLimited gradients of it limit on those boundary faces too.
+        volScalarField l(ctx, std::string(std::is_same_v<T, Vec3> ? "magSqr(" : "tr(") + vf.name() + ")",
+                         volScalarField::Unset{}, "calculated");
         magSqrField(vf, l);
         // v2412: the result of a field function corrects its local
         // boundary conditions, and the overset patch's initEvaluate then
