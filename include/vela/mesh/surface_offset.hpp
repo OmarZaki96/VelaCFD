@@ -63,6 +63,10 @@ struct OffsetStats {
     std::size_t flipPasses = 0;       // passes that shrank folded triangles
     std::size_t mitred = 0;           // vertices given a mitred direction
     std::vector<char> mitredVertex;   // per point: given a mitred direction
+    // Without mitring: length of sharp (> 60 degrees) convex edges between
+    // layered triangles, and of those between faces flat out to 2 layer
+    // thicknesses.
+    double sharpConvexLength = 0, flatSharpLength = 0;
 };
 
 // points/tris: the triangulation (tris index points; the normal of

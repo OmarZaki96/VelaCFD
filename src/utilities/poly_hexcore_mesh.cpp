@@ -4101,9 +4101,22 @@ void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, 
     std::cout << "Offset surface: " << st.layeredVertices << " layered vertices, " << st.stopped << " stopped, "
               << st.gapLimited << " limited by gaps, " << st.flipPasses << " unfold passes";
     if (os.mitre) std::cout << ", " << st.mitred << " mitred";
+    if (!os.mitre && st.sharpConvexLength > 0)
+        std::cout << ", sharp convex edges " << st.sharpConvexLength << " long (" << st.flatSharpLength
+                  << " between flat faces)";
     if (nFlipped) std::cout << ", " << nFlipped << " triangles facing away from the fluid";
     if (nNoSide) std::cout << ", " << nNoSide << " triangles with fluid on both or no sides left without layers";
     std::cout << "\n";
+    // Bodies whose sharp convex edges are mostly between flat faces (boxes,
+    // buildings): layers that taper to nothing at those edges lower the
+    // drag and can make the solver diverge (windAroundBuildings, in OpenFOAM
+    // as well); flat mitring keeps them sharp.
+    if (!os.mitre && st.flatSharpLength > 0.5 * st.sharpConvexLength)
+        std::cout << "Note: most sharp edges here are between flat faces (" << st.flatSharpLength << " of "
+                  << st.sharpConvexLength
+                  << " long). Default layers taper to nothing at such edges, which lowers the drag and can make "
+                     "the solver diverge; layerControls { mitreEdges true; mitreFlatSpan 2; mitreFlatAngle 1; } "
+                     "keeps them sharp (docs/poly-hexcore-guide.md)\n";
 }
 
 // Where each wall point of the layered patches lies on the real surface:
@@ -4167,7 +4180,11 @@ std::vector<std::array<double, 3>> wallOnSurface(const PolyMesh& mesh, const std
 // patch.
 // Centres of the cells on faces whose skewness (checkMesh's measure)
 // exceeds limit.
-std::vector<D3> skewedCellCentres(const PolyMesh& m, double limit) {
+// Points, face centres and area vectors, and cell centres as OpenFOAM computes them.
+struct MeshCentres {
+    std::vector<D3> P, fc, fa, cc;
+};
+MeshCentres meshCentres(const PolyMesh& m) {
     const auto nF = static_cast<std::size_t>(m.nFaces());
     const auto nC = static_cast<std::size_t>(m.nCells);
     const std::size_t nInt = m.neighbour.size();
@@ -4219,6 +4236,17 @@ std::vector<D3> skewedCellCentres(const PolyMesh& m, double limit) {
         if (f < nInt) addPyr(static_cast<std::size_t>(m.neighbour[f]), f, -1.0);
     }
     for (std::size_t c = 0; c < nC; ++c) cc[c] = std::abs(vol[c]) > 1e-300 ? mul(1.0 / vol[c], cc[c]) : est[c];
+    return {std::move(P), std::move(fc), std::move(fa), std::move(cc)};
+}
+
+std::vector<D3> skewedCellCentres(const PolyMesh& m, double limit) {
+    const auto nF = static_cast<std::size_t>(m.nFaces());
+    const std::size_t nInt = m.neighbour.size();
+    MeshCentres g = meshCentres(m);
+    const std::vector<D3>& P = g.P;
+    const std::vector<D3>& fc = g.fc;
+    const std::vector<D3>& fa = g.fa;
+    const std::vector<D3>& cc = g.cc;
     auto skewNorm = [&](std::size_t f, const D3& sv, double fd) {
         const double msv = std::sqrt(dot(sv, sv));
         const D3 svh = mul(1.0 / (msv + 1e-300), sv);

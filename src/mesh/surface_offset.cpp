@@ -209,6 +209,55 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
         const double m = norm(normal[v]);
         if (m > 0) normal[v] = mul(1.0 / m, normal[v]);
     }
+    // Without mitred corners: how much of the sharp convex edge length lies
+    // between faces that stay flat (within 1 degree) out to 2 layer
+    // thicknesses, as on boxes and buildings (a hint for the caller).
+    if (!s.mitre) {
+        std::vector<std::vector<std::size_t>> tnb(nT);
+        for (const auto& [e, ts] : edges)
+            if (ts.size() == 2) {
+                tnb[ts[0]].push_back(ts[1]);
+                tnb[ts[1]].push_back(ts[0]);
+            }
+        std::vector<std::size_t> mark(nT, 0);
+        std::size_t markNow = 0;
+        const double cos1 = std::cos(3.14159265358979323846 / 180.0);
+        auto flatFrom = [&](std::size_t t0, const V3& p, double need) {
+            ++markNow;
+            std::vector<std::size_t> stack{t0};
+            mark[t0] = markNow;
+            std::size_t visited = 0;
+            while (!stack.empty() && ++visited < 4000) {
+                const std::size_t t = stack.back();
+                stack.pop_back();
+                for (int j = 0; j < 3; ++j)
+                    if (norm(sub(points[static_cast<std::size_t>(tris[t][j])], p)) >= need) return true;
+                for (std::size_t q : tnb[t])
+                    if (layered[q] && mark[q] != markNow && dot(triN[q], triN[t0]) >= cos1) {
+                        mark[q] = markNow;
+                        stack.push_back(q);
+                    }
+            }
+            return false;
+        };
+        const double cos60 = 0.5;
+        for (const auto& [e, ts] : edges) {
+            if (ts.size() != 2 || !layered[ts[0]] || !layered[ts[1]]) continue;
+            if (dot(triN[ts[0]], triN[ts[1]]) >= cos60) continue;
+            int far = -1;
+            for (int j = 0; j < 3; ++j) {
+                const int q = tris[ts[1]][j];
+                if (q != e.first && q != e.second) far = q;
+            }
+            const auto a = static_cast<std::size_t>(e.first), b = static_cast<std::size_t>(e.second);
+            if (dot(triN[ts[0]], sub(points[static_cast<std::size_t>(far)], points[a])) >= 0) continue;  // concave
+            const double len = norm(sub(points[b], points[a]));
+            stats.sharpConvexLength += len;
+            const V3 mid = mul(0.5, add(points[a], points[b]));
+            const double need = 2 * std::max(thickness[a], thickness[b]);
+            if (need > 0 && flatFrom(ts[0], mid, need) && flatFrom(ts[1], mid, need)) stats.flatSharpLength += len;
+        }
+    }
     // Mitred vertices: the face planes meeting there (clusters of the
     // incident layered triangles' normals, angle-weighted) and the
     // displacement per unit thickness that is 1 from each of them.

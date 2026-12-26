@@ -228,6 +228,12 @@ surface levels (5 6) is 0.0457 without mitring, 0.0480 with
 `mitreFlatSpan 4` and 0.0488 from snappyHexMesh with 3 layers; at (6 7),
 0.0438, 0.0441 and 0.0465.
 
+Without mitring, the mesher measures how much of the surface's sharp
+convex edge length lies between faces flat out to 2 layer thicknesses
+(windAroundBuildings 98%, the box 100%, the Ahmed-like body 100%,
+motorBike 29%). Above half it prints a note that names the flat mitring
+settings.
+
 With the default layer settings, layers on sharp-edged bodies lower the
 drag and can make the solver diverge, in OpenFOAM as well as in Vela. If a
 layered mesh diverges, add `layerControls { minFaceWeight 0.05; }`, which
