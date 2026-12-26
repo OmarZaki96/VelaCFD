@@ -336,11 +336,11 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         const label nCells = mesh.nCells;
         const label nI = mesh.nInternalFaces();
         tReadMesh = lap();
-        // (OpenFOAM 13/14 forms: CuthillMcKee, no maps, serial or
-        // decomposed; v2412 forms: serial too.)
-        if ((of13 || esi2412) && (writeMaps || method != "CuthillMcKee" || (esi2412 && (parallelRun || processorCase))))
+        // (OpenFOAM 13/14 and v2412 forms: CuthillMcKee, no maps, serial or
+        // decomposed.)
+        if ((of13 || esi2412) && (writeMaps || method != "CuthillMcKee"))
             io::refuse(kTool, std::string(of13 ? "OpenFOAM 13" : "OpenFOAM v2412") +
-                                  " forms with writeMaps, method " + method + (esi2412 ? " or -parallel" : ""));
+                                  " forms with writeMaps or method " + method);
         const label nTotalCells = sumLabels(nCells);
         // getBand per processor; band reduced with max, the sums with sum.
         auto bandAll = [&](Band b) {
