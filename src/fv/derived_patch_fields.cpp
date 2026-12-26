@@ -19,6 +19,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/core/memory.hpp"
+#include "vela/fv/external_wall_coeffs.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
@@ -1224,26 +1225,22 @@ void LumpedMassWallTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& ar
 // ---------------------------------------- externalWallHeatFluxTemperature
 namespace {
 
-void externalWallFluxKernel(label n, label bstart, const scalar* kappaEff, scalar Qflux, const scalar* q,
-                            scalar* refValue, scalar* refGrad, scalar* vf) {
+// Each face's mixed coefficients (fv::externalWallFace: v1912 or v2412
+// form), from the current wall temperatures Tb.
+void externalWallKernel(const FvMeshView m, label n, label start, label bstart, bool esi2412, int mode,
+                        const scalar* kappaEff, const scalar* Tb, scalar Qflux, const scalar* q, const scalar* h,
+                        scalar Ta, scalar solidRes, scalar emissivity, scalar sigma, scalar relaxation, scalar hSmall,
+                        scalar* refValue, scalar* refGrad, scalar* vf) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
-            refGrad[i] = (q ? q[i] : Qflux) / kappaEff[bstart + i];
-            refValue[i] = scalar(293.15);  // as OpenFOAM: no effect at value fraction 0
-            vf[i] = 0;
-        });
-}
-
-void externalWallCoefficientKernel(const FvMeshView m, label n, label start, label bstart, const scalar* kappaEff,
-                                   const scalar* h, scalar solidRes, scalar hSmall, scalar Ta, scalar* refValue,
-                                   scalar* refGrad, scalar* vf) {
-    parallel_for(
-        n, VELA_LAMBDA(label i) {
-            const scalar hp = 1 / (1 / (h[i] + hSmall) + solidRes);
-            const scalar kdc = kappaEff[bstart + i] * m.deltaCoeffs[start + i];
-            refValue[i] = hp * Ta / hp;
-            refGrad[i] = 0;
-            vf[i] = hp / (hp + kdc);
+            const scalar kap = kappaEff[bstart + i];
+            const ExternalWallFace c =
+                externalWallFace(esi2412, mode, Tb[bstart + i], kap, kap * m.deltaCoeffs[start + i], Qflux,
+                                 q ? q[i] : scalar(0), h ? h[i] : scalar(0), Ta, solidRes, emissivity, sigma, scalar(0),
+                                 relaxation, refValue[i], vf[i], hSmall);
+            refValue[i] = c.refValue;
+            refGrad[i] = c.refGrad;
+            vf[i] = c.valueFraction;
         });
 }
 
@@ -1260,8 +1257,12 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
         io::refuse(t, where + "kappaMethod " + km + " outside multi-region cases (fluidThermo is supported)");
     const std::string qr = d.getOrDefault<std::string>("qr", d.getOrDefault<std::string>("Qr", "none"));
     if (qr != "none") io::refuse(t, where + "qr " + qr + " outside multi-region cases (none is supported)");
-    if (d.getOrDefault<double>("emissivity", 0) > 0) io::refuse(t, where + "emissivity outside multi-region cases");
-    if (d.getOrDefault<double>("relaxation", 1) != 1) io::refuse(t, where + "relaxation outside multi-region cases");
+    emissivity_ = static_cast<scalar>(d.getOrDefault<double>("emissivity", 0));
+    relaxation_ = static_cast<scalar>(d.getOrDefault<double>("relaxation", 1));
+    if (io::foundationDialect() && (emissivity_ > 0 || relaxation_ != 1))
+        io::refuse(t, where +
+                          "emissivity or relaxation of OpenFOAM 13/14's externalTemperature outside "
+                          "multi-region cases");
     // thicknessLayers/kappaLayers: hp = 1/(1/h + sum t/k).
     auto readLayers = [&](const io::Dictionary& ld) {
         const std::vector<double> th = ld.get<std::vector<double>>("thicknessLayers");
@@ -1357,17 +1358,20 @@ void ExternalWallHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateAr
     if (size_ == 0) return;
     const Array<scalar> ke = fn();
     const scalar time = static_cast<scalar>(reg.time());
-    if (mode_ == 2) {
-        // OpenFOAM v2412 adds VSMALL to h (v1912 does not).
-        const scalar hSmall = io::v2412Dialect() ? (sizeof(scalar) == 8 ? scalar(1e-300) : scalar(1e-37)) : scalar(0);
-        externalWallCoefficientKernel(ctx_.mesh().view(), size_, start_, bstart_, ke.data(), h_.data(), solidRes_,
-                                      hSmall, Ta_->value(time), refValue().data(), refGrad().data(),
-                                      valueFraction().data());
-    } else {
-        externalWallFluxKernel(size_, bstart_, ke.data(), mode_ == 0 ? Q_->value(time) / area_ : scalar(0),
-                               mode_ == 1 ? q_.data() : nullptr, refValue().data(), refGrad().data(),
-                               valueFraction().data());
-    }
+    const bool esi2412 = io::v2412Dialect();
+    // Stefan-Boltzmann from the fundamental constants, as OpenFOAM derives it.
+    const double pi = 3.14159265358979323846, kB = 1.38065e-23, hP = 6.62607e-34, c0 = 2.99792e+08;
+    const double hr = hP / (2 * pi);
+    const auto sigma = static_cast<scalar>(pi * pi * (kB * kB * kB * kB) / (60 * (hr * hr * hr) * (c0 * c0)));
+    // OpenFOAM v2412 adds VSMALL to h (v1912 does not).
+    const scalar hSmall = esi2412 ? (sizeof(scalar) == 8 ? scalar(1e-300) : scalar(1e-37)) : scalar(0);
+    if (!args.boundary)
+        throw std::logic_error("externalWallHeatFluxTemperature: updateCoeffs without the field values");
+    externalWallKernel(ctx_.mesh().view(), size_, start_, bstart_, esi2412, mode_, ke.data(),
+                       static_cast<const scalar*>(args.boundary), mode_ == 0 ? Q_->value(time) / area_ : scalar(0),
+                       mode_ == 1 ? q_.data() : nullptr, mode_ == 2 ? h_.data() : nullptr,
+                       mode_ == 2 ? Ta_->value(time) : scalar(0), solidRes_, emissivity_, sigma, relaxation_, hSmall,
+                       refValue().data(), refGrad().data(), valueFraction().data());
 }
 
 // ---------------------------------------------- constantAlphaContactAngle

@@ -1,2 +1,3 @@
 - `flowRateOutletVelocity` takes `massFlowRate` (with the `rho` field or a constant `rhoOutlet`), matching v1912, v2412, v2606, OpenFOAM 13 and 14, serial and decomposed.
 - `swirlFlowRateInletVelocity`, in both forms: OpenFOAM.com (v1912, v2412, v2606: `flowRate`, `rpm`) and Foundation (OpenFOAM 13, 14: `volumetricFlowRate`/`massFlowRate`, `radialVelocity`, `omega`/`rpm`/`tangentialVelocity`, with the constant Function2 forms). Matches each release to 1e-12, serial and decomposed.
+- Single-region `externalWallHeatFluxTemperature` takes `emissivity` and `relaxation` (v1912, v2412 and v2606 forms).

@@ -563,6 +563,7 @@ private:
     std::unique_ptr<CodedPatchFunction1<scalar>> hCoded_;
     std::string fieldName_;
     scalar area_ = 0, solidRes_ = 0;
+    scalar emissivity_ = 0, relaxation_ = 1;
 };
 
 // partialSlip (vectors): value = valueFraction*refValue + (1 -
