@@ -314,6 +314,30 @@ while read -r name kind _; do
     runOne brae "$name" casePsolver $BRAE_ENV BRAE_PRESSURE_CASE_SOLVER=1
   fi
 done < /opt/vela/cases/cases.txt
+# installPackage tag dir: downloads release <tag>'s CUDA .deb and its
+# SHA256SUMS-cuda, checks the checksum, installs it (dpkg -i, else unpacks it)
+# and makes dir hold velaSimple etc. that run the package's vela (which picks
+# the solver from the case's controlDict).
+installPackage() {
+  local tag=$1 dir=$2 v=${1#v} url=https://github.com/OmarZaki96/VelaCFD/releases/download/$1 d=/tmp/pkg-$1
+  local deb=velacfd-$v-linux-x86_64-cuda.deb
+  mkdir -p "$d" && cd "$d" || return 1
+  curl -fsSL -o "$deb" "$url/$deb" && curl -fsSL -o SHA256SUMS-cuda "$url/SHA256SUMS-cuda" || { echo "PACKAGE $tag: download failed"; cd /; return 1; }
+  if grep " $deb\$" SHA256SUMS-cuda | sha256sum -c -; then echo "PACKAGE $tag: checksum OK"; else echo "PACKAGE $tag: CHECKSUM MISMATCH"; cd /; return 1; fi
+  local exe=""
+  if $SUDO dpkg -i "$deb" > dpkg.log 2>&1; then
+    exe=$(dpkg -L velacfd 2>/dev/null | grep -m1 '/bin/vela$')
+    echo "PACKAGE $tag: dpkg -i OK ($exe)"
+  else
+    echo "PACKAGE $tag: dpkg -i failed, unpacking instead:"; tail -3 dpkg.log
+    dpkg-deb -x "$deb" root && exe=$(find "$d/root" -path '*/bin/vela' -type f | head -1)
+  fi
+  cd /
+  [ -n "$exe" ] && [ -x "$exe" ] || { echo "PACKAGE $tag: no vela binary"; return 1; }
+  mkdir -p "$dir"
+  for a in velaSimple velaPimple velaRhoSimple velaInter; do printf '#!/bin/sh\nexec %s "$@"\n' "$exe" > "$dir/$a"; chmod +x "$dir/$a"; done
+  "$exe" -version 2>&1 | head -2
+}
 # EXTRA_RUNS: extra VelaCFD runs, ";"-separated "case variant VAR=value ...".
 if [ -z "$SKIP_VELA" ] && [ -n "${EXTRA_RUNS:-}" ]; then
   IFS=";" read -ra extra <<< "$EXTRA_RUNS"
@@ -324,6 +348,9 @@ if [ -z "$SKIP_VELA" ] && [ -n "${EXTRA_RUNS:-}" ]; then
     # PSET=key:value adds "key value;" to the p solver entry of a copy of the case.
     psets=()
     for kv in $xenv; do case $kv in BIN=*) bin=/opt/vela/build-${kv#BIN=} ;; PSET=*) psets+=("${kv#PSET=}") ;; *) envs+=("$kv") ;; esac; done
+    # BIN=pkg-<tag> runs a published release's CUDA .deb (checksum checked,
+    # installed once) instead of a source build.
+    case $bin in /opt/vela/build-pkg-*) [ -x "$bin/velaSimple" ] || installPackage "${bin#/opt/vela/build-pkg-}" "$bin" ;; esac
     [ -x "$bin/velaSimple" ] || { echo "WARNING: no build at $bin, skipping $e"; continue; }
     if [ ${#psets[@]} -gt 0 ]; then
       src=/opt/vela/cases/$xc; dst=$src-$xv; rm -rf "$dst"; cp -r "$src" "$dst"; f=$dst/system/fvSolution
@@ -338,6 +365,18 @@ if [ -z "$SKIP_VELA" ] && [ -n "${EXTRA_RUNS:-}" ]; then
     VELA_BIN=$bin runOne vela "$xc" "$xv" "${envs[@]}"
   done
 fi
+# A package run against the source build's run of the same case: the
+# solver output (residuals and iteration counts) must be the same.
+for f in "$OUT"/logs/*.vela.pkg*.log; do
+  [ -f "$f" ] || continue
+  b=${f%.vela.pkg*}.vela.log; [ -f "$b" ] || continue
+  if diff -q <(grep -E 'Solving for|^Time =' "$b" | sed 's/^[^ ]* //') <(grep -E 'Solving for|^Time =' "$f" | sed 's/^[^ ]* //') > /dev/null; then
+    echo "PACKAGE COMPARE $(basename "$f"): IDENTICAL solver output to the source build"
+  else
+    echo "PACKAGE COMPARE $(basename "$f"): DIFFERS from the source build, first lines:"
+    diff <(grep -E 'Solving for|^Time =' "$b" | sed 's/^[^ ]* //') <(grep -E 'Solving for|^Time =' "$f" | sed 's/^[^ ]* //') | head -6
+  fi
+done
 echo "== Summary"
 column -t -s $'\t' "$OUT/summary.tsv" 2>/dev/null || cat "$OUT/summary.tsv"
 # Agreement: every code's last initial residuals of p and Ux against the
