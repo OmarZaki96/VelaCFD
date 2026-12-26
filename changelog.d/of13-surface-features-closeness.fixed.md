@@ -1,1 +1,1 @@
-- OpenFOAM 13 `surfaceFeatures` now writes point closeness (`closeness { pointCloseness yes; }`) and the `writeVTK` feature file, and accepts `subsetFeatures` with `nonManifoldEdges no` or `openEdges no`, `geometricTestOnly` and `verboseObj`. The outputs match OpenFOAM 13's byte for byte, so the snappyHexMesh/pipe and motorBikeSteady tutorials get past this step.
+- OpenFOAM 13 `surfaceFeatures` logs the `nonManifoldEdges no` and `openEdges no` subset lines, as OpenFOAM 13 does.

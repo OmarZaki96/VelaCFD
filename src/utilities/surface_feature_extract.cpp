@@ -1615,7 +1615,6 @@ int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
 // extraction as surfaceFeatureExtract with OpenFOAM 13's dictionary,
 // surface directory (constant/geometry), log, flat-edge tolerance
 // (cos(0.1) with 0.1 in radians) and writeObj output (the edge mesh only).
-
 int runSurfaceFeatures(const std::vector<std::string>& args) {
     constexpr const char* kTool13 = "surfaceFeatures";
     std::string caseDir = ".";

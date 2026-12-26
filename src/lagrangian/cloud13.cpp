@@ -1165,9 +1165,9 @@ void Cloud13::accumulate(const std::vector<label>& sub, const std::vector<Vec3>&
                 points.push_back(pt);
                 pointValues.push_back(Vec3{});
             }
-            pointValues[static_cast<std::size_t>(pointAccumulating_[u])] = {
-                static_cast<scalar>(sums[3 * u]), static_cast<scalar>(sums[3 * u + 1]),
-                static_cast<scalar>(sums[3 * u + 2])};
+            pointValues[static_cast<std::size_t>(pointAccumulating_[u])] = {static_cast<scalar>(sums[3 * u]),
+                                                                            static_cast<scalar>(sums[3 * u + 1]),
+                                                                            static_cast<scalar>(sums[3 * u + 2])};
         }
     }
     for (std::size_t a = 0; a < points.size(); ++a) {

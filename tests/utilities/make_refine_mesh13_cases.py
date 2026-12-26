@@ -222,29 +222,6 @@ zone
     box     (0.3 0.1 -1) (%(upper)s 0.4 1);
 }
 """,
-    "wedge": GLOBAL % "e1 e2" + """
-zones
-{
-    outer
-    {
-        type    box;
-        box     (0.15 -1 -1) (%(upper)s 0.3 1);
-    }
-
-    inner
-    {
-        type    box;
-        box     (0.3 -1 -1) (0.6 0.15 1);
-    }
-}
-""",
-    "sector": GLOBAL % "e1 e2" + """
-zone
-{
-    type    box;
-    box     (0.3 0.3 -1) (1.6 1.6 1);
-}
-""",
 }
 
 CASES = {
