@@ -107,8 +107,8 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
       initialiseOnly_(initialise) {
     of13_ = io::foundationDialect();
     // Decomposed runs: v1912 and v2412 seed each processor's generator with
-    // its number (rndGen_(Pstream::myProcNo())); OpenFOAM 13 seeds them all
-    // alike.
+    // its number (rndGen_(Pstream::myProcNo())); OpenFOAM 13's non-global
+    // randomGenerator offsets each processor's seed (Random13::setProcessor).
     if (parallel::active()) {
         rnd_.reset(static_cast<std::uint32_t>(parallel::myRank()));
         procPatches_ = parallel::processorPatches(mesh.mesh(), c.meshExtras());
@@ -119,6 +119,7 @@ DsmcCloud::DsmcCloud(const std::string& name, const io::Case& c, const TrackMesh
                            "be transferred across them)");
     }
     if (of13_) {
+        if (parallel::active()) Random13::setProcessor(parallel::myRank(), parallel::nRanks());
         rnd13_ = Random13(initialise ? 971501 : 149382906);
         normal13_ = rnd13_.generator();
     }

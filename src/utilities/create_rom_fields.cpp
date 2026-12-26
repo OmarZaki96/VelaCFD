@@ -23,6 +23,8 @@
 //  - -parallel (mpirun): each processor reconstructs its own fields.
 // The modes' index list must be 0 .. n-1 (v2412 sizes its name list by the
 // number of modes and indexes it with the mode index).
+#include "vela/utilities/create_rom_fields.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -42,7 +44,6 @@
 #include "vela/io/writer.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
-#include "vela/utilities/create_rom_fields.hpp"
 
 namespace vela::utilities {
 
@@ -53,8 +54,8 @@ constexpr const char* kTool = "createROMfields";
 
 bool isConstraint(const std::string& t) {
     return t == "empty" || t == "symmetry" || t == "symmetryPlane" || t == "wedge" || t == "cyclic" ||
-           t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicSlip" || t == "processor" ||
-           t == "processorCyclic" || t == "nonConformalCyclic" || t == "nonConformalProcessorCyclic";
+           t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicSlip" || t == "processor" || t == "processorCyclic" ||
+           t == "nonConformalCyclic" || t == "nonConformalProcessorCyclic";
 }
 
 void printUsage() {
@@ -116,15 +117,14 @@ int runCreateROMfields(const std::vector<std::string>& args) {
         std::ostream& out = std::cout;
         io::Case c(caseDir, region);
         out << "Create time\n\n";
-        const std::string dictFile =
-            dictPath.empty() ? c.dir() + "/system/" + (region.empty() ? "" : region + "/") + "ROMfieldsDict"
-                             : (fs::path(dictPath).is_absolute() ? dictPath : c.dir() + "/" + dictPath);
+        const std::string dictFile = dictPath.empty()
+                                         ? c.dir() + "/system/" + (region.empty() ? "" : region + "/") + "ROMfieldsDict"
+                                         : (fs::path(dictPath).is_absolute() ? dictPath : c.dir() + "/" + dictPath);
         out << "Reading " << fs::path(dictFile).filename().string() << "\n\n";
         const io::Dictionary dict = io::readDictionary(dictFile, c.parseOptions());
         const std::vector<io::TimeDir> times = selectTimeDirs(c.dataDir(), topt);
         if (times.empty()) throw std::runtime_error("No times selected.");
-        out << "Create mesh" << (region.empty() ? "" : " " + region) << " for time = " << times.front().name
-            << "\n\n";
+        out << "Create mesh" << (region.empty() ? "" : " " + region) << " for time = " << times.front().name << "\n\n";
         const PolyMesh& mesh = c.readMesh();
 
         const std::string model = dict.get<std::string>("ROMmodel");
@@ -145,8 +145,8 @@ int runCreateROMfields(const std::vector<std::string>& args) {
             throw std::runtime_error(dictFile + ": inconsistent input sizes for modes, amplitudes and eigenvalues");
         for (std::int64_t m : modes)
             if (m < 0 || m >= static_cast<long long>(modes.size()))
-                io::refuse(kTool, dictFile + ": mode index " + std::to_string(m) +
-                                      " outside 0.." + std::to_string(modes.size() - 1) +
+                io::refuse(kTool, dictFile + ": mode index " + std::to_string(m) + " outside 0.." +
+                                      std::to_string(modes.size() - 1) +
                                       " (OpenFOAM v2412 indexes its list of names with it)");
 
         // The mode fields at `time` (its directory named as the controlDict
@@ -183,8 +183,7 @@ int runCreateROMfields(const std::vector<std::string>& args) {
                 nc = d->nComponents;
             }
         }
-        if (all && nc != 1 && nc != 3 && nc != 6 && nc != 9)
-            io::refuse(kTool, "mode fields of class " + cls);
+        if (all && nc != 1 && nc != 3 && nc != 6 && nc != 9) io::refuse(kTool, "mode fields of class " + cls);
 
         if (all) {
             const std::size_t nCells = static_cast<std::size_t>(mesh.nCells);
@@ -205,8 +204,7 @@ int runCreateROMfields(const std::vector<std::string>& args) {
                 std::vector<double> v(nCells * ncs, 0.0);
                 for (std::size_t i = 0; i < modes.size(); ++i) {
                     const std::size_t j = static_cast<std::size_t>(modes[i]);
-                    const std::complex<double> ek =
-                        std::pow(std::complex<double>(evals[i][0], evals[i][1]), k);
+                    const std::complex<double> ek = std::pow(std::complex<double>(evals[i][0], evals[i][1]), k);
                     const double ar = amps[i][0], ai = amps[i][1], er = ek.real(), ei = ek.imag();
                     const std::vector<double>& r = reI[j];
                     const std::vector<double>& m = imI[j];
@@ -225,8 +223,8 @@ int runCreateROMfields(const std::vector<std::string>& args) {
                     bool uniform = nCells > 0;
                     for (std::size_t q = ncs; uniform && q < v.size(); ++q) uniform = v[q] == v[q % ncs];
                     f.internalUniform = uniform;
-                    f.internal = uniform ? std::vector<double>(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(ncs))
-                                         : v;
+                    f.internal =
+                        uniform ? std::vector<double>(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(ncs)) : v;
                 }
                 // The neighbouring processors' cell values across the
                 // processor faces (by ghost slot), in chunks of 3.
@@ -240,8 +238,8 @@ int runCreateROMfields(const std::vector<std::string>& args) {
                         std::size_t s = 0;
                         for (const auto& pp : procPatches)
                             for (label fi = 0; fi < pp.size; ++fi, ++s) {
-                                const std::size_t cell = static_cast<std::size_t>(
-                                    mesh.owner[static_cast<std::size_t>(pp.start + fi)]);
+                                const std::size_t cell =
+                                    static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(pp.start + fi)]);
                                 double x[3] = {0, 0, 0};
                                 for (std::size_t d = 0; d < 3 && c0 + d < ncs; ++d) x[d] = v[cell * ncs + c0 + d];
                                 mine[s] = Vec3(scalar(x[0]), scalar(x[1]), scalar(x[2]));

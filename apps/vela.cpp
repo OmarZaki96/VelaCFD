@@ -1995,7 +1995,8 @@ int main(int argc, char** argv) {
             utilities::MergedCaseHooks hooks;
             hooks.parentCells = [](const std::string& meshDir, label) {
                 const utilities::ExtrudedRegionCells& r = utilities::extrudeToRegionMeshLastCells();
-                if (!r.region.empty() && std::filesystem::path(meshDir).lexically_normal().parent_path().filename() == r.region)
+                if (!r.region.empty() &&
+                    std::filesystem::path(meshDir).lexically_normal().parent_path().filename() == r.region)
                     return r.parents;
                 return std::vector<label>{};
             };

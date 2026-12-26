@@ -14,8 +14,9 @@
 
 namespace {
 std::string header(const char* cls) {
-    return std::string("FoamFile\n{\n    version     2.0;\n    format      binary;\n"
-                       "    arch        \"LSB;label=32;scalar=64\";\n    class       ") +
+    return std::string(
+               "FoamFile\n{\n    version     2.0;\n    format      binary;\n"
+               "    arch        \"LSB;label=32;scalar=64\";\n    class       ") +
            cls + ";\n    location    \"0.0002/lagrangian/kinematicCloud\";\n    object      a;\n}\n";
 }
 }  // namespace

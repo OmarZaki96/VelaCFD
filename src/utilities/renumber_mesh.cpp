@@ -342,8 +342,8 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         // (OpenFOAM 13/14 and v2412 forms: CuthillMcKee, no maps, serial or
         // decomposed; v2412 also random, and manual on processor cases.)
         if ((of13 || esi2412) &&
-            (writeMaps || (method != "CuthillMcKee" &&
-                           !(esi2412 && (method == "random" || (method == "manual" && processorCase))))))
+            (writeMaps ||
+             (method != "CuthillMcKee" && !(esi2412 && (method == "random" || (method == "manual" && processorCase))))))
             io::refuse(kTool, std::string(of13 ? "OpenFOAM 13" : "OpenFOAM v2412") +
                                   " forms with writeMaps or method " + method);
         const label nTotalCells = sumLabels(nCells);
