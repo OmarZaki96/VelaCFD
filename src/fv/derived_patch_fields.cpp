@@ -676,13 +676,12 @@ PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patch
     if (total) {
         UName_ = word(*spec.dict, "U", "U");
         phiName_ = word(*spec.dict, "phi", "phi");
-        // OpenFOAM 13 writes its totalPressure entries psi none and gamma 1
-        // (the density form, which this is); psi selects the compressible
-        // forms.
+        // OpenFOAM 13 writes totalPressure's psi and gamma here (psi none,
+        // gamma 1: the incompressible form, which gamma does not enter).
         if (spec.dict->found("psi") && word(*spec.dict, "psi", "none") != "none")
             throw std::runtime_error("patch " + patchName(ctx, patchi) +
                                      ": prghTotalPressure with psi (compressible form) is not implemented yet");
-        if (const io::Entry* e = spec.dict->findEntry("gamma")) e->markUsed();
+        (void)spec.dict->getOrDefault<scalar>("gamma", 1);
     }
 }
 

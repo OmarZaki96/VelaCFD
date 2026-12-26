@@ -362,6 +362,9 @@ public:
     void mppicImplicitPacking(lagrangian::ImplicitPackingData& d, const fv::volScalarField& rhoc,
                               const std::string& cloudName);
     virtual int run() = 0;
+    // Frees what only the set-up needed before the time loop starts: the
+    // mesh's host copy of its geometry (FvMesh::releaseHostGeometry).
+    void releaseSetupMemory();
 
     // Public only because it holds extended __device__ lambdas (nvcc
     // refuses those in private or protected member functions).

@@ -3140,10 +3140,11 @@ void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
         faceCellsKernel(sp.size, sp.start, f.ctx->mesh().view(), f.film13->delta().internal().data(),
                                   dF.data());
         const std::vector<scalar> delta = L->fromFilm(dF.toHost());
-        const std::vector<Vec3> Ub = filmNbrU(r).boundary().toHost();
+        // The patch's boundary values only.
         std::vector<Vec3> Uw(static_cast<std::size_t>(fp->size));
-        for (label k = 0; k < fp->size; ++k)
-            Uw[static_cast<std::size_t>(k)] = Ub[static_cast<std::size_t>(fp->start + k - r.ctx->nInternalFaces())];
+        if (fp->size > 0)
+            mem::copyBackendToHost(Uw.data(), filmNbrU(r).boundary().data() + (fp->start - r.ctx->nInternalFaces()),
+                                   sizeof(Vec3) * Uw.size());
         c->setFilmState(delta, Uw);
         if (f.film13->ejecting()) {
             // cacheFilmFields: the film's ejected parcels of its last

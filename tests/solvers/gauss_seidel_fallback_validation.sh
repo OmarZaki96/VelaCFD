@@ -59,7 +59,7 @@ fail=0
 compare() { # dir
     python3 "$COMPARE" "$1/0.1" "$ref/0.1" 2e-3 U k omega && python3 "$COMPARE" "$1/0.1" "$ref/0.1" 1e-2 p@1e5 T@300
 }
-if (cd "$WORK/vela" && OMP_NUM_THREADS=1 "$BUILD/vela" -case . > log.vela 2>&1) && [ -d "$WORK/vela/0.1" ]; then
+if (cd "$WORK/vela" && OMP_NUM_THREADS=1 VELA_NATURAL_DIC=0 "$BUILD/vela" -case . > log.vela 2>&1) && [ -d "$WORK/vela/0.1" ]; then
     if compare "$WORK/vela"; then
         echo "PASS cavity 80x80 against OpenFOAM"
     else
@@ -73,7 +73,7 @@ else
 fi
 
 # Must-fail control: without the fallback the colour-order sweeps diverge.
-if (cd "$WORK/control" && OMP_NUM_THREADS=1 VELA_DIC_SEQUENTIAL_FALLBACK=0 "$BUILD/vela" -case . > log.vela 2>&1) &&
+if (cd "$WORK/control" && OMP_NUM_THREADS=1 VELA_NATURAL_DIC=0 VELA_DIC_SEQUENTIAL_FALLBACK=0 "$BUILD/vela" -case . > log.vela 2>&1) &&
     [ -d "$WORK/control/0.1" ] && compare "$WORK/control" > /dev/null 2>&1; then
     echo "FAIL must-fail control (no fallback) matches OpenFOAM"
     fail=1
