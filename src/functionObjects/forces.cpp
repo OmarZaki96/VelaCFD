@@ -4,12 +4,12 @@
 // forces and forceCoeffs: pressure and viscous forces and moments on a set
 // of patches, integrated on the device in one reduction.
 #include <algorithm>
-#include <tuple>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <ostream>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 #include "types.hpp"

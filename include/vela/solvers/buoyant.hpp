@@ -147,7 +147,6 @@ protected:
 public:
     // The wall heat flux alphaEff snGrad(he) on patch patchi.
     void wallHeatFlux(label patchi, std::vector<scalar>& q) const;
-
 };
 
 class BuoyantSimpleSolver : public BuoyantSolver {
