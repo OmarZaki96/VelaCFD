@@ -6,7 +6,7 @@
 # command, as rhoPimpleAdiabaticFoam) against a real OpenFOAM installation, on
 # the rutlandVortex2D tutorial (a vortex convected through non-reflecting
 # waveTransmissive outlets, backward time scheme with ddtPhiCoeff 1), run
-# serially for 100 time steps.
+# serially for 100 time steps, and again decomposed on 2 processors.
 #
 # The tutorial writes its initial vortex with a coded function object, which
 # needs a compiler set up for OpenFOAM; rutland_vortex.py writes the same
@@ -122,6 +122,28 @@ if python3 "$COMPARE" "${v}_control/$t" "$c/$t" 1e-6 $fields > "${v}_control/com
 else
     echo "  must-fail control: detected (as required)"
 fi
+
+# Decomposed: the same case on 2 processors (OpenFOAM's decomposePar and
+# reconstructPar, VelaCFD with -parallel) against the serial OpenFOAM run.
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+d="${c}_parallel"
+rm -rf "$d"
+cp -r "${c}_vela" "$d"
+rm -rf "$d/$t" "$d"/log.*
+cat > "$d/system/decomposeParDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+coeffs { n (2 1 1); }
+DICT
+(cd "$d" && decomposePar > log.decomposePar 2>&1) || { echo "decomposePar failed"; tail "$d/log.decomposePar"; exit 1; }
+(cd "$d" && $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1) ||
+    { echo "decomposed vela failed"; tail "$d/log.vela"; exit 1; }
+(cd "$d" && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+    { echo "reconstructPar failed"; tail "$d/log.reconstructPar"; exit 1; }
+echo "== rutlandVortex2D decomposed on 2 processors (t = $t)"
+python3 "$COMPARE" "$d/$t" "$c/$t" 1e-6 $fields || fail=1
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== rhoPimpleAdiabaticFoam validation gate passed"

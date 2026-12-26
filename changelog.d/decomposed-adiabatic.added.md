@@ -1,0 +1,1 @@
+- rhoPimpleAdiabaticFoam runs decomposed (`-parallel`). Its flux correction now reads the old velocity across processor boundaries, where before the solver refused decomposed cases. The `adiabatic` gate also runs rutlandVortex2D on 2 processors against OpenFOAM's serial result.

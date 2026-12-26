@@ -4718,12 +4718,10 @@ RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, s
         if (k != fv::DdtScheme::Kind::Euler && k != fv::DdtScheme::Kind::backward)
             io::refuse("ddtSchemes", "rhoPimpleAdiabaticFoam cases support Euler and backward only (" + term + ")");
     }
-    if (parallel::active())
-        io::refuse("parallel", "rhoPimpleAdiabaticFoam cases are not supported in decomposed runs yet");
     for (label i = 0; i < U_->nPatches(); ++i) {
         const fv::PatchField<Vec3>& pf = U_->patchField(i);
         const std::string t = pf.type();
-        if (pf.coupled() || t == "partialSlip" || t == "fixedNormalSlip" || t == "wedge" || t == "directionMixed")
+        if ((pf.coupled() && t != "processor") || t == "partialSlip" || t == "fixedNormalSlip" || t == "wedge" || t == "directionMixed")
             io::refuse("boundaryField", "U patch " + polyMesh_->patches[static_cast<std::size_t>(i)].name + ": type " +
                                             t + " is not supported in rhoPimpleAdiabaticFoam cases yet");
     }
@@ -4844,17 +4842,32 @@ void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& 
     }
     const scalar rDt = k.rDt, c0 = k.c0, c00 = k.c00;
     // X = c0 U0 - c00 U00 (backward) or U0 (Euler), cells and boundary.
-    Array<Vec3> Xc(nc), Xb(nb);
+    // Both are held in cell fields so that the ghosts of coupled and
+    // processor faces carry the neighbours' old values.
+    fv::volVectorField U0v(ctx, "U0", Vec3{}, "calculated");
+    fv::volVectorField Xv(ctx, "ddtCorrX", Vec3{}, "calculated");
     {
         const Vec3* u0 = U0_.c0.data();
         const Vec3* u0b = U0_.b0.data();
         const Vec3* u00 = bw ? U0_.c00.data() : u0;
         const Vec3* u00b = bw ? U0_.b00.data() : u0b;
-        Vec3* xc = Xc.data();
-        Vec3* xb = Xb.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { xc[c] = bw ? c0 * u0[c] - c00 * u00[c] : u0[c]; });
-        parallel_for(nb, VELA_LAMBDA(label b) { xb[b] = bw ? c0 * u0b[b] - c00 * u00b[b] : u0b[b]; });
+        Vec3* uc = U0v.internal().data();
+        Vec3* ub = U0v.boundary().data();
+        Vec3* xc = Xv.internal().data();
+        Vec3* xb = Xv.boundary().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                uc[c] = u0[c];
+                xc[c] = bw ? c0 * u0[c] - c00 * u00[c] : u0[c];
+            });
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                ub[b] = u0b[b];
+                xb[b] = bw ? c0 * u0b[b] - c00 * u00b[b] : u0b[b];
+            });
     }
+    U0v.updateGhosts();
+    Xv.updateGhosts();
     // No coupling on the patches where U fixes the value (OpenFOAM 13: on
     // every non-coupled patch).
     const bool foundation = io::foundationDialect();
@@ -4871,10 +4884,10 @@ void RhoPimpleAdiabaticSolver::addDdtCorrPhiByRho(const fv::surfaceScalarField& 
         }
     }
     const scalar* fm = fixMask.data();
-    const Vec3* u0 = U0_.c0.data();
-    const Vec3* u0b = U0_.b0.data();
-    const Vec3* xc = Xc.data();
-    const Vec3* xb = Xb.data();
+    const Vec3* u0 = U0v.internal().data();
+    const Vec3* u0b = U0v.boundary().data();
+    const Vec3* xc = Xv.internal().data();
+    const Vec3* xb = Xv.boundary().data();
     const scalar* p0 = pbr0_.data();
     const scalar* p00 = bw ? pbr00_.data() : p0;
     const scalar* rr = rhorAUf.values().data();

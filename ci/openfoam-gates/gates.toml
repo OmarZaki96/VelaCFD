@@ -203,10 +203,10 @@ estimate = 12
 
 [[gate]]
 name = "adiabatic"
-title = "Isentropic aeroacoustics solver validation against OpenFOAM"
+title = "Isentropic aeroacoustics solver validation against OpenFOAM (serial and decomposed)"
 shard = "multiphase-b"
 script = "tests/compressible/adiabatic_validation.sh"
-estimate = 33
+estimate = 40
 
 [[gate]]
 name = "adiabaticDES"
