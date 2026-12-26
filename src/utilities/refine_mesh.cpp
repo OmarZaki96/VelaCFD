@@ -711,7 +711,8 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
             if (!of13) {
                 // ESI: the header on stderr, the rest on stdout.
                 std::cerr << "--> FOAM Warning : \n";
-                std::cout << "    From void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const "
+                std::cout << (io::esiVersion() >= 2412 ? "    From void" : "    From function void")
+                          << " Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const "
                              "Foam::List<Foam::refineCell>&)\n    in file meshCut/cellCuts/cellCuts.C at line "
                           << (io::esiVersion() >= 2412 ? "2435" : "2431") << "\n    Found loop on cell " << c
                           << " that resulted in an unexpected bad cut.\n    Suggestions:\n      - Turn on the debug "

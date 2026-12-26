@@ -230,6 +230,7 @@ compare() {  # out dir, case -> 0 when files and log match
             echo "  $2 $s identical"
         else
             echo "  $2 $s differs from OpenFOAM 14's"; r=1
+            [ "$s" = log ] && diff <(gunzip -c "$REF/$2.$s.gz") "$1/$s" | head -20
         fi
     done
     return $r
