@@ -433,11 +433,10 @@ public:
     }
     void execute() override;
     void write() override;
-    // OpenFOAM 13 runs it at the start time too (0/wallShearStress, the
-    // first rows of its file), before the function objects that use it.
-    bool foundationExecuteAtStart() const override {
-        return kind_ == Kind::wallShearStress || kind_ == Kind::wallHeatFlux;
-    }
+    // OpenFOAM 13 runs it at the start time too (0/wallShearStress, 0/yPlus
+    // or 0/wallHeatFlux, the first rows of its file), before the function
+    // objects that use it.
+    bool foundationExecuteAtStart() const override { return true; }
     bool supportsMeshChange() const override { return kind_ != Kind::wallHeatFlux; }
     void releaseMesh() override;
     void attachMesh() override { makeFields(); }
@@ -465,6 +464,8 @@ private:
     // wallHeatFlux in icoReactingMultiphaseInterFoam (OpenFOAM v2412): no
     // single thermo; q = kappaEff snGrad(T) with the phase mixture's kappaEff.
     bool multiphase_ = false;
+    // yPlus(phase=...) (OpenFOAM 13 multiphaseEuler): the phase's y+.
+    std::string phase_;
 };
 
 // The cell of each point on this processor: -1 if another processor holds
@@ -607,8 +608,9 @@ public:
     SurfaceFieldValue(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "surfaceFieldValue"; }
     void execute() override {}
-    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
+    // OpenFOAM 13: the first row is the start time's.
+    bool foundationExecuteAtStart() const override { return true; }
     // Patches only; the header is written again after a mesh change, with
     // the new faces and area (OpenFOAM v1912).
     bool supportsMeshChange() const override { return disabled_ || (patch_ >= 0 && !sampled_); }
@@ -957,8 +959,9 @@ public:
     VolFieldValue(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "volFieldValue"; }
     void execute() override {}
-    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
+    // OpenFOAM 13: the first row is the start time's.
+    bool foundationExecuteAtStart() const override { return true; }
     // The header keeps the starting mesh's cells and volume (OpenFOAM
     // v1912); the values are of the current mesh.
     bool supportsMeshChange() const override { return true; }
@@ -1602,6 +1605,33 @@ private:
     std::string phase_;
 };
 
+// wallBoilingProperty (OpenFOAM 13 multiphaseEuler): one property of the
+// wallBoiling fvModel (wetFraction, dDeparture, ...) as a field that is
+// zero in the cells and on the other patches. removeObjects drops
+// registered objects after the other function objects have written them,
+// so here it only reads its list.
+class WallBoilingProperty13 : public FunctionObject {
+public:
+    WallBoilingProperty13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "wallBoilingProperty"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string field_;
+};
+
+class RemoveObjects13 : public FunctionObject {
+public:
+    RemoveObjects13(Host& host, std::string name, const io::Dictionary& dict)
+        : FunctionObject(host, std::move(name), dict) {
+        (void)dict.get<std::vector<std::string>>("objects");
+    }
+    std::string type() const override { return "removeObjects"; }
+    void execute() override {}
+    void write() override {}
+};
+
 // sizeDistribution (reactingEulerFoam function objects): the size-group
 // number concentrations N_i = <f_i alpha / x_i> volume-averaged over a
 // cellZone or all cells, written as a number density (N_i/delta_i),
@@ -1623,6 +1653,34 @@ private:
     int momentOrder_ = 0;
     std::string popBal_;
     std::vector<label> cells_;
+};
+
+// populationBalanceSizeDistribution (OpenFOAM 13 multiphaseEuler): a
+// population balance's size distribution over the mesh or a cell zone,
+// written as a raw set per write time.
+class PopulationBalanceSizeDistribution13 : public FunctionObject {
+public:
+    PopulationBalanceSizeDistribution13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "populationBalanceSizeDistribution"; }
+    bool foundationExecuteAtStart() const override { return true; }
+    void execute() override {}
+    void write() override;
+
+private:
+    enum class Fn { numberConcentration, numberDensity, volumeConcentration, volumeDensity, areaConcentration, areaDensity };
+    enum class Coord { volume, area, diameter, projectedAreaDiameter };
+    enum class Weight { numberConcentration, volumeConcentration, areaConcentration, cellVolume };
+    double average(const PopulationBalanceView::SizeGroup& g, Coord c, const std::vector<scalar>& alpha,
+                   const std::vector<scalar>& f) const;
+    double zoneSum(const std::vector<double>& perCell) const;
+    Fn fn_ = Fn::numberDensity;
+    Coord coord_ = Coord::volume;
+    Weight weight_ = Weight::numberConcentration;
+    bool allCoordinates_ = false, normalise_ = false, logTransform_ = false;
+    std::string popBal_;
+    bool all_ = true;
+    std::vector<label> cells_;
+    double V_ = 0;
 };
 
 // runTimeControl: stops the run (writing the fields) when its conditions
@@ -2863,6 +2921,45 @@ private:
 // that each slab holds about the same number of cells; cells that span
 // several slabs are cut by the slab planes and shared by volume. Written as
 // a raw graph postProcessing/<name>/<time>/cutLayerAverage.xy.
+// patchCutLayerAverage (OpenFOAM 13): area-weighted averages of patch face
+// values in slabs along a direction, the slab bounds moved so each holds
+// about the same number of faces (the direction form, slab averages).
+class PatchCutLayerAverage13 : public FunctionObject {
+public:
+    PatchCutLayerAverage13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "patchCutLayerAverage"; }
+    void execute() override {}
+    void write() override;
+    // OpenFOAM 13 writes the start time's graph too.
+    bool foundationExecuteAtStart() const override { return true; }
+
+private:
+    struct Weight {
+        label face;  // index in the patch
+        label layer;
+        double value;
+    };
+    void calcWeights();
+    std::vector<Weight> layerWeights(const std::vector<double>& plot, bool normalise) const;
+    std::vector<double> apply(const std::vector<double>& faceValues) const;
+
+    std::string patchName_;
+    label patchi_ = -1;
+    Vec3 direction_{};
+    label nLayers_ = 0;
+    int nOptimiseIter_ = 2;
+    std::vector<std::string> fields_;
+    std::string axis_ = "default";
+    bool calculated_ = false;
+    std::vector<double> pointX_;  // all mesh points
+    std::vector<double> faceMinX_, faceMaxX_, faceArea_;
+    std::vector<Vec3> faceNormal_, faceCentre_;
+    std::vector<label> faceOrder_;  // by faceMinX_
+    std::vector<Weight> weights_;
+    std::vector<double> distance_, thickness_;
+    std::vector<Vec3> position_;
+};
+
 class CutLayerAverage13 : public FunctionObject {
 public:
     CutLayerAverage13(Host& host, std::string name, const io::Dictionary& dict);
@@ -2940,6 +3037,9 @@ public:
     std::string type() const override { return "Qdot"; }
     void execute() override {}
     void write() override;
+
+private:
+    std::string field_ = "Qdot";
 };
 
 // extractEulerianParticles: particles of a phase crossing a faceZone,

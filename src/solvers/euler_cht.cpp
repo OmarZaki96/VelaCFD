@@ -49,7 +49,42 @@ void wallPhaseKernel(label n, label b0, label s0, const fv::FvView v, const ther
         });
 }
 
+// OpenFOAM 13 phase kappaEff on a patch: the kappa and Cp the thermo kept
+// at its last correct() (kappa + Cp alphat).
+void wallPhaseKernel13(label n, label b0, label s0, const fv::FvView v, const scalar* kappaB, const scalar* CpB,
+                       const scalar* alphat, const scalar* Tcell, const scalar* alpha, scalar* oA, scalar* oK,
+                       scalar* oT) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label b = b0 + k;
+            oA[k] = alpha[b];
+            oK[k] = kappaB[b] + (alphat ? CpB[b] * alphat[b] : scalar(0));
+            oT[k] = Tcell[v.m.owner[s0 + k]];
+        });
+}
+
 }  // namespace
+
+void TwoPhaseEulerSolver::wallPhaseData13(int i, label patch, Array<scalar>& alpha, Array<scalar>& kappaEff,
+                                          Array<scalar>& Tc) const {
+    const Phase& ph = phases_[static_cast<std::size_t>(i)];
+    const thermo::FluidThermo& th = *ph.thermo;
+    if (th.storedKappaBoundary().empty()) {
+        wallPhaseData(i, patch, alpha, kappaEff, Tc);
+        return;
+    }
+    const fv::PatchField<scalar>& pf = th.T().patchField(patch);
+    const label n = pf.size();
+    alpha.resize(n);
+    kappaEff.resize(n);
+    Tc.resize(n);
+    if (n == 0) return;
+    // A laminar phase has no alphat (kappaEff = kappa).
+    const scalar* at = ph.alphat && ph.turbulence ? ph.alphat->boundary().data() : nullptr;
+    wallPhaseKernel13(n, pf.boundaryStart(), pf.start(), ctx_->view(), th.storedKappaBoundary().data(),
+                      th.storedCpBoundary().data(), at, th.T().internal().data(), ph.alpha->boundary().data(),
+                      alpha.data(), kappaEff.data(), Tc.data());
+}
 
 scalar TwoPhaseEulerSolver::chtCourantNumber() const {
     const fv::FvView v = ctx_->view();
