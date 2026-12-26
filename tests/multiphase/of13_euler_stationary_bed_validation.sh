@@ -365,6 +365,41 @@ fi
 grep -q "Solving for e.solid" "$c/log.vela" || { echo "FAIL: no solid energy equation"; fail=1; }
 if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" $COMPARE; then echo "PASS bed"; else echo "FAIL bed"; fail=1; fi
 
+# Decomposed on 2 processors, split in x (2 1 1) and in y (1 2 1): vela
+# decomposePar, mpirun -np 2 vela -parallel, vela reconstructPar, against
+# the serial reference. (The void fraction's upwind value across processor
+# faces needs its ghost cells: NaN before.) OpenFOAM 13's own 2 1 1 run
+# differs from its serial one by 1e-3 in U.air at the processor faces next
+# to the bed; its 1 2 1 run and Vela's both agree with serial. Skipped
+# without mpirun or an MPI build.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+mkdir -p "$WORK/none"
+if ! command -v mpirun > /dev/null; then
+    echo "== decomposed bed: SKIPPED (mpirun not found)"
+elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "== decomposed bed: SKIPPED (VelaCFD built without MPI)"
+else
+    for n in "2 1 1" "1 2 1"; do
+        pc=$WORK/bed-par-${n// /}
+        rm -rf "${pc:?}"
+        writeCase "$pc"
+        cp -r "$c/constant/polyMesh" "$pc/constant/"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\n' > "$pc/system/decomposeParDict"
+        printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (%s); }\n' "$n" >> "$pc/system/decomposeParDict"
+        if (cd "$pc" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 &&
+            "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) &&
+            python3 "$FIELDS" "$pc/$END_TIME" "$ref" "$TOL" $COMPARE; then
+            echo "PASS bed on 2 processors ($n)"
+        else
+            tail -5 "$pc"/log.* 2>/dev/null; echo "FAIL bed on 2 processors ($n)"; fail=1
+        fi
+    done
+fi
+
 # Must-fail controls (and, for OpenFOAM 14, the case read as OpenFOAM 13).
 controls="cv e1"; [ "$FOUNDATION" = 14 ] && controls="cv e1 of13"
 for k in $controls; do
