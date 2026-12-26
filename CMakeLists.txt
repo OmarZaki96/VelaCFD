@@ -435,6 +435,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/map_fields_par.cpp
   src/utilities/vol_expr.cpp
   src/utilities/poly_hexcore_mesh.cpp
+  src/utilities/poly_hexcore_from_snappy.cpp
   src/utilities/cfmesh_tools.cpp
   src/utilities/surface_wrap.cpp
   src/utilities/delaunay_mesh.cpp

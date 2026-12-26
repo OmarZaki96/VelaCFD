@@ -178,4 +178,20 @@ else
     echo "PASS must-fail control"
 fi
 
+# A field that #includes a file from <constant> (annularThermalMixer's
+# caseSettings) is read with the case directory: same files as without it.
+echo "== field with #include \"<constant>/...\""
+for v in plain include; do
+    c=$WORK/inc-$v.case
+    prepare "$WORK/cases" "$c" pairs
+    if [ $v = include ]; then
+        echo 'unusedSetting 1;' > "$c/constant/settings"
+        sed -i '0,/^dimensions/s|^dimensions|#include "<constant>/settings"\n\ndimensions|' "$c/0/U"
+        grep -q '^#include "<constant>/settings"' "$c/0/U" || { echo "FAIL include: test setup"; fail=1; }
+    fi
+    (cd "$c" && "$BUILD/vela" createBaffles -overwrite > log.createBaffles 2>&1) || { echo "FAIL include: vela failed ($v): $(grep -A1 FATAL "$c/log.createBaffles" | tail -1)"; fail=1; }
+    python3 "$HERE/case_bundle.py" "$c" "$WORK/inc-$v" . > /dev/null 2>&1 || true
+done
+if cmp -s <(grep -vi setting "$WORK/inc-plain" | grep -v "inc-plain" | grep -v "^$") <(grep -vi setting "$WORK/inc-include" | grep -v "inc-include" | grep -v "^$"); then echo "PASS include"; else echo "FAIL include: files differ"; fail=1; fi
+
 if [ "$fail" = 0 ]; then echo "== createBaffles2412 validation: PASS"; else echo "== createBaffles2412 validation: FAIL"; exit 1; fi
