@@ -1154,6 +1154,7 @@ private:
     /// ddt0(U) after each fvm::ddt(U) that comes before the phase's lazy
     /// first DUDt (which then advances ddt0(U) once more).
     std::vector<std::vector<Array<Vec3>>> cnZSnap_;
+public:  // PopBal13 and its members are used in extended __device__ lambdas (nvcc needs public access)
     // OpenFOAM 13 populationBalanceModel with one velocity group: size
     // groups x = pi/6 dSph^3 (spherical shape), coalescence
     // AdachiStuartFokkink, breakup Kusters with Laakkonen daughters.
@@ -1263,7 +1264,6 @@ private:
     // interfacialGrowthSizeGroup (q = 2) of size group i: the source and
     // internal coefficients of f_i's equation (kappa: of kappa_i's, with
     // ParkRogakSurfaceAreaVolumeRatio values), from the current f.
-public:  // holds extended __device__ lambdas (nvcc needs public access)
     void popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S, bool kappa,
                               Array<scalar>& sc, Array<scalar>& ic) const;
 
