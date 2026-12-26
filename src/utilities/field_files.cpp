@@ -1369,8 +1369,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             writeFunction1(d, "p0", 1, out, tool, where, &wo);
         std::vector<double> v;
         if (!has("value")) {
-            if (io::foundationDialect() && d.findEntry("p0", false, false)->isDict())
-                io::refuse(tool, where + ": a p0 dictionary and no value");
+            // OpenFOAM 13 sets the patch to p0 at the current time, a
+            // Function1 dictionary as any other form.
             v = fill(evaluateFunction1(d, "p0", 1, tool, where));
         }
         if (const io::Entry* e = d.findEntry("value", false, false)) out.set("value", e->stream());
