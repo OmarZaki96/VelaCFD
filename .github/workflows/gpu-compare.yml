@@ -152,7 +152,16 @@ jobs:
             apt-get install -y -qq --no-install-recommends curl ca-certificates gnupg >/dev/null
             curl -fsSL https://dl.openfoam.org/gpg.key | gpg --dearmor -o /etc/apt/trusted.gpg.d/openfoam.gpg
             echo "deb https://dl.openfoam.org/ubuntu noble main" > /etc/apt/sources.list.d/openfoam.list
-            apt-get update -qq && apt-get install -y -qq --no-install-recommends openfoam13 >/dev/null
+            apt-get update -qq
+            # dl.openfoam.org redirects the .deb to http (sourceforge), which apt
+            # refuses: fetch it with curl and check it against the signed index.
+            if ! apt-get install -y -qq --no-install-recommends openfoam13 >/dev/null; then
+              f=$(apt-cache show openfoam13 | awk '/^Filename:/{print $2; exit}')
+              sha=$(apt-cache show openfoam13 | awk '/^SHA256:/{print $2; exit}')
+              curl -fsSL -o /tmp/openfoam13.deb "https://dl.openfoam.org/ubuntu/$f"
+              echo "$sha  /tmp/openfoam13.deb" | sha256sum -c -
+              apt-get install -y -qq --no-install-recommends /tmp/openfoam13.deb >/dev/null
+            fi
           fi
           if [ "$FACTORS" = none ]; then FACTORS=""; fi       # "none": no pitzDaily steady cases
           if [ "$TRANSIENT" = none ]; then TRANSIENT=""; fi   # a blank dispatch input falls back to the default
