@@ -2955,3 +2955,10 @@ title = "v2412 topological cuttingPlane and forces writeFields in a decomposed r
 shard = "solvers-2"
 script = "tests/solvers/v2412_topo_cut_parallel_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "executeOnWrite2412"
+title = "OpenFOAM (ESI) timeControl: a function object whose write control fires executes first (Curle, fieldMinMax) against stored v2412 tables"
+shard = "solvers-2"
+script = "tests/functionObjects/execute_on_write2412_validation.sh"
+estimate = 1

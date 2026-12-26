@@ -8,7 +8,8 @@
 # files, stored in tests/utilities/data/noise2412 (CI has no v2412).
 # The case: a controlDict with the v2412 banner, four Curle-style probe
 # files with 11 samples (t = 100 .. 101), and an ascii EnSight case
-# (as the Curle function object writes it) naming pCurle with 11 times.
+# (as the Curle function object writes it, values over two lines, then
+# "# end") naming pCurle with 11 times.
 # Each step is run serially and with -parallel on 4 processors; v2412
 # logs the dictionary file name, the frequency bounds and weighting, and
 # stops in windowModel::validate when N exceeds the samples (as the
@@ -114,6 +115,8 @@ filename increment:   1
 time values:
 100 100.1 100.2 100.3 100.4 100.5 100.6 100.7 100.8 100.9
 101
+
+# end
 EOF
 }
 

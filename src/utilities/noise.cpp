@@ -324,6 +324,13 @@ std::vector<std::string> splitSpace(const std::string& s, std::size_t from) {
     return out;
 }
 
+double timeValue(const std::string& w, const fs::path& file) {
+    char* end = nullptr;
+    const double v = std::strtod(w.c_str(), &end);
+    if (end == w.c_str() || *end != 0) io::refuse(kTool, "EnSight time value '" + w + "' in " + file.string());
+    return v;
+}
+
 // v2412 surfaceNoise: the EnSight case of each file is read on the master
 // (variable names, time values) and the window checked against the times
 // from startTime on. Processing the surfaces is not ported.
@@ -381,7 +388,10 @@ int surfaceNoise(const io::Dictionary& cd, const fs::path& root, double startTim
                 fieldNames.push_back(w[w.size() - 2]);
             } else if (section == "TIME") {
                 if (inValues) {
-                    for (const std::string& w : splitSpace(line, 0)) times.push_back(std::stod(w));
+                    // As many values as steps, over as many lines as it takes.
+                    for (const std::string& w : splitSpace(line, 0))
+                        if (static_cast<long>(times.size()) < nTimes) times.push_back(timeValue(w, fp));
+                    inValues = static_cast<long>(times.size()) < nTimes;
                 } else if (line.rfind("time set", 0) == 0) {
                     if (!times.empty() || nTimes >= 0) io::refuse(kTool, "EnSight case with several time sets");
                 } else if (line.rfind("number of steps", 0) == 0) {
@@ -389,8 +399,9 @@ int surfaceNoise(const io::Dictionary& cd, const fs::path& root, double startTim
                 } else if (line.rfind("time values file", 0) == 0) {
                     io::refuse(kTool, "EnSight 'time values file'");
                 } else if (line.rfind("time values", 0) == 0) {
-                    for (const std::string& w : splitSpace(line, colon + 1)) times.push_back(std::stod(w));
-                    inValues = true;
+                    for (const std::string& w : splitSpace(line, colon + 1))
+                        if (static_cast<long>(times.size()) < nTimes) times.push_back(timeValue(w, fp));
+                    inValues = static_cast<long>(times.size()) < nTimes;
                 }
             } else if (section == "FILE" && colon != std::string::npos) {
                 io::refuse(kTool, "EnSight case with file sets");

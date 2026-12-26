@@ -84,7 +84,11 @@ Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `adjustableRunTime`, `clockTime`, `cpuTime`, `onEnd`, `none`; the old
 `outputControl`/`outputInterval` names are accepted), `timeStart`,
 `timeEnd` (each widened by half the time step, as OpenFOAM's timeControl, so
-a `timeEnd` equal to the end time still runs there). Numbers are written with the controlDict `writePrecision`,
+a `timeEnd` equal to the end time still runs there). When the write control
+fires on a step the execute control does not, the object executes first
+(OpenFOAM v1912/v2412's timeControl; OpenFOAM 13 does not), so for example
+Curle with `executeInterval 10` and the default `writeControl timeStep`
+writes a fresh row every step. Numbers are written with the controlDict `writePrecision`,
 columns padded to `writePrecision + 8` characters, as OpenFOAM. If a table
 already exists (a rerun from the same start time), the new one is written
 as `<file>_<time>.dat`.

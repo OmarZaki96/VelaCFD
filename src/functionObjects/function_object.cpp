@@ -705,8 +705,15 @@ void FunctionObjectList::execute() {
         // The trigger index can change during the loop (runTimeControl's
         // setTrigger), as in v1912.
         if (!it->active(t, host_.deltaT(), host_.triggerIndex)) continue;
-        if (it->executeControl.check(host_)) it->fo->execute();
-        if (it->writeControl.check(host_)) it->fo->write();
+        const bool executed = it->executeControl.check(host_);
+        if (executed) it->fo->execute();
+        if (it->writeControl.check(host_)) {
+            // ESI timeControl::write executes the object first when it has not
+            // executed this step ("written results reflect the current
+            // state"); OpenFOAM 13 does not.
+            if (!executed && !io::foundationDialect()) it->fo->execute();
+            it->fo->write();
+        }
     }
     for (auto& it : items_) it->fo->afterStep();
     if (host_.writeTime()) writeState();
