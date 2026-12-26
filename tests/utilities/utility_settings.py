@@ -69,6 +69,10 @@ def logLines(t, case):
         if l.startswith('// * *') or re.match(r'^(Time|Date|Host|PID|Exec|Build|Arch|Case|nProcs|I/O)\s*:', l): continue
         if SKIPLOG.search(l): continue
         l = re.sub(r'in [-+0-9.eE]+ s\b', 'in T s', l)
+        l = re.sub(r'^(\s*(read mesh|read fields|decompose|cell-cells|renumber|write)\s*:)\s*[-+0-9.eE]+$', r'\1 T', l)
+        l = re.sub(r'^TotalTime = .*', 'TotalTime', l)
+        l = re.sub(r'\b\d+ kB\b', 'N kB', l)
+        l = re.sub(r'(Wrote in|End:|VTK mesh topology:) [-+0-9.eE]+ s', r'\1 T s', l)
         l = l.replace(case, 'CASE').replace('"%s"' % os.path.basename(case), '"CASE"')
         l = l.replace(os.path.dirname(case), 'RUN')
         out.append(re.sub(r'\s+', ' ', l).strip())
@@ -92,13 +96,15 @@ def pack(run, data, names):
             tf.add(os.path.join(w, 'base'), 'base')
             if os.path.isdir(os.path.join(w, 'src')):
                 tf.add(os.path.join(w, 'src'), 'src')
-            b, o = snapshot(os.path.join(w, 'base')), snapshot(os.path.join(w, 'of'))
+            # (the sweep runs each code in a directory named "case")
+            ofDir = os.path.join(w, 'of', 'case') if os.path.isdir(os.path.join(w, 'of', 'case')) else os.path.join(w, 'of')
+            b, o = snapshot(os.path.join(w, 'base')), snapshot(ofDir)
             for k, p in sorted(o.items()):
                 # a file rewritten with the base's very bytes counts as written
                 if (k not in b or not filecmp.cmp(b[k], p, shallow=False) or
                         os.path.getmtime(p) > os.path.getmtime(b[k]) + 1e-3):
                     tf.add(p, 'of/' + k)
-            for arc, text in (('steps', steps), ('log', '\n'.join(logLines(open(w + '/of.log').read(), w + '/of')) + '\n')):
+            for arc, text in (('steps', steps), ('log', '\n'.join(logLines(open(w + '/of.log').read(), ofDir)) + '\n')):
                 data_ = text.encode(); ti = tarfile.TarInfo(arc); ti.size = len(data_)
                 tf.addfile(ti, io.BytesIO(data_))
         open(os.path.join(data, name + '.tar.gz'), 'wb').write(buf.getvalue())
@@ -114,8 +120,12 @@ def check(vela, data, work, names):
         shutil.rmtree(w, ignore_errors=True); os.makedirs(w)
         with tarfile.open(os.path.join(data, name + '.tar.gz')) as tf:
             tf.extractall(w)
-        v = os.path.join(w, 'v')
+        # VelaCFD runs in a directory named "case", the mapFields source
+        # beside it (file names such as foamToVTK's carry the case name)
+        v = os.path.join(w, 'v', 'case')
         shutil.copytree(os.path.join(w, 'base'), v, symlinks=True)
+        if os.path.isdir(os.path.join(w, 'src')):
+            shutil.copytree(os.path.join(w, 'src'), os.path.join(w, 'v', 'src'), symlinks=True)
         log, rc = '', 0
         for st in open(os.path.join(w, 'steps')).read().splitlines():
             if not st.strip(): continue
@@ -138,7 +148,7 @@ def check(vela, data, work, names):
                 except UnicodeDecodeError:
                     m = None if filecmp.cmp(ref[k], mine[k], shallow=False) else k + ': binary differs'
                 if m: msgs.append(m)
-            lo = open(os.path.join(w, 'log')).read().splitlines()
+            lo = open(os.path.join(w, 'log')).read().strip('\n').splitlines()
             lv = logLines(log, v)
             if lo != lv:
                 import difflib

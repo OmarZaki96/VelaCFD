@@ -13,6 +13,13 @@
 #   decomposePar -fields; blockMesh -write-obj and -blockTopology (scaled,
 #   with the old-name warnings for the option and convertToMeters, in
 #   v2412's order); mapFields log.
+#   Also: OpenFOAM 13 renumberMesh leaves p.orig alone when p is there;
+#   OpenFOAM 13 checkMesh (no zone or openness checks, patch boxes under
+#   "Checking geometry", the full cell determinant, no sets without
+#   -writeSets); OpenFOAM 13 foamDictionary -set/-add output; OpenFOAM 13
+#   mergeMeshes -addCases path as given; OpenFOAM 13 createBaffles keeps
+#   polyMesh/sets; v2412 checkMesh empty cellZone box; v2412 foamToVTK
+#   memory log lines, "Including fields" and 9 items per ascii line.
 # Every file OpenFOAM wrote must match (numbers within 1e-9 of the column
 # scale), VelaCFD must write no other file, and the logs must have the same
 # lines after dropping banners, timings and paths.

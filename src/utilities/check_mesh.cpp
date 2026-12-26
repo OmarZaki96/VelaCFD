@@ -202,6 +202,32 @@ std::vector<std::pair<label, label>> edgeMapOrder(const std::vector<std::pair<la
 // OpenFOAM v2412 gives a table constructed with size 0 a capacity of 128 on
 // its first insertion (v1912: 8).
 bool g_esi24 = false;
+// OpenFOAM 13 writes sets only with -writeSets (refused here): none, and no
+// "<<Writing" lines.
+bool g_of13 = false;
+// Drops the "  <<Writing ..." lines of the text it passes on.
+class DropSetLines : public std::streambuf {
+public:
+    explicit DropSetLines(std::streambuf* to) : to_(to) {}
+protected:
+    int overflow(int c) override {
+        if (c == EOF) return 0;
+        line_ += static_cast<char>(c);
+        if (c == '\n') flushLine();
+        return c;
+    }
+    int sync() override {
+        flushLine();
+        return to_->pubsync();
+    }
+private:
+    void flushLine() {
+        if (line_.rfind("  <<Writing ", 0) != 0) to_->sputn(line_.data(), static_cast<std::streamsize>(line_.size()));
+        line_.clear();
+    }
+    std::streambuf* to_;
+    std::string line_;
+};
 std::vector<label> setOrder(const std::vector<label>& inserted, label requested) {
     return labelHashSetOrder(inserted, g_esi24 && requested < 1 ? 128 : requested);
 }
@@ -216,6 +242,7 @@ void writeSet(const fs::path& dir, const std::string& cls, const std::string& na
 // Writes the labels in the given (hash-table) order.
 void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::string& name,
                      const std::vector<label>& v) {
+    if (g_of13) return;
     std::error_code ec;
     fs::create_directories(dir, ec);
     // A binary case's header, with the labels as text.
@@ -1122,6 +1149,10 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         // OpenFOAM v2412 lists the options under "Check mesh...".
         const bool esi24 = io::esiVersion() >= 2412;
         g_esi24 = esi24;
+        const bool of13 = io::foundationDialect();
+        g_of13 = of13;
+        // (Never destroyed: standard output is flushed through it at exit.)
+        if (of13) std::cout.rdbuf(new DropSetLines(std::cout.rdbuf()));
         if (writeAll && fields.empty())
             for (const std::string& f : qualityFieldNames()) fields.insert(f);
         // v1912 writes other fields in other forms and lists them in hash
@@ -1672,10 +1703,11 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                               << "  Surface topology" << (allGeometry ? "  Bounding box" : "") << "\n";
                 else
                     std::cout << "    " << pad("Patch", 20) << pad("Faces", 9) << pad("Points", 9)
-                              << pad("Surface topology", 34) << (allGeometry ? " Bounding box" : "") << "\n";
+                          << pad("Surface topology", 34) << (allGeometry && !of13 ? " Bounding box" : "") << "\n";
                 // -allGeometry: the bounding box of the patch's points.
                 auto bbText = [&](const std::set<label>& pts) {
-                    if (!allGeometry || pts.empty()) return std::string();
+                // (OpenFOAM 13 lists the boxes under "Checking geometry".)
+                if (!allGeometry || pts.empty() || of13) return std::string();
                     Vec3 lo{bigScalar, bigScalar, bigScalar}, hi{-bigScalar, -bigScalar, -bigScalar};
                     for (label q : pts) {
                         const Vec3& x = mesh.points[q];
@@ -1719,8 +1751,10 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     writeSet(setsDir, "pointSet", "nonManifoldPoints", nonManifold);
                 }
 
-                std::cout << "\nChecking faceZone topology for multiply connected surfaces...\n";
-                if (extras.faceZones.empty()) {
+            // OpenFOAM 13 checks the zones' definitions without a word.
+            if (of13) {
+            } else if (std::cout << "\nChecking faceZone topology for multiply connected surfaces...\n",
+                       extras.faceZones.empty()) {
                     std::cout << "    No faceZones found.\n";
                 } else {
                     std::cout << "    " << pad("FaceZone", 20) << pad("Faces", 9) << pad("Points", 9)
@@ -1765,8 +1799,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 }
 
                 const MeshGeometry geo = computeGeometry(mesh);
-                std::cout << "\nChecking basic cellZone addressing...\n";
-                if (extras.cellZones.empty()) {
+            if (of13) {
+            } else if (std::cout << "\nChecking basic cellZone addressing...\n", extras.cellZones.empty()) {
                     std::cout << "    No cellZones found.\n";
                 } else {
                     std::cout << "    " << pad("CellZone", 20) << pad("Cells", 13) << pad("Points", 13)
@@ -1775,6 +1809,11 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                         std::set<label> pts;
                         double vol = 0;
                         Vec3 lo{bigScalar, bigScalar, bigScalar}, hi{-bigScalar, -bigScalar, -bigScalar};
+                    // v2412: an empty zone shows boundBox's invalid box (GREAT = 1e150).
+                    if (esi24 && z.labels.empty()) {
+                        const scalar big = static_cast<scalar>(std::min<double>(1e150, std::numeric_limits<scalar>::max()));
+                        lo = {big, big, big}, hi = {-big, -big, -big};
+                    }
                         for (label c : z.labels) {
                             vol += geo.cellVolumes[c];
                             for (label f : cellFaces[c])
@@ -1835,6 +1874,24 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     hi = {std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
                 }
                 std::cout << "    Overall domain bounding box " << vecText(lo) << ' ' << vecText(hi) << "\n";
+            if (of13 && allGeometry) {
+                std::cout << "    Patch bounding boxes\n";
+                for (const Patch& p : mesh.patches) {
+                    if (p.type == "processor" || p.type == "processorCyclic") continue;
+                    std::cout << "        " << pad(p.name, 20);
+                    Vec3 plo{bigScalar, bigScalar, bigScalar}, phi{-bigScalar, -bigScalar, -bigScalar};
+                    bool any = false;
+                    for (label f = p.start; f < p.start + p.size; ++f)
+                        for (label k = 0; k < mesh.faceSize(f); ++k) {
+                            const Vec3& x = mesh.points[mesh.face(f)[k]];
+                            plo = {std::min(plo.x, x.x), std::min(plo.y, x.y), std::min(plo.z, x.z)};
+                            phi = {std::max(phi.x, x.x), std::max(phi.y, x.y), std::max(phi.z, x.z)};
+                            any = true;
+                        }
+                    if (any) std::cout << ' ' << vecText(plo) << ' ' << vecText(phi);
+                    std::cout << "\n";
+                }
+            }
                 // polyMesh::calcDirections: empty directions from the summed
                 // component magnitudes of all empty patch face areas, wedge
                 // directions from the wedges' centre normals.
@@ -1956,8 +2013,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 const Vec3 openness = sumS / (sumMagS + 1e-300);
                 const bool openOk =
                     std::abs(openness.x) < 1e-6 && std::abs(openness.y) < 1e-6 && std::abs(openness.z) < 1e-6;
-                std::cout << "    Boundary openness " << vecText(openness) << (openOk ? " OK.\n" : "\n");
-                if (!openOk) {
+            // (OpenFOAM 13 has no boundary openness check.)
+            if (!of13) std::cout << "    Boundary openness " << vecText(openness) << (openOk ? " OK.\n" : "\n");
+            if (!openOk && !of13) {
                     std::cout << " ***Open boundary\n";
                     ++failed;
                 }
@@ -2465,7 +2523,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                                         avgArea += mag(geo.faceAreas[f]);
                                         ++nIntF;
                                     }
-                                if (nIntF == 0 || avgArea < kRootVSmall) {
+                            if (nIntF == 0 || (!of13 && avgArea < kRootVSmall)) {
                                     det[c] = 0;
                                     continue;
                                 }
@@ -2489,7 +2547,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                                 // symmTensor det: xx*yy*zz + xy*yz*xz + xz*xy*yz - xx*yz*yz - xy*xy*zz - xz*yy*xz
                                 const double d = xx * yy * zz + xy * yz * xz + xz * xy * yz - xx * yz * yz -
                                                  xy * xy * zz - xz * yy * xz;
-                                det[c] = std::abs(d) / 8.0;
+                                // (OpenFOAM 13: the determinant itself, not an eighth.)
+                                det[c] = of13 ? std::abs(d) : std::abs(d) / 8.0;
                             }
                         }
                         double minDet = 1e300, sumDet = 0;

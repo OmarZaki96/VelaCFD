@@ -452,6 +452,11 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
         }
 
         const io::ControlDict control = io::readControlDict(o.caseDir);
+        if (!o.fields.empty() && !io::foundationDialect() && io::esiVersion() >= 2412) {
+            std::cout << "Including fields (";
+            for (std::size_t k = 0; k < o.fields.size(); ++k) std::cout << (k ? " " : "") << o.fields[k];
+            std::cout << ")\n\n";
+        }
         const int P = control.writePrecision;
         std::vector<io::TimeDir> all = io::listTimes(o.caseDir);
         // OpenFOAM v2412 timeSelector::select0: no time directories at all
@@ -551,6 +556,19 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
             }
         }
 
+        // v2412 logs the process memory (kB) around the steps.
+        const bool esiMem = !io::foundationDialect() && io::esiVersion() >= 2412;
+        if (esiMem) functionObjects::vtkxml::asciiItemsPerLine() = 9;
+        auto memKb = [] {
+            std::ifstream in("/proc/self/status");
+            std::string line;
+            while (std::getline(in, line))
+                if (line.rfind("VmSize:", 0) == 0) return std::atol(line.c_str() + 7);
+            return 0L;
+        };
+        if (esiMem && !times.empty())
+            std::cout << "Initial memory " << memKb() << " kB\nCreate mesh for time = " << times.front().first.name
+                      << "\n\nVTK mesh topology: 0 s, " << memKb() << " kB\n";
         for (const auto& [td, position] : times) {
             const fs::path tdir = fs::path(o.caseDir) / td.name;
             long long index = position;
@@ -783,9 +801,15 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                    << (i + 1 < series.size() ? "," : "") << "\n";
             }
             ss << "  ]\n}\n";
-            std::cout << "\n";
+            if (esiMem)
+                std::cout << "Wrote in 0 s, " << memKb() << " kB\n";
+            else
+                std::cout << "\n";
         }
-        std::cout << "End\n";
+        if (esiMem)
+            std::cout << "\nEnd: 0 s, " << memKb() << " kB (peak)\n\n";
+        else
+            std::cout << "End\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela foamToVTK):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;

@@ -1342,7 +1342,8 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             io::writeZones({}, (outDir / "faceZones").string(), "regIOobject", "faceLabels", wo, location);
         if (!foundation && ox.pointZones.empty())
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", wo, location);
-        if (overwrite) fs::remove_all(fs::path(pmDir) / "sets", ec);
+        // (OpenFOAM 13/14 leave polyMesh/sets as they are.)
+        if (overwrite && !io::foundationDialect()) fs::remove_all(fs::path(pmDir) / "sets", ec);
         const fs::path fdir = root / timeName / regionPath;
         fs::create_directories(fdir, ec);
         for (auto& [name, f] : fields) {

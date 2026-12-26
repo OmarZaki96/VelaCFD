@@ -856,7 +856,14 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 const bool overwrite = setValue.has_value();
                 setEntry(dict, dictPart, key, overwrite ? *setValue : *addValue, overwrite);
                 changed = true;
-                if (const io::Entry* e = searchScoped(dict, scoped, true)) std::cout << entryText(*e);
+                // OpenFOAM 13/14: "New entry <entry>" for -set, nothing for -add.
+                if (io::foundationDialect()) {
+                    if (overwrite)
+                        if (const io::Entry* e = searchScoped(dict, scoped, true))
+                            std::cout << "New entry " << entryText(*e);
+                } else if (const io::Entry* e = searchScoped(dict, scoped, true)) {
+                    std::cout << entryText(*e);
+                }
             } else if (remove) {
                 io::Dictionary& d = lookupScopedDict(dict, dictPart);
                 d.remove(key);

@@ -36,12 +36,19 @@ inline std::string base64(const std::vector<unsigned char>& in) {
     return out;
 }
 
+// Items per ascii line when the caller gives none: 6 (v1912's
+// vtk::asciiFormatter); v2412's has 9.
+inline int& asciiItemsPerLine() {
+    static int n = 6;
+    return n;
+}
+
 // sizeFactor scales the binary block's size header (v1912's surface
 // writer reports the polygon connectivity's size times sizeof(label)).
-// itemsPerLine: ascii numbers to a line (v1912 6, v2412 9).
+// itemsPerLine: ascii numbers to a line (v1912 6, v2412 9; 0: asciiItemsPerLine()).
 template <class T>
 void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precision, std::uint64_t sizeFactor,
-               std::size_t itemsPerLine = 6) {
+               std::size_t itemsPerLine = 0) {
     if (ascii) {
         char buf[64];
         for (std::size_t i = 0; i < v.size(); ++i) {
@@ -53,7 +60,7 @@ void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precis
             } else {
                 os << v[i];
             }
-            os << ((i + 1) % itemsPerLine == 0 || i + 1 == v.size() ? "\n" : " ");
+            os << ((i + 1) % (itemsPerLine ? itemsPerLine : static_cast<std::size_t>(asciiItemsPerLine())) == 0 || i + 1 == v.size() ? "\n" : " ");
         }
         return;
     }

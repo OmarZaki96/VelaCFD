@@ -278,7 +278,11 @@ int runMergeMeshes13(const std::vector<std::string>& argv) {
     for (const Add& a : caseAdds) {
         const std::string rg = a.region.empty() ? "region0" : a.region;
         const fs::path shownLocal = (a.mesh.empty() ? fs::path() : fs::path("meshes") / a.mesh) / rg;
-        const std::string ac = absolutePath(a.caseDir);
+        // OpenFOAM 13's Time for the added case keeps the path as given
+        // (path()/name(), cleaned), relative or not.
+        std::string ac = a.caseDir.lexically_normal().generic_string();
+        while (ac.size() > 1 && ac.back() == '/') ac.pop_back();
+        if (ac.empty()) ac = ".";
         std::cout << "Reading polyMesh for case \"" << (fs::path(ac) / "constant" / shownLocal).string() << "\"\n";
         meshes.push_back(readMesh(a.caseDir, localOf(a.mesh, a.region)));
         // (a case's Time without its controlDict starts at 0)

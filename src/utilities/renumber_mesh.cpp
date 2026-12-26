@@ -651,11 +651,19 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             for (const Patch& p : mesh.patches) sizes.push_back(p.size);
             io::ParseOptions po;
             po.caseDir = caseDir;
-            for (const auto& [name, cls] : fieldsIn(tdir, true)) {
-                if (backupName(name)) continue;
+            for (const auto& [fileName, cls] : fieldsIn(tdir, true)) {
+                if (backupName(fileName)) continue;
+                // OpenFOAM 13's readDir takes ".orig" off a name: p.orig is
+                // read (and written back) as p, and is left alone when p
+                // itself is there.
+                std::string name = fileName;
+                if (of13 && name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0) {
+                    name.resize(name.size() - 5);
+                    if (fs::exists(tdir / name, ec)) continue;
+                }
                 const FieldKind kind = kindOf(cls);
                 if (kind == FieldKind::other) continue;
-                const std::string path = (tdir / name).string();
+                const std::string path = (tdir / fileName).string();
                 if (cls.find("SphericalTensor") != std::string::npos)
                     io::refuse(kTool, path + ": " + cls + " fields are not supported yet");
                 io::FieldData f;
