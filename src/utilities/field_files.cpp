@@ -806,6 +806,16 @@ void dropTrailingTokens(io::PatchFieldData& pd, int nc) {
     for (const auto& [k, t] : fixes) pd.dict.setText(k, t);
 }
 
+namespace {
+std::string& meshNameSlot() {
+    static std::string name;
+    return name;
+}
+}  // namespace
+
+void setWrittenFormMeshName(const std::string& name) { meshNameSlot() = name; }
+const std::string& writtenFormMeshName() { return meshNameSlot(); }
+
 void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
                  const io::WriteOptions& wo, const std::string& where, const char* tool, const std::string& fieldName,
                  const std::vector<double>* deltaCoeffs) {
@@ -1287,6 +1297,47 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 out.set("rhoInlet", e->stream());
         }
         if (const io::Entry* e = d.findEntry("alpha", false, false); e && e->isStream()) out.set("alpha", e->stream());
+        out.set("value", d.lookupStream("value"));
+        d = std::move(out);
+        pd.valueInPlace = true;
+        return;
+    }
+    if (t == "mappedField" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        // v2412 mappedFieldFvPatchField::write: mappedPatchBase::write
+        // (sampleMode, sampleRegion and samplePatch when set, no offset for
+        // a collocated nearestPatchFace), mappedPatchFieldBase::write (field
+        // only when it is not the field's own name, setAverage/average only
+        // when set), then the value.
+        const std::string mode = d.get<std::string>("sampleMode");
+        if (mode != "nearestPatchFace")
+            io::refuse(tool, where + ": mappedField sampleMode " + mode + " in a v2412 case");
+        for (const char* k : {"sampleWorld", "sampleDatabase", "coupleGroup", "offsets", "distance"})
+            if (has(k)) io::refuse(tool, where + ": mappedField with " + k + " in a v2412 case");
+        if (has("offsetMode") && d.get<std::string>("offsetMode") != "uniform")
+            io::refuse(tool, where + ": mappedField offsetMode " + d.get<std::string>("offsetMode"));
+        if (has("offset")) {
+            const std::vector<double> off = d.get<std::vector<double>>("offset");
+            if (off.size() != 3 || off[0] != 0 || off[1] != 0 || off[2] != 0)
+                io::refuse(tool, where + ": mappedField with a non-zero offset in a v2412 case");
+        }
+        bool setAverage = false;
+        if (has("setAverage") && !io::parseSwitch(d.get<std::string>("setAverage"), setAverage))
+            throw std::runtime_error(where + ": setAverage: not a switch");
+        if (setAverage) io::refuse(tool, where + ": mappedField with setAverage in a v2412 case");
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
+            out.set("patchType", e->stream());
+        out.setText("sampleMode", mode);
+        // (Without a sampleRegion: the patch's own mesh.)
+        std::string sr = has("sampleRegion") ? d.get<std::string>("sampleRegion") : std::string();
+        if (sr.empty()) sr = writtenFormMeshName();
+        if (sr.empty()) io::refuse(tool, where + ": mappedField without a sampleRegion");
+        out.setText("sampleRegion", sr);
+        if (has("samplePatch") && !d.get<std::string>("samplePatch").empty())
+            out.setText("samplePatch", d.get<std::string>("samplePatch"));
+        if (has("field") && d.get<std::string>("field") != fieldName) out.setText("field", d.get<std::string>("field"));
+        if (!has("value")) io::refuse(tool, where + ": mappedField without a value");
         out.set("value", d.lookupStream("value"));
         d = std::move(out);
         pd.valueInPlace = true;

@@ -613,7 +613,7 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.noSets = true;
         else if (s == "-constant" && !decompose && io::foundationDialect())
             a.constant = true;
-        else if (s == "-fields" && decompose && io::foundationDialect())
+        else if (s == "-fields" && decompose && (io::foundationDialect() || io::esiVersion() >= 2412))
             a.fieldsOnly = true;
         else if (s == "-no-finite-area" && decompose && !io::foundationDialect() && io::esiVersion() >= 2412)
             a.noFiniteArea = true;
@@ -3080,6 +3080,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         const bool of13 = io::foundationDialect() && !hooks;
         // OpenFOAM v2412's decomposePar (log, options).
         const bool esi24 = !io::foundationDialect() && !hooks && io::esiVersion() >= 2412;
+        setWrittenFormMeshName(a.region.empty() ? "region0" : a.region);
         // (v2412 decomposes a pointMesh/boundary's extra point patches and
         // their point field entries; not ported.)
         const fs::path pointBoundaryFile = root / "constant" / rdir / "polyMesh/pointMesh/boundary";
@@ -3146,8 +3147,15 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             while (fs::is_directory(
                 root / ("processor" + std::to_string(nOld)) / (a.region.empty() ? "" : "constant") / rdir, ec))
                 ++nOld;
-            // A region (-region) decomposes over existing processor directories.
-            if (nOld && a.region.empty()) {
+            if (a.fieldsOnly) {
+                // decomposePar.C: -fields reuses the decomposition.
+                if (nOld != nProcs)
+                    throw std::runtime_error("Specified -fields, but the case was decomposed with " +
+                                             std::to_string(nOld) + " domains\ninstead of " + std::to_string(nProcs) +
+                                             " domains as specified in decomposeParDict");
+            } else if (nOld && a.region.empty()) {
+                // (A region (-region) decomposes over existing processor
+                // directories.)
                 if (!a.force)
                     throw std::runtime_error("Case is already decomposed with " + std::to_string(nOld) +
                                              " domains, use the -force option or manually\nremove processor "
@@ -3199,7 +3207,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // OpenFOAM 13 -fields: the existing decomposition is read back
         // (domainDecomposition::readDecompose); nothing is printed or written
         // for the meshes.
-        const bool load = of13 && a.fieldsOnly;
+        const bool load = (of13 || esi24) && a.fieldsOnly;
         if (load && a.copyZero) io::refuse(tool, "-fields with -copyZero");
         if (!load && !esi24)
             std::cout << (of13 ? "Calculating distribution of cells\n\n"
@@ -3273,7 +3281,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 for (const ExtraPointPatch& x : extraPointPatches) list.push_back({x.name, "meshPoint"});
                 printReadPointMesh2412(list);
             }
-            std::cout << "\nCalculating distribution of cells\n";
+            if (!load) std::cout << "\nCalculating distribution of cells\n";
         }
         bool nonConformal = false;
         for (const io::PatchInfo& pi : extras.patches)
@@ -3323,9 +3331,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         bool groupsWarned = false;
         if (load) {
             const fs::path cellProcFile = fs::path(io::polyMeshDir(a.caseDir, a.region)) / "cellProc";
-            if (!io::fileExists(cellProcFile.string()) ||
+            if ((of13 && !io::fileExists(cellProcFile.string())) ||
                 !io::fileExists((root / "processor0/constant" / rdir / "polyMesh/faces").string()))
-                io::refuse(tool, "-fields without an OpenFOAM 13 decomposition (cellProc and processor meshes)");
+                io::refuse(tool, "-fields without an existing decomposition (processor meshes)");
             // The processor meshes and their addressing as written (they may
             // have changed since the split, as after a parallel
             // extrudeToRegionMesh).

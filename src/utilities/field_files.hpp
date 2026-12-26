@@ -236,6 +236,13 @@ std::vector<WordRe> parseWordRes(const std::string& arg, const std::string& opti
 // Whether a name matches an item (literal or whole-name regex).
 bool matchesWordRes(const std::vector<WordRe>& pats, const std::string& name, const char* tool);
 
+// The name of the mesh whose fields are being written (OpenFOAM's
+// polyMesh name: "region0" for the default region), for written forms
+// that default to their own mesh (v2412 mappedField sampleRegion). Empty
+// when the tool does not say; such forms are then refused.
+void setWrittenFormMeshName(const std::string& name);
+const std::string& writtenFormMeshName();
+
 // Iteration order of an OpenFOAM labelHashSet constructed with `requested`
 // buckets and filled in `inserted` order (repeats ignored).
 std::vector<label> labelHashSetOrder(const std::vector<label>& inserted, label requested);
