@@ -1292,7 +1292,42 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::vector<long> region(nLeaves, -1);
     std::vector<std::vector<std::size_t>> regionLeaves;
     {
-        std::vector<std::size_t> stack, nb;
+        // Uncut neighbours of each uncut cube, found on all threads (the
+        // octree lookups are most of the work), then the flood in order.
+        std::vector<std::uint32_t> nbBegin(nLeaves + 1, 0);
+        std::vector<std::uint32_t> nbList;
+        {
+            constexpr std::size_t kChunks = 64;
+            std::vector<std::vector<std::uint32_t>> part(kChunks);
+#pragma omp parallel for schedule(dynamic, 1)
+            for (long long ch = 0; ch < static_cast<long long>(kChunks); ++ch) {
+                const std::size_t l0 = nLeaves * static_cast<std::size_t>(ch) / kChunks;
+                const std::size_t l1 = nLeaves * static_cast<std::size_t>(ch + 1) / kChunks;
+                std::vector<std::size_t> nb;
+                auto& mine = part[static_cast<std::size_t>(ch)];
+                for (std::size_t l = l0; l < l1; ++l) {
+                    if (!cut[l])
+                        for (int d = 0; d < 6; ++d) {
+                            tree.neighbours(l, d, nb);
+                            for (std::size_t n : nb)
+                                if (!cut[n]) mine.push_back(static_cast<std::uint32_t>(n));
+                        }
+                    nbBegin[l + 1] = static_cast<std::uint32_t>(mine.size());
+                }
+            }
+            std::vector<std::size_t> start(kChunks + 1, 0);
+            for (std::size_t ch = 0; ch < kChunks; ++ch) start[ch + 1] = start[ch] + part[ch].size();
+            nbList.resize(start[kChunks]);
+#pragma omp parallel for schedule(dynamic, 1)
+            for (long long ch = 0; ch < static_cast<long long>(kChunks); ++ch) {
+                const auto c = static_cast<std::size_t>(ch);
+                const std::size_t l0 = nLeaves * c / kChunks, l1 = nLeaves * (c + 1) / kChunks;
+                for (std::size_t l = l0; l < l1; ++l) nbBegin[l + 1] += static_cast<std::uint32_t>(start[c]);
+                std::copy(part[c].begin(), part[c].end(), nbList.begin() + static_cast<std::ptrdiff_t>(start[c]));
+                std::vector<std::uint32_t>().swap(part[c]);
+            }
+        }
+        std::vector<std::size_t> stack;
         for (std::size_t l0 = 0; l0 < nLeaves; ++l0) {
             if (cut[l0] || region[l0] >= 0) continue;
             const long r = static_cast<long>(regionLeaves.size());
@@ -1303,13 +1338,12 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 const std::size_t l = stack.back();
                 stack.pop_back();
                 regionLeaves.back().push_back(l);
-                for (int d = 0; d < 6; ++d) {
-                    tree.neighbours(l, d, nb);
-                    for (std::size_t n : nb)
-                        if (!cut[n] && region[n] < 0) {
-                            region[n] = r;
-                            stack.push_back(n);
-                        }
+                for (std::uint32_t i = nbBegin[l]; i < nbBegin[l + 1]; ++i) {
+                    const std::size_t n = nbList[i];
+                    if (region[n] < 0) {
+                        region[n] = r;
+                        stack.push_back(n);
+                    }
                 }
             }
         }
@@ -1333,6 +1367,12 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::vector<char> edgeFromFirst;  // the edge was first seen from k.first
     {
         std::unordered_set<EdgeKey, EdgeKeyHash> seen;
+        std::size_t nSides = 0;
+        for (std::size_t l = 0; l < nLeaves; ++l)
+            for (const auto& pc : pieces[l]) nSides += pc.v.size();
+        seen.reserve(nSides / 2 + 1);  // most edges are on two pieces
+        edgeOrder.reserve(nSides / 2 + 1);
+        edgeFromFirst.reserve(nSides / 2 + 1);
         for (std::size_t l = 0; l < nLeaves; ++l)
             for (const auto& pc : pieces[l]) {
                 const std::size_t m = pc.v.size();
@@ -1366,6 +1406,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 if (sheetHere.size() == 1) edgeOneSheet[e] = sheetHere.front();
             }
         }
+        edgeT.reserve(nE);
         for (std::size_t e = 0; e < nE; ++e) {
             const EdgeKey& k = edgeOrder[e];
             edgeT.emplace(k, std::move(edgeTs[e]));
@@ -1395,6 +1436,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     // second seeds all regions with their class and spreads again.
     std::vector<signed char> regionClass(regionLeaves.size(), 0);
     regionClass[static_cast<std::size_t>(region[static_cast<std::size_t>(seed)])] = 1;
+    cls.reserve(adj.size());  // a class per point of the cut cubes
     std::vector<Lattice> queue;
     // Points spread from a fluid seed keep how many closed parts they are
     // inside (relative to the seed) and the parity of the open surfaces
