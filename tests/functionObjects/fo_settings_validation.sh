@@ -18,12 +18,16 @@
 #   window (pMean_w); surfaceFieldValue sumDirection; sets in csv.
 #   OpenFOAM 13 decomposed on 2 processors: sets (lineCellFace with
 #   cellPointFace, ordered and unordered points) sampled as OpenFOAM 13 does,
-#   on the master, with processor faces taking the value across the face.
+#   on the master, with processor faces taking the value across the face;
+#   an isoSurface empty at the start time on both processors is not
+#   written, and a cutPlane crossing both processors (legacy vtk).
 #   v2412 decomposed on 2 processors and restarted from the middle time:
 #   forces writeFields (each processor's force and moment fields) and
 #   fieldAverage, which each processor restarts from its own
 #   uniform/functionObjects/functionObjectProperties (the means at the end
-#   time).
+#   time); a face set keeping both processors' samples at a processor
+#   face; patch, cuttingPlane and isoSurface surfaces (ascii vtp, point
+#   values) with the processors' points merged.
 # Every stored postProcessing file and field must exist in VelaCFD's run with
 # the same words and numbers within VELA_FO_SETTINGS_TOL of the column (or
 # row) magnitude.
@@ -125,6 +129,19 @@ for root, _, files in os.walk(ref):
         if not os.path.exists(mine):
             print('missing in VelaCFD:', rel); bad += 1; continue
         a, b = lines(os.path.join(root, f)), lines(mine)
+        if rel.endswith('.xy'):
+            # v2412 decomposed face sets: the two processors' samples at a
+            # processor face share a distance and their order follows each
+            # processor's tracking round-off; pairs with the same distance
+            # text are compared in sorted order.
+            def tied(ls):
+                out, i = [], 0
+                while i < len(ls):
+                    j = i
+                    while j + 1 < len(ls) and ls[j + 1].split()[:1] == ls[i].split()[:1]: j += 1
+                    out += sorted(ls[i:j + 1]); i = j + 1
+                return out
+            a, b = tied(a), tied(b)
         if len(a) != len(b):
             print('%s: %d lines, OpenFOAM %d' % (rel, len(b), len(a))); bad += 1; continue
         rows = [(toks(x), toks(y)) for x, y in zip(a, b)]

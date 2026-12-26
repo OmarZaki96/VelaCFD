@@ -1054,9 +1054,14 @@ void Sets::write() {
             if (kp != kq) return kp < kq;
             return rows[p * width + 1] > rows[q * width + 1];
         });
+        // v2412 keeps both processors' samples at a processor face (the
+        // track that leaves one processor and the one that enters the next,
+        // entering first); v1912 keeps one.
+        const bool keepBoth = v2412Results && parallel::nRanks() > 1;
         std::vector<std::size_t> keep;
         for (std::size_t i : order) {
-            if (!keep.empty() && std::abs(rows[i * width] - rows[keep.back() * width]) <= 1e-10) continue;
+            if (!keepBoth && !keep.empty() && std::abs(rows[i * width] - rows[keep.back() * width]) <= 1e-10)
+                continue;
             keep.push_back(i);
         }
         // v2412 (sampledSets::performAction): min/max/average/size of each
@@ -3084,6 +3089,67 @@ std::vector<label> mergeSurfacePoints13(double mergeDim, std::vector<Vec3>& poin
     return map;
 }
 
+// OpenFOAM v2412 sampledSurfaces in a decomposed run (gatherAndMerge,
+// mergePoints): the same tolerance search as above but about the points'
+// bounding-box minimum, and the unique points kept in their original
+// order, each group taking its lowest original point.
+std::vector<label> mergeSurfacePoints2412(double mergeDim, std::vector<Vec3>& points, std::vector<label>& conn) {
+    const std::size_t n = points.size();
+    if (n == 0) return {};
+    double o[3] = {static_cast<double>(points[0].x), static_cast<double>(points[0].y),
+                   static_cast<double>(points[0].z)};
+    for (const Vec3& x : points) {
+        o[0] = std::min(o[0], static_cast<double>(x.x));
+        o[1] = std::min(o[1], static_cast<double>(x.y));
+        o[2] = std::min(o[2], static_cast<double>(x.z));
+    }
+    std::vector<std::array<double, 3>> d(n);
+    std::vector<double> mag2(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        d[i] = {static_cast<double>(points[i].x) - o[0], static_cast<double>(points[i].y) - o[1],
+                static_cast<double>(points[i].z) - o[2]};
+        mag2[i] = d[i][0] * d[i][0] + d[i][1] * d[i][1] + d[i][2] * d[i][2];
+    }
+    std::vector<std::size_t> order(n);
+    for (std::size_t i = 0; i < n; ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return mag2[a] < mag2[b]; });
+    const double tolSqr = mergeDim * mergeDim;
+    std::vector<std::size_t> group(n);  // a representative of each point's group
+    bool any = false;
+    for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t i = order[k];
+        const auto& q = d[i];
+        const double tol = 2 * mergeDim * (std::abs(q[0]) + std::abs(q[1]) + std::abs(q[2]));
+        group[i] = i;
+        for (std::size_t j = k; j-- > 0 && std::abs(mag2[order[j]] - mag2[i]) <= tol;) {
+            const std::size_t pj = order[j];
+            const double dx = static_cast<double>(points[i].x) - static_cast<double>(points[pj].x);
+            const double dy = static_cast<double>(points[i].y) - static_cast<double>(points[pj].y);
+            const double dz = static_cast<double>(points[i].z) - static_cast<double>(points[pj].z);
+            if (dx * dx + dy * dy + dz * dz <= tolSqr) {
+                group[i] = group[pj];
+                any = true;
+                break;
+            }
+        }
+    }
+    if (!any) return {};
+    // the lowest original point of each group, numbered in original order
+    std::vector<std::size_t> master(n, n);
+    for (std::size_t i = 0; i < n; ++i) master[group[i]] = std::min(master[group[i]], i);
+    std::vector<label> map(n, -1);
+    std::vector<Vec3> merged;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (master[group[i]] != i) continue;
+        map[i] = static_cast<label>(merged.size());
+        merged.push_back(points[i]);
+    }
+    for (std::size_t i = 0; i < n; ++i) map[i] = map[master[group[i]]];
+    points = std::move(merged);
+    for (label& c : conn) c = map[static_cast<std::size_t>(c)];
+    return map;
+}
+
 void writeLegacyVtk13(const fs::path& path, const std::vector<Vec3>& points, const std::vector<label>& conn,
                       const std::vector<label>& offsets, bool pointData, const std::vector<VtpArray>& arrays) {
     std::ofstream os(path);
@@ -3772,6 +3838,14 @@ void Surfaces::write() {
     if (parallel::master() && rawDir) fs::create_directories(dir);
     if (log_) host_.log() << "surfaces " << name_ << " write:\n";
     std::vector<std::vector<VtpArray>> vtpArrays(surfaces_.size());
+    // A surface with no face on any processor is not written (v1912 and
+    // OpenFOAM 13 skip empty surfaces, decomposed runs by the merged one).
+    std::vector<char> empty(surfaces_.size(), 0);
+    for (std::size_t i = 0; i < surfaces_.size(); ++i) {
+        long long n = static_cast<long long>(surfaces_[i].offsets.size());
+        if (parallel::nRanks() > 1) n = parallel::sum(n);
+        empty[i] = n == 0;
+    }
     // OpenFOAM 13/14 raw surfaces: rawSetWriter on the face centres (or
     // points), every field in one <surface>.xy.
     std::vector<std::vector<double>> raw13Xyz(surfaces_.size());
@@ -3797,10 +3871,10 @@ void Surfaces::write() {
             if (sfld) sPts = cellPoint_->pointValues(*sfld);
             if (vfld) vPts = cellPoint_->pointValues(*vfld);
         }
-        for (const Surface& s : surfaces_) {
+        for (std::size_t si = 0; si < surfaces_.size(); ++si) {
+            const Surface& s = surfaces_[si];
             if (!s.fmt.written()) continue;
-            if ((s.iso || foundation_) && s.offsets.empty() && !writeEmpty_ && parallel::nRanks() == 1)
-                continue;  // v1912 skips empty surfaces
+            if ((s.iso || foundation_) && empty[si] && !writeEmpty_) continue;  // v1912 skips empty surfaces
             const std::size_t width = 3 + nc;
             const label n = s.interpolate ? static_cast<label>(!s.pointCellWeights.empty() ? s.pointCellWeights.size()
                                                                : !s.cpCell.empty()         ? s.cpCell.size()
@@ -4121,6 +4195,7 @@ void Surfaces::write() {
             std::vector<Vec3> points = s.geomPoints;
             std::vector<label> conn = s.conn, offsets = s.offsets;
             std::vector<label> pointMap;  // OpenFOAM 13 merge: old to new points
+            bool firstWins = false;       // v2412: a merged point keeps its lowest original's values
             if (parallel::nRanks() > 1) {
                 // Each processor's points and polygons in turn.
                 std::vector<double> xyz;
@@ -4156,6 +4231,27 @@ void Surfaces::write() {
                         span2 += (b - a) * (b - a);
                     }
                     if (parallel::master()) pointMap = mergeSurfacePoints13(1e-10 * std::sqrt(span2), points, conn);
+                } else if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+                    const PolyMesh& mesh = host_.polyMesh();
+                    double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+                    for (const Vec3& x : mesh.points) {
+                        const double c[3] = {static_cast<double>(x.x), static_cast<double>(x.y),
+                                             static_cast<double>(x.z)};
+                        for (int k = 0; k < 3; ++k) {
+                            lo[k] = std::min(lo[k], c[k]);
+                            hi[k] = std::max(hi[k], c[k]);
+                        }
+                    }
+                    double span2 = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        const double a = -parallel::max(static_cast<scalar>(-lo[k]));
+                        const double b = parallel::max(static_cast<scalar>(hi[k]));
+                        span2 += (b - a) * (b - a);
+                    }
+                    if (parallel::master()) {
+                        pointMap = mergeSurfacePoints2412(1e-10 * std::sqrt(span2), points, conn);
+                        firstWins = true;
+                    }
                 }
             }
             if (!parallel::master()) continue;
@@ -4167,16 +4263,18 @@ void Surfaces::write() {
                 // Point values follow their points (inplaceReorder).
                 for (VtpArray& a : arrays) {
                     std::vector<double> v(points.size() * a.nc, 0.0);
-                    for (std::size_t k = 0; k < pointMap.size(); ++k)
+                    for (std::size_t j = 0; j < pointMap.size(); ++j) {
+                        const std::size_t k = firstWins ? pointMap.size() - 1 - j : j;
                         for (std::size_t c = 0; c < a.nc; ++c)
                             v[static_cast<std::size_t>(pointMap[k]) * a.nc + c] = a.values[k * a.nc + c];
+                    }
                     a.values = std::move(v);
                 }
             }
             std::stable_sort(arrays.begin(), arrays.end(), [listOrder](const VtpArray& a, const VtpArray& b) {
                 return a.nc != b.nc ? a.nc < b.nc : !listOrder && a.name < b.name;
             });
-            if ((s.iso || foundation_) && s.offsets.empty() && !writeEmpty_ && parallel::nRanks() == 1) continue;
+            if ((s.iso || foundation_) && empty[i] && !writeEmpty_) continue;
             const Format& out = s.fmt;
             // surfaceWriter::adjustSurface: rotate about rotationCentre and
             // move by the origin (local -> global), then scale; vector
@@ -4246,8 +4344,15 @@ void Surfaces::write() {
                 continue;
             }
             const fs::path path = dir / (s.name + ".vtp");
+            // v2412's surface writer (vtk::polyWriter) gives the connectivity
+            // block a byte count four times too large (the data is right).
+            const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
+            // (and its ascii formatter puts 9 items on a line, v1912's 6)
+            const int perLine = vtkxml::asciiItemsPerLine();
+            if (esi2412) vtkxml::asciiItemsPerLine() = 9;
             writeVtp(path, host_.timeName(), host_.time(), P, s.fmt.vtpAscii, points, conn, offsets, s.interpolate,
-                     arrays);
+                     arrays, esi2412 ? 4 : 1);
+            vtkxml::asciiItemsPerLine() = perLine;
             if (log_) host_.log() << "    writing " << path.string() << "\n";
         }
     }
