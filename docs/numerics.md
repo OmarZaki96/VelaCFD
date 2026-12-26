@@ -681,7 +681,10 @@ in their colour order, run on a CPU build, it cost up to 25% more time on
 nozzleFlow2D and forcedUpstreamWave although it saved V-cycles; it has not
 been timed on a GPU). On such a level more than half
 the internal faces join cells more than a 1024-cell run apart, and over
-twice as many as along a Cuthill-McKee order of the cells. On such a level
+1.4 times as many as along a Cuthill-McKee order of the cells (on 3-D
+meshes a Cuthill-McKee front is wider than a run, so even a good order
+crosses many runs: well-numbered 3-D meshes reach 1.27, DTCHull after
+`renumberMesh`, and OpenFOAM 14's refined wave3D 1.58). On such a level
 the DIC smoother blocks (item 1 below) are cut from the Cuthill-McKee
 order, and the finest level is agglomerated in that order, so its
 aggregates, and the coarse cells numbered as they are made, follow the
@@ -703,6 +706,18 @@ applies the order on every level. Results do not depend on the thread
 count, and differ from those without it within the solver tolerances.
 On a GPU build, or with any OpenFOAM solver, `renumberMesh` on such a
 mesh gives the same gain for every solver.
+
+On the finest level in this order the DIC blocks hold at least the widest
+Cuthill-McKee front (the most cells at one distance from where the order
+starts): they are doubled from 1024 cells until they do. On a large 3-D
+mesh a 1024-cell block is only part of one front, so the couplings from
+one front to the next, the strongest across flat cells, never fall inside
+a block. OpenFOAM 14's wave3D (3.2M cells, fronts of 6k cells typical and
+37k at most) gets 64k-cell blocks: its first step takes 30 pressure
+V-cycles instead of 155 (OpenFOAM 14: 87) and 49 s instead of 81 s on 4
+threads. The block size depends only on the mesh, so results still do
+not depend on the thread count. `VELA_GAMG_DIC_BLOCK`, when set, is used
+on every level as given.
 
 ## GPU-motivated differences from OpenFOAM
 
