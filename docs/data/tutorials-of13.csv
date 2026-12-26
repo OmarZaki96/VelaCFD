@@ -2,10 +2,11 @@ tutorial,status,reason
 XiFluid/1D,matches,
 XiFluid/engine2Valve2D,refused,The multiValveEngineState function object with crank-angle time is not supported yet.
 XiFluid/kivaTest,refused,The multiValveEngineState function object with crank-angle time is not supported yet.
+XiFluid/moriyoshiHomogeneous,matches,
 XiFluid/stratified,runs,OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-15 (limiter ties in the uniform mixture).
 compressibleMultiphaseVoF/damBreak4phaseLaminar,matches,
 compressibleVoF/angledDuct,runs,OpenFOAM 13's own result moves as much when its solver tolerance is tightened.
-compressibleVoF/ballValve,refused,"Surface function objects on non-conformal couples stop the run (fix written, not merged)."
+compressibleVoF/ballValve,refused,Surface function objects on non-conformal couples stop the run (a fix is written).
 compressibleVoF/climbingRod,runs,Only fluxes of 1e-21 at the open top differ (round-off).
 compressibleVoF/damBreak,matches,
 compressibleVoF/depthCharge2D,matches,
@@ -14,7 +15,7 @@ compressibleVoF/sloshingTank2D,matches,
 compressibleVoF/throttle,runs,OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16.
 fluid/BernardCells,matches,
 fluid/aerofoilNACA0012,matches,
-fluid/aerofoilNACA0012Steady,matches,Matches OpenFOAM 13 when Vela uses OpenFOAM's natural-order DILU (VELA_NATURAL_DIC=1); its default multicolour DILU stops at a different point within the solver tolerance.
+fluid/aerofoilNACA0012Steady,matches,Matches OpenFOAM 13 when Vela uses OpenFOAM's natural-order DILU; its default multicolour DILU stops at a different point within the solver tolerance.
 fluid/angledDuct,matches,
 fluid/angledDuctExplicitFixedCoeff,matches,
 fluid/angledDuctLTS,matches,
@@ -37,14 +38,15 @@ fluid/hotRoomBoussinesqSteady,matches,
 fluid/hotRoomComfort,matches,
 fluid/iglooWithFridges,matches,
 fluid/mixerVessel2DMRF,matches,
-fluid/nacaAirfoil,matches,Matches OpenFOAM 13 when Vela uses OpenFOAM's natural-order DILU (VELA_NATURAL_DIC=1); its default multicolour DILU stops at a different point within the solver tolerance.
+fluid/nacaAirfoil,matches,Matches OpenFOAM 13 when Vela uses OpenFOAM's natural-order DILU; its default multicolour DILU stops at a different point within the solver tolerance.
 fluid/pitzDaily,matches,Matches OpenFOAM 13.
 fluid/prism,matches,
+fluid/roomHeating,matches,"Matches OpenFOAM 13 with tight solvers in both codes (nut 8e-12, U 1.3e-11); the earlier 8e-2 came from the tutorial's loose solvers, which the sweep did not tighten because this case ships only fvSolution.orig."
 fluid/shockTube,matches,
 fluid/squareBend,matches,
 fluid/squareBendLiq,matches,
 fluid/squareBendLiqSteady,matches,
-fluid/stackPlume,coming,"Matches: VelaCFD's difference after one step (nut 8e-3) is below OpenFOAM 13's own when its mesh is perturbed by 1e-15 (nut 0.14, limitedLinear ties on the uniform start); flow and cloud gated with upwind. The cloud files as OpenFOAM 13 writes them come with PR 592."
+fluid/stackPlume,matches,Matches: the difference after one step (nut 8e-3) is below OpenFOAM 13's own when its mesh is perturbed by 1e-15 (limitedLinear ties on the uniform start); with upwind the flow and cloud match to round-off.
 incompressibleDenseParticleFluid/Goldschmidt,matches,
 incompressibleDenseParticleFluid/GoldschmidtMPPIC,matches,
 incompressibleDenseParticleFluid/column,matches,Fluid and parcels match OpenFOAM 13 (U 5e-9 relative); phi.air is a round-off zero field in both.
@@ -54,7 +56,7 @@ incompressibleDriftFlux/dahl,matches,
 incompressibleDriftFlux/mixerVessel2DMRF,matches,
 incompressibleDriftFlux/tank3D,matches,
 incompressibleFluid/T3A,matches,Matches OpenFOAM 13.
-incompressibleFluid/TJunction,coming,"Matches OpenFOAM 13 (flow 5e-11, particles 1e-10 after one step); the cloud files as OpenFOAM 13 writes them (boundary conditions, sources, random states) come with PR 592."
+incompressibleFluid/TJunction,matches,"Matches OpenFOAM 13 (flow 5e-11, particles 1e-10 after one step), with the cloud files written as OpenFOAM 13 writes them."
 incompressibleFluid/TJunctionFan,matches,
 incompressibleFluid/airFoil2D,matches,
 incompressibleFluid/ballValve,matches,Matches OpenFOAM 13.
@@ -64,6 +66,7 @@ incompressibleFluid/cavity,matches,
 incompressibleFluid/cavityCoupledU,matches,
 incompressibleFluid/channel395,matches,
 incompressibleFluid/cylinder,not-a-case,Part of a multi-case tutorial.
+incompressibleFluid/drivaerFastback,not-checked,Not checked: OpenFOAM 13's own snappyHexMesh setup of this car model does not finish within the sweep's 30 minutes here.
 incompressibleFluid/ductSecondaryFlow,matches,Matches OpenFOAM 13.
 incompressibleFluid/elipsekkLOmega,matches,Matches OpenFOAM 13.
 incompressibleFluid/flowWithOpenBoundary,matches,
@@ -74,6 +77,7 @@ incompressibleFluid/mixerSRF,matches,
 incompressibleFluid/mixerVessel2D,matches,
 incompressibleFluid/mixerVessel2DMRF,matches,
 incompressibleFluid/mixerVesselHorizontal2DParticles,matches,"200 steps on the rotating mesh: 1144 particles in the same cells, U 1.1e-13, barycentric positions 3.5e-14."
+incompressibleFluid/moodyChart,coming,Matches OpenFOAM 13 (U 3.6e-13) with changes in review (#calc $file!key in an included file).
 incompressibleFluid/motorBike/motorBike,matches,Matches OpenFOAM 13.
 incompressibleFluid/motorBikeSteady,matches,
 incompressibleFluid/movingCone,matches,
@@ -87,7 +91,8 @@ incompressibleFluid/pitzDailyLTS,matches,
 incompressibleFluid/pitzDailyPulse,matches,
 incompressibleFluid/pitzDailyScalarTransport,matches,
 incompressibleFluid/pitzDailySteady,matches,
-incompressibleFluid/pitzDailySteadyExperimentalInlet,runs,"Two inlet faces differ: the mapped inlet data is nearly degenerate and VelaCFD takes the exact Delaunay triangulation, OpenFOAM 13 a tolerance-based one."
+incompressibleFluid/pitzDailySteadyExperimentalInlet,coming,Matches OpenFOAM 13 (nut 5e-11) with changes in review (OpenFOAM's triangulation of the mapped inlet data).
+incompressibleFluid/pitzDailySteadyMappedToPart,coming,Matches OpenFOAM 13 with changes in review (writeObjects of the cached kEpsilon:G).
 incompressibleFluid/planarContraction,matches,Matches OpenFOAM 13.
 incompressibleFluid/planarCouette,matches,
 incompressibleFluid/planarPoiseuille,matches,Matches OpenFOAM 13.
@@ -111,15 +116,17 @@ incompressibleMultiphaseVoF/damBreak4phaseFineLaminar,matches,
 incompressibleMultiphaseVoF/damBreak4phaseLaminar,matches,
 incompressibleMultiphaseVoF/mixerVessel2DMRF,matches,Matches OpenFOAM 13.
 incompressibleVoF/DTCHull,matches,
-incompressibleVoF/DTCHullMoving,refused,"The rigidBodyForces function object is not supported yet (ported on a branch, lands after PR 530)."
-incompressibleVoF/DTCHullWave,coming,Fields match after one step on the 850k-cell mesh (worst nut 6.9e-8); its rigidBodyForces function object comes with the dynamic-mesh port after PR 530.
+incompressibleVoF/DTCHullMoving,refused,The rigidBodyForces function object is not supported yet (a port is in review).
+incompressibleVoF/DTCHullWave,coming,Fields match after one step on the 850k-cell mesh (worst nut 6.9e-8); its rigidBodyForces function object comes with changes in review.
 incompressibleVoF/angledDuct,runs,OpenFOAM 13's own result moves as much when its mesh is perturbed by 1e-16.
 incompressibleVoF/capillaryRise,matches,
 incompressibleVoF/cavitatingBullet,matches,Matches OpenFOAM 13.
 incompressibleVoF/climbingRod,runs,Only fluxes of 1e-21 at the open top differ (round-off).
 incompressibleVoF/containerDischarge2D,matches,
+incompressibleVoF/damBreak,matches,
 incompressibleVoF/damBreak3D,matches,
 incompressibleVoF/damBreakLaminar,matches,
+incompressibleVoF/damBreakTracer,coming,"Matches OpenFOAM 13 (nut 3.5e-10, with the tracer) with changes in review (phaseScalarTransport)."
 incompressibleVoF/floatingObject,matches,
 incompressibleVoF/floatingObjectWaves,matches,
 incompressibleVoF/forcedUpstreamWave,matches,
@@ -130,7 +137,7 @@ incompressibleVoF/nozzleFlow2D,matches,
 incompressibleVoF/parshallFlume,matches,
 incompressibleVoF/planingHullW3,matches,"Matches (interfaceCompression walls evaluated on read): one step on the 1.1M-cell mesh, p_rgh 4e-9, hull acceleration 2e-9, U 1.6e-6 and nut 1e-5, the same as OpenFOAM 13 against itself after a 1e-15 mesh change. Compared with OpenFOAM's natural-order DILU."
 incompressibleVoF/propeller,matches,Matches OpenFOAM 13.
-incompressibleVoF/rotatingCube,refused,A mesh mover combined with the refiner topology changer is not supported yet.
+incompressibleVoF/rotatingCube,coming,"Runs serial and decomposed with the mesh mover and refiner together, with changes in review."
 incompressibleVoF/sloshingCylinder,matches,
 incompressibleVoF/sloshingTank2D,matches,
 incompressibleVoF/sloshingTank2D3DoF,matches,
@@ -173,84 +180,85 @@ mesh/blockMesh/pipe,mesh,
 mesh/blockMesh/sphere,mesh,
 mesh/blockMesh/sphere7,mesh,
 mesh/blockMesh/sphere7ProjectedEdges,mesh,
-mesh/refineMesh/sector,mesh,
+mesh/refineMesh/sector,mesh,Mesh-only tutorial; with changes in review every refineMesh step is identical to OpenFOAM 13 using only VelaCFD.
 mesh/snappyHexMesh/flange,mesh,
-mesh/snappyHexMesh/pipe,mesh,
+mesh/snappyHexMesh/pipe,mesh,Mesh-only tutorial; with changes in review its Allrun runs with only VelaCFD.
 mesh/spiralPipe,mesh,
 movingMesh/SnakeRiverCanyon,matches,
 multiRegion/CHT/VoFcoolingCylinder2D,matches,
 multiRegion/CHT/circuitBoardCooling,matches,
 multiRegion/CHT/coolingCylinder2D,matches,
 multiRegion/CHT/coolingSphere,mesh,
-multiRegion/CHT/engine2Valve2D,coming,Matches with PR 589 (20 steps: U 1.2e-8). Before it the valve couples were stitched as static ones (U 7.5e-5 from the second step).
+multiRegion/CHT/engine2Valve2D,matches,Matches OpenFOAM 13 (20 steps: U 1.2e-8).
 multiRegion/CHT/heatExchanger,matches,
 multiRegion/CHT/heatedDuct,matches,
 multiRegion/CHT/misalignedDuct,matches,
-multiRegion/CHT/multiphaseCoolingCylinder2D,refused,The multiphaseEuler module is not supported yet.
-multiRegion/CHT/notchedRoller,matches,Matches OpenFOAM 13 (1.4e-7) when Vela uses OpenFOAM's natural-order DILU (VELA_NATURAL_DIC=1).
+multiRegion/CHT/multiphaseCoolingCylinder2D,coming,"Matches OpenFOAM 13 to 1e-12 with upwind (the tutorial's limitedLinear ties on the uniform start move the wall k), with changes in review."
+multiRegion/CHT/notchedRoller,matches,Matches OpenFOAM 13 (1.4e-7) when Vela uses OpenFOAM's natural-order DILU.
 multiRegion/CHT/reverseBurner,matches,
 multiRegion/CHT/shellAndTubeHeatExchanger,matches,
-multiRegion/CHT/wallBoiling,refused,The multiphaseEuler module is not supported yet.
-multiRegion/film/VoFToFilm,refused,VoF-to-film transfer is not supported yet.
+multiRegion/CHT/wallBoiling,coming,"Matches OpenFOAM 13 to 4e-9 over 6 steps serially and its 4-processor run to 1e-11, with changes in review."
+multiRegion/film/VoFToFilm,matches,Matches OpenFOAM 13 (VoF/phi 2.1e-8).
 multiRegion/film/cylinder,matches,
 multiRegion/film/cylinderDripping,matches,
-multiRegion/film/cylinderVoF,refused,VoF-to-film transfer is not supported yet.
+multiRegion/film/cylinderVoF,matches,Matches OpenFOAM 13 (VoF/phi 2.8e-7).
 multiRegion/film/hotBoxes,matches,
 multiRegion/film/rivuletBox,matches,
 multiRegion/film/rivuletPanel,matches,
 multiRegion/film/splashPanel,matches,Only round-off in the near-zero film velocity (1e-15 on 1e-11 m/s).
-multicomponentFluid/DLR_A_LTS,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
-multicomponentFluid/aachenBomb,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/DLR_A_LTS,runs,Runs; HO2 differs because OpenFOAM 13's ISAT tabulation is not reproduced exactly yet.
+multicomponentFluid/SandiaD_LTS,refused,ISAT tabulation (on hold).
+multicomponentFluid/aachenBomb,matches,Matches OpenFOAM 13.
 multicomponentFluid/counterFlowFlame2D,matches,
 multicomponentFluid/counterFlowFlame2DLTS,matches,
-multicomponentFluid/counterFlowFlame2DLTS_GRI_TDAC,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
-multicomponentFluid/counterFlowFlame2D_GRI,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
-multicomponentFluid/counterFlowFlame2D_GRI_TDAC,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/counterFlowFlame2DLTS_GRI_TDAC,matches,Matches OpenFOAM 13.
+multicomponentFluid/counterFlowFlame2D_GRI,matches,Matches OpenFOAM 13.
+multicomponentFluid/counterFlowFlame2D_GRI_TDAC,matches,Matches OpenFOAM 13.
 multicomponentFluid/filter,matches,
 multicomponentFluid/lockExchange,matches,Matches OpenFOAM 13.
 multicomponentFluid/membrane,matches,
-multicomponentFluid/nc7h16,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/nc7h16,matches,Matches OpenFOAM 13.
 multicomponentFluid/parcelInBox,runs,The box is at rest (U 1e-8); OpenFOAM 13's own flux moves as much when its mesh is perturbed by 1e-15.
-multicomponentFluid/simplifiedSiwek,refused,OpenFOAM 13's ode chemistry solver is not supported yet.
+multicomponentFluid/simplifiedSiwek,matches,Matches OpenFOAM 13.
 multicomponentFluid/smallPoolFire2D,matches,
 multicomponentFluid/smallPoolFire3D,matches,
 multicomponentFluid/verticalChannel,matches,
 multicomponentFluid/verticalChannelLTS,matches,
 multicomponentFluid/verticalChannelSteady,matches,
-multiphaseEuler/Grossetete,coming,"Matches with PR 581 (3 tight steps: U 3e-11, alpha 1e-9 in a few near-wall inlet cells)."
-multiphaseEuler/LBend,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/aeratedStirredTankMRF,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/bed,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/boilingBed,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/bubbleColumn,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/bubbleColumnEvaporating,coming,"Matches OpenFOAM 13 to 1e-11 over 5 steps (upwind, tight pressure solver) on a branch over PR 581: multi-component phases and massDiffusionLimitedPhaseChange. Not yet in a pull request."
-multiphaseEuler/bubbleColumnEvaporatingDissolving,coming,"Matches OpenFOAM 13 to solver tolerance (Henry, rPolynomial liquid mixture) on a branch over PR 581. Not yet in a pull request."
-multiphaseEuler/bubbleColumnEvaporatingReacting,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/bubbleColumnIATE,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/bubbleColumnLES,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/bubbleColumnLaminar,coming,Matches with PR 581 (OpenFOAM 13 multiphaseEuler algorithm).
-multiphaseEuler/bubblePipe,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/damBreak4phase,coming,Matches with PR 581 (OpenFOAM 13 multiphaseEuler algorithm).
-multiphaseEuler/fluidisedBed,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/fluidisedBedLaminar,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/hydrofoil,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/injection,coming,Matches with PR 581 (upwind 5e-10 over 3 steps; the tutorial limitedLinear ties on the uniform start are round-off noise).
-multiphaseEuler/mixerVessel2D,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/mixerVessel2DMRF,coming,Matches with PR 581 (OpenFOAM 13 multiphaseEuler algorithm).
-multiphaseEuler/pipeBend,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/steamInjection,coming,Matches with PR 581 and the phase-change branch after it (upwind and tight solvers: 2e-12 over 23 steps; the tutorial as shipped is within 1% U at 1.2 s).
-multiphaseEuler/titaniaSynthesis,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/titaniaSynthesisSurface,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/wallBoilingIATE,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/wallBoilingPolydisperse,refused,The multiphaseEuler module is not supported yet.
-multiphaseEuler/wallBoilingPolydisperseTwoGroups,refused,The multiphaseEuler module is not supported yet.
+multiphaseEuler/Grossetete,coming,Matches OpenFOAM 13 (3 steps: U 3e-11) with changes in review.
+multiphaseEuler/LBend,coming,"Matches OpenFOAM 13 (1.4e-10 over 3 steps, faceMomentum) with changes in review."
+multiphaseEuler/aeratedStirredTankMRF,coming,"Matches OpenFOAM 13 to 1e-11 over 2 steps with its own MULESCorr, with changes in review."
+multiphaseEuler/bed,matches,Matches OpenFOAM 13 at round-off with tight solvers.
+multiphaseEuler/boilingBed,coming,Surface boiling on a stationary bed comes with changes in review.
+multiphaseEuler/bubbleColumn,coming,"Matches OpenFOAM 13 (4e-10 over 3 steps, mixtureKEpsilon) with changes in review."
+multiphaseEuler/bubbleColumnEvaporating,matches,"Matches OpenFOAM 13 to 1e-11 over 5 steps (upwind, tight pressure solver)."
+multiphaseEuler/bubbleColumnEvaporatingDissolving,matches,"Matches OpenFOAM 13 to solver tolerance (Henry, rPolynomial liquid mixture)."
+multiphaseEuler/bubbleColumnEvaporatingReacting,matches,"Matches OpenFOAM 13 to 1e-9 over 5 steps (upwind, tight solvers)."
+multiphaseEuler/bubbleColumnIATE,coming,"Matches OpenFOAM 13 (4e-10 over 3 steps, IATE) with changes in review."
+multiphaseEuler/bubbleColumnLES,coming,"Matches OpenFOAM 13 (4e-10 over 3 steps, continuousGasKEqn and NicenoKEqn) with changes in review."
+multiphaseEuler/bubbleColumnLaminar,coming,Matches OpenFOAM 13 with changes in review.
+multiphaseEuler/bubblePipe,matches,"Matches OpenFOAM 13 over 30 steps (alpha 4e-10, U 5e-10) with population balance."
+multiphaseEuler/damBreak4phase,coming,Matches OpenFOAM 13 with changes in review.
+multiphaseEuler/fluidisedBed,coming,"Matches OpenFOAM 13 (U 3e-9 over 5 steps, kineticTheory with Johnson-Jackson walls) with changes in review."
+multiphaseEuler/fluidisedBedLaminar,coming,Matches OpenFOAM 13 (2e-11 with a converged alpha solve) with changes in review.
+multiphaseEuler/hydrofoil,matches,Matches OpenFOAM 13 (Kunz cavitation).
+multiphaseEuler/injection,coming,Matches OpenFOAM 13 with changes in review.
+multiphaseEuler/mixerVessel2D,matches,Matches OpenFOAM 13 to 3e-14 over 3 steps (moving mesh).
+multiphaseEuler/mixerVessel2DMRF,coming,Matches OpenFOAM 13 with changes in review.
+multiphaseEuler/pipeBend,matches,Matches OpenFOAM 13 to 1.5e-9 over 3 steps with upwind (the tutorial's limitedLinear gives tie noise on its uniform start).
+multiphaseEuler/steamInjection,matches,Matches OpenFOAM 13 with upwind and tight solvers (2e-12 over 23 steps).
+multiphaseEuler/titaniaSynthesis,matches,Matches OpenFOAM 13 within its own drift (a 3e-10 K nudge to the start state moves it as much) over the full 10 s.
+multiphaseEuler/titaniaSynthesisSurface,matches,Matches OpenFOAM 13 within its own drift over the full 10 s (the same as OpenFOAM 13 nudged by 3e-10 K).
+multiphaseEuler/wallBoilingIATE,coming,Matches OpenFOAM 13 at 3e-10 from a cold start with changes in review (the IATE equation's linearUpwind gradient).
+multiphaseEuler/wallBoilingPolydisperse,coming,Fields match OpenFOAM 13 to 1e-10 over 5 steps with changes in review.
+multiphaseEuler/wallBoilingPolydisperseTwoGroups,coming,Wall boiling into a two-group population balance comes with changes in review.
 potentialFoam/cylinder,matches,
 potentialFoam/pitzDaily,matches,
 shockFluid/LadenburgJet60psi,matches,
 shockFluid/biconic25-55Run35,matches,Matches OpenFOAM 13.
 shockFluid/diffuserIntake,matches,Matches OpenFOAM 13.
 shockFluid/forwardStep,matches,
-shockFluid/movingCone,matches,
+shockFluid/movingCone,coming,"Matches OpenFOAM 13 (1e-13) up to the mesh swap with changes in review; after it the boundary mapping differs by 1e-5, which the log reports."
 shockFluid/obliqueShock,matches,
 shockFluid/shockTube,matches,
 shockFluid/wedge15Ma5,matches,

@@ -159,7 +159,6 @@ void BuoyantSolver::setUpParcelCloud(const std::string& name) {
     if (!case_.region().empty()) io::refuse("fvModels", where + " in a region of a multi-region case");
     if (!transient_ || lts_) io::refuse("fvModels", where + " in a steady or local time stepping run");
     if (meshDynamic()) io::refuse("fvModels", where + " on a moving mesh");
-    if (parallel::nRanks() > 1) io::refuse("fvModels", where + " in a decomposed run");
     if (hasSpecies() || reacting_) io::refuse("fvModels", where + " with a multicomponent carrier");
     auto pc = std::make_shared<ParcelCloud>();
     pc->geometry = computeGeometry(*polyMesh_);

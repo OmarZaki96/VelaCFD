@@ -660,13 +660,14 @@ public:
     std::string type() const override { return "fieldAverage"; }
     void execute() override;
     void write() override;
-    // writeAveragingProperties: each field's totalIter and totalTime.
-    std::string stateEntry() const override;
     // The means are mapped to the new mesh like the solver's fields.
     bool supportsMeshChange() const override { return true; }
     std::vector<io::FieldData> mappedFields() const override;
     void releaseMesh() override;
     void setMappedFields(const std::vector<io::FieldData>& fields) override;
+    // v1912/v2412: per field its totalIter and totalTime (and v2412 window
+    // entries) in uniform/functionObjects/functionObjectProperties.
+    std::string stateEntry() const override;
 
 private:
     struct Item {
@@ -678,7 +679,10 @@ private:
         long long count = 0;
         double totalTime = 0;
         bool resolved = false, missing = false;  // field found / not found at the first execute
-        bool published = false;                  // means in the registry (from the first execute)
+        bool published = false;                  // the means are fields of the run (first execute)
+        // A restart continues this average (count and totalTime from the
+        // stored state); meanRead: the mean was read from the start time.
+        bool restarted = false, meanRead = false;
         std::vector<double> surfMean;            // subRegion: the mean on each face (nc per face)
         // Windowed averages (OpenFOAM v2412 fieldAverageItem): window > 0
         // with windowType approximate (beta = dt/window once the averaging
@@ -692,7 +696,7 @@ private:
     };
     void executeWindowExact(Item& it, double dt);
     bool resolve(Item& it);
-    void restore(Item& it);
+    void readRestartFields(Item& it);
     void unregister(const Item& it) const;
     void executeSurface();
     void writeSurface() const;
@@ -1627,6 +1631,16 @@ public:
 
 private:
     std::string field_;
+};
+
+// phaseMap (OpenFOAM 13 multiphaseEuler): writes alpha.map, the phase
+// index weighted by the phase fractions, at write times.
+class PhaseMap13 : public FunctionObject {
+public:
+    PhaseMap13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "phaseMap"; }
+    void execute() override {}
+    void write() override;
 };
 
 class RemoveObjects13 : public FunctionObject {

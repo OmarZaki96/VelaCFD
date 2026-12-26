@@ -500,11 +500,13 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             // OpenFOAM 13 mappedInternal: the cells containing the face
             // centres moved by the offset (mappedInternalPatchBase).
             if (info.type == "mappedInternal") {
-                if (d.found("neighbourRegion"))
-                    refuse("mappedSampleMode",
-                           d.sourceName() + ": " + d.path() +
-                               ": a mappedInternal patch sampling another region is not supported yet");
-                readMapping(d, p.size, p.mapping);
+                // (neighbourRegion: checked where the mapping is set up, which
+                // knows the mesh's own region; not the mapped patches'
+                // neighbourRegion/neighbourPatch form.)
+                Dictionary md = d;
+                md.remove("neighbourRegion");
+                readMapping(md, p.size, p.mapping);
+                d.readIfPresent("neighbourRegion", p.mapping.sampleRegion);
                 p.mapping.sampleMode = "nearestCell";
                 p.mapping.lowestCell = true;
                 // offsetMode direction: face centre + offset.
@@ -714,8 +716,10 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     // utilities; see WriteOptions::pointsMinPrecision).
     WriteOptions popts = opts;
     if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
-    // OpenFOAM 14 writes mesh points at full precision (log10(1/small) = 15).
-    if (foundationVersion() >= 14 && opts.pointsFullPrecision14 && popts.precision > 0) popts.precision = 15;
+    // OpenFOAM 14 writes mesh points at least at full precision
+    // (log10(1/small) = 15); a higher writePrecision is kept.
+    if (foundationVersion() >= 14 && opts.pointsFullPrecision14 && popts.precision > 0)
+        popts.precision = std::max(popts.precision, 15);
     std::string s = fileHeader("vectorField", location, object, popts);
     const std::size_t at = s.size();
     const std::size_t n = points.size();

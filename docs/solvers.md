@@ -116,8 +116,8 @@ and Boussinesq applications with the buoyant solvers
 ([heat-transfer.md](heat-transfer.md)), `icoUncoupledKinematicParcelFoam` with the
 particle tracking ([lagrangian.md](lagrangian.md)), and `chtMultiRegionSimpleFoam` and
 `chtMultiRegionFoam` with the multi-region solvers
-([multi-region.md](multi-region.md)). Other applications stop with
-`unsupported [application]` and the release they are planned for. `vela
+([multi-region.md](multi-region.md)). An application VelaCFD doesn't
+run stops with `unsupported [application]` and the list of those it does. `vela
 -help` lists the supported applications, turbulence models, boundary
 conditions, schemes and linear solvers.
 

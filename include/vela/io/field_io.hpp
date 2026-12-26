@@ -30,6 +30,9 @@ struct PatchFieldData {
     // Write the dict's "value" entry where it stands instead of `value` at
     // the end (patch types that write entries after their value).
     bool valueInPlace = false;
+    // Written right after `type` (OpenFOAM 13 codedFixedValue: the
+    // fixedValue part first, then the code entries).
+    bool valueAfterType = false;
     // Write `type` where dict holds it (epsilonWallFunction writes
     // lowReCorrection first), not as the first entry.
     bool typeInPlace = false;

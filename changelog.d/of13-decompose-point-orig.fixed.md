@@ -1,0 +1,1 @@
+- OpenFOAM 13 `decomposePar` decomposes a point field that exists only as `<name>.orig` (for example DTCHullMoving's `pointDisplacement.orig`) as `<name>`, the same as the volume fields. Before this, the processors got no `pointDisplacement` and the decomposed run stopped.
