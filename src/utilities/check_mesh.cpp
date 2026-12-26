@@ -3051,7 +3051,6 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     std::cout << "\nFailed " << failed << " mesh checks.\n";
                 }
                 if (!fields.empty()) {
-                    if (!region.empty()) io::refuse("checkMesh", "-writeFields with a region");
                     qd.coupled = coupled;
                     qd.nbrDelta = nbrDelta;
                     qd.nbrCell = nbrCell;

@@ -2736,8 +2736,6 @@ void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const 
                                      const std::string& file, const std::string& key) {
     Host& host = host_;
     const bool interpolate = d.getOrDefault<bool>("interpolate", false);
-    if (interpolate && parallel::nRanks() > 1)
-        io::refuse("functionObjects", key + ": v2412 cuttingPlane (topo) with interpolate true in a decomposed run");
     const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), d, point, normal, true);
     if (interpolate && scheme_ != "cellPoint") {
         io::notices().approximated(file, key + "/interpolationScheme",

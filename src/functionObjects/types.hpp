@@ -673,9 +673,6 @@ public:
     std::vector<io::FieldData> mappedFields() const override;
     void releaseMesh() override;
     void setMappedFields(const std::vector<io::FieldData>& fields) override;
-    // v1912/v2412: per field its totalIter and totalTime (and v2412 window
-    // entries) in uniform/functionObjects/functionObjectProperties.
-    std::string stateEntry() const override;
 
 private:
     struct Item {

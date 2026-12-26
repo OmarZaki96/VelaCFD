@@ -2547,20 +2547,6 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
     }
 }
 
-std::string FieldAverage::stateEntry() const {
-    // (v1912/v2412 functionObjectProperties, written with precision 16; a
-    // window's stored times and field names are left out.)
-    if (io::foundationDialect() || items_.empty()) return {};
-    std::string s = name_ + "\n{\n";
-    for (const auto& it : items_) {
-        s += "    " + it.field + "\n    {\n        totalIter       " + std::to_string(it.count) +
-             ";\n        totalTime       ";
-        io::appendScalar(s, it.totalTime, 16);
-        s += ";\n    }\n";
-    }
-    return s + "}\n";
-}
-
 void FieldAverage::write() {
     if (!subRegion_.empty()) {
         if (log_) host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
