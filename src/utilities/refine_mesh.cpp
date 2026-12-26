@@ -1823,10 +1823,19 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
-        for (const Patch& p : mesh.patches)
+        // A wedge patch is an ordinary boundary patch to multiDirRefinement's
+        // cell cutter; only the no-dictionary choice of directions
+        // (geometricD with wedges) and hexRef8 are not ported for it.
+        std::string wedgePatch;
+        for (const Patch& p : mesh.patches) {
+            if (p.type == "wedge") {
+                if (wedgePatch.empty()) wedgePatch = "wedge patch " + p.name;
+                continue;
+            }
             if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclic" || p.type == "cyclicACMI" ||
-                p.type == "cyclicSlip" || p.type == "nonConformalCyclic" || p.type == "wedge")
+                p.type == "cyclicSlip" || p.type == "nonConformalCyclic")
                 io::refuse(kTool, p.type + " patch " + p.name);
+        }
         printEdgeStats(mesh, control.writePrecision);
 
         // The refinement: cells and directions.
@@ -1845,6 +1854,7 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         if (!dictPath.empty() && dp.is_relative()) dp = root / dp;
         if (!all && !dictPath.empty() && !fs::exists(dp, ec)) throw std::runtime_error("cannot find " + dp.string());
         if (all || !fs::exists(dp, ec)) {
+            if (!wedgePatch.empty()) io::refuse(kTool, wedgePatch + " without a refineMeshDict");
             std::cout << (all ? "" : "Refinement dictionary refineMeshDict not found\n") << "Refining all cells\n\n";
             for (label c = 0; c < mesh.nCells; ++c) cells.push_back(c);
             // The empty direction of a 2-D mesh.
@@ -2001,6 +2011,7 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         io::MeshExtras ox = extras;
         std::vector<label> cellMapOut;
         if (hexPath) {
+            if (!wedgePatch.empty()) io::refuse(kTool, wedgePatch + " with hexRef8 refinement (useHexTopology)");
             refineHex8(mesh, ox, cells, out, cellMapOut);
         } else {
             // The working mesh, points in double precision.
