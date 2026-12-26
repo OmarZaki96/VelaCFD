@@ -1176,7 +1176,7 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
     WallDistance d;
     const std::size_t nC = cellCentres.size();
     d.cells.assign(nC, scalar(0));
-    if (withNormals) d.normals.assign(nC, Vec3{});
+    if (withNormals) d.normals.assign(nC, Vec3{0, 0, 0});
     if (!lt.empty()) {
         ut::octree::Tree tree;
         tree.build(
@@ -1210,16 +1210,15 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
                 });
             // (point::dist: mag(cc - nearest))
             if (idx >= 0) d.cells[c] = mag(best - cc);
-            if (withNormals && idx >= 0) {
-                // The nearest triangle's unit normal: half the cross
-                // product of its edges, divided by its magnitude (zero
-                // below ROOTVSMALL), as triangle::unitNormal.
+            if (idx >= 0 && withNormals) {
+                // triangle::unitNormal: 0.5 (b - a) ^ (c - a), normalised
+                // (zero below VSMALL).
                 const auto& f = lt[static_cast<std::size_t>(idx)];
-                const Vec3 a = lp[static_cast<std::size_t>(f[0])];
-                const Vec3 an =
+                const Vec3& a = lp[static_cast<std::size_t>(f[0])];
+                const Vec3 n =
                     scalar(0.5) * cross(lp[static_cast<std::size_t>(f[1])] - a, lp[static_cast<std::size_t>(f[2])] - a);
-                const scalar m = mag(an);
-                d.normals[c] = m < scalar(1e-150) ? Vec3{} : Vec3{an.x / m, an.y / m, an.z / m};
+                const scalar mn = mag(n);
+                d.normals[c] = mn > scalar(1e-300) ? n / mn : Vec3{0, 0, 0};
             }
         }
     }

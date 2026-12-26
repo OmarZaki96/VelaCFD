@@ -153,7 +153,6 @@ set(VELA_CUDA_SOURCES
   src/fv/dfsem_kernels.cpp
   src/fv/boundary_data.cpp
   src/fv/time_varying_mapped_patch_field.cpp
-  src/fv/patch_function1.cpp
   src/fv/mapped_mixed_field_patch_field.cpp
   src/fv/expr_patch_fields.cpp
   src/fv/free_surface_patch_fields.cpp
@@ -358,6 +357,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/electric_potential.cpp
   src/functionObjects/graph_function_object.cpp
+  src/functionObjects/foam_report.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp

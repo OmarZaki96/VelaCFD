@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <regex>
@@ -47,7 +48,17 @@ namespace Foam {
 using scalar = double;
 using label = int;
 using direction = unsigned char;
-using word = std::string;
+// word: a string, also made from a label (word(i) in OpenFOAM code).
+class word : public std::string {
+public:
+    using std::string::string;
+    word() = default;
+    word(const std::string& s) : std::string(s) {}
+    word(std::string&& s) : std::string(std::move(s)) {}
+    word(int i) : std::string(std::to_string(i)) {}
+    word(long i) : std::string(std::to_string(i)) {}
+    word(long long i) : std::string(std::to_string(i)) {}
+};
 // A path: a string with OpenFOAM's `/` join, name() and path().
 class fileName : public std::string {
 public:
@@ -253,10 +264,14 @@ public:
     scalar operator[](int i) const { return v_[i]; }
     scalar& operator[](int i) { return v_[i]; }
     tensor T() const { return {v_[0], v_[3], v_[6], v_[1], v_[4], v_[7], v_[2], v_[5], v_[8]}; }
+    static const tensor I;  // the identity
+    static const tensor zero;
 
 private:
     scalar v_[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
 };
+inline const tensor tensor::I(1, 0, 0, 0, 1, 0, 0, 0, 1);
+inline const tensor tensor::zero{};
 class sphericalTensor {
 public:
     explicit constexpr sphericalTensor(scalar ii = 0) : ii_(ii) {}
@@ -624,7 +639,10 @@ class Field;
 using scalarField = Field<scalar>;
 using vectorField = Field<vector>;
 using pointField = Field<vector>;
-using labelList = std::vector<label>;
+using labelField = Field<label>;
+using labelList = Field<label>;
+template <class T>
+using List = Field<T>;
 
 template <class T>
 class Field {
@@ -636,6 +654,9 @@ public:
     Field(label n, const T& v) : v_(static_cast<std::size_t>(n), v) {}
     Field(label n, Foam::zero) : v_(static_cast<std::size_t>(n), zeroValue()) {}
     Field(std::initializer_list<T> l) : v_(l) {}
+    Field(std::vector<T> v) : v_(std::move(v)) {}
+    template <class It, class = typename std::iterator_traits<It>::iterator_category>
+    Field(It first, It last) : v_(first, last) {}
     // Patch type names (fvPatchField<T>::zeroGradientType() etc.).
     static word calculatedType() { return "calculated"; }
     static word zeroGradientType() { return "zeroGradient"; }
@@ -659,6 +680,22 @@ public:
     const T* data() const { return v_.data(); }
     // List::append of a value or of a list (which may be this one).
     void append(const T& x) { v_.push_back(x); }
+    // std::vector forms (labelList is a Field<label>).
+    void push_back(const T& x) { v_.push_back(x); }
+    T& at(std::size_t i) { return v_.at(i); }
+    const T& at(std::size_t i) const { return v_.at(i); }
+    template <class... A>
+    T& emplace_back(A&&... a) {
+        return v_.emplace_back(std::forward<A>(a)...);
+    }
+    void reserve(label n) { v_.reserve(static_cast<std::size_t>(n)); }
+    void clear() { v_.clear(); }
+    T& back() { return v_.back(); }
+    const T& back() const { return v_.back(); }
+    T& front() { return v_.front(); }
+    const T& front() const { return v_.front(); }
+    bool operator==(const std::vector<T>& o) const { return v_ == o; }
+    operator const std::vector<T>&() const { return v_; }
     void append(const Field& f) {
         const std::vector<T> copy = f.v_;
         v_.insert(v_.end(), copy.begin(), copy.end());
@@ -738,6 +775,49 @@ Ostream& operator<<(Ostream& os, const Field<T>& f) {
         os << ')' << '\n';
     }
     return os;
+}
+
+// SubField.H: the first n values of a field, from start (a copy here).
+template <class T>
+class SubField : public Field<T> {
+public:
+    SubField(const Field<T>& f, label n, label start = 0)
+        : Field<T>(f.begin() + start, f.begin() + start + n) {}
+};
+
+// Component-wise products of fields and vectors.
+inline Field<vector> cmptMultiply(const Field<vector>& f, const vector& b) {
+    Field<vector> r(f.size());
+    for (label i = 0; i < f.size(); ++i) r[i] = cmptMultiply(f[i], b);
+    return r;
+}
+inline Field<vector> cmptMultiply(const vector& a, const Field<vector>& f) { return cmptMultiply(f, a); }
+inline Field<vector> cmptMultiply(const Field<vector>& a, const Field<vector>& b) {
+    if (a.size() != b.size()) throw std::runtime_error("Field sizes differ in cmptMultiply");
+    Field<vector> r(a.size());
+    for (label i = 0; i < a.size(); ++i) r[i] = cmptMultiply(a[i], b[i]);
+    return r;
+}
+
+// Vector<Cmpt> of other component types (Vector<label> in blockMesh code),
+// written (x y z).
+template <class Cmpt>
+class Vector {
+public:
+    Vector() = default;
+    Vector(Cmpt x, Cmpt y, Cmpt z) : c_{x, y, z} {}
+    Cmpt x() const { return c_[0]; }
+    Cmpt y() const { return c_[1]; }
+    Cmpt z() const { return c_[2]; }
+    Cmpt operator[](direction d) const { return c_[d]; }
+    Cmpt& operator[](direction d) { return c_[d]; }
+
+private:
+    Cmpt c_[3] = {};
+};
+template <class Cmpt>
+Ostream& operator<<(Ostream& os, const Vector<Cmpt>& v) {
+    return os << '(' << v.x() << ' ' << v.y() << ' ' << v.z() << ')';
 }
 
 // transformField.H: every vector of a field transformed by a tensor.
@@ -1286,6 +1366,72 @@ private:
 };
 using dimensionedScalar = dimensioned<scalar>;
 using dimensionedVector = dimensioned<vector>;
+
+// OpenFOAM 14's named dimensions (Foam::dimensions): a dimension set that,
+// called with values, makes a dimensioned value of them (one value: a
+// scalar, three: a vector).
+namespace dimensions {
+struct namedDimension : dimensionSet {
+    using dimensionSet::dimensionSet;
+    dimensioned<scalar> operator()(scalar a) const { return dimensioned<scalar>(*this, a); }
+    dimensioned<vector> operator()(scalar x, scalar y, scalar z) const {
+        return dimensioned<vector>(*this, vector(x, y, z));
+    }
+    dimensioned<vector> operator()(const vector& v) const { return dimensioned<vector>(*this, v); }
+};
+inline const namedDimension dimless(0, 0, 0);
+inline const namedDimension mass(1, 0, 0);
+inline const namedDimension length(0, 1, 0);
+inline const namedDimension time(0, 0, 1);
+inline const namedDimension temperature(0, 0, 0, 1);
+inline const namedDimension moles(0, 0, 0, 0, 1);
+inline const namedDimension current(0, 0, 0, 0, 0, 1);
+inline const namedDimension luminousIntensity(0, 0, 0, 0, 0, 0, 1);
+inline const namedDimension area(0, 2, 0);
+inline const namedDimension volume(0, 3, 0);
+inline const namedDimension rate(0, 0, -1);
+inline const namedDimension velocity(0, 1, -1);
+inline const namedDimension momentum(1, 1, -1);
+inline const namedDimension acceleration(0, 1, -2);
+inline const namedDimension density(1, -3, 0);
+inline const namedDimension momentumDensity(1, -2, -1);
+inline const namedDimension force(1, 1, -2);
+inline const namedDimension energy(1, 2, -2);
+inline const namedDimension energyDensity(1, -1, -2);
+inline const namedDimension specificEnergy(0, 2, -2);
+inline const namedDimension kineticEnergy(1, 2, -2);
+inline const namedDimension kineticEnergyDensity(1, -1, -2);
+inline const namedDimension power(1, 2, -3);
+inline const namedDimension powerDensity(1, -1, -3);
+inline const namedDimension specificPower(0, 2, -3);
+inline const namedDimension entropy(1, 2, -2, -1);
+inline const namedDimension specificEntropy(0, 2, -2, -1);
+inline const namedDimension heatCapacity(1, 2, -2, -1);
+inline const namedDimension specificHeatCapacity(0, 2, -2, -1);
+inline const namedDimension gasConstant(1, 2, -2, -1, -1);
+inline const namedDimension pressure(1, -1, -2);
+inline const namedDimension kinematicPressure(0, 2, -2);
+inline const namedDimension compressibility(0, -2, 2);
+inline const namedDimension kinematicViscosity(0, 2, -1);
+inline const namedDimension dynamicViscosity(1, -1, -1);
+inline const namedDimension kinematicDiffusivity(0, 2, -1);
+inline const namedDimension dynamicDiffusivity(1, -1, -1);
+inline const namedDimension thermalConductivity(1, 1, -3, -1);
+inline const namedDimension turbulentKineticEnergy(0, 2, -2);
+inline const namedDimension kinematicStress(0, 2, -2);
+inline const namedDimension ReynoldsStress(0, 2, -2);
+inline const namedDimension turbulentEpsilon(0, 2, -3);
+inline const namedDimension turbulentOmega(0, 0, -1);
+inline const namedDimension turbulentViscosity(0, 2, -1);
+inline const namedDimension volumetricFlux(0, 3, -1);
+inline const namedDimension volumetricFluxDensity(0, 1, -1);
+inline const namedDimension massFlux(1, 0, -1);
+inline const namedDimension massFluxDensity(1, -2, -1);
+inline const namedDimension heatFlux(1, 2, -3);
+inline const namedDimension heatFluxDensity(1, 0, -3);
+inline const namedDimension charge(0, 0, 1, 0, 0, 1);
+inline const namedDimension chargeDensity(0, -3, 1, 0, 0, 1);
+}  // namespace dimensions
 template <class T>
 Ostream& operator<<(Ostream& os, const dimensioned<T>& d) {
     os << d.name() << ' ' << '[';
@@ -1314,14 +1460,24 @@ public:
         if (!db_) throw std::runtime_error("IOobject " + name_ + ": no registry given (mesh().thisDb())");
         return *db_;
     }
+    // The instance (time or constant) when one was given.
+    const word& instance() const { return instance_; }
+    // name.group (name alone without a group).
+    static word groupName(const word& name, const word& group) {
+        return group.empty() ? name : word(name + "." + group);
+    }
 
 private:
     template <class X>
     void take(const X& x) {
-        if constexpr (std::is_same_v<X, writeOption>) w_ = x;
-        if constexpr (std::is_same_v<X, objectRegistry>) db_ = &x;
+        if constexpr (std::is_same_v<X, writeOption>)
+            w_ = x;
+        else if constexpr (std::is_same_v<X, objectRegistry>)
+            db_ = &x;
+        else if constexpr (std::is_convertible_v<const X&, std::string>)
+            instance_ = word(std::string(x));
     }
-    word name_;
+    word name_, instance_;
     writeOption w_ = NO_WRITE;
     const objectRegistry* db_ = nullptr;
 };
@@ -1377,7 +1533,9 @@ public:
     volField(volField&&) = default;
     // A copy under another name.
     volField(const IOobject& io, const volField& f)
-        : Field<T>(f), name_(io.name()), boundary_(f.boundary_), dims_(f.dims_), mesh_(f.mesh_) {}
+        : Field<T>(f), name_(io.name()), boundary_(f.boundary_), dims_(f.dims_), mesh_(f.mesh_) {
+        instance_ = io.instance();
+    }
     volField(const word& name, const volField& f)
         : Field<T>(f), name_(name), boundary_(f.boundary_), dims_(f.dims_), mesh_(f.mesh_) {}
     // A uniform field on the mesh (defined after fvMesh).
@@ -1460,6 +1618,8 @@ private:
     word name_;
     Boundary boundary_;
     dimensionSet dims_;
+    // (constant: written there by write(), not in the time directory)
+    word instance_;
     const fvMesh* mesh_ = nullptr;
     bool runField_ = false;
     word patchType_ = "calculated";
@@ -1810,6 +1970,19 @@ public:
     }
 };
 
+// The mesh's patches (OpenFOAM's fvBoundaryMesh): a list of fvPatch that
+// also looks patches up by name.
+class fvBoundaryMesh : public std::vector<fvPatch> {
+public:
+    label findPatchID(const word& name) const {
+        for (std::size_t i = 0; i < size(); ++i)
+            if ((*this)[i].name() == name) return static_cast<label>(i);
+        return -1;
+    }
+    // OpenFOAM 13's name for findPatchID.
+    label findIndex(const word& name) const { return findPatchID(name); }
+};
+
 class fvMesh {
 public:
     explicit fvMesh(const VelaCodedContext& c)
@@ -1863,7 +2036,7 @@ public:
         return *db_;
     }
     const polyBoundaryMesh& boundaryMesh() const { return boundaryMesh_; }
-    const std::vector<fvPatch>& boundary() const { return boundary_; }
+    const fvBoundaryMesh& boundary() const { return boundary_; }
     const cellZoneMesh& cellZones() const { return cellZones_; }
     const faceZoneMesh& faceZones() const { return faceZones_; }
     label nFaces() const { return static_cast<label>(c_->nAllFaces); }
@@ -2020,7 +2193,7 @@ private:
     scalarField V_;
     Time time_;
     polyBoundaryMesh boundaryMesh_;
-    std::vector<fvPatch> boundary_;
+    fvBoundaryMesh boundary_;
     cellZoneMesh cellZones_;
     faceZoneMesh faceZones_;
     mutable std::shared_ptr<surfaceScalarField> magSf_;
@@ -2097,8 +2270,33 @@ bool volField<T>::write() const {
     // mode: 1 a field of the run, 2 zeroGradient patches (evaluated by the
     // run), 0 calculated patches with the code's values.
     const int mode = runField_ ? 1 : patchType_ == "zeroGradient" ? 2 : 0;
-    return c.writeField(c.host, name_.c_str(), nc, cells.data(), bnd.data(), dims_.e, mode) != 0;
+    const word path = !runField_ && instance_ == "constant" ? word("constant/" + name_) : name_;
+    return c.writeField(c.host, path.c_str(), nc, cells.data(), bnd.data(), dims_.e, mode) != 0;
 }
+
+// OpenFOAM's IOField: a plain list of values written as <instance>/<name>.
+template <class T>
+class IOField : public Field<T> {
+public:
+    IOField(const IOobject& io, const Field<T>& f) : Field<T>(f), io_(io) {}
+    IOField(const IOobject& io, label n) : Field<T>(n), io_(io) {}
+    const word& name() const { return io_.name(); }
+    bool write() const {
+        VelaCodedContext& c = detail::foContext("write()");
+        if (!c.writeIOField) throw std::runtime_error("write(): IOField " + io_.name() + " cannot be written here");
+        constexpr int nc = detail::nComponents<T>();
+        std::vector<double> v(static_cast<std::size_t>(nc * this->size()));
+        detail::writeField(v.data(), static_cast<const Field<T>&>(*this));
+        return c.writeIOField(c.host, io_.instance().c_str(), io_.name().c_str(), nc, static_cast<long>(this->size()),
+                              v.data()) != 0;
+    }
+
+private:
+    IOobject io_;
+};
+using scalarIOField = IOField<scalar>;
+using vectorIOField = IOField<vector>;
+using tensorIOField = IOField<tensor>;
 
 template <class T>
 void volField<T>::correctBoundaryConditions() {
@@ -2516,8 +2714,73 @@ protected:
 // ------------------------------------------------- coded function objects
 // The function object's dictionary as codeRead sees it (scalar, label,
 // word, Switch and vector entries).
+// dictionary::entries(k1, v1, k2, v2, ...): keywords and values written as
+// text, for dictionaryEntry in #codeStream output.
+struct dictionaryEntryList {
+    std::vector<std::pair<std::string, std::string>> kv;
+};
+template <class V>
+std::string entryValueText(const V& v) {
+    std::string t;
+    {
+        Ostream os(&t, 17);
+        os << v;
+        os.flush();
+    }
+    return t;
+}
+inline void addEntries(dictionaryEntryList&) {}
+template <class K, class V, class... R>
+void addEntries(dictionaryEntryList& l, const K& k, const V& v, const R&... rest) {
+    l.kv.emplace_back(std::string(k), entryValueText(v));
+    addEntries(l, rest...);
+}
+
+// OpenFOAM 14's #codeDict: the entries the code sets on `dict`, written
+// out in order as dictionary entries (a later set of a keyword replaces it).
+inline word name(const label i) { return std::to_string(i); }
+class codeDictEntries {
+public:
+    void set(const word& key, const dictionaryEntryList& e) {
+        std::string t = "\n{\n";
+        for (const auto& [k, v] : e.kv) t += "    " + k + " " + v + ";\n";
+        put(key, t + "}\n");
+    }
+    template <class V>
+    void set(const word& key, const V& v) {
+        put(key, " " + entryValueText(v) + ";\n");
+    }
+    template <class V>
+    void add(const word& key, const V& v) {
+        set(key, v);
+    }
+    void write(Ostream& os) const {
+        std::string t;
+        for (const auto& [k, v] : e_) t += k + v;
+        os << t.c_str();
+    }
+
+private:
+    void put(const word& key, const std::string& text) {
+        for (auto& kv : e_)
+            if (kv.first == key) {
+                kv.second = text;
+                return;
+            }
+        e_.emplace_back(key, text);
+    }
+    std::vector<std::pair<std::string, std::string>> e_;
+};
+
 class dictionary {
 public:
+    template <class... A>
+    static dictionaryEntryList entries(const A&... a) {
+        static_assert(sizeof...(A) % 2 == 0, "dictionary::entries takes keyword, value pairs");
+        dictionaryEntryList l;
+        addEntries(l, a...);
+        return l;
+    }
     explicit dictionary(const VelaCodedContext& c, word scope = "") : c_(&c), scope_(std::move(scope)) {}
     bool found(const word& key) const { return text(key) != nullptr || isDict(key); }
     bool isDict(const word& key) const {
@@ -2742,6 +3005,22 @@ protected:
 
 // The dictionary of a coded PatchFunction1 (OpenFOAM.com's
 // dictionaryContent): its entries, through VelaCFD.
+// A named sub-dictionary written as #codeStream output.
+class dictionaryEntry {
+public:
+    dictionaryEntry(const word& name, const dictionary&, const dictionaryEntryList& entries)
+        : name_(name), entries_(entries) {}
+    friend Ostream& operator<<(Ostream& os, const dictionaryEntry& e) {
+        os << e.name_.c_str() << "\n{\n";
+        for (const auto& [k, v] : e.entries_.kv) os << "    " << k.c_str() << " " << v.c_str() << ";\n";
+        return os << "}\n";
+    }
+
+private:
+    word name_;
+    dictionaryEntryList entries_;
+};
+
 class dictionaryContent {
 public:
     explicit dictionaryContent(const VelaCodedContext& c) : dict_(c) {}
@@ -2808,6 +3087,42 @@ protected:
 private:
     std::unique_ptr<fvMesh> mesh_;
     objectRegistry db_;
+};
+
+// OpenFOAM 14's coded field function: evaluate() sets `field` at the
+// locations C (cell centres, or face centres on a patch) at time t.
+// (Dimensions are carried by the values but not checked against the
+// field's.)
+template <class T>
+class codedFieldFunctionField : public Field<T> {
+public:
+    using Field<T>::Field;
+    codedFieldFunctionField& operator=(const Field<T>& f) {
+        checkSizes(static_cast<const Field<T>&>(*this), f, "=");
+        Field<T>::operator=(f);
+        return *this;
+    }
+    codedFieldFunctionField& operator=(const T& v) {
+        for (label i = 0; i < this->size(); ++i) (*this)[i] = v;
+        return *this;
+    }
+    codedFieldFunctionField& operator=(const dimensioned<T>& v) { return *this = v.value(); }
+    codedFieldFunctionField& operator=(const tmp<Field<T>>& f) { return *this = f(); }
+    // The field's values (OpenFOAM's internal-field accessors).
+    Field<T>& primitiveFieldRef() { return *this; }
+    Field<T>& ref() { return *this; }
+    const Field<T>& primitiveField() const { return *this; }
+};
+template <class T>
+class codedFieldFunctionBase {
+public:
+    explicit codedFieldFunctionBase(VelaCodedContext& c)
+        : t("t", dimTime, static_cast<scalar>(c.time)),
+          C(detail::readField<vector>(c.Cf, c.nFaces)),
+          field(static_cast<label>(c.nFaces)) {}
+    const dimensionedScalar t;
+    const Field<vector> C;
+    codedFieldFunctionField<T> field;
 };
 }  // namespace Foam
 // Coded Function1: value(x) with x = c->time, written to c->value
@@ -2882,6 +3197,10 @@ int velaCodedRun(VelaCodedContext* c) {
                     b.setValue(eqn, c->fieldIndex);
                 eqn.store(*c);
             }
+        } else if constexpr (std::is_base_of_v<Foam::codedFieldFunctionBase<T>, Body>) {
+            Body b(*c);
+            b.evaluate();
+            Foam::detail::writeField(c->value, static_cast<const Foam::Field<T>&>(b.field));
         } else if constexpr (std::is_base_of_v<Foam::codedMotionSolverBase, Body>) {
             const Body b(*c);
             const Foam::tmp<Foam::Field<Foam::vector>> p = b.curPoints();

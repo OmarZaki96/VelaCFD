@@ -8,6 +8,8 @@ tutorial,status,reason. Status is one of the keys of STATUS below.
   tutorial_compatibility.py render --check fail if the page is out of date
   tutorial_compatibility.py import-v2412 TRACKER.csv
   tutorial_compatibility.py import-v1912 TRACKER.csv
+  tutorial_compatibility.py import-of14 TRACKER.csv
+  tutorial_compatibility.py import-v2606 TRACKER.csv
       rebuild a table from a coverage tracker (the working CSVs the
       tutorial sweeps write), turning its notes into plain reasons.
 """
@@ -44,6 +46,21 @@ RELEASES = [
      "OpenFOAM v2412 over the first steps of each tutorial."),
     ("of13", "OpenFOAM 13 (Foundation)",
      "Foundation `foamRun` cases, compared against OpenFOAM 13."),
+    ("of14", "OpenFOAM 14 (Foundation, early support)",
+     "Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these "
+     "cases with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: "
+     "run with OpenFOAM 13 forms` and an approximated notice is recorded, "
+     "because results can differ wherever OpenFOAM 14 changed a solver or a "
+     "default. The tutorials below were compared against OpenFOAM 14 over "
+     "their first steps (see [newer versions](openfoam-versions.md))."),
+    ("v2606", "OpenFOAM v2606 (ESI, early support)",
+     "Early support. v2606 cases follow v2412's formulas apart from the v2606 "
+     "changes listed in [newer versions](openfoam-versions.md); where VelaCFD "
+     "keeps v2412's result (heat diffusion in anisotropic and multi-material "
+     "solids) the log says so and an approximated notice is recorded. Only the "
+     "tutorials that are new in v2606 or changed since v2412 are listed; the "
+     "others behave as in the v2412 table. Compared against OpenFOAM v2606 "
+     "(release candidate 2) over the first steps."),
 ]
 
 
@@ -215,6 +232,86 @@ def import_v1912(src):
     write_table("v1912", out)
 
 
+NOISE = ("PROVEN NOISE", "NOISE", "NOT POINT-COMPARABLE", "ROUND-OFF", "EXPLAINED", "NOT A BUG")
+PENDING = ("LOCAL BRANCH", "ON BRANCH", "ON THE OF14 BRANCH", "PR 594", "PR 555",
+           "PENDING MERGE", "ONCE PR", "CLAUDE/")
+
+
+def plain_newer(release, status, d, tutorial=""):
+    """Plain status and reason for an OpenFOAM 14 or v2606 tracker row."""
+    name = {"of14": "OpenFOAM 14", "v2606": "OpenFOAM v2606"}[release]
+    u = d.upper()
+    first = d.split(";")[0].upper()
+    if status == "matches":
+        return ("coming", COMING) if any(k in first for k in PENDING) else ("matches", "")
+    if status in ("mesh-only",):
+        return "mesh", "Mesh-only tutorial; no solver runs."
+    if status == "not a case":
+        return "not-a-case", "Holds files that another tutorial uses; not a case itself."
+    if status == "timeout":
+        return "not-checked", "Did not finish within the time limit of the comparison run."
+    if status == "not judged":
+        if "TOO LARGE" in u:
+            return "not-checked", "Too large to compare on the test machine."
+        if "NO MESH" in u or "NO DIR" in u:
+            return "not-checked", "The tutorial's mesh step did not run on the test machine."
+        return "not-checked", "Runs, but the first steps write nothing to compare."
+    if status == "runs":
+        if "ITSELF FAILS" in u:
+            return "openfoam-fails", f"{name} itself stopped on this tutorial on the test machine."
+        if "NO COMPARISON" in u:
+            return "not-checked", "Runs; nothing was written to compare over the first steps."
+        if "V2412" in u and "EXPLAINED" in u:
+            return "runs", f"Runs; follows v2412's result where {name} changed the formula."
+        if any(k in u for k in NOISE):
+            return "runs", (f"Runs; the difference is round-off growth that {name}'s own run "
+                            "shows when perturbed.")
+        if any(k in first for k in PENDING) and "MATCH" in u:
+            return "coming", COMING
+        return "runs-open", f"Runs; the difference from {name} is still being investigated."
+    if status == "refused":
+        if any(k in first for k in PENDING) and ("MATCH" in first or "PENDING MERGE" in first):
+            return "coming", COMING
+        if re.search(r"\bISAT\b", u):
+            return "refused", "Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases."
+        if "EXTERNALCOUPLED: WAIT TIME" in u:
+            return "not-checked", ("Needs the external program the tutorial couples to "
+                                   "(externalCoupled), which the comparison does not run.")
+        if "CANNOT FIND FILE" in u or "NO PATCH MATCHES" in u:
+            return "not-checked", "The tutorial's mesh or setup step did not run on the test machine."
+        if "CODEINCLUDE" in u and "NO SUCH FILE" in u:
+            return "refused", ("Not supported yet: a coded function object includes an OpenFOAM "
+                               "header that VelaCFD's coded API does not provide.")
+        m = re.search(r"function object type (\w+) is not implemented", d)
+        if m:
+            return "refused", f"Not supported yet: the {m.group(1)} function object."
+        if "MESH MOVER" in u or "[DYNAMICMESH]" in u:
+            return "refused", "Not supported yet: this kind of moving or changing mesh."
+        m = re.search(r"REFUSED:\s*([^;(]*)", d)
+        if m:
+            return "refused", "Not supported yet: " + m.group(1).strip()[:140].rstrip(".") + "."
+        m = re.search(r"needs ([^;:]*?)(?:\s*\(|:|;|->)", d)
+        if m and d.startswith("12-25 1"):
+            return "refused", "Not supported yet: needs " + m.group(1).strip()[:140] + "."
+        m = re.search(r"unsupported \[([^\]]+)\]:\s*([^;|]*)", d)
+        if m:
+            return "refused", f"Not supported yet ({m.group(1)}): {m.group(2).strip()[:140]}"
+        m = re.search(r"rc=1\s*([^;|]*)", d)
+        if m:
+            return "refused", "VelaCFD stops: " + m.group(1).strip()[:140]
+        return "refused", "Not supported yet."
+    return "not-checked", "Not compared yet."
+
+
+def import_newer(release, src):
+    rows = list(csv.reader(open(src, newline="")))[1:]
+    out = []
+    for t, s, d, *_ in rows:
+        st, why = plain_newer(release, s, d, t)
+        out.append((t, st, why))
+    write_table(release, out)
+
+
 def write_table(name, rows):
     DATA.mkdir(parents=True, exist_ok=True)
     with open(DATA / f"tutorials-{name}.csv", "w", newline="") as f:
@@ -235,6 +332,8 @@ def main(argv):
         import_v2412(argv[2])
     elif len(argv) == 3 and argv[1] == "import-v1912":
         import_v1912(argv[2])
+    elif len(argv) == 3 and argv[1] in ("import-of14", "import-v2606"):
+        import_newer(argv[1].split("-")[1], argv[2])
     else:
         sys.exit(__doc__)
 

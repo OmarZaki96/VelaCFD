@@ -1,0 +1,1 @@
+- Files written in OpenFOAM 13/14 cases open with a seven-line VelaCFD comment box, as long as OpenFOAM's, so tutorial scripts that cut files by line number work (shockFluid/biconic25-55Run35 keeps the first 17 lines of points).

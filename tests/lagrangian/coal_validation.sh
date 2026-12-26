@@ -41,6 +41,19 @@
 
 set -eo pipefail
 
+# Multicolour DIC/DILU (VELA_NATURAL_DIC=0) is pinned here; a caller can still
+# override it. These clouds are chaotic in round-off: when a parcel's step
+# fraction ends one ulp short of 1, a ~4e-19 s extra sub-step follows, and after
+# a sub-step longer than the eddy time stochasticDispersionRAS draws a new eddy
+# on it, which shifts the cloud's random stream. OpenFOAM v1912 itself flips
+# this way: changing only the initial T from 400 to 400.00000000000k (k = 1..20)
+# changes its own lts coal sources by up to 0.43 at iteration 4 in 10 of 20
+# runs. Vela's multicolour order lands on v1912's realisation, OpenFOAM's own
+# sequential order on another one, so the order is pinned to keep these
+# comparisons exact.
+: "${VELA_NATURAL_DIC:=0}"
+export VELA_NATURAL_DIC
+
 BUILD=$(cd "${1:?usage: coal_validation.sh <build-dir> [work-dir]}" && pwd)
 WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"

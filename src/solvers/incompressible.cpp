@@ -445,7 +445,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     allowAcmiScale(setup.acmiScale);
     const io::ControlDict& control = case_.control();
     io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh, setup.interfaceTracking,
-                         setup.meshToMesh);
+                         setup.meshToMesh, algorithm == "potentialFlow");
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     functionsModule_ = io::foundationDialect() && control.dict.getOrDefault<std::string>("solver", "") == "functions";
     if (functionsModule_ && control.dict.found("subSolverTime") &&
@@ -885,8 +885,23 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
     if (!perfs.empty()) {
         // Field name without component suffix.
         std::string n = perfs.front().fieldName;
-        if (perfs.size() > 1 || (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
-                                 n.substr(0, n.size() - 1) == U_->name())) {
+        if (perfs.size() > 1) {
+            // A vector or tensor solve (Ux Uy, sigmaxx sigmaxy ...): the
+            // name its components share.
+            for (const auto& p : perfs) {
+                std::size_t k = 0;
+                while (k < n.size() && k < p.fieldName.size() && n[k] == p.fieldName[k]) ++k;
+                n.resize(k);
+            }
+            // (Uxx Uxy: the components' common start may run into them.)
+            while (!n.empty() && n.size() < perfs.front().fieldName.size() &&
+                   (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
+                   !ctx_->registry().vectorField(n) && !ctx_->registry().symmTensorField(n) &&
+                   !ctx_->registry().tensorField(n))
+                n.pop_back();
+            if (n.empty()) n = U_->name();
+        } else if (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
+                   n.substr(0, n.size() - 1) == U_->name()) {
             n = U_->name();
         }
         if (record) residuals_.emplace(n, maxInit);
@@ -963,6 +978,7 @@ void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDic
     readRestartOldTimes();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
+    functionObjectsStarted();
     if (refinement_) {
         std::string list;
         for (const auto& n : functionObjects_->withoutMeshChange()) list += (list.empty() ? "" : ", ") + n;

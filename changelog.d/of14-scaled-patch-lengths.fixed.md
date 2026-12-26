@@ -1,0 +1,2 @@
+- OpenFOAM 14 blockMesh scales the patches' lengths with the points (`convertToMeters`, `scale`): a mapped patch's `offset` or `distance` and a cyclic's `rotationCentre` or `separation` (incompressibleFluid/mixerSRF, pitzDailyLESDevelopedInlet).
+- OpenFOAM 14 cases run by legacy applications that keep their own equations (rhoPorousSimpleFoam, porousSimpleFoam, adjointShapeOptimisationFoam) use those equations, as on OpenFOAM 13 cases, instead of the solver modules' forms.

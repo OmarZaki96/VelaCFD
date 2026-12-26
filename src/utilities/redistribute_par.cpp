@@ -247,6 +247,34 @@ const std::map<std::string, LibForm>& libraryForms() {
 // OpenFOAM v2412's written forms where they differ from v1912's: the
 // wall functions write their blending and their coefficients only when they
 // differ from the defaults (wallFunctionCoefficients, wallFunctionBlenders).
+// OpenFOAM 13/14 written forms of the library types decomposePar
+// constructs with controlDict libs (atmosphericModels and what it links;
+// from their write functions' entry order).
+const std::map<std::string, LibForm>& libraryFormsFoundation() {
+    static const LibKey T{"type"}, V{"value"};
+    const auto sc = [](const char* key, const char* def = nullptr) {
+        return LibKey{key, def, false, false, false, true};
+    };
+    static const LibForm nut = {T, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), V};
+    static const LibForm atm = {T,        {"z0"},   {"flowDir"}, {"zDir"}, sc("kappa", "0.41"), sc("Cmu", "0.09"),
+                                {"Uref"}, {"Zref"}, {"zGround"},           V};
+    static const std::map<std::string, LibForm> forms = {
+        {"nutkWallFunction", nut},
+        {"nutUWallFunction", nut},
+        {"nutLowReWallFunction", nut},
+        {"nutkAtmRoughWallFunction", {T, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), {"z0"}, V}},
+        {"epsilonWallFunction", {T, V}},
+        {"kqRWallFunction", {T, V}},
+        {"compressible::alphatWallFunction", {T, sc("Prt", "0.85"), V}},
+        {"atmBoundaryLayerInletVelocity", atm},
+        {"atmBoundaryLayerInletK", atm},
+        {"atmBoundaryLayerInletEpsilon", atm},
+        {"turbulentMixingLengthDissipationRateInlet",
+         {T, sc("mixingLength"), {"phi", "phi"}, {"k", "k"}, V}},
+    };
+    return forms;
+}
+
 const std::map<std::string, LibForm>& libraryForms2412() {
     static const LibKey T{"type"}, V{"value"};
     const auto sd = [](const char* key, const char* def) { return LibKey{key, def, false, false, true, true}; };
@@ -336,7 +364,12 @@ const std::map<std::string, LibForm>& libraryForms2412() {
 void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<double>& full,
                  const io::WriteOptions& wo, const std::string& where, const char* tool = kTool) {
     const bool esi24 = !io::foundationDialect() && io::esiVersion() >= 2412;
-    const auto& forms = esi24 && libraryForms2412().count(pd.type) ? libraryForms2412() : libraryForms();
+    if (io::foundationDialect() && (pd.type.rfind("atmBoundaryLayerInlet", 0) == 0) &&
+        pd.dict.findEntry("offset", false, false))
+        io::refuse(tool, where + ": " + pd.type + " with offset");
+    const auto& forms = io::foundationDialect()                       ? libraryFormsFoundation()
+                        : esi24 && libraryForms2412().count(pd.type) ? libraryForms2412()
+                                                                     : libraryForms();
     if (esi24 && libraryForms2412().count(pd.type)) {
         // (wallFunctionBlenders: n only with binomial blending.)
         const std::string b = pd.dict.getOrDefault<std::string>("blending", "stepwise");
@@ -776,10 +809,13 @@ void decomposeLibraryForms(io::FieldData& f, const std::string& path, const Poly
         if (libraryPatchType(f.className, pd.type, libs) != LibraryPatchType::library) continue;
         if (internal.empty()) internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
         const Patch& mp = mesh.patches[p];
-        // (v2412's oversetFvPatchField keeps a value it is given.)
+        // (v2412's oversetFvPatchField keeps a value it is given; OpenFOAM
+        // 13/14 epsilonWallFunction: wallCellWallFunction's constructor
+        // applies a zero-gradient condition too.)
         const bool oversetValue = pd.type == "overset" && pd.hasValue && pd.dict.findEntry("value", false, false) &&
                                   !io::foundationDialect() && io::esiVersion() >= 2412;
-        if ((pd.type == "kqRWallFunction" || pd.type == "overset" || pd.type == "freeSurfaceVelocity") &&
+        if ((pd.type == "kqRWallFunction" || pd.type == "overset" || pd.type == "freeSurfaceVelocity" ||
+             (io::foundationDialect() && pd.type == "epsilonWallFunction")) &&
             !oversetValue) {
             // zeroGradient's dictionary constructor: value = the cells' values.
             pd.value.clear();

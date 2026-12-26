@@ -399,33 +399,6 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
             if (k != "type" && k != "values" && k != "value" && k != "coeffs" && k != "outOfBounds" &&
                 k != "interpolationScheme" && !(k == "units" && type == "table"))
                 io::refuse(tool, at + ": the " + k + " entry of a Function1");
-        if (type == "table" && C->found("units")) {
-            // OpenFOAM 13 writes the values converted to SI and no units; the
-            // arguments stay as read (VelaCFD: time arguments only, [s] or
-            // the engine's [CAD]).
-            const io::TokenList& u = C->lookupStream("units");
-            std::vector<std::string> units;
-            for (std::size_t j = 0; j < u.size(); ++j) {
-                if (!u[j].isPunct('[')) continue;
-                std::string text;
-                for (++j; j < u.size() && !u[j].isPunct(']'); ++j) {
-                    if (u[j].isWord())
-                        text += u[j].text;
-                    else if (u[j].isLabel())
-                        text += std::to_string(u[j].labelValue);
-                    else if (u[j].isPunct())
-                        text += u[j].punct;
-                    else
-                        io::refuse(tool, at + ": units of a table");
-                    text += ' ';
-                }
-                while (!text.empty() && text.back() == ' ') text.pop_back();
-                units.push_back(text);
-            }
-            if (units.size() != 2 || (units[0] != "s" && units[0] != "CAD"))
-                io::refuse(tool, at + ": units of a table other than ([s|CAD] [value unit])");
-            if (!io::unitFactor(units[1], yScale)) io::refuse(tool, at + ": the unit [" + units[1] + "] of a table");
-        }
         const char* lk = type == "table" ? "values" : type == "constant" || type == "uniform" ? "value" : "coeffs";
         if (const io::Entry* le = C->findEntry(lk, false, false); le && le->isStream()) body = le->stream();
     } else {
@@ -827,7 +800,10 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         pd.hasValue = true;
         pd.valueUniform = false;
         pd.value = std::move(v);
-        setFieldEntry(d, "value", pd.value, nc, ltype, wo, size > 0);
+        // (as text: the writer writes the list in the file's format)
+        io::WriteOptions ao = wo;
+        ao.binary = false;
+        d.setText("value", size > 0 ? entryText(pd.value, nc, ltype, ao) : listText(pd.value, nc, ltype, ao));
     };
     auto fill = [&](const std::vector<double>& c) {
         std::vector<double> v;
@@ -840,6 +816,37 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         if (!c.empty()) return fill(c);
         return io::readPatchEntry(d, k, nc, static_cast<std::size_t>(size));
     };
+    // OpenFOAM 14's waveAlpha and waveVelocity (fixedValueInletOutlet):
+    // type, libs (a sized list), value (the patch-internal values when the
+    // file has none), phi if not "phi", liquid if false.
+    if (io::foundationVersion() >= 14 && (pd.type == "waveAlpha" || pd.type == "waveVelocity")) {
+        io::Dictionary out;
+        out.setText("type", pd.type);
+        if (const io::Entry* e = d.findEntry("libs", false, false); e && e->isStream()) {
+            std::vector<std::string> libs;
+            for (const io::Token& t : e->stream())
+                if (t.isStringOrWord()) libs.push_back(t.text);
+            io::TokenList t{io::Token::makeLabel(static_cast<std::int64_t>(libs.size())), io::Token::makePunct('(')};
+            for (const std::string& l : libs) t.push_back(io::Token::makeString(l));
+            t.push_back(io::Token::makePunct(')'));
+            out.set("libs", t);
+        }
+        if (const io::Entry* v = d.findEntry("value", false, false)) {
+            out.set("value", v->stream());
+        } else {
+            pd.value = pi;
+            pd.valueUniform = false;
+            // (as text: the writer writes the list in the file's format)
+            io::WriteOptions ao = wo;
+            ao.binary = false;
+            out.setText("value", size > 0 ? entryText(pd.value, nc, ltype, ao) : listText(pd.value, nc, ltype, ao));
+        }
+        if (has("phi") && d.get<std::string>("phi") != "phi") out.setText("phi", d.get<std::string>("phi"));
+        if (pd.type == "waveAlpha" && has("liquid") && !d.get<bool>("liquid")) out.setText("liquid", "false");
+        d = std::move(out);
+        pd.hasValue = true;
+        return;
+    }
     auto reorder = [&](const std::vector<std::string>& first, const std::vector<std::string>& last,
                        const std::vector<std::string>& drop) {
         io::Dictionary out;
@@ -1026,6 +1033,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 out.setText(k.key, k.def);
                 continue;
             }
+            // (OpenFOAM 14 always writes the tangential velocity, zero by default.)
+            if (!e && t == "pressureInletOutletVelocity" && std::string(k.key) == "tangentialVelocity" &&
+                io::foundationVersion() >= 14) {
+                out.setText(k.key, "uniform (0 0 0)");
+                continue;
+            }
             if (!e) continue;
             if (k.how == Key::func1 && t == "uniformFixedValue" && e->isStream() && !e->stream().empty() &&
                 (!e->stream()[0].isWord() || e->stream()[0].isWord("constant") || e->stream()[0].isWord("uniform") ||
@@ -1055,6 +1068,13 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 }
                 out.set(k.key, c);
                 f1Value = v;
+                continue;
+            }
+            if (io::foundationVersion() >= 14 && t == "pressureInletOutletVelocity" &&
+                std::string(k.key) == "tangentialVelocity" && e->isStream() && !e->stream().empty() &&
+                (e->stream()[0].isWord("uniform") || e->stream()[0].isWord("nonuniform"))) {
+                // (OpenFOAM 14 writes a uniform tangential velocity as read.)
+                out.set(k.key, e->stream());
                 continue;
             }
             if (io::foundationDialect() && t == "pressureInletOutletVelocity" &&
@@ -1386,6 +1406,14 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
     for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})
         if (t == r) io::refuse(tool, where + ": " + t + " (not decoded yet)");
     if (t == "freestream" && has("freestreamBC")) io::refuse(tool, where + ": freestream with a freestreamBC");
+    if (t == "freestreamPressure" && io::foundationDialect()) {
+        // OpenFOAM 13/14: U if different, freestreamValue, supersonic always.
+        static const Form of13 = {
+            {{"U", K::ifDiff, "U"}, {"freestreamValue", K::keep, ""}, {"supersonic", K::always, "false"}},
+            "freestreamValue"};
+        applyForm(of13);
+        return;
+    }
     if (const auto it = forms.find(t); it != forms.end()) {
         applyForm(it->second);
         return;
@@ -2134,11 +2162,13 @@ bool hasProcessorPatches(const PolyMesh& mesh) {
 // flowRateInletVelocity (-Q/sum(rho*magSf) along the normals) and
 // cyclicAMI on an all-zero stencil. Sets the value entry.
 void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
-                              const io::WriteOptions& wo, const std::string& path, const char* tool) {
+                              const io::WriteOptions& wo, const std::string& path, const char* tool,
+                              const char* onlyType) {
     std::unique_ptr<MeshGeometry> geo;
     std::unique_ptr<Couplings> couplings;
     for (std::size_t p = 0; p < f.patches.size() && p < mesh.patches.size(); ++p) {
         io::PatchFieldData& pd = f.patches[p];
+        if (onlyType && pd.type != onlyType) continue;
         const Patch& mp = mesh.patches[p];
         std::vector<double> pi;
         for (label i = 0; i < mp.size; ++i) {
@@ -2150,6 +2180,26 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
             // along the face normals (rho = rhoInlet without a registered rho).
             const io::Dictionary& d = pd.dict;
             const bool volumetric = d.findEntry("volumetricFlowRate", false, false) != nullptr;
+            if (io::foundationDialect() && d.findEntry("meanVelocity", false, false) &&
+                !d.findEntry("profile", false, false)) {
+                // (OpenFOAM 13/14 meanVelocity: -n*U(t) on every face)
+                const std::string where = path + ": patch " + mp.name;
+                const double u = evaluateFunction1(d, "meanVelocity", 1, tool, where)[0];
+                if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+                std::vector<double> v;
+                for (label i = 0; i < mp.size; ++i) {
+                    const Vec3 a = geo->faceAreas[mp.start + i];
+                    const Vec3 n = a / mag(a);
+                    v.push_back(-u * double(n.x));
+                    v.push_back(-u * double(n.y));
+                    v.push_back(-u * double(n.z));
+                }
+                pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
+                pd.value = v;
+                pd.valueUniform = false;
+                pd.hasValue = true;
+                continue;
+            }
             const std::string rhoName = d.getOrDefault<std::string>("rho", "rho");
             const bool extrapolate = [&] {
                 const std::string w = d.getOrDefault<std::string>("extrapolateProfile", "false");
@@ -2327,6 +2377,44 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
             }
             pd.dict.setText("value", dictFieldText(up, 3, "vector", wo));
             pd.value = up;
+            pd.valueUniform = false;
+            pd.hasValue = true;
+        }
+        if (pd.type == "pressureInletOutletVelocity" && nc == 3 && io::foundationDialect() &&
+            !pd.dict.findEntry("value", false, false)) {
+            // OpenFOAM 14 evaluates it without a value: the patch-internal
+            // velocity, reduced to its normal part on faces where that part
+            // points into the domain (U.n < 0).
+            // On those faces the tangential part of tangentialVelocity(t)
+            // is added.
+            std::vector<double> tv(3, 0.0);
+            if (pd.dict.findEntry("tangentialVelocity", false, false))
+                tv = evaluateFunction1(pd.dict, "tangentialVelocity", 3, tool, path + ": patch " + mp.name);
+            if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+            std::vector<double> v(pi), rv(pi.size());
+            for (label i = 0; i < mp.size; ++i) {
+                const Vec3 a = geo->faceAreas[mp.start + i];
+                const double m = double(mag(a)) + 1e-300;
+                const double nn[3] = {double(a.x) / m, double(a.y) / m, double(a.z) / m};
+                double* u = &v[static_cast<std::size_t>(i) * 3];
+                double* r = &rv[static_cast<std::size_t>(i) * 3];
+                const double un = nn[0] * u[0] + nn[1] * u[1] + nn[2] * u[2];
+                const double tn = nn[0] * tv[0] + nn[1] * tv[1] + nn[2] * tv[2];
+                for (int k = 0; k < 3; ++k) r[k] = tv[k] - tn * nn[k];
+                if (un < 0)
+                    for (int k = 0; k < 3; ++k) u[k] = un * nn[k] + r[k];
+            }
+            // (The tangential velocity it writes is that tangential part,
+            // face by face, once mapped.)
+            if (pd.dict.findEntry("tangentialVelocity", false, false)) {
+                io::WriteOptions ao = wo;
+                ao.binary = false;
+                ao.precision = 0;  // (exact: written at the file's precision)
+                pd.dict.setText("tangentialVelocity", mp.size > 0 ? entryText(rv, 3, "vector", ao)
+                                                                  : listText(rv, 3, "vector", ao));
+            }
+            pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
+            pd.value = v;
             pd.valueUniform = false;
             pd.hasValue = true;
         }
@@ -2583,8 +2671,12 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
             // pointBoundaryMesh is in libOpenFOAM; drivenLinearMotion in
             // meshTools, which blockMesh, topoSet, mergeMeshes and setFields
             // link.
+            // MULES: in libfiniteVolume, which these OpenFOAM 13 utilities
+            // link (damBreakPorousBaffle merges damBreakLaminar's switch).
             static const std::set<std::string> meshTools = {"blockMesh", "topoSet", "mergeMeshes", "setFields"};
+            static const std::set<std::string> finiteVolumeTools = {"createBaffles", "setFields"};
             const bool known = registered.count(e->keyword()) || e->keyword() == "pointBoundaryMesh" ||
+                               (e->keyword() == "MULES" && io::foundationDialect() && finiteVolumeTools.count(tool)) ||
                                (e->keyword() == "drivenLinearMotion" && meshTools.count(tool));
             if (e->isDict() || !known)
                 io::refuse(tool,

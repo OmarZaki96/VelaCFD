@@ -315,8 +315,9 @@ label readParticleCount(const std::string& caseDir, const std::string& timeDir, 
     io::ParseOptions po;
     po.caseDir = caseDir;
     const io::Dictionary d = io::readDictionary(up, po);
-    const std::string proc = "processor" + std::to_string(parallel::active() ? parallel::myRank() : 0);
-    if (const io::Dictionary* p0 = d.findDict(proc)) return p0->getOrDefault<label>("particleCount", 0);
+    // A decomposed run: this processor's count under its own name.
+    const std::string key = "processor" + std::to_string(parallel::active() ? parallel::myRank() : 0);
+    if (const io::Dictionary* p0 = d.findDict(key)) return p0->getOrDefault<label>("particleCount", 0);
     return 0;
 }
 
@@ -330,7 +331,8 @@ void writeCloudProperties(const std::string& timeDir, const std::string& cloud, 
     std::filesystem::create_directories(udir);
     std::ofstream os(udir + "/cloudProperties");
     writeFoamHeader(os, "dictionary", time + "/uniform/lagrangian/" + cloud, "cloudProperties");
-    os << "geometry        coordinates;\n\n";
+    // (OpenFOAM 13 writes no geometry entry.)
+    if (!io::foundationDialect()) os << "geometry        coordinates;\n\n";
     for (std::size_t i = 0; i < counts.size(); ++i)
         os << "processor" << i << "\n{\n    particleCount   " << counts[i] << ";\n}\n\n";
     os << "\n// ************************************************************************* //\n";

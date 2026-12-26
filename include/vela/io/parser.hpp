@@ -60,6 +60,9 @@ struct ParseOptions {
     // OpenFOAM Foundation (13) case: #includeEtc takes the built-in
     // Foundation defaults (caseDicts/mesh/generation/...) first.
     bool foundation = false;
+    // Keep OpenFOAM Foundation "value [unit]" entries as written (by
+    // default the value is scaled to SI and the unit dropped).
+    bool keepUnits = false;
 };
 
 // Contents of a FoamFile { ... } header.

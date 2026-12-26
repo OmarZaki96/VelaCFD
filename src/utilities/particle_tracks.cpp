@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <iomanip>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -88,18 +89,22 @@ bool asciiFile(const fs::path& p) {
 std::vector<Parcel> readCloud(const fs::path& dir, const lagrangian::TrackMeshView& view) {
     std::vector<Parcel> out;
     std::error_code ec;
+    // OpenFOAM 13 writes the barycentric coordinates as positions (class
+    // IOPosition).
+    std::string coord = "coordinates";
     if (!fs::exists(dir / "coordinates", ec)) {
-        if (fs::exists(dir / "positions", ec))
+        if (!fs::exists(dir / "positions", ec)) return out;
+        if (!lagrangian::positionsAreBarycentric((dir / "positions").string()))
             io::refuse(kTool, dir.string() + ": a cloud in the pre-v1706 positions format (no coordinates file)");
-        return out;
+        coord = "positions";
     }
-    for (const char* f : {"coordinates", "origId", "origProcId"}) {
+    for (const char* f : {coord.c_str(), "origId", "origProcId"}) {
         if (!fs::exists(dir / f, ec)) io::refuse(kTool, (dir / f).string() + " is missing");
         if (!asciiFile(dir / f)) io::refuse(kTool, "binary cloud files (" + (dir / f).string() + ")");
     }
-    const auto tok = lagrangian::cloudListTokens((dir / "coordinates").string());
+    const auto tok = lagrangian::cloudListTokens((dir / coord).string());
     const auto n = static_cast<std::size_t>(std::stoll(tok.at(0)));
-    const auto co = lagrangian::readCloudNumbers((dir / "coordinates").string(), n, 7);
+    const auto co = lagrangian::readCloudNumbers((dir / coord).string(), n, 7);
     const auto oid = lagrangian::readCloudNumbers((dir / "origId").string(), n, 1);
     const auto opid = lagrangian::readCloudNumbers((dir / "origProcId").string(), n, 1);
     out.resize(n);
@@ -208,11 +213,15 @@ int runSteadyParticleTracks(const std::vector<std::string>& argv) {
 
         io::ParseOptions po;
         po.caseDir = caseDir;
-        const fs::path dictPath = dictOpt.empty()                   ? root / "constant" / "particleTrackDict"
-                                  : fs::path(dictOpt).is_absolute() ? fs::path(dictOpt)
-                                                                    : root / dictOpt;
+        // OpenFOAM 13: system/steadyParticleTracksDict with cloudName;
+        // v1912: constant/particleTrackDict with cloud.
+        const bool of13 = io::foundationDialect();
+        const fs::path dictPath = !dictOpt.empty()
+                                      ? (fs::path(dictOpt).is_absolute() ? fs::path(dictOpt) : root / dictOpt)
+                                  : of13 ? root / "system" / "steadyParticleTracksDict"
+                                         : root / "constant" / "particleTrackDict";
         const io::Dictionary props = io::readDictionary(dictPath.string(), po);
-        const std::string cloud = props.get<std::string>("cloud");
+        const std::string cloud = props.get<std::string>(of13 ? "cloudName" : "cloud");
         const std::vector<std::string> userFields = props.get<std::vector<std::string> >("fields");
 
         std::ostream& out = std::cout;
@@ -417,12 +426,19 @@ int runParticleTracks(const std::vector<std::string>& argv) {
 
         io::ParseOptions po;
         po.caseDir = caseDir;
-        const io::Dictionary props = io::readDictionary((root / "constant" / "particleTrackProperties").string(), po);
-        const std::string cloud = props.get<std::string>("cloud");
+        // OpenFOAM 13: system/particleTracksDict (cloudName, setFormat
+        // required); v1912: constant/particleTrackProperties.
+        const bool of13 = io::foundationDialect();
+        const io::Dictionary props =
+            of13 ? io::readDictionary((root / "system" / "particleTracksDict").string(), po)
+                 : io::readDictionary((root / "constant" / "particleTrackProperties").string(), po);
+        const std::string cloud = props.get<std::string>(of13 ? "cloudName" : "cloud");
         const label sampleFrequency = props.get<label>("sampleFrequency");
         const label maxPositions = props.get<label>("maxPositions");
-        const std::string setFormat = props.getOrDefault<std::string>("setFormat", "vtk");
-        if (setFormat != "vtk") io::refuse(kTool, "setFormat " + setFormat + " (only vtk)");
+        const std::string setFormat =
+            of13 ? props.get<std::string>("setFormat") : props.getOrDefault<std::string>("setFormat", "vtk");
+        if (of13 ? setFormat != "raw" : setFormat != "vtk")
+            io::refuse(kTool, "setFormat " + setFormat + (of13 ? " (raw is implemented)" : " (only vtk)"));
         if (sampleFrequency <= 0) io::refuse(kTool, "sampleFrequency below 1 (OpenFOAM divides by it)");
 
         std::ostream& out = std::cout;
@@ -471,6 +487,34 @@ int runParticleTracks(const std::vector<std::string>& argv) {
 
         const fs::path vtkDir = rootName / "VTK";
         fs::create_directories(vtkDir);
+        if (of13) {
+            // OpenFOAM 13's raw set writer: a header of right-aligned
+            // column names, the points of each track, two blank lines between
+            // tracks (empty tracks write nothing).
+            const fs::path file = vtkDir / "tracks.xy";
+            out << "\nWriting particle tracks in " << setFormat << " format to \"" << vtkDir.string() << "\"\n\n";
+            const int cw = prec + 7;
+            std::ostringstream os;
+            os << "# " << std::setw(cw - 2) << "x" << ' ' << std::setw(cw) << "y" << ' ' << std::setw(cw) << "z" << "\n";
+            os << std::setprecision(prec);
+            bool first = true;
+            for (const auto& tr : tracks) {
+                if (tr.empty()) continue;
+                if (!first) os << "\n\n\n";
+                for (std::size_t i = 0; i < tr.size(); ++i) {
+                    if (i) os << "\n";
+                    os << std::setw(cw) << static_cast<double>(tr[i].x) << ' ' << std::setw(cw)
+                       << static_cast<double>(tr[i].y) << ' ' << std::setw(cw) << static_cast<double>(tr[i].z);
+                }
+                first = false;
+            }
+            if (!first) os << "\n";
+            std::ofstream f(file, std::ios::binary);
+            f << os.str();
+            if (!f) throw std::runtime_error("cannot write " + file.string());
+            out << "End\n\n";
+            return 0;
+        }
         const fs::path vtkFile = vtkDir / "particleTracks.vtk";
         out << "\nWriting particle tracks in " << setFormat << " format to \"" << vtkFile.string() << "\"\n\n";
         std::ostringstream os;

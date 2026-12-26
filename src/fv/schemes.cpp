@@ -66,17 +66,14 @@ InterpScheme parseDesHybrid(const std::vector<std::string>& t, std::size_t i, co
     d->sigmaMin = toScalar(t[j + 4], entry);
     d->sigmaMax = toScalar(t[j + 5], entry);
     d->OmegaLim = toScalar(t[j + 6], entry);
-    // v2412 reads an optional eighth number, the nut limiter (v1912 stops
-    // after OmegaLim and leaves it unread). v2412 takes it as a floating
-    // token: an integer (10, not 10.0) reads as 0, which leaves nut as it
-    // is, like no limiter.
+    // v2412 reads an optional nutLim (readScalarOrDefault); v1912 has none.
     if (io::v2412Dialect() && j + 7 < t.size()) {
-        const std::string& w = t[j + 7];
         char* end = nullptr;
-        const double v = std::strtod(w.c_str(), &end);
-        if (!w.empty() && end == w.c_str() + w.size()) {
-            const bool floating = w.find_first_of(".eE") != std::string::npos;
-            d->nutLim = floating ? static_cast<scalar>(v) : scalar(0);
+        const std::string& w = t[j + 7];
+        std::strtod(w.c_str(), &end);
+        if (end && *end == '\0' && !w.empty()) {
+            d->nutLim = toScalar(w, entry);
+            d->nutLimGiven = true;
         }
     }
     // OpenFOAM's checks.

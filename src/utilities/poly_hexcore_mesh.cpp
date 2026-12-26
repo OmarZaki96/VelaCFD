@@ -843,8 +843,9 @@ struct CutStats {
     std::set<mesher::Lattice> unsnap;  // on points of cubes that could not be cut
     std::size_t pockets = 0, splitWalls = 0, cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0,
                 unmatched = 0, merged = 0, agglomerated = 0, joined = 0, sheetWalls = 0, sheetSnapped = 0,
-                invertedWalls = 0, cornerSnapped = 0, skewJoined = 0, skewMerged = 0, sheetFallback = 0,
-                featurePoints = 0, featureSplits = 0;
+                invertedWalls = 0, cornerSnapped = 0, cornerCells = 0, skewJoined = 0, skewMerged = 0,
+                sheetFallback = 0, featurePoints = 0, featureSplits = 0;
+    std::vector<long> splitLeaves;  // cubes split in two along a corner
 };
 
 // Crossings of the segment a-b with the surface: parameters t in (0, 1)
@@ -949,7 +950,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                      const std::vector<Triangle>& tris, const std::vector<std::string>& patchNames,
                      const std::vector<std::string>& patchTypes, double clampFraction, double snapFraction,
                      double minVolumeFraction, int wallFanPoints, const std::set<mesher::Lattice>& noSnap,
-                     CutStats& stats, std::vector<double>& cellSize, double featureAngle) {
+                     CutStats& stats, std::vector<double>& cellSize, double featureAngle,
+                     const std::set<long>& noCornerSplit) {
     static const bool timing = std::getenv("VELA_PHC_TIMING") != nullptr;
     auto tPrev = std::chrono::steady_clock::now();
     // Patches of zone surfaces: their walls are joined in pairs at the end,
@@ -1263,6 +1265,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     // (the mean of those crossings) and becomes an "on" point (class 2), so
     // no tiny wall faces or slivers are cut next to it.
     std::unordered_map<Lattice, D3, LatticeKeyHash> snapped;
+    const bool splitCorners = featureAngle > 0;  // with sharp edges: corner cubes split in two
     if (snapFraction > 0)
         for (const auto& [p, nbrs] : adj) {
             const auto cp = cls.find(p);
@@ -1871,6 +1874,17 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         bool sheet = false;  // a wall on a thin sheet
     };
     std::vector<std::vector<CellFace>> cellFaces;
+    // Corner splits of the leaf being built: on a whole cube face with one
+    // solid corner whose run bends through a sharp-edge point F (a convex
+    // corner of the solid crossing the face), the run is split from F to
+    // the face's opposite corner O, so the cube's cell can be split in two
+    // along the edge (two convex cells, each with a flat wall) instead of
+    // one cell with a wall bent across it.
+    struct CornerSplit {
+        label f, o;
+        Lattice oLat;
+    };
+    std::vector<CornerSplit> cornerSplits;
     std::unordered_map<RunKey, std::array<label, 2>, RunKeyHash> runCells;  // up to 2 cells (-1: none)
     auto pieceKey = [](std::size_t l, const mesher::Octree::Piece& pc) {
         if (pc.nbr < 0) return std::pair<long, long>{static_cast<long>(l), -1 - pc.boxFace};
@@ -1893,6 +1907,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             tree.facePieces(l, pcs);
         leafPieces = cut[l] ? lp : nullptr;
         leafReady = false;
+        cornerSplits.clear();
         for (const auto& pc : *lp) {
             const auto [ka, kb] = pieceKey(l, pc);
             const std::size_t m = pc.v.size();
@@ -1942,6 +1957,42 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             std::vector<std::vector<label>> split;
             for (const auto& r : runs) sheetSplit(r, split);
             if (!edgeSheet.empty()) insertSheetFeatures(ka, kb, pc, split);
+            if (splitCorners && split.size() == 1 && m == 4 && edgeSheet.empty()) {
+                int nSolid = 0, sAt = -1;
+                for (std::size_t i = 0; i < 4; ++i)
+                    if (c[i] == 0) {
+                        ++nSolid;
+                        sAt = static_cast<int>(i);
+                    }
+                std::vector<label>& r = split[0];
+                const std::size_t oAt4 = (static_cast<std::size_t>(sAt) + 2) % 4;
+                if (nSolid == 1 && c[oAt4] == 1 && r.size() >= 4 && featurePoint(r.back())) {
+                    const Lattice& oLat = pc.v[oAt4];
+                    const label o = latId(oLat);
+                    const auto oIt = std::find(r.begin(), r.end() - 1, o);
+                    const auto k = static_cast<std::size_t>(oIt - r.begin());
+                    // Both halves: O, F and at least one more point.
+                    if (oIt != r.end() - 1 && k >= 1 && r.size() - 1 - k >= 2) {
+                        const label f = r.back();
+                        std::vector<label> a(r.begin(), r.begin() + static_cast<std::ptrdiff_t>(k) + 1);
+                        a.push_back(f);
+                        std::vector<label> b(r.begin() + static_cast<std::ptrdiff_t>(k), r.end());
+                        auto keyOf = [&](const std::vector<label>& v) {
+                            label mn = std::numeric_limits<label>::max();
+                            for (label q : v)
+                                if (q != o && q != f) mn = std::min(mn, q);
+                            return mn;
+                        };
+                        const label ka2 = keyOf(a), kb2 = keyOf(b);
+                        polys.push_back(
+                            {std::move(a), {ka, kb, ka2}, pc.nbr < 0 ? pc.boxFace : -1, false, partial, anyFluid, l});
+                        polys.push_back(
+                            {std::move(b), {ka, kb, kb2}, pc.nbr < 0 ? pc.boxFace : -1, false, partial, anyFluid, l});
+                        if (cut[l]) cornerSplits.push_back({f, o, oLat});
+                        continue;
+                    }
+                }
+            }
             for (auto& r : split) {
                 const label mn = keyPoint(r);
                 polys.push_back(
@@ -2040,6 +2091,18 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         bool broken = false;
         for (const auto& [p, b] : balance) broken = broken || b != 0;
         std::vector<CellFace> all = polys;
+        // A corner split on two opposite faces whose corners O are the two
+        // ends of one cube edge: the cell is split by the quad F F' O' O.
+        std::array<label, 4> quad{-1, -1, -1, -1};  // F_a, F_b, O_b, O_a
+        if (cornerSplits.size() == 2) {
+            const CornerSplit& sa = cornerSplits[0];
+            const CornerSplit& sb = cornerSplits[1];
+            int diff = 0;
+            for (int k = 0; k < 3; ++k) diff += sa.oLat[k] != sb.oLat[k];
+            if (diff == 1 && sa.f != sb.f && !noCornerSplit.count(static_cast<long>(l)))
+                quad = {sa.f, sb.f, sb.o, sa.o};
+        }
+        bool quadSplit = false;
         // A wall loop of more than wallFanPoints points is split into a fan
         // of triangles around its centre moved onto the surface, which
         // follows the surface inside the cube and keeps the faces planar.
@@ -2099,7 +2162,15 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             D3 ca, na, cb, nb;
             centreNormal(a, ca, na);
             centreNormal(b, cb, nb);
-            if (dot(na, sub(cb, ca)) >= 0 || dot(nb, sub(ca, cb)) >= 0) {
+            const bool byQuad = quad[0] >= 0 && !quadSplit &&
+                                ((loop[at[0]] == quad[0] && loop[at[1]] == quad[1]) ||
+                                 (loop[at[0]] == quad[1] && loop[at[1]] == quad[0]));
+            if (byQuad) {
+                quadSplit = true;  // the cell is split along the edge: both halves convex
+                addWall(a);
+                addWall(b);
+                return;
+            } else if (dot(na, sub(cb, ca)) >= 0 || dot(nb, sub(ca, cb)) >= 0) {
                 addWall(loop);
                 return;
             }
@@ -2148,6 +2219,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
         // Components: polygons sharing an edge (a sheet chord joins nothing
         // when the sheet cuts the cube through).
+        std::set<std::pair<label, label>> blocked;  // edges that join no polygons (the corner split)
         auto components = [&](bool splitSheets) {
             std::vector<std::size_t> parent(all.size());
             for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = i;
@@ -2161,6 +2233,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 for (std::size_t k = 0; k < v.size(); ++k) {
                     const label p0 = v[k], p1 = v[(k + 1) % v.size()];
                     if (splitSheets && sheetPoint(p0) && sheetPoint(p1)) continue;
+                    if (!blocked.empty() && blocked.count({std::min(p0, p1), std::max(p0, p1)})) continue;
                     const auto a0 = static_cast<std::uint64_t>(std::min(p0, p1));
                     const auto b0 = static_cast<std::uint64_t>(std::max(p0, p1));
                     const auto [it, added] = edgeOwner.emplace((a0 << 32) | b0, i);
@@ -2238,6 +2311,46 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 ++stats.sheetFallback;
             } else
                 stats.sheetWalls += walls;
+        }
+        if (comps.empty() && quadSplit) {
+            // Two cells, each closed by the quad.
+            auto edge = [](label a, label b) { return std::pair<label, label>{std::min(a, b), std::max(a, b)}; };
+            blocked = {edge(quad[0], quad[1]), edge(quad[1], quad[2]), edge(quad[2], quad[3]), edge(quad[3], quad[0])};
+            comps = components(false);
+            blocked.clear();
+            std::size_t nFluid = 0;
+            for (auto& [r, faces] : comps) {
+                (void)r;
+                bool fluid = false;
+                for (const CellFace& f : faces) fluid = fluid || (!f.wall && f.fluid);
+                nFluid += fluid;
+            }
+            if (comps.size() == 2 && nFluid == 2) {
+                const label mnq = *std::min_element(quad.begin(), quad.end());
+                for (auto& [r, faces] : comps) {
+                    (void)r;
+                    D3 cc{0, 0, 0};
+                    std::size_t n = 0;
+                    for (const CellFace& f : faces)
+                        for (label q : f.v) {
+                            cc = add(cc, points[static_cast<std::size_t>(q)]);
+                            ++n;
+                        }
+                    cc = mul(1.0 / static_cast<double>(n), cc);
+                    std::vector<label> qv(quad.begin(), quad.end());
+                    D3 qc{0, 0, 0}, qn{0, 0, 0};
+                    for (label q : qv) qc = add(qc, mul(0.25, points[static_cast<std::size_t>(q)]));
+                    for (std::size_t k = 0; k < 4; ++k)
+                        qn = add(qn, cross(sub(points[static_cast<std::size_t>(qv[k])], qc),
+                                           sub(points[static_cast<std::size_t>(qv[(k + 1) % 4])], qc)));
+                    if (dot(qn, sub(qc, cc)) < 0) std::reverse(qv.begin(), qv.end());
+                    faces.push_back(
+                        {std::move(qv), {static_cast<long>(l), static_cast<long>(l), mnq}, -1, false, false, true, l});
+                }
+                ++stats.cornerCells;
+                stats.splitLeaves.push_back(static_cast<long>(l));
+            } else
+                comps.clear();
         }
         if (comps.empty()) comps = components(false);
         for (auto& [r, faces] : comps) {
@@ -3608,6 +3721,93 @@ std::vector<std::array<double, 3>> wallOnSurface(const PolyMesh& mesh, const std
 // Faces of patches from firstWallPatch on are handled; those before
 // firstSurfacePatch (the domain box's sides) only join faces of their own
 // patch.
+// Centres of the cells on faces whose skewness (checkMesh's measure)
+// exceeds limit.
+std::vector<D3> skewedCellCentres(const PolyMesh& m, double limit) {
+    const auto nF = static_cast<std::size_t>(m.nFaces());
+    const auto nC = static_cast<std::size_t>(m.nCells);
+    const std::size_t nInt = m.neighbour.size();
+    std::vector<D3> P(m.points.size());
+    for (std::size_t i = 0; i < P.size(); ++i)
+        P[i] = {static_cast<double>(m.points[i].x), static_cast<double>(m.points[i].y),
+                static_cast<double>(m.points[i].z)};
+    std::vector<D3> fc(nF), fa(nF);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const label* v = m.face(static_cast<label>(f));
+        const auto n = static_cast<std::size_t>(m.faceSize(static_cast<label>(f)));
+        D3 pc{0, 0, 0};
+        for (std::size_t k = 0; k < n; ++k) pc = add(pc, P[static_cast<std::size_t>(v[k])]);
+        pc = mul(1.0 / static_cast<double>(n), pc);
+        D3 sumN{0, 0, 0}, sumNc{0, 0, 0};
+        double sumA = 0;
+        for (std::size_t k = 0; k < n; ++k) {
+            const D3& a = P[static_cast<std::size_t>(v[k])];
+            const D3& b = P[static_cast<std::size_t>(v[(k + 1) % n])];
+            const D3 nn = cross(sub(b, a), sub(pc, a));
+            const double an = std::sqrt(dot(nn, nn));
+            sumN = add(sumN, nn);
+            sumA += an;
+            sumNc = add(sumNc, mul(an, add(add(a, b), pc)));
+        }
+        fc[f] = sumA < 1e-300 ? pc : mul(1.0 / (3.0 * sumA), sumNc);
+        fa[f] = mul(0.5, sumN);
+    }
+    std::vector<D3> est(nC, D3{0, 0, 0}), cc(nC, D3{0, 0, 0});
+    std::vector<double> nFc(nC, 0.0), vol(nC, 0.0);
+    for (std::size_t f = 0; f < nF; ++f) {
+        const auto o = static_cast<std::size_t>(m.owner[f]);
+        est[o] = add(est[o], fc[f]);
+        nFc[o] += 1;
+        if (f < nInt) {
+            const auto q = static_cast<std::size_t>(m.neighbour[f]);
+            est[q] = add(est[q], fc[f]);
+            nFc[q] += 1;
+        }
+    }
+    for (std::size_t c = 0; c < nC; ++c) est[c] = mul(1.0 / std::max(1.0, nFc[c]), est[c]);
+    auto addPyr = [&](std::size_t c, std::size_t f, double sign) {
+        const double pv = sign * dot(fa[f], sub(fc[f], est[c])) / 3.0;
+        vol[c] += pv;
+        cc[c] = add(cc[c], mul(pv, add(mul(0.75, fc[f]), mul(0.25, est[c]))));
+    };
+    for (std::size_t f = 0; f < nF; ++f) {
+        addPyr(static_cast<std::size_t>(m.owner[f]), f, 1.0);
+        if (f < nInt) addPyr(static_cast<std::size_t>(m.neighbour[f]), f, -1.0);
+    }
+    for (std::size_t c = 0; c < nC; ++c) cc[c] = std::abs(vol[c]) > 1e-300 ? mul(1.0 / vol[c], cc[c]) : est[c];
+    auto skewNorm = [&](std::size_t f, const D3& sv, double fd) {
+        const double msv = std::sqrt(dot(sv, sv));
+        const D3 svh = mul(1.0 / (msv + 1e-300), sv);
+        const label* v = m.face(static_cast<label>(f));
+        for (label k = 0; k < m.faceSize(static_cast<label>(f)); ++k)
+            fd = std::max(fd, std::abs(dot(svh, sub(P[static_cast<std::size_t>(v[k])], fc[f]))));
+        return msv / fd;
+    };
+    std::vector<D3> outC;
+    for (std::size_t f = 0; f < nF; ++f) {
+        const D3& co = cc[static_cast<std::size_t>(m.owner[f])];
+        double sk;
+        if (f < nInt) {
+            const D3& cn = cc[static_cast<std::size_t>(m.neighbour[f])];
+            const D3 d = sub(cn, co), cpf = sub(fc[f], co);
+            const double ad = dot(fa[f], d);
+            sk = std::abs(ad) <= 0
+                     ? 1e300
+                     : skewNorm(f, sub(cpf, mul(dot(fa[f], cpf) / ad, d)), 0.2 * std::sqrt(dot(d, d)) + 1e-300);
+        } else {
+            const double ma = std::sqrt(dot(fa[f], fa[f]));
+            if (ma <= 0) continue;
+            const D3 n = mul(1.0 / ma, fa[f]), cpf = sub(fc[f], co);
+            const D3 d = mul(dot(n, cpf), n);
+            sk = skewNorm(f, sub(cpf, d), 0.4 * std::sqrt(dot(d, d)) + 1e-300);
+        }
+        if (sk <= limit) continue;
+        outC.push_back(co);
+        if (f < nInt) outC.push_back(cc[static_cast<std::size_t>(m.neighbour[f])]);
+    }
+    return outC;
+}
+
 std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::vector<char>& keepPatch = {},
                                  label firstSurfacePatch = -1, bool internalToo = false) {
     std::size_t total = 0;
@@ -5059,6 +5259,17 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
         // as a ledge narrower than the cube): a wall face turned by more
         // than edgeRefinement's angle from the surface under it marks its
         // cube, which is refined once and the cut redone, up to `levels` times.
+        // Cells left with a skewed face (checkMesh's measure above 4, such
+        // as parts smaller than the cubes) mark their cubes, which are
+        // refined once and the cut redone, up to `levels` times. Off by
+        // default: on the tutorials it cleared most skewed faces (LES
+        // motorBike 23 to 0) but meshed up to 4x slower, and simpleFoam's
+        // motorBike went from 2 to 3 (docs/meshing.md).
+        int skewLevels = 0;
+        if (const io::Dictionary* sr = refinement.findDict("skewRefinement")) {
+            skewLevels = static_cast<int>(sr->getOrDefault<double>("levels", 4.0));
+            if (skewLevels < 0) throw std::runtime_error("skewRefinement: levels >= 0");
+        }
         int edgeLevels = 0;
         double edgeCos = std::cos(30.0 * M_PI / 180.0);
         if (const io::Dictionary* er = refinement.findDict("edgeRefinement")) {
@@ -5886,6 +6097,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             if (cutCellsOn) {
                 CutStats st;
                 std::set<mesher::Lattice> noSnap;
+                std::set<long> noCornerSplit;
                 const int wallFan = static_cast<int>(dict.getOrDefault<double>("wallFanPoints", 1000));
                 const double clamp = dict.getOrDefault<double>("crossingClamp", 0.02);
                 const double minVolumeFraction = dict.getOrDefault<double>("minVolumeFraction", 0.2);
@@ -5898,11 +6110,27 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 for (int attempt = 0;; ++attempt) {
                     st = CutStats{};
                     mesh = cutCellMesh(tree, cut, seed, *gridPtr, tris, patchNames, patchTypes, clamp, snap,
-                                       minVolumeFraction, wallFan, noSnap, st, cellSize, sharpAngle);
-                    std::size_t added = 0;
+                                       minVolumeFraction, wallFan, noSnap, st, cellSize, sharpAngle, noCornerSplit);
+                    std::size_t added = 0, addedC = 0;
                     for (const auto& q : st.unsnap) added += noSnap.insert(q).second;
-                    if (added == 0 || attempt == 4) break;
-                    std::cout << "Retrying without snapping " << added << " points\n";
+                    // Corner cubes split in two next to a cell with a
+                    // skewed face (a thin half merged into a long cell)
+                    // are left whole in the next attempt.
+                    if (!st.splitLeaves.empty())
+                        for (const D3& x : skewedCellCentres(mesh, 4.0))
+                            for (const long r : st.splitLeaves) {
+                                const D3 lo = tree.lower(static_cast<std::size_t>(r));
+                                const D3 hi = tree.upper(static_cast<std::size_t>(r));
+                                bool in = true;
+                                for (int d = 0; d < 3 && in; ++d) {
+                                    const double g = 1.5 * (hi[d] - lo[d]);
+                                    in = x[d] >= lo[d] - g && x[d] <= hi[d] + g;
+                                }
+                                if (in) addedC += noCornerSplit.insert(r).second;
+                            }
+                    if ((added == 0 && addedC == 0) || attempt == 4) break;
+                    if (added) std::cout << "Retrying without snapping " << added << " points\n";
+                    if (addedC) std::cout << "Retrying with " << addedC << " corner cubes left whole\n";
                 }
                 std::cout << "Cut cells: " << st.cutCubes << " cut cubes -> " << st.cutCells << " cells, "
                           << st.wallFaces << " wall faces, " << st.dropped << " cells not connected dropped";
@@ -5916,6 +6144,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     std::cout << ", " << st.sheetFallback
                               << " cut cubes a sheet crosses left whole (its walls did not close)";
                 if (st.skewJoined) std::cout << ", " << st.skewJoined << " skewed wall faces joined to a neighbour";
+                if (st.cornerCells) std::cout << ", " << st.cornerCells << " cubes split in two along a corner";
                 if (st.featurePoints)
                     std::cout << ", " << st.featurePoints << " sharp-edge points (" << st.featureSplits
                               << " walls split along an edge)";
@@ -5942,7 +6171,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             mesh.validate();
             // One redo for thin parts; one per edgeRefinement level for
             // sharp edges (each finds the faces still cut across an edge).
-            if (!cutCellsOn || thinPass >= std::max(1, edgeLevels)) break;
+            if (!cutCellsOn || thinPass >= std::max({1, edgeLevels, skewLevels})) break;
             // Surface points next to the fluid with no wall within half a
             // cube: the cubes they are in are refined thinLevels times over,
             // and the cut redone once.
@@ -6113,7 +6342,7 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             // the refinement costs coverage) and names the setting when
             // many faces are cut across an edge.
             const bool edgeWarn = edgeLevels == 0 && thinPass == 0 && !(addLayersOn && nLayers > 0);
-            if (edgeLevels > 0 || edgeWarn) {
+            if ((edgeLevels > 0 && thinPass < edgeLevels) || edgeWarn) {
                 std::vector<label> wallFaces;
                 for (const Patch& pp : mesh.patches) {
                     const auto pi = static_cast<label>(&pp - mesh.patches.data());
@@ -6194,19 +6423,26 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                              "refinement { thinRefinement { levels 2; } } refines there (docs/meshing.md)\n";
                 lost.clear();
             }
-            if (lost.empty() && edgeLost.empty()) break;
+            // Skewed cells (skewRefinement).
+            std::vector<D3> skewAt;
+            if (thinPass < skewLevels) skewAt = skewedCellCentres(mesh, 4.0);
+            if (!skewAt.empty())
+                std::cout << "Skewed faces: " << skewAt.size() << " cells next to them; refining there\n";
+            if (lost.empty() && edgeLost.empty() && skewAt.empty()) break;
             if (!lost.empty())
                 std::cout << "Thin parts: " << nThinPatches << " patch(es) lost more than " << 100 * thinFraction
                           << "% of their area in the cut; refining there\n";
             if (!edgeLost.empty())
                 std::cout << "Sharp edges: " << edgeLost.size() << " wall faces cut across an edge; refining there\n";
             std::sort(lost.begin(), lost.end());
-            for (int k = 0; k < std::max(lost.empty() ? 0 : thinLevels, edgeLost.empty() ? 0 : 1); ++k) {
+            for (int k = 0;
+                 k < std::max({lost.empty() ? 0 : thinLevels, edgeLost.empty() ? 0 : 1, skewAt.empty() ? 0 : 1}); ++k) {
                 std::vector<char> flags(tree.size(), 0);
                 std::size_t nFlag = 0;
                 std::vector<D3> marks;
                 if (k < thinLevels) marks.insert(marks.end(), lost.begin(), lost.end());
                 if (k == 0) marks.insert(marks.end(), edgeLost.begin(), edgeLost.end());
+                if (k == 0) marks.insert(marks.end(), skewAt.begin(), skewAt.end());
                 for (const D3& q : marks) {
                     const long lq = tree.findLeaf(q);
                     if (lq < 0 || flags[static_cast<std::size_t>(lq)] ||
@@ -7207,6 +7443,13 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 }
                 zones->patches.push_back(std::move(info));
             }
+        }
+        if (cutCellsOn && skewLevels == 0) {
+            const std::size_t nSkew = skewedCellCentres(mesh, 4.0).size();
+            if (nSkew)
+                std::cout << "Note: " << nSkew
+                          << " cells next to skewed faces (often parts smaller than the cubes): "
+                             "refinement { skewRefinement { levels 4; } } refines there and recuts (docs/meshing.md)\n";
         }
         return mesh;
     }

@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <ostream>
+#include <set>
 
 #include "../mesh/ncc/stitcher.hpp"
 #include "vela/core/exec.hpp"
@@ -107,18 +108,20 @@ void remapNonConformalMappedPatchFields(const fv::FvContext& ctx, const NonConfo
                                         const std::vector<fv::volScalarField*>& more) {
     const std::vector<NonConformalPatchFaceMap> maps = nonConformalMappedPatchMaps(before, after);
     if (maps.empty()) return;
-    // (the registry holds the solver's own, non-const fields)
+    // (the registry holds the solver's own, non-const fields). A field
+    // registered under two names (nut is also "turbulence:nut") or passed
+    // in more as well is remapped once: a second remap would move its
+    // already-remapped values again.
+    std::set<const void*> done;
     for (const auto& [name, f] : ctx.registry().scalarFields())
-        for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<scalar>&>(*f), m);
+        if (done.insert(f).second)
+            for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<scalar>&>(*f), m);
     for (const auto& [name, f] : ctx.registry().vectorFields())
-        for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<Vec3>&>(*f), m);
-    // (a field the registry also holds, under any name, is remapped once)
-    for (fv::volScalarField* f : more) {
-        bool held = false;
-        for (const auto& [name, g] : ctx.registry().scalarFields()) held = held || g == f;
-        if (!held)
+        if (done.insert(f).second)
+            for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<Vec3>&>(*f), m);
+    for (fv::volScalarField* f : more)
+        if (done.insert(f).second)
             for (const auto& m : maps) remapMappedPatchField(ctx, *f, m);
-    }
 }
 
 void IncompressibleSolver::createMeshMotion(double t0) {

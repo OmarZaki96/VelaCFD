@@ -17,7 +17,7 @@ namespace {
 
 // The fluctuation of eddy e at point (px, py, pz); u = 0 outside its
 // support.
-VELA_HD inline void uDash(const EddyData& e, double px, double py, double pz, const double* n, bool v2412, double* u) {
+VELA_HD inline void uDash(const EddyData& e, double px, double py, double pz, const double* n, bool closed, double* u) {
     // position(n) = position0 + n x
     const double cx = e.position0[0] + n[0] * e.x;
     const double cy = e.position0[1] + n[1] * e.x;
@@ -27,7 +27,7 @@ VELA_HD inline void uDash(const EddyData& e, double px, double py, double pz, co
     const double rz = (pz - cz) / e.sigma[2];
     u[0] = u[1] = u[2] = 0;
     const double mr = std::sqrt(rx * rx + ry * ry + rz * rz);
-    if (v2412 ? mr >= 1 : mr > 1) return;
+    if (mr > 1 || (closed && mr == 1)) return;
     const double* R = e.Rpg;
     // rp = Rpg^T & r
     const double rpx = R[0] * rx + R[3] * ry + R[6] * rz;
@@ -50,13 +50,14 @@ VELA_HD inline void uDash(const EddyData& e, double px, double py, double pz, co
 }  // namespace
 
 void eddySums(label nFaces, const Array<double>& Cf, const double n[3], const Array<EddyData>& eddies,
-              Array<double>& sum, bool v2412) {
+              Array<double>& sum, bool closedSupport) {
     if (sum.size() != 3 * nFaces) sum.resize(3 * nFaces);
     if (nFaces == 0) return;
     const double* cf = Cf.data();
     const EddyData* ed = eddies.data();
     const label nEddy = eddies.size();
     const double n0 = n[0], n1 = n[1], n2 = n[2];
+    const bool closed = closedSupport;
     double* out = sum.data();
     parallel_for(
         nFaces, VELA_LAMBDA(label i) {
@@ -65,7 +66,7 @@ void eddySums(label nFaces, const Array<double>& Cf, const double n[3], const Ar
             double sx = 0, sy = 0, sz = 0;
             for (label k = 0; k < nEddy; ++k) {
                 double u[3];
-                uDash(ed[k], px, py, pz, nn, v2412, u);
+                uDash(ed[k], px, py, pz, nn, closed, u);
                 sx = sx + u[0];
                 sy = sy + u[1];
                 sz = sz + u[2];

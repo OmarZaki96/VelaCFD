@@ -26,6 +26,9 @@
 # correctors, 2 outer and 3 pressure correctors, 3 fixed time steps of
 # 1e-5 s. Every phase fraction, U, p_rgh, T and dmdt must agree within 1e-8
 # of their largest reference value; they agree to ~1e-10.
+# Must-fail controls: the evaporation coefficient C 0.1 -> 0.11, and
+# nAlphaSubCycles 3 -> 1, must FAIL against the references.
+#
 # Case "mixerPar": the same case with the rotor at rest on 4 processors
 # (vela decomposePar, simple 2 2 1: the AMI pair split, the liquid-gas
 # interface on processor faces; a decomposed run; vela reconstructPar)
@@ -36,6 +39,11 @@
 # fourth step (U 17% off), so the gate stops at three steps, at rest.
 # Must-fail controls: the evaporation coefficient C 0.1 -> 0.11, and
 # nAlphaSubCycles 3 -> 1, must FAIL against the references.
+# Case "gn": the same mixer, its mesh at rest, with the laminar generalizedNewtonian model
+# (powerLaw: nu = max(nuMin, min(nuMax, nu pow(max(strain rate, SMALL),
+# n - 1)))), as inertMultiphaseMultiComponent uses it: the momentum
+# equation's viscosity is the model's, not the mixture's. Must-fail control:
+# n 0.4 -> 1 (the mixture viscosity) must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
 # (the mesh still comes from the v1912 tutorial: set TUTORIALS to its
@@ -120,7 +128,7 @@ mixture
 EOF
 }
 
-makeCase() {  # dir
+makeCase() {  # dir [gn]
     local c=$1
     rm -rf "${c:?}"; mkdir -p "$c/0" "$c/constant" "$c/system"
     cp "$MIXER/system/blockMeshDict.m4" "$MIXER/system/topoSetDict" "$c/system/"
@@ -209,6 +217,8 @@ axis (0 0 1);
 omega 1.2832;
 EOF
     } > "$c/constant/dynamicMeshDict"
+    # gn: a static mesh (Vela refuses generalizedNewtonian on a moving one).
+    [ "${2:-}" = gn ] && rm -f "$c/constant/dynamicMeshDict"
     { header dictionary phaseProperties
       cat <<'EOF'
 type massTransferMultiphaseSystem;
@@ -240,7 +250,9 @@ massTransferModel
 EOF
     } > "$c/constant/phaseProperties"
     for p in $PHASES; do thermoDict "$p" > "$c/constant/thermophysicalProperties.$p"; done
-    { header dictionary turbulenceProperties; echo "simulationType laminar;"; } > "$c/constant/turbulenceProperties"
+    { header dictionary turbulenceProperties; echo "simulationType laminar;"
+      [ "${2:-}" = gn ] && echo "laminar { model generalizedNewtonian; viscosityModel powerLaw;
+    powerLawCoeffs { n 0.4; nuMin 1e-7; nuMax 1e-2; } }"; } > "$c/constant/turbulenceProperties"
     { header uniformDimensionedVectorField g
       echo "dimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0);"; } > "$c/constant/g"
     for p in $PHASES; do
@@ -276,6 +288,7 @@ EOF
 }
 
 makeCase "$WORK/mixer"
+makeCase "$WORK/gn" gn
 # Case "mixerPar": the same case with the rotor at rest (omega 0, so the
 # two sides of the AMI coincide) on 4 processors (simple 2 2 1: the AMI pair
 # is split, and the liquid-gas interface along x = 0 lies on processor
@@ -293,13 +306,17 @@ makePar() {  # dir
 makePar "$WORK/mixerPar"
 MPIRUN=${MPIRUN:-mpirun --oversubscribe}
 
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v icoReactingMultiphaseInterFoam >/dev/null || { echo "source OpenFOAM v2412 first"; exit 1; }
-    of="$WORK/mixer_v2412"
-    rm -rf "${of:?}"; cp -r "$WORK/mixer" "$of"
-    (cd "$of" && icoReactingMultiphaseInterFoam > log.icoReactingMultiphaseInterFoam 2>&1)
-    rm -rf "${REF:?}"; mkdir -p "$REF/mixer"
-    for f in $FIELDLIST; do gzip -c "$of/$TEND/$f" > "$REF/mixer/$f.gz"; done
+    rm -rf "${REF:?}"
+    for k in mixer gn; do
+        of="$WORK/${k}_v2412"
+        rm -rf "${of:?}"; cp -r "$WORK/$k" "$of"
+        (cd "$of" && icoReactingMultiphaseInterFoam > log.icoReactingMultiphaseInterFoam 2>&1)
+        mkdir -p "$REF/$k"
+        for f in $FIELDLIST; do gzip -c "$of/$TEND/$f" > "$REF/$k/$f.gz"; done
+    done
     of="$WORK/mixerPar_v2412"
     rm -rf "${of:?}"; cp -r "$WORK/mixerPar" "$of"
     (cd "$of" && decomposePar > log.decomposePar 2>&1 &&
@@ -311,12 +328,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     exit 0
 fi
 
+for k in mixer gn mixerPar; do
+    rm -rf "${WORK:?}/ref_$k"; mkdir -p "$WORK/ref_$k"
+    for f in $FIELDLIST; do gunzip -c "$REF/$k/$f.gz" > "$WORK/ref_$k/$f"; done
+done
 ref="$WORK/ref_mixer"
-rm -rf "${ref:?}"; mkdir -p "$ref"
-for f in $FIELDLIST; do gunzip -c "$REF/mixer/$f.gz" > "$ref/$f"; done
-refPar="$WORK/ref_mixerPar"
-rm -rf "${refPar:?}"; mkdir -p "$refPar"
-for f in $FIELDLIST; do gunzip -c "$REF/mixerPar/$f.gz" > "$refPar/$f"; done
 
 fail=0
 vela() {  # case-dir
@@ -353,7 +369,7 @@ runPar() {  # dir
         "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) || { echo "$1: vela failed"; tail -20 "$1"/log.*; return 1; }
 }
 if runPar "$WORK/mixerPar"; then
-    compare mixerPar "$WORK/mixerPar/$TEND" "$refPar" || fail=1
+    compare mixerPar "$WORK/mixerPar/$TEND" "$WORK/ref_mixerPar" || fail=1
 else
     fail=1
 fi
@@ -361,16 +377,17 @@ fi
 ctlPar=$WORK/mixerPar_control
 makePar "$ctlPar"
 sed -i 's/C 0.1;/C 0.11;/' "$ctlPar/constant/phaseProperties"
-if runPar "$ctlPar" && compare "control (mixerPar, C x 1.1)" "$ctlPar/$TEND" "$refPar" > "$ctlPar/compare.log" 2>&1; then
+if runPar "$ctlPar" && compare "control (mixerPar, C x 1.1)" "$ctlPar/$TEND" "$WORK/ref_mixerPar" > "$ctlPar/compare.log" 2>&1; then
     cat "$ctlPar/compare.log"; echo "must-fail control (mixerPar, C x 1.1) PASSED: the comparison cannot see it"; fail=1
 else
     echo "must-fail control (mixerPar, C x 1.1): FAIL as required"
 fi
 
-control() {  # sed-expression file label
-    local ctl=$WORK/mixer_control
+control() {  # sed-expression file label [case]
+    local src=${4:-mixer}
+    local ctl=$WORK/${src}_control
     rm -rf "${ctl:?}"; mkdir -p "$ctl"
-    cp -r "$WORK/mixer/constant" "$WORK/mixer/system" "$WORK/mixer/0" "$ctl/"
+    cp -r "$WORK/$src/constant" "$WORK/$src/system" "$WORK/$src/0" "$ctl/"
     cp "$ctl/$2" "$ctl/$2.orig"
     sed -i "$1" "$ctl/$2"
     if cmp -s "$ctl/$2" "$ctl/$2.orig"; then
@@ -386,6 +403,16 @@ control() {  # sed-expression file label
 }
 control 's/C 0.1;/C 0.11;/' constant/phaseProperties "evaporation C x 1.1"
 control 's/nAlphaSubCycles 3;/nAlphaSubCycles 1;/' system/fvSolution "1 alpha sub-cycle"
+
+ref="$WORK/ref_gn"
+if vela "$WORK/gn"; then
+    grep -q "generalizedNewtonian" "$WORK/gn/log.vela" ||
+        { echo "gn: the log does not name the generalizedNewtonian model"; fail=1; }
+    compare "gn (generalizedNewtonian powerLaw)" "$WORK/gn/$TEND" || fail=1
+else
+    fail=1
+fi
+control 's/n 0.4;/n 1;/' constant/turbulenceProperties "powerLaw n 0.4 -> 1" gn
 
 [ $fail = 0 ] && echo "icoReactingMultiphaseInterFoam (v2412) validation: PASS" ||
     { echo "icoReactingMultiphaseInterFoam (v2412) validation: FAIL"; exit 1; }

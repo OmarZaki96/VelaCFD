@@ -63,6 +63,10 @@ namespace fs = std::filesystem;
 namespace {
 
 const io::Dictionary* methodCoeffs(const io::Dictionary& dict, const std::string& method) {
+    // OpenFOAM 14 (dictionary::typeOrEmptyDict): a sub-dictionary named
+    // after the method, else <method>Coeffs.
+    if (io::foundationDialect())
+        if (const io::Dictionary* d = dict.findDict(method)) return d;
     if (const io::Dictionary* d = dict.findDict(method + "Coeffs")) return d;
     if (const io::Dictionary* d = dict.findDict("coeffs")) return d;
     // OpenFOAM v1912/v2412 decompositionMethod::findCoeffsDict: without
@@ -1331,9 +1335,11 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 patch.type = np.type;
                 info.name = np.name;
                 info.type = np.type;
-                // (OpenFOAM 13 writes the word list with its type.)
-                info.dict.setText("inGroups",
-                                  std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
+                // (OpenFOAM 13 writes the word list with its type; OpenFOAM
+                // 14 puts processor patches in no group.)
+                if (io::foundationVersion() < 14)
+                    info.dict.setText("inGroups",
+                                      std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
                 info.dict.setText("matchTolerance", "0.0001");
                 if (!io::foundationDialect()) {
                     // (OpenFOAM 13 writes no transform for processor

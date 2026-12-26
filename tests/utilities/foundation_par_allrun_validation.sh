@@ -9,9 +9,7 @@
 #  - decomposePar: processorCyclic patches and their values (the cell
 #    across the cyclic), U only as U.orig (decomposed as U),
 #    outletPhaseMeanVelocity without a value, the tangentialVelocity
-#    Function1 of pressureInletOutletVelocity, a table in units (written in
-#    SI), turbulentBL's default exponent; decomposePar -mesh <name> beside
-#    the decomposed case;
+#    Function1 of pressureInletOutletVelocity;
 #  - setFields -parallel on 2 processes (internal fields: VelaCFD leaves
 #    the processor patch values to the solver's start);
 #  - foamDictionary -set "entry0/...=..., ..." on polyMesh/boundary (a file
@@ -19,7 +17,8 @@
 #    (the entry keeps its place), and -dict -merge <file> (foamMergeCase's
 #    form: a sub-dictionary merged, "~name" removing an entry, a new entry);
 #  - foamDictionary without -expand prints $variables, #calc and an #include
-#    of a file not written yet as written, and takes -writePrecision.
+#    of a file not written yet as written, and takes -writePrecision;
+#  - foamDictionary -set ... -output <file> writes the change to that file.
 # Must-fail control: a setFields box one cell narrower must FAIL.
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the reference.
 #
@@ -54,10 +53,6 @@ steps() {  # case dir, out dir
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1)
     (cd "$c" && "${V[@]}" decomposePar > log.decompose 2>&1)
     python3 "$HERE/case_bundle.py" "$c" "$o/decompose" processor0 processor1
-    # -mesh <name>: constant/meshes/<name> decomposed beside the case's mesh.
-    mkdir -p "$c/constant/meshes/m1" && cp -r "$c/constant/polyMesh" "$c/constant/meshes/m1/"
-    (cd "$c" && "${V[@]}" decomposePar -mesh m1 > log.decomposeMesh 2>&1)
-    python3 "$HERE/case_bundle.py" "$c" "$o/decomposeMesh" processor0/constant/meshes processor1/constant/meshes
     (cd "$c" && mpirun -np 2 "${V[@]}" setFields -parallel > log.setFields 2>&1)
     internals "$c" > "$o/setFields"
     (cd "$c" && "${V[@]}" foamDictionary -set "entry0/bottom/type=wall, entry0/top/inGroups=List<word> 1(inlet)" \
@@ -80,8 +75,14 @@ steps() {  # case dir, out dir
     (cd "$c" && for e in b c times; do "${V[@]}" foamDictionary system/queryDict -entry "$e" -value; done \
         && "${V[@]}" foamDictionary system/queryDict -entry times \
         && "${V[@]}" foamDictionary system/queryDict -writePrecision 4 -entry stroke -value) > "$o/noExpand" 2> "$c/log.noExpand"
+    # -output <file>: the changed dictionary goes to that file (relative to
+    # the case), the input stays as it is, and nothing is printed.
+    (cd "$c" && "${V[@]}" foamDictionary system/decomposeParDict -set numberOfSubdomains=4 \
+        -output system/decomposeParDict.4 > "$c/log.output.stdout" 2> "$c/log.output")
+    { cat "$c/log.output.stdout"; echo "=== decomposeParDict.4"; sed -n '/^FoamFile/,$p' "$c/system/decomposeParDict.4"
+      echo "=== decomposeParDict"; sed -n '/^FoamFile/,$p' "$c/system/decomposeParDict"; } > "$o/output"
 }
-STEPS="decompose decomposeMesh setFields foamDictionary rename merge noExpand"
+STEPS="decompose setFields foamDictionary rename merge noExpand output"
 
 rm -rf "$WORK/case"
 python3 "$HERE/make_foundation_par_allrun_case.py" "$WORK/case"

@@ -1741,7 +1741,7 @@ void IncompressibleSolver::writeRefinedMesh() const {
             }
             std::ofstream(tdir + "/polyMesh/refinementHistory") << os.str();
             std::ostringstream ls;
-            ls << io::fileHeader("uniformDimensionedScalarField", tname + "/polyMesh", "level0Edge", ascii);
+            ls << io::fileHeader(io::level0EdgeClass(), tname + "/polyMesh", "level0Edge", ascii);
             ls.precision(case_.control().writePrecision);  // as OpenFOAM
             ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n"
                << (esi ? "\n" : "") << io::fileFooter();
