@@ -1,0 +1,23 @@
+FoamFile
+{
+    version 2.0;
+    format ascii;
+    class dictionary;
+    object fvSolution;
+}
+solvers
+{
+    "(rho|rhoFinal)" { solver diagonal; }
+    p_rgh { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }
+    p_rghFinal { $p_rgh; }
+    "(U|e|k|omega)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }
+    "(U|e|k|omega)Final" { $U; }
+}
+PIMPLE
+{
+    momentumPredictor yes;
+    nOuterCorrectors 1;
+    nCorrectors 2;
+    nNonOrthogonalCorrectors 0;
+}
+relaxationFactors { equations { ".*" 1; } }
