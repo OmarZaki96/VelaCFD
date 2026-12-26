@@ -155,6 +155,12 @@ public:
     // primaryMassTrans on the primary patch (patch order): the mass that
     // left each face's film cell in the last step (film wall functions).
     std::vector<scalar> primaryPatchMassTransfer() const;
+    // Serial runs (false when decomposed: use the two above): the same on
+    // the device. srho and sh (primary cells) get the sources of the
+    // primary patch's face cells, wallMass (primary boundary faces) the
+    // primary patch faces' mass transfer; both are sized and zeroed on
+    // first use, and other entries stay 0.
+    bool primarySourcesDevice(double deltaT, Array<scalar>& srho, Array<scalar>& sh, Array<scalar>& wallMass) const;
     // filmPyrolysisRadiativeCoupledMixed's view of the film on the primary
     // patch faces (patch order): the surface temperature Ts (the film
     // temperature when its energy was last solved), the lower-surface heat

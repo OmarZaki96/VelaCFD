@@ -194,6 +194,44 @@ std::string DimensionSet::toString() const {
 
 namespace {
 
+// Base-unit exponents of the derived and scaled units that OpenFOAM 14's
+// etc/configDict defines (mm, bar, rpm, kcal, ...), with an SI prefix on a
+// base or derived unit ("km", "MPa", "um"). The scale does not matter here:
+// a dimension set only records the exponents.
+bool scaledUnitExponents(const std::string& u, std::array<double, 7>& e) {
+    static const std::map<std::string, std::array<double, 7>> units = {
+        {"m", {0, 1, 0, 0, 0, 0, 0}},   {"s", {0, 0, 1, 0, 0, 0, 0}},    {"g", {1, 0, 0, 0, 0, 0, 0}},
+        {"K", {0, 0, 0, 1, 0, 0, 0}},   {"mol", {0, 0, 0, 0, 1, 0, 0}},  {"A", {0, 0, 0, 0, 0, 1, 0}},
+        {"Cd", {0, 0, 0, 0, 0, 0, 1}},  {"Hz", {0, 0, -1, 0, 0, 0, 0}},  {"N", {1, 1, -2, 0, 0, 0, 0}},
+        {"Pa", {1, -1, -2, 0, 0, 0, 0}}, {"J", {1, 2, -2, 0, 0, 0, 0}},  {"W", {1, 2, -3, 0, 0, 0, 0}},
+        {"V", {1, 2, -3, 0, 0, -1, 0}}, {"C", {0, 0, 1, 0, 0, 1, 0}},    {"l", {0, 3, 0, 0, 0, 0, 0}},
+        {"L", {0, 3, 0, 0, 0, 0, 0}},   {"bar", {1, -1, -2, 0, 0, 0, 0}}, {"atm", {1, -1, -2, 0, 0, 0, 0}},
+        {"psi", {1, -1, -2, 0, 0, 0, 0}}, {"cal", {1, 2, -2, 0, 0, 0, 0}}, {"min", {0, 0, 1, 0, 0, 0, 0}},
+        {"hr", {0, 0, 1, 0, 0, 0, 0}},  {"h", {0, 0, 1, 0, 0, 0, 0}},    {"day", {0, 0, 1, 0, 0, 0, 0}},
+        {"rpm", {0, 0, -1, 0, 0, 0, 0}}, {"rps", {0, 0, -1, 0, 0, 0, 0}}, {"cSt", {0, 2, -1, 0, 0, 0, 0}},
+        {"cP", {1, -1, -1, 0, 0, 0, 0}}, {"in", {0, 1, 0, 0, 0, 0, 0}},  {"ft", {0, 1, 0, 0, 0, 0, 0}},
+        {"yd", {0, 1, 0, 0, 0, 0, 0}},  {"mi", {0, 1, 0, 0, 0, 0, 0}},   {"lb", {1, 0, 0, 0, 0, 0, 0}},
+        {"lbf", {1, 1, -2, 0, 0, 0, 0}}, {"lbmol", {0, 0, 0, 0, 1, 0, 0}}, {"R", {0, 0, 0, 1, 0, 0, 0}},
+        // OpenFOAM's engine user time (a crank angle degree, in seconds).
+        {"CAD", {0, 0, 1, 0, 0, 0, 0}},
+    };
+    if (const auto it = units.find(u); it != units.end()) {
+        e = it->second;
+        return true;
+    }
+    static const std::string prefixes = "kMGcmun";
+    if (u.size() > 1 && prefixes.find(u[0]) != std::string::npos) {
+        const std::string rest = u.substr(1);
+        static const char* prefixable[] = {"m", "s", "g", "mol", "A", "N", "Pa", "J", "W", "V", "C", "l", "L", "Hz", "cal"};
+        for (const char* p : prefixable)
+            if (rest == p) {
+                e = units.at(rest);
+                return true;
+            }
+    }
+    return false;
+}
+
 // Base-unit exponents [kg m s K mol A cd] of a named unit; false if unknown.
 bool unitExponents(const std::string& u, std::array<double, 7>& e) {
     e = {};
@@ -219,9 +257,11 @@ bool unitExponents(const std::string& u, std::array<double, 7>& e) {
         e = {1, 2, -2, 0, 0, 0, 0};
     else if (u == "W")
         e = {1, 2, -3, 0, 0, 0, 0};
-    else if (u == "rad" || u == "sr" || u == "%" || u == "-" || u == "1") {
+    else if (u == "rad" || u == "sr" || u == "%" || u == "-" || u == "1" || u == "deg" || u == "rot") {
+    } else if (scaledUnitExponents(u, e)) {
     } else {
-        // OpenFOAM 13's named dimension sets (dimensionSets.C).
+        // OpenFOAM 13's and 14's named dimension sets (OpenFOAM 14:
+        // dimensionSet/dimensions.C).
         static const std::map<std::string, std::array<double, 7>> named = {
             {"dimless", {0, 0, 0, 0, 0, 0, 0}},
             {"mass", {1, 0, 0, 0, 0, 0, 0}},
@@ -251,6 +291,34 @@ bool unitExponents(const std::string& u, std::array<double, 7>& e) {
             {"thermalConductivity", {1, 1, -3, -1, 0, 0, 0}},
             {"volumetricFlux", {0, 3, -1, 0, 0, 0, 0}},
             {"massFlux", {1, 0, -1, 0, 0, 0, 0}},
+            // OpenFOAM 14
+            {"momentumDensity", {1, -2, -1, 0, 0, 0, 0}},
+            {"energyDensity", {1, -1, -2, 0, 0, 0, 0}},
+            {"specificEnergy", {0, 2, -2, 0, 0, 0, 0}},
+            {"kineticEnergy", {1, 2, -2, 0, 0, 0, 0}},
+            {"kineticEnergyDensity", {1, -1, -2, 0, 0, 0, 0}},
+            {"powerDensity", {1, -1, -3, 0, 0, 0, 0}},
+            {"specificPower", {0, 2, -3, 0, 0, 0, 0}},
+            {"entropy", {1, 2, -2, -1, 0, 0, 0}},
+            {"specificEntropy", {0, 2, -2, -1, 0, 0, 0}},
+            {"heatCapacity", {1, 2, -2, -1, 0, 0, 0}},
+            {"kinematicDiffusivity", {0, 2, -1, 0, 0, 0, 0}},
+            {"dynamicDiffusivity", {1, -1, -1, 0, 0, 0, 0}},
+            {"turbulentKineticEnergy", {0, 2, -2, 0, 0, 0, 0}},
+            {"kinematicStress", {0, 2, -2, 0, 0, 0, 0}},
+            {"ReynoldsStress", {0, 2, -2, 0, 0, 0, 0}},
+            {"turbulentEpsilon", {0, 2, -3, 0, 0, 0, 0}},
+            {"turbulentOmega", {0, 0, -1, 0, 0, 0, 0}},
+            {"turbulentViscosity", {0, 2, -1, 0, 0, 0, 0}},
+            {"volumetricFluxDensity", {0, 1, -1, 0, 0, 0, 0}},
+            {"massFluxDensity", {1, -2, -1, 0, 0, 0, 0}},
+            {"heatFlux", {1, 2, -3, 0, 0, 0, 0}},
+            {"heatFluxDensity", {1, 0, -3, 0, 0, 0, 0}},
+            {"charge", {0, 0, 1, 0, 0, 1, 0}},
+            {"chargeDensity", {0, -3, 1, 0, 0, 1, 0}},
+            {"electricPotential", {1, 2, -3, 0, 0, -1, 0}},
+            {"magneticFluxDensity", {1, 0, -2, 0, 0, -1, 0}},
+            {"magneticFluxPressure", {1, -1, -2, 0, 0, 0, 0}},
         };
         const auto it = named.find(u);
         if (it == named.end()) return false;

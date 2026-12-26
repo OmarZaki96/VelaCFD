@@ -266,9 +266,14 @@ struct ParcelArrays {
     label size() const { return state.size(); }
     HostParcels download() const;
     void upload(const HostParcels& h);  // keep = 1
+    // A device copy of the records download() returns, and taking such a
+    // copy back (as upload of a download: keep = 1); no host round trip.
+    ParcelArrays copyRecords() const;
+    void setRecords(ParcelArrays&& o);
     // Appends the parcels k of o with keepHost[k] != 0, in order, on the
     // device (as download, HostParcels::append and upload; keep = 1).
     void appendKept(const ParcelArrays& o, const std::vector<label>& keepHost);
+    void keepOnly(const std::vector<label>& keepHost);  // drops the others, in order
 };
 
 // A Function1 of time as the injection models read it: constant, or a
@@ -349,6 +354,8 @@ public:
     // otherwise uses U's old time level; else Uw0 is the previous call's
     // Uw1. deltaT: the time step (the mesh motion's velocity).
     void setWallVelocity(const std::vector<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld);
+    // The same from the device values (public: device lambdas).
+    void setWallVelocity(const Array<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld);
     void setMeshDeltaT(double deltaT) { meshDeltaT_ = deltaT; }
     // ThermoSurfaceFilm (subModels surfaceFilmModel thermoSurfaceFilm):
     // parcels hitting the wall patch a surface film covers are absorbed
@@ -402,6 +409,10 @@ public:
     // False when the cloud has no such function (or nothing yet).
     bool cloudFunctionCells(const std::string& fieldName, std::vector<double>& cells) const;
     bool cloudFunctionFaces(const std::string& fieldName, std::vector<double>& faces) const;
+    // The same on the device: cells = nCells values; faces[k] = the value of
+    // PolyMesh face polyFace[k] (faces sized to polyFace).
+    bool cloudFunctionCells(const std::string& fieldName, Array<scalar>& cells) const;
+    bool cloudFunctionFaces(const std::string& fieldName, const Array<label>& polyFace, Array<scalar>& faces) const;
     std::vector<std::string> cloudFunctionFaceFields() const;
     std::vector<std::string> cloudFunctionCellFields() const;
     // Thermo / reacting clouds: the carrier temperature, heat capacity,
@@ -570,6 +581,12 @@ public:
     // lambdas).
     void accumulateTheta(label n);
     void finishTheta();
+    // volumeFraction's alpha at the end of an evolve, the device lists of
+    // the parcels of each cell, and the OpenFOAM 13 MPPIC predictor on the
+    // device (public: device lambdas).
+    void finishVolumeFraction();
+    void parcelCellLists() const;
+    void foundationMppicPredictorOnDevice(scalar dt);
     // SprayCloud::penetration.
     double penetration(double fraction) const;
     void resetThermoSources();
@@ -700,7 +717,7 @@ private:
     Array<Vec3> wallU1_, wallU0_;
     Array<char> wallFix_;
     Array<label> wallHit_;
-    std::vector<Vec3> wallUPrev_;
+    std::vector<char> wallFixHost_;  // wallFix_'s values
     bool wallVel_ = false, wallLazy_ = true, wallOldCreated_ = false, wallPrevSet_ = false;
     double meshDeltaT_ = 0;
     std::vector<std::string> groupNames_;
@@ -916,6 +933,10 @@ private:
     // includes the momentum the parcels before it gave the cell, so the
     // parcels move one after the other (in order, one device thread).
     bool cellValueSourceCorrection_ = false;
+    bool parallelCorrection_ = false;  // VELA_PARALLEL_CELL_VALUE_CORRECTION=1
+    Array<Vec3> prevUTrans_;           // its last step's sources
+    Array<scalar> prevHsTrans_, prevRhoTrans_, rankFrac_;
+    Array<label> rankOff_, rankList_, rankFill_, rankTot_;
     Array<scalar> cellV_;
     label escapedParcels_ = 0;  // through non-wall patches
     // MultiInteraction: the sub-models in dictionary order
@@ -977,8 +998,12 @@ private:
     Array<scalar> fluxAcc_;  // fluxFns_.size() x nFaces (PolyMesh numbering)
     bool fluxValid_ = false;
     bool volumeFractionOn_ = false;
-    std::vector<double> volumeFraction_;
-    void finishVolumeFraction();
+    Array<double> volumeFraction_;  // nCells after an evolve (device)
+    // The parcels of each cell, in parcel order (device lists, refreshed by
+    // parcelCellLists()), and the cell volumes on the device.
+    mutable Array<label> pcOff_, pcList_, pcFill_, pcTot_;
+    mutable Array<scalar> cellVDev_;
+    const Array<scalar>& deviceCellVolumes() const;
     bool lastMoveRemoved_ = false;  // the last move() removed a parcel (keep 0)
     // stochasticDispersionRAS (dispersionModel).
     bool dispersion_ = false;

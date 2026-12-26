@@ -38,8 +38,10 @@ inline std::string base64(const std::vector<unsigned char>& in) {
 
 // sizeFactor scales the binary block's size header (v1912's surface
 // writer reports the polygon connectivity's size times sizeof(label)).
+// itemsPerLine: ascii numbers to a line (v1912 6, v2412 9).
 template <class T>
-void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precision, std::uint64_t sizeFactor) {
+void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precision, std::uint64_t sizeFactor,
+               std::size_t itemsPerLine = 6) {
     if (ascii) {
         char buf[64];
         for (std::size_t i = 0; i < v.size(); ++i) {
@@ -51,7 +53,7 @@ void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precis
             } else {
                 os << v[i];
             }
-            os << ((i + 1) % 6 == 0 || i + 1 == v.size() ? "\n" : " ");
+            os << ((i + 1) % itemsPerLine == 0 || i + 1 == v.size() ? "\n" : " ");
         }
         return;
     }

@@ -221,7 +221,8 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
         // OpenFOAM 13 massSource: a mass flow rate over a cell zone, with
         // the fields' values from their `sources` conditions.
         const Dictionary& c = coeffsOf(o, type);
-        if (c.found("phase") || c.found("rho")) return false;
+        // (a phase: the Euler-Euler solvers apply it to that phase's fields)
+        if (c.found("rho")) return false;
         r.text +=
             n + "\n{\ntype foundationMassSource;\n" + selection(o) +
             copyExcept(c, {"type", "libs", "cellZone", "cellSet", "points", "selectionMode", "massSourceCoeffs"}) +

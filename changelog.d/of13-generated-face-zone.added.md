@@ -1,1 +1,0 @@
-- OpenFOAM 13 surfaceFieldValue accepts a zone generator in place of a faceZone name (`faceZone { type box; ...; zone { type patch; patch lid; } }`), and createZones gains OpenFOAM 13's `patch` zone generator (the faces of the named patches or patch groups).

@@ -588,46 +588,21 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
         const scalar magSnGrad = mag(deltaCoeff * (Ub[i] - Ui[i]));
         ystar[b] = nu / std::sqrt((nu + nb[i]) * magSnGrad + kVSmall);
     }
-    if (io::v2412Dialect()) {
-        // v2412 (wallDistAddressing): every cell takes y* of its nearest
-        // wall face, found by a wave without cut-off (wall cells: the face
-        // that cellDistFuncs::correctBoundaryCells records, see
-        // meshWaveWallDistance), and y/y* above 500 counts as unvisited
-        // (no damping).
-        if (nearestWall_.empty()) {
-            std::vector<scalar> ids(static_cast<std::size_t>(polyMesh_.nFaces() - nIn), -1);
-            for (label f : wallFaces_) ids[static_cast<std::size_t>(f - nIn)] = scalar(f);
-            const WallDistance w =
-                meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ids, scalar(0));
-            nearestY_ = w.cells;
-            nearestWall_.resize(w.data.size());
-            for (std::size_t i = 0; i < w.data.size(); ++i) {
-                const scalar id = w.data[i];
-                nearestWall_[i] = id >= scalar(nIn) && std::isfinite(double(w.cells[i])) ? label(id) : -1;
-            }
-        }
-        constexpr scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
-        std::vector<scalar> d(geometric_.size());
-        const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
-        for (std::size_t i = 0; i < d.size(); ++i) {
-            const scalar y = nearestY_[i];
-            const label wf = nearestWall_[i];
-            scalar yPlus = great;
-            if (wf >= 0 && !(y > scalar(0.5) * great)) {
-                const scalar yp = y / ystar[static_cast<std::size_t>(wf - nIn)];
-                if (!(yp > scalar(500))) yPlus = yp;
-            }
-            d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-yPlus / Aplus_))) * y);
-        }
-        return d;
-    }
-    const WallDistance w =
-        meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar, scalar(500));
+    // v1912 (wallDistData<wallPointYPlus>): the wave stops where y/y* > 500.
+    // v2412 (wallDistAddressing): every cell takes the y* of its nearest
+    // wall face, and y+ = y/y* above 500 (or an unreached cell) counts as
+    // y* = GREAT, i.e. no damping.
+    const bool v2412 = io::v2412Dialect();
+    constexpr scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);  // OpenFOAM GREAT
+    const WallDistance w = meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar,
+                                                v2412 ? scalar(0) : scalar(500));
     std::vector<scalar> d(geometric_.size());
     const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     for (std::size_t i = 0; i < d.size(); ++i) {
         const scalar y = w.cells[i];
-        d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-y / w.data[i] / Aplus_))) * y);
+        scalar yPlus = y / w.data[i];
+        if (v2412 && (y > great / 2 || yPlus > 500)) yPlus = great;
+        d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-yPlus / Aplus_))) * y);
     }
     return d;
 }
@@ -693,11 +668,13 @@ void Smagorinsky::correctNut() {
     scalar* ki = k_.internal().data();
     scalar* ni = nut_.internal().data();
     parallel_for(
-        k_.internal().size(), VELA_LAMBDA(label c) {
+        k_.context().nCells(), VELA_LAMBDA(label c) {
             const scalar k = smagorinskyK(g[c], d[c], Ce, Ck);
             ki[c] = k;
             ni[c] = Ck * d[c] * std::sqrt(k);
         });
+    // k is written on the owned cells only (delta has no ghost values).
+    k_.updateGhosts();
     finishNut(k_);
 }
 
@@ -722,11 +699,13 @@ void SmagorinskyZhang::correctNut() {
     scalar* ki = k_.internal().data();
     scalar* ni = nut_.internal().data();
     parallel_for(
-        k_.internal().size(), VELA_LAMBDA(label c) {
+        k_.context().nCells(), VELA_LAMBDA(label c) {
             const scalar k = smagorinskyK(g[c], d[c], Ce, Ck);
             ki[c] = k;
             ni[c] = Ck * std::sqrt(k) * d[c] + ec[c];
         });
+    // k is written on the owned cells only (delta has no ghost values).
+    k_.updateGhosts();
     finishNut(k_, &extra.boundary());
 }
 
@@ -747,11 +726,13 @@ void WALE::correctNut() {
     scalar* ki = k_.internal().data();
     scalar* ni = nut_.internal().data();
     parallel_for(
-        k_.internal().size(), VELA_LAMBDA(label c) {
+        k_.context().nCells(), VELA_LAMBDA(label c) {
             const scalar k = waleK(g[c], d[c], Ck, Cw, small);
             ki[c] = k;
             ni[c] = Ck * d[c] * std::sqrt(k);
         });
+    // k is written on the owned cells only (delta has no ghost values).
+    k_.updateGhosts();
     finishNut(k_);
 }
 
@@ -771,7 +752,7 @@ void KEqn::correctNut() {
     const scalar* ki = k_.internal().data();
     const scalar* d = delta_.data();
     scalar* ni = nut_.internal().data();
-    parallel_for(k_.internal().size(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c]; });
+    parallel_for(k_.context().nCells(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c]; });
     finishNut(k_);
 }
 
@@ -868,7 +849,7 @@ void PhaseKEqn::correctNut() {
     const scalar* d = delta_.data();
     scalar* ni = nut_.internal().data();
     if (!niceno()) {
-        parallel_for(k_.internal().size(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c]; });
+        parallel_for(k_.context().nCells(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c]; });
         finishNut(k_);
         return;
     }
@@ -876,7 +857,7 @@ void PhaseKEqn::correctNut() {
     fv::volScalarField extra(k_.context(), "nutExtra", scalar(0), "calculated");
     nutExtra(extra);
     const scalar* ec = extra.internal().data();
-    parallel_for(k_.internal().size(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c] + ec[c]; });
+    parallel_for(k_.context().nCells(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c] + ec[c]; });
     finishNut(k_, &extra.boundary());
 }
 

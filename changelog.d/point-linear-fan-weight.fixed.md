@@ -1,1 +1,0 @@
-- `Gauss pointLinear` gradients used each face's own interpolation weight for the fan point; OpenFOAM uses the weight of the face numbered like the owner cell, so skewed or graded meshes differed by a few percent.

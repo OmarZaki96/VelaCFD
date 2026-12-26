@@ -1,2 +1,0 @@
-- chtMultiRegionFoam with `useImplicit` coupled walls (v2412) assembles the regions' combined energy matrix on the device, with no copies to and from the host each solve (about 35 MB per solve before on a 180k-cell heater case). Results are unchanged.
-- Decomposed multi-region runs gather a coupled wall's neighbour values (temperature, conductance and, where used, radiative flux and thermal inertia) in one copy and one collective per update instead of one each.

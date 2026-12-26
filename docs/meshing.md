@@ -52,7 +52,7 @@ fixes and the GPU paths are still to come. What is implemented:
   mesh 0.414). Tapered (wedge) layer ends, `mixedFaceLayers 1`, still
   make OpenFOAM diverge with either method.
 
-The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL;
+The dictionary keys read so far: `geometry` (`triSurfaceMesh` OBJ/STL/VTK;
 `box`, `sphere`, `cylinder` (or `searchableBox`, `searchableSphere`,
 `searchableCylinder`) and `searchableSurfaceCollection` of those, scaled
 and placed by `transform { origin e1 e3 }`, with OpenFOAM's region names
@@ -70,7 +70,9 @@ snappyHexMesh,
 cubes of level min up to max are split until a gap between facing walls
 holds n cubes, measured from the surface across to the facing one as
 snappyHexMesh's small-gap refinement; a max above 12 means 12;
-`thinRefinement { levels 2; minLostFraction 0.1; }` refines where the cut lost surface, below),
+`thinRefinement { levels 2; minLostFraction 0.1; }` refines where the cut lost surface, below;
+`edgeRefinement { levels 1; angle 30; }` refines the cubes where a wall face came out turned more than
+`angle` from the surface under it, a sharp edge cut across, and redoes the cut, `levels` times),
 and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
 `layers { <surface, patch or quoted patch regex> { nSurfaceLayers n; } }` (one n for all) and
@@ -153,7 +155,15 @@ point where the edge crosses, on both cubes of the face; the wall in the
 cube is then split along the edge into one face on each side, where the
 cell stays convex across it (around a convex solid corner the fluid cell
 is reflex, and a split there inverts face pyramids, so the wall stays one
-face). Zone surfaces get the same treatment on both sides. With layers
+face). A lattice point snapped onto the surface beside a sharp corner,
+whose crossings lie on two faces of the corner (a box's roof and side),
+moves onto the corner itself rather than to the mean of the crossings,
+which lies on neither and tilted the walls next to it across the corner.
+On a 28 m box this took the slanted wall area next to the roof from
+about 100 m² to almost none where the roof lies on a cube plane, and
+narrowed the drag's dependence on where the box sits on the lattice
+(windAroundBuildings 852k to 856k N). Zone surfaces get the same
+treatment on both sides, but their points keep the mean. With layers
 grown from the surface (`layerMethod surface`) the option is off by
 default. Set explicitly, it keeps only the edges where the solid is
 concave, because where it is convex the bent wall keeps the layer columns
@@ -405,9 +415,19 @@ Known limits (11 of the 40 tutorials surveyed on 2026-12-24 fail a check):
   would need over 1e9 cubes).
 - **addLayersToFaceZone**: `castellatedMesh false`, layers on an existing
   mesh, which is snappyHexMesh's job, not a mesher's.
+- **Parts smaller than the cubes** (rigidBodyHull blades: 13 faces;
+  propeller tips, fan, annularCombustorTurbine blade: 1-3): the same
+  tiny wall triangles where thin parts cross cubes. Refine on the part.
 - **foamyHexMesh blob and flange**: their snappyHexMeshDict works on
   foamyHexMesh's mesh; poly-hexcore meshes both surfaces directly (Mesh
   OK).
+
+Every surface file of the v2412 and OpenFOAM 13 tutorials (199 distinct
+files, 2026-12-25), meshed alone with default settings (about 100 cubes
+across the body at the surface level, fluid outside it): none fails, 187
+pass every check, 10 have 1-13 skewed wall faces (the limits above), and
+2 VTK files hold lines only (blockMesh projection curves), which are
+refused with a message.
 
 `cutCells false` writes the staircase core only.
 
@@ -429,6 +449,68 @@ by exactly two cells (no hanging nodes left as non-conformal faces: a face
 with a hanging point is written as one polygon, as OpenFOAM's hexRef8
 writes it). The algorithm is our own.
 
+### Meshing time and memory
+
+motorBike (simpleFoam tutorial levels, layers on), background cubes of 1,
+0.8 and 0.5 m, peak resident memory, measured 2026-12-24 on a 4-core
+Intel Xeon cloud VM at 2.1 GHz with 15 GB RAM (CPU build).
+snappyHexMesh is OpenFOAM v1912's, serial; poly-hexcore on 1 and 4
+threads:
+
+| Background | snappyHexMesh cells | time | memory | poly-hexcore cells | time (1 / 4 threads) | memory (1 / 4 threads) |
+|---|---|---|---|---|---|---|
+| 1 m | 354k | 195 s | 0.79 GB | 435k | 31 / 21 s | 0.85 / 0.88 GB |
+| 0.8 m | 599k | 391 s | 1.22 GB | 719k | 52 / 33 s | 1.21 / 1.26 GB |
+| 0.5 m | 1.89M | 1481 s | 3.58 GB | 2.19M | 130 / 88 s | 2.81 / 2.92 GB |
+
+Poly-hexcore meshes 6 to 11 times faster on one thread, 9 to 17 times
+on four, and needs about the same memory per cell (1.3-1.9 kB). The
+mesh is the same, byte for byte, at any thread count. About a third of
+the time (building the cut cells and numbering them) still runs on one
+thread. `VELA_PHC_TIMING=1` prints each cut-cell stage's time and
+resident memory.
+
+### Flow results against snappyHexMesh
+
+Each tutorial was run to its normal end (or longer, where its
+`residualControl` stopped the two meshes at different points while a
+slow quantity still drifted) on its own snappyHexMesh mesh and on a
+poly-hexcore mesh with the same levels:
+
+| Tutorial | Compared | poly-hexcore against snappyHexMesh |
+|---|---|---|
+| motorBike (simpleFoam) | drag coefficient | +0.4% at the tutorial's levels (0.4172 against 0.4156) |
+| windAroundBuildings | building drag | -4.6%; -1.2% with `edgeRefinement { levels 2; }` (below) |
+| rotorDisk | rotor lift, drag | +1.0%, -0.9% |
+| turbineSiting | flow speed at the two turbines (1500 iterations) | -1.0%, -0.1% |
+| injectorPipe | tracer flow through 3 planes | within the planes' own sampling error (both meshes miss the exact 0.005 kg/s by up to 5%) |
+| iglooWithFridges | air warming | 6.3 K against 7.6 K; one level finer moves snappyHexMesh's own result by 2 K |
+| rotatingFanInRoom | fan torque | within 1.7% |
+| mixerVessel2D membrane zone | flow through the sleeve | within about 1% |
+
+Running the flows found faults that mesh checks did not (patch names,
+layers on boxes, an inlet's area); the gate now checks what a case's
+`0/` files rely on.
+
+### When snappyHexMesh is still the better choice
+
+- **Thin parts and plates** thinner than the local cells: cut cells lose
+  their area (a warning names each patch more than 10% short). Refine
+  there, use `thinRefinement`, or wrap the part.
+- **Sharp-edged bodies with steps smaller than the cells:** without
+  `edgeRefinement` the cut chamfers those edges (windAroundBuildings 4.6%
+  low; with it 1.2% low). With layers, as on motorBike, the tutorial's
+  levels are enough without it.
+- **Sharp edges at coarse levels:** with layers on, sharp edges are
+  rounded off and some area is lost at them.
+- **Rotational cyclic sectors** (annularCombustorTurbine) and **layers
+  added to an existing mesh** (`castellatedMesh false`): not supported.
+- **Zones whose edges meet a wall at a rim** (mixerVesselAMI): a few
+  skewed faces remain.
+
+Otherwise poly-hexcore is the faster route, and the extra level it needs
+is still cheaper to mesh than snappyHexMesh's mesh.
+
 ### Matching snappyHexMesh's accuracy
 
 motorBike (simpleFoam tutorial, velaSimple 300 iterations on 4 CPU
@@ -439,26 +521,34 @@ snappyHexMesh at the tutorial's levels and one level finer):
 |---|---|---|---|---|---|
 | snappyHexMesh, tutorial: surface (5 6), feature edges 6 | 354k | 208 s | 236 s | 0.4135 | +0.1% |
 | snappyHexMesh, surface (6 7) | 999k | 19 min | 17 min | 0.4130 | 0.0% |
-| poly-hexcore, surface (5 6) | 435k | 27 s | 330 s (3 threads) | 0.4262 | +3.2% |
-| poly-hexcore, surface (6 6) | 520k | 29 s | 366 s | 0.4082 | -1.2% |
+| poly-hexcore, surface (5 6) | 477k | 31 s | 318 s | 0.4172 | +1.0% |
+| poly-hexcore, surface (6 6) | 519k | 35 s | 412 s* | 0.4145 | +0.4% |
+| poly-hexcore, surface (5 6), no layers | 415k | 17 s | 356 s* | 0.4236 | +2.6% |
+| poly-hexcore before 2026-12-24, surface (5 6) | 435k | 27 s | 330 s (3 threads) | 0.4262 | +3.2% |
+| poly-hexcore before 2026-12-24, surface (6 6) | 520k | 29 s | 366 s | 0.4082 | -1.2% |
 | poly-hexcore, surface (6 7) | 1.27M | 76 s | 978 s | 0.4103 | -0.7% |
 | poly-hexcore, (6 6), nCellsBetweenLevels 1 | 301k | 31 s | 222 s | 0.4301 | +4.1% |
 | poly-hexcore, (6 7), nCellsBetweenLevels 1 | 508k | 84 s | 460 s | 0.4233 | +2.5% |
 
-(snappyHexMesh times are Vela's port; layers: 3 on both meshers.)
+(snappyHexMesh times are Vela's port; layers: 3 on both meshers. *: run
+beside another job, so the solve time is high. The "before 2026-12-24" rows
+had layers on fewer wall faces; the rows above them are today's mesher,
+with layers on 63-67% of the wall faces. The same solver on snappyHexMesh's
+tutorial mesh gave 0.4156.)
 
-Advice: give poly-hexcore the body's finest level everywhere on its
-surface, (b b) where snappyHexMesh has (a b), since snappyHexMesh's
-feature-edge refinement and snapping put that resolution on the body
-where poly-hexcore's cut cells do not. Keep nCellsBetweenLevels at 3: a
-thinner refined band (1) saves cells but loses the accuracy (the wake
-just off the body needs the fine cells too). At (6 6) poly-hexcore has
-1.5 times snappyHexMesh's cells and takes 1.55 times as long to solve, but
-meshes 7 times faster; the total time to a drag within about 1% is about
-the same (6.6 min against 7.4 min). Per cell the solver costs the same on
-both meshes: the pressure GAMG needs as many iterations (plain GAMG 4.35
-against 4.08 per step, OpenFOAM's GAMG 4.1 against 4.15), and a step
-takes 1.83 against 1.74 ms per thousand cells.
+Advice: at the tutorial's levels poly-hexcore now comes within 1% of the
+converged drag, as snappyHexMesh does, provided the body has wall layers.
+Layers are what matter (without them the drag is 2.6% high), so check the
+`Layers:` line in the log: patches meshed as thin sheets (zero-thickness
+parts such as the fairing and windshield, a third of motorBike's wall)
+get no layers yet. Giving the body its finest level everywhere, (b b)
+where snappyHexMesh has (a b), gains another 0.6% for 9% more cells.
+Keep nCellsBetweenLevels at 3: a thinner refined band (1) saves cells but
+loses accuracy, because the wake just off the body needs the fine cells
+too. Per cell the solver costs about the same on both meshes: the
+pressure GAMG needs as many iterations (plain GAMG 4.35 against 4.08 per
+step, OpenFOAM's GAMG 4.1 against 4.15), and a step takes 1.83 against
+1.74 ms per thousand cells.
 
 On CPU builds `solverSelection auto` (the default) is slower here than
 plain GAMG: its GAMG-preconditioned CG, chosen for GPUs, took 0.87 s a
@@ -476,9 +566,72 @@ Fx mean over the last 100):
 | poly-hexcore, surface (3 3) | 259k | 14 s | 142 s | 852k |
 | poly-hexcore, surface (4 4) | 750k | 25 s | 528 s | 888k |
 
-The same rule holds: snappyHexMesh moves 1.3% with one more level,
-poly-hexcore 4.2%, and needs the finer level to come within 2% of
-snappyHexMesh's finer value (here from below; on motorBike from above).
+This case has no wall layers. The missing drag was suction over the
+roofs and round the corners: many roofs have ledges and rooftop boxes set
+back by less than a cube (1.5 m against 1.75 m cubes), so two sharp edges
+fall in one cube and the cut goes straight across them, a 45° chamfer
+about one cube deep (2235 m² of such faces, against 624 m² of real slopes
+in the surface and 701 m² on snappyHexMesh's mesh). A chamfered edge
+separates less, so the suction is weaker. `edgeRefinement` finds those
+faces and refines their cubes:
+
+| Mesh | Cells | Fx (N) |
+|---|---|---|
+| poly-hexcore, surface (3 3) | 259k | 852k |
+| poly-hexcore, (3 3), `edgeRefinement { levels 1; }` | 264k | 875k |
+| poly-hexcore, (3 3), `edgeRefinement { levels 2; }` | 274k | 883k |
+| poly-hexcore, (3 3), nCellsBetweenLevels 1 | 128k | 843k |
+
+`edgeRefinement` is off by default: on motorBike, with layers, it lowers
+the layer coverage (63% to 47% of the wall faces) and the drag gets
+worse (0.4245 against 0.4172). Use it on sharp-edged bodies without
+layers, such as buildings. With it off and no layers, the mesher still
+counts those faces and prints a warning naming `edgeRefinement` when more
+than 0.5% of the wall faces (and at least 20) are cut across an edge.
+
+With 3 wall layers (`layers { buildings { nSurfaceLayers 3; } }`) the
+layers cover 73% of the building walls. That mesh passes checkMesh, but
+simpleFoam diverges on it, in OpenFOAM as well as in Vela: about a
+thousand faces lie between a thin layer cell and a much larger
+neighbour, where the layers end at the buildings' sharp edges (their
+interpolation weight is under 0.05; snappyHexMesh's layered mesh of this
+case has one). `layerControls { minFaceWeight 0.05; }`, snappyHexMesh's
+limit, takes the layers back there, and the case runs:
+
+| Mesh | Fx (N) |
+|---|---|
+| snappyHexMesh, 3 layers | 935k |
+| poly-hexcore, 3 layers, `minFaceWeight 0.05` | 881k |
+| ... and `edgeRefinement { levels 1; }` | 890k |
+
+`minFaceWeight` stays 0 by default: on motorBike, 0.05 lowers the
+layer coverage from 63% to 41% and moves Cd from 0.4172 to 0.4253. Set
+it when layers on a sharp-edged body make the solver diverge.
+
+A single sharp-edged body needs more cells than motorBike does. A 28 m
+cube in windAroundBuildings' domain (no layers, 400 iterations on 4 CPU
+threads, a box around it one level coarser than the surface; converged
+drag about 52 kN from snappyHexMesh's finest meshes):
+
+| Mesh | Cells | Meshing + solve | Fx (kN) |
+|---|---|---|---|
+| snappyHexMesh, surface level 4 | 167k | 1.8 min | 49.4 |
+| snappyHexMesh, surface level 5 | 575k | 8.1 min | 51.7 |
+| snappyHexMesh, surface level 6 (box region 4) | 811k | 13 min | 51.9 |
+| poly-hexcore, surface level 4 | 238k | 2.6 min | 46.3 |
+| poly-hexcore, surface level 5 | 753k | 9.6 min | 49.6 |
+| ... and `edgeRefinement { levels 1; }` | 753k | 9.6 min | 50.8 |
+| poly-hexcore, surface level 6 (box region 4) | 1.17M | 17 min | 51.0 |
+
+snappyHexMesh is within 1% at level 5; poly-hexcore is still 1.9% low
+at 1.17M cells. At the finest level its windward pressure is right (0.9%
+high); what is missing is suction on the back face (4.5% low), with small
+chamfers left at the edges: separation at the sharp edges. Keeping those
+edges sharp in the cut (tried, not kept) gained under 1% on the box and
+lost 2% on windAroundBuildings. For sharp-edged bluff bodies, refine one
+level more than snappyHexMesh would and try `edgeRefinement { levels 1;
+}`, which here gained 2-3.5% at levels 4 and 5 for under 1% more cells
+(but lost 3.7% at level 3, and two rounds did worse than one).
 
 ### Why cut cells rather than a tetrahedral gap
 
@@ -509,7 +662,7 @@ other meshers to polyhedra.
 easily:
 
 ```
-geometry          // triangulated surfaces (STL, OBJ), searchable boxes
+geometry          // triangulated surfaces (STL, OBJ, legacy VTK), searchable boxes
 {
     motorBike.obj { type triSurfaceMesh; name motorBike; }
     refinementBox { type searchableBox; min (-1 -0.7 0); max (8 0.7 2.5); }

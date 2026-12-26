@@ -34,6 +34,9 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+#if __has_include(<unistd.h>)
+#include <unistd.h>  // sleep() in code written for OpenFOAM
+#endif
 
 #include "vela_coded_abi.h"
 
@@ -931,6 +934,32 @@ private:
     T v_;
 };
 
+// boundBox(points, doReduce): the componentwise bounds of the points (of
+// all processes when doReduce).
+class boundBox {
+public:
+    explicit boundBox(const Field<vector>& pts, bool doReduce = true)
+        : min_(VGREAT, VGREAT, VGREAT), max_(-VGREAT, -VGREAT, -VGREAT) {
+        for (label i = 0; i < pts.size(); ++i)
+            for (direction d = 0; d < 3; ++d) {
+                min_[d] = std::min(min_[d], pts[i][d]);
+                max_[d] = std::max(max_[d], pts[i][d]);
+            }
+        if (doReduce) {
+            detail::reduce(min_, 1);
+            detail::reduce(max_, 2);
+        }
+    }
+    const vector& min() const { return min_; }
+    const vector& max() const { return max_; }
+    vector span() const { return max_ - min_; }
+    vector centre() const { return 0.5 * (min_ + max_); }
+    scalar mag() const { return Foam::mag(span()); }
+
+private:
+    vector min_, max_;
+};
+
 #define forAll(list, i) for (Foam::label i = 0; i < (list).size(); ++i)
 #define forAllReverse(list, i) for (Foam::label i = (list).size() - 1; i >= 0; --i)
 
@@ -1229,7 +1258,7 @@ class IOobject {
 public:
     enum readOption { MUST_READ, MUST_READ_IF_MODIFIED, READ_IF_PRESENT, NO_READ };
     enum writeOption { AUTO_WRITE, NO_WRITE };
-    enum registerOption { NO_REGISTER, REGISTER, LEGACY_REGISTER };
+    enum registerOption { NO_REGISTER, REGISTER, LEGACY_REGISTER };  // v2412
     template <class... Rest>
     explicit IOobject(word name, const Rest&... rest) : name_(std::move(name)) {
         (take(rest), ...);
@@ -1588,6 +1617,17 @@ template <class T>
 struct zeroGradientFvPatchField {
     static inline const word typeName{"zeroGradient"};
 };
+// OpenFOAM v2412's names of the two patch types.
+struct fvPatchFieldBase {
+    static const word& calculatedType() {
+        static const word w{"calculated"};
+        return w;
+    }
+    static const word& zeroGradientType() {
+        static const word w{"zeroGradient"};
+        return w;
+    }
+};
 
 // The mesh: cell centres and volumes, and for function objects the
 // boundary and the fields of the run.
@@ -1715,6 +1755,8 @@ public:
     const polyBoundaryMesh& boundaryMesh() const { return boundaryMesh_; }
     const std::vector<fvPatch>& boundary() const { return boundary_; }
     const cellZoneMesh& cellZones() const { return cellZones_; }
+    // The registry (OpenFOAM v2412's thisDb()): the mesh itself here.
+    const fvMesh& thisDb() const { return *this; }
     const faceZoneMesh& faceZones() const { return faceZones_; }
     label nFaces() const { return static_cast<label>(c_->nAllFaces); }
     label nInternalFaces() const { return static_cast<label>(c_->nInternalFaces); }
@@ -2512,6 +2554,41 @@ protected:
     VelaCodedContext* c_;
 };
 
+// Base of a coded motion solver (OpenFOAM's codedPoints0MotionSolver): the
+// generated code is curPoints(), with mesh().time(), points0() and
+// mesh().points() (the current points).
+class codedMotionMesh {
+public:
+    explicit codedMotionMesh(const VelaCodedContext& c) : time_(c), c_(&c) {}
+    const Time& time() const { return time_; }
+    label nPoints() const { return static_cast<label>(c_->nPoints); }
+    Field<vector> points() const { return detail::readField<vector>(c_->points, c_->nPoints); }
+
+private:
+    Time time_;
+    const VelaCodedContext* c_;
+};
+
+class codedMotionSolverBase {
+public:
+    explicit codedMotionSolverBase(VelaCodedContext& c)
+        : mesh_(c), points0_(detail::readField<vector>(c.points0, c.nPoints)), c_(&c) {}
+    virtual ~codedMotionSolverBase() = default;
+    const codedMotionMesh& mesh() const { return mesh_; }
+    const Field<vector>& points0() const { return points0_; }
+    void storePoints(const Field<vector>& p) const {
+        if (p.size() != static_cast<label>(c_->nPoints))
+            throw std::runtime_error("curPoints: " + std::to_string(p.size()) + " points returned, the mesh has " +
+                                     std::to_string(c_->nPoints));
+        detail::writeField(c_->newPoints, p);
+    }
+
+private:
+    codedMotionMesh mesh_;
+    Field<vector> points0_;
+    VelaCodedContext* c_;
+};
+
 }  // namespace Foam
 
 // #codeStream: runs the code with `os` writing into the text handed back
@@ -2693,6 +2770,10 @@ int velaCodedRun(VelaCodedContext* c) {
                     b.setValue(eqn, c->fieldIndex);
                 eqn.store(*c);
             }
+        } else if constexpr (std::is_base_of_v<Foam::codedMotionSolverBase, Body>) {
+            const Body b(*c);
+            const Foam::tmp<Foam::Field<Foam::vector>> p = b.curPoints();
+            b.storePoints(p());
         } else if constexpr (std::is_base_of_v<Foam::codedPatchFunction1Base<T>, Body>) {
             const Body b(*c);
             const Foam::tmp<Foam::Field<T>> v = b.value(static_cast<Foam::scalar>(c->x));

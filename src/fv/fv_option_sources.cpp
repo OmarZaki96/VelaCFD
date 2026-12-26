@@ -11,6 +11,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -23,10 +24,12 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/core/tensor.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/table_file.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -406,11 +409,201 @@ void actuationDiskKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 Edi
         });
 }
 
+// v2412 actuationDiskSource: the thrust from the mean velocity Uref (and
+// density) of the monitor cells, Cp and Ct Function1s of |Uref|, diskDir a
+// Function1 of time; variant Froude (2 rho A (Uref.n)^2 a (1 - a), a = 1 -
+// Cp/Ct) or variableScaling (0.5 rho A (Udisk.n)^2 Ct (|Uref|/|Udisk|)^2,
+// Udisk the disk cells' volume-weighted mean), shared among the disk cells
+// by volume. Writes postProcessing/<name>/<start>/actuationDiskSource.dat
+// as v2412.
+class ActuationDiskV2412 {
+public:
+    void read(const io::Dictionary& c, const OptionsHost& host, const CellSelection& sel, const std::string& name) {
+        const std::string variant = c.getOrDefault<std::string>("variant", "Froude");
+        if (variant != "Froude" && variant != "variableScaling")
+            throw std::runtime_error(c.path() + "/variant: unknown force method " + variant +
+                                     " (Froude or variableScaling)");
+        froude_ = variant == "Froude";
+        bool sink = true;
+        c.readIfPresent("sink", sink);
+        // sink false makes Cp and Ct negative, which v2412 then stops on.
+        if (!sink) throw std::runtime_error(c.path() + ": Cp and Ct must be greater than zero (sink false)");
+        c.readIfPresent("writeFileStart", writeStart_);
+        c.readIfPresent("writeFileEnd", writeEnd_);
+        area_ = c.get<scalar>("diskArea");
+        if (area_ < 1e-300) throw std::runtime_error(c.path() + "/diskArea: must be at least VSMALL");
+        dir_ = Function1<Vec3>::New("diskDir", c);
+        Cp_ = Function1<scalar>::New("Cp", c);
+        Ct_ = Function1<scalar>::New("Ct", c);
+        const std::string monitor = c.getOrDefault<std::string>("monitorMethod", "points");
+        if (monitor == "points") {
+            std::vector<Vec3> pts;
+            if (const io::Dictionary* mc = c.findDict("monitorCoeffs")) {
+                if (mc->found("points")) pts = mc->get<std::vector<Vec3>>("points");
+            } else {
+                pts.push_back(c.get<Vec3>("upstreamPoint"));
+            }
+            std::vector<label> found;
+            for (const Vec3& p : pts) {
+                const label ci = options_detail::findCell(host, p);
+                if (ci >= 0) {
+                    found.push_back(ci);
+                } else {
+                    host.log << "--> " << name << ": no owner cell found for point (" << p.x << " " << p.y << " " << p.z
+                             << ")\n";
+                }
+            }
+            std::sort(found.begin(), found.end());
+            found.erase(std::unique(found.begin(), found.end()), found.end());
+            monitor_ = found;
+        } else if (monitor == "cellSet") {
+            monitor_ = sel.cells;
+            std::sort(monitor_.begin(), monitor_.end());
+        } else {
+            throw std::runtime_error(c.path() + "/monitorMethod: unknown type " + monitor + " (points or cellSet)");
+        }
+        const label nc = host.ctx.nCells();
+        V_.resize(static_cast<std::size_t>(nc));
+        if (nc)
+            mem::copyBackendToHost(V_.data(), host.ctx.mesh().view().V, sizeof(scalar) * static_cast<std::size_t>(nc));
+        bool toFile = true;
+        c.readIfPresent("writeToFile", toFile);
+        if (toFile) {
+            const std::string dir = host.caseDir + "/postProcessing/" + name + "/" + host.startTime;
+            std::filesystem::create_directories(dir);
+            file_.open(dir + "/actuationDiskSource.dat");
+            prec_ = host.writePrecision;
+            commented("Actuation disk source");
+            file_ << '\n';
+            std::vector<std::string> cols{"Time", "Uref", "Cp", "Ct"};
+            if (froude_) {
+                cols.insert(cols.end(), {"a", "T"});
+            } else {
+                cols.insert(cols.end(), {"Udisk", "CpStar", "CtStar", "T", "P"});
+            }
+            cols.push_back("diskDir");
+            for (const auto& col : cols) commented(col);
+            file_ << std::endl;
+        }
+    }
+    // The force T n of the step from the current velocity (and density);
+    // returns T and the unit disk normal.
+    std::pair<scalar, Vec3> thrust(const OptionsHost& host, const CellSelection& sel, const std::vector<Vec3>& U,
+                                   const std::vector<scalar>* rho, const std::string& name) {
+        Vec3 Uref{};
+        scalar rhoRef = 0;
+        for (label c : monitor_) {
+            Uref = Uref + U[static_cast<std::size_t>(c)];
+            rhoRef += rho ? (*rho)[static_cast<std::size_t>(c)] : scalar(1);
+        }
+        if (monitor_.empty())
+            throw std::runtime_error(name + ": no cell is available for incoming velocity monitoring");
+        const scalar nm = static_cast<scalar>(monitor_.size());
+        Uref = Uref / nm;
+        rhoRef /= nm;
+        const double t = host.time();
+        const scalar magUref = mag(Uref);
+        const scalar Ct = static_cast<scalar>(Ct_->value(magUref)), Cp = static_cast<scalar>(Cp_->value(magUref));
+        if (Cp <= 1e-300 || Ct <= 1e-300) throw std::runtime_error(name + ": Cp and Ct must be greater than zero");
+        Vec3 n = dir_->value(t);
+        if (mag(n) < scalar(1e-15)) throw std::runtime_error(name + ": actuator disk surface-normal vector is zero");
+        n = n / mag(n);
+        scalar T = 0;
+        std::vector<double> row;
+        if (froude_) {
+            const scalar a = 1 - Cp / Ct;
+            const scalar un = dot(Uref, n);
+            T = 2 * rhoRef * area_ * (un * un) * a * (1 - a);
+            row = {Cp, Ct, a, T};
+        } else {
+            Vec3 Ud{};
+            scalar Vt = 0;
+            for (label c : sel.cells) {
+                const scalar v = V_[static_cast<std::size_t>(c)];
+                Ud = Ud + U[static_cast<std::size_t>(c)] * v;
+                Vt += v;
+            }
+            if (Vt < scalar(1e-15)) throw std::runtime_error(name + ": no cell in the actuator disk");
+            Ud = Ud / Vt;
+            const scalar magUd = mag(Ud);
+            if (magUd < scalar(1e-15))
+                throw std::runtime_error(name + ": velocity spatial-averaged on actuator disk is zero");
+            const scalar r = magUref / magUd;
+            const scalar CtStar = Ct * (r * r), CpStar = Cp * (r * r * r);
+            const scalar un = dot(Ud, n);
+            T = scalar(0.5) * rhoRef * area_ * (un * un) * CtStar;
+            const scalar aun = std::abs(un);
+            const scalar P = scalar(0.5) * rhoRef * area_ * (aun * aun * aun) * CpStar;
+            vd_ = Ud;
+            row = {Cp, Ct, CpStar, CtStar, T, P};
+        }
+        if (file_.is_open() && t >= writeStart_ && t <= writeEnd_) {
+            std::string tn = host.num(t);
+            if (static_cast<int>(tn.size()) < prec_ + 8) tn.resize(static_cast<std::size_t>(prec_ + 8), ' ');
+            file_ << tn << vec(Uref);
+            file_ << '\t' << num(row[0]) << '\t' << num(row[1]);
+            if (froude_) {
+                file_ << '\t' << num(row[2]) << '\t' << num(row[3]);
+            } else {
+                file_ << '\t' << vec(vd_);
+                for (std::size_t k = 2; k < row.size(); ++k) file_ << '\t' << num(row[k]);
+            }
+            file_ << '\t' << vec(n) << std::endl;
+        }
+        return {T, n};
+    }
+
+private:
+    void commented(const std::string& s) {
+        file_ << "# ";
+        std::string p = s;
+        if (static_cast<int>(p.size()) < prec_ + 6) p.resize(static_cast<std::size_t>(prec_ + 6), ' ');
+        file_ << p;
+    }
+    std::string num(double v) const {
+        char b[64];
+        std::snprintf(b, sizeof b, "%.*e", prec_, v);
+        return b;
+    }
+    std::string vec(const Vec3& v) const { return "(" + num(v.x) + " " + num(v.y) + " " + num(v.z) + ")"; }
+
+    bool froude_ = true;
+    scalar area_ = 0;
+    double writeStart_ = 0, writeEnd_ = 1e300;
+    std::unique_ptr<Function1<Vec3>> dir_;
+    std::unique_ptr<Function1<scalar>> Cp_, Ct_;
+    std::vector<label> monitor_;
+    std::vector<scalar> V_;
+    std::ofstream file_;
+    int prec_ = 6;
+    Vec3 vd_{};
+};
+
+void actuationDiskForceKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 force, scalar Vtot) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    Vec3* src = eqn.source().data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            src[c] -= (v.m.V[c] / Vtot) * force;
+        });
+}
+
 class ActuationDiskSource final : public FvOption {
 public:
     ActuationDiskSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
         : FvOption(std::move(name), std::move(type), dict, host) {
         sel_.read(coeffs(), host_);
+        if (io::v2412Dialect()) {
+            // v2412 sets the fields to U whatever `fields` says.
+            setFieldNames({"U"});
+            if (parallel::active())
+                io::refuse("parallel", name_ + ": actuationDiskSource is not supported in decomposed runs yet");
+            v2412_ = std::make_unique<ActuationDiskV2412>();
+            v2412_->read(coeffs(), host_, sel_, name_);
+            return;
+        }
         setFieldNames(coeffs().get<std::vector<std::string>>("fields"));
         const Vec3 dir = coeffs().get<Vec3>("diskDir");
         const scalar Cp = coeffs().get<scalar>("Cp"), Ct = coeffs().get<scalar>("Ct");
@@ -431,13 +624,26 @@ public:
         // density of each disk cell instead of the upstream cell's.
         coeffs().readIfPresent("cellDensity", cellRho_);
     }
-    void addSup(fvVectorMatrix& eqn, label) override { actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_); }
+    void addSup(fvVectorMatrix& eqn, label) override {
+        if (v2412_) return addV2412(eqn, nullptr);
+        actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_);
+    }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
+        if (v2412_) return addV2412(eqn, &rho);
         // The density of the upstream cell (as OpenFOAM v1912).
         actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_, rho.internal().data(), cellRho_);
     }
 
 private:
+    void addV2412(fvVectorMatrix& eqn, const volScalarField* rho) {
+        if (!(sel_.V > scalar(1e-300))) return;
+        const std::vector<Vec3> U = eqn.psi().internalToHost();
+        std::vector<scalar> r;
+        if (rho) r = rho->internalToHost();
+        const auto [T, n] = v2412_->thrust(host_, sel_, U, rho ? &r : nullptr, name_);
+        actuationDiskForceKernel(eqn, sel_, T * n, sel_.V);
+    }
+    std::unique_ptr<ActuationDiskV2412> v2412_;
     bool cellRho_ = false;
     CellSelection sel_;
     Vec3 E_;
@@ -1274,9 +1480,9 @@ public:
     }
     void constrain(fvVectorMatrix& eqn, label) override {
         Array<scalar> A = eqn.A();
-        const std::vector<scalar> a = A.toHost();
+        const std::vector<scalar> a = gatherCells(A.data());  // A at the zone cells
         rAU_.resize(sel_.size());
-        for (label i = 0; i < sel_.size(); ++i) rAU_[i] = scalar(1) / a[sel_.cells[i]];
+        for (label i = 0; i < sel_.size(); ++i) rAU_[i] = scalar(1) / a[i];
         constrained_ = true;
         for (label i = 0; i < sel_.size(); ++i) {
             gradP0_[i] += dGradP_[i];
@@ -1288,18 +1494,18 @@ public:
         // (an empty zone on this processor still takes part in the sums)
         if (!constrained_) throw std::runtime_error(name_ + ": correct before the momentum equation was assembled");
         const label n = sel_.size();
-        const std::vector<Vec3> Uh = U.internal().toHost();
+        // The zone cells' values only, gathered on the device.
+        const std::vector<Vec3> Uz = gatherCells(U.internal().data());
         std::vector<scalar> magUn(n);
-        for (label i = 0; i < n; ++i) magUn[i] = mag(Uh[sel_.cells[i]]);
+        for (label i = 0; i < n; ++i) magUn[i] = mag(Uz[i]);
         const bool comp = host_.rho != nullptr;
         if (model_ == Model::darcy) {
             if (comp) {
                 if (!host_.mu) throw std::runtime_error(name_ + ": no dynamic viscosity");
-                const std::vector<scalar> mu = host_.mu->internal().toHost();
-                const std::vector<scalar> rho = host_.rho->internal().toHost();
+                const std::vector<scalar> mu = gatherCells(host_.mu->internal().data());
+                const std::vector<scalar> rho = gatherCells(host_.rho->internal().data());
                 for (label i = 0; i < n; ++i) {
-                    const label c = sel_.cells[i];
-                    const scalar t = D_ * mu[c] + ((I_ * scalar(0.5)) * rho[c]) * magUn[i];
+                    const scalar t = D_ * mu[i] + ((I_ * scalar(0.5)) * rho[i]) * magUn[i];
                     gradPporous_[i] = ((-flowDir_) * t) * magUn[i] * length_;
                 }
             } else {
@@ -1316,16 +1522,16 @@ public:
         } else {
             const surfaceScalarField* phi = host_.phi ? host_.phi() : nullptr;
             if (!phi) throw std::runtime_error(name_ + ": the solver provides no flux");
-            const std::vector<scalar> ph = phi->values().toHost();
+            const std::vector<scalar> ph = gatherList(flowFacesD_, phi->values().data());
             scalar total = 0;
-            for (label f : flowFaces_) total += ph[f];
+            for (const scalar x : ph) total += x;
             total = parallel::sum(total);
             double rate = std::fabs(total);
             if (comp) {
-                const std::vector<scalar> rho = host_.rho->internal().toHost();
+                const std::vector<scalar> rho = gatherCells(host_.rho->internal().data());
                 scalar sRV = 0, sV = 0;
                 for (label i = 0; i < n; ++i) {
-                    sRV += rho[sel_.cells[i]] * cellV_[i];
+                    sRV += rho[i] * cellV_[i];
                     sV += cellV_[i];
                 }
                 sRV = parallel::sum(sRV);
@@ -1339,17 +1545,17 @@ public:
         // Area-weighted upstream velocity of each zone cell.
         std::vector<Vec3> Uf(n);
         std::vector<scalar> w(n, 0);
-        std::vector<Vec3> Ub;
-        if (hasBoundaryLinks_) Ub = U.boundary().toHost();
-        for (const auto& lf : links_) {
-            Uf[lf.local] += (lf.upstream >= 0 ? Uh[lf.upstream] : Ub[lf.bface]) * lf.magSf;
+        const std::vector<Vec3> Ul = gatherLinks(U);  // each link's upstream velocity
+        for (std::size_t k = 0; k < links_.size(); ++k) {
+            const Link& lf = links_[k];
+            Uf[lf.local] += Ul[k] * lf.magSf;
             w[lf.local] += lf.magSf;
         }
         for (label i = 0; i < n; ++i) {
             Uf[i] /= w[i];
             const Vec3 Un = Uf[i] / (mag(Uf[i]) + scalar(1e-15));
             const Tensor R = directionRotation(Un, flowDir_);
-            dGradP_[i] += (relax_ * (dot(R, Uf[i]) - Uh[sel_.cells[i]])) / rAU_[i];
+            dGradP_[i] += (relax_ * (dot(R, Uf[i]) - Uz[i])) / rAU_[i];
         }
         upload();
     }
@@ -1374,6 +1580,38 @@ public:
 
 private:
     enum class Model { table, constant, darcy };
+
+public:  // (nvcc: extended device lambdas need public member functions)
+    // Device gathers: the zone cells' values, values at a list of indices,
+    // and each link's upstream velocity (cell or boundary face). Only these
+    // compact lists cross to the host each step.
+    template <class T>
+    std::vector<T> gatherList(const Array<label>& idx, const T* x) const {
+        const label n = static_cast<label>(idx.size());
+        Array<T> o(n);
+        const label* id = idx.data();
+        T* op = o.data();
+        parallel_for(n, VELA_LAMBDA(label i) { op[i] = x[id[i]]; });
+        return o.toHost();
+    }
+    template <class T>
+    std::vector<T> gatherCells(const T* x) const {
+        return gatherList(sel_.dev, x);
+    }
+    std::vector<Vec3> gatherLinks(const volVectorField& U) const {
+        const label n = static_cast<label>(links_.size());
+        Array<Vec3> o(n);
+        const label* up = linkUpD_.data();
+        const label* bf = linkBfD_.data();
+        const Vec3* Ui = U.internal().data();
+        const Vec3* Ub = hasBoundaryLinks_ ? U.boundary().data() : nullptr;
+        Vec3* op = o.data();
+        parallel_for(n, VELA_LAMBDA(label k) { op[k] = up[k] >= 0 ? Ui[up[k]] : Ub[bf[k]]; });
+        return o.toHost();
+    }
+
+private:
+    Array<label> flowFacesD_, linkUpD_, linkBfD_;
     struct Link {
         label local, upstream, bface;  // upstream cell, or boundary face (upstream -1)
         scalar magSf;
@@ -1439,6 +1677,14 @@ private:
                 io::refuse("fvOptions", where + ": cell " + std::to_string(sel_.cells[i]) +
                                             " is downstream of no face of face zone " + zone +
                                             " (OpenFOAM's source is not a number there)");
+        flowFacesD_.assign(flowFaces_);
+        std::vector<label> up(links_.size()), bf(links_.size());
+        for (std::size_t k = 0; k < links_.size(); ++k) {
+            up[k] = links_[k].upstream;
+            bf[k] = links_[k].bface;
+        }
+        linkUpD_.assign(up);
+        linkBfD_.assign(bf);
     }
 
     void readTable(const io::Dictionary& cd) {
