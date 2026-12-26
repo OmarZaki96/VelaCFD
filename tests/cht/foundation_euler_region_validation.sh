@@ -24,7 +24,12 @@
 # A second case makes the water turbulent (kOmegaSST, eddyDiffusivity with
 # Prt 1, alphat wall functions on the walls and a fixedValue 0 alphat at
 # the inlet, which OpenFOAM 13's alphat = rho nut/Prt leaves alone); its
-# reference is in turbulent/, with k.water compared too.
+# reference is in turbulent/, with k.water compared too. It also runs two
+# top-level function objects of the fluid region (region fluid): the
+# water's wallHeatFlux (eddyDiffusivity: alpha (kappa + Cp alphat)
+# snGrad(T), the coupled wall's snGrad from its mixed coefficients), whose
+# wall values are compared, and writeObjects of rho.water and alphat.water
+# (written under those names).
 # A third case runs the laminar one decomposed on 2 processors (the fluid
 # split in x, the solid in y, so processor 0 holds none of the solid's
 # coupled faces and its fluid faces sample processor 1's), from OpenFOAM
@@ -83,6 +88,28 @@ writeFormat     ascii;
 writePrecision  15;
 timePrecision   6;
 X
+      if [ "$TURB" = 1 ]; then cat <<'X'
+functions
+{
+    waterWallHeatFlux
+    {
+        type            wallHeatFlux;
+        libs            ("libfieldFunctionObjects.so");
+        region          fluid;
+        phase           water;
+        writeControl    writeTime;
+    }
+    writeWater
+    {
+        type            writeObjects;
+        libs            ("libutilityFunctionObjects.so");
+        region          fluid;
+        objects         (rho.water alphat.water);
+        writeControl    writeTime;
+    }
+}
+X
+      fi
     } > "$d/system/controlDict"
     { header dictionary blockMeshDict; cat <<'X'
 convertToMeters 0.01;
@@ -336,7 +363,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             foamMultiRun > log.foamMultiRun 2>&1)
         mkdir -p "$REF/fluid" "$REF/solid"
         fields=$FIELDS
-        [ $TURB = 1 ] && fields="$FIELDS fluid/k.water"
+        [ $TURB = 1 ] && fields="$FIELDS fluid/k.water fluid/wallHeatFlux.water"
         for f in $fields; do gzip -9 -n -c "$WORK/ref$TURB/$END/$f" > "$REF/$f.gz"; done
     done
     # The decomposed case: OpenFOAM 13 decomposePar's processor meshes and
@@ -379,6 +406,30 @@ run() {
         tail -5 "$1/log.vela" || true
         return 1
     }
+}
+
+# compareWall <run dir> <field>: the field's non-uniform patch values
+# relative to their largest magnitude, within 1e-8.
+compareWall() {
+    python3 - "$REF" "$1" "$END" "$2" <<'PY'
+import gzip, re, sys
+num = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+def patches(text):
+    body = text[text.index("boundaryField"):]
+    out = []
+    for m in re.finditer(r"value\s+nonuniform\s+List<scalar>\s*(\d+)\s*\(([^)]*)\)", body):
+        out += [float(x) for x in num.findall(m.group(2))]
+    return out
+ref, run, end, f = sys.argv[1:5]
+a = patches(gzip.open(f"{ref}/{f}.gz", "rt").read())
+b = patches(open(f"{run}/{end}/{f}").read())
+if not a or len(a) != len(b):
+    print(f"   {f}: {len(b)} wall values, reference {len(a)}"); sys.exit(1)
+scale = max(abs(x) for x in a) or 1.0
+d = max(abs(x - y) for x, y in zip(a, b)) / scale
+print(f"   {f} (walls): max |diff| / {scale:.4g} = {d:.3e}")
+sys.exit(0 if d <= 1e-8 else 1)
+PY
 }
 
 # compare <run dir>: temperatures relative to their change from the start,
@@ -424,7 +475,8 @@ TURB=1
 REF=$REF0/turbulent
 SAVED=$FIELDS
 FIELDS="$FIELDS fluid/k.water"
-if run "$WORK/turbulent" 200 && compare "$WORK/turbulent"; then
+if run "$WORK/turbulent" 200 && compare "$WORK/turbulent" && compareWall "$WORK/turbulent" fluid/wallHeatFlux.water &&
+    grep -q "object *rho.water;" "$WORK/turbulent/$END/fluid/rho.water"; then
     echo "   PASS"
 else
     echo "   FAILED"

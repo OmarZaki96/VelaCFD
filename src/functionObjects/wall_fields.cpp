@@ -68,6 +68,22 @@ void wallHeatFluxPatch(const fv::FvView v, label b0, label n, const scalar* heI,
         });
 }
 
+// The same on a mixed patch, with OpenFOAM's mixedFvPatchField::snGrad()
+// from the coefficients: vf (refValue - f_c) deltaCoeffs + (1 - vf)
+// refGrad (the coefficients may have been updated after the last
+// evaluation, as a coupled wall's are by the other region's solve).
+void wallHeatFluxMixedPatch(const fv::FvView v, label b0, label n, const scalar* heI, const scalar* vf,
+                            const scalar* rv, const scalar* rg, const scalar* alphaEffB, scalar* out) {
+    const label nInt = v.m.nInternalFaces;
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label b = b0 + k;
+            const label f = nInt + b;
+            const scalar sn = vf[k] * (rv[k] - heI[v.m.owner[f]]) * v.m.deltaCoeffs[f] + (1 - vf[k]) * rg[k];
+            out[b] = alphaEffB[b] * sn;
+        });
+}
+
 // wallShearStress = -(Sf/|Sf|) & devReff, devReff = -nuEff dev(twoSymm(grad(U))).
 // Validation only: VELA_EMULATE_V1912_ALIASING reproduces the Debian v1912
 // build's `tmp<vectorField> & tmp<symmTensorField>`, which writes into the
@@ -389,8 +405,14 @@ void WallFunctionObject::computeWallHeatFlux() {
         const label nInt = ctx.nInternalFaces();
         const fv::volScalarField* qr = host_.findScalarField(qrName_);
         for (label i : patches_) {
-            wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, f->internal().data(), f->boundary().data(),
-                              coef.data(), q_->boundary().data());
+            const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&f->patchField(i));
+            if (mp && pl[i].size > 0 && !mp->coupled())
+                wallHeatFluxMixedPatch(ctx.view(), pl[i].start - nInt, pl[i].size, f->internal().data(),
+                                       mp->valueFraction().data(), mp->refValue().data(), mp->refGrad().data(),
+                                       coef.data(), q_->boundary().data());
+            else
+                wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, f->internal().data(),
+                                  f->boundary().data(), coef.data(), q_->boundary().data());
             if (qr) subtractPatch(pl[i].start - nInt, pl[i].size, qr->boundary().data(), q_->boundary().data());
         }
         return;

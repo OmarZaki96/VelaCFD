@@ -2965,7 +2965,15 @@ void WriteObjects::write() {
                 dims = solvers::dimensions(0, 0, -1);
             else if (o.rfind("continuityError.", 0) == 0)
                 dims = solvers::dimensions(1, -3, -1);
-            writeField(solvers::toFieldData(*f, dims));
+            else if (o.rfind("h.", 0) == 0 || o.rfind("e.", 0) == 0)
+                dims = solvers::dimensions(0, 2, -2);
+            else if (o.rfind("rho.", 0) == 0)
+                dims = solvers::dimensions(1, -3, 0);
+            // Under the requested name: a phase's thermo field can be found
+            // by its OpenFOAM name (h.liquid) while it carries another.
+            io::FieldData d = solvers::toFieldData(*f, dims);
+            d.name = o;
+            writeField(d);
         } else if (const std::array<double, 7>* sd = host_.context().registry().modelSource(o);
                    sd && host_.context().registry().vectorField(o)) {
             // An OpenFOAM 13 fvModel source: written as OpenFOAM 13 does,

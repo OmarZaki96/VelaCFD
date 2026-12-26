@@ -1251,20 +1251,31 @@ bool TwoPhaseEulerSolver::of13PhaseWallHeatFlux(const std::string& name, Array<s
         if (phases_[j].name == name) i = static_cast<int>(j);
     if (i < 0) return false;
     const Phase& ph = phases_[static_cast<std::size_t>(i)];
-    // OpenFOAM 13's phase solid transport (isotropic): q = -interpolate(alpha
-    // kappa) snGrad(T); the fluid phases' transport models are not covered.
-    if (!ph.solidThermal)
-        io::refuse("functionObjects", "wallHeatFlux of the moving phase " + name +
-                                          " (only stationary solid phases are implemented)");
+    // OpenFOAM 13's phase transport q() on a wall: the solid's isotropic
+    // and the fluid phases' Fourier and eddyDiffusivity: -alpha kappaEff
+    // snGrad(T), kappaEff = kappa (+ Cp alphat); unityLewisFourier and
+    // unityLewisEddyDiffusivity: -alpha alphaEff snGrad(he), alphaEff =
+    // kappa/Cpv (+ alphat).
     const label nb = ctx_->nBoundaryFaces();
     fv::volScalarField kap = calculated(*ctx_, "kappa." + name);
     phaseKappa(i, kap);
+    const bool fromT = ph.solidThermal || (ph.turbProps && ph.turbProps->temperatureGradientHeatFlux);
+    fv::volScalarField cp = calculated(*ctx_, "Cp." + name);
+    if (!ph.solidThermal) phaseCp(i, cp, !fromT);
     coef = Array<scalar>(nb);
     const scalar* a = ph.alpha->boundary().data();
     const scalar* k = kap.boundary().data();
+    const scalar* c = cp.boundary().data();
+    const scalar* at = ph.alphat && !ph.solidThermal ? ph.alphat->boundary().data() : nullptr;
     scalar* o = coef.data();
-    parallel_for(nb, VELA_LAMBDA(label b) { o[b] = a[b] * k[b]; });
-    field = &ph.thermo->T();
+    if (ph.solidThermal) {
+        parallel_for(nb, VELA_LAMBDA(label b) { o[b] = a[b] * k[b]; });
+    } else if (fromT) {
+        parallel_for(nb, VELA_LAMBDA(label b) { o[b] = a[b] * (at ? k[b] + c[b] * at[b] : k[b]); });
+    } else {
+        parallel_for(nb, VELA_LAMBDA(label b) { o[b] = a[b] * (at ? k[b] / c[b] + at[b] : k[b] / c[b]); });
+    }
+    field = fromT ? &ph.thermo->T() : &ph.thermo->he();
     return true;
 }
 
