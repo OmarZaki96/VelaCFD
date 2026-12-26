@@ -995,7 +995,14 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         const Dictionary* sub = d.findDict(type);
         if (sub) {
             sub->readIfPresent("model", model);
-            sub->readIfPresent("Prt", prt);
+            // The model's coefficients: <model>Coeffs, and from OpenFOAM 14
+            // first a <model> sub-dictionary; else the RAS/LES dictionary.
+            const Dictionary* coeffs = nullptr;
+            if (foundationBannerVersion(fs::path(file).parent_path().parent_path().string()) >= 14 ||
+                foundationBannerVersion(fs::path(file).parent_path().parent_path().parent_path().string()) >= 14)
+                coeffs = sub->findDict(model);
+            if (!coeffs) coeffs = sub->findDict(model + "Coeffs");
+            (coeffs ? coeffs : sub)->readIfPresent("Prt", prt);
         }
         const bool ok = turbulent ? (model == "eddyDiffusivity" || model == "unityLewisEddyDiffusivity" ||
                                      model == "nonUnityLewisEddyDiffusivity")
@@ -1038,8 +1045,13 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
     if (t.simulationType == "laminar") {
         if (const Dictionary* lam = t.dict.findDict("laminar")) {
             lam->readIfPresent("laminarModel", t.model) || lam->readIfPresent("model", t.model);
-            // OpenFOAM laminarModel: coeffDict = optionalSubDict(<model>Coeffs).
-            if (const Dictionary* c = lam->findDict(t.model + "Coeffs"))
+            // OpenFOAM laminarModel: coeffDict = optionalSubDict(<model>Coeffs)
+            // (OpenFOAM 14: a <model> sub-dictionary first).
+            const Dictionary* c14 =
+                foundationDialect() && foundationBannerVersion(caseDir) >= 14 ? lam->findDict(t.model) : nullptr;
+            if (c14)
+                t.coeffs = *c14;
+            else if (const Dictionary* c = lam->findDict(t.model + "Coeffs"))
                 t.coeffs = *c;
             else
                 t.coeffs = *lam;
@@ -1065,7 +1077,18 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
     if (viscosityModel != "Newtonian")
         refuse("momentumTransport", t.file + ": " + t.simulationType + "/viscosityModel " + viscosityModel +
                                         " (generalised Newtonian) is not supported; only Newtonian");
-    if (const Dictionary* c = sub.findDict(t.model + "Coeffs")) t.coeffs = *c;
+    // OpenFOAM 14 (dictionary::optionalTypeDict): a <model> sub-dictionary
+    // first, then <model>Coeffs.
+    const Dictionary* c14 =
+        foundationDialect() && foundationBannerVersion(caseDir) >= 14 ? sub.findDict(t.model) : nullptr;
+    // Without either, the coefficients are read from the RAS/LES dictionary
+    // itself (optionalSubDict), in every OpenFOAM version.
+    if (c14)
+        t.coeffs = *c14;
+    else if (const Dictionary* c = sub.findDict(t.model + "Coeffs"))
+        t.coeffs = *c;
+    else
+        t.coeffs = sub;
     if (foundationDialect()) foundationThermophysicalTransport(t);
     return t;
 }

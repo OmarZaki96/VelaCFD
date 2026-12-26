@@ -1,0 +1,17 @@
+FoamFile
+{
+    version 2.0;
+    format ascii;
+    class volScalarField;
+    object T;
+}
+dimensions [0 0 0 1 0 0 0];
+internalField uniform 300;
+boundaryField
+{
+    frontAndBack { type empty; }
+    inlet { type fixedValue; value uniform 300; }
+    outlet { type inletOutlet; inletValue uniform 300; value uniform 300; }
+    top { type zeroGradient; }
+    fluid_to_solid { type coupledTemperature; h { type wallLayersHeatTransferCoefficient; thicknessLayers 2(0.001 0.002); kappaLayers 2(0.3 1); } value uniform 300; }
+}

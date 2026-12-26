@@ -1,0 +1,1 @@
+- OpenFOAM v2412 cases: `compressible::turbulentTemperatureCoupledBaffleMixed` walls with `thicknessLayers`/`kappaLayers` now lower each side's own conductance by that side's layers, as v2412 does, instead of using the radiative coupled type's rule (layers in series with the neighbour). Temperatures across such walls were off by the whole layer effect.
