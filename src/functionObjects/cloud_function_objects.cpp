@@ -847,8 +847,6 @@ std::map<std::pair<const Host*, std::string>, KinematicParticleCloud*>& particle
 
 KinematicParticleCloud::KinematicParticleCloud(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1)
-        io::refuse("functionObjects", dict.path() + ": kinematicParticleCloud in decomposed runs");
     if (host.compressible() || host.nuIsField() || !host.transient())
         io::refuse("functionObjects", dict.path() +
                                           ": kinematicParticleCloud needs a transient incompressible solver with a "
@@ -1015,7 +1013,11 @@ LagrangianDistribution::LagrangianDistribution(Host& host, std::string name, con
 
 void LagrangianDistribution::write() {
     const std::vector<lagrangian::Cloud13::Values> v = cloud_->cloud().values();
-    if (v.empty()) return;
+    // Decomposed: the range and the bins over every process (gMin, gMax,
+    // listCombineGather), written by the master.
+    const bool par = parallel::active();
+    const long long nAll = par ? parallel::sum(static_cast<long long>(v.size())) : static_cast<long long>(v.size());
+    if (nAll == 0) return;
     std::vector<scalar> weight(v.size(), 1);
     for (const std::string& w : weightFields_)
         for (std::size_t i = 0; i < v.size(); ++i) weight[i] *= component(v[i], w, 0);
@@ -1025,15 +1027,18 @@ void LagrangianDistribution::write() {
     for (const std::string& f : fields_) {
         const int nc = fieldComponents(dict_.path(), f, age);
         for (int c = 0; c < nc; ++c) {
-            std::pair<scalar, scalar> range{component(v[0], f, c), component(v[0], f, c)};
+            std::pair<scalar, scalar> range{kDistVGreat, -kDistVGreat};
             for (const auto& p : v) {
                 range.first = std::min(range.first, component(p, f, c));
                 range.second = std::max(range.second, component(p, f, c));
             }
+            if (par) range = {parallel::min(range.first), parallel::max(range.second)};
             std::vector<scalar> sum(static_cast<std::size_t>(nBins_) + 1, 0);
-            if (range.first != range.second)
+            if (range.first != range.second) {
                 for (std::size_t i = 0; i < v.size(); ++i) binAdd(sum, range, nBins_, component(v[i], f, c), weight[i]);
-            writeDistribution(dir, componentName(f, nc, c), range, nBins_, sum, P);
+                if (par) parallel::sum(sum.data(), static_cast<int>(sum.size()));
+            }
+            if (!par || parallel::master()) writeDistribution(dir, componentName(f, nc, c), range, nBins_, sum, P);
         }
     }
 }
@@ -1066,7 +1071,7 @@ CloudSurfaceDistribution::CloudSurfaceDistribution(Host& host, std::string name,
         if (fieldComponents(dict.path(), f, age) != 1)
             io::refuse("functionObjects", dict.path() + ": weight field " + f + " is not a scalar");
     const fs::path props =
-        fs::path(host.caseRef().dir()) / host.fileStartTimeName() / "uniform" / (name_ + "Properties");
+        fs::path(host.caseRef().dataDir()) / host.fileStartTimeName() / "uniform" / (name_ + "Properties");
     if (fs::exists(props))
         io::refuse("functionObjects", dict.path() + ": cloudSurfaceDistribution restarted from " + props.string());
     // Every field's sums and ranges set up from the first execution (also
@@ -1106,6 +1111,12 @@ void CloudSurfaceDistribution::add(const std::vector<lagrangian::Cloud13::Values
                     changed = true;
                 }
             }
+            // Decomposed: every process takes the range over all of them
+            // when any expanded it (the old sums stay per process).
+            if (parallel::active()) {
+                changed = parallel::any(changed);
+                if (changed) range = {parallel::min(range.first), parallel::max(range.second)};
+            }
             auto& sum = sums_[fi][static_cast<std::size_t>(c)];
             if (changed && nSamples_[fi]) {
                 const std::vector<scalar> sum0 = sum;
@@ -1125,12 +1136,19 @@ void CloudSurfaceDistribution::add(const std::vector<lagrangian::Cloud13::Values
 void CloudSurfaceDistribution::write() {
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
     const int P = host_.caseRef().control().writePrecision;
+    // Decomposed: the samples and sums of every process, written by the
+    // master; each process keeps its own sums in its state file.
+    const bool par = parallel::active();
     for (std::size_t fi = 0; fi < fields_.size(); ++fi) {
-        if (nSamples_[fi] == 0) continue;
+        if ((par ? parallel::sum(nSamples_[fi]) : nSamples_[fi]) == 0) continue;
         const int nc = static_cast<int>(sums_[fi].size());
-        for (int c = 0; c < nc; ++c)
-            writeDistribution(dir, componentName(fields_[fi], nc, c), ranges_[fi][static_cast<std::size_t>(c)], nBins_,
-                              sums_[fi][static_cast<std::size_t>(c)], P);
+        for (int c = 0; c < nc; ++c) {
+            std::vector<scalar> sum = sums_[fi][static_cast<std::size_t>(c)];
+            if (par) parallel::sum(sum.data(), static_cast<int>(sum.size()));
+            if (!par || parallel::master())
+                writeDistribution(dir, componentName(fields_[fi], nc, c), ranges_[fi][static_cast<std::size_t>(c)],
+                                  nBins_, sum, P);
+        }
     }
     // The state (uniform/<name>Properties of the cloud): a dictionary
     // written as token streams, one blank line between the entries; lists
@@ -1184,7 +1202,7 @@ void CloudSurfaceDistribution::write() {
         }
     }
     const std::string loc = host_.timeName() + "/Lagrangian/" + cloudName_ + "/uniform";
-    const fs::path udir = fs::path(host_.caseRef().dir()) / loc;
+    const fs::path udir = fs::path(host_.caseRef().dataDir()) / loc;
     fs::create_directories(udir);
     io::WriteOptions wo;
     wo.precision = P;

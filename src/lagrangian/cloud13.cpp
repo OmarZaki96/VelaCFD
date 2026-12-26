@@ -752,6 +752,10 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
                 // distribution::New(dims, dict, sampleQ 0, seed("d:" + source)).
                 in.dDistribution = true;
                 in.dist.rnd = Random13(openfoamStringHash("d:" + in.name));
+                // A stored generator state (written with the field, and by
+                // decomposePar into every processor's file) continues as it is.
+                if (dd.found("rndGen"))
+                    in.dist.rnd.setState(static_cast<std::uint64_t>(dd.get<std::int64_t>("rndGen")));
                 if (dt == "RosinRammler") {
                     if (readWithUnits(dd, "Q", where) != 0)
                         refuse(where + ": a RosinRammler size distribution with Q not 0");
@@ -1165,9 +1169,9 @@ void Cloud13::accumulate(const std::vector<label>& sub, const std::vector<Vec3>&
                 points.push_back(pt);
                 pointValues.push_back(Vec3{});
             }
-            pointValues[static_cast<std::size_t>(pointAccumulating_[u])] = {
-                static_cast<scalar>(sums[3 * u]), static_cast<scalar>(sums[3 * u + 1]),
-                static_cast<scalar>(sums[3 * u + 2])};
+            pointValues[static_cast<std::size_t>(pointAccumulating_[u])] = {static_cast<scalar>(sums[3 * u]),
+                                                                            static_cast<scalar>(sums[3 * u + 1]),
+                                                                            static_cast<scalar>(sums[3 * u + 2])};
         }
     }
     for (std::size_t a = 0; a < points.size(); ++a) {
@@ -1197,7 +1201,8 @@ void Cloud13::notify(label patch, std::size_t begin, std::size_t end, const std:
     std::vector<Values> v;
     for (std::size_t i = begin; i < end; ++i)
         if (!group || (*group)[i] == kOnPatch0 + patch) v.push_back({p_[i].U, p_[i].d, p_[i].age});
-    if (v.empty()) return;
+    // (Decomposed: every process calls the observers, which synchronise.)
+    if (v.empty() && !parallel::active()) return;
     for (const PatchObserver& f : observers_) f(patch, v);
 }
 
@@ -1651,22 +1656,32 @@ void Cloud13::write(const std::string& timeDir, const std::string& timeName, dou
             field("Uturb", "[0 1 -1 0 0 0 0]", true, [](const Particle& p) { return p.Uturb; });
         }
     }
-    // The models' state dictionaries (uniform/<model>State).
-    const std::string udir = dir + "/uniform";
+    // The models' state dictionaries: uniform/<model>State, and decomposed
+    // the per-process part (the local generators) in
+    // processorUniform/<model>State (OpenFOAM 13's stateModel).
+    const bool par = parallel::active();
+    const std::string udir = dir + "/uniform", pdir = dir + "/processorUniform";
     std::filesystem::create_directories(udir);
+    if (par) std::filesystem::create_directories(pdir);
     for (const ModelState& m : modelStates_) {
-        std::string body;
+        std::string global, local;
         if (m.kind == 1) {
             const Injection& in = injections_[m.injection];
-            body = entryOf13(0, "numberDeferred", scalarOf13(in.numberDeferred, precision)) +
-                   entryOf13(0, "globalRndGen", std::to_string(in.global.state())) +
-                   entryOf13(0, "localRndGen", std::to_string(in.local.state()));
+            global = entryOf13(0, "numberDeferred", scalarOf13(in.numberDeferred, precision)) +
+                     entryOf13(0, "globalRndGen", std::to_string(in.global.state()));
+            local = entryOf13(0, "localRndGen", std::to_string(in.local.state()));
         } else if (m.kind == 2) {
-            body = entryOf13(0, "rndGen", std::to_string(turbRnd_.state()));
+            local = entryOf13(0, "rndGen", std::to_string(turbRnd_.state()));
         }
-        io::writeFileContents(
-            udir + "/" + m.name + "State",
-            io::fileHeader("dictionary", loc + "/uniform", m.name + "State", wo) + body + io::fileFooter(), false);
+        const std::string name = m.name + "State";
+        io::writeFileContents(udir + "/" + name,
+                              io::fileHeader("dictionary", loc + "/uniform", name, wo) + global +
+                                  (par ? std::string() : local) + io::fileFooter(),
+                              false);
+        if (par)
+            io::writeFileContents(
+                pdir + "/" + name,
+                io::fileHeader("dictionary", loc + "/processorUniform", name, wo) + local + io::fileFooter(), false);
     }
 }
 

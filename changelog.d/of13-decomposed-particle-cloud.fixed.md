@@ -1,0 +1,2 @@
+- OpenFOAM 13 Lagrangian size distributions continue from a stored `rndGen` state (written with the field, and by `decomposePar` into every processor's file) instead of reseeding.
+- OpenFOAM 13 `reconstructPar` writes the sub-dictionaries of the Lagrangian library's sources (`distribution`, `uniformFixedValue`, ...) after a padded keyword, as OpenFOAM 13 does.

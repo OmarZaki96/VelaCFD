@@ -1924,18 +1924,27 @@ bool reconstructLagrangian13(const std::vector<fs::path>& procTimeDirs, const fs
                     rest = txt.substr(after, (foot == std::string::npos ? txt.size() : foot) - after);
                     rest.erase(rest.find_last_not_of(" \t\n") + 1);
                     if (!rest.empty()) rest += "\n";
-                    // (The sources as their models write them on reconstruction:
-                    // only uniformFixedValue's Function1 keeps the padded
-                    // keyword; distribution, massFlowRate, ... do not.)
-                    std::string unpadded;
+                    // (The sources on reconstruction: the types of the
+                    // Lagrangian library, which reconstructPar links, are
+                    // written by their models, a sub-dictionary after a
+                    // padded keyword; the cloud library's (distributionDiameter,
+                    // massFlowRate, ...) are copied as dictionaries, the
+                    // sub-dictionary's keyword unpadded.)
+                    static const std::set<std::string> kLibraryTypes{
+                        "distribution", "uniformFixedValue", "internal", "max", "NaN", "noneState", "zero"};
+                    std::string unpadded, srcType;
                     for (std::size_t at = 0; at < rest.size();) {
                         std::size_t nl = rest.find('\n', at);
                         if (nl == std::string::npos) nl = rest.size();
                         std::string line = rest.substr(at, nl - at);
                         const std::size_t k = line.find_first_not_of(' ');
                         const std::size_t ke = k == std::string::npos ? k : line.find(' ', k);
+                        if (ke != std::string::npos && line.compare(k, ke - k, "type") == 0) {
+                            const std::size_t v = line.find_first_not_of(' ', ke);
+                            if (v != std::string::npos) srcType = line.substr(v, line.find(';', v) - v);
+                        }
                         if (ke != std::string::npos && line.find_first_not_of(' ', ke) == std::string::npos &&
-                            line.substr(k, ke - k) != "uniformValue")
+                            !kLibraryTypes.count(srcType))
                             line.erase(ke);
                         unpadded += line;
                         if (nl < rest.size()) unpadded += '\n';
