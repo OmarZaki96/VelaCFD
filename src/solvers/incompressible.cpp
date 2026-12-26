@@ -536,6 +536,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             explicit StitchScope(bool allow) { allowMovingNonConformalStitch(allow); }
             ~StitchScope() { allowMovingNonConformalStitch(false); }
         } stitchScope(setup_.movingMesh && setup_.stitchMovingCouples);
+        // (potentialFoam ignores a moving mesh's dynamicMeshDict: its
+        // couples are stitched as on a static mesh)
+        struct StaticReadScope {
+            explicit StaticReadScope(bool on) { io::setStaticMeshRead(on); }
+            ~StaticReadScope() { io::setStaticMeshRead(false); }
+        } staticReadScope(algorithm == "potentialFlow");
         polyMesh_ = &case_.readMesh();
     }
     // A static mesh whose start time holds its own points (written by a
