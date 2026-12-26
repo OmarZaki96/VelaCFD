@@ -2,19 +2,28 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/parallel/split_ncc.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <map>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
 
 #include "../mesh/ncc/stitcher.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry_kernels.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/utilities/reconstruct_par_mesh.hpp"
 
 namespace vela::parallel {
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -38,6 +47,14 @@ bool fits(const DecomposedNcc& ctx, const PolyMesh& mesh) {
         if (p.type != "nonConformalCyclic" && p.type != "nonConformalMappedWall") continue;
         bool found = false;
         for (const Patch& q : ctx.global.patches) found = found || q.name == p.name;
+        if (!found) return false;
+    }
+    // (and the other way: a mesh read with its couples as cyclicAMI pairs,
+    // such as a field function's look at the cells, is not stitched)
+    for (const Patch& q : ctx.global.patches) {
+        if (q.type != "nonConformalCyclic" && q.type != "nonConformalMappedWall") continue;
+        bool found = false;
+        for (const Patch& p : mesh.patches) found = found || (p.name == q.name && p.type == q.type);
         if (!found) return false;
     }
     return true;
@@ -425,10 +442,65 @@ std::vector<label> nonConformalMappedPartners(const std::string& region, const s
 
 std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const std::string& globalPolyMeshDir,
                                                  const std::string& localPolyMeshDir) {
+    bool addressed = true;
     for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing"})
-        if (!io::fileExists(localPolyMeshDir + "/" + f))
-            throw std::runtime_error("non-conformal couples in a decomposed run need " + localPolyMeshDir + "/" + f +
-                                     " (written by decomposePar)");
+        addressed = addressed && io::fileExists(localPolyMeshDir + "/" + f);
+    if (parallel::any(!addressed)) {
+        // Meshed decomposed (snappyHexMesh, createNonConformalCouples
+        // -parallel): no complete mesh and no addressing. Every processor
+        // merges the processor meshes the way OpenFOAM 13's reconstructPar
+        // does when the complete mesh is missing, and keeps the result in
+        // memory.
+        static const std::regex procDir("/processor[0-9]+/");
+        std::smatch m;
+        if (!std::regex_search(localPolyMeshDir, m, procDir))
+            throw std::runtime_error("non-conformal couples in a decomposed run need " + localPolyMeshDir +
+                                     "/cellProcAddressing (written by decomposePar)");
+        std::vector<std::string> dirs;
+        for (int p = 0; p < nRanks(); ++p)
+            dirs.push_back(m.prefix().str() + "/processor" + std::to_string(p) + "/" + m.suffix().str());
+        std::ostringstream quiet;
+        utilities::ReconstructedMesh R = utilities::reconstructProcessorMeshes13(dirs, quiet, "");
+        // The merged patches take their couplings as a boundary file gives
+        // them (originalPatch, neighbourPatch, transforms, ...).
+        {
+            std::string b = io::fileHeader("polyBoundaryMesh", "constant/polyMesh", "boundary", io::WriteOptions{});
+            b += std::to_string(R.mesh.patches.size()) + "\n(\n";
+            // (every processor holds every patch of the complete mesh, with
+            // the same entries: take them as the first processor has them)
+            std::map<std::string, io::Dictionary> first;
+            for (io::PatchInfo& pi : io::readBoundary(dirs.front())) first[pi.name] = std::move(pi.dict);
+            for (std::size_t i = 0; i < R.mesh.patches.size(); ++i) {
+                const auto it = first.find(R.mesh.patches[i].name);
+                io::Dictionary d = it != first.end() ? it->second : R.extras.patches[i].dict;
+                d.setText("type", R.mesh.patches[i].type);
+                d.setText("nFaces", std::to_string(R.mesh.patches[i].size));
+                d.setText("startFace", std::to_string(R.mesh.patches[i].start));
+                b += R.mesh.patches[i].name + "\n{\n" + d.toString() + "}\n";
+            }
+            b += ")\n";
+            const fs::path tmp =
+                fs::temp_directory_path() / ("vela-ncc-" + std::to_string(::getpid()) + "-" + std::to_string(myRank()));
+            fs::create_directories(tmp);
+            io::writeFileContents((tmp / "boundary").string(), b, false);
+            R.mesh.patches.clear();
+            io::readBoundary(tmp.string(), &R.mesh.patches);
+            std::error_code ec;
+            fs::remove_all(tmp, ec);
+        }
+        const auto me = static_cast<std::size_t>(myRank());
+        std::vector<label> faceAddr;
+        std::vector<char> faceFlip;
+        for (label v : R.faceAddr[me]) {
+            faceAddr.push_back((v < 0 ? -v : v) - 1);
+            faceFlip.push_back(v < 0 ? 1 : 0);
+        }
+        auto ctx = makeDecomposedNcc(local, std::move(R.mesh), std::move(R.cellAddr[me]), std::move(R.pointAddr[me]),
+                                     std::move(faceAddr), std::move(faceFlip), localPolyMeshDir);
+        ctx->globalDir = globalPolyMeshDir;
+        ctx->localDir = localPolyMeshDir;
+        return ctx;
+    }
     if (!io::fileExists(globalPolyMeshDir + "/faces"))
         throw std::runtime_error("non-conformal couples in a decomposed run need the undecomposed mesh " +
                                  globalPolyMeshDir);

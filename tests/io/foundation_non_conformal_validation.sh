@@ -1193,7 +1193,7 @@ else
 fi
 
 # Decomposed runs.
-runVelaParallel() {  # dir nProcs "(nx ny nz)"
+runVelaParallel() {  # dir nProcs "(nx ny nz)" [unaddressed]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
     # The couples as createNonConformalCouples writes them (decomposePar
     # needs its constant/fvMesh/polyFaces).
@@ -1203,8 +1203,19 @@ runVelaParallel() {  # dir nProcs "(nx ny nz)"
     (cd "$1" && "$BUILD/vela" createNonConformalCouples -overwrite > log.createNonConformalCouples 2>&1) ||
         { echo "vela createNonConformalCouples failed for $1"; exit 1; }
     decomposeDict "$1" "$2" "$3"
-    (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
-        env -u FOAM_ETC -u WM_PROJECT_DIR OMP_NUM_THREADS=1 $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+    (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" decomposePar > log.decomposePar 2>&1) ||
+        { echo "vela decomposePar failed for $1"; exit 1; }
+    if [ "${4:-}" = unaddressed ]; then
+        # As meshed decomposed (snappyHexMesh, createNonConformalCouples
+        # -parallel): no addressing to a complete mesh.
+        for d in "$1"/processor*/constant/polyMesh; do
+            rm -f "$d/cellProcAddressing" "$d/faceProcAddressing" "$d/pointProcAddressing" "$d/boundaryProcAddressing"
+        done
+        (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR OMP_NUM_THREADS=1 $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict \
+            > log.vela 2>&1 < /dev/null) || { echo "decomposed vela run failed for $1"; tail -20 "$1/log.vela"; exit 1; }
+        return
+    fi
+    (cd "$1" && env -u FOAM_ETC -u WM_PROJECT_DIR OMP_NUM_THREADS=1 $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
         env -u FOAM_ETC -u WM_PROJECT_DIR "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
         { echo "decomposed vela run failed for $1"; tail -20 "$1/log.vela"; exit 1; }
 }
@@ -1224,6 +1235,20 @@ if command -v mpirun > /dev/null; then
         echo "PASS rotating non-conformal couple on 3 processors"
     else
         echo "FAIL rotating non-conformal couple on 3 processors"; fail=1
+    fi
+    # The same without the processors' addressing: the complete mesh is
+    # merged from the processor meshes in memory.
+    rotorCase "$WORK/rotorunaddressed" 1
+    runVelaParallel "$WORK/rotorunaddressed" 3 "(3 1 1)" unaddressed
+    ok=1
+    for p in 0 1 2; do
+        python3 "$FIELDS" "$WORK/rotorunaddressed/processor$p/$ROTEND" "$WORK/rotorparallel/processor$p/$ROTEND" "$ROTTOL" \
+            U phi Uf meshPhi || ok=0
+    done
+    if [ "$ok" = 1 ]; then
+        echo "PASS rotating non-conformal couple on 3 processors meshed decomposed (no addressing)"
+    else
+        echo "FAIL rotating non-conformal couple on 3 processors meshed decomposed (no addressing)"; fail=1
     fi
     cloudCase "$WORK/cloudparallel" "$CLOUDU0"
     ringDecomposition "$WORK/cloudparallel"
