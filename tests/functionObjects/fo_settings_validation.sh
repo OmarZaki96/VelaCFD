@@ -9,10 +9,13 @@
 #   0/yPlus; surfaces reads `cuttingPlane` as cutPlane; volFieldValue CoV
 #   divides as OpenFOAM 13's protectedDivide (0/0 at the start row);
 #   surfaceFieldValue's window is startTime/endTime (OpenFOAM 13 ignores
-#   timeStart/timeEnd).
+#   timeStart/timeEnd); fieldAverage restartOnOutput with an object-level
+#   window and windowName (pMean_w); surfaceFieldValue areaNormalAverage and
+#   UI.
 #   v2412 (simpleFoam): forces and forceCoeffs writeFields write force,
 #   moment, forceCoeff and momentCoeff without the "<name>:" prefix
-#   (useNamePrefix false).
+#   (useNamePrefix false); fieldAverage periodicRestart with an approximate
+#   window (pMean_w); surfaceFieldValue sumDirection.
 # Every stored postProcessing file and field must exist in VelaCFD's run with
 # the same words and numbers within VELA_FO_SETTINGS_TOL of the column (or
 # row) magnitude.
@@ -45,10 +48,10 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     app=foamRun; [ "$t" = 2412 ] && app=simpleFoam
     (cd "$WORK/ref$t" && blockMesh > log.blockMesh 2>&1 && $app > log.run 2>&1)
     if [ "$t" = 13 ]; then
-        (cd "$WORK/ref$t" && tar -czf "$DATA/ref13.tar.gz" postProcessing 0/yPlus 0.0004/yPlus)
+        (cd "$WORK/ref$t" && tar -czf "$DATA/ref13.tar.gz" postProcessing 0/yPlus 0.0004/yPlus 0.0004/pMean_w)
     else
         (cd "$WORK/ref$t" && tar -czf "$DATA/ref2412.tar.gz" postProcessing \
-            2/force 2/moment 2/forceCoeff 2/momentCoeff 4/force 4/moment 4/forceCoeff 4/momentCoeff)
+            4/force 4/moment 4/forceCoeff 4/momentCoeff 4/pMean_w)
     fi
     echo "reference $t rewritten"
     exit 0

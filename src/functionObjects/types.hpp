@@ -703,6 +703,11 @@ private:
         std::deque<std::pair<Array<Vec3>, Array<Vec3>>> windowV;      // exact: stored vector fields
     };
     void executeWindowExact(Item& it, double dt);
+    // OpenFOAM's fieldAverage::restart: every average starts again.
+    void restartAverages();
+    bool restartOnOutput_ = false, periodicRestart_ = false;
+    double restartPeriod_ = 0, restartTime_ = 1e300;
+    long long periodIndex_ = 1;
     bool resolve(Item& it);
     void readRestartFields(Item& it);
     void unregister(const Item& it) const;

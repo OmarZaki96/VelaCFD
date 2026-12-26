@@ -1,0 +1,2 @@
+- `fieldAverage` `restartOnOutput`, `periodicRestart`/`restartPeriod` (v1912, v2412 and OpenFOAM 13 period rules) and `restartTime`; OpenFOAM 13/14 read `base`, `window` and `windowName` for the whole object (approximate window, `<field>Mean_<windowName>`) and keep a phase group last (`alphaMean.water`).
+- `surfaceFieldValue`: OpenFOAM 13 `areaNormalAverage`, `areaNormalIntegrate`, `CoV` and `UI`; v1912/v2412 `sumDirection` and `sumDirectionBalance`.

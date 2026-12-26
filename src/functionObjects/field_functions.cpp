@@ -1155,7 +1155,9 @@ const std::vector<std::string>& surfaceOperations() {
                                                  "areaNormalAverage",
                                                  "areaNormalIntegrate",
                                                  "uniformity",
-                                                 "weightedUniformity"};
+                                                 "weightedUniformity",
+                                                 "sumDirection",
+                                                 "sumDirectionBalance"};
     return ops;
 }
 }  // namespace
@@ -1204,7 +1206,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     }
     std::vector<std::string> ops = surfaceOperations();
     // OpenFOAM 13: the sum with the faceZone orientation (flipMap) signs.
-    if (io::foundationDialect()) ops.push_back("orientedSum");
+    if (io::foundationDialect()) ops.insert(ops.end(), {"orientedSum", "UI"});
     if (std::find(ops.begin(), ops.end(), operation_) == ops.end()) {
         std::string list;
         for (const auto& o : ops) list += (list.empty() ? "" : ", ") + o;
@@ -1250,12 +1252,14 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                   (patches_.size() > 1 ? regionName : host.context().patches()[static_cast<std::size_t>(patch_)].name);
         of13_ = !foundationRegion.empty();
         if (of13_) {
-            static const std::vector<std::string> ops13 = {"sum",         "sumMag",        "orientedSum", "average",
-                                                           "areaAverage", "areaIntegrate", "min",         "max"};
+            static const std::vector<std::string> ops13 = {
+                "sum", "sumMag", "orientedSum", "average",           "areaAverage",
+                "areaIntegrate", "min", "max",  "CoV",     "UI", "areaNormalAverage", "areaNormalIntegrate"};
             if (std::find(ops13.begin(), ops13.end(), operation_) == ops13.end())
                 io::refuse("surfaceFieldValue", "OpenFOAM 13 operation " + operation_ +
-                                                    " (sum, sumMag, orientedSum, average, areaAverage, "
-                                                    "areaIntegrate, min and max are supported)");
+                                                    " (sum, sumMag, orientedSum, average, areaAverage, areaIntegrate, "
+                                                    "min, max, CoV, UI, areaNormalAverage and "
+                                                    "areaNormalIntegrate are supported)");
             // (weightField/weightFields: the product, applied below)
             if (dict.found("scaleFactor")) io::refuse("surfaceFieldValue", "OpenFOAM 13 scaleFactor");
         }
@@ -1626,6 +1630,7 @@ void SurfaceFieldValue::write() {
         }
         const bool normal = operation_ == "areaNormalAverage" || operation_ == "areaNormalIntegrate";
         const bool uniformity = operation_ == "uniformity" || operation_ == "weightedUniformity";
+        const bool direction = operation_ == "sumDirection" || operation_ == "sumDirectionBalance";
         if (normal && nc != 3) {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + field,
                                   operation_ + " needs a vector field");
@@ -1664,6 +1669,34 @@ void SurfaceFieldValue::write() {
             o.v[0] = std::min(std::max(ui, 0.0), 1.0);
             outs.push_back(o);  // independent of scaleFactor
             continue;
+        } else if (direction) {
+            // v1912/v2412: vectors sum(pos0(n . x) n (n . x)) with n the unit
+            // direction (sumDirectionBalance the same); scalars
+            // sum(pos0(x (Sf . n)) |x|), the balance minus the negative ones.
+            const std::vector<double> dv = dict_.get<std::vector<double>>("direction");
+            if (dv.size() != 3) throw std::runtime_error(dict_.path() + "/direction: a vector expected");
+            double n[3] = {dv[0], dv[1], dv[2]};
+            if (nc == 3) {
+                const double mn = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (mn > 0)
+                    for (double& c : n) c /= mn;
+            }
+            double acc[3] = {0, 0, 0};
+            for (std::size_t f = 0; f < nf; ++f) {
+                if (nc == 3) {
+                    const double nv = n[0] * at(f, 0) + n[1] * at(f, 1) + n[2] * at(f, 2);
+                    if (nv >= 0)
+                        for (int c = 0; c < 3; ++c) acc[c] += n[c] * nv;
+                } else {
+                    const double sn = Sf_[3 * f] * n[0] + Sf_[3 * f + 1] * n[1] + Sf_[3 * f + 2] * n[2];
+                    const double xv = at(f, 0) * sn;
+                    if (xv >= 0)
+                        acc[0] += std::abs(at(f, 0));
+                    else if (operation_ == "sumDirectionBalance")
+                        acc[0] -= std::abs(at(f, 0));
+                }
+            }
+            for (int c = 0; c < nc; ++c) o.v[c] = parallel::sum(static_cast<scalar>(acc[c]));
         } else if (normal) {
             double num = 0, den = 0;
             for (std::size_t f = 0; f < nf; ++f) {
@@ -1701,7 +1734,7 @@ void SurfaceFieldValue::write() {
                     } else if (operation_ == "average") {
                         num += xf;
                         den += w13f;
-                    } else if (operation_ == "areaAverage" || operation_ == "CoV") {
+                    } else if (operation_ == "areaAverage" || operation_ == "CoV" || operation_ == "UI") {
                         num += A * xf;
                         den += w13f * A;
                     } else if (operation_ == "areaIntegrate") {
@@ -1722,6 +1755,14 @@ void SurfaceFieldValue::write() {
                 den = parallel::sum(static_cast<scalar>(den));
                 double r = den != 0 ? num / den : num;
                 if (weighted13 && (operation_ == "average" || operation_ == "areaAverage")) r = num / stabilise(den);
+                if (operation_ == "UI") {
+                    // OpenFOAM 13: 1 - 0.5 sum(A |x - mean|)/sum(A) / mean.
+                    const double mean = r;
+                    double s1 = 0;
+                    for (std::size_t f = 0; f < nf; ++f) s1 += magSf_[f] * std::abs(at(f, c) - mean);
+                    s1 = parallel::sum(static_cast<scalar>(s1));
+                    r = 1 - 0.5 * foundationProtectedDivide(s1 / den, mean);
+                }
                 if (operation_ == "CoV") {
                     const double mean = r;
                     double s2 = 0;
@@ -1879,10 +1920,25 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     const bool restartFlag =
         dict.getOrDefault<bool>("restartOnRestart", false) || dict.getOrDefault<bool>("restartOnOutput", false);
     // Off is what VelaCFD does.
-    if (dict.getOrDefault<bool>("restartOnOutput", false))
-        io::notices().ignored(dict, "restartOnOutput", "averages are not reset at write times");
-    if (dict.getOrDefault<bool>("periodicRestart", false))
-        io::notices().ignored(dict, "periodicRestart", "averages are not reset periodically");
+    // restartOnOutput: the averages start again after each write;
+    // periodicRestart: every restartPeriod; restartTime (v1912/v2412): once.
+    restartOnOutput_ = dict.getOrDefault<bool>("restartOnOutput", false);
+    periodicRestart_ = dict.getOrDefault<bool>("periodicRestart", false);
+    if (periodicRestart_) {
+        restartPeriod_ = host.userTimeToTime(dict.get<double>("restartPeriod"));
+        if (restartPeriod_ > 0) {
+            // v1912/v2412: the next period end after the start time.
+            while (host.startTime() > restartPeriod_ * static_cast<double>(periodIndex_)) ++periodIndex_;
+        } else {
+            periodicRestart_ = false;
+        }
+    }
+    if (!io::foundationDialect()) {
+        if (double t = 0; dict.readIfPresent("restartTime", t)) {
+            restartTime_ = host.userTimeToTime(t);
+            if (host.startTime() > restartTime_) restartTime_ = 1e300;  // already past
+        }
+    }
     // subRegion: the fields sampled on a stored surface (a surfaces function
     // object with store true), averaged per face and written to
     // <time>/functionObjectObjects/<surface>/<field>Mean (OpenFOAM v1912).
@@ -1901,7 +1957,10 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         it.field = e->keyword();
         it.mean = d.getOrDefault<bool>("mean", meanDefault);
         it.prime2Mean = d.getOrDefault<bool>("prime2Mean", prime2MeanDefault);
-        const std::string base = d.getOrDefault<std::string>("base", baseDefault);
+        // (OpenFOAM 13/14 read base, window and windowName for the whole
+        // object only; a field's own entries are not read.)
+        const bool foundation = io::foundationDialect();
+        const std::string base = foundation ? baseDefault : d.getOrDefault<std::string>("base", baseDefault);
         if (base != "time" && base != "iteration")
             throw std::runtime_error(d.path() + ": base " + base + " (time or iteration)");
         it.timeBase = base == "time";
@@ -1909,7 +1968,30 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         if (it.prime2Mean) it.mean = true;
         it.meanName = it.field + "Mean";
         it.prime2MeanName = it.field + "Prime2Mean";
-        if (d.found("window")) {
+        if (foundation) {
+            // OpenFOAM 13/14 keep the phase group last: alpha.waterMean is
+            // alphaMean.water.
+            const std::size_t dot = it.field.find('.');
+            if (dot != std::string::npos) {
+                const std::string member = it.field.substr(0, dot), group = it.field.substr(dot);
+                it.meanName = member + "Mean" + group;
+                it.prime2MeanName = member + "Prime2Mean" + group;
+            }
+        }
+        if (foundation) {
+            // OpenFOAM 13/14: the approximate window (beta dt/window once
+            // the averaging time exceeds it), names <field>Mean_<windowName>.
+            const double w = dict.getOrDefault<double>("window", -1.0);
+            if (w > 0) {
+                it.window = w;
+                it.windowType = Item::Window::approximate;
+                const std::string wn = dict.getOrDefault<std::string>("windowName", "");
+                if (!wn.empty()) {
+                    it.meanName += "_" + wn;
+                    it.prime2MeanName += "_" + wn;
+                }
+            }
+        } else if (d.found("window")) {
             const std::string where = "functions/" + name_ + "/fields/" + it.field;
             if (!v2412)
                 io::refuse("fieldAverageWindow",
@@ -2217,6 +2299,31 @@ void FieldAverage::writeSurface() const {
 }
 
 void FieldAverage::execute() {
+    {
+        const double t = host_.time(), dt = host_.deltaT();
+        bool doRestart = false;
+        if (periodicRestart_) {
+            if (io::foundationDialect()) {
+                // OpenFOAM 13/14: the period changes between the mid times
+                // of the previous and the current step.
+                const double prevMid = t - dt - 0.5 * host_.deltaT0(), mid = t - 0.5 * dt;
+                doRestart = std::floor(prevMid / restartPeriod_) != std::floor(mid / restartPeriod_);
+            } else {
+                // v1912: past the period end; v2412: by half a step.
+                const double end = restartPeriod_ * static_cast<double>(periodIndex_) +
+                                   (io::v2412Dialect() ? 0.5 * dt : 0.0);
+                if (t > end) {
+                    doRestart = true;
+                    ++periodIndex_;
+                }
+            }
+        }
+        if (t >= restartTime_) {
+            doRestart = true;
+            restartTime_ = 1e300;
+        }
+        if (doRestart) restartAverages();
+    }
     if (!subRegion_.empty()) {
         executeSurface();
         return;
@@ -2272,9 +2379,9 @@ void FieldAverage::execute() {
             if (it.sMean) publish(*it.sMean, &d);
             if (it.sPrime2) publish(*it.sPrime2, &d2);
             if (it.vPrime2Diag) {
-                host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(),
+                host_.functionObjectDeviceSymmTensors[it.prime2MeanName] = {it.vPrime2Diag.get(),
                                                                                   it.vPrime2Off.get()};
-                host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
+                host_.functionObjectDimensions[it.prime2MeanName] = d2;
             }
             // ... and of the solver (fvOptions: URef UMean of
             // acousticDampingSource).
@@ -2356,7 +2463,7 @@ void FieldAverage::unregister(const Item& it) const {
     if (it.vMean) reg.remove(it.vMean->name());
     if (it.sMean) reg.remove(it.sMean->name());
     if (it.sPrime2) reg.remove(it.sPrime2->name());
-    if (it.vPrime2Diag) host_.functionObjectDeviceSymmTensors.erase(it.field + "Prime2Mean");
+    if (it.vPrime2Diag) host_.functionObjectDeviceSymmTensors.erase(it.prime2MeanName);
 }
 
 FieldAverage::~FieldAverage() {
@@ -2433,9 +2540,9 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
             reg.add(*it.sPrime2);
         }
         if (it.vPrime2Diag) {
-            host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(),
+            host_.functionObjectDeviceSymmTensors[it.prime2MeanName] = {it.vPrime2Diag.get(),
                                                                               it.vPrime2Off.get()};
-            host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
+            host_.functionObjectDimensions[it.prime2MeanName] = d2;
         }
     }
 }
@@ -2513,6 +2620,23 @@ void FieldAverage::write() {
         io::writeFileContents(
             dir + "/" + name_ + "Properties",
             io::fileHeader("dictionary", tn + "/uniform", name_ + "Properties", opts) + body + io::fileFooter(), false);
+    }
+    if (restartOnOutput_) restartAverages();
+}
+
+void FieldAverage::restartAverages() {
+    if (log_) {
+        host_.log() << "    Restarting averaging at time " << (io::foundationDialect() ? host_.timeName() : host_.num(host_.timeToUserTime(host_.time())))
+                    << (io::foundationDialect() ? "\n" : "\n\n");
+    }
+    for (auto& it : items_) {
+        // The next step's weight is then 1: the means become the field and
+        // the variances zero.
+        it.count = 0;
+        it.totalTime = 0;
+        it.windowTimes.clear();
+        it.windowS.clear();
+        it.windowV.clear();
     }
 }
 
