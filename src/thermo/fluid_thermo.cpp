@@ -1958,6 +1958,26 @@ Array<scalar> FluidThermo::CpBoundary() const {
     return out;
 }
 
+void FluidThermo::kappaInto(fv::volScalarField& k) const {
+    if (!storedKappaCells_.empty() && !storedKappaBoundary_.empty()) {
+        k.internal() = storedKappaCells_.clone();
+        k.boundary() = storedKappaBoundary_.clone();
+        return;
+    }
+    const MixtureView mv = mixtureView();
+    scalar* o = k.internal().data();
+    const scalar* pc = p_.internal().data();
+    const scalar* Tc = T_->internal().data();
+    forThermoCells(
+        mv, ctx_.nCells(), VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.kappa(pc[c], Tc[c]); });
+    scalar* ob = k.boundary().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = T_->boundary().data();
+    forThermoFaces(
+        mv, 0, ctx_.nBoundaryFaces(),
+        VELA_LAMBDA(label b, const ThermoProperties& tp) { ob[b] = tp.kappa(pb[b], Tb[b]); });
+}
+
 Array<scalar> FluidThermo::kappaEffBoundary(const fv::volScalarField* alphat) const {
     Array<scalar> out = CpBoundary();
     scalar* o = out.data();

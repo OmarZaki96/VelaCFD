@@ -267,6 +267,9 @@ void WallFunctionObject::reportWallHeatFlux() {
     const std::vector<scalar> qb = q_->boundaryToHost();
     const auto geo = host_.context().mesh().hostGeometry();
     DatFile& f = file("wallHeatFlux");
+    // OpenFOAM 13: min, max, Q = integral and q = Q/area per patch; the time
+    // column is a plain number in the file's (scientific) format.
+    const bool of13 = io::foundationDialect() && !io::v2412Dialect();
     if (!headerWritten_) {
         f.header("Wall heat-flux");
         // OpenFOAM 13/14 add the patch-mean flux and units to the names.
@@ -441,6 +444,27 @@ void WallFunctionObject::computeWallHeatFlux() {
         const label nInt = ctx.nInternalFaces();
         const fv::volScalarField* qr = host_.findScalarField(qrName_);
         for (label i : patches_) {
+            // OpenFOAM 13 solid regions (q = kappa snGrad(T)): a mixed wall's
+            // snGrad from its coefficients, as for a phase above.
+            const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&T.patchField(i));
+            // At the start (OpenFOAM 13 executeAtStart) the walls are still
+            // as read (a mixed wall's refValue its value, valueFraction 1):
+            // the solid's temperature before the set-up update.
+            if (io::foundationDialect() && host_.time() == host_.startTime()) {
+                if (const fv::volScalarField* T0 = host_.findScalarField("T:start")) {
+                    wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, T0->internal().data(),
+                                      T0->boundary().data(), ke.data(), q_->boundary().data());
+                    if (qr) subtractPatch(pl[i].start - nInt, pl[i].size, qr->boundary().data(), q_->boundary().data());
+                    continue;
+                }
+            }
+            if (io::foundationDialect() && mp && pl[i].size > 0 && !mp->coupled()) {
+                wallHeatFluxMixedPatch(ctx.view(), pl[i].start - nInt, pl[i].size, T.internal().data(),
+                                       mp->valueFraction().data(), mp->refValue().data(), mp->refGrad().data(),
+                                       ke.data(), q_->boundary().data());
+                if (qr) subtractPatch(pl[i].start - nInt, pl[i].size, qr->boundary().data(), q_->boundary().data());
+                continue;
+            }
             // q = kappaEff snGrad(T), the mixture's kappaEff (OpenFOAM v2412
             // multiphaseInterSystem).
             wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, T.internal().data(), T.boundary().data(),

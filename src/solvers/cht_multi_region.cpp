@@ -277,6 +277,9 @@ struct ChtMultiRegionSolver::Region {
     thermo::FluidThermo* thermo = nullptr;
     const fv::volScalarField* p = nullptr;
     Array<scalar> kappaB;  // conductivity on the boundary faces (coupled conditions)
+    // OpenFOAM 13 solids: the temperature as read, before the set-up update
+    // of the coupled walls (function objects executed at the start see it).
+    std::unique_ptr<fv::volScalarField> startT;
     // Solid regions.
     std::unique_ptr<io::Case> cs;
     std::unique_ptr<FvMesh> mesh;
@@ -2920,6 +2923,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
                         if (sr->thermo && io::foundationDialect() && n == "e") return &sr->thermo->he();
                         if (sr->p && n == sr->p->name()) return sr->p;
                         if (sr->rho && n == sr->rho->name()) return sr->rho.get();
+                        if (sr->startT && n == sr->startT->name()) return sr->startT.get();
                         return nullptr;
                     };
                     rr.performance = [sr]() { return &sr->performance; };
@@ -2955,11 +2959,12 @@ void ChtMultiRegionSolver::createFunctionObjects() {
             continue;
         }
         if (type != "externalCoupled") {
-            io::notices().ignored(*fos, e->keyword(),
-                                  "function object " + e->keyword() + " (" + type +
-                                      "): multi-region cases run externalCoupled, function objects of a "
-                                      "fluid region, and probes, volFieldValue, fieldMinMax and fieldExtents "
-                                      "of a solid region");
+            io::notices().ignored(
+                *fos, e->keyword(),
+                "function object " + e->keyword() + " (" + type +
+                    "): multi-region cases run externalCoupled, function objects of a "
+                    "fluid region, and probes, volFieldValue, surfaceFieldValue, fieldMinMax, fieldExtents and "
+                    "wallHeatFlux of a solid region");
             continue;
         }
         if (external_)
