@@ -432,6 +432,14 @@ public:
     // ghost ghostOffset), used by fillGhosts and by the matrices' row
     // products (LduAddressing halo).
     void setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset);
+    // Decomposed runs: the processor faces' ghost slots [first, first + n)
+    // (first counted after nCells), and the exchange of one scalar per
+    // processor face: recv[s] = the value the neighbouring process sent
+    // for the same face (send and recv: n values, backend memory). As
+    // OpenFOAM's coupledNeighbourField of a surface field. Collective.
+    label processorGhostStart() const { return haloOffset_; }
+    label nProcessorGhosts() const;
+    void exchangeProcessorFaces(const scalar* send, scalar* recv) const;
     // Decomposed runs with cyclicAMI patches split between processes: the
     // halo of their ghosts (call after setProcessorHalo, if any).
     void setAmiHalo(std::shared_ptr<const parallel::AmiHalo> halo);
@@ -501,6 +509,7 @@ private:
     std::uint64_t lduFacesVersion_ = ~std::uint64_t(0);
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
+    mutable std::shared_ptr<const parallel::ProcessorHalo> faceHalo_;
     std::shared_ptr<const parallel::AmiHalo> amiHalo_;
     void setLduHalo();
     Array<scalar> boundaryActive_;

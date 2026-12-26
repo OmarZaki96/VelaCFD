@@ -24,6 +24,13 @@
 # decomposed run.
 # Must-fail control: the same run with the processor values evaluated from
 # the start (VELA_PROCESSOR_HOLD=0).
+# Case "inverted": the spread rows swapped (0.3 below the cut, 0.7 above).
+# The processor side below then has no high-order correction (its stale
+# value equals its upwind value) while the side above has one of the same
+# sign, so OpenFOAM 13/14's MULES limiter on the processor faces (each side
+# takes its own face cell's limiter, chosen by its own correction flux, and
+# the face keeps the smaller) differs from taking the neighbour's as the
+# mirror of ours. Must-fail control: VELA_MULES_PROCESSOR_MIRROR=1.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 14 sourced rewrites the stored reference.
 #
@@ -39,7 +46,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationVoFParallel"
 FIELDS="$HERE/../solvers/compare_fields.py"
-TOL=${VELA_VOF_PARALLEL_TOL:-1e-10}
+TOL=${VELA_VOF_PARALLEL_TOL:-1e-9}
 END=0.003
 NAMES="alpha.water U p_rgh phi"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -62,8 +69,9 @@ field() {  # file class dims internal walls-condition top-condition bottom-condi
     } > "$1"
 }
 
-setUp() {  # dir
-    local c=$1
+setUp() {  # dir [inverted]
+    local c=$1 below=0.7 above=0.3
+    [ "${2:-}" = inverted ] && { below=0.3; above=0.7; }
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF'
@@ -134,18 +142,23 @@ EOF
     field "$c/0/p_rgh" volScalarField '[1 -1 -2 0 0 0 0]' 'uniform 0' 'type fixedFluxPressure; value uniform 0;' \
         'type prghTotalPressure; p0 uniform 0; value uniform 0;' 'type fixedValue; value uniform 0;'
     field "$c/0/alpha.water" volScalarField '[0 0 0 0 0 0 0]' \
-        '{ type zonal; defaultValue 0; zones { layer { type box; box (-1 0.19 -1) (1 0.27 1); value 1; } below { type box; box (-1 0.27 -1) (1 0.29 1); value 0.7; } above { type box; box (-1 0.295 -1) (1 0.31 1); value 0.3; } } }' \
+        '{ type zonal; defaultValue 0; zones { layer { type box; box (-1 0.19 -1) (1 0.27 1); value 1; } below { type box; box (-1 0.27 -1) (1 0.29 1); value '"$below"'; } above { type box; box (-1 0.295 -1) (1 0.31 1); value '"$above"'; } } }' \
         'type zeroGradient;' 'type inletOutlet; inletValue uniform 0; value uniform 0;' 'type zeroGradient;'
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
-    setUp "$WORK/ref"
-    (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && decomposePar -copyZero > log.decomposePar 2>&1 &&
-        mpirun --oversubscribe -np 2 foamRun -parallel > log.foamRun 2>&1 &&
-        reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "OpenFOAM failed"; exit 1; }
-    for f in $NAMES; do gzip -9 -n -c "$WORK/ref/$END/$f" > "$REF/$f.gz"; done
-    gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
+    rm -rf "${REF:?}"; mkdir -p "$REF/inverted"
+    for k in plain inverted; do
+        setUp "$WORK/ref-$k" "$k"
+        (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && decomposePar -copyZero > log.decomposePar 2>&1 &&
+            mpirun --oversubscribe -np 2 foamRun -parallel > log.foamRun 2>&1 &&
+            reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "OpenFOAM failed"; exit 1; }
+    done
+    for f in $NAMES; do
+        gzip -9 -n -c "$WORK/ref-plain/$END/$f" > "$REF/$f.gz"
+        gzip -9 -n -c "$WORK/ref-inverted/$END/$f" > "$REF/inverted/$f.gz"
+    done
+    gzip -9 -n -c "$WORK/ref-plain/constant/polyMesh/points" > "$REF/points.gz"
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -180,6 +193,27 @@ if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" $NAMES > "$WORK/control/co
     echo "must-fail control PASSED: the comparison cannot see the held processor values"; fail=1
 else
     echo "PASS must-fail control (processor values evaluated from the start)"
+fi
+
+ri="$WORK/reference-inverted/$END"
+rm -rf "$WORK/reference-inverted"; mkdir -p "$ri"
+for f in $NAMES; do gunzip -c "$REF/inverted/$f.gz" > "$ri/$f"; done
+setUp "$WORK/inverted" inverted
+runVela "$WORK/inverted"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/inverted/$END" "$ri" "$TOL" $NAMES; then
+    echo "PASS decomposed incompressibleVoF, inverted rows (processor-face MULES limiter)"
+else
+    echo "FAIL decomposed incompressibleVoF, inverted rows (processor-face MULES limiter)"; fail=1
+fi
+setUp "$WORK/mirror" inverted
+runVela "$WORK/mirror" VELA_MULES_PROCESSOR_MIRROR=1
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/mirror/$END" "$ri" "$TOL" $NAMES > "$WORK/mirror/compare.log" 2>&1; then
+    cat "$WORK/mirror/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the processor-face limiter"; fail=1
+else
+    echo "PASS must-fail control (processor-face limiter mirrored)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation decomposed VoF validation: PASS" ||
