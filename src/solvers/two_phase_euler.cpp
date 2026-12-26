@@ -3112,8 +3112,8 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     // The other phase's DDtU (two phases), or the multiphase sum.
     const Vec3* ddOther = vmOther || of13_ ? nullptr
-                          : faceMomentum_ ? ugradUPsi_[static_cast<std::size_t>(1 - i)].data()
-                                          : phases_[static_cast<std::size_t>(1 - i)].DDtU.data();
+                          : faceMomentum_  ? ugradUPsi_[static_cast<std::size_t>(1 - i)].data()
+                                           : phases_[static_cast<std::size_t>(1 - i)].DDtU.data();
     fv::volVectorField& U = *ph.U;
     const std::string un = U.name();
     const RDt rDt = rdt();

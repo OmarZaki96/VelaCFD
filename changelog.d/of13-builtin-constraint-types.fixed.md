@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases read `#includeEtc "caseDicts/setConstraintTypes"` as OpenFOAM 13 has it (with the non-conformal types), even when `WM_PROJECT_DIR` names another OpenFOAM install.
