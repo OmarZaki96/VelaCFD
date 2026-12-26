@@ -303,7 +303,13 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 zoneCount = zone ? zone->labels.size() : 0;
                 for (std::size_t i = 0; zone && i < zone->labels.size(); ++i) {
                     const label f = zone->labels[i];
-                    if (f >= nInternal && internalOnly) continue;
+                    if (f >= nInternal && internalOnly) {
+                        // (OpenFOAM 13 converts the faces of coupled
+                        // patches all the same.)
+                        const label pi = mesh.whichPatch(f);
+                        const std::string& pt = pi >= 0 ? mesh.patches[static_cast<std::size_t>(pi)].type : "";
+                        if (!foundation || pt != "cyclic") continue;
+                    }
                     sel.emplace_back(f, i < zone->flipMap.size() && zone->flipMap[i]);
                 }
             } else if ((type == "searchableSurface" || (foundation && type == "surface")) &&
@@ -517,6 +523,15 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         for (const auto& [f, b] : baffled) {
             const label o = mesh.owner[static_cast<std::size_t>(f)];
             const int bi = static_cast<int>(b.baffle);
+            if (f >= nInternal && foundation) {
+                // OpenFOAM 13: the face moves to the owner patch, or the
+                // neighbour patch where the zone flips it.
+                movedBoundary = true;
+                const auto& pr = b.pairs[0];
+                byPatch[static_cast<std::size_t>(b.flip ? pr.second : pr.first)].push_back(
+                    {f, f, false, o, bi, b.flip});
+                continue;
+            }
             if (f >= nInternal) {
                 // A boundary face goes to every master patch.
                 movedBoundary = true;
@@ -947,10 +962,40 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         }
 
         // After converting boundary faces, patches left without faces go.
+        // OpenFOAM 13 always filters, and keeps the baffle patches and the
+        // constraint types even when empty.
+        std::vector<char> keep;
+        if (foundation) {
+            static const std::set<std::string> constraint{"cyclic",
+                                                          "cyclicSlip",
+                                                          "cyclicAMI",
+                                                          "cyclicACMI",
+                                                          "cyclicRepeatAMI",
+                                                          "empty",
+                                                          "internal",
+                                                          "nonConformalCyclic",
+                                                          "nonConformalError",
+                                                          "nonConformalProcessorCyclic",
+                                                          "processor",
+                                                          "processorCyclic",
+                                                          "symmetry",
+                                                          "symmetryPlane",
+                                                          "wedge"};
+            std::set<std::string> bafflePatches;
+            for (const auto& [f, b] : baffled)
+                for (const auto& [m, n] : b.pairs)
+                    for (label q : {m, n}) bafflePatches.insert(patchNames[static_cast<std::size_t>(q)]);
+            for (const auto& [m, n] : bafflePairs)
+                for (label q : {m, n})
+                    if (q >= 0) bafflePatches.insert(patchNames[static_cast<std::size_t>(q)]);
+            for (const Patch& p : out.patches)
+                keep.push_back(p.size > 0 || constraint.count(p.type) || bafflePatches.count(p.name));
+            movedBoundary = std::find(keep.begin(), keep.end(), char(0)) != keep.end();
+        }
         if (movedBoundary) {
             std::cout << "\nRemoving zero-sized patches:\n";
-            std::vector<char> keep;
-            for (const Patch& p : out.patches) keep.push_back(p.size > 0);
+            if (!foundation)
+                for (const Patch& p : out.patches) keep.push_back(p.size > 0);
             auto filter = [&](auto& v) {
                 std::size_t j = 0;
                 for (std::size_t i = 0; i < v.size(); ++i)

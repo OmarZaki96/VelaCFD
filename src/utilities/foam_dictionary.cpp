@@ -856,7 +856,15 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 const bool overwrite = setValue.has_value();
                 setEntry(dict, dictPart, key, overwrite ? *setValue : *addValue, overwrite);
                 changed = true;
-                if (const io::Entry* e = searchScoped(dict, scoped, true)) std::cout << entryText(*e);
+                if (io::foundationDialect()) {
+                    // OpenFOAM 13 prints the new entry of a -set ("New
+                    // entry " and the entry, then endl), nothing for -add.
+                    if (overwrite)
+                        if (const io::Entry* e = searchScoped(dict, scoped, true))
+                            std::cout << "New entry " << entryText(*e) << "\n";
+                } else if (const io::Entry* e = searchScoped(dict, scoped, true)) {
+                    std::cout << entryText(*e);
+                }
             } else if (remove) {
                 io::Dictionary& d = lookupScopedDict(dict, dictPart);
                 d.remove(key);
