@@ -1847,12 +1847,17 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
 
 // The profile of the faces: y = distance/max(distance), then laminarBL,
 // turbulentBL or any Function1 of y.
+// Distances y (already divided by their largest value) -> the profile.
+std::vector<scalar> profileShape(std::vector<scalar> y, const io::Dictionary& d);
 std::vector<scalar> inletProfile(const FvContext& ctx, label patchi, const io::Dictionary& d) {
     std::vector<scalar> y = patchWallDistance(ctx, patchi);
     scalar mx = 0;
     for (scalar v : y) mx = std::max(mx, v);
     mx = parallel::max(mx);  // gMax: the whole patch in decomposed runs
     for (scalar& v : y) v /= mx;
+    return profileShape(std::move(y), d);
+}
+std::vector<scalar> profileShape(std::vector<scalar> y, const io::Dictionary& d) {
     std::string type;
     const io::Dictionary* coeffs = &d;
     if (const io::Dictionary* pd = d.findDict("profile")) {
@@ -1882,6 +1887,31 @@ scalar patchArea(const FvContext& ctx, label patchi) {
     return parallel::sum(static_cast<scalar>(a));  // whole patch in decomposed runs
 }
 }  // namespace
+
+std::vector<scalar> flowRateInletProfile(const PolyMesh& pm, const std::vector<Vec3>& faceCentres, label patchi,
+                                         const io::Dictionary& d) {
+    const Patch& p = pm.patches[static_cast<std::size_t>(patchi)];
+    const auto facePoints = [&](label f) {
+        const label* v = pm.face(f);
+        return std::vector<label>(v, v + pm.faceSize(f));
+    };
+    DistanceTopology t;
+    for (label f = p.start; f < p.start + p.size; ++f) {
+        t.faces.push_back(facePoints(f));
+        t.centres.push_back(faceCentres[static_cast<std::size_t>(f)]);
+        for (label id : t.faces.back()) t.points[id] = pm.points[static_cast<std::size_t>(id)];
+    }
+    for (const Patch& w : pm.patches) {
+        if (!isWallPatchType(w.type)) continue;
+        t.walls.emplace_back();
+        for (label f = w.start; f < w.start + w.size; ++f) t.walls.back().push_back(facePoints(f));
+    }
+    std::vector<scalar> y = edgeFaceWaveDistance(t, p.name);
+    scalar mx = 0;
+    for (scalar v : y) mx = std::max(mx, v);
+    for (scalar& v : y) v /= mx;
+    return profileShape(std::move(y), d);
+}
 
 FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext& ctx, label patchi,
                                                                  const PatchFieldSpec<Vec3>& spec)

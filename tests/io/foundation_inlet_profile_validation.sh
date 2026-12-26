@@ -27,9 +27,10 @@
 # inlets (simple 1 2 2), so each inlet's faces and the wall edges that seed
 # the distance lie on several processors (OpenFOAM's patchPatchDist waves
 # across them and gives the undecomposed distance; Vela gathers the patch
-# in decomposePar's global numbering), compared with the same case run
-# serially (the serial case is checked against OpenFOAM 13 above). The run
-# was refused before.
+# in decomposePar's global numbering; decomposePar writes the inlets'
+# profiled values, which OpenFOAM's decomposePar evaluates when the file
+# has none), compared with the same case run serially (checked against
+# OpenFOAM 13 above). The run was refused before.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -259,19 +260,11 @@ else
     else
         echo "must-fail control (decomposed) PASSED or did not run"; fail=1
     fi
-    # profiled dir: the profiled case with the inlets' values written out
-    # (decomposePar needs them).
-    profiled() {
-        setUp "$1" 0.14285714285714285
-        sed -i -e 's/exponent 0.14285714285714285; } }/exponent 0.14285714285714285; } value uniform (0 0 0); }/' \
-            -e 's/profile laminarBL; }/profile laminarBL; value uniform (0 0 0); }/' "$1/0/U"
-        [ "$(grep -c 'value uniform (0 0 0); }' "$1/0/U")" -ge 2 ] || { echo "profiled: edit failed"; exit 1; }
-    }
-    profiled "$WORK/profiled"
-    runVela "$WORK/profiled"
-    profiled "$WORK/par4profile"
+    # The profiled case as it is (no inlet values: decomposePar writes the
+    # profiled values, as OpenFOAM's decomposePar does), against the serial run.
+    setUp "$WORK/par4profile" 0.14285714285714285
     if runParallel "$WORK/par4profile" "1 2 2" &&
-        python3 "$FIELDS" "$WORK/par4profile/$END" "$WORK/profiled/$END" "$TOL" U p; then
+        python3 "$FIELDS" "$WORK/par4profile/$END" "$WORK/case/$END" "$TOL" U p; then
         echo "PASS decomposed inlet profiles (4 processors across the inlets) = serial"
     else
         echo "FAIL decomposed inlet profiles"; fail=1
