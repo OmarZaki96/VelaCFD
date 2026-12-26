@@ -176,6 +176,9 @@ private:
     // region) with a dynamicMeshDict mover: the mesh moves at the start of
     // the first PIMPLE iteration of each step.
     bool singleRegionMotion_ = false;
+    // step() has stored the first outer iteration's previous iterates
+    // (OpenFOAM 13: before rhoEqn).
+    bool prevIterStored_ = false;
 };
 
 // OpenFOAM 13 fluid/isothermalFluid with a dynamicMeshDict mover.
