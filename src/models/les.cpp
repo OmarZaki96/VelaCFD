@@ -115,7 +115,9 @@ std::vector<scalar> geometricDelta(const ModelContext& mc, const io::Dictionary&
     const io::Dictionary& c = coeffsOf(dict, type);
     const MeshGeometry geom = polyNumberedGeometry(mc.U.context().mesh(), mc.polyMesh);
     if (type == "cubeRootVol") return cubeRootVolDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", 1));
-    if (type == "maxDeltaxyz") return maxDeltaxyzDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", 2));
+    // deltaCoeff defaults to 2 (OpenFOAM 13/14: 1).
+    if (type == "maxDeltaxyz")
+        return maxDeltaxyzDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", io::foundationDialect() ? 1 : 2));
     if (type == "maxDeltaxyzCubeRoot") {
         // max(maxDeltaxyz, cubeRootVol), both read from the (required)
         // maxDeltaxyzCubeRootCoeffs dictionary, also as IDDESDelta's hmax.
@@ -207,11 +209,18 @@ std::vector<scalar> cubeRootVolDelta(const PolyMesh& mesh, const MeshGeometry& g
 }
 
 std::vector<scalar> maxDeltaxyzDelta(const PolyMesh& mesh, const MeshGeometry& geom, scalar deltaCoeff) {
-    // Largest distance from the cell centre to the plane of one of its faces.
+    // Largest distance from the cell centre to the plane of one of its faces
+    // (OpenFOAM 13/14: to the face centre itself).
     std::vector<scalar> d(static_cast<std::size_t>(mesh.nCells), 0);
+    const bool f13 = io::foundationDialect();
     auto visit = [&](label c, label f) {
-        const Vec3 n = geom.faceAreas[f] / mag(geom.faceAreas[f]);
-        const scalar t = std::abs(dot(n, geom.faceCentres[f] - geom.cellCentres[c]));
+        scalar t;
+        if (f13) {
+            t = mag(geom.faceCentres[f] - geom.cellCentres[c]);
+        } else {
+            const Vec3 n = geom.faceAreas[f] / mag(geom.faceAreas[f]);
+            t = std::abs(dot(n, geom.faceCentres[f] - geom.cellCentres[c]));
+        }
         if (t > d[c]) d[c] = t;
     };
     for (label f = 0; f < mesh.nFaces(); ++f) {
@@ -232,9 +241,14 @@ IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDic
     IDDESDeltaFields out;
     // hmax: a delta named by `hmax`, by default maxDeltaxyz (deltaCoeff 2),
     // with its coefficients read from IDDESDeltaCoeffs.
-    out.hmax = c.found("hmax")
-                   ? geometricDelta(mc, renamedDelta(c, "hmax"), model)
-                   : maxDeltaxyzDelta(mc.polyMesh, geom, coeff(coeffsOf(c, "maxDeltaxyz"), "deltaCoeff", 2));
+    // OpenFOAM 13/14: always maxDeltaxyz, read from the LES dictionary's
+    // maxDeltaxyzCoeffs (deltaCoeff 1).
+    if (io::foundationDialect())
+        out.hmax = maxDeltaxyzDelta(mc.polyMesh, geom, coeff(coeffsOf(lesDict, "maxDeltaxyz"), "deltaCoeff", 1));
+    else
+        out.hmax = c.found("hmax")
+                       ? geometricDelta(mc, renamedDelta(c, "hmax"), model)
+                       : maxDeltaxyzDelta(mc.polyMesh, geom, coeff(coeffsOf(c, "maxDeltaxyz"), "deltaCoeff", 2));
     const WallDistance wd = caseWallDistance(mc, model, true);
     const label nC = mc.polyMesh.nCells, nF = mc.polyMesh.nFaces(), nIn = mc.polyMesh.nInternalFaces();
     std::vector<label> off(static_cast<std::size_t>(nC) + 1, 0), faces(static_cast<std::size_t>(nF + nIn));

@@ -82,7 +82,7 @@ const fv::volScalarField* IncompressibleMomentumTransport::writtenNu() const {
     return viscosity_ && viscosity_->writesNu() ? nuField_.get() : nullptr;
 }
 
-void IncompressibleMomentumTransport::correctViscosity() {
+void IncompressibleMomentumTransport::correctViscosity(const fv::volScalarField* rhoNu) {
     if (viscosity_) viscosity_->correct(U_, schemes_, *nuField_);
     if (const fv::volScalarField* nu = svc_.laminarNu()) {
         nuField_->internal() = nu->internal().clone();
@@ -92,8 +92,9 @@ void IncompressibleMomentumTransport::correctViscosity() {
     }
     if (const fv::volScalarField* rho = svc_.rho()) {
         const fv::volScalarField& mu = *svc_.mu();
-        const scalar* rc = rho->internal().data();
-        const scalar* rb = rho->boundary().data();
+        const fv::volScalarField& rn = rhoNu ? *rhoNu : *rho;
+        const scalar* rc = rn.internal().data();
+        const scalar* rb = rn.boundary().data();
         const scalar* mc = mu.internal().data();
         const scalar* mb = mu.boundary().data();
         scalar* nc = nuField_->internal().data();

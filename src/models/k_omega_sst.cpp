@@ -769,7 +769,9 @@ void KOmegaSST::correct(bool finalIter) {
         fv::fvScalarMatrix eqn = procD ? transportMatrix(k_, D, &procFaces_, &procDk) : transportMatrix(k_, D);
         const scalar kwInf = betaStar_ * omegaInf_ * kInf_;
         Pk(G, su);
+        epsF23_ = &F23f;
         epsilonByk(F1f, gradU, sp);
+        epsF23_ = nullptr;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 sup[c] += kwInf;

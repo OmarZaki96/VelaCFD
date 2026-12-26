@@ -2689,3 +2689,10 @@ title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr sett
 shard = "multiphase-a"
 script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundationFluidPRef"
+title = "OpenFOAM 13 pressure reference in a transient fluid case with an incompressible thermo (closed rhoConst cavity) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_fluid_pref_validation.sh"
+estimate = 1

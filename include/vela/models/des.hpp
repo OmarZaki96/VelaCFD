@@ -26,6 +26,9 @@ enum class DesMode { DES, DDES, IDDES };
 struct IddesCoeffs {
     scalar Cdt1, Cdt2, Cl, Ct;
     bool fe = true;  // v2412 `fe false`: lerp(lLES, lRAS, fdTilda) (Gritskevich et al. 2011)
+    // OpenFOAM 13/14: fdt is the DDES fd of nuEff, 1 - tanh((8 rd)^3)
+    // (v1912/v2412: Cdt1, Cdt2 and nut).
+    bool fdNuEff = false;
 };
 
 // SpalartAllmarasDES (with the ft2 term and the low-Reynolds-number
@@ -113,6 +116,12 @@ private:
     scalar Ctrans_ = 60;
     io::Dictionary les_;  // the LES dictionary (delta entries)
     scalar kappa_ = 0.41, CDESkom_ = 0.82, CDESkeps_ = 0.60, Cd1_ = 20, Cd2_ = 3;
+    // OpenFOAM 13/14 kOmegaSSTDES (Strelets/Menter): k destruction
+    // betaStar omega FDES, FDES = max(Lt (1 - F)/(CDES delta), 1) with F
+    // 0, F1 or F23 by FSST (default 2), CDES 0.61.
+    bool foundationDes_ = false;
+    int FSST_ = 2;
+    scalar CDESf_ = 0.61;
     IddesCoeffs iddes_{20, 3, 5, 1.87};
     Array<scalar> delta_;
     Array<scalar> hmax_;  // IDDES: the hmax of IDDESDelta [nCells]

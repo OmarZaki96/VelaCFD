@@ -7,6 +7,7 @@
 // meshWave method).
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <unordered_map>
@@ -1084,12 +1085,24 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
     faceToCell();
     for (label c = 0; c < nC; ++c)
         if (cellInfo[c].valid()) d.cells[c] = std::sqrt(cellInfo[c].distSqr);
+    // The wall normal travels with the nearest wall face (WallLocationData
+    // of the face wave): the cells it reached take that face's unit normal.
+    if (d.normals.size() == static_cast<std::size_t>(nC))
+        for (label c = 0; c < nC; ++c)
+            if (cellInfo[c].valid() && cellInfo[c].wall < nF) {
+                const Vec3& a = geom.faceAreas[static_cast<std::size_t>(cellInfo[c].wall)];
+                d.normals[c] = a / mag(a);
+            }
     if (wallData && d.data.size() == static_cast<std::size_t>(nC))
         for (label c = 0; c < nC; ++c)
             if (cellInfo[c].valid() && cellInfo[c].wall < nF)
                 d.data[c] = (*wallData)[static_cast<std::size_t>(cellInfo[c].wall - nIn)];
+    // OpenFOAM 13/14 add small (DBL_EPSILON; v1912 SMALL) to the face
+    // distances: the wall faces' y is small, which models such as
+    // LienCubicKE's fMu see.
+    const scalar faceSmall = sizeof(scalar) == 8 ? std::numeric_limits<scalar>::epsilon() : kSmall;
     for (label f = nIn; f < nF; ++f)
-        if (faceInfo[f].valid()) d.boundary[f - nIn] = std::sqrt(faceInfo[f].distSqr) + kSmall;
+        if (faceInfo[f].valid()) d.boundary[f - nIn] = std::sqrt(faceInfo[f].distSqr) + faceSmall;
     // y.correctBoundaryConditions(): the non-wall patches are zeroGradient,
     // so they take their cells' distance (coupled patches keep the wave's).
     for (const Patch& p : mesh.patches) {

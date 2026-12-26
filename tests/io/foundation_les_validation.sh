@@ -62,7 +62,12 @@ field() {  # file class dims internal inlet outlet wall
 }
 
 names() {  # variant
-    if [ "$1" = WALE ]; then echo "U p nut"; else echo "U p k nut"; fi
+    case "$1" in
+        WALE) echo "U p nut" ;;
+        SpalartAllmaras*) echo "U p nuTilda nut" ;;
+        kOmegaSSTDES) echo "U p k omega nut" ;;
+        *) echo "U p k nut" ;;
+    esac
 }
 
 model() {  # variant
@@ -87,6 +92,16 @@ lesDict() {  # variant coefficient-entry control
 ' "$d"
             fi
             printf '    %s { %s }
+' "$m" "$2" ;;
+        SpalartAllmaras* | kOmegaSSTDES)
+            local delta=cubeRootVol
+            [ "$1" = SpalartAllmarasIDDES ] && delta=IDDESDelta
+            printf '    delta %s;
+    cubeRootVolCoeffs { deltaCoeff 1; }
+' "$delta"
+            printf '    IDDESDeltaCoeffs { hmax maxDeltaxyz; maxDeltaxyzCoeffs { deltaCoeff 1; } }
+'
+            printf '    %sCoeffs { %s }
 ' "$m" "$2" ;;
         kEqnVanDriest)
             [ "$3" = 1 ] && cd=0.1581
@@ -161,8 +176,11 @@ divSchemes
     default none;
     div(phi,U) Gauss linear;
     div(phi,k) Gauss upwind;
+    div(phi,nuTilda) Gauss upwind;
+    div(phi,omega) Gauss upwind;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }
+wallDist { method meshWave; }
 laplacianSchemes { default Gauss linear corrected; }
 interpolationSchemes { default linear; }
 snGradSchemes { default corrected; }
@@ -173,7 +191,7 @@ EOT
 solvers
 {
     "p|pFinal" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "(U|k)(Final)?" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|k|nuTilda|omega)(Final)?" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
 PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; transportCorrectionFinal yes; }
 EOT
@@ -199,13 +217,18 @@ EOT
         'type fixedValue; value uniform 0;' 'type zeroGradient;'
     field "$c/0/k" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.02' 'type fixedValue; value uniform 0.02;' \
         'type inletOutlet; inletValue uniform 0.02; value uniform 0.02;' 'type kqRWallFunction; value uniform 0.02;'
+    field "$c/0/nuTilda" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 1e-4' 'type fixedValue; value uniform 1e-4;' \
+        'type inletOutlet; inletValue uniform 1e-4; value uniform 1e-4;' 'type fixedValue; value uniform 0;'
+    field "$c/0/omega" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 100' 'type fixedValue; value uniform 100;' \
+        'type inletOutlet; inletValue uniform 100; value uniform 100;' 'type omegaWallFunction; value uniform 100;'
     local nutWall='type nutkWallFunction; value uniform 0;'
     [ "$m" = WALE ] && nutWall='type zeroGradient;'
+    [[ "$m" == SpalartAllmaras* ]] && nutWall='type nutUSpaldingWallFunction; value uniform 0;'
     field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
         'type calculated; value uniform 0;' "$nutWall"
 }
 
-MODELS="kEqn WALE dynamicKEqn kEqnVanDriest"
+MODELS=${VELA_LES_MODELS:-"kEqn WALE dynamicKEqn kEqnVanDriest SpalartAllmarasDES SpalartAllmarasDDES SpalartAllmarasIDDES kOmegaSSTDES"}
 MODELS14="kEqn14 kEqnVanDriest14"
 coeffs() {  # variant control
     case "$(model "$1"):$2" in
@@ -214,11 +237,15 @@ coeffs() {  # variant control
         WALE:0) echo "Cw 0.325;" ;;
         WALE:1) echo "Cw 0.3251;" ;;
         dynamicKEqn:*) echo "" ;;
+        SpalartAllmaras*:0) echo "Cb1 0.1355;" ;;
+        SpalartAllmaras*:1) echo "Cb1 0.1356;" ;;
+        kOmegaSSTDES:0) echo "FSST 0; CDES 0.61;" ;;
+        kOmegaSSTDES:1) echo "FSST 0; CDES 0.6101;" ;;
     esac
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ] || [ "${MAKE_REFERENCE14:-}" = 1 ]; then
-    if [ "${MAKE_REFERENCE14:-}" = 1 ]; then list=$MODELS14; else list=$MODELS; rm -rf "${REF:?}"; fi
+    if [ "${MAKE_REFERENCE14:-}" = 1 ]; then list=$MODELS14; else list=$MODELS; fi
     mkdir -p "$REF"
     for m in $list; do
         mkdir -p "$REF/$m"

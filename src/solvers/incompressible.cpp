@@ -633,8 +633,14 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // Transient compressible runs never need a reference level (the
     // pressure equation has a time derivative).
     // The buoyant solvers (p_rgh) set a reference level in both cases.
+    // OpenFOAM 13/14 (pressureReference): a transient run reads the level
+    // too, and applies it when the thermo is incompressible.
+    const io::Dictionary* refDict = fvSol.findDict(algorithm_);
+    const bool foundationTransientRef = io::foundationDialect() && compressible_ && !setup_.twoPhase &&
+                                        setup_.pressureName == "p" && refDict &&
+                                        (refDict->found("pRefCell") || refDict->found("pRefPoint"));
     if (hasPressure() && !setup_.noPressureReference && p_->needReference() &&
-        (setup_.pressureReference ||
+        (setup_.pressureReference || foundationTransientRef ||
          !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase)))) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
