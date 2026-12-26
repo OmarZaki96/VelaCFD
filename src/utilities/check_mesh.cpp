@@ -237,6 +237,11 @@ std::vector<label> setOrder(const std::vector<label>& inserted, label requested)
 
 // The region checked ("" = the default region).
 std::string g_region;
+// -writeSets <format> (v2412, vtk only): each face/cell set written as a
+// surface to <case>/postProcessing/<points instance>/<set>/<set>.vtp.
+std::string g_writeSets, g_caseDir, g_pointsInstance;
+const PolyMesh* g_mesh = nullptr;
+void writeSetSurface(const std::string& cls, const std::string& name, const std::vector<label>& v);
 
 void writeSet(const fs::path& dir, const std::string& cls, const std::string& name, const std::set<label>& members) {
     writeSetInOrder(dir, cls, name, setOrder(std::vector<label>(members.begin(), members.end()), setTableSize(name)));
@@ -276,6 +281,7 @@ void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::str
     if (v.size() <= 10 && s.back() == '\n') s.pop_back();
     s += io::fileFooter();
     io::writeFileContents((dir / name).string(), s, o.compress);
+    if (!g_writeSets.empty()) writeSetSurface(cls, name, v);
 }
 
 // Topology of a set of faces as a surface: "ok (closed|non-closed singly
@@ -417,13 +423,14 @@ std::vector<label> nonManifoldInsertOrder(const PolyMesh& mesh, const std::vecto
 // <name>-tgt_<time>.vtp (neighbour patch); v1912 names both files after the
 // owner patch's index (patch<i>-src_, patch<i>-tgt_). AMI patches are not
 // coupled() in the geometry checks themselves.
-void writeAmiSurface(const fs::path& file, const std::string& title, const PolyMesh& mesh, const Patch& p,
-                     const std::vector<double>& weights) {
+// (v2412's vtk surfaceWriter: the faces' points in order of first use,
+// cell data optional.)
+void writeFacesVtp(const fs::path& file, const std::string& title, const PolyMesh& mesh,
+                   const std::vector<label>& faces, const std::string& dataName, const std::vector<double>& data) {
     std::vector<label> map(static_cast<std::size_t>(mesh.nPoints()), -1);
     std::vector<float> pts;
     std::vector<std::int32_t> conn, offs;
-    for (label i = 0; i < p.size; ++i) {
-        const label f = p.start + i;
+    for (const label f : faces) {
         const label n = mesh.faceSize(f);
         const label* v = mesh.face(f);
         for (label k = 0; k < n; ++k) {
@@ -439,13 +446,13 @@ void writeAmiSurface(const fs::path& file, const std::string& title, const PolyM
         }
         offs.push_back(static_cast<std::int32_t>(conn.size()));
     }
-    std::vector<float> w(weights.begin(), weights.end());
+    std::vector<float> w(data.begin(), data.end());
     fs::create_directories(file.parent_path());
     std::ofstream os(file, std::ios::binary);
     if (!os) throw std::runtime_error("cannot write " + file.string());
     os << "<?xml version='1.0'?>\n<!-- " << title << " -->\n"
        << "<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>\n"
-       << "  <PolyData>\n    <Piece NumberOfPoints='" << pts.size() / 3 << "' NumberOfPolys='" << p.size
+       << "  <PolyData>\n    <Piece NumberOfPoints='" << pts.size() / 3 << "' NumberOfPolys='" << faces.size()
        << "'>\n      <Points>\n        <DataArray type='Float32' Name='Points' NumberOfComponents='3' "
           "format='binary'>\n";
     functionObjects::vtkxml::writeData(os, pts, false, 6);
@@ -456,10 +463,46 @@ void writeAmiSurface(const fs::path& file, const std::string& title, const PolyM
     functionObjects::vtkxml::writeData(os, conn, false, 6, 4);
     os << "        </DataArray>\n        <DataArray type='Int32' Name='offsets' format='binary'>\n";
     functionObjects::vtkxml::writeData(os, offs, false, 6);
-    os << "        </DataArray>\n      </Polys>\n      <CellData>\n"
-       << "        <DataArray type='Float32' Name='weightsSum' format='binary'>\n";
-    functionObjects::vtkxml::writeData(os, w, false, 6);
-    os << "        </DataArray>\n      </CellData>\n    </Piece>\n  </PolyData>\n</VTKFile>\n";
+    os << "        </DataArray>\n      </Polys>\n";
+    if (!dataName.empty()) {
+        os << "      <CellData>\n        <DataArray type='Float32' Name='" << dataName << "' format='binary'>\n";
+        functionObjects::vtkxml::writeData(os, w, false, 6);
+        os << "        </DataArray>\n      </CellData>\n";
+    }
+    os << "    </Piece>\n  </PolyData>\n</VTKFile>\n";
+}
+
+void writeAmiSurface(const fs::path& file, const std::string& title, const PolyMesh& mesh, const Patch& p,
+                     const std::vector<double>& weights) {
+    std::vector<label> faces;
+    for (label i = 0; i < p.size; ++i) faces.push_back(p.start + i);
+    writeFacesVtp(file, title, mesh, faces, "weightsSum", weights);
+}
+
+// -writeSets: a faceSet's faces sorted; a cellSet's outside faces (internal
+// faces between a member and a non-member, then the members' boundary
+// faces), as v2412's mergeAndWrite.
+void writeSetSurface(const std::string& cls, const std::string& name, const std::vector<label>& v) {
+    const PolyMesh& mesh = *g_mesh;
+    std::vector<label> faces;
+    if (cls == "faceSet") {
+        faces = v;
+        std::sort(faces.begin(), faces.end());
+    } else if (cls == "cellSet") {
+        std::vector<char> in(static_cast<std::size_t>(mesh.nCells), 0);
+        for (label c : v) in[static_cast<std::size_t>(c)] = 1;
+        const label nInt = mesh.nInternalFaces();
+        for (label f = 0; f < nInt; ++f)
+            if (in[static_cast<std::size_t>(mesh.owner[f])] != in[static_cast<std::size_t>(mesh.neighbour[f])])
+                faces.push_back(f);
+        for (label f = nInt; f < mesh.nFaces(); ++f)
+            if (in[static_cast<std::size_t>(mesh.owner[f])]) faces.push_back(f);
+    } else {
+        io::refuse("checkMesh", "-writeSets with a " + cls + " (" + name + ")");
+    }
+    const fs::path file =
+        fs::path(g_caseDir) / "postProcessing" / g_pointsInstance / name / (name + ".vtp");
+    writeFacesVtp(file.lexically_normal(), name, mesh, faces, "", {});
 }
 
 // v2412 checkGeometry, mapped patches with sampleMode nearestPatchFaceAMI:
@@ -1004,6 +1047,7 @@ void printSolverSyntaxUpgrades(const std::string& caseDir) {
 int runCheckMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     g_region.clear();
+    g_writeSets.clear();
     bool constantTime = false;
     bool allGeometry = false, allTopology = false, meshQuality = false, noTopology = false;
     // -writeFields: the cell fields to write, sorted (as v2412 lists them).
@@ -1059,6 +1103,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 meshQuality = true;
             } else if (s == "-noTopology") {
                 noTopology = true;
+            } else if (s == "-writeSets" && i + 1 < argv.size()) {
+                g_writeSets = argv[++i];
             } else if (s == "-writeSets" || s == "-writeFields" ||
                        s == "-writeAllSurfaceFields") {
                 io::refuse("checkMesh", s + " is not supported yet");
@@ -1174,6 +1220,11 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         const bool esi24 = io::esiVersion() >= 2412;
         g_esi24 = esi24;
         const bool of13 = io::foundationDialect();
+        if (!g_writeSets.empty() && (!esi24 || of13))
+            io::refuse("checkMesh", "-writeSets outside v2412 cases (OpenFOAM 13/14 have -writeSurfaces)");
+        if (!g_writeSets.empty() && g_writeSets != "vtk")
+            io::refuse("checkMesh", "-writeSets " + g_writeSets + " (only vtk is supported)");
+        g_caseDir = caseDir;
         g_of13 = of13;
         // (Never destroyed: standard output is flushed through it at exit.)
         if (of13) std::cout.rdbuf(new DropSetLines(std::cout.rdbuf()));
@@ -1198,6 +1249,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             if (allTopology) std::cout << "    Enabling all (cell, face, edge, point) topology checks.\n";
             if (allGeometry) std::cout << "    Enabling all geometry checks.\n";
             if (meshQuality) std::cout << "    Enabling user-defined geometry checks.\n";
+            if (!g_writeSets.empty())
+                std::cout << "    Reconstructing and writing " << g_writeSets
+                          << " representation of all faceSets and cellSets.\n";
             if (!fields.empty()) {
                 std::cout << "    Writing mesh quality as fields (";
                 const char* sep = "";
@@ -1246,6 +1300,15 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 io::MeshExtras extras;
                 const auto [pmDir, pointsDir] = instancesAt(t);
                 PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
+            g_mesh = &mesh;
+            // (mesh.pointsInstance(): constant or the time of the points.)
+            g_pointsInstance = fs::path(pointsDir).lexically_normal().parent_path().filename().string();
+            if (!g_region.empty())
+                g_pointsInstance = fs::path(pointsDir).lexically_normal().parent_path().parent_path().filename().string();
+            if (!g_writeSets.empty())
+                for (const Patch& p : mesh.patches)
+                    if (p.size > 0 && (p.type.rfind("cyclic", 0) == 0 || p.type.rfind("processor", 0) == 0))
+                        io::refuse("checkMesh", "-writeSets on a mesh with " + p.type + " patch " + p.name);
                 if (pointsDir != pmDir) {
                     const fs::path pf = fs::exists(fs::path(pointsDir) / "points") ? fs::path(pointsDir) / "points"
                                                                                    : fs::path(pointsDir) / "points.gz";
