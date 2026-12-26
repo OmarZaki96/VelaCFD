@@ -483,7 +483,6 @@ public:
     // The ghost slots the processor halo fills: first slot (from
     // nCells()) and count (0 when not decomposed).
     label processorGhostOffset() const { return haloOffset_; }
-    label nProcessorGhosts() const;
     label nFaces() const { return mesh_.nFaces(); }
     label nInternalFaces() const { return mesh_.nInternalFaces(); }
     label nBoundaryFaces() const { return mesh_.nFaces() - mesh_.nInternalFaces(); }

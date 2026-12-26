@@ -349,8 +349,6 @@ void FvContext::unpinGhosts(const void* x) const {
     if (!ghostPins_.empty()) ghostPins_.erase(x);
 }
 
-label FvContext::nProcessorGhosts() const { return halo_ ? halo_->nGhosts() : 0; }
-
 void FvContext::exchangeProcessorFaces(const scalar* send, scalar* recv) const {
     if (!halo_) return;
     if (!faceHalo_) faceHalo_ = halo_->faceSlots();
