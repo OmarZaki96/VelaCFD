@@ -87,6 +87,13 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
+  OpenFOAM v2412's `relaxed` (also `limited relaxed <c>`, and in
+  snGradSchemes) blends each correction with the field's previous unrelaxed
+  one, relax*new + (1 - relax)*old, where relax is the field relaxation
+  factor `snGrad(<field>)` (the run stops if none applies); limited then
+  acts on the relaxed correction. It is refused in other dialects (they
+  have no such scheme) and, for now, outside the incompressible solvers
+  (simpleFoam, pimpleFoam and their relatives).
 - **ddtSchemes**: `steadyState`, `Euler`, `backward` (falls back to Euler for
   the first step), `CrankNicolson <psi>` (psi in [0, 1]; 1 is pure
   Crank-Nicolson, 0 is Euler). CrankNicolson follows OpenFOAM's form: the

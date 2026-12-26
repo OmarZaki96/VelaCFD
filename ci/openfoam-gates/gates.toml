@@ -2969,3 +2969,10 @@ title = "OpenFOAM (ESI) timeControl: a function object whose write control fires
 shard = "solvers-2"
 script = "tests/functionObjects/execute_on_write2412_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "relaxedSnGrad2412"
+title = "OpenFOAM v2412 relaxed snGrad scheme (limited relaxed, snGrad(p) field relaxation) in simpleFoam against stored v2412 fields"
+shard = "solvers-2"
+script = "tests/solvers/relaxed_sngrad2412_validation.sh"
+estimate = 1

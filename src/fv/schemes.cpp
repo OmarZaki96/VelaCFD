@@ -333,8 +333,16 @@ SnGradScheme parseSnGradScheme(const std::string& entry) {
     const auto t = tokens(entry);
     SnGradScheme s;
     if (t.empty()) bad("snGrad", entry);
+    // OpenFOAM v2412's relaxedSnGrad (not in v1912 or the Foundation
+    // releases, which refuse the name).
+    const auto relaxedOk = [&] {
+        if (io::esiVersion() < 2412) bad("snGrad (relaxed needs OpenFOAM v2412)", entry);
+        return true;
+    };
     if (t[0] == "corrected")
         s.kind = SnGradScheme::Kind::corrected;
+    else if (t[0] == "relaxed" && t.size() == 1 && relaxedOk())
+        s.relaxed = true;
     else if (t[0] == "uncorrected")
         s.kind = SnGradScheme::Kind::uncorrected;
     else if (t[0] == "orthogonal")
@@ -342,9 +350,15 @@ SnGradScheme parseSnGradScheme(const std::string& entry) {
     else if (t[0] == "limited") {
         s.kind = SnGradScheme::Kind::limited;
         std::size_t i = 1;
-        if (i < t.size() && t[i] == "corrected") ++i;
+        if (i < t.size() && t[i] == "corrected")
+            ++i;
+        else if (i < t.size() && t[i] == "relaxed" && relaxedOk()) {
+            s.relaxed = true;
+            ++i;
+        }
         if (i >= t.size()) bad("snGrad (limited needs a coefficient)", entry);
         s.limitCoeff = toScalar(t[i], entry);
+        // limitCoeff 1 leaves the (relaxed) correction whole.
         if (s.limitCoeff >= 1) s.kind = SnGradScheme::Kind::corrected;
         if (s.limitCoeff <= 0) s.kind = SnGradScheme::Kind::uncorrected;
     } else {
@@ -401,7 +415,7 @@ std::vector<std::string> supportedSchemes() {
         "Minmod (and their V "
         "forms; the bounded 01 forms of limitedLinear, vanLeer, MUSCL and Minmod)",
         "laplacianSchemes: Gauss linear <snGrad>",
-        "snGradSchemes: corrected, uncorrected, orthogonal, limited [corrected] <k>",
+        "snGradSchemes: corrected, uncorrected, orthogonal, limited [corrected|relaxed] <k>, relaxed (v2412)",
         "interpolationSchemes: linear",
     };
 }

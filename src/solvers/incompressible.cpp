@@ -604,6 +604,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(time_->value());  // seconds (t0.value is in user time)
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
     ctx_->registry().setSchemes(&schemes_);
+    ctx_->registry().setFvSolution(&case_.fvSolution());
     // fvSolution cache { grad(U); ... }: gradients reused while their field
     // is unchanged (OpenFOAM solution::cache; "active false" turns it off).
     if (case_.fvSolution().isDict("cache")) {

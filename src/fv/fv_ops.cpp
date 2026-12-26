@@ -1049,6 +1049,60 @@ Array<scalar> gammaMagSfFace(const surfaceScalarField& g) {
 
 Array<scalar> gammaMagSfVol(const volScalarField& g) { return gammaMagSfFace(fvc::interpolate(g)); }
 
+// OpenFOAM v2412 relaxedSnGrad::correction: relax*corr + (1 - relax)*old,
+// where old is the previous call's unrelaxed correction of the same field
+// (the first call uses the correction itself) and relax is the field
+// relaxation factor snGrad(<field>) (fatal when none applies). Wrapped in
+// limited, limitedSnGrad's limiter then acts on the relaxed correction.
+template <class T>
+void relaxSnGradCorrection(const VolField<T>& vf, const SnGradScheme& s, Array<T>& corr) {
+    const FvContext& ctx = vf.context();
+    FieldRegistry& reg = ctx.registry();
+    const std::string key = "snGrad(" + vf.name() + ")";
+    if (!reg.fvSolution())
+        io::refuse("snGradSchemes", "the relaxed scheme (" + key + ") is not supported in this application yet");
+    const double relax = relaxFactor(*reg.fvSolution(), "fields", key);
+    if (relax < 0)
+        throw std::runtime_error("Cannot find field relaxation factor for '" + key +
+                                 "' or a suitable default value (fvSolution relaxationFactors/fields)");
+    auto& store = reg.snGradRelaxOld()[vf.name()];
+    auto old = std::static_pointer_cast<Array<T>>(store);
+    if (!old || old->size() != corr.size()) old = std::make_shared<Array<T>>(corr.clone());
+    store = old;
+    const label n = static_cast<label>(corr.size());
+    T* c = corr.data();
+    T* o = old->data();
+    const scalar r = static_cast<scalar>(relax);
+    parallel_for(
+        n, VELA_LAMBDA(label f) {
+            const T unrelaxed = c[f];
+            T x = unrelaxed;
+            x *= r;
+            x += (scalar(1) - r) * o[f];
+            c[f] = x;
+            o[f] = unrelaxed;
+        });
+    if (s.kind != SnGradScheme::Kind::limited) return;
+    const FvView v = ctx.view();
+    const T* vi = vf.internal().data();
+    const T* vb = vf.boundary().data();
+    const scalar lc = s.limitCoeff;
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            T unc;
+            if (f >= v.m.nInternalFaces) {
+                const Vec3 k = v.corrVecs[f];
+                if (k.x == 0 && k.y == 0 && k.z == 0) return;
+                const label bf = f - v.m.nInternalFaces;
+                unc = v.m.deltaCoeffs[f] * (vb[bf] - vi[v.m.owner[f]]);
+            } else {
+                unc = v.m.nonOrthDeltaCoeffs[f] * (vi[v.m.neighbour[f]] - vi[v.m.owner[f]]);
+            }
+            const scalar lim = minS(lc * std::sqrt(magSqrT(unc)) / ((1 - lc) * std::sqrt(magSqrT(c[f])) + smallNum), 1);
+            c[f] = lim * c[f];
+        });
+}
+
 // Non-orthogonal snGrad correction per internal face:
 // k & interpolate(grad(vf)), optionally limited (OpenFOAM limitedSnGrad).
 template <class T>
@@ -1066,7 +1120,9 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
     const T* vb = vf.boundary().data();
     auto corr = std::make_unique<Array<T>>(ctx.nFaces());
     T* c = corr->data();
-    const bool limited = s.kind == SnGradScheme::Kind::limited;
+    // relaxed (v2412 relaxedSnGrad): the limiter acts on the relaxed
+    // correction, so it is applied after the blend below.
+    const bool limited = s.kind == SnGradScheme::Kind::limited && !s.relaxed;
     const scalar lc = s.limitCoeff;
     parallel_for(
         v.nActiveFaces, VELA_LAMBDA(label f) {
@@ -1111,6 +1167,7 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
             }
             c[f] = cr;
         });
+    if (s.relaxed) relaxSnGradCorrection(vf, s, *corr);
     return corr;
 }
 

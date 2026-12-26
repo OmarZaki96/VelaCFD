@@ -223,6 +223,17 @@ const Entry* Dictionary::findEntryExact(std::string_view key, bool recursive, bo
             mark ? e->markUsed() : e->markReferenced();
             return e;
         }
+        // OpenFOAM hashes a regex keyword by its text too, so a lookup of
+        // exactly that text finds it before any pattern is tried
+        // ("snGrad(p)" 0.5; is found by snGrad(p), which the regex itself
+        // does not match).
+        for (std::size_t i : d->patternIdx_) {
+            const Entry* e = d->entries_[i].get();
+            if (e->keyword() == key) {
+                mark ? e->markUsed() : e->markReferenced();
+                return e;
+            }
+        }
         if (patterns) {
             for (auto r = d->patternIdx_.rbegin(); r != d->patternIdx_.rend(); ++r) {
                 const Entry* e = d->entries_[*r].get();
