@@ -276,6 +276,8 @@ EntryFunction load(const Source& src, std::ostream& log) {
                               "volFields.H",
                               "surfaceFields.H",
                               "pointField.H",
+                              "transform.H",
+                              "transformField.H",
                               "vectorField.H",
                               "scalarField.H",
                               "fvPatchFields.H",

@@ -959,6 +959,17 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
             return dot(dv, dv) <= r2;
         });
     }
+    if (type == "hemisphere") {
+        // OpenFOAM 13/14: |p - centre|^2 <= radius^2 and (p - centre) &
+        // (axis - centre) >= 0, the axis entry taken as given (a point, not
+        // normalised).
+        const Vec3 ce = vec(d, "centre"), ax = vec(d, "axis") - ce;
+        const double r = d.get<double>("radius"), r2 = r * r;
+        return volumeGenerate(d, c, [&](const Vec3& q) {
+            const Vec3 dv = q - ce;
+            return dot(dv, dv) <= r2 && dot(dv, ax) >= 0;
+        });
+    }
     if (type == "cylinder" || type == "annulus") {
         const Vec3 p1 = vec(d, "point1"), p2 = vec(d, "point2");
         const Vec3 ax = p2 - p1;
@@ -1175,6 +1186,24 @@ GeneratedZone generateZone(const PolyMesh& mesh, io::MeshExtras& extras, const s
         g.faces = *zs.faces;
     }
     return g;
+}
+
+std::vector<std::pair<label, bool>> surfaceLineSelection(const PolyMesh& mesh, const MeshGeometry& geo,
+                                                         const io::Dictionary& dict, const std::string& caseDir) {
+    if (hasCoupled(mesh)) io::refuse("createBaffles", dict.path() + ": surface selections on a mesh with coupled patches");
+    Ctx c;
+    c.mesh = &mesh;
+    c.geo = &geo;
+    c.caseDir = caseDir;
+    const Surface s = readSurface(dict, c);
+    std::vector<std::pair<label, bool>> sel;
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        const Vec3 a = geo.cellCentres[static_cast<std::size_t>(mesh.owner[f])];
+        const Vec3 b = geo.cellCentres[static_cast<std::size_t>(mesh.neighbour[f])];
+        const auto hit = findLine(s, a, b);
+        if (hit) sel.emplace_back(f, dot(*hit, b - a) < 0);
+    }
+    return sel;
 }
 
 std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,

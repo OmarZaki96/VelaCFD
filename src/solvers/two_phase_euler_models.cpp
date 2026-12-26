@@ -1960,7 +1960,9 @@ void TwoPhaseEulerSolver::zeroGradWallValues(fv::volVectorField& x) {
     const label ni = ctx.nInternalFaces();
     if (!wallBoundaryFaces_) {
         std::vector<label> faces;
-        for (const Patch& pt : polyMesh_->patches)
+        // The fv patches (decomposed runs number processor faces as
+        // internal ones, so the poly mesh's starts are off).
+        for (const Patch& pt : ctx.patches())
             if (isWallPatchType(pt.type))
                 for (label f = pt.start; f < pt.start + pt.size; ++f) faces.push_back(f - ni);
         wallBoundaryFaces_ = std::make_unique<Array<label>>(faces);
@@ -2192,10 +2194,22 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
             });
         // zeroInNearWallCells: the damping is zero in the cells of the walls.
         if (m.zeroNearWall) {
+            // OpenFOAM zeroes only the internal values: a processor patch
+            // keeps the neighbour's undamped value (wallDampingModel::damping),
+            // which fvc::flux takes on processor faces (see of13Forces).
+            unzeroedProcGhosts_.clear();
+            if (ctx.nProcessorGhosts() > 0) {
+                ctx.fillGhosts(F.internal().data());
+                const std::vector<Vec3> all = F.internal().toHost();
+                const auto first = all.begin() + ctx.nCells() + ctx.processorGhostOffset();
+                unzeroedProcGhosts_.assign(first, first + ctx.nProcessorGhosts());
+            }
             const label ni = ctx.nInternalFaces();
             if (!wallBoundaryFaces_) {
                 std::vector<label> faces;
-                for (const Patch& pt : polyMesh_->patches)
+                // The fv patches (decomposed runs number processor faces
+                // as internal ones, so the poly mesh's starts are off).
+                for (const Patch& pt : ctx.patches())
                     if (isWallPatchType(pt.type))
                         for (label f = pt.start; f < pt.start + pt.size; ++f) faces.push_back(f - ni);
                 wallBoundaryFaces_ = std::make_unique<Array<label>>(faces);

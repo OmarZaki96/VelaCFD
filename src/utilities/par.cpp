@@ -248,6 +248,12 @@ io::Dictionary orientedOnly(const io::Dictionary& extra) {
     io::Dictionary d;
     if (const io::Entry* e = extra.findEntry("oriented", false, false); e && e->isStream())
         d.set("oriented", e->stream());
+    // OpenFOAM 13 fields keep their `sources` (fvFieldSources: the values
+    // of fluid added by fvModels), which the solver needs. They are written
+    // as read (OpenFOAM writes each source's Function1 in its own form).
+    if (io::foundationDialect())
+        if (const io::Entry* e = extra.findEntry("sources", false, false); e && e->isDict())
+            d.set("sources", e->dict());
     return d;
 }
 

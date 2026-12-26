@@ -524,9 +524,15 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
                             at, from.size(),
                             "        " + kw + std::string(kw.size() < 15 ? 16 - kw.size() : 1, ' ') + "\n        {\n");
                     }
+                if (p.valueAfterType && p.hasValue && !p.valueInPlace && !p.typeInPlace) {
+                    const std::size_t eol = text.find('\n');
+                    text.insert(eol == std::string::npos ? text.size() : eol + 1,
+                                "        value           " +
+                                    fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n");
+                }
                 s += text;
             }
-            if (p.hasValue && !p.valueInPlace) {
+            if (p.hasValue && !p.valueInPlace && !(p.valueAfterType && !p.typeInPlace)) {
                 s += "        value           " +
                      fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n";
             }

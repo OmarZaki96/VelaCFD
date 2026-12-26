@@ -20,6 +20,7 @@
 //    else their constraint type, else calculated 0; faces added to an
 //    existing patch get 0 in its per-face entries.
 #include "vela/utilities/create_baffles.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -385,6 +386,10 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     sel.emplace_back(f, d < 0);
                 }
 #endif
+            } else if (foundation && type == "surface") {
+                // The other OpenFOAM 13 searchable surfaces (createZones'
+                // readers: disk, cylinder, triSurface).
+                sel = surfaceLineSelection(mesh, geo, bd, root.string());
             } else {
                 io::refuse(kTool, "baffle " + bname + ": selection type " + type +
                                       (type == "searchableSurface" ? " " + bd.get<std::string>("surface") : ""));

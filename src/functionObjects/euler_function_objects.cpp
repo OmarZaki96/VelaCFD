@@ -180,6 +180,18 @@ WallBoilingProperty13::WallBoilingProperty13(Host& host, std::string name, const
                                                "wallBoiling fvModel");
 }
 
+PhaseMap13::PhaseMap13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    io::FieldData probe;
+    if (!host_.phaseMap(probe))
+        io::refuse("functionObjects", name_ + ": phaseMap needs an OpenFOAM 13 multiphaseEuler case");
+}
+
+void PhaseMap13::write() {
+    io::FieldData f;
+    if (host_.phaseMap(f)) writeField(f);
+}
+
 void WallBoilingProperty13::write() {
     io::FieldData f;
     if (host_.wallBoilingProperty(field_, f)) writeField(f);

@@ -636,6 +636,7 @@ public:
     // velocities (createUf, correctUf) and the mesh flux terms.
     bool of13MovingSupported(std::string& why) const;
     void of13InitUf();
+    void of13InitMrfUf();
     void of13MoveMesh(bool finalIter);
     void of13CorrectPhi(const Array<scalar>& divU0, bool finalIter);
     void of13CorrectUf(int i);
@@ -809,6 +810,7 @@ public:
     void of13BoilingAlphat(int i);
     void of13WallBoilingWrite(const Of13PhaseChange& pc, std::vector<io::FieldData>& data) const;
     bool wallBoilingPropertyField(const std::string& property, io::FieldData& out) const override;
+    bool phaseMapField(io::FieldData& out) const override;
     bool phaseYPlusPatch(const std::string& phase, label patchi, scalar* out) const override;
     // multiphaseExternalTemperature: read, and the mixed coefficients of
     // phase i's walls before its energy equation.
@@ -1454,6 +1456,9 @@ private:
     std::unique_ptr<fv::volVectorField> nWall_;
     // Boundary-face indices of the wall patches, built on first use.
     std::unique_ptr<Array<label>> wallBoundaryFaces_;
+    // pairForce with zeroInNearWallCells in a decomposed run: the processor
+    // ghosts of the force before the wall cells were zeroed (else empty).
+    mutable std::vector<Vec3> unzeroedProcGhosts_;
     // implicitPhasePressure: the particle-pressure diffusivity
     // Df1 + Df2 of the last pressure corrector (faces), once there is one.
     bool implicitPhasePressure_ = false;

@@ -27,6 +27,7 @@
 # Must-fail control: a virtual-mass coefficient 1% higher must not match.
 #
 # Second case (fourPhase): four isothermal phases (water, oil, mercury, air)
+# (with OpenFOAM 13's phaseMap function, alpha.map compared too)
 # in a 2-D tank of 16 x 16 cells, segregated drag only, interface
 # compression and constant surface tension on every pair (phaseSystem::solve
 # compression flux, surface tension in the pressure corrector), walls with a
@@ -154,6 +155,7 @@ COMPARE_MASS="alpha.air U.air U.water p_rgh T.air@300 T.water@350"
 STORE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles T.air"
 COMPARE_BED="alpha.particles alpha.air U.particles U.air p_rgh T.particles@300 T.air@300"
 END_BED=0.0006
+PSD_FILES="f0.air f1.air f2.air f3.air f4.air f5.air"
 STORE_PB="alpha.air U.air U.water p_rgh d.air f1.air f2.air f3.air f4.air f5.air k.water epsilon.water"
 STORE_PB2="alpha.air1 alpha.air2 U.air1 U.air2 U.water p_rgh d.air1 d.air2 f1.air1 f2.air1 f3.air2 f4.air2 k.air1 k.air2 k.water epsilon.water"
 END_PB2=0.015
@@ -396,6 +398,15 @@ print("nonuniform List<scalar> 120 (" + " ".join(v) + ")")')
       echo "outlet { type prghTotalPressure; p0 uniform 1e5; U U.air; phi phi.air; rho rho.air; value uniform 1e5; }"
       echo "walls { type fixedFluxPressure; value uniform 1e5; } $fb }"
     } > "$c/0/p_rgh"
+}
+
+addPhaseMap() {  # dir: the phaseMap function (OpenFOAM 13 damBreak4phase's #includeFunc phaseMap)
+    cat >> "$1/system/controlDict" <<'EOF'
+functions
+{
+    phaseMap { type phaseMap; libs ("libmultiphaseEulerFunctionObjects.so"); writeControl writeTime; }
+}
+EOF
 }
 
 writeCase4() {  # dir
@@ -1167,6 +1178,32 @@ edit("system/fvSolution", '    "e.*"', '    "f.*" { solver PBiCGStab; preconditi
 PYEOF
 }
 
+writeCasePSD() {  # dir: pb with its size groups from fDefault.air, set by populationBalanceSetSizeDistribution
+    local c=$1
+    writeCasePB "$c"
+    rm -f "$c"/0/f[0-9]*.air
+    python3 - "$c" <<'PYEOF'
+import sys
+c = sys.argv[1]
+t = open(c + "/0/k.air").read().replace("kqRWallFunction", "zeroGradient")
+open(c + "/0/fDefault.air", "w").write(
+    t.replace("object k.air", "object fDefault.air").replace("[0 2 -2 0 0 0 0]", "[0 0 0 0 0 0 0]").replace("3.75e-5", "0"))
+# Diameters between and beyond the size groups (1 .. 3.5 mm), given by
+# number (Q 0): the volume weighting d^3 and the basis functions decide.
+open(c + "/constant/initialDistribution.air", "w").write(
+    "(\n    (2.2e-3 0.3)\n    (0.8e-3 0.1)\n    (1.2e-3 0.2)\n    (1.7e-3 0.4)\n"
+    "    (2.75e-3 0.25)\n    (3.2e-3 0.1)\n    (3.9e-3 0.05)\n)\n")
+open(c + "/system/setSizes", "w").write(
+    "FoamFile { format ascii; class dictionary; object setSizes; }\n"
+    "type populationBalanceSetSizeDistribution;\nlibs (\"libmultiphaseEulerFunctionObjects.so\");\n"
+    "phase air;\ndistribution\n{\n    type multiFixedValue;\n    Q 0;\n"
+    "    file \"constant/initialDistribution.air\";\n}\nwriteControl writeTime;\n")
+open(c + "/system/decomposeParDict", "w").write(
+    "FoamFile { format ascii; class dictionary; object decomposeParDict; }\n"
+    "numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n")
+PYEOF
+}
+
 writeCasePBLehr() {  # dir: pb with LehrMilliesMewes coalescence and binary breakup
     local c=$1
     writeCasePB "$c"
@@ -1307,9 +1344,9 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
     for f in $STORE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/$f.gz"; done
     c=$WORK/case4
-    rm -rf "${c:?}"; writeCase4 "$c"; mkdir -p "$REF/fourPhase"
+    rm -rf "${c:?}"; writeCase4 "$c"; addPhaseMap "$c"; mkdir -p "$REF/fourPhase"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (fourPhase)"; exit 1; }
-    for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/fourPhase/$f.gz"; done
+    for f in $STORE4 alpha.map; do gzip -9 -n -c "$c/$END4/$f" > "$REF/fourPhase/$f.gz"; done
     c=$WORK/caseMRF
     rm -rf "${c:?}"; writeCaseMRF "$c"; mkdir -p "$REF/mrf"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrf)"; exit 1; }
@@ -1372,6 +1409,15 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCasePB "$c"; mkdir -p "$REF/pb"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pb)"; exit 1; }
     for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pb/$f.gz"; done
+    c=$WORK/casePSD
+    rm -rf "${c:?}"; writeCasePSD "$c"; mkdir -p "$REF/psd/processor0" "$REF/psd/processor1"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        foamPostProcess -solver multiphaseEuler -func setSizes > log.psd 2>&1 &&
+        mpirun -np 2 foamPostProcess -parallel -solver multiphaseEuler -func setSizes > log.psdPar 2>&1) ||
+        { echo "OpenFOAM failed (psd)"; exit 1; }
+    for f in $PSD_FILES; do
+        for d in . processor0 processor1; do sed '1,/^FoamFile/{/^FoamFile/!d}' "$c/$d/0/$f" | gzip -9 -n > "$REF/psd/$d/$f.gz"; done
+    done
     c=$WORK/casePBL
     rm -rf "${c:?}"; writeCasePBLehr "$c"; mkdir -p "$REF/pbLehr"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pbLehr)"; exit 1; }
@@ -1431,7 +1477,7 @@ ref4=$WORK/ref4
 rm -rf "${ref4:?}"; mkdir -p "$ref4"
 for f in $STORE4; do gunzip -c "$REF/fourPhase/$f.gz" > "$ref4/$f"; done
 c4=$WORK/case4
-rm -rf "${c4:?}"; writeCase4 "$c4"
+rm -rf "${c4:?}"; writeCase4 "$c4"; addPhaseMap "$c4"
 (cd "$c4" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (fourPhase)"; exit 1; }
 (cd "$c4" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (fourPhase)"; tail -20 "$c4/log.vela"; exit 1; }
 if grep -q "\[approximated\]" "$c4/log.vela"; then
@@ -1441,6 +1487,16 @@ compare4() {  # dir
     python3 "$FIELDS" "$1/$END4" "$ref4" "$TOL" $STORE4
 }
 if compare4 "$c4"; then echo "PASS fourPhase"; else echo "FAIL fourPhase"; fail=1; fi
+# OpenFOAM 13's phaseMap function: alpha.map = sum_i i alpha_i (cells and
+# patches), written at the write time.
+gunzip -c "$REF/fourPhase/alpha.map.gz" > "$ref4/alpha.map"
+if python3 "$FIELDS" "$c4/$END4" "$ref4" "$TOL" alpha.map &&
+    [ "$(sed -n '/^boundaryField/,$p' "$c4/$END4/alpha.map" | grep -c 'type *calculated')" = \
+      "$(sed -n '/^boundaryField/,$p' "$ref4/alpha.map" | grep -c 'type *calculated')" ]; then
+    echo "PASS fourPhase phaseMap"
+else
+    echo "FAIL fourPhase phaseMap"; fail=1
+fi
 ctl4=$WORK/control4
 rm -rf "${ctl4:?}"; cp -r "$c4" "$ctl4"; rm -rf "${ctl4:?}/$END4"
 sed -i 's/air_water { type constant; sigma 0.07; }/air_water { type constant; sigma 0.0707; }/' "$ctl4/constant/phaseProperties"
@@ -1937,6 +1993,66 @@ if comparePB "$ctlPB" > "$ctlPB/compare.log" 2>&1; then
     echo "must-fail control PASSED: the comparison cannot see the breakup"; fail=1
 else
     echo "PASS must-fail control (pb Kusters B +10%)"
+fi
+
+# psd: foamPostProcess -solver multiphaseEuler with OpenFOAM 13's
+# populationBalanceSetSizeDistribution (multiFixedValue from a file, the
+# size groups from fDefault.air), serial and on 2 ranks (processor patches,
+# a patch with no faces on one side). The files are compared word for word,
+# numbers within 1e-9 of the largest.
+comparePSD() {  # case dir: 0 when all size-group files agree
+    local r=0 f d
+    for f in $PSD_FILES; do
+        for d in $2; do
+            python3 - "$REF/psd/$d/$f.gz" "$1/$d/0/$f" <<'PYEOF' || { echo "  $d/$f differs"; r=1; }
+import gzip, re, sys
+def words(text):
+    text = text[text.index("FoamFile"):]
+    num = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+    w, n = [], []
+    for k in re.findall(r"[^\s();]+|[();]", text):
+        if num.fullmatch(k): n.append(float(k)); w.append("#")
+        else: w.append(k)
+    return w, n
+wa, na = words(gzip.open(sys.argv[1], "rt").read())
+try:
+    wb, nb = words(open(sys.argv[2]).read())
+except (OSError, ValueError):
+    sys.exit(1)
+if wa != wb or len(na) != len(nb): sys.exit(1)
+scale = max([abs(x) for x in na] + [1e-300])
+sys.exit(0 if all(abs(x - y) <= 1e-9 * scale for x, y in zip(na, nb)) else 1)
+PYEOF
+        done
+    done
+    return $r
+}
+cPSD=$WORK/casePSD
+rm -rf "${cPSD:?}"; writeCasePSD "$cPSD"
+cp -r "$cPB/constant/polyMesh" "$cPSD/constant/"
+(cd "$cPSD" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    "$BUILD/vela" foamPostProcess -solver multiphaseEuler -func setSizes > log.psd 2>&1) ||
+    { echo "vela failed (psd)"; tail -5 "$cPSD/log.psd"; exit 1; }
+if comparePSD "$cPSD" "."; then echo "PASS psd"; else echo "FAIL psd"; fail=1; fi
+MPIRUN="mpirun --oversubscribe"
+[ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+if ! command -v mpirun > /dev/null || "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "== psd decomposed: SKIPPED (mpirun or an MPI build not found)"
+else
+    (cd "$cPSD" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" foamPostProcess -parallel -solver multiphaseEuler \
+        -func setSizes > log.psdPar 2>&1 < /dev/null) || { echo "vela failed (psd decomposed)"; tail -5 "$cPSD/log.psdPar"; exit 1; }
+    if comparePSD "$cPSD" "processor0 processor1"; then echo "PASS psd decomposed"; else echo "FAIL psd decomposed"; fail=1; fi
+fi
+ctlPSD=$WORK/controlPSD
+rm -rf "${ctlPSD:?}"; cp -r "$cPSD" "$ctlPSD"; rm -f "$ctlPSD"/0/f[0-9]*.air
+sed -i 's/(1.7e-3 0.4)/(1.7e-3 0.41)/' "$ctlPSD/constant/initialDistribution.air"
+grep -q "0.41" "$ctlPSD/constant/initialDistribution.air" || { echo "control edit failed (psd)"; exit 1; }
+(cd "$ctlPSD" && "$BUILD/vela" foamPostProcess -solver multiphaseEuler -func setSizes > log.psd 2>&1) ||
+    { echo "vela failed for the psd control"; exit 1; }
+if comparePSD "$ctlPSD" "." > /dev/null 2>&1; then
+    echo "must-fail control PASSED: the comparison cannot see the distribution"; fail=1
+else
+    echo "PASS must-fail control (psd probability 0.4 -> 0.41)"
 fi
 
 # pbLehr: LehrMilliesMewes coalescence and binary breakup.

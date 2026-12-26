@@ -445,7 +445,33 @@ std::string openfoamNamedDictText(const std::string& name, const io::Dictionary&
     return s + "    }\n";
 }
 
+namespace {
+int runFoamDictionaryArgs(const std::vector<std::string>& argv);
+}  // namespace
+
+// OpenFOAM 13 -quiet: no output and no error message, only the exit code
+// (RunFunctions' getApplication probes the controlDict's entries with it).
 int runFoamDictionary(const std::vector<std::string>& argv) {
+    if (std::find(argv.begin(), argv.end(), "-quiet") == argv.end()) return runFoamDictionaryArgs(argv);
+    std::vector<std::string> rest;
+    for (const std::string& s : argv)
+        if (s != "-quiet") rest.push_back(s);
+    std::ostringstream sink;
+    std::streambuf* out = std::cout.rdbuf(sink.rdbuf());
+    std::streambuf* err = std::cerr.rdbuf(sink.rdbuf());
+    int rc = 1;
+    try {
+        rc = runFoamDictionaryArgs(rest);
+    } catch (...) {
+        rc = 1;
+    }
+    std::cout.rdbuf(out);
+    std::cerr.rdbuf(err);
+    return rc;
+}
+
+namespace {
+int runFoamDictionaryArgs(const std::vector<std::string>& argv) {
     try {
         std::optional<std::string> entryName, setValue, addValue, diffFile;
         bool keywords = false, value = false, remove = false, expand = false;
@@ -633,5 +659,6 @@ int runFoamDictionary(const std::vector<std::string>& argv) {
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
 }
+}  // namespace
 
 }  // namespace vela::utilities

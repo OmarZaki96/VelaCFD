@@ -38,6 +38,7 @@
 #include "vela/fv/mules.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 
 namespace vela {
@@ -340,7 +341,6 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
                 !(i < pts.size() && pts[i].type == "nonConformalCyclic"))
                 return no("coupled patches");
     }
-    if (pb13_.on && ctx_->nGhosts() > 0) return no("population balances in decomposed runs");
     // fvModels: phase mass sources (continuity, momentum and energy) and
     // phase change (heatTransferLimitedPhaseChange).
     for (const auto& o : fvOptions_->options())
@@ -568,11 +568,39 @@ void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
                 const VW o = wr(F);
                 cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = Vec3{}; });
             }
+            // Decomposed runs: F's processor-patch values as OpenFOAM forms
+            // them (sum of sgn f Fk with each Fk's patch value, which keeps
+            // the neighbour's undamped force; see pairForce), when any Fk
+            // zeroed its wall cells.
+            const label npg = ctx.nProcessorGhosts(), pg0 = ctx.nCells() + ctx.processorGhostOffset();
+            std::vector<Vec3> procF;
+            bool pinF = false;
             for (int k = 0; k < 2; ++k) {
                 if (!ms[k].present) continue;
                 fv::volVectorField Fk = calculatedV(ctx, "Fk");
                 const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
+                unzeroedProcGhosts_.clear();
                 pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fk);
+                if (npg > 0) {
+                    fv::volScalarField& wk = k == 0 ? f1 : f2;
+                    ctx.fillGhosts(wk.internal().data());
+                    const std::vector<scalar> wh = wk.internal().toHost();
+                    std::vector<Vec3> fg;
+                    if (!unzeroedProcGhosts_.empty()) {
+                        fg = unzeroedProcGhosts_;
+                        pinF = true;
+                    } else {
+                        ctx.fillGhosts(Fk.internal().data());
+                        const std::vector<Vec3> fh = Fk.internal().toHost();
+                        fg.assign(fh.begin() + pg0, fh.begin() + pg0 + npg);
+                    }
+                    if (procF.empty()) procF.assign(static_cast<std::size_t>(npg), Vec3{});
+                    const scalar sgn = k == 0 ? scalar(1) : scalar(-1);
+                    for (label g = 0; g < npg; ++g)
+                        procF[static_cast<std::size_t>(g)] =
+                            procF[static_cast<std::size_t>(g)] +
+                            (sgn * wh[static_cast<std::size_t>(pg0 + g)]) * fg[static_cast<std::size_t>(g)];
+                }
                 const VP Fm = rd(Fk);
                 const SP w = rd(k == 0 ? f1 : f2);
                 const scalar sgn = k == 0 ? scalar(1) : scalar(-1);
@@ -590,7 +618,9 @@ void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
                         if (fa[b] != 0 || fb[b] != 0) xb[b] = Vec3{};
                     });
             }
+            if (pinF) ctx.pinGhosts(F.internal().data(), ctx.processorGhostOffset(), procF);
             const fv::surfaceScalarField phiF = fv::fvc::flux(F);
+            if (pinF) ctx.unpinGhosts(F.internal().data());
             const scalar* pf = phiF.values().data();
             scalar* ga = Fg[static_cast<std::size_t>(pr.a)].data();
             scalar* gb = Fg[static_cast<std::size_t>(pr.b)].data();
@@ -3012,7 +3042,7 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                     ph.of13PhiUf = ph.phi->values().clone();
                     mrf_->makeAbsolute(ph.of13PhiUf);
                 }
-                if (meshMoving()) of13CorrectUf(i);
+                if (meshMoving() || ph.of13Uf.size() == ctx.nFaces()) of13CorrectUf(i);
             }
         }
         of13Dbg(log_, "p_rgh", p.internal().data(), nc);
@@ -4309,6 +4339,33 @@ void TwoPhaseEulerSolver::of13PhaseAv(int phase, Array<scalar>& out) const {
                                     "velocityGroup)");
     const scalar d = ph.d;
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = 6 * a[c] / d; });
+}
+
+// phaseMap (OpenFOAM 13 multiphaseEuler function): alpha.map, 0 plus
+// level i times phase i's fraction for each phase in turn (cells and
+// patches, as the field sum does), written with calculated patches.
+bool TwoPhaseEulerSolver::phaseMapField(io::FieldData& out) const {
+    if (!of13_ || phases_.empty()) return false;
+    const std::string& first = phases_.front().alpha->name();
+    const auto dot = first.find('.');
+    fv::volScalarField m = calculated(*ctx_, (dot == std::string::npos ? first : first.substr(0, dot)) + ".map");
+    const label nc = ctx_->mesh().nCells();
+    const label nb = static_cast<label>(m.boundary().size());
+    scalar* mi = m.internal().data();
+    scalar* mb = m.boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { mi[c] = 0; });
+    parallel_for(nb, VELA_LAMBDA(label f) { mb[f] = 0; });
+    scalar level = 0;
+    for (const Phase& ph : phases_) {
+        const scalar* ai = ph.alpha->internal().data();
+        const scalar* ab = ph.alpha->boundary().data();
+        const scalar l = level;
+        parallel_for(nc, VELA_LAMBDA(label c) { mi[c] += l * ai[c]; });
+        parallel_for(nb, VELA_LAMBDA(label f) { mb[f] += l * ab[f]; });
+        level += 1;
+    }
+    out = toFieldData(m, io::DimensionSet{{0, 0, 0, 0, 0, 0, 0}}, "calculated");
+    return true;
 }
 
 }  // namespace vela::solvers

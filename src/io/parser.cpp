@@ -691,6 +691,14 @@ bool splitFunctionCall(const std::string& call, std::string& name, std::vector<s
 // runs without an OpenFOAM etc directory: the same entries and defaults,
 // written out in full (no #includeEtc).
 const char* builtinFoundationFunction(const std::string& name) {
+    if (name == "wallBoilingProperty")
+        return "type wallBoilingProperty;\nlibs (\"libmultiphaseEulerFunctionObjects.so\");\nfield <fieldName>;\n"
+               "writeControl writeTime;\n";
+    if (name == "removeObjects")
+        return "type removeObjects;\nlibs (\"libutilityFunctionObjects.so\");\nobjects (<objectNames>);\n";
+    if (name == "wallBoilingProperties")
+        return "type wallBoilingProperties;\nlibs (\"libmultiphaseEulerFunctionObjects.so\");\nphase <phaseName>;\n"
+               "writeControl writeTime;\n";
     if (name == "graphCutLayerAverage")
         return "type cutLayerAverage;\nlibs (\"libfieldFunctionObjects.so\");\nwriteControl writeTime;\n"
                "writeInterval 1;\nsetFormat raw;\ncellZone all;\ndirection <direction>;\nnPoints <nPoints>;\n"

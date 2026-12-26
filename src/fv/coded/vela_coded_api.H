@@ -319,6 +319,21 @@ inline vector operator&(const sphericalTensor& s, const vector& v) {
     return {s.ii() * v.x(), s.ii() * v.y(), s.ii() * v.z()};
 }
 inline scalar tr(const tensor& t) { return t.xx() + t.yy() + t.zz(); }
+// Rotations by omega radians about the x, y and z axes (right-handed), and
+// a rotation applied to a vector.
+inline tensor Rx(scalar omega) {
+    const scalar s = std::sin(omega), c = std::cos(omega);
+    return {1, 0, 0, 0, c, -s, 0, s, c};
+}
+inline tensor Ry(scalar omega) {
+    const scalar s = std::sin(omega), c = std::cos(omega);
+    return {c, 0, s, 0, 1, 0, -s, 0, c};
+}
+inline tensor Rz(scalar omega) {
+    const scalar s = std::sin(omega), c = std::cos(omega);
+    return {c, -s, 0, s, c, 0, 0, 0, 1};
+}
+inline vector transform(const tensor& t, const vector& v) { return t & v; }
 // OpenFOAM's tensor magnitude: the root of the sum of the squared
 // components, in component order.
 inline scalar magSqr(const tensor& t) {
@@ -649,6 +664,11 @@ public:
     auto end() const { return v_.end(); }
     T* data() { return v_.data(); }
     const T* data() const { return v_.data(); }
+    void append(const T& v) { v_.push_back(v); }
+    void append(const Field& f) {
+        const std::vector<T> add = f.v_;  // (f may be *this)
+        v_.insert(v_.end(), add.begin(), add.end());
+    }
 
     Field& operator=(const T& v) {
         std::fill(v_.begin(), v_.end(), v);
@@ -724,6 +744,13 @@ Ostream& operator<<(Ostream& os, const Field<T>& f) {
         os << ')' << '\n';
     }
     return os;
+}
+
+// A rotation applied to every vector of a field.
+inline Field<vector> transform(const tensor& t, const Field<vector>& f) {
+    Field<vector> r(f.size());
+    for (label i = 0; i < f.size(); ++i) r[i] = t & f[i];
+    return r;
 }
 
 // Field size check (OpenFOAM stops on mismatched sizes too).

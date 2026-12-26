@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <map>
 #include <numeric>
@@ -3451,13 +3452,24 @@ void Surfaces::write() {
     for (Surface& s : surfaces_)
         if (s.iso) cutIso(s);
     const int P = host_.caseRef().control().writePrecision;
-    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    // OpenFOAM 13 writes another region's surfaces to
+    // postProcessing/<region>/<name> (writeFile).
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" /
+                         (io::foundationDialect() ? host_.regionName() : std::string()) / name_ / host_.timeName();
     bool rawDir = surfaces_.empty();
     for (const Surface& s : surfaces_)
         if (s.fmt.kind == Format::Raw || s.fmt.kind == Format::Vtk) rawDir = true;
     if (parallel::master() && rawDir) fs::create_directories(dir);
     if (log_) host_.log() << "surfaces " << name_ << " write:\n";
     std::vector<std::vector<VtpArray>> vtpArrays(surfaces_.size());
+    // OpenFOAM 13's raw surfaceWriter: one <surface>.xy per surface, the
+    // face (or point) coordinates and then every field's columns.
+    struct Raw13 {
+        std::vector<double> xyz;
+        std::vector<std::string> names;
+        std::vector<std::vector<double>> cols;
+    };
+    std::vector<Raw13> raw13(surfaces_.size());
     for (const auto& field : fields_) {
         const fv::volScalarField* sfld = scalarField(field);
         const fv::volVectorField* vfld = sfld ? nullptr : vectorField(field);
@@ -3727,6 +3739,22 @@ void Surfaces::write() {
                 vtpArrays[static_cast<std::size_t>(&s - surfaces_.data())].push_back(std::move(arr));
                 continue;
             }
+            if (io::foundationDialect() && s.fmt.kind == Format::Raw) {
+                Raw13& r = raw13[static_cast<std::size_t>(&s - surfaces_.data())];
+                const std::size_t m = rows.size() / width;
+                if (r.names.empty()) {
+                    for (std::size_t i = 0; i < m; ++i)
+                        for (int k = 0; k < 3; ++k) r.xyz.push_back(rows[i * width + static_cast<std::size_t>(k)]);
+                }
+                const char* cn[] = {"_x", "_y", "_z"};
+                for (std::size_t c = 0; c < nc; ++c) {
+                    r.names.push_back(nc == 1 ? field : field + cn[c]);
+                    std::vector<double> col(m);
+                    for (std::size_t i = 0; i < m; ++i) col[i] = rows[i * width + 3 + c];
+                    r.cols.push_back(std::move(col));
+                }
+                continue;
+            }
             const fs::path path = dir / (field + "_" + s.name + ".raw");
             std::ofstream os(path);
             const std::size_t m = rows.size() / width;
@@ -3743,6 +3771,29 @@ void Surfaces::write() {
             if (log_) host_.log() << "    writing " << path.string() << "\n";
         }
     }
+    if (parallel::master() && io::foundationDialect())
+        for (std::size_t i = 0; i < surfaces_.size(); ++i) {
+            const Surface& s = surfaces_[i];
+            const Raw13& r = raw13[i];
+            if (s.fmt.kind != Format::Raw || r.names.empty()) continue;
+            // Columns of width precision + 7, as the raw setWriter.
+            const fs::path path = dir / (s.name + ".xy");
+            std::ofstream os(path);
+            const int w = std::max(1, P) + 7;
+            const char* pre = s.interpolate ? "point" : "face";
+            os << '#' << std::setw(w - 1) << (std::string(pre) + "_x") << ' ' << std::setw(w)
+               << (std::string(pre) + "_y") << ' ' << std::setw(w) << (std::string(pre) + "_z");
+            for (const std::string& nm : r.names) os << ' ' << std::setw(w) << nm;
+            os << '\n' << std::setprecision(std::max(1, P));
+            const std::size_t m = r.xyz.size() / 3;
+            for (std::size_t k = 0; k < m; ++k) {
+                os << std::setw(w) << r.xyz[3 * k] << ' ' << std::setw(w) << r.xyz[3 * k + 1] << ' ' << std::setw(w)
+                   << r.xyz[3 * k + 2];
+                for (const auto& c : r.cols) os << ' ' << std::setw(w) << c[k];
+                os << '\n';
+            }
+            if (log_) host_.log() << "    writing " << path.string() << "\n";
+        }
     {
         for (std::size_t i = 0; i < surfaces_.size(); ++i) {
             const Surface& s = surfaces_[i];

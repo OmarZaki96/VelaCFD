@@ -51,6 +51,7 @@
 #include "field_files.hpp"
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
+#include "non_conformal13.hpp"
 #include "sliding_interface.hpp"
 #include "topo_change.hpp"
 #include "tri_surface_io.hpp"
@@ -1040,8 +1041,10 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
             const NearHit h = surf.findNearest(p, distSqr);
             if (h.hit) p = h.pt;
         }
-        if (iter > 0 && g_esi2412 && initialResidual < 1e-150) break;  // v2412 tests a zero start
-        if (iter > 0 && (iResidual + jResidual) / initialResidual < 0.1) break;
+        // OpenFOAM 13 tests the residuals after the corrections (below).
+        const bool foundation = io::foundationDialect();
+        if (!foundation && iter > 0 && g_esi2412 && initialResidual < 1e-150) break;  // v2412 tests a zero start
+        if (!foundation && iter > 0 && (iResidual + jResidual) / initialResidual < 0.1) break;
         std::vector<Vec3> residual(np, Vec3{0, 0, 0});
         for (int j = 1; j < nj - 1; ++j) {
             std::vector<double> proj(static_cast<std::size_t>(ni), 0.0);
@@ -1083,7 +1086,18 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
         }
         jResidual = 0;
         for (const Vec3& r : residual) jResidual += mag(r);
-        if (iter == 0) initialResidual = iResidual + jResidual;
+        if (foundation) {
+            // OpenFOAM 13: stop (the j corrections not applied) below an
+            // absolute 1e-4 per point or a tenth of the first residual.
+            const double total = iResidual + jResidual;
+            if (total < 1e-4 * static_cast<double>(np)) break;
+            if (iter == 0)
+                initialResidual = total;
+            else if (total / initialResidual < 0.1)
+                break;
+        } else if (iter == 0) {
+            initialResidual = iResidual + jResidual;
+        }
         for (std::size_t k = 0; k < np; ++k) points[k] += residual[k];
     }
 }
@@ -2062,6 +2076,312 @@ void mergePatchPairs(PolyMesh& mesh, io::MeshExtras& extras,
     extras.patches = std::move(keepEntries);
 }
 
+#ifndef VELA_SINGLE_PRECISION
+namespace {
+
+namespace nc = vela::utilities::nc13;
+
+nc::V3 toV3(const Vec3& p) {
+    return {static_cast<double>(p.x), static_cast<double>(p.y), static_cast<double>(p.z)};
+}
+
+// The vertex polygonTriangulate cuts off first: the ear (no other vertex
+// inside its triangle) with the smallest interior angle about the face
+// normal, the first of equal ones.
+std::size_t firstEar(const std::vector<nc::V3>& ps) {
+    const std::size_t n = ps.size();
+    const nc::V3 nrm = nc::normalised(nc::faceArea(ps));
+    const auto angleAt = [&](std::size_t i) {
+        const nc::V3& o = ps[i];
+        const nc::V3 oa = ps[(i + n - 1) % n] - o, ob = ps[(i + 1) % n] - o;
+        const nc::V3 a = oa - nrm * nc::dot(nrm, oa), b = ob - nrm * nc::dot(nrm, ob);
+        // (+ constant::mathematical::pi)
+        return std::atan2(nc::dot(nrm, nc::cross(a, b)), -nc::dot(a, b)) + 3.14159265358979323846;
+    };
+    const auto isEar = [&](std::size_t i) {
+        // A = (ob oa normal) as columns; another vertex inside the triangle
+        // has both of its first two coordinates (d & cofactor rows, scaled
+        // by det A) positive with a sum below det A.
+        const nc::V3& o = ps[i];
+        const nc::V3 oa = ps[(i + n - 1) % n] - o, ob = ps[(i + 1) % n] - o;
+        const nc::V3 ax{ob.x, oa.x, nrm.x}, ay{ob.y, oa.y, nrm.y}, az{ob.z, oa.z, nrm.z};
+        const nc::V3 t0 = nc::cross(ay, az), t1 = nc::cross(az, ax), t2 = nc::cross(ax, ay);
+        const double det = ax.x * ay.y * az.z + ax.y * ay.z * az.x + ax.z * ay.x * az.y - ax.x * ay.z * az.y -
+                           ax.y * ay.x * az.z - ax.z * ay.y * az.x;
+        for (std::size_t j = (i + 2) % n; j != (i + n - 1) % n; j = (j + 1) % n) {
+            const nc::V3 d = ps[j] - o;
+            const double u = d.x * t0.x + d.y * t1.x + d.z * t2.x;
+            const double v = d.x * t0.y + d.y * t1.y + d.z * t2.y;
+            if (u > 0 && v > 0 && u + v < det) return false;
+        }
+        return true;
+    };
+    double best = std::numeric_limits<double>::max();
+    std::size_t bi = n;
+    for (std::size_t i = 0; i < n; ++i)
+        if (isEar(i) && best > angleAt(i)) {
+            best = angleAt(i);
+            bi = i;
+        }
+    if (bi == n)
+        for (std::size_t i = 0; i < n; ++i)
+            if (best > angleAt(i)) {
+                best = angleAt(i);
+                bi = i;
+            }
+    return bi;
+}
+
+}  // namespace
+#endif  // VELA_SINGLE_PRECISION
+
+// OpenFOAM 13 blockMesh mergePatchPairs (mergePatchPairs/polyPatchIntersection)
+// for a pair whose faces coincide: every face of the second (target) patch
+// lies on a face of the first (source) patch with the same points. OpenFOAM
+// intersects the two patches' triangulations; for coinciding faces its
+// result is:
+//  - cells keep their order; each coinciding pair becomes one internal face
+//    (the source face's points from its last one, owner the source cell),
+//    the internal faces sorted by owner then neighbour;
+//  - the points of both patches leave their places: the other points keep
+//    their order and the patch points follow, in the order the source faces
+//    (each from its start below) first reach them. A coinciding pair moves
+//    to the mean of its two points, with the component along the target
+//    face normal taken from the target point; other source points stay;
+//  - a source face left on the boundary starts at the vertex before the
+//    first ear polygonTriangulate cuts off;
+//  - any other face whose first and last points lie on the patches starts
+//    at its first point off them;
+//  - the target patch, now without faces, is removed (as the source patch
+//    if it has none left).
+// Non-coinciding faces need the general intersection: refused.
+void mergePatchPairsFoundation(PolyMesh& mesh, io::MeshExtras& extras,
+                               const std::vector<std::pair<std::string, std::string>>& pairs) {
+    constexpr const char* kTool = "blockMesh";
+#ifdef VELA_SINGLE_PRECISION
+    // The face geometry (non_conformal13) is double precision only.
+    (void)mesh;
+    (void)extras;
+    (void)pairs;
+    io::refuse(kTool, "mergePatchPairs in single-precision builds (VELA_SINGLE_PRECISION)");
+#else
+    if (pairs.size() != 1) io::refuse(kTool, "more than one OpenFOAM 13 mergePatchPairs entry");
+    if (!extras.faceZones.empty() || !extras.pointZones.empty())
+        io::refuse(kTool, "OpenFOAM 13 mergePatchPairs with face or point zones");
+    const auto findPatch = [&](const std::string& n) -> std::size_t {
+        for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+            if (mesh.patches[p].name == n) return p;
+        throw std::runtime_error("mergePatchPairs: cannot find patch " + n);
+    };
+    const std::size_t sp = findPatch(pairs[0].first), tp = findPatch(pairs[0].second);
+    if (sp == tp) io::refuse(kTool, "a patch merged with itself");
+    if (isCoupledPatchType(mesh.patches[sp].type) || isCoupledPatchType(mesh.patches[tp].type))
+        io::refuse(kTool, "mergePatchPairs on coupled patches");
+    const Patch S = mesh.patches[sp], T = mesh.patches[tp];
+    std::cout << "Merging patch pairs 1((" << S.name << ' ' << T.name << "))\n"
+              << "facePatchIntersection: Intersecting " << S.size << " source faces and " << T.size
+              << " target faces\n";
+    const auto pts = [&](label f) {
+        std::vector<nc::V3> v;
+        for (label k = 0; k < mesh.faceSize(f); ++k)
+            v.push_back(toV3(mesh.points[static_cast<std::size_t>(mesh.face(f)[k])]));
+        return v;
+    };
+    const std::size_t nP = mesh.points.size();
+    std::vector<char> onSource(nP, 0), onTarget(nP, 0);
+    for (label f = S.start; f < S.start + S.size; ++f)
+        for (label k = 0; k < mesh.faceSize(f); ++k) onSource[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+    for (label f = T.start; f < T.start + T.size; ++f)
+        for (label k = 0; k < mesh.faceSize(f); ++k) {
+            const auto i = static_cast<std::size_t>(mesh.face(f)[k]);
+            if (onSource[i]) io::refuse(kTool, "mergePatchPairs whose patches share points");
+            onTarget[i] = 1;
+        }
+    // Coincidence tolerance: a small fraction of the shortest source edge.
+    double minEdge = std::numeric_limits<double>::max();
+    for (label f = S.start; f < S.start + S.size; ++f) {
+        const std::vector<nc::V3> v = pts(f);
+        for (std::size_t k = 0; k < v.size(); ++k) minEdge = std::min(minEdge, nc::mag(v[(k + 1) % v.size()] - v[k]));
+    }
+    const double tol = 1e-6 * minEdge;
+    // Target point -> source point, through a sorted sweep along x.
+    std::vector<label> srcPts, tgtPartner(nP, -1);
+    for (std::size_t i = 0; i < nP; ++i)
+        if (onSource[i]) srcPts.push_back(static_cast<label>(i));
+    std::sort(srcPts.begin(), srcPts.end(), [&](label a, label b) {
+        return mesh.points[static_cast<std::size_t>(a)].x < mesh.points[static_cast<std::size_t>(b)].x;
+    });
+    std::vector<label> srcPartner(nP, -1);
+    for (std::size_t i = 0; i < nP; ++i) {
+        if (!onTarget[i]) continue;
+        const nc::V3 q = toV3(mesh.points[i]);
+        auto it = std::lower_bound(srcPts.begin(), srcPts.end(), q.x - tol, [&](label a, double x) {
+            return static_cast<double>(mesh.points[static_cast<std::size_t>(a)].x) < x;
+        });
+        label hit = -1;
+        for (; it != srcPts.end() && static_cast<double>(mesh.points[static_cast<std::size_t>(*it)].x) <= q.x + tol; ++it)
+            if (nc::mag(toV3(mesh.points[static_cast<std::size_t>(*it)]) - q) <= tol) {
+                if (hit >= 0) io::refuse(kTool, "mergePatchPairs with coincident points on one patch");
+                hit = *it;
+            }
+        if (hit < 0 || srcPartner[static_cast<std::size_t>(hit)] >= 0)
+            io::refuse(kTool, "OpenFOAM 13 mergePatchPairs whose faces do not coincide (the general patch "
+                              "intersection is not supported yet)");
+        tgtPartner[i] = hit;
+        srcPartner[static_cast<std::size_t>(hit)] = static_cast<label>(i);
+    }
+    // Each target face onto the source face with the same points.
+    std::map<std::vector<label>, label> sourceFaceOf;
+    for (label f = S.start; f < S.start + S.size; ++f) {
+        std::vector<label> k(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+        std::sort(k.begin(), k.end());
+        sourceFaceOf[k] = f;
+    }
+    std::vector<label> partnerOfSource(static_cast<std::size_t>(S.size), -1);
+    for (label f = T.start; f < T.start + T.size; ++f) {
+        std::vector<label> k;
+        for (label j = 0; j < mesh.faceSize(f); ++j)
+            k.push_back(tgtPartner[static_cast<std::size_t>(mesh.face(f)[j])]);
+        std::sort(k.begin(), k.end());
+        const auto it = sourceFaceOf.find(k);
+        if (it == sourceFaceOf.end())
+            io::refuse(kTool, "OpenFOAM 13 mergePatchPairs whose faces do not coincide (the general patch "
+                              "intersection is not supported yet)");
+        const label sl = it->second - S.start;
+        if (partnerOfSource[static_cast<std::size_t>(sl)] >= 0)
+            io::refuse(kTool, "mergePatchPairs with two target faces on one source face");
+        partnerOfSource[static_cast<std::size_t>(sl)] = f;
+        if (mesh.owner[static_cast<std::size_t>(it->second)] >= mesh.owner[static_cast<std::size_t>(f)])
+            io::refuse(kTool, "OpenFOAM 13 mergePatchPairs whose target cells come before the source cells");
+    }
+    // Merged coordinates: the mean of the pair, its component along the
+    // (first) target face's normal from the target point. (Where a corner
+    // of the target patch lies on an edge of the source patch OpenFOAM can
+    // keep the source point's position along that edge instead: up to a
+    // round-off difference.)
+    std::vector<nc::V3> newCoord(nP);
+    std::vector<char> coordSet(nP, 0);
+    for (label f = T.start; f < T.start + T.size; ++f) {
+        const nc::V3 nrm = nc::normalised(nc::faceArea(pts(f)));
+        for (label j = 0; j < mesh.faceSize(f); ++j) {
+            const auto t = static_cast<std::size_t>(mesh.face(f)[j]);
+            if (coordSet[t]) continue;
+            const auto s = static_cast<std::size_t>(tgtPartner[t]);
+            const nc::V3 pt = toV3(mesh.points[t]);
+            const nc::V3 m = 0.5 * (toV3(mesh.points[s]) + pt);
+            newCoord[t] = newCoord[s] = m - nrm * nc::dot(nrm, m - pt);
+            coordSet[t] = coordSet[s] = 1;
+        }
+    }
+    // Start vertex of each source face.
+    const auto onPatches = [&](label p) { return onSource[static_cast<std::size_t>(p)] || onTarget[static_cast<std::size_t>(p)]; };
+    std::vector<label> sourceStart(static_cast<std::size_t>(S.size));
+    for (label l = 0; l < S.size; ++l) {
+        const label n = mesh.faceSize(S.start + l);
+        sourceStart[static_cast<std::size_t>(l)] =
+            partnerOfSource[static_cast<std::size_t>(l)] >= 0
+                ? n - 1
+                : static_cast<label>((firstEar(pts(S.start + l)) + static_cast<std::size_t>(n) - 1) %
+                                     static_cast<std::size_t>(n));
+    }
+    // Point renumbering.
+    std::vector<label> newId(nP, -1);
+    std::vector<Vec3> newPoints;
+    newPoints.reserve(nP);
+    for (std::size_t i = 0; i < nP; ++i)
+        if (!onSource[i] && !onTarget[i]) {
+            newId[i] = static_cast<label>(newPoints.size());
+            newPoints.push_back(mesh.points[i]);
+        }
+    for (label l = 0; l < S.size; ++l) {
+        const label f = S.start + l, n = mesh.faceSize(f), s0 = sourceStart[static_cast<std::size_t>(l)];
+        for (label k = 0; k < n; ++k) {
+            const auto i = static_cast<std::size_t>(mesh.face(f)[(s0 + k) % n]);
+            if (newId[i] >= 0) continue;
+            newId[i] = static_cast<label>(newPoints.size());
+            if (srcPartner[i] >= 0) newId[static_cast<std::size_t>(srcPartner[i])] = newId[i];
+            newPoints.push_back(coordSet[i] ? Vec3{static_cast<scalar>(newCoord[i].x), static_cast<scalar>(newCoord[i].y),
+                                                   static_cast<scalar>(newCoord[i].z)}
+                                            : mesh.points[i]);
+        }
+    }
+    // Faces.
+    struct NewFace {
+        label own, nbr;
+        std::vector<label> pts;
+    };
+    const auto renumbered = [&](label f, label start) {
+        const label n = mesh.faceSize(f);
+        std::vector<label> v;
+        for (label k = 0; k < n; ++k) v.push_back(newId[static_cast<std::size_t>(mesh.face(f)[(start + k) % n])]);
+        return v;
+    };
+    const auto otherStart = [&](label f) -> label {
+        const label n = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        if (!onPatches(v[0]) || !onPatches(v[n - 1])) return 0;
+        for (label k = 0; k < n; ++k)
+            if (!onPatches(v[k])) return k;
+        return 0;
+    };
+    std::vector<NewFace> internal;
+    for (label f = 0; f < mesh.nInternalFaces(); ++f)
+        internal.push_back({mesh.owner[static_cast<std::size_t>(f)], mesh.neighbour[static_cast<std::size_t>(f)],
+                            renumbered(f, otherStart(f))});
+    for (label l = 0; l < S.size; ++l) {
+        const label g = partnerOfSource[static_cast<std::size_t>(l)];
+        if (g < 0) continue;
+        const label f = S.start + l;
+        internal.push_back({mesh.owner[static_cast<std::size_t>(f)], mesh.owner[static_cast<std::size_t>(g)],
+                            renumbered(f, sourceStart[static_cast<std::size_t>(l)])});
+    }
+    std::stable_sort(internal.begin(), internal.end(), [](const NewFace& a, const NewFace& b) {
+        return a.own != b.own ? a.own < b.own : a.nbr < b.nbr;
+    });
+    for (std::size_t k = 1; k < internal.size(); ++k)
+        if (internal[k].own == internal[k - 1].own && internal[k].nbr == internal[k - 1].nbr)
+            io::refuse(kTool, "OpenFOAM 13 mergePatchPairs giving two faces between one pair of cells");
+    PolyMesh out;
+    out.nCells = mesh.nCells;
+    out.points = std::move(newPoints);
+    out.faceOffsets.push_back(0);
+    for (const NewFace& f : internal) {
+        out.faceVertices.insert(out.faceVertices.end(), f.pts.begin(), f.pts.end());
+        out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
+        out.owner.push_back(f.own);
+        out.neighbour.push_back(f.nbr);
+    }
+    std::vector<io::PatchInfo> entries;
+    for (std::size_t p = 0; p < mesh.patches.size(); ++p) {
+        Patch np = mesh.patches[p];
+        np.start = out.nFaces();
+        for (label f = mesh.patches[p].start; f < mesh.patches[p].start + mesh.patches[p].size; ++f) {
+            std::vector<label> v;
+            if (p == tp) continue;
+            if (p == sp) {
+                const label l = f - S.start;
+                if (partnerOfSource[static_cast<std::size_t>(l)] >= 0) continue;
+                v = renumbered(f, sourceStart[static_cast<std::size_t>(l)]);
+            } else {
+                v = renumbered(f, otherStart(f));
+            }
+            out.faceVertices.insert(out.faceVertices.end(), v.begin(), v.end());
+            out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
+            out.owner.push_back(mesh.owner[static_cast<std::size_t>(f)]);
+        }
+        np.size = out.nFaces() - np.start;
+        if ((p == sp || p == tp) && np.size == 0) continue;
+        out.patches.push_back(np);
+        entries.push_back(extras.patches[p]);
+    }
+    label nMerged = 0;
+    for (label g : partnerOfSource) nMerged += g >= 0;
+    std::cout << "    " << nMerged << " couplings generated\n\n";
+    mesh = std::move(out);
+    extras.patches = std::move(entries);
+#endif  // VELA_SINGLE_PRECISION
+}
+
 int runBlockMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region, meshName;
     bool noClean = false;
@@ -2223,7 +2543,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     } else {
                         G.radius = g.get<double>("radius");
                     }
-                } else if (type == "triSurfaceMesh" || (g_esi2412 && type == "closedTriSurfaceMesh")) {
+                } else if (type == "triSurfaceMesh" || (g_esi2412 && type == "closedTriSurfaceMesh") ||
+                           (io::foundationDialect() && type == "triSurface")) {
+                    // (OpenFOAM 13 names triSurfaceMesh triSurface.)
                     G.kind = Geometry::Kind::triSurface;
                     for (const io::Entry* k : g.entries())
                         if (k->keyword() != "type" && k->keyword() != "file")
@@ -2233,9 +2555,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     fs::path fp = fs::path(file);
                     if (fp.is_relative()) {
                         fp = fs::path(caseDir) / "constant" / "geometry" / file;
-                        // v2412 also reads constant/triSurface, and a ".gz" copy
-                        // when the file itself is missing.
-                        if (g_esi2412 && !fs::exists(fp))
+                        // v2412 also reads constant/triSurface, and v2412 and
+                        // OpenFOAM 13 a ".gz" copy when the file itself is missing.
+                        if ((g_esi2412 || io::foundationDialect()) && !fs::exists(fp))
                             for (const char* dir : {"geometry", "triSurface"})
                                 for (const char* gz : {"", ".gz"}) {
                                     const fs::path c = fs::path(caseDir) / "constant" / dir / (file + gz);
@@ -2369,8 +2691,17 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             scale = dict.get<double>("scale");
         else if (dict.found("convertToMeters"))
             scale = dict.get<double>("convertToMeters");
-        if (!geometry.empty() && scale != 1)
-            io::refuse("blockMesh", "projection onto geometry with scale != 1 is not supported yet");
+        else if (io::foundationDialect() && dict.found("units")) {
+            // OpenFOAM 14: units [mm] (a length unit set) gives the scale.
+            std::string text;
+            for (const io::Token& t : dict.lookupStream("units")) {
+                if (t.isPunct('[') || t.isPunct(']')) continue;
+                text += (text.empty() ? "" : " ") + (t.isPunct() ? std::string(1, t.punct) : t.text);
+            }
+            if (!io::unitFactor(text, scale)) io::refuse("blockMesh", "units " + text + " (not a known unit)");
+        }
+        // Projection works in the dictionary's units (OpenFOAM 13's
+        // projectFace stop tolerance is absolute in them); scale comes after.
         // v2412 point transforms, applied to the final points in OpenFOAM's
         // order: prescale, rotate (R p), translate (origin), scale.
         double prescale = 1;
@@ -3490,9 +3821,11 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         // mergePatchPairs (before the cell zones, as v1912 does): one
         // integral slidingInterface per pair in an attachPolyTopoChanger,
         // then attach(true) drops every patch left without faces.
-        if (!mergePairs.empty() && (of13 || g_esi2412))
-            io::refuse("blockMesh", "mergePatchPairs on OpenFOAM 13 and v2412 cases");
-        if (!mergePairs.empty()) {
+        if (!mergePairs.empty() && g_esi2412) io::refuse("blockMesh", "mergePatchPairs on v2412 cases");
+        if (!mergePairs.empty() && of13) {
+            mergePatchPairsFoundation(mesh, extras, mergePairs);
+            ordered = true;
+        } else if (!mergePairs.empty()) {
             std::cout << "Creating merge patch pairs\n\n";
             mergePatchPairs(mesh, extras, mergePairs, wo.binary);
             ordered = true;  // the topology change writes every zone file
