@@ -41,6 +41,7 @@
 #include <unordered_map>
 
 #include "../utilities/decomposition.hpp"
+#include "../utilities/refinement_history.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
@@ -69,6 +70,7 @@ struct MeshRefinement {
     std::unique_ptr<DynamicRefinement> engine;
     std::string snapshotDir;   // the rebuilt solvers' fields
     bool meshWritten = false;  // the current mesh is written
+    bool changed = false;      // the topology changed in this run
     // Values OpenFOAM computes once on the starting mesh (interfaceProperties'
     // deltaN), kept for the rebuilt solvers.
     std::map<std::string, scalar> startValues;
@@ -93,6 +95,7 @@ struct MeshRefinement {
         std::vector<label> pointAddr;  // this processor's point -> engine point
         std::vector<label> faceAddr;   // this processor's face -> engine face
         std::vector<char> faceFlip;    // ... seen from the engine face's neighbour side
+        std::vector<Vec3> points0;     // a moving mesh's initial points, per engine point
     };
     std::unique_ptr<Distribution> dist;
     MeshRefinement() = default;
@@ -516,6 +519,31 @@ HexRefinementMap localMap(const HexRefinementMap& g, const std::vector<label>& o
         }
     }
     return m;
+}
+
+// The engine's (undecomposed) points from every processor's points.
+std::vector<Vec3> gatherEnginePoints(const std::vector<Vec3>& local, const std::vector<label>& pointAddr,
+                                     std::size_t nEngine) {
+    std::vector<scalar> xyz;
+    xyz.reserve(3 * local.size());
+    for (const Vec3& p : local) {
+        xyz.push_back(p.x);
+        xyz.push_back(p.y);
+        xyz.push_back(p.z);
+    }
+    const std::vector<scalar> all = parallel::allGatherv(xyz);
+    const std::vector<label> addr = parallel::allGathervOf(pointAddr);
+    if (all.size() != 3 * addr.size()) throw std::logic_error("gatherEnginePoints: inconsistent processor points");
+    std::vector<Vec3> g(nEngine);
+    std::vector<char> seen(nEngine, 0);
+    for (std::size_t i = 0; i < addr.size(); ++i) {
+        const auto k = static_cast<std::size_t>(addr[i]);
+        g[k] = Vec3{all[3 * i], all[3 * i + 1], all[3 * i + 2]};
+        seen[k] = 1;
+    }
+    if (std::find(seen.begin(), seen.end(), char(0)) != seen.end())
+        throw std::logic_error("gatherEnginePoints: the processors do not cover the mesh points");
+    return g;
 }
 
 void distributeChange(const PolyMesh& current, MeshRefinement::Distribution& d,
@@ -952,8 +980,6 @@ void IncompressibleSolver::createRefinement() {
             }
         };
         touch(*dict->findDict("solvers"));
-        if (parallel::active())
-            io::refuse("dynamicMesh", "dynamicRefineFvMesh with mesh motion in a decomposed run is not supported yet");
         r->points0 = meshPoints0_;
     }
     const io::Dictionary* sub = moving ? dict->findDict("topoChanger") : dict->findDict("dynamicRefineFvMeshCoeffs");
@@ -1070,6 +1096,7 @@ void IncompressibleSolver::createRefinement() {
             io::refuse("dynamicMesh",
                        "dynamicRefineFvMesh in a decomposed run: the processors do not cover the "
                        "undecomposed mesh");
+        if (movingV2412) d->points0 = gatherEnginePoints(r->points0, d->pointAddr, globalMesh->points.size());
         r->dist = std::move(d);
     }
     if (restart && !io::fileExists(timeMesh + "/pointLevel"))
@@ -1265,7 +1292,10 @@ bool IncompressibleSolver::refineMesh() {
     // dynamicRefineFvMesh with motion solvers: before the motion of this
     // time step).
     const bool movingV2412 = motion_ && motion_->refining();
-    if (movingV2412)
+    if (movingV2412 && dist)
+        refinement_->engine->hex().setPoints(
+            gatherEnginePoints(polyMesh_->points, dist->pointAddr, refinement_->engine->hex().mesh().points.size()));
+    else if (movingV2412)
         refinement_->engine->hex().setPoints(polyMesh_->points);
     else if (motion_)
         refinement_->engine->hex().setPoints(movedMesh_->points);
@@ -1289,7 +1319,9 @@ bool IncompressibleSolver::refineMesh() {
         // its initial point; a new one is its master's initial point plus
         // its offset from the master, scaled by the bounding-box spans of
         // the initial and current points.
-        std::vector<Vec3> p0 = std::move(refinement_->points0);
+        // (A decomposed run maps the engine's points0: OpenFOAM's bounding
+        // boxes are global.)
+        std::vector<Vec3> p0 = std::move(dist ? dist->points0 : refinement_->points0);
         for (std::size_t i = 0; i < maps.size(); ++i) {
             const HexRefinementMap& m = maps[i];
             const std::vector<Vec3>& pts = meshes[i + 1]->points;
@@ -1322,7 +1354,10 @@ bool IncompressibleSolver::refineMesh() {
             }
             p0 = std::move(n);
         }
-        refinement_->points0 = std::move(p0);
+        if (dist)
+            dist->points0 = std::move(p0);
+        else
+            refinement_->points0 = std::move(p0);
     } else if (motion_ && motion_->bodyMotion()) {
         // OpenFOAM's rigidBodyMeshMotion::topoChange (the body's motion of
         // the previous step), and the body state for the rebuilt solver.
@@ -1378,6 +1413,11 @@ bool IncompressibleSolver::refineMesh() {
         // The zones follow the undecomposed mesh; each processor takes its part.
         mapZones(dist->globalExtras, *meshes.front(), maps);
         distributeChange(*polyMesh_, *dist, meshes, maps, oldVolumes, localExtras);
+        if (movingV2412) {
+            refinement_->points0.resize(dist->pointAddr.size());
+            for (std::size_t k = 0; k < dist->pointAddr.size(); ++k)
+                refinement_->points0[k] = dist->points0[static_cast<std::size_t>(dist->pointAddr[k])];
+        }
     }
 
     // The fields mapped to the new mesh, written for the rebuilt solver
@@ -1431,6 +1471,7 @@ bool IncompressibleSolver::refineMesh() {
     if (!dist) mapZones(overlay->extras, *meshes.front(), maps);
     overlay->fieldDir = dir;
     refinement_->meshWritten = false;
+    refinement_->changed = true;
 
     auto st = std::make_unique<ResumeState>();
     st->time = std::move(time_);
@@ -1613,6 +1654,13 @@ void writeLabelList(const std::string& path, const std::string& location, const 
     io::WriteOptions ascii = opts;
     ascii.binary = false;
     os << io::fileHeader("labelList", location, object, ascii);
+    if (!io::foundationDialect()) {
+        // OpenFOAM v1912/v2412: N{v} when uniform, N(...) when short.
+        std::string s;
+        utilities::appendFoamLabelList(s, values, false);
+        os << s << io::fileFooter();
+        return;
+    }
     os << values.size() << "\n(\n";
     for (label v : values) os << v << "\n";
     os << ")\n" << io::fileFooter();
@@ -1634,10 +1682,23 @@ void IncompressibleSolver::writeRefinedMesh() const {
         return out;
     };
     const std::vector<label> cellLevel = local(hex.cellLevel(), dist ? &dist->cellAddr : nullptr);
-    if (!refinement_->meshWritten) {
+    // OpenFOAM (v1912, v2412) writes the whole mesh, its zones and hexRef8
+    // data at every write time once the topology has changed in the run.
+    const bool esi = !io::foundationDialect();
+    if (!refinement_->meshWritten || (esi && refinement_->changed)) {
         // (A moving mesh: at its current points.)
         io::writePolyMesh(dist || motion_ ? *polyMesh_ : hex.mesh(), tdir + "/polyMesh", opts, &case_.meshExtras(),
                           tname + "/polyMesh");
+        if (esi) {
+            const io::MeshExtras& ex = case_.meshExtras();
+            const std::string loc = tname + "/polyMesh";
+            if (ex.cellZones.empty())
+                io::writeZones({}, tdir + "/polyMesh/cellZones", "regIOobject", "cellLabels", opts, loc, false);
+            if (ex.faceZones.empty())
+                io::writeZones({}, tdir + "/polyMesh/faceZones", "regIOobject", "faceLabels", opts, loc, false);
+            if (ex.pointZones.empty())
+                io::writeZones({}, tdir + "/polyMesh/pointZones", "regIOobject", "pointLabels", opts, loc, false);
+        }
         writeLabelList(tdir + "/polyMesh/cellLevel", tname + "/polyMesh", "cellLevel", cellLevel, opts);
         writeLabelList(tdir + "/polyMesh/pointLevel", tname + "/polyMesh", "pointLevel",
                        local(hex.pointLevel(), dist ? &dist->pointAddr : nullptr), opts);
@@ -1646,26 +1707,44 @@ void IncompressibleSolver::writeRefinedMesh() const {
         {
             std::vector<std::pair<label, std::vector<label>>> splitCells;
             std::vector<label> visible;
-            hex.refinementHistory(splitCells, visible);
-            visible = local(visible, dist ? &dist->cellAddr : nullptr);
+            hex.refinementHistory(splitCells, visible, esi);
             std::ostringstream os;
             io::WriteOptions ascii = opts;
             ascii.binary = false;
             os << io::fileHeader("refinementHistory", tname + "/polyMesh", "refinementHistory", ascii);
-            os << "// splitCells\n\n" << splitCells.size() << "\n(\n";
-            for (const auto& [parent, children] : splitCells) {
-                os << parent << " " << children.size() << "(";
-                for (std::size_t k = 0; k < children.size(); ++k) os << (k ? " " : "") << children[k];
-                os << ")\n";
+            if (esi) {
+                // OpenFOAM's history of this mesh (a processor's: the clone
+                // of the whole mesh's history), compacted as it writes it.
+                utilities::RefinementHistory h;
+                for (auto& [parent, children] : splitCells) {
+                    h.parent.push_back(parent);
+                    h.added.push_back(std::move(children));
+                }
+                h.visible = std::move(visible);
+                std::vector<label> cells = dist ? dist->cellAddr : std::vector<label>();
+                if (!dist)
+                    for (std::size_t c = 0; c < h.visible.size(); ++c) cells.push_back(static_cast<label>(c));
+                os << utilities::refinementHistoryText(
+                          utilities::cloneRefinementHistory(h, cells, "dynamicRefineFvMesh"), false)
+                   << io::fileFooter();
+            } else {
+                visible = local(visible, dist ? &dist->cellAddr : nullptr);
+                os << "// splitCells\n\n" << splitCells.size() << "\n(\n";
+                for (const auto& [parent, children] : splitCells) {
+                    os << parent << " " << children.size() << "(";
+                    for (std::size_t k = 0; k < children.size(); ++k) os << (k ? " " : "") << children[k];
+                    os << ")\n";
+                }
+                os << ")\n\n// visibleCells\n\n" << visible.size() << "\n(\n";
+                for (label v : visible) os << v << "\n";
+                os << ")\n" << io::fileFooter();
             }
-            os << ")\n\n// visibleCells\n\n" << visible.size() << "\n(\n";
-            for (label v : visible) os << v << "\n";
-            os << ")\n" << io::fileFooter();
             std::ofstream(tdir + "/polyMesh/refinementHistory") << os.str();
             std::ostringstream ls;
             ls << io::fileHeader("uniformDimensionedScalarField", tname + "/polyMesh", "level0Edge", ascii);
             ls.precision(case_.control().writePrecision);  // as OpenFOAM
-            ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n" << io::fileFooter();
+            ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n"
+               << (esi ? "\n" : "") << io::fileFooter();
             std::ofstream(tdir + "/polyMesh/level0Edge") << ls.str();
         }
         refinement_->meshWritten = true;

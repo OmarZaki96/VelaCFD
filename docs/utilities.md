@@ -491,7 +491,14 @@ time` and the controlDict reports of each processor's Time, `Reconstructing
 fields` with `region=`, per time the FV fields (internal, volume, surface;
 scalar to tensor) and point fields class by class with sorted names, then
 the lagrangian cloud (or `No lagrangian fields`) and the finite-area
-fields (or `No FA fields`). Patch
+fields (or `No FA fields`). A time whose processor meshes changed topology
+(a decomposed `dynamicRefineFvMesh` run, as in the oscillatingBox
+tutorial's Allrun) is reconstructed after `reconstructParMesh` has written
+the complete mesh and the processor addressing at that time: the meshes
+and addressing are read there, and the processors' hexRef8 data
+(`cellLevel`, `pointLevel`, `level0Edge`, `refinementHistory`, read twice
+per processor as v2412 reports it) is combined and written with the mesh,
+the refinement histories one after the other and compacted. Patch
 fields keep the value where the processor fields wrote it, generic ones are
 written as primitiveEntry writes them. A cloud (one, ASCII, on an unmoved
 mesh) is reconstructed as lagrangianReconstructor does: processors in order,

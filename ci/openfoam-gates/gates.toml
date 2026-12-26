@@ -370,6 +370,13 @@ script = "tests/multiphase/v2412_refine_motion_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412RefineMotionParallel"
+title = "OpenFOAM v2412 dynamicRefineFvMesh with a solvers motion list in a decomposed interFoam run (points0, fields, hexRef8 files, files of every write time) and reconstructParMesh + reconstructPar of the changed meshes against stored v2412 output"
+shard = "multiphase-a"
+script = "tests/multiphase/v2412_refine_motion_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412ScalarTransport"
 title = "OpenFOAM v2412 scalarTransport with a phase in interFoam (alphaPhiUn flux, written by the object, tolerance) against a stored v2412 reference"
 shard = "multiphase-a"

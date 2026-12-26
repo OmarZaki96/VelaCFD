@@ -377,6 +377,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/decomposition.cpp
   src/utilities/poly_faces.cpp
   src/utilities/par.cpp
+  src/utilities/refinement_history.cpp
   src/utilities/field_files.cpp
   src/utilities/cloud_files.cpp
   src/utilities/subset_mesh.cpp

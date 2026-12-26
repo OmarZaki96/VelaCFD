@@ -397,15 +397,21 @@ void seedOldTime(fv::VolField<T>& field, const io::FieldData& data0) {
 
 template <class T>
 io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written) {
+    return toOldTimeFieldData(field, written, field.oldTime(), field.oldTimeBoundary());
+}
+
+template <class T>
+io::FieldData toOldTimeFieldData(const fv::VolField<T>& field, const io::FieldData& written,
+                                 const Array<T>& oldInternal, const Array<T>& oldBoundary) {
     const fv::FvContext& ctx = field.context();
     io::FieldData out = written;
     out.name = field.name() + "_0";
     out.internalUniform = false;
     out.internal.clear();
-    std::vector<T> x = field.oldTime().toHost();
+    std::vector<T> x = oldInternal.toHost();
     x.resize(static_cast<std::size_t>(ctx.nCells()));
     for (const T& v : x) appendDoubles(out.internal, v);
-    std::vector<T> b = field.oldTimeBoundary().toHost();
+    std::vector<T> b = oldBoundary.toHost();
     const auto& patches = ctx.patches();
     bool processor = false;
     for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
@@ -506,6 +512,8 @@ template void seedOldTime<scalar>(fv::VolField<scalar>&, const io::FieldData&);
 template void seedOldTime<Vec3>(fv::VolField<Vec3>&, const io::FieldData&);
 template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
 template io::FieldData toOldTimeFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);
+template io::FieldData toOldTimeFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&,
+                                                  const Array<scalar>&, const Array<scalar>&);
 template fv::VolField<Vec3> makeVolField<Vec3>(const fv::FvContext&, const io::FieldData&);
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);

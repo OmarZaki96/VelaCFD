@@ -902,6 +902,14 @@ OpenFOAM or Vela): they are assembled into one mesh, the refinement is
 replayed onto it, and cells refined before the restart can be unrefined.
 Cell, face and point zones follow the refinement as in serial runs and
 are split between the processors as `decomposePar` splits them.
+Once the topology has changed in a run, the whole mesh, empty zone files
+and the hexRef8 data are written at every write time, on every processor
+(v1912 and v2412), with OpenFOAM's list forms and `refinementHistory` (a
+processor's: the clone of the whole mesh's history, compacted as
+OpenFOAM writes it). The faces and new points of a refined processor
+mesh are numbered differently from OpenFOAM's own processor meshes (the
+cells, their order and positions are the same), so the `meshWave` wall
+distance of a decomposed refined run is not v1912's numbering.
 Gates cavityRefineParallel (3 processors, refinement and unrefinement),
 cavityRefineParallelRestart, cavityRefineParallelFromVela,
 cellZoneRefineParallel, prismRefineZonesParallel and

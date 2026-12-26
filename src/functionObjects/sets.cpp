@@ -776,8 +776,10 @@ void Sets::buildSets() {
             // ROOTSMALL*|end - start|, any face, even one along the line)
             // is sampled too, in its cell (OpenFOAM's faceOnlySet: the
             // first tracking point, findNearFace).
+            // (findCells is collective: every processor looks the point up.)
+            const label start0 = findCells(host, std::vector<Vec3>{set.start})[0];
             if (unique.empty() || unique[0].t > 1e-10) {
-                const label c0 = findCells(host, std::vector<Vec3>{set.start})[0];
+                const label c0 = start0;
                 bool near = false;
                 const double small = 3.1622776601683794e-8 * mag(dir);
                 for (label f = 0; c0 >= 0 && f < mesh.nFaces() && !near; ++f) {

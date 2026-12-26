@@ -158,8 +158,10 @@ public:
     // The split tree in OpenFOAM's refinementHistory form: per split entry
     // its parent entry (-1: a level-0 cell) and its 8 children (none for a
     // leaf); per cell its entry (-1: an unrefined level-0 cell).
+    // `anchorOrder`: the children in hexRef8's order (by anchor label, as
+    // setRefinement adds them), else in local anchor order.
     void refinementHistory(std::vector<std::pair<label, std::vector<label>>>& splitCells,
-                           std::vector<label>& visibleCells) const;
+                           std::vector<label>& visibleCells, bool anchorOrder = false) const;
 
     // Coupled (cyclic) refinement, as hexRef8 does it: the new edge
     // midpoints of a coupled edge pair and the new centres of a coupled

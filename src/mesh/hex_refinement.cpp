@@ -1963,7 +1963,7 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
 }
 
 void HexRefinement::refinementHistory(std::vector<std::pair<label, std::vector<label>>>& splitCells,
-                                      std::vector<label>& visibleCells) const {
+                                      std::vector<label>& visibleCells, bool anchorOrder) const {
     // Entries in use: the leaves below a split and their ancestors,
     // renumbered in their order here.
     std::vector<label> index(splits_.size(), -1);
@@ -1986,7 +1986,9 @@ void HexRefinement::refinementHistory(std::vector<std::pair<label, std::vector<l
         const Split& s = splits_[order[k]];
         std::vector<label> children;
         if (s.split) {
-            for (label ch : s.children) children.push_back(use(ch));
+            std::array<int, 8> o{0, 1, 2, 3, 4, 5, 6, 7};
+            if (anchorOrder) std::sort(o.begin(), o.end(), [&](int x, int y) { return s.anchors[x] < s.anchors[y]; });
+            for (int q : o) children.push_back(use(s.children[static_cast<std::size_t>(q)]));
         }
         splitCells.emplace_back(s.parent >= 0 ? index[s.parent] : label(-1), std::move(children));
     }

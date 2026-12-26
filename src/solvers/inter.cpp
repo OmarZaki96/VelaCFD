@@ -2030,6 +2030,17 @@ void InterSolver::setRDeltaT() {
     }
 }
 
+void InterSolver::appendOldTimeData(std::vector<io::FieldData>& data) const {
+    IncompressibleSolver::appendOldTimeData(data);
+    if (!writeAlpha0_) return;
+    for (std::size_t i = 0; i < data.size(); ++i)
+        if (data[i].name == alpha1_->name()) {
+            data.push_back(
+                toOldTimeFieldData(*alpha1_, data[i], nAlphaSubCycles_ > 1 ? alphaStepOld_ : alphaOld_, alphaOldB_));
+            break;
+        }
+}
+
 void InterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
@@ -2039,6 +2050,7 @@ void InterSolver::step() {
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
     alphaOldB_ = alpha1_->boundary().clone();
+    if (nAlphaSubCycles_ > 1 && !io::foundationDialect() && io::esiVersion() >= 2412) writeAlpha0_ = true;
     {
         // Crank-Nicolson ddt(alpha) off-centres from the second step (or
         // from the first one on a restart with the alpha flux).
