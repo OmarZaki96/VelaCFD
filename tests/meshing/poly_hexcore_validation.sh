@@ -665,6 +665,56 @@ region_check() {  # name with-regions(0|1) expect(pass|fail)
 region_check regionShapes 1 pass
 region_check control_noRegionShapes 0 fail
 
+# tangentCylinder: a pipe whose wall touches four sides of the box along a
+# line (propeller's outer cylinder in its blockMesh box). The slivers of box
+# side left on those lines must take the pipe's patch, so the four sides
+# end up with no faces and the field files need no entry for them.
+tangent_check() {
+    local dir="$WORK/tangentCylinder" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    # A closed pipe of 50 facets with corners on the box sides, ending
+    # 0.1 short of the box (the slivers form by the end caps).
+    mkdir -p "$dir/constant/triSurface"
+    python3 - "$dir/constant/triSurface/pipe.obj" <<'PY'
+import math, sys
+n, L = 50, 1.9
+with open(sys.argv[1], "w") as f:
+    for y in (-L, L):
+        for k in range(n):
+            a = 2 * math.pi * k / n
+            f.write(f"v {math.cos(a):.17g} {y} {math.sin(a):.17g}\n")
+    f.write(f"v 0 {-L} 0\nv 0 {L} 0\n")
+    for k in range(n):
+        a, b = k + 1, (k + 1) % n + 1
+        f.write(f"f {a} {b} {b + n}\nf {a} {b + n} {a + n}\nf {2 * n + 1} {b} {a}\nf {2 * n + 2} {a + n} {b + n}\n")
+PY
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { pipe.obj { type triSurfaceMesh; name pipe; } }' \
+        'domain { min (-1 -2 -1); max (1 2 1); cellSize 0.2; }' \
+        'locationInMesh (0.1 0.1 0.1);' \
+        'refinement { surfaces { pipe { level (1 1); patchInfo { type wall; } } } resolveFeatureAngle 30; nCellsBetweenLevels 2; }' \
+        'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL tangentCylinder: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    local left
+    left=$(python3 - "$dir/constant/polyMesh/boundary" <<'PY'
+import re, sys
+b = open(sys.argv[1]).read()
+n = 0
+for name, body in re.findall(r"\n\s*(\w+)\s*\{([^}]*)\}", b):
+    if name in ("xMin", "xMax", "zMin", "zMax"):
+        n += int(re.search(r"nFaces\s+(\d+)", body).group(1))
+print(n)
+PY
+)
+    [ "$left" = 0 ] || res="$left faces left on the box sides the pipe touches"
+    grep -q "slivers of box side on a tangent surface" "$dir/log.mesh" || res="no slivers found (the case no longer tests the tangent sides)"
+    if [ "$res" = ok ]; then echo "ok   tangentCylinder"; else echo "FAIL tangentCylinder: $res"; fail=1; fi
+}
+tangent_check
+
 # fromSnappy: an OpenFOAM tutorial's own snappyHexMeshDict (flange: a
 # blockMesh background, features, a refinement sphere, layers off) drives
 # polyHexcoreMesh with no polyHexcoreMeshDict (the inside of the flange).

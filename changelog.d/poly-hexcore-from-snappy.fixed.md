@@ -1,2 +1,3 @@
 - polyHexcoreMesh reads OpenFOAM 13's nested `transform { coordinateSystem { ... } }` in surface collections (iglooWithFridges' fridges were placed at the origin and lost 97% of their area), and v2412's `insidePoints` on zone surfaces.
 - polyHexcoreMesh finds where to start when locationInMesh lies on a surface (rotated_block), inside a zone thinner than a cube (rotorDisk) or deep in a sharp corner.
+- polyHexcoreMesh gives the slivers of box side left where a surface touches the box (propeller's outer cylinder in its blockMesh box) the surface's patch, so the box patch no longer keeps a few stray faces that the case's field files have no entry for.

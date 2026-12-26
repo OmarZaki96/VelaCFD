@@ -949,7 +949,7 @@ struct CutStats {
     std::size_t pockets = 0, splitWalls = 0, cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0,
                 unmatched = 0, merged = 0, agglomerated = 0, joined = 0, sheetWalls = 0, sheetSnapped = 0,
                 invertedWalls = 0, cornerSnapped = 0, cornerCells = 0, skewJoined = 0, skewMerged = 0,
-                sheetFallback = 0, featurePoints = 0, featureSplits = 0;
+                sheetFallback = 0, featurePoints = 0, featureSplits = 0, tangentSides = 0;
     std::vector<long> splitLeaves;  // cubes split in two along a corner
 };
 
@@ -3464,6 +3464,63 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         }
     }
     stage("skew join and merge");
+    // A surface tangent to a side of the box (propeller's outer cylinder
+    // touches the blockMesh box along a line) leaves slivers of box face
+    // lying on the surface. They take the surface's patch, as snappyHexMesh's
+    // snap gives them, so the box patch is not left with a few stray faces.
+    {
+        std::vector<int> near;
+        for (OutFace& f : out) {
+            if (f.nei >= 0 || f.patch >= 6) continue;
+            // Slivers only (area under 5% of the longest edge squared); a
+            // whole box face on a coplanar surface keeps the box patch.
+            D3 lo = points[static_cast<std::size_t>(f.v[0])], hi = lo, an{0, 0, 0};
+            double longest = 0;
+            for (std::size_t k = 0; k < f.v.size(); ++k) {
+                const D3& a = points[static_cast<std::size_t>(f.v[k])];
+                const D3& b = points[static_cast<std::size_t>(f.v[(k + 1) % f.v.size()])];
+                an = add(an, cross(a, b));
+                const D3 e = sub(b, a);
+                longest = std::max(longest, dot(e, e));
+                for (int d = 0; d < 3; ++d) {
+                    lo[d] = std::min(lo[d], a[d]);
+                    hi[d] = std::max(hi[d], a[d]);
+                }
+            }
+            if (0.5 * std::sqrt(dot(an, an)) > 0.05 * longest) continue;
+            // Within a hundredth of the sliver's length of the surface (the
+            // facets of a tangent cylinder sit a little inside the box).
+            const double tol = 0.01 * std::sqrt(longest);
+            grid.query(sub(lo, D3{tol, tol, tol}), add(hi, D3{tol, tol, tol}), near);
+            if (near.empty()) continue;
+            int patch = -1;
+            bool onSurface = true;
+            for (label pv : f.v) {
+                const D3& q = points[static_cast<std::size_t>(pv)];
+                double best = tol;
+                int bestPatch = -1;
+                for (int t : near) {
+                    const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                    if (tr.zone || tr.twin >= 0 || tr.patch < 6) continue;
+                    const D3 d = sub(closestOnTriangle(q, tr.p[0], tr.p[1], tr.p[2]), q);
+                    const double dd = std::sqrt(dot(d, d));
+                    if (dd <= best) {
+                        best = dd;
+                        bestPatch = tr.patch;
+                    }
+                }
+                if (bestPatch < 0) {
+                    onSurface = false;
+                    break;
+                }
+                if (patch < 0) patch = bestPatch;
+            }
+            if (onSurface && patch >= 0) {
+                f.patch = patch;
+                ++stats.tangentSides;
+            }
+        }
+    }
     std::sort(out.begin(), out.end(), [](const OutFace& p, const OutFace& q) {
         const bool pi = p.nei >= 0, qi = q.nei >= 0;
         if (pi != qi) return pi;
@@ -6375,6 +6432,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                           << st.wallFaces << " wall faces, " << st.dropped << " cells not connected dropped";
                 if (st.broken) std::cout << ", " << st.broken << " cubes with inconsistent cuts dropped";
                 if (st.agglomerated) std::cout << ", " << st.agglomerated << " small or inverted pieces merged";
+                if (st.tangentSides)
+                    std::cout << ", " << st.tangentSides << " slivers of box side on a tangent surface given its patch";
                 if (st.joined) std::cout << ", " << st.joined << " face pairs joined";
                 if (st.merged) std::cout << ", " << st.merged << " merges of cells sharing two faces";
                 if (st.pockets) std::cout << ", " << st.pockets << " uncut cubes kept behind the surfaces";
