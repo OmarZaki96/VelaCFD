@@ -497,6 +497,13 @@ if case_on hotRoomBuoyant; then
     hot_room "$WORK/hotRoomBuoyant" buoyantPimpleFoam
     restart_case hotRoomBuoyant "$WORK/hotRoomBuoyant" buoyantPimpleFoam 10 20 1e-7 U p_rgh p T k epsilon
 fi
+# The same restarted on two processors: vela decomposePar keeps the
+# fixedFluxPressure gradient the restart time holds (it wrote a zero
+# gradient before, 2e-2 off).
+if case_on hotRoomBuoyantParallel && command -v mpirun > /dev/null; then
+    hot_room "$WORK/hotRoomBuoyantParallel" buoyantPimpleFoam
+    PAR=1 restart_case hotRoomBuoyantParallel "$WORK/hotRoomBuoyantParallel" buoyantPimpleFoam 10 20 1e-7 U p_rgh p T k epsilon
+fi
 if case_on hotRoomBoussinesq; then
     hot_room "$WORK/hotRoomBoussinesq" buoyantBoussinesqPimpleFoam
     restart_case hotRoomBoussinesq "$WORK/hotRoomBoussinesq" buoyantBoussinesqPimpleFoam 10 20 1e-8 U p_rgh T k epsilon
