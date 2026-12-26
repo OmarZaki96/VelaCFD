@@ -8018,9 +8018,15 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             const bool edgeWarn = edgeLevels == 0 && thinPass == 0 && !(addLayersOn && nLayers > 0);
             if ((edgeLevels > 0 && thinPass < edgeLevels) || edgeWarn) {
                 std::vector<label> wallFaces;
+                // Zone surfaces' sides are not walls: refining at their
+                // edges (a rotating zone's rim) only adds slivers there.
+                std::vector<char> zonePatch(mesh.patches.size(), 0);
+                for (const Triangle& tr : tris)
+                    if (tr.zone && tr.patch >= 0 && static_cast<std::size_t>(tr.patch) < zonePatch.size())
+                        zonePatch[static_cast<std::size_t>(tr.patch)] = 1;
                 for (const Patch& pp : mesh.patches) {
                     const auto pi = static_cast<label>(&pp - mesh.patches.data());
-                    if (pi < 6 || pi >= nSurfacePatchesNow) continue;
+                    if (pi < 6 || pi >= nSurfacePatchesNow || zonePatch[static_cast<std::size_t>(pi)]) continue;
                     for (label f = pp.start; f < pp.start + pp.size; ++f) wallFaces.push_back(f);
                 }
                 std::vector<char> across(wallFaces.size(), 0);
@@ -8825,51 +8831,123 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                         seedB.push_back(c == own ? nei : own);
                     }
                     std::vector<std::vector<label>> nbr(in.size());
-                    for (label f = 0; f < mesh.nInternalFaces(); ++f)
-                        if (!block[static_cast<std::size_t>(f)]) {
-                            const label a = mesh.owner[static_cast<std::size_t>(f)];
-                            const label b = mesh.neighbour[static_cast<std::size_t>(f)];
-                            nbr[static_cast<std::size_t>(a)].push_back(b);
-                            nbr[static_cast<std::size_t>(b)].push_back(a);
-                        }
                     // side: 0 none, 1/2 reached from the inside / outside cells.
                     std::vector<char> side(in.size(), 0);
                     bool meet = false;
                     std::vector<label> st;
-                    for (label c : seedA) side[static_cast<std::size_t>(c)] = 1;
-                    for (label c : seedB)
-                        if (side[static_cast<std::size_t>(c)] == 1) side[static_cast<std::size_t>(c)] = 3;
-                    for (label c : seedA)
-                        if (side[static_cast<std::size_t>(c)] == 1) side[static_cast<std::size_t>(c)] = 0;
-                    for (int pass = 1; pass <= 2 && !meet; ++pass) {
-                        // A cell on both sides of joined faces (the cut kept
-                        // a piece of the surface inside it) is left to its
-                        // centre, and the floods do not pass it.
-                        for (label c : pass == 1 ? seedA : seedB)
-                            if (side[static_cast<std::size_t>(c)] == 0) {
-                                side[static_cast<std::size_t>(c)] = static_cast<char>(pass);
-                                st.push_back(c);
-                            } else if (side[static_cast<std::size_t>(c)] != pass &&
-                                       side[static_cast<std::size_t>(c)] != 3) {
-                                meet = true;
+                    // Where the floods meet, the way one took is followed
+                    // back and the faces on it between cells whose centres
+                    // are on opposite sides are blocked too (a cut that lost
+                    // a piece of the surface, where it meets a wall), and the
+                    // floods are redone; up to a few rounds.
+                    std::vector<label> parent(in.size(), -1), parentFace(in.size(), -1);
+                    std::vector<std::vector<label>> cellNbr(in.size()), cellIntFaces(in.size());
+                    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+                        const label a = mesh.owner[static_cast<std::size_t>(f)];
+                        const label b = mesh.neighbour[static_cast<std::size_t>(f)];
+                        cellNbr[static_cast<std::size_t>(a)].push_back(b);
+                        cellNbr[static_cast<std::size_t>(b)].push_back(a);
+                        cellIntFaces[static_cast<std::size_t>(a)].push_back(f);
+                        cellIntFaces[static_cast<std::size_t>(b)].push_back(f);
+                    }
+                    std::size_t nLeakBlocked = 0;
+                    for (int round = 0; round < 100; ++round) {
+                        for (auto& v : nbr) v.clear();
+                        std::vector<std::vector<label>> nbrFace(in.size());
+                        for (label f = 0; f < mesh.nInternalFaces(); ++f)
+                            if (!block[static_cast<std::size_t>(f)]) {
+                                const label a = mesh.owner[static_cast<std::size_t>(f)];
+                                const label b = mesh.neighbour[static_cast<std::size_t>(f)];
+                                nbr[static_cast<std::size_t>(a)].push_back(b);
+                                nbr[static_cast<std::size_t>(b)].push_back(a);
+                                nbrFace[static_cast<std::size_t>(a)].push_back(f);
+                                nbrFace[static_cast<std::size_t>(b)].push_back(f);
                             }
-                        while (!st.empty() && !meet) {
-                            const label c = st.back();
-                            st.pop_back();
-                            if (side[static_cast<std::size_t>(c)] == 3) continue;
-                            for (label n : nbr[static_cast<std::size_t>(c)]) {
-                                char& sn = side[static_cast<std::size_t>(n)];
-                                if (sn == 3) continue;
-                                if (sn == 0) {
-                                    sn = static_cast<char>(pass);
-                                    st.push_back(n);
-                                } else if (sn != pass) {
+                        std::fill(side.begin(), side.end(), 0);
+                        std::fill(parent.begin(), parent.end(), -1);
+                        std::fill(parentFace.begin(), parentFace.end(), -1);
+                        meet = false;
+                        label meetAt = -1;
+                        for (label c : seedA) side[static_cast<std::size_t>(c)] = 1;
+                        for (label c : seedB)
+                            if (side[static_cast<std::size_t>(c)] == 1) side[static_cast<std::size_t>(c)] = 3;
+                        for (label c : seedA)
+                            if (side[static_cast<std::size_t>(c)] == 1) side[static_cast<std::size_t>(c)] = 0;
+                        for (int pass = 1; pass <= 2 && !meet; ++pass) {
+                            // A cell on both sides of joined faces (the cut
+                            // kept a piece of the surface inside it) is left
+                            // to its centre, and the floods do not pass it.
+                            for (label c : pass == 1 ? seedA : seedB)
+                                if (side[static_cast<std::size_t>(c)] == 0) {
+                                    side[static_cast<std::size_t>(c)] = static_cast<char>(pass);
+                                    st.push_back(c);
+                                } else if (side[static_cast<std::size_t>(c)] != pass &&
+                                           side[static_cast<std::size_t>(c)] != 3) {
                                     meet = true;
+                                    meetAt = c;
+                                    break;
+                                }
+                            while (!st.empty() && !meet) {
+                                const label c = st.back();
+                                st.pop_back();
+                                if (side[static_cast<std::size_t>(c)] == 3) continue;
+                                const auto& nc = nbr[static_cast<std::size_t>(c)];
+                                for (std::size_t k = 0; k < nc.size(); ++k) {
+                                    const label n = nc[k];
+                                    char& sn = side[static_cast<std::size_t>(n)];
+                                    if (sn == 3) continue;
+                                    if (sn == 0) {
+                                        sn = static_cast<char>(pass);
+                                        parent[static_cast<std::size_t>(n)] = c;
+                                        parentFace[static_cast<std::size_t>(n)] =
+                                            nbrFace[static_cast<std::size_t>(c)][k];
+                                        st.push_back(n);
+                                    } else if (sn != pass) {
+                                        meet = true;
+                                        meetAt = n;
+                                    }
                                 }
                             }
+                            st.clear();
                         }
-                        st.clear();
+                        if (!meet) break;
+                        // The cells on the path where it crosses, and the
+                        // cells around them two faces deep: the faces among
+                        // these between opposite sides are blocked (the lost
+                        // piece is usually a ring of cut cells).
+                        std::vector<label> around;
+                        for (label q = meetAt; q >= 0 && parent[static_cast<std::size_t>(q)] >= 0;
+                             q = parent[static_cast<std::size_t>(q)]) {
+                            const label pq = parent[static_cast<std::size_t>(q)];
+                            if (in[static_cast<std::size_t>(q)] != in[static_cast<std::size_t>(pq)]) {
+                                around.push_back(q);
+                                around.push_back(pq);
+                            }
+                        }
+                        for (int depth = 0; depth < 2; ++depth) {
+                            const std::size_t n0 = around.size();
+                            for (std::size_t i = 0; i < n0; ++i)
+                                for (label n : cellNbr[static_cast<std::size_t>(around[i])]) around.push_back(n);
+                            std::sort(around.begin(), around.end());
+                            around.erase(std::unique(around.begin(), around.end()), around.end());
+                        }
+                        std::size_t blockedNow = 0;
+                        for (label c : around)
+                            for (label f : cellIntFaces[static_cast<std::size_t>(c)]) {
+                                const label a = mesh.owner[static_cast<std::size_t>(f)];
+                                const label b = mesh.neighbour[static_cast<std::size_t>(f)];
+                                if (!block[static_cast<std::size_t>(f)] &&
+                                    in[static_cast<std::size_t>(a)] != in[static_cast<std::size_t>(b)]) {
+                                    block[static_cast<std::size_t>(f)] = 1;
+                                    ++blockedNow;
+                                }
+                            }
+                        if (blockedNow == 0) break;
+                        nLeakBlocked += blockedNow;
                     }
+                    if (nLeakBlocked && !meet)
+                        std::cout << "Zone " << z.faceZone << ": " << nLeakBlocked
+                                  << " faces between cells on opposite sides closed where the surface was lost\n";
                     if (meet) std::cout << "Zone " << z.faceZone << ": its two sides meet past the joined faces\n";
                     if (!meet && !seedA.empty()) {
                         // Each connected region takes the side most of its
