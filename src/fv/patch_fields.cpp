@@ -283,6 +283,7 @@ void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
 template <class T>
 void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
     fromFile_ = coeffsSinceEval_ = mapped_ = false;
+    if (freeCalculated_) return;
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
     T* b = boundary + this->bstart_;
@@ -786,6 +787,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestream",
             "freestreamVelocity",
             "MRFFreestreamVelocity (OpenFOAM Foundation)",
+            "MRFslip (OpenFOAM Foundation)",
             "freestreamPressure",
             "prghPressure",
             "prghTotalPressure",
@@ -1029,19 +1031,17 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "activeBaffleVelocity" || t == "activePressureForceBaffleVelocity") {
             io::refuse("jumpCyclic", "patch " + p.name + ": boundary condition " + t + " is not implemented");
         }
-        // v2412 useImplicit: the cyclicAMI faces assembled into the matrix
-        // (lduPrimitiveMeshAssembly), each source face split into its
-        // overlaps with the source-side coefficient times the source
-        // weight on both sides. The target rows then differ from the
-        // interpolated coupling Vela solves with (1% in p on the
-        // implicitAMI tutorial), so it is refused rather than approximated.
-        if (spec.dict && (p.type == "cyclicAMI" || p.type == "cyclicACMI") &&
-            spec.dict->template getOrDefault<bool>("useImplicit", false))
-            io::refuse("useImplicit",
-                       "patch " + p.name +
-                           ": useImplicit true (OpenFOAM v2412's implicit AMI coupling, "
-                           "where the target faces take the source faces' coefficients) is not supported");
-        return std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
+        auto f = std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
+        if (spec.dict && spec.dict->template getOrDefault<bool>("useImplicit", false)) {
+            if (p.type != "cyclicAMI")
+                io::refuse("useImplicit", "patch " + p.name + ": useImplicit true on a " + p.type + " patch");
+            if constexpr (!std::is_same_v<T, scalar>) {
+                io::refuse("useImplicit", "patch " + p.name + ": useImplicit true for a " +
+                                              rankName(FieldTraits<T>::nComponents) + " field (scalar fields only)");
+            }
+            f->setUseImplicit(true);
+        }
+        return f;
     }
     if (t == "cyclic") {
         throw std::runtime_error("patch " + p.name + ": cyclic condition on a patch of type " + p.type +
@@ -1694,9 +1694,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "matchedFlowRateOutletVelocity")
             return std::make_unique<MatchedFlowRateOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "turbulentDFSEMInlet") return std::make_unique<TurbulentDfsemInletPatchField>(ctx, patchi, spec);
-        if (t == "turbulentDigitalFilterInlet")
+        if (t == "turbulentDigitalFilterInlet") {
+            if (io::v2412Dialect())
+                return std::make_unique<TurbulentDigitalFilterInlet2412PatchField>(ctx, patchi, spec);
             return std::make_unique<TurbulentDigitalFilterInletPatchField>(ctx, patchi, spec);
+        }
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
+        if (t == "MRFslip" && io::foundationDialect()) return std::make_unique<MrfSlipPatchField>(ctx, patchi, spec);
         if (t == "MRFFreestreamVelocity" && io::foundationDialect())
             return std::make_unique<MrfFreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "fluxCorrectedVelocity") return std::make_unique<FluxCorrectedVelocityPatchField>(ctx, patchi, spec);

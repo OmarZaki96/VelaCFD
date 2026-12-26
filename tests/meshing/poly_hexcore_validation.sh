@@ -544,14 +544,16 @@ print('ok' if ok else 'inlet_air area %.4g (%.4g of it facing along the pipe), S
 fi
 
 # edgeRefinement: a ledge narrower than the cubes puts two sharp edges in one
-# cube, and the cut goes straight across it (a chamfer). With one round of
-# edgeRefinement the slanted wall area must almost vanish and the wall area
-# match the surface's; without it (the control) the chamfers stay.
-ledge_check() {  # name refine(0|1) expect(pass|fail)
+# cube, and a cut without sharp edges goes straight across it (a chamfer).
+# With one round of edgeRefinement, or with the corner cubes split, the
+# slanted wall area must almost vanish and the wall area match the
+# surface's; with sharp edges off (the control) the chamfers stay.
+ledge_check() {  # name refine(0|1) expect(pass|fail) [straight: sharp edges off]
     local name=$1 dir=$WORK/$1 res
     make_case "$dir" 2 3 true "(-1.5 0.01 0.01)"
     python3 "$HERE/poly_hexcore_cases.py" ledge "$dir" >/dev/null
     if [ "$2" = 1 ]; then sed -i 's/nCellsBetweenLevels 2; }/nCellsBetweenLevels 2; edgeRefinement { levels 1; } }/' "$dir/system/polyHexcoreMeshDict"; fi
+    if [ "${4:-}" = straight ]; then echo 'sharpEdgeAngle 0;' >>"$dir/system/polyHexcoreMeshDict"; fi
     (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
     res=$(python3 "$HERE/poly_hexcore_cases.py" slanted "$dir" sphere | awk '{ok = $2 < 0.15 && $1 > 0.98 * 7.7456 && $1 < 1.02 * 7.7456; printf "%s area %.4f slanted %.4f", ok ? "ok" : "bad", $1, $2}')
     case "$3:$res" in
@@ -561,7 +563,10 @@ ledge_check() {  # name refine(0|1) expect(pass|fail)
     esac
 }
 ledge_check edgeRefinement 1 pass
-ledge_check control_noEdgeRefinement 0 fail
+# Without refinement the cubes holding a corner are split in two along it
+# (two convex cells, each with a flat wall), which keeps the ledge too.
+ledge_check cornerSplit 0 pass
+ledge_check control_noSharpEdges 0 fail straight
 
 if [ $fail = 0 ]; then echo "== all polyHexcoreMesh checks passed"; else echo "== polyHexcoreMesh checks FAILED"; fi
 exit $fail

@@ -1,1 +1,0 @@
-- OpenFOAM 13 non-conformal couples between regions of a foamMultiRun case (`nonConformalMappedWall` patches from `createNonConformalCouples`) are stitched as OpenFOAM 13 does, so the multiRegion/CHT misalignedDuct tutorial runs and matches OpenFOAM 13 to round-off (gate `foundationRegionNcc`). Decomposed or transformed region couples are refused.

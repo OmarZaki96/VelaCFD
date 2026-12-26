@@ -93,8 +93,9 @@ jobs:
     name: CUDA backend (compile only, CUDA ${{ matrix.cuda }})
     runs-on: ubuntu-24.04
     # A cold-cache build of the whole tree took ~25-30 min with -j 2; with
-    # CUDA 12.9 it now passes 45 min (killed at 94% on 2026-12-16).
-    timeout-minutes: 75
+    # CUDA 12.9 it now passes 45 min (killed at 94% on 2026-12-16), and by
+    # 2026-12-25 it took 52-75 min and hit a 75-min limit on main.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:

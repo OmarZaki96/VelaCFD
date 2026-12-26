@@ -5844,17 +5844,29 @@ void KinematicCloud::setFilmState(const std::vector<scalar>& delta, const std::v
 }
 
 void KinematicCloud::setWallVelocity(const std::vector<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld) {
+    Array<Vec3> u;
+    u.assign(Uw1);
+    setWallVelocity(u, fixesValue, lazyOld);
+}
+
+void KinematicCloud::setWallVelocity(const Array<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld) {
     // Called before each evolve. The old level: the previous call's values
     // once U.oldTime() exists (lazy: only after a wall hit asked for it).
     if (wallVel_ && wallHit_.size() && wallHit_.toHost()[0] != 0) wallOldCreated_ = true;
     wallLazy_ = lazyOld;
-    std::vector<Vec3> w0 = Uw1;
-    if (wallPrevSet_ && (!wallLazy_ || wallOldCreated_)) w0 = wallUPrev_;
-    wallU1_.assign(Uw1);
-    wallU0_.assign(w0);
-    wallFix_.assign(fixesValue);
-    wallHit_.assign(std::vector<label>{0});
-    wallUPrev_ = Uw1;
+    Array<Vec3> u1 = Uw1.clone();
+    if (wallPrevSet_ && (!wallLazy_ || wallOldCreated_))
+        wallU0_ = std::move(wallU1_);  // the previous call's values
+    else
+        wallU0_ = u1.clone();
+    wallU1_ = std::move(u1);
+    if (fixesValue != wallFixHost_ || wallFix_.size() != label(fixesValue.size())) {
+        wallFix_.assign(fixesValue);
+        wallFixHost_ = fixesValue;
+    }
+    if (wallHit_.size() != 1) wallHit_ = Array<label>(1);
+    label* h = wallHit_.data();
+    parallel_for(1, VELA_LAMBDA(label) { h[0] = 0; });
     wallPrevSet_ = true;
     wallVel_ = true;
 }
@@ -12057,11 +12069,11 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                    << fmt(filmMassTransferred0_ + filmMassTransferred_, prec) << ";\n        nParcelsSplashed "
                    << filmSplashed0_ + filmSplashed_ << ";\n    }\n}\n\n";
             else if (film_.interaction >= 0)
-                os << (film_.of13 ? "surfaceFilm" : "surfaceFilmModel") << "\n{\n    " << (film_.of13 ? "cloudFilmTransfer" : "thermoSurfaceFilm")
-                   << "\n    {\n        nParcelsTransferred "
-                   << filmTransferred0_ + filmTransferred_ << ";\n        nParcelsInjected "
-                   << filmInjected0_ + filmInjected_ << ";\n        nParcelsSplashed " << filmSplashed0_ + filmSplashed_
-                   << ";\n    }\n}\n\n";
+                os << (film_.of13 ? "surfaceFilm" : "surfaceFilmModel") << "\n{\n    "
+                   << (film_.of13 ? "cloudFilmTransfer" : "thermoSurfaceFilm")
+                   << "\n    {\n        nParcelsTransferred " << filmTransferred0_ + filmTransferred_
+                   << ";\n        nParcelsInjected " << filmInjected0_ + filmInjected_ << ";\n        nParcelsSplashed "
+                   << filmSplashed0_ + filmSplashed_ << ";\n    }\n}\n\n";
             if (foundation_) {
                 // OpenFOAM 13 StandardWallInteraction::info: the totals.
                 if (!interactionModel_.empty()) {
@@ -12078,47 +12090,47 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                        << ";\n        massStick       " << fmt(ms, prec) << ";\n    }\n}\n\n";
                 }
             } else {
-            os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
-               << fmt(escapedMass_.total(), prec) << ";\n";
-            auto modelLists = [&]() {
-                auto lists = [&](const char* key, auto get) {
-                    os << "        " << key;
-                    for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
-                    os << groupNames_.size() << " (";
-                    for (std::size_t i = 0; i < groupNames_.size(); ++i) os << " 1 ( " << get(i) << " )";
-                    os << " );\n";
+                os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
+                   << fmt(escapedMass_.total(), prec) << ";\n";
+                auto modelLists = [&]() {
+                    auto lists = [&](const char* key, auto get) {
+                        os << "        " << key;
+                        for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
+                        os << groupNames_.size() << " (";
+                        for (std::size_t i = 0; i < groupNames_.size(); ++i) os << " 1 ( " << get(i) << " )";
+                        os << " );\n";
+                    };
+                    os << "    " << interactionModel_ << "\n    {\n";
+                    lists("nEscape", [&](std::size_t i) { return std::to_string(escapeN_[i]); });
+                    lists("massEscape", [&](std::size_t i) { return fmt(escapeMass_[i].total(), prec); });
+                    lists("nStick", [&](std::size_t i) { return std::to_string(stickN_[i]); });
+                    lists("massStick", [&](std::size_t i) { return fmt(stickMass_[i].total(), prec); });
+                    os << "    }\n";
                 };
-                os << "    " << interactionModel_ << "\n    {\n";
-                lists("nEscape", [&](std::size_t i) { return std::to_string(escapeN_[i]); });
-                lists("massEscape", [&](std::size_t i) { return fmt(escapeMass_[i].total(), prec); });
-                lists("nStick", [&](std::size_t i) { return std::to_string(stickN_[i]); });
-                lists("massStick", [&](std::size_t i) { return fmt(stickMass_[i].total(), prec); });
-                os << "    }\n";
-            };
-            for (const std::string& m :
-                 multiInteraction_ ? multiModels_ : std::vector<std::string>{interactionModel_}) {
-                if (m.empty()) continue;
-                if (m != "recycleInteraction") {
-                    modelLists();
-                    continue;
+                for (const std::string& m :
+                     multiInteraction_ ? multiModels_ : std::vector<std::string>{interactionModel_}) {
+                    if (m.empty()) continue;
+                    if (m != "recycleInteraction") {
+                        modelLists();
+                        continue;
+                    }
+                    // RecycleInteraction: one list per recyclePatches entry with
+                    // one injector (the totals at the write's info()).
+                    auto rlists = [&](const char* key, auto get) {
+                        os << "        " << key;
+                        for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
+                        os << recycle_.size() << " (";
+                        for (const RecyclePair& rp : recycle_) os << " 1 ( " << get(rp) << " )";
+                        os << " );\n";
+                    };
+                    os << "    recycleInteraction\n    {\n";
+                    rlists("nRemoved", [](const RecyclePair& rp) { return std::to_string(rp.nRemovedW); });
+                    rlists("massRemoved", [&](const RecyclePair& rp) { return fmt(rp.massRemovedW, prec); });
+                    rlists("nInjected", [](const RecyclePair& rp) { return std::to_string(rp.nInjectedW); });
+                    rlists("massInjected", [&](const RecyclePair& rp) { return fmt(rp.massInjectedW, prec); });
+                    os << "    }\n";
                 }
-                // RecycleInteraction: one list per recyclePatches entry with
-                // one injector (the totals at the write's info()).
-                auto rlists = [&](const char* key, auto get) {
-                    os << "        " << key;
-                    for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
-                    os << recycle_.size() << " (";
-                    for (const RecyclePair& rp : recycle_) os << " 1 ( " << get(rp) << " )";
-                    os << " );\n";
-                };
-                os << "    recycleInteraction\n    {\n";
-                rlists("nRemoved", [](const RecyclePair& rp) { return std::to_string(rp.nRemovedW); });
-                rlists("massRemoved", [&](const RecyclePair& rp) { return fmt(rp.massRemovedW, prec); });
-                rlists("nInjected", [](const RecyclePair& rp) { return std::to_string(rp.nInjectedW); });
-                rlists("massInjected", [&](const RecyclePair& rp) { return fmt(rp.massInjectedW, prec); });
-                os << "    }\n";
-            }
-            os << "}\n\n";
+                os << "}\n\n";
             }
             // phaseChangeModel none writes nothing (inactive model).
             if (reacting_.kind != CloudKind::kinematic && reacting_.kind != CloudKind::thermo &&

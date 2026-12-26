@@ -62,7 +62,8 @@ public:
     const FaMesh& mesh() const;
     // One film time step of `deltaT`; `minusSnGradU`: -snGrad(U) of the gas
     // on the area faces (volSurfaceMapping::mapToSurface).
-    void evolve(const std::vector<P3>& minusSnGradU, double deltaT);
+    // `time`: the time the step ends at (the immersed bodies' motion).
+    void evolve(const std::vector<P3>& minusSnGradU, double deltaT, double time = 0);
     // The film surface velocity the gas sees: sqrt(2) Uf (quadratic profile).
     std::vector<P3> Us() const;
     // liquidFilmBase::addSources (a cloud's parcels on area face `face`):

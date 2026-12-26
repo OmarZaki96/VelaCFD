@@ -1032,6 +1032,13 @@ script = "tests/multiphase/foundation_plic_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13MultiphaseEuler"
+title = "OpenFOAM 13 multiphaseEuler module (phase-system alpha solve, implicit drag and virtual-mass pressure corrector, OF13 blending, energy and compressibility equations) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/foundation_multiphase_euler_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13Waves"
 title = "OpenFOAM 13 wave conditions, wave damping fvModels and incompressibleVoF step forms against stored OpenFOAM 13 results"
 shard = "multiphase-a"
@@ -1207,6 +1214,34 @@ script = "tests/solvers/ami2412_start_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "amiTopology2412"
+title = "OpenFOAM v2412 dynamicMotionSolverFvMeshAMI (cyclicAMI faces split 1-to-1 at every update) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/ami_topology_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "moveDynamicMesh2412"
+title = "OpenFOAM v2412 surfaceDisplacement clip and displacementSBRStress gradient (SnakeRiverCanyon) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/move_dynamic_mesh_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "implicitAMI2412"
+title = "OpenFOAM v2412 implicit cyclicAMI coupling (useImplicit) in the pressure equation, against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/implicit_ami_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "propellerInfo2412"
+title = "propellerInfo function object (OpenFOAM v2412: propeller performance, wake files, vtk disk) against stored v2412 results"
+shard = "heat-a"
+script = "tests/functionObjects/propeller_info_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "periodicAmi2412"
 title = "OpenFOAM v2412 cyclicPeriodicAMI (un-normalised weights, cylindrical interpolation about a rotational periodic patch) against stored v2412 results"
 shard = "heat-a"
@@ -1246,6 +1281,13 @@ name = "les2412"
 title = "OpenFOAM v2412 wall distance on non-wall patches, DeltaOmegaTilde/SLADelta, useSigma and IDDES fe (v2412 banner) against stored v2412 results"
 shard = "heat-a"
 script = "tests/solvers/les2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "turbulentInflow2412"
+title = "OpenFOAM v2412 planeChannel LES inlets (turbulentDigitalFilterInlet DFM/FSM with mappedFile mean/R, v2412 turbulentDFSEMInlet, v2412 vanDriest) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/turbulent_inflow2412_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -1607,7 +1649,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412AutoPatch"
-title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers) against stored v2412 results"
+title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers, vtkWrite of several regions) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_auto_patch_validation.sh"
 estimate = 1
@@ -1624,6 +1666,13 @@ name = "v2412SolidMovingCone"
 title = "OpenFOAM v2412 solidFoam movingCone (solid energy on a velocityComponentLaplacian moving mesh with meshFluxCorrection) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_solid_moving_cone_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2606MultiSolidAniso"
+title = "OpenFOAM v2606 multi-material solids (solidFoam pureZoneMixture, constAnIso, directionalSolidThermo walls) against stored v2606 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2606_multi_solid_aniso_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2212,7 +2261,7 @@ name = "icoReactingV2412"
 title = "icoReactingMultiphaseInterFoam in the v2412 dialect (rotating mixer, evaporation, tabulated thermo)"
 shard = "multiphase-a"
 script = "tests/multiphase/ico_reacting_v2412_validation.sh"
-estimate = 30
+estimate = 40
 
 [[gate]]
 name = "interMRF"
@@ -2593,6 +2642,13 @@ script = "tests/solvers/foundation_potential_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "filmIbmV2606"
+title = "v2606 kinematicThinFilmIBM (immersed moving bodies on a velocityFilmShell film: sine and constant rotation, direct and inverse-distance stencils) vs stored v2606 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_ibm_v2606_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "filmCloudV2412"
 title = "v2412 cloud-film coupling (kinematicSurfaceFilm on a velocityFilmShell film, filmSeparation, limitHeight) vs stored v2412 references"
 shard = "solvers-2"
@@ -2611,4 +2667,11 @@ name = "of14CaseSyntax"
 title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13VoFPcorrNames"
+title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr settings, alphaPhi.<phase> and rho written, and a restart from OpenFOAM 13's own fields, against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
 estimate = 1

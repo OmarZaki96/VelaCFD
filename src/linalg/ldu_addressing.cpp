@@ -6,6 +6,7 @@
 #include <atomic>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 
 #include "vela/mesh/poly_mesh.hpp"
@@ -321,75 +322,27 @@ const Coloring& LduAddressing::coloring() const {
                 nEll += width * S;
             }
         }
-        std::vector<label> ellCols(nEll, 0), ellSrc(nEll, -1);
+        std::vector<label> ellCols(nEll, 0);
+        std::vector<char> filled(nEll, 0);
         for (label p = 0; p < nCells_; ++p) {
             const label c = cells[p];
             for (label e = 0; e < len[p]; ++e) {
                 const label q = start[p] + e * S;
                 ellCols[q] = hRowCols_[hRowOffsets_[c] + e];
-                ellSrc[q] = hRowOffsets_[c] + e;
+                filled[q] = 1;
             }
         }
         col->nEll = nEll;
         col->ellStart.assign(start);
         col->ellLen.assign(len);
         col->ellCols.assign(ellCols);
-        col->ellSrc.assign(ellSrc);
         std::vector<label> position(nCells_);
         for (label p = 0; p < nCells_; ++p) position[cells[p]] = p;
         for (label q = 0; q < nEll; ++q) {
-            if (ellSrc[q] >= 0 && ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
+            if (filled[q] && ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
         }
         col->position.assign(position);
         col->ellPosCols.assign(ellCols);
-        // DILU split of the same slices (interface entries left out).
-        {
-            std::vector<label> dStart(nCells_), dLower(nCells_, 0), dUpper(nCells_, 0);
-            label nDilu = 0;
-            for (label k = 0; k < nColors; ++k) {
-                for (label p0 = col->hostOffsets[k]; p0 < col->hostOffsets[k + 1]; p0 += S) {
-                    const label p1 = std::min(p0 + S, col->hostOffsets[k + 1]);
-                    label width = 0;
-                    for (label p = p0; p < p1; ++p) {
-                        const label c = cells[p];
-                        for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
-                            if (hRowEntries_[q] >= nFaces_) continue;  // interface entry
-                            if (color[hRowCols_[q]] < k)
-                                ++dLower[p];
-                            else if (color[hRowCols_[q]] > k)
-                                ++dUpper[p];
-                        }
-                        dStart[p] = nDilu + (p - p0);
-                        width = std::max(width, dLower[p] + dUpper[p]);
-                    }
-                    nDilu += width * S;
-                }
-            }
-            std::vector<label> dCols(nDilu, 0), dSrc(nDilu, -1);
-            for (label p = 0; p < nCells_; ++p) {
-                const label c = cells[p], k = color[c];
-                label lo = 0, up = dLower[p];
-                for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
-                    if (hRowEntries_[q] >= nFaces_) continue;
-                    const label j = hRowCols_[q];
-                    label e;
-                    if (color[j] < k)
-                        e = lo++;
-                    else if (color[j] > k)
-                        e = up++;
-                    else
-                        continue;
-                    dCols[dStart[p] + e * S] = j;
-                    dSrc[dStart[p] + e * S] = q;
-                }
-            }
-            col->nDilu = nDilu;
-            col->diluStart.assign(dStart);
-            col->diluLower.assign(dLower);
-            col->diluUpper.assign(dUpper);
-            col->diluCols.assign(dCols);
-            col->diluSrc.assign(dSrc);
-        }
         coloring_ = std::move(col);
     }
     ColoringCacheEntry e;
@@ -414,6 +367,125 @@ const Coloring& LduAddressing::coloring() const {
     }
     cache.resize(std::max<std::size_t>(keep, 1));
     return *coloring_;
+}
+
+const std::vector<label>& LduAddressing::cuthillMcKeeOrder() const {
+    if (static_cast<label>(cmOrder_.size()) == nCells_) return cmOrder_;
+    const label n = nCells_;
+    std::vector<label> off(n + 1, 0);
+    for (label f = 0; f < nFaces_; ++f) {
+        ++off[hLower_[f] + 1];
+        ++off[hUpper_[f] + 1];
+    }
+    for (label c = 0; c < n; ++c) off[c + 1] += off[c];
+    std::vector<label> nbr(off[n]);
+    {
+        std::vector<label> fill(off.begin(), off.end() - 1);
+        for (label f = 0; f < nFaces_; ++f) {
+            nbr[fill[hLower_[f]]++] = hUpper_[f];
+            nbr[fill[hUpper_[f]]++] = hLower_[f];
+        }
+    }
+    auto deg = [&](label c) { return off[c + 1] - off[c]; };
+    auto before = [&](label a, label b) { return deg(a) != deg(b) ? deg(a) < deg(b) : a < b; };
+    std::vector<label> starts(n);
+    for (label c = 0; c < n; ++c) starts[c] = c;
+    std::sort(starts.begin(), starts.end(), before);
+    std::vector<char> seen(n, 0);
+    std::vector<label> order;
+    order.reserve(n);
+    for (label s : starts) {
+        if (seen[s]) continue;
+        seen[s] = 1;
+        std::size_t head = order.size();
+        order.push_back(s);
+        while (head < order.size()) {
+            const label c = order[head++];
+            const std::size_t first = order.size();
+            for (label k = off[c]; k < off[c + 1]; ++k) {
+                if (!seen[nbr[k]]) {
+                    seen[nbr[k]] = 1;
+                    order.push_back(nbr[k]);
+                }
+            }
+            std::sort(order.begin() + static_cast<std::ptrdiff_t>(first), order.end(), before);
+        }
+    }
+    cmOrder_ = std::move(order);
+    return cmOrder_;
+}
+
+bool LduAddressing::numberingScattered() const {
+    if (scattered_ < 0) {
+        const std::vector<label>& cm = cuthillMcKeeOrder();
+        std::vector<label> rank(nCells_);
+        for (label q = 0; q < nCells_; ++q) rank[cm[q]] = q;
+        constexpr label run = 1024;
+        label byNumber = 0, byOrder = 0;
+        for (label f = 0; f < nFaces_; ++f) {
+            byNumber += hLower_[f] / run != hUpper_[f] / run;
+            byOrder += rank[hLower_[f]] / run != rank[hUpper_[f]] / run;
+        }
+        scattered_ = 2 * byNumber > nFaces_ && byNumber > 2 * byOrder ? 1 : 0;
+    }
+    return scattered_ == 1;
+}
+
+const Coloring& LduAddressing::diluColoring() const {
+    const Coloring& col = coloring();
+    static std::mutex m;
+    std::lock_guard<std::mutex> lock(m);
+    if (col.diluBuilt) return col;
+    // DILU split of the colour slices (interface entries left out).
+    constexpr label S = Coloring::ellSlice;
+    const label nColors = col.nColors;
+    const std::vector<label> cells = col.cells.toHost();
+    const std::vector<label> color = col.color.toHost();
+    std::vector<label> dStart(nCells_), dLower(nCells_, 0), dUpper(nCells_, 0);
+    label nDilu = 0;
+    for (label k = 0; k < nColors; ++k) {
+        for (label p0 = col.hostOffsets[k]; p0 < col.hostOffsets[k + 1]; p0 += S) {
+            const label p1 = std::min(p0 + S, col.hostOffsets[k + 1]);
+            label width = 0;
+            for (label p = p0; p < p1; ++p) {
+                const label c = cells[p];
+                for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
+                    if (hRowEntries_[q] >= nFaces_) continue;  // interface entry
+                    if (color[hRowCols_[q]] < k)
+                        ++dLower[p];
+                    else if (color[hRowCols_[q]] > k)
+                        ++dUpper[p];
+                }
+                dStart[p] = nDilu + (p - p0);
+                width = std::max(width, dLower[p] + dUpper[p]);
+            }
+            nDilu += width * S;
+        }
+    }
+    std::vector<label> dCols(nDilu, 0);
+    for (label p = 0; p < nCells_; ++p) {
+        const label c = cells[p], k = color[c];
+        label lo = 0, up = dLower[p];
+        for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
+            if (hRowEntries_[q] >= nFaces_) continue;
+            const label j = hRowCols_[q];
+            label e;
+            if (color[j] < k)
+                e = lo++;
+            else if (color[j] > k)
+                e = up++;
+            else
+                continue;
+            dCols[dStart[p] + e * S] = j;
+        }
+    }
+    col.nDilu = nDilu;
+    col.diluStart.assign(dStart);
+    col.diluLower.assign(dLower);
+    col.diluUpper.assign(dUpper);
+    col.diluCols.assign(dCols);
+    col.diluBuilt = true;
+    return col;
 }
 
 const BlockColoring& LduAddressing::blockColoring(label blockSize, BlockMode mode) const {
@@ -556,12 +628,25 @@ const BlockColoring& LduAddressing::blockColoring(label blockSize, BlockMode mod
     return *blockColoring_;
 }
 
-const BlockSchedule& LduAddressing::blockSchedule(label blockSize) const {
-    if (blockSchedule_ && blockSchedule_->blockSize == blockSize) return *blockSchedule_;
+const BlockSchedule& LduAddressing::blockSchedule(label blockSize, bool localOrder) const {
+    if (blockSchedule_ && blockSchedule_->blockSize == blockSize && blockSchedule_->localOrder == localOrder)
+        return *blockSchedule_;
     auto bs = std::make_unique<BlockSchedule>();
     const label B = std::max<label>(blockSize, 1);
     bs->blockSize = B;
+    bs->localOrder = localOrder;
     bs->nBlocks = (nCells_ + B - 1) / B;
+    // The cells in block order (cell numbers, or the Cuthill-McKee order)
+    // and each cell's place in it: block j holds places [j*B, (j+1)*B).
+    std::vector<label> ord;
+    if (localOrder) ord = cuthillMcKeeOrder();
+    auto at = [&](label q) { return localOrder ? ord[q] : q; };
+    std::vector<label> rank;
+    if (localOrder) {
+        rank.resize(nCells_);
+        for (label q = 0; q < nCells_; ++q) rank[ord[q]] = q;
+    }
+    auto rk = [&](label c) { return localOrder ? rank[c] : c; };
     // Wavefront of each cell: one past the latest of its in-block lower
     // neighbours over two-sided faces (interface entries are not part of
     // the factorisation, as in OpenFOAM).
@@ -572,20 +657,23 @@ const BlockSchedule& LduAddressing::blockSchedule(label blockSize) const {
     for (label j = 0; j < bs->nBlocks; ++j) {
         const label lo = j * B, hi = std::min(lo + B, nCells_);
         label nW = 0;
-        for (label c = lo; c < hi; ++c) {
+        for (label q = lo; q < hi; ++q) {
+            const label c = at(q);
             label w = 0;
             for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
                 const label col = hRowCols_[k];
-                if (col >= lo && col < c && hRowEntries_[k] < nFaces_) w = std::max(w, wave[col] + 1);
+                if (col >= nCells_ || hRowEntries_[k] >= nFaces_) continue;
+                const label rc = rk(col);
+                if (rc >= lo && rc < q) w = std::max(w, wave[col] + 1);
             }
             wave[c] = w;
             nW = std::max(nW, w + 1);
         }
         count.assign(nW + 1, 0);
-        for (label c = lo; c < hi; ++c) ++count[wave[c] + 1];
+        for (label q = lo; q < hi; ++q) ++count[wave[at(q)] + 1];
         for (label w = 0; w < nW; ++w) count[w + 1] += count[w];
         for (label w = 0; w < nW; ++w) waveStart.push_back(pos + count[w]);
-        for (label c = lo; c < hi; ++c) cells[pos + count[wave[c]]++] = c;
+        for (label q = lo; q < hi; ++q) cells[pos + count[wave[at(q)]]++] = at(q);
         pos += hi - lo;
         blockWaves[j + 1] = blockWaves[j] + nW;
         bs->maxWaves = std::max(bs->maxWaves, nW);
@@ -596,14 +684,17 @@ const BlockSchedule& LduAddressing::blockSchedule(label blockSize) const {
     std::vector<label> entStart(nCells_ + 1, 0), upperStart(nCells_), entPos, entRow;
     for (label p = 0; p < nCells_; ++p) {
         const label c = cells[p];
-        const label lo = (c / B) * B, hi = std::min(lo + B, nCells_);
+        const label rc = rk(c);
+        const label lo = (rc / B) * B, hi = std::min(lo + B, nCells_);
         entStart[p] = static_cast<label>(entPos.size());
         for (int upper = 0; upper < 2; ++upper) {
             if (upper) upperStart[p] = static_cast<label>(entPos.size());
             for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
                 const label col = hRowCols_[k];
-                if (col < lo || col >= hi || col == c || hRowEntries_[k] >= nFaces_) continue;
-                if ((col > c) != (upper == 1)) continue;
+                if (col >= nCells_ || col == c || hRowEntries_[k] >= nFaces_) continue;
+                const label rcol = rk(col);
+                if (rcol < lo || rcol >= hi) continue;
+                if ((rcol > rc) != (upper == 1)) continue;
                 entPos.push_back(posOf[col] - lo);
                 entRow.push_back(k);
             }

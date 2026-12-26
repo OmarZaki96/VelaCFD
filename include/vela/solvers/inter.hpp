@@ -284,6 +284,8 @@ protected:
     // a liquid thermo (sigmaLiquidPhase_ set).
     virtual void sigmaValues(Array<scalar>& cells, Array<scalar>& boundary) const;
 
+    // Name of the written alpha flux field (alphaPhi0.<phase1>, or OpenFOAM 13/14's alphaPhi.<phase1>).
+    std::string alphaPhiName() const;
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     // v1912 registers the mass flux rhoPhi (surfaceFieldValue on it);
     // OpenFOAM 13 also registers the phase-fraction flux as alphaPhi.<phase>.

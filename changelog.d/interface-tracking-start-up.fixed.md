@@ -1,1 +1,0 @@
-- interfaceTrackingFvMesh: the control points created at the first step now take OpenFOAM's start-up move (by the volume the surface rebuilt from the face centres sweeps), so a free surface that does not start flat moves as in OpenFOAM. The v2412 sloshing2D tutorial now matches v2412 (1.2e-3 before, 2.6e-10 now).

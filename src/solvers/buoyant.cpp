@@ -22,8 +22,8 @@
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
-#include "vela/solvers/steady_residual_notice.hpp"
 #include "vela/solvers/external_coupled.hpp"
+#include "vela/solvers/steady_residual_notice.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {

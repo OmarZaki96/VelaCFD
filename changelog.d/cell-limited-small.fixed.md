@@ -1,1 +1,0 @@
-- `cellLimited` gradients skip a face whose extrapolated change is below OpenFOAM's `small` (as OpenFOAM does) instead of only an exact zero.

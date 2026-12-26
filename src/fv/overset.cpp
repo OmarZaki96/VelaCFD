@@ -12,6 +12,7 @@
 #include "vela/fv/fv_context.hpp"
 #include "vela/io/case.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
+#include "vela/linalg/preconditioners.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -76,11 +77,12 @@ private:
 
 }  // namespace
 
-Overset::~Overset() = default;
+Overset::~Overset() { linalg::blockNaturalDICDefault(false); }
 
 Overset::Overset(const FvContext& ctx, std::vector<label> zoneID, overset::InverseDistanceSettings settings,
                  std::unique_ptr<Decomposition> decomposition)
     : ctx_(ctx), zoneID_(std::move(zoneID)), settings_(settings), dec_(std::move(decomposition)) {
+    linalg::blockNaturalDICDefault(true);
     if (static_cast<label>(zoneID_.size()) != ctx.nCells()) {
         throw std::runtime_error("overset: zoneID has " + std::to_string(zoneID_.size()) + " values, the mesh " +
                                  std::to_string(ctx.nCells()) + " cells");
@@ -455,21 +457,41 @@ void Overset::printAnalysis(std::ostream& os) const {
 }
 
 void Overset::stabiliseNorm(std::vector<scalar>& norm) const {
+    // OpenFOAM v2412 oversetFvMeshBase::normalisation: rows with |norm| <
+    // SMALL (hole cells) take a value extrapolated from the live cells, a
+    // front walking into the holes one cell layer per pass (each cell the
+    // mean of its valid neighbours, Jacobi). In decomposed runs the walk
+    // crosses processor faces (swapBoundaryCellList, syncFaceList).
     constexpr scalar kSmall = scalar(1e-15), kGreat = scalar(1e15);
     const label n = static_cast<label>(norm.size());
     bool any = false;
     for (scalar x : norm) any = any || x * x < kSmall * kSmall;
-    if (dec_) {
-        if (parallel::any(any))
-            throw std::runtime_error(
-                "overset: matrix rows with a zero diagonal (hole cells) need the normalisation walk, which is not "
-                "supported in decomposed runs yet");
-        return;
-    }
-    if (!any) return;
+    if (dec_ ? !parallel::any(any) : !any) return;
     const std::vector<label>& types = stencil_.cellTypes;
     const label nFaces = static_cast<label>(owner_.size());
     const label nIn = static_cast<label>(neighbour_.size());
+    // Processor faces: poly face -> ghost slot (FvMesh processor faces
+    // follow the internal faces).
+    std::vector<label> slotOf;
+    label nGhosts = 0;
+    if (dec_) {
+        const FvMesh& fm = ctx_.mesh();
+        const label nPolyIn = fm.nPolyInternalFaces();
+        nGhosts = fm.nGhosts();
+        slotOf.assign(static_cast<std::size_t>(nFaces), -1);
+        for (label i = 0; i < nGhosts; ++i)
+            slotOf[static_cast<std::size_t>(fm.polyFaces()[static_cast<std::size_t>(nPolyIn + i)])] = i;
+    }
+    // The neighbouring cells' values across the processor faces.
+    auto swap = [&](const std::vector<scalar>& cells) {
+        std::vector<scalar> h(cells);
+        h.resize(static_cast<std::size_t>(n + nGhosts), scalar(0));
+        Array<scalar> a(n + nGhosts);
+        a.assign(h);
+        ctx_.fillGhosts(a.data());
+        h = a.toHost();
+        return std::vector<scalar>(h.begin() + n, h.end());
+    };
     // primitiveMesh::cells(): owned faces, then neighboured faces.
     std::vector<label> off(static_cast<std::size_t>(n) + 1, 0);
     for (label f = 0; f < nFaces; ++f) ++off[owner_[f] + 1];
@@ -488,9 +510,22 @@ void Overset::stabiliseNorm(std::vector<scalar>& norm) const {
     for (label f = 0; f < nIn; ++f) {
         if ((types[owner_[f]] == overset::hole) != (types[neighbour_[f]] == overset::hole)) isFront[f] = 1;
     }
+    if (dec_)
+        for (label f = nIn; f < nFaces; ++f) {
+            const label k = slotOf[static_cast<std::size_t>(f)];
+            if (k < 0) continue;
+            if ((types[owner_[f]] == overset::hole) != (ghostTypes_[static_cast<std::size_t>(k)] == overset::hole))
+                isFront[f] = 1;
+        }
+    std::vector<scalar> nbrExt;
     // A plain boundary face's neighbour value is its own cell's.
     auto nbrOf = [&](label f, label c, const std::vector<scalar>& e) {
-        return f < nIn ? e[owner_[f] == c ? neighbour_[f] : owner_[f]] : e[owner_[f]];
+        if (f < nIn) return e[owner_[f] == c ? neighbour_[f] : owner_[f]];
+        if (dec_) {
+            const label k = slotOf[static_cast<std::size_t>(f)];
+            if (k >= 0) return nbrExt[static_cast<std::size_t>(k)];
+        }
+        return e[owner_[f]];
     };
     auto cellAverage = [&](label c, const std::vector<scalar>& e, std::vector<char>& front) {
         scalar avg = 0;
@@ -508,21 +543,36 @@ void Overset::stabiliseNorm(std::vector<scalar>& norm) const {
         return cnt > 0 ? avg / static_cast<scalar>(cnt) : e[c];
     };
     while (true) {
+        if (dec_) nbrExt = swap(ext);
         std::vector<char> newFront(static_cast<std::size_t>(nFaces), 0);
         std::vector<scalar> nn(ext);
+        std::vector<scalar> averaged(dec_ ? static_cast<std::size_t>(n) : 0, scalar(0));
         label changed = 0;
         for (label f = 0; f < nFaces; ++f) {
             if (!isFront[f]) continue;
             if (ext[owner_[f]] == -kGreat) {
                 nn[owner_[f]] = cellAverage(owner_[f], ext, newFront);
+                if (dec_) averaged[owner_[f]] = 1;
                 ++changed;
             }
             if (f < nIn && ext[neighbour_[f]] == -kGreat) {
                 nn[neighbour_[f]] = cellAverage(neighbour_[f], ext, newFront);
+                if (dec_) averaged[neighbour_[f]] = 1;
                 ++changed;
             }
         }
-        if (changed == 0) break;
+        if (dec_ ? !parallel::any(changed > 0) : changed == 0) break;
+        if (dec_) {
+            // syncFaceList(maxEqOp): a processor face the other side put
+            // on the front (it averaged its cell there and saw this side's
+            // cell invalid) is on this side's front too.
+            const std::vector<scalar> nbrAveraged = swap(averaged);
+            for (label f = nIn; f < nFaces; ++f) {
+                const label k = slotOf[static_cast<std::size_t>(f)];
+                if (k >= 0 && nbrAveraged[static_cast<std::size_t>(k)] != 0 && ext[owner_[f]] == -kGreat)
+                    newFront[f] = 1;
+            }
+        }
         ext.swap(nn);
         isFront.swap(newFront);
     }

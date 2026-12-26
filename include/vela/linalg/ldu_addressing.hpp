@@ -128,14 +128,13 @@ struct Coloring {
     // positions p of `cells` are cut into slices of ellSlice consecutive
     // positions of one colour, and entry e of position p is element
     // ellStart[p] + e * ellSlice. Threads of a warp then read consecutive
-    // elements. ellSrc maps elements to the row entry (index into rowCols;
-    // -1 for padding), entries keep their row order.
+    // elements. Entries keep their row order: entry e of position p is row
+    // entry rowOffsets[cells[p]] + e.
     static constexpr label ellSlice = 32;
     label nEll = 0;
     Array<label> ellStart;  // [nCells] by position
     Array<label> ellLen;    // [nCells] by position: entries of the row
     Array<label> ellCols;   // [nEll]
-    Array<label> ellSrc;    // [nEll]
     // Cells renumbered by position (colour-ordered vectors): position of
     // each cell, and ellCols as positions (halo columns, >= nCells, kept).
     Array<label> position;    // [nCells]
@@ -144,12 +143,14 @@ struct Coloring {
     // non-interface entries of position p whose column has an earlier colour
     // (diluLower[p] of them), then those with a later colour (diluUpper[p]),
     // each group in row order; entry e is element diluStart[p] + e * ellSlice.
-    label nDilu = 0;
-    Array<label> diluStart;  // [nCells] by position
-    Array<label> diluLower;  // [nCells] by position
-    Array<label> diluUpper;  // [nCells] by position
-    Array<label> diluCols;   // [nDilu], cells
-    Array<label> diluSrc;    // [nDilu], row entry (-1 for padding)
+    // Only LduAddressing::diluColoring() fills these in (built on its first
+    // call: most coloured matrices, such as GAMG levels, never need them).
+    mutable bool diluBuilt = false;
+    mutable label nDilu = 0;
+    mutable Array<label> diluStart;  // [nCells] by position
+    mutable Array<label> diluLower;  // [nCells] by position
+    mutable Array<label> diluUpper;  // [nCells] by position
+    mutable Array<label> diluCols;   // [nDilu], cells
 };
 
 // Order for natural-order (OpenFOAM) incomplete-Cholesky sweeps restricted
@@ -161,6 +162,10 @@ struct Coloring {
 // order serves the backward sweep.
 struct BlockSchedule {
     label blockSize = 0;
+    // Blocks of consecutive cells of cuthillMcKeeOrder() instead of
+    // consecutive cell numbers (the substitution order inside a block then
+    // follows that order too).
+    bool localOrder = false;
     label nBlocks = 0;
     Array<label> cells;       // [nCells], block by block, wavefront by wavefront
     Array<label> waveStart;   // [nWaves+1] positions in cells
@@ -281,9 +286,21 @@ public:
 
     // Lazily computed multicolour ordering (host setup, cached).
     const Coloring& coloring() const;
+    // coloring() with its multicolour DILU slices built (host setup, on the
+    // first call for this colouring).
+    const Coloring& diluColoring() const;
     // Lazily computed block incomplete-Cholesky order (host setup, cached
     // for the last block size asked for).
-    const BlockSchedule& blockSchedule(label blockSize) const;
+    const BlockSchedule& blockSchedule(label blockSize, bool localOrder = false) const;
+    // Cuthill-McKee order of the cells over two-sided faces (host, cached):
+    // breadth-first from the lowest-numbered cell of least degree in each
+    // connected part, neighbours taken by (degree, number). Consecutive
+    // cells of it are near each other whatever the mesh numbering.
+    const std::vector<label>& cuthillMcKeeOrder() const;
+    // Whether the cell numbering scatters neighbours: over half the
+    // two-sided faces join cells in different runs of 1024 cell numbers,
+    // and over twice as many as along cuthillMcKeeOrder() (cached).
+    bool numberingScattered() const;
     // Block multicolour order (host setup, cached for the last block size
     // asked for).
     // BlockMode::ranges: n contiguous index ranges (see BlockColoring).
@@ -352,6 +369,8 @@ private:
     // addressing again each move, usually with the same rows).
     mutable std::shared_ptr<const Coloring> coloring_;
     mutable std::unique_ptr<BlockSchedule> blockSchedule_;
+    mutable std::vector<label> cmOrder_;
+    mutable signed char scattered_ = -1;
     mutable std::unique_ptr<BlockColoring> blockColoring_, blockRanges_;
     std::uint64_t id_ = nextId();
     static std::uint64_t nextId();
