@@ -54,7 +54,8 @@ files() {
             for r in left right; do
                 for f in $MESHF; do echo "constant/$r/polyMesh/$f"; done
                 echo "0/$r/T"
-            done ;;
+            done
+            [ "$1" = mapint ] && echo postProcessing/left/g/0/line.xy ;;
         splitnew)
             for r in left right; do
                 for f in $MESHF; do echo "0.01/$r/polyMesh/$f"; done
@@ -99,7 +100,12 @@ runCase() {  # case dir name
             [ "$c" = splitnew ] && opt=(-noOverwrite)
             [ "$c" = splitold ] && opt=(-overwrite)
             (cd "$d" && "${U[@]}" blockMesh > log.blockMesh 2>&1 &&
-                "${U[@]}" splitMeshRegions -cellZones "${opt[@]}" > log.splitMeshRegions 2>&1) ;;
+                "${U[@]}" splitMeshRegions -cellZones "${opt[@]}" > log.splitMeshRegions 2>&1) || return 1
+            # mapint: foamPostProcess on a region (postProcessing/<region>/...).
+            if [ "$c" = mapint ]; then
+                (cd "$d" && "${U[@]}" foamPostProcess -region left -latestTime -func \
+                    "graphCell(name=g, start=(0.01 0.5 0.25), end=(0.99 0.5 0.25), fields=(T))" > log.foamPostProcess 2>&1)
+            fi ;;
         project | projectmm) (cd "$d" && "${U[@]}" blockMesh > log.blockMesh 2>&1) ;;
         post)
             (cd "$d" && "${U[@]}" blockMesh > log.blockMesh 2>&1 && "${SOLVER[@]}" > log.foamRun 2>&1 &&

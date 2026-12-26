@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <regex>
@@ -41,7 +42,9 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/mesh/fv_mesh.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::utilities {
@@ -283,8 +286,8 @@ Filter makeFilter(const std::string& s) {
 
 class PostProcessHost final : public functionObjects::Host {
 public:
-    explicit PostProcessHost(const std::string& caseDir)
-        : case_(caseDir), schemesDict_(case_.fvSchemes()), schemes_(schemesDict_) {
+    explicit PostProcessHost(const std::string& caseDir, const std::string& region = "")
+        : case_(caseDir, region), schemesDict_(case_.fvSchemes()), schemes_(schemesDict_) {
         polyMesh_ = &case_.readMesh();
         mesh_ = std::make_unique<FvMesh>(*polyMesh_);
         ctx_ = std::make_unique<fv::FvContext>(*mesh_);
@@ -550,9 +553,240 @@ const std::vector<std::string>& classOrder() {
 
 namespace {
 
+// ===================================== populationBalanceSetSizeDistribution
+
+// OpenFOAM 13's multiphaseEuler function populationBalanceSetSizeDistribution
+// (foamPostProcess -solver multiphaseEuler): sets a velocity group's size
+// fractions f<i>.<phase> to the allocation coefficients of a distribution
+// of diameters (etaV(i, distribution)) and writes them.
+struct SizeDistribution {
+    // multiFixedValue: diameters x and normalised probabilities P (sampleQ
+    // 3); fixedValue: one diameter with probability 1.
+    std::vector<double> x, P;
+    double min() const { return x.front(); }
+    double max() const { return x.back(); }
+    // Integral of PDF x^e from the lowest diameter to each of `at` (sorted):
+    // a sum of deltas, each counted once at <= the point (x < x_j+1 moves on).
+    std::vector<double> integralPDFxPow(const std::vector<double>& at, int e) const {
+        std::vector<double> r(at.size());
+        const auto pw = [e](double v) {
+            double q = 1;
+            for (int k = 0; k < std::abs(e); ++k) q *= v;
+            return e < 0 ? 1 / q : q;
+        };
+        std::size_t i = 0;
+        while (i < at.size() && at[i] < x[0]) r[i++] = 0;
+        double sum = P[0] * pw(x[0]);
+        for (std::size_t j = 0; j + 1 < x.size(); ++j) {
+            while (i < at.size() && at[i] < x[j + 1]) r[i++] = sum;
+            sum += P[j + 1] * pw(x[j + 1]);
+        }
+        while (i < at.size()) r[i++] = sum;
+        return r;
+    }
+};
+
+SizeDistribution readSizeDistribution(const io::Dictionary& d, const std::string& caseDir, const std::string& where) {
+    const char* kTool = "populationBalanceSetSizeDistribution";
+    const std::string type = d.get<std::string>("type");
+    SizeDistribution out;
+    const int Q = static_cast<int>(d.get<double>("Q"));
+    if (Q < 0 && !d.getOrDefault<bool>("allowNegativeQ", false))
+        throw std::runtime_error(where + ": the distribution exponent Q is negative");
+    const int q = 3 - Q;  // sampleQ 3
+    for (const char* k : {"units", "xUnits", "format"})
+        if (d.found(k)) io::refuse(kTool, where + ": distribution entry '" + std::string(k) + "'");
+    std::vector<std::pair<double, double>> values;
+    if (type == "fixedValue") {
+        out.x = {d.get<double>("value")};
+        out.P = {1};
+        return out;
+    }
+    if (type != "multiFixedValue")
+        io::refuse(kTool, where + ": distribution " + type + " (fixedValue, multiFixedValue)");
+    io::TokenList t;
+    if (d.found("file")) {
+        std::string f = d.get<std::string>("file");
+        if (!f.empty() && f[0] == '$') io::refuse(kTool, where + ": a file name with a variable (" + f + ")");
+        if (fs::path(f).is_relative()) f = (fs::path(caseDir) / f).string();
+        t = io::tokenize(io::readFileContents(f), f);
+    } else {
+        t = d.lookupStream("values");
+    }
+    // A list of (x P) pairs, with an optional size in front.
+    std::size_t i = 0;
+    const auto bad = [&] { throw std::runtime_error(where + ": cannot read the distribution's (x P) list"); };
+    if (i < t.size() && t[i].isNumber()) ++i;
+    if (i >= t.size() || !t[i].isPunct('(')) bad();
+    for (++i; i < t.size() && !t[i].isPunct(')');) {
+        if (i + 3 >= t.size() || !t[i].isPunct('(') || !t[i + 1].isNumber() || !t[i + 2].isNumber() ||
+            !t[i + 3].isPunct(')'))
+            bad();
+        values.emplace_back(t[i + 1].number(), t[i + 2].number());
+        i += 4;
+    }
+    if (i >= t.size() || values.empty()) bad();
+    std::stable_sort(values.begin(), values.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (std::size_t k = 1; k < values.size(); ++k)
+        if (values[k].second < 0) throw std::runtime_error(where + ": The probabilities are not all positive");
+    double sum = 0;
+    for (const auto& [xv, pv] : values) {
+        double xq = 1;
+        for (int k = 0; k < std::abs(q); ++k) xq *= xv;
+        out.x.push_back(xv);
+        out.P.push_back((q < 0 ? 1 / xq : xq) * pv);
+        sum += out.P.back();
+    }
+    for (double& p : out.P) p /= sum;
+    return out;
+}
+
+// Each velocity-group phase of the population balance, in phase order:
+// (phase, its size groups' dSph).
+struct VelocityGroupSizes {
+    std::string phase, balance;
+    std::vector<double> dSph;
+};
+
+std::vector<VelocityGroupSizes> readVelocityGroups(const std::string& caseDir) {
+    io::ParseOptions po;
+    po.caseDir = caseDir;
+    po.foundation = true;
+    const std::string file = caseDir + "/constant/phaseProperties";
+    const io::Dictionary pp = io::readDictionary(file, po);
+    std::vector<VelocityGroupSizes> out;
+    for (const io::Token& tk : pp.lookupStream("phases")) {
+        if (!tk.isWord()) continue;
+        const io::Dictionary* d = pp.findDict(tk.text);
+        if (!d || d->getOrDefault<std::string>("diameterModel", "") != "velocityGroup") continue;
+        const io::Dictionary& c = d->subDict("velocityGroupCoeffs");
+        VelocityGroupSizes vg;
+        vg.phase = tk.text;
+        vg.balance = c.get<std::string>("populationBalance");
+        if (c.getOrDefault<std::string>("shapeModel", "spherical") != "spherical")
+            io::refuse("populationBalanceSetSizeDistribution",
+                       file + ": " + tk.text + ": shapeModel " + c.get<std::string>("shapeModel") + " (spherical)");
+        // sizeGroups ({ dSph d; } ...): the dSph of each.
+        const io::TokenList& t = c.lookupStream("sizeGroups");
+        for (std::size_t i = 0; i + 1 < t.size(); ++i)
+            if (t[i].isWord() && t[i].text == "dSph" && t[i + 1].isNumber()) vg.dSph.push_back(t[i + 1].number());
+        if (vg.dSph.empty()) throw std::runtime_error(file + ": " + tk.text + ": no sizeGroups");
+        out.push_back(std::move(vg));
+    }
+    return out;
+}
+
+// Writes the size fractions of the velocity group(s) for each selected
+// time of `dataDir` (the case, or this process's processor directory).
+void setSizeDistribution(const io::Dictionary& fd, const std::string& funcName, const std::string& caseDir,
+                         const std::string& dataDir, const std::vector<io::TimeDir>& times,
+                         const io::WriteOptions& wopts) {
+    const char* kTool = "populationBalanceSetSizeDistribution";
+    const std::string where = "system/" + funcName;
+    const bool haveBal = fd.found("populationBalance"), havePhase = fd.found("phase");
+    if (haveBal == havePhase)
+        throw std::runtime_error(where + ": " + (haveBal ? "both" : "neither") + " of keywords populationBalance " +
+                                 (haveBal ? "and" : "or") + " phase defined");
+    const std::vector<VelocityGroupSizes> vgs = readVelocityGroups(caseDir);
+    std::string balance;
+    if (haveBal) {
+        balance = fd.get<std::string>("populationBalance");
+    } else {
+        const std::string ph = fd.get<std::string>("phase");
+        for (const auto& v : vgs)
+            if (v.phase == ph) balance = v.balance;
+        if (balance.empty()) throw std::runtime_error(where + ": phase " + ph + " has no velocityGroup diameter");
+    }
+    std::vector<const VelocityGroupSizes*> mine;
+    for (const auto& v : vgs)
+        if (v.balance == balance) mine.push_back(&v);
+    if (mine.empty()) throw std::runtime_error(where + ": no velocity group of population balance " + balance);
+    if (mine.size() > 1)
+        io::refuse(kTool, where + ": a population balance of more than one velocity group (" + balance + ")");
+    const VelocityGroupSizes& vg = *mine.front();
+    const SizeDistribution dist = readSizeDistribution(fd.subDict("distribution"), caseDir, where);
+    const std::vector<double>& dSph = vg.dSph;
+    const std::size_t n = dSph.size();
+    std::vector<double> xv(n);
+    for (std::size_t i = 0; i < n; ++i) xv[i] = 3.14159265358979323846 / 6 * (dSph[i] * dSph[i] * dSph[i]);
+    const double small = 1e-15, rootVSmall = std::sqrt(std::numeric_limits<double>::min());
+    // The integral of the basis function of groups [a, b] against the
+    // distribution (OpenFOAM's etaV(labelPair, distribution)).
+    const auto etaV = [&](std::size_t a, std::size_t b) {
+        const std::vector<double> ds = {a == 0 ? dist.min() * (1 - small) : dSph[a - 1], dSph[a], dSph[b],
+                                        b == n - 1 ? dist.max() * (1 + small) : dSph[b + 1]};
+        const std::vector<double> I0 = dist.integralPDFxPow(ds, 0);
+        std::vector<double> Iv = dist.integralPDFxPow(ds, -3);
+        for (double& v : Iv) v *= 6 / 3.14159265358979323846;
+        double c0a = 1, c0b = 0, c1a = 1, c1b = 0;
+        if (a != 0) {
+            const double x0 = 1 / xv[a - 1], xi = 1 / xv[a];
+            c0a = -x0 / (xi - x0);
+            c0b = 1 / (xi - x0);
+        }
+        if (b != n - 1) {
+            const double xi = 1 / xv[b], x1 = 1 / xv[b + 1];
+            c1a = x1 / (x1 - xi);
+            c1b = -1 / (x1 - xi);
+        }
+        return c0a * (I0[1] - I0[0]) + c0b * (Iv[1] - Iv[0]) + I0[2] - I0[1] + c1a * (I0[3] - I0[2]) +
+               c1b * (Iv[3] - Iv[2]);
+    };
+    const double vgI = etaV(0, n - 1);
+    const std::vector<io::PatchInfo> patches = io::readBoundary(io::polyMeshDir(dataDir));
+    for (const io::TimeDir& td : times) {
+        std::cout << "Time = " << td.name << "s\n\n" << funcName << ":\n";
+        const fs::path dir = fs::path(dataDir) / td.name;
+        for (std::size_t i = 0; i < n; ++i) {
+            const double eta = std::max(etaV(i, i), rootVSmall / static_cast<double>(n)) / std::max(vgI, rootVSmall);
+            const std::string name = "f" + std::to_string(i) + "." + vg.phase;
+            std::string src = (dir / name).string();
+            if (!io::fileExists(src)) src = (dir / ("fDefault." + vg.phase)).string();
+            if (!io::fileExists(src))
+                throw std::runtime_error("cannot find " + name + " or fDefault." + vg.phase + " in " + dir.string());
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            po.foundation = true;
+            io::FieldData f = io::readField(src, &patches, nullptr, -1, po);
+            f.name = name;
+            f.internalUniform = true;
+            f.internal = {eta};
+            for (std::size_t q = 0; q < f.patches.size(); ++q) {
+                io::PatchFieldData& pd = f.patches[q];
+                const bool proc = pd.type == "processor" || pd.type == "processorCyclic";
+                if (noValuePatchTypes().count(pd.type) && !proc) {
+                    pd.hasValue = false;
+                } else if (pd.type == "fixedValue" || pd.type == "calculated" || pd.type == "inletOutlet" ||
+                           pd.type == "outletInlet" || proc) {
+                    // (== sets the value; inletOutlet keeps its inletValue.)
+                    // (A patch with no faces here writes its empty list.)
+                    const bool none = patches[q].dict.getOrDefault<double>("nFaces", 1) == 0;
+                    pd.hasValue = true;
+                    pd.valueUniform = !none;
+                    pd.value = none ? std::vector<double>{} : std::vector<double>{eta};
+                } else {
+                    io::refuse(kTool, src + ": patch " + pd.name + ": type " + pd.type +
+                                          " (fixedValue, calculated, inletOutlet, outletInlet, and types without a value)");
+                }
+            }
+            io::Dictionary keep;
+            f.extra = keep;
+            std::cout << "    Writing " << name << "\n";
+            io::writeField((dir / name).string(), f, td.name, wopts);
+        }
+        std::cout << "\n";
+    }
+}
+
+}  // namespace
+
+namespace {
+
 int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation) {
     const char* const kTool = foundation ? "foamPostProcess" : "postProcess";
     std::string caseDir = ".";
+    std::string region, solver;
+    bool parallelRun = false;
     TimeOptions timeOpts;
     std::vector<std::string> funcSpecs;
     bool haveFunc = false;
@@ -566,6 +800,12 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             };
             if (s == "-case") {
                 caseDir = value();
+            } else if (s == "-region") {
+                region = value();
+            } else if (foundation && s == "-solver") {
+                solver = value();
+            } else if (foundation && s == "-parallel") {
+                parallelRun = true;
             } else if (s == "-func") {
                 funcSpecs.push_back(value());
                 haveFunc = true;
@@ -582,7 +822,7 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             } else if (s == "-constant") {
                 withConstant = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela postProcess [-case <dir>] -func <name(args)> | -funcs '(...)'\n"
+                std::cout << "Usage: vela postProcess [-case <dir>] [-region <name>] -func <name(args)> | -funcs '(...)'\n"
                              "                         [-time <ranges>] [-latestTime] [-noZero] [-constant]\n"
                              "Execute function objects on the fields of existing time directories, as\n"
                              "OpenFOAM's postProcess does. A name is looked up as system/<name>, else as a\n"
@@ -594,6 +834,57 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             } else {
                 throw std::runtime_error("unexpected argument " + s + " (vela postProcess -help)");
             }
+        }
+        // -solver multiphaseEuler with populationBalanceSetSizeDistribution
+        // functions only (OpenFOAM 13 pipeBend), also -parallel.
+        if (!solver.empty() || parallelRun) {
+            std::vector<std::pair<std::string, io::Dictionary>> psd;
+            for (const std::string& spec : funcSpecs) {
+                const FuncCall call = parseFunc(spec);
+                const std::string file = caseDir + "/system/" + call.name;
+                std::string type;
+                if (call.args.empty() && call.named.empty() && fs::is_regular_file(file)) {
+                    io::ParseOptions po;
+                    po.caseDir = caseDir;
+                    po.foundation = true;
+                    io::Dictionary d = io::readDictionary(file, po);
+                    if (const io::Dictionary* sub = d.findDict(call.name)) d = *sub;
+                    type = d.getOrDefault<std::string>("type", "");
+                    if (type == "populationBalanceSetSizeDistribution") psd.emplace_back(call.name, d);
+                }
+            }
+            if (psd.empty() || psd.size() != funcSpecs.size() || !region.empty())
+                io::refuse(kTool, std::string("option ") + (parallelRun ? "-parallel" : "-solver") +
+                                      " (only with populationBalanceSetSizeDistribution functions)");
+            if (!solver.empty() && solver != "multiphaseEuler")
+                throw std::runtime_error("-solver " + solver + ": populationBalanceSetSizeDistribution needs the "
+                                         "multiphaseEuler solver module");
+            if (solver.empty())
+                throw std::runtime_error("populationBalanceSetSizeDistribution: the population balance is not "
+                                         "loaded (run with -solver multiphaseEuler)");
+            std::string dataDir = caseDir;
+            if (parallelRun) {
+                int argc0 = 0;
+                char** argv0 = nullptr;
+                if (!parallel::init(argc0, argv0, true))
+                    throw std::runtime_error("-parallel: this VelaCFD was built without MPI (VELA_ENABLE_MPI)");
+                if (io::fileHandler::hasCollated(caseDir)) io::refuse(kTool, "-parallel with collated processor data");
+                dataDir = io::fileHandler::processorDir(caseDir, parallel::myRank());
+                if (!fs::is_directory(dataDir)) throw std::runtime_error("no " + dataDir);
+                if (parallel::myRank() != 0) {
+                    static std::ostream* null = new std::ostream(nullptr);
+                    std::cout.rdbuf(null->rdbuf());
+                }
+            }
+            std::cout << "Create time\n\n";
+            const std::vector<io::TimeDir> times = selectTimeDirs(dataDir, timeOpts, &std::cout);
+            if (times.empty()) io::refuse(kTool, "no time directory selected (OpenFOAM falls back to 'constant')");
+            std::cout << "Create mesh for time = " << times.front().name << "\n\n";
+            const io::ControlDict control = io::readControlDict(caseDir);
+            for (const auto& [name, d] : psd)
+                setSizeDistribution(d, name, caseDir, dataDir, times, control.writeOptions());
+            std::cout << "End\n\n";
+            return 0;
         }
         std::cout << "Create time\n\n";
         std::vector<io::TimeDir> times = selectTimeDirs(caseDir, timeOpts, &std::cout);
@@ -607,11 +898,12 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
         if (times.empty()) io::refuse(kTool, "no time directory selected (OpenFOAM falls back to 'constant')");
         for (const io::TimeDir& td : io::listTimes(caseDir)) {
             std::error_code ec;
-            if (fs::exists(fs::path(caseDir) / td.name / "polyMesh", ec))
+            if (fs::exists(fs::path(caseDir) / td.name / region / "polyMesh", ec))
                 io::refuse(kTool, "a mesh in a time directory (" + td.name + "/polyMesh)");
         }
-        std::cout << "Create mesh for time = " << times.front().name << "\n\n";
-        PostProcessHost host(caseDir);
+        std::cout << "Create mesh " << (region.empty() ? "" : region + " ") << "for time = " << times.front().name
+                  << "\n\n";
+        PostProcessHost host(caseDir, region);
         host.setModuleTypesGeneric(foundation);
         const io::ControlDict& control = host.caseRef().control();
         {
@@ -739,7 +1031,7 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
         std::vector<std::string> missingNow;
         auto selected = [&](const io::TimeDir& t) {
             const std::map<std::string, std::string> files =
-                fieldsIn(fs::path(host.caseRef().dataDir()) / t.name, true);
+                fieldsIn(fs::path(host.caseRef().dataDir()) / t.name / region, true);
             std::vector<std::pair<std::string, std::string>> out;
             missingNow.clear();
             for (const Filter& f : required) {
@@ -762,7 +1054,7 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             // sorted, which decides only names sharing a bucket).
             std::vector<std::string> order;
             if (foundation) {
-                const std::vector<std::string> all = foamHeadedFiles(fs::path(host.caseRef().dataDir()) / t.name);
+                const std::vector<std::string> all = foamHeadedFiles(fs::path(host.caseRef().dataDir()) / t.name / region);
                 FoamHashOrder first(128);
                 for (const std::string& n : all) first.insert(n);
                 order = first.keys();

@@ -3452,7 +3452,10 @@ void Surfaces::write() {
     for (Surface& s : surfaces_)
         if (s.iso) cutIso(s);
     const int P = host_.caseRef().control().writePrecision;
-    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    // OpenFOAM 13 writes another region's surfaces to
+    // postProcessing/<region>/<name> (writeFile).
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" /
+                         (io::foundationDialect() ? host_.regionName() : std::string()) / name_ / host_.timeName();
     bool rawDir = surfaces_.empty();
     for (const Surface& s : surfaces_)
         if (s.fmt.kind == Format::Raw || s.fmt.kind == Format::Vtk) rawDir = true;

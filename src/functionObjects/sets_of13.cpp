@@ -1680,7 +1680,8 @@ void SetsOF13::write() {
             if (q.referPatch >= 0) refuse("sets next to processorCyclic patches in decomposed runs");
             procPatches.push_back(q);
         }
-    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    // Another region: postProcessing/<region>/<name> (OpenFOAM 13 writeFile).
+    const fs::path dir = fs::path(host_.postProcessingDir()) / host_.regionName() / name_ / host_.timeName();
     if (parallel::master()) fs::create_directories(dir);
     const int P = host_.caseRef().control().writePrecision;
     const std::size_t cw = static_cast<std::size_t>(P) + 7;
@@ -2589,7 +2590,7 @@ void StreamlinesOF13::write() {
     host_.log() << "\n";
     if (joined.empty()) return;
 
-    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    const fs::path dir = fs::path(host_.postProcessingDir()) / host_.regionName() / name_ / host_.timeName();
     fs::create_directories(dir);
     std::ofstream os(dir / "tracks.vtk", std::ios::binary);
     os << "# vtk DataFile Version 2.0\ntracks\nASCII\nDATASET POLYDATA\n";

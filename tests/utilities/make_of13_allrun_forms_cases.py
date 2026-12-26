@@ -13,7 +13,8 @@ around the solver, each in its own Foundation case directory:
   splitold  the same with the deprecated -overwrite (its warning line)
   mapint    the same with a mappedInternal wall naming its own region as
             neighbourRegion (CHT wallBoiling's inlet): OpenFOAM 13 writes
-            that entry only when it names another region
+            that entry only when it names another region; then foamPostProcess
+            -region left (graphCell, written to postProcessing/left/g)
   project   blockMesh projecting block faces onto a `type triSurface`
             geometry read from a gzipped OBJ (constant/geometry); the face
             is not symmetric, since a symmetric one puts sample points
