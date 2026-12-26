@@ -9,7 +9,8 @@
 # finite-area mesh and fields), "region" (-region fluid, a uniform/ directory),
 # "regions" (-allRegions over fluid and solid, uniform/ in both places) and
 # "collated" (decomposed with -fileHandler collated: read from processors4/)
-# and "coded" ("region" with coded and expression patch fields, see coded()):
+# "coded" ("region" with coded and expression patch fields, see coded()) and
+# "collisions" ("cyclic" with collision records in its cloud):
 # meshed and decomposed (vela, or v2412 for the reference), each
 # processor's 0/ copied to 0.25/ (one value per processor changed), then
 # reconstructed with -time 0.25.
@@ -33,12 +34,32 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/reconstructPar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic region regions collated coded"
+CASES=${RECONSTRUCT_PAR2412_CASES:-"cyclic region regions collated coded collisions"}
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 mkdir -p "$WORK/control"
 cp -r "$WORK/cases/cyclic" "$WORK/control/cyclic"
 cp -r "$WORK/cases/region" "$WORK/cases/coded"
+# "collisions": "cyclic" whose cloud also has collision records, lists of
+# lists per particle (labelFieldField, vectorFieldField; empty, one and
+# several entries, components written as -0).
+cp -r "$WORK/cases/cyclic" "$WORK/cases/collisions"
+cat >> "$WORK/cases/collisions/post.py" << 'PYEOF'
+
+
+def lists(name, cls, item):
+    items = []
+    for i in range(len(parts)):
+        m = (i * 7) % 4
+        e = [item(i, j) for j in range(m)]
+        items.append("%d(%s)" % (m, " ".join(e)))
+    write(name, cls, items)
+
+
+lists("collisionRecordsPairAccessed", "labelFieldField", lambda i, j: str((i + j) % 2))
+lists("collisionRecordsPairData", "vectorFieldField",
+      lambda i, j: "(%s 1.25e-%d %.9g)" % ("-0" if (i + j) % 3 == 0 else "0.5", 3 + j, 0.003 * (i + 1)))
+PYEOF
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     BLOCK=(blockMesh); DECOMPOSE=(decomposePar); RECONSTRUCT=(reconstructPar); FAMESH=(makeFaMesh)
@@ -148,9 +169,9 @@ logBody() {  # case dir
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v reconstructPar >/dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
-    rm -rf "${REF:?}"
     for c in $CASES; do
         d="$WORK/cases/$c"
+        rm -rf "${REF:?}/$c"
         mkdir -p "$REF/$c"
         run "$d" 0 || { echo "OpenFOAM failed for $c"; tail -5 "$d"/log.*; exit 1; }
         logBody "$d" | gzip -9n > "$REF/$c/log.gz"

@@ -23,6 +23,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
 
@@ -1527,13 +1528,11 @@ SurfaceField<T> interpolate(const surfaceScalarField& phi, const VolField<T>& vf
 
 // OpenFOAM skewCorrectionVectors: Cpf - ((Sf & Cpf)/(Sf & d)) d per
 // internal face (Cpf = Cf - C_owner, d = C_neighbour - C_owner); the mesh is
-// skew when max(|scv| deltaCoeffs) >= 1e-5. Returns false, with no vectors,
-// on a mesh that is not skew. Meshes with coupled patches or decomposed
-// runs are refused (their coupled-face vectors and the parallel maximum are
-// not ported).
+// skew when max(|scv| deltaCoeffs) >= 1e-5 over all processors. Returns
+// false, with no vectors, on a mesh that is not skew. Coupled (processor,
+// cyclic) faces are internal faces with a ghost neighbour: OpenFOAM's
+// coupled-patch vectors, with the patch delta C_ghost - C_owner.
 bool skewCorrectionVectors(const FvContext& ctx, Array<Vec3>& scv) {
-    if (ctx.mesh().couplings().nGhosts > 0 || dist::active())
-        io::refuse("fvSchemes", "skewCorrected on a mesh with coupled patches or in a decomposed run");
     const FvView v = ctx.view();
     const label nIn = v.m.nInternalFaces;
     scv = Array<Vec3>(nIn);
@@ -1549,7 +1548,12 @@ bool skewCorrectionVectors(const FvContext& ctx, Array<Vec3>& scv) {
             s[f] = Cpf - (dot(Sf, Cpf) / dot(Sf, d)) * d;
             k[f] = mag(s[f]) * (scalar(1) / mag(d));
         });
-    if (nIn == 0 || linalg::maxMag(coeff.span()) < scalar(1e-5)) {
+    double skew = nIn == 0 ? 0.0 : static_cast<double>(linalg::maxMag(coeff.span()));
+    if (parallel::active()) {
+        const std::vector<double> all = parallel::allGathervOf(std::vector<double>{skew});
+        skew = *std::max_element(all.begin(), all.end());
+    }
+    if (nIn == 0 || skew < 1e-5) {
         scv = Array<Vec3>();
         return false;
     }
@@ -1568,6 +1572,7 @@ bool addSkewCorrection(const VolField<T>& vf, T* faceValues) {
     if (!skewCorrectionVectors(ctx, scv)) return false;
     vf.updateGhosts();
     const auto g = grad(vf, GradScheme{});
+    g.updateGhosts();  // coupled faces interpolate with the other side's gradient
     const GradType<T>* gi = g.internal().data();
     const Vec3* s = scv.data();
     const FvView v = ctx.view();
@@ -1954,7 +1959,8 @@ void pointCellsLSGrad(const VolField<T>& vf, GradType<T>* g) {
 // OpenFOAM's fourthGrad: the leastSquares gradient g2, then per internal
 // face, with dd = 0.5 d.(g2_N - g2_P), the owner loses lambda lsP dd and the
 // neighbour (1 - lambda) lsN dd (lsP/lsN the leastSquares vectors), in face
-// order (each cell's faces are listed in increasing order).
+// order (internal faces, then coupled faces: a coupled face's neighbour is
+// a ghost cell holding the other side's g2).
 template <class T>
 void fourthGradKernel(const FvView v, const GradType<T>* g2, GradType<T>* g) {
     parallel_for(
@@ -1962,7 +1968,7 @@ void fourthGradKernel(const FvView v, const GradType<T>* g2, GradType<T>* g) {
             GradType<T> G = g2[c];
             const scalar* inv = v.lsInvDd + 6 * c;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
+                const label f = v.m.cellFacesFoam[k];  // internal, then coupled faces
                 if (f >= v.m.nInternalFaces) continue;
                 const label o = v.m.owner[f], n = v.m.neighbour[f];
                 const T dd = scalar(0.5) * dotGrad(v.m.C[n] - v.m.C[o], g2[n] - g2[o]);
@@ -2028,14 +2034,14 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     } else if (s.kind == GradScheme::Kind::pointCellsLeastSquares) {
         pointCellsLSGrad(vf, g.internal().data());
     } else if (s.kind == GradScheme::Kind::fourth) {
-        if (ctx.mesh().couplings().nGhosts > 0 || dist::active() || ctx.overset())
-            io::refuse("gradSchemes",
-                       "fourth gradient of " + vf.name() +
-                           " on a mesh with coupled or processor patches (supported on uncoupled meshes)");
+        if (ctx.overset()) io::refuse("gradSchemes", "fourth gradient of " + vf.name() + " on an overset mesh");
         ctx.leastSquares();
         GradScheme ls;
         ls.kind = GradScheme::Kind::leastSquares;
         const auto g2 = gradUncached(vf, ls);
+        // Coupled faces (internal faces with a ghost neighbour) take the
+        // neighbour's leastSquares gradient: OpenFOAM's patchNeighbourField.
+        g2.updateGhosts();
         fourthGradKernel<T>(ctx.view(), g2.internal().data(), g.internal().data());
     } else if (s.kind == GradScheme::Kind::gaussCubic) {
         // Face values linear + the cubic correction, which takes the Gauss
