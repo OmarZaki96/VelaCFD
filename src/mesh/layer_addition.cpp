@@ -417,6 +417,30 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
             t[p] = m;
             grownFrom[p] = 1;
         }
+        // Points with no surface below (the domain box's sides, such as a
+        // ground plane under a body, which the cut does not offset) grow
+        // their layers into the fluid as without a surface: the box side
+        // stays and the cells above it give way.
+        std::vector<char> plain(nPoints, 0);
+        for (std::size_t p = 0; p < nPoints; ++p)
+            if (isWallPoint[p] && !fixed[p] && !std::isfinite((*bottom)[p][0])) {
+                plain[p] = 1;
+                t[p] = totalRel * h[p];
+            }
+        for (std::size_t fi = 0; fi < nFaces; ++fi) {
+            const VSpan fv = F.v(fi);
+            for (std::size_t k = 0; k < fv.size(); ++k) {
+                const auto a = static_cast<std::size_t>(fv[k]);
+                const auto b = static_cast<std::size_t>(fv[(k + 1) % fv.size()]);
+                if (isWallPoint[a] == isWallPoint[b]) continue;
+                const std::size_t w = isWallPoint[a] ? a : b, o = isWallPoint[a] ? b : a;
+                if (!plain[w]) continue;
+                const D3 d = sub(P[o], P[w]);
+                t[w] = std::min(t[w], s.maxEdgeFraction * std::sqrt(dot(d, d)));
+            }
+        }
+        for (std::size_t p = 0; p < nPoints; ++p)
+            if (plain[p] && t[p] < s.minThickness * h[p]) t[p] = 0;
     }
     if (!bottom)
         for (std::size_t p = 0; p < nPoints; ++p)
