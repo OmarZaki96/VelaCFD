@@ -92,6 +92,15 @@ int esiBannerVersion(const std::string& caseDir);
 // (openfoam.org, "Version: 14" gives 14); 0 without such a banner. Vela
 // reads OpenFOAM 14 cases with OpenFOAM 13's solver forms.
 int foundationBannerVersion(const std::string& caseDir);
+// A model's coefficient dictionary inside <d>: in an OpenFOAM 14 case
+// (banner of the running case) OpenFOAM 14's optionalTypeDict, i.e. the
+// sub-dictionary <type>, else <type>Coeffs, else <d> itself (an entry
+// <type> that is not a dictionary also gives <d>); otherwise
+// <type>Coeffs, else <d> (optionalSubDict, all other releases).
+const Dictionary& modelTypeDict(const Dictionary& d, const std::string& type);
+// foundationBannerVersion(notices().caseDir()) >= 14, remembered per case
+// directory (cheap to call while setting up fields and models).
+bool foundation14Case();
 
 // The combustion-model file of <constantDir> (suffix ".<phase>" or empty):
 // combustionProperties, else in the Foundation dialect OpenFOAM 14's

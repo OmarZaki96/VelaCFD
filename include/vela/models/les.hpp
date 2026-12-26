@@ -91,6 +91,8 @@ private:
     Array<label> wallBoundary_, wallCells_;
     mutable Array<Vec3> gatherU_, gatherUb_;
     mutable Array<scalar> gatherNut_, gatherNu_;
+    scalar yPlusCutOff_ = 500;          // OpenFOAM 13/14
+    scalar minWallFaceFraction_ = 0.1;  // OpenFOAM 13/14 (read only)
 };
 
 // The geometric deltas on their own (host, per cell).

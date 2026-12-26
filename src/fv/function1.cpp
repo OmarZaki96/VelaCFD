@@ -1135,7 +1135,8 @@ std::unique_ptr<Function1<T>> Function1<T>::New(const std::string& key, const io
     if (!ts.peek().isWord()) fail(dict, key, "expected a Function1 type or value");
     const std::string type = ts.next().text;
     // Coefficients: "<key>Coeffs" if present, else the enclosing dictionary.
-    const io::Dictionary* coeffs = dict.findDict(key + "Coeffs");
+    // OpenFOAM 14 no longer reads <key>Coeffs: always the enclosing one.
+    const io::Dictionary* coeffs = io::foundation14Case() ? nullptr : dict.findDict(key + "Coeffs");
     auto f = build<T>(key, type, &ts, coeffs ? *coeffs : dict, dict);
     if (!ts.eof()) fail(dict, key, "unexpected tokens after the " + type + " definition");
     return f;

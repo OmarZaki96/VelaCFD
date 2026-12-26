@@ -816,7 +816,11 @@ KOmega::KOmega(const ModelContext& mc, const io::Dictionary& coeffs) : KOmegaSST
     alphaOmega_ = coeff(coeffs, "alphaOmega", alphaOmega_);
 }
 
-void KOmega::validate() { correctNutKOmega(); }
+void KOmega::validate() {
+    // OpenFOAM 13/14 bound omega when the model is constructed.
+    if (foundation_) boundOmega13();
+    correctNutKOmega();
+}
 
 void KOmega::correctNutKOmega() {
     const fv::FvView v = k_.context().view();
@@ -875,10 +879,14 @@ void KOmega::correct(bool finalIter) {
         fv::fvScalarMatrix eqn = transportMatrix(omega_, D);
         const scalar gamma = gamma_, beta = beta_;
         const scalar* wi = omega_.internal().data();
-        const scalar* g0 = GbyNu.data();
+        const scalar* ki = k_.internal().data();
+        // OpenFOAM 13/14 write the production as gamma G omega/k (G from the
+        // nut before this step); v1912/v2412 as gamma G/nut.
+        const bool f13 = foundation_;
+        const scalar* g0 = f13 ? G.data() : GbyNu.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                sup[c] = gamma * g0[c];
+                sup[c] = f13 ? gamma * g0[c] * wi[c] / ki[c] : gamma * g0[c];
                 susv[c] = ((scalar(2) / scalar(3)) * gamma) * dU[c];
                 spp[c] = beta * wi[c];
             });
@@ -892,7 +900,11 @@ void KOmega::correct(bool finalIter) {
         freshOldTimeWallCells(omega_, wall_);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
-        bound(omega_, omegaMin_);
+        // OpenFOAM 13/14 replace bound(omega, omegaMin) by boundOmega.
+        if (foundation_)
+            boundOmega13();
+        else
+            bound(omega_, omegaMin_);
     }
 
     // Turbulent kinetic energy equation.
@@ -916,6 +928,7 @@ void KOmega::correct(bool finalIter) {
         solve(eqn, finalIter);
         bound(k_, kMin_);
     }
+    if (foundation_) boundOmega13();
 
     correctNutKOmega();
 }

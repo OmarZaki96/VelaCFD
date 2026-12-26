@@ -945,7 +945,8 @@ void updateAcmiWallWeights(WallData& w, const PolyMesh& mesh) {
 }
 
 void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
-                                   const Couplings* ncc, const std::vector<char>* skipWallFaces) {
+                                   const Couplings* ncc, const std::vector<char>* skipWallFaces,
+                                   const std::vector<scalar>* wallData, scalar yPlusCutOff) {
     if (nCorrections <= 0) return;
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
@@ -1013,6 +1014,9 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
             if (diff < 0) return false;
             if (diff < kSmall || (x.distSqr > kSmall && diff / x.distSqr < scalar(0.01))) return false;
         }
+        // WallLocationYPlus::update: no change where y/y* reaches the cut-off.
+        if (wallData && yPlusCutOff > 0 && dd / (*wallData)[static_cast<std::size_t>(w.wall - nIn)] >= yPlusCutOff)
+            return false;
         x.distSqr = dist2;
         x.wall = w.wall;
         return true;
@@ -1080,6 +1084,10 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
     faceToCell();
     for (label c = 0; c < nC; ++c)
         if (cellInfo[c].valid()) d.cells[c] = std::sqrt(cellInfo[c].distSqr);
+    if (wallData && d.data.size() == static_cast<std::size_t>(nC))
+        for (label c = 0; c < nC; ++c)
+            if (cellInfo[c].valid() && cellInfo[c].wall < nF)
+                d.data[c] = (*wallData)[static_cast<std::size_t>(cellInfo[c].wall - nIn)];
     for (label f = nIn; f < nF; ++f)
         if (faceInfo[f].valid()) d.boundary[f - nIn] = std::sqrt(faceInfo[f].distSqr) + kSmall;
     // y.correctBoundaryConditions(): the non-wall patches are zeroGradient,

@@ -28,8 +28,16 @@
 # the start: OpenFOAM 13's `omega = max(omega, ...)` (and epsilon's) also
 # assigns the patch values of the conditions that take an assignment (the
 # outlet's inletOutlet here, which blends), and nut there follows them.
+# kOmega: production gamma G omega/k (G from the nut before the step) and
+# omega >= k/(nutMaxCoeff nu) in place of bound(omega, omegaMin), after
+# both solves and at construction. v2f: epsilon >= CmuKEps k^2/(nutMaxCoeff
+# nu) in place of bound(epsilon, epsilonMin), and before each nut update
+# (both shown by their *Bounded variants, where the bounds act everywhere).
+# SpalartAllmaras: nut = nuTilda fv1(chi) with the fv1 of the nuTilda
+# before the solve (v1912 and v2412 take the new nuTilda's).
 # Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
-# 0.0751.
+# 0.0751, kOmega beta 0.072 -> 0.0721, v2f Ceps2 1.9 -> 1.9001,
+# SpalartAllmaras Cb1 0.1355 -> 0.1356.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -66,7 +74,12 @@ model() {  # variant
 }
 
 names() {  # variant
-    if [ "$(model "$1")" = kEpsilon ]; then echo "U p k epsilon nut"; else echo "U p k omega nut"; fi
+    case "$(model "$1")" in
+        kEpsilon) echo "U p k epsilon nut" ;;
+        v2f) echo "U p k epsilon v2 f nut" ;;
+        SpalartAllmaras) echo "U p nuTilda nut" ;;
+        *) echo "U p k omega nut" ;;
+    esac
 }
 
 # The bounded variants keep nut near its 1e-4 cap, so round-off of 1e-13
@@ -131,6 +144,8 @@ divSchemes
     div(phi,k) bounded Gauss limitedLinear 1;
     div(phi,epsilon) bounded Gauss limitedLinear 1;
     div(phi,omega) bounded Gauss limitedLinear 1;
+    div(phi,nuTilda) bounded Gauss limitedLinear 1;
+    div(phi,v2) bounded Gauss limitedLinear 1;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }
 laplacianSchemes { default Gauss linear corrected; }
@@ -144,7 +159,8 @@ EOF
 solvers
 {
     p { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "(U|k|epsilon|omega)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|k|epsilon|omega|nuTilda|v2)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    f { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
 SIMPLE { nNonOrthogonalCorrectors 0; consistent yes; }
 relaxationFactors { equations { U 0.9; ".*" 0.9; } }
@@ -167,17 +183,31 @@ EOF
     field "$c/0/omega" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 440.15' \
         'type fixedValue; value uniform 440.15;' 'type inletOutlet; inletValue uniform 440.15; value uniform 440.15;' \
         'type omegaWallFunction; value uniform 440.15;'
+    local nutWall=nutkWallFunction
+    [ "$m" = SpalartAllmaras ] && nutWall=nutUSpaldingWallFunction
     field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
-        'type calculated; value uniform 0;' 'type nutkWallFunction; value uniform 0;'
+        'type calculated; value uniform 0;' "type $nutWall; value uniform 0;"
+    field "$c/0/nuTilda" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 1e-4' 'type fixedValue; value uniform 1e-4;' \
+        'type inletOutlet; inletValue uniform 1e-4; value uniform 1e-4;' 'type fixedValue; value uniform 0;'
+    field "$c/0/v2" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.25' 'type fixedValue; value uniform 0.25;' \
+        'type inletOutlet; inletValue uniform 0.25; value uniform 0.25;' 'type fixedValue; value uniform 0.25;'
+    field "$c/0/f" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 1e-5' 'type fixedValue; value uniform 1e-5;' \
+        'type zeroGradient;' 'type fixedValue; value uniform 1e-5;'
 }
 
-MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded"
+MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded kOmega kOmegaBounded v2fBounded SpalartAllmaras"
 coeffs() {  # variant control
     case "$(model "$1"):$2" in
         kEpsilon:0) echo "C1 1.44;" ;;
         kEpsilon:1) echo "C1 1.4401;" ;;
         kOmegaSST:0) echo "beta1 0.075;" ;;
         kOmegaSST:1) echo "beta1 0.0751;" ;;
+        kOmega:0) echo "beta 0.072;" ;;
+        kOmega:1) echo "beta 0.0721;" ;;
+        v2f:0) echo "Ceps2 1.9;" ;;
+        v2f:1) echo "Ceps2 1.9001;" ;;
+        SpalartAllmaras:0) echo "Cb1 0.1355;" ;;
+        SpalartAllmaras:1) echo "Cb1 0.1356;" ;;
     esac
 }
 

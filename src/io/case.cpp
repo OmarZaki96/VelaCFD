@@ -438,6 +438,27 @@ int foundationBannerVersion(const std::string& caseDir) {
     // "dev" and other non-numbers: 0.
     return digits >= 1 && digits <= 2 ? n : 0;
 }
+bool foundation14Case() {
+    thread_local std::string dir;
+    thread_local bool known = false, of14 = false;
+    const std::string& now = notices().caseDir();
+    if (!known || now != dir) {
+        dir = now;
+        of14 = foundationBannerVersion(now) >= 14;
+        known = true;
+    }
+    return of14;
+}
+
+const Dictionary& modelTypeDict(const Dictionary& d, const std::string& type) {
+    if (foundation14Case()) {
+        const Entry* e = d.findEntry(type, false, false);
+        if (!e) e = d.findEntry(type + "Coeffs", false, false);
+        return e && e->isDict() ? e->dict() : d;
+    }
+    const Dictionary* c = d.findDict(type + "Coeffs");
+    return c ? *c : d;
+}
 namespace {
 CaseLocal<bool> v2412FlagValue(false);  // per case (vela ensemble)
 bool& v2412Flag() { return v2412FlagValue.get(); }
@@ -568,7 +589,22 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
             const Dictionary d = readDictionary(p.string(), po);
             for (const Entry* e : d.entries()) {
                 if (!e->isDict() || e->keyword() == "FoamFile") continue;
-                const Dictionary& o = e->dict();
+                // The model's coefficients may sit in <type>Coeffs (OpenFOAM
+                // 13) or `<type> { }` (OpenFOAM 14): translate them as if
+                // written in the model's own dictionary.
+                Dictionary flat(e->dict());
+                {
+                    const std::string t0 = flat.getOrDefault<std::string>("type", "");
+                    const Dictionary& sub = modelTypeDict(e->dict(), t0);
+                    // A sub-dictionary with its own `type` (the porosity
+                    // model of porosityForce) is the translator's to read.
+                    if (!t0.empty() && &sub != &e->dict() && !sub.found("type")) {
+                        const Dictionary coeffs(sub);
+                        flat.remove(e->dict().findDict(t0) == &sub ? t0 : t0 + "Coeffs");
+                        flat.merge(coeffs, Dictionary::MergeMode::Overwrite);
+                    }
+                }
+                const Dictionary& o = flat;
                 const std::string type = o.getOrDefault<std::string>("type", "");
                 const std::string& n = e->keyword();
                 if (type == "semiImplicitSource" && o.findDict("sources")) {
