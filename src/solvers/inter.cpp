@@ -654,8 +654,9 @@ void InterSolver::initFields() {
     updateStaticPressure(!io::foundationDialect());
     ctx_->registry().add(*pStatic_);
 
-    // alphaPhi0.<phase1>: read on a restart, else phi interpolate(alpha1).
-    const std::string apName = "alphaPhi0." + phase1_;
+    // alphaPhi0.<phase1> (OpenFOAM 13/14 incompressibleVoF: alphaPhi.<phase1>,
+    // the same flux): read on a restart, else phi interpolate(alpha1).
+    const std::string apName = alphaPhiName();
     if (case_.hasField(apName, startTimeName_)) {
         log_ << "Restarting alpha\n";
         restartAlphaPhi_ = true;
@@ -684,6 +685,8 @@ void InterSolver::initFields() {
     }
 }
 
+std::string InterSolver::alphaPhiName() const { return (foundationVoF_ ? "alphaPhi." : "alphaPhi0.") + phase1_; }
+
 const fv::volScalarField* InterSolver::findExtraScalarField(const std::string& name) const {
     if (pStatic_ && name == pStatic_->name()) return pStatic_.get();
     if (rho_ && name == "rho") return rho_.get();
@@ -702,8 +705,11 @@ void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     phaseTransport13WriteData(data);
     data.push_back(toFieldData(*pStatic_, dimensions(1, -1, -2), "calculated"));
     io::FieldData ap = toFieldData(*alphaPhi10_, dimensions(0, 3, -1));
-    ap.name = "alphaPhi0." + phase1_;
+    ap.name = alphaPhiName();
     data.push_back(std::move(ap));
+    // OpenFOAM 13/14 incompressibleVoF writes the mixture density
+    // (incompressibleTwoPhaseVoFMixture's rho is AUTO_WRITE).
+    if (foundationVoF_ && rho_) data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
     // Crank-Nicolson ddt(rho,U): its DDt0Field (boundary values untracked:
     // written as zero, not read back).
     if (rhoUCnSteps_ > 0)
@@ -1813,10 +1819,13 @@ void InterSolver::correctPhiInitial(bool logContinuity) {
         const auto divPhi = fv::fvc::div(*phi_);
         fv::fvScalarMatrix eqn = fv::fvm::laplacian(scalar(1), pcorr, lapS, gradS) == divPhi.internal();
         if (pcorr.needReference()) eqn.setReference(0, 0);
-        // OpenFOAM 13 (incompressibleDriftFlux) solves the initial
-        // correction with the pcorr settings alone.
+        // OpenFOAM 13 and 14 solve the initial correction with the pcorr
+        // settings alone, even when pcorrFinal exists: CorrectPhi steps its
+        // non-orthogonal loop with finalIter false, so the solution control
+        // never marks the solve final. pcorrFinal is used only when a case
+        // gives no pcorr entry.
         const bool finalName =
-            final && (!io::foundationDialect() || case_.fvSolution().subDict("solvers").findEntry("pcorrFinal"));
+            final && (!io::foundationDialect() || !case_.fvSolution().subDict("solvers").findEntry("pcorr"));
         logSolve(eqn.solve(linearSolver(finalName ? "pcorrFinal" : "pcorr")), false);
         if (final) {
             const auto fl = eqn.flux();
