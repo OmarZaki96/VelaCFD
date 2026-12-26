@@ -80,8 +80,10 @@
 # Ninth case (mixture): the keps case with mixtureKEpsilon in both phases
 # (OpenFOAM 13 form: km and epsilonm read, epsilonmWallFunction, the
 # liquid's model solving with the (air in water) dispersed drag and
-# virtual mass, epsilonm bounded with Cc2). Must-fail control: the water's
-# Cp 0.3.
+# virtual mass, epsilonm bounded with Cc2). km and epsilonm are convected
+# with linearUpwind limited, whose gradient is gradSchemes' "limited"
+# (cellLimited), not grad(km) (VelaCFD used grad(km): km 100% off).
+# Must-fail control: the water's Cp 0.3.
 #
 # Tenth case (les): the keps case with LES, continuousGasKEqn in the air and
 # NicenoKEqn in the water (cubeRootVol delta, the (air in water) dispersed
@@ -729,7 +731,9 @@ for n, src in (("km", "k.water"), ("epsilonm", "epsilon.water")):
     open(c + "/0/" + n, "w").write(s)
 open(c + "/constant/fvModels", "w").write("FoamFile { format ascii; class dictionary; object fvModels; }\n")
 edit("system/fvSchemes", lambda s: s.replace('    "div\\(alphaRhoPhi,(k|epsilon)\\)" Gauss upwind;',
-     '    "div\\(alphaRhoPhi,(k|epsilon)\\)" Gauss upwind;\n    "div\\(phim,(k|epsilon)m\\)" Gauss upwind;'))
+     '    "div\\(alphaRhoPhi,(k|epsilon)\\)" Gauss upwind;\n    "div\\(phim,(k|epsilon)m\\)" Gauss linearUpwind limited;'))
+edit("system/fvSchemes", lambda s: s.replace("gradSchemes { default Gauss linear; }",
+     "gradSchemes { default Gauss linear; limited cellLimited Gauss linear 1; }"))
 PYEOF
 }
 

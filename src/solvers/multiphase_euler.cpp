@@ -1229,7 +1229,7 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
     const scalar rho = ph.rho, nu = ph.nu;
 
     const fv::DivScheme ds = schemes_.div("div(" + ph.alphaPhi->name() + "," + un + ")");
-    auto M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*ph.alphaPhi, U, ds, gs));
+    auto M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*ph.alphaPhi, U, ds, schemes_.divGrad(ds, un)));
     {
         scalar* D = M->ldu().diag().data();
         Vec3* S = M->source().data();
@@ -1267,7 +1267,7 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
     // + (alpha/rho) Cvm (ddt(U) + div(phi, U) - Sp(div(phi), U)): row scaling.
     {
         const fv::DivScheme dsp = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
-        fv::fvVectorMatrix B = fv::fvm::div(*ph.phi, U, dsp, gs);
+        fv::fvVectorMatrix B = fv::fvm::div(*ph.phi, U, dsp, schemes_.divGrad(dsp, un));
         const auto divPhi = fv::fvc::div(*ph.phi);
         {
             scalar* D = B.ldu().diag().data();
@@ -1860,8 +1860,7 @@ void MultiphaseEulerSolver::substantiveDerivative(int i) {
     const label nc = ctx_->nCells();
     const std::string un = ph.U->name();
     const fv::DivScheme ds = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
-    const fv::GradScheme gs = schemes_.grad("grad(" + un + ")");
-    const auto divPhiU = fv::fvc::div(*ph.phi, *ph.U, ds, gs);
+    const auto divPhiU = fv::fvc::div(*ph.phi, *ph.U, ds, schemes_.divGrad(ds, un));
     const auto divPhi = fv::fvc::div(*ph.phi);
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
     Vec3* o = ph.DDtU.data();

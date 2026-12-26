@@ -1701,10 +1701,10 @@ void TwoPhaseEulerSolver::correctIATE(int i, bool finalIter) {
     Array<scalar> R;
     iateSource(i, R);
     const std::string n = k.name();
-    const fv::GradScheme gs = schemes_.grad("grad(" + n + ")");
     fv::fvScalarMatrix M = fv::fvm::ddt(k, static_cast<scalar>(time_->deltaT()), schemes_.ddt("ddt(" + n + ")"),
                                         static_cast<scalar>(time_->deltaT0()));
-    M += fv::fvm::div(*ph.phi, k, schemes_.div("div(" + ph.phi->name() + "," + n + ")"), gs);
+    const fv::DivScheme kds = schemes_.div("div(" + ph.phi->name() + "," + n + ")");
+    M += fv::fvm::div(*ph.phi, k, kds, schemes_.divGrad(kds, n));
     {
         const auto dp = fv::fvc::div(*ph.phi);
         Array<scalar> sp = dp.internal().clone();
@@ -2591,8 +2591,7 @@ void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf, const Array<Vec
     }
     const std::string un = ph.U->name();
     const fv::DivScheme ds = schemes_.div("div(" + ph.phi->name() + "," + un + ")");
-    const fv::GradScheme gs = schemes_.grad("grad(" + un + ")");
-    const auto divPhiU = fv::fvc::div(*ph.phi, *ph.U, ds, gs);
+    const auto divPhiU = fv::fvc::div(*ph.phi, *ph.U, ds, schemes_.divGrad(ds, un));
     const auto divPhi = fv::fvc::div(*ph.phi);
     const RDt rDt = rdt();
     Vec3* o = ph.DDtU.data();
@@ -2798,9 +2797,9 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
                 const SW o = wr(oneMinus);
                 cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(1) - a(k, b); });
             }
-            const auto i1 = fv::fvc::interpolate(*phi_, alpha1, alphaScheme.interp, gs);
+            const auto i1 = fv::fvc::interpolate(*phi_, alpha1, alphaScheme.interp, schemes_.divGrad(alphaScheme, an));
             const auto i2 = fv::fvc::interpolate(mphir, oneMinus, alpharScheme.interp,
-                                                 schemes_.grad("grad(" + oneMinus.name() + ")"));
+                                                 schemes_.divGrad(alpharScheme, oneMinus.name()));
             fv::surfaceScalarField inner(ctx, "phirAlpha2", scalar(0));
             {
                 scalar* o = inner.values().data();
@@ -2808,7 +2807,8 @@ void TwoPhaseEulerSolver::solveAlpha(bool finalIter_) {
                 const scalar* w = i2.values().data();
                 parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? -(mp[f] * w[f]) : scalar(0); });
             }
-            const auto i3 = fv::fvc::interpolate(inner, alpha1, alpharScheme.interp, gs);
+            const auto i3 =
+                fv::fvc::interpolate(inner, alpha1, alpharScheme.interp, schemes_.divGrad(alpharScheme, an));
             scalar* o = alphaPhic1.values().data();
             const scalar* ph = phi_->values().data();
             const scalar* w1 = i1.values().data();
@@ -3623,11 +3623,11 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         if (!heUpdated[static_cast<std::size_t>(i)]) updatePhaseEnergyBoundaries(i);
         if (k2412()) createK2412(i);
         const fv::GradScheme gs = schemes_.grad("grad(" + hn + ")");
-        auto M = std::make_unique<fv::fvScalarMatrix>(
-            fv::fvm::div(*ph.alphaRhoPhi, he, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + hn + ")"), gs));
-        const auto divK =
-            fv::fvc::div(*ph.alphaRhoPhi, *ph.K, schemes_.div("div(" + ph.alphaRhoPhi->name() + ",K." + ph.name + ")"),
-                         schemes_.grad("grad(K." + ph.name + ")"));
+        const fv::DivScheme hds = schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + hn + ")");
+        auto M =
+            std::make_unique<fv::fvScalarMatrix>(fv::fvm::div(*ph.alphaRhoPhi, he, hds, schemes_.divGrad(hds, hn)));
+        const fv::DivScheme Kds = schemes_.div("div(" + ph.alphaRhoPhi->name() + ",K." + ph.name + ")");
+        const auto divK = fv::fvc::div(*ph.alphaRhoPhi, *ph.K, Kds, schemes_.divGrad(Kds, "K." + ph.name));
         const auto divP = fv::fvc::div(*ph.alphaPhi, *pStatic_, schemes_.div("div(" + ph.alphaPhi->name() + ",p)"),
                                        schemes_.grad("grad(p)"));
         {

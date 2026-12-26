@@ -1004,7 +1004,7 @@ void TwoPhaseEulerSolver::of13Compression(int i, int j, fv::surfaceScalarField& 
     const fv::volScalarField& ai = *pi.alpha;
     const fv::volScalarField& aj = *pj.alpha;
     const fv::DivScheme ds = schemes_.div("div(phir," + aj.name() + "," + ai.name() + ")");
-    const auto ajf = fv::fvc::interpolate(mphirc, aj, ds.interp, schemes_.grad("grad(" + aj.name() + ")"));
+    const auto ajf = fv::fvc::interpolate(mphirc, aj, ds.interp, schemes_.divGrad(ds, aj.name()));
     fv::surfaceScalarField phiC(ctx, "phiC", scalar(0));
     {
         scalar* o = phiC.values().data();
@@ -1013,7 +1013,7 @@ void TwoPhaseEulerSolver::of13Compression(int i, int j, fv::surfaceScalarField& 
         parallel_for(
             nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? -(m[f] * x[f]) : scalar(0); });
     }
-    const auto aif = fv::fvc::interpolate(phiC, ai, ds.interp, schemes_.grad("grad(" + ai.name() + ")"));
+    const auto aif = fv::fvc::interpolate(phiC, ai, ds.interp, schemes_.divGrad(ds, ai.name()));
     scalar* o = alphaPhi.values().data();
     const scalar* c = phiC.values().data();
     const scalar* x = aif.values().data();
@@ -1487,9 +1487,8 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                     continue;
                 }
                 fv::volScalarField& a = *ph.alpha;
-                const fv::GradScheme gs = schemes_.grad("grad(" + a.name() + ")");
                 const fv::DivScheme ds = schemes_.div("div(phi," + a.name() + ")");
-                const auto af = fv::fvc::interpolate(*ph.phi, a, ds.interp, gs);
+                const auto af = fv::fvc::interpolate(*ph.phi, a, ds.interp, schemes_.divGrad(ds, a.name()));
                 alphaPhis.emplace_back(ctx, "alphaPhi." + ph.name, scalar(0));
                 scalar* o = alphaPhis.back().values().data();
                 const scalar* p = ph.phi->values().data();
