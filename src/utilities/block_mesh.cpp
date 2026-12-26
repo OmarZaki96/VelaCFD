@@ -1061,9 +1061,11 @@ void sweepFacePoints(int nStoredCols, int nStoredRows, std::vector<Vec3>& pts, d
     }
     std::vector<double> fromFirst(static_cast<std::size_t>(nRows), 0.0), fromLast(static_cast<std::size_t>(nRows), 0.0);
     for (int r = 1; r < nRows - 1; ++r)
-        fromFirst[static_cast<std::size_t>(r)] = fromFirst[static_cast<std::size_t>(r - 1)] + dTurn[static_cast<std::size_t>(r)];
+        fromFirst[static_cast<std::size_t>(r)] =
+            fromFirst[static_cast<std::size_t>(r - 1)] + dTurn[static_cast<std::size_t>(r)];
     for (int r = nRows - 2; r > 0; --r)
-        fromLast[static_cast<std::size_t>(r)] = fromLast[static_cast<std::size_t>(r + 1)] - dTurn[static_cast<std::size_t>(r)];
+        fromLast[static_cast<std::size_t>(r)] =
+            fromLast[static_cast<std::size_t>(r + 1)] - dTurn[static_cast<std::size_t>(r)];
     const Vec3 chordFirst = P(0, -1) - P(0, 0), chordLast = P(-1, -1) - P(-1, 0);
     const Vec3 axFirst = unit(chordFirst), axLast = unit(chordLast);
     for (int r = 1; r < nRows - 1; ++r) {
@@ -2647,8 +2649,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     if (kind == "sweep") {
                         f.sweepFraction = c.number();
                         if (f.sweepFraction < 0 || f.sweepFraction > 1)
-                            throw std::runtime_error(c.where + ": the rotation fraction of a sweep face must be "
-                                                               "between 0 and 1");
+                            throw std::runtime_error(c.where +
+                                                     ": the rotation fraction of a sweep face must be "
+                                                     "between 0 and 1");
                         projFaces.push_back(f);
                         continue;
                     }

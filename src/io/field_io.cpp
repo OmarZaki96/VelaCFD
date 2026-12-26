@@ -315,8 +315,9 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
             if (!spec && pd->found("value")) continue;
             const std::string type = spec && spec->found("type") ? spec->get<std::string>("type") : "";
             if (!spec || (type != "zonal" && type != "surfaces" && type != "coded") || !internalFieldFunction())
-                refuse("fieldFunction", ctx + ": boundaryField/" + k + ": functionalFixedValue with a value function of type '" +
-                                            type + "' is not supported; only zonal, surfaces and coded are");
+                refuse("fieldFunction", ctx + ": boundaryField/" + k +
+                                            ": functionalFixedValue with a value function of type '" + type +
+                                            "' is not supported; only zonal, surfaces and coded are");
             if (looksLikePattern(k))
                 refuse("fieldFunction", ctx + ": boundaryField/" + k +
                                             ": functionalFixedValue under a patch-name pattern is not supported");
@@ -344,14 +345,19 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         // profile is evaluated here on the patch faces.
         if (foundationVersion() >= 14 && internalFieldFunction()) {
             const auto isAbl = [](const std::string& t) {
-                return t == "atmosphericBoundaryLayerVelocity" || t == "atmosphericBoundaryLayerTurbulentKineticEnergy" ||
+                return t == "atmosphericBoundaryLayerVelocity" ||
+                       t == "atmosphericBoundaryLayerTurbulentKineticEnergy" ||
                        t == "atmosphericBoundaryLayerTurbulentEpsilon";
             };
             const auto listText = [&](const std::vector<double>& v) {
                 const auto nc = static_cast<std::size_t>(f.nComponents);
                 std::ostringstream os;
                 os.precision(17);
-                os << "nonuniform List<" << (nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor")
+                os << "nonuniform List<"
+                   << (nc == 1   ? "scalar"
+                       : nc == 3 ? "vector"
+                       : nc == 6 ? "symmTensor"
+                                 : "tensor")
                    << "> " << v.size() / nc << "(";
                 for (std::size_t i = 0; i < v.size(); i += nc) {
                     if (nc == 1) {

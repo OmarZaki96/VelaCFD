@@ -1345,7 +1345,8 @@ int runCollapseEdges(const std::vector<std::string>& argv) {
             } else if (s == "-noZero") {
                 topt.noZero = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela collapseEdges [-case <dir>] [-overwrite] [-noOverwrite] [-dict <file>] [-collapseFaces]\n"
+                std::cout << "Usage: vela collapseEdges [-case <dir>] [-overwrite] [-noOverwrite] [-dict <file>] "
+                             "[-collapseFaces]\n"
                              "       [-collapseFaceSet <faceSet>] [-latestTime] [-time <ranges>] [-noZero]\n"
                              "Collapses small edges (and small or sliver faces) as OpenFOAM's collapseEdges does.\n";
                 return 0;

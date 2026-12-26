@@ -74,6 +74,16 @@ struct ChtMultiRegionSolver::Coupling {
     // the neighbour's kappa*deltaCoeffs (0: no layers).
     scalar contactRes = 0;
     bool layersInSeries = false;  // v2412: layers in series with the neighbour
+    // v2412 turbulentTemperatureCoupledBaffleMixed with layers: each side's
+    // layers (sum of thickness/kappa) lower that side's own conductance,
+    // kappa*deltaCoeffs -> 1/(1/(kappa*deltaCoeffs) + R).
+    bool baffleLayers = false;
+    scalar layerR = 0, nbrLayerR = 0;
+    // OpenFOAM 14 coupledTemperature `h` (uniform, or
+    // wallLayersHeatTransferCoefficient 1/sum(thickness/kappa)) of this
+    // side and of the neighbour's: each lowers the neighbour's
+    // kappa*deltaCoeffs, KD -> KD h/(h + KD), the neighbour's first (0: none).
+    scalar hOwn = 0, hNbr = 0;
     // Decomposed runs: the sample patch faces of all processors, gathered in
     // rank order each time the condition is updated; nbrFace then indexes
     // that list, and nbrT/nbrKDelta hold, per face of this patch, the
@@ -179,6 +189,49 @@ struct LumpedMassWall {
 }  // namespace cht_detail
 
 namespace {
+// OpenFOAM 14 coupledTemperature `h`: a uniform value, or a dictionary of
+// type wallLayersHeatTransferCoefficient (1/sum(thickness/kappa)); 0 when
+// absent. Other forms are refused by name.
+scalar readFoundationContactH(const io::Dictionary& pd, const std::string& where) {
+    const io::Entry* e = pd.findEntry("h");
+    if (!e) return 0;
+    if (pd.isDict("h")) {
+        const io::Dictionary& hd = pd.subDict("h");
+        const std::string type = hd.get<std::string>("type");
+        if (type != "wallLayersHeatTransferCoefficient")
+            io::refuse(
+                "coupledTemperature",
+                where + "h of type " + type + " (wallLayersHeatTransferCoefficient or a uniform value is supported)");
+        std::vector<double> thick, kap;
+        for (const char* key : {"thicknessLayers", "kappaLayers"}) {
+            std::vector<double>& v = key[0] == 't' ? thick : kap;
+            const io::TokenList& ts = hd.lookupStream(key);
+            for (std::size_t i = 0; i < ts.size(); ++i) {
+                const io::Token& t = ts[i];
+                // "N(...)" lists start with their size.
+                if (i == 0 && t.type == io::Token::Type::Label && ts.size() > 1) continue;
+                if (t.type == io::Token::Type::Scalar) v.push_back(t.scalarValue);
+                if (t.type == io::Token::Type::Label) v.push_back(static_cast<double>(t.labelValue));
+            }
+        }
+        if (thick.size() != kap.size() || thick.empty())
+            throw std::runtime_error(where + "h: thicknessLayers and kappaLayers differ in length or are empty");
+        double r = 0;
+        for (std::size_t k = 0; k < thick.size(); ++k) r += thick[k] / kap[k];
+        return static_cast<scalar>(1 / r);
+    }
+    const io::TokenList& ts = pd.lookupStream("h");
+    if (ts.size() == 2 && ts[0].type == io::Token::Type::Word && ts[0].text == "uniform") {
+        const io::Token& t = ts[1];
+        if (t.type == io::Token::Type::Scalar) return static_cast<scalar>(t.scalarValue);
+        if (t.type == io::Token::Type::Label) return static_cast<scalar>(t.labelValue);
+    }
+    if (ts.size() == 1) {
+        if (ts[0].type == io::Token::Type::Scalar) return static_cast<scalar>(ts[0].scalarValue);
+        if (ts[0].type == io::Token::Type::Label) return static_cast<scalar>(ts[0].labelValue);
+    }
+    io::refuse("coupledTemperature", where + "h other than a uniform value or wallLayersHeatTransferCoefficient");
+}
 // OpenFOAM 13: whether constant/<region>/dynamicMeshDict selects a mover.
 bool regionMeshMoves(const std::string& caseDir, const std::string& region) {
     const std::string f = caseDir + "/constant/" + region + "/dynamicMeshDict";
@@ -597,18 +650,41 @@ std::vector<std::pair<std::string, std::vector<std::string>>> readRegionProperti
 // refValue the neighbour's wall temperature, as v1912; with layersInSeries
 // (v2412) the layers and the neighbour's kappa*deltaCoeffs act in series
 // and refValue stays the neighbour's face-cell temperature.
+// v2412 layered conductance of turbulentTemperatureCoupledBaffleMixed:
+// kappa -> 1/(1/(kappa deltaCoeffs) + R)/deltaCoeffs, then times
+// deltaCoeffs again (OpenFOAM's operation order).
+VELA_HD inline scalar baffleLayeredKDelta(scalar kappa, scalar delta, scalar R) {
+    if (!(R > 0)) return kappa * delta;
+    scalar kd = kappa * delta;
+    kd = scalar(1) / kd;
+    kd += R;
+    kd = scalar(1) / kd;
+    return (kd / delta) * delta;
+}
+
 void coupledTemperatureKernel(label n, label start, const FvMeshView me, const FvMeshView nbr, const scalar* kappaMeB,
                               const scalar* kappaNbrB, scalar contactRes, bool layersInSeries, const scalar* TNbrC,
                               const scalar* TNbrB, const label* nbrFace, const scalar* qrMeB, const scalar* qrNbrB,
-                              scalar* refValue, scalar* refGrad, scalar* valueFraction) {
+                              scalar* refValue, scalar* refGrad, scalar* valueFraction, bool baffleLayers = false,
+                              scalar layerR = 0, scalar nbrLayerR = 0, scalar hOwn = 0, scalar hNbr = 0) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
             const label b = f - me.nInternalFaces;
             const label g = nbrFace[k];
             const label gb = g - nbr.nInternalFaces;
+            if (baffleLayers) {
+                const scalar KD = baffleLayeredKDelta(kappaMeB[b], me.deltaCoeffs[f], layerR);
+                const scalar KN = baffleLayeredKDelta(kappaNbrB[gb], nbr.deltaCoeffs[g], nbrLayerR);
+                refValue[k] = TNbrC[nbr.owner[g]];
+                refGrad[k] = 0;
+                valueFraction[k] = KN / (KN + KD);
+                return;
+            }
             const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
-            const scalar kn = kappaNbrB[gb] * nbr.deltaCoeffs[g];
+            scalar kn = kappaNbrB[gb] * nbr.deltaCoeffs[g];
+            if (hNbr > 0) kn *= hNbr / (hNbr + kn);
+            if (hOwn > 0) kn *= hOwn / (hOwn + kn);
             const bool wallT = contactRes > 0 && !layersInSeries;
             const scalar nbrKDelta =
                 contactRes > 0 ? (layersInSeries ? kn * contactRes / (kn + contactRes) : contactRes) : kn;
@@ -626,13 +702,29 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
 void coupledTemperatureGatheredKernel(label n, label start, const FvMeshView me, const scalar* kappaMeB,
                                       scalar contactRes, bool layersInSeries, const scalar* nbrT,
                                       const scalar* nbrKDeltaF, const scalar* qrMeB, const scalar* nbrQrF,
-                                      scalar* refValue, scalar* refGrad, scalar* valueFraction) {
+                                      scalar* refValue, scalar* refGrad, scalar* valueFraction,
+                                      bool baffleLayers = false, scalar layerR = 0, scalar nbrLayerR = 0,
+                                      scalar hOwn = 0, scalar hNbr = 0) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
             const label b = f - me.nInternalFaces;
+            if (baffleLayers) {
+                // The neighbour's kappa*deltaCoeffs arrives gathered: its
+                // layers apply to that product (the kappa round trip of
+                // the serial form is left out, an ulp at most).
+                const scalar KD = baffleLayeredKDelta(kappaMeB[b], me.deltaCoeffs[f], layerR);
+                scalar KN = nbrKDeltaF[k];
+                if (nbrLayerR > 0) KN = scalar(1) / (scalar(1) / KN + nbrLayerR);
+                refValue[k] = nbrT[k];
+                refGrad[k] = 0;
+                valueFraction[k] = KN / (KN + KD);
+                return;
+            }
             const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
-            const scalar kn = nbrKDeltaF[k];
+            scalar kn = nbrKDeltaF[k];
+            if (hNbr > 0) kn *= hNbr / (hNbr + kn);
+            if (hOwn > 0) kn *= hOwn / (hOwn + kn);
             const scalar nbrKDelta =
                 contactRes > 0 ? (layersInSeries ? kn * contactRes / (kn + contactRes) : contactRes) : kn;
             refValue[k] = nbrT[k];
@@ -2244,6 +2336,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             const bool twoPhase = pf.type() == fv::twoPhaseCoupledTemperatureType();
             bool wantQr = false, wantQrNbr = false, inertia = false;
             double resistance = 0;
+            scalar hOwn14 = 0;
             int tpLiquid = -1, tpVapour = -1;
             if (twoPhase) {
                 // compressible::turbulentTemperatureTwoPhaseRadCoupledMixed:
@@ -2310,10 +2403,25 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                     for (const char* key : {"alphaAni", "alpha"})
                         if (const io::Entry* e = pd.findEntry(key)) e->markUsed();
                 }
+                // OpenFOAM 14 coupledTemperature: the layers moved into
+                // `h` (wallLayersHeatTransferCoefficient), and bare
+                // thicknessLayers/kappaLayers are no longer read.
+                const bool of14 = rad && io::foundationDialect() && io::foundationBannerVersion(caseDir_) >= 14;
+                if (of14) {
+                    hOwn14 = readFoundationContactH(pd, where);
+                    if (pd.found("thicknessLayers") || pd.found("kappaLayers")) {
+                        for (const char* key : {"thicknessLayers", "kappaLayers"})
+                            if (const io::Entry* e = pd.findEntry(key)) e->markUsed();
+                        io::notices().ignored(pd, "thicknessLayers",
+                                              "OpenFOAM 14's coupledTemperature does not read thicknessLayers and "
+                                              "kappaLayers (it reads layers from h { type "
+                                              "wallLayersHeatTransferCoefficient; ... }); the wall has no layers");
+                    }
+                }
                 // Contact resistance of thin layers between the regions.
                 std::vector<double> thick, kap;
                 for (const char* key : {"thicknessLayers", "kappaLayers"}) {
-                    if (!pd.found(key)) continue;
+                    if (of14 || !pd.found(key)) continue;
                     std::vector<double>& v = key[0] == 't' ? thick : kap;
                     for (const io::Token& t : pd.lookupStream(key)) {
                         if (t.type == io::Token::Type::Scalar) v.push_back(t.scalarValue);
@@ -2353,6 +2461,8 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             c.wantQr = wantQr;
             c.wantQrNbr = wantQrNbr;
             c.thermalInertia = inertia;
+            c.hOwn = hOwn14;
+            if (hOwn14 > 0 && inertia) io::refuse("coupledTemperature", where + "h with thermalInertia");
             if (inertia) c.Told.resize(p.size);
             // v2412: the wall coupled implicitly (one energy system).
             c.implicit = pd.getOrDefault<bool>("useImplicit", false);
@@ -2371,11 +2481,19 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             // v2412: the layers' conductance 1/(sum + SMALL), in series with
             // the neighbour's (v1912: in place of it).
             c.layersInSeries = io::v2412Dialect();
+            c.layerR = static_cast<scalar>(resistance);
+            if (io::v2412Dialect() && pf.type() == "compressible::turbulentTemperatureCoupledBaffleMixed") {
+                // Linked to the neighbour side's layers once every region
+                // is set up (linkBaffleLayers).
+                c.baffleLayers = true;
+                c.layersInSeries = false;
+                resistance = 0;
+            }
             if (resistance > 0)
                 c.contactRes = static_cast<scalar>(c.layersInSeries ? 1 / (resistance + 1e-15) : 1 / resistance);
             if (resistance > 0 && c.layersInSeries && inertia)
                 io::refuse("coupledTemperature", where + "thicknessLayers with thermalInertia (OpenFOAM v2412 form)");
-            if (c.implicit && resistance > 0)
+            if (c.implicit && (resistance > 0 || (c.baffleLayers && c.layerR > 0)))
                 io::refuse("coupledTemperature", where + "useImplicit true with thicknessLayers/kappaLayers");
             for (std::size_t k = 0; k < regions_.size(); ++k)
                 if (regions_[k]->name == mp.sampleRegion) c.nbrRegion = static_cast<int>(k);
@@ -2484,6 +2602,27 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             if (r.couplings.back().intersection) intersectCoupling(r, r.couplings.back());
         }
     }
+    // v2412 turbulentTemperatureCoupledBaffleMixed: the neighbour side's
+    // own layers.
+    for (auto& rp : regions_)
+        for (Coupling& c : rp->couplings) {
+            if (!c.baffleLayers || c.nbrRegion < 0) continue;
+            for (const Coupling& o : regions_[static_cast<std::size_t>(c.nbrRegion)]->couplings)
+                if (o.patch == c.nbrPatch) c.nbrLayerR = o.layerR;
+        }
+    // OpenFOAM 14 coupledTemperature: the neighbour side's h.
+    for (auto& rp : regions_)
+        for (Coupling& c : rp->couplings) {
+            if (c.nbrRegion < 0) continue;
+            for (const Coupling& o : regions_[static_cast<std::size_t>(c.nbrRegion)]->couplings)
+                if (o.patch == c.nbrPatch && o.hOwn > 0) {
+                    if (c.ami || c.thermalInertia)
+                        io::refuse("coupledTemperature", "region " + rp->name + ", patch " +
+                                                             rp->ctx->patches()[c.patch].name +
+                                                             ": a neighbour with h and AMI or thermalInertia");
+                    c.hNbr = o.hOwn;
+                }
+        }
     for (auto& rp : regions_) {
         Region* r = rp.get();
         std::string specie;
@@ -2679,7 +2818,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
     for (auto& r : regions_) {
         if (!r->fluid && !r->vof) continue;
         functionObjectSolver(*r)->regionHostHook = [this](functionObjects::Host& primary,
-                                          const std::string& region) -> functionObjects::Host* {
+                                                          const std::string& region) -> functionObjects::Host* {
             for (auto& o : regions_) {
                 if (o->name != region || !o->solid || !o->cs) continue;
                 auto& h = solidFunctionHosts_[region];
@@ -3459,14 +3598,45 @@ cht_detail::ExternalWall readFoundationExternalWall(const fv::FvContext& ctx, co
     w.area = parallel::sum(w.area);
     if (pd.found("Q")) w.Qfn = fv::Function1<scalar>::New("Q", pd);
     if (pd.found("q")) w.qfn = fv::Function1<scalar>::New("q", pd);
-    if (pd.found("h")) w.hfn = fv::Function1<scalar>::New("h", pd);
+    // OpenFOAM 14: h is a field (uniform value) or a dictionary of type
+    // externalWallLayersHeatTransferCoefficient (h in series with the
+    // layers, before the radiative part is added) or
+    // wallLayersHeatTransferCoefficient (the layers alone); bare
+    // thicknessLayers/kappaLayers are not read.
+    const bool of14 = io::foundationBannerVersion(io::notices().caseDir()) >= 14;
+    if (of14 && pd.isDict("h")) {
+        const io::Dictionary& hd = pd.subDict("h");
+        const std::string type = hd.get<std::string>("type");
+        if (type != "externalWallLayersHeatTransferCoefficient" && type != "wallLayersHeatTransferCoefficient")
+            io::refuse("externalTemperature", where + "h of type " + type +
+                                                  " (externalWallLayersHeatTransferCoefficient, "
+                                                  "wallLayersHeatTransferCoefficient or a uniform value is supported)");
+        const std::vector<double> t = hd.get<std::vector<double>>("thicknessLayers");
+        const std::vector<double> k = hd.get<std::vector<double>>("kappaLayers");
+        if (t.size() != k.size() || t.empty())
+            throw std::runtime_error(where + "h: thicknessLayers and kappaLayers differ in length or are empty");
+        double hl = 0;
+        for (std::size_t j = 0; j < t.size(); ++j) hl += t[j] / k[j];
+        hl = 1 / hl;
+        if (type == "externalWallLayersHeatTransferCoefficient") hl = 1 / (1 / hd.get<double>("h") + 1 / hl);
+        w.hfn = fv::Function1<scalar>::NewOrDefault("h", io::Dictionary(), static_cast<scalar>(hl));
+    } else if (pd.found("h")) {
+        w.hfn = fv::Function1<scalar>::New("h", pd);
+    }
     if (pd.found("emissivity")) {
         w.haveEmissivity = true;
         w.emissivity = static_cast<scalar>(pd.get<double>("emissivity"));
         if (w.emissivity < 0 || w.emissivity > 1) throw std::runtime_error(where + "emissivity must be in 0..1");
     }
     if (w.hfn || pd.found("emissivity")) w.Ta = fv::Function1<scalar>::New("Ta", pd);
-    if (pd.found("thicknessLayers") || pd.found("kappaLayers")) {
+    if (of14 && (pd.found("thicknessLayers") || pd.found("kappaLayers"))) {
+        for (const char* key : {"thicknessLayers", "kappaLayers"})
+            if (const io::Entry* e = pd.findEntry(key)) e->markUsed();
+        io::notices().ignored(pd, "thicknessLayers",
+                              "OpenFOAM 14's externalTemperature does not read thicknessLayers and kappaLayers (it "
+                              "reads layers from h { type externalWallLayersHeatTransferCoefficient; ... }); the "
+                              "wall has no layers");
+    } else if (pd.found("thicknessLayers") || pd.found("kappaLayers")) {
         if (pd.found("emissivity"))
             throw std::runtime_error(where + "emissivity and thicknessLayers/kappaLayers are incompatible");
         const std::vector<double> t = pd.get<std::vector<double>>("thicknessLayers");
@@ -3662,11 +3832,11 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
             c.nbrT.assign(Tf);
             c.nbrKDelta.assign(Kf);
             if (c.qrNbr) c.nbrQr.assign(Qf);
-            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
-                                             c.layersInSeries, c.nbrT.data(), c.nbrKDelta.data(),
-                                             c.qr ? c.qr->boundary().data() : nullptr,
-                                             c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(),
-                                             mp.refGrad().data(), mp.valueFraction().data());
+            coupledTemperatureGatheredKernel(
+                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes, c.layersInSeries,
+                c.nbrT.data(), c.nbrKDelta.data(), c.qr ? c.qr->boundary().data() : nullptr,
+                c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(), mp.refGrad().data(),
+                mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR, c.hOwn, c.hNbr);
             if (c.thermalInertia) {
                 // As below (AMI is refused with thermalInertia at setup).
                 if (c.toldIndex != time_->timeIndex()) {
@@ -3720,9 +3890,12 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                 for (label i = c.xOffsets[k]; i < c.xOffsets[k + 1]; ++i) {
                     const auto j = static_cast<std::size_t>(c.xFaces[static_cast<std::size_t>(i)]);
                     const double a = c.xAreas[static_cast<std::size_t>(i)];
+                    // OpenFOAM 14 h of the neighbour side: on its own faces,
+                    // before the mapping.
+                    const double kj = c.hNbr > 0 ? Kh[j] * (c.hNbr / (c.hNbr + Kh[j])) : Kh[j];
                     w += a;
-                    kt += a * Kh[j] * Th[j];
-                    kd += a * Kh[j];
+                    kt += a * kj * Th[j];
+                    kd += a * kj;
                     if (!qh.empty()) qq += a * qh[j];
                 }
                 if (!(w > 0))
@@ -3738,11 +3911,11 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                 c.nbrQr.resize(mp.size());
                 c.nbrQr.assign(Qf);
             }
-            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
-                                             c.layersInSeries, c.nbrT.data(), c.nbrKDelta.data(),
-                                             c.qr ? c.qr->boundary().data() : nullptr,
-                                             c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(),
-                                             mp.refGrad().data(), mp.valueFraction().data());
+            coupledTemperatureGatheredKernel(
+                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes, c.layersInSeries,
+                c.nbrT.data(), c.nbrKDelta.data(), c.qr ? c.qr->boundary().data() : nullptr,
+                c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(), mp.refGrad().data(),
+                mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR, c.hOwn, 0);
             continue;
         }
         if (mp.size() == 0) continue;
@@ -3752,7 +3925,8 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                                  s.kappaB.data(), c.contactRes, c.layersInSeries, Tn.internal().data(),
                                  Tn.boundary().data(), c.nbrFace.data(), c.qr ? c.qr->boundary().data() : nullptr,
                                  c.qrNbr ? c.qrNbr->boundary().data() : nullptr, mp.refValue().data(),
-                                 mp.refGrad().data(), mp.valueFraction().data());
+                                 mp.refGrad().data(), mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR,
+                                 c.hOwn, c.hNbr);
         if (c.thermalInertia) {
             // The wall temperature of the previous time step.
             if (c.toldIndex != time_->timeIndex()) {

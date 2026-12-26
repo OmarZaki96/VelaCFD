@@ -1,0 +1,10 @@
+- OpenFOAM 13/14 cases: LamBremhorstKE follows OpenFOAM 13's form (its damping functions, epsilon source and bound); nut was up to 81% off.
+- OpenFOAM 13/14 cases: SSG takes OpenFOAM 13's terms and bounds; R was up to 12 times off. LRR's wall-reflection term follows OpenFOAM 13 (R 7% off near walls before).
+- OpenFOAM 13/14 cases: LienCubicKE uses OpenFOAM 13's small number (DBL_EPSILON) in its damping and wall terms, and the wall distance on wall faces is OpenFOAM 13's DBL_EPSILON; nut was up to 9% off.
+- OpenFOAM 13/14 cases: kkLOmega no longer stops on a missing wall-distance field.
+- OpenFOAM 14 cases: qZeta reads q and zeta when they are present and bounds zeta as OpenFOAM 14 does; nut was up to 11 times off.
+- OpenFOAM 13/14 cases: SpalartAllmarasDES, SpalartAllmarasDDES and SpalartAllmarasIDDES leave out ft2 and the low-Reynolds correction, use OpenFOAM 13's shielding constants (8, 3) and the IDDES shielding function of nuEff, as OpenFOAM 13 does; nut was up to 150% off. maxDeltaxyz (IDDES delta) takes OpenFOAM 13's form (9e-3 off before).
+- OpenFOAM 13/14 cases: kOmegaSSTDES reads CDES and FSST and limits the k dissipation as OpenFOAM 13 does (OpenFOAM 13 has no kOmegaSSTDDES or kOmegaSSTIDDES; Vela now refuses them there by name); nut was up to 8.6% off.
+- OpenFOAM 13/14 cases: the epsilon/omega/v2/f bounds no longer overwrite the values of wall-function patches.
+- Compressible LRR and SSG (all versions): the viscosity of the stress term was read at the wrong face index on boundary faces, and it was not refreshed between outer iterations (OpenFOAM uses the current thermo's mu/rho; OpenFOAM 13/14 the thermo's density). Velocity was up to 18% off.
+- OpenFOAM 13/14 `solver fluid` transient cases with an incompressible thermo (rhoConst, incompressiblePerfectGas, icoPolynomial, ...): pRefCell/pRefValue now set the pressure level, as OpenFOAM 13's pressureReference does (Vela applied them in steady runs only). In a closed domain the velocity was up to 45% off.

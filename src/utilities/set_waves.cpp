@@ -214,8 +214,8 @@ bool evaluateWaveFieldFunction(const std::string& caseDir, const std::string& re
                             liquidSwitch == "yes" || liquidSwitch == "y" || liquidSwitch == "1";
         values = cellFraction(wm, h, hp, !liquid);
     } else {
-        values = flat(cellAverage(wm, h, hp, waves.UGas(time, cc), waves.UGas(time, wm.points),
-                                  waves.ULiquid(time, cc), waves.ULiquid(time, wm.points)));
+        values = flat(cellAverage(wm, h, hp, waves.UGas(time, cc), waves.UGas(time, wm.points), waves.ULiquid(time, cc),
+                                  waves.ULiquid(time, wm.points)));
     }
     return true;
 }

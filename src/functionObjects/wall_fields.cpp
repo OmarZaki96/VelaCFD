@@ -262,8 +262,8 @@ void WallFunctionObject::reportWallHeatFlux() {
         if (io::foundationDialect()) {
             const scalar mean = integral / parallel::sum(area);
             if (log_) {
-                log << "    min, max, Q [W], q [W/m^2] for patch " << pl[i].name << " = " << host_.num(s.mn.x)
-                    << ", " << host_.num(s.mx.x) << ", " << host_.num(integral) << ", " << host_.num(mean) << "\n";
+                log << "    min, max, Q [W], q [W/m^2] for patch " << pl[i].name << " = " << host_.num(s.mn.x) << ", "
+                    << host_.num(s.mx.x) << ", " << host_.num(integral) << ", " << host_.num(mean) << "\n";
             }
             // The time column is the user time as a number, not the name.
             f.os() << f.fmt(std::strtod(host_.timeName().c_str(), nullptr));

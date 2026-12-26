@@ -130,9 +130,9 @@ int MdSolver::run() {
         long long nMols = nMolsLocal;
         if (parallel::active()) {
             // The sums over every processor (reduce).
-            scalar r[11] = {scalar(linMom.x), scalar(linMom.y), scalar(linMom.z), scalar(angMom.x), scalar(angMom.y),
-                            scalar(angMom.z), scalar(mass),     scalar(linKE),    scalar(angKE),    scalar(pe),
-                            scalar(rDotF)};
+            scalar r[11] = {scalar(linMom.x), scalar(linMom.y), scalar(linMom.z), scalar(angMom.x),
+                            scalar(angMom.y), scalar(angMom.z), scalar(mass),     scalar(linKE),
+                            scalar(angKE),    scalar(pe),       scalar(rDotF)};
             parallel::sum(r, 11);
             linMom = {double(r[0]), double(r[1]), double(r[2])};
             angMom = {double(r[3]), double(r[4]), double(r[5])};

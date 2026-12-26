@@ -1261,8 +1261,8 @@ cases+=("ductCyclicKOmegaSST simpleFoam velaSimple 20 U p phi k omega nut")
 cases+=("ductCyclicKEpsilon simpleFoam velaSimple 20 U p phi k epsilon nut")
 # Generalised-Newtonian (strain-rate dependent) viscosity: laminar
 # pitzDaily with a shear-thinning CrossPowerLaw fluid (simpleFoam), and the
-# cavity with HerschelBulkley and BirdCarreau fluids (pimpleFoam). The
-# controls perturb nu0.
+# cavity with HerschelBulkley, BirdCarreau and Casson fluids (pimpleFoam).
+# The controls perturb nu0 (Casson: m).
 nonNewtonian() {  # case model coefficients...
     local c=$1 model=$2; shift 2
     fd -entry nu -remove "$c/constant/transportProperties"
@@ -1282,6 +1282,12 @@ c="$WORK/cavityBirdCarreau"
 newCase "$WORK/cavity" "$c"
 nonNewtonian "$c" BirdCarreau "nu0 0.05; nuInf 0.01; k 0.5; n 0.5; a 2.5;"
 cases+=("cavityBirdCarreau pimpleFoam velaPimple 0.5 U p phi nu")
+# Casson (v1912 reads nuMin and nuMax at construction; nuMin_ and nuMax_ only
+# when transportProperties is re-read at run time, which this case never does).
+c="$WORK/cavityCasson"
+newCase "$WORK/cavity" "$c"
+nonNewtonian "$c" Casson "m 0.01; tau0 0.002; nuMin 0.005; nuMax 0.05;"
+cases+=("cavityCasson pimpleFoam velaPimple 0.5 U p phi nu")
 # Arrhenius temperature-dependent viscosity (nu *= exp(-alpha (T - Talpha)))
 # on the cavity: T from the TJunctionArrheniusBirdCarreauTransport
 # tutorial's energyTransport function object (Cp, kappa and rhoInf as

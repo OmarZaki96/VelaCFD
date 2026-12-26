@@ -857,7 +857,8 @@ struct PointInterp13 {
                     weights[static_cast<std::size_t>(i)] /= sums[static_cast<std::size_t>(p)];
             return;
         }
-        if (shared) throw std::runtime_error("cellPoint sets next to cyclic patches in decomposed runs are not supported yet");
+        if (shared)
+            throw std::runtime_error("cellPoint sets next to cyclic patches in decomposed runs are not supported yet");
         // Merge each group: own sources first, then the other members' (in
         // point order), normalised by the group's sum of weights.
         std::vector<std::vector<label>> members(static_cast<std::size_t>(np));

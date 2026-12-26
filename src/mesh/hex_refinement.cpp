@@ -259,9 +259,10 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, bool polyFaces) {
                     const Vec3 u = cp.rotationAxis / mag(cp.rotationAxis);
                     const auto about = [&](scalar deg) {
                         const scalar th = deg * scalar(M_PI) / 180, c = std::cos(th), s = std::sin(th);
-                        return Tensor{c + u.x * u.x * (1 - c),       u.x * u.y * (1 - c) - u.z * s, u.x * u.z * (1 - c) + u.y * s,
-                                      u.y * u.x * (1 - c) + u.z * s, c + u.y * u.y * (1 - c),       u.y * u.z * (1 - c) - u.x * s,
-                                      u.z * u.x * (1 - c) - u.y * s, u.z * u.y * (1 - c) + u.x * s, c + u.z * u.z * (1 - c)};
+                        return Tensor{
+                            c + u.x * u.x * (1 - c),       u.x * u.y * (1 - c) - u.z * s, u.x * u.z * (1 - c) + u.y * s,
+                            u.y * u.x * (1 - c) + u.z * s, c + u.y * u.y * (1 - c),       u.y * u.z * (1 - c) - u.x * s,
+                            u.z * u.x * (1 - c) - u.y * s, u.z * u.y * (1 - c) + u.x * s, c + u.z * u.z * (1 - c)};
                     };
                     const Tensor Rp = about(cp.rotationAngle), Rm = about(-cp.rotationAngle);
                     const Vec3 o = cp.rotationCentre;

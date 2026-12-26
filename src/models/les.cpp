@@ -86,9 +86,11 @@ std::array<bool, 3> emptyDirections(const PolyMesh& mesh, const MeshGeometry& ge
     return e;
 }
 
-const io::Dictionary& coeffsOf(const io::Dictionary& d, const std::string& type) {
-    const io::Dictionary* c = d.findDict(type + "Coeffs");
-    return c ? *c : d;
+// OpenFOAM 14 reads delta coefficients from <type> { } (optionalTypeDict).
+const io::Dictionary& coeffsOf(const io::Dictionary& d, const std::string& type) { return io::modelTypeDict(d, type); }
+const io::Dictionary* requiredCoeffs(const io::Dictionary& d, const std::string& type) {
+    const io::Dictionary& c = io::modelTypeDict(d, type);
+    return &c == &d ? nullptr : &c;
 }
 
 // Face geometry in PolyMesh numbering (FvMesh puts the coupled faces after
@@ -113,7 +115,9 @@ std::vector<scalar> geometricDelta(const ModelContext& mc, const io::Dictionary&
     const io::Dictionary& c = coeffsOf(dict, type);
     const MeshGeometry geom = polyNumberedGeometry(mc.U.context().mesh(), mc.polyMesh);
     if (type == "cubeRootVol") return cubeRootVolDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", 1));
-    if (type == "maxDeltaxyz") return maxDeltaxyzDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", 2));
+    // deltaCoeff defaults to 2 (OpenFOAM 13/14: 1).
+    if (type == "maxDeltaxyz")
+        return maxDeltaxyzDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", io::foundationDialect() ? 1 : 2));
     if (type == "maxDeltaxyzCubeRoot") {
         // max(maxDeltaxyz, cubeRootVol), both read from the (required)
         // maxDeltaxyzCubeRootCoeffs dictionary, also as IDDESDelta's hmax.
@@ -205,11 +209,18 @@ std::vector<scalar> cubeRootVolDelta(const PolyMesh& mesh, const MeshGeometry& g
 }
 
 std::vector<scalar> maxDeltaxyzDelta(const PolyMesh& mesh, const MeshGeometry& geom, scalar deltaCoeff) {
-    // Largest distance from the cell centre to the plane of one of its faces.
+    // Largest distance from the cell centre to the plane of one of its faces
+    // (OpenFOAM 13/14: to the face centre itself).
     std::vector<scalar> d(static_cast<std::size_t>(mesh.nCells), 0);
+    const bool f13 = io::foundationDialect();
     auto visit = [&](label c, label f) {
-        const Vec3 n = geom.faceAreas[f] / mag(geom.faceAreas[f]);
-        const scalar t = std::abs(dot(n, geom.faceCentres[f] - geom.cellCentres[c]));
+        scalar t;
+        if (f13) {
+            t = mag(geom.faceCentres[f] - geom.cellCentres[c]);
+        } else {
+            const Vec3 n = geom.faceAreas[f] / mag(geom.faceAreas[f]);
+            t = std::abs(dot(n, geom.faceCentres[f] - geom.cellCentres[c]));
+        }
         if (t > d[c]) d[c] = t;
     };
     for (label f = 0; f < mesh.nFaces(); ++f) {
@@ -230,9 +241,14 @@ IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDic
     IDDESDeltaFields out;
     // hmax: a delta named by `hmax`, by default maxDeltaxyz (deltaCoeff 2),
     // with its coefficients read from IDDESDeltaCoeffs.
-    out.hmax = c.found("hmax")
-                   ? geometricDelta(mc, renamedDelta(c, "hmax"), model)
-                   : maxDeltaxyzDelta(mc.polyMesh, geom, coeff(coeffsOf(c, "maxDeltaxyz"), "deltaCoeff", 2));
+    // OpenFOAM 13/14: always maxDeltaxyz, read from the LES dictionary's
+    // maxDeltaxyzCoeffs (deltaCoeff 1).
+    if (io::foundationDialect())
+        out.hmax = maxDeltaxyzDelta(mc.polyMesh, geom, coeff(coeffsOf(lesDict, "maxDeltaxyz"), "deltaCoeff", 1));
+    else
+        out.hmax = c.found("hmax")
+                       ? geometricDelta(mc, renamedDelta(c, "hmax"), model)
+                       : maxDeltaxyzDelta(mc.polyMesh, geom, coeff(coeffsOf(c, "maxDeltaxyz"), "deltaCoeff", 2));
     const WallDistance wd = caseWallDistance(mc, model, true);
     const label nC = mc.polyMesh.nCells, nF = mc.polyMesh.nFaces(), nIn = mc.polyMesh.nInternalFaces();
     std::vector<label> off(static_cast<std::size_t>(nC) + 1, 0), faces(static_cast<std::size_t>(nF + nIn));
@@ -288,7 +304,7 @@ VorticityDelta::VorticityDelta(const ModelContext& mc, const io::Dictionary& les
     // hmax (a delta of its own, maxDeltaxyz by default) is built by
     // OpenFOAM but never used by these deltas: only its entries are read.
     if (c.found("hmax")) (void)c.get<std::string>("hmax");
-    if (const io::Dictionary* h = lesDict.findDict("hmaxCoeffs")) (void)coeff(*h, "deltaCoeff", scalar(2));
+    if (const io::Dictionary* h = requiredCoeffs(lesDict, "hmax")) (void)coeff(*h, "deltaCoeff", scalar(2));
     const PolyMesh& pm = mc.polyMesh;
     const MeshGeometry g = polyNumberedGeometry(mc.U.context().mesh(), pm);
     const label nC = pm.nCells, nF = pm.nFaces(), nIn = pm.nInternalFaces();
@@ -415,12 +431,12 @@ std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDi
     if (type == "vanDriest") {
         // The initial filter width is the geometric delta; LESEddyViscosity
         // applies the van Driest damping in correct() (VanDriestDelta).
-        const io::Dictionary* c = lesDict.findDict("vanDriestCoeffs");
+        const io::Dictionary* c = requiredCoeffs(lesDict, "vanDriest");
         if (!c) throw std::runtime_error(model + ": delta vanDriest needs a vanDriestCoeffs dictionary");
         return lesDelta(mc, *c, model);
     }
     if (type == "smooth") {
-        const io::Dictionary* c = lesDict.findDict("smoothCoeffs");
+        const io::Dictionary* c = requiredCoeffs(lesDict, "smooth");
         if (!c) throw std::runtime_error(model + ": delta smooth needs a smoothCoeffs dictionary");
         const scalar ratio = c->get<scalar>("maxDeltaRatio");
         return smoothDelta(mc.polyMesh, mc.U.context().mesh().nGhosts() > 0, lesDelta(mc, *c, model), ratio, model);
@@ -521,12 +537,18 @@ VanDriestDelta::VanDriestDelta(const ModelContext& mc, const io::Dictionary& les
     : polyMesh_(mc.polyMesh),
       fvMesh_(mc.U.context().mesh()),
       geom_(polyNumberedGeometry(mc.U.context().mesh(), mc.polyMesh)) {
-    const io::Dictionary& c = lesDict.subDict("vanDriestCoeffs");
+    const io::Dictionary* cp = requiredCoeffs(lesDict, "vanDriest");
+    if (!cp) throw std::runtime_error(model + ": delta vanDriest needs a vanDriestCoeffs dictionary");
+    const io::Dictionary& c = *cp;
     geometric_ = lesDelta(mc, c, model);
     kappa_ = coeff(lesDict, "kappa", kappa_);
     Aplus_ = coeff(c, "Aplus", Aplus_);
     Cdelta_ = coeff(c, "Cdelta", Cdelta_);
     c.readIfPresent("calcInterval", calcInterval_);
+    if (io::foundationDialect()) {
+        yPlusCutOff_ = coeff(c, "yPlusCutOff", yPlusCutOff_);
+        c.readIfPresent("minWallFaceFraction", minWallFaceFraction_);  // non-conformal walls only
+    }
     if (calcInterval_ < 1) throw std::runtime_error(model + ": vanDriest calcInterval must be at least 1");
     const label nIn = polyMesh_.nInternalFaces();
     std::vector<label> bnd, cells;
@@ -592,10 +614,15 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
     // v2412 (wallDistAddressing): every cell takes the y* of its nearest
     // wall face, and y+ = y/y* above 500 (or an unreached cell) counts as
     // y* = GREAT, i.e. no damping.
+    // OpenFOAM 13/14 (fvPatchDistWave::calculateAndCorrect<WallLocationYPlus>):
+    // the plain wave with the cut-off yPlusCutOff, then two layers of exact
+    // distances to the wall polygons, carrying their y*.
     const bool v2412 = io::v2412Dialect();
+    const bool f13 = io::foundationDialect();
     constexpr scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);  // OpenFOAM GREAT
-    const WallDistance w = meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar,
-                                                v2412 ? scalar(0) : scalar(500));
+    WallDistance w = meshWaveWallDistance(polyMesh_, geom_, !f13, &fvMesh_.couplings(), false, &ystar,
+                                          v2412 ? scalar(0) : (f13 ? yPlusCutOff_ : scalar(500)));
+    if (f13) foundationCorrectWallDistance(polyMesh_, geom_, 2, w, nullptr, nullptr, &ystar, yPlusCutOff_);
     std::vector<scalar> d(geometric_.size());
     const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     for (std::size_t i = 0; i < d.size(); ++i) {

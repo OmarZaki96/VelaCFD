@@ -1454,8 +1454,7 @@ PressureInletOutletVelocityPatchField::PressureInletOutletVelocityPatchField(con
             // OpenFOAM 14 also writes per-face values (`nonuniform List`,
             // as its decomposePar does).
             const io::Entry* te = spec.dict->findEntry("tangentialVelocity");
-            const bool faceValues =
-                !te->isDict() && !te->stream().empty() && te->stream().front().isWord("nonuniform");
+            const bool faceValues = !te->isDict() && !te->stream().empty() && te->stream().front().isWord("nonuniform");
             if (!faceValues && (io::foundationDialect() || te->isDict())) {
                 tangentialFn_ = Function1<Vec3>::New("tangentialVelocity", *spec.dict);
                 tv.assign(static_cast<std::size_t>(size_), tangentialFn_->value(ctx_.registry().time()));

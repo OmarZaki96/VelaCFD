@@ -13,6 +13,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/case.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -91,7 +92,22 @@ void SpalartAllmaras::validate() { correctNut(); }
 
 void SpalartAllmaras::storeOldTimes() { nuTilda_.storeOldTime(); }
 
-void SpalartAllmaras::correctNut() {
+void SpalartAllmaras::storeFv1() {
+    const fv::FvView v = nut_.context().view();
+    const scalar nu = nu_, Cv1 = c_.Cv1;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
+    const scalar* ti = nuTilda_.internal().data();
+    const scalar* tb = nuTilda_.boundary().data();
+    fv1Cells_.resize(v.m.nCells);
+    fv1Faces_.resize(v.nBoundaryFaces);
+    scalar* fc = fv1Cells_.data();
+    scalar* fb = fv1Faces_.data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { fc[c] = fv1(ti[c] / (vc ? vc[c] : nu), Cv1); });
+    parallel_for(v.nBoundaryFaces, VELA_LAMBDA(label b) { fb[b] = fv1(tb[b] / (vf ? vf[b] : nu), Cv1); });
+}
+
+void SpalartAllmaras::correctNut(bool lagged) {
     const fv::FvView v = nut_.context().view();
     const scalar nu = nu_, Cv1 = c_.Cv1;
     const scalar* vc = nuCells();
@@ -100,11 +116,19 @@ void SpalartAllmaras::correctNut() {
     const scalar* tb = nuTilda_.boundary().data();
     scalar* ni = nut_.internal().data();
     scalar* nb = nut_.boundary().data();
-    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = ti[c] * fv1(ti[c] / (vc ? vc[c] : nu), Cv1); });
-    parallel_for(
-        v.nBoundaryFaces, VELA_LAMBDA(label b) {
-            nb[b] = v.boundaryActive[b] != 0 ? tb[b] * fv1(tb[b] / (vf ? vf[b] : nu), Cv1) : scalar(0);
-        });
+    if (lagged) {
+        const scalar* fc = fv1Cells_.data();
+        const scalar* fb = fv1Faces_.data();
+        parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = ti[c] * fc[c]; });
+        parallel_for(
+            v.nBoundaryFaces, VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? tb[b] * fb[b] : scalar(0); });
+    } else {
+        parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = ti[c] * fv1(ti[c] / (vc ? vc[c] : nu), Cv1); });
+        parallel_for(
+            v.nBoundaryFaces, VELA_LAMBDA(label b) {
+                nb[b] = v.boundaryActive[b] != 0 ? tb[b] * fv1(tb[b] / (vf ? vf[b] : nu), Cv1) : scalar(0);
+            });
+    }
     nutWallFunctions(kZero_);
     fixNutPatchValues();
     nut_.correctBoundaryConditions();
@@ -119,6 +143,10 @@ void SpalartAllmaras::correct(bool finalIter) {
     const scalar* vf = nuFaces();
 
     Array<scalar> sp(nc), su(nc);
+    // OpenFOAM 13/14 (Foundation) set nut from the fv1 of the nuTilda
+    // before the solve (correctNut(fv1)); v1912 and v2412 recompute it.
+    const bool lagFv1 = io::foundationDialect();
+    if (lagFv1) storeFv1();
     // OpenFOAM's right-hand side (fvOptions, fvm::Sp) is built first: grad(nuTilda)
     // and DnuTildaEff see the updated boundary values.
     updateBoundaryCoeffs(nuTilda_);
@@ -170,7 +198,7 @@ void SpalartAllmaras::correct(bool finalIter) {
     bound(nuTilda_, scalar(0));
     nuTilda_.correctBoundaryConditions();
 
-    correctNut();
+    correctNut(lagFv1);
 }
 
 std::vector<io::FieldData> SpalartAllmaras::writeData() const {

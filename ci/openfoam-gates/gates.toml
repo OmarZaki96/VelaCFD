@@ -1544,14 +1544,14 @@ estimate = 1
 
 [[gate]]
 name = "foundationRAS"
-title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, wall functions, stress form) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 RAS turbulence in Foundation cases (kEpsilon, kOmegaSST, kOmega and v2f nutMaxCoeff bounds, SpalartAllmaras nut from the pre-solve fv1, wall functions, stress form) against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_ras_validation.sh"
 estimate = 1
 
 [[gate]]
 name = "foundationLES"
-title = "OpenFOAM 13 LES in Foundation cases (kEqn wall functions, WALE, dynamicKEqn, turbulentInlet draws) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 LES in Foundation cases (kEqn wall functions, WALE, dynamicKEqn, turbulentInlet draws, vanDriest wall distance) and OpenFOAM 14 coefficient dictionaries (LES model and delta, fvModel) against stored OpenFOAM 13 and 14 results"
 shard = "heat-b"
 script = "tests/io/foundation_les_validation.sh"
 estimate = 1
@@ -1712,9 +1712,37 @@ estimate = 1
 
 [[gate]]
 name = "v2412AutoPatch"
-title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers, vtkWrite of several regions) against stored v2412 results"
+title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers on radiative and baffle walls, vtkWrite of several regions) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_auto_patch_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412SolarTracking"
+title = "OpenFOAM v2412 solarLoad sun tracking in a run from the second day (one-day solar clock, sun moved at the first step) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_solar_tracking_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2412FvDomExternalFlux"
+title = "OpenFOAM v2412 greyDiffusiveRadiation external flux (qRadExt with and without qRadExtDir) in fvDOM against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_fvdom_external_flux_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14ContactH"
+title = "OpenFOAM 14 contact and wall-layer conductance h on coupledTemperature and externalTemperature walls, ignored bare thicknessLayers, and model coefficients in <model> sub-dictionaries or the RAS dictionary itself, against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/cht/of14_contact_h_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14RadiationProperties"
+title = "OpenFOAM 14 radiationProperties with model coefficients in <model> sub-dictionaries (P1, fvDOM) and the Foundation greyDiffusiveRadiation reflected flux, against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/heatTransfer/of14_radiation_properties_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2744,6 +2772,13 @@ name = "of13VoFPcorrNames"
 title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr settings, alphaPhi.<phase> and rho written, and a restart from OpenFOAM 13's own fields, against stored OpenFOAM 13 results"
 shard = "multiphase-a"
 script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationFluidPRef"
+title = "OpenFOAM 13 pressure reference in a transient fluid case with an incompressible thermo (closed rhoConst cavity) against stored OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/foundation_fluid_pref_validation.sh"
 estimate = 1
 
 [[gate]]

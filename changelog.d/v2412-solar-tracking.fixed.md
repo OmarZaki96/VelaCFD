@@ -1,0 +1,2 @@
+- Solar sun tracking (`sunDirTracking`): in OpenFOAM v2412 and later cases the solar clock now wraps the elapsed time into one day, as v2412 does, so on later days the sun stands on the right side of the sky in the morning. Before, a run past the first day put the morning sun on the afternoon side.
+- solarLoad with sun tracking in a run from a later start time: the sun now sits at the start time and moves at the first step, as in OpenFOAM, instead of starting from its position at t = 0.

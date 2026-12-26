@@ -446,10 +446,9 @@ std::string expandCode(const io::Dictionary& d, const std::string& raw) {
             continue;
         }
         const io::TokenList& vs = e->stream();
-        const bool numberList = !type.empty() && vs.size() >= 3 && vs.front().isPunct('(') &&
-                                vs.back().isPunct(')') &&
-                                std::all_of(vs.begin() + 1, vs.end() - 1,
-                                            [](const io::Token& t) { return t.isScalar() || t.isLabel(); });
+        const bool numberList =
+            !type.empty() && vs.size() >= 3 && vs.front().isPunct('(') && vs.back().isPunct(')') &&
+            std::all_of(vs.begin() + 1, vs.end() - 1, [](const io::Token& t) { return t.isScalar() || t.isLabel(); });
         if (numberList) {
             out += type + "(";
             for (std::size_t k = 1; k + 1 < vs.size(); ++k) {
@@ -539,8 +538,8 @@ std::string runCodeStream(const CodeStreamRequest& r) {
     src.where = r.where;
     src.caseDir = r.caseDir;
     // One library per code (OpenFOAM: codeStream_<sha1>).
-    src.name =
-        std::string(r.dictOutput ? "codeDict_" : "codeStream_") + coded::hex(coded::fnv1a(r.codeInclude + "\n" + r.localCode + "\n" + r.code)).substr(0, 12);
+    src.name = std::string(r.dictOutput ? "codeDict_" : "codeStream_") +
+               coded::hex(coded::fnv1a(r.codeInclude + "\n" + r.localCode + "\n" + r.code)).substr(0, 12);
     std::ostringstream log;
     const coded::EntryFunction entry = coded::load(src, log);
     std::string text;

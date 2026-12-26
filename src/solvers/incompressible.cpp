@@ -649,8 +649,17 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // Transient compressible runs never need a reference level (the
     // pressure equation has a time derivative).
     // The buoyant solvers (p_rgh) set a reference level in both cases.
+    // OpenFOAM 13/14 (pressureReference): a transient run reads the level
+    // too, and applies it when the thermo is incompressible.
+    // (Looked up without marking anything read: solvers that never use the
+    // algorithm dictionary leave it to the unread-entry report.)
+    const io::Entry* refEntry = fvSol.findEntry(algorithm_, false, false, false);
+    const io::Dictionary* refDict = refEntry && refEntry->isDict() ? &refEntry->dict() : nullptr;
+    const bool foundationTransientRef =
+        io::foundationDialect() && compressible_ && !setup_.twoPhase && setup_.pressureName == "p" && refDict &&
+        (refDict->findEntry("pRefCell", false, false, false) || refDict->findEntry("pRefPoint", false, false, false));
     if (hasPressure() && !setup_.noPressureReference && p_->needReference() &&
-        (setup_.pressureReference ||
+        (setup_.pressureReference || foundationTransientRef ||
          !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase)))) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
@@ -891,9 +900,8 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
             }
             // (Uxx Uxy: the components' common start may run into them.)
             while (!n.empty() && n.size() < perfs.front().fieldName.size() &&
-                   (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
-                   !ctx_->registry().vectorField(n) && !ctx_->registry().symmTensorField(n) &&
-                   !ctx_->registry().tensorField(n))
+                   (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') && !ctx_->registry().vectorField(n) &&
+                   !ctx_->registry().symmTensorField(n) && !ctx_->registry().tensorField(n))
                 n.pop_back();
             if (n.empty()) n = U_->name();
         } else if (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&

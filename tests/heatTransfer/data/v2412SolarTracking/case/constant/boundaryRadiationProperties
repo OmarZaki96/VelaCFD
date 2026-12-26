@@ -1,0 +1,11 @@
+FoamFile { version 2.0; format ascii; class dictionary; object boundaryRadiationProperties; }
+".*"
+{
+    type    opaqueDiffusive;
+    wallAbsorptionEmissionModel { type multiBandAbsorption; absorptivity (0.3 0.7); emissivity (0.3 0.7); }
+}
+ZMax
+{
+    type    transparent;
+    wallAbsorptionEmissionModel { type multiBandAbsorption; emissivity (1 1); absorptivity (0 0); }
+}

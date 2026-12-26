@@ -411,7 +411,9 @@ void CellSelection::readZone(const std::string& zone, const std::string& where, 
 
 FvOption::FvOption(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
     : name_(std::move(name)), type_(std::move(type)), dict_(&dict), coeffs_(&dict), host_(host) {
-    if (const io::Dictionary* c = dict.findDict(type_ + "Coeffs")) coeffs_ = c;
+    // <type>Coeffs, else the model's own dictionary; OpenFOAM 14
+    // (optionalTypeDict) looks for a `<type> { }` sub-dictionary first.
+    coeffs_ = &io::modelTypeDict(dict, type_);
     dict.readIfPresent("active", active_);
     // OpenFOAM loads the implementations from `libs`; VelaCFD has its own.
     dict.findEntry("libs");

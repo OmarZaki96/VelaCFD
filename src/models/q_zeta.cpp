@@ -58,8 +58,8 @@ std::string listText(const std::vector<double>& v) {
 
 QZeta::QZeta(const ModelContext& mc, const io::Dictionary& coeffs)
     : KEpsilon(mc, FieldsOnly{}, "qZeta"),
-      q_(solvers::makeVolField<scalar>(mc.U.context(), qData_ = derivedData(kData_, "q", true))),
-      zeta_(solvers::makeVolField<scalar>(mc.U.context(), zetaData_ = derivedData(epsData_, "zeta", false))) {
+      q_(solvers::makeVolField<scalar>(mc.U.context(), qData_ = startData(mc, kData_, "q", true))),
+      zeta_(solvers::makeVolField<scalar>(mc.U.context(), zetaData_ = startData(mc, epsData_, "zeta", false))) {
     Cmu_ = coeff(coeffs, "Cmu", Cmu_);
     C1_ = coeff(coeffs, "C1", C1_);
     C2_ = coeff(coeffs, "C2", C2_);
@@ -67,15 +67,69 @@ QZeta::QZeta(const ModelContext& mc, const io::Dictionary& coeffs)
     coeffs.readIfPresent("anisotropic", anisotropic_);
     qMin_ = std::sqrt(kMin_);
     zetaMin_ = epsilonMin_ / (2 * qMin_);
-    bound(zeta_, zetaMin_);
+    if (foundation_)
+        boundZeta13();
+    else
+        bound(zeta_, zetaMin_);
+}
+
+void QZeta::boundZeta13() {
+    const fv::FvView v = k_.context().view();
+    const scalar Cmu = Cmu_, nutMax = nutMaxCoeff13_, nu0 = nu_;
+    const scalar* qi = q_.internal().data();
+    const scalar* nuc = nuCells();
+    scalar* zi = zeta_.internal().data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            const scalar q = qi[c];
+            const scalar b = (Cmu * (q * (q * q))) / ((2 * nutMax) * (nuc ? nuc[c] : nu0));
+            if (zi[c] < b) zi[c] = b;
+        });
+    const label nb = v.nBoundaryFaces;
+    if (nb == 0) return;
+    const scalar* qb = q_.boundary().data();
+    const scalar* nub = nuFaces();
+    const scalar* zb = zeta_.boundary().data();
+    Array<scalar> vals(nb);
+    scalar* o = vals.data();
+    parallel_for(
+        nb, VELA_LAMBDA(label f) {
+            const scalar q = qb[f];
+            const scalar b = (Cmu * (q * (q * q))) / ((2 * nutMax) * (nub ? nub[f] : nu0));
+            o[f] = zb[f] < b ? b : zb[f];
+        });
+    detail::assignBoundaryValues(zeta_, o);
+}
+
+io::FieldData QZeta::startData(const ModelContext& mc, const io::FieldData& from, const std::string& name,
+                               bool isQ) const {
+    const std::string n = mc.fieldName(name);
+    if (foundation_ && mc.caseRef.hasField(n, mc.startTime)) {
+        io::FieldData d = mc.caseRef.readField(n, mc.startTime);
+        d.name = n;
+        return d;
+    }
+    return derivedData(from, name, isQ);
 }
 
 io::FieldData QZeta::derivedData(const io::FieldData& from, const std::string& name, bool isQ) const {
     const fv::FvContext& ctx = k_.context();
     const std::vector<scalar> ki = k_.internalToHost(), kb = k_.boundaryToHost();
     const std::vector<scalar> ei = epsilon_.internalToHost(), eb = epsilon_.boundaryToHost();
+    // OpenFOAM 13/14: q = sqrt(max(k, kMin)) and zeta = epsilon/(2 q) of
+    // the q just constructed (read or derived).
+    std::vector<scalar> qi, qb;
+    if (foundation_ && !isQ) {
+        qi = q_.internalToHost();
+        qb = q_.boundaryToHost();
+    }
+    const scalar kMin = foundation_ ? kMin_ : scalar(0);
+    std::size_t at = 0;
+    bool onBoundary = false;
     auto value = [&](scalar k, scalar e) -> double {
-        const scalar q = std::sqrt(k);
+        const std::size_t i = at++;
+        if (foundation_ && !isQ) return e / (scalar(2.0) * (onBoundary ? qb[i] : qi[i]));
+        const scalar q = std::sqrt(k > kMin ? k : kMin);
         return isQ ? q : e / (scalar(2.0) * q);
     };
     io::FieldData d = from;
@@ -83,6 +137,7 @@ io::FieldData QZeta::derivedData(const io::FieldData& from, const std::string& n
     d.internalUniform = false;
     d.internal.clear();
     for (std::size_t c = 0; c < ki.size(); ++c) d.internal.push_back(value(ki[c], ei[c]));
+    onBoundary = true;
     const auto& patches = ctx.patches();
     const label nInt = ctx.nInternalFaces();
     for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -100,6 +155,7 @@ io::FieldData QZeta::derivedData(const io::FieldData& from, const std::string& n
         if (pd.hasValue) {
             for (label f = 0; f < patches[i].size; ++f) {
                 const label b = patches[i].start - nInt + f;
+                at = static_cast<std::size_t>(b);
                 pd.value.push_back(value(kb[b], eb[b]));
             }
             dict.setText("value", listText(pd.value));
@@ -219,7 +275,10 @@ void QZeta::correct(bool finalIter) {
         eqn.addSource(E, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
-        bound(zeta_, zetaMin_);
+        if (foundation_)
+            boundZeta13();
+        else
+            bound(zeta_, zetaMin_);
     }
 
     // q equation.
@@ -234,6 +293,7 @@ void QZeta::correct(bool finalIter) {
         relax(eqn, finalIter);
         solve(eqn, finalIter);
         bound(q_, qMin_);
+        if (foundation_) boundZeta13();
     }
 
     updateKEpsilon();

@@ -1869,8 +1869,8 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     // the start time; VelaCFD starts them with the run, which is the same
     // when none were saved there.
     if (!dict.getOrDefault<bool>("restartOnRestart", false)) {
-        const std::string props = host.caseRef().dataDir() + "/" + host.startTimeName() +
-                                  "/uniform/functionObjects/functionObjectProperties";
+        const std::string props =
+            host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
         bool saved = false;
         if (std::filesystem::exists(props)) saved = io::readDictionary(props).findDict(name_) != nullptr;
         if (saved)

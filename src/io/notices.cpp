@@ -386,8 +386,7 @@ bool knownLibraries(const Entry& e) {
 }
 
 void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
-                      bool interfaceTracking, bool /*meshToMesh: the solver refuses swaps itself*/,
-                      bool staticSolver) {
+                      bool interfaceTracking, bool /*meshToMesh: the solver refuses swaps itself*/, bool staticSolver) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);

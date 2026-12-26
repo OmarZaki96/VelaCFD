@@ -27,8 +27,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
-#include <iomanip>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -495,7 +495,8 @@ int runParticleTracks(const std::vector<std::string>& argv) {
             out << "\nWriting particle tracks in " << setFormat << " format to \"" << vtkDir.string() << "\"\n\n";
             const int cw = prec + 7;
             std::ostringstream os;
-            os << "# " << std::setw(cw - 2) << "x" << ' ' << std::setw(cw) << "y" << ' ' << std::setw(cw) << "z" << "\n";
+            os << "# " << std::setw(cw - 2) << "x" << ' ' << std::setw(cw) << "y" << ' ' << std::setw(cw) << "z"
+               << "\n";
             os << std::setprecision(prec);
             bool first = true;
             for (const auto& tr : tracks) {

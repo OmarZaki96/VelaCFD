@@ -318,23 +318,27 @@ fv::fvVectorMatrix ReynoldsStress::divDevTau13(fv::volVectorField& U, const fv::
         v.nActiveFaces, VELA_LAMBDA(label f) {
             SymmTensor Rf;
             Tensor nutGradUf, gradUf;
-            scalar nutf, nuF, rhof = 1;
+            // nuF = interpolate(nu); cfNutNu = interpolate(cf nut + nu).
+            scalar nuF, cfNutNu, rhof = 1;
             if (f < v.m.nInternalFaces) {
                 const scalar w = v.m.weights[f];
                 const label o = v.m.owner[f], n = v.m.neighbour[f];
                 Rf = w * (Ri[o] - Ri[n]) + Ri[n];
                 nutGradUf = w * (ni[o] * gi[o] - ni[n] * gi[n]) + ni[n] * gi[n];
                 gradUf = w * (gi[o] - gi[n]) + gi[n];
-                nutf = w * (ni[o] - ni[n]) + ni[n];
-                nuF = nuf ? nuf[f] : (nuc ? w * (nuc[o] - nuc[n]) + nuc[n] : nu0);
+                const scalar nuo = nuc ? nuc[o] : nu0, nun = nuc ? nuc[n] : nu0;
+                nuF = w * (nuo - nun) + nun;
+                const scalar ao = cf * ni[o] + nuo, an = cf * ni[n] + nun;
+                cfNutNu = w * (ao - an) + an;
                 if (rc) rhof = w * (rc[o] - rc[n]) + rc[n];
             } else {
+                // The face lists of nu (nuFaces) are boundary-face indexed.
                 const label b = f - v.m.nInternalFaces;
                 Rf = Rb[b];
                 nutGradUf = nb[b] * gb[b];
                 gradUf = gb[b];
-                nutf = nb[b];
-                nuF = nuf ? nuf[f] : nu0;
+                nuF = nuf ? nuf[b] : nu0;
+                cfNutNu = cf * nb[b] + nuF;
                 if (rbd) rhof = rbd[b];
             }
             const Vec3 Sf = v.m.Sf[f];
@@ -344,8 +348,6 @@ fv::fvVectorMatrix ReynoldsStress::divDevTau13(fv::volVectorField& U, const fv::
             dev2T.xx -= t3;
             dev2T.yy -= t3;
             dev2T.zz -= t3;
-            // cf nut + nu interpolated as one field.
-            const scalar cfNutNu = cf * nutf + nuF;
             const Vec3 r =
                 (dot(Sf, Rf) + cf * dot(Sf, nutGradUf)) - (cfNutNu * v.m.magSf[f]) * sg[f] - nuF * dot(Sf, dev2T);
             fl[f] = v.active(f) * (rhof * r);
@@ -481,7 +483,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     // (OpenFOAM 13: boundEpsilon from k = tr(R)/2 of the bounded R).
     boundNormalStress();
     patchInternalStart(epsilon_, epsWallPatches_);
-    if (foundation_ && !ssg_) {
+    if (foundation_) {
         updateK();
         boundEpsilon13();
     } else {
@@ -533,7 +535,7 @@ void LRR::boundEpsilon13() {
 }
 
 void LRR::correctNut() {
-    if (foundation_ && !ssg_) boundEpsilon13();
+    if (foundation_) boundEpsilon13();
     const fv::FvView v = k_.context().view();
     const scalar Cmu = Cmu_;
     const scalar* ki = k_.internal().data();
@@ -732,7 +734,7 @@ void LRR::correct(bool finalIter) {
     const auto gradUf = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Array<Tensor>& gradU = gradUf.internal();
     production(gradU, P, G);
-    if (foundation_ && !ssg_)
+    if (foundation_)
         models::foundationEpsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
     else
         epsilonWallFunction(wall_, epsWf(), nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
@@ -748,7 +750,7 @@ void LRR::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
-        if (foundation_ && !ssg_)
+        if (foundation_)
             boundEpsilon13();
         else
             bound(epsilon_, epsilonMin_);

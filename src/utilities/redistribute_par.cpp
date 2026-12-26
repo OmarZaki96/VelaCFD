@@ -234,7 +234,7 @@ const std::map<std::string, LibForm>& libraryFormsFoundation() {
     };
     static const LibForm nut = {T, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), V};
     static const LibForm atm = {T,        {"z0"},   {"flowDir"}, {"zDir"}, sc("kappa", "0.41"), sc("Cmu", "0.09"),
-                                {"Uref"}, {"Zref"}, {"zGround"},           V};
+                                {"Uref"}, {"Zref"}, {"zGround"}, V};
     static const std::map<std::string, LibForm> forms = {
         {"nutkWallFunction", nut},
         {"nutUWallFunction", nut},
@@ -246,8 +246,7 @@ const std::map<std::string, LibForm>& libraryFormsFoundation() {
         {"atmBoundaryLayerInletVelocity", atm},
         {"atmBoundaryLayerInletK", atm},
         {"atmBoundaryLayerInletEpsilon", atm},
-        {"turbulentMixingLengthDissipationRateInlet",
-         {T, sc("mixingLength"), {"phi", "phi"}, {"k", "k"}, V}},
+        {"turbulentMixingLengthDissipationRateInlet", {T, sc("mixingLength"), {"phi", "phi"}, {"k", "k"}, V}},
     };
     return forms;
 }
@@ -333,7 +332,7 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
     if (io::foundationDialect() && (pd.type.rfind("atmBoundaryLayerInlet", 0) == 0) &&
         pd.dict.findEntry("offset", false, false))
         io::refuse(tool, where + ": " + pd.type + " with offset");
-    const auto& forms = io::foundationDialect()                       ? libraryFormsFoundation()
+    const auto& forms = io::foundationDialect()                      ? libraryFormsFoundation()
                         : esi24 && libraryForms2412().count(pd.type) ? libraryForms2412()
                                                                      : libraryForms();
     if (esi24 && libraryForms2412().count(pd.type)) {

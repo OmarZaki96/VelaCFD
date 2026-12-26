@@ -1214,7 +1214,17 @@ void CompressibleSolver::storeOldTimesRho() {
 fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
     fv::volVectorField& U = *U_;
     // Reynolds-stress models: the model's rho-weighted stress term.
-    if (turbulence_ && turbulence_->modelStress()) return turbulence_->divDevReff(U);
+    if (turbulence_ && turbulence_->modelStress()) {
+        // nu = mu/rho of the current thermo (OpenFOAM 13/14: the thermo's
+        // density), not the one of the last turbulence correction.
+        std::optional<fv::volScalarField> rhoThermo;
+        if (foundationStress_) {
+            rhoThermo.emplace(scalarTemp(*ctx_, "thermo:rho"));
+            thermo_->rho(*rhoThermo);
+        }
+        turbulence_->refreshViscosity(rhoThermo ? &*rhoThermo : nullptr);
+        return turbulence_->divDevReff(U);
+    }
     const fv::FvContext& ctx = *ctx_;
     const auto v2412Overset = [&] { return v2412OversetCtx(ctx); };
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
@@ -2231,7 +2241,9 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         }
         // OpenFOAM 13 sets the level only for an incompressible thermo.
         const bool foundationNoRef = foundationPressureWork_ && domainIntegrate(ctx, psi.internal().data()) > kSmall;
-        if (!transient_ && !o.simpleParcel && p.needReference() && pRefCell_ >= 0 && !foundationNoRef)
+        // OpenFOAM 13/14 set it in transient runs too (v1912/v2412 steady only).
+        if ((!transient_ || foundationPressureWork_) && !o.simpleParcel && p.needReference() && pRefCell_ >= 0 &&
+            !foundationNoRef)
             pEqn->setReference(pRefCell_, pRefValue_);
         if (pConstrained) fvOptions_->constrainPressure(*pEqn);  // == fvConstraints().constrain(pEqn)
         // pimpleControl::finalInnerIter (v1912): the last corrector of EVERY outer iteration.
@@ -3009,7 +3021,14 @@ void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {
 }
 
 void CompressibleSolver::correctTurbulence(bool finalIter) {
-    turbulence_->correctViscosity();
+    // OpenFOAM 13/14: the models' nu is the thermo's mu/rho.
+    if (foundationStress_) {
+        fv::volScalarField rhoThermo = scalarTemp(*ctx_, "thermo:rho");
+        thermo_->rho(rhoThermo);
+        turbulence_->correctViscosity(&rhoThermo);
+    } else {
+        turbulence_->correctViscosity();
+    }
     if (!turbulence_->frozen()) turbulence_->correct(finalIter);
     if (alphat_ && !alphatAtPredict_) updateAlphat();
 }

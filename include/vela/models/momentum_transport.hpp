@@ -190,8 +190,14 @@ public:
     // laminarTransport.correct(), which the solvers call just before
     // turbulence->correct()). Nothing for a Newtonian fluid.
     // Compressible: nu = mu/rho from the current density and viscosity
-    // (OpenFOAM compressible nu()). Two-phase: nu is the mixture's.
-    void correctViscosity();
+    // (OpenFOAM compressible nu()); rhoNu, when given, is the density of
+    // that ratio (OpenFOAM 13/14: the thermo's, not the solver's). Two-phase:
+    // nu is the mixture's.
+    void correctViscosity(const fv::volScalarField* rhoNu = nullptr);
+    // correctViscosity plus whatever the model derives from nu (nuEff), for
+    // stress terms built between turbulence corrections: OpenFOAM's nu() and
+    // nuEff() are always the current thermo's.
+    virtual void refreshViscosity(const fv::volScalarField* rhoNu) { correctViscosity(rhoNu); }
     bool compressible() const { return svc_.rho() != nullptr; }
     // The laminar viscosity field, or null for a constant nu().
     const fv::volScalarField* nuField() const { return nuField_.get(); }

@@ -231,8 +231,9 @@ void BuoyantSolver::setUpWaveZeta() {
     const std::vector<Vec3> zb = waveZeta_->boundary().toHost();
     for (fv::WaveSurfacePressurePatchField* w : wave) {
         if (w->zetaName() != "zeta")
-            io::refuse("waveSurfacePressureZeta", "waveSurfacePressure on patch " + ctx.patches()[w->patchIndex()].name +
-                                                      " names the field " + w->zetaName() + "; only zeta is supported");
+            io::refuse("waveSurfacePressureZeta", "waveSurfacePressure on patch " +
+                                                      ctx.patches()[w->patchIndex()].name + " names the field " +
+                                                      w->zetaName() + "; only zeta is supported");
         const label b0 = w->boundaryStart();
         w->setZeta(std::vector<Vec3>(zb.begin() + b0, zb.begin() + b0 + w->size()));
     }

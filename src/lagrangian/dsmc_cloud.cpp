@@ -19,12 +19,12 @@
 #include <stdexcept>
 
 #include "vela/io/case.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
-#include "vela/io/mesh_io.hpp"
 #include "vela/lagrangian/cloud_files.hpp"
-#include "vela/parallel/comm.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::lagrangian {
 
@@ -368,9 +368,13 @@ void DsmcCloud::swapProcessorValues(DsmcField& f) const {
     }
     parallel::Exchange ex;
     for (std::size_t i = 0; i < procPatches_.size(); ++i)
-        if (!in[i].empty()) ex.receive(procPatches_[i].neighbProcNo, 7801 + procPatches_[i].tag, in[i].data(), in[i].size() * sizeof(double));
+        if (!in[i].empty())
+            ex.receive(procPatches_[i].neighbProcNo, 7801 + procPatches_[i].tag, in[i].data(),
+                       in[i].size() * sizeof(double));
     for (std::size_t i = 0; i < procPatches_.size(); ++i)
-        if (!out[i].empty()) ex.send(procPatches_[i].neighbProcNo, 7801 + procPatches_[i].tag, out[i].data(), out[i].size() * sizeof(double));
+        if (!out[i].empty())
+            ex.send(procPatches_[i].neighbProcNo, 7801 + procPatches_[i].tag, out[i].data(),
+                    out[i].size() * sizeof(double));
     ex.waitAll();
     for (std::size_t i = 0; i < procPatches_.size(); ++i) {
         const auto patchi = static_cast<std::size_t>(procPatches_[i].patchi);

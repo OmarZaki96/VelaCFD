@@ -2561,10 +2561,10 @@ void triSurfacePointCloseness(const TriSurfaceData& d, double internalTolDeg, do
                 local[static_cast<std::size_t>(v)] = static_cast<label>(meshPoints.size());
                 meshPoints.push_back(v);
             }
-    std::vector<std::vector<label>> pointFaces(meshPoints.size());
+    std::vector<std::vector<label> > pointFaces(meshPoints.size());
     for (std::size_t t = 0; t < s.tf.size(); ++t)
-        for (label v : s.tf[t]) pointFaces[static_cast<std::size_t>(local[static_cast<std::size_t>(v)])].push_back(
-            static_cast<label>(t));
+        for (label v : s.tf[t])
+            pointFaces[static_cast<std::size_t>(local[static_cast<std::size_t>(v)])].push_back(static_cast<label>(t));
     const double great = 1.0 / std::numeric_limits<double>::epsilon();
     internal.assign(meshPoints.size(), great);
     external.assign(meshPoints.size(), great);
@@ -2598,8 +2598,7 @@ void triSurfacePointCloseness(const TriSurfaceData& d, double internalTolDeg, do
                     break;
                 }
             if (hits.size() < 2 || own == hits.size()) continue;
-            if (own + 1 < hits.size() &&
-                dotV(n, s.faceNormals[static_cast<std::size_t>(hits[own + 1].index)]) < cosExt)
+            if (own + 1 < hits.size() && dotV(n, s.faceNormals[static_cast<std::size_t>(hits[own + 1].index)]) < cosExt)
                 external[pi] = std::min(external[pi], magV(p - hits[own + 1].p));
             if (own > 0 && dotV(n, s.faceNormals[static_cast<std::size_t>(hits[own - 1].index)]) < cosInt)
                 internal[pi] = std::min(internal[pi], magV(p - hits[own - 1].p));

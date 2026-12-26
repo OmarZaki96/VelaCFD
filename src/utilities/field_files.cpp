@@ -2300,8 +2300,8 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
                 io::WriteOptions ao = wo;
                 ao.binary = false;
                 ao.precision = 0;  // (exact: written at the file's precision)
-                pd.dict.setText("tangentialVelocity", mp.size > 0 ? entryText(rv, 3, "vector", ao)
-                                                                  : listText(rv, 3, "vector", ao));
+                pd.dict.setText("tangentialVelocity",
+                                mp.size > 0 ? entryText(rv, 3, "vector", ao) : listText(rv, 3, "vector", ao));
             }
             pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
             pd.value = v;
@@ -2564,8 +2564,7 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
             // link (damBreakPorousBaffle merges damBreakLaminar's switch).
             static const std::set<std::string> finiteVolumeTools = {"createBaffles", "setFields"};
             const bool known = registered.count(e->keyword()) || e->keyword() == "pointBoundaryMesh" ||
-                               (e->keyword() == "MULES" && io::foundationDialect() &&
-                                finiteVolumeTools.count(tool)) ||
+                               (e->keyword() == "MULES" && io::foundationDialect() && finiteVolumeTools.count(tool)) ||
                                (e->keyword() == "drivenLinearMotion" &&
                                 (std::string(tool) == "blockMesh" || std::string(tool) == "topoSet"));
             if (e->isDict() || !known)

@@ -2,16 +2,16 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
 // solverInfo and residuals: linear-solver statistics per time step.
-#include <regex>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <algorithm>
 #include <ostream>
+#include <regex>
 
 #include "types.hpp"
-#include "vela/utilities/foam_hash.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/utilities/foam_hash.hpp"
 
 namespace vela::functionObjects {
 

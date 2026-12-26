@@ -308,7 +308,8 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
     std::vector<double> minLen(static_cast<std::size_t>(nP0), 1e300);
     for (label f = 0; f < nF; ++f)
         for (const Edge& e : faceEdges(f)) {
-            const double l = mag(m.points[static_cast<std::size_t>(e.second)] - m.points[static_cast<std::size_t>(e.first)]);
+            const double l =
+                mag(m.points[static_cast<std::size_t>(e.second)] - m.points[static_cast<std::size_t>(e.first)]);
             for (label v : {e.first, e.second})
                 minLen[static_cast<std::size_t>(v)] = std::min(minLen[static_cast<std::size_t>(v)], l);
         }
@@ -488,7 +489,8 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
                 D3 t = lp[i] - ctr;
                 t = t / mag(t);
                 const double cs = dot(t, e0v), sn = dot(t, e1v);
-                const double a = sn < -1e-15 ? (3.0 + cs) * 1.57079632679489661923 : (1.0 - cs) * 1.57079632679489661923;
+                const double a =
+                    sn < -1e-15 ? (3.0 + cs) * 1.57079632679489661923 : (1.0 - cs) * 1.57079632679489661923;
                 byAngle.emplace_back(a, i);
             }
             std::stable_sort(byAngle.begin(), byAngle.end(),
@@ -510,7 +512,8 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
                     const Edge& pv = ordered[(i + n - 1) % n];
                     const Edge& nx = ordered[(i + 1) % n];
                     if (pv.first == pv.second && nx.first == nx.second &&
-                        ((pv.first == e.first && nx.first == e.second) || (pv.first == e.second && nx.first == e.first)))
+                        ((pv.first == e.first && nx.first == e.second) ||
+                         (pv.first == e.second && nx.first == e.first)))
                         drop[i] = 1;
                 }
                 std::vector<Edge> fo;
@@ -630,7 +633,8 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
                 if (L.crossed[i] < 0) continue;
                 const Edge a = L.edges[i], b = L.edges[(i + 1) % L.edges.size()];
                 auto ft = faceSplit.find(L.crossed[i]);
-                if (ft != faceSplit.end() && !(ft->second == std::make_pair(a, b) || ft->second == std::make_pair(b, a)))
+                if (ft != faceSplit.end() &&
+                    !(ft->second == std::make_pair(a, b) || ft->second == std::make_pair(b, a)))
                     ok = false;
             }
             if (!ok) {
@@ -1245,8 +1249,9 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             } else if (s == "-region" && i + 1 < argv.size()) {
                 region = argv[++i];
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela refineMesh [-case <dir>] [-dict <file>] [-all] [-region <name>] [-noOverwrite]\n"
-                             "Split cells in one or more directions, as OpenFOAM 13's refineMesh does.\n";
+                std::cout
+                    << "Usage: vela refineMesh [-case <dir>] [-dict <file>] [-all] [-region <name>] [-noOverwrite]\n"
+                       "Split cells in one or more directions, as OpenFOAM 13's refineMesh does.\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
                 io::refuse(kTool, s + " is not supported yet");
@@ -1451,7 +1456,8 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                     const HexRefinementMap map = hex->refine(refine, g.cellCentres, g.faceCentres);
                     out = hex->mesh();
                     cellMap = map.cellMap;
-                    const std::vector<label> mids = orderHexRefinementFaces(mesh, oldPointLevel, oldCellLevel, refine, out);
+                    const std::vector<label> mids =
+                        orderHexRefinementFaces(mesh, oldPointLevel, oldCellLevel, refine, out);
                     orderCyclics13(out, extras);
                     hexHistory.addRefinement(mesh, oldCellLevel, oldPointLevel, out, refine, mids, map.reverseCellMap);
                 } else if (hexHistory.visible.empty()) {

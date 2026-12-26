@@ -303,8 +303,7 @@ public:
         const io::Case* cs = nullptr;
         // The region's own solves of this time step (a solid region's
         // energy); the primary's when unset.
-        std::function<const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>*()>
-            performance;
+        std::function<const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>*()> performance;
     };
     RegionHost(Host& primary, Region r) : p_(primary), r_(std::move(r)) {}
     // Function object types that only read the region's fields and write

@@ -609,10 +609,10 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             const std::string& s = argv[i];
             const bool more = i + 1 < argv.size();
             if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout
-                    << "Usage: vela foamDictionary [-entry <name>] [-keywords] [-value] [-set <value>]\n"
-                       "       [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision|-writePrecision <n>] [-quiet] <dict>\n"
-                       "Print, query and change a dictionary file, as OpenFOAM's foamDictionary does.\n";
+                std::cout << "Usage: vela foamDictionary [-entry <name>] [-keywords] [-value] [-set <value>]\n"
+                             "       [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision|-writePrecision "
+                             "<n>] [-quiet] <dict>\n"
+                             "Print, query and change a dictionary file, as OpenFOAM's foamDictionary does.\n";
                 return 0;
             } else if (s == "-entry" && more) {
                 entryName = argv[++i];
@@ -632,7 +632,8 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 outputFile = argv[++i];
             } else if (s == "-diff" && more) {
                 diffFile = argv[++i];
-            } else if ((s == "-precision" || s == "-writePrecision") && more) {  // OpenFOAM 13 spells it -writePrecision
+            } else if ((s == "-precision" || s == "-writePrecision") &&
+                       more) {  // OpenFOAM 13 spells it -writePrecision
                 const std::string p = argv[++i];
                 std::size_t used = 0;
                 int v = 0;

@@ -18,7 +18,6 @@
 //  - the zone lists are written in OpenFOAM 13's form, those that are not
 //    empty.
 #include "vela/utilities/create_zones.hpp"
-#include "vela/utilities/set_waves.hpp"
 
 #include <algorithm>
 #include <array>
@@ -28,11 +27,11 @@
 #include <iostream>
 #include <limits>
 #include <map>
-#include <set>
 #include <memory>
 #include <numeric>
 #include <optional>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -48,6 +47,7 @@
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/utilities/set_waves.hpp"
 
 namespace vela::utilities {
 
@@ -1135,10 +1135,11 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
     if (type == "difference") return unionGenerate(d, c, true);
     if (type == "surface") return surfaceGenerate(d, c);
     if (type == "cylinderHeadPoints") return cylinderHeadGenerate(d, c);
-    io::refuse(kTool, d.path() + ": zone generator " + type +
-                          " (box, sphere, hemisphere, cylinder, annulus, containsPoints, lookup, face, patch, normal, plane, "
-                          "point, union, intersection, remove, "
-                          "difference, surface and cylinderHeadPoints are supported)");
+    io::refuse(kTool,
+               d.path() + ": zone generator " + type +
+                   " (box, sphere, hemisphere, cylinder, annulus, containsPoints, lookup, face, patch, normal, plane, "
+                   "point, union, intersection, remove, "
+                   "difference, surface and cylinderHeadPoints are supported)");
     return {};
 }
 
@@ -1226,61 +1227,61 @@ InsideShape readInsideShape(const io::Dictionary& d) {
 // Signed distance from x to the shape's surface, negative inside.
 double signedDistance(const InsideShape& s, const D3a& x) {
     switch (s.kind) {
-    case InsideShape::Kind::sphere: {
-        // (the distance to the nearest point on the sphere; inside where
-        // the square distance to the centre is at most the radius squared)
-        const D3a n = sub3(x, s.a);
-        const double magN = mag3(n);
-        const D3a hit = magN < kRootVSmall ? add3(s.a, D3a{s.r, 0, 0}) : add3(s.a, mul3(s.r, div3(n, magN)));
-        const double dist = mag3(sub3(x, hit));
-        return dot3(n, n) <= s.r * s.r ? -dist : dist;
-    }
-    case InsideShape::Kind::plane:
-        return dot3(sub3(x, s.a), s.b);
-    case InsideShape::Kind::box: {
-        double out = 0, in = -kVGreat;
-        for (int k = 0; k < 3; ++k) {
-            const double e = std::max(s.a[k] - x[k], x[k] - s.b[k]);  // > 0 outside this slab
-            if (e > 0) out += e * e;
-            in = std::max(in, e);
+        case InsideShape::Kind::sphere: {
+            // (the distance to the nearest point on the sphere; inside where
+            // the square distance to the centre is at most the radius squared)
+            const D3a n = sub3(x, s.a);
+            const double magN = mag3(n);
+            const D3a hit = magN < kRootVSmall ? add3(s.a, D3a{s.r, 0, 0}) : add3(s.a, mul3(s.r, div3(n, magN)));
+            const double dist = mag3(sub3(x, hit));
+            return dot3(n, n) <= s.r * s.r ? -dist : dist;
         }
-        return out > 0 ? std::sqrt(out) : in;
-    }
-    case InsideShape::Kind::cylinder: {
-        // OpenFOAM 14's nearest point on a finite cylinder: beyond an end,
-        // the end disc; between the ends, the wall or the end disc on the
-        // nearer half's side, whichever is closer. Inside: within the ends
-        // and the radius.
-        const D3a ax = sub3(s.b, s.a);
-        const double len = mag3(ax);
-        const D3a u = div3(ax, len);
-        D3a v = sub3(x, s.a);
-        const double t = dot3(v, u);
-        v = sub3(v, mul3(t, u));
-        const double magV = mag3(v);
-        v = magV < kRootVSmall ? D3a{0, 0, 0} : div3(v, magV);
-        const bool inside = t >= 0 && t <= len && magV <= s.r;
-        D3a hit;
-        if (t <= 0) {
-            hit = add3(s.a, mul3(std::min(magV, s.r), v));
-        } else if (t >= len) {
-            hit = add3(s.b, mul3(std::min(magV, s.r), v));
-        } else {
-            D3a wall;
-            if (magV < kRootVSmall) {
-                D3a e = cross3(D3a{1, 0, 0}, u);
-                if (mag3(e) < 1e-15) e = cross3(D3a{0, 1, 0}, u);
-                wall = add3(x, mul3(s.r, div3(e, mag3(e))));
-            } else {
-                wall = add3(x, mul3(s.r - magV, v));
+        case InsideShape::Kind::plane:
+            return dot3(sub3(x, s.a), s.b);
+        case InsideShape::Kind::box: {
+            double out = 0, in = -kVGreat;
+            for (int k = 0; k < 3; ++k) {
+                const double e = std::max(s.a[k] - x[k], x[k] - s.b[k]);  // > 0 outside this slab
+                if (e > 0) out += e * e;
+                in = std::max(in, e);
             }
-            const D3a end = add3(t < 0.5 * len ? s.a : s.b, mul3(std::min(magV, s.r), v));
-            const D3a dw = sub3(x, wall), de = sub3(x, end);
-            hit = dot3(dw, dw) < dot3(de, de) ? wall : end;
+            return out > 0 ? std::sqrt(out) : in;
         }
-        const double dist = mag3(sub3(x, hit));
-        return inside ? -dist : dist;
-    }
+        case InsideShape::Kind::cylinder: {
+            // OpenFOAM 14's nearest point on a finite cylinder: beyond an end,
+            // the end disc; between the ends, the wall or the end disc on the
+            // nearer half's side, whichever is closer. Inside: within the ends
+            // and the radius.
+            const D3a ax = sub3(s.b, s.a);
+            const double len = mag3(ax);
+            const D3a u = div3(ax, len);
+            D3a v = sub3(x, s.a);
+            const double t = dot3(v, u);
+            v = sub3(v, mul3(t, u));
+            const double magV = mag3(v);
+            v = magV < kRootVSmall ? D3a{0, 0, 0} : div3(v, magV);
+            const bool inside = t >= 0 && t <= len && magV <= s.r;
+            D3a hit;
+            if (t <= 0) {
+                hit = add3(s.a, mul3(std::min(magV, s.r), v));
+            } else if (t >= len) {
+                hit = add3(s.b, mul3(std::min(magV, s.r), v));
+            } else {
+                D3a wall;
+                if (magV < kRootVSmall) {
+                    D3a e = cross3(D3a{1, 0, 0}, u);
+                    if (mag3(e) < 1e-15) e = cross3(D3a{0, 1, 0}, u);
+                    wall = add3(x, mul3(s.r, div3(e, mag3(e))));
+                } else {
+                    wall = add3(x, mul3(s.r - magV, v));
+                }
+                const D3a end = add3(t < 0.5 * len ? s.a : s.b, mul3(std::min(magV, s.r), v));
+                const D3a dw = sub3(x, wall), de = sub3(x, end);
+                hit = dot3(dw, dw) < dot3(de, de) ? wall : end;
+            }
+            const double dist = mag3(sub3(x, hit));
+            return inside ? -dist : dist;
+        }
     }
     return kVGreat;
 }
@@ -1294,7 +1295,8 @@ std::vector<double> pointDistances(const InsideShape& s, const PolyMesh& m, cons
         const label* fv = m.face(f);
         for (label i = 0; i < n; ++i) {
             const label p = fv[i], q = fv[(i + 1) % n];
-            const double l = mag3(sub3(d3(m.points[static_cast<std::size_t>(p)]), d3(m.points[static_cast<std::size_t>(q)])));
+            const double l =
+                mag3(sub3(d3(m.points[static_cast<std::size_t>(p)]), d3(m.points[static_cast<std::size_t>(q)])));
             len[static_cast<std::size_t>(p)] = std::max(len[static_cast<std::size_t>(p)], l);
             len[static_cast<std::size_t>(q)] = std::max(len[static_cast<std::size_t>(q)], l);
         }
@@ -1417,7 +1419,8 @@ std::vector<double> cellInsideFractions(const PolyMesh& m, const std::vector<dou
     std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(m.nCells));
     for (label f = 0; f < m.nFaces(); ++f) {
         cellFaces[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)])].push_back(f);
-        if (f < m.nInternalFaces()) cellFaces[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])].push_back(f);
+        if (f < m.nInternalFaces())
+            cellFaces[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])].push_back(f);
     }
     std::vector<double> frac(static_cast<std::size_t>(m.nCells), 0.0);
     for (label c = 0; c < m.nCells; ++c) {
@@ -1443,26 +1446,27 @@ std::vector<double> cellInsideFractions(const PolyMesh& m, const std::vector<dou
         for (label f : cf) {
             const bool own = m.owner[static_cast<std::size_t>(f)] == c;
             std::vector<D3a> all;
-            for (label i = 0; i < m.faceSize(f); ++i) all.push_back(d3(m.points[static_cast<std::size_t>(m.face(f)[i])]));
+            for (label i = 0; i < m.faceSize(f); ++i)
+                all.push_back(d3(m.points[static_cast<std::size_t>(m.face(f)[i])]));
             for (ClippedFace& cl : clipFace(m, f, d)) {
-            if (cl.pts.size() >= 3) {
-                const D3a a = fanArea(cl.pts, meanPoint(all));  // (the face's own orientation)
-                vIn += (own ? 1 : -1) * dot3(a, sub3(d3(g.faceCentres[static_cast<std::size_t>(f)]), avg)) / 3;
-            }
-            if (!own) {
-                std::reverse(cl.pts.begin(), cl.pts.end());
-                std::reverse(cl.key.begin(), cl.key.end());
-            }
-            // In the clipped polygon (outward), a crossing followed by a
-            // crossing is a straight cut A -> B; the cap runs B -> A.
-            const std::size_t n = cl.pts.size();
-            for (std::size_t i = 0; i < n; ++i) {
-                const std::size_t j = (i + 1) % n;
-                if (cl.key[i].first < 0 || cl.key[j].first < 0) continue;
-                next[cl.key[j]] = cl.key[i];
-                at[cl.key[j]] = cl.pts[j];
-                at[cl.key[i]] = cl.pts[i];
-            }
+                if (cl.pts.size() >= 3) {
+                    const D3a a = fanArea(cl.pts, meanPoint(all));  // (the face's own orientation)
+                    vIn += (own ? 1 : -1) * dot3(a, sub3(d3(g.faceCentres[static_cast<std::size_t>(f)]), avg)) / 3;
+                }
+                if (!own) {
+                    std::reverse(cl.pts.begin(), cl.pts.end());
+                    std::reverse(cl.key.begin(), cl.key.end());
+                }
+                // In the clipped polygon (outward), a crossing followed by a
+                // crossing is a straight cut A -> B; the cap runs B -> A.
+                const std::size_t n = cl.pts.size();
+                for (std::size_t i = 0; i < n; ++i) {
+                    const std::size_t j = (i + 1) % n;
+                    if (cl.key[i].first < 0 || cl.key[j].first < 0) continue;
+                    next[cl.key[j]] = cl.key[i];
+                    at[cl.key[j]] = cl.pts[j];
+                    at[cl.key[i]] = cl.pts[i];
+                }
             }
         }
         // Chain the cap edges into loops.
@@ -1528,15 +1532,13 @@ void registerZonalInternalField() {
             auto constant2 = [&](const char* k) {
                 using T = io::Token::Type;
                 const io::TokenList& toks = props.lookupStream(k);
-                auto num = [](const io::Token& t) {
-                    return t.type == T::Label ? double(t.labelValue) : t.scalarValue;
-                };
+                auto num = [](const io::Token& t) { return t.type == T::Label ? double(t.labelValue) : t.scalarValue; };
                 auto isNum = [](const io::Token& t) { return t.type == T::Label || t.type == T::Scalar; };
                 if (toks.size() == 1 && isNum(toks[0])) return num(toks[0]);
                 if (toks.size() == 2 && toks[0].type == T::Word && toks[0].text == "constant" && isNum(toks[1]))
                     return num(toks[1]);
-                io::refuse("fieldFunction", propsFile.string() + ": " + k +
-                                                " other than a constant value is not supported yet");
+                io::refuse("fieldFunction",
+                           propsFile.string() + ": " + k + " other than a constant value is not supported yet");
                 return 0.0;
             };
             const auto n = vec("flowDir"), zd = vec("zDir");
@@ -1587,8 +1589,9 @@ void registerZonalInternalField() {
             // OpenFOAM 14's coded field function: `evaluate` sets `field` from
             // the cell centres (or the patch's face centres) C and the time t.
             if (nComp != 1 && nComp != 3)
-                throw std::runtime_error(path + ": a coded field function is supported for scalar and vector "
-                                                "fields only");
+                throw std::runtime_error(path +
+                                         ": a coded field function is supported for scalar and vector "
+                                         "fields only");
             const PolyMesh mesh = io::readPolyMesh((caseDir / "constant" / region / "polyMesh").string());
             std::vector<double> C;
             if (patch.empty()) {
@@ -1608,7 +1611,8 @@ void registerZonalInternalField() {
             fv::coded::Source src;
             src.kind = fv::coded::Source::Kind::fieldFunction;
             const std::string fieldName = file.filename().string();
-            if (!spec.readIfPresent("name", src.name)) src.name = fieldName + "_" + (patch.empty() ? "internalField" : patch);
+            if (!spec.readIfPresent("name", src.name))
+                src.name = fieldName + "_" + (patch.empty() ? "internalField" : patch);
             src.fieldType = nComp == 1 ? "scalar" : "vector";
             src.code = fv::coded::codeEntry(spec, "evaluate");
             src.codeInclude = fv::coded::codeEntry(spec, "codeInclude");
@@ -1687,13 +1691,15 @@ void registerZonalInternalField() {
                         Vec3 fc, fa;
                         faceCentreAndArea(mesh, f, fc, fa);
                         D3a cut{0, 0, 0};
-                        for (const ClippedFace& cl : clipFace(mesh, f, dist)) cut = add3(cut, fanArea(cl.pts, meanPoint(all)));
+                        for (const ClippedFace& cl : clipFace(mesh, f, dist))
+                            cut = add3(cut, fanArea(cl.pts, meanPoint(all)));
                         int nIn = 0;
-                        for (label i = 0; i < mesh.faceSize(f); ++i) nIn += dist[static_cast<std::size_t>(mesh.face(f)[i])] < 0;
+                        for (label i = 0; i < mesh.faceSize(f); ++i)
+                            nIn += dist[static_cast<std::size_t>(mesh.face(f)[i])] < 0;
                         const double whole = std::max(mag3(d3(fa)), kRootVSmall);
                         frac.push_back(nIn == mesh.faceSize(f) ? mag3(d3(fa)) / whole
-                                       : nIn == 0             ? 0
-                                                              : mag3(cut) / whole);
+                                       : nIn == 0              ? 0
+                                                               : mag3(cut) / whole);
                     }
                 }
                 for (std::size_t i = 0; i < frac.size(); ++i)

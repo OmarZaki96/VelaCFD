@@ -1154,8 +1154,10 @@ void decomposeLagrangian14(const fs::path& dir, const std::vector<ProcMesh>& pro
         if (e.is_directory()) clouds.push_back(e.path());
     std::sort(clouds.begin(), clouds.end());
     static const std::map<std::string, std::pair<std::string, int>> classes = {
-        {"LagrangianScalarField", {"scalar", 1}},       {"LagrangianVectorField", {"vector", 3}},
-        {"LagrangianSymmTensorField", {"symmTensor", 6}}, {"LagrangianTensorField", {"tensor", 9}},
+        {"LagrangianScalarField", {"scalar", 1}},
+        {"LagrangianVectorField", {"vector", 3}},
+        {"LagrangianSymmTensorField", {"symmTensor", 6}},
+        {"LagrangianTensorField", {"tensor", 9}},
         {"LagrangianSphericalTensorField", {"sphericalTensor", 1}}};
     for (const fs::path& cdir : clouds) {
         const std::string cloud = cdir.filename().string();
@@ -1172,11 +1174,13 @@ void decomposeLagrangian14(const fs::path& dir, const std::vector<ProcMesh>& pro
         for (std::size_t p = 0; p < procs.size(); ++p) {
             const fs::path out = root / ("processor" + std::to_string(p)) / rel / "Lagrangian" / cloud;
             fs::create_directories(out);
-            for (const auto& [obj, cls] : std::vector<std::pair<std::string, std::string>>{
-                     {"face", "labelField"}, {"coordinates", "barycentricField"}, {"cell", "labelField"},
-                     {"faceTri", "labelField"}})
-                io::writeFileContents((out / obj).string(), io::fileHeader(cls, loc, obj, opts) + "0()" + io::fileFooter(),
-                                      false);
+            for (const auto& [obj, cls] :
+                 std::vector<std::pair<std::string, std::string>>{{"face", "labelField"},
+                                                                  {"coordinates", "barycentricField"},
+                                                                  {"cell", "labelField"},
+                                                                  {"faceTri", "labelField"}})
+                io::writeFileContents((out / obj).string(),
+                                      io::fileHeader(cls, loc, obj, opts) + "0()" + io::fileFooter(), false);
         }
         for (const fs::path& f : files) {
             io::FileHeader header;
@@ -1203,8 +1207,7 @@ void decomposeLagrangian14(const fs::path& dir, const std::vector<ProcMesh>& pro
                         continue;
                     }
                     const io::Dictionary* pd = io::findPatchEntry(bf, pi);
-                    if (!pd)
-                        throw std::runtime_error(f.string() + ": no boundary condition for patch " + pi.name);
+                    if (!pd) throw std::runtime_error(f.string() + ": no boundary condition for patch " + pi.name);
                     outBf.set(pi.name, *pd);
                 }
                 std::string s = io::fileHeader(header.className, loc, f.filename().string(), opts);
@@ -2863,7 +2866,8 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     std::string l0 = io::fileHeader(io::level0EdgeClass(), loc, "level0Edge", opts);
                     l0 += "dimensions      " + level0Dims + ";\nvalue           ";
                     // (OpenFOAM 14: at the case's writePrecision.)
-                    io::appendScalar(l0, level0Value, of13 ? (opts.precision > 0 ? opts.precision : 6) : opts.boundaryPrecision);
+                    io::appendScalar(l0, level0Value,
+                                     of13 ? (opts.precision > 0 ? opts.precision : 6) : opts.boundaryPrecision);
                     l0 += ";\n\n";
                     l0 += io::fileFooter();
                     io::writeFileContents((pmDir / "level0Edge").string(), l0, false);

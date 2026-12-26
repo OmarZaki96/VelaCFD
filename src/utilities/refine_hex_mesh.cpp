@@ -77,7 +77,8 @@ void HexRefinementHistory::addRefinement(const PolyMesh& oldMesh, const std::vec
     // The cells around each mid point (its 8 children) and their points.
     const label nOldPoints = oldMesh.nPoints();
     std::vector<label> midOf(static_cast<std::size_t>(refined.nPoints()), -1);
-    for (std::size_t r = 0; r < cellMids.size(); ++r) midOf[static_cast<std::size_t>(cellMids[r])] = static_cast<label>(r);
+    for (std::size_t r = 0; r < cellMids.size(); ++r)
+        midOf[static_cast<std::size_t>(cellMids[r])] = static_cast<label>(r);
     std::vector<std::vector<label>> kids(cells.size());
     std::vector<label> groupOf(static_cast<std::size_t>(refined.nCells), -1);
     const auto addKid = [&](label r, label c) {
@@ -187,7 +188,8 @@ void HexRefinementHistory::compact() {
         const label o = order[k];
         const label po = parent[static_cast<std::size_t>(o)];
         np[k] = po >= 0 ? oldToNew[static_cast<std::size_t>(po)] : po;
-        for (label c : children[static_cast<std::size_t>(o)]) nc[k].push_back(c >= 0 ? oldToNew[static_cast<std::size_t>(c)] : c);
+        for (label c : children[static_cast<std::size_t>(o)])
+            nc[k].push_back(c >= 0 ? oldToNew[static_cast<std::size_t>(c)] : c);
     }
     parent = std::move(np);
     children = std::move(nc);
@@ -222,7 +224,8 @@ void writeHexRefinementData(const PolyMesh& refined, const std::vector<label>& c
         if (history.visible.size() != static_cast<std::size_t>(refined.nCells))
             throw std::runtime_error("refinement history: not one entry per cell");
         std::vector<std::pair<label, std::vector<label>>> splitCells;
-        for (std::size_t i = 0; i < history.parent.size(); ++i) splitCells.push_back({history.parent[i], history.children[i]});
+        for (std::size_t i = 0; i < history.parent.size(); ++i)
+            splitCells.push_back({history.parent[i], history.children[i]});
         const std::vector<label>& visible = history.visible;
         io::WriteOptions ascii = wo;
         ascii.binary = false;
@@ -230,7 +233,8 @@ void writeHexRefinementData(const PolyMesh& refined, const std::vector<label>& c
         // format when asked: the split entries as text, their child
         // lists and the visible cells as binary label lists.)
         // OpenFOAM 14 the same (13 always text).
-        const bool bin = wo.binary && (io::foundationDialect() ? io::foundationVersion() >= 14 : io::esiVersion() >= 2412);
+        const bool bin =
+            wo.binary && (io::foundationDialect() ? io::foundationVersion() >= 14 : io::esiVersion() >= 2412);
         const io::WriteOptions& ho = bin ? wo : ascii;
         const auto binaryList = [](std::ostringstream& o, const std::vector<label>& v) {
             o << "\n" << v.size() << "\n";
