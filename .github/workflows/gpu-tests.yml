@@ -110,7 +110,7 @@ jobs:
       - name: Prepare solver timing cases
         # Meshes are generated here with OpenFOAM's blockMesh (free runner), so the
         # paid GPU pod only runs VelaCFD on them. Skipped until the solvers exist.
-        if: steps.count.outputs.ntests != '0' && hashFiles('apps/velaSimple.cpp') != ''
+        if: steps.count.outputs.ntests != '0' && hashFiles('apps/velaSimple.cpp') != '' && inputs.gates == ''
         continue-on-error: true
         run: |
           # The CUDA image excludes /usr/share/doc from packages; the tutorials live there.
