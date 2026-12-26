@@ -3498,6 +3498,22 @@ bool KinematicCloud::breakupDraws() const {
            (reacting_.breakup == 2 || reacting_.breakup == 6 || reacting_.atomization == 2);
 }
 
+namespace {
+void dbgDumpParcels(const char* tag, const ParcelArrays& P, int call) {
+    const auto st = P.state.toHost();
+    const auto U = P.U.toHost();
+    const auto d = P.d.toHost();
+    const auto np = P.nParticle.toHost();
+    std::cerr.precision(17);
+    for (std::size_t k = 0; k < st.size(); ++k)
+        std::cerr << "DBGP " << call << ' ' << tag << ' ' << k << " c " << st[k].cell << " tf " << st[k].tetFace << " tp "
+                  << st[k].tetPt << " f " << st[k].face << " sf " << st[k].stepFraction << " y " << st[k].y[0] << ' '
+                  << st[k].y[1] << ' ' << st[k].y[2] << ' ' << st[k].y[3] << " U " << U[k].x << ' ' << U[k].y << ' '
+                  << U[k].z << " d " << d[k] << " np " << np[k] << '\n';
+}
+int dbgCalls = 0;
+}  // namespace
+
 bool KinematicCloud::sequentialMove(bool correct) const {
     // One thread moves the parcels in order (OpenFOAM's), adding their
     // sources to the cells as it goes, when the carrier a parcel sees
@@ -3524,6 +3540,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const int kPostHits = postSlots_, kTrackHits = trackSlots_, kWallHits = wallSlots_, kCollectHits = collectSlots_;
     const label n = P.size();
     if (n == 0) return;
+    const bool dbgDump = std::getenv("VELA_DEBUG_FILM") != nullptr && dbgCalls < 6;
+    if (dbgDump) dbgDumpParcels("pre", P, dbgCalls);
     const TrackMeshView m = onHost.active() ? mesh_.hostView() : mesh_.view();
     TrackState* st = P.state.data();
     Vec3* U = P.U.data();
@@ -5033,6 +5051,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         std::cerr << "DBGFILM n " << n << " filmK " << filmK << " fInt " << fInt << " patch " << dbgFilmPatch
                   << " boundaryHits " << a << " filmPatchHits " << b << " pfHits " << c << " seq " << seq << std::endl;
     }
+    if (dbgDump) dbgDumpParcels("post", P, dbgCalls++);
     // The move's status in one copy: whether a parcel has a patch fate or
     // escaped (statistics below) and whether one was removed (linearTrack).
     parallel_for(
