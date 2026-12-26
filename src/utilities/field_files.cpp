@@ -2180,6 +2180,38 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
                 pd.hasValue = true;
             }
         }
+        if (pd.type == "rotatingWallVelocity" && nc == 3 && !io::foundationDialect() &&
+            !pd.dict.findEntry("value", false, false)) {
+            // Without a value the constructor evaluates the wall velocity:
+            // Up = -omega(t) (Cf - origin) ^ axis/|axis|, less its normal
+            // component (Up - n (n & Up)).
+            const io::Dictionary& d = pd.dict;
+            const std::string where = path + ": patch " + mp.name;
+            const double om = evaluateFunction1(d, "omega", 1, tool, where)[0];
+            const auto o = d.get<std::vector<double>>("origin");
+            const auto ax = d.get<std::vector<double>>("axis");
+            if (o.size() != 3 || ax.size() != 3) io::refuse(tool, where + ": origin and axis must be vectors");
+            const double ma = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+            const double a[3] = {ax[0] / ma, ax[1] / ma, ax[2] / ma};
+            if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
+            std::vector<double> v;
+            for (label i = 0; i < mp.size; ++i) {
+                const Vec3 c = geo->faceCentres[mp.start + i];
+                const double r[3] = {double(c.x) - o[0], double(c.y) - o[1], double(c.z) - o[2]};
+                const double x[3] = {r[1] * a[2] - r[2] * a[1], r[2] * a[0] - r[0] * a[2], r[0] * a[1] - r[1] * a[0]};
+                const double up[3] = {-om * x[0], -om * x[1], -om * x[2]};
+                const Vec3 sf = geo->faceAreas[mp.start + i];
+                const double ms =
+                    std::sqrt(double(sf.x) * double(sf.x) + double(sf.y) * double(sf.y) + double(sf.z) * double(sf.z));
+                const double n[3] = {double(sf.x) / ms, double(sf.y) / ms, double(sf.z) / ms};
+                const double nu = n[0] * up[0] + n[1] * up[1] + n[2] * up[2];
+                for (int k = 0; k < 3; ++k) v.push_back(up[k] - n[k] * nu);
+            }
+            pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
+            pd.value = v;
+            pd.valueUniform = false;
+            pd.hasValue = true;
+        }
         if (!io::foundationDialect() && io::esiVersion() >= 2412 &&
             (pd.type == "atmBoundaryLayerInletVelocity" || pd.type == "atmBoundaryLayerInletK" ||
              pd.type == "atmBoundaryLayerInletEpsilon" || pd.type == "atmBoundaryLayerInletOmega")) {

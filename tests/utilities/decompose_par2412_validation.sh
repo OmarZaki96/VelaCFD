@@ -127,7 +127,9 @@ EOF
 # patches and the fields' coupled patches from #includeEtc
 # "caseDicts/setConstraintTypes": v2412's copy gives cyclicAMI the
 # internal field as its value (no AMI evaluation). Vela reads its own
-# built-in copy (no OpenFOAM etc directory).
+# built-in copy (no OpenFOAM etc directory). Its U's bottom is a
+# rotatingWallVelocity without a value (the constructor evaluates the
+# wall velocity).
 am="$WORK/cases/ami"
 cp -r "$WORK/cases/cyclic" "$am"
 rm -rf "$am/post.py" "$am/faMesh" "$am/system/finite-area" "$am/0/finite-area"
@@ -148,6 +150,11 @@ for name in ("T", "U", "p"):
     assert n == 1
     # (v2412 cannot expand $internalField from a nonuniform list there)
     t = re.sub(r"internalField\s+nonuniform List<scalar> \d+\s*\([^)]*\)\s*;", "internalField   uniform 0.5;", t)
+    if name == "U":
+        # (a rotating wall without a value: the constructor evaluates it)
+        t, n = re.subn(r"    bottom \{ type noSlip; \}\n",
+                       "    bottom { type rotatingWallVelocity; origin (0.3 -0.2 0.1); axis (0.2 0.1 1); omega 7.5; }\n", t)
+        assert n == 1
     open(d + "/0/" + name, "w").write(t)
 t = open(d + "/system/decomposeParDict").read()
 open(d + "/system/decomposeParDict", "w").write(t[:t.index("numberOfSubdomains")] +
