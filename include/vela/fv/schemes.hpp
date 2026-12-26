@@ -16,7 +16,10 @@ namespace vela::fv {
 struct GradScheme {
     // gaussCubic: Gauss with cubic face values (linear plus OpenFOAM's cubic
     // correction from the Gauss linear gradient); scalars and vectors.
-    enum class Kind { gaussLinear, leastSquares, gaussCubic };
+    // pointCellsLeastSquares: least squares over the cells and boundary
+    // faces that share a point; fourth: leastSquares plus OpenFOAM's
+    // fourth-order correction.
+    enum class Kind { gaussLinear, leastSquares, gaussCubic, pointCellsLeastSquares, fourth };
     Kind kind = Kind::gaussLinear;
     // cellLimited <base> k  (Barth-Jespersen style minmod limiter, k in [0,1]).
     bool cellLimited = false;
@@ -34,6 +37,14 @@ struct GradScheme {
     // the named interpolation), then n passes that add the skewness
     // correction of the linear face value from the last gradient.
     int iterations = 0;
+    // Gauss skewCorrected linear: linear face values plus OpenFOAM's
+    // skewness correction (from the Gauss linear gradient).
+    bool skewCorrected = false;
+    // cellLimited<cubic> rt / cellLimited<Venkatakrishnan>: the limiter
+    // function of the ratio r (default minmod, min(r, 1)).
+    enum class Limiter { minmod, cubic, Venkatakrishnan };
+    Limiter limiter = Limiter::minmod;
+    scalar cubicRt = 0;
 };
 // "Gauss linear", "leastSquares", "cellLimited Gauss linear 1", ...
 GradScheme parseGradScheme(const std::string& entry);
@@ -52,10 +63,12 @@ enum class Interp {
     vanAlbadaClipped,  // OpenFOAM 13's vanAlbada: r clipped at 0 first
     SuperBee,
     UMIST,
-    QUICK,     // limiter reproducing the quadratic-upwind face value, in [0, 2]
-    SFCD,      // self-filtered central differencing (NVD)
-    midPoint,  // weight 0.5 on internal (and coupled) faces
-    cubic,     // linear weights + the explicit cubic correction
+    limitedCubic,     // limitedCubic k: cubic face value, capped by 2r/k
+    filteredLinear2,  // filteredLinear2 k l: linear, filtered toward upwind
+    QUICK,            // limiter reproducing the quadratic-upwind face value, in [0, 2]
+    SFCD,             // self-filtered central differencing (NVD)
+    midPoint,         // weight 0.5 on internal (and coupled) faces
+    cubic,            // linear weights + the explicit cubic correction
     // interfaceCompression (scalars): the quartic compression limiter of
     // the cell values, max(0, min(1, 1 - max((1 - 4 P(1-P))^2, (1 - 4 N(1-N))^2))),
     // blending linear and upwind (OpenFOAM v1912's PhiScheme).
@@ -80,7 +93,8 @@ struct LocalBlendedScheme;
 
 struct InterpScheme {
     Interp kind = Interp::linear;
-    scalar coeff = 1;  // limitedLinear k
+    scalar coeff = 1;   // limitedLinear/limitedCubic/filteredLinear2 k
+    scalar coeff2 = 0;  // filteredLinear2 l
     // ...V variants: TVD limiter from the direction of steepest change;
     // linearUpwindV: correction limited to the linear-interpolation one.
     bool vectorLimiter = false;
@@ -95,7 +109,8 @@ struct InterpScheme {
     bool isTVD() const {
         return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
                kind == Interp::Minmod || kind == Interp::vanAlbada || kind == Interp::vanAlbadaClipped ||
-               kind == Interp::SuperBee || kind == Interp::UMIST || kind == Interp::QUICK || kind == Interp::SFCD;
+               kind == Interp::SuperBee || kind == Interp::UMIST || kind == Interp::QUICK || kind == Interp::SFCD ||
+               kind == Interp::limitedCubic || kind == Interp::filteredLinear2;
     }
     bool needsGrad() const;
 };
@@ -148,9 +163,12 @@ SnGradScheme parseSnGradScheme(const std::string& entry);
 
 // ----------------------------------------------------------- laplacian
 struct LaplacianScheme {
-    SnGradScheme snGrad;  // interpolation of gamma is linear
+    SnGradScheme snGrad;
+    // Gauss harmonic: a cell-field gamma is interpolated as the reciprocal
+    // of the reverse-linear interpolate of 1/gamma (otherwise linear).
+    bool harmonic = false;
 };
-// "Gauss linear corrected", "Gauss linear limited corrected 0.33", ...
+// "Gauss linear corrected", "Gauss harmonic corrected", "Gauss linear limited corrected 0.33", ...
 LaplacianScheme parseLaplacianScheme(const std::string& entry);
 
 // ----------------------------------------------------------------- ddt

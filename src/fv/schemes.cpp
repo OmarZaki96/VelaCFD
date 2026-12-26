@@ -222,6 +222,10 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.kind = Interp::SuperBee;
     else if (n == "UMIST")
         s.kind = Interp::UMIST;
+    else if (n == "limitedCubic")
+        s.kind = Interp::limitedCubic;
+    else if (n == "filteredLinear2")
+        s.kind = Interp::filteredLinear2;
     else if (n == "QUICK")
         s.kind = Interp::QUICK;
     else if (n == "SFCD")
@@ -235,14 +239,33 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
     else
         bad("interpolation", entry);
 
-    if (s.bounded01 && (s.vectorLimiter || (s.kind != Interp::limitedLinear && s.kind != Interp::vanLeer &&
-                                            s.kind != Interp::MUSCL && s.kind != Interp::Minmod)))
-        bad("interpolation (01 bounding applies to limitedLinear, vanLeer, MUSCL and Minmod)", entry);
+    if (s.bounded01 &&
+        (s.vectorLimiter || (s.kind != Interp::limitedLinear && s.kind != Interp::vanLeer && s.kind != Interp::MUSCL &&
+                             s.kind != Interp::Minmod && s.kind != Interp::limitedCubic)))
+        bad("interpolation (01 bounding applies to limitedLinear, limitedCubic, vanLeer, MUSCL and Minmod)", entry);
     std::size_t nUsed = i + 1 - first;
     if (s.kind == Interp::limitedLinear) {
         if (i + 1 >= t.size()) bad("interpolation (limitedLinear needs a coefficient)", entry);
         s.coeff = toScalar(t[i + 1], entry);
         ++nUsed;
+    }
+    if (s.kind == Interp::limitedCubic || s.kind == Interp::filteredLinear2) {
+        const bool two = s.kind == Interp::filteredLinear2;
+        if (i + (two ? 2 : 1) >= t.size())
+            bad(std::string("interpolation (") +
+                    (two ? "filteredLinear2 needs two coefficients" : "limitedCubic needs a coefficient") + ")",
+                entry);
+        s.coeff = toScalar(t[i + 1], entry);
+        // OpenFOAM's checks.
+        if (s.coeff < 0 || s.coeff > 1)
+            bad("interpolation (coefficient " + t[i + 1] + " should be >= 0 and <= 1)", entry);
+        ++nUsed;
+        if (two) {
+            s.coeff2 = toScalar(t[i + 2], entry);
+            if (s.coeff2 < 0 || s.coeff2 > 1)
+                bad("interpolation (coefficient " + t[i + 2] + " should be >= 0 and <= 1)", entry);
+            ++nUsed;
+        }
     }
     if (s.kind == Interp::linearUpwind || s.kind == Interp::LUST) {
         // Inside DEShybrid the gradient name is required (OpenFOAM reads it
@@ -267,6 +290,21 @@ GradScheme parseGradScheme(const std::string& entry) {
         g.cellLimited = true;
         ++i;
         if (i < t.size() && t[i] == "minmod") ++i;  // limiter function (default)
+    } else if (i < t.size() && t[i].rfind("cellLimited<", 0) == 0 && t[i].back() == '>') {
+        // cellLimited<minmod|cubic|Venkatakrishnan> [rt] <base> k
+        const std::string fn = t[i].substr(12, t[i].size() - 13);
+        g.cellLimited = true;
+        ++i;
+        if (fn == "cubic") {
+            if (i >= t.size()) bad("grad (cellLimited<cubic> needs a coefficient)", entry);
+            g.limiter = GradScheme::Limiter::cubic;
+            g.cubicRt = toScalar(t[i++], entry);
+            if (g.cubicRt < 1) bad("grad (cellLimited<cubic> coefficient should be > 1)", entry);
+        } else if (fn == "Venkatakrishnan") {
+            g.limiter = GradScheme::Limiter::Venkatakrishnan;
+        } else if (fn != "minmod") {
+            bad("grad (gradient limiter " + fn + ")", entry);
+        }
     } else if (i < t.size() && (t[i] == "faceLimited" || t[i] == "faceMDLimited")) {
         g.multiDirectional = t[i] == "faceMDLimited";
         g.faceLimited = true;
@@ -275,7 +313,10 @@ GradScheme parseGradScheme(const std::string& entry) {
     if (i < t.size() && t[i] == "Gauss") {
         g.kind = GradScheme::Kind::gaussLinear;
         ++i;
-        if (i < t.size() && t[i] == "cubic") {
+        if (i + 1 < t.size() && t[i] == "skewCorrected" && t[i + 1] == "linear") {
+            g.skewCorrected = true;
+            i += 2;
+        } else if (i < t.size() && t[i] == "cubic") {
             g.kind = GradScheme::Kind::gaussCubic;
             ++i;
         } else if (i < t.size() && (t[i] == "linear" || t[i] == "pointLinear")) {
@@ -296,6 +337,12 @@ GradScheme parseGradScheme(const std::string& entry) {
         ++i;
     } else if (i < t.size() && t[i] == "leastSquares") {
         g.kind = GradScheme::Kind::leastSquares;
+        ++i;
+    } else if (i < t.size() && t[i] == "pointCellsLeastSquares") {
+        g.kind = GradScheme::Kind::pointCellsLeastSquares;
+        ++i;
+    } else if (i < t.size() && t[i] == "fourth") {
+        g.kind = GradScheme::Kind::fourth;
         ++i;
     } else {
         bad("grad", entry);
@@ -352,10 +399,11 @@ SnGradScheme parseSnGradScheme(const std::string& entry) {
 
 LaplacianScheme parseLaplacianScheme(const std::string& entry) {
     const auto t = tokens(entry);
-    if (t.size() < 3 || t[0] != "Gauss" || t[1] != "linear") bad("laplacian", entry);
+    if (t.size() < 3 || t[0] != "Gauss" || (t[1] != "linear" && t[1] != "harmonic")) bad("laplacian", entry);
     std::string rest;
     for (std::size_t i = 2; i < t.size(); ++i) rest += (i > 2 ? " " : "") + t[i];
     LaplacianScheme l;
+    l.harmonic = t[1] == "harmonic";
     l.snGrad = parseSnGradScheme(rest);
     return l;
 }

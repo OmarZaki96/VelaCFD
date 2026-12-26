@@ -1315,10 +1315,10 @@ estimate = 3
 
 [[gate]]
 name = "tutorialVariants"
-title = "v1912 tutorial variants (icoFoam cavity family, elbow, porousBlockage, divergenceExample schemes) against OpenFOAM"
+title = "v1912 tutorial variants (icoFoam cavity family, elbow, porousBlockage, divergenceExample schemes; limitedCubic, filteredLinear2, harmonic, skewCorrected, pointCellsLeastSquares, fourth and cellLimited<cubic> schemes) against OpenFOAM"
 shard = "solvers-1"
 script = "tests/solvers/tutorial_variants_validation.sh"
-estimate = 420
+estimate = 480
 
 [[gate]]
 name = "lesTutorials"

@@ -140,8 +140,9 @@ cases+=("cavityHighRe icoFoam 0.6 U p phi")
 # the V forms (limiter from the direction of steepest change) and QUICK
 # on |U|^2 (OpenFOAM's default limiting of vectors), continuing cavity's
 # developed flow from 0.5 for 10 steps.
-for scheme in QUICKV SFCDV SuperBeeV UMISTV QUICK SFCD; do
-    c="$WORK/cavity_$scheme"
+for scheme in QUICKV SFCDV SuperBeeV UMISTV QUICK SFCD "limitedCubicV 1" "limitedCubic 0.5" "filteredLinear2V 0.2 0" \
+    "filteredLinear2 0.5 0.2"; do
+    c="$WORK/cavity_${scheme//[ .]/_}"
     newCase "$ICO/cavity/cavity" "$c"
     fd -entry "divSchemes/div(phi,U)" -set "Gauss $scheme" "$c/system/fvSchemes"
     fd -entry startTime -set 0.5 "$c/system/controlDict"
@@ -150,7 +151,7 @@ for scheme in QUICKV SFCDV SuperBeeV UMISTV QUICK SFCD; do
     run "$c" blockMesh
     cp -r "$cav/0.5" "$c/"
     rm -rf "$c/0.5/uniform"
-    cases+=("cavity_$scheme icoFoam 0.55 U p phi")
+    cases+=("cavity_${scheme//[ .]/_} icoFoam 0.55 U p phi")
 done
 
 # cavity_faceMDLimited: vanLeer on U limits on magSqr(U), whose gradient
@@ -201,6 +202,24 @@ times "$c" 1 20
 tight "$c" p pFinal U
 run "$c" fluentMeshToFoam elbow.msh
 cases+=("elbow icoFoam 1 U p phi")
+
+# Gradient and laplacian schemes that no tutorial uses (found by the
+# settings sweep against v2412; all are in v1912 too), on the elbow's skewed
+# triangular mesh, where grad(p) and the pressure laplacian of the cell
+# field 1/A feel them. The mesh is the elbow's.
+for scheme in "grad|Gauss skewCorrected linear" "grad|pointCellsLeastSquares" "grad|fourth" \
+    "grad|cellLimited<cubic> 1.5 Gauss linear 1" "grad|cellLimited<Venkatakrishnan> Gauss linear 1" \
+    "laplacian|Gauss harmonic corrected"; do
+    kind=${scheme%%|*}
+    tag=$(sed -e 's#[ <>.]#_#g' <<<"$kind ${scheme#*|}")
+    c="$WORK/elbow_$tag"
+    newCase "$ICO/elbow" "$c"
+    fd -entry "${kind}Schemes/default" -set "${scheme#*|}" "$c/system/fvSchemes"
+    times "$c" 1 20
+    tight "$c" p pFinal U
+    cp -r "$WORK/elbow/constant/polyMesh" "$c/constant/"
+    cases+=("elbow_$tag icoFoam 1 U p phi")
+done
 
 # porousBlockage: pisoFoam with an explicitPorositySource (DarcyForchheimer)
 # on a topoSet cellZone; 20 steps from the tutorial's start.
