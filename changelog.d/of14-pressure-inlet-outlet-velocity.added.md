@@ -1,0 +1,1 @@
+- OpenFOAM 14 cases: utilities that rewrite fields (decomposePar and others) evaluate `pressureInletOutletVelocity` patches given without a value, as OpenFOAM 14 does, and write its `tangentialVelocity` entry the way OpenFOAM 14 does. The OpenFOAM 14 condenser tutorial now gets past decomposePar.

@@ -619,6 +619,13 @@ script = "tests/utilities/of13_allrun_forms_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14DecomposeForms"
+title = "OpenFOAM 14 decomposePar forms of pressureInletOutletVelocity (evaluated without a value, tangentialVelocity written without its normal part) against stored OpenFOAM 14 output"
+shard = "utilities"
+script = "tests/utilities/of14_decompose_forms_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13SetsDecomposed"
 title = "OpenFOAM 13 sets function object in decomposed runs (lineCell and lineFace tracks across processor patches, cell and cellPoint interpolation with shared processor points, start-time write) against stored OpenFOAM 13 4-processor output"
 shard = "utilities"
