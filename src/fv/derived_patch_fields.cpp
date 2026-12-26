@@ -3947,9 +3947,11 @@ PatchFieldSpec<scalar> freestreamPressureSpec(const FvContext& ctx, label patchi
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": freestreamPressure needs freestreamValue");
     s.refValue = readPatchValues<scalar>(d, "freestreamValue", ctx.patches()[patchi].size);
     s.refGradient = {scalar(0)};
-    // OpenFOAM 13 starts from valueFraction 0 (zero gradient until the
-    // first update).
-    s.valueFraction = {io::foundationDialect() ? scalar(0) : scalar(1)};
+    // OpenFOAM (v1912, v2412 and 13 alike) starts from valueFraction 0:
+    // zero gradient until the first update. It shows in a restart, where
+    // SIMPLEC's snGrad(p) is taken before the pressure equation updates
+    // the condition.
+    s.valueFraction = {scalar(0)};
     return s;
 }
 }  // namespace
@@ -5131,8 +5133,8 @@ void jjThetaKernel(const FvMeshView m, label start, label n, scalar e, scalar sp
             } else {
                 rv[i] = 0;
                 const scalar p0 = alpha[i] - jjSm >= 0 ? scalar(1) : scalar(0);
-                rg[i] = p0 * jjPi * spec * alpha[i] * gs0[i] * std::sqrt(3 * th) * u2 /
-                        maxS(6 * kappa[i] * alphaMax, jjSm);
+                rg[i] =
+                    p0 * jjPi * spec * alpha[i] * gs0[i] * std::sqrt(3 * th) * u2 / maxS(6 * kappa[i] * alphaMax, jjSm);
                 vf[i] = 0;
             }
         });
