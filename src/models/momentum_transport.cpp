@@ -240,6 +240,8 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
                        props.file + ": laminar model Maxwell is implemented for incompressible flow only");
         return std::make_unique<LaminarMaxwell>(mc, props.coeffs);
     }
+    if (props.simulationType == "laminar" && props.model == "generalizedNewtonian")
+        return std::make_unique<LaminarGeneralizedNewtonian>(mc, props.coeffs);
     if (props.simulationType == "laminar" && props.model == "generalisedNewtonian" && io::foundationDialect()) {
         if (mc.services.rho())
             io::refuse("laminarModel",
@@ -387,6 +389,9 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     }
     if (props.simulationType == "RAS" && props.model == "realizableKE") {
         return std::make_unique<RealizableKE>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kL" && io::v2412Dialect()) {
+        return std::make_unique<KL>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "SpalartAllmaras") {
         return std::make_unique<SpalartAllmaras>(mc, props.coeffs);

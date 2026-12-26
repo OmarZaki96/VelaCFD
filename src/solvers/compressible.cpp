@@ -335,6 +335,19 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
             for (label i = 0; i < thermo_->nSpecies(); ++i) y.push_back(&thermo_->Y(i));
             return y;
         });
+        fv::FieldRegistry::SpecieThermo st;
+        st.index = [this](const std::string& n) -> label {
+            const auto& sp = thermo_->settings().species;
+            for (std::size_t i = 0; i < sp.size(); ++i)
+                if (sp[i] == n) return static_cast<label>(i);
+            return -1;
+        };
+        st.W = [this](label k) { return thermo_->settings().speciesProps[static_cast<std::size_t>(k)].W; };
+        st.cellW = [this](label n, const label* cells, scalar* W) { thermo_->cellW(n, cells, W); };
+        st.Hs = [this](label k, label n, const scalar* p, const scalar* T, scalar* Hs) {
+            thermo_->specieHs(k, n, p, T, Hs);
+        };
+        ctx_->registry().setSpecieThermo(std::move(st));
         // OpenFOAM 13 specieTransfer conditions (membrane).
         if (io::foundationDialect()) {
             auto& reg = ctx_->registry();
@@ -480,8 +493,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
             // The buoyant solvers: Euler, backward and (buoyantPimpleFoam
             // itself) CrankNicolson.
             const bool buoyantCn = s.kind == fv::DdtScheme::Kind::CrankNicolson && crankNicolsonMotion;
-            if (buoyant_ && !(buoyantLts && lts_) && s.kind != fv::DdtScheme::Kind::Euler && s.kind != fv::DdtScheme::Kind::backward &&
-                !buoyantCn)
+            if (buoyant_ && !(buoyantLts && lts_) && s.kind != fv::DdtScheme::Kind::Euler &&
+                s.kind != fv::DdtScheme::Kind::backward && !buoyantCn)
                 io::refuse("ddtSchemes", std::string("buoyantPimpleFoam cases support Euler, backward and "
                                                      "CrankNicolson time derivatives (the other buoyant solvers "
                                                      "Euler and backward) (") +
@@ -1225,8 +1238,18 @@ fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
         }
         const scalar* hc = rhoThermo ? rhoThermo->internal().data() : rc;
         const scalar* hb = rhoThermo ? rhoThermo->boundary().data() : rb;
-        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * (tc ? tc[c] + mc[c] / hc[c] : mc[c] / hc[c]); });
-        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * (tb ? tb[b] + mb[b] / hb[b] : mb[b] / hb[b]); });
+        // v2412 laminar generalizedNewtonian: nuEff is the model's nu.
+        const fv::volScalarField* gn = turbulence_ ? turbulence_->findField("generalizedNewtonian:nu") : nullptr;
+        if (gn) {
+            const scalar* gc = gn->internal().data();
+            const scalar* gb = gn->boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * gc[c]; });
+            parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * gb[b]; });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * (tc ? tc[c] + mc[c] / hc[c] : mc[c] / hc[c]); });
+            parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * (tb ? tb[b] + mb[b] / hb[b] : mb[b] / hb[b]); });
+        }
+        if (gn && v2412Overset()) io::refuse("overset", "a generalizedNewtonian viscosity on a v2412 overset mesh");
         if (v2412Overset()) {
             // v2412 overset: mu/rho, nut + nu and rho*nuEff are each field
             // results interpolated at the acceptors.
@@ -1471,8 +1494,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                     if (st.evaluate) {
                         rho0_.ensure00();
                         K0_.ensure00();
-                        cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, K0, rho0_.c00.data(), K0_.c00.data(), st.V0,
-                                  st.V00);
+                        cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, K0, rho0_.c00.data(), K0_.c00.data(), st.V0, st.V00);
                     }
                     d0 = z.c.data();
                 }
@@ -1849,8 +1871,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     const auto relaxRho = [&]() {
         double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), transient_ && o.finalOuter);
         // OpenFOAM 13: a missing <name>Final factor falls back to <name>.
-        if (a < 0 && transient_ && o.finalOuter)
-            a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), false);
+        if (a < 0 && transient_ && o.finalOuter) a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), false);
         if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
             relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
     };
@@ -2452,7 +2473,8 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
     p0_.ensure0(p_->internal(), p_->boundary());
     const DdtCoeffs k = ddtCoeffs("ddt(psi," + p_->name() + ")");
     if (k.backward || crankNicolson("ddt(psi," + p_->name() + ")"))
-        io::refuse("ddtSchemes", "reactingFoam: only the Euler and localEuler schemes are supported for ddt(psi,p) yet");
+        io::refuse("ddtSchemes",
+                   "reactingFoam: only the Euler and localEuler schemes are supported for ddt(psi,p) yet");
     ddtRho = Array<scalar>(nc);
     diag = Array<scalar>(nc);
     source = Array<scalar>(nc);
@@ -2867,8 +2889,7 @@ void CompressibleSolver::updateDpdt() {
         if (st.V0)  // moving: (rDtCoef (V p - V0 p0) - V0 oc ddt0)/V
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
-                    oc[c] = (st.rDtCoef * (mv.V[c] * pp[c] - st.V0[c] * pp0[c]) - st.V0[c] * (st.oc * dc[c])) /
-                            mv.V[c];
+                    oc[c] = (st.rDtCoef * (mv.V[c] * pp[c] - st.V0[c] * pp0[c]) - st.V0[c] * (st.oc * dc[c])) / mv.V[c];
                 });
         else
             parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = st.rDtCoef * (pp[c] - pp0[c]) - st.oc * dc[c]; });
@@ -2876,18 +2897,21 @@ void CompressibleSolver::updateDpdt() {
         if (!meshMoving()) return;
     }
     const bool moving = meshMoving();
-    if (!crankNicolson("ddt(p)")) parallel_for(
-        nc, VELA_LAMBDA(label c) {
-            if (moving)
-                oc[c] = k.cell(c) * (pp[c] - pp0[c] * mv.V0[c] / mv.V[c]);
-            else
-                oc[c] = bw ? k.cell(c) * (k.c * pp[c] - k.c0 * pp0[c] + k.c00 * pp00[c]) : k.cell(c) * (pp[c] - pp0[c]);
-        });
-    if (!crankNicolson("ddt(p)")) parallel_for(
-        nb, VELA_LAMBDA(label b) {
-            const scalar rdt = k.rDtCells ? k.rDtCells[mv.owner[mv.nInternalFaces + b]] : k.rDt;
-            ob[b] = bw ? rdt * (k.c * pb[b] - k.c0 * pb0[b] + k.c00 * pb00[b]) : rdt * (pb[b] - pb0[b]);
-        });
+    if (!crankNicolson("ddt(p)"))
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                if (moving)
+                    oc[c] = k.cell(c) * (pp[c] - pp0[c] * mv.V0[c] / mv.V[c]);
+                else
+                    oc[c] =
+                        bw ? k.cell(c) * (k.c * pp[c] - k.c0 * pp0[c] + k.c00 * pp00[c]) : k.cell(c) * (pp[c] - pp0[c]);
+            });
+    if (!crankNicolson("ddt(p)"))
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                const scalar rdt = k.rDtCells ? k.rDtCells[mv.owner[mv.nInternalFaces + b]] : k.rDt;
+                ob[b] = bw ? rdt * (k.c * pb[b] - k.c0 * pb0[b] + k.c00 * pb00[b]) : rdt * (pb[b] - pb0[b]);
+            });
     // OpenFOAM 13's fluid module: dpdt = fvc::ddt(p), no mesh-flux term.
     if (moving && !io::foundationCompressibleForms()) {
         // dpdt -= fvc::div(fvc::meshPhi(rho, U), p) (the div field's
@@ -3372,6 +3396,7 @@ void CompressibleSolver::writeFieldsRho() {
     if (radiation_) {
         for (auto& f : radiation_->writeData()) data.push_back(std::move(f));
     }
+    ctx_->registry().appendObjectFieldData(data);
     std::vector<const io::FieldData*> ptrs;
     for (const auto& f : data) ptrs.push_back(&f);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT(), time_->writtenDeltaT0());
@@ -3413,7 +3438,8 @@ void CompressibleSolver::setupMeshMotionRho() {
                                     std::string("ddt(rho,K)"), "ddt(rho," + thermo_->he().name() + ")"}) {
         const fv::DdtScheme::Kind kind = schemes_.ddt(term).kind;
         if (kind != fv::DdtScheme::Kind::Euler && !(cnOk && kind == fv::DdtScheme::Kind::CrankNicolson))
-            io::refuse("dynamicMesh", "ddtSchemes " + term + ": only Euler (and CrankNicolson in rhoPimpleFoam without " +
+            io::refuse("dynamicMesh", "ddtSchemes " + term +
+                                          ": only Euler (and CrankNicolson in rhoPimpleFoam without " +
                                           "refinement) is supported on a moving mesh so far");
     }
     if (cnOk) {
@@ -3422,8 +3448,9 @@ void CompressibleSolver::setupMeshMotionRho() {
         const bool ca = a.kind == fv::DdtScheme::Kind::CrankNicolson;
         const bool cb = b.kind == fv::DdtScheme::Kind::CrankNicolson;
         if ((ca || cb) && (ca != cb || a.psi != b.psi))
-            io::refuse("dynamicMesh", "ddtSchemes ddt(rho,U) and ddt(U) must be the same Crank-Nicolson scheme on a "
-                                      "moving mesh (they share the mesh flux's time derivative)");
+            io::refuse("dynamicMesh",
+                       "ddtSchemes ddt(rho,U) and ddt(U) must be the same Crank-Nicolson scheme on a "
+                       "moving mesh (they share the mesh flux's time derivative)");
     }
     momentumUf_ = true;
     setupMeshMotion();
@@ -3843,7 +3870,8 @@ void RhoPimpleSolver::step() {
     // pimpleControl::loop (v1912), with the PIMPLE residualControl; OpenFOAM
     // Foundation cases: the outerCorrectorResidualControl.
     PimpleResidualControl rc(d, nOuter);
-    const io::Dictionary* outerControl = io::foundationDialect() ? d.findDict("outerCorrectorResidualControl") : nullptr;
+    const io::Dictionary* outerControl =
+        io::foundationDialect() ? d.findDict("outerCorrectorResidualControl") : nullptr;
     std::map<std::string, std::size_t> solveIndex;
     bool converged = false;
     for (label outer = 1;; ++outer) {

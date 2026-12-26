@@ -22,9 +22,12 @@
 #include "../utilities/tri_surface_io.hpp"
 #include "ensight_file.hpp"
 #include "iso_surface_cell.hpp"
+#include "iso_surface_topo.hpp"
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/functionObjects/tet_base_points13.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -141,11 +144,18 @@ PlaneCutCells planeCutCells(const PolyMesh& mesh, const Vec3& p0, const Vec3& n)
                 label a = v[k], b = v[(k + 1) % m];
                 if (side[sz(a)] == side[sz(b)]) continue;
                 if (side[sz(b)] < side[sz(a)]) std::swap(a, b);  // a on the lower side
+                // OpenFOAM decides by the intersection fraction along the
+                // edge, not by the sides: a point within 1e-15 of the
+                // plane can still be cut "between" (both versions).
+                const Vec3& pa = mesh.points[sz(a)];
+                const double den0 = static_cast<double>(dot(mesh.points[sz(b)] - pa, n));
+                const double den = den0 >= 0 ? den0 + 1e-300 : den0 - 1e-300;  // stabilise(VSMALL)
+                const double alpha = static_cast<double>(dot(p0 - pa, n)) / den;
                 std::pair<label, label> key;
-                if (side[sz(a)] == 1) {
+                if (alpha < tol) {
                     key = {a, a};  // leaves the plane forwards
                     type |= 1u;
-                } else if (side[sz(b)] == 1) {
+                } else if (alpha >= 1 - tol) {
                     key = {b, b};  // reaches the plane from behind
                     type |= 2u;
                 } else {
@@ -890,6 +900,9 @@ void Sets::write() {
                                   "sets: field " + f + " not found");
         }
     }
+    // OpenFOAM (v1912 and v2412) writes nothing, not even the time directory, when none of the
+    // fields exist (a kOmegaSST field list in a kEpsilon setup).
+    if (sf.empty() && vf.empty()) return;
     const int P = host_.caseRef().control().writePrecision;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
     if (parallel::master()) fs::create_directories(dir);
@@ -1310,6 +1323,25 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
                                            "points on processor boundaries repeated");
         }
     };
+    if (io::v2412Dialect()) {
+        opts.readIfPresent("scale", f.scale);
+        if (const io::Dictionary* t = opts.findDict("transform")) {
+            Vec3 e1, e2, e3;
+            fv::options_detail::readCoordinateSystem(*t, f.origin, e1, e2, e3);
+            t->readIfPresent("rotationCentre", f.centre);
+            // The local axes are the columns.
+            const Vec3 cols[3] = {e1, e2, e3};
+            for (int i = 0; i < 3; ++i) {
+                f.R[3 * 0 + i] = static_cast<double>(cols[i].x);
+                f.R[3 * 1 + i] = static_cast<double>(cols[i].y);
+                f.R[3 * 2 + i] = static_cast<double>(cols[i].z);
+            }
+            constexpr double rootVSmall = 1e-150;
+            for (int i = 0; i < 9; ++i)
+                if (std::abs(f.R[i] - (i % 4 == 0 ? 1.0 : 0.0)) > rootVSmall) f.rotate = true;
+            f.translate = static_cast<double>(dot(f.origin, f.origin)) > rootVSmall;
+        }
+    }
     if (format == "vtk") {
         f.kind = Format::Vtk;
         const std::string fmt = opts.getOrDefault<std::string>("format", "binary");
@@ -1332,7 +1364,8 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
         // v1912 ensightSurfaceWriter: EnSight Gold, collated by default
         // (<surface>/<surface>.case, data/<index>/geometry and fields).
         f.kind = Format::Ensight;
-        const std::string fmt = opts.getOrDefault<std::string>("format", "ascii");
+        // v2412's writer is binary by default (v1912: ascii).
+        const std::string fmt = opts.getOrDefault<std::string>("format", io::v2412Dialect() ? "binary" : "ascii");
         if (fmt != "ascii" && fmt != "binary") {
             throw std::runtime_error(where + ": ensight format " + fmt + " (ascii or binary)");
         }
@@ -1616,10 +1649,45 @@ void Surfaces::build() {
             const io::Dictionary& pn = typed || d.findDict("pointAndNormalDict") ? d.subDict("pointAndNormalDict") : d;
             Vec3 normal = pn.get<Vec3>("normal");
             normal = normal / mag(normal);
+            Vec3 point = pn.get<Vec3>("point");
+            if (io::v2412Dialect()) {
+                // v2412 sampledCuttingPlane::definePlane: the plane is given
+                // in a cartesian `coordinateSystem` (or `transform`).
+                const io::Dictionary* cs = d.findDict("coordinateSystem");
+                if (!cs) cs = d.findDict("transform");
+                if (cs) {
+                    Vec3 o, e1, e2, e3;
+                    fv::options_detail::readCoordinateSystem(*cs, o, e1, e2, e3);
+                    const auto g = [&](const Vec3& v) {
+                        return Vec3(e1.x * v.x + e2.x * v.y + e3.x * v.z, e1.y * v.x + e2.y * v.y + e3.y * v.z,
+                                    e1.z * v.x + e2.z * v.y + e3.z * v.z);
+                    };
+                    point = g(point) + o;
+                    normal = g(normal);
+                    normal = normal / mag(normal);
+                }
+            }
             d.findEntry("source");  // later OpenFOAM versions' cut source; v1912 does not read it
             Surface s;
             s.name = e->keyword();
             s.onCells = true;
+            if (type == "cuttingPlane" && io::v2412Dialect()) {
+                // v2412 sampledCuttingPlane: isoMethod (or isoAlgorithm)
+                // topo by default, regularise diagcell.
+                std::string method = "topo";
+                for (const char* k : {"isoMethod", "isoAlgorithm"})
+                    if (d.found(k)) method = d.get<std::string>(k);
+                if (method == "topo" || method == "default") {
+                    buildTopoCuttingPlane(s, d, point, normal, file, key);
+                    surfaces_.push_back(std::move(s));
+                    continue;
+                }
+                if (method != "point") {
+                    io::notices().approximated(
+                        file, key + "/isoMethod",
+                        "surfaces: cuttingPlane isoMethod " + method + " is cut with the point algorithm");
+                }
+            }
             if (type == "cuttingPlane") {
                 // v1912 sampledCuttingPlane: isoSurface (point algorithm) of
                 // the signed distance, regularised by default.
@@ -1635,7 +1703,7 @@ void Surfaces::build() {
                     }
                 }
                 const bool regularise = readRegularise(d);
-                const TetCut cut = tetCut(host.polyMesh(), cutGeometry(host), pn.get<Vec3>("point"), normal, regularise,
+                const TetCut cut = tetCut(host.polyMesh(), cutGeometry(host), point, normal, regularise,
                                           d.getOrDefault<double>("mergeTol", 1e-6));
                 std::vector<label> cells = cut.cells;
                 s.faces.assign(cells);
@@ -1698,8 +1766,8 @@ void Surfaces::build() {
             std::vector<CutEdgePoint> edgePoints;
             std::vector<Vec3> cutPoints;
             std::map<std::pair<label, label>, label> ids;
-            planeCutPoints(host.polyMesh(), pn.get<Vec3>("point"), normal, edgePoints, cutPoints, &ids);
-            planeCut(host.polyMesh(), pn.get<Vec3>("point"), normal, cells, s.centres, &ids, &s.conn, &s.offsets);
+            planeCutPoints(host.polyMesh(), point, normal, edgePoints, cutPoints, &ids);
+            planeCut(host.polyMesh(), point, normal, cells, s.centres, &ids, &s.conn, &s.offsets);
             if (const io::Entry* be = d.findEntry("bounds")) {
                 // Only the cells whose centre is in the box (OpenFOAM v1912
                 // cuttingPlane cell selection).
@@ -1810,12 +1878,59 @@ void Surfaces::build() {
             surfaces_.push_back(std::move(s));
             continue;
         }
-        if (type == "sampledTriSurfaceMesh" || type == "triSurfaceMesh") {
+        if (type == "sampledTriSurfaceMesh" || type == "triSurfaceMesh" || type == "meshedSurface" ||
+            type == "sampledMeshedSurface") {
+            // v2412 renamed it meshedSurface (sampledMeshedSurface) and
+            // added maxDistance/defaultValue and boundary patches.
+            for (const char* k : {"maxDistance", "defaultValue", "patches"})
+                if (d.found(k)) io::refuse("functionObjects", d.path() + "/" + k + ": " + type + " " + k);
+            d.findEntry("keepIds");  // face ids kept or not: the sampled values are the same
             buildTriSurface(e->keyword(), d);
             continue;
         }
         if (type == "distanceSurface") {
             buildDistanceSurface(e->keyword(), d);
+            continue;
+        }
+        if (type == "isoSurfaceCell") {
+            // sampledIsoSurfaceCell (v1912 and v2412): the cell algorithm cut
+            // anew at every write from the iso field's cell values and its
+            // volPointInterpolation point values; cell values only.
+            const std::string key = scope + "/surfaces/" + e->keyword();
+            const auto skip = [&](const std::string& what, const std::string& why) {
+                io::notices().ignored(file, key + (what.empty() ? "" : "/" + what),
+                                      "surfaces: isoSurfaceCell " + why + " and the surface is not written");
+                for (const io::Entry* x : d.entries()) x->markUsed();
+            };
+            bool coupled = parallel::nRanks() > 1;
+            for (const auto& p : host.polyMesh().patches)
+                coupled = coupled || p.type.find("cyclic") != std::string::npos || p.type == "processor";
+            if (coupled) {
+                skip("", "on decomposed meshes or meshes with coupled patches is not implemented");
+                continue;
+            }
+            if (d.getOrDefault<bool>("interpolate", false)) {
+                skip("interpolate", "interpolate true (point values) is not implemented");
+                continue;
+            }
+            const char* trim = nullptr;
+            for (const char* k : {"bounds", "zone", "zones", "exposedPatchName"})
+                if (!trim && d.findEntry(k)) trim = k;
+            if (trim) {
+                skip(trim, std::string(trim) + " is not implemented");
+                continue;
+            }
+            Surface s;
+            s.name = e->keyword();
+            s.onCells = true;
+            s.iso = true;
+            s.isoCell = true;
+            s.isoField = d.get<std::string>("isoField");
+            s.isoValue = d.get<double>("isoValue");
+            s.isoMergeTol = d.getOrDefault<double>("mergeTol", 1e-6);
+            s.isoRegularise = readRegularise(d);
+            if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+            surfaces_.push_back(std::move(s));
             continue;
         }
         if (type == "isoSurface" && io::foundationDialect()) {
@@ -1846,6 +1961,86 @@ void Surfaces::build() {
             if (!cellPoint_) cellPoint_ = makeCellPoint(host, host.polyMesh());
             surfaces_.push_back(std::move(s));
             continue;
+        }
+        if ((type == "isoSurface" || type == "isoSurfaceTopo") && io::v2412Dialect()) {
+            std::string method = type == "isoSurfaceTopo" ? "topo" : "default";
+            for (const char* k : {"isoMethod", "isoAlgorithm"})
+                if (type == "isoSurface" && d.found(k)) method = d.get<std::string>(k);
+            if (method == "topo" || method == "default") {
+                const std::string key = scope + "/surfaces/" + e->keyword();
+                if (parallel::nRanks() > 1)
+                    io::refuse("functionObjects", d.path() + ": v2412 isoSurface (topo) in a decomposed run");
+                for (const Patch& pp : host.polyMesh().patches) {
+                    if (pp.type == "cyclic" || pp.type == "cyclicAMI" || pp.type == "cyclicACMI" ||
+                        pp.type == "cyclicSlip")
+                        io::refuse("functionObjects",
+                                   d.path() + ": v2412 isoSurface (topo) on a mesh with " + pp.type + " patches");
+                }
+                for (const char* k : {"zone", "zones"})
+                    if (d.found(k))
+                        io::refuse("functionObjects", d.path() + "/" + k + ": v2412 isoSurface (topo) on cellZones");
+                if (d.getOrDefault<bool>("average", false))
+                    io::refuse("functionObjects", d.path() + "/average: v2412 isoSurface average true");
+                if (d.getOrDefault<bool>("triangulate", false))
+                    io::refuse("functionObjects", d.path() + "/triangulate: v2412 isoSurface triangulate true");
+                d.getOrDefault<bool>("simpleSubMesh", false);
+                d.findEntry("mergeTol");
+                d.findEntry("exposedPatchName");
+                Surface s;
+                s.name = e->keyword();
+                s.onCells = true;
+                s.iso = true;
+                s.isoTopo = true;
+                s.interpolate = d.getOrDefault<bool>("interpolate", false);
+                s.isoField = d.get<std::string>("isoField");
+                if (d.found("isoValues")) {
+                    s.isoValues = d.get<std::vector<double>>("isoValues");
+                    std::sort(s.isoValues.begin(), s.isoValues.end());
+                    s.isoValues.erase(std::unique(s.isoValues.begin(), s.isoValues.end()), s.isoValues.end());
+                } else {
+                    s.isoValues = {d.get<double>("isoValue")};
+                }
+                s.topoFilter = static_cast<int>(
+                    topoFilter(d.found("regularise") ? d.get<std::string>("regularise") : std::string(),
+                               d.found("regularise"), TopoFilter::diagcell));
+                s.topoSnap = d.getOrDefault<bool>("snap", true);
+                if (const io::Entry* be = d.findEntry("bounds")) {
+                    std::vector<double> v;
+                    const std::string text = io::toString(be->stream());
+                    const char* c = text.c_str();
+                    while (*c) {
+                        char* end = nullptr;
+                        const double x = std::strtod(c, &end);
+                        if (end != c) {
+                            v.push_back(x);
+                            c = end;
+                        } else {
+                            ++c;
+                        }
+                    }
+                    if (v.size() != 6)
+                        throw std::runtime_error(d.path() + ": bounds (xmin ymin zmin) (xmax ymax zmax) expected");
+                    const MeshGeometry geo = cutGeometry(host);
+                    s.topoBlocked.assign(static_cast<std::size_t>(host.polyMesh().nCells), 0);
+                    for (label k = 0; k < host.polyMesh().nCells; ++k) {
+                        const Vec3& x = geo.cellCentres[static_cast<std::size_t>(k)];
+                        if (!(x.x >= v[0] && x.y >= v[1] && x.z >= v[2] && x.x <= v[3] && x.y <= v[4] && x.z <= v[5]))
+                            s.topoBlocked[static_cast<std::size_t>(k)] = 1;
+                    }
+                }
+                if (s.interpolate && scheme != "cellPoint") {
+                    io::notices().approximated(file, key + "/interpolationScheme",
+                                               "surfaces: point values are interpolated with cellPoint, not " + scheme);
+                }
+                if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+                surfaces_.push_back(std::move(s));
+                continue;
+            }
+            if (method != "point") {
+                io::notices().approximated(
+                    file, scope + "/surfaces/" + e->keyword() + "/isoMethod",
+                    "surfaces: isoSurface isoMethod " + method + " is cut with the point algorithm");
+            }
         }
         if (type == "isoSurface") {
             // v1912 sampledIsoSurface (point algorithm): cut at every write
@@ -1889,8 +2084,8 @@ void Surfaces::build() {
             io::notices().ignored(
                 file, scope + "/surfaces/" + e->keyword(),
                 "surfaces: surface type " + type +
-                    " is not implemented (patch, patchInternalField, plane, cuttingPlane, isoSurface, triSurfaceMesh, "
-                    "distanceSurface) and is not written");
+                    " is not implemented (patch, patchInternalField, plane, cuttingPlane, isoSurface, isoSurfaceCell, "
+                    "triSurfaceMesh, distanceSurface) and is not written");
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
         }
@@ -1993,8 +2188,8 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
     } else if (mode == "uniform") {
         offset = d.get<Vec3>("offset");
     } else {
-        io::refuse("functionObjects", d.path() + ": patchInternalField offsetMode " + mode +
-                                          " is not supported (normal, uniform)");
+        io::refuse("functionObjects",
+                   d.path() + ": patchInternalField offsetMode " + mode + " is not supported (normal, uniform)");
     }
     if (parallel::nRanks() > 1) io::refuse("functionObjects", d.path() + ": patchInternalField in decomposed runs");
     const std::size_t nf = faces.size();
@@ -2004,12 +2199,14 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
     std::vector<label> cellFaceOff(static_cast<std::size_t>(mesh.nCells) + 1, 0), cellFaceList;
     {
         std::vector<char> want(static_cast<std::size_t>(mesh.nCells), 0);
-        for (label b : faces) want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mesh.nInternalFaces() + b)])] = 1;
+        for (label b : faces)
+            want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mesh.nInternalFaces() + b)])] = 1;
         const label nFaces = mesh.nFaces();
         for (label f = 0; f < nFaces; ++f) {
             if (want[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])])
                 ++cellFaceOff[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)]) + 1];
-            if (f < mesh.nInternalFaces() && want[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])])
+            if (f < mesh.nInternalFaces() &&
+                want[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])])
                 ++cellFaceOff[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)]) + 1];
         }
         for (std::size_t c = 0; c < static_cast<std::size_t>(mesh.nCells); ++c) cellFaceOff[c + 1] += cellFaceOff[c];
@@ -2017,10 +2214,12 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
         std::vector<label> fill(cellFaceOff.begin(), cellFaceOff.end() - 1);
         for (label f = 0; f < nFaces; ++f) {
             const label o = mesh.owner[static_cast<std::size_t>(f)];
-            if (want[static_cast<std::size_t>(o)]) cellFaceList[static_cast<std::size_t>(fill[static_cast<std::size_t>(o)]++)] = f;
+            if (want[static_cast<std::size_t>(o)])
+                cellFaceList[static_cast<std::size_t>(fill[static_cast<std::size_t>(o)]++)] = f;
             if (f < mesh.nInternalFaces()) {
                 const label n = mesh.neighbour[static_cast<std::size_t>(f)];
-                if (want[static_cast<std::size_t>(n)]) cellFaceList[static_cast<std::size_t>(fill[static_cast<std::size_t>(n)]++)] = f;
+                if (want[static_cast<std::size_t>(n)])
+                    cellFaceList[static_cast<std::size_t>(fill[static_cast<std::size_t>(n)]++)] = f;
             }
         }
     }
@@ -2034,7 +2233,8 @@ void Surfaces::samplePatchInternal(Surface& s, const std::vector<label>& faces, 
         samples[k] = x;
         const label c = mesh.owner[static_cast<std::size_t>(f)];
         bool inside = true;
-        for (label q = cellFaceOff[static_cast<std::size_t>(c)]; q < cellFaceOff[static_cast<std::size_t>(c) + 1] && inside; ++q) {
+        for (label q = cellFaceOff[static_cast<std::size_t>(c)];
+             q < cellFaceOff[static_cast<std::size_t>(c) + 1] && inside; ++q) {
             const label g = cellFaceList[static_cast<std::size_t>(q)];
             const Vec3 Sg = geo.faceAreas[static_cast<std::size_t>(g)];
             const scalar dd = dot(x - geo.faceCentres[static_cast<std::size_t>(g)], Sg);
@@ -2271,6 +2471,166 @@ void Surfaces::buildTriSurface(const std::string& name, const io::Dictionary& d)
 // triangulated surface in constant/triSurface, cut with isoSurfaceCell
 // (iso_surface_cell.cpp); each triangle takes the value of the cell it cuts
 // (interpolate false).
+// v2412 sampledCuttingPlane with the topological algorithm (see
+// topoCuttingPlane): face values are their cells', point values
+// (interpolate) cellPoint in the cell of the point's first face.
+void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const Vec3& point, const Vec3& normal,
+                                     const std::string& file, const std::string& key) {
+    Host& host = host_;
+    const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), d, point, normal);
+    const bool interpolate = d.getOrDefault<bool>("interpolate", false);
+    if (interpolate && scheme_ != "cellPoint") {
+        io::notices().approximated(file, key + "/interpolationScheme",
+                                   "surfaces: point values are interpolated with cellPoint, not " + scheme_);
+    }
+    fillTopo(s, t, interpolate);
+    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
+        Host::StoredSurface st;
+        st.cells = t.cells;
+        for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
+            std::vector<Vec3> fp;
+            for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q)
+                fp.push_back(t.points[static_cast<std::size_t>(t.conn[static_cast<std::size_t>(q)])]);
+            st.Sf.push_back(foamFaceAreaNormal(fp));
+        }
+        st.nFaces = static_cast<long long>(t.cells.size());
+        host.functionObjectSurfaces[name_ + "." + s.name] = std::move(st);
+    }
+}
+
+// A v2412 topological cut as the surface's geometry: face values are their
+// cells', point values (interpolate) cellPoint in the cell of the point's
+// first face (sampledSurface::sampleOnPoints).
+void Surfaces::fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate) {
+    const PolyMesh& mesh = host_.polyMesh();
+    s.geomPoints = t.points;
+    s.conn = t.conn;
+    s.offsets.assign(t.offsets.begin() + 1, t.offsets.end());
+    s.centres.clear();
+    std::vector<label> firstCell(t.points.size(), -1);
+    for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
+        std::vector<Vec3> fp;
+        for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q) {
+            const label pi = t.conn[static_cast<std::size_t>(q)];
+            fp.push_back(t.points[static_cast<std::size_t>(pi)]);
+            if (firstCell[static_cast<std::size_t>(pi)] < 0) firstCell[static_cast<std::size_t>(pi)] = t.cells[k];
+        }
+        s.centres.push_back(foamFaceCentre(fp));
+    }
+    s.faces.assign(t.cells);
+    s.pointCellWeights.clear();
+    if (interpolate) {
+        s.interpolate = true;
+        s.cutPoints = s.geomPoints;
+        if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+        s.pointCellWeights.resize(s.cutPoints.size());
+        for (std::size_t i = 0; i < s.cutPoints.size(); ++i)
+            s.pointCellWeights[i] = cellPoint_->weights(s.cutPoints[i], firstCell[i]);
+    }
+}
+
+namespace {
+
+// The triangles of a distanceSurface's surface file, grouped by region as
+// OpenFOAM's triSurface keeps them.
+void readDistanceSurfaceFile(Host& host, const std::string& name, const io::Dictionary& d, std::vector<Vec3>& sp,
+                             std::vector<std::array<label, 3>>& st) {
+    const std::string surf = d.getOrDefault<std::string>("surfaceName", name);
+    const fs::path path = fs::path(host.caseRef().constantDir()) / "triSurface" / surf;
+    // OpenFOAM also reads the file compressed (<name>.gz).
+    if (!fs::exists(path) && !fs::exists(path.string() + ".gz"))
+        throw std::runtime_error(d.path() + ": surface file " + path.string() + " not found");
+    const std::string raw = io::readFileContents(path.string());
+    const std::string ext = path.extension().string();
+    utilities::TriSurfaceData t;
+    if (ext == ".stl")
+        t = utilities::readStlSurface(raw, path.string(), "functionObjects");
+    else if (ext == ".obj")
+        t = utilities::readObjSurface(raw, path.string(), "functionObjects");
+    else
+        io::refuse("functionObjects", d.path() + ": surface format " + ext + " (stl and obj are supported)");
+    std::vector<std::size_t> order(t.faces.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    if (t.region.size() == t.faces.size())
+        std::stable_sort(order.begin(), order.end(),
+                         [&](std::size_t a, std::size_t b) { return t.region[a] < t.region[b]; });
+    for (const auto& q : t.points)
+        sp.push_back(Vec3{static_cast<scalar>(q[0]), static_cast<scalar>(q[1]), static_cast<scalar>(q[2])});
+    for (std::size_t k : order) st.push_back({t.faces[k][0], t.faces[k][1], t.faces[k][2]});
+}
+
+}  // namespace
+
+// v2412 distanceSurface (isoMethod topo): the distances of distanceFields
+// (signed by default; distance 0 blocks the cells whose grown bounding box
+// misses their nearest surface point) cut by the topological algorithm.
+void Surfaces::buildTopoDistanceSurface(const std::string& name, const io::Dictionary& d) {
+    Host& host = host_;
+    const std::string file = dict_.sourceName();
+    const std::string key = "functions/" + name_ + "/surfaces/" + name;
+    const std::string topology = d.getOrDefault<std::string>("topology", "none");
+    if (topology != "none") io::refuse("functionObjects", d.path() + "/topology: distanceSurface topology " + topology);
+    for (const char* k : {"maxDistance", "absProximity", "mergeTol"}) d.findEntry(k);
+    const TopoFilter filter = topoFilter(d.found("regularise") ? d.get<std::string>("regularise") : std::string(),
+                                         d.found("regularise"), TopoFilter::diagcell);
+    const bool snap = d.getOrDefault<bool>("snap", true);
+    const double distance = d.getOrDefault<double>("distance", 0.0);
+    const bool signedDistance = d.getOrDefault<bool>("signed", true);
+    const bool interpolate = d.getOrDefault<bool>("interpolate", false);
+    std::vector<Vec3> sp;
+    std::vector<std::array<label, 3>> st;
+    readDistanceSurfaceFile(host, name, d, sp, st);
+    const PolyMesh& mesh = host.polyMesh();
+    const MeshGeometry geo = computeGeometry(mesh);
+    const DistanceFields f = distanceFields(mesh, geo, sp, st, distance, signedDistance);
+    std::vector<char> blocked = f.ignore;
+    if (const io::Entry* be = d.findEntry("bounds")) {
+        std::vector<double> v;
+        const std::string text = io::toString(be->stream());
+        const char* c = text.c_str();
+        while (*c) {
+            char* end = nullptr;
+            const double x = std::strtod(c, &end);
+            if (end != c) {
+                v.push_back(x);
+                c = end;
+            } else {
+                ++c;
+            }
+        }
+        if (v.size() != 6) throw std::runtime_error(d.path() + ": bounds (xmin ymin zmin) (xmax ymax zmax) expected");
+        blocked.resize(static_cast<std::size_t>(mesh.nCells), 0);
+        for (label k = 0; k < mesh.nCells; ++k) {
+            const Vec3& x = geo.cellCentres[static_cast<std::size_t>(k)];
+            if (!(x.x >= v[0] && x.y >= v[1] && x.z >= v[2] && x.x <= v[3] && x.y <= v[4] && x.z <= v[5]))
+                blocked[static_cast<std::size_t>(k)] = 1;
+        }
+    }
+    const TopoIsoSurface t = isoSurfaceTopo(mesh, geo.cellCentres, tetBasePointsOF13(mesh, geo), f.cells, f.points,
+                                            distance, filter, snap, blocked, {});
+    Surface s;
+    s.name = name;
+    s.onCells = true;
+    if (interpolate && scheme_ != "cellPoint") {
+        io::notices().approximated(file, key + "/interpolationScheme",
+                                   "surfaces: point values are interpolated with cellPoint, not " + scheme_);
+    }
+    fillTopo(s, t, interpolate);
+    if (d.getOrDefault<bool>("store", dict_.getOrDefault<bool>("store", false))) {
+        Host::StoredSurface stored;
+        stored.cells = t.cells;
+        for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
+            std::vector<Vec3> fp;
+            for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q)
+                fp.push_back(t.points[static_cast<std::size_t>(t.conn[static_cast<std::size_t>(q)])]);
+            stored.Sf.push_back(foamFaceAreaNormal(fp));
+        }
+        stored.nFaces = static_cast<long long>(t.cells.size());
+        host.functionObjectSurfaces[name_ + "." + name] = std::move(stored);
+    }
+    surfaces_.push_back(std::move(s));
+}
+
 void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionary& d) {
     Host& host = host_;
     const std::string file = dict_.sourceName();
@@ -2295,6 +2655,18 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
             return;
         }
     }
+    // v2412: isoMethod (isoAlgorithm) topo by default.
+    bool topo = false;
+    if (io::v2412Dialect() && !d.found("cell")) {
+        std::string m = "topo";
+        for (const char* k : {"isoMethod", "isoAlgorithm"})
+            if (d.found(k)) m = d.get<std::string>(k);
+        topo = m == "topo" || m == "default";
+    }
+    if (topo) {
+        buildTopoDistanceSurface(name, d);
+        return;
+    }
     // v1912: isoAlgorithm cell (default), point or topo; before 1912 the
     // switch `cell`.
     std::string algo = "cell";
@@ -2303,6 +2675,12 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
         (void)a;
     } else if (d.findEntry("cell")) {
         algo = d.get<bool>("cell") ? "cell" : "point";
+    }
+    if (io::v2412Dialect() && !d.found("isoAlgorithm") && !d.found("cell")) {
+        const std::string m = d.getOrDefault<std::string>("isoMethod", "topo");
+        if (m != "cell")
+            io::notices().approximated(d, "isoMethod",
+                                       "distanceSurface: isoMethod " + m + " is cut with the cell method");
     }
     if (algo != "cell") {
         skip("isoAlgorithm", "isoAlgorithm " + algo + " is not implemented (cell is)");
@@ -2314,8 +2692,7 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
     if (d.findEntry("regularise")) {
         const std::string r = d.get<std::string>("regularise");
         static const std::set<std::string> no{"false", "off", "no", "n", "f", "none"};
-        static const std::set<std::string> yes{"true",     "on",  "yes",       "y",      "t",
-                                               "cell",     "diagcell", "partial", "full"};
+        static const std::set<std::string> yes{"true", "on", "yes", "y", "t", "cell", "diagcell", "partial", "full"};
         if (no.count(r)) {
             regularise = false;
         } else if (!yes.count(r)) {
@@ -2366,8 +2743,7 @@ void Surfaces::buildDistanceSurface(const std::string& name, const io::Dictionar
     for (std::size_t k : order) st.push_back({t.faces[k][0], t.faces[k][1], t.faces[k][2]});
 
     const PolyMesh& mesh = host.polyMesh();
-    const IsoSurface iso =
-        distanceSurface(mesh, computeGeometry(mesh), sp, st, distance, signedDistance, regularise);
+    const IsoSurface iso = distanceSurface(mesh, computeGeometry(mesh), sp, st, distance, signedDistance, regularise);
     Surface s;
     s.name = name;
     s.onCells = true;
@@ -2900,6 +3276,29 @@ void Surfaces::cutIso(Surface& s) {
         return;
     }
     const PolyMesh& mesh = host_.polyMesh();
+    if (s.isoTopo) {
+        // v2412 sampledIsoSurface (topo): the cells' values and their
+        // volPointInterpolation point values, one cut per iso value.
+        const MeshGeometry geo = cutGeometry(host_);
+        const std::vector<label> base = tetBasePointsOF13(mesh, geo);
+        std::vector<double> cv, pv;
+        for (scalar x : f->internalToHost()) cv.push_back(static_cast<double>(x));
+        for (scalar x : cellPoint_->pointValues(*f)) pv.push_back(static_cast<double>(x));
+        TopoIsoSurface all;
+        for (const double iso : s.isoValues) {
+            const TopoIsoSurface t =
+                isoSurfaceTopo(mesh, geo.cellCentres, base, cv, pv, iso, static_cast<TopoFilter>(s.topoFilter),
+                               s.topoSnap, s.topoBlocked, {});
+            const label shift = static_cast<label>(all.points.size()), cshift = static_cast<label>(all.conn.size());
+            all.points.insert(all.points.end(), t.points.begin(), t.points.end());
+            all.pointToVerts.insert(all.pointToVerts.end(), t.pointToVerts.begin(), t.pointToVerts.end());
+            for (const label q : t.conn) all.conn.push_back(q + shift);
+            for (std::size_t k = 1; k < t.offsets.size(); ++k) all.offsets.push_back(t.offsets[k] + cshift);
+            all.cells.insert(all.cells.end(), t.cells.begin(), t.cells.end());
+        }
+        fillTopo(s, all, s.interpolate);
+        return;
+    }
     if (s.iso13) {
         // OpenFOAM 13: one cutPolyIsoSurface per iso value of the point
         // values (one value only here).
@@ -2926,6 +3325,21 @@ void Surfaces::cutIso(Surface& s) {
         }
     }
     for (scalar x : cellPoint_->pointValues(*f)) v.points.push_back(static_cast<double>(x));
+    if (s.isoCell) {
+        const IsoSurface iso = isoSurfaceCell(mesh, computeGeometry(mesh), v.cells, v.points, s.isoValue,
+                                              s.isoRegularise, s.isoMergeTol, {});
+        s.faces.assign(iso.cells);
+        s.geomPoints = iso.points;
+        for (const auto& t : iso.triangles) {
+            s.conn.insert(s.conn.end(), t.begin(), t.end());
+            s.offsets.push_back(static_cast<label>(s.conn.size()));
+            s.centres.push_back((iso.points[static_cast<std::size_t>(t[0])] +
+                                 iso.points[static_cast<std::size_t>(t[1])] +
+                                 iso.points[static_cast<std::size_t>(t[2])]) *
+                                scalar(1.0 / 3.0));
+        }
+        return;
+    }
     const TetCut cut = isoSurfacePoint(mesh, cutGeometry(host_), v, s.isoValue, s.isoRegularise, s.isoMergeTol);
     s.faces.assign(cut.cells);
     s.geomPoints = cut.points;
@@ -3101,12 +3515,32 @@ void Surfaces::write() {
             if (!s.fmt.written()) continue;
             if (s.iso && s.offsets.empty() && parallel::nRanks() == 1) continue;  // v1912 skips empty surfaces
             const std::size_t width = 3 + nc;
-            const label n = s.interpolate ? static_cast<label>(!s.cpCell.empty()      ? s.cpCell.size()
-                                                               : s.edgePoints.empty() ? s.points.size()
-                                                                                      : s.edgePoints.size())
+            const label n = s.interpolate ? static_cast<label>(!s.pointCellWeights.empty() ? s.pointCellWeights.size()
+                                                               : !s.cpCell.empty()         ? s.cpCell.size()
+                                                               : s.edgePoints.empty()      ? s.points.size()
+                                                                                           : s.edgePoints.size())
                                           : s.faces.size();
             std::vector<double> rows(static_cast<std::size_t>(n) * width, 0.0);
-            if (s.interpolate && !s.edgePoints.empty()) {
+            if (s.interpolate && !s.pointCellWeights.empty()) {
+                const std::vector<scalar> sc = sfld ? sfld->internalToHost() : std::vector<scalar>{};
+                const std::vector<Vec3> vc = vfld ? vfld->internalToHost() : std::vector<Vec3>{};
+                for (label k = 0; k < n; ++k) {
+                    const Vec3 x = s.cutPoints[static_cast<std::size_t>(k)];
+                    const CellPointInterpolation::Weights& w = s.pointCellWeights[static_cast<std::size_t>(k)];
+                    double* r = rows.data() + static_cast<std::size_t>(k) * width;
+                    r[0] = x.x;
+                    r[1] = x.y;
+                    r[2] = x.z;
+                    if (sfld) {
+                        r[3] = static_cast<double>(CellPointInterpolation::interpolate(w, sc, sPts));
+                    } else {
+                        const Vec3 v = CellPointInterpolation::interpolate(w, vc, vPts);
+                        r[3] = v.x;
+                        r[4] = v.y;
+                        r[5] = v.z;
+                    }
+                }
+            } else if (s.interpolate && !s.edgePoints.empty()) {
                 // Linear along the edge between the two nodes' values.
                 const PolyMesh& mesh = host_.polyMesh();
                 const label nPts = mesh.nPoints();
@@ -3403,6 +3837,55 @@ void Surfaces::write() {
                 return a.nc != b.nc ? a.nc < b.nc : !listOrder && a.name < b.name;
             });
             if (s.iso && s.offsets.empty() && parallel::nRanks() == 1) continue;
+            const Format& out = s.fmt;
+            // surfaceWriter::adjustSurface: rotate about rotationCentre and
+            // move by the origin (local -> global), then scale; vector
+            // fields are rotated.
+            if (out.rotate || out.translate || out.scale != 1) {
+                const auto rot = [&](double x, double y, double z) {
+                    return std::array<double, 3>{out.R[0] * x + out.R[1] * y + out.R[2] * z,
+                                                 out.R[3] * x + out.R[4] * y + out.R[5] * z,
+                                                 out.R[6] * x + out.R[7] * y + out.R[8] * z};
+                };
+                const bool centred = static_cast<double>(dot(out.centre, out.centre)) > 1e-150;
+                for (Vec3& p : points) {
+                    double x = p.x, y = p.y, z = p.z;
+                    if (out.rotate) {
+                        if (centred) {
+                            x -= out.centre.x;
+                            y -= out.centre.y;
+                            z -= out.centre.z;
+                        }
+                        const auto r = rot(x, y, z);
+                        x = r[0] + out.origin.x;
+                        y = r[1] + out.origin.y;
+                        z = r[2] + out.origin.z;
+                        if (centred) {
+                            x += out.centre.x;
+                            y += out.centre.y;
+                            z += out.centre.z;
+                        }
+                    } else if (out.translate) {
+                        x += out.origin.x;
+                        y += out.origin.y;
+                        z += out.origin.z;
+                    }
+                    if (out.scale > 0 && out.scale != 1) {
+                        x *= out.scale;
+                        y *= out.scale;
+                        z *= out.scale;
+                    }
+                    p = Vec3(static_cast<scalar>(x), static_cast<scalar>(y), static_cast<scalar>(z));
+                }
+                if (out.rotate)
+                    for (VtpArray& a : arrays) {
+                        if (a.nc != 3) continue;
+                        for (std::size_t k = 0; k + 2 < a.values.size(); k += 3) {
+                            const auto r = rot(a.values[k], a.values[k + 1], a.values[k + 2]);
+                            for (int c = 0; c < 3; ++c) a.values[k + static_cast<std::size_t>(c)] = r[c];
+                        }
+                    }
+            }
             if (s.fmt.kind == Format::Ensight) {
                 if (s.offsets.empty()) continue;  // v1912 writes no empty surface
                 EnsightSurfaceSeries& series = ensightSeries_[s.name];
@@ -3412,7 +3895,7 @@ void Surfaces::write() {
                 const fs::path foDir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_;
                 writeEnsightSurface(foDir, s.name, host_.timeName(), host_.time(), P, s.fmt.ensightBinary,
                                     s.fmt.ensightCollate, s.interpolate, meshChanged, series, points, conn, offsets,
-                                    arrays);
+                                    arrays, io::v2412Dialect());
                 if (log_) host_.log() << "    writing " << (foDir / s.name).string() << "\n";
                 continue;
             }

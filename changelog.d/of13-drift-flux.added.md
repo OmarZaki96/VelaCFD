@@ -1,1 +1,0 @@
-- OpenFOAM 13 `incompressibleDriftFlux` cases run with that version's own algorithm (alpha predictor and MULES limiter, drift velocity from the mixture acceleration with `Vc`, alpha diffusion solve, initial flux correction). The dahl, tank3D and mixerVessel2DMRF tutorials match OpenFOAM 13; new gate `foundationDriftFlux`.

@@ -676,6 +676,61 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
     psi.correctBoundaryConditions();
 }
 
+void limitCorrector(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phiBD, surfaceScalarField& phiCorr,
+                    scalar psiMax, scalar psiMin, const Controls& c, const scalar* Sp, const scalar* psiMaxCells) {
+    const FvContext& ctx = psi.context();
+    if (!c.foundation) throw std::logic_error("MULES limitCorrector: OpenFOAM Foundation controls only");
+    psi.updateGhosts();
+    const Array<int> kinds = boundaryKinds(psi);
+    LimiterArgs a{psi.internal().data(),
+                  psi.boundary().data(),
+                  nullptr,
+                  nullptr,
+                  phiBD.values().data(),
+                  phiCorr.values().data(),
+                  kinds.data(),
+                  rDeltaT,
+                  psiMax,
+                  psiMin,
+                  nullptr,
+                  Sp,
+                  nullptr,
+                  nullptr,
+                  nullptr};
+    a.psiMaxc = psiMaxCells;
+    Array<scalar> lambda;
+    limiterFoundation(ctx, a, c, lambda);
+    scalar* pc = phiCorr.values().data();
+    const scalar* lam = lambda.data();
+    parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { pc[f] *= lam[f]; });
+}
+
+void correctUnlimited(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phiCorr, const scalar* Sp) {
+    const FvContext& ctx = psi.context();
+    const FvView v = ctx.view();
+    const Array<int> kinds = boundaryKinds(psi);
+    const scalar* Vi = Vsc(ctx);
+    scalar* p = psi.internal().data();
+    const scalar* pc = phiCorr.values().data();
+    const int* k = kinds.data();
+    parallel_for(
+        ctx.nCells(), VELA_LAMBDA(label cell) {
+            scalar s = 0;
+            for (label j = v.m.cellFaceOffsets[cell]; j < v.m.cellFaceOffsets[cell + 1]; ++j) {
+                const label f = v.m.cellFaces[j];
+                if (f < v.m.nInternalFaces) {
+                    s += v.m.owner[f] == cell ? pc[f] : -pc[f];
+                } else if (k[f - v.m.nInternalFaces] != kSkip) {
+                    s += pc[f];
+                }
+            }
+            s /= Vi[cell];
+            const scalar kk = rDeltaT - (Sp ? Sp[cell] : scalar(0));
+            p[cell] = (kk * p[cell] - s) / kk;
+        });
+    psi.correctBoundaryConditions();
+}
+
 void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
                    surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc,
                    const scalar* Sp, const scalar* Su, const scalar* rho, const scalar* rho0) {
@@ -815,6 +870,39 @@ void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, c
     else
         limiter(ctx, a, c, lambda);
     scalar* pp = phiPsi.values().data();
+    const scalar* lam = lambda.data();
+    parallel_for(nf, VELA_LAMBDA(label f) { pp[f] *= lam[f]; });
+}
+
+void limitCorrBD(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiBD,
+                 surfaceScalarField& psiPhi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* Sp,
+                 const scalar* Su) {
+    const FvContext& ctx = psi.context();
+    if (!c.foundation) throw std::logic_error("MULES limitCorrBD: OpenFOAM Foundation controls only");
+    psi.updateGhosts();
+    const Array<int> kinds = boundaryKinds(psi);
+    const label nf = ctx.nFaces();
+    {
+        scalar* pp = psiPhi.values().data();
+        const scalar* bd = phiBD.values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { pp[f] -= bd[f]; });
+    }
+    LimiterArgs a{psi.internal().data(),
+                  psi.boundary().data(),
+                  psi0.data(),
+                  phiBD.values().data(),
+                  nullptr,
+                  psiPhi.values().data(),
+                  kinds.data(),
+                  rDeltaT,
+                  psiMax,
+                  psiMin,
+                  nullptr,
+                  Sp,
+                  Su};
+    Array<scalar> lambda;
+    limiterFoundation(ctx, a, c, lambda);
+    scalar* pp = psiPhi.values().data();
     const scalar* lam = lambda.data();
     parallel_for(nf, VELA_LAMBDA(label f) { pp[f] *= lam[f]; });
 }

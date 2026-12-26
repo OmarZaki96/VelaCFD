@@ -227,6 +227,7 @@ public:
     // takes its wall temperature from the energy after each solve.)
     bool fixesValue() const override {
         if (kind_ == Kind::mixed && typeName_ == "externalWallHeatFluxTemperature") return false;
+        if (freeCalculated_) return false;
         return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
                kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet;
     }
@@ -288,7 +289,7 @@ public:
     void snGrad(const T* internal, T* out) const override;
     // Only the plain class (derived conditions override evaluate or read
     // other data in updateCoeffs).
-    bool batchableEvaluate() const override { return typeid(*this) == typeid(MixedPatchField<T>); }
+    bool batchableEvaluate() const override { return !freeCalculated_ && typeid(*this) == typeid(MixedPatchField<T>); }
     MixedEval<T> evalParams() const;
     // The batched evaluation (VolField::correctBoundaryConditions) ran.
     void markEvaluated() const { fromFile_ = coeffsSinceEval_ = mapped_ = false; }
@@ -301,6 +302,11 @@ public:
     const Array<T>& refGrad() const { return (materialise(), refGrad_); }
     const Array<scalar>& valueFraction() const { return (materialise(), valueFraction_); }
     Kind kind() const { return kind_; }
+    // A calculated patch with OpenFOAM's calculatedFvPatchField semantics:
+    // fixesValue() false, and evaluation keeps whatever values the code
+    // assigned (OpenFOAM 13 multiphaseEuler's reference phase fraction,
+    // static pressure and mixture density).
+    void setFreeCalculated() { freeCalculated_ = kind_ == Kind::calculated; }
     // Name of the flux field for flux-dependent kinds ("phi" keyword).
     const std::string& phiName() const { return phiName_; }
 
@@ -341,6 +347,7 @@ private:
     scalar vf0_ = 0;
     mutable Array<T> refValue_, refGrad_;
     mutable Array<scalar> valueFraction_;
+    bool freeCalculated_ = false;
 };
 
 // empty: faces dropped from the discretisation (2D/1D directions).

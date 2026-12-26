@@ -1,1 +1,0 @@
-- Stored gate references named like OpenFOAM output (`postProcessing/`, `processor*/`, `*.log`) under `tests/*/data/` are no longer ignored by git, and `run_gates.py --check` fails if .gitignore would ignore them again or if a data folder that a gate script names is missing or empty.

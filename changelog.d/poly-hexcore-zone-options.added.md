@@ -1,1 +1,0 @@
-- `polyHexcoreMesh` zones: `cellZoneInside insidePoint`, open zone surfaces (with `insidePoint`), `faceType baffle` and `boundary` (snappyHexMesh's patch names), zones inside zones, and surface `patchInfo` types. The membrane, annularThermalMixer, relativeMotion, propeller, rotatingFanInRoom and mixerVesselAMI tutorials now mesh with their zones.

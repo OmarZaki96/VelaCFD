@@ -1,1 +1,0 @@
-- dsmcFoam cases whose controlDict banner names OpenFOAM v2412 draw the random points of dsmcInitialise and of the FreeStream inflow in v2412's order, and track molecules with v2412's particle tracking. freeSpaceStream (v2412) now matches OpenFOAM v2412 exactly (was 0.4 off).

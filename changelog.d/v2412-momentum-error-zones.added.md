@@ -1,1 +1,0 @@
-- `momentumError` with `cellZones` and `nLayers` (OpenFOAM v2412 zoneSubSet): computed on the zones' sub-mesh and written as `momentErrorMap`; rhoSimpleFoam/aerofoilNACA0012 matches v2412 to 2e-13. `readFields` accepts v2412's `readOnStart`.
