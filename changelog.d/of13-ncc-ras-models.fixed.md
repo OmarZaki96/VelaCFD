@@ -1,0 +1,1 @@
+- OpenFOAM 13 RNGkEpsilon, LaunderSharmaKE and kOmega with wall functions on non-conformal (stitched) walls: the wall cells are now constrained only in part, as OpenFOAM 13 does and as kEpsilon already was, and RNGkEpsilon takes R from the epsilon before the wall functions update it. On oscillatingInlet these were 8e-2 to 36 (relative) off after 3 steps; they now match to 1e-12.

@@ -900,7 +900,12 @@ void KOmega::correct(bool finalIter) {
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         freshOldTimeWallCells(omega_, wall_);
-        if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
+        // OpenFOAM 13 wall functions on stitched (non-conformal) walls set
+        // only the wall fraction of each wall cell.
+        if (foundation_)
+            setWallValues(eqn, finalIter);
+        else if (wall_.nMaskedCells > 0)
+            eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
         // OpenFOAM 13/14 replace bound(omega, omegaMin) by boundOmega.
         if (foundation_)

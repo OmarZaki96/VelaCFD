@@ -2267,6 +2267,23 @@ void KEpsilon::correct(bool finalIter) {
         for (label p = 0; p < first; ++p)
             if (epsilon_.patchField(p).type() == "mapped") epsilon_.patchField(p).update(args);
     }
+    // OpenFOAM 13 RNGkEpsilon: R from the epsilon before the wall functions
+    // update it, the source (C1 - R) G epsilon/k after them.
+    Array<scalar> R13;
+    if (foundation_ && rng_) {
+        R13 = Array<scalar>(nc);
+        const scalar* gn = GbyNu.data();
+        const scalar* ki0 = k_.internal().data();
+        const scalar* ei0 = epsilon_.internal().data();
+        const scalar eta0 = eta0_, beta = beta_;
+        scalar* r = R13.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar eta = std::sqrt(std::abs(gn[c])) * ki0[c] / ei0[c];
+                const scalar eta3 = eta * (eta * eta);
+                r[c] = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
+            });
+    }
     epsilonWallFunction(G);
 
     const scalar* dU = divU.internal().data();
@@ -2289,10 +2306,13 @@ void KEpsilon::correct(bool finalIter) {
         const bool of13 = foundation_ && !rng_;
         const scalar* gw = G.data();
         const scalar Cmu = Cmu_, eta0 = eta0_, beta = beta_;
+        const scalar* r13 = R13.size() > 0 ? R13.data() : nullptr;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 if (of13) {
                     sup[c] = ((C1 * gw[c]) * ei[c]) / ki[c];
+                } else if (r13) {
+                    sup[c] = (((C1 - r13[c]) * gw[c]) * ei[c]) / ki[c];
                 } else if (rng) {
                     const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
                     const scalar eta3 = eta * (eta * eta);

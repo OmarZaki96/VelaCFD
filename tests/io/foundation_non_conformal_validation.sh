@@ -71,7 +71,15 @@
 # near-wall distance of the wall functions. U, p, phi, k, omega, nut and
 # yPlus (cells and walls). Must-fail control: minFaceFraction 0.1 -> -1.
 #
-# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+# Tenth case (models): the slide case with RNGkEpsilon, LaunderSharmaKE and
+# kOmega (each with its wall functions on the partly covered walls): the
+# wall cells are constrained in part, as in kEpsilon, and RNGkEpsilon takes
+# R from the epsilon before the wall functions. U, p, phi, k, nut and
+# epsilon or omega.
+# Must-fail control: kOmega with the slide velocity 0.25 -> 0.2525.
+#
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference;
+# MAKE_REFERENCE=models rewrites only the models case's.
 #
 # Usage: tests/io/foundation_non_conformal_validation.sh <build-dir> [work-dir]
 
@@ -94,6 +102,8 @@ ROTEND=0.2
 ROTFIELDS="U p phi Uf meshPhi"
 SLIDEFIELDS="U p phi k epsilon nut Uf meshPhi"
 SSTFIELDS="U p phi k omega nut yPlus"
+MODELS="RNGkEpsilon LaunderSharmaKE kOmega"
+modelFields() { if [ "$1" = kOmega ]; then echo "U p phi k omega nut"; else echo "U p phi k epsilon nut"; fi; }
 FLUIDFIELDS="U p T rho phi rhoUf meshPhi"
 VOFEND=1
 CAVEND=0.04
@@ -325,6 +335,20 @@ sstCase() {  # dir velocity
     sed -i 's/"(U|k|epsilon).\*"/"(U|k|omega).*"/; s/equations { epsilon 0.8; }/equations { omega 0.8; }/' "$c/system/fvSolution"
     echo 'functions { yPlus { type yPlus; libs ("libfieldFunctionObjects.so"); writeControl writeTime; } }' \
         >> "$c/system/controlDict"
+}
+
+# The slide case with another RAS model.
+modelCase() {  # dir model velocity
+    local c=$1
+    slideCase "$c" "$3"
+    if [ "$2" = kOmega ]; then
+        rm -f "$c/0/epsilon"
+        turbField omega "[0 0 -1 0 0 0 0]" 1 omegaWallFunction fixedValue
+        sed -i 's/div(phi,epsilon) Gauss upwind;/div(phi,omega) Gauss upwind;/' "$c/system/fvSchemes"
+        sed -i 's/"(U|k|epsilon).\*"/"(U|k|omega).*"/; s/equations { epsilon 0.8; }/equations { omega 0.8; }/' "$c/system/fvSolution"
+    fi
+    { header dictionary momentumTransport; echo "simulationType RAS; RAS { model $2; turbulence on; printCoeffs off; }"; } \
+        > "$c/constant/momentumTransport"
 }
 
 # 2-D annulus: rotor ring r 0.5-1 (cellZone rotor), stator ring r 1-1.5,
@@ -735,8 +759,21 @@ open(path, "w").write(s)
 PY
 }
 
+if [ "${MAKE_REFERENCE:-}" = models ]; then
+    for m in $MODELS; do
+        rm -rf "${REF:?}/models/$m"; mkdir -p "$REF/models/$m"
+        modelCase "$WORK/refmodel-$m" "$m" 0.25
+        (cd "$WORK/refmodel-$m" && blockMesh > log.blockMesh 2>&1 &&
+            createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && foamRun > log.foamRun 2>&1) ||
+            { echo "OpenFOAM failed for $m"; exit 1; }
+        for f in $(modelFields "$m"); do gzip -9 -n -c "$WORK/refmodel-$m/$FANEND/$f" > "$REF/models/$m/$f.gz"; done
+    done
+    echo "models reference written to $REF/models ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
+    exit 0
+fi
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/sst" "$REF/fluid" "$REF/vof" "$REF/cav"
+    rm -rf "${REF:?}"/[!m]* "$REF"/meshPhi; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/sst" "$REF/fluid" "$REF/vof" "$REF/cav"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
@@ -1047,6 +1084,30 @@ if python3 "$FIELDS" "$WORK/cavcontrol/$CAVEND" "$rcav" "$CAVTOL" $CAVFIELDS > "
     echo "must-fail control PASSED: the comparison cannot see the vaporisation rate"; fail=1
 else
     echo "PASS must-fail control (VoFCavitation Cv 0.001 -> 0.0011)"
+fi
+
+for m in $MODELS; do
+    rmo="$WORK/reference/models/$m/$FANEND"
+    mkdir -p "$rmo"
+    for f in $(modelFields "$m"); do gunzip -c "$REF/models/$m/$f.gz" > "$rmo/$f"; done
+    modelCase "$WORK/model-$m" "$m" 0.25
+    runVela "$WORK/model-$m"
+    # shellcheck disable=SC2046
+    if python3 "$FIELDS" "$WORK/model-$m/$FANEND" "$rmo" "$TOL" $(modelFields "$m"); then
+        echo "PASS $m with walls on a sliding non-conformal couple"
+    else
+        echo "FAIL $m with walls on a sliding non-conformal couple"; fail=1
+    fi
+done
+modelCase "$WORK/modelcontrol" kOmega 0.2525
+runVela "$WORK/modelcontrol"
+# shellcheck disable=SC2046
+if python3 "$FIELDS" "$WORK/modelcontrol/$FANEND" "$WORK/reference/models/kOmega/$FANEND" "$TOL" $(modelFields kOmega) \
+    > "$WORK/modelcontrol/compare.log" 2>&1; then
+    cat "$WORK/modelcontrol/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the slide (kOmega)"; fail=1
+else
+    echo "PASS must-fail control (kOmega, slide velocity 0.25 -> 0.2525)"
 fi
 
 [ "$fail" = 0 ] && echo "== foundation non-conformal validation: PASS" || { echo "== foundation non-conformal validation: FAIL"; exit 1; }
