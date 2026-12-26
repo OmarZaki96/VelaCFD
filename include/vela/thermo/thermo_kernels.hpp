@@ -15,7 +15,11 @@ namespace vela::thermo {
 // spills to local memory on the GPU.
 template <class Body>
 void forThermoCells(const FluidThermo::MixtureView& mv, label n, Body body) {
-    if (mv.pureDev) {
+    if (mv.zones) {
+        const ThermoProperties* zp = mv.zones;
+        const int* zc = mv.zoneC;
+        parallel_for(n, VELA_LAMBDA(label c) { body(c, zp[zc[c]]); });
+    } else if (mv.pureDev) {
         const ThermoProperties* pp = mv.pureDev;
         parallel_for(n, VELA_LAMBDA(label c) { body(c, *pp); });
     } else {
@@ -31,7 +35,11 @@ void forThermoCells(const FluidThermo::MixtureView& mv, label n, Body body) {
 // The same for boundary faces b0 + [0, n): body(b, properties).
 template <class Body>
 void forThermoFaces(const FluidThermo::MixtureView& mv, label b0, label n, Body body) {
-    if (mv.pureDev) {
+    if (mv.zones) {
+        const ThermoProperties* zp = mv.zones;
+        const int* zb = mv.zoneB;
+        parallel_for(n, VELA_LAMBDA(label k) { body(b0 + k, zp[zb[b0 + k]]); });
+    } else if (mv.pureDev) {
         const ThermoProperties* pp = mv.pureDev;
         parallel_for(n, VELA_LAMBDA(label k) { body(b0 + k, *pp); });
     } else {

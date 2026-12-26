@@ -11,6 +11,8 @@
 #include <limits>
 #include <sstream>
 
+#include "vela/core/case_local.hpp"
+
 namespace vela::io {
 
 namespace {
@@ -53,10 +55,8 @@ bool parseLabel(std::string_view s, std::int64_t& out) {
 // (measured with OpenFOAM v1912 on random decimals). The same reading keeps
 // mesh points, and so the geometry, identical to OpenFOAM's to the last bit,
 // which decides the TVD limiters where a field is flat.
-std::atomic<bool>& strtodScalars() {
-    static std::atomic<bool> on{false};
-    return on;
-}
+CaseLocal<bool> strtodScalarsValue(false);  // per case (vela ensemble)
+bool& strtodScalars() { return strtodScalarsValue.get(); }
 
 bool parseScalar(std::string_view s, double& out) {
     if (s.empty()) return false;
@@ -78,7 +78,7 @@ bool parseScalar(std::string_view s, double& out) {
     // OpenFOAM v1912 reads through strtold, rounded again to double (a
     // last-bit difference now and then); OpenFOAM 13 through strtod, the
     // correctly rounded value from_chars gives too.
-    if (sizeof(long double) > sizeof(double) && !strtodScalars().load(std::memory_order_relaxed)) {
+    if (sizeof(long double) > sizeof(double) && !strtodScalars()) {
         char tmp[128];
         const std::size_t n = static_cast<std::size_t>(e - b);
         if (n < sizeof(tmp)) {

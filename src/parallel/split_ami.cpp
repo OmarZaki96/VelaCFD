@@ -193,6 +193,16 @@ GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label
         Patch q = *halves[h];
         q.start = starts[h];
         q.size = starts[h + 1] - starts[h];
+        if (h < 2 && q.coupling.amiPartnerGlobal) {
+            // Split faces (v2412 createAMIFaces): the partners are already
+            // numbered in the gathered neighbour half; the gathered
+            // geometry holds the split areas.
+            q.coupling.amiPartner = allGathervOf(halves[h]->coupling.amiPartner);
+            q.coupling.amiPartnerGlobal = false;
+            q.coupling.amiFaceAreas.clear();
+            if (static_cast<label>(q.coupling.amiPartner.size()) != q.size)
+                throw std::logic_error("cyclicAMI patch " + q.name + ": gathered split faces do not match");
+        }
         pm.patches.push_back(q);
     }
     return out;

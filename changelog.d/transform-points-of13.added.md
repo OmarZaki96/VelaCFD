@@ -1,1 +1,0 @@
-- `vela transformPoints` on OpenFOAM 13 cases takes OpenFOAM 13's transformation string (translate, scale, Rx/Ry/Rz, Ra) with `-pointZone`/`-pointSet`, and writes OpenFOAM 13's log and points (gate `transformPoints13`).

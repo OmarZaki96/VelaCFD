@@ -21,6 +21,7 @@
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/mesh_io.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/adjoint_optimisation.hpp"
@@ -55,6 +56,7 @@
 #include "vela/solvers/mppic_inter.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
+#include "vela/solvers/over_inter_phase_change.hpp"
 #include "vela/solvers/pdr.hpp"
 #include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/reacting.hpp"
@@ -207,6 +209,16 @@ namespace {
 
 using namespace vela;
 
+// OpenFOAM 13: whether constant/dynamicMeshDict selects a mover.
+bool foundationMeshMoves(const std::string& caseDir) {
+    try {
+        const std::string f = caseDir + "/constant/dynamicMeshDict";
+        return std::filesystem::exists(f) && io::readDictionary(f).found("mover");
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 enum class Kind {
     mppicInter,
     engineSpray,
@@ -251,6 +263,8 @@ enum class Kind {
     overPimple,
     overBuoyantPimple,
     overInter,
+    overInterPhaseChange,
+    overCompressibleInter,
     overRhoPimple,
     overRhoSimple,
     rhoCentralDyM,
@@ -448,6 +462,10 @@ const std::vector<Application> applications = {
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"overInterDyMFoam", Kind::overInter, "interFoam on moving overset meshes (cellVolumeWeight, inverseDistance)"},
+    {"overCompressibleInterDyMFoam", Kind::overCompressibleInter,
+     "compressibleInterFoam on moving overset meshes (OpenFOAM v2412)"},
+    {"overInterPhaseChangeDyMFoam", Kind::overInterPhaseChange,
+     "interPhaseChangeFoam (cavitation) on moving overset meshes (OpenFOAM v2412)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
     {"interPhaseChangeDyMFoam", Kind::interPhaseChange,
@@ -488,8 +506,8 @@ const std::vector<Application> applications = {
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
      "N compressible non-isothermal immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS)"},
     {"icoReactingMultiphaseInterFoam", Kind::icoReactingMultiphaseInter,
-     "N incompressible non-isothermal phases with species, VOF with MULES, Lee mass transfer, melting solids (laminar, "
-     "RAS)"},
+     "N incompressible non-isothermal phases with species, VOF with MULES, Lee and (v2412) kinetic gas evaporation, "
+     "melting solids, moving meshes (laminar, RAS)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
     {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
@@ -795,6 +813,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         return steady && !pimpleLoop ? "simpleFoam" : "pimpleFoam";
     }
     if (module == "fluid" || module == "isothermalFluid") {
+        io::setFoundationIsothermal(module == "isothermalFluid");
         // OpenFOAM 13's steady buoyant fluid runs its pressure correctors.
         if (hasG && steady) io::setFoundationSteadyCorrectors(true);
         if (hasG) return steady ? "buoyantSimpleFoam" : "buoyantPimpleFoam";
@@ -839,8 +858,9 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         // hePsiThermo: fireFoam's solver (FireSolver, in its Foundation form).
         if (type == "hePsiThermo" && !steady && fs::exists(caseDir + "/0/p_rgh")) {
             try {
-                const io::Dictionary cp = io::readDictionary(caseDir + "/constant/combustionProperties");
-                const std::string m = cp.getOrDefault<std::string>("combustionModel", "none");
+                const std::string f = io::combustionPropertiesFile(caseDir + "/constant");
+                const io::Dictionary cp = io::readDictionary(f.empty() ? caseDir + "/constant/combustionProperties" : f);
+                const std::string m = io::combustionModelName(cp, "none");
                 if (m == "infinitelyFastChemistry" || m == "EDM" || m == "FSD" || m == "diffusion")
                     return "fireFoam";
             } catch (const std::exception&) {
@@ -936,8 +956,17 @@ std::string applicationOf(const std::string& caseDir) {
         throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
     if (c.application.empty() || c.application == "foamRun") {
         if (module.empty()) throw std::runtime_error(caseDir + "/system/controlDict: foamRun needs a `solver` entry");
-        const std::string app = foundationApplication(caseDir, module);
+        // OpenFOAM 14 rewrote XiFluid (unburnt and burnt phases with
+        // MULES, flame wrinkling off by default): OpenFOAM 13's XiFluid
+        // forms would give a different answer.
+        if (module == "XiFluid" && io::foundationBannerVersion(caseDir) >= 14)
+            io::refuse("foundationDialect",
+                       "OpenFOAM 14's XiFluid (two-phase unburnt/burnt rewrite) is not supported; Vela has "
+                       "OpenFOAM 13's XiFluid, which gives different results");
+        // Before foundationApplication, which reads case files (0/U, ...)
+        // that may use the Foundation's syntax (values with units).
         io::setFoundationDialect(true);
+        const std::string app = foundationApplication(caseDir, module);
         std::cout << "OpenFOAM Foundation solver module " << module << ": running as " << app << "\n";
         return app;
     }
@@ -973,7 +1002,21 @@ bool legacyFoundationCase(const std::string& caseDir) {
 // (v1912|v2412). Set before the mesh and fields are built. Foundation
 // cases keep their own dialect.
 void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
-    if (io::foundationDialect()) return;
+    if (io::foundationDialect()) {
+        // Files read from now on (fields, ...) are read as OpenFOAM reads
+        // them once its Time exists: #calc results at writePrecision.
+        io::setStreamPrecision(io::readControlDict(caseDir).writePrecision);
+        // OpenFOAM 14 cases are read with OpenFOAM 13's solver forms, since
+        // Vela has none of 14's own yet; the log says so.
+        if (const int v = io::foundationBannerVersion(caseDir); v >= 14) {
+            out << "OpenFOAM " << v << " case: run with OpenFOAM 13 forms (controlDict header)\n";
+            io::notices().approximated("system/controlDict", "Version",
+                                       "an OpenFOAM " + std::to_string(v) +
+                                           " case is run with OpenFOAM 13's solver forms; results can differ where " +
+                                           std::to_string(v) + " changed a solver or a default");
+        }
+        return;
+    }
     // A legacy application on an OpenFOAM Foundation case (openfoam.org
     // banner, no foamRun module; OpenFOAM 13's legacy laplacianFoam, ...)
     // runs on OpenFOAM 13's libraries: its face centres and number reading.
@@ -996,6 +1039,36 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
     if (io::v2412Dialect() || !forced.empty())
         out << "OpenFOAM " << (io::v2412Dialect() ? "v2412" : "v1912") << " forms ("
             << (forced.empty() ? "controlDict header" : "VELA_OPENFOAM_DIALECT") << ")\n";
+    // v2606 changed heat diffusion in solids with anisotropic conductivity
+    // (harmonic face-normal interpolation whatever the scheme) and with
+    // several materials across cell zones. Vela follows v2412 there.
+    if (forced.empty() && version >= 2606) {
+        namespace fs = std::filesystem;
+        std::vector<fs::path> files{fs::path(caseDir) / "constant" / "thermophysicalProperties"};
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(fs::path(caseDir) / "constant", ec))
+            if (e.is_directory(ec)) files.push_back(e.path() / "thermophysicalProperties");
+        for (const fs::path& f : files) {
+            if (!fs::exists(f, ec)) continue;
+            std::string text;
+            try {
+                text = io::readFileContents(f.string());
+            } catch (const std::exception&) {
+                continue;
+            }
+            if (text.find("AnIso") == std::string::npos && text.find("pureZoneMixture") == std::string::npos)
+                continue;
+            const std::string rel = fs::relative(f, caseDir, ec).string();
+            io::notices().approximated(rel, "thermoType",
+                                       "v" + std::to_string(version) +
+                                           " changed heat diffusion in anisotropic and multi-material solids; "
+                                           "Vela follows v2412 here, so solid temperatures can differ from v" +
+                                           std::to_string(version));
+            out << "OpenFOAM v" << version << " case: solid heat diffusion follows v2412, not v" << version << " ("
+                << rel << ")\n";
+            break;
+        }
+    }
 }
 
 // OpenFOAM 13 legacy applications that keep their own (v1912-like)
@@ -1011,6 +1084,12 @@ bool foundationLibraryOnlyApp(const std::string& app) {
 int runCase(const apps::Options& o, std::ostream& out) {
     std::string app = o.solver;
     try {
+        // An OpenFOAM 14 case: its own syntax (values with units, ...) is
+        // read from the first file on, the controlDict and what it includes.
+        if (io::foundationBannerVersion(o.caseDir) >= 14) {
+            io::setFoundationDialect(true);
+            io::setTypeDictFallback(true);
+        }
         if (app.empty()) {
             app = applicationOf(o.caseDir);
         } else if (app == "dsmcFoam" || app == "dsmcInitialise" || app == "mdFoam" || app == "mdEquilibrationFoam") {
@@ -1024,6 +1103,20 @@ int runCase(const apps::Options& o, std::ostream& out) {
             io::setFoundationDialect(true);
         }
         selectEsiVersion(o.caseDir, out);
+        // v2412 merged rhoCentralDyMFoam into rhoCentralFoam (the same
+        // algorithm, plus LTS on a static mesh): a moving mesh runs as
+        // rhoCentralDyMFoam.
+        if (app == "rhoCentralFoam" && io::v2412Dialect()) {
+            const std::filesystem::path dm = std::filesystem::path(o.caseDir) / "constant" / "dynamicMeshDict";
+            if (std::filesystem::exists(dm)) {
+                io::ParseOptions po;
+                po.caseDir = o.caseDir;
+                const io::Dictionary d = io::readDynamicMeshDict(dm.string(), po);
+                std::string type = "staticFvMesh";
+                d.readIfPresent("dynamicFvMesh", type);
+                if (type != "staticFvMesh") app = "rhoCentralDyMFoam";
+            }
+        }
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).
         platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
@@ -1145,11 +1238,17 @@ int runCase(const apps::Options& o, std::ostream& out) {
             case Kind::buoyantSimple:
                 return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str(), out);
             case Kind::buoyantPimple:
+                if (io::foundationDialect() && foundationMeshMoves(o.caseDir))
+                    return apps::runSolver<solvers::FoundationMovingBuoyantPimpleSolver>(o, label.c_str(), out);
                 return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str(), out);
             case Kind::overBuoyantPimple:
                 return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str(), out);
             case Kind::overInter:
                 return apps::runSolver<solvers::OverInterSolver>(o, label.c_str(), out);
+            case Kind::overInterPhaseChange:
+                return apps::runSolver<solvers::OverInterPhaseChangeSolver>(o, label.c_str(), out);
+            case Kind::overCompressibleInter:
+                return apps::runSolver<solvers::OverCompressibleInterSolver>(o, label.c_str(), out);
             case Kind::overRhoPimple:
                 return apps::runSolver<solvers::OverRhoPimpleSolver>(o, label.c_str(), out);
             case Kind::overRhoSimple:
@@ -1304,6 +1403,7 @@ int runCase(const apps::Options& o, std::ostream& out) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    vela::utilities::registerZonalInternalField();
     // -fileHandler, -ioRanks and -roots (any application or utility).
     try {
         io::fileHandler::takeOptions(argc, argv);

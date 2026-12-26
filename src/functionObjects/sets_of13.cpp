@@ -39,6 +39,8 @@
 #include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/functionObjects/tet_base_points13.hpp"
+#include "vela/io/case.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/random13.hpp"
@@ -761,12 +763,51 @@ struct PointInterp13 {
         }
         for (label f = ni; f < nf; ++f)
             for (label i = 0; i < m.faceSize(f); ++i) pf[static_cast<std::size_t>(m.face(f)[i])].push_back(f);
+        // Translational cyclics: OpenFOAM 13 synchronises the boundary factor
+        // (max) and sums the weights and weighted values of the matched points
+        // of both sides (syncPointList, plusEqOp), so every point of a matched
+        // group takes the same value. Groups by union-find over the pairs of
+        // cyclicPolyPatch::coupledPoints (face i of one side against face i of
+        // the other, vertex j against vertex (n - j) % n).
+        std::vector<label> root(static_cast<std::size_t>(np));
+        for (label p = 0; p < np; ++p) root[static_cast<std::size_t>(p)] = p;
+        auto find = [&](label a) {
+            while (root[static_cast<std::size_t>(a)] != a)
+                a = root[static_cast<std::size_t>(a)] =
+                    root[static_cast<std::size_t>(root[static_cast<std::size_t>(a)])];
+            return a;
+        };
+        bool anyPair = false;
+        for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
+            const Patch& pp = m.patches[pi];
+            if (pp.type != "cyclic" || pp.coupling.transform == "rotational") continue;
+            std::size_t nbi = m.patches.size();
+            for (std::size_t k = 0; k < m.patches.size(); ++k)
+                if (m.patches[k].name == pp.coupling.neighbourPatch) nbi = k;
+            if (nbi == m.patches.size() || nbi < pi || m.patches[nbi].size != pp.size) continue;
+            const Patch& nb = m.patches[nbi];
+            for (label i = 0; i < pp.size; ++i) {
+                const label fa = pp.start + i, fb = nb.start + i;
+                const label na = m.faceSize(fa);
+                if (na != m.faceSize(fb)) continue;
+                for (label j = 0; j < na; ++j) {
+                    const label a = find(m.face(fa)[j]), b = find(m.face(fb)[(na - j) % na]);
+                    if (a != b) root[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b), anyPair = true;
+                }
+            }
+        }
+        std::vector<double> groupF(static_cast<std::size_t>(np), 0);
+        std::vector<double> pointF(static_cast<std::size_t>(np), 0);
+        for (label p = 0; p < np; ++p) {
+            for (label bf : pf[static_cast<std::size_t>(p)])
+                if (faceKind[static_cast<std::size_t>(bf - ni)]) pointF[static_cast<std::size_t>(p)] = 1;
+            auto& g = groupF[static_cast<std::size_t>(find(p))];
+            g = std::max(g, pointF[static_cast<std::size_t>(p)]);
+        }
         offsets.assign(static_cast<std::size_t>(np) + 1, 0);
         for (label p = 0; p < np; ++p) {
             const Vec3& x = m.points[static_cast<std::size_t>(p)];
-            double f = 0;
-            for (label bf : pf[static_cast<std::size_t>(p)])
-                if (faceKind[static_cast<std::size_t>(bf - ni)]) f = 1;
+            const double f = groupF[static_cast<std::size_t>(find(p))];
             const std::size_t first = weights.size();
             double sum = 0;
             if (!(f > 1 - kRootSmall)) {
@@ -784,10 +825,42 @@ struct PointInterp13 {
                 sources.push_back(-(bf - ni) - 1);
                 weights.push_back(w);
             }
+            if (anyPair) {
+                offsets[static_cast<std::size_t>(p) + 1] = static_cast<label>(weights.size());
+                continue;
+            }
             for (std::size_t i = first; i < weights.size(); ++i) sum += weights[i];
             for (std::size_t i = first; i < weights.size(); ++i) weights[i] /= sum;
             offsets[static_cast<std::size_t>(p) + 1] = static_cast<label>(weights.size());
         }
+        if (!anyPair) return;
+        // Merge each group: own sources first, then the other members' (in
+        // point order), normalised by the group's sum of weights.
+        std::vector<std::vector<label>> members(static_cast<std::size_t>(np));
+        for (label p = 0; p < np; ++p) members[static_cast<std::size_t>(find(p))].push_back(p);
+        std::vector<label> offs(static_cast<std::size_t>(np) + 1, 0), src;
+        std::vector<double> wts;
+        for (label p = 0; p < np; ++p) {
+            const auto& g = members[static_cast<std::size_t>(find(p))];
+            const std::size_t first = wts.size();
+            auto add = [&](label q) {
+                for (label i = offsets[static_cast<std::size_t>(q)]; i < offsets[static_cast<std::size_t>(q) + 1];
+                     ++i) {
+                    src.push_back(sources[static_cast<std::size_t>(i)]);
+                    wts.push_back(weights[static_cast<std::size_t>(i)]);
+                }
+            };
+            add(p);
+            for (label q : g)
+                if (q != p) add(q);
+            double sum = 0;
+            for (std::size_t i = first; i < wts.size(); ++i) sum += wts[i];
+            for (std::size_t i = first; i < wts.size(); ++i) wts[i] /= sum;
+            offs[static_cast<std::size_t>(p) + 1] = static_cast<label>(wts.size());
+        }
+        offsets.swap(offs);
+        sources.swap(src);
+        weights.swap(wts);
     }
 
     // bnd: values per polyMesh boundary face (nFaces - nInternalFaces).
@@ -893,8 +966,10 @@ void constrainVectorPoints(const SampleMesh& sm, std::vector<std::vector<scalar>
     };
     for (const Patch& pp : m.patches) {
         if (pp.size == 0) continue;
-        if (pp.type == "symmetry" || pp.type == "wedge" || pp.type.rfind("cyclic", 0) == 0 || pp.type == "processor" ||
-            pp.type == "processorCyclic")
+        // A translational cyclic has no point constraint in OpenFOAM 13.
+        const bool translational = pp.type == "cyclic" && pp.coupling.transform != "rotational";
+        if (pp.type == "symmetry" || pp.type == "wedge" || (pp.type.rfind("cyclic", 0) == 0 && !translational) ||
+            pp.type == "processor" || pp.type == "processorCyclic")
             refuse("cellPoint sets of vector fields next to " + pp.type + " patches");
         if (pp.type != "symmetryPlane") continue;
         const Vec3 n = symmetryPlaneNormal(sm, pp);
@@ -1704,29 +1779,21 @@ std::vector<scalar> streamPolyBoundary(const PolyMesh& pm, const F& field, const
     return out;
 }
 
-// The field's cell and (cellPoint) point values, as the sets build them;
-// false if it is neither a scalar nor a vector field.
+// The field's cell values and its values per polyMesh boundary face, by
+// component (symmetryPlane faces of a vector field: its mirrored half, as
+// the sets build them); 0 if it is neither a scalar nor a vector field.
 // sf/vf: the field named n (solver or function-object field), or null.
-bool streamField(const fv::volScalarField* sf, const fv::volVectorField* vf, const SampleMesh& sm,
-                 const PointInterp13* cp, const std::string& n, StreamField& f) {
-    const PolyMesh& pm = sm.mesh;
-    f.name = n;
-    std::vector<std::vector<scalar>> c, b;
-    auto finish = [&](const auto& field) {
-        f.cells = c;
-        if (cp)
-            for (std::size_t k = 0; k < c.size(); ++k)
-                f.points.push_back(cp->values(c[k], streamPolyBoundary(pm, field, b[k])));
-    };
+int streamArrays(const fv::volScalarField* sf, const fv::volVectorField* vf, const PolyMesh& pm,
+                 const MeshGeometry& geo, std::vector<std::vector<scalar>>& c, std::vector<std::vector<scalar>>& pb) {
+    std::vector<std::vector<scalar>> b;
+    c.clear();
+    pb.clear();
     if (const fv::volScalarField* s = sf) {
-        f.nCmpt = 1;
         c = {s->internalToHost()};
-        b = {s->boundaryToHost()};
-        finish(*s);
-        return true;
+        pb = {streamPolyBoundary(pm, *s, s->boundaryToHost())};
+        return 1;
     }
     if (const fv::volVectorField* v = vf) {
-        f.nCmpt = 3;
         c.resize(3);
         b.resize(3);
         for (const Vec3& x : v->internalToHost()) c[0].push_back(x.x), c[1].push_back(x.y), c[2].push_back(x.z);
@@ -1736,7 +1803,7 @@ bool streamField(const fv::volScalarField* sf, const fv::volVectorField* vf, con
             if (pp.type != "symmetryPlane" || pp.size == 0) continue;
             const label b0 = v->patchField(static_cast<label>(pi)).boundaryStart();
             for (label k = 0; k < pp.size; ++k) {
-                const Vec3 Sf = sm.geo.faceAreas[static_cast<std::size_t>(pp.start + k)];
+                const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(pp.start + k)];
                 const Vec3 nrm = Sf / static_cast<scalar>(std::sqrt(lg::dotOF(Sf, Sf)));
                 const std::size_t own = static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pp.start + k)]);
                 double x = c[0][own], y = c[1][own], z = c[2][own];
@@ -1745,11 +1812,34 @@ bool streamField(const fv::volScalarField* sf, const fv::volVectorField* vf, con
                 b[0][j] = static_cast<scalar>(x), b[1][j] = static_cast<scalar>(y), b[2][j] = static_cast<scalar>(z);
             }
         }
-        finish(*v);
-        if (cp) constrainVectorPoints(sm, f.points);
-        return true;
+        for (int k = 0; k < 3; ++k) pb.push_back(streamPolyBoundary(pm, *v, b[static_cast<std::size_t>(k)]));
+        return 3;
     }
-    return false;
+    return 0;
+}
+
+// The field from its cell and boundary-face values: the cellPoint point
+// values (cp, if given) on the mesh of sm.
+void streamFinish(const SampleMesh& sm, const PointInterp13* cp, const std::string& n, int nCmpt,
+                  std::vector<std::vector<scalar>> c, const std::vector<std::vector<scalar>>& pb, StreamField& f) {
+    f.name = n;
+    f.nCmpt = nCmpt;
+    f.points.clear();
+    if (cp)
+        for (std::size_t k = 0; k < c.size(); ++k) f.points.push_back(cp->values(c[k], pb[k]));
+    f.cells = std::move(c);
+    if (cp && nCmpt == 3) constrainVectorPoints(sm, f.points);
+}
+
+// The field's cell and (cellPoint) point values, as the sets build them;
+// false if it is neither a scalar nor a vector field.
+bool streamField(const fv::volScalarField* sf, const fv::volVectorField* vf, const SampleMesh& sm,
+                 const PointInterp13* cp, const std::string& n, StreamField& f) {
+    std::vector<std::vector<scalar>> c, pb;
+    const int nCmpt = streamArrays(sf, vf, sm.mesh, sm.geo, c, pb);
+    if (nCmpt == 0) return false;
+    streamFinish(sm, cp, n, nCmpt, std::move(c), pb, f);
+    return true;
 }
 
 // One streamline particle (streamlinesParticle).
@@ -1781,6 +1871,8 @@ struct StreamTrack {
     double trackLength, maxDt;
     std::vector<StreamSample>& out;
     std::ostream* log;
+    // A decomposed run: the processor of each cell of the undecomposed mesh.
+    const std::vector<int>* cellProc = nullptr;
 };
 
 double streamValue(const StreamTrack& td, const StreamField& f, int c, label cell,
@@ -1833,13 +1925,17 @@ void streamEndTrack(const StreamTrack& td, StreamParticle& sp) {
 }
 
 // particle::hitFace for a streamline particle: internal faces are crossed;
-// wall, wedge, symmetry and basic patches remove it.
-void streamHitFace(const StreamTrack& td, StreamParticle& sp) {
+// wall, wedge, symmetry and basic patches remove it. True when the face is
+// a processor face of a decomposed run (the particle is sent across).
+bool streamHitFace(const StreamTrack& td, StreamParticle& sp) {
     const lg::TrackMeshView& m = td.sm.v;
-    if (sp.p.s.face < 0) return;
+    if (sp.p.s.face < 0) return false;
     if (sp.p.s.face < m.nInternalFaces) {
+        const label f = sp.p.s.face;
         lg::changeCell(m, sp.p.s);
-        return;
+        const PolyMesh& pm = td.sm.mesh;
+        return td.cellProc && (*td.cellProc)[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(f)])] !=
+                                  (*td.cellProc)[static_cast<std::size_t>(pm.neighbour[static_cast<std::size_t>(f)])];
     }
     const label f = sp.p.s.face;
     const PolyMesh& pm = td.sm.mesh;
@@ -1850,11 +1946,13 @@ void streamHitFace(const StreamTrack& td, StreamParticle& sp) {
             t.rfind("nonConformal", 0) == 0 || t.rfind("cyclicAMI", 0) == 0)
             refuse("streamlines crossing " + t + " patches are not implemented");
         sp.keep = false;
-        return;
+        return false;
     }
+    return false;
 }
 
-// streamlinesParticle::move.
+// streamlinesParticle::move. In a decomposed run a particle sent to another
+// processor moves on there from the start of the loop (subIter 0 again).
 void streamMove(const StreamTrack& td, StreamParticle& sp) {
     sp.keep = true;
     const label nSub = std::max<label>(1, td.nSubCycle);
@@ -1888,9 +1986,9 @@ void streamMove(const StreamTrack& td, StreamParticle& sp) {
             const Vec3 disp(static_cast<scalar>(dt * U.x), static_cast<scalar>(dt * U.y),
                             static_cast<scalar>(dt * U.z));
             const double f = trackToFace(td.sm.v, sp.p, disp, 0, td.log);
-            streamHitFace(td, sp);
+            const bool sent = streamHitFace(td, sp);
             sp.age += (td.forward ? +1 : -1) * dt / magU * (1 - f);
-            if (!sp.keep || sp.lifeTime == 0) break;
+            if (!sp.keep || sent || sp.lifeTime == 0) break;
         }
     }
     if (sp.lifeTime == 0) {
@@ -1919,10 +2017,20 @@ void vtkValues(std::ostream& os, const std::vector<T>& v) {
 
 }  // namespace
 
+// A decomposed run: the undecomposed mesh (constant/polyMesh next to the
+// processor directories) and decomposePar's addressing, gathered once; the
+// fields and points are gathered onto it at each write.
+struct StreamlinesOF13::Decomposed {
+    PolyMesh global;
+    std::vector<label> allCells, allPoints;  // every processor's cell/point addressing, in rank order
+    std::vector<int> cellProc;               // per undecomposed cell
+    std::vector<label> localBoundary;        // this processor's boundary faces off processor patches
+    std::vector<label> allBoundary;          // every processor's: their undecomposed boundary faces
+};
+
 StreamlinesOF13::StreamlinesOF13(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     auto srefuse = [](const std::string& m) { io::refuse("streamlines", m); };
-    if (parallel::nRanks() > 1) srefuse("OpenFOAM 13 streamlines in decomposed runs are not implemented");
     fields_ = dict.get<std::vector<std::string>>("fields");
     U_ = dict.getOrDefault<std::string>("U", "U");
     writeAge_ = dict.getOrDefault<bool>("writeAge", true);
@@ -1954,6 +2062,7 @@ StreamlinesOF13::StreamlinesOF13(Host& host, std::string name, const io::Diction
     nPoints_ = seed.get<label>("nPoints");
     seed.getOrDefault<std::string>("axis", "default");
     if (st == "boundaryRandom") {
+        if (parallel::nRanks() > 1) srefuse("boundaryRandom seeds in decomposed runs");
         boundaryRandom_ = true;
         seedPatches_ = selectPatches(seed.get<std::vector<std::string>>("patches"), false, &missingSeedPatches_);
         std::sort(seedPatches_.begin(), seedPatches_.end());
@@ -1966,6 +2075,61 @@ StreamlinesOF13::StreamlinesOF13(Host& host, std::string name, const io::Diction
     if (format != "vtk") srefuse("setFormat " + format + " (vtk is implemented)");
     if (dict.found("writeFormat") && dict.get<std::string>("writeFormat") != "ascii") srefuse("binary vtk tracks");
     if (dict.found("writeCompression")) srefuse("writeCompression for streamlines");
+    if (parallel::nRanks() > 1) {
+        // OpenFOAM 13 tracks across processor patches (a track ends only at
+        // a processorCyclic one); Vela tracks on the undecomposed mesh.
+        const PolyMesh& lm = host.polyMesh();
+        bool cyclicProc = false;
+        for (const Patch& pp : lm.patches) cyclicProc = cyclicProc || pp.type == "processorCyclic";
+        if (parallel::any(cyclicProc)) srefuse("streamlines across processorCyclic patches");
+        const std::string gdir = host.caseRef().dir() + "/constant/polyMesh";
+        const std::string ldir = host.caseRef().dataDir() + "/constant/polyMesh";
+        bool have = io::fileExists(gdir + "/faces");
+        for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing"})
+            have = have && io::fileExists(ldir + "/" + f);
+        if (parallel::any(!have))
+            srefuse(
+                "streamlines in a decomposed run need the undecomposed constant/polyMesh and decomposePar's "
+                "cell, face and point addressing");
+        auto d = std::make_shared<Decomposed>();
+        d->global = io::readPolyMesh(gdir);
+        const std::vector<label> cellAddr = io::readSetLabels(ldir + "/cellProcAddressing");
+        const std::vector<label> pointAddr = io::readSetLabels(ldir + "/pointProcAddressing");
+        std::vector<label> faceAddr;
+        for (label v : io::readSetLabels(ldir + "/faceProcAddressing")) faceAddr.push_back((v < 0 ? -v : v) - 1);
+        const PolyMesh& g = d->global;
+        bool ok = static_cast<label>(cellAddr.size()) == lm.nCells && pointAddr.size() == lm.points.size() &&
+                  static_cast<label>(faceAddr.size()) == lm.nFaces();
+        for (label x : cellAddr) ok = ok && x >= 0 && x < g.nCells;
+        for (label x : pointAddr) ok = ok && x >= 0 && x < static_cast<label>(g.points.size());
+        for (label x : faceAddr) ok = ok && x >= 0 && x < g.nFaces();
+        std::vector<label> globalBoundary;
+        for (const Patch& pp : lm.patches) {
+            if (pp.type == "processor") continue;
+            for (label k = 0; k < pp.size; ++k) {
+                const label gf = ok ? faceAddr[static_cast<std::size_t>(pp.start + k)] : 0;
+                ok = ok && gf >= g.nInternalFaces();
+                d->localBoundary.push_back(pp.start + k - lm.nInternalFaces());
+                globalBoundary.push_back(gf - g.nInternalFaces());
+            }
+        }
+        if (parallel::any(!ok))
+            srefuse(
+                "streamlines in a decomposed run: the processor addressing does not match the processor and "
+                "undecomposed meshes");
+        std::vector<int> counts;
+        d->allCells = parallel::allGathervOf(cellAddr, &counts);
+        d->allPoints = parallel::allGathervOf(pointAddr);
+        d->allBoundary = parallel::allGathervOf(globalBoundary);
+        d->cellProc.assign(static_cast<std::size_t>(g.nCells), -1);
+        std::size_t k = 0;
+        for (std::size_t rank = 0; rank < counts.size(); ++rank)
+            for (int i = 0; i < counts[rank]; ++i, ++k)
+                d->cellProc[static_cast<std::size_t>(d->allCells[k])] = int(rank);
+        if (std::find(d->cellProc.begin(), d->cellProc.end(), -1) != d->cellProc.end())
+            srefuse("streamlines in a decomposed run: the processors do not cover the undecomposed mesh");
+        decomposed_ = std::move(d);
+    }
     host.log() << "streamlines " << name_ << ":\n";
     if (sub)
         host.log() << "    automatic track length specified through number of sub cycles : " << nSubCycle_ << "\n\n";
@@ -2028,7 +2192,8 @@ void boundaryRandomSeeds(const SampleMesh& sm, const std::vector<label>& seedPat
         const label cell = m.owner[static_cast<std::size_t>(tr.face)];
         const Vec3& cc = sm.geo.cellCentres[static_cast<std::size_t>(cell)];
         const double w = 1 - rootSmall;
-        const Vec3 x = scalar(rootSmall) * cc + scalar(w * (1 - s - t)) * P(tr.a) + scalar(w * s) * P(tr.b) + scalar(w * t) * P(tr.c);
+        const Vec3 x = scalar(rootSmall) * cc + scalar(w * (1 - s - t)) * P(tr.a) + scalar(w * s) * P(tr.b) +
+                       scalar(w * t) * P(tr.c);
         seeds.x.push_back(x);
         seeds.cell.push_back(cell);
     }
@@ -2037,16 +2202,56 @@ void boundaryRandomSeeds(const SampleMesh& sm, const std::vector<label>& seedPat
 
 void StreamlinesOF13::write() {
     host_.log() << "streamlines " << name_ << " write:\n";
-    const SampleMesh sm(host_.polyMesh());
+    // A decomposed run: the fields gathered onto the undecomposed mesh (its
+    // points too, for moving meshes); the master tracks and writes.
+    std::unique_ptr<SampleMesh> global;
+    MeshGeometry localGeo;
+    if (decomposed_) {
+        Decomposed& d = *decomposed_;
+        localGeo = computeGeometry(host_.polyMesh());
+        const std::vector<Vec3> pts = parallel::allGathervOf(host_.polyMesh().points);
+        for (std::size_t k = 0; k < pts.size(); ++k) d.global.points[static_cast<std::size_t>(d.allPoints[k])] = pts[k];
+        if (parallel::master()) global = std::make_unique<SampleMesh>(d.global);
+    } else {
+        global = std::make_unique<SampleMesh>(host_.polyMesh());
+    }
+    const bool tracks = static_cast<bool>(global);
     const auto& reg = host_.context().registry();
     std::unique_ptr<PointInterp13> cp;
-    if (interp_ == "cellPoint") cp = std::make_unique<PointInterp13>(sm);
+    if (interp_ == "cellPoint" && tracks) cp = std::make_unique<PointInterp13>(*global);
+    // The field n on the tracking mesh (false: neither a scalar nor a vector
+    // field, on every processor).
+    auto getField = [&](const std::string& n, StreamField& f) {
+        if (!decomposed_) return streamField(scalarField(n), vectorField(n), *global, cp.get(), n, f);
+        const Decomposed& d = *decomposed_;
+        std::vector<std::vector<scalar>> c, pb;
+        const int nCmpt = streamArrays(scalarField(n), vectorField(n), host_.polyMesh(), localGeo, c, pb);
+        if (nCmpt == 0) return false;
+        const PolyMesh& g = d.global;
+        std::vector<std::vector<scalar>> gc(static_cast<std::size_t>(nCmpt)), gb(static_cast<std::size_t>(nCmpt));
+        for (std::size_t k = 0; k < static_cast<std::size_t>(nCmpt); ++k) {
+            const std::vector<scalar> ac = parallel::allGathervOf(c[k]);
+            std::vector<scalar> lb;
+            for (label i : d.localBoundary) lb.push_back(pb[k][static_cast<std::size_t>(i)]);
+            const std::vector<scalar> ab = parallel::allGathervOf(lb);
+            if (!tracks) continue;
+            gc[k].assign(static_cast<std::size_t>(g.nCells), scalar(0));
+            for (std::size_t i = 0; i < ac.size(); ++i) gc[k][static_cast<std::size_t>(d.allCells[i])] = ac[i];
+            gb[k].assign(static_cast<std::size_t>(g.nFaces() - g.nInternalFaces()), scalar(0));
+            for (std::size_t i = 0; i < ab.size(); ++i) gb[k][static_cast<std::size_t>(d.allBoundary[i])] = ab[i];
+        }
+        if (tracks)
+            streamFinish(*global, cp.get(), n, nCmpt, std::move(gc), gb, f);
+        else
+            f.name = n, f.nCmpt = nCmpt;  // the same columns on every processor
+        return true;
+    };
     std::vector<StreamField> fields;
     std::vector<std::string> names;
     int Ucol = -1, col = 0;
     for (const std::string& n : fields_) {
         StreamField f;
-        if (!streamField(scalarField(n), vectorField(n), sm, cp.get(), n, f)) {
+        if (!getField(n, f)) {
             if (reg.symmTensorField(n) || reg.tensorField(n))
                 io::refuse("streamlines", "tensor field " + n + " along streamlines");
             host_.log() << "--> FOAM Warning :     functionObjects::streamlines " << name_
@@ -2060,9 +2265,11 @@ void StreamlinesOF13::write() {
     }
     StreamField Uf;
     if (Ucol < 0) {
-        if (!streamField(scalarField(U_), vectorField(U_), sm, cp.get(), U_, Uf) || Uf.nCmpt != 3)
+        if (!getField(U_, Uf) || (tracks && Uf.nCmpt != 3))
             throw std::runtime_error("streamlines " + name_ + ": cannot find the velocity field " + U_);
     }
+    if (!tracks) return;
+    const SampleMesh& sm = *global;
     // The bounding box of the points: polyMesh::bounds().mag().
     Vec3 lo = sm.mesh.points.front(), hi = lo;
     for (const Vec3& x : sm.mesh.points) {
@@ -2091,10 +2298,19 @@ void StreamlinesOF13::write() {
         }
         pointSamples(sm, pts, seeds);
     }
+    // The tracks are numbered over the processors' seeds in rank order.
+    std::vector<std::size_t> order(seeds.x.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    if (decomposed_) {
+        const std::vector<int>& proc = decomposed_->cellProc;
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            return proc[static_cast<std::size_t>(seeds.cell[a])] < proc[static_cast<std::size_t>(seeds.cell[b])];
+        });
+    }
     std::vector<StreamParticle> initial;
-    for (std::size_t i = 0; i < seeds.x.size(); ++i) {
+    for (std::size_t i = 0; i < order.size(); ++i) {
         StreamParticle sp;
-        sp.p = makeParticle(sm.v, *sm.tm, seeds.x[i], seeds.cell[i]);
+        sp.p = makeParticle(sm.v, *sm.tm, seeds.x[order[i]], seeds.cell[order[i]]);
         sp.lifeTime = lifeTime_;
         sp.track = static_cast<label>(i);
         initial.push_back(std::move(sp));
@@ -2111,7 +2327,8 @@ void StreamlinesOF13::write() {
                    trackLength_,
                    maxDt,
                    samples,
-                   &host_.log()};
+                   &host_.log(),
+                   decomposed_ ? &decomposed_->cellProc : nullptr};
     const auto oldPrecision = host_.log().precision(host_.caseRef().control().writePrecision);
     {
         std::vector<StreamParticle> ps = initial;

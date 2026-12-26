@@ -6,6 +6,7 @@
 #include <atomic>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 
 #include "vela/mesh/poly_mesh.hpp"
@@ -321,75 +322,27 @@ const Coloring& LduAddressing::coloring() const {
                 nEll += width * S;
             }
         }
-        std::vector<label> ellCols(nEll, 0), ellSrc(nEll, -1);
+        std::vector<label> ellCols(nEll, 0);
+        std::vector<char> filled(nEll, 0);
         for (label p = 0; p < nCells_; ++p) {
             const label c = cells[p];
             for (label e = 0; e < len[p]; ++e) {
                 const label q = start[p] + e * S;
                 ellCols[q] = hRowCols_[hRowOffsets_[c] + e];
-                ellSrc[q] = hRowOffsets_[c] + e;
+                filled[q] = 1;
             }
         }
         col->nEll = nEll;
         col->ellStart.assign(start);
         col->ellLen.assign(len);
         col->ellCols.assign(ellCols);
-        col->ellSrc.assign(ellSrc);
         std::vector<label> position(nCells_);
         for (label p = 0; p < nCells_; ++p) position[cells[p]] = p;
         for (label q = 0; q < nEll; ++q) {
-            if (ellSrc[q] >= 0 && ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
+            if (filled[q] && ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
         }
         col->position.assign(position);
         col->ellPosCols.assign(ellCols);
-        // DILU split of the same slices (interface entries left out).
-        {
-            std::vector<label> dStart(nCells_), dLower(nCells_, 0), dUpper(nCells_, 0);
-            label nDilu = 0;
-            for (label k = 0; k < nColors; ++k) {
-                for (label p0 = col->hostOffsets[k]; p0 < col->hostOffsets[k + 1]; p0 += S) {
-                    const label p1 = std::min(p0 + S, col->hostOffsets[k + 1]);
-                    label width = 0;
-                    for (label p = p0; p < p1; ++p) {
-                        const label c = cells[p];
-                        for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
-                            if (hRowEntries_[q] >= nFaces_) continue;  // interface entry
-                            if (color[hRowCols_[q]] < k)
-                                ++dLower[p];
-                            else if (color[hRowCols_[q]] > k)
-                                ++dUpper[p];
-                        }
-                        dStart[p] = nDilu + (p - p0);
-                        width = std::max(width, dLower[p] + dUpper[p]);
-                    }
-                    nDilu += width * S;
-                }
-            }
-            std::vector<label> dCols(nDilu, 0), dSrc(nDilu, -1);
-            for (label p = 0; p < nCells_; ++p) {
-                const label c = cells[p], k = color[c];
-                label lo = 0, up = dLower[p];
-                for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
-                    if (hRowEntries_[q] >= nFaces_) continue;
-                    const label j = hRowCols_[q];
-                    label e;
-                    if (color[j] < k)
-                        e = lo++;
-                    else if (color[j] > k)
-                        e = up++;
-                    else
-                        continue;
-                    dCols[dStart[p] + e * S] = j;
-                    dSrc[dStart[p] + e * S] = q;
-                }
-            }
-            col->nDilu = nDilu;
-            col->diluStart.assign(dStart);
-            col->diluLower.assign(dLower);
-            col->diluUpper.assign(dUpper);
-            col->diluCols.assign(dCols);
-            col->diluSrc.assign(dSrc);
-        }
         coloring_ = std::move(col);
     }
     ColoringCacheEntry e;
@@ -494,6 +447,63 @@ bool LduAddressing::numberingScattered() const {
         scattered_ = 2 * byNumber > nFaces_ && 5 * byNumber > 7 * byOrder ? 1 : 0;
     }
     return scattered_ == 1;
+}
+
+const Coloring& LduAddressing::diluColoring() const {
+    const Coloring& col = coloring();
+    static std::mutex m;
+    std::lock_guard<std::mutex> lock(m);
+    if (col.diluBuilt) return col;
+    // DILU split of the colour slices (interface entries left out).
+    constexpr label S = Coloring::ellSlice;
+    const label nColors = col.nColors;
+    const std::vector<label> cells = col.cells.toHost();
+    const std::vector<label> color = col.color.toHost();
+    std::vector<label> dStart(nCells_), dLower(nCells_, 0), dUpper(nCells_, 0);
+    label nDilu = 0;
+    for (label k = 0; k < nColors; ++k) {
+        for (label p0 = col.hostOffsets[k]; p0 < col.hostOffsets[k + 1]; p0 += S) {
+            const label p1 = std::min(p0 + S, col.hostOffsets[k + 1]);
+            label width = 0;
+            for (label p = p0; p < p1; ++p) {
+                const label c = cells[p];
+                for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
+                    if (hRowEntries_[q] >= nFaces_) continue;  // interface entry
+                    if (color[hRowCols_[q]] < k)
+                        ++dLower[p];
+                    else if (color[hRowCols_[q]] > k)
+                        ++dUpper[p];
+                }
+                dStart[p] = nDilu + (p - p0);
+                width = std::max(width, dLower[p] + dUpper[p]);
+            }
+            nDilu += width * S;
+        }
+    }
+    std::vector<label> dCols(nDilu, 0);
+    for (label p = 0; p < nCells_; ++p) {
+        const label c = cells[p], k = color[c];
+        label lo = 0, up = dLower[p];
+        for (label q = hRowOffsets_[c]; q < hRowOffsets_[c + 1]; ++q) {
+            if (hRowEntries_[q] >= nFaces_) continue;
+            const label j = hRowCols_[q];
+            label e;
+            if (color[j] < k)
+                e = lo++;
+            else if (color[j] > k)
+                e = up++;
+            else
+                continue;
+            dCols[dStart[p] + e * S] = j;
+        }
+    }
+    col.nDilu = nDilu;
+    col.diluStart.assign(dStart);
+    col.diluLower.assign(dLower);
+    col.diluUpper.assign(dUpper);
+    col.diluCols.assign(dCols);
+    col.diluBuilt = true;
+    return col;
 }
 
 const BlockColoring& LduAddressing::blockColoring(label blockSize, BlockMode mode) const {

@@ -77,6 +77,12 @@ public:
     // Coupled patches (cyclic, ...): the patch faces are coupled internal
     // faces of the FvMesh, and these boundary faces are inactive copies.
     virtual bool coupled() const { return false; }
+    // OpenFOAM v2412 oversetFvPatchField fluxCorrection (massCorrection):
+    // true, with the zone it applies to (-1: all zones).
+    virtual bool oversetFluxCorrection(label& /*zone*/) const { return false; }
+    // OpenFOAM v2412 oversetFvPatchField setHoleCellValue: the value the
+    // hole (and special) cells take after each interpolation, or null.
+    virtual const T* oversetHoleCellValue() const { return nullptr; }
     // False if the condition prescribes the face value, so a derived field
     // (e.g. HbyA in the pressure equation) must take this field's boundary
     // value instead of its own (OpenFOAM's fvPatchField::assignable()).
@@ -218,6 +224,7 @@ public:
     // takes its wall temperature from the energy after each solve.)
     bool fixesValue() const override {
         if (kind_ == Kind::mixed && typeName_ == "externalWallHeatFluxTemperature") return false;
+        if (freeCalculated_) return false;
         return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
                kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet;
     }
@@ -233,6 +240,10 @@ public:
     // is not known until the first update.
     bool initialValueFromFile() const override { return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet; }
     void valueLoadedFromFile() const override { fromFile_ = initialValueFromFile(); }
+    // v2412 inletOutlet and outletInlet without a "value" entry start from
+    // the cell values (extrapolateInternal), v1912's from inletValue
+    // (outletValue): the value fraction is 0 until the first update.
+    void startFromCells();
     // OpenFOAM keeps mapped face values until the next evaluation, but the
     // snGrad of a gradient or mixed condition still comes from its
     // coefficients: a merged face's mapped zeroGradient value (mean of its
@@ -274,7 +285,7 @@ public:
     void snGrad(const T* internal, T* out) const override;
     // Only the plain class (derived conditions override evaluate or read
     // other data in updateCoeffs).
-    bool batchableEvaluate() const override { return typeid(*this) == typeid(MixedPatchField<T>); }
+    bool batchableEvaluate() const override { return !freeCalculated_ && typeid(*this) == typeid(MixedPatchField<T>); }
     MixedEval<T> evalParams() const;
     // The batched evaluation (VolField::correctBoundaryConditions) ran.
     void markEvaluated() const { fromFile_ = coeffsSinceEval_ = mapped_ = false; }
@@ -287,6 +298,11 @@ public:
     const Array<T>& refGrad() const { return (materialise(), refGrad_); }
     const Array<scalar>& valueFraction() const { return (materialise(), valueFraction_); }
     Kind kind() const { return kind_; }
+    // A calculated patch with OpenFOAM's calculatedFvPatchField semantics:
+    // fixesValue() false, and evaluation keeps whatever values the code
+    // assigned (OpenFOAM 13 multiphaseEuler's reference phase fraction,
+    // static pressure and mixture density).
+    void setFreeCalculated() { freeCalculated_ = kind_ == Kind::calculated; }
     // Name of the flux field for flux-dependent kinds ("phi" keyword).
     const std::string& phiName() const { return phiName_; }
 
@@ -327,6 +343,7 @@ private:
     scalar vf0_ = 0;
     mutable Array<T> refValue_, refGrad_;
     mutable Array<scalar> valueFraction_;
+    bool freeCalculated_ = false;
 };
 
 // empty: faces dropped from the discretisation (2D/1D directions).
@@ -385,10 +402,15 @@ public:
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
     // First coupled (internal) face of the patch.
     label coupledStart() const { return cstart_; }
+    // OpenFOAM v2412 cyclicAMI `useImplicit`: the pair's faces become
+    // matrix faces of the assembled equation (FvMatrix::solve).
+    bool useImplicit() const { return useImplicit_; }
+    void setUseImplicit(bool on) { useImplicit_ = on; }
 
 private:
     std::string typeName_;
     label cstart_ = 0;
+    bool useImplicit_ = false;
 };
 
 // Creates the condition named by spec.type (OpenFOAM type names).

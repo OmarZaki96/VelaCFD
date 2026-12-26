@@ -1,1 +1,0 @@
-- `vela extrudeMesh` prints log numbers (bounding box, span, merge distance) at the source case's `writePrecision` once the source case is opened, as OpenFOAM does; the v2412 obliqueAirJet precursor log is now identical (gate `extrudeMesh2412`, new "source" step).
