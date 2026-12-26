@@ -12,6 +12,7 @@
 #include "vela/io/case.hpp"
 #include "vela/models/les_filter.hpp"
 #include "vela/models/ras.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::models {
 
@@ -31,9 +32,12 @@ struct IDDESDeltaFields {
 IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
 
 // smooth: the geometric delta raised so that neighbouring cells differ by at
-// most maxDeltaRatio (OpenFOAM smoothDelta's face-cell wave).
+// most maxDeltaRatio (OpenFOAM smoothDelta's face-cell wave). Decomposed:
+// the wave crosses the processor patches (`procPatches`); `coupled`: other
+// coupled patches (cyclic, AMI), refused.
 std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::vector<scalar>& geometric,
-                                scalar maxDeltaRatio, const std::string& model);
+                                scalar maxDeltaRatio, const std::string& model,
+                                const std::vector<parallel::ProcessorPatch>* procPatches = nullptr);
 
 // vanDriest (OpenFOAM vanDriestDelta): min(geometric delta, kappa/Cdelta
 // (1 - exp(-y/(y* Aplus))) y), with y and the nearest wall's y* = nu/u_tau

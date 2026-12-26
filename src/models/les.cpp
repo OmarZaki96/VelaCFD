@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <utility>
 
@@ -20,6 +21,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::models {
@@ -423,18 +425,29 @@ std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDi
         const io::Dictionary* c = lesDict.findDict("smoothCoeffs");
         if (!c) throw std::runtime_error(model + ": delta smooth needs a smoothCoeffs dictionary");
         const scalar ratio = c->get<scalar>("maxDeltaRatio");
-        return smoothDelta(mc.polyMesh, mc.U.context().mesh().nGhosts() > 0, lesDelta(mc, *c, model), ratio, model);
+        // Coupled patches other than processor ones (the wave would cross
+        // them: not ported).
+        bool coupled = false;
+        for (const Patch& p : mc.polyMesh.patches)
+            coupled = coupled || (p.size > 0 && p.type != "processor" &&
+                                  (p.type.rfind("cyclic", 0) == 0 || p.type == "processorCyclic"));
+        if (!parallel::active()) return smoothDelta(mc.polyMesh, coupled, lesDelta(mc, *c, model), ratio, model);
+        const std::vector<parallel::ProcessorPatch> pp =
+            parallel::processorPatches(mc.polyMesh, mc.caseRef.meshExtras());
+        return smoothDelta(mc.polyMesh, parallel::any(coupled), lesDelta(mc, *c, model), ratio, model, &pp);
     }
     return geometricDelta(mc, lesDict, model);
 }
 
 std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::vector<scalar>& geometric,
-                                scalar maxDeltaRatio, const std::string& model) {
+                                scalar maxDeltaRatio, const std::string& model,
+                                const std::vector<parallel::ProcessorPatch>* procPatches) {
     if (coupled) {
         io::refuse("LESdelta", model +
-                                   ": delta smooth is not implemented on meshes with coupled (cyclic or "
-                                   "processor) patches");
+                                   ": delta smooth is not implemented on meshes with cyclic, cyclicAMI or "
+                                   "processorCyclic patches");
     }
+    const bool par = procPatches && parallel::active();
     // OpenFOAM FaceCellWave of smoothDelta::deltaData: a cell takes over
     // delta/maxDeltaRatio from a face whose delta exceeds (1 + tol)
     // maxDeltaRatio times its own; a face takes over a cell's delta when it
@@ -482,7 +495,49 @@ std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::v
         faceChanged[f] = 1;
         changedFaces.push_back(f);
     }
-    for (label iter = 0; iter <= nC; ++iter) {
+    // Every face of the processor patches starts with its own cell's delta
+    // (smoothDelta::setChangedFaces: "let FaceCellWave sort it out").
+    if (par)
+        for (const parallel::ProcessorPatch& p : *procPatches)
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                faceInfo[f] = cellInfo[mesh.owner[f]];
+                if (!faceChanged[f]) changedFaces.push_back(f);
+                faceChanged[f] = 1;
+            }
+    // FaceCellWave::handleProcPatches: each processor patch sends its
+    // changed faces (patch order) and merges the neighbour's into its own
+    // copies of the faces (update with scale 1); changed faces join the
+    // list.
+    const auto handleProcPatches = [&] {
+        if (!par) return;
+        std::map<int, std::vector<double>> out;  // per neighbour: (patch face, delta) pairs
+        for (const parallel::ProcessorPatch& p : *procPatches) {
+            std::vector<double>& o = out[p.neighbProcNo];
+            for (label i = 0; i < p.size; ++i)
+                if (faceChanged[p.start + i]) o.insert(o.end(), {double(i), double(faceInfo[p.start + i])});
+        }
+        for (const parallel::ProcessorPatch& p : *procPatches) {
+            const std::vector<double>& o = out[p.neighbProcNo];
+            const std::vector<long long> n =
+                parallel::swap(p.neighbProcNo, 9391, std::vector<long long>{static_cast<long long>(o.size())}, 1);
+            const std::vector<double> in = parallel::swap(p.neighbProcNo, 9393, o, static_cast<std::size_t>(n[0]));
+            for (std::size_t k = 0; k + 1 < in.size(); k += 2) {
+                const label f = p.start + static_cast<label>(in[k]);
+                const scalar info = static_cast<scalar>(in[k + 1]);
+                if (faceInfo[f] == info) continue;
+                if (update(faceInfo[f], info, 1) && !faceChanged[f]) {
+                    faceChanged[f] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+        }
+    };
+    const auto globalCount = [&](std::size_t n) {
+        return par ? parallel::sum(static_cast<long long>(n)) : static_cast<long long>(n);
+    };
+    handleProcPatches();
+    const long long maxIter = par ? parallel::sum(static_cast<long long>(nC)) + 1 : nC + 1;
+    for (long long iter = 0; iter < maxIter; ++iter) {
         for (label f : changedFaces) {
             const scalar info = faceInfo[f];
             const label cs[2] = {mesh.owner[f], f < nIn ? mesh.neighbour[f] : label(-1)};
@@ -496,7 +551,7 @@ std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::v
             faceChanged[f] = 0;
         }
         changedFaces.clear();
-        if (changedCells.empty()) break;
+        if (globalCount(changedCells.size()) == 0) break;
         for (label c : changedCells) {
             const scalar info = cellInfo[c];
             for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
@@ -510,7 +565,8 @@ std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::v
             cellChanged[c] = 0;
         }
         changedCells.clear();
-        if (changedFaces.empty()) break;
+        handleProcPatches();
+        if (globalCount(changedFaces.size()) == 0) break;
     }
     return cellInfo;
 }
