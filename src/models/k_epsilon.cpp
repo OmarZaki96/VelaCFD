@@ -1549,6 +1549,13 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     const io::Dictionary* adCoeffs = nullptr;
     Vec3 direction{0, 0, 0};
     bool directional = false;
+    // OpenFOAM 13 needs fvSchemes wallDist with its method.
+    if (io::foundationDialect()) {
+        const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist");
+        if (!wd || !wd->found("method"))
+            throw std::runtime_error(mc.schemes.dict().sourceName() + ": " + model + " needs the wall distance: " +
+                                     (wd ? "wallDist: keyword method not found" : "wallDist not found"));
+    }
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
         const io::Dictionary* predictor = wd;

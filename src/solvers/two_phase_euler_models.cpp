@@ -1490,12 +1490,18 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
             } else if (type == 11) {
                 // TomiyamaKataokaZunSakaguchi
                 const scalar Eom = maxS(eo(k, b), resEo);
-                CdRe = maxS(scalar(24) * (scalar(1) + scalar(0.15) * powS(Re, scalar(0.687))) / maxS(Re, resRe),
-                            scalar(8) * Eom / (scalar(3) * (Eom + scalar(4.0)))) *
-                       maxS(Re, resRe);
+                if (f13)
+                    // OpenFOAM 13: max(24 (1 + 0.15 Re^0.687), 8 Eo Re/(3 (Eo + 4)))
+                    CdRe = maxS(scalar(24) * (scalar(1) + scalar(0.15) * powS(Re, scalar(0.687))),
+                                scalar(8) * eo(k, b) * Re / (scalar(3) * (eo(k, b) + scalar(4.0))));
+                else
+                    CdRe = maxS(scalar(24) * (scalar(1) + scalar(0.15) * powS(Re, scalar(0.687))) / maxS(Re, resRe),
+                                scalar(8) * Eom / (scalar(3) * (Eom + scalar(4.0)))) *
+                           maxS(Re, resRe);
             } else if (type == 12) {
-                // Beetstra (alpha1 limited by the continuous residualAlpha)
-                const scalar a1 = maxS(ad(k, b), resAc);
+                // Beetstra (alpha1 limited by the continuous residualAlpha;
+                // OpenFOAM 13: by the dispersed one)
+                const scalar a1 = maxS(ad(k, b), f13 ? resA : resAc);
                 const scalar Res = a2 * Re;
                 const scalar ResLim = maxS(Res, resRe);
                 const scalar F0 = scalar(10) * a1 / sqrS(a2) + sqrS(a2) * (scalar(1) + scalar(1.5) * sqrtS(a1));
@@ -1832,11 +1838,18 @@ TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::str
     // OpenFOAM Foundation dropped residualRe from SchillerNaumann, WenYu,
     // GidaspowErgunWenYu and GidaspowSchillerNaumann: v1912's max(Re,
     // residualRe) acts only above Re = 1000, so 0 gives the same drag.
-    if ((t == 0 || t == 2 || t == 3 || t == 4) && io::foundationDialect() && !d.found("residualRe"))
+    // It also dropped it (and TomiyamaKataokaZunSakaguchi's residualEo)
+    // from the Tomiyama models, Beetstra and Tenneti, where 0 gives
+    // OpenFOAM 13's forms (Re >= 0).
+    const bool f13Re = io::foundationDialect() && !d.found("residualRe");
+    if (f13Re && (t == 0 || t == 2 || t == 3 || t == 4 || t == 9 || t == 11 || t == 12 || t == 13))
         m.residualRe = 0;
     else if (t == 0 || t == 2 || t == 3 || t == 4 || t == 9 || t == 11 || t == 12 || t == 13)
         m.residualRe = entryValue(d, "residualRe");
-    if (t == 9 || t == 11) m.residualEo = entryValue(d, "residualEo");
+    if (t == 11 && io::foundationDialect() && !d.found("residualEo"))
+        m.residualEo = 0;
+    else if (t == 9 || t == 11)
+        m.residualEo = entryValue(d, "residualEo");
     if (t == 9) m.residualE = entryValue(d, "residualE");
     if (t == 10) m.A = entryValue(d, "A");
     if (const io::Dictionary* s = d.findDict("swarmCorrection")) {

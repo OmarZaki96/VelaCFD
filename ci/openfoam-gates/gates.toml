@@ -1109,6 +1109,13 @@ script = "tests/multiphase/of13_euler_restart_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of13EulerModels"
+title = "OpenFOAM 13 multiphaseEuler interfacial models found by a one-setting sweep (TomiyamaKataokaZunSakaguchi and Tenneti drag in OpenFOAM 13's forms, Lamb virtual mass, spherical heat transfer, hyperbolic blending, Moraga lift, Frank wall lubrication, Gosman dispersion, nCorrectors over nAlphaCorr; invalid blending and missing wallDist refused) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_models_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of13EulerMovingMesh"
 title = "OpenFOAM 13 multiphaseEuler on a moving mesh (mixerVessel2D: phase face velocities, correctPhi, phase fluxes across restitched non-conformal couples, gh from the moved mesh, the reference phase in coupled ghost cells) against stored OpenFOAM 13 results"
 shard = "compressible-1"

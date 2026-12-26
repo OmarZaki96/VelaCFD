@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# OpenFOAM 13 multiphaseEuler interfacial models found by a one-setting
+# sweep, against OpenFOAM 13's own runs (tight solvers, upwind convection,
+# 3 steps):
+#   A bubbleColumnLaminar: TomiyamaKataokaZunSakaguchi drag (OpenFOAM 13's
+#     form, no residualRe or residualEo) with the Tomiyama swarm
+#     correction, Lamb virtual mass (Cvm from the
+#     aspect ratio), spherical heat transfer (the dispersed phase's kappa),
+#     hyperbolic blending, and nAlphaCorr 2 beside nCorrectors 1 (OpenFOAM
+#     13 takes nCorrectors);
+#   B Grossetete: Moraga lift, Frank wall lubrication, Gosman turbulent
+#     dispersion (Ki nut_c/sigma alpha_d);
+#   C fluidisedBedLaminar: Tenneti drag (no residualRe).
+# Each of these used to drop to the v1912 algorithm (and stop on its
+# scheme names) or differ from OpenFOAM 13.
+# OpenFOAM 13 is not in CI, so its fields are stored gzipped in
+# tests/multiphase/data/of13EulerModels with the cases and meshes.
+# Tolerance 1e-8 (Vela matches to 3e-9; OpenFOAM's own spread, a 1e-12
+# mesh nudge, is 8e-10 for A and 1.4e-9 for C).
+# Must-fail controls: A with the Lamb aspect ratio 0.7 and B with Burns in
+# place of Gosman must each FAIL against the references; A with linear
+# blending that gives negative coefficients and B without fvSchemes
+# wallDist must be refused, as OpenFOAM 13 refuses them.
+#
+# Usage: tests/multiphase/of13_euler_models_validation.sh <build-dir> [work-dir]
+set -eo pipefail
+trap 'echo "of13_euler_models_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: of13_euler_models_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+REF="$HERE/data/of13EulerModels"
+FIELDS="$HERE/../solvers/compare_fields.py"
+VELA="$BUILD/vela"
+[ -x "$VELA" ] || { echo "missing $VELA"; exit 1; }
+TOL=1e-8
+export VELA_SOLVER_SELECTION=exact
+
+declare -A STORE END
+STORE[A]="T.air T.water U.air U.water alpha.air alpha.water p p_rgh"
+STORE[B]="T.gas T.liquid U.gas U.liquid alpha.gas alpha.liquid k.liquid nut.liquid omega.liquid p p_rgh"
+STORE[C]="T.air T.particles U.air U.particles alpha.air alpha.particles alphat.particles nut.particles p p_rgh"
+END[A]=0.015
+END[B]=0.003
+END[C]=0.0006
+
+mk() {  # mk <case> <dir>
+    rm -rf "${2:?}"
+    mkdir -p "$2"
+    tar -xzf "$REF/case$1.tar.gz" -C "$2"
+}
+run() {  # run <case> <dir>
+    (cd "$2" && "$VELA" -strict > log.vela 2>&1) || { echo "vela failed ($1)"; tail -20 "$2/log.vela"; exit 1; }
+}
+compare() {  # compare <case> <dir>: 0 if it matches the reference
+    local refDir=$WORK/ref_$1 f
+    rm -rf "${refDir:?}"
+    mkdir -p "$refDir"
+    for f in ${STORE[$1]}; do gunzip -c "$REF/case$1.$f.gz" > "$refDir/$f"; done
+    python3 "$FIELDS" "$2/${END[$1]}" "$refDir" "$TOL" ${STORE[$1]}
+}
+control() {  # control <label> <case> <dir>: the run must FAIL
+    if compare "$2" "$3" > "$3/compare.log" 2>&1; then
+        cat "$3/compare.log"
+        echo "must-fail control PASSED: $1 matches the reference"
+        fail=1
+    else
+        echo "PASS must-fail control ($1)"
+    fi
+}
+refused() {  # refused <label> <dir> <pattern>: vela must stop with the pattern
+    if (cd "$2" && "$VELA" -strict > log.vela 2>&1); then
+        echo "FAIL $1: vela ran (OpenFOAM 13 refuses it)"
+        fail=1
+    elif grep -q "$3" "$2/log.vela"; then
+        echo "PASS refused ($1)"
+    else
+        tail -5 "$2/log.vela"
+        echo "FAIL $1: vela stopped without the expected message"
+        fail=1
+    fi
+}
+
+fail=0
+for c in A B C; do
+    echo "== case $c"
+    mk "$c" "$WORK/$c"
+    run "$c" "$WORK/$c"
+    if compare "$c" "$WORK/$c"; then echo "PASS case $c"; else
+        echo "FAIL case $c"
+        fail=1
+    fi
+done
+
+d=$WORK/A_lamb07
+mk A "$d"
+sed -i 's/E0 *0.6;/E0 0.7;/' "$d/constant/momentumTransfer"
+grep -q "E0 0.7;" "$d/constant/momentumTransfer"
+run A "$d"
+control "A with the Lamb aspect ratio 0.7" A "$d"
+
+d=$WORK/B_burns
+mk B "$d"
+sed -i 's/type *Gosman;/type Burns;/' "$d/constant/momentumTransfer"
+grep -q "type Burns;" "$d/constant/momentumTransfer"
+run B "$d"
+control "B with Burns dispersion" B "$d"
+
+d=$WORK/A_badLinear
+mk A "$d"
+python3 - "$d/constant/phaseProperties" <<'EOF'
+import re, sys
+p = sys.argv[1]
+t = open(p).read()
+t, n = re.subn(r'default\s*\{[^}]*\}', 'default { type linear; minFullyContinuousAlpha.air 0.7; '
+               'minPartlyContinuousAlpha.air 0.2; minFullyContinuousAlpha.water 0.7; '
+               'minPartlyContinuousAlpha.water 0.3; }', t, count=1)
+assert n == 1
+open(p, 'w').write(t)
+EOF
+refused "A with linear blending giving negative coefficients" "$d" "creates negative coefficients"
+
+d=$WORK/B_noWallDist
+mk B "$d"
+python3 - "$d/system/fvSchemes" <<'EOF'
+import re, sys
+p = sys.argv[1]
+t = open(p).read()
+t, n = re.subn(r'\nwallDist\s*\{[^}]*\}', '\n', t, count=1)
+assert n == 1
+open(p, 'w').write(t)
+EOF
+refused "B without fvSchemes wallDist" "$d" "wallDist not found"
+exit $fail

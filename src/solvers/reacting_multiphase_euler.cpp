@@ -134,7 +134,7 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
                 }
                 const scalar f = entryValue(*d, "minFullyContinuousAlpha." + ph.name);
                 const scalar q = entryValue(*d, "minPartlyContinuousAlpha." + ph.name);
-                if (f < q)
+                if (f < q || (io::foundationDialect() && f <= q))
                     throw std::runtime_error(src + ": blending: the fully continuous volume fraction of " + ph.name +
                                              " is less than the partly continuous one");
                 b.full.push_back(f);
@@ -211,7 +211,11 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         const io::Dictionary* inner = filtered ? p.dict.findDict("heatTransferModel") : &p.dict;
         if (!inner) throw std::runtime_error(src + ": timeScaleFiltered heat transfer: heatTransferModel not found");
         const std::string type = inner->get<std::string>("type");
-        const int ht = type == "RanzMarshall" ? 0 : type == "spherical" ? 1 : type == "constantNu" ? 2 : -1;
+        // OpenFOAM 13's spherical uses the dispersed phase's kappa (type 3).
+        const int ht = type == "RanzMarshall" ? 0
+                       : type == "spherical"  ? (io::foundationDialect() ? 3 : 1)
+                       : type == "constantNu" ? 2
+                                              : -1;
         if (p.kind != "in" || ht < 0)
             io::refuse("heatTransferModel", src + ": heat transfer model " + type + " for (" + p.first + " " + p.kind +
                                                 " " + p.second +
@@ -420,6 +424,30 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         else
             (void)pp.findEntry("interfaceComposition");
     }
+    // OpenFOAM 13 refuses linear and hyperbolic blending that gives
+    // negative coefficients on any interface it blends.
+    if (io::foundationDialect())
+        for (int m = 0; m < 8; ++m) {
+            if (m == 6) continue;
+            const MBlending& bl = mblending_[static_cast<std::size_t>(m)];
+            if (bl.none || bl.full.empty()) continue;
+            for (const MPair& pr : mpairs_) {
+                const std::size_t i = static_cast<std::size_t>(pr.a), j = static_cast<std::size_t>(pr.b);
+                if (!bl.canBeContinuous(pr.a) || !bl.canBeContinuous(pr.b)) continue;
+                const scalar lim = scalar(1) - static_cast<scalar>(std::sqrt(1e-15));
+                const bool bad = bl.hyperbolic ? bl.full[i] + bl.full[j] < lim
+                                               : bl.full[i] + bl.part[j] < lim || bl.full[j] + bl.part[i] < lim;
+                if (bad)
+                    throw std::runtime_error(src + ": " + (bl.hyperbolic ? "hyperbolic" : "linear") +
+                                             " blending for interface " + phases_[i].name + "_" + phases_[j].name +
+                                             " creates negative coefficients for sub-modelled values (" +
+                                             (bl.hyperbolic
+                                                  ? "the minimum continuous alphas must sum to one or more"
+                                                  : "each fully continuous alpha must be at least one minus the partly "
+                                                    "continuous alpha of the other phase") +
+                                             ")");
+            }
+        }
     // deltaN = 1e-8/average(V)^(1/3) (the interface normals).
     {
         const fv::FvView v = ctx_->view();

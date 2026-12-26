@@ -376,30 +376,30 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
             if (pr.vm[k] || pr.lift[k].present || pr.wallLub[k].present || pr.td[k].present)
                 return no("virtual mass, lift, wall lubrication or turbulent dispersion with a stationary phase");
         for (int k = 0; k < 2; ++k) {
-            // drag: SchillerNaumann, IshiiZuber (the same CdRe in OpenFOAM
-            // 13), Ergun, WenYu and GidaspowErgunWenYu (OpenFOAM 13 forms),
-            // aerosolDrag; any of them timeScaleFiltered.
+            // drag: every model (OpenFOAM 13 forms), any of them
+            // timeScaleFiltered, with or without the Tomiyama swarm
+            // correction.
             const int dt = pr.dragM[k].type;
-            if (pr.drag[k] && ((dt != 0 && dt != 1 && dt != 2 && dt != 3 && dt != 6 && dt != 14 && dt != 15) || pr.dragM[k].swarm))
-                return no("the drag model");
-            if (pr.vm[k] && pr.vmLamb[k]) return no("the Lamb virtual mass");
-            if (pr.ht[k] && pr.htType[k] != 0 && pr.htType[k] != 2) return no("the heat transfer model");
-            // lift: constantCoefficient, Tomiyama, SaffmanMei, wallDamped of
-            // the first two; wall lubrication: Antal; turbulent dispersion:
-            // Burns, LopezDeBertodano.
+            if (pr.drag[k] && (dt < 0 || dt > 15)) return no("the drag model");
+            // virtual mass: constantCoefficient, Lamb; heat transfer:
+            // RanzMarshall, spherical (OpenFOAM 13's), constantNu.
+            if (pr.ht[k] && pr.htType[k] != 0 && pr.htType[k] != 2 && pr.htType[k] != 3)
+                return no("the heat transfer model");
+            // lift: constantCoefficient, Tomiyama, LegendreMagnaudet, Moraga,
+            // SaffmanMei, wallDamped of the first four; wall lubrication:
+            // Antal, Frank, Tomiyama; turbulent dispersion: constantCoefficient,
+            // LopezDeBertodano, Burns, Gosman.
             const ForceModel& L = pr.lift[k];
-            if (L.present && !(L.type == 0 || L.type == 1 || L.type == 5 || (L.type == 4 && (L.inner == 0 || L.inner == 1))))
+            if (L.present &&
+                !((L.type >= 0 && L.type <= 3) || L.type == 5 || (L.type == 4 && L.inner >= 0 && L.inner <= 3)))
                 return no("the lift model");
-            if (pr.wallLub[k].present && pr.wallLub[k].type != 0) return no("the wall lubrication model");
-            if (pr.td[k].present && pr.td[k].type != 1 && pr.td[k].type != 2)
+            if (pr.wallLub[k].present && (pr.wallLub[k].type < 0 || pr.wallLub[k].type > 2))
+                return no("the wall lubrication model");
+            if (pr.td[k].present && (pr.td[k].type < 0 || pr.td[k].type > 3))
                 return no("the turbulent dispersion model");
-            // aspect ratio: constant or Wellek (the Tomiyama lift's).
-            if (pr.aspect[k].type > 0 && pr.aspect[k].type != 3) return no("aspect ratio models");
+            // aspect ratio: constant, VakhrushevEfremov or Wellek.
+            if (pr.aspect[k].type > 1 && pr.aspect[k].type != 3) return no("aspect ratio models");
         }
-    }
-    for (int m = 0; m < 3; ++m) {
-        const MBlending& bl = mblending_[static_cast<std::size_t>(m)];
-        if (bl.hyperbolic) return no("hyperbolic blending");
     }
     return true;
 }
@@ -440,8 +440,23 @@ void TwoPhaseEulerSolver::of13Blending(int model, const MPair& pr, fv::volScalar
             cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = c; });
             continue;
         }
-        const scalar full = bl.full[is], part = bl.part[is];
         const bool first = side == 1;
+        if (bl.hyperbolic) {
+            // (1 + tanh((4/transitionAlphaScale)(x - a)))/2, a the set's
+            // minContinuousAlpha weighted by its protected fraction.
+            const scalar mc = bl.full[is];
+            const scalar c4 = scalar(4) / bl.scale;
+            cellsAndFaces(
+                *ctx_, VELA_LAMBDA(label k, bool b) {
+                    const scalar pa = maxS(ra, aa(k, b)), pb = maxS(rb, ab(k, b));
+                    const scalar ps = first ? pa : pb;
+                    const scalar x = ps / (pa + pb);
+                    const scalar ap = (ps * mc) / ps;
+                    o(k, b) = (scalar(1) + std::tanh(c4 * (x - ap))) / scalar(2);
+                });
+            continue;
+        }
+        const scalar full = bl.full[is], part = bl.part[is];
         cellsAndFaces(
             *ctx_, VELA_LAMBDA(label k, bool b) {
                 const scalar pa = maxS(ra, aa(k, b)), pb = maxS(rb, ab(k, b));
@@ -507,17 +522,23 @@ void TwoPhaseEulerSolver::of13TurbulentDispersion(const MPair& pr, fv::volScalar
         const int di = k == 0 ? pr.a : pr.b, ci = k == 0 ? pr.b : pr.a;
         const Phase& pd = phases_[static_cast<std::size_t>(di)];
         const Phase& pc = phases_[static_cast<std::size_t>(ci)];
-        if (m.type == 1) {
-            // LopezDeBertodano: Ctd rho_c k_c.
+        if (m.type == 1 || m.type == 0) {
+            // LopezDeBertodano: Ctd rho_c k_c; constantCoefficient: Ctd
+            // alpha_d rho_c k_c.
             const fv::volScalarField* kc = pc.turbulence ? pc.turbulence->findField("k") : nullptr;
             if (!kc) throw std::runtime_error("turbulentDispersion: the continuous phase " + pc.name + " has no k");
             const SP rc = rd(*pc.thermo->rhoField());
             const SP kk = rd(*kc);
             const SP w = rd(k == 0 ? f1 : f2);
+            const SP ad = rd(*pd.alpha);
             const scalar Ctd = m.c1;
+            const bool constCoeff = m.type == 0;
             const SW o = wr(D);
             cellsAndFaces(
-                ctx, VELA_LAMBDA(label j, bool b) { o(j, b) = o(j, b) + Ctd * rc(j, b) * kk(j, b) * w(j, b); });
+                ctx, VELA_LAMBDA(label j, bool b) {
+                    const scalar x = constCoeff ? Ctd * ad(j, b) * rc(j, b) * kk(j, b) : Ctd * rc(j, b) * kk(j, b);
+                    o(j, b) = o(j, b) + x * w(j, b);
+                });
             continue;
         }
         const fv::volScalarField* nutc = pc.turbulence ? pc.turbulence->findField("nut") : nullptr;
@@ -530,12 +551,14 @@ void TwoPhaseEulerSolver::of13TurbulentDispersion(const MPair& pr, fv::volScalar
         const SP ki = rd(Ki);
         const SP w = rd(k == 0 ? f1 : f2);
         const scalar sigma = m.c1, rad = pd.residualAlpha, rac = pc.residualAlpha;
+        // Gosman: Ki nut_c/sigma alpha_d.
+        const bool gosman = m.type == 3;
         const SW o = wr(D);
         cellsAndFaces(
             ctx, VELA_LAMBDA(label j, bool b) {
                 const scalar a = ad(j, b), c = ac(j, b);
-                const scalar x =
-                    ki(j, b) * nt(j, b) / sigma * a * sqrS(a + c) / (maxS(a, rad) * maxS(c, rac));
+                const scalar x = gosman ? ki(j, b) * nt(j, b) / sigma * a
+                                        : ki(j, b) * nt(j, b) / sigma * a * sqrS(a + c) / (maxS(a, rad) * maxS(c, rac));
                 o(j, b) = o(j, b) + x * w(j, b);
             });
     }
@@ -863,14 +886,20 @@ void TwoPhaseEulerSolver::of13VirtualMass(const MPair& pr, fv::volScalarField& K
     const SP a2 = rd(*pb.alpha);
     const SP r1 = rd(*pa.thermo->rhoField());
     const SP r2 = rd(*pb.thermo->rhoField());
-    const scalar c12 = pr.Cvm[0], c21 = pr.Cvm[1];
+    // Cvm: constantCoefficient's, or Lamb's from the aspect ratio.
+    fv::volScalarField C12 = calculated(ctx, "Cvm12");
+    fv::volScalarField C21 = calculated(ctx, "Cvm21");
+    if (v12) virtualMassCvm(pr.vmLamb[0], pr.Cvm[0], pr.a, pr.b, pr.aspect[0], pr.sigma, C12);
+    if (v21) virtualMassCvm(pr.vmLamb[1], pr.Cvm[1], pr.b, pr.a, pr.aspect[1], pr.sigma, C21);
+    const SP c12 = rd(C12);
+    const SP c21 = rd(C21);
     const scalar ra1 = pa.residualAlpha, ra2 = pb.residualAlpha;
     const SW o = wr(K);
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool b) {
             scalar x = 0;
-            if (v12) x += f1(k, b) * (maxS(a1(k, b), ra1) * (c12 * r2(k, b)));
-            if (v21) x += f2(k, b) * (maxS(a2(k, b), ra2) * (c21 * r1(k, b)));
+            if (v12) x += f1(k, b) * (maxS(a1(k, b), ra1) * (c12(k, b) * r2(k, b)));
+            if (v21) x += f2(k, b) * (maxS(a2(k, b), ra2) * (c21(k, b) * r1(k, b)));
             o(k, b) = x;
         });
 }
@@ -3579,7 +3608,14 @@ void TwoPhaseEulerSolver::of13ReadControls() {
             }
         }
     }
-    nAlphaCorr_ = ad.found("nAlphaCorr") ? ad.get<label>("nAlphaCorr") : ad.getOrDefault<label>("nCorrectors", 1);
+    // nCorrectors, else the older nAlphaCorr (OpenFOAM 13 ignores
+    // nAlphaCorr when both are given).
+    if (ad.found("nCorrectors")) {
+        nAlphaCorr_ = ad.get<label>("nCorrectors");
+        if (const io::Entry* e = ad.findEntry("nAlphaCorr")) e->markUsed();
+    } else {
+        nAlphaCorr_ = ad.getOrDefault<label>("nAlphaCorr", 1);
+    }
     of13MulesCorr_ = ad.getOrDefault<bool>("MULESCorr", false);
     of13MulesCorrRelax_ = static_cast<scalar>(ad.getOrDefault<double>("MULESCorrRelax", 0.5));
     of13VDotResidualAlpha_ = static_cast<scalar>(ad.getOrDefault<double>("vDotResidualAlpha", 1e-4));
