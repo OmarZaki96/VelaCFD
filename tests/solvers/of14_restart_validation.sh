@@ -22,6 +22,17 @@
 # which VelaCFD must read (data in tests/solvers/data/of14CapillaryRestart;
 # U, p_rgh and alpha.water to 1e-9). Must-fail control: theta0 60 in the
 # written sub-dictionary must FAIL.
+# Third case: OpenFOAM 14's hotRoom (buoyantFluid, kEpsilon, backward)
+# restarted from 6 to 12. OpenFOAM 13/14 start dpdt at 0, and he and K,
+# which have no _0 file, take one Euler step (backwardDdtScheme's
+# deltaT0_(vf) is GREAT while a field has fewer than two old levels).
+# 1e-4: the fluid's written rho is read only with PR 634 (1e-12 with it,
+# 2e-5 without; 2e-3 without these rules). Control: no U_0 must FAIL.
+# Fourth case: OpenFOAM 14's damBreak (incompressibleVoF, CrankNicolson
+# 0.9) from 0.003 to 0.006: the mixture density has no stored old level on
+# a restart, so ddt0(rho,U) advances with rho00 = rho0 = the density after
+# the first alpha solve (5e-2 off before). Control: no
+# CrankNicolson:ddt0(rho,U) must FAIL.
 #
 # Usage: tests/solvers/of14_restart_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -50,6 +61,7 @@ compare() { # dir
     python3 - "$REF" "$1/$END" $FIELDS <<'PY'
 import gzip, re, sys
 ref, d, fields = sys.argv[1], sys.argv[2], sys.argv[3:]
+tol = float(__import__("os").environ.get("TOL", "1e-9"))
 def internal(s):
     i = s.index("internalField")
     m = re.search(r"nonuniform\s+List<\w+>\s*(\d+)\s*\(", s[i:])
@@ -64,8 +76,8 @@ for f in fields:
         print(f"   {f}: size {len(b)} vs {len(a)}"); ok = False; continue
     m = max(abs(x) for x in a) or 1.0
     e = max(abs(x - y) for x, y in zip(a, b)) / m
-    print(f"   {f}: rel {e:.2e}" + ("" if e <= 1e-9 else "  FAILED"))
-    ok = ok and e <= 1e-9
+    print(f"   {f}: rel {e:.2e}" + ("" if e <= tol else "  FAILED"))
+    ok = ok and e <= tol
 sys.exit(0 if ok else 1)
 PY
 }
@@ -107,6 +119,29 @@ elif compare "$WORK/capControl" > "$WORK/capControl.log" 2>&1; then
 else
     echo "   control: FAILED as it must"
 fi
+
+# restartCase <name> <end> <tol> <fields> <control description> <control command on $1>
+restartCase() {
+    local name=$1 end=$2 tol=$3 fields=$4 what=$5 ctl=$6
+    REF="$HERE/data/$name"
+    FIELDS=$fields
+    END=$end
+    echo "== VelaCFD restarts OpenFOAM 14's $name, compared at $end"
+    unpack "$WORK/$name"
+    if run "$WORK/$name" && TOL=$tol compare "$WORK/$name"; then echo "   PASS"; else echo "   FAILED"; FAILED="$FAILED $name"; fi
+    echo "-- control: $what (must FAIL)"
+    unpack "$WORK/${name}Control"
+    (cd "$WORK/${name}Control" && eval "$ctl")
+    if ! run "$WORK/${name}Control"; then
+        FAILED="$FAILED ${name}Control"
+    elif TOL=$tol compare "$WORK/${name}Control" > "$WORK/${name}Control.log" 2>&1; then
+        echo "   control: the comparison passed"; FAILED="$FAILED ${name}Control"
+    else
+        echo "   control: FAILED as it must"
+    fi
+}
+restartCase of14HotRoomRestart 12 1e-4 "U p_rgh T k epsilon" "no U_0" 'rm -f 6/U_0'
+restartCase of14DamBreakRestart 0.006 1e-9 "U p_rgh alpha.water" "no CrankNicolson:ddt0(rho,U)" 'rm -f "0.003/CrankNicolson:ddt0(rho,U)"'
 
 if [ -n "$FAILED" ]; then echo "== OpenFOAM 14 restart validation: FAILED:$FAILED"; exit 1; fi
 echo "== OpenFOAM 14 restart validation: PASS"
