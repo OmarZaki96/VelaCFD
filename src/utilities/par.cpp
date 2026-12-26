@@ -3869,6 +3869,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                         io::refuse(tool, (tdir / name).string() + ": class " + cls + " is not decomposed here yet");
                 }
             }
+            bool lumpedMovement = false;  // (v2412: a point field makes lumpedPointMovement)
             for (const auto& [name, cls] : ordered) {
                 classHeader(cls);
                 if (of13) std::cout << "        " << name << "\n";
@@ -3929,6 +3930,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     // Types a controlDict library defines are constructed as
                     // themselves (their written form): only point
                     // uniformFixedValue (fvMotionSolvers) is decoded.
+                    bool lumpedOwner = false;
                     for (std::size_t q = 0; q < f.patches.size(); ++q) {
                         if (q >= mesh.patches.size()) break;  // meshPoint patches: as read
                         if (kind == FieldKind::point && f.patches[q].type == "uniformFixedValue" &&
@@ -3994,6 +3996,16 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                             io::refuse(tool, path + ": patch " + f.patches[q].name +
                                                  ": sixDoFRigidBodyDisplacement without a value (its constructor "
                                                  "solves a motion step)");
+                        if (how == LibraryPatchType::library && kind == FieldKind::point &&
+                            pt == "lumpedPointDisplacement") {
+                            // lumpedPointDisplacementPointPatchVectorField::write
+                            // (the mapped copy keeps controllers and dataWritten).
+                            lumpedPointWrittenForm(f.patches[q], !lumpedOwner, path + ": patch " + f.patches[q].name,
+                                                   opts, tool);
+                            lumpedOwner = true;
+                            lumpedMovement = lumpedMovement || esi24;
+                            continue;
+                        }
                         if (how == LibraryPatchType::library && kind == FieldKind::point && pt != "uniformFixedValue" &&
                             pt != "sixDoFRigidBodyDisplacement")
                             io::refuse(tool,
@@ -4414,6 +4426,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     // (Each processor's Time, made at the first time, reads
                     // the controlDict's switches again.)
                     if (t == times.front()) printOptimisationSwitches(control, tool);
+                    if (lumpedMovement) printLumpedPointMovement(root, tool);
                     const fs::path proc = root / ("processor" + std::to_string(p));
                     if (pointBoundaryDebug2412 && !procPointMeshRead.count(p) &&
                         std::any_of(ordered.begin(), ordered.end(),

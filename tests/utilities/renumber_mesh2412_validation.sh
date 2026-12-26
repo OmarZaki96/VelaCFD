@@ -23,6 +23,11 @@
 #              value (processorFvPatchField takes the patch internal field)
 #   random     "cyclic", -overwrite -renumber-method random (v2412's one
 #              Fisher-Yates pass with Random(0))
+#   lumpedPoint  "zones" with a pointDisplacement whose walls are
+#              lumpedPointDisplacement (libs lumpedPointMotion), decomposed
+#              in 2 and renumbered with -parallel: v2412's written form
+#              (controllers, dataWritten on the owner patch only) and the
+#              externalFileCoupler lines of the lumpedPointMovement it makes
 #
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on (the timing values masked) must be identical.
@@ -45,7 +50,7 @@ REF="$HERE/data/renumberMesh2412"
 RENUMBER=("$BUILD/vela" renumberMesh)
 [ "${MAKE_REFERENCE:-}" = 1 ] && RENUMBER=(renumberMesh)
 
-STEPS="overwrite newTime region noFields parallel parallelNoValue random"
+STEPS="overwrite newTime region noFields parallel parallelNoValue random lumpedPoint"
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
@@ -119,8 +124,49 @@ for f in sys.argv[1:]:
 EOF
                 args=(-overwrite -parallel)
                 ;;
+            lumpedPoint)
+                prepare "$g" zones "$c"
+                sed -i -e 's/^method .*/method simple;/' -e 's/n *(3 1 1);/n (1 2 1);/' -e \
+                    's/^numberOfSubdomains .*/numberOfSubdomains 2;/' "$c/system/decomposeParDict"
+                sed -i 's/^application.*/&\nlibs (lumpedPointMotion);/' "$c/system/controlDict"
+                cat > "$c/0/pointDisplacement" << 'EOF'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    left { type cyclic; }
+    right { type cyclic; }
+    bottom { type lumpedPointDisplacement; value uniform (0 0 0); controllers (lower upper); dataWritten (0.25 3); }
+    top { type lumpedPointDisplacement; value uniform (0 0 0); controllers (upper); }
+    front { type fixedValue; value uniform (0 0 0); }
+    back { type zeroGradient; }
+}
+EOF
+                cat > "$c/system/lumpedPointMovement" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object lumpedPointMovement; }
+points ((0 0 0) (0 0.5 0) (0 1 0));
+controllers
+{
+    lower { pointLabels (0 1); }
+    upper { pointLabels (1 2); }
+}
+axis (0 1 0);
+origin (0 0 0);
+communication
+{
+    commsDir "comms";
+    inputName positions.in;
+    outputName forces.out;
+    inputFormat dictionary;
+    outputFormat dictionary;
+}
+EOF
+                (cd "$c" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 && rm -rf 0) || return 1
+                args=(-overwrite -parallel)
+                ;;
         esac
-        if [ "${s#parallel}" != "$s" ]; then
+        if [ "${s#parallel}" != "$s" ] || [ "$s" = lumpedPoint ]; then
             (cd "$c" && $MPIRUN -np 2 "${RENUMBER[@]}" "${args[@]}" > log.renumberMesh 2>&1) || return 1
         else
             (cd "$c" && "${RENUMBER[@]}" "${args[@]}" > log.renumberMesh 2>&1) || return 1

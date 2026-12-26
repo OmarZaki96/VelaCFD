@@ -298,6 +298,22 @@ void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const Poly
                             const std::vector<std::string>& libNames, double t, const io::WriteOptions& wo,
                             const std::string& path, const char* tool);
 
+// lumpedPointDisplacementPointPatchVectorField::write on the patch's entries
+// as read (its value entry kept where it is written): v1912 type and value;
+// v2412 also controllers (when given) and, on the owner patch (the first
+// one written, which makes the movement object), dataWritten.
+void lumpedPointWrittenForm(io::PatchFieldData& pd, bool owner, const std::string& where, const io::WriteOptions& wo,
+                            const char* tool);
+
+// v2412: true when the point field has a lumpedPointDisplacement patch
+// (writing it makes the mesh's lumpedPointMovement object).
+bool makesLumpedPointMovement(const io::FieldData& f);
+
+// v2412 lumpedPointMovement construction log on the master (once per
+// mesh): externalFileCoupler::readDict's "initialize" lines, from the case's
+// system/lumpedPointMovement (a processor directory reads its parent's).
+void printLumpedPointMovement(const std::filesystem::path& caseDir, const char* tool);
+
 // The entries of OpenFOAM v2412's pointMesh/boundary for the mesh's patches
 // (each "    name\n    {...}\n"): facePointPatch's type for the polyPatch
 // type, physicalType and inGroups. Other patch types are refused.

@@ -373,6 +373,18 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
                                   const std::vector<std::string>& libs) {
     const int c = classIndex(cls);
     if (c < 0) return LibraryPatchType::unknown;
+    // lumpedPointMotion: its point patch field, and the libraries it links
+    // (none of them defines patch fields).
+    const auto isLumped = [](const std::string& l) {
+        return l == "lumpedPointMotion" || l == "liblumpedPointMotion" || l == "liblumpedPointMotion.so";
+    };
+    if (std::any_of(libs.begin(), libs.end(), isLumped)) {
+        if (cls.rfind("point", 0) == 0 && type == "lumpedPointDisplacement") return LibraryPatchType::library;
+        std::vector<std::string> rest;
+        for (const std::string& l : libs)
+            if (!isLumped(l)) rest.push_back(l);
+        return libraryPatchType(cls, type, rest);
+    }
     // OpenFOAM v2412's decomposePar constructs more types than v1912's
     // tables (its own run-time tables, listed with generic patch fields
     // disallowed): they are handled as library types (their written forms

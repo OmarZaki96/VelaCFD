@@ -999,8 +999,14 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         if (ox.pointZones.empty() && !of13)
             io::writeZones({}, (outDir / "pointZones").string(), "regIOobject", "pointLabels", mo, location);
         const std::string fieldLocation = region.empty() ? outTime : (fs::path(outTime) / regionPath).string();
-        for (const auto& [name, f] : fields)
+        bool lumpedMovement = false;
+        for (const auto& [name, f] : fields) {
             io::writeField((root / outTime / regionPath / name).string(), f, fieldLocation, wo);
+            if (!lumpedMovement && makesLumpedPointMovement(f)) {
+                lumpedMovement = true;
+                printLumpedPointMovement(root, kTool);
+            }
+        }
 
         // Sets, renumbered in the order of their old labels.
         const fs::path setsDir = fs::path(pmDir) / "sets";

@@ -26,6 +26,7 @@
 #include "vela/io/values.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/foam_hash.hpp"
 
@@ -2707,6 +2708,71 @@ static bool isConstantFunction1(const io::Dictionary& d, const std::string& key,
     io::refuse(kTool, d.sourceName() + ": uniformValue of a " + std::to_string(nc) + "-component point field");
 }
 
+void lumpedPointWrittenForm(io::PatchFieldData& pd, bool owner, const std::string& where, const io::WriteOptions& wo,
+                            const char* tool) {
+    io::Dictionary od;
+    od.setText("type", pd.type);
+    if (!io::foundationDialect() && io::esiVersion() >= 2412) {
+        if (const io::Entry* ce = pd.dict.findEntry("controllers", false, false)) {
+            std::vector<std::string> names;
+            if (ce->isStream())
+                for (const io::Token& tk : ce->stream())
+                    if (tk.isWord()) names.push_back(tk.text);
+            if (names.size() > 10) io::refuse(tool, where + ": more than 10 lumpedPointDisplacement controllers");
+            if (!names.empty()) {
+                std::string txt = std::to_string(names.size()) + "(";
+                for (std::size_t i = 0; i < names.size(); ++i) txt += (i ? " " : "") + names[i];
+                od.setText("controllers", txt + ")");
+            }
+        }
+        if (owner) {
+            std::string dw = "(0 0)";
+            if (pd.dict.findEntry("dataWritten", false, false)) {
+                const auto v = pd.dict.get<std::vector<double>>("dataWritten");
+                if (v.size() != 2) io::refuse(tool, where + ": dataWritten is not two numbers");
+                dw = "(";
+                io::appendScalar(dw, v[0], wo.precision);
+                dw += " ";
+                io::appendScalar(dw, v[1], wo.precision);
+                dw += ")";
+            }
+            od.setText("dataWritten", dw);
+        }
+    }
+    if (const io::Entry* ve = pd.dict.findEntry("value", false, false)) {
+        if (ve->isStream()) od.set("value", ve->stream());
+        pd.valueInPlace = true;
+    }
+    pd.dict = std::move(od);
+}
+
+bool makesLumpedPointMovement(const io::FieldData& f) {
+    if (io::foundationDialect() || io::esiVersion() < 2412) return false;
+    return std::any_of(f.patches.begin(), f.patches.end(),
+                       [](const io::PatchFieldData& pd) { return pd.type == "lumpedPointDisplacement"; });
+}
+
+void printLumpedPointMovement(const std::filesystem::path& caseDir, const char* tool) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path file = caseDir / "system" / "lumpedPointMovement";
+    if (!fs::is_regular_file(file, ec) && caseDir.filename().string().rfind("processor", 0) == 0)
+        file = caseDir.parent_path() / "system" / "lumpedPointMovement";
+    if (!fs::is_regular_file(file, ec)) io::refuse(tool, "cannot find file \"" + file.string() + "\"");
+    const io::Dictionary d = io::readDictionary(file.string());
+    const io::Dictionary* comm = d.findDict("communication");
+    if (comm == nullptr) io::refuse(tool, file.string() + ": no communication dictionary");
+    std::string dir = comm->get<std::string>("commsDir");
+    if (dir.find('$') != std::string::npos || dir.find('~') != std::string::npos ||
+        dir.find("..") != std::string::npos || dir.find("//") != std::string::npos)
+        io::refuse(tool, file.string() + ": commsDir " + dir + " (only a plain directory name is decoded)");
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    const bool slaveFirst = comm->getOrDefault<bool>("initByExternal", false);
+    if (!parallel::master()) return;
+    std::cout << "externalFileCoupler: initialize\n    directory: \"" << dir
+              << "\"\n    slave-first: " << (slaveFirst ? "true" : "false") << "\n";
+}
+
 void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const PolyMesh& mesh,
                             const std::vector<std::string>& libNames, double t, const io::WriteOptions& wo,
                             const std::string& path, const char* kTool) {
@@ -2717,10 +2783,11 @@ void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const Poly
                                                      "cyclicAMI", "cyclicACMI",     "nonuniformTransformCyclic",
                                                      "processor", "processorCyclic"};
     static const std::set<std::string> plain = {"zeroGradient", "empty", "symmetryPlane", "symmetry",
-                                                "wedge",        "slip",  "cyclic"};
+                                                "wedge",        "slip",  "cyclic",        "processor"};
     setFunction1Time(t);
     std::vector<double> internal = f.internalValues(static_cast<std::size_t>(mesh.nPoints()));
     bool internalChanged = false;
+    bool lumpedOwnerWritten = false;  // lumpedPointMovement's owner patch
     for (std::size_t q = 0; q < f.patches.size(); ++q) {
         io::PatchFieldData& pd = f.patches[q];
         const Patch& mp = mesh.patches[q];
@@ -2803,6 +2870,14 @@ void pointPatchWrittenForms(io::FieldData& f, const std::string& cls, const Poly
                 if (pte) od.set("patchType", pte->stream());
                 od.setText("value", dictFieldText(val, nc, lt, wo));
                 writeFunction1(pd.dict, "uniformValue", nc, od, kTool, where, &wo);
+            } else if (pd.type == "lumpedPointDisplacement" && nc == 3) {
+                if (!pd.dict.findEntry("value", false, false))
+                    io::refuse(kTool, where + ": point patch " + pd.type + " without a value");
+                io::PatchFieldData lp = pd;
+                lp.dict.setText("value", dictFieldText(io::readPatchEntry(pd.dict, "value", nc, nP), nc, lt, wo));
+                lumpedPointWrittenForm(lp, !lumpedOwnerWritten, where, wo, kTool);
+                lumpedOwnerWritten = true;
+                od = lp.dict;
             } else {
                 io::refuse(kTool, where + ": point patch field type " + pd.type +
                                       " (a controlDict library defines it; its written form is not decoded)");
