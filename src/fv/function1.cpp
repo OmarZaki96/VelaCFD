@@ -241,6 +241,24 @@ public:
         const scalar a = amplitude_->value(t) * static_cast<scalar>(w);
         return mulCmpt(scale_->value(t), FieldTraits<T>::uniform(a)) + level_->value(t);
     }
+    // OpenFOAM v2606 integrates sine as cosValue(x2) - cosValue(x1) and
+    // cosine as sinValue(x1) - sinValue(x2): the other wave form at the two
+    // ends (amplitude scale wave + level), without the 1/(2 pi frequency)
+    // factor or the level's integral. Earlier ESI releases and v1912 have
+    // no integral for them.
+    bool integrable() const override {
+        return kind_ != Kind::square && !io::foundationDialect() && io::esiVersion() >= 2606;
+    }
+    T integrate(double x1, double x2) const override {
+        const auto other = [&](double t) {
+            const double cycle =
+                frequency_ ? (t - t0_) * frequency_->value(t) : (t - t0_) / (period_->value(t) + 1e-300);
+            const double w = kind_ == Kind::cosine ? std::sin(2 * pi * cycle) : std::cos(2 * pi * cycle);
+            const scalar a = static_cast<scalar>(w) * amplitude_->value(t);
+            return mulCmpt(scale_->value(t), FieldTraits<T>::uniform(a)) + level_->value(t);
+        };
+        return kind_ == Kind::cosine ? other(x1) - other(x2) : other(x2) - other(x1);
+    }
 
 private:
     Kind kind_;

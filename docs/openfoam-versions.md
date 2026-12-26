@@ -1720,7 +1720,30 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   notice on a static mesh (v2412 stops there). The movingCone tutorial
   matches v2412 to 8e-13 over its 600 steps (gate
   `v2412SolidMovingCone`), and with its mesh held still to 1e-13 with
-  PIMPLE, SIMPLE and a `betavSolid`.
+  PIMPLE, SIMPLE and a `betavSolid`. A steady run ends, as OpenFOAM's
+  `simpleControl`, after the first iteration in which the first initial
+  residual of every field named in `SIMPLE` `residualControl` is below its
+  tolerance (that iteration is written).
+- **Multi-material solids (OpenFOAM v2606 `pureZoneMixture`)** in solidFoam:
+  `thermoType { type heSolidThermo; mixture pureZoneMixture; ... }` with one
+  sub-dictionary of `mixture` per cellZone (and `none` for cells in no
+  zone; a later zone wins where zones overlap), isotropic or `constAnIso`
+  transport. The energy equation is v2606's: `fvm::laplacian(alpha, h) -
+  fvc::laplacian(alpha, h) + fvc::laplacian(kappa, T)`, anisotropic solids
+  with face tensors whose normal part is the harmonic mean of the two cells'
+  `n & aniAlpha & n` (times Cp for kappa). Its boundary flux follows the
+  walls' just-updated coefficients, as OpenFOAM's. Walls with
+  `externalWallHeatFluxTemperature` take `kappaMethod
+  directionalSolidThermo` (`alphaAni aniAlpha`, the conductivity along the
+  wall normal) and `h`/`q` as constant PatchFunction1s. Serial runs on a
+  static mesh without `betavSolid`; refused otherwise. The v2606
+  multiSolidWithAnisoConduction tutorial matches v2606 to 5e-15 with tight
+  linear solves (its GAMG solves stop at slightly different points, so
+  SIMPLE converges one iteration later), and gate `v2606MultiSolidAniso`
+  (four materials with different Cp on skewed blocks) to 5e-15 and the
+  same converged iteration. A case needs a v2412-or-later banner in
+  `system/controlDict` (the tutorials have one) so `hConst` takes v2412's
+  `Tref` default of Tstd.
 
 - **acousticFoam** (the acoustic pressure wave equation
   `d2dt2(pa) - c0^2 laplacian(pa) = 0`, `c0` from
@@ -1982,6 +2005,28 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   sub-dictionary of `faSolution` is read (v2412 recalculates a cached area
   gradient whenever its field changed, so it changes nothing). The
   liquidFilmFoam cylinder tutorial matches v2412.
+- **Immersed moving bodies on a film (OpenFOAM v2606
+  `kinematicThinFilmIBM`)**: `liquidFilmModel kinematicThinFilmIBM` reads
+  the bodies from `constant/regionFaIBMProperties`, one sub-dictionary per
+  body with a closed `surface` (Wavefront OBJ, `<constant>/...`), a
+  `solidBodyMotionFunction` and optional `solveType` (`direct`, the
+  default, or `invDistance`) and `stencilRadiusFactor` (1.5). Each step
+  the bodies move, film faces whose centres lie inside a body take its
+  velocity, the faces next to them a blend of the body velocity at the
+  nearest surface point and the film velocity interpolated from the film
+  faces within the stencil radius of a point outside it, and the momentum
+  equation gets v2606's forcing `(UEqn(Ustar) - rhs) & Ustar` on those
+  faces. Writes `Ustar` under `<time>/finite-area/` and `faceType` (the
+  last body's 0 film, 1 forcing, 2 inside) in the time directory, as
+  v2606. v2606's `sine` and `cosine` Function1s are integrable (it takes
+  the other wave form at the two ends, without the 1/(2 pi frequency)
+  factor), which `rotatingMotion` uses; earlier releases refuse them there.
+  The windshield tutorial matches v2606 to the 6 written digits over its
+  first 500 steps, and gate `filmIbmV2606` (two bodies, sine and constant
+  rotation, both stencil weightings, rain absorbed by the film) to 5e-11.
+  `makeFaMesh` matches `polyMeshPatches` against patch groups too, as
+  OpenFOAM does (the tutorial lists the group `wall`). Refused: decomposed
+  runs, surfaces with line elements and paths not under the case.
 
 ## Where newer releases compute something else
 
