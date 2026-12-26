@@ -584,6 +584,10 @@ public:
     Array<scalar> correctedMeshPhi_;
     void remapStitchedFaceFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
                                  double deltaT);
+    // The derived solver's own face fields mapped across a new stitch (the
+    // fluxes conservatively, the face velocities by value): the Euler
+    // phases' fluxes and face velocities.
+    virtual void remapSolverStitchedFaceFields(const NonConformalStitchLayout&, const NonConformalStitchLayout&) {}
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian
     // (the compressible solvers: by a pcorr equation with psi ddt(pcorr)).
     virtual void correctPhiAfterMotion();
@@ -617,7 +621,8 @@ public:
     // fvc::meshPhi(U) once). With a Crank-Nicolson ddt(U) the solvers call it
     // wherever OpenFOAM updates U's boundary coefficients.
     // Returns whether U has such a patch.
-    bool updateMovingWallVelocity(bool atRest = false);
+    // (field: another velocity than U, e.g. an Euler phase's)
+    bool updateMovingWallVelocity(bool atRest = false, fv::volVectorField* field = nullptr);
     bool stitchedOriginalPatch(label i) const;
     void stitchedWallVelocity(label i, double dt, Array<Vec3>& up);
     // OpenFOAM's updateCoeffs/evaluate cycle of movingWallVelocity with a
@@ -824,6 +829,14 @@ protected:
     // The phaseForces function object's fields of one phase (reacting
     // Euler solvers); false if the solver has none.
     virtual bool phaseForceFields(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
+    // The wallBoilingProperty function object's field (OpenFOAM 13
+    // multiphaseEuler); false if the solver has none.
+    virtual bool phaseYPlusPatch(const std::string& /*phase*/, label /*patchi*/, scalar* /*out*/) const {
+        return false;
+    }
+    virtual bool wallBoilingPropertyField(const std::string& /*property*/, io::FieldData& /*out*/) const {
+        return false;
+    }
     // A population balance for the sizeDistribution function object.
     virtual bool populationBalanceView(const std::string& /*name*/,
                                        functionObjects::PopulationBalanceView& /*out*/) const {

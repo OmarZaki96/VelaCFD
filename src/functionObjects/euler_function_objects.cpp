@@ -6,6 +6,7 @@
 // force densities of a phase).
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <numeric>
 #include <stdexcept>
 
@@ -166,6 +167,259 @@ void PhaseForces::write() {
     std::vector<io::FieldData> fields;
     host_.phaseForces(phase_, fields);
     for (const io::FieldData& f : fields) writeField(f);
+}
+
+// ====================================================== wallBoilingProperty
+
+WallBoilingProperty13::WallBoilingProperty13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict), field_(dict.get<std::string>("field")) {
+    if (dict.found("model")) (void)dict.get<std::string>("model");
+    io::FieldData f;
+    if (!host_.wallBoilingProperty(field_, f))
+        throw std::runtime_error(dict.path() + ": wallBoilingProperty needs an OpenFOAM 13 multiphaseEuler case with a "
+                                               "wallBoiling fvModel");
+}
+
+void WallBoilingProperty13::write() {
+    io::FieldData f;
+    if (host_.wallBoilingProperty(field_, f)) writeField(f);
+}
+
+
+// ------------------------------------------- populationBalanceSizeDistribution
+
+namespace {
+
+// OpenFOAM 13's generatedCellZone selection of a function object: all, a
+// mesh cellZone by name, or a box, sphere or cylinder zone generator tested
+// on the cell centres.
+bool zoneContains(const io::Dictionary& z, const std::string& type, const Vec3& p) {
+    if (type == "cylinder") {
+        const Vec3 p1 = z.get<Vec3>("point1"), p2 = z.get<Vec3>("point2");
+        const double r = z.get<double>("radius");
+        const Vec3 ax = p2 - p1;
+        const double magAx2 = dot(ax, ax);
+        const Vec3 d = p - p1;
+        const double magda = dot(d, ax);
+        return magda > 0 && magda < magAx2 && dot(d, d) - magda * magda / magAx2 < r * r;
+    }
+    if (type == "sphere") {
+        const Vec3 c = z.get<Vec3>("centre");
+        const double r = z.get<double>("radius");
+        const Vec3 d = c - p;
+        return dot(d, d) <= r * r;
+    }
+    // box: min/max or a list of boxes (each min max), bounds included.
+    auto in = [&](const Vec3& lo, const Vec3& hi) {
+        return p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && p.z >= lo.z && p.z <= hi.z;
+    };
+    if (z.found("boxes")) {
+        const auto b = z.get<std::vector<Vec3>>("boxes");
+        for (std::size_t i = 0; i + 1 < b.size(); i += 2)
+            if (in(b[i], b[i + 1])) return true;
+        return false;
+    }
+    if (z.found("box")) {
+        // OpenFOAM 13: box (min) (max); also accepted as ((min) (max)).
+        io::TokenStream ts(z.lookupStream("box"), z.path() + "/box");
+        Vec3 lo{}, hi{};
+        bool wrapped = false;
+        if (ts.peek().isPunct('(')) {
+            const std::size_t p0 = ts.position();
+            ts.next();
+            wrapped = !ts.eof() && ts.peek().isPunct('(');
+            if (!wrapped) ts.seek(p0);
+        }
+        io::readValue(ts, lo);
+        io::readValue(ts, hi);
+        if (wrapped) ts.expectPunct(')');
+        ts.expectEnd();
+        return in(lo, hi);
+    }
+    return in(z.get<Vec3>("min"), z.get<Vec3>("max"));
+}
+
+}  // namespace
+
+PopulationBalanceSizeDistribution13::PopulationBalanceSizeDistribution13(Host& host, std::string name,
+                                                                         const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    auto pick = [&](const char* key, std::initializer_list<const char*> names) {
+        const std::string v = dict.get<std::string>(key);
+        int i = 0;
+        for (const char* n : names) {
+            if (v == n) return i;
+            ++i;
+        }
+        std::string all;
+        for (const char* n : names) all += std::string(all.empty() ? "" : ", ") + n;
+        throw std::runtime_error(dict.path() + "/" + key + ": " + v + " is not one of " + all);
+    };
+    popBal_ = dict.get<std::string>("populationBalance");
+    fn_ = static_cast<Fn>(pick("functionType", {"numberConcentration", "numberDensity", "volumeConcentration",
+                                                "volumeDensity", "areaConcentration", "areaDensity"}));
+    coord_ = static_cast<Coord>(pick("coordinateType", {"volume", "area", "diameter", "projectedAreaDiameter"}));
+    if (dict.found("weightType"))
+        weight_ = static_cast<Weight>(
+            pick("weightType", {"numberConcentration", "volumeConcentration", "areaConcentration", "cellVolume"}));
+    allCoordinates_ = dict.getOrDefault<bool>("allCoordinates", false);
+    normalise_ = dict.getOrDefault<bool>("normalise", false);
+    logTransform_ = dict.found("logTransform") ? dict.get<bool>("logTransform")
+                                               : dict.getOrDefault<bool>("geometric", false);
+    const std::string format = dict.get<std::string>("setFormat");
+    if (format != "raw")
+        io::refuse("functions", dict.path() + "/setFormat: " + format + " (raw is implemented)");
+    PopulationBalanceView pb;
+    if (!host_.populationBalance(popBal_, pb) || !pb.of13)
+        throw std::runtime_error(dict.path() + ": no population balance " + popBal_ +
+                                 " (populationBalanceSizeDistribution needs an OpenFOAM 13 multiphaseEuler case)");
+    // The cell zone.
+    const label nc = host_.context().mesh().nCells();
+    const auto& C = host_.context().mesh().hostGeometry().cellCentres;
+    const io::Entry* ze = dict.findEntry("cellZone");
+    std::string zoneWord = "all";
+    if (ze && !ze->isDict()) zoneWord = dict.get<std::string>("cellZone");
+    if (ze && ze->isDict()) {
+        const io::Dictionary& z = ze->dict();
+        const std::string t = z.get<std::string>("type");
+        if (t != "box" && t != "sphere" && t != "cylinder")
+            io::refuse("functions", z.path() + "/type: " + t + " (box, sphere, cylinder are implemented)");
+        all_ = false;
+        for (label c = 0; c < nc; ++c)
+            if (zoneContains(z, t, C[static_cast<std::size_t>(c)])) cells_.push_back(c);
+        for (const io::Entry* e : z.entries()) e->markUsed();
+    } else if (zoneWord != "all") {
+        all_ = false;
+        const io::Zone* zone = nullptr;
+        for (const auto& cz : host_.caseRef().meshExtras().cellZones)
+            if (cz.name == zoneWord) zone = &cz;
+        if (!zone) throw std::runtime_error(dict.path() + ": unknown cellZone " + zoneWord);
+        cells_ = zone->labels;
+    }
+    if (all_) {
+        cells_.resize(static_cast<std::size_t>(nc));
+        std::iota(cells_.begin(), cells_.end(), 0);
+    }
+    const auto& vol = host_.context().mesh().hostGeometry().cellVolumes;
+    double v = 0;
+    for (label c : cells_) v += vol[static_cast<std::size_t>(c)];
+    V_ = parallel::sum(static_cast<scalar>(v));
+}
+
+double PopulationBalanceSizeDistribution13::zoneSum(const std::vector<double>& perCell) const {
+    double s = 0;
+    for (label c : cells_) s += perCell[static_cast<std::size_t>(c)];
+    return parallel::sum(static_cast<scalar>(s));
+}
+
+// averageCoordinateValue: x itself for volume, else the weighted zone
+// average of a, d or sqrt(a/pi) (the cell-volume average where the weights
+// sum to zero).
+double PopulationBalanceSizeDistribution13::average(const PopulationBalanceView::SizeGroup& g, Coord c,
+                                                    const std::vector<scalar>& alpha,
+                                                    const std::vector<scalar>& f) const {
+    if (c == Coord::volume) return g.x;
+    const std::size_t n = f.size();
+    std::vector<double> fld(n);
+    for (std::size_t k = 0; k < n; ++k)
+        fld[k] = c == Coord::area       ? double(g.a[k])
+                 : c == Coord::diameter ? double(g.dCell[k])
+                                        : std::sqrt(double(g.a[k]) / M_PI);
+    const auto& vol = host_.context().mesh().hostGeometry().cellVolumes;
+    auto byVolume = [&] {
+        std::vector<double> t(n);
+        for (std::size_t k = 0; k < n; ++k) t[k] = double(vol[k]) * fld[k];
+        return zoneSum(t) / V_;
+    };
+    if (weight_ == Weight::cellVolume) return byVolume();
+    std::vector<double> w(n), wf(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const double fa = double(f[k]) * double(alpha[k]);
+        w[k] = weight_ == Weight::numberConcentration   ? fa / g.x
+               : weight_ == Weight::volumeConcentration ? fa
+                                                        : double(g.a[k]) * double(alpha[k]);
+        wf[k] = w[k] * fld[k];
+    }
+    const double sw = zoneSum(w);
+    if (sw == 0) return byVolume();
+    return zoneSum(wf) / sw;
+}
+
+void PopulationBalanceSizeDistribution13::write() {
+    PopulationBalanceView pb;
+    if (!host_.populationBalance(popBal_, pb))
+        throw std::runtime_error("populationBalanceSizeDistribution: population balance gone");
+    const std::size_t N = pb.groups.size();
+    std::vector<std::vector<scalar>> f(N), alpha(N);
+    for (std::size_t i = 0; i < N; ++i) {
+        f[i] = pb.groups[i].f->internal().toHost();
+        alpha[i] = pb.groups[i].alpha->internal().toHost();
+    }
+    std::vector<double> coord(N), result(N);
+    for (std::size_t i = 0; i < N; ++i) coord[i] = average(pb.groups[i], coord_, alpha[i], f[i]);
+    const bool density = fn_ == Fn::numberDensity || fn_ == Fn::volumeDensity || fn_ == Fn::areaDensity;
+    std::vector<double> bounds(N + 1, 0);
+    if (density) {
+        bounds.front() = coord.front();
+        bounds.back() = coord.back();
+        for (std::size_t i = 1; i < N; ++i) bounds[i] = 0.5 * (coord[i] + coord[i - 1]);
+        if (logTransform_)
+            for (double& b : bounds) b = std::log(b);
+    }
+    const auto& vol = host_.context().mesh().hostGeometry().cellVolumes;
+    for (std::size_t i = 0; i < N; ++i) {
+        const auto& g = pb.groups[i];
+        const std::size_t n = f[i].size();
+        std::vector<double> t(n);
+        for (std::size_t k = 0; k < n; ++k) {
+            const double vf = double(vol[k]) * double(f[i][k]) * double(alpha[i][k]);
+            t[k] = fn_ == Fn::numberConcentration || fn_ == Fn::numberDensity
+                       ? vf / g.x
+                   : fn_ == Fn::volumeConcentration || fn_ == Fn::volumeDensity
+                       ? vf
+                       : double(vol[k]) * double(g.a[k]) * double(f[i][k]) * double(alpha[i][k]) / g.x;
+        }
+        result[i] = zoneSum(t) / V_;
+    }
+    double s = 0;
+    for (double r : result) s += r;
+    if (normalise_ && s != 0)
+        for (double& r : result) r /= s;
+    if (density)
+        for (std::size_t i = 0; i < N; ++i) result[i] /= (bounds[i + 1] - bounds[i]);
+
+    static const char* coordNames[] = {"v", "a", "d", "dPa"};
+    static const char* fnNames[] = {"N", "n", "V", "v", "A", "a"};
+    std::vector<std::string> names{coordNames[static_cast<int>(coord_)], fnNames[static_cast<int>(fn_)]};
+    std::vector<std::vector<double>> cols{coord, result};
+    if (allCoordinates_) {
+        for (int c = 0; c < 4; ++c) {
+            names.push_back(coordNames[c]);
+            std::vector<double> v(N);
+            for (std::size_t i = 0; i < N; ++i) v[i] = average(pb.groups[i], static_cast<Coord>(c), alpha[i], f[i]);
+            cols.push_back(std::move(v));
+        }
+    }
+    if (!parallel::master()) return;
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    fs::create_directories(dir);
+    const int P = host_.caseRef().control().writePrecision;
+    const std::size_t cw = static_cast<std::size_t>(P) + 7;
+    std::ofstream os(dir / (name_ + ".xy"));
+    os << "# ";
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        if (i > 0) os << ' ';
+        const std::size_t width = cw - (i == 0 ? 2 : 0);
+        os << std::string(names[i].size() < width ? width - names[i].size() : 0, ' ') << names[i];
+    }
+    os << "\n" << std::setprecision(P);
+    for (std::size_t r = 0; r < N; ++r) {
+        for (std::size_t c = 0; c < cols.size(); ++c) {
+            if (c > 0) os << ' ';
+            os << std::setw(static_cast<int>(cw)) << cols[c][r];
+        }
+        os << "\n";
+    }
 }
 
 }  // namespace vela::functionObjects

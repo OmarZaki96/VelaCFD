@@ -110,6 +110,28 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             for (const Phase& ph : phases_) b.full.push_back(entryValue(*d, "minContinuousAlpha." + ph.name));
         } else if (type == "linear") {
             for (const Phase& ph : phases_) {
+                // OpenFOAM 13: `none` for a phase that is never continuous.
+                const auto isNone = [&](const std::string& key) {
+                    const io::Entry* e = d->findEntry(key);
+                    return e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord() &&
+                           e->stream()[0].text == "none";
+                };
+                const std::string kf = "minFullyContinuousAlpha." + ph.name;
+                const std::string kp = "minPartlyContinuousAlpha." + ph.name;
+                if (isNone(kf) || isNone(kp)) {
+                    if (!(isNone(kf) && isNone(kp)))
+                        throw std::runtime_error(src +
+                                                 ": blending: both minimum fully and partly continuous alpha "
+                                                 "must be supplied for phases that can become continuous (" +
+                                                 ph.name + ")");
+                    d->findEntry(kf)->markUsed();
+                    d->findEntry(kp)->markUsed();
+                    if (b.canCont.empty()) b.canCont.assign(phases_.size(), 1);
+                    b.canCont[b.full.size()] = 0;
+                    b.full.push_back(0);
+                    b.part.push_back(0);
+                    continue;
+                }
                 const scalar f = entryValue(*d, "minFullyContinuousAlpha." + ph.name);
                 const scalar q = entryValue(*d, "minPartlyContinuousAlpha." + ph.name);
                 if (f < q)
@@ -134,6 +156,17 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
     };
     for (const PairEntry& p : pairTable(pp, "drag", false)) {
         const std::string type = p.dict.get<std::string>("type");
+        if (p.kind == "disp") {
+            const int c = phaseIndex(p.dict.get<std::string>("displacingPhase"));
+            const std::string name =
+                "(" + p.first + " and " + p.second + " displaced by " + phases_[static_cast<std::size_t>(c)].name + ")";
+            if (type != "AttouFerschneider")
+                io::refuse("dragModel",
+                           src + ": drag model " + type + " for " + name + " is not implemented (AttouFerschneider)");
+            MPair& pr = pairOf(phaseIndex(p.first), phaseIndex(p.second));
+            pr.dispDrag.emplace_back(c, readDragModel(src, p.dict, name, phaseIndex(p.first)));
+            continue;
+        }
         if (p.kind == "and") {
             if (type != "segregated")
                 io::refuse("dragModel", src + ": drag model " + type + " for (" + p.first + " and " + p.second +
@@ -173,7 +206,11 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
                     (void)side(p, pr);
                 }
     for (const PairEntry& p : thermalPhaseChange_ ? std::vector<PairEntry>{} : pairTable(pp, "heatTransfer", false)) {
-        const std::string type = p.dict.get<std::string>("type");
+        // OpenFOAM 13 timeScaleFiltered: the inner heatTransferModel, limited.
+        const bool filtered = io::foundationDialect() && p.dict.get<std::string>("type") == "timeScaleFiltered";
+        const io::Dictionary* inner = filtered ? p.dict.findDict("heatTransferModel") : &p.dict;
+        if (!inner) throw std::runtime_error(src + ": timeScaleFiltered heat transfer: heatTransferModel not found");
+        const std::string type = inner->get<std::string>("type");
         const int ht = type == "RanzMarshall" ? 0 : type == "spherical" ? 1 : type == "constantNu" ? 2 : -1;
         if (p.kind != "in" || ht < 0)
             io::refuse("heatTransferModel", src + ": heat transfer model " + type + " for (" + p.first + " " + p.kind +
@@ -184,11 +221,51 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         const int k = side(p, pr);
         pr->ht[k] = true;
         pr->htType[k] = ht;
-        if (ht == 2) pr->htNu[k] = entryValue(p.dict, "Nu");
-        pr->htResidualAlpha[k] = p.dict.findEntry("residualAlpha")
-                                     ? entryValue(p.dict, "residualAlpha")
+        if (ht == 2) pr->htNu[k] = entryValue(*inner, "Nu");
+        if (filtered) pr->htMinRelax[k] = entryValue(p.dict, "minRelaxTime");
+        // OpenFOAM 13 heatTransferModel: residualAlpha defaults to the sqrt
+        // of the two phases' (timeScaleFiltered's own entry, passed to the
+        // inner model); v1912: the dispersed phase's.
+        const scalar raA = phases_[static_cast<std::size_t>(pr->a)].residualAlpha;
+        const scalar raB = phases_[static_cast<std::size_t>(pr->b)].residualAlpha;
+        pr->htResidualAlpha[k] = p.dict.findEntry("residualAlpha") ? entryValue(p.dict, "residualAlpha")
+                                 : io::foundationDialect()
+                                     ? std::sqrt(raA * raB)
                                      : phases_[static_cast<std::size_t>(k == 0 ? pr->a : pr->b)].residualAlpha;
     }
+    // OpenFOAM 13 two-resistance heat transfer: heatTransfer.<phase> tables
+    // translated from constant/heatTransfer's a_dispersedIn_b_inThe_<phase>
+    // entries (OpenFOAM 13's spherical uses the dispersed phase's
+    // conductivity; default residualAlpha sqrt of the phases').
+    if (io::foundationDialect() && !thermalPhaseChange_)
+        for (std::size_t s = 0; s < phases_.size(); ++s) {
+            const std::string key = "heatTransfer." + phases_[s].name;
+            if (!pp.findEntry(key)) continue;
+            for (const PairEntry& p : pairTable(pp, key, false)) {
+                const std::string type = p.dict.get<std::string>("type");
+                const int ht = type == "RanzMarshall" ? 0 : type == "spherical" ? 3 : type == "constantNu" ? 2 : -1;
+                if (p.kind != "in" || ht < 0)
+                    io::refuse("heatTransferModel", src + ": " + key + ": heat transfer model " + type + " for (" +
+                                                        p.first + " " + p.kind + " " + p.second +
+                                                        ") is not implemented (RanzMarshall, spherical, constantNu "
+                                                        "for a dispersed phase)");
+                MPair* pr = nullptr;
+                const int k = side(p, pr);
+                const int si = static_cast<int>(s);
+                if (si != pr->a && si != pr->b)
+                    throw std::runtime_error(src + ": " + key + ": (" + p.first + " in " + p.second +
+                                             ") is not an interface of phase " + phases_[s].name);
+                MPair::SideHt& m = pr->htSide[si == pr->a ? 0 : 1][k];
+                m.present = true;
+                m.type = ht;
+                if (ht == 2) m.Nu = entryValue(p.dict, "Nu");
+                m.residualAlpha = p.dict.findEntry("residualAlpha")
+                                      ? entryValue(p.dict, "residualAlpha")
+                                      : std::sqrt(phases_[static_cast<std::size_t>(pr->a)].residualAlpha *
+                                                  phases_[static_cast<std::size_t>(pr->b)].residualAlpha);
+                pr->htSided = true;
+            }
+        }
     if (pp.findEntry("surfaceTension"))
         for (const PairEntry& p : pairTable(pp, "surfaceTension", false)) {
             const std::string type = p.dict.get<std::string>("type");
@@ -217,8 +294,10 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         }
     // Lift: constantCoefficient, Tomiyama, LegendreMagnaudet, Moraga,
     // wallDamped; wall lubrication: Antal, Frank, Tomiyama.
-    const std::vector<std::string> liftTypes = {"constantCoefficient", "Tomiyama", "LegendreMagnaudet", "Moraga",
-                                                "wallDamped"};
+    std::vector<std::string> liftTypes = {"constantCoefficient", "Tomiyama", "LegendreMagnaudet", "Moraga",
+                                          "wallDamped"};
+    // OpenFOAM 13 also has SaffmanMei.
+    if (io::foundationDialect()) liftTypes.push_back("SaffmanMei");
     const std::vector<std::string> wallTypes = {"Antal", "Frank", "Tomiyama"};
     for (int which = 0; which < 2; ++which) {
         const char* key = which == 0 ? "lift" : "wallLubrication";
@@ -465,7 +544,7 @@ void TwoPhaseEulerSolver::pairHeatTransfer(const MPair& pr, Array<scalar>& Kh) c
         const int disp = k == 0 ? pr.a : pr.b, cont = k == 0 ? pr.b : pr.a;
         Array<scalar>& out = K[static_cast<std::size_t>(k)];
         out = Array<scalar>(nc);
-        heatTransferK(pr.htType[k], pr.htNu[k], disp, cont, pr.htResidualAlpha[k], true, out.data());
+        heatTransferK(pr.htType[k], pr.htNu[k], disp, cont, pr.htResidualAlpha[k], true, out.data(), pr.htMinRelax[k]);
     }
     Kh = Array<scalar>(nc);
     scalar* o = Kh.data();

@@ -155,6 +155,8 @@ public:
 
     const std::string& name() const { return name_; }
     const std::string& type() const { return type_; }
+    // The option's dictionary (models that a solver reads itself).
+    const io::Dictionary& optionDict() const { return *dict_; }
     // active flag and timeStart/duration limits at the current time.
     bool isActive() const;
     // Index of `field` in the option's field list, or -1.

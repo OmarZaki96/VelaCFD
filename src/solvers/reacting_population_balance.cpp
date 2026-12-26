@@ -1230,6 +1230,32 @@ int TwoPhaseEulerSolver::popBalPcPair(const std::pair<std::string, std::string>&
 
 bool TwoPhaseEulerSolver::populationBalanceView(const std::string& name,
                                                 functionObjects::PopulationBalanceView& out) const {
+    if (pb13_.on && pb13_.name == name) {
+        // OpenFOAM 13: a = 6/dSph x and d = dSph (spherical), a = kappa x and
+        // d = dColl (fractal); the class boundaries are not used.
+        const PopBal13& q = pb13_;
+        out = {};
+        out.of13 = true;
+        const std::size_t nc = static_cast<std::size_t>(ctx_->nCells());
+        for (std::size_t i = 0; i < q.x.size(); ++i) {
+            functionObjects::PopulationBalanceView::SizeGroup s;
+            s.f = q.f[i].get();
+            s.alpha = phases_[static_cast<std::size_t>(q.gph[i])].alpha.get();
+            s.x = q.x[i];
+            s.d = q.dSph[i];
+            if (q.fractal) {
+                const std::vector<scalar> k = q.kappa[i]->internal().toHost();
+                s.a.resize(nc);
+                for (std::size_t c = 0; c < nc; ++c) s.a[c] = k[c] * q.x[i];
+                s.dCell = q.dColl[i].toHost();
+            } else {
+                s.a.assign(nc, 6 / q.dSph[i] * q.x[i]);
+                s.dCell.assign(nc, q.dSph[i]);
+            }
+            out.groups.push_back(std::move(s));
+        }
+        return true;
+    }
     const PopulationBalance& pb = popBal_;
     if (!pb.on || pb.name != name || pb.groups.empty()) return false;
     out = {};

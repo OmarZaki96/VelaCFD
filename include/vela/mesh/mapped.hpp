@@ -29,7 +29,7 @@ std::vector<Vec3> mappedSamplePoints(const Patch& p, const MeshGeometry& g);
 // The cell containing x (convex-cell test against the cell's face planes,
 // trying the cells with the nearest centres first), or -1.
 label findContainingCell(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<std::vector<label>>& cellFaces,
-                         const Vec3& x);
+                         const Vec3& x, bool lowest = false);
 
 // Fills Patch::mapping of every mapped patch: the sampled cell of each
 // face and, in decomposed runs, the lists of cells sampled for other ranks

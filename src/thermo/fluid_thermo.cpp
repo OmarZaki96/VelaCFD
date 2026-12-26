@@ -14,6 +14,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -25,6 +26,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/thermo_kernels.hpp"
@@ -52,6 +54,48 @@ using L = io::UnreadLevel;
 constexpr double kTstd = 298.15;
 
 // The coefficients of a <8> polynomial, keyword <name><8>.
+// OpenFOAM 13's Function2s::UniformTable: low (p T), high (p T) and the
+// m x n values; the values live as long as the program (ThermoProperties
+// carries their device pointer).
+ThermoProperties::Table2 readUniformTable2(const io::Dictionary& parent, const std::string& name) {
+    static std::vector<std::unique_ptr<Array<scalar>>> store;
+    const io::Dictionary& d = parent.subDict(name);
+    const auto lo = d.get<std::vector<double>>("low");
+    const auto hi = d.get<std::vector<double>>("high");
+    if (lo.size() != 2 || hi.size() != 2)
+        throw std::runtime_error(d.sourceName() + ": " + name + ": low and high need two values (p T)");
+    io::TokenStream ts(d.lookupStream("values"), d.sourceName() + ": " + name + ": values");
+    const io::Token& tm = ts.next();
+    const io::Token& tn = ts.next();
+    if (!tm.isLabel() || !tn.isLabel()) ts.error("expected the table sizes m n");
+    const int m = static_cast<int>(tm.labelValue), n = static_cast<int>(tn.labelValue);
+    if (m < 2 || n < 2) ts.error("the table needs at least 2 entries in each dimension");
+    std::vector<scalar> v;
+    v.reserve(static_cast<std::size_t>(m) * static_cast<std::size_t>(n));
+    ts.expectPunct('(');
+    for (int i = 0; i < m; ++i) {
+        ts.expectPunct('(');
+        for (int j = 0; j < n; ++j) {
+            const io::Token& t = ts.next();
+            if (!t.isNumber()) ts.error("expected a number");
+            v.push_back(static_cast<scalar>(t.isLabel() ? static_cast<double>(t.labelValue) : t.scalarValue));
+        }
+        ts.expectPunct(')');
+    }
+    ts.expectPunct(')');
+    ts.expectEnd();
+    store.push_back(std::make_unique<Array<scalar>>(v));
+    ThermoProperties::Table2 t;
+    t.v = store.back()->data();
+    t.m = m;
+    t.n = n;
+    t.x0 = static_cast<scalar>(lo[0]);
+    t.y0 = static_cast<scalar>(lo[1]);
+    t.dx = static_cast<scalar>((hi[0] - lo[0]) / (m - 1));
+    t.dy = static_cast<scalar>((hi[1] - lo[1]) / (n - 1));
+    return t;
+}
+
 void readPoly(const io::Dictionary& d, const std::string& name, scalar (&c)[ThermoProperties::kPoly]) {
     const std::string key = name + "<" + std::to_string(ThermoProperties::kPoly) + ">";
     const auto v = d.get<std::vector<double>>(key);
@@ -193,7 +237,10 @@ namespace {
 //   sensibleInternalEnergy.
 // With a constant density e and h differ by the constant p/rho, so the
 // energy equation is the same with Cp = Cv. Nothing for other files.
-std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, const std::string& file) {
+// keepEnergy: a stationary phase of an OpenFOAM 13 multiphaseEuler case,
+// which solves for e (its ddt(alpha rho he) sees e, not e + p/rho), so the
+// eConst form and internal energy stay.
+std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, const std::string& file, bool keepEnergy) {
     const io::Entry* te = d.findEntry("thermoType");
     if (!te) return std::nullopt;
     std::string rho, cv, kappa, hf = "0";
@@ -233,6 +280,14 @@ std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, con
         if (const io::Dictionary* sp = m.findDict("specie"))
             for (const io::Entry* e : sp->entries()) e->markUsed();
     }
+    if (keepEnergy)
+        return io::parseDictionary(
+            "thermoType { type heSolidThermo; mixture pureMixture; transport constIso; "
+            "thermo eConst; equationOfState rhoConst; specie specie; "
+            "energy sensibleInternalEnergy; }\n"
+            "mixture { specie { molWeight 1; } equationOfState { rho " +
+                rho + "; } thermodynamics { Cv " + cv + "; Hf " + hf + "; } transport { kappa " + kappa + "; } }\n",
+            file);
     return io::parseDictionary(
         "thermoType { type heSolidThermo; mixture pureMixture; transport constIso; "
         "thermo hConst; equationOfState rhoConst; specie specie; "
@@ -260,7 +315,7 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
     io::Dictionary d = io::readDictionary(s.file, c.parseOptions());
     io::notices().watch(d, s.file, thermoRules);
     if (of13Thermo()) {
-        if (std::optional<io::Dictionary> solid = foundationSolidThermo(d, s.file))
+        if (std::optional<io::Dictionary> solid = foundationSolidThermo(d, s.file, !phase.empty()))
             return parseThermoSettings(std::move(*solid), s.file, &c, constMultiComponent);
     }
     return parseThermoSettings(std::move(d), s.file, &c, constMultiComponent);
@@ -294,7 +349,15 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         mixture = "multiComponentMixture";
         if (s.dict.found("defaultSpecie") && !s.dict.found("inertSpecie"))
             s.dict.setText("inertSpecie", s.dict.get<std::string>("defaultSpecie"));
-        const std::filesystem::path cpf = std::filesystem::path(source).parent_path() / "chemistryProperties";
+        // (a phase's: chemistryProperties.<phase> next to physicalProperties.<phase>)
+        std::string phaseSuffix;
+        {
+            const std::string fn = std::filesystem::path(source).filename().string();
+            const std::size_t dot = fn.find('.');
+            if (dot != std::string::npos) phaseSuffix = fn.substr(dot);
+        }
+        const std::filesystem::path cpf =
+            std::filesystem::path(source).parent_path() / ("chemistryProperties" + phaseSuffix);
         std::error_code ec;
         if (cp && std::filesystem::is_regular_file(cpf, ec)) {
             foundationChem = io::readDictionary(cpf.string(), cp->parseOptions());
@@ -438,20 +501,32 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // tutorials' form).
         if (transport != "constIso" && transport != "constAnIso")
             refuseModel("transport", transport, "constIso, constAnIso for heSolidThermo");
-        if (word(tt, "thermo") != "hConst") refuseModel("thermo", word(tt, "thermo"), "hConst for heSolidThermo");
+        const bool eForm = word(tt, "thermo") == "eConst" && word(tt, "energy") == "sensibleInternalEnergy";
+        if (word(tt, "thermo") != "hConst" && !eForm)
+            refuseModel("thermo", word(tt, "thermo"), "hConst for heSolidThermo");
         if (word(tt, "equationOfState") != "rhoConst")
             refuseModel("equationOfState", word(tt, "equationOfState"), "rhoConst for heSolidThermo");
-        if (word(tt, "energy") != "sensibleEnthalpy")
+        if (word(tt, "energy") != "sensibleEnthalpy" && !eForm)
             refuseModel("energy", word(tt, "energy"), "sensibleEnthalpy for heSolidThermo");
     } else if (transport != "const" && transport != "sutherland" && transport != "polynomial" && transport != "WLF" &&
-               !(transport == "tabulated" && !io::foundationDialect())) {
-        refuseModel("transport", transport, "const, sutherland, polynomial, WLF, tabulated (OpenFOAM.com)");
+               transport != "tabulated") {
+        refuseModel("transport", transport,
+                    io::foundationDialect() ? "const, sutherland, polynomial, WLF, tabulated (OpenFOAM 13)"
+                                            : "const, sutherland, polynomial, WLF, tabulated (OpenFOAM.com)");
     }
     // OpenFOAM.com's tabulated forms (nonUniformTable): single-component.
-    const bool tabulated = transport == "tabulated" || thermo == "hTabulated" || eos == "icoTabulated";
-    if (tabulated && (io::foundationDialect() || multi))
+    // OpenFOAM 13's: tabulated/hTabulated/rhoTabulated (uniform p-T
+    // tables), a single-component fluid (the tables do not mix).
+    const bool tabulatedForm = io::foundationDialect() && transport == "tabulated" && thermo == "hTabulated" &&
+                               eos == "rhoTabulated";
+    if (io::foundationDialect()) {
+        if ((transport == "tabulated" || thermo == "hTabulated" || eos == "rhoTabulated") && (!tabulatedForm || multi))
+            refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
+                        "tabulated/hTabulated/rhoTabulated with pureMixture (OpenFOAM 13)");
+    } else if ((transport == "tabulated" || thermo == "hTabulated" || eos == "icoTabulated") && multi) {
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
                     "tabulated, hTabulated and icoTabulated with pureMixture (OpenFOAM.com)");
+    }
     // v1912 builds WLF only as WLF/eConst/rhoConst with internal energy
     // (heRhoThermo, pureMixture here).
     if (transport == "WLF" && (thermo != "eConst" || eos != "rhoConst" || energy != "sensibleInternalEnergy" || multi ||
@@ -468,9 +543,9 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     // rhoConst or incompressiblePerfectGas, and (not single-step)
     // polynomial/hPolynomial/icoPolynomial.
     const bool gasForm = thermo == "janaf" && transport == "sutherland" && eos == "perfectGas";
-    const bool constForm =
-        transport == "const" && (thermo == "hConst" || thermo == "eConst") &&
-        (eos == "perfectGas" || eos == "perfectFluid" || eos == "rhoConst" || eos == "incompressiblePerfectGas");
+    const bool constForm = transport == "const" && (thermo == "hConst" || thermo == "eConst") &&
+                           (eos == "perfectGas" || eos == "perfectFluid" || eos == "rhoConst" ||
+                            eos == "incompressiblePerfectGas" || (eos == "rPolynomial" && io::foundationDialect()));
     const bool polyForm = thermo == "hPolynomial" && transport == "polynomial" && eos == "icoPolynomial";
     // icoReactingMultiphaseInterFoam's phases: incompressible species with
     // constant or polynomial properties.
@@ -486,7 +561,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                     "with a multi-component mixture");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
         eos != "rPolynomial" && eos != "icoPolynomial" && eos != "Boussinesq" && eos != "adiabaticPerfectFluid" &&
-        eos != "PengRobinsonGas" && eos != "icoTabulated")
+        eos != "PengRobinsonGas" && !(eos == "icoTabulated" && !io::foundationDialect()) && !tabulatedForm)
         refuseModel("equationOfState", eos,
                     "perfectGas, rhoConst, incompressiblePerfectGas, perfectFluid, rPolynomial, icoPolynomial, "
                     "Boussinesq, adiabaticPerfectFluid, PengRobinsonGas, icoTabulated");
@@ -564,11 +639,14 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 : eos == "adiabaticPerfectFluid" ? ThermoProperties::adiabaticPerfectFluid
                 : eos == "PengRobinsonGas"       ? ThermoProperties::PengRobinsonGas
                 : eos == "icoTabulated"          ? ThermoProperties::icoTabulated
+                : eos == "rhoTabulated"          ? ThermoProperties::rhoTabulated
                                                  : ThermoProperties::incompressiblePerfectGas;
         if (eos != "perfectGas") {
             const io::Dictionary& ed = mix.subDict("equationOfState");
             if (eos == "rhoConst") {
                 p.rho0 = static_cast<scalar>(ed.get<double>("rho"));
+            } else if (eos == "rhoTabulated") {
+                p.tRho = readUniformTable2(ed, "rho");
             } else if (eos == "perfectFluid") {
                 // Its own gas constant replaces the specie's in every relation.
                 p.R = static_cast<scalar>(ed.get<double>("R"));
@@ -615,18 +693,28 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 p.lo[i] = static_cast<scalar>(loC[static_cast<std::size_t>(i)] * double(p.R));
             }
         } else if (thermo == "hTabulated") {
-            // Hs = integral of Cp from Tstd + the equation of state's H; Hf, Sf.
-            p.capacity = ThermoProperties::hTabulated;
-            p.Hf = static_cast<scalar>(td.get<double>("Hf"));
-            (void)td.get<double>("Sf");  // entropy only
-            readTable(td, "Cp", p, ThermoProperties::tabCp, p.CpC);
-            // integratedNonUniformTable: the integral at each row from the
-            // previous ones, then shifted to zero at Tstd.
-            const int n = p.tabN[ThermoProperties::tabCp];
-            p.hC[0] = 0;
-            for (int i = 1; i < n; ++i) p.hC[i] = p.tabIntCp(p.tabT[ThermoProperties::tabCp][i]);
-            const scalar std0 = p.tabIntCp(static_cast<scalar>(kTstd));
-            for (int i = 0; i < n; ++i) p.hC[i] -= std0;
+            if (io::foundationDialect()) {
+                // OpenFOAM 13: uniform (p, T) tables of hs, Cp and Cv.
+                p.capacity = ThermoProperties::hTabulated13;
+                p.Hf = static_cast<scalar>(td.get<double>("hf"));
+                (void)td.get<double>("sf");  // entropy only
+                p.tHs = readUniformTable2(td, "hs");
+                p.tCp = readUniformTable2(td, "Cp");
+                p.tCv = readUniformTable2(td, "Cv");
+            } else {
+                // Hs = integral of Cp from Tstd + the equation of state's H; Hf, Sf.
+                p.capacity = ThermoProperties::hTabulated;
+                p.Hf = static_cast<scalar>(td.get<double>("Hf"));
+                (void)td.get<double>("Sf");  // entropy only
+                readTable(td, "Cp", p, ThermoProperties::tabCp, p.CpC);
+                // integratedNonUniformTable: the integral at each row from the
+                // previous ones, then shifted to zero at Tstd.
+                const int n = p.tabN[ThermoProperties::tabCp];
+                p.hC[0] = 0;
+                for (int i = 1; i < n; ++i) p.hC[i] = p.tabIntCp(p.tabT[ThermoProperties::tabCp][i]);
+                const scalar std0 = p.tabIntCp(static_cast<scalar>(kTstd));
+                for (int i = 0; i < n; ++i) p.hC[i] -= std0;
+            }
         } else if (thermo == "hPolynomial") {
             // ha = integral of Cp, offset so that it equals Hf at Tstd
             // (v1912). OpenFOAM v2412 offsets it to Href (default 0) at Tref
@@ -696,8 +784,14 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             p.kappa0 = static_cast<scalar>(tr.get<double>("kappa"));
         } else if (transport == "tabulated") {
             p.transport = ThermoProperties::tabulatedTransport;
-            readTable(tr, "mu", p, ThermoProperties::tabMu, p.muC);
-            readTable(tr, "kappa", p, ThermoProperties::tabKappa, p.kappaC);
+            if (io::foundationDialect()) {
+                p.transport = ThermoProperties::tabulated13;
+                p.tMu = readUniformTable2(tr, "mu");
+                p.tKappa = readUniformTable2(tr, "kappa");
+            } else {
+                readTable(tr, "mu", p, ThermoProperties::tabMu, p.muC);
+                readTable(tr, "kappa", p, ThermoProperties::tabKappa, p.kappaC);
+            }
         } else if (transport == "polynomial") {
             p.transport = ThermoProperties::polynomial;
             readPoly(tr, "muCoeffs", p.muC);
@@ -1351,7 +1445,31 @@ void FluidThermo::calculate(bool updateCellT) {
         if (static_cast<label>(storedCpv_.size()) != nc) storedCpv_ = Array<scalar>(nc);
         scalar* o = storedCpv_.data();
         forThermoCells(mv, nc, VELA_LAMBDA(label c, const ThermoProperties& tp) { o[c] = tp.Cpv(pc[c], Tc[c]); });
+        if (multiComponent() || storeCpKappa_) storeCpKappa();
     }
+}
+
+void FluidThermo::setStoreCpKappa(bool on) {
+    storeCpKappa_ = on;
+    if (on) storeCpKappa();
+}
+
+void FluidThermo::storeCpKappa() {
+    // OpenFOAM 13 also keeps Cp_ and kappa_ (cells and boundary)
+    // from correct(): later changes of the mass fractions, of p and
+    // of the boundary T (a wall condition updated by the next
+    // energy matrix) do not reach them.
+    Cp(storedCpCells_, storedCpBoundary_);
+    const label nc = ctx_.nCells();
+    const label nb = ctx_.nBoundaryFaces();
+    storedKappaCells_ = storedCpCells_.clone();
+    storedKappaBoundary_ = storedCpBoundary_.clone();
+    scalar* kc = storedKappaCells_.data();
+    scalar* kb = storedKappaBoundary_.data();
+    const scalar* ac = alpha_->internal().data();
+    const scalar* ab = alpha_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { kc[c] = kc[c] * ac[c]; });
+    if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { kb[b] = kb[b] * ab[b]; });
 }
 
 void FluidThermo::correct() { calculate(true); }

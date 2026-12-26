@@ -1376,6 +1376,12 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
     const bool swarm = dm.swarm;
     const scalar swResA = dm.swarmResidualAlpha, swL = dm.swarmL;
     const SP ac = rd(*pc.alpha);
+    const SP Tc = rd(pc.thermo->T());
+    const SP pp = rd(pc.thermo->p());
+    const SP rd_ = rd(*pd.thermo->rhoField());
+    const scalar aSig2 = dm.aeroSigma * dm.aeroSigma, aA1 = dm.A1, aA2 = dm.A2, maA3 = -dm.A3;
+    const scalar s2pi = static_cast<scalar>(std::sqrt(2.0) * 3.14159265358979323846);
+    const scalar tMin = dm.minRelaxTime;
     const SW o = wr(K);
     // OpenFOAM 13's Ergun and WenYu (max(alpha_d, ra_d) and max(alpha_c,
     // ra_c) in place of 1 - alpha_c and 1 - alpha_d).
@@ -1510,11 +1516,23 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
                 const scalar F0 = scalar(5.81) * a1 / (a2 * sqrS(a2)) + scalar(0.48) * cbrtS(a1) / sqrS(sqrS(a2));
                 const scalar F1 = a13 * Res * (scalar(0.95) + scalar(0.61) * a13 / sqrS(a2));
                 CdRe = CdReIsolated + scalar(24) * sqrS(a2) * (F0 + F1);
+            } else if (type == 15) {
+                // aerosolDrag: 24/(1 + lambda/d (A1 + A2 exp(-A3 d/lambda))),
+                // lambda = k T_c/(sqrt(2) pi p sigma^2).
+                const scalar lam = (scalar(1.38065e-23) * Tc(k, b)) / ((s2pi * pp(k, b)) * aSig2);
+                const scalar dk = dd(k, b);
+                CdRe = scalar(24) / (scalar(1) + (lam / dk) * (aA1 + aA2 * std::exp((maA3 * dk) / lam)));
             } else {
                 const scalar neg = Re - scalar(1000) < 0 ? scalar(1) : scalar(0);
                 const scalar pos0 = Re - scalar(1000) >= 0 ? scalar(1) : scalar(0);
                 CdRe = neg * scalar(24.0) * (scalar(1.0) + scalar(0.15) * powS(Re, scalar(0.687))) +
                        pos0 * scalar(0.44) * maxS(Re, resRe);
+            }
+            if (tMin > 0) {
+                // timeScaleFiltered: min(CdRe, d^2 rho_d/0.75/Cs/rho_c/nu_c/minRelaxTime), Cs 1.
+                const scalar lim =
+                    (((((sqrS(dd(k, b)) * rd_(k, b)) / scalar(0.75)) / scalar(1)) / rc(k, b)) / nu(k, b)) / tMin;
+                CdRe = minS(CdRe, lim);
             }
             if (cdReOnly) {
                 o(k, b) = CdRe;
@@ -1660,11 +1678,11 @@ void TwoPhaseEulerSolver::virtualMassCvm(bool lamb, scalar Cvm, int disp, int co
 }
 
 void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont, scalar resA, bool cpv,
-                                        scalar* o) const {
+                                        scalar* o, scalar minRelaxTime) const {
     // RanzMarshall: 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2 with
     // Nu = 2 + 0.6 sqrt(Re) cbrt(Pr), Pr = nu_c Cp_c rho_c/kappa_c;
-    // spherical: 60 max(alpha_d, residualAlpha) kappa_c/d^2; constantNu:
-    // 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2.
+    // spherical: 60 max(alpha_d, residualAlpha) kappa_c/d^2 (type 3, OpenFOAM
+    // 13's: kappa_d); constantNu: 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2.
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
     const Phase& pd = phases_[static_cast<std::size_t>(disp)];
@@ -1674,7 +1692,7 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
     fv::volScalarField cpc = calculated(ctx, "Cp");
     fv::volScalarField kc = calculated(ctx, "kappa");
     phaseDiameter(disp, d);
-    phaseKappa(cont, kc);
+    phaseKappa(type == 3 ? disp : cont, kc);
     if (type == 0) {
         phaseNu(cont, nuc);
         phaseCp(cont, cpc, cpv);
@@ -1689,7 +1707,7 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
     const Vec3* Uc = pc.U->internal().data();
     parallel_for(
         nc, VELA_LAMBDA(label c) {
-            if (type == 1) {
+            if (type == 1 || type == 3) {
                 o[c] = scalar(60.0) * maxS(ad[c], resA) * ka[c] / sqrS(dd[c]);
             } else if (type == 2) {
                 o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu0 / sqrS(dd[c]);
@@ -1700,6 +1718,19 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
                 o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu / sqrS(dd[c]);
             }
         });
+    if (minRelaxTime > 0) {
+        // OpenFOAM 13 timeScaleFiltered: min(K, max(alpha_d, ra) Cp_d rho_d/minRelaxTime).
+        fv::volScalarField cpd = calculated(ctx, "Cp");
+        phaseCp(disp, cpd, cpv);
+        const scalar* cd = cpd.internal().data();
+        const scalar* rd_ = pd.thermo->rhoField()->internal().data();
+        const scalar tm = minRelaxTime;
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar lim = ((maxS(ad[c], resA) * cd[c]) * rd_[c]) / tm;
+                o[c] = minS(o[c], lim);
+            });
+    }
 }
 
 TwoPhaseEulerSolver::AspectModel TwoPhaseEulerSolver::readAspectModel(const std::string& src, const io::Dictionary& d,
@@ -1748,6 +1779,34 @@ TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::str
     DragModel m;
     m.present = true;
     m.type = -1;
+    if (io::foundationDialect() && type == "timeScaleFiltered") {
+        // The inner model's CdRe, limited; the swarm correction is this
+        // model's.
+        const io::Dictionary* in = d.findDict("dragModel");
+        if (!in) throw std::runtime_error(src + ": timeScaleFiltered drag for " + pair + ": dragModel not found");
+        m = readDragModel(src, *in, pair, disp);
+        if (m.type == 14)
+            io::refuse("dragModel", src + ": timeScaleFiltered AttouFerschneider drag for " + pair +
+                                        " is not implemented");
+        m.minRelaxTime = entryValue(d, "minRelaxTime");
+        m.swarm = false;
+        m.swarmResidualAlpha = m.swarmL = 0;
+    } else if (io::foundationDialect() && type == "aerosolDrag") {
+        m.type = 15;
+        m.aeroSigma = entryValue(d, "sigma");
+        if (d.found("A1")) m.A1 = entryValue(d, "A1");
+        if (d.found("A2")) m.A2 = entryValue(d, "A2");
+        if (d.found("A3")) m.A3 = entryValue(d, "A3");
+    }
+    if (m.type == 15 || m.minRelaxTime > 0) {
+        if (const io::Dictionary* s = d.findDict("swarmCorrection")) {
+            const std::string st = s->get<std::string>("type");
+            if (st != "none")
+                io::refuse("swarmCorrection", src + ": swarm correction " + st + " for " + pair + " with " + type +
+                                                  " drag is not implemented (none)");
+        }
+        return m;
+    }
     for (int i = 0; i < n; ++i)
         if (type == names[i]) m.type = i;
     if (m.type < 0) {
@@ -1965,6 +2024,35 @@ void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, 
                 const scalar bb = (x4 >= 0 ? scalar(1) : scalar(0)) * (x10 < 0 ? scalar(1) : scalar(0)) * f;
                 const scalar cc = (x10 >= 0 ? scalar(1) : scalar(0)) * scalar(-0.288);
                 w(kk, b) = (a + bb) + cc;
+            });
+        return;
+    }
+    if (t == 5) {
+        // OpenFOAM 13 SaffmanMei: Re = max(|Ur| d/nu_c, residualRe), Rew =
+        // |curl(U_c)| d^2/(nu_c + small), Cl = 3/(2 pi sqrt(Rew + small)) Cld.
+        const auto gUp = fv::fvc::gradShared(*pc.U, schemes_.grad("curl(" + pc.U->name() + ")"));
+        const fv::volTensorField& gU = *gUp;
+        const Tensor* gi = gU.internal().data();
+        const Tensor* gb = gU.boundary().data();
+        const scalar resRe = m.c2;
+        const scalar small = std::numeric_limits<scalar>::epsilon();
+        const scalar twoPi = scalar(2 * 3.14159265358979323846);
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label kk, bool b) {
+                const Tensor& G = b ? gb[kk] : gi[kk];
+                const scalar syz = scalar(0.5) * (G.yz - G.zy);
+                const scalar sxz = scalar(0.5) * (G.xz - G.zx);
+                const scalar sxy = scalar(0.5) * (G.xy - G.yx);
+                const Vec3 curl{scalar(2.0) * syz, scalar(2.0) * (-sxz), scalar(2.0) * sxy};
+                const scalar Re = maxS(magV(Ud(kk, b) - Uc(kk, b)) * dd(kk, b) / nu(kk, b), resRe);
+                const scalar Rew = (magV(curl) * sqrS(dd(kk, b))) / (nu(kk, b) + small);
+                const scalar q = std::sqrt(scalar(0.5) * (Rew / Re));
+                const scalar lo = Re - scalar(40) <= 0 ? scalar(1) : scalar(0);
+                const scalar hi = Re - scalar(40) > 0 ? scalar(1) : scalar(0);
+                const scalar Cld = (lo * scalar(6.46)) * ((scalar(1) - scalar(0.3314) * q) * std::exp(scalar(-0.1) * Re) +
+                                                         scalar(0.3314) * q) +
+                                   ((hi * scalar(6.46)) * scalar(0.0524)) * std::sqrt((scalar(0.5) * (Rew / Re)) * Re);
+                w(kk, b) = (scalar(3) / (twoPi * std::sqrt(Rew + small))) * Cld;
             });
         return;
     }

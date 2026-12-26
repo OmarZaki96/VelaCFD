@@ -1,0 +1,1 @@
+- OpenFOAM 13 multiphaseEuler: the phase alphat update (`alphat = rho nut/Prt`, before the energy equations) no longer overwrites `fixedValue` patches such as an inlet's `alphat` of 0, as OpenFOAM 13 leaves them alone. Heated turbulent cases were off at the inlet: the multi-region wallBoiling tutorial now follows OpenFOAM 13 to 4e-9 over 6 steps (was 8e-4).
