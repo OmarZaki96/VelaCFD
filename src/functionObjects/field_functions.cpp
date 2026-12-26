@@ -2940,17 +2940,17 @@ void WriteObjects::write() {
     for (const std::string& o : objects_) {
         if (log_) host_.log() << "    writing object " << o << "\n";
         if (fs::exists(dir / o)) continue;  // written by the solver or another function object
-        if (const std::array<double, 7>* sd = host_.context().registry().modelSource(o);
-            sd && host_.context().registry().scalarField(o)) {
-            // A model's cached temporary (OpenFOAM 13 kEpsilon:G): the cell
-            // values under "tmp<name>", as OpenFOAM 13 writes them.
-            const std::vector<scalar> v = host_.context().registry().scalarField(o)->internalToHost();
+        const std::array<double, 7>* src = host_.context().registry().modelSource(o);
+        if (const fv::volScalarField* sf = host_.context().registry().scalarField(o); src && sf) {
+            // An OpenFOAM 13 cached rate (a volScalarField::Internal):
+            // written as tmp<name>, cell values only.
+            const std::vector<scalar> v = sf->internal().toHost();
             const std::size_t n = static_cast<std::size_t>(host_.context().nCells());
             io::FieldData d;
             d.name = "tmp<" + o + ">";
             d.className = "volScalarField::Internal";
             d.nComponents = 1;
-            d.dimensions.exponents = *sd;
+            d.dimensions.exponents = *src;
             d.internalUniform = true;
             for (std::size_t c = 1; c < n && d.internalUniform; ++c) d.internalUniform = v[c] == v[0];
             for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(n, 1) : n); ++c)

@@ -136,7 +136,7 @@ void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, c
 // psiPhi - phiBD is limited too); psiPhi becomes lambda (psiPhi - phiBD).
 void limitCorrBD(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiBD,
                  surfaceScalarField& psiPhi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* Sp,
-                 const scalar* Su);
+                 const scalar* Su, const scalar* psiMaxCells = nullptr);
 
 // OpenFOAM's MULES::limiter (rho = 1, Sp = Su = 0) with a given bounded
 // flux phiBD (all faces, boundary ones included) and correction phiCorr,
