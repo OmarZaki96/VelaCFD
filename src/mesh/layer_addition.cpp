@@ -286,13 +286,19 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         }
         normal[p] = mul(1.0 / m, normal[p]);
     }
-    // A wall face far from a point's normal would fold over.
+    // A wall face far from a point's normal would fold over. Grown from
+    // the surface, the column runs to the point's place on the real
+    // surface instead (a mitred corner: between the faces' normals), and
+    // the wrong-way test below checks it against every wall face.
     for (std::size_t f : wall) {
         D3 fc, fa;
         faceGeom(P, F[f].v, fc, fa);
         const double a = std::sqrt(dot(fa, fa));
-        for (label q : F[f].v)
-            if (a > 0 && dot(fa, normal[static_cast<std::size_t>(q)]) < 0.2 * a) fixed[static_cast<std::size_t>(q)] = 1;
+        for (label q : F[f].v) {
+            const auto u = static_cast<std::size_t>(q);
+            if (s.mitreEdges && bottom && std::isfinite((*bottom)[u][0])) continue;
+            if (a > 0 && dot(fa, normal[u]) < 0.2 * a) fixed[u] = 1;
+        }
     }
     // Points of cells that are already invalid stay where they are. Cut
     // cells with inverted face tets (bit 2) are common next to the wall:
@@ -694,6 +700,10 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                 if (grownFrom[p] == 1 && t[p] <= 0) grownFrom[p] = 2;
     }
 
+    // The input's faces are not needed past the passes: freed here, so they
+    // do not add to the peak while the result is assembled.
+    std::vector<Face>().swap(F);
+
     // Statistics.
     double sumRel = 0;
     std::size_t moved = 0;
@@ -728,6 +738,19 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
     PolyMesh m;
     m.nCells = nCells;
     std::vector<label> pointNew(pts.size(), -1);
+    {
+        // Sized up front: growing by doubling would briefly hold two copies.
+        std::size_t nv = 0, ni = 0;
+        for (const Face& f : faces) {
+            nv += f.v.size();
+            if (f.nei >= 0) ++ni;
+        }
+        m.points.reserve(pts.size());
+        m.faceVertices.reserve(nv);
+        m.faceOffsets.reserve(faces.size() + 1);
+        m.owner.reserve(faces.size());
+        m.neighbour.reserve(ni);
+    }
     m.faceOffsets.push_back(0);
     for (std::size_t i : order) {
         const Face& f = faces[i];

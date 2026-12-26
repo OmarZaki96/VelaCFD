@@ -1,0 +1,28 @@
+Create time
+
+--> FOAM Warning : 
+    From static Foam::instantList Foam::timeSelector::select0(Foam::Time&, const Foam::argList&)
+    in file db/Time/timeSelector.C at line 284
+    No time specified or available, selecting 'constant'
+Create mesh for time = constant
+
+tetDecomposition:
+    Decomposing cells to region tetMesh
+    - selecting all cells
+    Writing decomposed mesh to "constant/tetMesh"
+Writing dummy "tetMesh/fvSchemes"
+Writing dummy "tetMesh/fvSolution"
+Time = constant
+
+Reading fields:
+
+Executing functionObjects
+cellDecomposer tetDecomposition execute:
+    none
+
+cellDecomposer tetDecomposition write:
+    none
+
+
+End
+

@@ -21,6 +21,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/code_stream.hpp"
 #include "vela/io/expression.hpp"
+#include "vela/io/foundation_configs.hpp"
 #include "vela/io/notices.hpp"
 
 #if defined(VELA_HAVE_ZLIB)
@@ -83,11 +84,17 @@ std::string readGzip(const std::string& path) {
 
 }  // namespace
 
+namespace {
+// OpenFOAM 13 (IFstream, fileStat variants) also reads <file>.orig. A
+// controlDict is read before the dialect is known; only OpenFOAM 13 runs a
+// case whose controlDict exists only as controlDict.orig, so it always may.
+bool origAllowed(const std::string& path) { return foundationDialect() || fs::path(path).filename() == "controlDict"; }
+}  // namespace
+
 bool fileExists(const std::string& path) {
     std::error_code ec;
-    // OpenFOAM 13 (fileStat variants) also reads <file>.orig.
     return fs::is_regular_file(path, ec) || fs::is_regular_file(path + ".gz", ec) ||
-           (foundationDialect() && fs::is_regular_file(path + ".orig", ec));
+           (origAllowed(path) && fs::is_regular_file(path + ".orig", ec));
 }
 
 std::string readFileContents(const std::string& path, std::string* resolved) {
@@ -96,7 +103,7 @@ std::string readFileContents(const std::string& path, std::string* resolved) {
     if (!fs::is_regular_file(path, ec)) {
         if (fs::is_regular_file(path + ".gz", ec))
             actual = path + ".gz";
-        else if (foundationDialect() && fs::is_regular_file(path + ".orig", ec))
+        else if (origAllowed(path) && fs::is_regular_file(path + ".orig", ec))
             actual = path + ".orig";
         else
             throw ParseError("cannot find file " + path);
@@ -197,6 +204,23 @@ mergeTolerance 1e-6;
 )";
     }
     if (name == "caseDicts/setConstraintTypes") {
+        // OpenFOAM 14 gives the coupled constraint types no value (the
+        // internal field may be a field function).
+        if ((foundation || foundationDialect()) && foundationVersion() >= 14)
+            return R"(
+cyclic { type cyclic; }
+cyclicSlip { type cyclicSlip; }
+nonConformalCyclic { type nonConformalCyclic; }
+nonConformalError { type nonConformalError; }
+empty { type empty; }
+processor { type processor; }
+processorCyclic { type processorCyclic; }
+nonConformalProcessorCyclic { type nonConformalProcessorCyclic; }
+symmetryPlane { type symmetryPlane; }
+symmetry { type symmetry; }
+wedge { type wedge; }
+internal { type internal; }
+)";
         return R"(
 cyclic { type cyclic; }
 cyclicAMI { type cyclicAMI; }
@@ -221,6 +245,250 @@ internal { type internal; }
 type fieldAverage;
 libs ("libfieldFunctionObjects.so");
 writeControl writeTime;
+)";
+    }
+    // OpenFOAM.com (v2412) etc/caseDicts defaults, for cases run without an
+    // OpenFOAM installation (an installed etc directory is read first).
+    if (!foundation && name == "caseDicts/meshQualityDict") {
+        return R"(
+maxNonOrtho 65;
+maxBoundarySkewness 20;
+maxInternalSkewness 4;
+maxConcave 80;
+minVol 1e-13;
+minTetQuality 1e-15;
+minArea -1;
+minTwist 0.02;
+minDeterminant 0.001;
+minFaceWeight 0.05;
+minVolRatio 0.01;
+minTriangleTwist -1;
+minEdgeLength -1;
+)";
+    }
+    if (!foundation && name == "caseDicts/mesh/generation/meshQualityDict.cfg") {
+        return R"(
+maxNonOrtho 65;
+maxBoundarySkewness 20;
+maxInternalSkewness 4;
+maxConcave 80;
+minVol 1e-13;
+minTetQuality 1e-15;
+minArea -1;
+minTwist 0.02;
+minDeterminant 0.001;
+minFaceWeight 0.05;
+minVolRatio 0.01;
+minTriangleTwist -1;
+nSmoothScale 4;
+errorReduction 0.75;
+relaxed { maxNonOrtho 75; }
+)";
+    }
+    if (!foundation && name == "caseDicts/mesh/generation/snappyHexMeshDict.cfg") {
+        return R"(
+castellatedMesh true;
+snap true;
+addLayers true;
+castellatedMeshControls
+{
+    maxLocalCells 100000;
+    maxGlobalCells 100000000;
+    minRefinementCells 10;
+    maxLoadUnbalance 0.10;
+    nCellsBetweenLevels 3;
+    resolveFeatureAngle 30;
+    allowFreeStandingZoneFaces true;
+    features ();
+}
+snapControls
+{
+    nSmoothPatch 3;
+    tolerance 2.0;
+    nSolveIter 100;
+    nRelaxIter 5;
+    nFeatureSnapIter 10;
+    explicitFeatureSnap false;
+    multiRegionFeatureSnap false;
+    implicitFeatureSnap true;
+}
+addLayersControls
+{
+    featureAngle 100;
+    slipFeatureAngle 30;
+    nLayerIter 50;
+    nRelaxedIter 20;
+    nRelaxIter 5;
+    nGrow 0;
+    nSmoothSurfaceNormals 1;
+    nSmoothNormals 3;
+    nSmoothThickness 10;
+    maxFaceThicknessRatio 0.5;
+    maxThicknessToMedialRatio 0.3;
+    minMedialAxisAngle 90;
+    nMedialAxisIter 10;
+    nBufferCellsNoExtrude 0;
+    additionalReporting false;
+}
+meshQualityControls
+{
+    #include "<system>/meshQualityDict"
+}
+debug 0;
+mergeTolerance 1e-6;
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/numerical/solverInfo.cfg") {
+        return R"(
+type solverInfo;
+libs (utilityFunctionObjects);
+writeControl timeStep;
+writeInterval 1;
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/probes/probes.cfg") {
+        return R"(
+type probes;
+libs ("libsampling.so");
+writeControl timeStep;
+writeInterval 1;
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/graphs/sampleDict.cfg") {
+        return R"(
+interpolationScheme cellPoint;
+setFormat raw;
+setConfig { type uniform; axis distance; nPoints 100; }
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/graphs/graph.cfg") {
+        return R"(
+type sets;
+libs ("libsampling.so");
+writeControl writeTime;
+sets ( line { $setConfig; start $start; end $end; } );
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/visualization/streamlines.cfg") {
+        return R"(
+type streamLine;
+libs ("libfieldFunctionObjects.so");
+executeControl writeTime;
+writeControl writeTime;
+setFormat vtk;
+direction forward;
+lifeTime 10000;
+nSubCycle 5;
+cloud particleTracks;
+seedSampleSet { type uniform; axis x; start $start; end $end; nPoints $nLines; }
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/solvers/scalarTransport/scalarTransport.cfg") {
+        return R"(
+type scalarTransport;
+libs ("libsolverFunctionObjects.so");
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/numerical/residuals.cfg") {
+        // (OpenFOAM v1912's file: the residuals template is solverInfo.)
+        return R"(
+type solverInfo;
+libs ("libutilityFunctionObjects.so");
+writeControl timeStep;
+writeInterval 1;
+)";
+    }
+    if (!foundation && name == "caseDicts/profiling/parallel.cfg") {
+        return R"(
+type parProfiling;
+libs (utilityFunctionObjects);
+detail 0;
+executeControl onEnd;
+writeControl none;
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/visualization/runTimePostPro.cfg") {
+        // (Vela does not render images: the object is reported as ignored.)
+        return R"(
+type runTimePostProcessing;
+libs ("librunTimePostProcessing.so");
+writeControl writeTime;
+output
+{
+    name image;
+    width 1400;
+    height 1050;
+}
+colourScheme
+{
+    black
+    {
+        background (0 0 0);
+        text (0.75 0.75 0.75);
+        edge (1 0 0);
+        surface (0.5 0.5 0.5);
+        line (1 0 0);
+        point (0.5 0.5 0.5);
+    }
+    blueGradient
+    {
+        background (1 1 1);
+        background2 (0 0 1);
+        text (0 0 0);
+        edge (1 0 0);
+        surface (0.5 0.5 0.5);
+        line (1 0 0);
+        point (0.5 0.5 0.5);
+    }
+    greyGradient
+    {
+        background (0.5 0.5 0.5);
+        background2 (0.7 0.7 0.7);
+        text (1 1 1);
+        edge (1 0 0);
+        surface (0.5 0.5 0.5);
+        line (1 0 0);
+        point (0.5 0.5 0.5);
+    }
+    paraview
+    {
+        background (0.317647 0.341176 0.431373);
+        text (0.75 0.75 0.75);
+        edge (1 0 0);
+        surface (0.5 0.5 0.5);
+        line (1 0 0);
+        point (0.5 0.5 0.5);
+    }
+}
+scalarBar
+{
+    right
+    {
+        visible true;
+        vertical true;
+        position (0.8 0.1);
+        size (0.1 0.75);
+        fontSize 0;
+        labelFormat "%f";
+        numberOfLabels 5;
+        bold yes;
+        italic yes;
+        shadow yes;
+    }
+    bottom
+    {
+        visible true;
+        vertical false;
+        position (0.2 0.1);
+        size (0.6 0.1);
+        fontSize 0;
+        labelFormat "%f";
+        numberOfLabels 5;
+        bold yes;
+        italic yes;
+        shadow yes;
+    }
+}
 )";
     }
     if (name == "caseDicts/surface/surfaceFeatureExtractDict.cfg") {
@@ -289,7 +557,8 @@ constexpr int kMaxIncludeDepth = 64;
 
 class Parser {
 public:
-    Parser(const ParseOptions& opts, int depth) : opts_(opts), depth_(depth) {}
+    Parser(const ParseOptions& opts, int depth, std::string topDir = "")
+        : opts_(opts), depth_(depth), topDir_(std::move(topDir)) {}
 
     void parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDir, char closing);
 
@@ -310,8 +579,10 @@ private:
     TokenList calcDirective(Lexer& lx, const Token& at, const Dictionary& ctx);
     // #codeStream { code ...; }: parses the dictionary (inside `parent`, so
     // $variables resolve outwards), runs the code and returns its output.
-    std::string codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir);
-    std::string expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const;
+    std::string codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir,
+                           bool dictOutput = false);
+    std::string expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx,
+                                    const std::string& fileDir);
     std::vector<Token> evalText(Lexer& lx, const std::string& raw, const Token& at, const Dictionary& ctx);
     void directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir);
     bool includeFunction(Lexer& lx, Dictionary& dict, std::string call, const std::string& fileDir);
@@ -326,6 +597,13 @@ private:
 
     const ParseOptions& opts_;
     int depth_;
+    // The directory of the top-level file, which file-scoped variables
+    // ($<file>!<keyword>) are relative to inside included files (OpenFOAM
+    // 13: the top dictionary's path); empty when not known.
+    std::string topDir_;
+    std::string topDirFor(const Lexer& lx) const {
+        return depth_ == 0 ? std::filesystem::path(lx.sourceName()).parent_path().string() : topDir_;
+    }
     Dictionary::MergeMode mode_ = Dictionary::MergeMode::Merge;
     // OpenFOAM v2412 conditionals: the #if/#ifeq branches being read.
     int conditions_ = 0;
@@ -622,6 +900,24 @@ std::string findInTree(const fs::path& dir, const std::string& name) {
 // directory is available.
 std::string builtinFunctionTemplate(const std::string& name) {
     std::string field;
+    // Templates that are only #includeEtc lines and defaults (OpenFOAM.com
+    // etc/caseDicts/postProcessing), resolved through builtinEtcFile.
+    if (name == "residuals") return "#includeEtc \"caseDicts/postProcessing/numerical/residuals.cfg\"\nfields (p U);\n";
+    if (name == "solverInfo")
+        return "#includeEtc \"caseDicts/postProcessing/numerical/solverInfo.cfg\"\nfields (p U);\n";
+    if (name == "probes")
+        return "#includeEtc \"caseDicts/postProcessing/probes/probes.cfg\"\nfields (p U);\n"
+               "probeLocations ((0 0 0));\n";
+    if (name == "singleGraph")
+        return "start (0 1e-06 0);\nend (1 1e-06 0);\nfields (U p);\n"
+               "#includeEtc \"caseDicts/postProcessing/graphs/sampleDict.cfg\"\n"
+               "#includeEtc \"caseDicts/postProcessing/graphs/graph.cfg\"\n";
+    if (name == "streamlines")
+        return "nLines 20;\nstart (0 -4 1e-06);\nend (0 4 1e-06);\nfields (U p);\n"
+               "#includeEtc \"caseDicts/postProcessing/visualization/streamlines.cfg\"\n";
+    if (name == "scalarTransport")
+        return "type scalarTransport;\nlibs (\"libsolverFunctionObjects.so\");\nwriteControl writeTime;\n"
+               "field s;\nschemesField s;\nD 1e-09;\n";
     if (name == "Q" || name == "MachNo")
         field = "U";
     else if (name == "mag" || name == "components")
@@ -690,7 +986,7 @@ bool splitFunctionCall(const std::string& call, std::string& name, std::vector<s
 // The OpenFOAM 13 function configuration files that VelaCFD carries for
 // runs without an OpenFOAM etc directory: the same entries and defaults,
 // written out in full (no #includeEtc).
-const char* builtinFoundationFunction(const std::string& name) {
+const char* builtinFoundationFunctionInline(const std::string& name) {
     if (name == "graphCutLayerAverage")
         return "type cutLayerAverage;\nlibs (\"libfieldFunctionObjects.so\");\nwriteControl writeTime;\n"
                "writeInterval 1;\nsetFormat raw;\ncellZone all;\ndirection <direction>;\nnPoints <nPoints>;\n"
@@ -742,6 +1038,10 @@ const char* builtinFoundationFunction(const std::string& name) {
     if (name == "streamlinesLine") return line.c_str();
     if (name == "streamlinesPatch") return patch.c_str();
     return nullptr;
+}
+const char* builtinFoundationFunction(const std::string& name) {
+    if (const char* c = foundationFunctionConfig(name)) return c;
+    return builtinFoundationFunctionInline(name);
 }
 
 std::string expandConfigFile(const std::string& rest, const std::string& fileDir,
@@ -823,7 +1123,16 @@ std::string expandConfigFile(const std::string& rest, const std::string& fileDir
         }
     }
     const char* builtin = nullptr;
-    if (path.empty() && std::string(etcSub) == "functions") builtin = builtinFoundationFunction(name);
+    if (path.empty()) {
+        const std::string sub = etcSub;
+        if (sub == "functions") {
+            builtin = builtinFoundationFunction(name);
+        } else if (sub == "fvModels") {
+            builtin = foundationModelConfig(name);
+        } else if (sub == "fvConstraints") {
+            builtin = foundationConstraintConfig(name);
+        }
+    }
     if (path.empty() && !builtin) return "";
     found = true;
     const std::string directiveName = std::string(etcSub) == "fvModels"        ? "#includeModel "
@@ -1129,7 +1438,9 @@ void foldUnits(TokenList& out) {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "%.17g", t.scalarValue);
             text += buf;
-        } else if (t.isPunct('(') || t.isPunct(')')) {
+        } else if (t.isPunct('(') || t.isPunct(')') || t.isPunct('/')) {
+            // '/' on its own is punctuation: "[ m / s]", as foamDictionary
+            // writes "[m/s]", is the same unit.
             text += t.punct;
         } else {
             return;
@@ -1178,7 +1489,7 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
                 open.pop_back();
             }
             out.push_back(std::move(t));
-            if (c == ']' && foundationDialect()) foldUnits(out);
+            if (c == ']' && foundationDialect() && !opts_.keepUnits) foldUnits(out);
             continue;
         }
         if (t.isVariable()) {
@@ -1240,6 +1551,13 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             }
             continue;
         }
+        if (t.isDirective() && opts_.keepFunctionEntries && (t.text == "calc" || t.text == "neg")) {
+            Token n;
+            if (!lx.next(n)) lx.error("#" + t.text + ": a value expected");
+            out.push_back(std::move(t));
+            out.push_back(std::move(n));
+            continue;
+        }
         if (t.isDirective() && t.text == "neg") {
             // OpenFOAM Foundation: "#neg $var" / "#neg 1.5" is minus that
             // number.
@@ -1253,8 +1571,13 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             if (v.size() != 1 || !v[0].isNumber()) lx.error("#neg: a number expected");
             if (v[0].type == Token::Type::Label)
                 out.push_back(Token::makeLabel(-v[0].labelValue, t.line));
-            else
-                out.push_back(Token::makeScalar(-v[0].scalarValue, t.line));
+            else {
+                // (OpenFOAM writes the value as text at the stream precision
+                // and negates the text.)
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v[0].scalarValue);
+                out.push_back(Token::makeScalar(-std::strtod(buf, nullptr), t.line));
+            }
             continue;
         }
         if (t.isDirective() && t.text == "calc") {
@@ -1270,6 +1593,11 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             const std::string raw = n.isVariable() ? "$" + n.text : n.text;
             const std::string path = expandPath(lx, raw, fs::path(lx.sourceName()).parent_path().string());
             if (!fileExists(path)) {
+                if (opts_.keepFunctionEntries) {
+                    out.push_back(t);
+                    out.push_back(n);
+                    continue;
+                }
                 if (t.text != "include") continue;
                 lx.error("cannot find included file " + path);
             }
@@ -1369,9 +1697,10 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
             // 13), relative to the directory of the dictionary being read.
             std::optional<Dictionary> other;
             if (const std::size_t mark = name.find('!'); mark != std::string::npos && mark > 0 && !braced) {
-                if (depth_ != 0) lx.error("#calc: $" + name + ": a file-scoped variable inside an included file");
+                if (depth_ != 0 && topDir_.empty())
+                    lx.error("#calc: $" + name + ": a file-scoped variable inside an included file");
                 std::filesystem::path file(name.substr(0, mark));
-                if (file.is_relative()) file = std::filesystem::path(lx.sourceName()).parent_path() / file;
+                if (file.is_relative()) file = std::filesystem::path(topDirFor(lx)) / file;
                 if (std::filesystem::path(lx.sourceName()).lexically_normal() == file.lexically_normal())
                     lx.error("Attempt to re-read current dictionary " + file.string() + " for keyword " + name);
                 ParseOptions sub = opts_;
@@ -1394,11 +1723,32 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
             }
             if (!e || e->isDict()) lx.error("#calc: $" + name + " is not a value entry");
             e->markUsed();
+            // A component of a vector, "$<vector>{c}.x()" (OpenFOAM 14): that
+            // number alone.
+            {
+                const TokenList& vs = e->stream();
+                const bool vec = vs.size() == 5 && vs.front().isPunct('(') && vs.back().isPunct(')');
+                if (vec && i + 4 <= raw.size() && raw[i] == '.' && raw.compare(i + 2, 2, "()") == 0 &&
+                    (raw[i + 1] == 'x' || raw[i + 1] == 'y' || raw[i + 1] == 'z')) {
+                    const Token& v = vs[static_cast<std::size_t>(1 + raw[i + 1] - 'x')];
+                    if (v.isScalar() || v.isLabel()) {
+                        char buf[64];
+                        std::snprintf(buf, sizeof(buf), "%.17g",
+                                      v.isScalar() ? v.scalarValue : static_cast<double>(v.labelValue));
+                        expr += std::string(" (") + buf + ")";
+                        i += 4;
+                        continue;
+                    }
+                }
+            }
             expr += (type == "scalar" || type == "label") ? " " + type + "(" : " (";
             for (const Token& v : e->stream()) {
                 if (v.isScalar()) {
+                    // (OpenFOAM 13 and 14 hand the variable's value to the
+                    // code with all of its digits.)
                     char buf[64];
-                    std::snprintf(buf, sizeof(buf), "%.*g", expansionPrecision(opts_.evalPrecision), v.scalarValue);
+                    std::snprintf(buf, sizeof(buf), "%.*g",
+                                  foundationDialect() ? 17 : expansionPrecision(opts_.evalPrecision), v.scalarValue);
                     expr += buf;
                 } else if (v.isLabel()) {
                     expr += std::to_string(v.labelValue);
@@ -1414,7 +1764,8 @@ TokenList Parser::calcDirective(Lexer& lx, const Token& at, const Dictionary& ct
     }
     std::string value;
     try {
-        value = evaluateCalc(expr, opts_.evalPrecision);
+        // OpenFOAM 14 hands the value on as a token, not as text: all digits.
+        value = evaluateCalc(expr, foundationDialect() && foundationVersion() >= 14 ? 17 : opts_.evalPrecision);
     } catch (const std::exception& ex) {
         lx.error(ex.what());
     }
@@ -1527,9 +1878,14 @@ std::vector<Token> Parser::evalText(Lexer& lx, const std::string& raw, const Tok
     return r;
 }
 
-std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx) const {
+std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx,
+                                        const std::string& fileDir) {
     // $name / ${name} become the entry's tokens as text (scalars at the
     // stream precision), as OpenFOAM's dynamicCodeContext expands them.
+    // OpenFOAM 13's typed form $<type>name reads the value when the code
+    // runs: it is written here at full precision. A name with '!' is an
+    // entry of another file (file!keyword, the file relative to this one's
+    // directory).
     std::string out;
     for (std::size_t i = 0; i < raw.size();) {
         if (raw[i] != '$') {
@@ -1538,6 +1894,16 @@ std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const
         }
         std::size_t j = i + 1;
         std::string name;
+        bool typed = false;
+        std::string typeName;
+        if (j < raw.size() && raw[j] == '<') {
+            const std::size_t e = raw.find('>', j);
+            if (e != std::string::npos && e - j < 64) {
+                typed = true;
+                typeName = raw.substr(j + 1, e - j - 1);
+                j = e + 1;
+            }
+        }
         if (j < raw.size() && raw[j] == '{') {
             const std::size_t e = raw.find('}', j);
             if (e == std::string::npos) lx.error("#codeStream: unterminated ${");
@@ -1545,23 +1911,44 @@ std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const
             j = e + 1;
         } else {
             while (j < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[j])) || raw[j] == '_' ||
-                                      raw[j] == '.' || raw[j] == ':' || raw[j] == '/'))
+                                      raw[j] == '.' || raw[j] == ':' || raw[j] == '/' || (typed && raw[j] == '!')))
                 name += raw[j++];
         }
-        const Entry* e = name.empty() ? nullptr : ctx.findScoped(name, false);
+        const Entry* e = name.empty()                          ? nullptr
+                         : name.find('!') != std::string::npos ? findInFile(lx, name, fileDir)
+                                                               : ctx.findScoped(name, false);
         if (!e) {
             out += raw[i++];  // not a known variable: kept as written
             continue;
         }
         if (e->isDict()) lx.error("#codeStream: $" + name + " is a dictionary");
         e->markUsed();
+        // A typed list of numbers, $<vector>c = ( 5 2 0 ), is a value of
+        // that type in the code: vector(5, 2, 0).
+        const TokenList& vs = e->stream();
+        const bool numberList =
+            typed && vs.size() >= 3 && vs.front().isPunct('(') && vs.back().isPunct(')') &&
+            std::all_of(vs.begin() + 1, vs.end() - 1, [](const Token& t) { return t.isScalar() || t.isLabel(); });
+        if (numberList) {
+            out += typeName + "(";
+            for (std::size_t k = 1; k + 1 < vs.size(); ++k) {
+                if (k > 1) out += ", ";
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.17g",
+                              vs[k].isScalar() ? vs[k].scalarValue : static_cast<double>(vs[k].labelValue));
+                out += buf;
+            }
+            out += ")";
+            i = j;
+            continue;
+        }
         bool first = true;
         for (const Token& v : e->stream()) {
             if (!first) out += ' ';
             first = false;
             if (v.isScalar()) {
                 char buf[64];
-                std::snprintf(buf, sizeof(buf), "%.*g", opts_.evalPrecision, v.scalarValue);
+                std::snprintf(buf, sizeof(buf), "%.*g", typed ? 17 : opts_.evalPrecision, v.scalarValue);
                 out += buf;
             } else if (v.isLabel()) {
                 out += std::to_string(v.labelValue);
@@ -1576,7 +1963,8 @@ std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const
     return out;
 }
 
-std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir) {
+std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, const std::string& fileDir,
+                               bool dictOutput) {
     Token open;
     if (!lx.next(open) || !open.isPunct('{')) lx.error("#codeStream: expected '{'");
     Dictionary& sub = parent.set("\x01codeStream", Dictionary()).dict();
@@ -1594,7 +1982,7 @@ std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, c
                 if (!t.empty()) t += ' ';
                 t += (v.type == Token::Type::Verbatim || v.type == Token::Type::String) ? v.text : v.toString();
             }
-            return expandCodeVariables(lx, t, sub);
+            return expandCodeVariables(lx, t, sub, fileDir);
         };
         CodeStreamRequest r;
         r.code = code("code");
@@ -1626,6 +2014,7 @@ std::string Parser::codeStream(Lexer& lx, Dictionary& parent, const Token& at, c
         r.where = src + ":" + std::to_string(at.line);
         r.caseDir = caseDir.empty() ? std::string(".") : caseDir;
         r.precision = opts_.evalPrecision;
+        r.dictOutput = dictOutput;
         text = runCodeStream(r);
     } catch (const ParseError&) {
         parent.remove("\x01codeStream");
@@ -1798,9 +2187,10 @@ void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, 
     // $<file>!<scoped keyword>: an entry of another dictionary file, relative
     // to the directory of the dictionary being read (OpenFOAM 13).
     if (const std::size_t mark = name.find('!'); mark != std::string::npos && mark > 0) {
-        if (depth_ != 0) lx.error("$" + name + ": a file-scoped variable inside an included file is not supported");
+        if (depth_ != 0 && topDir_.empty())
+            lx.error("$" + name + ": a file-scoped variable inside an included file is not supported");
         std::filesystem::path file(name.substr(0, mark));
-        if (file.is_relative()) file = std::filesystem::path(lx.sourceName()).parent_path() / file;
+        if (file.is_relative()) file = std::filesystem::path(topDirFor(lx)) / file;
         if (std::filesystem::path(lx.sourceName()).lexically_normal() == file.lexically_normal())
             lx.error("Attempt to re-read current dictionary " + file.string() + " for keyword " + name);
         ParseOptions sub = opts_;
@@ -1872,6 +2262,8 @@ std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::str
             value = caseDir() + "/system";
         else if (const char* env = std::getenv(var.c_str()))
             value = env;
+        else if (const char* w = var == "FOAM_TUTORIALS" ? std::getenv("WM_PROJECT_DIR") : nullptr)
+            value = std::string(w) + "/tutorials";  // as OpenFOAM's bashrc sets it
         else
             lx.error("undefined variable $" + var + " in path '" + raw + "'");
         return value + name.substr(e);
@@ -1939,7 +2331,7 @@ void Parser::includeFile(Lexer& lx, Dictionary& dict, const std::string& path, b
     FileHeader h;
     readHeader(sub, h);  // included files may carry their own header
     const std::vector<std::string> before = dict.keys();
-    Parser p(opts_, depth_ + 1);
+    Parser p(opts_, depth_ + 1, topDirFor(lx));
     p.mode_ = mode_;
     p.parseEntries(sub, dict, fs::path(resolved).parent_path().string(), 0);
     // Sub-dictionaries added by the include record the file they came from
@@ -2039,7 +2431,7 @@ bool Parser::includeFunction(Lexer& lx, Dictionary& dict, std::string call, cons
     }
     Dictionary file;
     {
-        Parser p(opts_, depth_ + 1);
+        Parser p(opts_, depth_ + 1, topDirFor(lx));
         if (!path.empty()) {
             std::string resolved;
             std::string content = readFileContents(path, &resolved);  // (before resolved is copied)
@@ -2065,7 +2457,7 @@ bool Parser::includeFunction(Lexer& lx, Dictionary& dict, std::string call, cons
     }
     for (const auto& [k, v] : named) {
         Lexer sub(k + " " + v + ";", "<#includeFunc " + key + ">");
-        Parser p(opts_, depth_ + 1);
+        Parser p(opts_, depth_ + 1, topDirFor(lx));
         p.mode_ = Dictionary::MergeMode::Overwrite;
         p.parseEntries(sub, func, fileDir, 0);
     }
@@ -2128,7 +2520,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
                 added.push_back(key);
             }
             Lexer sub(text, lx.sourceName());
-            Parser p(opts_, depth_ + 1);
+            Parser p(opts_, depth_ + 1, topDirFor(lx));
             p.mode_ = mode_;
             p.parseEntries(sub, dict, fileDir, 0);
         }
@@ -2141,7 +2533,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         if (opts_.foundation && opts_.etcDirs.empty()) {
             if (const char* builtin = builtinEtcFile(name, true); builtin && name.rfind("caseDicts/mesh/", 0) == 0) {
                 Lexer sub(builtin, "<builtin etc/" + name + ">");
-                Parser p(opts_, depth_ + 1);
+                Parser p(opts_, depth_ + 1, topDirFor(lx));
                 p.mode_ = mode_;
                 p.parseEntries(sub, dict, fileDir, 0);
                 return;
@@ -2159,9 +2551,18 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
                 return;
             }
         }
-        if (const char* builtin = builtinEtcFile(name)) {
+        const char* builtin = builtinEtcFile(name);
+        // caseDicts/functions/ exists only in OpenFOAM 13, so its files are
+        // looked up before the dialect is known (controlDict functions). A
+        // utility that does not set the dialect (foamDictionary) goes by the
+        // case's controlDict.
+        const bool of13 = !builtin && (opts_.foundation || foundationDialect() ||
+                                       (!opts_.caseDir.empty() && isFoundationCase(opts_.caseDir)));
+        if (!builtin && of13) builtin = builtinEtcFile(name, true);
+        if (!builtin && (of13 || name.rfind("caseDicts/functions/", 0) == 0)) builtin = foundationEtcConfig(name);
+        if (builtin) {
             Lexer sub(builtin, "<builtin etc/" + name + ">");
-            Parser p(opts_, depth_ + 1);
+            Parser p(opts_, depth_ + 1, topDirFor(lx));
             p.mode_ = mode_;
             p.parseEntries(sub, dict, fileDir, 0);
             return;
@@ -2187,7 +2588,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             if (!error.empty()) lx.error(error);
             if (!text.empty()) {
                 Lexer sub(text, "<#" + d + rest + ">");
-                Parser p(opts_, depth_ + 1);
+                Parser p(opts_, depth_ + 1, topDirFor(lx));
                 p.mode_ = mode_;
                 p.parseEntries(sub, dict, fileDir, 0);
                 return;
@@ -2195,9 +2596,15 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             if (!found && d == "includeFuncIfPresent") return;
             missing13 = !found;
         }
+        // OpenFOAM.com: its own template files (system/, etc/caseDicts, or
+        // Vela's built-in copies) come before the Foundation-form templates
+        // below (scalarTransport differs between the two).
+        if (!(opts_.foundation || foundationDialect()) && (d == "includeFunc" || d == "includeFuncIfPresent") &&
+            includeFunction(lx, dict, rest, fileDir))
+            return;
         if (const std::string text = expandIncludeTemplate(d, rest); !text.empty()) {
             Lexer sub(text, "<#" + d + rest + ">");
-            Parser p(opts_, depth_ + 1);
+            Parser p(opts_, depth_ + 1, topDirFor(lx));
             p.mode_ = mode_;
             p.parseEntries(sub, dict, fileDir, 0);
             return;
@@ -2228,7 +2635,7 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             if (!error.empty()) lx.error(error);
             if (!text.empty()) {
                 Lexer sub(text, "<#" + d + rest + ">");
-                Parser p(opts_, depth_ + 1);
+                Parser p(opts_, depth_ + 1, topDirFor(lx));
                 p.mode_ = mode_;
                 p.parseEntries(sub, dict, fileDir, 0);
                 return;
@@ -2239,6 +2646,24 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         if (!(opts_.foundation || foundationDialect()) && (d == "includeFunc" || d == "includeFuncIfPresent") &&
             includeFunction(lx, dict, rest, fileDir))
             return;
+        // (An OpenFOAM.com case: an ESI release set for the run, or the
+        // case's controlDict banner names one. A case whose dialect is not
+        // known yet, such as an OpenFOAM 13 case on its first read, skips.)
+        const auto esiCase = [&] {
+            if (esiVersion() > 0) return true;
+            const std::string dir = !opts_.caseDir.empty() ? opts_.caseDir : fs::path(fileDir).parent_path().string();
+            return esiBannerVersion(dir) > 0;
+        };
+        if (!(opts_.foundation || foundationDialect()) && d == "includeFunc" && esiCase()) {
+            // OpenFOAM.com warns "Cannot find functionObject file" and then
+            // stops reading the dictionary with a fatal error.
+            std::string what = rest;
+            what.erase(0, what.find_first_not_of(" \t"));
+            lx.error("#includeFunc " + what +
+                     ": cannot find the function-object file (searched system/, $FOAM_ETC or "
+                     "$WM_PROJECT_DIR/etc/caseDicts/postProcessing, and Vela's built-in templates)");
+        }
+        if (!(opts_.foundation || foundationDialect()) && d == "includeFuncIfPresent") return;
         warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring #" + d + rest);
         return;
     }
@@ -2280,6 +2705,19 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             mode_ = Dictionary::MergeMode::Merge;
         else
             lx.error("unknown #inputMode " + m);
+        return;
+    }
+    if (d == "codeDict") {
+        // OpenFOAM 14: the code sets entries of `dict`, which become entries
+        // of this dictionary.
+        const std::string text = codeStream(lx, dict, tok, fileDir, true);
+        Lexer olx(text, lx.sourceName() + " (#codeDict output)");
+        parseEntries(olx, dict, fileDir, 0);
+        return;
+    }
+    if (d == "codeBlock" || d == "endCodeBlock") {
+        // OpenFOAM 14 compiles the #codeDict/#codeStream entries between
+        // these into one library; here each is compiled on its own.
         return;
     }
     if (d == "codeStream") {

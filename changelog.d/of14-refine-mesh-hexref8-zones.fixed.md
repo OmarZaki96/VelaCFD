@@ -1,0 +1,1 @@
+- `vela refineMesh` with `hexRef8 yes` now refines several zones in turn, as OpenFOAM 14 does: the refinement levels, refinement history and level-0 edge carry from one zone to the next, so nested and overlapping zones refine again. OpenFOAM 14's hotWire solid region now matches OpenFOAM 14 file for file.

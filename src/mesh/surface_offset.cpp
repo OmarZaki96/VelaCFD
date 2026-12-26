@@ -209,13 +209,82 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
         const double m = norm(normal[v]);
         if (m > 0) normal[v] = mul(1.0 / m, normal[v]);
     }
+    // Mitred vertices: the face planes meeting there (clusters of the
+    // incident layered triangles' normals, angle-weighted) and the
+    // displacement per unit thickness that is 1 from each of them.
+    std::vector<char> sharp(nP, 0);
+    std::vector<V3> mitreDir(nP, V3{0, 0, 0});
+    if (s.mitre) {
+        const double cosM = std::cos(s.mitreAngle * 3.14159265358979323846 / 180.0);
+        std::vector<std::vector<std::size_t>> vt(nP);
+        for (std::size_t t = 0; t < nT; ++t)
+            if (layered[t])
+                for (int j = 0; j < 3; ++j) vt[static_cast<std::size_t>(tris[t][j])].push_back(t);
+        for (std::size_t v = 0; v < nP; ++v) {
+            if (!isLayered[v] || stop[v]) continue;
+            std::vector<V3> planes;  // angle-weighted sums
+            for (std::size_t t : vt[v]) {
+                int j = 0;
+                while (tris[t][j] != static_cast<int>(v)) ++j;
+                const V3& p = points[v];
+                const V3 e1 = sub(points[static_cast<std::size_t>(tris[t][(j + 1) % 3])], p);
+                const V3 e2 = sub(points[static_cast<std::size_t>(tris[t][(j + 2) % 3])], p);
+                const double c = dot(e1, e2) / std::max(1e-300, norm(e1) * norm(e2));
+                const V3 w = mul(std::acos(std::clamp(c, -1.0, 1.0)), triN[t]);
+                bool placed = false;
+                for (V3& pl : planes) {
+                    const double m = norm(pl);
+                    if (m > 0 && dot(pl, triN[t]) >= cosM * m) {
+                        pl = add(pl, w);
+                        placed = true;
+                        break;
+                    }
+                }
+                if (!placed) planes.push_back(w);
+            }
+            if (planes.size() < 2) continue;
+            // Least squares n_i . d = 1 (normal equations, a little
+            // regularised along the mean normal for two planes).
+            double A[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}, b[3] = {0, 0, 0};
+            for (V3 n : planes) {
+                const double m = norm(n);
+                if (m <= 0) continue;
+                n = mul(1.0 / m, n);
+                for (int i = 0; i < 3; ++i) {
+                    b[i] += n[i];
+                    for (int k = 0; k < 3; ++k) A[i][k] += n[i] * n[k];
+                }
+            }
+            for (int i = 0; i < 3; ++i) A[i][i] += 1e-9;
+            const double det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) -
+                               A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+                               A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+            if (std::abs(det) < 1e-12) continue;
+            V3 d{};
+            for (int c = 0; c < 3; ++c) {
+                double M[3][3];
+                for (int i = 0; i < 3; ++i)
+                    for (int k = 0; k < 3; ++k) M[i][k] = k == c ? b[i] : A[i][k];
+                d[static_cast<std::size_t>(c)] = (M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) -
+                                                  M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) +
+                                                  M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0])) /
+                                                 det;
+            }
+            // Mitres longer than 2.5 thicknesses (edges turning by more
+            // than ~132 degrees) are left to the smoothed normal.
+            const double len = norm(d);
+            if (!(len > 0) || len > 2.5 || dot(d, normal[v]) <= 0) continue;
+            sharp[v] = 1;
+            mitreDir[v] = d;
+        }
+    }
     for (int it = 0; it < s.nSmoothNormals; ++it) {
         std::vector<V3> n2 = normal;
         for (std::size_t v = 0; v < nP; ++v) {
-            if (!isLayered[v]) continue;
+            if (!isLayered[v] || sharp[v]) continue;
             V3 m = normal[v];
             for (std::size_t q : nbr[v])
-                if (isLayered[q]) m = add(m, normal[q]);
+                if (isLayered[q] && !sharp[q]) m = add(m, normal[q]);
             const double l = norm(m);
             if (l > 0) n2[v] = mul(1.0 / l, m);
         }
@@ -316,7 +385,8 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
     // Offset triangles must keep their orientation.
     auto offset = [&]() {
         std::vector<V3> q(nP);
-        for (std::size_t v = 0; v < nP; ++v) q[v] = t[v] > 0 ? add(points[v], mul(t[v], normal[v])) : points[v];
+        for (std::size_t v = 0; v < nP; ++v)
+            q[v] = t[v] > 0 ? add(points[v], mul(t[v], sharp[v] ? mitreDir[v] : normal[v])) : points[v];
         return q;
     };
     std::vector<V3> q = offset();

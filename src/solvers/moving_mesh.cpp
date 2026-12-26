@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <ostream>
+#include <set>
 
 #include "../mesh/ncc/stitcher.hpp"
 #include "vela/core/exec.hpp"
@@ -107,13 +108,20 @@ void remapNonConformalMappedPatchFields(const fv::FvContext& ctx, const NonConfo
                                         const std::vector<fv::volScalarField*>& more) {
     const std::vector<NonConformalPatchFaceMap> maps = nonConformalMappedPatchMaps(before, after);
     if (maps.empty()) return;
-    // (the registry holds the solver's own, non-const fields)
+    // (the registry holds the solver's own, non-const fields). A field
+    // registered under two names (nut is also "turbulence:nut") or passed
+    // in more as well is remapped once: a second remap would move its
+    // already-remapped values again.
+    std::set<const void*> done;
     for (const auto& [name, f] : ctx.registry().scalarFields())
-        for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<scalar>&>(*f), m);
+        if (done.insert(f).second)
+            for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<scalar>&>(*f), m);
     for (const auto& [name, f] : ctx.registry().vectorFields())
-        for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<Vec3>&>(*f), m);
+        if (done.insert(f).second)
+            for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<Vec3>&>(*f), m);
     for (fv::volScalarField* f : more)
-        for (const auto& m : maps) remapMappedPatchField(ctx, *f, m);
+        if (done.insert(f).second)
+            for (const auto& m : maps) remapMappedPatchField(ctx, *f, m);
 }
 
 void IncompressibleSolver::createMeshMotion(double t0) {
@@ -400,9 +408,9 @@ void IncompressibleSolver::restartMovingWalls() {
 // movingWallVelocity: Up = (Cf - Cf0)/deltaT with its normal component
 // replaced by the mesh flux's, Un = meshPhi/|Sf| (fvc::meshPhi(U), one call
 // per patch). atRest: the old face centres are the current ones (Up = Un n).
-bool IncompressibleSolver::updateMovingWallVelocity(bool atRest) {
+bool IncompressibleSolver::updateMovingWallVelocity(bool atRest, fv::volVectorField* field) {
     const double dt = time_->deltaT();
-    fv::volVectorField& U = *U_;
+    fv::volVectorField& U = field ? *field : *U_;
     bool any = false;
     for (label i = 0; i < U.nPatches(); ++i) {
         // movingWallSlipVelocity (OpenFOAM Foundation): refValue = n Un.
@@ -997,7 +1005,8 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         v0.dimensions = dimensions(0, 3, 0);
         v0.internalUniform = false;
         const std::vector<scalar> h = ctx_->mesh().V0().toHost();
-        v0.internal.assign(h.begin(), h.end());
+        // (decomposed: V0 also holds the ghost cells' volumes)
+        v0.internal.assign(h.begin(), h.begin() + std::min<std::size_t>(h.size(), ctx_->nCells()));
         data.push_back(std::move(v0));
     }
     if (meshPhiCNExists_ && meshPhiCN0_.size() == ctx_->nFaces()) {
@@ -1083,6 +1092,7 @@ void IncompressibleSolver::remapStitchedFaceFields(const NonConformalStitchLayou
         if (a->size() == nf) remapNonConformalValues(before, final, *a);
     for (Array<scalar>* a : {&phi_->values(), &phiOld_, &phiOldOld_})
         if (a->size() == nf) remapNonConformalFlux(before, final, *a);
+    remapSolverStitchedFaceFields(before, final);
 }
 
 // What the moving non-conformal couples have been validated with

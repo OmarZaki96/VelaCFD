@@ -244,6 +244,8 @@ def plain_newer(release, status, d, tutorial=""):
     first = d.split(";")[0].upper()
     if status == "matches":
         return ("coming", COMING) if any(k in first for k in PENDING) else ("matches", "")
+    if status == "coming":
+        return "coming", COMING
     if status in ("mesh-only",):
         return "mesh", "Mesh-only tutorial; no solver runs."
     if status == "not a case":

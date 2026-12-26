@@ -11,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
+#include <unordered_map>
 
 #include "../functionObjects/point_interpolation.hpp"
 #include "vela/core/distributed.hpp"
@@ -244,8 +245,10 @@ void cellMDLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradT
                 }
             }
             GradType<T> G = g[c];
+            // Face by face in OpenFOAM's order (coupled faces with their
+            // patch): each projection starts from the previous one.
             for (label q = v.m.cellFaceOffsets[c]; q < v.m.cellFaceOffsets[c + 1]; ++q) {
-                const label f = v.m.cellFaces[q];
+                const label f = v.m.cellFacesFoam[q];
                 if (f >= v.m.nInternalFaces && v.boundaryActive[f - v.m.nInternalFaces] == 0) continue;
                 const Vec3 dcf = v.m.Cf[f] - v.m.C[c];
                 for (int d = 0; d < nc; ++d) {
@@ -282,8 +285,9 @@ void faceLimitKernel(const FvView v, const T* vi, const T* vb, const scalar* fix
             const T vc = vi[c];
             GradType<T> G = g[c];
             scalar lim = 1;
+            // faceMDLimited projects face by face: OpenFOAM's face order.
             for (label q = v.m.cellFaceOffsets[c]; q < v.m.cellFaceOffsets[c + 1]; ++q) {
-                const label f = v.m.cellFaces[q];
+                const label f = v.m.cellFacesFoam[q];
                 T vo, vn;
                 bool ownerSide = true;
                 if (f < v.m.nInternalFaces) {
@@ -647,6 +651,35 @@ VELA_HD inline Tensor skewOf(const Tensor& t) {
 //   sigma = max(sigmaMax tanh(A^3), sigmaMin),
 // recomputed at every use from the current U and nuEff, then linearly
 // interpolated to the faces (coupled faces from both sides).
+// OpenFOAM v2412 takes lTurb from max(nut, min((Cs delta)^2 S, nutLim nut))
+// + nu (Cs 0.18), which is nuEff for nutLim 1.
+struct DesSigmaCoeffs {
+    scalar omegaLimSqr, kMin, c09, lMin, CDES, sMin, sMax, nutLim;
+};
+
+// sigma of one cell or boundary face; gam: the v2412 form, from nut and nu
+// (else from nuEff).
+VELA_HD inline scalar desSigma(const DesSigmaCoeffs& k, const Tensor& g, bool gam, scalar nuEff, scalar nut, scalar nu,
+                               scalar delta) {
+    const scalar CH1 = 3, CH2 = 1, CH3 = 2, Cs = scalar(0.18);
+    const scalar sqrt2 = std::sqrt(scalar(2));
+    const scalar S = sqrt2 * std::sqrt(magSqr(symm(g)));
+    const scalar Om = sqrt2 * std::sqrt(magSqr(skewOf(g)));
+    const scalar S2O2 = scalar(0.5) * (S * S + Om * Om);
+    const scalar B = CH3 * Om * maxS(S, Om) / maxS(S2O2, k.omegaLimSqr);
+    const scalar K = maxS(std::sqrt(S2O2), k.kMin);
+    scalar nuT = nuEff;
+    if (gam) {
+        const scalar csd = Cs * delta;
+        nuT = maxS(nut, minS(csd * csd * S, k.nutLim * nut)) + nu;
+    }
+    const scalar lTurb = std::sqrt(maxS(nuT / (k.c09 * K), scalar(0)));
+    const scalar B2 = B * B;
+    const scalar gB = std::tanh(B2 * B2);
+    const scalar A = CH2 * maxS(scalar(0), k.CDES * delta / maxS(lTurb * gB, k.lMin) - scalar(0.5));
+    return maxS(k.sMax * std::tanh(std::pow(A, CH1)), k.sMin);
+}
+
 SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme& d) {
     const FieldRegistry& reg = ctx.registry();
     const VolField<Vec3>* U = reg.vectorField("U");
@@ -656,6 +689,11 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
         throw std::runtime_error(
             "DEShybrid scheme requires a turbulence model (velocity U and nuEff); not "
             "available in this solver");
+    const bool v2412 = io::v2412Dialect();
+    const VolField<scalar>* nutF = v2412 ? reg.scalarField("turbulence:nut") : nullptr;
+    if (v2412 && !nutF) throw std::runtime_error("DEShybrid scheme: the turbulence model's nut is not registered");
+    const VolField<scalar>* nuF = v2412 ? reg.turbulenceNuField() : nullptr;
+    const scalar nuConst = static_cast<scalar>(reg.turbulenceNu());
     const Array<scalar>* delta = reg.lesDelta(d.deltaName);
     if (!delta)
         throw std::runtime_error("DEShybrid scheme: the turbulence model has no LES delta field '" + d.deltaName +
@@ -665,33 +703,55 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
     auto factor = derivedField<scalar>(ctx, "DEShybrid:Factor");
     const Tensor* g = gU->internal().data();
     const scalar* nu = nuEff->internal().data();
+    const scalar* nut = nutF ? nutF->internal().data() : nullptr;
+    const scalar* nuL = nuF ? nuF->internal().data() : nullptr;
     const scalar* dl = delta->data();
     scalar* fc = factor.internal().data();
+    DesSigmaCoeffs k;
     const scalar tau0 = d.L0 / d.U0;
     const scalar omegaLim = d.OmegaLim / tau0;
-    const scalar omegaLimSqr = omegaLim * omegaLim;
-    const scalar kMin = scalar(0.1) / tau0;
-    const scalar c09 = std::pow(scalar(0.09), scalar(1.5));
-    const scalar lMin = scalar(1.0e-15) * d.L0;
-    const scalar CDES = d.CDES, sMin = d.sigmaMin, sMax = d.sigmaMax;
-    const scalar CH1 = 3, CH2 = 1, CH3 = 2;
-    const scalar sqrt2 = std::sqrt(scalar(2));
+    k.omegaLimSqr = omegaLim * omegaLim;
+    k.kMin = scalar(0.1) / tau0;
+    k.c09 = std::pow(scalar(0.09), scalar(1.5));
+    k.lMin = scalar(1.0e-15) * d.L0;
+    k.CDES = d.CDES;
+    k.sMin = d.sigmaMin;
+    k.sMax = d.sigmaMax;
+    k.nutLim = d.nutLim;
+    const bool gam = nut != nullptr;
     parallel_for(
         ctx.nCells(), VELA_LAMBDA(label c) {
-            const scalar S = sqrt2 * std::sqrt(magSqr(symm(g[c])));
-            const scalar Om = sqrt2 * std::sqrt(magSqr(skewOf(g[c])));
-            const scalar S2O2 = scalar(0.5) * (S * S + Om * Om);
-            const scalar B = CH3 * Om * maxS(S, Om) / maxS(S2O2, omegaLimSqr);
-            const scalar K = maxS(std::sqrt(S2O2), kMin);
-            const scalar lTurb = std::sqrt(maxS(nu[c] / (c09 * K), scalar(0)));
-            const scalar B2 = B * B;
-            const scalar gB = std::tanh(B2 * B2);
-            const scalar A = CH2 * maxS(scalar(0), CDES * dl[c] / maxS(lTurb * gB, lMin) - scalar(0.5));
-            fc[c] = maxS(sMax * std::tanh(std::pow(A, CH1)), sMin);
+            const scalar nuT = gam ? scalar(0) : nu[c];
+            fc[c] = desSigma(k, g[c], gam, nuT, gam ? nut[c] : scalar(0), nuL ? nuL[c] : nuConst, dl[c]);
         });
-    // Boundary values only feed boundary faces, where both schemes take the
-    // boundary value; coupled faces read the neighbour cells.
     factor.correctBoundaryConditions();
+    // Boundary values only feed boundary faces, where both schemes take the
+    // boundary value (coupled faces read the neighbour cells), but they are
+    // part of the field the blendingFactor function object reduces: on the
+    // uncoupled patches OpenFOAM evaluates the expression with the patch
+    // values of grad(U), nut, nu and the LES delta, which keeps its
+    // constructed value SMALL there.
+    {
+        const auto& patches = ctx.patches();
+        const label nIn = ctx.nInternalFaces();
+        const Tensor* gb = gU->boundary().data();
+        const scalar* nub = nuEff->boundary().data();
+        const scalar* nutb = nutF ? nutF->boundary().data() : nullptr;
+        const scalar* nuLb = nuF ? nuF->boundary().data() : nullptr;
+        scalar* fb = factor.boundary().data();
+        const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);  // OpenFOAM SMALL
+        for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+            const Patch& p = patches[pi];
+            if (ctx.coupledPatch(static_cast<label>(pi)) || p.type == "empty" || p.size == 0) continue;
+            const label b0 = p.start - nIn;
+            parallel_for(
+                p.size, VELA_LAMBDA(label i) {
+                    const label b = b0 + i;
+                    const scalar nuT = gam ? scalar(0) : nub[b];
+                    fb[b] = desSigma(k, gb[b], gam, nuT, gam ? nutb[b] : scalar(0), nuLb ? nuLb[b] : nuConst, small);
+                });
+        }
+    }
     return fvc::interpolate(factor);
 }
 
@@ -955,6 +1015,11 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         const auto& g = *gp;
         tvdWeightsScalar(v, pphi, vf.internal().data(), g.internal().data(), s.kind, s.coeff, w.data(), s.bounded01);
     } else if constexpr (std::is_same_v<T, Vec3> || std::is_same_v<T, SymmTensor>) {
+        // OpenFOAM builds the bounded (...01) limited schemes for scalars
+        // only: "Unknown discretisation scheme" for any other field.
+        if (s.bounded01)
+            io::refuse("divSchemes", "a bounded (01) limited scheme for the non-scalar field " + vf.name() +
+                                         " (OpenFOAM has them for scalar fields only)");
         if constexpr (std::is_same_v<T, Vec3>) {
             if (s.vectorLimiter) {
                 const auto gp = fvc::gradShared(vf, gs);
@@ -1341,6 +1406,10 @@ void tensorRowKernel(label n, const Tensor* t, int r, Vec3* out) {
 // ==================================================================== fvc
 namespace fvc {
 
+SurfaceField<scalar> desHybridBlendingFactor(const FvContext& ctx, const DesHybridScheme& d) {
+    return desHybridFactor(ctx, d);
+}
+
 template <class T>
 SurfaceField<T> interpolate(const VolField<T>& vf) {
     vf.updateGhosts();
@@ -1477,9 +1546,39 @@ surfaceScalarField flux(const volVectorField& U) {
 // volPointInterpolation), and the correction is that mean minus the linear
 // face value. Boundary faces get none (coupled patches are refused). Host
 // work: the cell-to-point interpolation is the sampling one.
+// The processor patches of the context's mesh as the point interpolation
+// needs them (rebuilt from the couplings: the neighbouring process and the
+// message tag of each processor patch).
+std::vector<parallel::ProcessorPatch> contextProcessorPatches(const FvContext& ctx) {
+    std::vector<parallel::ProcessorPatch> out;
+    const PolyMesh& pm = *ctx.registry().polyMesh();
+    const Couplings& cp = ctx.mesh().couplings();
+    label ghost = 0;
+    for (std::size_t i = 0; i < pm.patches.size(); ++i) {
+        const Patch& p = pm.patches[i];
+        if (p.type != "processor") continue;
+        parallel::ProcessorPatch pp;
+        pp.patchi = static_cast<label>(i);
+        pp.neighbProcNo = i < cp.patchNeighbProc.size() ? cp.patchNeighbProc[i] : -1;
+        pp.tag = i < cp.patchProcTag.size() ? cp.patchProcTag[i] : 0;
+        pp.start = p.start;
+        pp.size = p.size;
+        pp.ghostStart = ghost;
+        ghost += p.size;
+        out.push_back(pp);
+    }
+    return out;
+}
+
+functionObjects::CellPointInterpolation makePointInterpolation(const FvContext& ctx) {
+    const PolyMesh& pm = *ctx.registry().polyMesh();
+    if (dist::active()) return functionObjects::CellPointInterpolation(pm, contextProcessorPatches(ctx));
+    return functionObjects::CellPointInterpolation(pm);
+}
+
 class PointLinearData : public RegistryObject {
 public:
-    explicit PointLinearData(const FvContext& ctx) : interp(*ctx.registry().polyMesh()) {
+    explicit PointLinearData(const FvContext& ctx) : interp(makePointInterpolation(ctx)) {
         const label nf = ctx.nFaces();
         Array<scalar> w(nf);
         linalg::copy(w.span(), Span<const scalar>(ctx.view().m.weights, nf));
@@ -1494,19 +1593,49 @@ public:
         }
         for (label f = 0; f < nInt; ++f)
             if (fvFace[static_cast<std::size_t>(f)] < 0) fvFace[static_cast<std::size_t>(f)] = f;
+        // Processor faces: mesh.C()'s processor patch values, which are the
+        // neighbouring cells' centres as received (an evaluated processor
+        // patch field holds the neighbour's values), by poly face.
+        if (dist::active()) {
+            const PolyMesh& pm = *ctx.registry().polyMesh();
+            const std::vector<Vec3>& C = ctx.mesh().hostGeometry().cellCentres;
+            const std::vector<parallel::ProcessorPatch> procs = contextProcessorPatches(ctx);
+            label n = 0;
+            for (const auto& pp : procs) n += pp.size;
+            std::vector<Vec3> own(static_cast<std::size_t>(n));
+            for (const auto& pp : procs)
+                for (label k = 0; k < pp.size; ++k)
+                    own[static_cast<std::size_t>(pp.ghostStart + k)] =
+                        C[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pp.start + k)])];
+            const std::vector<Vec3> nbr = parallel::exchangeFaceVectors(procs, own);
+            for (const auto& pp : procs)
+                for (label k = 0; k < pp.size; ++k)
+                    procNbrC[pp.start + k] = nbr[static_cast<std::size_t>(pp.ghostStart + k)];
+        }
     }
     functionObjects::CellPointInterpolation interp;
     std::vector<scalar> weights;
     std::vector<label> fvFace;
+    std::unordered_map<label, Vec3> procNbrC;
 };
 
 template <class T>
 Array<T> pointLinearCorrection(const VolField<T>& vf) {
     const FvContext& ctx = vf.context();
     const PolyMesh* pm = ctx.registry().polyMesh();
-    if (!pm || ctx.mesh().couplings().nGhosts > 0 || dist::active() || ctx.overset())
+    const Couplings& cp = ctx.mesh().couplings();
+    // Cyclic and processor patches only (OpenFOAM's coupled-patch
+    // correction below); the point interpolation across the others
+    // (AMI, ACMI, processorCyclic, non-conformal couples) is not checked.
+    bool other = !pm || ctx.overset();
+    if (pm)
+        for (const Patch& p : pm->patches)
+            other = other || ((isCoupledPatchType(p.type) || p.type == "processorCyclic") && p.type != "cyclic" &&
+                              p.type != "processor");
+    for (const char g : cp.ghostPlaceholder) other = other || g;
+    if (other)
         io::refuse("gradSchemes", "Gauss pointLinear gradient of " + vf.name() +
-                                      " on a mesh with coupled or processor patches (supported on uncoupled meshes)");
+                                      " on a mesh with coupled patches other than cyclic and processor ones");
     FieldRegistry& reg = ctx.registry();
     auto data = std::dynamic_pointer_cast<PointLinearData>(reg.object("fv:pointLinear"));
     if (!data) {
@@ -1515,6 +1644,22 @@ Array<T> pointLinearCorrection(const VolField<T>& vf) {
     }
     const std::vector<T> cv = vf.internalToHost();
     const std::vector<T> pv = data->interp.pointValues(cv, vf.boundaryToHost());
+    // Coupled faces (internal faces with a ghost neighbour): the ghost
+    // values (transformed) and centres, the faces' own centres.
+    const label nG = cp.nGhosts;
+    std::vector<T> gv;
+    std::vector<Vec3> gCf;
+    std::vector<label> fvNbr;
+    if (nG > 0) {
+        vf.updateGhosts();
+        gv = vf.internal().toHost();
+        const FvView fvv = ctx.view();
+        gCf.resize(static_cast<std::size_t>(ctx.nFaces()));
+        mem::copyBackendToHost(gCf.data(), fvv.m.Cf, gCf.size() * sizeof(Vec3));
+        fvNbr.resize(static_cast<std::size_t>(ctx.nInternalFaces()));
+        mem::copyBackendToHost(fvNbr.data(), fvv.m.neighbour, fvNbr.size() * sizeof(label));
+    }
+    const label nPolyInt = pm->nInternalFaces();
     const std::vector<Vec3>& C = ctx.mesh().hostGeometry().cellCentres;
     const std::vector<label>& polyFace = ctx.mesh().polyFaces();
     const label nf = ctx.nFaces(), nInt = ctx.nInternalFaces();
@@ -1525,6 +1670,37 @@ Array<T> pointLinearCorrection(const VolField<T>& vf) {
     };
     for (label f = 0; f < nInt; ++f) {
         const label pf = polyFace[static_cast<std::size_t>(f)];
+        if (pf >= nPolyInt) {
+            // A coupled face, from this side (OpenFOAM's coupled-patch loop):
+            // the fan point between the owner centre and the patch value of
+            // mesh.C(), which is the face centre on a cyclic patch (C's
+            // cyclic patches are sliced face centres) and the neighbouring
+            // cell's centre on a processor patch (an evaluated processor
+            // patch field holds the neighbour's values); the face value is
+            // the linear interpolate with the ghost value.
+            const label o = pm->owner[static_cast<std::size_t>(pf)];
+            const label j = fvNbr[static_cast<std::size_t>(f)];
+            const scalar w = data->weights[static_cast<std::size_t>(f)];
+            const Vec3& Co = C[static_cast<std::size_t>(o)];
+            const auto pc = data->procNbrC.find(pf);
+            const Vec3 nbrC = pc != data->procNbrC.end() ? pc->second : gCf[static_cast<std::size_t>(f)];
+            const Vec3 pi = w * Co + (scalar(1) - w) * nbrC;
+            const T sf = w * cv[static_cast<std::size_t>(o)] + (scalar(1) - w) * gv[static_cast<std::size_t>(j)];
+            const label* v = pm->face(pf);
+            const label nv = pm->faceSize(pf);
+            const auto P = [&](label k) { return pm->points[static_cast<std::size_t>(v[k])]; };
+            const auto V = [&](label k) { return pv[static_cast<std::size_t>(v[k])]; };
+            scalar at = triMag(pi, P(0), P(nv - 1));
+            scalar sumAt = at;
+            T sumPsip = at * (scalar(1) / scalar(3)) * (sf + V(0) + V(nv - 1));
+            for (label k = 1; k < nv; ++k) {
+                at = triMag(pi, P(k), P(k - 1));
+                sumAt += at;
+                sumPsip = sumPsip + at * (scalar(1) / scalar(3)) * (sf + V(k) + V(k - 1));
+            }
+            corr[static_cast<std::size_t>(f)] = sumPsip / sumAt - sf;
+            continue;
+        }
         const label o = pm->owner[static_cast<std::size_t>(pf)], n = pm->neighbour[static_cast<std::size_t>(pf)];
         // OpenFOAM (v1912 to v2412) places the fan point with the weight of
         // the face numbered like the OWNER CELL (w[owner[facei]]), not this
@@ -1646,16 +1822,29 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     if (s.faceLimited) {
         // OpenFOAM returns the unlimited gradient for k < SMALL.
         if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
-            if (ctx.mesh().couplings().nGhosts > 0 || dist::active() || ctx.overset())
+            // Coupled and processor faces are internal faces whose
+            // neighbour is the ghost (patchNeighbourField, transformed),
+            // limited from this side only, in OpenFOAM's face order: as
+            // OpenFOAM's coupled-patch loop. Not checked: ACMI, moving
+            // non-conformal couples (placeholder ghosts) and overset.
+            const auto& gp = ctx.mesh().couplings().ghostPlaceholder;
+            bool acmi = false;
+            if (const PolyMesh* pm = ctx.registry().polyMesh())
+                for (const Patch& p : pm->patches) acmi = acmi || p.type == "cyclicACMI";
+            if (acmi || ctx.overset() || std::find(gp.begin(), gp.end(), char(1)) != gp.end())
                 io::refuse("gradSchemes", std::string(s.multiDirectional ? "faceMDLimited" : "faceLimited") +
                                               " gradient of " + vf.name() +
-                                              " on a mesh with coupled or processor patches (supported on uncoupled "
-                                              "meshes)");
+                                              " on a mesh with ACMI, moving non-conformal or overset patches");
             if (s.limitCoeff >= smallNum) {
                 std::vector<scalar> fixedB(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
+                // OpenFOAM 13 and 14's calculatedFvPatchField does not fix the
+                // value (the ESI one does), so a calculated patch, such as a
+                // thermodynamic density's, does not bound the gradient there.
+                const bool calculatedFree = io::foundationDialect();
                 for (label i = 0; i < vf.nPatches(); ++i) {
                     const PatchField<T>& pf = vf.patchField(i);
                     if (!pf.fixesValue()) continue;
+                    if (calculatedFree && pf.type() == "calculated") continue;
                     for (label j = 0; j < pf.size(); ++j)
                         fixedB[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + j)] = 1;
                 }

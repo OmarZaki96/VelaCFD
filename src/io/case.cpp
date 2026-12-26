@@ -209,7 +209,13 @@ ControlDict readControlDict(const std::string& caseDir) {
         // OpenFOAM Foundation: function objects in system/functions; OpenFOAM
         // 13 ignores controlDict's functions when that file exists.
         {
-            Dictionary f = readDictionary(ff, po);
+            // Only OpenFOAM Foundation reads system/functions: its
+            // #includeFunc calls are Foundation ones (dictionary arguments
+            // such as cellZone={...} included), whatever the dialect flag says
+            // this early.
+            ParseOptions fpo = po;
+            fpo.foundation = true;
+            Dictionary f = readDictionary(ff, fpo);
             f.setSourceName(ff);
             c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
         }
@@ -333,6 +339,15 @@ CaseLocal<int> esiVersionFlagValue(0);  // per case (vela ensemble)
 int& esiVersionFlag() { return esiVersionFlagValue.get(); }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
+
+namespace {
+int& foundationVersionFlag() {
+    static int v = 0;
+    return v;
+}
+}  // namespace
+void setFoundationVersion(int version) { foundationVersionFlag() = version; }
+int foundationVersion() { return foundationVersionFlag(); }
 namespace {
 CaseLocal<bool> combinedWallFlagValue(true);  // per case (vela ensemble)
 bool& combinedWallFlag() { return combinedWallFlagValue.get(); }
@@ -364,7 +379,7 @@ bool isFoundationCase(const std::string& caseDir) {
         return false;
     }
     // The Foundation's banner, or its application layout: foamRun or
-    // foamMultiRun with a `solver` (module) entry.
+    // foamMultiRun with a `solver` (module) or `regionSolvers` entry.
     if (text.find("https://openfoam.org") != std::string::npos) return true;
     std::istringstream is(text);
     std::string line;
@@ -378,6 +393,8 @@ bool isFoundationCase(const std::string& caseDir) {
         if (!value.empty() && value.back() == ';') value.pop_back();
         if (key == "application" && (value == "foamRun" || value == "foamMultiRun")) return true;
         if (key == "solver" && !value.empty()) return true;
+        // foamMultiRun's region modules (no older version reads this).
+        if (key == "regionSolvers") return true;
     }
     return false;
 }
@@ -444,6 +461,11 @@ bool& v2412Flag() { return v2412FlagValue.get(); }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
+namespace {
+CaseLocal<bool> libraryOnlyFlagValue(false);  // per case (vela ensemble)
+bool& libraryOnlyFlag() { return libraryOnlyFlagValue.get(); }
+}  // namespace
+void setFoundationLibraryOnly(bool on) { libraryOnlyFlag() = on; }
 int bannerVersion(const std::string& path) {
     std::ifstream in(path);
     std::string line;
@@ -464,7 +486,7 @@ int bannerVersion(const std::string& path) {
 }
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
-    return foundationFlag() && !v1912;
+    return foundationFlag() && !v1912 && !libraryOnlyFlag();
 }
 
 namespace {
@@ -515,7 +537,9 @@ namespace {
 // controlDict's cacheTemporaryObjects names: OpenFOAM keeps those
 // temporaries (an fvModel's <model><field>Su) for function objects.
 bool cachedTemporaryObject(const std::string& caseDir, const std::string& name) {
-    const fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    // (OpenFOAM 13 reads controlDict.orig when there is no controlDict)
+    if (!fs::exists(p)) p += ".orig";
     if (!fs::exists(p)) return false;
     ParseOptions po;
     const Dictionary d = readDictionary(p.string(), po);
@@ -976,7 +1000,16 @@ namespace {
 // laminar kappa/Cp. Other models are refused. Applies to the Foundation
 // layout only (momentumTransport or thermophysicalTransport present).
 void foundationThermophysicalTransport(TurbulenceProperties& t) {
-    const std::string file = (fs::path(t.file).parent_path() / "thermophysicalTransport").string();
+    // A phase's momentumTransport.<phase> pairs with thermophysicalTransport.<phase>.
+    std::string group;
+    {
+        const std::string name = fs::path(t.file).filename().string();
+        for (const char* base : {"momentumTransport", "turbulenceProperties"}) {
+            const std::string b(base);
+            if (name.rfind(b, 0) == 0 && name.size() > b.size() && name[b.size()] == '.') group = name.substr(b.size());
+        }
+    }
+    const std::string file = (fs::path(t.file).parent_path() / ("thermophysicalTransport" + group)).string();
     const bool turbulent = t.simulationType == "RAS" || t.simulationType == "LES";
     // A case that still has v1912's turbulenceProperties (and no
     // thermophysicalTransport) keeps v1912's Prt.
@@ -993,6 +1026,11 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         const std::string type = turbulent ? t.simulationType : std::string("laminar");
         std::string model = turbulent ? "eddyDiffusivity" : "Fourier";
         const Dictionary* sub = d.findDict(type);
+        // OpenFOAM reads only the sub-dictionary of the momentum transport's
+        // simulationType; the others stay unread.
+        for (const char* other : {"laminar", "RAS", "LES"})
+            if (type != other)
+                if (const Entry* e = d.findEntry(other)) markAllUsed(*e);
         if (sub) {
             sub->readIfPresent("model", model);
             // The model's coefficients: <model>Coeffs, and from OpenFOAM 14

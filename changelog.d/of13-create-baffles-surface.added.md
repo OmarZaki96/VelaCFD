@@ -1,0 +1,2 @@
+- OpenFOAM 13 `createBaffles` selects faces with any searchable surface (`type surface` with a cylinder, disk or triSurface, besides plates): the faces whose owner-to-neighbour centre segment crosses the surface, flipped where its normal opposes the segment (mixerVesselHorizontal2DParticles).
+- `#codeStream` and coded entries can include `transform.H` and `transformField.H`: `Rx`, `Ry`, `Rz`, `transform` of a vector or a vector field, and `append` of a value or a list (the vertices of OpenFOAM 13's mixerVessel2D blockMesh dictionary).

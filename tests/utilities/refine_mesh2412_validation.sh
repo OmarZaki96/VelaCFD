@@ -12,9 +12,16 @@
 #   set      a refineMeshDict on a cellSet, all directions, -overwrite
 #   few      one cell split in one direction (short lists), -overwrite
 #   binary   the whole mesh, binary writeFormat, into the next time
+#   vertex   a sheared block cut geometrically (geometricCut true,
+#            useHexTopology false) along tan1 and tan2: loops through
+#            vertices, loops v2412 drops as bad cuts ("Found loop on cell
+#            N that resulted in an unexpected bad cut.") and cuts again in
+#            further iterations, refinedCells in v2412's hash order
+#   skew     the same block sheared further, along tan1 only
 # Every file of the case (from its FoamFile line on) and the log from
 # "Create time" on must be identical. Must-fail control: the case with one
-# vertex of "cyclic" moved by 0.01 must FAIL. MAKE_REFERENCE=1 with v2412
+# vertex of "cyclic" moved by 0.01 (and the
+# sheared blocks sheared 0.01 more) must FAIL. MAKE_REFERENCE=1 with v2412
 # sourced rewrites the reference.
 #
 # Usage: tests/utilities/refine_mesh2412_validation.sh <build-dir> [work-dir]
@@ -33,7 +40,7 @@ REF="$HERE/data/refineMesh2412"
 REFINE=("$BUILD/vela" refineMesh)
 [ "${MAKE_REFERENCE:-}" = 1 ] && REFINE=(refineMesh)
 
-STEPS="set few binary"
+STEPS="set few binary vertex skew"
 
 dictOf() {  # set name, directions -> refineMeshDict
     cat << EOF
@@ -48,8 +55,59 @@ writeMesh false;
 EOF
 }
 
+shearedCase() {  # copy, shear, directions -> a sheared block with cellSet c0
+    local c=$1 s=$2 b
+    b=$(python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_decompose_par2412_cases as m; print(m.BANNER, end='')")
+    rm -rf "$c" && mkdir -p "$c/system" "$c/constant"
+    cat > "$c/system/controlDict" << EOF
+${b}FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application refineMesh; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;
+writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 10; writeCompression off;
+timeFormat general; timePrecision 6;
+EOF
+    cat > "$c/system/fvSchemes" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    echo 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }' > "$c/system/fvSolution"
+    cat > "$c/system/blockMeshDict" << EOF
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ( (0 0 0) (4 0 0) (4 3 0) (0 3 0) ($s 0 1) ($(python3 -c "print(4 + $s)") 0 1.3)
+           ($(python3 -c "print(4 + $s)") 3 1) ($s 3 1.2) );
+blocks ( hex (0 1 2 3 4 5 6 7) (4 3 3) simpleGrading (1 1.3 1) );
+edges ();
+boundary ( walls { type wall; faces ( (0 3 2 1) (4 5 6 7) (0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2) ); } );
+EOF
+    cat > "$c/system/topoSetDict" << 'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( { name c0; type cellSet; action new; source boxToCell; box (-10 -10 -10) (100 100 100); } );
+EOF
+    cat > "$c/system/refineMeshDict" << EOF
+FoamFile { version 2.0; format ascii; class dictionary; object refineMeshDict; }
+set c0;
+coordinateSystem global;
+globalCoeffs { tan1 (1 0.1 0); tan2 (0 1 0.2); }
+directions ( $3 );
+useHexTopology false;
+geometricCut true;
+writeMesh false;
+EOF
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" topoSet > log.topoSet 2>&1)
+    rm -f "$c"/log.*
+}
+
 prepare() {  # generated cases dir, copy, step -> meshed copy with sets
-    local c=$2
+    local c=$2 more=0
+    [ "$(basename "$1")" = control ] && more=0.01
+    case $3 in
+        vertex) shearedCase "$c" "$(python3 -c "print(0.9 + $more)")" "tan1 tan2"; return ;;
+        skew) shearedCase "$c" "$(python3 -c "print(3.6 + $more)")" tan1; return ;;
+    esac
     rm -rf "$c" && cp -r "$1/cyclic" "$c"
     rm -rf "$c/0/finite-area" "$c/system/finite-area" "$c/args" "$c/faMesh" "$c/post.py"
     sed -i 's/type cyclic;/type wall;/; s/neighbourPatch [a-z]*;//' "$c/system/blockMeshDict"

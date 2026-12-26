@@ -11,6 +11,8 @@
 #include <stdexcept>
 
 #include "vela/io/notices.hpp"
+#include "vela/mesh/coupling.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/incompressible.hpp"
 
@@ -159,6 +161,73 @@ void IncompressibleSolver::updateActiveBaffles() {
         std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(b.openFraction));
         Udata_.patches[static_cast<std::size_t>(b.wall)].dict.setText("openFraction", buf);
     }
+}
+
+}  // namespace vela::solvers
+
+namespace vela::solvers {
+
+void IncompressibleSolver::readAcmiScales(double t0) {
+    acmiScales_.clear();
+    // (interFoam rescales the overlap itself, fv::AcmiScaling.)
+    if (acmiScaleAllowed()) return;
+    const PolyMesh& pm = *polyMesh_;
+    for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+        const Patch& p = pm.patches[pi];
+        if (p.type != "cyclicACMI" || !p.coupling.acmiScale) continue;
+        std::size_t nb = pm.patches.size();
+        for (std::size_t q = 0; q < pm.patches.size(); ++q)
+            if (pm.patches[q].name == p.coupling.neighbourPatch) nb = q;
+        // OpenFOAM ignores (with a warning) the scale of the other half.
+        if (nb < pi) continue;
+        std::string app;
+        case_.control().dict.readIfPresent("application", app);
+        if (app != "pimpleFoam" && app != "simpleFoam")
+            io::refuse("cyclicACMIScale", "cyclicACMI patch " + p.name +
+                                              ": a time-varying scale is only supported by pimpleFoam and simpleFoam");
+        AcmiScale s;
+        s.patch = static_cast<label>(pi);
+        s.fn = fv::Function1<scalar>::New("scale", *p.coupling.acmiScale);
+        p.coupling.acmiScaleValue = s.fn->value(t0);
+        acmiScales_.push_back(std::move(s));
+    }
+}
+
+void IncompressibleSolver::updateAcmiScales() {
+    if (acmiScales_.empty()) return;
+    const long long ti = time_->timeIndex();
+    if (ti == acmiScaleTimeIndex_) return;
+    acmiScaleTimeIndex_ = ti;
+    const PolyMesh& pm = *polyMesh_;
+    bool changed = false;
+    for (const AcmiScale& s : acmiScales_) {
+        const scalar v = s.fn->value(time_->value());
+        const Patch& p = pm.patches[static_cast<std::size_t>(s.patch)];
+        if (v != p.coupling.acmiScaleValue) changed = true;
+        p.coupling.acmiScaleValue = v;
+    }
+    if (!changed) return;
+    // The areas from the masks at the new time and the unscaled faces.
+    MeshGeometry g;
+    g.faceCentres.resize(static_cast<std::size_t>(pm.nFaces()));
+    g.faceAreas.resize(g.faceCentres.size());
+    for (label f = 0; f < pm.nFaces(); ++f) faceCentreAndArea(pm, f, g.faceCentres[f], g.faceAreas[f]);
+    FvMesh& fm = *mesh_;
+    const label nIn = pm.nInternalFaces();
+    std::vector<label> patchOf(static_cast<std::size_t>(pm.nFaces() - nIn), -1);
+    for (std::size_t pi = 0; pi < pm.patches.size(); ++pi)
+        for (label i = 0; i < pm.patches[pi].size; ++i)
+            patchOf[static_cast<std::size_t>(pm.patches[pi].start + i - nIn)] = static_cast<label>(pi);
+    std::vector<std::pair<label, Vec3>> faces;
+    for (const auto& [f, sc] : acmiFaceScales(pm, g)) {
+        const label pi = patchOf[static_cast<std::size_t>(f - nIn)];
+        const label i = f - pm.patches[static_cast<std::size_t>(pi)].start;
+        const Vec3 a = sc * g.faceAreas[f];
+        if (fm.coupledPatch(pi)) faces.emplace_back(fm.coupledFace(pi, i), a);
+        faces.emplace_back(fm.patches()[static_cast<std::size_t>(pi)].start + i, a);
+    }
+    fm.setFaceAreas(faces);
+    if (turbulence_) turbulence_->acmiAreasChanged();
 }
 
 }  // namespace vela::solvers

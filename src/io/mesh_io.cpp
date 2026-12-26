@@ -19,6 +19,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace fs = std::filesystem;
 
@@ -386,6 +387,13 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
         for (const auto& [n2, d2] : entries)
             if (n2 == nbr && d2.found("originalPatch")) nonConformal[orig] = {d2.get<std::string>("originalPatch"), &d};
     }
+    // Decomposed runs: every process must take the same path (the AMI
+    // fallback has collectives), so one processor holding a
+    // nonConformalProcessorCyclic patch decides for all of them.
+    if (tlNonConformalAsAMI && parallel::active() &&
+        fs::path(dir).lexically_normal().string().find("processor" + std::to_string(parallel::myRank())) !=
+            std::string::npos)
+        stitchable = !parallel::any(!stitchable);
     bool stitchMoving = false;
     // Couples between regions (nonConformalMappedWall) are stitched with
     // the neighbour region's mesh. When any region of the case moves (the
@@ -452,6 +460,9 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI" || info.type == "nonConformalCyclic")
                 readCoupling(d, p.coupling);
+            // v2412 cyclicACMI `scale` (kept for fv::AcmiScales).
+            if (info.type == "cyclicACMI" && d.found("scale"))
+                p.coupling.acmiScale = std::make_shared<const Dictionary>(d);
             if (info.type == "nonConformalCyclic") p.coupling.stitchMoving = stitchMoving;
             if (info.type == "nonConformalMappedWall") {
                 if (p.size != 0)
@@ -493,6 +504,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
                                ": a mappedInternal patch sampling another region is not supported yet");
                 readMapping(d, p.size, p.mapping);
                 p.mapping.sampleMode = "nearestCell";
+                p.mapping.lowestCell = true;
                 // offsetMode direction: face centre + offset.
                 if (p.mapping.offsetMode == "direction") p.mapping.offsetMode = "uniform";
                 if (p.mapping.offsetMode == "none") {
@@ -700,6 +712,8 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     // utilities; see WriteOptions::pointsMinPrecision).
     WriteOptions popts = opts;
     if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
+    // OpenFOAM 14 writes mesh points at full precision (log10(1/small) = 15).
+    if (foundationVersion() >= 14 && opts.pointsFullPrecision14 && popts.precision > 0) popts.precision = 15;
     std::string s = fileHeader("vectorField", location, object, popts);
     const std::size_t at = s.size();
     const std::size_t n = points.size();
@@ -783,7 +797,12 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         // (v2412 mappedPatch adds its own group, mappedWall "wall" then
         // "mappedPatch", when read.)
         std::vector<std::string> add;
-        if (ownGroup.count(type)) add.push_back(type);
+        // (OpenFOAM 14's processor patches are in no group when a utility
+        // makes them, as decomposePar does; read back from a boundary file
+        // they get their type's group like any constraint patch.)
+        const bool proc14 = foundationVersion() >= 14 && (type == "processor" || type == "processorCyclic") &&
+                            (info->constructed || !info->dict.found("nFaces"));
+        if (ownGroup.count(type) && !proc14) add.push_back(type);
         const bool esi24 = !foundationDialect() && esiVersion() >= 2412;
         const bool readGroups = esi24 && !(info && info->constructed);
         if (readGroups && type == "mappedWall") add = {"wall", "mappedPatch"};
@@ -803,7 +822,8 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         } else if (g) {
             copy(g);
         }
-    } else if (type == "wall" || isConstraintPatchType(type)) {
+    } else if ((type == "wall" || isConstraintPatchType(type)) &&
+               !(foundationVersion() >= 14 && (type == "processor" || type == "processorCyclic"))) {
         d.setText("inGroups", "List<word> 1(" + type + ")");
     }
     d.setText("nFaces", std::to_string(p.size));

@@ -1,0 +1,1 @@
+- `vela surfaceFeatures` (OpenFOAM 13/14 dialect) supports `geometricTestOnly`, `verboseObj` (all the extendedEdgeMesh component files), `closeness { pointCloseness yes; }` (internal and external point closeness, which snappyHexMesh's insideSpan/outsideSpan read) and `writeVTK`. The snappyHexMesh pipe tutorial now meshes identically to OpenFOAM 13 with only Vela.

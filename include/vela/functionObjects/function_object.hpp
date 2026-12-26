@@ -52,6 +52,7 @@ class KinematicCloud;
 
 namespace vela::solvers {
 class BodyMotion;
+class LaplacianMotion;
 }
 
 namespace vela::functionObjects {
@@ -70,6 +71,7 @@ public:
 
 // Everything a function object reads from the solver that runs it.
 class FunctionObject;
+struct MappedRegion;
 
 // hydrostaticPressure (v1912 initialisationFunctionObjects): what the
 // solver needs to initialise p_rgh, p and rho from the hydrostatic ph_rgh.
@@ -181,6 +183,9 @@ public:
     // The flow-driven rigid-body motion of a moving-mesh run (sixDoF or
     // rigidBody), or null (none, or not created yet).
     virtual const solvers::BodyMotion* bodyMotion() const { return nullptr; }
+    // The mesh-motion solver of a moving-mesh run (not a solid-body
+    // motion), or null.
+    virtual const solvers::LaplacianMotion* laplacianMotion() const { return nullptr; }
     // interfaceTrackingFvMesh: true, and the free-surface control points
     // (faMesh face order; empty before the first motion).
     virtual bool interfaceTrackingMesh() const { return false; }
@@ -189,6 +194,13 @@ public:
     // The phaseForces fields of a phase (reacting Euler solvers): the
     // interfacial force densities it receives; false if there are none.
     virtual bool phaseForces(const std::string& /*phase*/, std::vector<io::FieldData>& /*out*/) { return false; }
+    // wallBoilingProperty (OpenFOAM 13 multiphaseEuler): the property field
+    // of the case's wallBoiling fvModel; false if there is none.
+    virtual bool wallBoilingProperty(const std::string& /*property*/, io::FieldData& /*out*/) const { return false; }
+    // yPlus(phase=...) (OpenFOAM 13 multiphaseEuler): the y+ of that phase
+    // on one wall patch, into the boundary-face array out; false if the
+    // solver has no such phase.
+    virtual bool phaseYPlus(const std::string& /*phase*/, label /*patchi*/, scalar* /*out*/) const { return false; }
     // The population balance of that name (reacting Euler solvers), for
     // sizeDistribution; false if there is none.
     virtual bool populationBalance(const std::string& /*name*/, PopulationBalanceView& /*out*/) const { return false; }
@@ -240,6 +252,10 @@ public:
     };
     std::map<std::string, DeviceSymmTensorField> functionObjectDeviceSymmTensors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
+    // The regions mapFields interpolates onto (mapRegion), with the fields it
+    // mapped, as OpenFOAM v2412 keeps them in that region's registry for the
+    // function objects after it (DMD with `region <name>`).
+    std::map<std::string, std::shared_ptr<MappedRegion>> mappedRegions;
     // Clouds evolved by function objects (icoUncoupledKinematicCloud).
     std::vector<const lagrangian::KinematicCloud*> functionObjectClouds;
     // Surfaces kept by the surfaces function object (store true), as
@@ -297,6 +313,9 @@ public:
         // The region's case (its zones, constant/<region>); the primary's
         // when null.
         const io::Case* cs = nullptr;
+        // The region's own solves of this time step (a solid region's
+        // energy); the primary's when unset.
+        std::function<const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>*()> performance;
     };
     RegionHost(Host& primary, Region r) : p_(primary), r_(std::move(r)) {}
     // Function object types that only read the region's fields and write
@@ -340,10 +359,13 @@ public:
     void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { p_.logSolve(perf); }
     const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
         const override {
+        if (r_.performance)
+            if (const auto* m = r_.performance()) return *m;
         return p_.solverPerformance();
     }
     std::string postProcessingDir() const override { return p_.postProcessingDir(); }
     std::string regionName() const override { return r_.name; }
+    bool postProcessing() const override { return p_.postProcessing(); }
 
 private:
     std::runtime_error unavailable(const std::string& what) const {
@@ -351,6 +373,19 @@ private:
     }
     Host& p_;
     Region r_;
+};
+
+// A region that mapFields maps onto (v2412 mapRegion): its mesh, and the
+// fields mapFields interpolated onto it at its last execution.
+struct MappedRegion {
+    std::unique_ptr<PolyMesh> polyMesh;
+    std::unique_ptr<FvMesh> mesh;
+    io::Dictionary schemesDict;  // none: the region's function objects use no schemes
+    std::unique_ptr<fv::FvContext> ctx;
+    std::unique_ptr<fv::FvSchemes> schemes;
+    std::map<std::string, std::unique_ptr<fv::volScalarField>> scalars;
+    std::map<std::string, std::unique_ptr<fv::volVectorField>> vectors;
+    std::unique_ptr<RegionHost> host;
 };
 
 // OpenFOAM timeControl: when a function object executes or writes.
@@ -385,9 +420,11 @@ public:
     // `extension` is ".dat" for tables; probes write one file per field
     // with no extension.
     // timeDir: the time directory, if not the start time.
-    // open false: nothing is written (writeToFile false).
+    // precision: the digits of the numbers (-1: the controlDict
+    // writePrecision); write false: nothing is written (writeToFile false).
     DatFile(const Host& host, const std::string& foName, const std::string& fileName,
-            const std::string& extension = ".dat", const std::string& timeDir = "", bool open = true);
+            const std::string& extension = ".dat", const std::string& timeDir = "", int precision = -1,
+            bool write = true);
     std::ostream& os() { return os_; }
     int precision() const { return precision_; }
     int width() const { return precision_ + 8; }
@@ -402,6 +439,7 @@ public:
     DatFile& operator<<(double v);                                   // "\t1.000000e+00"
     DatFile& operator<<(const Vec3& v);                              // "\t(x y z)"
     DatFile& word(const std::string& w);                             // "\tword"
+    DatFile& tabbed(const std::string& w);                           // "\tword" padded to the column width
     void endRow();
     std::string fmt(double v) const;
     std::string fmt(const Vec3& v) const;
@@ -451,6 +489,10 @@ public:
     // after the objects have run (as v1912's state dictionary); empty if
     // none.
     virtual std::string stateEntry() const { return {}; }
+    // This object's part of the state dictionary's results (v2412's
+    // setResult): "    <name>\n    {\n        scalar ..." entries, which
+    // the list gathers under the one hashed "results" key; empty if none.
+    virtual std::string resultsEntry() const { return {}; }
     // Adaptive refinement rebuilds the solver on each new mesh and carries
     // the function objects over (their files, counters and averages):
     // releaseMesh() drops what was built on the old mesh, while the old
@@ -478,9 +520,14 @@ protected:
     // All wall patches.
     std::vector<label> wallPatches() const;
     // Writes a cell field into the current time directory.
-    void writeField(const io::FieldData& data) const;
+    // Writes a field into the current time directory, or into `instance`
+    // (constant) when one is given.
+    void writeField(const io::FieldData& data, const std::string& instance = "") const;
     // Opens postProcessing/<name>/<startTime>/<file><extension> on first use.
     DatFile& file(const std::string& fileName, const std::string& extension = ".dat", const std::string& timeDir = "");
+    // postProcessing/<name>/<timeDir>/<file>.dat, one per time directory
+    // (OpenFOAM writeFile::newFileAtTime).
+    DatFile& fileAtTime(const std::string& fileName, const std::string& timeDir);
     // Makes a field this object computes (and keeps) visible to the function
     // objects that run after it. A solver field of the same name wins.
     void publish(const fv::volScalarField& f, const io::DimensionSet* dims = nullptr) const;
@@ -539,6 +586,11 @@ protected:
     std::map<std::string, std::vector<double>> namedResults_;
 
 private:
+    // OpenFOAM's writeFile options of the object (writePrecision,
+    // writeToFile, useUserTime), read when its first table is made.
+    void readWriteFileOptions();
+    bool writeFileRead_ = false, writeToFile_ = true;
+    int writePrecision_ = -1;
     std::map<std::string, std::unique_ptr<DatFile>> files_;
 };
 

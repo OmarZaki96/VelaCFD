@@ -306,6 +306,12 @@ label naturalDICCells() {
     return 25000;
 }
 
+namespace {
+thread_local bool naturalDICDefaultBlocked = false;
+}
+
+void blockNaturalDICDefault(bool blocked) { naturalDICDefaultBlocked = blocked; }
+
 bool naturalDICRequested(label nCells) {
 #if defined(VELA_ENABLE_CUDA)
     (void)nCells;
@@ -313,6 +319,7 @@ bool naturalDICRequested(label nCells) {
 #else
     const int s = naturalDICSetting();
     if (s >= 0) return s == 1;
+    if (naturalDICDefaultBlocked) return false;
     return nCells < naturalDICCells();
 #endif
 }

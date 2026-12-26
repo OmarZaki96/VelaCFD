@@ -24,6 +24,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::thermo {
 
@@ -540,7 +541,7 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
         "(ir)reversible Arrhenius, thirdBodyArrhenius, LandauTeller, Janev, powerSeries, "
         "Arrhenius{Lindemann,Troe,SRI}{FallOff,ChemicallyActivated}, (ir)reversible LangmuirHinshelwood, "
         "nonEquilibriumReversible Arrhenius, thirdBodyArrhenius and "
-        "LandauTeller, irreversibleinfinite";
+        "LandauTeller, irreversibleinfinite, irreversiblePhaseSurfaceArrhenius";
     // The coefficients of the simple rates (k and x) from `rd`.
     const auto readSimple = [&](int rateType, const io::Dictionary& rd, ArrheniusCoeffs& k, scalar* x) {
         k = readArrhenius(rd);
@@ -572,6 +573,18 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
             d.nonEquilibrium = 1;
         } else {
             io::refuse("reactions", where + ": reaction type " + type + " is not supported yet (" + supported + ")");
+        }
+        if (rate == "PhaseSurfaceArrheniusReaction") {
+            // OpenFOAM 13 multiphaseEuler: Arrhenius times the named phase's
+            // surface area per unit volume (irreversible only).
+            if (!of13 || d.reversible)
+                io::refuse("reactions", where + ": reaction type " + type +
+                                            " (OpenFOAM 13 has irreversiblePhaseSurfaceArrhenius only)");
+            const std::string ph = r.get<std::string>("phase");
+            auto it = std::find(mech.surfacePhases.begin(), mech.surfacePhases.end(), ph);
+            if (it == mech.surfacePhases.end()) it = mech.surfacePhases.insert(mech.surfacePhases.end(), ph);
+            d.surface = static_cast<int>(it - mech.surfacePhases.begin());
+            rate = "ArrheniusReaction";
         }
         const int simple = rate == "ArrheniusReaction"      ? ReactionData::Arrhenius
                            : rate == "LandauTellerReaction" ? ReactionData::LandauTeller
@@ -775,6 +788,10 @@ struct MechView {
     const ThermoProperties* sp;
     int n;
     scalar RR;  // universal gas constant [J/(kmol K)]
+    // phaseSurfaceArrhenius: per surface phase the cells' area per unit
+    // volume, and the cell being evaluated (OpenFOAM 13 kernels only).
+    const scalar* const* surf = nullptr;
+    label cell = 0;
 };
 
 VELA_HD inline scalar arrhenius(const ArrheniusCoeffs& k, scalar T) {
@@ -2147,7 +2164,18 @@ VELA_HD inline bool isFallOff13(int rate) {
 }
 
 // The forward rate constant and dkf/dT (OpenFOAM 13 operator() and ddT).
+VELA_HD inline scalar kf13Base(const MechView& m, const ReactionData& R, scalar T, SV c, scalar* ddT);
+
+// kf13Base times, phaseSurfaceArrhenius, the phase's area per unit volume.
 VELA_HD inline scalar kf13(const MechView& m, const ReactionData& R, scalar T, SV c, scalar* ddT) {
+    const scalar k = kf13Base(m, R, T, c, ddT);
+    if (R.surface < 0) return k;
+    const scalar a = m.surf[R.surface][m.cell];
+    if (ddT) *ddT = *ddT * a;
+    return k * a;
+}
+
+VELA_HD inline scalar kf13Base(const MechView& m, const ReactionData& R, scalar T, SV c, scalar* ddT) {
     if (R.rate == ReactionData::ThirdBody) {
         const scalar M = thirdBodyM(m, R.eff, c);
         const scalar k = arrhenius13(R.k, T);
@@ -2574,7 +2602,8 @@ VELA_HD inline label cellChem13Work(int n, bool ode) {
 
 // chemistryModel::solve in one cell.
 VELA_HD inline void solveCellChem13(const CellChem13& A, label cell, scalar* w0, int* i0, label stride) {
-    const MechView& m = A.m;
+    MechView m = A.m;
+    m.cell = cell;
     const int n = m.n, N = n + 2;
     const scalar deltaT = A.deltaTCells ? A.deltaTCells[cell] : A.deltaTUniform;
     label off = 0;
@@ -2685,6 +2714,10 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
                 io::refuse("thermophysicalProperties",
                            ts.file + ": OpenFOAM 13 chemistry needs equationOfState perfectGas yet");
     }
+    if (!mech.surfacePhases.empty() && settings.tdac)
+        io::refuse("chemistryProperties", ts.file + ": phaseSurfaceArrhenius reactions with TDAC are not supported");
+    surfacePhases_ = mech.surfacePhases;
+    surfaceAreaHost_.assign(surfacePhases_.size(), nullptr);
     reactions_.assign(mech.reactions);
     hostReactions_ = mech.reactions;
     for (const ThermoProperties& p : ts.speciesProps) W_.push_back(p.W);
@@ -2716,6 +2749,15 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
         }
     }
     buildGathers(mech);
+}
+
+void Chemistry::syncActive() {
+    // OpenFOAM's syncSpeciesActive: a specie active on any process is active
+    // on all of them, so every process solves the same species equations.
+    if (active_.empty() || parallel::nRanks() < 2) return;
+    std::vector<scalar> a(active_.begin(), active_.end());
+    parallel::max(a.data(), static_cast<int>(a.size()));
+    for (std::size_t i = 0; i < a.size(); ++i) active_[i] = a[i] > 0 ? 1 : 0;
 }
 
 void Chemistry::buildGathers(const Mechanism& mech) {
@@ -2828,16 +2870,25 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
             return a.toHost();
         };
         solveTdac13(deltaTUniform, deltaTCells ? host(deltaTCells) : std::vector<scalar>(), host(rho0), host(p0));
+        syncActive();
         return;
     }
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
     const int n = nSpecie_;
-    const MechView m{reactions_.data(),
-                     static_cast<int>(reactions_.size()),
-                     efficiencies_.data(),
-                     mv.species,
-                     n,
-                     static_cast<scalar>(universalGasConstant())};
+    MechView m{reactions_.data(),
+               static_cast<int>(reactions_.size()),
+               efficiencies_.data(),
+               mv.species,
+               n,
+               static_cast<scalar>(universalGasConstant())};
+    if (!surfacePhases_.empty()) {
+        for (std::size_t k = 0; k < surfacePhases_.size(); ++k)
+            if (!surfaceAreaHost_[k])
+                throw std::runtime_error("chemistry: no surface area for phase " + surfacePhases_[k] +
+                                         " (phaseSurfaceArrhenius)");
+        surfaceArea_.assign(surfaceAreaHost_);
+        m.surf = surfaceArea_.data();
+    }
     const label nc = nCells_;
     if (dtMin_.size() != nc) dtMin_ = Array<scalar>(nc);
     const ChemistrySettings& s = settings_;
@@ -2889,6 +2940,8 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
             std::to_string(s.maxSteps) + " steps in some cell");
 }
 
+void Chemistry::setSurfaceArea(std::size_t slot, const scalar* Av) { surfaceAreaHost_.at(slot) = Av; }
+
 void Chemistry::solve(const scalar* deltaTCells) { solveImpl(0, deltaTCells); }
 
 scalar Chemistry::deltaTMin() const {
@@ -2917,6 +2970,7 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     if (!settings_.on) return;
     if (settings_.tdac) {
         solveTdac(deltaTUniform, deltaTCells);
+        syncActive();
         return;
     }
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
@@ -3775,6 +3829,11 @@ void Chemistry::tc(scalar* out) const {
                mv.species,
                n,
                static_cast<scalar>(universalGasConstant())};
+    if (!surfacePhases_.empty()) {
+        if (surfaceArea_.size() != static_cast<label>(surfacePhases_.size()))
+            throw std::runtime_error("chemistry: tc before the surface areas of the phaseSurfaceArrhenius reactions");
+        m.surf = surfaceArea_.data();
+    }
     const scalar* const* Y = mv.Yc;
     const scalar* Tc = thermo_.T().internal().data();
     const scalar* pc = thermo_.p().internal().data();
@@ -3802,12 +3861,14 @@ void Chemistry::tc(scalar* out) const {
                     c[i] = rhoi * Y[i][cell] / m.sp[i].W;
                     cSum += c[i];
                 }
+                MechView mc = m;
+                mc.cell = cell;
                 if (of13) {
                     scalar sumW = 0, sumW2 = 0;
                     for (int r = 0; r < m.nR; ++r) {
                         const ReactionData& R = m.R[r];
                         scalar wf, wr;
-                        omega13(m, R, Ti, c, wf, wr);
+                        omega13(mc, R, Ti, c, wf, wr);
                         scalar f = 0, b = 0;
                         for (int s = 0; s < R.nr; ++s) f += R.rhs[s].stoich * wf;
                         sumW += f;
@@ -3836,6 +3897,8 @@ void Chemistry::tc(scalar* out) const {
 }
 
 void Chemistry::reactionRate(label ri, scalar* out) const {
+    if (hostReactions_.at(static_cast<std::size_t>(ri)).surface >= 0)
+        io::refuse("functions", "the rate of a phaseSurfaceArrhenius reaction (reaction function objects)");
     const label nc = nCells_;
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
     const int n = nSpecie_;

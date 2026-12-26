@@ -1,0 +1,1 @@
+- `vela foamDictionary -quiet` (OpenFOAM 13): no output, only the exit status, as OpenFOAM 13's tutorial scripts use it to find a case's solver.

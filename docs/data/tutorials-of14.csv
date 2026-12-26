@@ -1,20 +1,20 @@
 tutorial,status,reason
 XiFluid/1D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 XiFluid/1Dlaminar,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-XiFluid/engine2Valve2D,refused,Not supported yet: this kind of moving or changing mesh.
-XiFluid/kivaTest,refused,Not supported yet: this kind of moving or changing mesh.
+XiFluid/engine2Valve2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+XiFluid/kivaTest,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneous,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneousHydrogen,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 XiFluid/stratified,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 compressibleMultiphaseVoF/damBreak4phaseLaminar,matches,
 compressibleVoF/angledDuct,matches,
-compressibleVoF/ballValve,refused,Not supported yet: this kind of moving or changing mesh.
+compressibleVoF/ballValve,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 compressibleVoF/climbingRod,matches,
 compressibleVoF/damBreak,matches,
-compressibleVoF/damBreakInjection,refused,Not supported yet: phase massSource fvModel not implemented.
+compressibleVoF/damBreakInjection,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 compressibleVoF/depthCharge2D,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 compressibleVoF/depthCharge3D,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
-compressibleVoF/sloshingTank2D,refused,Not supported yet: this kind of moving or changing mesh.
+compressibleVoF/sloshingTank2D,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 compressibleVoF/throttle,matches,
 fluid/BernardCells,matches,
 fluid/aerofoilNACA0012,matches,
@@ -22,12 +22,12 @@ fluid/aerofoilNACA0012Steady,coming,"Support is written and matches OpenFOAM; it
 fluid/angledDuct,matches,
 fluid/angledDuctExplicitFixedCoeff,matches,
 fluid/angledDuctLTS,matches,
-fluid/annularThermalMixer,refused,Not supported yet: this kind of moving or changing mesh.
+fluid/annularThermalMixer,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 fluid/blockedChannel,matches,
 fluid/buoyantCavity,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 fluid/cavity,matches,
 fluid/decompressionTank/decompressionTank,matches,
-fluid/externalCoupledCavity,not-checked,"Needs the external program the tutorial couples to (externalCoupled), which the comparison does not run."
+fluid/externalCoupledCavity,not-checked,"Runs, but the first steps write nothing to compare."
 fluid/forwardStep,matches,
 fluid/helmholtzResonance,matches,
 fluid/helmholtzResonance/modelled,matches,
@@ -48,7 +48,7 @@ fluid/shockTube,matches,
 fluid/squareBend,matches,
 fluid/squareBendLiq,matches,
 fluid/squareBendLiqSteady,matches,
-fluid/stackPlume,refused,Not supported yet: needs OF14's new Lagrangian library.
+fluid/stackPlume,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleDenseParticleFluid/Goldschmidt,matches,
 incompressibleDenseParticleFluid/GoldschmidtMPPIC,matches,
 incompressibleDenseParticleFluid/column,matches,
@@ -58,10 +58,10 @@ incompressibleDriftFlux/dahl,matches,
 incompressibleDriftFlux/mixerVessel2DMRF,matches,
 incompressibleDriftFlux/tank3D,matches,
 incompressibleFluid/T3A,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-incompressibleFluid/TJunction,runs-open,Runs; the difference from OpenFOAM 14 is still being investigated.
+incompressibleFluid/TJunction,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/TJunctionFan,matches,
 incompressibleFluid/airFoil2D,matches,
-incompressibleFluid/ballValve,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleFluid/ballValve,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 incompressibleFluid/blockedChannel,matches,
 incompressibleFluid/boxTurb16,matches,
 incompressibleFluid/cavity,matches,
@@ -72,20 +72,20 @@ incompressibleFluid/drivaerFastback,not-checked,Too large to compare on the test
 incompressibleFluid/ductSecondaryFlow,matches,
 incompressibleFluid/elipsekkLOmega,matches,
 incompressibleFluid/flowWithOpenBoundary,matches,
-incompressibleFluid/hopperParticles/hopperEmptying,not-checked,"Runs, but the first steps write nothing to compare."
-incompressibleFluid/hopperParticles/hopperInitialState,not-checked,"Runs, but the first steps write nothing to compare."
-incompressibleFluid/impeller,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleFluid/hopperParticles/hopperEmptying,matches,
+incompressibleFluid/hopperParticles/hopperInitialState,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleFluid/impeller,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/mixerSRF,matches,
-incompressibleFluid/mixerVessel2D,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleFluid/mixerVessel2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/mixerVessel2DMRF,matches,
-incompressibleFluid/mixerVesselHorizontal2DParticles,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleFluid/mixerVesselHorizontal2DParticles,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/moodyChart,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/motorBike/lesFiles,not-a-case,Holds files that another tutorial uses; not a case itself.
-incompressibleFluid/motorBike/motorBike,not-checked,The tutorial's mesh or setup step did not run on the test machine.
+incompressibleFluid/motorBike/motorBike,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/motorBikeSteady,matches,
-incompressibleFluid/movingCone,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleFluid/movingCone,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/offsetCylinder,matches,
-incompressibleFluid/oscillatingInlet,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleFluid/oscillatingInlet,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/pipeCyclic,matches,
 incompressibleFluid/pitzDaily,matches,
 incompressibleFluid/pitzDailyLES,matches,
@@ -101,67 +101,67 @@ incompressibleFluid/planarContraction,coming,"Support is written and matches Ope
 incompressibleFluid/planarCouette,matches,
 incompressibleFluid/planarPoiseuille,matches,
 incompressibleFluid/porousBlockage,matches,
-incompressibleFluid/propeller,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleFluid/propeller,not-checked,"Runs, but the first steps write nothing to compare."
 incompressibleFluid/roomResidenceTime,matches,
-incompressibleFluid/rotor2D,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleFluid/rotor2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/rotor2DSRF,matches,
 incompressibleFluid/rotorDisk,matches,
 incompressibleFluid/simpleRushtonMRF,matches,
-incompressibleFluid/simpleRushtonNCC,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleFluid/simpleRushtonNCC,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/turbineSiting,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/venturiTube,matches,
 incompressibleFluid/waveSubSurface,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/windAroundBuildings,matches,
-incompressibleFluid/wingMotion/wingMotion2D_steady,not-checked,The tutorial's mesh step did not run on the test machine.
-incompressibleFluid/wingMotion/wingMotion2D_transient,not-checked,The tutorial's mesh step did not run on the test machine.
+incompressibleFluid/wingMotion/wingMotion2D_steady,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleFluid/wingMotion/wingMotion2D_transient,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleFluid/wingMotion/wingMotion_snappyHexMesh,mesh,Mesh-only tutorial; no solver runs.
 incompressibleMultiphaseVoF/damBreak4phase,matches,
 incompressibleMultiphaseVoF/damBreak4phaseFineLaminar,matches,
 incompressibleMultiphaseVoF/damBreak4phaseLaminar,matches,
 incompressibleMultiphaseVoF/mixerVessel2DMRF,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
-incompressibleVoF/DTCHull,not-checked,The tutorial's mesh or setup step did not run on the test machine.
-incompressibleVoF/DTCHullMoving,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/DTCHullProp,refused,Not supported yet: needs the propellerDisk fvModel.
-incompressibleVoF/DTCHullWave,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleVoF/DTCHull,matches,
+incompressibleVoF/DTCHullMoving,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/DTCHullProp,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/DTCHullWave,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/angledDuct,matches,
 incompressibleVoF/capillaryRise,matches,
-incompressibleVoF/cavitatingBullet,runs-open,Runs; the difference from OpenFOAM 14 is still being investigated.
+incompressibleVoF/cavitatingBullet,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 incompressibleVoF/climbingRod,matches,
 incompressibleVoF/containerDischarge2D,matches,
 incompressibleVoF/damBreak,matches,
 incompressibleVoF/damBreak3D,matches,
 incompressibleVoF/damBreakFine,matches,
-incompressibleVoF/damBreakInjection,refused,Not supported yet: phase volumeSource fvModel not implemented.
+incompressibleVoF/damBreakInjection,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/damBreakLaminar,matches,
 incompressibleVoF/damBreakLaminarFine,matches,
 incompressibleVoF/damBreakPorousBaffle,matches,
-incompressibleVoF/damBreakTracer,refused,Not supported yet: phaseScalarTransport function object not implemented.
-incompressibleVoF/floatingBeam,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/floatingObject,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/floatingObjectWaves,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleVoF/damBreakTracer,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/floatingBeam,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/floatingObject,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
+incompressibleVoF/floatingObjectWaves,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/forcedUpstreamWave,matches,
-incompressibleVoF/mixerVessel,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleVoF/mixerVessel,not-checked,"Runs, but the first steps write nothing to compare."
 incompressibleVoF/mixerVessel2DMRF,matches,
-incompressibleVoF/mixerVesselHorizontal2D,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleVoF/mixerVesselHorizontal2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/nozzleFlow2D,matches,
 incompressibleVoF/parshallFlume,matches,
-incompressibleVoF/planingHullW3,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/propeller,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/rotatingCube,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/sloshingCylinder,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/sloshingTank2D,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/sloshingTank2D3DoF,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/sloshingTank3D,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/sloshingTank3D3DoF,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/sloshingTank3D6DoF,refused,Not supported yet: this kind of moving or changing mesh.
-incompressibleVoF/testTubeMixer,refused,Not supported yet: this kind of moving or changing mesh.
+incompressibleVoF/planingHullW3,not-checked,"Runs, but the first steps write nothing to compare."
+incompressibleVoF/propeller,not-checked,"Runs, but the first steps write nothing to compare."
+incompressibleVoF/rotatingCube,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/sloshingCylinder,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/sloshingTank2D,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
+incompressibleVoF/sloshingTank2D3DoF,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/sloshingTank3D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/sloshingTank3D3DoF,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
+incompressibleVoF/sloshingTank3D6DoF,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressibleVoF/testTubeMixer,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 incompressibleVoF/trayedPipe,matches,
 incompressibleVoF/waterChannel,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
 incompressibleVoF/wave,matches,
 incompressibleVoF/wave3D,runs-open,Runs; the difference from OpenFOAM 14 is still being investigated.
 incompressibleVoF/weirOverflow,matches,
-isothermalFilm/rivuletPanel,runs-open,Runs; the difference from OpenFOAM 14 is still being investigated.
-isothermalFluid/potentialFreeSurfaceMovingOscillatingBox,refused,Not supported yet: this kind of moving or changing mesh.
+isothermalFilm/rivuletPanel,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+isothermalFluid/potentialFreeSurfaceMovingOscillatingBox,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 isothermalFluid/potentialFreeSurfaceOscillatingBox,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 legacy/basic/financialFoam/europeanCall,matches,
 legacy/basic/laplacianFoam/flange,matches,
@@ -183,7 +183,7 @@ legacy/lagrangian/dsmcFoam/supersonicCorner,matches,
 legacy/lagrangian/dsmcFoam/wedge15Ma5,matches,
 legacy/lagrangian/mdEquilibrationFoam/periodicCubeArgon,matches,
 legacy/lagrangian/mdEquilibrationFoam/periodicCubeWater,matches,
-legacy/lagrangian/mdFoam/nanoNozzle,not-checked,"Runs, but the first steps write nothing to compare."
+legacy/lagrangian/mdFoam/nanoNozzle,matches,
 mesh/blockMesh/pipe,mesh,Mesh-only tutorial; no solver runs.
 mesh/blockMesh/sphere,mesh,Mesh-only tutorial; no solver runs.
 mesh/blockMesh/sphere7,mesh,Mesh-only tutorial; no solver runs.
@@ -193,34 +193,34 @@ mesh/refineMesh/sector,mesh,Mesh-only tutorial; no solver runs.
 mesh/snappyHexMesh/flange,mesh,Mesh-only tutorial; no solver runs.
 mesh/snappyHexMesh/pipe,mesh,Mesh-only tutorial; no solver runs.
 mesh/spiralPipe,mesh,Mesh-only tutorial; no solver runs.
-movingMesh/SnakeRiverCanyon,refused,Not supported yet: this kind of moving or changing mesh.
+movingMesh/SnakeRiverCanyon,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/CHT/VoFcoolingCylinder2D,matches,
 multiRegion/CHT/circuitBoardCooling,matches,
 multiRegion/CHT/concentricCylinders,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/CHT/coolingCylinder2D,matches,
 multiRegion/CHT/coolingSphere,mesh,Mesh-only tutorial; no solver runs.
-multiRegion/CHT/engine2Valve2D,refused,Not supported yet: this kind of moving or changing mesh.
-multiRegion/CHT/heatExchanger,openfoam-fails,OpenFOAM 14 itself stopped on this tutorial on the test machine.
+multiRegion/CHT/engine2Valve2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiRegion/CHT/heatExchanger,matches,
 multiRegion/CHT/heatedDuct,matches,
-multiRegion/CHT/hotWire,refused,Not supported yet (foundationDialect): region fluid: a fluid region without p_rgh (OpenFOAM 13 solves p without buoyancy) is supported in transient foamMultiRun cases only
+multiRegion/CHT/hotWire,matches,
 multiRegion/CHT/misalignedDuct,matches,
-multiRegion/CHT/multiphaseCoolingCylinder2D,refused,"Not supported yet (foundationDialect): ./system/controlDict: regionSolvers: region fluid uses module multiphaseEuler (fluid, multicomponentFluid, compressibleVoF, solid and film r"
-multiRegion/CHT/notchedRoller,refused,Not supported yet: this kind of moving or changing mesh.
-multiRegion/CHT/reverseBurner,refused,"Not supported yet (chemistryType): ./constant/gas/chemistryProperties: OpenFOAM 14 chemistry (chemistryModel standard, solver ode seulex) is not supported yet"
+multiRegion/CHT/multiphaseCoolingCylinder2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiRegion/CHT/notchedRoller,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
+multiRegion/CHT/reverseBurner,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/CHT/shellAndTubeHeatExchanger,matches,
-multiRegion/CHT/thermalBending,refused,"Not supported yet (foundationDialect): ./system/controlDict: regionSolvers: region plate uses module solidDisplacement (fluid, multicomponentFluid, compressibleVoF, solid and film"
+multiRegion/CHT/thermalBending,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/CHT/vacuumFurnace,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
-multiRegion/CHT/wallBoiling,refused,"Not supported yet (foundationDialect): ./system/controlDict: regionSolvers: region fluid uses module multiphaseEuler (fluid, multicomponentFluid, compressibleVoF, solid and film r"
-multiRegion/film/VoFToFilm,refused,"Not supported yet (fvModels): constant/fvModels of region VoF define(s) VoFFilmTransfer (VoFFilmTransfer), which VelaCFD cannot translate to fvOptions"
-multiRegion/film/cylinder,openfoam-fails,OpenFOAM 14 itself stopped on this tutorial on the test machine.
-multiRegion/film/cylinderDripping,openfoam-fails,OpenFOAM 14 itself stopped on this tutorial on the test machine.
-multiRegion/film/cylinderVoF,refused,"Not supported yet (fvModels): constant/fvModels of region VoF define(s) VoFClouds (VoFClouds), VoFFilmTransfer (VoFFilmTransfer), which VelaCFD cannot translate to fvOpti"
+multiRegion/CHT/wallBoiling,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiRegion/film/VoFToFilm,runs,Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed.
+multiRegion/film/cylinder,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiRegion/film/cylinderDripping,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiRegion/film/cylinderVoF,matches,
 multiRegion/film/hotBoxes,matches,
-multiRegion/film/rivuletBox,runs-open,Runs; the difference from OpenFOAM 14 is still being investigated.
-multiRegion/film/rivuletPanel,runs-open,Runs; the difference from OpenFOAM 14 is still being investigated.
+multiRegion/film/rivuletBox,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiRegion/film/rivuletPanel,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multiRegion/film/splashPanel,openfoam-fails,OpenFOAM 14 itself stopped on this tutorial on the test machine.
 multicomponentFluid/DLR_A_LTS,refused,Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases.
-multicomponentFluid/SandiaD_LTS,not-checked,The tutorial's mesh step did not run on the test machine.
+multicomponentFluid/SandiaD_LTS,refused,Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases.
 multicomponentFluid/aachenBomb,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/counterFlowFlame2D,matches,
 multicomponentFluid/counterFlowFlame2DLTS,matches,
@@ -231,44 +231,44 @@ multicomponentFluid/filter,matches,
 multicomponentFluid/lockExchange,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/membrane,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/nc7h16,matches,
-multicomponentFluid/parcelInBox,runs-open,Runs; the difference from OpenFOAM 14 is still being investigated.
+multicomponentFluid/parcelInBox,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/simplifiedSiwek,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/smallPoolFire2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/smallPoolFire3D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 multicomponentFluid/verticalChannel,matches,
-multicomponentFluid/verticalChannelLTS,not-checked,Runs; nothing was written to compare over the first steps.
+multicomponentFluid/verticalChannelLTS,matches,
 multicomponentFluid/verticalChannelSteady,matches,
-multiphaseEuler/Grossetete,refused,"Not supported yet (reactingMultiphaseEulerFoamTurbulence): liquid: RAS model kOmegaSSTSato in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn ther"
-multiphaseEuler/LBend,refused,"Not supported yet (reactingMultiphaseEulerFoamTurbulence): solids: RAS model kineticTheory in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn ther"
-multiphaseEuler/aeratedStirredTankMRF,refused,"Not supported yet (fvModels): constant/fvModels define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisationLiquid (phaseTurbule"
-multiphaseEuler/bed,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) massSource (massSource), which VelaCFD cannot translate to fvOptions"
-multiphaseEuler/boilingBed,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati"
-multiphaseEuler/bubbleColumn,refused,"Not supported yet (reactingMultiphaseEulerFoamTurbulence): air: RAS model mixtureKEpsilon in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn there"
-multiphaseEuler/bubbleColumnEvaporating,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseChange (massDiffusionLimitedPhaseChange), which VelaCFD cannot translate to fvOptions"
-multiphaseEuler/bubbleColumnEvaporatingDissolving,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseChange (massDiffusionLimitedPhaseChange), which VelaCFD cannot translate to fvOptions"
-multiphaseEuler/bubbleColumnEvaporatingReacting,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseChange (massDiffusionLimitedPhaseChange), which VelaCFD cannot translate to fvOptions"
-multiphaseEuler/bubbleColumnIATE,refused,"Not supported yet (diameterModel): ./constant/phaseProperties: air: diameterModel IATE in reactingTwoPhaseEulerFoam cases is not implemented yet (constant, isothermal, linearT"
-multiphaseEuler/bubbleColumnLES,refused,"Not supported yet (reactingMultiphaseEulerFoamTurbulence): air: LES model continuousGasKEqn in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn the"
-multiphaseEuler/bubbleColumnLaminar,refused,"VelaCFD stops: ./system/fvSchemes: no divSchemes entry for 'div(alphaPhi.air,p)' and no default"
-multiphaseEuler/bubblePipe,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) massSource (massSource), which VelaCFD cannot translate to fvOptions"
-multiphaseEuler/condenser,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati"
-multiphaseEuler/damBreak4phase,runs-open,Runs; the difference from OpenFOAM 14 is still being investigated.
-multiphaseEuler/fluidisedBed,refused,"Not supported yet (reactingMultiphaseEulerFoamTurbulence): particles: RAS model kineticTheory in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn t"
-multiphaseEuler/fluidisedBedLaminar,refused,"Not supported yet (reactingMultiphaseEulerFoamTurbulence): particles: RAS model phasePressure in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn t"
-multiphaseEuler/hydrofoil,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisation (phaseTurbulenceStabilisation), cavitation (multiphaseEuler::"
-multiphaseEuler/injection,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) massSource (massSource), which VelaCFD cannot translate to fvOptions"
-multiphaseEuler/mixerVessel2D,refused,Not supported yet: this kind of moving or changing mesh.
-multiphaseEuler/mixerVessel2DMRF,not-checked,The tutorial's mesh or setup step did not run on the test machine.
-multiphaseEuler/pipeBend,refused,"Not supported yet (diameterModel): ./constant/phaseProperties: particles: diameterModel populationBalance in reactingTwoPhaseEulerFoam cases is not implemented yet (constant, "
-multiphaseEuler/steamInjection,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) massSource (massSource), phaseChange (heatTransferLimitedPhaseChange), which VelaCFD canno"
-multiphaseEuler/titaniaSynthesis,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) reactionDrivenPhaseChange (reactionDrivenPhaseChange), sintering (KochFriedlanderSintering"
-multiphaseEuler/titaniaSynthesisSurface,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) reactionDrivenPhaseChange (reactionDrivenPhaseChange), surfaceReactionDrivenPhaseChange (r"
-multiphaseEuler/wallBoilingIATE,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati"
-multiphaseEuler/wallBoilingPolydisperse,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati"
-multiphaseEuler/wallBoilingPolydisperseTwoGroups,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati"
-multiphaseEuler/wallCondensation,refused,"Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati"
-potentialFoam/cylinder,not-checked,Runs; nothing was written to compare over the first steps.
-potentialFoam/pitzDaily,not-checked,Runs; nothing was written to compare over the first steps.
+multiphaseEuler/Grossetete,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/LBend,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/aeratedStirredTankMRF,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/bed,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/boilingBed,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/bubbleColumn,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/bubbleColumnEvaporating,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/bubbleColumnEvaporatingDissolving,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/bubbleColumnEvaporatingReacting,refused,Not supported yet.
+multiphaseEuler/bubbleColumnIATE,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/bubbleColumnLES,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/bubbleColumnLaminar,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/bubblePipe,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/condenser,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/damBreak4phase,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/fluidisedBed,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/fluidisedBedLaminar,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/hydrofoil,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/injection,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/mixerVessel2D,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/mixerVessel2DMRF,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/pipeBend,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/steamInjection,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/titaniaSynthesis,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/titaniaSynthesisSurface,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/wallBoilingIATE,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/wallBoilingPolydisperse,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/wallBoilingPolydisperseTwoGroups,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphaseEuler/wallCondensation,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+potentialFoam/cylinder,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+potentialFoam/pitzDaily,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
 shockFluid/LadenburgJet60psi,matches,
 shockFluid/biconic25-55Run35,matches,
 shockFluid/diffuserIntake,matches,
