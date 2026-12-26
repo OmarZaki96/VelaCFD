@@ -3222,6 +3222,155 @@ void SwirlInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
     mem::copyHostToBackend(refValue().data(), v.data(), sizeof(Vec3) * v.size());
 }
 
+// ------------------------------------------- swirlFlowRateInletVelocity
+namespace {
+// A Function2 of (time, radius) in one of its constant forms: a bare
+// number, `constant <v>`, `uniform <v>`, `zero`, or a dictionary with
+// `type constant|uniform|zero` and `value`. Other forms are refused.
+scalar constantFunction2(const io::Dictionary& d, const char* key, const std::string& where) {
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e) throw std::runtime_error(where + ": swirlFlowRateInletVelocity needs " + key);
+    io::TokenList ts;
+    std::string type;
+    if (e->isDict()) {
+        type = e->dict().getOrDefault<std::string>("type", "constant");
+        if (const io::Entry* v = e->dict().findEntry("value", false, false); v && v->isStream()) ts = v->stream();
+    } else {
+        ts = e->stream();
+        if (!ts.empty() && ts[0].isWord()) {
+            type = ts[0].text;
+            ts.erase(ts.begin());
+        } else {
+            type = "constant";
+        }
+    }
+    if (type == "zero" && ts.empty()) return 0;
+    if ((type == "constant" || type == "uniform") && ts.size() == 1 && ts[0].isNumber())
+        return static_cast<scalar>(ts[0].number());
+    io::refuse("bc", where + ": swirlFlowRateInletVelocity " + key + " as a Function2 of type " + type +
+                         " (only its constant forms are supported)");
+    return 0;
+}
+}  // namespace
+
+SwirlFlowRateInletVelocityPatchField::SwirlFlowRateInletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                           const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "swirlFlowRateInletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "swirlFlowRateInletVelocity");
+    const std::string where = "patch " + patchName(ctx, patchi);
+    foundation_ = io::foundationDialect();
+    // origin/axis defaults: the patch centroid gSum(Cf |Sf|)/gSum(|Sf|) and
+    // the inward mean normal -gSum(Sf)/gSum(|Sf|), zero for an empty patch.
+    const Patch& p = ctx.patches()[patchi];
+    const auto& g = ctx.mesh().hostGeometry();
+    Vec3 cs{}, ss{};
+    scalar a = 0;
+    for (label i = 0; i < p.size; ++i) {
+        const auto f = static_cast<std::size_t>(p.start + i);
+        const scalar m = mag(g.faceAreas[f]);
+        cs += g.faceCentres[f] * m;
+        ss += g.faceAreas[f];
+        a += m;
+    }
+    const Vec3 C{parallel::sum(cs.x), parallel::sum(cs.y), parallel::sum(cs.z)};
+    const Vec3 S{parallel::sum(ss.x), parallel::sum(ss.y), parallel::sum(ss.z)};
+    const scalar A = parallel::sum(a);
+    const bool any = parallel::sum(static_cast<long long>(p.size)) > 0;
+    origin_ = d.found("origin") ? d.get<Vec3>("origin") : any ? C / A : Vec3{0, 0, 0};
+    axis_ = d.found("axis") ? d.get<Vec3>("axis") : any ? -S / A : Vec3{0, 0, 0};
+    if (!foundation_) {
+        phiName_ = word(d, "phi", "phi");
+        rhoName_ = word(d, "rho", "rho");
+        flowRate_ = Function1<scalar>::New("flowRate", d);
+        rpm_ = Function1<scalar>::New("rpm", d);
+        // fixedValue's dictionary constructor: the value entry is read.
+        if (!d.found("value")) throw std::runtime_error(where + ": swirlFlowRateInletVelocity needs a value entry");
+        return;
+    }
+    if (d.found("volumetricFlowRate")) {
+        flowRate_ = Function1<scalar>::New("volumetricFlowRate", d);
+    } else if (d.found("massFlowRate")) {
+        flowRate_ = Function1<scalar>::New("massFlowRate", d);
+        rhoName_ = word(d, "rho", "rho");
+        mass_ = rhoName_ != "none";
+    } else {
+        throw std::runtime_error(where + ": swirlFlowRateInletVelocity needs volumetricFlowRate or massFlowRate");
+    }
+    rhoInlet_ = static_cast<scalar>(d.getOrDefault<double>("rhoInlet", -1));
+    radial_ = constantFunction2(d, "radialVelocity", where);
+    if (d.found("omega") && d.found("rpm"))
+        throw std::runtime_error(where + ": swirlFlowRateInletVelocity has both omega and rpm");
+    if (d.found("omega") || d.found("rpm")) {
+        omegaGiven_ = true;
+        rpmUnits_ = !d.found("omega");
+        rpm_ = Function1<scalar>::New(rpmUnits_ ? "rpm" : "omega", d);
+    } else if (d.found("tangentialVelocity")) {
+        tangential_ = constantFunction2(d, "tangentialVelocity", where);
+    } else {
+        throw std::runtime_error(where + ": swirlFlowRateInletVelocity needs omega, rpm or tangentialVelocity");
+    }
+    // Evaluated at construction without a value entry (decided from the
+    // dictionary, so that every processor joins the sums).
+    evaluateAtStart_ = !d.found("value");
+}
+
+void SwirlFlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    const Patch& p = ctx_.patches()[patchi_];
+    const auto& g = ctx_.mesh().hostGeometry();
+    const double t = ctx_.registry().time();
+    const double pi = 3.14159265358979323846;
+    const std::size_t n = static_cast<std::size_t>(size_);
+    std::vector<scalar> rho;
+    const bool rhoField =
+        (foundation_ ? mass_ : ctx_.registry().massFlux(phiName_)) && ctx_.registry().scalarField(rhoName_);
+    if (rhoField && n > 0) {
+        rho.resize(n);
+        mem::copyBackendToHost(rho.data(), patchValues(rhoName_), sizeof(scalar) * n);
+    }
+    std::vector<Vec3> v(n);
+    if (!foundation_) {
+        double a = 0;
+        for (label i = 0; i < p.size; ++i) a += mag(g.faceAreas[static_cast<std::size_t>(p.start + i)]);
+        const scalar totArea = parallel::sum(static_cast<scalar>(a));
+        if (!(totArea > scalar(1e-150)) || mag(axis_) == 0 || n == 0) return;  // ROOTVSMALL
+        if (ctx_.registry().massFlux(phiName_) && !rhoField)
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                     ": swirlFlowRateInletVelocity did not find the density field " + rhoName_);
+        const scalar omega = static_cast<scalar>(rpm_->value(t) * pi / 30);  // rpmToRads
+        const scalar avgU = -static_cast<scalar>(flowRate_->value(t)) / totArea;
+        const Vec3 aHat = axis_ / mag(axis_);
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto f = static_cast<std::size_t>(p.start) + i;
+            const Vec3 tv = cross(aHat, omega * (g.faceCentres[f] - origin_));
+            const Vec3 nf = g.faceAreas[f] / mag(g.faceAreas[f]);
+            v[i] = rhoField ? tv + nf * avgU / rho[i] : tv + nf * avgU;
+        }
+    } else {
+        if (mass_ && !rhoField && rhoInlet_ < 0)
+            throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                     ": swirlFlowRateInletVelocity did not find the density field " + rhoName_ +
+                                     " and has no rhoInlet");
+        const scalar r0 = !mass_ ? scalar(1) : rhoInlet_;
+        double a = 0;
+        for (std::size_t i = 0; i < n; ++i)
+            a += (rhoField ? rho[i] : r0) * mag(g.faceAreas[static_cast<std::size_t>(p.start) + i]);
+        const scalar rhoArea = parallel::sum(static_cast<scalar>(a));
+        if (n == 0) return;
+        const scalar axial = static_cast<scalar>(flowRate_->value(t)) / rhoArea;
+        const scalar om = omegaGiven_ ? static_cast<scalar>(rpm_->value(t)) * (rpmUnits_ ? scalar(pi / 30) : 1) : 0;
+        const Vec3 aHat = axis_ / mag(axis_);
+        for (std::size_t i = 0; i < n; ++i) {
+            const Vec3 dd = g.faceCentres[static_cast<std::size_t>(p.start) + i] - origin_;
+            const Vec3 r = dd - dot(aHat, dd) * aHat;
+            const scalar mr = mag(r);
+            const Vec3 rHat = r / mr;
+            const scalar tang = omegaGiven_ ? om * mr : tangential_;
+            v[i] = axial * aHat + radial_ * rHat + tang * cross(aHat, rHat);
+        }
+    }
+    mem::copyHostToBackend(refValue().data(), v.data(), sizeof(Vec3) * n);
+}
+
 // -------------------------------------------- atmBoundaryLayerInlet*
 namespace {
 template <class T>

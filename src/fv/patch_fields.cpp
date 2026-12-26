@@ -691,6 +691,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedShearStress",
             "cylindricalInletVelocity",
             "swirlInletVelocity",
+            "swirlFlowRateInletVelocity",
             "atmBoundaryLayerInletVelocity",
             "atmBoundaryLayerInletK",
             "atmBoundaryLayerInletEpsilon",
@@ -1779,6 +1780,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "cylindricalInletVelocity")
             return std::make_unique<CylindricalInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "swirlInletVelocity") return std::make_unique<SwirlInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "swirlFlowRateInletVelocity")
+            return std::make_unique<SwirlFlowRateInletVelocityPatchField>(ctx, patchi, spec);
         if (t == "atmBoundaryLayerInletVelocity")
             return std::make_unique<AtmBoundaryLayerInletPatchField<Vec3>>(
                 ctx, patchi, spec, AtmBoundaryLayerInletPatchField<Vec3>::Quantity::velocity);
@@ -1789,15 +1792,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" ||
             t == "SRFVelocity" || t == "SRFWallVelocity" || t == "SRFFreestreamVelocity" ||
             t == "adjointOutletVelocity" || t == "rotatingWallVelocity" || t == "cylindricalInletVelocity" ||
-            t == "swirlInletVelocity" || t == "fixedShearStress" || t == "pressureInletOutletParSlipVelocity" ||
-            t == "fixedNormalInletOutletVelocity" || t == "waveVelocity" || t == "atmBoundaryLayerInletVelocity" ||
-            t == "rotatingPressureInletOutletVelocity" || t == "pressureInletVelocity" ||
-            t == "pressureInletUniformVelocity" || t == "pressureDirectedInletVelocity" ||
-            t == "pressureDirectedInletOutletVelocity" || t == "pressureNormalInletOutletVelocity" ||
-            t == "uniformNormalFixedValue" || t == "matchedFlowRateOutletVelocity" || t == "turbulentDFSEMInlet" ||
-            t == "turbulentDigitalFilterInlet" || t == "JohnsonJacksonParticleSlip" || t == "flowRateOutletVelocity" ||
-            t == "translatingWallVelocity" || t == "variableHeightFlowRateInletVelocity" ||
-            t == "outletPhaseMeanVelocity")
+            t == "swirlInletVelocity" || t == "swirlFlowRateInletVelocity" || t == "fixedShearStress" ||
+            t == "pressureInletOutletParSlipVelocity" || t == "fixedNormalInletOutletVelocity" || t == "waveVelocity" ||
+            t == "atmBoundaryLayerInletVelocity" || t == "rotatingPressureInletOutletVelocity" ||
+            t == "pressureInletVelocity" || t == "pressureInletUniformVelocity" ||
+            t == "pressureDirectedInletVelocity" || t == "pressureDirectedInletOutletVelocity" ||
+            t == "pressureNormalInletOutletVelocity" || t == "uniformNormalFixedValue" ||
+            t == "matchedFlowRateOutletVelocity" || t == "turbulentDFSEMInlet" || t == "turbulentDigitalFilterInlet" ||
+            t == "JohnsonJacksonParticleSlip" || t == "flowRateOutletVelocity" || t == "translatingWallVelocity" ||
+            t == "variableHeightFlowRateInletVelocity" || t == "outletPhaseMeanVelocity")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

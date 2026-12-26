@@ -1150,6 +1150,31 @@ private:
     std::unique_ptr<Function1<scalar>> axial_, radial_, tangential_;
 };
 
+// swirlFlowRateInletVelocity: a flow rate through the patch plus a swirl
+// about an axis (default: the patch's inward mean normal through its
+// centroid). OpenFOAM.com (v1912, v2412, v2606): U = -n Q/A (divided by
+// the face density with a mass flux) + axis x (omega (Cf - origin)), from
+// `flowRate` and `rpm`. Foundation (OpenFOAM 13, 14): U = Q/sum(rho |Sf|)
+// axis + radialVelocity rHat + tangentialVelocity (axis x rHat), from
+// volumetricFlowRate or massFlowRate, radialVelocity and omega/rpm or
+// tangentialVelocity (Function2 of time and radius: constant forms only).
+class SwirlFlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    SwirlFlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool updateOnConstruction() const override { return evaluateAtStart_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool foundation_ = false, evaluateAtStart_ = false;
+    Vec3 origin_{}, axis_{};
+    std::unique_ptr<Function1<scalar>> flowRate_, rpm_;
+    std::string phiName_ = "phi", rhoName_ = "rho";
+    // Foundation: mass flow rate, constant density, radial and tangential
+    // speeds (tangential_ < 0 slot unused when omega/rpm is given).
+    bool mass_ = false, omegaGiven_ = false, rpmUnits_ = false;
+    scalar rhoInlet_ = -1, radial_ = 0, tangential_ = 0;
+};
+
 // pressurePIDControlInletVelocity (OpenFOAM's
 // pressurePIDControlInletVelocityFvPatchVectorField): a uniform inlet
 // velocity -n Q/A whose flow rate Q holds the area-averaged pressure drop

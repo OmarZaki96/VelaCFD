@@ -29,6 +29,10 @@
 #     tolerance 1e-4, 20 iterations);
 #   v1912MassOutlet (v1912): flowRateOutletVelocity with massFlowRate and
 #     a constant rhoOutlet (both flow-rate sums weighted by the density);
+#   v2412Swirl / of13Swirl: swirlFlowRateInletVelocity in its two forms
+#     (OpenFOAM.com flowRate + rpm about the face normal; Foundation
+#     volumetricFlowRate, radialVelocity, tangentialVelocity or rpm, no
+#     value entry: evaluated at construction);
 #   v1912Decomposed (v1912, 2 processors split along the channel, so each
 #     has a patch without faces): decomposePar gives uniformTotalPressure
 #     p0 at the start time (its mapping constructor) and keeps
@@ -67,7 +71,7 @@ REF="$HERE/data/bcVersions"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_BC_TOL:-1e-9}
 END=5
-CASES=${VELA_BC_CASES:-"v2412Blend v2412SST v1912Pressure v1912OutletInlet of13Walls of13Ramp v1912Decomposed v2412Decomposed of13Decomposed v1912MassOutlet"}
+CASES=${VELA_BC_CASES:-"v2412Blend v2412SST v1912Pressure v1912OutletInlet of13Walls of13Ramp v1912Decomposed v2412Decomposed of13Decomposed v1912MassOutlet v2412Swirl of13Swirl"}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
@@ -218,6 +222,10 @@ EOF
             Uout='type outletInlet; outletValue uniform (10 0 0); value uniform (10 0 0);' ;;
         v1912MassOutlet)
             Uout='type flowRateOutletVelocity; massFlowRate 1.5; rhoOutlet 1000; value uniform (0 0 0);' ;;
+        v2412Swirl)
+            Uin='type swirlFlowRateInletVelocity; origin (0 0.01 0); axis (0 0 1); flowRate table ((0 2e-4) (10 3e-4)); rpm constant 3000; value uniform (10 0 0);' ;;
+        of13Swirl)
+            Uin='type swirlFlowRateInletVelocity; origin (0 0.01 0); axis (0 0 1); volumetricFlowRate 2e-4; radialVelocity constant -0.2; rpm 3000;' ;;
         v1912Decomposed)
             Uin='type pressureInletVelocity; value uniform (10 0 0);'
             pin='type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;'
