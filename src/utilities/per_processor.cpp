@@ -55,8 +55,69 @@ std::string perProcessorCaseName(const std::string& caseDir) {
     return p.filename().string();
 }
 
+namespace {
+
+// Set while process 0 runs every processor for a summed report.
+bool& summing() {
+    static bool s = false;
+    return s;
+}
+
+// Processor 0's log with the numbers after "size " added up over the
+// processors' logs, when the logs differ in nothing else (else empty).
+std::string sumSizeLogs(const std::vector<std::string>& logs) {
+    std::vector<std::vector<std::string>> lines(logs.size());
+    for (std::size_t p = 0; p < logs.size(); ++p) {
+        std::istringstream in(logs[p]);
+        for (std::string l; std::getline(in, l);) lines[p].push_back(l);
+        if (lines[p].size() != lines[0].size()) return {};
+    }
+    static const std::regex num(R"(\d+)");
+    std::string out;
+    for (std::size_t i = 0; i < lines[0].size(); ++i) {
+        const std::string& l0 = lines[0][i];
+        std::string line;
+        std::vector<std::string> nonNum0;
+        std::vector<std::sregex_iterator> its;
+        for (const auto& lp : lines) its.emplace_back(lp[i].begin(), lp[i].end(), num);
+        // Same text around the numbers on every processor.
+        const std::string text0 = std::regex_replace(l0, num, "#");
+        for (const auto& lp : lines)
+            if (std::regex_replace(lp[i], num, "#") != text0) return {};
+        std::size_t last = 0;
+        for (auto it = std::sregex_iterator(l0.begin(), l0.end(), num); it != std::sregex_iterator(); ++it) {
+            const std::size_t pos = static_cast<std::size_t>(it->position());
+            line += l0.substr(last, pos - last);
+            // ("size N", v2412's "size:N", "with N faces/cells/points")
+            const std::string after = l0.substr(pos + static_cast<std::size_t>(it->length()));
+            const bool isSize = (pos >= 5 && (l0.compare(pos - 5, 5, "size ") == 0 ||
+                                              l0.compare(pos - 5, 5, "size:") == 0)) ||
+                                (pos >= 5 && l0.compare(pos - 5, 5, "with ") == 0 &&
+                                 (after.rfind(" faces", 0) == 0 || after.rfind(" cells", 0) == 0 ||
+                                  after.rfind(" points", 0) == 0));
+            long long sum = 0;
+            bool equal = true;
+            for (std::size_t p = 0; p < lines.size(); ++p) {
+                const std::string v = (*its[p]).str();
+                sum += std::stoll(v);
+                equal = equal && v == it->str();
+                ++its[p];
+            }
+            // (a processor directory's number: processor 0's is shown)
+            const bool procDir = pos >= 9 && l0.compare(pos - 9, 9, "processor") == 0;
+            if (!isSize && !equal && !procDir) return {};
+            line += isSize ? std::to_string(sum) : it->str();
+            last = pos + static_cast<std::size_t>(it->length());
+        }
+        out += line + l0.substr(last) + "\n";
+    }
+    return out;
+}
+
+}  // namespace
+
 int runPerProcessor(const std::string& tool, const std::vector<std::string>& args,
-                    const std::function<int(const std::vector<std::string>&)>& run) {
+                    const std::function<int(const std::vector<std::string>&)>& run, bool sumSizes) {
     std::string caseDir = ".";
     std::vector<std::string> serial;
     for (std::size_t i = 0; i < args.size(); ++i) {
@@ -76,9 +137,57 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     if (io::fileHandler::hasCollated(root.string())) io::refuse(tool, "-parallel with collated processor data");
     int nProcs = 0;
     while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
+    static int sequentialRank = -1;
+    if (sumSizes && sequentialRank < 0 && nProcs > 1) {
+        // Process 0 does every processor, each log kept, then prints them
+        // as one (the other processes have nothing to do).
+        if (launcherRank() != 0) return 0;
+        if (launcherSize() != 1 && launcherSize() != nProcs)
+            throw std::runtime_error("-parallel: " + std::to_string(launcherSize()) + " processes for " +
+                                     std::to_string(nProcs) + " processor directories");
+        std::vector<std::string> logs;
+        int rc = 0;
+        summing() = true;
+        try {
+            for (int r = 0; r < nProcs; ++r) {
+                sequentialRank = r;
+                std::ostringstream log;
+                std::streambuf* old = std::cout.rdbuf(log.rdbuf());
+                int rr = 0;
+                try {
+                    rr = runPerProcessor(tool, args, run, false);
+                } catch (...) {
+                    std::cout.rdbuf(old);
+                    throw;
+                }
+                std::cout.rdbuf(old);
+                // (the scratch case is the processor's directory to the user)
+                std::string text = log.str();
+                const std::string scratch = (root / (".vela" + tool + "Proc" + std::to_string(r))).string(),
+                                  shown = (root / ("processor" + std::to_string(r))).string();
+                for (std::size_t at; (at = text.find(scratch)) != std::string::npos;)
+                    text.replace(at, scratch.size(), shown);
+                logs.push_back(text);
+                if (rc == 0) rc = rr;
+            }
+        } catch (...) {
+            sequentialRank = -1;
+            summing() = false;
+            throw;
+        }
+        sequentialRank = -1;
+        summing() = false;
+        const std::string summed = sumSizeLogs(logs);
+        std::cout << (summed.empty() ? logs.front() : summed) << "Finalising parallel run\n";
+        if (summed.empty())
+            io::notices().approximated((root / "system").string(), "-parallel",
+                                       tool + " ran on each processor mesh on its own and the processors' reports "
+                                              "differ in more than set sizes; the report above is processor 0's");
+        io::notices().print(std::cerr, false);
+        return rc;
+    }
     // Without an MPI launcher the one process does every processor in turn
     // (the report is processor 0's).
-    static int sequentialRank = -1;
     if (sequentialRank < 0 && launcherSize() == 1 && nProcs > 1) {
         int rc = 0;
         for (int r = 0; r < nProcs; ++r) {
@@ -140,7 +249,7 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     } nameGuard(root.filename().string() + "processor" + std::to_string(rank));
     std::streambuf* old = nullptr;
     static std::ostream null(nullptr);
-    if (rank != 0) old = std::cout.rdbuf(null.rdbuf());
+    if (rank != 0 && !summing()) old = std::cout.rdbuf(null.rdbuf());
     int rc = 0;
     try {
         rc = run(sargs);
@@ -164,7 +273,7 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
         fs::rename(e.path(), proc / "constant" / n);
     }
     fs::remove_all(work);
-    if (rank == 0) {
+    if (rank == 0 && !summing()) {
         std::cout << "Finalising parallel run\n";
         // (createZones reports no counts: its log is every processor's.)
         if (tool != "createZones")

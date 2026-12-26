@@ -1449,7 +1449,8 @@ int perProcessor(const std::string& tool, const std::vector<std::string>& args,
                     a.erase(a.begin() + static_cast<std::ptrdiff_t>(i), a.begin() + static_cast<std::ptrdiff_t>(i) + 2);
                     break;
                 }
-        return utilities::runPerProcessor(tool, a, run);
+        // (topoSet: the set sizes summed over the processors, as OpenFOAM's)
+        return utilities::runPerProcessor(tool, a, run, tool == "topoSet");
     } catch (const io::UnsupportedError& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela " << tool << "):\n" << e.what() << "\n";
         return 2;

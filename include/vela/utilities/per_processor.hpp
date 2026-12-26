@@ -26,8 +26,13 @@ int launcherSize();
 // entries are the case's, with the processor's mesh and time directories
 // (links, so whatever the utility writes there lands in the processor
 // directory; new time directories are moved back). Only rank 0 prints.
+// sumSizes: process 0 runs every processor itself and prints processor
+// 0's log with the set sizes ("size N") added up over the processors, as
+// OpenFOAM's decomposed run reports them (topoSet); when the processors'
+// logs differ otherwise, processor 0's report with a notice.
 int runPerProcessor(const std::string& tool, const std::vector<std::string>& args,
-                    const std::function<int(const std::vector<std::string>&)>& run);
+                    const std::function<int(const std::vector<std::string>&)>& run,
+                    bool sumSizes = false);
 
 // OpenFOAM's name of the case's run time: the case directory's name, and in
 // a runPerProcessor run the case's name followed by processor<rank>.
