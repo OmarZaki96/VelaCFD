@@ -186,6 +186,7 @@ std::string domainEntry(const std::string& caseDir, double& cubeEdge) {
                         slot = {p.name, p.type == "wall"            ? "wall"
                                         : p.type == "symmetryPlane" ? "symmetryPlane"
                                         : p.type == "symmetry"      ? "symmetry"
+                                        : p.type == "empty"         ? "empty"
                                                                     : "patch"};
                 }
             }
@@ -243,6 +244,13 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
                    "snappyHexMeshDict with castellatedMesh false (polyHexcoreMesh always "
                    "builds the mesh from a background)");
     const io::Dictionary& cmc = shm.subDict("castellatedMeshControls");
+    // snap false: snappyHexMesh writes the castellated (staircase) mesh,
+    // and so does polyHexcoreMesh with cutCells false.
+    const bool snapOn = truthy(shm, "snap", true);
+    if (!snapOn)
+        nt.approximated(kFile, "snap",
+                        "snap false: polyHexcoreMesh writes its staircase core (cutCells false), as "
+                        "snappyHexMesh's castellated mesh");
 
     std::ostringstream out;
     out << "FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }\n"
@@ -358,9 +366,7 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
             if (s.found("gapLevel"))
                 nt.ignored(kFile, "castellatedMeshControls/refinementSurfaces/" + e->keyword() + "/gapLevel",
                            "gap refinement on surfaces is not supported (only on refinement boxes)");
-            if (s.found("curvatureLevel"))
-                nt.ignored(kFile, "castellatedMeshControls/refinementSurfaces/" + e->keyword() + "/curvatureLevel",
-                           "curvature-based refinement is not supported: raise the surface's level instead");
+            if (s.found("curvatureLevel")) t += " curvatureLevel " + streamText(s, "curvatureLevel") + ";";
             surfs += t + " }";
         }
     if (const io::Dictionary* rr = cmc.findDict("refinementRegions"))
@@ -395,16 +401,42 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
                 if (r.found(k)) nt.ignored(kFile, where + "/" + k, "not supported by polyHexcoreMesh; left out");
             regs += t + " }";
         }
+    // limitRegions: boxes cap the surface refinement inside (or outside).
+    std::string lims;
+    if (const io::Dictionary* lr = cmc.findDict("limitRegions"))
+        for (const io::Entry* e : lr->entries()) {
+            if (!e->isDict()) continue;
+            const io::Dictionary& r = e->dict();
+            const std::string mode = r.getOrDefault<std::string>("mode", "inside");
+            const io::Dictionary* g = shm.subDict("geometry").findDict(e->keyword());
+            const std::string where = "castellatedMeshControls/limitRegions/" + e->keyword();
+            if (!g || g->getOrDefault<std::string>("type", "") != "box" || (mode != "inside" && mode != "outside")) {
+                nt.ignored(kFile, where, "only boxes in mode inside or outside limit refinement; left out");
+                continue;
+            }
+            std::vector<double> v;
+            for (const io::Token& tk : r.lookupStream("levels"))
+                if (tk.isNumber()) v.push_back(tk.number());
+            if (v.size() < 2) {
+                nt.ignored(kFile, where, "no levels; left out");
+                continue;
+            }
+            if (v.size() > 2)
+                nt.approximated(kFile, where + "/levels", "the first level is used, whatever the distance");
+            lims += " " + quoteKey(*e) + " { mode " + mode + "; level " + num(v[1]) + "; }";
+            nt.approximated(kFile, where, "limits the refinement of surfaces only, not of refinement regions");
+        }
     out << "refinement\n{\n    surfaces {" << surfs << " }\n    regions {" << regs << " }\n"
-        << "    resolveFeatureAngle " << num(cmc.getOrDefault<double>("resolveFeatureAngle", 30.0)) << ";\n"
+        << (lims.empty() ? std::string() : "    limits {" + lims + " }\n") << "    resolveFeatureAngle "
+        << num(cmc.getOrDefault<double>("resolveFeatureAngle", 30.0)) << ";\n"
         << "    nCellsBetweenLevels " << num(cmc.getOrDefault<double>("nCellsBetweenLevels", 1.0)) << ";\n}\n"
-        << "cutCells true;\n";
+        << "cutCells " << (snapOn ? "true" : "false") << ";\n";
     nt.ignored(cmc, "features",
                "feature-edge refinement and snapping are not needed: sharp edges come from the surface "
                "(sharpEdgeAngle)");
-    for (const char* k : {"limitRegions", "gapLevelIncrement", "faceZoneControls", "blockLevel"})
+    for (const char* k : {"gapLevelIncrement", "faceZoneControls", "blockLevel"})
         nt.ignored(cmc, k, "not supported by polyHexcoreMesh; left out");
-    nt.ignored(shm, "snapControls", "polyHexcoreMesh cuts cells at the surface instead of snapping");
+    if (snapOn) nt.ignored(shm, "snapControls", "polyHexcoreMesh cuts cells at the surface instead of snapping");
     nt.ignored(shm, "meshQualityControls", "polyHexcoreMesh applies its own quality limits");
 
     // Layers: one count everywhere (the largest asked for).

@@ -87,28 +87,39 @@ exists. What carries over:
 - `locationInMesh` (or OpenFOAM 13's `insidePoint`), `refinementSurfaces`
   (levels, regions, `patchInfo`, zones with `cellZoneInside` or OpenFOAM
   13's `mode`), `refinementRegions` (below), `resolveFeatureAngle`,
-  `nCellsBetweenLevels`, and box gap levels;
+  `nCellsBetweenLevels`, box gap levels, a surface's `curvatureLevel`
+  and `limitRegions` boxes (they hold the surface refinement inside, or
+  outside, to their level);
+- `snap false`: the staircase core (`cutCells false`), as snappyHexMesh's
+  castellated mesh; background sides of type `empty` stay empty;
 - layers: `nSurfaceLayers` (the largest count on every layered patch),
   `expansionRatio` and `finalLayerThickness` with `relativeSizes true`.
   Layer entries that name no patch are skipped, as snappyHexMesh does.
 
 What does not, reported as notices: `features` (sharp edges come from the
-surface itself), `snapControls`, `meshQualityControls`, `limitRegions`,
-`gapLevelIncrement`, `faceZoneControls`, gap levels and `curvatureLevel`
-on surfaces, absolute
+surface itself), `snapControls`, `meshQualityControls`,
+`gapLevelIncrement`, `faceZoneControls`, gap levels on surfaces,
+limitRegions of other shapes or on refinement regions, absolute
 layer sizes and more than one `locationsInMesh` region (the first one is
 kept). `castellatedMesh false` is refused. Without an OpenFOAM
 installation, `#includeEtc` files are read as empty (they hold the mesh
 quality defaults, which polyHexcoreMesh does not use).
 
 On the 125 snappyHexMesh tutorials of v1912, v2412 and OpenFOAM 13
-(December 2026), 109 mesh straight from their snappyHexMeshDict: 85 pass
-every checkMesh test and 24 have a few skewed faces (motorBike's tiny rim
-triangles, propeller tips; `skewRefinement` clears most). Of the rest, 7
-are refused (`castellatedMesh false`, and the adjoint reEval cases whose
-dictionary is filled in by their Allrun), 5 fail (annularCombustorTurbine's
-sector background with single-triangle blades, block_with_curvature's
-`curvatureLevel`, and a surface that an earlier Allrun step writes) and 4 have no blockMesh background.
+(December 2026), 112 mesh straight from their snappyHexMeshDict: 87 pass
+every checkMesh test, 2 fail its 2-D checks (relativeMotion's box, which
+the tutorial refines in 3-D and then extrudes: snappyHexMesh's mesh fails
+them too) and 23 have a few skewed faces (motorBike's tiny rim
+triangles, propeller tips, mixerVesselAMI, a rigidBodyHull overset part;
+`skewRefinement` clears most). snappyHexMesh's own meshes of those
+tutorials fail the same check (v2412: motorBike 13 skewed faces, propeller
+4, mixerVesselAMI 2, overset-2 27). Of the rest, 7 are refused
+(`castellatedMesh false`, and the adjoint reEval cases whose dictionary
+and surface come from an earlier optimisation run), 2 fail
+(annularCombustorTurbine's sector background with single-triangle
+blades), 2 need a surface that 13 Allrun steps make
+(distributedTriSurfaceMesh), and 2 are foamyHexMesh cases whose Allrun
+never runs snappyHexMesh.
 
 ## Refinement regions
 
