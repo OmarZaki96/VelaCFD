@@ -1409,6 +1409,17 @@ double tetFaceQualityOF13(const PolyMesh& mesh, const Vec3& cellCentre, label fa
     return minQuality13(mesh, cellCentre, face, isOwner, base);
 }
 
+double tetBarycentricOF(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, const Vec3& x, double bary[4],
+                        bool esiSum) {
+    const double det = tetBary(a, b, c, d, x, bary);
+    if (esiSum && std::abs(det) >= kSmall) bary[3] = 1 - bary[0] - bary[1] - bary[2];
+    return det;
+}
+
+double tetNearestDistanceOF(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d, const Vec3& p) {
+    return tetNearestDist(a, b, c, d, p);
+}
+
 // ------------------------------------------------------ InterfaceHeightOF13
 
 struct InterfaceHeightOF13::Cache {

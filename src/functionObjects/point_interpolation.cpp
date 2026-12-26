@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <type_traits>
 
+#include "vela/functionObjects/tet_base_points13.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/parallel/comm.hpp"
@@ -77,7 +79,7 @@ void CellPointInterpolation::sumShared(std::vector<T>& v, bool masterOnly) const
 }
 
 template <class T>
-void CellPointInterpolation::syncPoints(std::vector<T>& v) const {
+void CellPointInterpolation::syncPoints(std::vector<T>& v, bool maxCopy) const {
     // Collocated copies (processor patches) summed.
     if (nShared_ > 0) sumShared(v, false);
     // The other sides of the processorCyclic patches, as they are now.
@@ -106,7 +108,24 @@ void CellPointInterpolation::syncPoints(std::vector<T>& v) const {
     // Every copy takes its master's (lowest process's) value; with
     // decomposed cyclicAMI pairs the copies differ before (v2412 keeps the
     // master's too).
-    if (nShared_ > 0) sumShared(v, true);
+    if (nShared_ <= 0) return;
+    if constexpr (std::is_arithmetic_v<T>) {
+        if (maxCopy) {
+            // (Interpolated ones: positive.)
+            std::vector<scalar> shared(static_cast<std::size_t>(nShared_), -std::numeric_limits<scalar>::max());
+            for (std::size_t p = 0; p < v.size(); ++p) {
+                const label e = sharedEntry_[p];
+                if (e >= 0)
+                    shared[static_cast<std::size_t>(e)] =
+                        std::max(shared[static_cast<std::size_t>(e)], static_cast<scalar>(v[p]));
+            }
+            parallel::max(shared.data(), static_cast<int>(shared.size()));
+            for (std::size_t p = 0; p < v.size(); ++p)
+                if (sharedEntry_[p] >= 0) v[p] = static_cast<T>(shared[static_cast<std::size_t>(sharedEntry_[p])]);
+            return;
+        }
+    }
+    sumShared(v, true);
 }
 
 void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* processorPatches) {
@@ -415,7 +434,7 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
                 for (label i = pointOffsets_[sz(p)]; i < pointOffsets_[sz(p) + 1]; ++i) sum += pointWeights_[sz(i)];
                 one[sz(p)] = sum;
             }
-            syncPoints(one);
+            syncPoints(one, true);
             separatedNorm_.assign(sz(nPoints), 1);
             for (label p = 0; p < nPoints; ++p)
                 if (boundaryPoint[sz(p)]) separatedNorm_[sz(p)] = scalar(1) / one[sz(p)];
@@ -899,6 +918,60 @@ CellPointInterpolation::Weights CellPointInterpolation::weights(const Vec3& x, l
         }
     }
     return best;
+}
+
+CellPointInterpolation::Weights CellPointInterpolation::weightsV2412(const Vec3& x, label cell,
+                                                                     const std::vector<label>& base) const {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    constexpr double tol = 1e-15;  // cellPointWeight::tol (small)
+    struct Tet {
+        label t[3];
+    };
+    std::vector<Tet> tets;
+    const label k0 = cellFaceOffsets_[sz(cell)], k1 = cellFaceOffsets_[sz(cell) + 1];
+    for (int pass = 0; pass < 2; ++pass) {
+        for (label k = k0; k < k1; ++k) {
+            const label f = cellFaces_[sz(k)];
+            const bool own = mesh_.owner[sz(f)] == cell;
+            if (own != (pass == 0)) continue;
+            const label n = mesh_.faceSize(f);
+            const label* v = mesh_.face(f);
+            const label b = base[sz(f)] < 0 ? 0 : base[sz(f)];
+            for (label t = 1; t < n - 1; ++t) {
+                label a = (t + b) % n, o = a == n - 1 ? 0 : a + 1;
+                if (!own) std::swap(a, o);
+                tets.push_back({{v[b], v[a], v[o]}});
+            }
+        }
+    }
+    const Vec3 c = geo_.cellCentres[sz(cell)];
+    const double V = static_cast<double>(geo_.cellVolumes[sz(cell)]);
+    const auto P = [&](label i) { return mesh_.points[sz(i)]; };
+    Weights w;
+    w.cell = cell;
+    const auto take = [&](const Tet& t, const double bary[4]) {
+        for (int i = 0; i < 3; ++i) w.p[i] = t.t[i];
+        for (int i = 0; i < 4; ++i) w.w[i] = static_cast<scalar>(bary[i]);
+        return w;
+    };
+    double bary[4];
+    for (const Tet& t : tets) {
+        const double det = tetBarycentricOF(c, P(t.t[0]), P(t.t[1]), P(t.t[2]), x, bary, true);
+        if (std::abs(det / V) > tol && bary[0] + tol > 0 && bary[1] + tol > 0 && bary[2] + tol > 0 &&
+            bary[0] + bary[1] + bary[2] < 1 + tol)
+            return take(t, bary);
+    }
+    double best = 1e300;
+    std::size_t bi = 0;
+    for (std::size_t i = 0; i < tets.size(); ++i) {
+        const double d = tetNearestDistanceOF(c, P(tets[i].t[0]), P(tets[i].t[1]), P(tets[i].t[2]), x);
+        if (d < best) {
+            best = d;
+            bi = i;
+        }
+    }
+    tetBarycentricOF(c, P(tets[bi].t[0]), P(tets[bi].t[1]), P(tets[bi].t[2]), x, bary, true);
+    return take(tets[bi], bary);
 }
 
 }  // namespace vela::functionObjects

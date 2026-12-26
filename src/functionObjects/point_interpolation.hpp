@@ -55,6 +55,12 @@ public:
         scalar w[4] = {0, 0, 0, 0};
     };
     Weights weights(const Vec3& x, label cell) const;
+    // v2412 cellPointWeight::findTetrahedron: the cell's tets (its faces in
+    // OpenFOAM's cells() order, owned faces first, each fanned from its
+    // tet base point `base[face]`) in turn; the first holding x within
+    // small, else the nearest (tetrahedron::nearestPoint), weights extended
+    // outside it.
+    Weights weightsV2412(const Vec3& x, label cell, const std::vector<label>& base) const;
 
     template <class T>
     static T interpolate(const Weights& w, const std::vector<T>& cellValues, const std::vector<T>& pointValues) {
@@ -77,7 +83,10 @@ private:
     void build(const std::vector<parallel::ProcessorPatch>* processorPatches);
     // Adds the coupled contributions to point data (v1912 order, above).
     template <class T>
-    void syncPoints(std::vector<T>& v) const;
+    // maxCopy: the copies end with the largest of them (OpenFOAM's
+    // constrain, syncUntransformedData with maxMagSqrEqOp: interpolateOne
+    // pushes no master value), else with their master's.
+    void syncPoints(std::vector<T>& v, bool maxCopy = false) const;
     template <class T>
     void sumShared(std::vector<T>& v, bool masterOnly) const;
 

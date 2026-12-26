@@ -2138,12 +2138,16 @@ void Surfaces::build() {
                 if (type == "isoSurface" && d.found(k)) method = d.get<std::string>(k);
             if (method == "topo" || method == "default") {
                 const std::string key = scope + "/surfaces/" + e->keyword();
-                if (parallel::nRanks() > 1)
-                    io::refuse("functionObjects", d.path() + ": v2412 isoSurface (topo) in a decomposed run");
                 // (The cut's point values come from volPointInterpolation:
                 // coupled patches whose points it does not couple here, and
-                // cyclicACMI faces, which the cut ignores, are refused.)
-                if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+                // cyclicACMI faces, which the cut ignores, are refused. A
+                // decomposed run cuts each processor's cells, as v2412.)
+                if (!cellPoint_)
+                    cellPoint_ = parallel::nRanks() > 1
+                                     ? std::make_unique<CellPointInterpolation>(
+                                           host.polyMesh(),
+                                           parallel::processorPatches(host.polyMesh(), host.caseRef().meshExtras()))
+                                     : std::make_unique<CellPointInterpolation>(host.polyMesh());
                 for (const Patch& pp : host.polyMesh().patches)
                     if (pp.type == "cyclicACMI" || (cellPoint_->coupledPoints() && pp.type != "processor"))
                         io::refuse("functionObjects",
@@ -2176,6 +2180,9 @@ void Surfaces::build() {
                     topoFilter(d.found("regularise") ? d.get<std::string>("regularise") : std::string(),
                                d.found("regularise"), TopoFilter::diagcell));
                 s.topoSnap = d.getOrDefault<bool>("snap", true);
+                if (parallel::nRanks() > 1 && s.topoFilter == static_cast<int>(TopoFilter::clean))
+                    io::refuse("functionObjects",
+                               d.path() + ": v2412 isoSurface (topo) regularise clean in a decomposed run");
                 if (const io::Entry* be = d.findEntry("bounds")) {
                     std::vector<double> v;
                     const std::string text = io::toString(be->stream());
@@ -2715,7 +2722,10 @@ void Surfaces::buildTopoCuttingPlane(Surface& s, const io::Dictionary& d, const 
                                      const std::string& file, const std::string& key) {
     Host& host = host_;
     const bool interpolate = d.getOrDefault<bool>("interpolate", false);
-    const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), d, point, normal, true);
+    const std::vector<parallel::ProcessorPatch> procs =
+        parallel::nRanks() > 1 ? parallel::processorPatches(host.polyMesh(), host.caseRef().meshExtras())
+                               : std::vector<parallel::ProcessorPatch>();
+    const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), d, point, normal, true, &procs);
     if (interpolate && scheme_ != "cellPoint") {
         io::notices().approximated(file, key + "/interpolationScheme",
                                    "surfaces: point values are interpolated with cellPoint, not " + scheme_);
@@ -2768,9 +2778,15 @@ void Surfaces::fillTopo(Surface& s, const TopoIsoSurface& t, bool interpolate) {
             io::refuse("functionObjects", "surfaces/" + s.name +
                                               ": interpolated values of a v2412 topological cut next to coupled "
                                               "patches other than translational cyclics and cyclicAMI");
+        // (v2412 cellPointWeight: the cell's tets from the tet base points.)
+        const MeshGeometry geo = cutGeometry(host_);
+        const std::vector<label> base =
+            parallel::nRanks() > 1
+                ? tetBasePointsParallel(mesh, geo, parallel::processorPatches(mesh, host_.caseRef().meshExtras()))
+                : tetBasePointsOF13(mesh, geo);
         s.pointCellWeights.resize(s.cutPoints.size());
         for (std::size_t i = 0; i < s.cutPoints.size(); ++i)
-            s.pointCellWeights[i] = cellPoint_->weights(s.cutPoints[i], firstCell[i]);
+            s.pointCellWeights[i] = cellPoint_->weightsV2412(s.cutPoints[i], firstCell[i], base);
     }
 }
 
@@ -3671,7 +3687,10 @@ void Surfaces::cutIso(Surface& s) {
         // v2412 sampledIsoSurface (topo): the cells' values and their
         // volPointInterpolation point values, one cut per iso value.
         const MeshGeometry geo = cutGeometry(host_);
-        const std::vector<label> base = tetBasePointsOF13(mesh, geo);
+        const std::vector<label> base =
+            parallel::nRanks() > 1
+                ? tetBasePointsParallel(mesh, geo, parallel::processorPatches(mesh, host_.caseRef().meshExtras()))
+                : tetBasePointsOF13(mesh, geo);
         std::vector<double> cv, pv;
         for (scalar x : f->internalToHost()) cv.push_back(static_cast<double>(x));
         for (scalar x : cellPoint_->pointValues(*f)) pv.push_back(static_cast<double>(x));

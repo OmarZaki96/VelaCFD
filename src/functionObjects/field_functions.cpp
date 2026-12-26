@@ -1991,8 +1991,8 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
                         host.log() << "        " << it.field << ": iters = " << it.count
                                    << " time = " << host.num(it.totalTime) << "\n";
                     else
-                        host.log() << "        " << it.field << ": starting averaging at time "
-                                   << host.startTimeName() << "\n";
+                        host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName()
+                                   << "\n";
                 }
             }
             host.log() << "\n";
@@ -2003,8 +2003,7 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
                 if (it.restarted) continue;
                 if (first) host.log() << "    Starting averaging for fields:\n";
                 first = false;
-                host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName()
-                           << "\n";
+                host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName() << "\n";
             }
             first = true;
             for (const auto& it : items_) {

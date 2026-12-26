@@ -3175,6 +3175,13 @@ script = "tests/solvers/v2412_topo_cut_parallel_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412TopoCutParallelConcave"
+title = "v2412 topological cuttingPlanes and isoSurface in a decomposed run across a concave processor face (tet base point found with both cells, reindexed on the other side), point values across the processor boundary, against stored v2412 -postProcess -parallel output"
+shard = "solvers-2"
+script = "tests/solvers/v2412_topo_cut_parallel_concave_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "executeOnWrite2412"
 title = "OpenFOAM (ESI) timeControl: a function object whose write control fires executes first (Curle, fieldMinMax) against stored v2412 tables"
 shard = "solvers-2"

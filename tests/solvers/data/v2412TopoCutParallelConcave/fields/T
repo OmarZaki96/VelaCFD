@@ -1,0 +1,16 @@
+/*---*\
+| Version:  v2412 |
+\*---*/
+FoamFile { version 2.0; format ascii; class volScalarField; object T; }
+dimensions [0 0 0 1 0 0 0];
+internalField nonuniform List<scalar> 4
+(
+4.4393006604792786
+4.6264917519188558
+6.1469954801631861
+9.6545949564658518
+);
+boundaryField
+{
+    walls { type zeroGradient; }
+}
