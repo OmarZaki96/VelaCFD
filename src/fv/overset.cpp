@@ -111,6 +111,19 @@ Overset::Overset(const FvContext& ctx, std::vector<label> zoneID, overset::Inver
     }
 }
 
+void Overset::setStartCellTypes(const std::vector<label>& cellTypes) {
+    if (!dec_) {
+        startTypes_ = cellTypes;
+        return;
+    }
+    std::vector<int> counts;
+    const std::vector<label> all = parallel::allGathervOf(cellTypes, &counts);
+    const std::vector<label> addr = parallel::allGathervOf(dec_->cellAddr);
+    startTypes_.assign(static_cast<std::size_t>(dec_->global.nCells), label(0));
+    for (std::size_t i = 0; i < all.size() && i < addr.size(); ++i)
+        startTypes_[static_cast<std::size_t>(addr[i])] = all[i];
+}
+
 bool Overset::suppressed(const std::string& name) const {
     std::string b = name;
     while (b.size() > 2 && b.compare(b.size() - 2, 2, "_0") == 0) b.resize(b.size() - 2);
@@ -140,7 +153,7 @@ void Overset::distributedStencil(const PolyMesh& mesh) {
     // v2412's first mesh-motion update sees every cell as calculated before
     // (as in update() for an undecomposed mesh).
     const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
-    const std::vector<label> previous = fresh ? std::vector<label>{} : globalTypes_;
+    const std::vector<label> previous = fresh ? startTypes_ : globalTypes_;
     const overset::CellCellStencil G = settings_.method == "cellVolumeWeight"
                                            ? overset::cellVolumeWeight(g, gg, d.zoneID, previous, settings_.layerRelax)
                                            : overset::inverseDistance(g, gg, d.zoneID, previous, settings_);
@@ -238,7 +251,7 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
         // with doUpdate false), so the first mesh-motion update sees every
         // cell as calculated before (no hole->calculated conversions).
         const bool fresh = !updated_ || (nUpdates_ == 1 && io::v2412Dialect());
-        const std::vector<label> previous = fresh ? std::vector<label>{} : stencil_.cellTypes;
+        const std::vector<label> previous = fresh ? startTypes_ : stencil_.cellTypes;
         stencil_ = settings_.method == "cellVolumeWeight"
                        ? overset::cellVolumeWeight(mesh, geometry, zoneID_, previous, settings_.layerRelax)
                        : overset::inverseDistance(mesh, geometry, zoneID_, previous, settings_);
