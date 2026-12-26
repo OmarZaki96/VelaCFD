@@ -1,0 +1,2 @@
+- `vela topoSet` accepts `-time <t>` and `-latestTime`, and `vela checkMesh` accepts `-noTopology`, in v2412, OpenFOAM 13 and OpenFOAM 14 cases, with the same sets and logs as OpenFOAM.
+- `vela blockMesh` accepts `-noClean`/`-no-clean` in v2412 cases, and otherwise deletes the old `polyMesh` directory first, as v2412 does (stale files such as `cellLevel` no longer survive a rerun).

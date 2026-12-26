@@ -2518,7 +2518,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 region = argv[++i];
             } else if (s == "-mesh" && i + 1 < argv.size()) {
                 meshName = argv[++i];  // OpenFOAM 13: system/meshes/<name> -> constant/meshes/<name>
-            } else if (s == "-noClean" && io::foundationDialect()) {
+            } else if (s == "-noClean" || s == "-no-clean") {
                 noClean = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout << "Usage: vela blockMesh [-case <dir>] [-dict <file>] [-region <name>]\n"
@@ -2526,7 +2526,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 return 0;
             } else if (s == "-blockTopology" || (s == "-write-obj" && !io::foundationDialect())) {
                 writeObj = s;
-            } else if (s == "-noClean" || s == "-sets" || s == "-time" ||
+            } else if (s == "-sets" || s == "-time" ||
                        s == "-noFunctionObjects") {
                 io::refuse("blockMesh", s + " is not supported yet");
             } else {
@@ -3618,6 +3618,20 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                              "Writing block centres in obj format: blockCentres.obj\n\nEnd\n\n";
                 return 0;
             }
+            // cleanMeshDirectory: the old polyMesh directory goes (unless
+            // -noClean, or it holds blockMeshDict).
+            if (!noClean && fs::exists(outDir)) {
+                const std::string rel =
+                    fs::absolute(outDir).lexically_normal().lexically_relative(fs::absolute(caseDir).lexically_normal())
+                        .string();
+                if (fs::exists(outDir / "blockMeshDict")) {
+                    std::cout << "Not deleting polyMesh directory \"" << rel << "\"\n    because it contains blockMeshDict\n";
+                } else {
+                    std::cout << "Deleting polyMesh directory \"" << rel << "\"\n";
+                    std::error_code ec;
+                    fs::remove_all(outDir, ec);
+                }
+            }
             std::cout << "\nCreating polyMesh from blockMesh\nCreating patches\nCreating cells\nCreating points with "
                          "scale ("
                       << num(prescale * prescale3[0] * scale * scale3[0]) << ' '
@@ -4124,7 +4138,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             extras.cellZones.push_back(std::move(z));
         }
 
-        if (!of13) {
+        if (!of13 && !noClean) {
             std::error_code ec;
             for (const char* f :
                  {"points", "faces", "owner", "neighbour", "boundary", "cellZones", "faceZones", "pointZones", "sets"})

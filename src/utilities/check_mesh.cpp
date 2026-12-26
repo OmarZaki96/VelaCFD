@@ -1002,7 +1002,7 @@ void printSolverSyntaxUpgrades(const std::string& caseDir) {
 int runCheckMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     bool constantTime = false;
-    bool allGeometry = false, allTopology = false, meshQuality = false;
+    bool allGeometry = false, allTopology = false, meshQuality = false, noTopology = false;
     // -writeFields: the cell fields to write, sorted (as v2412 lists them).
     std::set<std::string> fields;
     bool writeAll = false, latestTime = false, noZero = false;
@@ -1054,7 +1054,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 allRegions = true;
             } else if (s == "-meshQuality") {
                 meshQuality = true;
-            } else if (s == "-noTopology" || s == "-writeSets" || s == "-writeFields" ||
+            } else if (s == "-noTopology") {
+                noTopology = true;
+            } else if (s == "-writeSets" || s == "-writeFields" ||
                        s == "-writeAllSurfaceFields") {
                 io::refuse("checkMesh", s + " is not supported yet");
             } else {
@@ -1186,6 +1188,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         std::cout << "\n";
         if (esi24) {
             std::cout << "Check mesh...\n";
+            if (noTopology) std::cout << "    Disabling all topology checks.\n";
             if (allTopology) std::cout << "    Enabling all (cell, face, edge, point) topology checks.\n";
             if (allGeometry) std::cout << "    Enabling all geometry checks.\n";
             if (meshQuality) std::cout << "    Enabling user-defined geometry checks.\n";
@@ -1200,6 +1203,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             }
             std::cout << "\n";
         } else {
+            if (noTopology) std::cout << "Disabling all topology checks.\n\n";
             if (allTopology) std::cout << "Enabling all (cell, face, edge, point) topology checks.\n\n";
             if (allGeometry) std::cout << "Enabling all geometry checks.\n\n";
             if (meshQuality) std::cout << "Enabling user-defined geometry checks.\n\n";
@@ -1374,6 +1378,16 @@ int runCheckMesh(const std::vector<std::string>& argv) {
 
                 // ------------------------------------------------------- topology
                 int failed = 0;
+            // -noTopology: the topology pass still runs (its results feed
+            // the geometry checks) but prints, writes and counts nothing.
+            std::ostringstream noTopoOut;
+            std::streambuf* noTopoSaved = nullptr;
+            fs::path noTopoSets;
+            if (noTopology && !geometryOnly) {
+                noTopoSets = fs::temp_directory_path() / ("vela-checkMesh-nt-" + std::to_string(::getpid()));
+                setsDir = noTopoSets / "sets";
+                noTopoSaved = std::cout.rdbuf(noTopoOut.rdbuf());
+            }
                 std::cout << "Checking topology...\n";
                 {
                     bool ok = true;
@@ -1880,6 +1894,13 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 }
 
                 // ------------------------------------------------------- geometry
+            if (noTopoSaved) {
+                std::cout.rdbuf(noTopoSaved);
+                std::error_code ec;
+                fs::remove_all(noTopoSets, ec);
+                setsDir = realSetsDir;
+                failed = 0;
+            }
                 if (geometryOnly) {
                     std::cout.rdbuf(savedOut);
                     std::error_code ec;

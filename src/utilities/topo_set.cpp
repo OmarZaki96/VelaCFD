@@ -260,7 +260,8 @@ static void haloToCell(const PolyMesh& mesh, const io::Dictionary& dict, const s
 
 int runTopoSet(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictPath, region;
-    bool constantTime = false;
+    bool constantTime = false, latestTime = false;
+    std::string timeArg;
     std::string dictArg;  // -dict as given (OpenFOAM 13 logs it)
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -280,7 +281,11 @@ int runTopoSet(const std::vector<std::string>& argv) {
                              "Apply the actions of system/topoSetDict to cell, face and point sets and zones,\n"
                              "as OpenFOAM's topoSet does.\n";
                 return 0;
-            } else if (s == "-time" || s == "-latestTime" || s == "-parallel" || s == "-noSync") {
+            } else if (s == "-time" && i + 1 < argv.size()) {
+                timeArg = argv[++i];
+            } else if (s == "-latestTime") {
+                latestTime = true;
+            } else if (s == "-time" || s == "-parallel" || s == "-noSync") {
                 io::refuse("topoSet", s + " is not supported yet");
             } else {
                 throw std::runtime_error("unknown option " + s + " (vela topoSet -help)");
@@ -308,6 +313,19 @@ int runTopoSet(const std::vector<std::string>& argv) {
             if (!constantTime) timeName = startTimeOf(control, caseDir).name;
         } else if (!io::listTimes(caseDir).empty()) {
             timeName = io::startTimeDir(caseDir, control).name;
+        }
+        // -time <one time> / -latestTime: that time (a range would repeat
+        // the actions per time).
+        if (!timeArg.empty() || latestTime) {
+            const std::vector<io::TimeDir> times = io::listTimes(caseDir);
+            std::vector<io::TimeDir> sel;
+            if (latestTime && !times.empty()) sel.push_back(times.back());
+            if (!timeArg.empty()) {
+                if (timeArg.find_first_of(",:() ") != std::string::npos)
+                    io::refuse("topoSet", "-time with a range or list of times (the actions repeat per time)");
+                sel = selectTimeRanges(times, timeArg);
+            }
+            if (sel.size() == 1) timeName = sel.front().name;
         }
         const io::WriteOptions wo = control.writeOptions();
         // Info numbers print at the controlDict writePrecision.
