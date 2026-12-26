@@ -1545,9 +1545,39 @@ surfaceScalarField flux(const volVectorField& U) {
 // volPointInterpolation), and the correction is that mean minus the linear
 // face value. Boundary faces get none (coupled patches are refused). Host
 // work: the cell-to-point interpolation is the sampling one.
+// The processor patches of the context's mesh as the point interpolation
+// needs them (rebuilt from the couplings: the neighbouring process and the
+// message tag of each processor patch).
+std::vector<parallel::ProcessorPatch> contextProcessorPatches(const FvContext& ctx) {
+    std::vector<parallel::ProcessorPatch> out;
+    const PolyMesh& pm = *ctx.registry().polyMesh();
+    const Couplings& cp = ctx.mesh().couplings();
+    label ghost = 0;
+    for (std::size_t i = 0; i < pm.patches.size(); ++i) {
+        const Patch& p = pm.patches[i];
+        if (p.type != "processor") continue;
+        parallel::ProcessorPatch pp;
+        pp.patchi = static_cast<label>(i);
+        pp.neighbProcNo = i < cp.patchNeighbProc.size() ? cp.patchNeighbProc[i] : -1;
+        pp.tag = i < cp.patchProcTag.size() ? cp.patchProcTag[i] : 0;
+        pp.start = p.start;
+        pp.size = p.size;
+        pp.ghostStart = ghost;
+        ghost += p.size;
+        out.push_back(pp);
+    }
+    return out;
+}
+
+functionObjects::CellPointInterpolation makePointInterpolation(const FvContext& ctx) {
+    const PolyMesh& pm = *ctx.registry().polyMesh();
+    if (dist::active()) return functionObjects::CellPointInterpolation(pm, contextProcessorPatches(ctx));
+    return functionObjects::CellPointInterpolation(pm);
+}
+
 class PointLinearData : public RegistryObject {
 public:
-    explicit PointLinearData(const FvContext& ctx) : interp(*ctx.registry().polyMesh()) {
+    explicit PointLinearData(const FvContext& ctx) : interp(makePointInterpolation(ctx)) {
         const label nf = ctx.nFaces();
         Array<scalar> w(nf);
         linalg::copy(w.span(), Span<const scalar>(ctx.view().m.weights, nf));
@@ -1572,9 +1602,19 @@ template <class T>
 Array<T> pointLinearCorrection(const VolField<T>& vf) {
     const FvContext& ctx = vf.context();
     const PolyMesh* pm = ctx.registry().polyMesh();
-    if (!pm || ctx.mesh().couplings().nGhosts > 0 || dist::active() || ctx.overset())
+    const Couplings& cp = ctx.mesh().couplings();
+    // Cyclic and processor patches only (OpenFOAM's coupled-patch
+    // correction below); the point interpolation across the others
+    // (AMI, ACMI, processorCyclic, non-conformal couples) is not checked.
+    bool other = !pm || ctx.overset();
+    if (pm)
+        for (const Patch& p : pm->patches)
+            other = other || ((isCoupledPatchType(p.type) || p.type == "processorCyclic") && p.type != "cyclic" &&
+                              p.type != "processor");
+    for (const char g : cp.ghostPlaceholder) other = other || g;
+    if (other)
         io::refuse("gradSchemes", "Gauss pointLinear gradient of " + vf.name() +
-                                      " on a mesh with coupled or processor patches (supported on uncoupled meshes)");
+                                      " on a mesh with coupled patches other than cyclic and processor ones");
     FieldRegistry& reg = ctx.registry();
     auto data = std::dynamic_pointer_cast<PointLinearData>(reg.object("fv:pointLinear"));
     if (!data) {
@@ -1583,6 +1623,24 @@ Array<T> pointLinearCorrection(const VolField<T>& vf) {
     }
     const std::vector<T> cv = vf.internalToHost();
     const std::vector<T> pv = data->interp.pointValues(cv, vf.boundaryToHost());
+    // Coupled faces (internal faces with a ghost neighbour): the ghost
+    // values (transformed) and centres, the faces' own centres.
+    const label nG = cp.nGhosts, nC = ctx.nCells();
+    std::vector<T> gv;
+    std::vector<Vec3> gC, gCf;
+    std::vector<label> fvNbr;
+    if (nG > 0) {
+        vf.updateGhosts();
+        gv = vf.internal().toHost();
+        const FvView fvv = ctx.view();
+        gC.resize(static_cast<std::size_t>(nC + nG));
+        mem::copyBackendToHost(gC.data(), fvv.m.C, gC.size() * sizeof(Vec3));
+        gCf.resize(static_cast<std::size_t>(ctx.nFaces()));
+        mem::copyBackendToHost(gCf.data(), fvv.m.Cf, gCf.size() * sizeof(Vec3));
+        fvNbr.resize(static_cast<std::size_t>(ctx.nInternalFaces()));
+        mem::copyBackendToHost(fvNbr.data(), fvv.m.neighbour, fvNbr.size() * sizeof(label));
+    }
+    const label nPolyInt = pm->nInternalFaces();
     const std::vector<Vec3>& C = ctx.mesh().hostGeometry().cellCentres;
     const std::vector<label>& polyFace = ctx.mesh().polyFaces();
     const label nf = ctx.nFaces(), nInt = ctx.nInternalFaces();
@@ -1593,6 +1651,39 @@ Array<T> pointLinearCorrection(const VolField<T>& vf) {
     };
     for (label f = 0; f < nInt; ++f) {
         const label pf = polyFace[static_cast<std::size_t>(f)];
+        if (pf >= nPolyInt) {
+            // A coupled face, from this side (OpenFOAM's coupled-patch loop):
+            // the fan point between the owner centre and the patch value of
+            // mesh.C(), which is the face centre on a cyclic patch (C's
+            // cyclic patches are sliced face centres) and the interpolated
+            // centre on a processor patch (evaluated coupled field); the face
+            // value is the linear interpolate with the ghost value.
+            const label o = pm->owner[static_cast<std::size_t>(pf)];
+            const label j = fvNbr[static_cast<std::size_t>(f)];
+            const scalar w = data->weights[static_cast<std::size_t>(f)];
+            const Vec3& Co = C[static_cast<std::size_t>(o)];
+            bool proc = false;
+            for (const Patch& p : pm->patches)
+                if (pf >= p.start && pf < p.start + p.size) proc = p.type == "processor";
+            const Vec3 nbrC = proc ? w * Co + (scalar(1) - w) * gC[static_cast<std::size_t>(j)]
+                                   : gCf[static_cast<std::size_t>(f)];
+            const Vec3 pi = w * Co + (scalar(1) - w) * nbrC;
+            const T sf = w * cv[static_cast<std::size_t>(o)] + (scalar(1) - w) * gv[static_cast<std::size_t>(j)];
+            const label* v = pm->face(pf);
+            const label nv = pm->faceSize(pf);
+            const auto P = [&](label k) { return pm->points[static_cast<std::size_t>(v[k])]; };
+            const auto V = [&](label k) { return pv[static_cast<std::size_t>(v[k])]; };
+            scalar at = triMag(pi, P(0), P(nv - 1));
+            scalar sumAt = at;
+            T sumPsip = at * (scalar(1) / scalar(3)) * (sf + V(0) + V(nv - 1));
+            for (label k = 1; k < nv; ++k) {
+                at = triMag(pi, P(k), P(k - 1));
+                sumAt += at;
+                sumPsip = sumPsip + at * (scalar(1) / scalar(3)) * (sf + V(k) + V(k - 1));
+            }
+            corr[static_cast<std::size_t>(f)] = sumPsip / sumAt - sf;
+            continue;
+        }
         const label o = pm->owner[static_cast<std::size_t>(pf)], n = pm->neighbour[static_cast<std::size_t>(pf)];
         // OpenFOAM (v1912 to v2412) places the fan point with the weight of
         // the face numbered like the OWNER CELL (w[owner[facei]]), not this

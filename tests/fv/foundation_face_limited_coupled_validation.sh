@@ -2,7 +2,7 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate of faceLimited and faceMDLimited gradients on coupled
+# Validation gate of faceLimited, faceMDLimited and pointLinear gradients on coupled
 # patches (cyclic and processor) against stored OpenFOAM 13 results. On a
 # coupled face OpenFOAM limits only the owner side, against the
 # neighbour's value across the couple (the vector bounds widened as on a
@@ -14,12 +14,18 @@
 # periodic in x (cyclic left/right), walls top and bottom (the top one
 # moving), 2-D. The velocity starts from a smooth periodic field with
 # sharp features (sin/cos with a step), so the limiters act on most faces,
-# the cyclic ones included. Two cases, five steps each:
+# the cyclic ones included. Three cases, five steps each:
 #   fl  faceLimited Gauss linear 1 (all gradients)
 #   md  faceMDLimited Gauss linear 0.5
-# Both are compared serially with OpenFOAM 13, then on 2 processors
-# (scotch, so the processor patches cut the cyclic ones), reconstructed,
-# with the same stored results. Must-fail control: md with coefficient 0.6.
+#   pl  Gauss pointLinear (OpenFOAM 13 sums the point values of patch
+#       points across cyclics too; its coupled-face fan point uses the
+#       patch value of mesh.C(): the face centre on a cyclic, the
+#       interpolated centre on a processor patch)
+# All are compared serially with OpenFOAM 13, then on 2 processors,
+# reconstructed, with the same stored results: fl and md on scotch (the
+# processor patches cut the cyclic ones), pl split across the walls
+# (simple 1 2 1; pointLinear across processorCyclic patches is refused).
+# Must-fail control: md with coefficient 0.6.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -135,11 +141,11 @@ EOF
     } > "$c/0/p"
 }
 
-declare -A SCHEME=([fl]="faceLimited Gauss linear 1" [md]="faceMDLimited Gauss linear 0.5")
+declare -A SCHEME=([fl]="faceLimited Gauss linear 1" [md]="faceMDLimited Gauss linear 0.5" [pl]="Gauss pointLinear")
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"; mkdir -p "$REF"
-    for k in fl md; do
+    for k in fl md pl; do
         setUp "$WORK/ref_$k" "${SCHEME[$k]}"
         (cd "$WORK/ref_$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed ($k)"; exit 1; }
         mkdir -p "$REF/$k"
@@ -167,7 +173,7 @@ run() {  # case-dir parallel(0|1)
 }
 
 status=0
-for k in fl md; do
+for k in fl md pl; do
     r="$WORK/reference_$k/$END"
     rm -rf "$WORK/reference_$k"; mkdir -p "$r"
     for f in U p; do gunzip -c "$REF/$k/$f.gz" > "$r/$f"; done
@@ -178,6 +184,9 @@ for k in fl md; do
     if [ -n "$MPIRUN" ]; then
         echo "== $k (${SCHEME[$k]}), 2 processors"
         setUp "$WORK/${k}_par" "${SCHEME[$k]}"
+        # pointLinear across processorCyclic patches is refused: split
+        # across the walls instead, so the cyclics stay whole.
+        [ "$k" = pl ] && { header dictionary decomposeParDict; echo 'numberOfSubdomains 2; method simple; simpleCoeffs { n (1 2 1); }'; } > "$WORK/${k}_par/system/decomposeParDict"
         run "$WORK/${k}_par" 1
         python3 "$FIELDS" "$WORK/${k}_par/$END" "$r" "$TOL" U || status=1
     else

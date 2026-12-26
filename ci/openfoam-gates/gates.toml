@@ -977,7 +977,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationFaceLimitedCoupled"
-title = "faceLimited and faceMDLimited gradients across cyclic and processor patches (periodic box, serial and on 2 processors) against stored OpenFOAM 13 results"
+title = "faceLimited, faceMDLimited and pointLinear gradients across cyclic and processor patches (periodic box, serial and on 2 processors) against stored OpenFOAM 13 results"
 shard = "multiphase-b"
 script = "tests/fv/foundation_face_limited_coupled_validation.sh"
 estimate = 1
