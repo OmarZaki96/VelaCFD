@@ -39,6 +39,10 @@ on:
         description: "Extra ctest args (e.g. -R cavity)"
         required: false
         default: ""
+      gates:
+        description: "OpenFOAM gates to run with the GPU build against their stored references (names from ci/openfoam-gates/gates.toml, space-separated)"
+        required: false
+        default: ""
       provider:
         description: "GPU provider: packet (packet.ai) or runpod (RunPod Secure Cloud, real NVIDIA driver)"
         type: choice
@@ -132,7 +136,7 @@ jobs:
     needs: build
     if: needs.build.outputs.ntests != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     env:
       PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
       RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
@@ -211,11 +215,11 @@ jobs:
 
       - name: Run tests on GPU
         if: steps.launch.outputs.id != ''
-        timeout-minutes: 30
+        timeout-minutes: 58
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
-            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' timeout 1700 bash /tmp/remote-test.sh"
+            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='${{ inputs.gates }}' timeout 3300 bash /tmp/remote-test.sh"
 
       - name: Fetch profiles
         if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'

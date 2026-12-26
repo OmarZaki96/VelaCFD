@@ -99,4 +99,37 @@ if [ -s /opt/vela/cases/cases.txt ]; then
   echo "== Timing summary"
   printf '%s' "$summary"
 fi
+
+# GATES: OpenFOAM validation gates (names from ci/openfoam-gates/gates.toml) run
+# with this GPU build against their stored OpenFOAM reference fields, so no
+# OpenFOAM install is needed on the pod. Each gate gets GATE_TIMEOUT seconds
+# (840: below the workflow's 900 s stall guard).
+if [ -n "${GATES:-}" ]; then
+  command -v python3 >/dev/null || { $SUDO apt-get update -qq; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null; }
+  mkdir -p /tmp/gates
+  gsum=""
+  for g in $GATES; do
+    sc=$(python3 - "$g" <<'PY'
+import re, sys
+s = open("/opt/vela/src/ci/openfoam-gates/gates.toml").read()
+for b in s.split("[[gate]]")[1:]:
+    n = re.search(r'name = "([^"]+)"', b)
+    if n and n.group(1) == sys.argv[1]:
+        print(re.search(r'script = "([^"]+)"', b).group(1))
+PY
+)
+    if [ -z "$sc" ]; then gsum+="$g  NOT FOUND"$'\n'; continue; fi
+    echo "== Gate $g ($sc)"
+    t0=$(date +%s)
+    timeout "${GATE_TIMEOUT:-840}" bash "/opt/vela/src/$sc" /opt/vela/build "/tmp/gates/$g" > "/tmp/gates/$g.log" 2>&1
+    grc=$?
+    t1=$(date +%s)
+    tail -n 40 "/tmp/gates/$g.log"
+    case $grc in 0) st=PASS ;; 124) st="TIMEOUT" ;; *) st="FAIL (rc $grc)" ;; esac
+    gsum+="$g  $st  $((t1 - t0)) s"$'\n'
+    rm -rf "/tmp/gates/$g"
+  done
+  echo "== Gate summary (GPU build vs stored OpenFOAM references)"
+  printf '%s' "$gsum"
+fi
 exit $rc
