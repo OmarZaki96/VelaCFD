@@ -142,7 +142,8 @@ label setTableSize(const std::string& name) {
     }
 }
 
-void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::string& name, const std::vector<label>& v);
+void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::string& name, const std::vector<label>& v,
+                     bool always = false);
 
 // Bob Jenkins' lookup3 hashword of one word (public domain), as OpenFOAM's
 // Hasher of a label.
@@ -205,6 +206,8 @@ bool g_esi24 = false;
 // OpenFOAM 13 writes sets only with -writeSets (refused here): none, and no
 // "<<Writing" lines.
 bool g_of13 = false;
+// Off while -meshQuality reports its set (OpenFOAM 13 writes that one).
+bool g_dropSetLines = true;
 // Drops the "  <<Writing ..." lines of the text it passes on.
 class DropSetLines : public std::streambuf {
 public:
@@ -222,7 +225,7 @@ protected:
     }
 private:
     void flushLine() {
-        if (line_.rfind("  <<Writing ", 0) != 0) to_->sputn(line_.data(), static_cast<std::streamsize>(line_.size()));
+        if (!g_dropSetLines || line_.rfind("  <<Writing ", 0) != 0) to_->sputn(line_.data(), static_cast<std::streamsize>(line_.size()));
         line_.clear();
     }
     std::streambuf* to_;
@@ -241,8 +244,9 @@ void writeSet(const fs::path& dir, const std::string& cls, const std::string& na
 
 // Writes the labels in the given (hash-table) order.
 void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::string& name,
-                     const std::vector<label>& v) {
-    if (g_of13) return;
+                     const std::vector<label>& v, bool always) {
+    // (OpenFOAM 13 writes only -meshQuality's set: `always`.)
+    if (g_of13 && !always) return;
     std::error_code ec;
     fs::create_directories(dir, ec);
     // A binary case's header, with the labels as text.
@@ -252,6 +256,18 @@ void writeSetInOrder(const fs::path& dir, const std::string& cls, const std::str
     const fs::path up = fs::path(dir).parent_path().parent_path();
     const std::string inst =
         g_region.empty() ? up.filename().string() : (up.parent_path().filename() / g_region).string();
+    if (g_of13) {
+        // OpenFOAM 13/14 write the labelHashSet itself: one key and a space
+        // per line, in table order, with a text header.
+        o.binary = false;
+        std::string s = io::fileHeader(cls, inst + "/polyMesh/sets", name, o);
+        s += "\n" + std::to_string(v.size()) + "\n(\n";
+        for (label k : v) s += std::to_string(k) + " \n";
+        s += ")";
+        s += io::fileFooter();
+        io::writeFileContents((dir / name).string(), s, o.compress);
+        return;
+    }
     std::string s = io::fileHeader(cls, inst + "/polyMesh/sets", name, o);
     o.binary = false;
     const std::size_t at = s.size();
@@ -986,7 +1002,7 @@ void printSolverSyntaxUpgrades(const std::string& caseDir) {
 int runCheckMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     bool constantTime = false;
-    bool allGeometry = false, allTopology = false;
+    bool allGeometry = false, allTopology = false, meshQuality = false;
     // -writeFields: the cell fields to write, sorted (as v2412 lists them).
     std::set<std::string> fields;
     bool writeAll = false, latestTime = false, noZero = false;
@@ -1036,7 +1052,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 regionsArg = argv[++i];
             } else if (s == "-allRegions") {
                 allRegions = true;
-            } else if (s == "-noTopology" || s == "-writeSets" || s == "-writeFields" || s == "-meshQuality" ||
+            } else if (s == "-meshQuality") {
+                meshQuality = true;
+            } else if (s == "-noTopology" || s == "-writeSets" || s == "-writeFields" ||
                        s == "-writeAllSurfaceFields") {
                 io::refuse("checkMesh", s + " is not supported yet");
             } else {
@@ -1170,6 +1188,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
             std::cout << "Check mesh...\n";
             if (allTopology) std::cout << "    Enabling all (cell, face, edge, point) topology checks.\n";
             if (allGeometry) std::cout << "    Enabling all geometry checks.\n";
+            if (meshQuality) std::cout << "    Enabling user-defined geometry checks.\n";
             if (!fields.empty()) {
                 std::cout << "    Writing mesh quality as fields (";
                 const char* sep = "";
@@ -1183,6 +1202,7 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         } else {
             if (allTopology) std::cout << "Enabling all (cell, face, edge, point) topology checks.\n\n";
             if (allGeometry) std::cout << "Enabling all geometry checks.\n\n";
+            if (meshQuality) std::cout << "Enabling user-defined geometry checks.\n\n";
             // wordHashSet output (one field supported).
             if (!fields.empty()) std::cout << "Writing mesh quality as fields 1(" << *fields.begin() << ")\n\n";
         }
@@ -2661,6 +2681,35 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     }
                     writeAmiWeights(mesh, geo, caseDir, region, regions, t, esi24);
                 }
+
+            // -meshQuality: the meshQualityDict checks (motionSmoother's),
+            // faces in error to faceSet meshQualityFaces (written by every
+            // version, a table sized nFaces/100 + 1).
+            if (meshQuality) {
+                for (const Patch& p : mesh.patches)
+                    if (p.size > 0 && isCoupledType(p.type))
+                        io::refuse("checkMesh", "-meshQuality on a mesh with " + p.type + " patch " + p.name);
+                const io::Dictionary qdict =
+                    io::readDictionary(caseDir + "/system/meshQualityDict", io::ParseOptions{});
+                const quality::Controls qc = quality::readControls(qdict, of13);
+                std::vector<label> all(static_cast<std::size_t>(nFaces));
+                std::iota(all.begin(), all.end(), label{0});
+                std::vector<char> wrong;
+                std::vector<label> order;
+                std::string qlog;
+                const label nWrong = quality::checkMesh(mesh, geo, quality::cellFaces(mesh), qc, all, {}, wrong, qlog,
+                                                        &order);
+                std::cout << qlog;
+                if (nWrong > 0) {
+                    ++failed;
+                    g_dropSetLines = false;
+                    std::cout << "  <<Writing " << nWrong << " faces in error to set meshQualityFaces\n";
+                    std::cout.flush();
+                    g_dropSetLines = true;
+                    writeSetInOrder(setsDir, "faceSet", "meshQualityFaces", labelHashSetOrder(order, nFaces / 100 + 1),
+                                    true);
+                }
+            }
 
                 if (failed == 0) {
                     std::cout << "\nMesh OK.\n";

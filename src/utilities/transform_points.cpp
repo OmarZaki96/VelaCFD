@@ -360,7 +360,7 @@ Transformer13 parseTransformations13(const std::string& spec, const char* tool) 
 // OpenFOAM 13's transformPoints "<transformations>" [-pointZone|-pointSet].
 int runTransformPoints13(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, spec, pointZone, pointSet, meshName;
-    bool haveSpec = false;
+    bool haveSpec = false, rotateFields = false;
     for (std::size_t i = 0; i < argv.size(); ++i) {
         const std::string& s = argv[i];
         const bool more = i + 1 < argv.size();
@@ -374,6 +374,8 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
             pointZone = argv[++i];
         } else if (s == "-pointSet" && more) {
             pointSet = argv[++i];
+        } else if (s == "-rotateFields") {
+            rotateFields = true;
         } else if (!s.empty() && s[0] == '-') {
             io::refuse(kTool, s + " is not supported yet with OpenFOAM 13 cases");
         } else if (!haveSpec) {
@@ -385,6 +387,11 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
     }
     if (!haveSpec) throw std::runtime_error("Wrong number of arguments, expected 1 found 0");
     const Transformer13 tr = parseTransformations13(spec, kTool);
+    if (rotateFields && (!pointZone.empty() || !pointSet.empty()))
+        throw std::runtime_error("Rotation of fields across the entire mesh, and limiting the transformation of "
+                                 "points to a set, cannot be done simultaneously");
+    if (rotateFields && (!region.empty() || !meshName.empty()))
+        io::refuse(kTool, "-rotateFields with -region or -mesh in OpenFOAM 13 cases");
 
     const io::ControlDict control = io::readControlDict(caseDir);
     const io::WriteOptions wo = control.writeOptions();
@@ -442,6 +449,47 @@ int runTransformPoints13(const std::vector<std::string>& argv) {
         pts[i] = Vec3{static_cast<scalar>(xyz[3 * i]), static_cast<scalar>(xyz[3 * i + 1]),
                       static_cast<scalar>(xyz[3 * i + 2])};
     io::writePoints(pts, pmDir.string(), location, wo);
+    if (rotateFields) {
+        // OpenFOAM 13 then reads the fields of the start time per class
+        // (vol, then surface; scalar to tensor), each class in its
+        // IOobjectList order, "Reading <class> <name>" for each and then
+        // "Transforming <name>" for each, and writes them transformed by
+        // the transformation's tensor.
+        std::cout << "Create mesh for time = " << s0.name << "\n\n";
+        const fs::path tdir = root / s0.name;
+        std::error_code ec;
+        const auto all = fs::is_directory(tdir, ec) ? fieldsIn(tdir, true) : std::map<std::string, std::string>{};
+        io::MeshExtras extras;
+        const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(caseDir, region), &extras, false);
+        std::vector<label> sizes;
+        for (const Patch& p : mesh.patches) sizes.push_back(p.size);
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        const std::vector<std::string> libNames =
+            controlDictLibs(root, caseDir) ? controlDictLibNames(root, caseDir) : std::vector<std::string>{};
+        FoamHashOrder allObjects;
+        for (const auto& [n, c] : all) allObjects.insert(n);
+        const T33 R = tr.T;
+        std::vector<std::pair<fs::path, io::FieldData>> fields;
+        for (const char* gk : {"vol", "surface"})
+            for (const char* t : {"Scalar", "Vector", "SphericalTensor", "SymmTensor", "Tensor"}) {
+                const std::string cls = std::string(gk) + t + "Field";
+                FoamHashOrder table(all.size());
+                for (const std::string& n : allObjects.keys())
+                    if (all.at(n) == cls) table.insert(n);
+                const std::vector<std::string> names = table.keys();
+                if (names.empty()) continue;
+                if (cls.find("SphericalTensor") != std::string::npos)
+                    io::refuse(kTool, (tdir / names[0]).string() + ": " + cls + " fields are not supported yet");
+                for (const std::string& n : names) std::cout << "Reading " << cls << " " << n << "\n";
+                for (const std::string& n : names) {
+                    std::cout << "Transforming " << n << "\n";
+                    fields.emplace_back(tdir / n, rotatedField((tdir / n).string(), n, kindOf(cls), mesh, extras,
+                                                               sizes, R, libNames, wo, po, kTool));
+                }
+            }
+        for (const auto& [path, f] : fields) io::writeField(path.string(), f, s0.name, wo);
+    }
     std::cout << "End\n\n";
     return 0;
 }

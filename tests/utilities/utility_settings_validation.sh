@@ -27,6 +27,10 @@
 #   entries unread; topoSet keeps OpenFOAM 13's warning and wording;
 #   snappyHexMesh "Warning:" head and distance levels without a unit;
 #   extrudeMesh plane sides in no group.
+#   checkMesh -meshQuality (v2412, OpenFOAM 13): the meshQualityDict
+#   report and the meshQualityFaces set (OpenFOAM 13/14 write it too).
+#   OpenFOAM 13 transformPoints -rotateFields (fields per class in
+#   IOobjectList order).
 # Every file OpenFOAM wrote must match (numbers within 1e-9 of the column
 # scale), VelaCFD must write no other file, and the logs must have the same
 # lines after dropping banners, timings and paths.
