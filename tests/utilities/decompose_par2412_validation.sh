@@ -19,7 +19,9 @@
 # constant/cellDecomposition too.
 # "overset": an overset back patch (libs overset, a pointMesh/boundary).
 # "flux": binary, fixedFluxPressure patches, a 0/cellDist field. "random":
-# method random.
+# method random. "ami": cyclicAMI patches whose fields take their
+# entries from v2412's caseDicts/setConstraintTypes (value: the internal
+# field).
 # Must-fail control: one vertex of "cyclic" moved by 0.01 must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
 #
@@ -36,7 +38,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region regions collated coded overset flux random"
+CASES="cyclic zones region regions collated coded overset flux random ami"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
@@ -121,6 +123,37 @@ k = t.index("numberOfSubdomains")
 open(sys.argv[1], "w").write(t[:k] + "numberOfSubdomains 3;\nmethod          random;\nrandomCoeffs { agglom 2; }\n")
 EOF
 
+# "ami": "cyclic" (no cloud, no area mesh) with its cyclics as cyclicAMI
+# patches and the fields' coupled patches from #includeEtc
+# "caseDicts/setConstraintTypes": v2412's copy gives cyclicAMI the
+# internal field as its value (no AMI evaluation). Vela reads its own
+# built-in copy (no OpenFOAM etc directory).
+am="$WORK/cases/ami"
+cp -r "$WORK/cases/cyclic" "$am"
+rm -rf "$am/post.py" "$am/faMesh" "$am/system/finite-area" "$am/0/finite-area"
+: > "$am/args"
+python3 - "$am" << 'EOF'
+import re, sys
+d = sys.argv[1]
+b = open(d + "/system/blockMeshDict").read()
+b, n = re.subn(r"type cyclic; neighbourPatch (\w+);",
+               lambda m: "type cyclicAMI; neighbourPatch %s; transform translational; separationVector (%s 0 0);"
+               % (m.group(1), "3.4" if m.group(1) == "right" else "-3.4"), b)
+assert n == 2
+open(d + "/system/blockMeshDict", "w").write(b)
+for name in ("T", "U", "p"):
+    t = open(d + "/0/" + name).read()
+    t, n = re.subn(r"    left \{ type cyclic; \}\n    right \{ type cyclic; \}\n",
+                   "    #includeEtc \"caseDicts/setConstraintTypes\"\n", t)
+    assert n == 1
+    # (v2412 cannot expand $internalField from a nonuniform list there)
+    t = re.sub(r"internalField\s+nonuniform List<scalar> \d+\s*\([^)]*\)\s*;", "internalField   uniform 0.5;", t)
+    open(d + "/0/" + name, "w").write(t)
+t = open(d + "/system/decomposeParDict").read()
+open(d + "/system/decomposeParDict", "w").write(t[:t.index("numberOfSubdomains")] +
+                                                "numberOfSubdomains 4;\nmethod          simple;\ncoeffs { n (2 2 1); }\n")
+EOF
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     BLOCK=(blockMesh); DECOMPOSE=(decomposePar); FAMESH=(makeFaMesh)
 else
@@ -151,7 +184,11 @@ run() {  # case dir
         { [ ! -f faMesh ] || "${FAMESH[@]}" > log.makeFaMesh 2>&1; } &&
         { [ ! -f post.py ] || python3 post.py; } &&
         { [ "$(basename "$PWD")" != coded ] || codedLib "${args[@]}"; } &&
-        "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1)
+        if [ "$(basename "$PWD")" = ami ] && [ "${MAKE_REFERENCE:-}" != 1 ]; then
+            env -u FOAM_ETC -u WM_PROJECT_DIR "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1
+        else
+            "${DECOMPOSE[@]}" "${args[@]}" > log.decomposePar 2>&1
+        fi)
 }
 
 # Every output file (sorted), as "=== path" and its body from the FoamFile

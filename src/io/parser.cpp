@@ -203,6 +203,24 @@ debug 0;
 mergeTolerance 1e-6;
 )";
     }
+    if (name == "caseDicts/setConstraintTypes" && !foundation && v2412Dialect()) {
+        // OpenFOAM v2412's copy: cyclicAMI evaluates from its value (else
+        // the AMI interpolation), processor patches carry no value.
+        return R"(
+cyclic { type cyclic; }
+cyclicAMI { type cyclicAMI; value $internalField; }
+cyclicACMI { type cyclicACMI; value $internalField; }
+cyclicSlip { type cyclicSlip; }
+empty { type empty; }
+nonuniformTransformCyclic { type nonuniformTransformCyclic; }
+processor { type processor; }
+processorCyclic { type processorCyclic; }
+symmetryPlane { type symmetryPlane; }
+symmetry { type symmetry; }
+wedge { type wedge; }
+overset { type overset; }
+)";
+    }
     if (name == "caseDicts/setConstraintTypes") {
         return R"(
 cyclic { type cyclic; }

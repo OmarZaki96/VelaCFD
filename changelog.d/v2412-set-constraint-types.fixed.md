@@ -1,0 +1,1 @@
+- Cases run without an OpenFOAM installation in the v2412 dialect read v2412's own `caseDicts/setConstraintTypes`: cyclicAMI patches take the internal field as their value (decomposePar no longer refuses them, as in interPhaseChangeDyMFoam's propeller) and processor patches carry none. Gate `decomposePar2412` case ami.
