@@ -195,6 +195,9 @@ void WallFunctionObject::makeFields() {
     if (kind_ == Kind::yPlus) {
         y_.assign(models::nearWallDistance(host_.polyMesh(), ctx.mesh().hostGeometry().cellCentres));
         yPlus_ = std::make_unique<fv::volScalarField>(ctx, "yPlus", scalar(0), "calculated");
+        // OpenFOAM stores the field and computes it at every execution: a
+        // later function object (DMD of yPlus) reads the current values.
+        publish(*yPlus_);
     } else if (kind_ == Kind::wallHeatFlux) {
         q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
         // OpenFOAM stores the field: a later function object (a sets or
@@ -217,6 +220,7 @@ void WallFunctionObject::releaseMesh() {
 }
 
 void WallFunctionObject::execute() {
+    if (kind_ == Kind::yPlus) computeYPlus();
     if (kind_ == Kind::wallHeatFlux && io::v2412Dialect()) {
         computeWallHeatFlux();
         reportWallHeatFlux();

@@ -105,13 +105,15 @@ std::vector<T> gatherToHost(const Array<label>& idx, const T* src) {
 // Running mean and variance (prime2Mean = mean of sqr(x) - sqr(mean)):
 //   mean' = a mean + b x
 //   p2'   = a (p2 + sqr(mean)) + b sqr(x) - sqr(mean')
+// (sqr(x) rounded before the product with b, as OpenFOAM's field
+// operations).
 void averageScalar(label n, scalar a, scalar b, const scalar* x, scalar* mean, scalar* p2) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const scalar m0 = mean[i];
             const scalar m1 = a * m0 + b * x[i];
             mean[i] = m1;
-            if (p2) p2[i] = a * (p2[i] + m0 * m0) + b * x[i] * x[i] - m1 * m1;
+            if (p2) p2[i] = a * (p2[i] + m0 * m0) + b * (x[i] * x[i]) - m1 * m1;
         });
 }
 
@@ -124,12 +126,12 @@ void averageVector(label n, scalar a, scalar b, const Vec3* x, Vec3* mean, Vec3*
             if (diag) {
                 const Vec3 u = x[i];
                 Vec3 d = diag[i], o = off[i];
-                d.x = a * (d.x + m0.x * m0.x) + b * u.x * u.x - m1.x * m1.x;
-                d.y = a * (d.y + m0.y * m0.y) + b * u.y * u.y - m1.y * m1.y;
-                d.z = a * (d.z + m0.z * m0.z) + b * u.z * u.z - m1.z * m1.z;
-                o.x = a * (o.x + m0.x * m0.y) + b * u.x * u.y - m1.x * m1.y;
-                o.y = a * (o.y + m0.x * m0.z) + b * u.x * u.z - m1.x * m1.z;
-                o.z = a * (o.z + m0.y * m0.z) + b * u.y * u.z - m1.y * m1.z;
+                d.x = a * (d.x + m0.x * m0.x) + b * (u.x * u.x) - m1.x * m1.x;
+                d.y = a * (d.y + m0.y * m0.y) + b * (u.y * u.y) - m1.y * m1.y;
+                d.z = a * (d.z + m0.z * m0.z) + b * (u.z * u.z) - m1.z * m1.z;
+                o.x = a * (o.x + m0.x * m0.y) + b * (u.x * u.y) - m1.x * m1.y;
+                o.y = a * (o.y + m0.x * m0.z) + b * (u.x * u.z) - m1.x * m1.z;
+                o.z = a * (o.z + m0.y * m0.z) + b * (u.y * u.z) - m1.y * m1.z;
                 diag[i] = d;
                 off[i] = o;
             }

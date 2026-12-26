@@ -484,6 +484,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_check.cpp
   src/utilities/foam_format_convert.cpp
   src/utilities/temporal_interpolate.cpp
+  src/utilities/create_rom_fields.cpp
   src/utilities/deformed_geom.cpp
   src/utilities/orient_face_zone.cpp
   src/utilities/foam_to_ensight.cpp

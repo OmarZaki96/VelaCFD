@@ -88,6 +88,7 @@
 #include "vela/utilities/create_external_coupled_patch_geometry.hpp"
 #include "vela/utilities/create_non_conformal_couples.hpp"
 #include "vela/utilities/create_patch.hpp"
+#include "vela/utilities/create_rom_fields.hpp"
 #include "vela/utilities/create_zero_directory.hpp"
 #include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/cumulative_displacement.hpp"
@@ -595,6 +596,7 @@ void printHelp() {
         << "  surfaceInertia   mass, centre of mass and inertia tensor of a surface (writes axes.obj)\n"
         << "  foamFormatConvert rewrite mesh and field files in the controlDict write format\n"
         << "  temporalInterpolate write fields at times between the saved times\n"
+        << "  createROMfields  fields rebuilt from DMD modes at the selected times (OpenFOAM v2412)\n"
         << "  deformedGeom      move the mesh points by a factor times the velocity\n"
         << "  orientFaceZone    orient a faceZone so that a point lies outside it\n"
         << "  foamToEnsight     convert a case to EnSight Gold format\n"
@@ -1637,6 +1639,8 @@ int main(int argc, char** argv) {
         return utilities::runOrientFaceZone(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "deformedGeom")
         return utilities::runDeformedGeom(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createROMfields")
+        return utilities::runCreateROMfields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "temporalInterpolate")
         return utilities::runTemporalInterpolate(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamRestoreFields")

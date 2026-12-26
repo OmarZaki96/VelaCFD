@@ -2651,6 +2651,24 @@ lagrangian clouds and `-enableFunctionEntries` are refused, and nothing is
 written when a refusal is hit. Validated in the `foamFormatConvert` section
 of `tests/utilities/openfoam_validation.sh`.
 
+## createROMfields
+
+```
+vela createROMfields [-case <dir>] [-region <name>] [-dict <file>] [-time <ranges>] [-latestTime] [-parallel]
+```
+
+OpenFOAM v2412's createROMfields (`ROMmodel DMD`): reads
+`system/ROMfieldsDict` (`field`, `object`, `deltaT`, `time`, `startTime`,
+`modes`, `amplitudes`, `eigenvalues`, `dimensions`) and the mode fields
+`modeRe_<i>_<field>_<object>`/`modeIm_...` of the `DMD` function object at
+`time`, and writes `<field>:reconstructed` at every selected time t:
+the sum over the modes of (Re a_r - Im a_i) Re(lambda^k) - (Re a_i + Im a_r)
+Im(lambda^k) with k = (t - startTime)/deltaT, with zeroGradient patches
+(constraint patches keep their type; processor patches take the
+neighbouring processor's cells). When a mode field is missing nothing is
+written, as v2412. With `-parallel` each processor rebuilds its own fields.
+The mode indices must be 0 to n-1.
+
 ## temporalInterpolate
 
 ```bash
