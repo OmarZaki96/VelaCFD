@@ -1137,6 +1137,9 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) - a(k, b); });
         }
     }
+    // The ghost cells of coupled patches: upwind(phi, alphaVoid) on
+    // processor faces reads the neighbour's value.
+    if (ctx.nGhosts() > 0) alphaVoid.updateGhosts();
     fv::surfaceScalarField phiMovingF(ctx, "phiMoving", scalar(0));
     if (anyStill) {
         scalar* o = phiMovingF.values().data();

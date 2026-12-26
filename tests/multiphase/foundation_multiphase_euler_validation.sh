@@ -1939,6 +1939,35 @@ else
     echo "PASS must-fail control (bed g0 1010)"
 fi
 
+# bedPar: the bed decomposed in two (simple 1 2 1, across the stationary
+# particles), run with mpirun -parallel, reconstructed, against the same
+# OpenFOAM 13 reference. The processor faces read the void fraction of the
+# neighbour's cells (phi/upwind(alphaVoid)). Skipped without mpirun or an
+# MPI build.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+if ! command -v mpirun > /dev/null; then
+    echo "== bedPar: SKIPPED (mpirun not found)"
+elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "== bedPar: SKIPPED (VelaCFD built without MPI)"
+else
+    cBP=$WORK/caseBedPar
+    rm -rf "${cBP:?}"; cp -r "$cB" "$cBP"; rm -rf "${cBP:?}/$END_BED"
+    cat > "$cBP/system/decomposeParDict" <<'EOF'
+FoamFile { format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+simpleCoeffs { n (1 2 1); }
+EOF
+    (cd "$cBP" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1) || { echo "vela decomposePar failed (bedPar)"; exit 1; }
+    (cd "$cBP" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null) ||
+        { echo "vela -parallel failed (bedPar)"; tail -20 "$cBP/log.vela"; exit 1; }
+    (cd "$cBP" && "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "vela reconstructPar failed (bedPar)"; exit 1; }
+    if compareB "$cBP"; then echo "PASS bedPar"; else echo "FAIL bedPar"; fail=1; fi
+fi
+
 # bed14: the bed as an OpenFOAM 14 case. OpenFOAM 14 holds the particles'
 # phase flux at zero on their still (fixedValue 0) inlet and outlet and on
 # the walls, and MULES::limitSum counts those faces as fixed. The fractions
