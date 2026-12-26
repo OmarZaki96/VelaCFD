@@ -914,6 +914,13 @@ private:
     long long timeIndex_ = -1;
 };
 
+// OpenFOAM 13/14 flowRateInletVelocity `profile` of an undecomposed mesh's
+// patch (decomposePar writes the evaluated value): the faces' distance from
+// the walls over the patch, divided by its largest value, through the
+// profile (laminarBL, turbulentBL or a Function1).
+std::vector<scalar> flowRateInletProfile(const PolyMesh& mesh, const std::vector<Vec3>& faceCentres, label patchi,
+                                         const io::Dictionary& d);
+
 // flowRateInletVelocity: velocity normal to the patch giving the flow rate
 // volumetricFlowRate or massFlowRate, a Function1 of time; the density is
 // the registered rho field (compressible solvers) or else rhoInlet.
