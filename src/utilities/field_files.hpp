@@ -138,6 +138,7 @@ void refuseControlDictLibs(const std::string& caseDir, const char* tool, const i
 // null for the others). Those patches are left to rewritePatchesAsRead.
 void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
                               const io::WriteOptions& wo, const std::string& path, const char* tool,
+                              const char* onlyType = nullptr,
                               const std::vector<const std::vector<label>*>* fvFaces = nullptr);
 // The controlDict `libs` names (read as text when the dictionary cannot be
 // expanded).

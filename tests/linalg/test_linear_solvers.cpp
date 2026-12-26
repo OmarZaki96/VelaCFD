@@ -532,6 +532,96 @@ void testGamgDic() {
     CHECK(itDGS < itGS);
 }
 
+// GAMG locality order (VELA_GAMG_LOCAL_ORDER) on a matrix whose cell
+// numbering is shuffled: the numbering counts as scattered there and not
+// on the box mesh's own numbering, the ordered block schedule is valid,
+// and the solve needs fewer cycles than with blocks of cell numbers.
+void testGamgLocalOrder() {
+    std::printf("GAMG locality order:\n");
+    auto p = makeProblem(20, true, 0, 10);
+    const label n = p->h.n;
+    std::vector<label> perm(n);
+    for (label c = 0; c < n; ++c) perm[c] = c;
+    std::shuffle(perm.begin(), perm.end(), std::mt19937(11));
+    Problem q;
+    q.h.n = n;
+    q.h.diag.resize(n);
+    for (label c = 0; c < n; ++c) q.h.diag[perm[c]] = p->h.diag[c];
+    for (std::size_t f = 0; f < p->h.l.size(); ++f) {
+        const label a = perm[p->h.l[f]], b = perm[p->h.u[f]];
+        q.h.l.push_back(std::min(a, b));
+        q.h.u.push_back(std::max(a, b));
+        q.h.upper.push_back(a < b ? p->h.upper[f] : p->h.lower[f]);
+        q.h.lower.push_back(a < b ? p->h.lower[f] : p->h.upper[f]);
+    }
+    q.addr = LduAddressing(n, q.h.l, q.h.u);
+    q.A = LduMatrix(q.addr);
+    q.h.upload(q.A);
+    q.xExact.resize(n);
+    for (label c = 0; c < n; ++c) q.xExact[perm[c]] = p->xExact[c];
+    auto bd = q.h.mul(std::vector<double>(q.xExact.begin(), q.xExact.end()));
+    q.b.assign(bd.begin(), bd.end());
+
+    CHECK(!p->addr.numberingScattered());
+    CHECK(q.addr.numberingScattered());
+    const auto& cm = q.addr.cuthillMcKeeOrder();
+    std::vector<label> rank(n, -1);
+    for (label k = 0; k < n; ++k) rank[cm[k]] = k;
+    CHECK(std::find(rank.begin(), rank.end(), -1) == rank.end());
+    const label B = 256;
+    const BlockSchedule& bs = q.addr.blockSchedule(B, true);
+    CHECK(bs.localOrder && bs.nBlocks == (n + B - 1) / B);
+    const auto cells = bs.cells.toHost();
+    const auto waveStart = bs.waveStart.toHost();
+    const auto blockWaves = bs.blockWaves.toHost();
+    std::vector<label> waveOf(n, -1);
+    for (label j = 0; j < bs.nBlocks; ++j) {
+        for (label w = blockWaves[j]; w < blockWaves[j + 1]; ++w) {
+            for (label k = waveStart[w]; k < waveStart[w + 1]; ++k) {
+                CHECK(rank[cells[k]] / B == j && waveOf[cells[k]] == -1);
+                waveOf[cells[k]] = w;
+            }
+        }
+    }
+    const auto& ro = q.addr.hostRowOffsets();
+    const auto& rc = q.addr.hostRowCols();
+    bool ordered = true;
+    for (label c = 0; c < n; ++c) {
+        for (label k = ro[c]; k < ro[c + 1]; ++k) {
+            const label d = rc[k];
+            if (rank[d] < rank[c] && rank[d] / B == rank[c] / B && waveOf[d] >= waveOf[c]) ordered = false;
+        }
+    }
+    CHECK(ordered);
+
+    label its[3] = {0, 0, 0};
+    for (int mode = 0; mode < 3; ++mode) {
+        setenv("VELA_GAMG_LOCAL_ORDER", mode == 0 ? "0" : (mode == 1 ? "1" : "2"), 1);
+        SolverControls c;
+        c.solver = "GAMG";
+        c.smoother = "DIC";
+        c.tolerance = test::tol(1e-10, 1e-5);
+        c.maxIter = 500;
+        SolverPerformance perf;
+        CHECK(solveAndCheck(q, c, false, perf) < test::tol(1e-6, 2e-2));
+        CHECK(perf.converged);
+        its[mode] = perf.nIterations;
+        // The guard leaves a well-numbered matrix alone.
+        if (mode == 1) {
+            SolverPerformance a, b;
+            solveAndCheck(*p, c, false, a);
+            setenv("VELA_GAMG_LOCAL_ORDER", "0", 1);
+            solveAndCheck(*p, c, false, b);
+            CHECK(a.nIterations == b.nIterations && a.finalResidual == b.finalResidual);
+        }
+    }
+    unsetenv("VELA_GAMG_LOCAL_ORDER");
+    CHECK(its[2] <= its[1]);
+#if !defined(VELA_ENABLE_CUDA)
+    CHECK(its[1] < its[0]);  // CPU builds: DIC blocks of 1024 cells
+#endif
+}
+
 // GAMG solvers with the same hierarchy settings share one hierarchy on
 // one addressing (GAMGHierarchy::shared): a second solver on another matrix
 // of the same structure in between changes nothing in the first one's
@@ -806,6 +896,7 @@ void run() {
     // DIC smoothers are off by default on GPUs; test them on every backend.
     setenv("VELA_GAMG_DIC", "1", 0);
     testGamgDic();
+    testGamgLocalOrder();
     testGamgSharedHierarchy();
     testSymmetric();
     testKrylovAcceleration();

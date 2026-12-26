@@ -438,6 +438,41 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
             return r == LibraryPatchType::generic ? LibraryPatchType::unknown : r;
         }
     }
+    // OpenFOAM 13/14: atmosphericModels links (through fvModels) the
+    // momentum and thermophysical transport libraries, whose patch types
+    // decomposePar then constructs (others stay generic, as read). Any
+    // other library is unknown.
+    if (io::foundationDialect()) {
+        const auto isAtm = [](const std::string& l) {
+            return l == "atmosphericModels" || l == "libatmosphericModels" || l == "libatmosphericModels.so";
+        };
+        if (std::any_of(libs.begin(), libs.end(), isAtm)) {
+            static const std::set<std::string> scalarTypes = {
+                "atmBoundaryLayerInletEpsilon", "atmBoundaryLayerInletK",
+                "compressible::alphatJayatillekeWallFunction", "compressible::alphatWallFunction",
+                "compressible::thermalBaffle1D<eConstSolidThermoPhysics>",
+                "compressible::thermalBaffle1D<ePowerSolidThermoPhysics>", "convectiveHeatTransfer", "energyJump",
+                "epsilonWallFunction", "externalCoupledTemperature", "fWallFunction", "fixedEnergy",
+                "fixedUnburntEnthalpy", "gradientEnergy", "gradientUnburntEnthalpy", "kLowReWallFunction",
+                "kqRWallFunction", "mixedEnergy", "mixedUnburntEnthalpy", "nutLowReWallFunction",
+                "nutURoughWallFunction", "nutUSpaldingWallFunction", "nutUWallFunction", "nutkAtmRoughWallFunction",
+                "nutkRoughWallFunction", "nutkWallFunction", "omegaWallFunction", "porousBafflePressure",
+                "totalFlowRateAdvectiveDiffusive", "turbulentMixingLengthDissipationRateInlet",
+                "turbulentMixingLengthFrequencyInlet", "v2WallFunction"};
+            static const std::set<std::string> vectorTypes = {"atmBoundaryLayerInletVelocity", "fixedShearStress",
+                                                              "kqRWallFunction"};
+            const bool vol = cls.rfind("vol", 0) == 0;
+            if (vol && (cls == "volScalarField" ? scalarTypes : cls == "volVectorField" ? vectorTypes
+                                                                                         : std::set<std::string>{
+                                                                                               "kqRWallFunction"})
+                           .count(type))
+                return LibraryPatchType::library;
+            std::vector<std::string> rest;
+            for (const std::string& l : libs)
+                if (!isAtm(l)) rest.push_back(l);
+            return libraryPatchType(cls, type, rest);
+        }
+    }
     if (knownPatchFieldType(c, type, 0)) return LibraryPatchType::builtIn;
     // Libraries defining no patch fields.
     static const std::set<std::string> none = {"fusedFiniteVolume",

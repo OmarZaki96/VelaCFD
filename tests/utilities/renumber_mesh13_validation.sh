@@ -11,7 +11,8 @@
 # make_foundation_par_region_cases.py (a fluid and a heater region with
 # fields; the heater's patch "wall" clashes with the wall group):
 # renumberMesh -region fluid, then -region heater -noOverwrite, then
-# -region heater -overwrite -noFields.
+# -region heater -overwrite -noFields, then the fluid region decomposed on
+# 3 processors and renumbered with -parallel (processor patches and maps).
 #
 # After each step the case's files (from their FoamFile line on) and the
 # log from "Create time" on must be identical. Must-fail control: the
@@ -55,8 +56,18 @@ steps() {  # case dir, out dir
     (cd "$c" && "${V[@]}" renumberMesh -region heater -overwrite -noFields > log.noFields 2>&1)
     python3 "$HERE/case_bundle.py" "$c" "$o/noFields" .
     logBody "$c" log.noFields > "$o/noFields.log"
+    # Decomposed: the fluid region on 3 processors, renumbered in place with
+    # its processor patches and decomposition maps.
+    (cd "$c" && "${V[@]}" decomposePar -region fluid -noFields > log.decompose 2>&1 &&
+        $MPIRUN -np 3 "${V[@]}" renumberMesh -parallel -region fluid -noFields > log.parallel 2>&1)
+    for p in 0 1 2; do
+        python3 "$HERE/case_bundle.py" "$c/processor$p" "$o/parallel$p" .
+    done
+    logBody "$c" log.parallel | grep -v '^\[' > "$o/parallel.log"
 }
-STEPS="fluid fluid.log noOverwrite noOverwrite.log noFields noFields.log"
+STEPS="fluid fluid.log noOverwrite noOverwrite.log noFields noFields.log parallel0 parallel1 parallel2 parallel.log"
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 
 rm -rf "$WORK/cases"
 python3 "$HERE/make_foundation_par_region_cases.py" "$WORK/cases"

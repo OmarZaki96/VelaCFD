@@ -2420,9 +2420,7 @@ void CompressibleInterSolver::solveTemperatureFoundation(bool finalIter) {
                 scalar* w = porosityWork.data();
                 parallel_for(nc, VELA_LAMBDA(label c) { w[c] = -dot(u[c], pu[c]); });
             }
-            const scalar* sw = porosity_              ? porosityWork.data()
-                               : filmTransfer_.active ? sourceWork.data()
-                                                      : nullptr;
+            const scalar* sw = porosity_ ? porosityWork.data() : filmTransfer_.active ? sourceWork.data() : nullptr;
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar ddtK = moving ? rDt * (r[c] * k[c] - r0[c] * k0[c] * v.m.V0[c] / v.m.V[c])

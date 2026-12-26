@@ -9,6 +9,7 @@
 #include "test_util.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/notices.hpp"
 
 using namespace vela;
 using namespace vela::fv;
@@ -211,7 +212,38 @@ void testBoundedness() {
     CHECK(mn < -2e-2 || mx > 1 + 2e-2);
 }
 
+// OpenFOAM refuses PCG (a solver for symmetric matrices) for an equation
+// with a convection term; a symmetric (laplacian) one still solves.
+void testSymmetricSolverRefused() {
+    OneD d(10);
+    std::vector<PatchFieldSpec<scalar>> specs(d.c.poly.patches.size());
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const std::string& name = d.c.poly.patches[i].name;
+        if (name == "xMin" || name == "xMax") {
+            specs[i].type = "fixedValue";
+            specs[i].value = {name == "xMax" ? scalar(1) : scalar(0)};
+        }
+    }
+    volScalarField T(*d.c.ctx, "T", std::vector<scalar>(10, 0), specs);
+    linalg::SolverControls ctl;
+    ctl.solver = "PCG";
+    ctl.preconditioner = "DIC";
+    ctl.tolerance = tol(1e-13, 1e-7);
+    bool refused = false;
+    try {
+        auto eqn = fvm::div(*d.phi, T, parseDivScheme("Gauss upwind")) - fvm::laplacian(scalar(1), T);
+        eqn.solve(ctl);
+    } catch (const io::UnsupportedError&) {
+        refused = true;
+    }
+    CHECK(refused);
+    auto lap = fvm::laplacian(scalar(1), T);
+    const auto perf = lap.solve(ctl);
+    CHECK(perf[0].finalResidual < tol(1e-12, 1e-6));
+}
+
 void run() {
+    testSymmetricSolverRefused();
     testConsistency();
     testBoundedness();
     if (test::tol(1, 0) == 1) testConvectionDiffusion();

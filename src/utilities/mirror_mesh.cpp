@@ -59,9 +59,24 @@ Vec3 getCompat(const io::Dictionary& d, const char* key, const char* old, const 
 // OpenFOAM 13 (of13): the <type>Dict sub-dictionary is optional (entries
 // may sit beside planeType) and a plane equation's point is -d n/|n|.
 void readPlane(const io::Dictionary& dict, PPoint& origin, PPoint& normal, const std::string& dictFile, bool of13) {
-    const std::string type = dict.get<std::string>("planeType");
+    // OpenFOAM 14: without planeType the plane's own entries say which form
+    // it is (exactly one of a/b/c/d, point1/2/3, point/normal), read from
+    // the dictionary itself.
+    std::string type;
+    bool inferred = false;
+    if (of13 && !dict.found("planeType")) {
+        const bool eq = dict.found("a") || dict.found("b") || dict.found("c") || dict.found("d");
+        const bool emb = dict.found("point1") || dict.found("point2") || dict.found("point3");
+        const bool pn = dict.found("point") || dict.found("basePoint") || dict.found("normal") ||
+                        dict.found("normalVector");
+        if (eq + emb + pn != 1) dict.get<std::string>("planeType");  // OpenFOAM's error: no planeType
+        type = eq ? "planeEquation" : emb ? "embeddedPoints" : "pointAndNormal";
+        inferred = true;
+    } else {
+        type = dict.get<std::string>("planeType");
+    }
     if (of13) {
-        const io::Dictionary* sd = dict.findDict(type + "Dict");
+        const io::Dictionary* sd = inferred ? nullptr : dict.findDict(type + "Dict");
         const io::Dictionary& d = sd ? *sd : dict;
         if (type == "planeEquation") {
             const double a = d.get<double>("a"), b = d.get<double>("b"), c = d.get<double>("c"),
@@ -180,6 +195,9 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
         fs::path dictFile = root / "system" / "mirrorMeshDict";
         if (!dictPath.empty()) {
             dictFile = fs::path(dictPath).is_absolute() ? fs::path(dictPath) : root / dictPath;
+            // OpenFOAM 13: a bare file name is a dictionary in system/.
+            if (of13 && fs::path(dictPath).filename() == fs::path(dictPath) && !fs::exists(dictFile))
+                dictFile = root / "system" / (region.empty() ? fs::path() : fs::path(region)) / dictPath;
             if (fs::is_directory(dictFile)) dictFile /= "mirrorMeshDict";
         }
         const io::ControlDict control = io::readControlDict(caseDir);
@@ -214,7 +232,10 @@ int runMirrorMesh(const std::vector<std::string>& argv) {
         const PolyMesh mesh = io::readPolyMesh(meshDir, &extras, false);
         if (fs::exists(fs::path(meshDir) / "cellLevel") || fs::exists(fs::path(meshDir) / "pointLevel"))
             io::refuse(kTool, "hexRef8 refinement data (cellLevel/pointLevel)");
-        if (of13 && (!extras.cellZones.empty() || !extras.faceZones.empty() || !extras.pointZones.empty()))
+        // (OpenFOAM 14 leaves the zone files as they were: the original
+        // cells, faces and points.)
+        if (of13 && io::foundationVersion() < 14 &&
+            (!extras.cellZones.empty() || !extras.faceZones.empty() || !extras.pointZones.empty()))
             io::refuse(kTool, "zones in an OpenFOAM 13 case (the mirrored mesh drops them)");
         const std::vector<PPoint> oldPts = readMeshPointsDouble(meshDir);
         const label nOldPoints = mesh.nPoints(), nOldFaces = mesh.nFaces(), nOldInternal = mesh.nInternalFaces();

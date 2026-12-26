@@ -17,6 +17,8 @@ tar -xzf /tmp/vela-build.tgz -C /opt/vela || exit 1
 pkgs=""
 command -v ctest >/dev/null || pkgs="$pkgs cmake"
 command -v c++ >/dev/null || pkgs="$pkgs g++"
+# A build with MPI (gate runs) needs Open MPI's runtime and mpirun.
+ldd /opt/vela/build/vela 2>/dev/null | grep -q 'libmpi.*not found' && pkgs="$pkgs openmpi-bin"
 if [ -n "$pkgs" ]; then
   echo "== Installing$pkgs"
   $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null
@@ -98,5 +100,56 @@ if [ -s /opt/vela/cases/cases.txt ]; then
   done < /opt/vela/cases/cases.txt
   echo "== Timing summary"
   printf '%s' "$summary"
+fi
+
+# PKG_MPI: install the released CUDA .deb of this tag and run a cavity with
+# mpirun -np 2 against a serial run (multi-GPU / multi-rank smoke test).
+# PKG_MPI="<tag> [cells per side]".
+if [ -n "${PKG_MPI:-}" ]; then
+  bash /opt/vela/src/ci/gpu/package-mpi-check.sh $PKG_MPI || rc=1
+fi
+
+# GATES: OpenFOAM validation gates (names from ci/openfoam-gates/gates.toml) run
+# with this GPU build against their stored OpenFOAM reference fields, so no
+# OpenFOAM install is needed on the pod. Each gate gets GATE_TIMEOUT seconds
+# (840: below the workflow's 900 s stall guard).
+if [ -n "${GATES:-}" ]; then
+  command -v python3 >/dev/null || { $SUDO apt-get update -qq; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null; }
+  mkdir -p /tmp/gates
+  gsum=""
+  # An entry may carry environment settings for that run: name@VAR=value,VAR2=value.
+  for ge in $GATES; do
+    g=${ge%%@*}; genv=""; [ "$ge" != "$g" ] && genv=${ge#*@}
+    sc=$(python3 - "$g" <<'PY'
+import re, sys
+s = open("/opt/vela/src/ci/openfoam-gates/gates.toml").read()
+for b in s.split("[[gate]]")[1:]:
+    n = re.search(r'name = "([^"]+)"', b)
+    if n and n.group(1) == sys.argv[1]:
+        print(re.search(r'script = "([^"]+)"', b).group(1))
+PY
+)
+    if [ -z "$sc" ]; then gsum+="$ge  NOT FOUND"$'\n'; continue; fi
+    echo "== Gate $ge ($sc)"
+    t0=$(date +%s)
+    # shellcheck disable=SC2086 # genv is VAR=value words
+    env ${genv//,/ } timeout "${GATE_TIMEOUT:-840}" bash "/opt/vela/src/$sc" /opt/vela/build "/tmp/gates/$g" > "/tmp/gates/$g.log" 2>&1
+    grc=$?
+    t1=$(date +%s)
+    if [ $grc = 0 ]; then tail -n 5 "/tmp/gates/$g.log"; else
+      tail -n 400 "/tmp/gates/$g.log"
+      # GATE_LOGS=<n>: also the first n lines of each solver log of a failing
+      # gate (log.run / log.vela*), to compare with a CPU run.
+      if [ "${GATE_LOGS:-0}" -gt 0 ]; then
+        find "/tmp/gates/$g" \( -name log.run -o -name 'log.vela*' \) -not -path '*control*' | sort | head -6 |
+          while read -r f; do echo "---- $f"; head -n "$GATE_LOGS" "$f"; done
+      fi
+    fi
+    case $grc in 0) st=PASS ;; 124) st="TIMEOUT" ;; *) st="FAIL (rc $grc)" ;; esac
+    gsum+="$ge  $st  $((t1 - t0)) s"$'\n'
+    rm -rf "/tmp/gates/$g"
+  done
+  echo "== Gate summary (GPU build vs stored OpenFOAM references)"
+  printf '%s' "$gsum"
 fi
 exit $rc

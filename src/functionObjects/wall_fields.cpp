@@ -149,9 +149,20 @@ MinMax patchStats(const std::vector<Vec3>& s, label b0, label n) {
 
 WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
+    // OpenFOAM 13's multiphaseEuler wallHeatFlux of one phase (phase <name>:
+    // the phase's thermophysical transport, field wallHeatFlux.<name>).
+    if (kind_ == Kind::wallHeatFlux && dict.found("phase"))
+        io::refuse("functionObjects", dict.path() + "/phase: wallHeatFlux of the phase " +
+                                          dict.get<std::string>("phase") +
+                                          " (the heat flux of one phase of a multiphase solver)");
     multiphase_ = kind_ == Kind::wallHeatFlux && !host.thermo() && host.context().registry().boundaryKappaEff() &&
                   host.findScalarField("T");
-    if (host.compressible() && !host.thermo() && !multiphase_) {
+    if (kind_ == Kind::yPlus && dict.found("phase")) {
+        phase_ = dict.get<std::string>("phase");
+        if (!host.phaseYPlus(phase_, -1, nullptr))
+            io::refuse("functionObjects", "yPlus(phase=" + phase_ + "): no such phase in an OpenFOAM 13 multiphaseEuler case");
+    }
+    if (host.compressible() && !host.thermo() && !multiphase_ && phase_.empty()) {
         io::refuse("functionObjects", type() + " in this compressible solver: no thermophysical model");
     }
     if (kind_ == Kind::wallHeatFlux && !host.thermo() && !multiphase_) {
@@ -194,7 +205,8 @@ void WallFunctionObject::makeFields() {
     const fv::FvContext& ctx = host_.context();
     if (kind_ == Kind::yPlus) {
         y_.assign(models::nearWallDistance(host_.polyMesh(), ctx.mesh().hostGeometry().cellCentres));
-        yPlus_ = std::make_unique<fv::volScalarField>(ctx, "yPlus", scalar(0), "calculated");
+        yPlus_ = std::make_unique<fv::volScalarField>(ctx, phase_.empty() ? "yPlus" : "yPlus." + phase_, scalar(0),
+                                                      "calculated");
     } else if (kind_ == Kind::wallHeatFlux) {
         q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
         // OpenFOAM stores the field: a later function object (a sets or
@@ -234,7 +246,11 @@ void WallFunctionObject::reportWallHeatFlux() {
     DatFile& f = file("wallHeatFlux");
     if (!headerWritten_) {
         f.header("Wall heat-flux");
-        f.columns({"patch", "min", "max", "integral"});
+        // OpenFOAM 13/14 add the patch-mean flux and units to the names.
+        if (io::foundationDialect())
+            f.columns({"patch", "min [W/m^2]", "max [W/m^2]", "Q [W]", "q [W/m^2]"});
+        else
+            f.columns({"patch", "min", "max", "integral"});
         headerWritten_ = true;
     }
     for (label i : patches_) {
@@ -242,11 +258,25 @@ void WallFunctionObject::reportWallHeatFlux() {
         const label b0 = pl[i].start - nInt;
         MinMax s = patchStats(qb, b0, pl[i].size);
         scalar integral = 0;
+        scalar area = 0;
         for (label k = 0; k < pl[i].size; ++k) {
-            integral +=
-                qb[static_cast<std::size_t>(b0 + k)] * mag(geo.faceAreas[static_cast<std::size_t>(pl[i].start + k)]);
+            const scalar a = mag(geo.faceAreas[static_cast<std::size_t>(pl[i].start + k)]);
+            integral += qb[static_cast<std::size_t>(b0 + k)] * a;
+            area += a;
         }
         integral = parallel::sum(integral);
+        if (io::foundationDialect()) {
+            const scalar mean = integral / parallel::sum(area);
+            if (log_) {
+                log << "    min, max, Q [W], q [W/m^2] for patch " << pl[i].name << " = " << host_.num(s.mn.x)
+                    << ", " << host_.num(s.mx.x) << ", " << host_.num(integral) << ", " << host_.num(mean) << "\n";
+            }
+            // The time column is the user time as a number, not the name.
+            f.os() << f.fmt(std::strtod(host_.timeName().c_str(), nullptr));
+            f.word(pl[i].name) << s.mn.x << s.mx.x << integral << mean;
+            f.endRow();
+            continue;
+        }
         if (log_) {
             log << "    min/max/integ(" << pl[i].name << ") = " << host_.num(s.mn.x) << ", " << host_.num(s.mx.x)
                 << ", " << host_.num(integral) << "\n";
@@ -275,6 +305,10 @@ void WallFunctionObject::wallViscosities(std::vector<scalar>& nuW, std::vector<s
 
 void WallFunctionObject::computeYPlus() {
     const fv::FvContext& ctx = host_.context();
+    if (!phase_.empty()) {
+        for (label i : patches_) host_.phaseYPlus(phase_, i, yPlus_->boundary().data());
+        return;
+    }
     const auto& pl = ctx.patches();
     const fv::volVectorField& U = host_.U();
     const fv::volScalarField* nut = host_.findScalarField("nut");
@@ -391,7 +425,7 @@ void WallFunctionObject::write() {
         computeYPlus();
         if (writeFields_) writeField(solvers::toFieldData(*yPlus_, solvers::dimensions(0, 0, 0)));
         const std::vector<scalar> yb = yPlus_->boundaryToHost();
-        DatFile& f = file("yPlus");
+        DatFile& f = file(phase_.empty() ? "yPlus" : "yPlus." + phase_);
         if (!headerWritten_) {
             f.header("y+ ()");
             f.columns({"patch", "min", "max", "average"});

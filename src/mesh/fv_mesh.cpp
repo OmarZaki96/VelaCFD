@@ -366,6 +366,29 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
         neighbour_.assign(neighbour);
         cellFaceOffsets_.assign(offsets);
         cellFaces_.assign(cellFaces);
+        // The same lists in OpenFOAM's face order, for order-dependent
+        // per-face updates (multi-directional limiters): the PolyMesh's
+        // internal faces, then its patches in order, the coupled faces
+        // where their patch is (cellFaces puts them right after the
+        // internal faces). Only coupled meshes differ.
+        if (nG > 0) {
+            const label nPlain = nPF + nG;
+            auto key = [&](label f) -> label { return f < nPlain ? polyFace[f] : nPlain + f; };
+            std::vector<label> order;
+            order.reserve(static_cast<std::size_t>(nFaces_));
+            for (label f = 0; f < nFaces_; ++f)
+                if (listed[f]) order.push_back(f);
+            std::stable_sort(order.begin(), order.end(), [&](label a, label b) { return key(a) < key(b); });
+            std::vector<label> foam(offsets.back());
+            std::vector<label> fill2(offsets.begin(), offsets.end() - 1);
+            for (const label f : order) {
+                foam[fill2[owner[f]]++] = f;
+                if (f < nPI) foam[fill2[neighbour[f]]++] = f;
+            }
+            cellFacesFoam_.assign(foam);
+        } else {
+            cellFacesFoam_ = Array<label>();
+        }
     }
     Sf_.assign(g.faceAreas);
     Cf_.assign(g.faceCentres);
@@ -746,6 +769,7 @@ FvMeshView FvMesh::view() const {
     v.nonOrthDeltaCoeffs = nonOrthDeltaCoeffs_.data();
     v.cellFaceOffsets = cellFaceOffsets_.data();
     v.cellFaces = cellFaces_.data();
+    v.cellFacesFoam = cellFacesFoam_.size() > 0 ? cellFacesFoam_.data() : cellFaces_.data();
     v.nGhosts = couplings_.nGhosts;
     return v;
 }

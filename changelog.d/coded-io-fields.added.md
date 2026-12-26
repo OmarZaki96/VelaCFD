@@ -1,0 +1,1 @@
+- Coded function objects can write `scalarIOField`, `vectorIOField` and `tensorIOField` files and use `tensor::I` (OpenFOAM 13's mesh/refineMesh/sector directions).

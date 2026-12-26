@@ -1,0 +1,1 @@
+- OpenFOAM 14 `blockMesh` sweep faces (`sweep (a b c d) <rotation fraction>`); OpenFOAM 14 `#calc` values kept to the last digit, and `#neg` negating the value written at the stream precision, as OpenFOAM does.

@@ -185,16 +185,16 @@ void LduMatrix::Amul(Span<scalar> y, Span<const scalar> x) const {
 }
 
 void LduMatrix::Tmul(Span<scalar> y, Span<const scalar> x) const {
-    if (addr_->hasInterfaces()) throw std::logic_error("LduMatrix::Tmul: not available with interface entries");
-    // (A^T)_cj = A_jc: swap the roles of upper and lower.
+    // (A^T)_cj = A_jc: swap the roles of upper and lower. An interface
+    // entry then reads lower[nFaces + i], the coefficient of the face's
+    // ghost row, which is what OpenFOAM's Tmul takes across the interface
+    // (interfaceIntCoeffs: the neighbour row's coefficient of this cell).
     LduMatrixView A = view();
     const scalar* up = A.upper;
     A.upper = A.lower;
     A.lower = up;
     A.rowValues = nullptr;  // row values are those of A, not A^T
-    scalar* py = y.data();
-    const scalar* px = x.data();
-    parallel_for(A.addr.nCells, VELA_LAMBDA(label c) { py[c] = A.diag[c] * px[c] + A.rowOffDiagProduct(c, px); });
+    rowsOverlapped(*addr_, x.data(), AmulRow{A, y.data(), x.data()});
 }
 
 void LduMatrix::residual(Span<scalar> r, Span<const scalar> x, Span<const scalar> b) const {

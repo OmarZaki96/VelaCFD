@@ -130,6 +130,10 @@ private:
 // above; VELA_NATURAL_DIC=1 or 0 forces one order for every size. Always
 // false on GPU builds.
 bool naturalDICRequested(label nCells);
+// Overset solvers keep the multicolour order unless VELA_NATURAL_DIC=1 asks
+// otherwise: their gates match OpenFOAM to 1e-8 only in that order. Set per
+// thread (one case per thread in `vela ensemble`) while an Overset exists.
+void blockNaturalDICDefault(bool blocked);
 label naturalDICCells();
 // VELA_NATURAL_DIC=1 (natural order for every matrix size).
 bool naturalDICForced();

@@ -1865,7 +1865,18 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     const bool meanDefault = dict.getOrDefault<bool>("mean", true);
     const bool prime2MeanDefault = dict.getOrDefault<bool>("prime2Mean", false);
     const std::string baseDefault = dict.getOrDefault<std::string>("base", "time");
-    io::notices().ignored(dict, "restartOnRestart", "averaging always starts with the run");
+    // restartOnRestart false (the default) continues the averages saved at
+    // the start time; VelaCFD starts them with the run, which is the same
+    // when none were saved there.
+    if (!dict.getOrDefault<bool>("restartOnRestart", false)) {
+        const std::string props = host.caseRef().dataDir() + "/" + host.startTimeName() +
+                                  "/uniform/functionObjects/functionObjectProperties";
+        bool saved = false;
+        if (std::filesystem::exists(props)) saved = io::readDictionary(props).findDict(name_) != nullptr;
+        if (saved)
+            io::notices().ignored(dict, "restartOnRestart",
+                                  "the averages saved at the start time are not read: averaging starts with the run");
+    }
     // Off is what VelaCFD does.
     if (dict.getOrDefault<bool>("restartOnOutput", false))
         io::notices().ignored(dict, "restartOnOutput", "averages are not reset at write times");
@@ -2773,11 +2784,12 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
     // CourantNo needs only the flux (postProcess may have no velocity).
     UName_ = dict.getOrDefault<std::string>("U", kind == Kind::CourantNo && !host.hasU() ? "U" : host.U().name());
     if (kind == Kind::CourantNo) {
-        phiName_ = dict.getOrDefault<std::string>("phi", "phi");
+        // (OpenFOAM's fieldExpression `field`, default phi)
+        phiName_ = dict.getOrDefault<std::string>("field", dict.getOrDefault<std::string>("phi", "phi"));
         resultName_ = dict.getOrDefault<std::string>("result", "Co");
-        if (!host.compressible()) {
-            io::notices().ignored(dict, "rho", "CourantNo: volumetric flux (incompressible solver), rho not used");
-        } else if (dict.getOrDefault<std::string>("rho", "rho") != "rho") {
+        // rho is read always and used only with a mass flux, as in OpenFOAM.
+        const std::string rhoName = dict.getOrDefault<std::string>("rho", "rho");
+        if (host.compressible() && rhoName != "rho") {
             throw std::runtime_error(dict.path() + ": rho " + dict.get<std::string>("rho") +
                                      " (the density field is rho)");
         }
@@ -2928,7 +2940,23 @@ void WriteObjects::write() {
     for (const std::string& o : objects_) {
         if (log_) host_.log() << "    writing object " << o << "\n";
         if (fs::exists(dir / o)) continue;  // written by the solver or another function object
-        if (const fv::volScalarField* f = host_.findScalarField(o)) {
+        const std::array<double, 7>* src = host_.context().registry().modelSource(o);
+        if (const fv::volScalarField* sf = host_.context().registry().scalarField(o); src && sf) {
+            // An OpenFOAM 13 cached rate (a volScalarField::Internal):
+            // written as tmp<name>, cell values only.
+            const std::vector<scalar> v = sf->internal().toHost();
+            const std::size_t n = static_cast<std::size_t>(host_.context().nCells());
+            io::FieldData d;
+            d.name = "tmp<" + o + ">";
+            d.className = "volScalarField::Internal";
+            d.nComponents = 1;
+            d.dimensions.exponents = *src;
+            d.internalUniform = true;
+            for (std::size_t c = 1; c < n && d.internalUniform; ++c) d.internalUniform = v[c] == v[0];
+            for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(n, 1) : n); ++c)
+                d.internal.push_back(double(v[c]));
+            writeField(d);
+        } else if (const fv::volScalarField* f = host_.findScalarField(o)) {
             // Dimensions of the fields a run can hold but not write.
             io::DimensionSet dims = solvers::dimensions(0, 0, 0);
             if (o == "nut" || o == "nuEff" || o == "nuTilda" || o == "nu")
