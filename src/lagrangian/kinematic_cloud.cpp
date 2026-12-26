@@ -6,6 +6,7 @@
 #include "vela/lagrangian/kinematic_cloud.hpp"
 
 #include <algorithm>
+#include <iostream>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -3891,6 +3892,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     scalar* fEn = filmK ? filmEnergy_.data() : nullptr;
     Vec3* fMom = filmK ? filmMom_.data() : nullptr;
     const label* fKOfB = filmK ? filmKOfB_.data() : nullptr;
+    static const bool dbgFilm = std::getenv("VELA_DEBUG_FILM") != nullptr;
+    static thread_local Array<label> dbgArr;
+    if (dbgFilm) {
+        dbgArr.assign(std::vector<label>(static_cast<std::size_t>(3 * n), 0));
+    }
+    label* dbgP = dbgFilm ? dbgArr.data() : nullptr;
+    const label dbgFilmPatch = film_.patch;
     const int fInt = film_.interaction;
     const scalar* fDelta = filmK ? filmDelta_.data() : nullptr;
     const Vec3* fUw = filmK ? filmUw_.data() : nullptr;
@@ -4621,6 +4629,11 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                             s.tetFace = s.face;
                             const label patch = m.facePatch[s.face - m.nInternalFaces];
                             const label pf = fKOfB ? fKOfB[s.face - m.nInternalFaces] : -1;
+                            if (dbgP) {
+                                ++dbgP[3 * i];
+                                if (patch == dbgFilmPatch) ++dbgP[3 * i + 1];
+                                if (pf >= 0) ++dbgP[3 * i + 2];
+                            }
                             if (pf >= 0) {
                                 // ThermoSurfaceFilm::transferParcel (consumes
                                 // the interaction).
@@ -5013,6 +5026,13 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                 keep[i] = keepP ? 1 : 0;
             }
         });
+    if (dbgP) {
+        const std::vector<label> h = dbgArr.toHost();
+        long long a = 0, b = 0, c = 0;
+        for (label k = 0; k < n; ++k) { a += h[3 * k]; b += h[3 * k + 1]; c += h[3 * k + 2]; }
+        std::cerr << "DBGFILM n " << n << " filmK " << filmK << " fInt " << fInt << " patch " << dbgFilmPatch
+                  << " boundaryHits " << a << " filmPatchHits " << b << " pfHits " << c << " seq " << seq << std::endl;
+    }
     // The move's status in one copy: whether a parcel has a patch fate or
     // escaped (statistics below) and whether one was removed (linearTrack).
     parallel_for(
