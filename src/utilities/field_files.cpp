@@ -1217,6 +1217,12 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             if (k.how == Key::ifDiff && ts.size() == 1 && ts[0].text == k.def) continue;
             out.set(k.key, ts);
         }
+        if (io::foundationDialect() && t == "freestreamPressure") {
+            // OpenFOAM 13 writes its supersonic Switch (as read, default false).
+            const io::Entry* e = d.findEntry("supersonic", false, false);
+            out.setText("supersonic",
+                        e && e->isStream() && e->stream().size() == 1 ? e->stream()[0].text : std::string("false"));
+        }
         if (!form.value) {
             d = std::move(out);
             pd.hasValue = false;
@@ -1504,8 +1510,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             writeFunction1(d, "p0", 1, out, tool, where, &wo);
         std::vector<double> v;
         if (!has("value")) {
-            if (io::foundationDialect() && d.findEntry("p0", false, false)->isDict())
-                io::refuse(tool, where + ": a p0 dictionary and no value");
+            // OpenFOAM 13 sets the patch to p0 at the current time, a
+            // Function1 dictionary as any other form.
             v = fill(evaluateFunction1(d, "p0", 1, tool, where));
         }
         if (const io::Entry* e = d.findEntry("value", false, false)) out.set("value", e->stream());
@@ -2718,15 +2724,15 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
                 continue;
             }
             // pointBoundaryMesh is in libOpenFOAM; drivenLinearMotion in
-            // meshTools, which blockMesh and topoSet link.
+            // meshTools, which blockMesh, topoSet, mergeMeshes and setFields
+            // link.
             // MULES: in libfiniteVolume, which these OpenFOAM 13 utilities
             // link (damBreakPorousBaffle merges damBreakLaminar's switch).
+            static const std::set<std::string> meshTools = {"blockMesh", "topoSet", "mergeMeshes", "setFields"};
             static const std::set<std::string> finiteVolumeTools = {"createBaffles", "setFields"};
             const bool known = registered.count(e->keyword()) || e->keyword() == "pointBoundaryMesh" ||
-                               (e->keyword() == "MULES" && io::foundationDialect() &&
-                                finiteVolumeTools.count(tool)) ||
-                               (e->keyword() == "drivenLinearMotion" &&
-                                (std::string(tool) == "blockMesh" || std::string(tool) == "topoSet"));
+                               (e->keyword() == "MULES" && io::foundationDialect() && finiteVolumeTools.count(tool)) ||
+                               (e->keyword() == "drivenLinearMotion" && meshTools.count(tool));
             if (e->isDict() || !known)
                 io::refuse(tool,
                            "DebugSwitches entry " + e->keyword() + " (whether OpenFOAM registers it is not known)");

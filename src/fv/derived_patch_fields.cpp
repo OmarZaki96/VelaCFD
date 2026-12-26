@@ -4092,9 +4092,11 @@ PatchFieldSpec<scalar> freestreamPressureSpec(const FvContext& ctx, label patchi
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": freestreamPressure needs freestreamValue");
     s.refValue = readPatchValues<scalar>(d, "freestreamValue", ctx.patches()[patchi].size);
     s.refGradient = {scalar(0)};
-    // OpenFOAM 13 starts from valueFraction 0 (zero gradient until the
-    // first update).
-    s.valueFraction = {io::foundationDialect() ? scalar(0) : scalar(1)};
+    // OpenFOAM (v1912, v2412 and 13 alike) starts from valueFraction 0:
+    // zero gradient until the first update. It shows in a restart, where
+    // SIMPLEC's snGrad(p) is taken before the pressure equation updates
+    // the condition.
+    s.valueFraction = {scalar(0)};
     return s;
 }
 }  // namespace

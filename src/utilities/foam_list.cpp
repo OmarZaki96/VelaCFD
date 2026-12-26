@@ -474,6 +474,23 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
         }
     }
     if (knownPatchFieldType(c, type, 0)) return LibraryPatchType::builtIn;
+    // OpenFOAM 13's atmosphericModels: its own types, and the momentum and
+    // thermophysical transport types it links.
+    if (io::foundationDialect() && std::any_of(libs.begin(), libs.end(), [](const std::string& l) {
+            return l == "atmosphericModels" || l == "libatmosphericModels" || l == "libatmosphericModels.so";
+        })) {
+        static const std::set<std::string> atmTypes = {"atmBoundaryLayerInletEpsilon", "atmBoundaryLayerInletK",
+                                                       "atmBoundaryLayerInletVelocity", "nutkAtmRoughWallFunction"};
+        if (cls.rfind("point", 0) != 0 && atmTypes.count(type)) return LibraryPatchType::library;
+        std::vector<std::string> rest;
+        for (const std::string& l : libs)
+            if (l != "atmosphericModels" && l != "libatmosphericModels" && l != "libatmosphericModels.so")
+                rest.push_back(l);
+        for (const char* l : {"turbulenceModels", "incompressibleTurbulenceModels", "compressibleTurbulenceModels"})
+            rest.emplace_back(l);
+        const LibraryPatchType r = libraryPatchType(cls, type, rest);
+        return r == LibraryPatchType::generic ? LibraryPatchType::unknown : r;
+    }
     // Libraries defining no patch fields.
     static const std::set<std::string> none = {"fusedFiniteVolume",
                                                "sampling",

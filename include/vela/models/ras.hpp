@@ -213,6 +213,7 @@ public:
     // The near-wall distances of the wall functions follow the mesh
     // (OpenFOAM nearWallDist::movePoints).
     void meshMoved() override;
+    void acmiAreasChanged() override;
     void updateNearWallDistance() override;
     // Keeps the mapped nut (cells and patches) over validate().
     void validateMapped() override;
@@ -498,6 +499,9 @@ protected:
     // OpenFOAM 13's mixtureKEpsilon::correctNut does not bound epsilon.
     bool correctNutBounds13_ = true;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
+    // OpenFOAM 13 <model>:G after the wall functions, kept for function
+    // objects (controlDict cacheTemporaryObjects, writeObjects).
+    std::unique_ptr<fv::volScalarField> cachedG_;
     bool rng_ = false;
     // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
     // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), Gcoef = Cg Cmu k (g & grad(rho))
@@ -804,7 +808,7 @@ public:  // device lambdas
 protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
-    Array<scalar> wallBeta1_, wallBlended_;
+    Array<scalar> wallBeta1_, wallBlended_, wallBlendN_;
 
     // C1/C2 of the coefficients (read by v2412 atmospheric fvOptions).
     const io::Entry* atmC1_ = nullptr;

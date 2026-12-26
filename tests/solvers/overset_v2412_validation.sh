@@ -31,7 +31,8 @@
 #   rotatingSquare   overPimpleDyMFoam rotatingSquare (v2412 tutorial; stored
 #                    mesh, own dictionaries), 3 steps; rotatingSquareLimited
 #                    the same with limitedLinear, 2 steps; rotatingSquareSymmetry
-#                    with the walls a symmetry patch, 3 steps
+#                    with the walls a symmetry patch, 3 steps;
+#                    rotatingSquareRestart: 1 step, then 2 restarted from it
 # (The tutorial meshes: on coarser ones acceptors tie between donors.)
 # The listed fields must agree within 1e-8 of their largest reference value
 # (they agree to ~1e-11). VelaCFD runs with -strict.
@@ -340,6 +341,36 @@ echo "== rotatingSquare"
 rotatingSquare "$C" "Gauss linear" 3
 run "$C" overPimpleDyMFoam
 check "$C" 0.06 U p cellTypes
+
+# A restart: one step written, then two more from it. v2412's stencil reads
+# the start time's cellTypes as its old-time cell types (former holes that
+# become calculated turn interpolated or stay holes, as in a run that never
+# stopped). Must-fail control: the same restart without 0.02/cellTypes.
+C="$WORK/rotatingSquareRestart"
+echo "== rotatingSquareRestart"
+rotatingSquare "$C" "Gauss linear" 1
+run "$C" overPimpleDyMFoam
+sed -i 's/^startFrom .*/startFrom latestTime;/; s/^endTime .*/endTime 0.06;/; s/^writeInterval .*/writeInterval 1;/' \
+    "$C/system/controlDict"
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    rm -rf "$WORK/rotatingSquareRestartNoTypes"
+    cp -r "$C" "$WORK/rotatingSquareRestartNoTypes"
+    rm -f "$WORK/rotatingSquareRestartNoTypes/0.02/cellTypes"
+fi
+run "$C" overPimpleDyMFoam
+check "$C" 0.06 U p cellTypes
+if [ "${MAKE_REFERENCE:-0}" != 1 ]; then
+    D="$WORK/rotatingSquareRestartNoTypes"
+    run "$D" overPimpleDyMFoam
+    mkdir -p "$WORK/ref/rotatingSquareRestart/0.06"
+    if python3 "$COMPARE" "$D/0.06" "$WORK/ref/rotatingSquareRestart/0.06" "$TOL" U p cellTypes > "$D/compare.txt"; then
+        echo "  must-fail control (restart without cellTypes): PASSED, so the gate cannot see them"
+        cat "$D/compare.txt"
+        FAILED=1
+    else
+        echo "  must-fail control (restart without cellTypes): detected (as required)"
+    fi
+fi
 
 # The same on 2 processors, against the same v2412 results: holes next to
 # live cells copy their value on one processor only (the ghost exchange
