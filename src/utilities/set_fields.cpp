@@ -380,6 +380,17 @@ public:
                                  "    in file setVolFields.C at line 150\n"
                                  "    Ignoring internal face "
                               << face << ". Suppressing further warnings.\n";
+                } else if (io::foundationDialect()) {
+                    // OpenFOAM 13's setFields with the deprecated entries
+                    // (setCellField.H), in its place in the log.
+                    std::cout << "--> FOAM Warning : \n"
+                                 "    From function bool setFaceFieldType(const Foam::word&, const Foam::fvMesh&, "
+                                 "const Foam::labelList&, Foam::Istream&) [with Type = "
+                              << templateTypeName(fv.className, nc)
+                              << "; Foam::labelList = Foam::List<int>]\n"
+                                 "    in file setCellField.H at line 269\n"
+                                 "    Ignoring internal face "
+                              << face << ". Suppressing further warnings.\n";
                 } else {
                     std::cerr << "--> VelaCFD Warning: Ignoring internal face " << face
                               << ". Suppressing further warnings.\n";
@@ -390,7 +401,7 @@ public:
                 const Patch& patch = mesh_.patches[p];
                 auto& pd = f.patches[p];
                 // OpenFOAM 13: empty patches have no fvPatch faces.
-                if (setVolFields_ && patch.type == "empty") continue;
+                if ((setVolFields_ || io::foundationDialect()) && patch.type == "empty") continue;
                 label n = 0;
                 for (label i = 0; i < patch.size; ++i) {
                     if (!(*faces)[patch.start + i]) continue;
@@ -693,12 +704,14 @@ void setFoundationZones(const io::Dictionary& dict, const io::Case& c, const Pol
 int runSetFields(const std::vector<std::string>& args) {
     std::string caseDir = ".", dictPath, region;
     bool parallelRun = false;
+    std::string dictArg;  // -dict as given (v2412 and OpenFOAM 13 log it)
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         if (a == "-parallel") {
             parallelRun = true;
         } else if ((a == "-case" || a == "-dict") && i + 1 < args.size()) {
             (a == "-case" ? caseDir : dictPath) = args[++i];
+            if (a == "-dict") dictArg = dictPath;
         } else if (a == "-region" && i + 1 < args.size()) {
             region = args[++i];
         } else if (a == "-help" || a == "--help" || a == "-h") {
@@ -762,7 +775,16 @@ int runSetFields(const std::vector<std::string>& args) {
         } else if (esi2412 && fs::exists(fs::path(c.constantDir()) / "finite-area")) {
             io::refuse("setFields", "-region with a finite-area mesh");
         }
-        std::cout << (of13 ? "Reading \"setFieldsDict\"\n\n" : "Reading setFieldsDict\n\n");
+        // OpenFOAM 13 logs systemDictIO's path (the -dict text, plus
+        // setFieldsDict when it names a directory); v2412 the file name.
+        std::string logged = "setFieldsDict";
+        if (!dictArg.empty() && (of13 || esi2412)) {
+            const fs::path given(dictArg);
+            const bool dir = fs::is_directory(given.is_absolute() ? given : fs::path(caseDir) / given);
+            logged = of13 ? (dir ? (given / "setFieldsDict").string() : dictArg)
+                          : (dir ? std::string("setFieldsDict") : given.filename().string());
+        }
+        std::cout << (of13 ? "Reading \"" + logged + "\"\n\n" : "Reading " + logged + "\n\n");
         const io::Dictionary dict = io::readDictionary(dictPath, c.parseOptions());
 
         SetFields sf(c, geo, start.name);
@@ -837,6 +859,7 @@ int runSetFields(const std::vector<std::string>& args) {
             if (kind == SetKind::point) io::refuse("setFields", "point source " + type + " in setFieldsDict");
             std::string line = applyTopoSource(type, rd, ctx, selected);
             if (esi2412) line = esi2412Message(line);
+            if (io::foundationDialect() && io::foundationVersion() < 14) line = foundation13Message(line);
             std::string::size_type pos = 0;
             while ((pos = line.find('\n', pos)) != std::string::npos) line.replace(pos, 1, "\n    "), pos += 5;
             std::cout << "    " << line << "\n";

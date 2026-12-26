@@ -1,0 +1,3 @@
+- `decomposePar` `multiLevel` decomposition (simple and hierarchical levels) for v2412 and OpenFOAM 13 cases, with each version's log.
+- v2412 `decomposePar -fields`.
+- `blockMesh -blockTopology` (v2412 and OpenFOAM 13) and v2412 `-write-obj`, writing `blockTopology.obj` and `blockCentres.obj`; v2412's old-name warnings for `-blockTopology` and `convertToMeters`.

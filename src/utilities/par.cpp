@@ -3281,10 +3281,33 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             if (esi24)
                 std::cout << "Decomposition method " << dict.get<std::string>("method") << " [" << methodDomains
                           << "] (region " << (a.region.empty() ? "region0" : a.region) << ")\n";
+            // multiLevel: each level's method is selected (logged) when the
+            // decomposer is built.
+            std::vector<MultiLevelLevel> levels;
+            if (dict.get<std::string>(dict.found("decomposer") ? "decomposer" : "method") == "multiLevel") {
+                if (!esi24 && !of13) io::refuse(tool, "method multiLevel in a v1912 case");
+                levels = multiLevelLevels(dict);
+                if (esi24) {
+                    for (const auto& lv : levels)
+                        std::cout << "Decomposition method " << lv.method << " [" << lv.nDomains << "]\n";
+                    std::cout << "\nDecompose multiLevel [" << methodDomains << "] in " << levels.size()
+                              << " levels:\n";
+                    for (std::size_t i = 0; i < levels.size(); ++i)
+                        std::cout << "    level " << i << " : " << levels[i].method << " [" << levels[i].nDomains
+                                  << "]\n";
+                }
+            }
             const std::vector<label> cellProc =
                 decomposeCells(dict, a.caseDir, mesh, geo, methodDomains, method, hooks != nullptr, &extras, a.region);
             if (of13) {
                 std::cout << "Selecting decomposer " << method << "\n";
+                if (!levels.empty()) {
+                    for (const auto& lv : levels) std::cout << "Selecting decomposer " << lv.method << "\n";
+                    std::cout << "decompositionMethod multiLevel :\n";
+                    for (std::size_t i = 0; i < levels.size(); ++i)
+                        std::cout << "    level " << i << " decomposing with " << levels[i].method << " into "
+                                  << levels[i].nDomains << " subdomains.\n";
+                }
                 if (const io::Dictionary* cd = dict.findDict("constraints")) {
                     // (refinementHistory constraints only, none read: see above)
                     for (const io::Entry* e : cd->entries()) {

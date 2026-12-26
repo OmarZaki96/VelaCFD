@@ -976,7 +976,8 @@ int runMapFields(const std::vector<std::string>& argv) {
             // overrides, the mapping method when given.
             fs::path tgt = fs::absolute(fs::path(a.caseDir)).lexically_normal();
             if (tgt.filename().empty()) tgt = tgt.parent_path();
-            fs::path s0 = src;
+            // (fileName::toAbsolute: the working directory prepended, cleaned.)
+            fs::path s0 = fs::absolute(src).lexically_normal();
             if (s0.filename().empty()) s0 = s0.parent_path();
             std::cout << "Source: " << quotedPath(s0.parent_path()) << " \"" << s0.filename().string() << "\"\n";
             std::cout << "Target: " << quotedPath(tgt.parent_path()) << " \"" << tgt.filename().string() << "\"\n";
@@ -986,13 +987,20 @@ int runMapFields(const std::vector<std::string>& argv) {
             printOptimisationSwitches(tgtControl, "mapFields");
             std::cout << "\nSource time: " << sTime << "\nTarget time: " << tTime << "\nCreate meshes\n\n";
         } else {
-            std::cout << "Source: " << src.string() << "\nTarget: " << a.caseDir << "\n\nSource time: " << sTime
-                      << "\nTarget time: " << tTime << "\nCreate meshes\n\n";
+            // OpenFOAM 13: quoted roots and cases, times with their unit.
+            fs::path tgt = fs::absolute(fs::path(a.caseDir)).lexically_normal();
+            if (tgt.filename().empty()) tgt = tgt.parent_path();
+            fs::path s0 = fs::absolute(src).lexically_normal();
+            if (s0.filename().empty()) s0 = s0.parent_path();
+            std::cout << "Source: " << quotedPath(s0.parent_path()) << " \"" << s0.filename().string() << "\"\n";
+            std::cout << "Target: " << quotedPath(tgt.parent_path()) << " \"" << tgt.filename().string() << "\"\n";
+            std::cout << "\nCreate databases as time\n\nSource time: " << sTime << "s\nTarget time: " << tTime
+                      << "s\nCreate meshes\n\n";
         }
         const MeshData S = readMesh(src.string());
         const MeshData T = readMesh(a.caseDir);
         std::cout << "Source mesh size: " << S.mesh.nCells << "\tTarget mesh size: " << T.mesh.nCells << "\n\n";
-        if (esiLog) std::cout << "\n";
+        std::cout << "\n";
         std::cout << (subMesh ? "Mapping fields for time " : "Consistently creating and mapping fields for time ")
                   << sTime << "\n\n";
         // meshToMesh0: a cutting patch the target lacks is warned about.
@@ -1112,7 +1120,7 @@ int runMapFields(const std::vector<std::string>& argv) {
         const label sInt = S.mesh.nInternalFaces();
         const auto srcFields = volFieldsIn(sdir);
         std::vector<std::pair<std::string, std::string>> fieldOrder;
-        if (esiLog) {
+        {
             // MapVolFields per type (scalar, vector, sphericalTensor,
             // symmTensor, tensor), each in IOobjectList order.
             const std::vector<std::string> objects = foamHeadedFiles(sdir);
@@ -1120,8 +1128,6 @@ int runMapFields(const std::vector<std::string>& argv) {
                                     "volTensorField"})
                 for (const std::string& n : foamClassFieldOrder(objects, srcFields, cls))
                     fieldOrder.emplace_back(n, cls);
-        } else {
-            for (const auto& nc : srcFields) fieldOrder.push_back(nc);
         }
         for (const auto& [name, cls] : fieldOrder) {
             if (subMesh && targetField(name).empty()) continue;

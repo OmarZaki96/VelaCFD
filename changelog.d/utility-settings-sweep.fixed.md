@@ -1,0 +1,4 @@
+- OpenFOAM 13 `topoSet` prints OpenFOAM 13's deprecation warning, `Reading "<dict>"` and its source wording (sphere, cylinder, rotated box, neighbour count, patch, set and zone sources); `setToFaceZone` reads `set`.
+- OpenFOAM 13 `setFields` logs its `-dict`, warns as OpenFOAM 13 does when face values of the deprecated entries fall on internal faces, and skips empty patches; v2412 `setFields`/`topoSet` log the `-dict` file name.
+- `mapFields` prints the source root absolute in every dialect, OpenFOAM 13's header and time lines, and maps fields in OpenFOAM's per-type order.
+- OpenFOAM 13 decomposed `sets` function objects sample on the master like OpenFOAM 13 (processor faces take the value across the face) instead of refusing.

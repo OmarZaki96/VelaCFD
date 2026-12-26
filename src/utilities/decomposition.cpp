@@ -729,6 +729,7 @@ void applyConstraints2412(const ConstraintSet& cs, const PolyMesh& mesh, std::ve
     }
 }
 
+
 }  // namespace
 
 namespace {
@@ -936,6 +937,30 @@ std::vector<label> structuredCells(const io::Dictionary& dict, const std::string
 
 }  // namespace
 
+std::vector<MultiLevelLevel> multiLevelLevels(const io::Dictionary& dict) {
+    const io::Dictionary* c = methodCoeffs(dict, "multiLevel");
+    if (!c || c == &dict) throw std::runtime_error(dict.path() + ": multiLevel needs multiLevelCoeffs { level0 {...} }");
+    std::vector<MultiLevelLevel> out;
+    for (const io::Entry* e : c->entries()) {
+        const io::Dictionary* d = c->findDict(e->keyword());
+        if (!d) {
+            // (v2412's shorthand: method and domains (n0 n1 ...) in the coeffs.)
+            if (e->keyword() == "method" || e->keyword() == "domains")
+                io::refuse("decomposePar", "multiLevel's method/domains shorthand (level sub-dictionaries are)");
+            continue;
+        }
+        MultiLevelLevel lv;
+        lv.dict = d;
+        lv.method = d->get<std::string>(d->found("decomposer") ? "decomposer" : "method");
+        lv.nDomains = d->get<label>("numberOfSubdomains");
+        if (lv.method != "simple" && lv.method != "hierarchical")
+            io::refuse("decomposePar", "multiLevel level method " + lv.method + " (simple and hierarchical are)");
+        out.push_back(lv);
+    }
+    if (out.empty()) throw std::runtime_error(c->path() + ": no levels");
+    return out;
+}
+
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
                                   const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel,
                                   const io::MeshExtras* extras, const std::string& region) {
@@ -1034,6 +1059,40 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
         return geometricCells(dict, methodName, geo.cellCentres, nProcs, parallel,
                               !io::foundationDialect() && !parallel ? &dirs : nullptr);
     }
+    if (methodName == "multiLevel") {
+        // multiLevel: the cells split by the first level's method, each part
+        // (its cells in order) by the next level's, and so on; processor =
+        // part * (cells' share of domains below) + sub-part.
+        const auto levels = multiLevelLevels(dict);
+        label total = 1;
+        for (const auto& lv : levels) total *= lv.nDomains;
+        if (total != nProcs)
+            throw std::runtime_error(dict.path() + ": multiLevel levels make " + std::to_string(total) +
+                                     " domains, numberOfSubdomains is " + std::to_string(nProcs));
+        std::function<void(const std::vector<label>&, std::size_t, label)> split =
+            [&](const std::vector<label>& cells, std::size_t level, label offset) {
+                const MultiLevelLevel& lv = levels[level];
+                std::vector<Vec3> pts;
+                pts.reserve(cells.size());
+                for (label c : cells) pts.push_back(geo.cellCentres[static_cast<std::size_t>(c)]);
+                const std::vector<label> dist = geometricCells(*lv.dict, lv.method, pts, lv.nDomains, parallel, nullptr);
+                label below = 1;
+                for (std::size_t k = level + 1; k < levels.size(); ++k) below *= levels[k].nDomains;
+                for (std::size_t i = 0; i < cells.size(); ++i)
+                    proc[static_cast<std::size_t>(cells[i])] = offset + dist[i] * below;
+                if (level + 1 == levels.size()) return;
+                for (label d = 0; d < lv.nDomains; ++d) {
+                    std::vector<label> sub;
+                    for (std::size_t i = 0; i < cells.size(); ++i)
+                        if (dist[i] == d) sub.push_back(cells[i]);
+                    split(sub, level + 1, offset + d * below);
+                }
+            };
+        std::vector<label> all(static_cast<std::size_t>(nCells));
+        std::iota(all.begin(), all.end(), 0);
+        split(all, 0, 0);
+        return proc;
+    }
     if (methodName == "manual") {
         const io::Dictionary* c = methodCoeffs(dict, methodName);
         std::string file = c ? c->getOrDefault<std::string>("dataFile", "") : "";
@@ -1092,7 +1151,7 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
 #endif
     }
     io::refuse("decomposePar", "method " + methodName +
-                                   " is not supported yet (simple, hierarchical, manual, scotch and v2412's random "
+                                   " is not supported yet (simple, hierarchical, multiLevel, manual, scotch and v2412's random "
                                    "are). Use scotch or hierarchical "
                                    "with coeffs { n (nx ny nz); } for a geometric split.");
 }

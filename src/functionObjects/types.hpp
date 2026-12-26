@@ -1140,6 +1140,11 @@ private:
     scalar boundsMag_ = 0;
 };
 
+// A decomposed run's undecomposed mesh with decomposePar's addressing
+// (sets_of13.cpp): OpenFOAM 13's sets and streamlines track across the
+// processors, so Vela samples on the whole mesh on the master.
+struct DecomposedSampleMesh;
+
 // sets in OpenFOAM 13's form (sets_of13.cpp): particle-tracked line sets,
 // one raw <set>.xy file per set with a header.
 class SetsOF13 : public FunctionObject {
@@ -1163,6 +1168,7 @@ private:
     std::string interp_;
     bool csv_ = false;  // setFormat csv: comma-separated, unaligned
     std::vector<Set> sets_;
+    std::shared_ptr<DecomposedSampleMesh> decomposed_;
 };
 
 // interfaceHeight in OpenFOAM 13's form: at each location, a lineCellFace
@@ -1218,8 +1224,7 @@ private:
     std::vector<std::string> missingSeedPatches_;
     // A decomposed run: the tracks on the undecomposed mesh (decomposePar's
     // addressing), as OpenFOAM 13 tracks across the processors.
-    struct Decomposed;
-    std::shared_ptr<Decomposed> decomposed_;
+    std::shared_ptr<DecomposedSampleMesh> decomposed_;
 };
 
 // surfaces: patch values of fields on `type patch` surfaces, written in
