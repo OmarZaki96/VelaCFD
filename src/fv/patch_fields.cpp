@@ -310,8 +310,17 @@ void PatchField<T>::assign(const T* values, T* boundary) const {
 }
 
 template <class T>
+bool MixedPatchField<T>::fixesValue() const {
+    if (kind_ == Kind::mixed && typeName_ == "externalWallHeatFluxTemperature" && !io::foundationDialect())
+        return false;
+    if (freeCalculated_) return false;
+    return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
+           kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet;
+}
+
+template <class T>
 void MixedPatchField<T>::assign(const T* values, T* boundary) const {
-    if (kind_ != Kind::inletOutlet && kind_ != Kind::outletInlet) {
+    if (kind_ != Kind::inletOutlet) {
         PatchField<T>::assign(values, boundary);
         return;
     }
@@ -1465,11 +1474,16 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
     }
     if (t == externalWallTemperatureType() || t == foundationExternalTemperatureType()) {
-        if (!regionCoupling && t == foundationExternalTemperatureType() && !singleRegionExternalTemperature)
+        // OpenFOAM 13/14 externalTemperature on a single-region fluid outside
+        // the buoyant solver (which handles it itself): the same condition
+        // as externalWallHeatFluxTemperature, its alias there.
+        const bool singleRegionFoundation =
+            !regionCoupling && t == foundationExternalTemperatureType() && !singleRegionExternalTemperature;
+        if (singleRegionFoundation && !io::foundationDialect())
             io::refuse(t, "patch " + p.name +
                               ": supported in multi-region cases (chtMultiRegionSimpleFoam, "
                               "chtMultiRegionFoam) only");
-        if (!regionCoupling && t == externalWallTemperatureType()) {
+        if (!regionCoupling && (t == externalWallTemperatureType() || singleRegionFoundation)) {
             if constexpr (std::is_same_v<T, scalar>) {
                 if (spec.refValue.empty()) {
                     spec.refValue = spec.value.empty() ? std::vector<T>(1, T(0)) : spec.value;

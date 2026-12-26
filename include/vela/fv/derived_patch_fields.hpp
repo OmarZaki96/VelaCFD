@@ -879,6 +879,12 @@ public:
     bool assignable() const override { return true; }
     void assign(const Vec3* values, Vec3* boundary) const override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // The mixed modes keep the file's value until their first evaluation
+    // (OpenFOAM's dictionary constructor sets valueFraction 0 and leaves
+    // the read value): explicit terms of the first momentum equation (the
+    // gradient in the stress) see it, while the matrix uses the updated
+    // coefficients.
+    bool initialValueFromFile() const override { return mixed(); }
 
     // Public for nvcc.
     Mode mode_;
@@ -1251,9 +1257,11 @@ template <class T>
 class FixedMeanPatchField : public MixedPatchField<T> {
 public:
     FixedMeanPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool outletInlet = false);
-    bool initialValueFromFile() const override { return true; }
-    // fixedMean without a "value" entry is evaluated at construction
-    // (OpenFOAM 13; v1912 requires the entry).
+    // The file's value stays until the first update, unless the condition
+    // was evaluated when constructed.
+    bool initialValueFromFile() const override { return !evaluateAtStart_; }
+    // fixedMean is evaluated at construction without a "value" entry, and
+    // always in OpenFOAM 13/14 (v1912/v2412 keep the entry).
     bool updateOnConstruction() const override { return evaluateAtStart_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
@@ -1271,6 +1279,7 @@ class UniformFixedGradientPatchField : public MixedPatchField<T> {
 public:
     UniformFixedGradientPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    bool initialValueFromFile() const override;  // v2412 keeps the value entry
 
     std::unique_ptr<Function1<T>> gradient_;
 };
