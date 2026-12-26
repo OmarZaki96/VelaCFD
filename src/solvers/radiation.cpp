@@ -2628,6 +2628,9 @@ void SolarLoad::calculate(bool /*finalIter*/) {
     const auto& Sf = ctx_.mesh().hostGeometry().faceAreas;
     std::vector<double> Ru(Vc.size(), 0.0);
     const Vec3 qPrim = scalar(Edn_) * sun_.dir;
+    // v2606 subtracts the direct beam (qprimaryRad and the cell source)
+    // where earlier versions add it.
+    const double primSign = io::esiVersion() >= 2606 ? -1.0 : 1.0;
     // As v1912: the direct beam of every band on every lit face first, then
     // the diffuse sky and ground light.
     for (std::size_t j = 0; j < nb; ++j)
@@ -2639,7 +2642,7 @@ void SolarLoad::calculate(bool /*finalIter*/) {
                 if (!lit_[b]) continue;
                 const std::size_t f = static_cast<std::size_t>(p.start + k);
                 const std::size_t c = static_cast<std::size_t>(faceCell_[b]);
-                Ru[c] += static_cast<double>(dot(qPrim, Sf[f])) * spectral_[j] * s.absorptivity[j] / Vc[c];
+                Ru[c] += primSign * static_cast<double>(dot(qPrim, Sf[f])) * spectral_[j] * s.absorptivity[j] / Vc[c];
             }
         }
     for (const Surface& s : surfaces_) {
@@ -2653,7 +2656,7 @@ void SolarLoad::calculate(bool /*finalIter*/) {
             double q = 0;
             if (lit_[b]) {
                 for (std::size_t j = 0; j < nb; ++j) {
-                    const double v = Edn_ * cosTheta * spectral_[j] * s.absorptivity[j];
+                    const double v = primSign * Edn_ * cosTheta * spectral_[j] * s.absorptivity[j];
                     qp[j][b] = static_cast<scalar>(v);
                     q += v;
                 }
@@ -2986,7 +2989,10 @@ ViewFactor::LU ViewFactor::factorise(const std::vector<double>& eps) const {
     lu.assign(N * N, 0.0);
     for (std::size_t i = 0; i < N; ++i)
         for (std::size_t j = 0; j < N; ++j)
-            lu[i * N + j] = ((i == j ? 1.0 : 0.0) - F_[i * N + j] * (1.0 - eps[j])) / eps[j];
+            // v2412 leaves the self view factor out of the diagonal.
+            lu[i * N + j] = i == j && io::v2412Dialect()
+                                ? 1.0 / eps[j]
+                                : ((i == j ? 1.0 : 0.0) - F_[i * N + j] * (1.0 - eps[j])) / eps[j];
     r.piv.resize(N);
     for (std::size_t k = 0; k < N; ++k) {
         std::size_t p = k;
@@ -3042,16 +3048,20 @@ void ViewFactor::calculate(bool /*finalIter*/) {
         }
     }
     const std::vector<double> T4 = global(std::move(T4l));
+    // v2412 and later: the self view factor F_ii is left out, and each band
+    // is solved on its own and the bands' fluxes summed.
+    const bool v24 = io::v2412Dialect();
     std::vector<double> emit(N);  // sigma (T_i^4 - sum_j F_ij T_j^4)
     for (std::size_t i = 0; i < N; ++i) {
         double s = 0;
-        for (std::size_t j = 0; j < N; ++j) s += F_[i * N + j] * T4[j];
+        for (std::size_t j = 0; j < N; ++j)
+            if (!v24 || j != i) s += F_[i * N + j] * T4[j];
         emit[i] = static_cast<double>(sigma_) * (T4[i] - s);
     }
     // As v1912 every band emits the full sigma T^4, and the net flux q
     // (into the wall) carries over from band to band: each band adds its
     // right-hand side to the previous band's solution before the solve.
-    std::vector<double> q(N, 0.0);
+    std::vector<double> q(N, 0.0), qNet(v24 ? N : 0, 0.0);
     for (std::size_t bnd = 0; bnd < nBands_; ++bnd) {
         // External flux of the band: qro plus, with the solar load, the
         // band's direct sunlight.
@@ -3068,9 +3078,13 @@ void ViewFactor::calculate(bool /*finalIter*/) {
                 hol[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])] += faceArea_[fa] * h;
             }
         const std::vector<double> ho = global(std::move(hol));
+        if (v24) std::fill(q.begin(), q.end(), 0.0);
         for (std::size_t i = 0; i < N; ++i) q[i] += ho[i] - emit[i];
         solve(lu_[lu_.size() == 1 ? 0 : bnd], q);
+        if (v24)
+            for (std::size_t i = 0; i < N; ++i) qNet[i] += q[i];
     }
+    if (v24) q.swap(qNet);
     std::vector<scalar> qb = qr_->boundary().toHost();
     for (const Wall& w : walls_)
         for (label k = 0; k < w.size; ++k)

@@ -1319,6 +1319,13 @@ script = "tests/heatTransfer/v2606_hot_room_thermal_shell_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2606MultiAreaThermalShell"
+title = "OpenFOAM v2606 thermal shells on named area meshes (makeFaMesh -allAreas, per-area dictionaries, faOptions.<area> and fields) on our own two-shell room case against stored v2606 results"
+shard = "heat-a"
+script = "tests/heatTransfer/v2606_multi_area_thermal_shell_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"
@@ -1590,6 +1597,13 @@ title = "OpenFOAM v2412 multiRegionHeaterRadiation, coarse (viewFactor radiation
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_view_factor_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "v2412SolarViewFactor"
+title = "OpenFOAM v2412 and v2606 externalSolarLoad, coarse (viewFactorsGen without agglomeration, two-band viewFactor radiation with sun tracking and reflections) against stored v2412 and v2606 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_solar_view_factor_validation.sh"
+estimate = 240
 
 [[gate]]
 name = "v2412WallHeatFlux"

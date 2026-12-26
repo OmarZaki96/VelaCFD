@@ -305,9 +305,21 @@ old `T` entry is still read). The faOptions `externalHeatFluxSource` and
 `contactHeatFluxSource` name the shell temperature `Ts` (old name `T`), and
 v2606 looks for the faOptions file in `constant/finite-area/`, then
 `system/finite-area/`, before the v2412 places `constant/faOptions` and
-`system/faOptions`. VelaCFD reads all of these on v2606 cases. Several area
-meshes (`area <name>`, as in `hotRoomWithThermalShell.multi-area`) are still
-refused.
+`system/faOptions`. VelaCFD reads all of these on v2606 cases.
+
+v2606 cases can also put shells on named area meshes (`area <name>` in the
+thermalShell entry, as in `hotRoomWithThermalShell.multi-area`).
+`vela makeFaMesh -allAreas` builds every area that
+`constant/finite-area/regionProperties` lists (`-area-region <name>` builds
+one). It reads each definition from `system/finite-area/<area>/faMeshDefinition`,
+else from `system/finite-area/faMeshDefinition.<area>`, and writes
+`constant/finite-area/<area>/faMesh`. A shell on a named area reads its
+faSchemes and faSolution from `system/finite-area/<area>/`, and its fields from
+`<time>/finite-area/<area>/`, where it also writes them. Its faOptions come from
+`faOptions.<area>` in `constant/finite-area/`, then `system/finite-area/`.
+Named areas are refused before v2606. OpenFOAM v2606 aborts on
+`externalHeatFluxSource` with `mode flux` (it reads `q` into the power
+function), while VelaCFD applies the flux.
 
 v2606 also changed two gradient results, and VelaCFD follows it on v2606
 cases. Its `cellLimited` limiter computes the base gradient in place, which
