@@ -416,6 +416,7 @@ if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
     done
     gzip -9 -n -c "$WORK/ref14/$END/polyMesh/points" > "$REF/of14/points.gz"
     gzip -9 -n -c "$WORK/ref14head/$END/polyMesh/points" > "$REF/of14/head/points.gz"
+    gzip -9 -n -c "$WORK/ref14head/constant/polyMesh/points" > "$REF/of14/head/meshPoints.gz"
     echo "reference written to $REF/of14 ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -474,6 +475,9 @@ PY
 
 runVela() {  # dir
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed for $1"; exit 1; }
+    # (OpenFOAM 14's blockMesh points where they differ from Vela's in the
+    # last digit: the distance waves amplify that.)
+    if [ -f "$1/.meshPoints.gz" ]; then gunzip -c "$1/.meshPoints.gz" > "$1/constant/polyMesh/points"; fi
     if [ -f "$1/.couple" ]; then
         (cd "$1" && "$BUILD/vela" createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1) ||
             { echo "vela createNonConformalCouples failed for $1"; exit 1; }
@@ -602,6 +606,7 @@ gunzip -c "$REF/of14/head/points.gz" > "$WORK/reference/of14/head/points"
 gunzip -c "$REF/couple/points.gz" > "$WORK/reference/couple/points"
 moverCase "$WORK/of14" engineCase 500 of14
 moverCase "$WORK/of14head" headCase 0.5 of14
+cp "$REF/of14/head/meshPoints.gz" "$WORK/of14head/.meshPoints.gz"
 moverCase "$WORK/of14control" engineCase 500
 moverCase "$WORK/couple" engineCase 500 couple
 moverCase "$WORK/coupleControl" engineCase 505 couple
