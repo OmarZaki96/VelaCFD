@@ -1132,11 +1132,14 @@ void ReactingParcelSolver::foundationStep() {
             }
         }
     }
+    // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
+    // before prePredictor solves rhoEqn in the first iteration.
+    storePrevIterRho();
     solveContinuity();
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
-        storePrevIterRho();
+        if (outer > 1) storePrevIterRho();
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();
         auto UEqn = assembleMomentumRho(final);

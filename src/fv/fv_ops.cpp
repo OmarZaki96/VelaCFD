@@ -1653,9 +1653,14 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
                                               "meshes)");
             if (s.limitCoeff >= smallNum) {
                 std::vector<scalar> fixedB(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
+                // OpenFOAM 13 and 14's calculatedFvPatchField does not fix the
+                // value (the ESI one does), so a calculated patch, such as a
+                // thermodynamic density's, does not bound the gradient there.
+                const bool calculatedFree = io::foundationDialect();
                 for (label i = 0; i < vf.nPatches(); ++i) {
                     const PatchField<T>& pf = vf.patchField(i);
                     if (!pf.fixesValue()) continue;
+                    if (calculatedFree && pf.type() == "calculated") continue;
                     for (label j = 0; j < pf.size(); ++j)
                         fixedB[static_cast<std::size_t>(pf.start() - ctx.nInternalFaces() + j)] = 1;
                 }

@@ -236,6 +236,10 @@ void ReactingSolver::step() {
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
+    // before prePredictor solves rhoEqn in the first iteration.
+    const bool foundationPrev = io::foundationCompressibleForms();
+    if (foundationPrev) storePrevIterRho();
     // rhoEqn.H before the PIMPLE loop.
     solveContinuity();
     for (label outer = 1; outer <= nOuter; ++outer) {
@@ -243,7 +247,7 @@ void ReactingSolver::step() {
         const bool final = outer == nOuter;
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();
-        storePrevIterRho();
+        if (!foundationPrev || outer > 1) storePrevIterRho();
         auto UEqn = assembleMomentumRho(final);
         if (momentumPredictor) {
             solveMomentum(*UEqn, final);

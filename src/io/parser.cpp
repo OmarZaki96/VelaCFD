@@ -1129,7 +1129,9 @@ void foldUnits(TokenList& out) {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "%.17g", t.scalarValue);
             text += buf;
-        } else if (t.isPunct('(') || t.isPunct(')')) {
+        } else if (t.isPunct('(') || t.isPunct(')') || t.isPunct('/')) {
+            // '/' on its own is punctuation: "[ m / s]", as foamDictionary
+            // writes "[m/s]", is the same unit.
             text += t.punct;
         } else {
             return;
