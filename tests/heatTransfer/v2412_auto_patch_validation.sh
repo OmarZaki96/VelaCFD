@@ -24,6 +24,11 @@
 # walls between the solids, which v2412 sets in series with the
 # neighbour's kappa*deltaCoeffs (v1912: in its place), against its own
 # v2412 reference (data/.../refLayers).
+# A third run makes those walls turbulentTemperatureCoupledBaffleMixed,
+# with thicker layers on rightSolid's side (data/.../refBaffle). That type
+# puts each side's layers into that side's own conductance (v2412:
+# 1/(1/(kappa deltaCoeffs) + sum of thickness/kappa) on both sides), not in
+# series with the neighbour as the radiative type does.
 # Must-fail controls: every mapped wall sampling the nearest face instead
 # (sampleMode nearestPatchFace), leftSolid's conductivity 80.8, and the
 # layers' conductivity 0.00055 instead of 0.0005.
@@ -66,6 +71,15 @@ fresh() {
                 "$1/0.orig/$r/T"
             grep -q kappaLayers "$1/0.orig/$r/T" || { echo "layers edit failed in $r"; exit 1; }
         done
+    fi
+    if [ "${2:-}" = baffle ]; then
+        fresh "$1" layers
+        for r in $SOLIDS; do
+            sed -i '/group_solid/,/}/ s/turbulentTemperatureRadCoupledMixed/turbulentTemperatureCoupledBaffleMixed/' \
+                "$1/0.orig/$r/T"
+        done
+        sed -i '/group_solid/,/}/ s/thicknessLayers (0.001);/thicknessLayers (0.003);/' "$1/0.orig/rightSolid/T"
+        grep -q "(0.003)" "$1/0.orig/rightSolid/T" || { echo "baffle edit failed"; exit 1; }
     fi
 }
 
@@ -122,11 +136,11 @@ runVela() {
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     c="$WORK/reference"
-    for v in "" layers; do
+    for v in "" layers baffle; do
         fresh "$c" "$v"
         mesh "$c" env
         (cd "$c" && chtMultiRegionFoam > log.run 2>&1)
-        R="$DATA/ref${v:+Layers}"
+        case $v in layers) R="$DATA/refLayers" ;; baffle) R="$DATA/refBaffle" ;; *) R="$DATA/ref" ;; esac
         rm -rf "${R:?}"
         for r in $REGIONS; do
             mkdir -p "$R/$r"
@@ -144,7 +158,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     exit 0
 fi
 
-for v in ref refLayers; do
+for v in ref refLayers refBaffle; do
     rm -rf "${WORK:?}/$v"
     for r in $REGIONS; do
         mkdir -p "$WORK/$v/$r"
@@ -172,6 +186,12 @@ c2="$WORK/layers"
 fresh "$c2" layers
 runVela "$c2"
 compare "$c2" "$WORK/refLayers" || { echo "FAILED"; fail=1; }
+
+echo "== the same layers on turbulentTemperatureCoupledBaffleMixed walls (thicker on rightSolid's side)"
+c4="$WORK/baffle"
+fresh "$c4" baffle
+runVela "$c4"
+compare "$c4" "$WORK/refBaffle" || { echo "FAILED"; fail=1; }
 
 echo "== vtkWrite of several regions (2 steps)"
 c3="$WORK/vtk"
@@ -222,7 +242,9 @@ control() {
     else
         runVela "$ctl" || { echo "must-fail control ($label): the run failed"; fail=1; return; }
     fi
-    if compare "$ctl" "$WORK/ref${LAYERS:+Layers}" > "$ctl/compare.log" 2>&1; then
+    local cref="$WORK/ref"
+    case ${LAYERS:-} in layers) cref="$WORK/refLayers" ;; baffle) cref="$WORK/refBaffle" ;; esac
+    if compare "$ctl" "$cref" > "$ctl/compare.log" 2>&1; then
         cat "$ctl/compare.log"
         echo "must-fail control ($label) PASSED: the comparison cannot see it"
         fail=1
@@ -234,6 +256,11 @@ echo "== must-fail controls"
 control "nearest face instead of AMI" 's/nearestPatchFaceAMI;/nearestPatchFace;/'
 control "leftSolid kappa 80.8" 's/kappa\( *\)80;/kappa\180.8;/' constant/leftSolid/thermophysicalProperties
 LAYERS=layers control "kappaLayers 0.00055" 's/(0.0005);/(0.00055);/' 0.orig/leftSolid/T
+# The baffle walls with the radiative type's rule (layers in series with
+# the neighbour): the old Vela behaviour.
+LAYERS=baffle control "baffle walls as the radiative type" \
+    '/group_solid/,/}/ s/turbulentTemperatureCoupledBaffleMixed/turbulentTemperatureRadCoupledMixed/' \
+    0.orig/leftSolid/T 0.orig/bottomSolid/T 0.orig/rightSolid/T
 
 if [ $fail = 0 ]; then
     echo "== v2412 AMI-mapped region walls validation: PASS"

@@ -74,6 +74,11 @@ struct ChtMultiRegionSolver::Coupling {
     // the neighbour's kappa*deltaCoeffs (0: no layers).
     scalar contactRes = 0;
     bool layersInSeries = false;  // v2412: layers in series with the neighbour
+    // v2412 turbulentTemperatureCoupledBaffleMixed with layers: each side's
+    // layers (sum of thickness/kappa) lower that side's own conductance,
+    // kappa*deltaCoeffs -> 1/(1/(kappa*deltaCoeffs) + R).
+    bool baffleLayers = false;
+    scalar layerR = 0, nbrLayerR = 0;
     // Decomposed runs: the sample patch faces of all processors, gathered in
     // rank order each time the condition is updated; nbrFace then indexes
     // that list, and nbrT/nbrKDelta hold, per face of this patch, the
@@ -594,16 +599,37 @@ std::vector<std::pair<std::string, std::vector<std::string>>> readRegionProperti
 // refValue the neighbour's wall temperature, as v1912; with layersInSeries
 // (v2412) the layers and the neighbour's kappa*deltaCoeffs act in series
 // and refValue stays the neighbour's face-cell temperature.
+// v2412 layered conductance of turbulentTemperatureCoupledBaffleMixed:
+// kappa -> 1/(1/(kappa deltaCoeffs) + R)/deltaCoeffs, then times
+// deltaCoeffs again (OpenFOAM's operation order).
+VELA_HD inline scalar baffleLayeredKDelta(scalar kappa, scalar delta, scalar R) {
+    if (!(R > 0)) return kappa * delta;
+    scalar kd = kappa * delta;
+    kd = scalar(1) / kd;
+    kd += R;
+    kd = scalar(1) / kd;
+    return (kd / delta) * delta;
+}
+
 void coupledTemperatureKernel(label n, label start, const FvMeshView me, const FvMeshView nbr, const scalar* kappaMeB,
                               const scalar* kappaNbrB, scalar contactRes, bool layersInSeries, const scalar* TNbrC,
                               const scalar* TNbrB, const label* nbrFace, const scalar* qrMeB, const scalar* qrNbrB,
-                              scalar* refValue, scalar* refGrad, scalar* valueFraction) {
+                              scalar* refValue, scalar* refGrad, scalar* valueFraction, bool baffleLayers = false,
+                              scalar layerR = 0, scalar nbrLayerR = 0) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
             const label b = f - me.nInternalFaces;
             const label g = nbrFace[k];
             const label gb = g - nbr.nInternalFaces;
+            if (baffleLayers) {
+                const scalar KD = baffleLayeredKDelta(kappaMeB[b], me.deltaCoeffs[f], layerR);
+                const scalar KN = baffleLayeredKDelta(kappaNbrB[gb], nbr.deltaCoeffs[g], nbrLayerR);
+                refValue[k] = TNbrC[nbr.owner[g]];
+                refGrad[k] = 0;
+                valueFraction[k] = KN / (KN + KD);
+                return;
+            }
             const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
             const scalar kn = kappaNbrB[gb] * nbr.deltaCoeffs[g];
             const bool wallT = contactRes > 0 && !layersInSeries;
@@ -623,11 +649,24 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
 void coupledTemperatureGatheredKernel(label n, label start, const FvMeshView me, const scalar* kappaMeB,
                                       scalar contactRes, bool layersInSeries, const scalar* nbrT,
                                       const scalar* nbrKDeltaF, const scalar* qrMeB, const scalar* nbrQrF,
-                                      scalar* refValue, scalar* refGrad, scalar* valueFraction) {
+                                      scalar* refValue, scalar* refGrad, scalar* valueFraction,
+                                      bool baffleLayers = false, scalar layerR = 0, scalar nbrLayerR = 0) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
             const label b = f - me.nInternalFaces;
+            if (baffleLayers) {
+                // The neighbour's kappa*deltaCoeffs arrives gathered: its
+                // layers apply to that product (the kappa round trip of
+                // the serial form is left out, an ulp at most).
+                const scalar KD = baffleLayeredKDelta(kappaMeB[b], me.deltaCoeffs[f], layerR);
+                scalar KN = nbrKDeltaF[k];
+                if (nbrLayerR > 0) KN = scalar(1) / (scalar(1) / KN + nbrLayerR);
+                refValue[k] = nbrT[k];
+                refGrad[k] = 0;
+                valueFraction[k] = KN / (KN + KD);
+                return;
+            }
             const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
             const scalar kn = nbrKDeltaF[k];
             const scalar nbrKDelta =
@@ -2368,11 +2407,19 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             // v2412: the layers' conductance 1/(sum + SMALL), in series with
             // the neighbour's (v1912: in place of it).
             c.layersInSeries = io::v2412Dialect();
+            c.layerR = static_cast<scalar>(resistance);
+            if (io::v2412Dialect() && pf.type() == "compressible::turbulentTemperatureCoupledBaffleMixed") {
+                // Linked to the neighbour side's layers once every region
+                // is set up (linkBaffleLayers).
+                c.baffleLayers = true;
+                c.layersInSeries = false;
+                resistance = 0;
+            }
             if (resistance > 0)
                 c.contactRes = static_cast<scalar>(c.layersInSeries ? 1 / (resistance + 1e-15) : 1 / resistance);
             if (resistance > 0 && c.layersInSeries && inertia)
                 io::refuse("coupledTemperature", where + "thicknessLayers with thermalInertia (OpenFOAM v2412 form)");
-            if (c.implicit && resistance > 0)
+            if (c.implicit && (resistance > 0 || (c.baffleLayers && c.layerR > 0)))
                 io::refuse("coupledTemperature", where + "useImplicit true with thicknessLayers/kappaLayers");
             for (std::size_t k = 0; k < regions_.size(); ++k)
                 if (regions_[k]->name == mp.sampleRegion) c.nbrRegion = static_cast<int>(k);
@@ -2481,6 +2528,14 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             if (r.couplings.back().intersection) intersectCoupling(r, r.couplings.back());
         }
     }
+    // v2412 turbulentTemperatureCoupledBaffleMixed: the neighbour side's
+    // own layers.
+    for (auto& rp : regions_)
+        for (Coupling& c : rp->couplings) {
+            if (!c.baffleLayers || c.nbrRegion < 0) continue;
+            for (const Coupling& o : regions_[static_cast<std::size_t>(c.nbrRegion)]->couplings)
+                if (o.patch == c.nbrPatch) c.nbrLayerR = o.layerR;
+        }
     for (auto& rp : regions_) {
         Region* r = rp.get();
         std::string specie;
@@ -3647,11 +3702,11 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
             c.nbrT.assign(Tf);
             c.nbrKDelta.assign(Kf);
             if (c.qrNbr) c.nbrQr.assign(Qf);
-            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
-                                             c.layersInSeries, c.nbrT.data(), c.nbrKDelta.data(),
-                                             c.qr ? c.qr->boundary().data() : nullptr,
-                                             c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(),
-                                             mp.refGrad().data(), mp.valueFraction().data());
+            coupledTemperatureGatheredKernel(
+                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes, c.layersInSeries,
+                c.nbrT.data(), c.nbrKDelta.data(), c.qr ? c.qr->boundary().data() : nullptr,
+                c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(), mp.refGrad().data(),
+                mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR);
             if (c.thermalInertia) {
                 // As below (AMI is refused with thermalInertia at setup).
                 if (c.toldIndex != time_->timeIndex()) {
@@ -3723,11 +3778,11 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                 c.nbrQr.resize(mp.size());
                 c.nbrQr.assign(Qf);
             }
-            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
-                                             c.layersInSeries, c.nbrT.data(), c.nbrKDelta.data(),
-                                             c.qr ? c.qr->boundary().data() : nullptr,
-                                             c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(),
-                                             mp.refGrad().data(), mp.valueFraction().data());
+            coupledTemperatureGatheredKernel(
+                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes, c.layersInSeries,
+                c.nbrT.data(), c.nbrKDelta.data(), c.qr ? c.qr->boundary().data() : nullptr,
+                c.qrNbr ? c.nbrQr.data() : nullptr, mp.refValue().data(), mp.refGrad().data(),
+                mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR);
             continue;
         }
         if (mp.size() == 0) continue;
@@ -3737,7 +3792,7 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
                                  s.kappaB.data(), c.contactRes, c.layersInSeries, Tn.internal().data(),
                                  Tn.boundary().data(), c.nbrFace.data(), c.qr ? c.qr->boundary().data() : nullptr,
                                  c.qrNbr ? c.qrNbr->boundary().data() : nullptr, mp.refValue().data(),
-                                 mp.refGrad().data(), mp.valueFraction().data());
+                                 mp.refGrad().data(), mp.valueFraction().data(), c.baffleLayers, c.layerR, c.nbrLayerR);
         if (c.thermalInertia) {
             // The wall temperature of the previous time step.
             if (c.toldIndex != time_->timeIndex()) {
