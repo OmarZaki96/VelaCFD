@@ -879,7 +879,13 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& phaseDict) 
                 break;
             }
         }
-        ph.turbProps = std::make_unique<io::TurbulenceProperties>(io::readTurbulencePropertiesFile(f, case_.dir()));
+        {
+            // OpenFOAM 14's FickianEddyDiffusivity: implemented for the
+            // multi-component phases of OpenFOAM 13/14 cases.
+            std::optional<io::FickianDiffusionScope> fick;
+            if (io::foundationDialect() && ph.multiComponent) fick.emplace();
+            ph.turbProps = std::make_unique<io::TurbulenceProperties>(io::readTurbulencePropertiesFile(f, case_.dir()));
+        }
         const io::TurbulenceProperties& t = *ph.turbProps;
         const bool laminar = t.simulationType == "laminar" || !t.turbulence;
         if (laminar && !t.model.empty() && t.model != "Stokes")
@@ -3268,7 +3274,8 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
         // (OpenFOAM Foundation names the phase density rho.<phase>.)
         const std::string gname = "((" + ph.alpha->name() + (io::foundationDialect() ? "*rho." : "*thermo:rho.") +
                                   ph.name + ")*nuEff." + ph.name + ")";
-        (void)schemes_.div("div((" + gname + "*dev2(T(grad(" + un + ")))))");
+        // (OpenFOAM 13/14 interpolate the stress with no div scheme.)
+        if (!of13_) (void)schemes_.div("div((" + gname + "*dev2(T(grad(" + un + ")))))");
         fv::volScalarField gamma = calculated(ctx, gname);
         {
             fv::volScalarField nuEff = calculated(ctx, "nuEff");
@@ -5139,6 +5146,7 @@ void TwoPhaseEulerSolver::createPhaseAlphat(int i) {
             // OpenFOAM 13 (multiphaseEuler steps only): set in
             // of13JayatillekeAlphat from the nut wall function's y+.
             ph.of13JayWalls.push_back({p, static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85))});
+            if (const io::Entry* e = pd.dict.findEntry("libs")) e->markUsed();
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
         } else if (io::foundationDialect() && fv::isWallBoilingAlphatType(pd.type)) {
@@ -5766,7 +5774,15 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
             of13WallBoilingWrite(pc, data);
         else if (pc.kind == 5)
             of13SurfaceBoilingWrite(pc, data);
-        else if (pc.kind != 3)
+        else if (pc.kind == 6)
+            of14WallCondensationWrite(pc, data);
+        else if (pc.kind == 7) {
+            internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
+            Array<scalar> zero(ctx_->nCells());
+            scalar* z = zero.data();
+            parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { z[c] = 0; });
+            internalField(zero, pc.name + ":mDotDy", dimensions(1, -3, -1));
+        } else if (pc.kind != 3)
             internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
     }
     if (thermalPhaseChange_)

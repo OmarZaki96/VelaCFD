@@ -1249,13 +1249,17 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
         patchFixedCount.assign(static_cast<std::size_t>(a0.nPatches()), 0);
         of14ZeroFluxB_.clear();
         of14ZeroFluxB_.resize(I(np));
+        of13AlphaValueFixedB_.clear();
+        of13AlphaValueFixedB_.resize(I(np));
         for (int i = 0; i < np; ++i) {
             const fv::volScalarField& a = *phases_[I(i)].alpha;
             std::vector<scalar> h(static_cast<std::size_t>(nb), scalar(0));
             std::vector<scalar> zf(static_cast<std::size_t>(nb), scalar(0));
+            std::vector<scalar> av(static_cast<std::size_t>(nb), scalar(0));
             if (phases_[I(i)].stationary) {
                 fixedB[I(i)] = Array<scalar>(h);
                 of14ZeroFluxB_[I(i)] = Array<scalar>(zf);
+                of13AlphaValueFixedB_[I(i)] = Array<scalar>(av);
                 continue;
             }
             const std::vector<Vec3> ub =
@@ -1287,12 +1291,15 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                 if (fixedFlux) {
                     for (label k = 0; k < pf.size(); ++k) zf[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
                 }
+                if (pf.size() != 0 && of13AlphaFixed(pf))
+                    for (label k = 0; k < pf.size(); ++k) av[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
                 if (pf.size() == 0 || !(fixedFlux || of13AlphaFixed(pf))) continue;
                 ++patchFixedCount[static_cast<std::size_t>(p)];
                 for (label k = 0; k < pf.size(); ++k) h[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
             }
             fixedB[I(i)] = Array<scalar>(h);
             of14ZeroFluxB_[I(i)] = Array<scalar>(zf);
+            of13AlphaValueFixedB_[I(i)] = Array<scalar>(av);
         }
     }
     // Per boundary face: 1 when every phase's fraction is fixed there (the
@@ -1729,7 +1736,9 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                     if (nb > 0) {
                         scalar* ab = a.boundary().data();
                         const scalar* pb = alphaPredB[I(i)].data();
-                        const scalar* fx = fixedB[I(i)].data();
+                        // alpha += (1 - relax)(alphaPred - alpha) reaches
+                        // every boundary value whose fraction is not fixed.
+                        const scalar* fx = of13AlphaValueFixedB_[I(i)].data();
                         parallel_for(
                             nb, VELA_LAMBDA(label b) {
                                 if (fx[b] == 0) ab[b] += w * (pb[b] - ab[b]);
@@ -1792,6 +1801,9 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
     };
     for (int i : solve) {
         Phase& ph = phases_[I(i)];
+        // OpenFOAM 14: assigning to the phase's alphaPhi keeps its
+        // zeroFixedValue faces at 0.
+        zeroFixedFlux(i, *ph.alphaPhi);
         setAlphaRhoPhi(ph);
         if (of13Clip_) {
             // alpha.maxMin(0, alphaMax), boundary values included.
@@ -1809,6 +1821,7 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             const scalar* a = phases_[I(i)].alphaPhi->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= a[f]; });
         }
+        zeroFixedFlux(of13Reference_, *r.alphaPhi);
         setAlphaRhoPhi(r);
         of13ReferenceAlpha(solve);
     }
@@ -2095,6 +2108,7 @@ void TwoPhaseEulerSolver::of13Energy(bool finalIter) {
                 const Array<scalar> applied = L.applyToPsi();
                 M -= L;
                 M.addSource(applied, -1);
+                if (ph.turbProps && ph.turbProps->fickian) of14FickianHeatFlux(i, M);
             }
         }
         if (!solid) {
@@ -3325,7 +3339,7 @@ void TwoPhaseEulerSolver::of13Composition(bool finalIter) {
                 cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b) * (kk(k, b) / cc(k, b)); });
             }
         }
-        const auto gf = fv::fvc::interpolate(gam);
+        const bool fickian = !ph.fickDm.empty();
         const std::string divName = "div(" + ph.alphaRhoPhi->name() + ",Yi)";
         const scalar rA = ph.residualAlpha;
         for (label k = 0; k < th.nSpecies(); ++k) {
@@ -3353,6 +3367,15 @@ void TwoPhaseEulerSolver::of13Composition(bool finalIter) {
                         S[c] = rt[c] * a0[c] * r0[c] * y0[c] * V + S[c];
                     });
             }
+            if (fickian) {
+                // Fickian: alpha DEff of this specie, rho Dm + (Prt/Sct) alphat.
+                of14FickianDEff(i, k, gam);
+                const SP a = rd(*ph.alpha);
+                const SW o = wr(gam);
+                cellsAndFaces(ctx, VELA_LAMBDA(label q, bool b) { o(q, b) = a(q, b) * o(q, b); });
+                gam.updateGhosts();
+            }
+            const auto gf = fv::fvc::interpolate(gam);
             M -= fv::fvm::laplacian(gf, Y, schemes_.laplacian("laplacian(" + gam.name() + "," + yn + ")"), gs);
             {
                 // + correction(fvm::Sp(c, Yi)): diagonal V c, source V c Yi.
@@ -3576,8 +3599,11 @@ void TwoPhaseEulerSolver::of13StageEnergy(bool finalIter) {
     const label nE = std::max<label>(1, pimple ? pimple->getOrDefault<label>("nEnergyCorrectors", 1) : 1);
     for (label e = 0; e < nE; ++e) {
         // predictThermophysicalTransport: eddyDiffusivity alphat = rho nut/Prt.
-        for (int i = 0; i < np; ++i)
+        for (int i = 0; i < np; ++i) {
             if (phases_[static_cast<std::size_t>(i)].turbulence) correctEnergyTransport(i);
+            // (Fickian::predict: Dm from the current state)
+            of14FickianDm(i);
+        }
         of13Composition(finalIter);
         of13Energy(finalIter);
     }
@@ -3738,6 +3764,7 @@ void TwoPhaseEulerSolver::of13ReadControls() {
     // vDotResidualAlpha, clip, MULES); PIMPLE dragCorrection and
     // VmDdtCorrection.
     of13ReadContactAngles();
+    for (int i = 0; i < nPhases(); ++i) of14ReadFickian(i);
     of13ReadPhaseChange();
     of13Reference_ = -1;
     if (const io::Entry* e = referencePhaseEntry_) {
@@ -3917,11 +3944,11 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
         const std::string model = d.get<std::string>("model");
         if (model != "heatTransferLimitedPhaseChange" && model != "massDiffusionLimitedPhaseChange" &&
             model != "wallBoiling" && model != "reactionDrivenPhaseChange" && model != "cavitation" &&
-            model != "phaseSurfaceBoiling")
+            model != "phaseSurfaceBoiling" && model != "wallCondensation" && model != "phaseSurfaceCondensation")
             io::refuse("fvModel", src + ": phase change model " + model +
                                       " is not implemented (heatTransferLimitedPhaseChange, "
                                       "massDiffusionLimitedPhaseChange, reactionDrivenPhaseChange, wallBoiling, "
-                                      "phaseSurfaceBoiling)");
+                                      "phaseSurfaceBoiling, wallCondensation, phaseSurfaceCondensation)");
         Of13PhaseChange pc;
         pc.name = o->name();
         const auto names = d.get<std::vector<std::string>>("phases");
@@ -3993,6 +4020,28 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
                 ctx_->registry().add(n, *pc.cachedMDot[q]);
                 ctx_->registry().setModelSource(n, {1, -3, -1, 0, 0, 0, 0});
             }
+            of13Pc_.push_back(std::move(pc));
+            continue;
+        }
+        if (model == "phaseSurfaceCondensation") {
+            // OpenFOAM 14: condensation of one specie of the first phase
+            // (the vapour) on the surface of a stationary solid phase.
+            pc.kind = 7;
+            pc.semiImplicit = d.get<bool>("energySemiImplicit");
+            zeroedArrayS(pc.mDot, nc);
+            of13ReadPhaseChangeField(pc.name + ":mDot", pc.mDot);
+            of14ReadSurfaceCondensation(pc, d, src);
+            of13Pc_.push_back(std::move(pc));
+            continue;
+        }
+        if (model == "wallCondensation") {
+            // OpenFOAM 14: condensation of one specie of the first phase
+            // (the vapour) onto the walls with alphatPhaseChangeWallFunction.
+            pc.kind = 6;
+            pc.semiImplicit = d.get<bool>("energySemiImplicit");
+            zeroedArrayS(pc.mDot, nc);
+            of13ReadPhaseChangeField(pc.name + ":mDot", pc.mDot);
+            of14ReadWallCondensation(pc, d, src);
             of13Pc_.push_back(std::move(pc));
             continue;
         }
@@ -4158,6 +4207,10 @@ void TwoPhaseEulerSolver::of13CorrectPhaseChange() {
             of13CorrectMassDiffusion(pc);
         else if (pc.kind == 2)
             of13CorrectWallBoiling(pc);
+        else if (pc.kind == 6)
+            of14CorrectWallCondensation(pc);
+        else if (pc.kind == 7)
+            of14CorrectSurfaceCondensation(pc);
         else if (pc.kind == 5)
             of13CorrectSurfaceBoiling(pc);
         else
@@ -4276,6 +4329,10 @@ void TwoPhaseEulerSolver::of13PressurePhaseChange() {
             ++pc.pressureIndex;
         } else if (pc.kind == 2) {
             of13CorrectWallBoiling(pc);
+        } else if (pc.kind == 6) {
+            of14CorrectWallCondensation(pc);
+        } else if (pc.kind == 7) {
+            of14CorrectSurfaceCondensation(pc);
         } else if (pc.kind == 5) {
             of13CorrectSurfaceBoiling(pc);
         } else {
@@ -4407,6 +4464,13 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
     for (const Of13PhaseChange& pc : of13Pc_) {
+        if (pc.kind == 7 && (i == pc.wb->solid || i == pc.p1)) {
+            // phaseSurfaceCondensation: the vapour gains, the solid loses q.
+            const scalar sg = i == pc.wb->solid ? scalar(-1) : scalar(1);
+            scalar* S = M.source().data();
+            const scalar* q = pc.wb->cQe.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (sg * q[c]); });
+        }
         if (pc.kind == 5 && (i == pc.wb->solid || i == pc.p1)) {
             // phaseSurfaceBoiling: the liquid gains, the solid loses qE + qQ.
             const scalar sg = i == pc.wb->solid ? scalar(-1) : scalar(1);
@@ -4427,12 +4491,13 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
             phaseKappa(pc.p2, k2);
             H1 = k1.internal().clone();
             H2 = k2.internal().clone();
-        } else if (pc.kind != 2 && pc.kind != 4 && pc.kind != 5) {
+        } else if (pc.kind != 2 && pc.kind != 4 && pc.kind != 5 && pc.kind != 6 && pc.kind != 7) {
             of13PhaseChangeH(pc, scalar(-1), H1, H2);
         }
         // Lfraction 0: wall boiling, cavitation (all the heat to the liquid),
         // phaseSurfaceBoiling.
-        const bool wallLf = pc.kind == 2 || pc.kind == 4 || pc.kind == 5;
+        // (wallCondensation: all of it to the vapour, Lfraction 0.)
+        const bool wallLf = pc.kind == 2 || pc.kind == 4 || pc.kind == 5 || pc.kind == 6 || pc.kind == 7;
         Array<scalar> totalRate;
         const scalar* tot = pc.kind == 3 ? of13PhaseChangeRate(pc, totalRate) : nullptr;
         Array<scalar> cavRate;
@@ -4455,7 +4520,8 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
         // a multi-component phase (hsi, hai).
         // reactionDrivenPhaseChange: one source per specie, Tchange from the
         // total rate's sign.
-        const bool perSpecie = pc.kind == 1 || pc.kind == 3;
+        // wallCondensation: its one specie, at the stored rate.
+        const bool perSpecie = pc.kind == 1 || pc.kind == 3 || pc.kind == 6 || pc.kind == 7;
         const std::size_t nSp = perSpecie ? pc.species.size() : 1;
         for (std::size_t q = 0; q < nSp; ++q) {
             Array<scalar> mNow;
@@ -4464,7 +4530,10 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
                 of13ReactionMDot(pc, static_cast<int>(q), mNow);
                 if (pc.cachedMDot[q]) pc.cachedMDot[q]->setInternal(mNow);
             }
-            const scalar* d = perSpecie ? mNow.data() : pc.kind == 4 ? cavRate.data() : pc.mDot.data();
+            const scalar* d = (pc.kind == 6 || pc.kind == 7) ? pc.mDot.data()
+                              : perSpecie                    ? mNow.data()
+                              : pc.kind == 4                 ? cavRate.data()
+                                                             : pc.mDot.data();
             const scalar* ts = pc.kind == 1 ? pc.Ts.data() : nullptr;
             const label k1 = perSpecie ? of13PhaseChangeSpecie(pc, 0, pc.species[q]) : -1;
             const label k2 = perSpecie ? of13PhaseChangeSpecie(pc, 1, pc.species[q]) : -1;

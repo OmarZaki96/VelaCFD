@@ -981,6 +981,13 @@ TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const 
 }
 
 namespace {
+thread_local int fickianScopes = 0;
+}  // namespace
+
+FickianDiffusionScope::FickianDiffusionScope() { ++fickianScopes; }
+FickianDiffusionScope::~FickianDiffusionScope() { --fickianScopes; }
+
+namespace {
 
 // OpenFOAM Foundation: the turbulent heat flux model is in
 // thermophysicalTransport next to momentumTransport. eddyDiffusivity (and
@@ -1026,15 +1033,37 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
             sub->readIfPresent("model", model);
             sub->readIfPresent("Prt", prt);
         }
+        const bool fickian = turbulent && model == "FickianEddyDiffusivity" && fickianScopes > 0;
         const bool ok = turbulent ? (model == "eddyDiffusivity" || model == "unityLewisEddyDiffusivity" ||
-                                     model == "nonUnityLewisEddyDiffusivity")
+                                     model == "nonUnityLewisEddyDiffusivity" || fickian)
                                   : (model == "Fourier" || model == "unityLewisFourier");
         if (!ok)
             refuse("thermophysicalTransport", file + ": " + type + " model " + model +
                                                   " is not supported (eddyDiffusivity, unityLewisEddyDiffusivity, "
-                                                  "nonUnityLewisEddyDiffusivity, Fourier, unityLewisFourier)");
+                                                  "nonUnityLewisEddyDiffusivity, Fourier, unityLewisFourier; "
+                                                  "FickianEddyDiffusivity in multiphaseEuler phases)");
         t.temperatureGradientHeatFlux =
-            model == "eddyDiffusivity" || model == "nonUnityLewisEddyDiffusivity" || model == "Fourier";
+            model == "eddyDiffusivity" || model == "nonUnityLewisEddyDiffusivity" || model == "Fourier" || fickian;
+        if (fickian) {
+            // Fickian<unityLewisEddyDiffusivity>: Sct (no default),
+            // mixtureDiffusionCoefficients (no default), the binary
+            // coefficients D; no thermal diffusion (DT).
+            t.fickian = true;
+            if (!sub->found("Sct")) throw ParseError(file + ": " + type + "/Sct: keyword not found");
+            t.Sct = sub->get<double>("Sct");
+            if (!sub->found("mixtureDiffusionCoefficients"))
+                throw ParseError(file + ": " + type + "/mixtureDiffusionCoefficients: keyword not found");
+            if (sub->get<bool>("mixtureDiffusionCoefficients"))
+                refuse("thermophysicalTransport", file + ": " + type +
+                                                      ": FickianEddyDiffusivity with mixtureDiffusionCoefficients "
+                                                      "yes (Dm per specie) is not implemented (binary coefficients D)");
+            if (sub->found("DT"))
+                refuse("thermophysicalTransport",
+                       file + ": " + type + ": FickianEddyDiffusivity thermal diffusion (DT) is not implemented");
+            t.fickianD = sub->subDict("D");
+            // (read through the copy; the solver refuses what it cannot use)
+            markAllUsed(*sub->findEntry("D"));
+        }
         // The species diffuse with kappa/Cp + (Prt/Sct) alphat, and the heat
         // flux carries their enthalpies (OpenFOAM 13 reads Sct, no default).
         if (model == "nonUnityLewisEddyDiffusivity") {

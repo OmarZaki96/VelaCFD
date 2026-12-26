@@ -273,6 +273,20 @@ public:
         bool solidThermal = false;
         scalar Sct = 1;
         label inert = -1;
+        // OpenFOAM 14 FickianEddyDiffusivity (turbProps->fickian): the binary
+        // coefficient of each specie pair (i <= j, row-major: kind 0 a
+        // constant, 1 FullerDiffusionCoefficient with its alpha and beta),
+        // the mixture-averaged Dm of each specie on cells and boundary faces
+        // (of14FickianDm, at the transport predictor and at first use) and
+        // Prt/Sct.
+        struct FickianD {
+            int kind = 0;
+            scalar value = 0, alpha = 0, beta = 0;
+        };
+        std::vector<FickianD> fickD;
+        std::vector<std::unique_ptr<fv::volScalarField>> fickDm;
+        bool fickDmValid = false;
+        scalar fickPrtBySct = 0;
         // reactingPhaseModel: the phase's combustion model (laminar or PaSR,
         // from combustionProperties.<phase>), its chemistry, PaSR's kappa
         // (written as PaSR<rhoReactionThermo>:kappa.<phase>) and the heat
@@ -718,11 +732,21 @@ public:
         int solid = -1, lsPair = -1;
         bool latentAtTsat = false;
         Array<scalar> cWet, cDep, cFDep, cN, cQq, cQe;
+        // wallCondensation (kind 6): the condensing specie of the vapour
+        // (p1), Prt (above) and Sct, and per patch face (WallPatch) wet = condensing, atL and
+        // atV the phases' wall alphat, mDot the rate; specieSemiImplicit's
+        // linearisation (mDotDy, written only).
+        label specie = -1;
+        scalar Sct = scalar(0.7);
+        Array<scalar> mDotDy;
     };
     struct Of13PhaseChange {
         std::string name;
         int p1 = 0, p2 = 0;  // the `phases` pair (mDot > 0: from p1 to p2)
         int mpair = -1;
+        // phaseSurfaceCondensation (kind 7): the pair whose diffusive mass
+        // transfer K the model uses (vapour, solid); -1: mpair.
+        int dmPair = -1;
         bool semiImplicit = false;
         scalar relax = 1;
         int satType = 0;  // 0 constant (Tsat), 2 table (satX, satY)
@@ -793,6 +817,14 @@ public:
     // OpenFOAM 13 compositionPredictor: the species equations of the
     // multi-component phases, then normaliseY.
     void of13Composition(bool finalIter);
+    // OpenFOAM 14 FickianEddyDiffusivity of multi-component phases
+    // (two_phase_euler_of14_fickian.cpp): reads the binary coefficients,
+    // updates Dm, the species' DEff = rho Dm + (Prt/Sct) alphat, and adds the
+    // heat flux of the species' enthalpies to an energy equation.
+    void of14ReadFickian(int i);
+    void of14FickianDm(int i);
+    void of14FickianDEff(int i, label k, fv::volScalarField& out);
+    void of14FickianHeatFlux(int i, fv::fvScalarMatrix& M);
     void of13NormaliseY(int i);
     void of13CorrectReactions();
     bool of13PhaseChangeMass(int i, Array<scalar>& m) const;
@@ -835,6 +867,11 @@ public:
     // alphatBoilingWallFunction faces of phase i take the wall boiling's
     // alphat (liquid or vapour).
     void of13BoilingAlphat(int i);
+    void of14ReadWallCondensation(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
+    void of14CorrectWallCondensation(Of13PhaseChange& pc);
+    void of14WallCondensationWrite(const Of13PhaseChange& pc, std::vector<io::FieldData>& data) const;
+    void of14ReadSurfaceCondensation(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
+    void of14CorrectSurfaceCondensation(Of13PhaseChange& pc);
     void of13WallBoilingWrite(const Of13PhaseChange& pc, std::vector<io::FieldData>& data) const;
     bool wallBoilingPropertyField(const std::string& property, io::FieldData& out) const override;
     bool phaseMapField(io::FieldData& out) const override;
@@ -1541,6 +1578,9 @@ private:
     // with the per-patch flags they were built from.
     std::vector<char> of13AlphaFixedSig_, of13UFixedSig_;
     std::vector<Array<scalar>> of13FixedB_, of13UFixed_;
+    // Per phase and boundary face: 1 where the phase fraction itself is
+    // fixed (of13FixedB_ also holds OpenFOAM 14's fixed-flux faces).
+    std::vector<Array<scalar>> of13AlphaValueFixedB_;
     // OpenFOAM 14: per phase, 1 on boundary faces where its flux is fixed at 0.
     std::vector<Array<scalar>> of14ZeroFluxB_;
     Array<scalar> of13AllFixedB_;

@@ -1570,6 +1570,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<TotalFlowRateAdvectiveDiffusivePatchField>(ctx, patchi, spec);
         // OpenFOAM 13's specieTransfer forms (mapped neighbour, flux limited
         // by the diffusion on both sides).
+        if (t == "meanInletOutlet" && io::foundationDialect())
+            return std::make_unique<MeanInletOutletPatchField>(ctx, patchi, spec);
         if (t == "semiPermeableBaffleMassFraction" && io::foundationDialect())
             return std::make_unique<SpecieTransferMassFraction13PatchField>(ctx, patchi, spec);
         if (t == "specieTransferTemperature" && io::foundationDialect())

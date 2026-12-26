@@ -262,6 +262,12 @@ struct TurbulenceProperties {
     // the heat flux is -fvc::laplacian(kappaEff, T) with an implicit
     // laplacianCorrection(alphaEff, he), not fvm::laplacian(alphaEff, he).
     bool temperatureGradientHeatFlux = false;
+    // OpenFOAM 14 FickianEddyDiffusivity (Euler-Euler phases only): the
+    // species diffuse with rho Dm_i + (Prt/Sct) alphat, Dm_i from the binary
+    // coefficients in fickianD (mixtureDiffusionCoefficients no), and the
+    // heat flux carries their enthalpies; Sct is the turbulent Schmidt number.
+    bool fickian = false;
+    Dictionary fickianD;
     std::string file;
     Dictionary dict;
 };
@@ -273,6 +279,15 @@ TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const 
 // The same from a given file (an Euler-Euler phase's
 // constant/turbulenceProperties.<phase>); laminar when file is empty.
 TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const std::string& caseDir);
+// Lets readTurbulencePropertiesFile accept OpenFOAM 14's FickianEddyDiffusivity
+// (TurbulenceProperties::fickian) while it is in scope; the solvers that
+// implement it set it around their reads.
+struct FickianDiffusionScope {
+    FickianDiffusionScope();
+    ~FickianDiffusionScope();
+    FickianDiffusionScope(const FickianDiffusionScope&) = delete;
+    FickianDiffusionScope& operator=(const FickianDiffusionScope&) = delete;
+};
 
 // ---- whole case -------------------------------------------------------------------
 
