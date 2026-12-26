@@ -4785,32 +4785,51 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
         }
         PolyMesh r;
         r.nCells = nNew;
+        // Offsets first; points numbered in order of first use (one pass
+        // over the vertex lists), then the lists filled in parallel.
+        const std::size_t nOut = faces.size();
+        auto vertsOf = [&](const F& f, std::size_t k) {
+            if (f.src < 0) return joinedFaces[static_cast<std::size_t>(-1 - f.src)].v[k];
+            const label n = m.faceSize(static_cast<label>(f.src));
+            const label* x = m.face(static_cast<label>(f.src));
+            return f.rev ? x[n - 1 - static_cast<label>(k)] : x[k];
+        };
+        auto sizeOf = [&](const F& f) {
+            return f.src < 0 ? joinedFaces[static_cast<std::size_t>(-1 - f.src)].v.size()
+                             : static_cast<std::size_t>(m.faceSize(static_cast<label>(f.src)));
+        };
+        r.faceOffsets.resize(nOut + 1);
+        r.faceOffsets[0] = 0;
+        for (std::size_t i = 0; i < nOut; ++i)
+            r.faceOffsets[i + 1] = r.faceOffsets[i] + static_cast<label>(sizeOf(faces[i]));
         std::vector<label> pointNew(m.points.size(), -1);
-        r.faceOffsets.reserve(faces.size() + 1);
-        r.faceVertices.reserve(m.faceVertices.size());
-        r.owner.reserve(faces.size());
-        r.neighbour.reserve(nInt);
-        r.faceOffsets.push_back(0);
-        std::vector<label> v;
-        for (const F& f : faces) {
-            if (f.src >= 0) {
-                const label* x = m.face(static_cast<label>(f.src));
-                v.assign(x, x + m.faceSize(static_cast<label>(f.src)));
-                if (f.rev) std::reverse(v.begin(), v.end());
-            } else {
-                v = joinedFaces[static_cast<std::size_t>(-1 - f.src)].v;
+        label nPts = 0;
+        for (std::size_t i = 0; i < nOut; ++i) {
+            const std::size_t n = sizeOf(faces[i]);
+            for (std::size_t k = 0; k < n; ++k) {
+                label& np = pointNew[static_cast<std::size_t>(vertsOf(faces[i], k))];
+                if (np < 0) np = nPts++;
             }
-            for (label q : v) {
-                label& np = pointNew[static_cast<std::size_t>(q)];
-                if (np < 0) {
-                    np = static_cast<label>(r.points.size());
-                    r.points.push_back(m.points[static_cast<std::size_t>(q)]);
-                }
-                r.faceVertices.push_back(np);
-            }
-            r.faceOffsets.push_back(static_cast<label>(r.faceVertices.size()));
-            r.owner.push_back(f.own);
-            if (f.nei >= 0) r.neighbour.push_back(f.nei);
+        }
+        r.points.resize(static_cast<std::size_t>(nPts));
+        r.faceVertices.resize(static_cast<std::size_t>(r.faceOffsets[nOut]));
+        r.owner.resize(nOut);
+        std::size_t nIntOut = 0;
+        while (nIntOut < nOut && faces[nIntOut].nei >= 0) ++nIntOut;
+        r.neighbour.resize(nIntOut);
+#pragma omp parallel for schedule(static)
+        for (long long qq = 0; qq < static_cast<long long>(m.points.size()); ++qq)
+            if (const label np = pointNew[static_cast<std::size_t>(qq)]; np >= 0)
+                r.points[static_cast<std::size_t>(np)] = m.points[static_cast<std::size_t>(qq)];
+#pragma omp parallel for schedule(static)
+        for (long long ii = 0; ii < static_cast<long long>(nOut); ++ii) {
+            const auto i = static_cast<std::size_t>(ii);
+            const F& f = faces[i];
+            const std::size_t n = sizeOf(f);
+            label* to = r.faceVertices.data() + r.faceOffsets[i];
+            for (std::size_t k = 0; k < n; ++k) to[k] = pointNew[static_cast<std::size_t>(vertsOf(f, k))];
+            r.owner[i] = f.own;
+            if (i < nIntOut) r.neighbour[i] = f.nei;
         }
         std::vector<label> patchSize(m.patches.size(), 0);
         for (const F& f : faces)
