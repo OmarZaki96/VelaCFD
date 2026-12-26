@@ -17,6 +17,8 @@ tar -xzf /tmp/vela-build.tgz -C /opt/vela || exit 1
 pkgs=""
 command -v ctest >/dev/null || pkgs="$pkgs cmake"
 command -v c++ >/dev/null || pkgs="$pkgs g++"
+# A build with MPI (gate runs) needs Open MPI's runtime and mpirun.
+ldd /opt/vela/build/vela 2>/dev/null | grep -q 'libmpi.*not found' && pkgs="$pkgs openmpi-bin"
 if [ -n "$pkgs" ]; then
   echo "== Installing$pkgs"
   $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null
@@ -131,7 +133,7 @@ PY
     timeout "${GATE_TIMEOUT:-840}" bash "/opt/vela/src/$sc" /opt/vela/build "/tmp/gates/$g" > "/tmp/gates/$g.log" 2>&1
     grc=$?
     t1=$(date +%s)
-    tail -n 40 "/tmp/gates/$g.log"
+    if [ $grc = 0 ]; then tail -n 5 "/tmp/gates/$g.log"; else tail -n 400 "/tmp/gates/$g.log"; fi
     case $grc in 0) st=PASS ;; 124) st="TIMEOUT" ;; *) st="FAIL (rc $grc)" ;; esac
     gsum+="$g  $st  $((t1 - t0)) s"$'\n'
     rm -rf "/tmp/gates/$g"
