@@ -984,8 +984,14 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             fs::remove(outDir / (std::string(n) + ".gz"), ec);
         }
         io::writePolyMesh(out, outDir.string(), mo, &ox, location);
+        // v2412 writing a new time: the maps go where they were read (their
+        // IOobjects keep the mesh's original instance), renumbered.
+        const fs::path mapDir = esi2412 ? fs::path(pmDir) : outDir;
+        const std::string mapLocation =
+            esi2412 ? fs::path(pmDir).lexically_normal().lexically_relative(fs::path(root).lexically_normal()).generic_string()
+                    : location;
         auto writeLabels = [&](const char* name, const std::vector<label>& v) {
-            std::string text = io::fileHeader("labelList", location, name, mo);
+            std::string text = io::fileHeader("labelList", mapLocation, name, mo);
             std::string list;
             io::appendLabelList(list, v.data(), v.size(), mo);
             if (esi2412) {
@@ -1003,7 +1009,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             }
             text += list;
             text += io::fileFooter();
-            io::writeFileContents((outDir / name).string(), text, mo.compress);
+            io::writeFileContents((mapDir / name).string(), text, mo.compress);
         };
         // (OpenFOAM 13/14 log the maps' renumbering but leave none behind:
         // the new mesh's polyMesh directory has no decomposition maps.)
