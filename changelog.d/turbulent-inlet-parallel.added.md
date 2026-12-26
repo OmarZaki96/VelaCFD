@@ -1,0 +1,1 @@
+- `turbulentInlet` runs in decomposed cases. Each processor draws for its own faces, as OpenFOAM does, and OpenFOAM 13/14 cases take the Foundation versions' per-processor seed, so a decomposed run matches OpenFOAM's decomposed run (OpenFOAM 14 rivuletPanel on 4 processors: 1e-14).

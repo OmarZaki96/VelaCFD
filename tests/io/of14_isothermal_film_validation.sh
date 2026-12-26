@@ -14,6 +14,12 @@
 #     (OpenFOAM 13: 1/(delta/2 + 1e-8)).
 # Vela and OpenFOAM 14 agree to 1e-14 here, tolerance 1e-9. Must-fail
 # control: the same cases with an OpenFOAM 13 banner (OpenFOAM 13 rules).
+#   panelPar  the panel with a turbulentInlet thickness inlet, decomposed on
+#          2 processors (simple 2 1 1, the inlet split between them) and
+#          compared with OpenFOAM 14's decomposed run: each processor's
+#          generator starts from OpenFOAM 13/14's per-processor seed.
+#          Must-fail control: the same case run serially (one stream).
+#          Skipped without mpirun or an MPI build.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 14 sourced rewrites the stored reference.
 #
@@ -30,7 +36,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/of14IsothermalFilm"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_FILM_TOL:-1e-9}
-CASES=${VELA_FILM_CASES:-panel incline}
+CASES=${VELA_FILM_CASES:-panel incline panelPar}
 END=0.04
 NAMES="delta alpha U phi alphaRhoPhi"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -81,8 +87,14 @@ boundary
 );
 EOF2
     } > "$c/system/blockMeshDict"
+    local inlet="inlet { type fixedValue; value uniform 8e-4; }"
+    [ "$k" = panelPar ] &&
+        inlet="inlet { type turbulentInlet; fluctuationScale 0.2; referenceField uniform 8e-4; alpha 0.1; value uniform 8e-4; }"
+    { header dictionary decomposeParDict
+      echo 'numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); delta 0.001; }'
+    } > "$c/system/decomposeParDict"
     field "$c/0/delta" volScalarField "[0 1 0 0 0 0 0]" "uniform 0" \
-        "inlet { type fixedValue; value uniform 8e-4; }" \
+        "$inlet" \
         "outlet { type zeroGradient; }" \
         "sides { type zeroGradient; }" \
         "wall { type filmContactAngle; contactAngle { type gravitational; theta0 70; thetaAdv $thetaAdv; thetaRec 50; gTheta 0.1; } value uniform 0; }"
@@ -150,7 +162,13 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for k in $CASES; do
         rm -rf "${REF:?}/$k"; mkdir -p "$REF/$k"
         setUp "$WORK/ref-$k" "$k"
-        (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        if [ "$k" = panelPar ]; then
+            run="decomposePar > log.decomposePar 2>&1 && mpirun -np 2 foamRun -parallel > log.foamRun 2>&1 &&
+                 reconstructPar -latestTime > log.reconstructPar 2>&1"
+        else
+            run="foamRun > log.foamRun 2>&1"
+        fi
+        (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && eval "$run") ||
             { tail -20 "$WORK/ref-$k/log.foamRun"; echo "OpenFOAM failed ($k)"; exit 1; }
         for f in $NAMES; do gzip -9 -n -c "$WORK/ref-$k/$END/$f" > "$REF/$k/$f.gz"; done
         gzip -9 -n -c "$WORK/ref-$k/constant/polyMesh/points" > "$REF/$k/points.gz"
@@ -159,9 +177,27 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     exit 0
 fi
 
-runVela() {  # dir case
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+mkdir -p "$WORK/none"
+if [[ " $CASES " == *" panelPar "* ]]; then
+    if ! command -v mpirun > /dev/null; then
+        echo "== panelPar: SKIPPED (mpirun not found)"; CASES=${CASES//panelPar/}
+    elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+        echo "== panelPar: SKIPPED (VelaCFD built without MPI)"; CASES=${CASES//panelPar/}
+    fi
+fi
+
+runVela() {  # dir case [serial]
+    local run="\"$BUILD/vela\" -strict > log.vela 2>&1"
+    [ "$2" = panelPar ] && [ -z "${3:-}" ] &&
+        run="\"$BUILD/vela\" decomposePar > log.decomposePar 2>&1 &&
+             $MPIRUN -np 2 \"$BUILD/vela\" -parallel -strict > log.vela 2>&1 &&
+             \"$BUILD/vela\" reconstructPar -latestTime > log.reconstructPar 2>&1"
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
-        gunzip -c "$REF/$2/points.gz" > constant/polyMesh/points && "$BUILD/vela" -strict > log.vela 2>&1) ||
+        gunzip -c "$REF/$2/points.gz" > constant/polyMesh/points && eval "$run") ||
         { tail -n 20 "$1"/log.*; exit 1; }
 }
 
@@ -178,8 +214,13 @@ for k in $CASES; do
     else
         echo "FAIL $k"; fail=1
     fi
-    setUp "$WORK/control-$k" "$k" 13
-    runVela "$WORK/control-$k" "$k"
+    if [ "$k" = panelPar ]; then
+        setUp "$WORK/control-$k" "$k"
+        runVela "$WORK/control-$k" "$k" serial
+    else
+        setUp "$WORK/control-$k" "$k" 13
+        runVela "$WORK/control-$k" "$k"
+    fi
     # shellcheck disable=SC2086
     if python3 "$FIELDS" "$WORK/control-$k/$END" "$r" "$TOL" $NAMES > "$WORK/control-$k/compare.log" 2>&1; then
         cat "$WORK/control-$k/compare.log"
