@@ -58,6 +58,9 @@ struct MergedCaseHooks {
     // undecomposed mesh is left as it is (refineMesh). Otherwise it gets
     // the serial mesh too.
     bool leaveUndecomposedMesh = false;
+    // The utility reports what OpenFOAM's decomposed run does (no notice
+    // that it ran on the merged mesh).
+    bool exact = false;
     // The *ProcAddressing files of each processor mesh written: the new
     // decomposition's (fresh), the files the directory held before, as
     // OpenFOAM's decomposed utility leaves them (keepOld, v2412), or none

@@ -452,6 +452,11 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
     if (static_cast<label>(cellProc.size()) != nCellsIn ||
         std::find(cellProc.begin(), cellProc.end(), -1) != cellProc.end())
         throw std::runtime_error("-parallel: the processors' cellProcAddressing does not cover the mesh");
+    // The processors' times (as the decomposed run sees them), so that the
+    // utility's time selection is the same.
+    for (const auto& e : fs::directory_iterator(root / "processor0"))
+        if (e.is_directory() && isTimeName(e.path().filename().string()))
+            fs::create_directories(merged / e.path().filename());
     for (const fs::path& rel : copies) {
         fs::create_directories((merged / rel).parent_path());
         fs::copy_file(root / "processor0" / rel, merged / rel, fs::copy_options::overwrite_existing);
@@ -468,7 +473,8 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         return out;
     };
     const std::map<fs::path, fs::file_time_type> fieldsBefore = timeFiles(merged);
-    io::notices().approximated((root / "system").string(), "-parallel",
+    if (!hooks.exact)
+        io::notices().approximated((root / "system").string(), "-parallel",
                                tool +
                                    " ran on the processor meshes merged into one, and each mesh it wrote was "
                                    "decomposed again with every cell on its processor; OpenFOAM's decomposed " +

@@ -1561,6 +1561,41 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "checkMesh") {
         const std::vector<std::string> args(argv + 2, argv + argc);
         if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            // The plain report: the serial check of the merged mesh, with
+            // the processors' sums where OpenFOAM's decomposed run prints
+            // them. Options that write sets or fields, or look at other
+            // times, run per processor.
+            bool plain = true;
+            std::string region;
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                const std::string& a = args[i];
+                if ((a == "-case" || a == "-region") && i + 1 < args.size()) {
+                    if (a == "-region") region = args[i + 1];
+                    ++i;
+                    continue;
+                }
+                if (a != "-parallel" && a != "-noTopology") plain = false;
+            }
+            if (plain) {
+                utilities::MergedCaseHooks hooks;
+                hooks.keepDecomposedFields = true;
+                hooks.leaveUndecomposedMesh = true;
+                hooks.exact = true;
+                hooks.beforeRun = [region](const std::vector<label>&, const std::string& root) {
+                    std::vector<std::string> dirs;
+                    for (label p = 0;; ++p) {
+                        const std::filesystem::path d = std::filesystem::path(root) /
+                                                        ("processor" + std::to_string(p)) / "constant" / region /
+                                                        "polyMesh";
+                        if (!std::filesystem::is_directory(d)) break;
+                        dirs.push_back(d.lexically_normal().string());
+                    }
+                    utilities::setCheckMeshProcessorMeshes(dirs);
+                };
+                const int rc = utilities::runOnMergedCase("checkMesh", args, utilities::runCheckMesh, hooks);
+                utilities::setCheckMeshProcessorMeshes({});
+                return rc;
+            }
             return perProcessor("checkMesh", args, utilities::runCheckMesh);
         }
         return utilities::runCheckMesh(args);
