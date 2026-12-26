@@ -78,6 +78,12 @@ def logLines(t, case):
         l = l.replace(os.path.dirname(case), 'RUN')
         # (whitespace kept: OpenFOAM's column alignment is compared too)
         out.append(l.rstrip())
+    # Lines each process prints itself ("[N] ..."): when they arrive among
+    # the master's is the scheduler's choice, so they are compared apart,
+    # in rank order, after the rest.
+    own = [l for l in out if re.match(r'^\[\d+\]', l)]
+    out = [l for l in out if not re.match(r'^\[\d+\]', l)]
+    out += sorted(own, key=lambda l: int(re.match(r'^\[(\d+)\]', l).group(1)))
     return out
 
 def snapshot(case):

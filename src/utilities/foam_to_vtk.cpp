@@ -19,6 +19,8 @@
 //    neighbour faces reversed.
 //  - binary (one base64 block per array) unless -ascii.
 #include "vela/utilities/foam_to_vtk.hpp"
+#include "vela/io/file_handler.hpp"
+#include "vela/utilities/per_processor.hpp"
 
 #include <algorithm>
 #include <array>
@@ -675,7 +677,218 @@ struct LegacyField {
     std::vector<double> points;    // point fields; vol fields: interpolated
 };
 
+// OpenFOAM 13's decomposed foamToVTK: each processor converts its own
+// directory (processor patches left out), the "Original cells" lines come
+// from every processor, prefixed by its number, and the files are linked
+// into the case's VTK directory as processor<N>_<file>.
+// Point values: OpenFOAM's decomposed volPointInterpolation joins the
+// processors at their shared points, which gives the undecomposed case's
+// values; a first (silent) pass keeps every processor's fields, the second
+// takes the point values from the undecomposed mesh (decomposePar's
+// addressing).
+struct Par13Field {
+    int nc = 1;
+    label nInternalFaces = 0;
+    std::vector<double> cells, boundary;
+};
+struct Par13Merged {
+    PolyMesh mesh;
+    std::unique_ptr<functionObjects::CellPointInterpolation> cellPoint;
+    std::unique_ptr<CyclicPointValues> cyclicPoints;
+    std::vector<std::vector<label>> cellAddr, faceAddr, pointAddr;
+    std::map<std::string, std::vector<double>> cache;
+};
+struct Par13 {
+    int proc = -1, nProcs = 0;
+    bool collect = false;
+    fs::path root;
+    std::string region;
+    std::string originalCells;
+    std::map<std::string, Par13Field> store;  // "<proc>|<time>|<field>"
+    std::shared_ptr<Par13Merged> merged;
+    bool mergedFailed = false;
+    std::set<std::string> vtkExisted;  // VTK directories there before the first pass
+};
+Par13& par13() {
+    static Par13 p;
+    return p;
+}
+
+// The undecomposed case's point values of `field` at `time`, or null when
+// the undecomposed mesh or decomposePar's addressing are not there.
+const std::vector<double>* par13PointValues(const std::string& time, const std::string& field, int nc) {
+    Par13& P = par13();
+    if (P.mergedFailed) return nullptr;
+    if (!P.merged) {
+        try {
+            auto m = std::make_shared<Par13Merged>();
+            m->mesh = io::readPolyMesh(io::polyMeshDir(P.root.string(), P.region));
+            for (int q = 0; q < P.nProcs; ++q) {
+                const fs::path pm = fs::path(io::polyMeshDir((P.root / ("processor" + std::to_string(q))).string(),
+                                                             P.region));
+                m->cellAddr.push_back(io::readSetLabels((pm / "cellProcAddressing").string()));
+                m->faceAddr.push_back(io::readSetLabels((pm / "faceProcAddressing").string()));
+                m->pointAddr.push_back(io::readSetLabels((pm / "pointProcAddressing").string()));
+            }
+            bool cyclic = false;
+            for (const Patch& p : m->mesh.patches) cyclic = cyclic || p.type == "cyclic";
+            if (cyclic) {
+                const MeshGeometry geo = computeGeometry(m->mesh);
+                m->cyclicPoints = std::make_unique<CyclicPointValues>(m->mesh, geo, buildCouplings(m->mesh, geo));
+            } else {
+                m->cellPoint = std::make_unique<functionObjects::CellPointInterpolation>(m->mesh);
+            }
+            P.merged = m;
+        } catch (const std::exception& e) {
+            P.mergedFailed = true;
+            io::notices().approximated((P.root / "constant").string(), "-parallel",
+                                       std::string("the point values at the processors' shared points are each "
+                                                   "processor's own (the undecomposed mesh or decomposePar's "
+                                                   "addressing could not be read: ") +
+                                           e.what() + ")");
+            return nullptr;
+        }
+    }
+    Par13Merged& m = *P.merged;
+    const std::string key = time + "|" + field;
+    auto hit = m.cache.find(key);
+    if (hit != m.cache.end()) return &hit->second;
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const label nCells = m.mesh.nCells, nInt = m.mesh.nInternalFaces(), nB = m.mesh.nBoundaryFaces();
+    std::vector<double> cells(sz(nCells) * nc, 0.0), boundary(sz(nB) * nc, 0.0);
+    for (int q = 0; q < P.nProcs; ++q) {
+        auto it = P.store.find(std::to_string(q) + "|" + key);
+        if (it == P.store.end() || it->second.nc != nc) return nullptr;
+        const Par13Field& f = it->second;
+        const auto& ca = m.cellAddr[sz(q)];
+        const auto& fa = m.faceAddr[sz(q)];
+        if (ca.size() * nc != f.cells.size()) return nullptr;
+        for (std::size_t i = 0; i < ca.size(); ++i)
+            for (int k = 0; k < nc; ++k) cells[sz(ca[i]) * nc + k] = f.cells[i * nc + k];
+        const std::size_t nbq = f.boundary.size() / nc;
+        for (std::size_t b = 0; b < nbq; ++b) {
+            const std::size_t fq = sz(f.nInternalFaces) + b;
+            if (fq >= fa.size()) return nullptr;
+            const label F = std::abs(fa[fq]) - 1;
+            if (F < nInt || F >= nInt + nB) continue;  // (processor faces)
+            for (int k = 0; k < nc; ++k) boundary[sz(F - nInt) * nc + k] = f.boundary[b * nc + k];
+        }
+    }
+    std::vector<double> points;
+    if (m.cyclicPoints) {
+        points = m.cyclicPoints->values(cells, boundary, nc);
+    } else {
+        const std::size_t nPoints = m.mesh.points.size();
+        points.assign(nPoints * nc, 0.0);
+        for (int k = 0; k < nc; ++k) {
+            std::vector<scalar> c(sz(nCells)), b(sz(nB));
+            for (std::size_t i = 0; i < c.size(); ++i) c[i] = cells[i * nc + k];
+            for (std::size_t i = 0; i < b.size(); ++i) b[i] = boundary[i * nc + k];
+            const std::vector<scalar> pv = m.cellPoint->pointValues(c, b);
+            for (std::size_t i = 0; i < nPoints; ++i) points[i * nc + k] = pv[i];
+        }
+    }
+    return &(m.cache[key] = std::move(points));
+}
+const char* const kOriginalCellsMark = "\x01originalCells\n";
+
+int runFoamToVTK13(const std::vector<std::string>& argv);
+
+int runFoamToVTK13Parallel(const std::vector<std::string>& argv, bool links) {
+    std::string caseDir = ".";
+    std::vector<std::string> serial;
+    for (std::size_t i = 0; i < argv.size(); ++i) {
+        if (argv[i] == "-parallel") continue;
+        if (argv[i] == "-case" && i + 1 < argv.size()) {
+            caseDir = argv[++i];
+            continue;
+        }
+        serial.push_back(argv[i]);
+    }
+    fs::path root = fs::absolute(caseDir).lexically_normal();
+    if (root.filename().empty()) root = root.parent_path();
+    if (io::fileHandler::hasCollated(root.string())) io::refuse("foamToVTK", "-parallel with collated processor data");
+    int nProcs = 0;
+    while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
+    if (nProcs == 0) throw std::runtime_error("-parallel: no processor directories in " + root.string());
+    // (process 0 converts every processor; the others have nothing to do)
+    if (launcherRank() != 0) return 0;
+    if (launcherSize() != 1 && launcherSize() != nProcs)
+        throw std::runtime_error("-parallel: " + std::to_string(launcherSize()) + " processes for " +
+                                 std::to_string(nProcs) + " processor directories");
+    std::string log0, original;
+    std::string region;
+    for (std::size_t i = 0; i + 1 < serial.size(); ++i)
+        if (serial[i] == "-region") region = serial[i + 1];
+    par13() = Par13{};
+    par13().nProcs = nProcs;
+    par13().root = root;
+    par13().region = region;
+    const bool points = std::find(serial.begin(), serial.end(), "-noPointValues") == serial.end();
+    for (int pass = points ? 0 : 1; pass < 2; ++pass)
+    for (int r = 0; r < nProcs; ++r) {
+        std::vector<std::string> args = serial;
+        args.push_back("-case");
+        args.push_back((root / ("processor" + std::to_string(r))).string());
+        par13().proc = r;
+        par13().collect = pass == 0;
+        par13().originalCells.clear();
+        std::ostringstream log;
+        std::streambuf* old = std::cout.rdbuf(log.rdbuf());
+        try {
+            const int rc = runFoamToVTK13(args);
+            std::cout.rdbuf(old);
+            if (rc != 0) {
+                par13() = Par13{};
+                return rc;
+            }
+        } catch (...) {
+            std::cout.rdbuf(old);
+            par13() = Par13{};
+            throw;
+        }
+        if (pass == 0) continue;
+        original += par13().originalCells;
+        if (r == 0) log0 = log.str();
+    }
+    par13() = Par13{};
+    const std::size_t mark = log0.find(kOriginalCellsMark);
+    if (mark != std::string::npos) log0.replace(mark, std::string(kOriginalCellsMark).size(), original);
+    const std::string end = "End\n\n";
+    if (log0.size() >= end.size() && log0.compare(log0.size() - end.size(), end.size(), end) == 0)
+        log0.resize(log0.size() - end.size());
+    std::cout << log0;
+    if (links) {
+        const fs::path vtk = root / "VTK";
+        fs::create_directories(vtk);
+        std::cout << "Linking all processor files to \"" << vtk.string() << "\"\n";
+        for (int r = 0; r < nProcs; ++r) {
+            const std::string proc = "processor" + std::to_string(r);
+            const fs::path procVtk = root / proc / "VTK";
+            if (!fs::is_directory(procVtk)) continue;
+            auto link = [&](const fs::path& file, const std::string& shownDir) {
+                const fs::path name = vtk / (proc + "_" + file.filename().string());
+                std::error_code ec;
+                if (fs::is_symlink(name, ec) || fs::exists(name, ec)) return;  // (ln leaves it)
+                fs::create_symlink(fs::path("..") / proc / "VTK" / shownDir / file.filename(), name, ec);
+            };
+            std::vector<fs::path> dirs;
+            for (const auto& e : fs::directory_iterator(procVtk))
+                if (e.is_directory()) dirs.push_back(e.path());
+            for (const fs::path& d : dirs)
+                for (const auto& e : fs::directory_iterator(d))
+                    if (e.is_regular_file()) link(e.path(), d.filename().string());
+            for (const auto& e : fs::directory_iterator(procVtk))
+                if (e.is_regular_file()) link(e.path(), ".");
+        }
+    }
+    std::cout << end << "Finalising parallel run\n";
+    return 0;
+}
+
 int runFoamToVTK13(const std::vector<std::string>& argv) {
+    if (par13().proc < 0 && std::find(argv.begin(), argv.end(), "-parallel") != argv.end())
+        return runFoamToVTK13Parallel(argv, std::find(argv.begin(), argv.end(), "-noLinks") == argv.end());
     std::string caseDir = ".", region;
     bool binary = true, internal = true, pointValues = true, allPatches = false, faceZones = true,
          useTimeName = false, nearCellValue = false, latest = false, noZero = false, constant = false,
@@ -738,8 +951,7 @@ int runFoamToVTK13(const std::vector<std::string>& argv) {
             noZero = true;
         } else if (s == "-constant") {
             constant = true;
-        } else if (s == "-cellSet" || s == "-faceSet" || s == "-pointSet" || s == "-surfaceFields" ||
-                   s == "-parallel") {
+        } else if (s == "-cellSet" || s == "-faceSet" || s == "-pointSet" || s == "-surfaceFields") {
             io::refuse("foamToVTK", s + " is not supported yet for OpenFOAM 13 cases");
         } else {
             throw std::runtime_error("unknown option " + s + " (vela foamToVTK -help)");
@@ -823,7 +1035,12 @@ int runFoamToVTK13(const std::vector<std::string>& argv) {
     const std::string caseName = casePath.filename().string();
     fs::path vtkDir = casePath / "VTK";
     if (!region.empty()) vtkDir /= region;
-    if (fs::is_directory(vtkDir)) {
+    // (the decomposed run's second pass: as the directory was before the first)
+    const bool vtkExisted = par13().proc >= 0 && !par13().collect
+                                ? par13().vtkExisted.count(vtkDir.string()) > 0
+                                : fs::is_directory(vtkDir);
+    if (par13().proc >= 0 && par13().collect && vtkExisted) par13().vtkExisted.insert(vtkDir.string());
+    if (vtkExisted) {
         if (!times.empty() || latest || !region.empty()) {
             std::cout << "Keeping old VTK files in \"" << vtkDir.string() << "\"\n\n";
         } else {
@@ -860,7 +1077,8 @@ int runFoamToVTK13(const std::vector<std::string>& argv) {
         std::cout << "Combining patches:\n";
         for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
             const Patch& p = mesh.patches[q];
-            if (p.type == "empty" || p.type.rfind("nonConformal", 0) == 0) {
+            if (p.type == "empty" || p.type.rfind("nonConformal", 0) == 0 ||
+                (par13().proc >= 0 && p.type == "processor")) {
                 std::cout << "    discarding empty/nonConformal/processor patch " << q << " " << p.name << "\n";
             } else if (matches(exclude, p.name)) {
                 std::cout << "    excluding patch " << q << " " << p.name << "\n";
@@ -979,6 +1197,21 @@ int runFoamToVTK13(const std::vector<std::string>& argv) {
             else if (cyclics.nGhosts == 0 && !cellPoint)
                 cellPoint = std::make_unique<functionObjects::CellPointInterpolation>(mesh);
             for (LegacyField& f : vol) {
+                if (par13().proc >= 0) {
+                    if (par13().collect) {
+                        par13().store[std::to_string(par13().proc) + "|" + td.name + "|" + f.name] =
+                            Par13Field{f.nc, mesh.nInternalFaces(), f.cells, f.boundary};
+                    } else if (const std::vector<double>* full = par13PointValues(td.name, f.name, f.nc)) {
+                        const auto& pa = par13().merged->pointAddr[static_cast<std::size_t>(par13().proc)];
+                        if (pa.size() == nPoints) {
+                            f.points.assign(nPoints * f.nc, 0.0);
+                            for (std::size_t i = 0; i < nPoints; ++i)
+                                for (int k = 0; k < f.nc; ++k)
+                                    f.points[i * f.nc + k] = (*full)[static_cast<std::size_t>(pa[i]) * f.nc + k];
+                            continue;
+                        }
+                    }
+                }
                 if (cyclicPoints) {
                     f.points = cyclicPoints->values(f.cells, f.boundary, f.nc);
                     continue;
@@ -1000,10 +1233,19 @@ int runFoamToVTK13(const std::vector<std::string>& argv) {
             std::cout << "    Internal  : \"" << vtkFile.string() << "\"\n";
             if (!topo) {
                 topo = std::make_unique<LegacyTopo>(buildLegacyTopo(mesh, geo.cellCentres, polyhedra));
-                if (polyhedra == 0)
-                    std::cout << "    Original cells:" << nCells << " points:" << nPoints
-                              << "   Additional cells:" << topo->superCells.size()
-                              << "  additional points:" << topo->addPointCells.size() << "\n\n";
+                if (polyhedra == 0) {
+                    std::ostringstream line;
+                    line << "    Original cells:" << nCells << " points:" << nPoints
+                         << "   Additional cells:" << topo->superCells.size()
+                         << "  additional points:" << topo->addPointCells.size();
+                    if (par13().proc < 0) {
+                        std::cout << line.str() << "\n\n";
+                    } else {
+                        const std::string tag = "[" + std::to_string(par13().proc) + "] ";
+                        par13().originalCells += tag + line.str() + "\n" + tag + "\n";
+                        std::cout << kOriginalCellsMark;
+                    }
+                }
                 if (topo->approximateSplit)
                     std::cerr << "vela foamToVTK: notice: polyhedral cells with faces of more than four points are "
                                  "split into tetrahedra by a fan from each face's first point, which can differ "
@@ -1011,7 +1253,9 @@ int runFoamToVTK13(const std::vector<std::string>& argv) {
             }
             const std::size_t nVtk = topo->verts.size(), nAdd = topo->addPointCells.size();
             LegacyWriter w(vtkFile, binary);
-            w.header(caseName, "UNSTRUCTURED_GRID");
+            // (a decomposed run's case name is <case>/processor<N>)
+            w.header(par13().proc >= 0 ? par13().root.filename().string() + "/" + caseName : caseName,
+                     "UNSTRUCTURED_GRID");
             w.os() << "POINTS " << nPoints + nAdd << " float\n";
             std::vector<float> xyz;
             for (const Vec3& x : mesh.points)
