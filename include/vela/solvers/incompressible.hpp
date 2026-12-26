@@ -933,6 +933,8 @@ protected:
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
+    void ensureBodyMotion(const fv::MeshMotion& motion);
+    const BodyMotion* startedBodyMotion();
     // Velocities bodies publish (sixDoF CofGvelocity) for drivenLinearMotion.
     std::map<std::string, Vec3> publishedVelocities_;
     // v2412 cOfGdisplacement: each body's summed centre-of-rotation moves.

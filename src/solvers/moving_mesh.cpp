@@ -840,37 +840,59 @@ void IncompressibleSolver::setupBulkSurfactant() {
 
 void IncompressibleSolver::moveBodies(bool firstIter) { movedMesh_->points = bodyPoints(*motion_, firstIter); }
 
-std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion, bool firstIter) {
-    if (!bodyMotion_) {
-        // Rebuilt after a refinement: the run's start time (pointDisplacement
-        // conditions), then the body's state as it was.
-        bodyMotion_ =
-            BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_, meshPoints0_, case_,
-                            bodyStartTime_.empty() ? startTimeName_ : bodyStartTime_, gravityRead_ ? &g_ : nullptr);
-        if (!carriedBodyWeights_.empty()) bodyMotion_->setWeights(carriedBodyWeights_);
-        if (!carriedBodyDisplacement_.empty()) bodyMotion_->setHeldDisplacement(carriedBodyDisplacement_);
-        if (!carriedBodyState_.empty()) bodyMotion_->setState(carriedBodyState_);
-        log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
-        if (!compressible_ && bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
-            throw std::runtime_error(motion.coeffs().path() + "/rho: " + bodyMotion_->rhoName() +
-                                     ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
+// The rigid body of a sixDoFRigidBodyMotion or rigidBodyMotion mover, made
+// when first needed: the first move, or a function object writing its
+// state at the start time (OpenFOAM 13/14 rigidBodyState and
+// rigidBodyForces write a start-time row).
+void IncompressibleSolver::ensureBodyMotion(const fv::MeshMotion& motion) {
+    if (bodyMotion_) return;
+    // Rebuilt after a refinement: the run's start time (pointDisplacement
+    // conditions), then the body's state as it was.
+    bodyMotion_ =
+        BodyMotion::New(motion.solver(), motion.topDict(), motion.coeffs(), *movedMesh_, meshPoints0_, case_,
+                        bodyStartTime_.empty() ? startTimeName_ : bodyStartTime_, gravityRead_ ? &g_ : nullptr);
+    if (!carriedBodyWeights_.empty()) bodyMotion_->setWeights(carriedBodyWeights_);
+    if (!carriedBodyDisplacement_.empty()) bodyMotion_->setHeldDisplacement(carriedBodyDisplacement_);
+    if (!carriedBodyState_.empty()) bodyMotion_->setState(carriedBodyState_);
+    log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
+    if (!compressible_ && bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
+        throw std::runtime_error(motion.coeffs().path() + "/rho: " + bodyMotion_->rhoName() +
+                                 ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
+    }
+    const auto& pl = ctx_->patches();
+    bodyForces_.clear();
+    for (std::size_t b = 0; b < bodyMotion_->nForceBodies(); ++b) {
+        std::vector<label> ids;
+        for (const std::string& n : bodyMotion_->forcePatches(b)) {
+            label id = -1;
+            for (std::size_t i = 0; i < pl.size(); ++i)
+                if (pl[i].name == n) id = static_cast<label>(i);
+            if (id < 0) throw std::runtime_error(motion.coeffs().path() + "/patches: no patch " + n);
+            ids.push_back(id);
         }
-        const auto& pl = ctx_->patches();
-        bodyForces_.clear();
-        for (std::size_t b = 0; b < bodyMotion_->nForceBodies(); ++b) {
-            std::vector<label> ids;
-            for (const std::string& n : bodyMotion_->forcePatches(b)) {
-                label id = -1;
-                for (std::size_t i = 0; i < pl.size(); ++i)
-                    if (pl[i].name == n) id = static_cast<label>(i);
-                if (id < 0) throw std::runtime_error(motion.coeffs().path() + "/patches: no patch " + n);
-                ids.push_back(id);
-            }
-            bodyForces_.push_back(std::make_unique<functionObjects::PatchForces>(
-                functionObjectHost(), ids, bodyMotion_->rhoName(), static_cast<scalar>(bodyMotion_->rhoInf()),
-                forceDensityField()));
+        bodyForces_.push_back(std::make_unique<functionObjects::PatchForces>(
+            functionObjectHost(), ids, bodyMotion_->rhoName(), static_cast<scalar>(bodyMotion_->rhoInf()),
+            forceDensityField()));
+    }
+}
+
+const BodyMotion* IncompressibleSolver::startedBodyMotion() {
+    if (!bodyMotion_ && motion_) {
+        if (motion_->bodyMotion()) {
+            ensureBodyMotion(*motion_);
+        } else if (motion_->list()) {
+            for (const auto& part : motion_->parts())
+                if (part->bodyMotion()) {
+                    ensureBodyMotion(*part);
+                    break;
+                }
         }
     }
+    return bodyMotion_.get();
+}
+
+std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion, bool firstIter) {
+    ensureBodyMotion(motion);
     // Overset: the patch forces' grad(U) is interpolated at the acceptor
     // cells (the motion solver runs outside OpenFOAM's solving state).
     struct NotSolving {

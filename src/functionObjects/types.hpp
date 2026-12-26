@@ -54,6 +54,8 @@ public:
     std::string type() const override { return coeffs_ ? "forceCoeffs" : rigidBody_ ? "rigidBodyForces" : "forces"; }
     void execute() override;
     bool supportsMeshChange() const override { return true; }
+    // OpenFOAM 13/14 rigidBodyForces writes a row at the start time.
+    bool foundationExecuteAtStart() const override { return rigidBody_; }
     void releaseMesh() override;
     void attachMesh() override;
 
@@ -1753,6 +1755,8 @@ public:
     std::string type() const override { return "rigidBodyState"; }
     // (the bodies' state only: nothing of the mesh is kept)
     bool supportsMeshChange() const override { return true; }
+    // OpenFOAM 13/14 write the state at the start time too.
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 

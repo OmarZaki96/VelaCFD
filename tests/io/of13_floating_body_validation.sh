@@ -64,6 +64,8 @@ NAMES="U p_rgh alpha.water phi meshPhi pointDisplacement"
 NAMES3="U p_rgh alpha.water phi meshPhi"
 NAMESL="U p_rgh alpha.water phi k omega nut"
 NAMES14="U p_rgh alpha.water phi Uf"
+# The rigid-body function objects' files (stored as <function>.dat).
+DATS14="rigidBodyState/0/floatingObject.dat rigidBodyStateRad/0/floatingObject.dat rigidBodyForces/0/rigidBodyForces.dat"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
 
@@ -266,6 +268,19 @@ EOF
         { printf '/*  =========  | Website:  https://openfoam.org\n    Version:  14\n*/\n'
           cat "$c/system/controlDict"; } > "$c/system/controlDict.14"
         mv "$c/system/controlDict.14" "$c/system/controlDict"
+        # OpenFOAM 13/14 rigid-body function objects (both unit forms).
+        [ "${3:-}" = of14 ] && cat >> "$c/system/controlDict" <<'EOF'
+functions
+{
+    rigidBodyState { type rigidBodyState; libs ("librigidBodyState.so"); angleUnits [deg]; angularVelocityUnits [deg/s]; }
+    rigidBodyStateRad { type rigidBodyState; libs ("librigidBodyState.so"); }
+    rigidBodyForces
+    {
+        type rigidBodyForces; libs ("librigidBodyForces.so"); body floatingObject; patches (floatingObject);
+        log on; writeControl timeStep; writeInterval 1;
+    }
+}
+EOF
         rm -f "$c/0/pointDisplacement"
         { header dictionary dynamicMeshDict
           cat <<EOF
@@ -398,6 +413,7 @@ if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
         for f in $NAMES14; do gzip -9 -n -c "$WORK/ref-$v/$END/$f" > "$REF/$v/$f.gz"; done
         if [ $v = of14 ]; then
             cp "$WORK/ref-$v/$END/uniform/rigidBodyMotionState" "$REF/$v/rigidBodyMotionState"
+            for f in $DATS14; do cp "$WORK/ref-$v/postProcessing/$f" "$REF/$v/$(dirname "$(dirname "$f")").dat"; done
         else
             cp "$WORK/ref-$v/$END/uniform/sixDoFRigidBodyMotionState" "$REF/$v/sixDoFRigidBodyMotionState"
         fi
@@ -482,6 +498,29 @@ for k in a:
     print("  body %s: max |diff| = %.3e (max |ref| = %.3e)%s" % (k, d, r, "  FAILED" if bad else ""))
 sys.exit(0 if ok else 1)
 EOF
+}
+
+compareDat() {  # vela-file ref-file: same text, numbers to TOL (relative above 1)
+    python3 - "$1" "$2" "$TOL" <<'EOF'
+import re, sys
+num = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+a, b = (open(f).read() for f in sys.argv[1:3])
+tol = float(sys.argv[3])
+if num.sub("#", a) != num.sub("#", b):
+    print("  %s: the text differs from OpenFOAM's" % sys.argv[1]); sys.exit(1)
+xa, xb = [float(x) for x in num.findall(a)], [float(x) for x in num.findall(b)]
+d = max((abs(x - y) / max(1.0, abs(y)) for x, y in zip(xa, xb)), default=0.0)
+print("  %s: %d numbers, max difference %.3g" % (sys.argv[1].split("postProcessing/")[-1], len(xa), d))
+sys.exit(0 if d <= tol else 1)
+EOF
+}
+
+compareDats() {  # case: every DATS14 file against the stored ones
+    local f ok=0
+    for f in $DATS14; do
+        compareDat "$1/postProcessing/$f" "$REF/of14/$(dirname "$(dirname "$f")").dat" || ok=1
+    done
+    return $ok
 }
 
 comparePoints() {  # vela-points ref-points
@@ -572,8 +611,9 @@ runVela "$WORK/of14"
 # shellcheck disable=SC2086
 if python3 "$FIELDS" "$WORK/of14/$END" "$r" "$TOL" $NAMES14 &&
     comparePoints "$WORK/of14/$END/polyMesh/points" "$r/polyMesh/points" &&
-    compareState "$WORK/of14/$END/uniform/rigidBodyMotionState" "$REF/of14/rigidBodyMotionState"; then
-    echo "PASS OpenFOAM 14 floating body (multiRigidBody points, exterior)"
+    compareState "$WORK/of14/$END/uniform/rigidBodyMotionState" "$REF/of14/rigidBodyMotionState" &&
+    compareDats "$WORK/of14"; then
+    echo "PASS OpenFOAM 14 floating body (multiRigidBody points, exterior, rigidBodyState and rigidBodyForces)"
 else
     echo "FAIL OpenFOAM 14 floating body (multiRigidBody points, exterior)"; fail=1
 fi
@@ -603,6 +643,14 @@ if python3 "$FIELDS" "$WORK/control/$END" "$r" "$TOL" $NAMES > "$WORK/control/co
     echo "must-fail control PASSED: the comparison cannot see the body density"; fail=1
 else
     echo "PASS must-fail control (cuboid mass 15 -> 15.03)"
+fi
+
+# The state file compared with the one in [rad] must fail (angle units).
+if compareDat "$WORK/of14/postProcessing/rigidBodyState/0/floatingObject.dat" "$REF/of14/rigidBodyStateRad.dat" \
+    > "$WORK/of14/compare-units.log" 2>&1; then
+    echo "must-fail control PASSED: rigidBodyState in [deg] matches [rad]"; fail=1
+else
+    echo "PASS must-fail control (rigidBodyState [deg] against [rad])"
 fi
 
 [ "$fail" = 0 ] && echo "== OpenFOAM 13 floating body validation: PASS" ||
