@@ -1504,15 +1504,15 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                 io::MeshExtras extras;
                 const auto [pmDir, pointsDir] = instancesAt(t);
                 PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
-            g_mesh = &mesh;
-            // (mesh.pointsInstance(): constant or the time of the points.)
-            g_pointsInstance = fs::path(pointsDir).lexically_normal().parent_path().filename().string();
-            if (!g_region.empty())
-                g_pointsInstance = fs::path(pointsDir).lexically_normal().parent_path().parent_path().filename().string();
-            if (!g_writeSets.empty())
-                for (const Patch& p : mesh.patches)
-                    if (p.size > 0 && (p.type.rfind("cyclic", 0) == 0 || p.type.rfind("processor", 0) == 0))
-                        io::refuse("checkMesh", "-writeSets on a mesh with " + p.type + " patch " + p.name);
+                g_mesh = &mesh;
+                // (mesh.pointsInstance(): constant or the time of the points.)
+                g_pointsInstance = fs::path(pointsDir).lexically_normal().parent_path().filename().string();
+                if (!g_region.empty())
+                    g_pointsInstance = fs::path(pointsDir).lexically_normal().parent_path().parent_path().filename().string();
+                if (!g_writeSets.empty())
+                    for (const Patch& p : mesh.patches)
+                        if (p.size > 0 && (p.type.rfind("cyclic", 0) == 0 || p.type.rfind("processor", 0) == 0))
+                            io::refuse("checkMesh", "-writeSets on a mesh with " + p.type + " patch " + p.name);
                 if (pointsDir != pmDir) {
                     const fs::path pf = fs::exists(fs::path(pointsDir) / "points") ? fs::path(pointsDir) / "points"
                                                                                    : fs::path(pointsDir) / "points.gz";

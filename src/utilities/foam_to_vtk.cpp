@@ -1301,9 +1301,10 @@ int runFoamToVTK13(const std::vector<std::string>& argv) {
                     w.os() << f.name << ' ' << f.nc << ' ' << nPoints + nAdd << " float\n";
                     std::vector<float> v;
                     for (std::size_t i = 0; i < nPoints; ++i) appendLegacy(v, f.points, i, f.nc);
+                    const auto cellFacesOf = functionObjects::shapes::cellFaces(mesh);
                     for (label c : topo->addPointCells) {
                         std::set<label> cp;
-                        for (label fc : functionObjects::shapes::cellFaces(mesh)[static_cast<std::size_t>(c)])
+                        for (label fc : cellFacesOf[static_cast<std::size_t>(c)])
                             for (label k = 0; k < mesh.faceSize(fc); ++k) cp.insert(mesh.face(fc)[k]);
                         std::vector<double> avg(static_cast<std::size_t>(f.nc), 0.0);
                         for (label p : cp)
