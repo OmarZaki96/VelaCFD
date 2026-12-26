@@ -1300,7 +1300,7 @@ bool isZoneSource(const std::string& type) {
 
 std::string applyZoneSource(const std::string& type, const io::Dictionary& dict, const TopoContext& ctx, SetKind kind,
                             bool subtract, const std::vector<char>& current, std::vector<char>& selected,
-                            std::vector<char>& flip, std::vector<std::string>* warnings) {
+                            std::vector<char>& flip, std::vector<std::string>* warnings, std::vector<label>* order) {
     const PolyMesh& mesh = *ctx.mesh;
     const std::size_t n = static_cast<std::size_t>(kind == SetKind::cell   ? mesh.nCells
                                                    : kind == SetKind::face ? mesh.nFaces()
@@ -1327,6 +1327,7 @@ std::string applyZoneSource(const std::string& type, const io::Dictionary& dict,
         // order), walked in hash order: the order of the orientation
         // warnings.
         faces = labelHashSetOrder(faces, static_cast<label>(2 * faces.size()));
+        if (order) *order = faces;
         for (label f : faces) {
             if (f < 0 || static_cast<std::size_t>(f) >= n)
                 throw std::runtime_error("face label " + std::to_string(f) + " out of range");

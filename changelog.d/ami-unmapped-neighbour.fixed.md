@@ -1,0 +1,1 @@
+- AMI weights stop with an error instead of hanging when the neighbour patch's faces cannot be mapped to this side.

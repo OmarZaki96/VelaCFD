@@ -75,8 +75,8 @@ std::string numText(double v, int precision) {
     return os.str();
 }
 
-// A meshPoint point patch entry: its points and (constraint, direction)s,
-// in v2412's List writeEntry form.
+}  // namespace
+
 std::string meshPointPatchText(const std::string& name, const std::vector<label>& pts,
                                const std::vector<std::pair<int, PPoint>>& cons, int precision) {
     std::string t = "    " + name + "\n    {\n        type            meshPoint;\n        meshPoints      List<label> ";
@@ -111,8 +111,6 @@ std::string meshPointPatchText(const std::string& name, const std::vector<label>
     }
     return t + "    }\n";
 }
-
-}  // namespace
 
 int runSurfaceMeshExtract(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region, patchesArg, excludeArg, zonesArg;

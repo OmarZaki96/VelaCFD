@@ -1,0 +1,1 @@
+- `vela mergeMeshes` and `vela setFields` no longer refuse a `DebugSwitches` entry `drivenLinearMotion` on OpenFOAM v2412 cases (v2412 registers it in both): the `floatingBodyWithSpring` overset preparation now matches v2412.

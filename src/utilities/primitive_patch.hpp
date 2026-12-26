@@ -15,6 +15,7 @@
 
 #include <array>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vela/core/config.hpp"
@@ -57,5 +58,10 @@ std::vector<std::vector<label>> readLabelListListFile(const std::string& path);
 // and all equal, "N(a b ..)" up to 10 entries, else one entry per line.
 void appendInnerList(std::string& out, const std::vector<label>& v);
 void appendInnerList(std::string& out, const std::vector<double>& v, int precision);
+
+// A v2412 meshPoint point patch entry of a pointMesh/boundary file: its
+// points and (constraint count, direction)s in List writeEntry form.
+std::string meshPointPatchText(const std::string& name, const std::vector<label>& pts,
+                               const std::vector<std::pair<int, PPoint>>& cons, int precision);
 
 }  // namespace vela::utilities

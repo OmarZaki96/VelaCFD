@@ -130,6 +130,10 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& geometry, con
 // cyclicACMI (the fraction of the face not overlapped), 1 elsewhere; empty
 // without cyclicACMI patches.
 std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh);
+// Per boundary face: the area fraction OpenFOAM v2412 keeps on the faces
+// of a cyclicACMI patch (its mask) and of its nonOverlapPatch (1 - mask),
+// -1 on other faces; empty without cyclicACMI patches.
+std::vector<scalar> acmiAreaFractions(const PolyMesh& mesh);
 
 // True for patch types that buildCouplings turns into ghost cells.
 bool isCoupledPatchType(const std::string& patchType);

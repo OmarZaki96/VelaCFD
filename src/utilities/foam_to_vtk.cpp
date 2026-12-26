@@ -300,7 +300,101 @@ struct Options {
     std::string name = "VTK";
 };
 
+// vtk::vtuCells of the whole mesh (no decomposition): cell types,
+// connectivity, offsets and, with polyhedra, their faces.
+void buildVtuCells(const PolyMesh& mesh, std::vector<std::int32_t>& conn, std::vector<std::int32_t>& offsets,
+                   std::vector<std::uint8_t>& types, std::vector<std::int32_t>& polyFaces,
+                   std::vector<std::int32_t>& faceOffsets) {
+    const label nCells = mesh.nCells, nInt = mesh.nInternalFaces();
+    const std::vector<std::vector<label>> cellFaces = functionObjects::shapes::cellFaces(mesh);
+    std::vector<std::vector<label>> ownFaces(static_cast<std::size_t>(nCells)),
+        nbrFaces(static_cast<std::size_t>(nCells));
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        ownFaces[mesh.owner[f]].push_back(f);
+        if (f < nInt) nbrFaces[mesh.neighbour[f]].push_back(f);
+    }
+    bool anyPoly = false;
+    std::vector<label> pts;
+    for (label c = 0; c < nCells; ++c) {
+        const std::vector<label>& cf = cellFaces[static_cast<std::size_t>(c)];
+        std::uint8_t type = vtkPolyhedron;
+        switch (functionObjects::shapes::shape(mesh, c, cf, pts)) {
+            case functionObjects::shapes::Kind::hex:
+                type = vtkHexahedron;
+                break;
+            case functionObjects::shapes::Kind::prism:
+                type = vtkWedge;
+                break;
+            case functionObjects::shapes::Kind::pyramid:
+                type = vtkPyramid;
+                break;
+            case functionObjects::shapes::Kind::tet:
+                type = vtkTetra;
+                break;
+            case functionObjects::shapes::Kind::poly:
+                break;
+        }
+        if (type != vtkPolyhedron && std::find(pts.begin(), pts.end(), label(-1)) != pts.end()) type = vtkPolyhedron;
+        if (type == vtkPolyhedron) {
+            anyPoly = true;
+            std::set<label> sorted;
+            for (label f : cf)
+                for (label k = 0; k < mesh.faceSize(f); ++k) sorted.insert(mesh.face(f)[k]);
+            for (label p : sorted) conn.push_back(static_cast<std::int32_t>(p));
+            const auto& own = ownFaces[static_cast<std::size_t>(c)];
+            const auto& nbr = nbrFaces[static_cast<std::size_t>(c)];
+            polyFaces.push_back(static_cast<std::int32_t>(own.size() + nbr.size()));
+            for (label f : own) {
+                polyFaces.push_back(static_cast<std::int32_t>(mesh.faceSize(f)));
+                for (label k = 0; k < mesh.faceSize(f); ++k)
+                    polyFaces.push_back(static_cast<std::int32_t>(mesh.face(f)[k]));
+            }
+            for (label f : nbr) {
+                polyFaces.push_back(static_cast<std::int32_t>(mesh.faceSize(f)));
+                for (label k = mesh.faceSize(f) - 1; k >= 0; --k)
+                    polyFaces.push_back(static_cast<std::int32_t>(mesh.face(f)[k]));
+            }
+            faceOffsets.push_back(static_cast<std::int32_t>(polyFaces.size()));
+        } else {
+            for (label p : pts) conn.push_back(static_cast<std::int32_t>(p));
+            faceOffsets.push_back(-1);
+        }
+        offsets.push_back(static_cast<std::int32_t>(conn.size()));
+        types.push_back(type);
+    }
+    if (!anyPoly) faceOffsets.clear();
+}
+
 }  // namespace
+
+void writeCellDistVtu(const std::string& file, const std::string& caseName, const PolyMesh& mesh,
+                      const std::vector<label>& cellProc) {
+    std::vector<std::int32_t> conn, offsets, polyFaces, faceOffsets;
+    std::vector<std::uint8_t> types;
+    buildVtuCells(mesh, conn, offsets, types, polyFaces, faceOffsets);
+    std::ofstream os(file);
+    if (!os) throw std::runtime_error("cannot write " + file);
+    const int P = 6;
+    os << "<?xml version='1.0'?>\n<!-- case='" << caseName
+       << "' region='region0' time='0' index='0' -->\n<VTKFile type='UnstructuredGrid' version='0.1' "
+          "byte_order='LittleEndian' header_type='UInt64'>\n  <UnstructuredGrid>\n";
+    os << "    <Piece NumberOfPoints='" << mesh.points.size() << "' NumberOfCells='" << types.size() << "'>\n";
+    writePoints(os, mesh.points, false, P);
+    os << "      <Cells>\n";
+    writeDataArray(os, "Int32", "connectivity", 1, conn, false, P);
+    writeDataArray(os, "Int32", "offsets", 1, offsets, false, P);
+    writeDataArray(os, "UInt8", "types", 1, types, false, P);
+    if (!faceOffsets.empty()) {
+        writeDataArray(os, "Int32", "faces", 1, polyFaces, false, P);
+        writeDataArray(os, "Int32", "faceoffsets", 1, faceOffsets, false, P);
+    }
+    os << "      </Cells>\n      <CellData>\n";
+    std::vector<std::int32_t> proc(cellProc.begin(), cellProc.end()), ids(cellProc.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = static_cast<std::int32_t>(i);
+    writeDataArray(os, "Int32", "procID", 1, proc, false, P);
+    writeDataArray(os, "Int32", "cellID", 1, ids, false, P);
+    os << "      </CellData>\n    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n";
+}
 
 int runFoamToVTK(const std::vector<std::string>& argv) {
     Options o;
@@ -360,6 +454,19 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
         const io::ControlDict control = io::readControlDict(o.caseDir);
         const int P = control.writePrecision;
         std::vector<io::TimeDir> all = io::listTimes(o.caseDir);
+        // OpenFOAM v2412 timeSelector::select0: no time directories at all
+        // selects 'constant' (as time 0), with a warning.
+        if (all.empty() && o.times.empty() && !io::foundationDialect() && io::esiVersion() >= 2412) {
+            std::cout << "--> FOAM Warning : \n"
+                         "    From static Foam::instantList Foam::timeSelector::select0(Foam::Time&, const "
+                         "Foam::argList&)\n"
+                         "    in file db/Time/timeSelector.C at line 284\n"
+                         "    No time specified or available, selecting 'constant'\n";
+            io::TimeDir c;
+            c.name = "constant";
+            c.value = 0;
+            all.push_back(c);
+        }
         std::vector<std::pair<io::TimeDir, long long>> times;  // time, position
         for (std::size_t k = 0; k < all.size(); ++k) {
             if (o.noZero && all[k].value == 0) continue;
@@ -418,66 +525,7 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
         // Cells.
         std::vector<std::int32_t> conn, offsets, polyFaces, faceOffsets;
         std::vector<std::uint8_t> types;
-        if (o.internal) {
-            const std::vector<std::vector<label>> cellFaces = functionObjects::shapes::cellFaces(mesh);
-            std::vector<std::vector<label>> ownFaces(static_cast<std::size_t>(nCells)),
-                nbrFaces(static_cast<std::size_t>(nCells));
-            for (label f = 0; f < mesh.nFaces(); ++f) {
-                ownFaces[mesh.owner[f]].push_back(f);
-                if (f < nInt) nbrFaces[mesh.neighbour[f]].push_back(f);
-            }
-            bool anyPoly = false;
-            std::vector<label> pts;
-            for (label c = 0; c < nCells; ++c) {
-                const std::vector<label>& cf = cellFaces[static_cast<std::size_t>(c)];
-                std::uint8_t type = vtkPolyhedron;
-                switch (functionObjects::shapes::shape(mesh, c, cf, pts)) {
-                    case functionObjects::shapes::Kind::hex:
-                        type = vtkHexahedron;
-                        break;
-                    case functionObjects::shapes::Kind::prism:
-                        type = vtkWedge;
-                        break;
-                    case functionObjects::shapes::Kind::pyramid:
-                        type = vtkPyramid;
-                        break;
-                    case functionObjects::shapes::Kind::tet:
-                        type = vtkTetra;
-                        break;
-                    case functionObjects::shapes::Kind::poly:
-                        break;
-                }
-                if (type != vtkPolyhedron && std::find(pts.begin(), pts.end(), label(-1)) != pts.end())
-                    type = vtkPolyhedron;
-                if (type == vtkPolyhedron) {
-                    anyPoly = true;
-                    std::set<label> sorted;
-                    for (label f : cf)
-                        for (label k = 0; k < mesh.faceSize(f); ++k) sorted.insert(mesh.face(f)[k]);
-                    for (label p : sorted) conn.push_back(static_cast<std::int32_t>(p));
-                    const auto& own = ownFaces[static_cast<std::size_t>(c)];
-                    const auto& nbr = nbrFaces[static_cast<std::size_t>(c)];
-                    polyFaces.push_back(static_cast<std::int32_t>(own.size() + nbr.size()));
-                    for (label f : own) {
-                        polyFaces.push_back(static_cast<std::int32_t>(mesh.faceSize(f)));
-                        for (label k = 0; k < mesh.faceSize(f); ++k)
-                            polyFaces.push_back(static_cast<std::int32_t>(mesh.face(f)[k]));
-                    }
-                    for (label f : nbr) {
-                        polyFaces.push_back(static_cast<std::int32_t>(mesh.faceSize(f)));
-                        for (label k = mesh.faceSize(f) - 1; k >= 0; --k)
-                            polyFaces.push_back(static_cast<std::int32_t>(mesh.face(f)[k]));
-                    }
-                    faceOffsets.push_back(static_cast<std::int32_t>(polyFaces.size()));
-                } else {
-                    for (label p : pts) conn.push_back(static_cast<std::int32_t>(p));
-                    faceOffsets.push_back(-1);
-                }
-                offsets.push_back(static_cast<std::int32_t>(conn.size()));
-                types.push_back(type);
-            }
-            if (!anyPoly) faceOffsets.clear();
-        }
+        if (o.internal) buildVtuCells(mesh, conn, offsets, types, polyFaces, faceOffsets);
         Couplings cyclics;
         for (const Patch& p : mesh.patches)
             if (p.type == "cyclic") {
@@ -585,6 +633,11 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
             }
 
             fs::create_directories(vtkDir / base);
+            // v2412 selects 'constant' as time 0 when there are no time directories:
+            // the .vtm files and the series name the time by its value.
+            const std::string vtmTime = td.name == "constant" ? std::string("0") : td.name;
+            // v2412 always opens CellData and PointData, even with no fields.
+            const bool emptyDataTags = !io::foundationDialect() && io::esiVersion() >= 2412;
             std::string internalFile;
             if (o.internal) {
                 internalFile = base + "/internal.vtu";
@@ -638,7 +691,9 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                     pointArrays.push_back(std::move(q));
                 }
                 writeArrays(os, "CellData", cellArrays, "", nullptr, o.ascii, P);
+                if (cellArrays.empty() && emptyDataTags) os << "      <CellData>\n      </CellData>\n";
                 writeArrays(os, "PointData", pointArrays, "", nullptr, o.ascii, P);
+                if (pointArrays.empty() && emptyDataTags) os << "      <PointData>\n      </PointData>\n";
                 os << "    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n";
             }
 
@@ -711,14 +766,14 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                 }
                 std::vector<std::pair<std::string, std::string>> inner;
                 for (const auto& [n, f] : patchFiles) inner.push_back({n, f.substr(base.size() + 1)});
-                writeVtm(vtkDir / base / "boundary.vtm", td.name, td.value, "", inner, P);
+                writeVtm(vtkDir / base / "boundary.vtm", vtmTime, td.value, "", inner, P);
             }
-            writeVtm(vtkDir / (base + ".vtm"), td.name, td.value, internalFile, patchFiles, P);
+            writeVtm(vtkDir / (base + ".vtm"), vtmTime, td.value, internalFile, patchFiles, P);
 
             series.erase(
                 std::remove_if(series.begin(), series.end(), [&](const auto& e) { return e.second == base + ".vtm"; }),
                 series.end());
-            series.push_back({td.name, base + ".vtm"});
+            series.push_back({vtmTime, base + ".vtm"});
             std::sort(series.begin(), series.end(),
                       [](const auto& a, const auto& b) { return std::stod(a.first) < std::stod(b.first); });
             std::ofstream ss(vtkDir / (caseName + ".vtm.series"));

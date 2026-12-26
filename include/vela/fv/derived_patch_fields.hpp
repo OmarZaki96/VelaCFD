@@ -404,7 +404,6 @@ public:
     void update(const scalar* internal) const;
 
 private:
-
     std::string fieldName_, pName_ = "p";
     scalar kabs_ = 1, kl_ = 0, max_ = 1, rhoS_ = 0;
     Array<scalar> thickness_;

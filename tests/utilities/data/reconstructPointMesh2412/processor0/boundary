@@ -1,0 +1,45 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       pointBoundaryMesh;
+    location    "constant/polyMesh/pointMesh";
+    object      boundary;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+4
+(
+    walls
+    {
+        type            wall;
+        inGroups        1(wall);
+    }
+    edgeLine
+    {
+        type            meshPoint;
+        meshPoints      List<label> 5(0 15 30 45 60);
+        constraints     List<pointConstraint> 5{(1 (0 0 1))};
+    }
+    corners
+    {
+        type            meshPoint;
+        meshPoints      List<label> 1(0);
+        constraints     List<pointConstraint> 1((1 (0 0 0)));
+    }
+    procBoundary0to1
+    {
+        type            processor;
+        inGroups        1(processor);
+    }
+)
+
+// ************************************************************************* //

@@ -274,11 +274,23 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     std::vector<char> faceChanged(static_cast<std::size_t>(nF), 0), cellChanged(static_cast<std::size_t>(nC), 0);
     std::vector<label> changedFaces, changedCells;
     std::vector<label> wallPatches;
+    // OpenFOAM v2412 cyclicACMI area fractions: a face with at most half of
+    // its area as wall is "more cyclic than wall": it seeds no distance,
+    // corrects no cell and takes no value across the AMI (patchWave,
+    // cellDistFuncs, FaceCellWave::handleAMICyclicPatches). v1912 has no
+    // such test.
+    const std::vector<scalar> areaFraction = io::v2412Dialect() ? acmiAreaFractions(mesh) : std::vector<scalar>{};
+    const auto moreCyclic = [&](label f) {
+        if (areaFraction.empty() || f < nIn) return false;
+        const scalar a = areaFraction[static_cast<std::size_t>(f - nIn)];
+        return a >= 0 && a <= scalar(0.5);
+    };
     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
         const Patch& p = mesh.patches[pi];
         if (!isWallPatchType(p.type)) continue;
         wallPatches.push_back(static_cast<label>(pi));
         for (label f = p.start; f < p.start + p.size; ++f) {
+            if (moreCyclic(f)) continue;
             if (skipWallFaces && (*skipWallFaces)[static_cast<std::size_t>(f)]) continue;
             faceInfo[f].origin = Cf[f];
             faceInfo[f].distSqr = 0;
@@ -405,7 +417,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
                 if (x.valid()) received.emplace_back(f, x);
             }
             for (const auto& [f, w] : received) {
-                if (faceInfo[f].sameOrigin(w)) continue;
+                if (moreCyclic(f) || faceInfo[f].sameOrigin(w)) continue;
                 if (faceInfo[f].update(Cf[f], w, yPlusCutOff, direction) && !faceChanged[f]) {
                     faceChanged[f] = 1;
                     changedFaces.push_back(f);
@@ -583,7 +595,8 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
     // one combined patch in patch order (v2412 cellDistFuncs::
     // useCombinedWallPatch: neighbours and point faces across patches).
     std::vector<std::vector<label>> groups;
-    if (io::v2412Dialect() && io::useCombinedWallPatch()) {
+    const bool combinedWalls = io::v2412Dialect() && io::useCombinedWallPatch();
+    if (combinedWalls) {
         groups.emplace_back();
         for (label pi : wallPatches) {
             const Patch& p = mesh.patches[pi];
@@ -616,6 +629,7 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
         std::vector<label> nbrs;
         for (label i = 0; i < n; ++i) {
             const label f = faces[i];
+            if (moreCyclic(f)) continue;  // still a neighbour of the other faces
             nbrs.assign(1, i);
             for (label k = 0; k < mesh.faceSize(f); ++k)
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
@@ -626,18 +640,21 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
                 const scalar dj = faceDistance(mesh, faces[j], ctr[j], C[c]);
                 if (dj < dist) {
                     dist = dj;
-                    // v2412 correctBoundaryCells records the nearest face as
-                    // (own index + nearest index) in the combined wall patch
-                    // and reads the wave data of that MESH face: the normal
-                    // and data of wall cells come from that face.
-                    nearest = io::v2412Dialect() ? i + j : faces[j];
+                    // v2412 correctBoundaryCells (the combined wall patch)
+                    // records the nearest face as (own index + nearest
+                    // index) and reads the wave data of that MESH face: the
+                    // normal and data of wall cells come from that face.
+                    nearest = combinedWalls ? i + j : faces[j];
                 }
             }
             d.cells[c] = dist;
             // The normal comes from the cell's first wall face (OpenFOAM
             // keeps the first nearest face it records for a cell).
+            if (nearest >= nF) throw std::runtime_error("wall distance: nearest wall face index out of range");
             if (withNormals && !found[c]) d.normals[c] = faceInfo[nearest].normal;
-            if (wallData && !found[c]) d.data[c] = faceInfo[nearest].data;
+            if (wallData && !found[c]) {
+                d.data[c] = faceInfo[nearest].data;
+            }
             found[c] = 1;
         }
     }
@@ -647,6 +664,12 @@ WallDistance meshWaveDistances(const PolyMesh& mesh, const MeshGeometry& geom, b
         for (const auto& faces : groups)
             for (label f : faces)
                 for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 1;
+        // The points of a face that is more cyclic than wall are no wall
+        // points (cellDistFuncs::correctBoundaryPointCells).
+        for (const auto& faces : groups)
+            for (label f : faces)
+                if (moreCyclic(f))
+                    for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 0;
         std::vector<std::vector<label>> pointCells(static_cast<std::size_t>(mesh.nPoints()));
         for (label c = 0; c < nC; ++c) {
             for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
@@ -754,6 +777,10 @@ void EddyViscosity::updateNearWallDistance() {
     // fractions of the new stitch.
     if (wall_.of13 && !wall_.cellFraction.empty())
         setFoundationWallFractions(wall_, polyMesh_, U_.context().mesh(), false);
+}
+
+void EddyViscosity::acmiAreasChanged() {
+    if (wall_.faceWeight.size() > 0) updateAcmiWallWeights(wall_, polyMesh_);
 }
 
 void EddyViscosity::validateMapped() {
@@ -1199,6 +1226,23 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
     for (label f = nIn; f < nF; ++f)
         d.boundary[static_cast<std::size_t>(f - nIn)] =
             isWallFace[static_cast<std::size_t>(f)] ? scalar(1e-15) : d.cells[static_cast<std::size_t>(mesh.owner[f])];
+    if (withNormals) {
+        // wallDist n: the wall faces' unit normals (fixedValue), the cell
+        // value elsewhere (zeroGradient).
+        d.boundaryNormals.assign(static_cast<std::size_t>(nF - nIn), Vec3{});
+        for (label f = nIn; f < nF; ++f) {
+            Vec3 n;
+            if (isWallFace[static_cast<std::size_t>(f)]) {
+                Vec3 fc, fa;
+                faceCentreAndArea(mesh, f, fc, fa);
+                const scalar m = mag(fa);
+                n = Vec3{fa.x / m, fa.y / m, fa.z / m};
+            } else {
+                n = d.normals[static_cast<std::size_t>(mesh.owner[f])];
+            }
+            d.boundaryNormals[static_cast<std::size_t>(f - nIn)] = n;
+        }
+    }
     return d;
 }
 #endif

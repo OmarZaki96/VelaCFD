@@ -92,6 +92,10 @@ private:
 template <class T>
 std::shared_ptr<const VolField<GradType<T>>> gradShared(const VolField<T>& vf, const GradScheme& scheme = {});
 
+// DEShybrid blending factor sigma on the faces (internal, coupled and
+// boundary), as the scheme uses it (OpenFOAM DEShybrid::blendingFactor).
+SurfaceField<scalar> desHybridBlendingFactor(const FvContext& ctx, const DesHybridScheme& d);
+
 // Surface-normal gradient on faces.
 template <class T>
 SurfaceField<T> snGrad(const VolField<T>& vf, const SnGradScheme& scheme = {}, const GradScheme& gradScheme = {});

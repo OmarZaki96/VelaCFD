@@ -1588,11 +1588,14 @@ void BlendingFactor::execute() {
         scalar* out = result_->internal().data();
         const scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
         // v1912 writes 1 - the minimum for every blended scheme, DEShybrid too.
+        // v1912 reduces over the internal faces only (v2412 over all).
         const bool oneMinus = !io::v2412Dialect();
+        const label nUsed = oneMinus ? ctx.mesh().nPolyInternalFaces() : m.nFaces;
         parallel_for(
             ctx.nCells(), VELA_LAMBDA(label c) {
                 scalar r = great;
                 for (label k = m.cellFaceOffsets[c]; k < m.cellFaceOffsets[c + 1]; ++k) {
+                    if (m.cellFaces[k] >= nUsed) continue;
                     const scalar x = fv[m.cellFaces[k]];
                     r = x < r ? x : r;
                 }
@@ -1628,9 +1631,11 @@ void BlendingFactor::write() {
             host_.log() << "    functionObjects::blendingFactor " << name_ << " writing field: " << result_->name()
                         << "\n";
         writeField(solvers::toFieldData(*result_, dims_, "zeroGradient"));
+        // Owned cells only (the internal array also holds ghost cells).
         const std::vector<scalar> v = result_->internal().toHost();
         scalar n[3] = {0, 0, 0};
-        for (scalar x : v) {
+        for (label k = 0; k < host_.context().nCells(); ++k) {
+            const scalar x = v[static_cast<std::size_t>(k)];
             if (x < tolerance_)
                 n[0] += 1;
             else if (x > 1 - tolerance_)
@@ -1665,7 +1670,10 @@ void BlendingFactor::write() {
     writeField(solvers::toFieldData(*result_, dims_, "zeroGradient"));
     scalar counts[3] = {0, 0, 0};
     if (blended) {
-        for (const scalar i : result_->internal().toHost()) {
+        // Owned cells only (the internal array also holds ghost cells).
+        const std::vector<scalar> v = result_->internal().toHost();
+        for (label c = 0; c < host_.context().nCells(); ++c) {
+            const scalar i = v[static_cast<std::size_t>(c)];
             if (i < tolerance_)
                 counts[0] += 1;
             else if (i > 1 - tolerance_)
@@ -1674,7 +1682,7 @@ void BlendingFactor::write() {
                 counts[2] += 1;
         }
     } else {
-        counts[0] = static_cast<scalar>(result_->internal().size());
+        counts[0] = static_cast<scalar>(host_.context().nCells());
     }
     if (parallel::nRanks() > 1) parallel::sum(counts, 3);
     const long long n1 = std::llround(static_cast<double>(counts[0]));

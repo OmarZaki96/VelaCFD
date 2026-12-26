@@ -739,7 +739,7 @@ estimate = 1
 
 [[gate]]
 name = "renumberMesh2412"
-title = "renumberMesh on OpenFOAM v2412 cases (v2412 log and Cuthill-McKee, -overwrite, next time, -region, -no-fields, hexRef8 data) against stored v2412 output"
+title = "renumberMesh on OpenFOAM v2412 cases (v2412 log and Cuthill-McKee, -overwrite, next time, -region, -no-fields, hexRef8 data, -parallel) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/renumber_mesh2412_validation.sh"
 estimate = 1
@@ -1316,13 +1316,6 @@ name = "des2412"
 title = "OpenFOAM v2412 SpalartAllmarasDDES (ft2 switch), turbulenceFields fd/LESRegion and Curle (v2412 banner) against stored v2412 results"
 shard = "heat-a"
 script = "tests/solvers/des2412_validation.sh"
-estimate = 1
-
-[[gate]]
-name = "zdes2412"
-title = "OpenFOAM v2412 SpalartAllmarasDDES ZDES2020 shielding, DEShybrid nutLim (GAM), blendingFactor of DEShybrid and DESModelRegions without a DES model against stored v2412 results"
-shard = "heat-a"
-script = "tests/solvers/zdes2412_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2646,6 +2639,104 @@ name = "foundationZeroDimensional"
 title = "OpenFOAM 13 zeroDimensionalFixedPressure and adjustTimeStepToChemistry in a one-cell reactor against stored OpenFOAM 13 results"
 shard = "heat-b"
 script = "tests/io/foundation_zero_dimensional_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "PDRblockMesh2412"
+title = "PDRblockMesh on v2412 cases (relative expansion, outer report, -no-outer, box and sphere outer regions) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/pdr_block_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "snappyHexMesh2412"
+title = "snappyHexMesh on v2412 cases (castellation removal and buffer cells, interface refinement, growCellZone, feature snap and layer round-off, castellatedBufferLayer buffer layer, displacementPointSmoothing layer shrinker, blockLevel, insidePoints, leak closure and leak path, face splitting, symmetryPlane normal, layer log, level fields) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "snappyHexMeshParallel"
+title = "snappyHexMesh -parallel (the serial mesher on a decomposed case, decomposed again) against the serial route, and per-processor topoSet, checkMesh and patchSummary -parallel"
+shard = "utilities"
+script = "tests/utilities/snappy_hex_mesh_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "cellDecomposer2412"
+title = "postProcess cellDecomposer (v2412 tet decomposition into a mesh region) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/cell_decomposer2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "reconstructPointMesh2412"
+title = "decomposePar and reconstructPar with v2412 meshPoint point patches (pointMesh/boundary) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/reconstruct_par_point_mesh2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "desBlendingFactor"
+title = "blendingFactor function object on a DEShybrid scheme (v1912 internal faces, 1 - minimum; v2412 all faces, minimum) against live v1912 and stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/des_blending_factor_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "acmiScale2412"
+title = "OpenFOAM v2412 cyclicACMI forms (time-varying scale, area split, wall distance's more-cyclic-than-wall faces) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/acmi_scale2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "zdes2412"
+title = "OpenFOAM v2412 SpalartAllmarasDDES ZDES2020 shielding, exactDistance wall normals (nRequired) and the DEShybrid nut limiter against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/zdes2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "omegaBlending2412"
+title = "OpenFOAM v2412 omegaWallFunction blending (stepwise, binomial n, max, exponential, tanh) against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/omega_blending2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "dmd2412"
+title = "OpenFOAM v2412 DMD function object (STDMD: tables, modes, snapshot0) on stored v2412 fields against stored v2412 output"
+shard = "heat-a"
+script = "tests/solvers/dmd2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "decomposeParScotch2412"
+title = "decomposePar method scotch (plain, processorWeights, domains tree, cyclic) against stored v2412 cell decompositions"
+shard = "utilities"
+script = "tests/utilities/decompose_par_scotch2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "mapFieldsPatchMap2412"
+title = "mapFields without -consistent with a mapFieldsDict patchMap (non-aligned meshes, zeroGradient source) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/map_fields_patch_map2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "builtinEtc2412"
+title = "v2412 #includeEtc files and #includeFunc templates read without an OpenFOAM installation, against stored v2412 foamDictionary -expand"
+shard = "utilities"
+script = "tests/utilities/builtin_etc2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "decompositionConstraints2412"
+title = "decomposePar geometric and preserveBaffles constraints, -dry-run with cellDist.vtu, and foamToVTK on 'constant' against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/decomposition_constraints2412_validation.sh"
 estimate = 1
 
 [[gate]]

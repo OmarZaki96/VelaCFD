@@ -115,10 +115,10 @@ bool RegionHost::supports(const std::string& type) {
 }
 
 DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,
-                 const std::string& timeDir, bool open)
-    : precision_(std::max(1, host.caseRef().control().writePrecision)) {
+                 const std::string& timeDir, int precision, bool write)
+    : precision_(precision >= 0 ? precision : std::max(1, host.caseRef().control().writePrecision)) {
     // Decomposed runs: processor 0 writes the (globally reduced) tables.
-    if (!parallel::master() || !open) return;
+    if (!parallel::master() || !write) return;
     // Probes (files without extension) start at the time they are made,
     // other tables at the controlDict start time (the same in a normal run).
     // Another region: postProcessing/<region>/<name> (OpenFOAM's writeFile),
@@ -302,21 +302,54 @@ void FunctionObject::writeField(const io::FieldData& data, const std::string& in
     // <time>/<region>/ for a region of a multi-region case.
     const std::string where = instance.empty() ? host_.timeName() : instance;
     fs::path dir = fs::path(c.dataDir()) / where;
-    if (const std::string region = host_.regionName(); !region.empty()) dir /= region;
+    const std::string region = host_.regionName();
+    if (!region.empty()) dir /= region;
     std::error_code ec;
     fs::create_directories(dir, ec);
-    io::writeField((dir / data.name).string(), data, where, c.control().writeOptions());
+    io::writeField((dir / data.name).string(), data, region.empty() ? where : where + "/" + region,
+                   c.control().writeOptions());
+}
+
+// OpenFOAM's writeFile::read: writePrecision (default the controlDict's),
+// writeToFile (default true) and useUserTime (default true) of the objects
+// that write tables. Probes (files without extension) do not read them.
+void FunctionObject::readWriteFileOptions() {
+    if (writeFileRead_) return;
+    writeFileRead_ = true;
+    if (dict_.findEntry("writePrecision")) {
+        writePrecision_ = dict_.get<int>("writePrecision");
+        if (writePrecision_ < 0)
+            throw std::runtime_error("functions/" + name_ + "/writePrecision: must not be negative");
+    }
+    writeToFile_ = dict_.getOrDefault<bool>("writeToFile", true);
+    if (!dict_.getOrDefault<bool>("useUserTime", true) && host_.timeToUserTime(1.0) != 1.0)
+        io::refuse("functionObjects", "functions/" + name_ + ": useUserTime false with a user time (engine) case");
 }
 
 DatFile& FunctionObject::file(const std::string& fileName, const std::string& extension, const std::string& timeDir) {
     auto it = files_.find(fileName + extension);
     if (it != files_.end()) return *it->second;
-    auto f = std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir, toFile_);
-    // OpenFOAM writeFile: writePrecision of the function object's dictionary,
-    // the controlDict's by default.
-    if (dict_.found("writePrecision")) f->setPrecision(dict_.get<int>("writePrecision"));
+    if (!extension.empty()) readWriteFileOptions();
+    // (Probes: the dictionary's writePrecision only, as main's DatFile rule.)
+    const int probePrecision = dict_.found("writePrecision") ? dict_.get<int>("writePrecision") : -1;
+    auto f = extension.empty()
+                 ? std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir, probePrecision, toFile_)
+                 : std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir, writePrecision_,
+                                             writeToFile_ && toFile_);
     auto& ref = *f;
     files_.emplace(fileName + extension, std::move(f));
+    return ref;
+}
+
+DatFile& FunctionObject::fileAtTime(const std::string& fileName, const std::string& timeDir) {
+    const std::string key = fileName + ".dat@" + timeDir;
+    auto it = files_.find(key);
+    if (it != files_.end()) return *it->second;
+    readWriteFileOptions();
+    auto f =
+        std::make_unique<DatFile>(host_, name_, fileName, ".dat", timeDir, writePrecision_, writeToFile_ && toFile_);
+    auto& ref = *f;
+    files_.emplace(key, std::move(f));
     return ref;
 }
 
@@ -565,6 +598,10 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                 // up by the multi-region solver) runs on the region's host.
                 const bool ok = RegionHost::supports(type) || (type == "vtkWrite" && d.found("vtkWriteRegion"));
                 Host* rh = ok ? host.regionHost(region) : nullptr;
+                // DMD on a region that a mapFields object before it maps onto.
+                if (!rh && type == "DMD")
+                    if (const auto it = host.mappedRegions.find(region); it != host.mappedRegions.end())
+                        rh = it->second->host.get();
                 if (!rh)
                     io::refuse("functionObjectRegion",
                                "functions/" + name + ": region " + region + " (" +
@@ -682,12 +719,26 @@ void FunctionObjectList::writeState() const {
     std::string body;
     if (host_.triggerIndex != std::numeric_limits<int>::min())
         body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
+    // v2412 keeps every object's results in one dictionary, under the sha1
+    // of "results", placed where the first object with results is.
+    std::string results;
+    std::size_t resultsAt = std::string::npos;
     for (const auto& it : items_) {
+        const std::string r = it->fo->resultsEntry();
+        if (!r.empty()) {
+            if (resultsAt == std::string::npos) {
+                if (!body.empty()) body += "\n";
+                resultsAt = body.size();
+            }
+            results += r;
+        }
         const std::string e = it->fo->stateEntry();
         if (e.empty()) continue;
         if (!body.empty()) body += "\n";
         body += e;
     }
+    if (resultsAt != std::string::npos)
+        body.insert(resultsAt, "cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
     if (body.empty() || !parallel::master()) return;
     const std::string& tn = host_.timeName();
     io::WriteOptions opts;
@@ -762,6 +813,7 @@ std::vector<std::string> availableTypes() {
                                   "CourantNo",
                                   "Curle",
                                   "DESModelRegions",
+                                  "DMD",
                                   "Lambda2",
                                   "MachNo",
                                   "mapFields",
@@ -808,6 +860,7 @@ std::vector<std::string> availableTypes() {
                                   "flowType",
                                   "forceCoeffs",
                                   "forces",
+                                  "propellerInfo",
                                   "grad",
                                   "heatTransferCoeff",
                                   "multiphaseInterHtcModel",
@@ -1006,6 +1059,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
     if (type == "propellerInfo") return std::make_unique<PropellerInfo>(host, name, dict);
+    if (type == "DMD") return newDmd(host, name, dict);
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
     if (type == "checkMesh" && io::foundationDialect()) return std::make_unique<CheckMesh13>(host, name, dict);
     if (type == "stopAtTimeStep" && io::foundationDialect())

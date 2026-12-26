@@ -1,0 +1,1 @@
+- In decomposed runs the wallBoundedStreamLine function object now gives an "ignored" notice and writes nothing, instead of stopping the run (tracks across processor boundaries are not ported). Solvers also accept `-decomposeParDict <file>`, which OpenFOAM's tutorial scripts pass to parallel runs. OpenFOAM v2412's simpleFoam/motorBike Allrun now runs end to end.

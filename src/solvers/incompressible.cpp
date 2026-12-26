@@ -546,11 +546,14 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             pm.points = std::move(pts);
         }
     }
+    readAcmiScales(time_->value());
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
     if (setup_.movingMesh) createMeshMotion(time_->value());
     if (setup_.refiningMesh && (!motion_ || motion_->refiner() || motion_->refining())) createRefinement();
     if (motion_ && motion_->meshToMesh()) createMeshToMesh();
+    if (!acmiScales_.empty() && meshDynamic())
+        io::refuse("cyclicACMIScale", "a time-varying cyclicACMI scale on a moving or refining mesh");
     const PolyMesh& pm = *polyMesh_;
     // Decomposed runs: processor patches become coupled faces to ghost
     // cells filled from the neighbouring processors.
@@ -1184,6 +1187,7 @@ void IncompressibleSolver::logTimingSummary() {
 
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
     updateActiveBaffles();
+    updateAcmiScales();
     fv::volVectorField& U = *U_;
     if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
     refreshMovingWallsCN(false);  // the fvMatrix constructor updates U's coefficients

@@ -1328,8 +1328,8 @@ InterfaceHeightOF13::InterfaceHeightOF13(Host& host, std::string name, const io:
     if (!(lg::dotOF(g_, g_) > 0)) throw std::runtime_error("interfaceHeight " + name_ + ": g is zero");
 
     const bool toFile = dict.getOrDefault<bool>("writeToFile", true);
-    height_ = std::make_unique<DatFile>(host, name_, "height", ".dat", "", toFile);
-    position_ = std::make_unique<DatFile>(host, name_, "position", ".dat", "", toFile);
+    height_ = std::make_unique<DatFile>(host, name_, "height", ".dat", "", -1, toFile);
+    position_ = std::make_unique<DatFile>(host, name_, "position", ".dat", "", -1, toFile);
     if (dict.found("writePrecision")) {
         height_->setPrecision(dict.get<int>("writePrecision"));
         position_->setPrecision(dict.get<int>("writePrecision"));

@@ -247,6 +247,250 @@ libs ("libfieldFunctionObjects.so");
 writeControl writeTime;
 )";
     }
+    // OpenFOAM.com (v2412) etc/caseDicts defaults, for cases run without an
+    // OpenFOAM installation (an installed etc directory is read first).
+    if (!foundation && name == "caseDicts/meshQualityDict") {
+        return R"(
+maxNonOrtho 65;
+maxBoundarySkewness 20;
+maxInternalSkewness 4;
+maxConcave 80;
+minVol 1e-13;
+minTetQuality 1e-15;
+minArea -1;
+minTwist 0.02;
+minDeterminant 0.001;
+minFaceWeight 0.05;
+minVolRatio 0.01;
+minTriangleTwist -1;
+minEdgeLength -1;
+)";
+    }
+    if (!foundation && name == "caseDicts/mesh/generation/meshQualityDict.cfg") {
+        return R"(
+maxNonOrtho 65;
+maxBoundarySkewness 20;
+maxInternalSkewness 4;
+maxConcave 80;
+minVol 1e-13;
+minTetQuality 1e-15;
+minArea -1;
+minTwist 0.02;
+minDeterminant 0.001;
+minFaceWeight 0.05;
+minVolRatio 0.01;
+minTriangleTwist -1;
+nSmoothScale 4;
+errorReduction 0.75;
+relaxed { maxNonOrtho 75; }
+)";
+    }
+    if (!foundation && name == "caseDicts/mesh/generation/snappyHexMeshDict.cfg") {
+        return R"(
+castellatedMesh true;
+snap true;
+addLayers true;
+castellatedMeshControls
+{
+    maxLocalCells 100000;
+    maxGlobalCells 100000000;
+    minRefinementCells 10;
+    maxLoadUnbalance 0.10;
+    nCellsBetweenLevels 3;
+    resolveFeatureAngle 30;
+    allowFreeStandingZoneFaces true;
+    features ();
+}
+snapControls
+{
+    nSmoothPatch 3;
+    tolerance 2.0;
+    nSolveIter 100;
+    nRelaxIter 5;
+    nFeatureSnapIter 10;
+    explicitFeatureSnap false;
+    multiRegionFeatureSnap false;
+    implicitFeatureSnap true;
+}
+addLayersControls
+{
+    featureAngle 100;
+    slipFeatureAngle 30;
+    nLayerIter 50;
+    nRelaxedIter 20;
+    nRelaxIter 5;
+    nGrow 0;
+    nSmoothSurfaceNormals 1;
+    nSmoothNormals 3;
+    nSmoothThickness 10;
+    maxFaceThicknessRatio 0.5;
+    maxThicknessToMedialRatio 0.3;
+    minMedialAxisAngle 90;
+    nMedialAxisIter 10;
+    nBufferCellsNoExtrude 0;
+    additionalReporting false;
+}
+meshQualityControls
+{
+    #include "<system>/meshQualityDict"
+}
+debug 0;
+mergeTolerance 1e-6;
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/numerical/solverInfo.cfg") {
+        return R"(
+type solverInfo;
+libs (utilityFunctionObjects);
+writeControl timeStep;
+writeInterval 1;
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/probes/probes.cfg") {
+        return R"(
+type probes;
+libs ("libsampling.so");
+writeControl timeStep;
+writeInterval 1;
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/graphs/sampleDict.cfg") {
+        return R"(
+interpolationScheme cellPoint;
+setFormat raw;
+setConfig { type uniform; axis distance; nPoints 100; }
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/graphs/graph.cfg") {
+        return R"(
+type sets;
+libs ("libsampling.so");
+writeControl writeTime;
+sets ( line { $setConfig; start $start; end $end; } );
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/visualization/streamlines.cfg") {
+        return R"(
+type streamLine;
+libs ("libfieldFunctionObjects.so");
+executeControl writeTime;
+writeControl writeTime;
+setFormat vtk;
+direction forward;
+lifeTime 10000;
+nSubCycle 5;
+cloud particleTracks;
+seedSampleSet { type uniform; axis x; start $start; end $end; nPoints $nLines; }
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/solvers/scalarTransport/scalarTransport.cfg") {
+        return R"(
+type scalarTransport;
+libs ("libsolverFunctionObjects.so");
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/numerical/residuals.cfg") {
+        // (OpenFOAM v1912's file: the residuals template is solverInfo.)
+        return R"(
+type solverInfo;
+libs ("libutilityFunctionObjects.so");
+writeControl timeStep;
+writeInterval 1;
+)";
+    }
+    if (!foundation && name == "caseDicts/profiling/parallel.cfg") {
+        return R"(
+type parProfiling;
+libs (utilityFunctionObjects);
+detail 0;
+executeControl onEnd;
+writeControl none;
+)";
+    }
+    if (!foundation && name == "caseDicts/postProcessing/visualization/runTimePostPro.cfg") {
+        // (Vela does not render images: the object is reported as ignored.)
+        return R"(
+type runTimePostProcessing;
+libs ("librunTimePostProcessing.so");
+writeControl writeTime;
+output
+{
+    name image;
+    width 1400;
+    height 1050;
+}
+colourScheme
+{
+    black
+    {
+        background (0 0 0);
+        text (0.75 0.75 0.75);
+        edge (1 0 0);
+        surface (0.5 0.5 0.5);
+        line (1 0 0);
+        point (0.5 0.5 0.5);
+    }
+    blueGradient
+    {
+        background (1 1 1);
+        background2 (0 0 1);
+        text (0 0 0);
+        edge (1 0 0);
+        surface (0.5 0.5 0.5);
+        line (1 0 0);
+        point (0.5 0.5 0.5);
+    }
+    greyGradient
+    {
+        background (0.5 0.5 0.5);
+        background2 (0.7 0.7 0.7);
+        text (1 1 1);
+        edge (1 0 0);
+        surface (0.5 0.5 0.5);
+        line (1 0 0);
+        point (0.5 0.5 0.5);
+    }
+    paraview
+    {
+        background (0.317647 0.341176 0.431373);
+        text (0.75 0.75 0.75);
+        edge (1 0 0);
+        surface (0.5 0.5 0.5);
+        line (1 0 0);
+        point (0.5 0.5 0.5);
+    }
+}
+scalarBar
+{
+    right
+    {
+        visible true;
+        vertical true;
+        position (0.8 0.1);
+        size (0.1 0.75);
+        fontSize 0;
+        labelFormat "%f";
+        numberOfLabels 5;
+        bold yes;
+        italic yes;
+        shadow yes;
+    }
+    bottom
+    {
+        visible true;
+        vertical false;
+        position (0.2 0.1);
+        size (0.6 0.1);
+        fontSize 0;
+        labelFormat "%f";
+        numberOfLabels 5;
+        bold yes;
+        italic yes;
+        shadow yes;
+    }
+}
+)";
+    }
     if (name == "caseDicts/surface/surfaceFeatureExtractDict.cfg") {
         // Defaults of surfaceFeatureExtract entries.
         return R"(
@@ -656,6 +900,24 @@ std::string findInTree(const fs::path& dir, const std::string& name) {
 // directory is available.
 std::string builtinFunctionTemplate(const std::string& name) {
     std::string field;
+    // Templates that are only #includeEtc lines and defaults (OpenFOAM.com
+    // etc/caseDicts/postProcessing), resolved through builtinEtcFile.
+    if (name == "residuals") return "#includeEtc \"caseDicts/postProcessing/numerical/residuals.cfg\"\nfields (p U);\n";
+    if (name == "solverInfo")
+        return "#includeEtc \"caseDicts/postProcessing/numerical/solverInfo.cfg\"\nfields (p U);\n";
+    if (name == "probes")
+        return "#includeEtc \"caseDicts/postProcessing/probes/probes.cfg\"\nfields (p U);\n"
+               "probeLocations ((0 0 0));\n";
+    if (name == "singleGraph")
+        return "start (0 1e-06 0);\nend (1 1e-06 0);\nfields (U p);\n"
+               "#includeEtc \"caseDicts/postProcessing/graphs/sampleDict.cfg\"\n"
+               "#includeEtc \"caseDicts/postProcessing/graphs/graph.cfg\"\n";
+    if (name == "streamlines")
+        return "nLines 20;\nstart (0 -4 1e-06);\nend (0 4 1e-06);\nfields (U p);\n"
+               "#includeEtc \"caseDicts/postProcessing/visualization/streamlines.cfg\"\n";
+    if (name == "scalarTransport")
+        return "type scalarTransport;\nlibs (\"libsolverFunctionObjects.so\");\nwriteControl writeTime;\n"
+               "field s;\nschemesField s;\nD 1e-09;\n";
     if (name == "Q" || name == "MachNo")
         field = "U";
     else if (name == "mag" || name == "components")
@@ -2332,6 +2594,12 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
             if (!found && d == "includeFuncIfPresent") return;
             missing13 = !found;
         }
+        // OpenFOAM.com: its own template files (system/, etc/caseDicts, or
+        // Vela's built-in copies) come before the Foundation-form templates
+        // below (scalarTransport differs between the two).
+        if (!(opts_.foundation || foundationDialect()) && (d == "includeFunc" || d == "includeFuncIfPresent") &&
+            includeFunction(lx, dict, rest, fileDir))
+            return;
         if (const std::string text = expandIncludeTemplate(d, rest); !text.empty()) {
             Lexer sub(text, "<#" + d + rest + ">");
             Parser p(opts_, depth_ + 1, topDirFor(lx));
@@ -2376,6 +2644,24 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
         if (!(opts_.foundation || foundationDialect()) && (d == "includeFunc" || d == "includeFuncIfPresent") &&
             includeFunction(lx, dict, rest, fileDir))
             return;
+        // (An OpenFOAM.com case: an ESI release set for the run, or the
+        // case's controlDict banner names one. A case whose dialect is not
+        // known yet, such as an OpenFOAM 13 case on its first read, skips.)
+        const auto esiCase = [&] {
+            if (esiVersion() > 0) return true;
+            const std::string dir = !opts_.caseDir.empty() ? opts_.caseDir : fs::path(fileDir).parent_path().string();
+            return esiBannerVersion(dir) > 0;
+        };
+        if (!(opts_.foundation || foundationDialect()) && d == "includeFunc" && esiCase()) {
+            // OpenFOAM.com warns "Cannot find functionObject file" and then
+            // stops reading the dictionary with a fatal error.
+            std::string what = rest;
+            what.erase(0, what.find_first_not_of(" \t"));
+            lx.error("#includeFunc " + what +
+                     ": cannot find the function-object file (searched system/, $FOAM_ETC or "
+                     "$WM_PROJECT_DIR/etc/caseDicts/postProcessing, and Vela's built-in templates)");
+        }
+        if (!(opts_.foundation || foundationDialect()) && d == "includeFuncIfPresent") return;
         warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring #" + d + rest);
         return;
     }

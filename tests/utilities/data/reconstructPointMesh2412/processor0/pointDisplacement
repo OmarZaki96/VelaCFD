@@ -1,0 +1,49 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       pointVectorField;
+    location    "0";
+    object      pointDisplacement;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 1 0 0 0 0 0];
+
+internalField   uniform (0 0 0);
+
+boundaryField
+{
+    walls
+    {
+        type            fixedValue;
+        value           uniform (0 0 0);
+    }
+    edgeLine
+    {
+        type            edgeSlipDisplacement;
+        file            "box.eMesh";
+        velocity        ( 0.1 0.1 0.1 );
+    }
+    corners
+    {
+        type            pointAttraction;
+        file            "box.eMesh";
+        velocity        ( 0.1 0.2 0.3 );
+    }
+    procBoundary0to1
+    {
+        type            processor;
+    }
+}
+
+
+// ************************************************************************* //

@@ -284,6 +284,9 @@ public:
     }
 
     CutResult run(const std::vector<label>& cells, const Vec3& dir);
+    // Per listed cell its own direction; `geometric`: every cell by the
+    // plane (geomCellLooper), else hexahedra topologically (hexCellLooper).
+    CutResult run(const std::vector<label>& cells, const std::vector<Vec3>& dirs, bool geometric, bool dropBad = false);
     CutResult runEdges(const std::vector<label>& cells, const std::vector<label>& cutEdges,
                        const std::vector<double>& weights);
     SplitPass runSplit(const std::vector<label>& candidates, double minCos, double minSin, bool geometry);
@@ -707,13 +710,19 @@ bool Cutter::validLoop(label c, const Loop& loop, const std::vector<double>& w, 
 }
 
 CutResult Cutter::run(const std::vector<label>& cellList, const Vec3& dir) {
+    return run(cellList, std::vector<Vec3>(cellList.size(), dir), false);
+}
+
+CutResult Cutter::run(const std::vector<label>& cellList, const std::vector<Vec3>& dirs, bool geometric, bool dropBad) {
     // cellCuts::setFromCellCutter
     LabelHash<Edge> faceSplitCut(cellList.size());
-    const Vec3 unitDir = dir;
-    for (label c : cellList) {
+    std::vector<label> badCells;
+    for (std::size_t ci = 0; ci < cellList.size(); ++ci) {
+        const label c = cellList[ci];
+        const Vec3 unitDir = dirs[ci];
         Loop loop;
         std::vector<double> w;
-        const bool hex = a_.isHex(c);
+        const bool hex = !geometric && a_.isHex(c);
         const bool good = hex ? cutHex(c, unitDir, loop, w) : cutGeom(c, unitDir, loop, w);
         if (!good) {
             if (hex) throw std::runtime_error("cell " + std::to_string(c) + ": the hexahedron walk failed");
@@ -722,6 +731,12 @@ CutResult Cutter::run(const std::vector<label>& cellList, const Vec3& dir) {
         std::set<label> anchors;
         LabelHash<Edge> split(loop.size());
         const bool ok = validEdgeLoop(loop, w) && validLoop(c, loop, w, faceSplitCut, split, anchors);
+        if (!ok && dropBad) {
+            // (OpenFOAM warns "Found loop on cell ... unexpected bad cut"
+            // and leaves the cell uncut.)
+            badCells.push_back(c);
+            continue;
+        }
         if (!ok) throw std::runtime_error("cell " + std::to_string(c) + ": a loop that does not fit the other cuts");
         cellLoops_[static_cast<std::size_t>(c)] = loop;
         anchors_[static_cast<std::size_t>(c)] = anchors;
@@ -736,7 +751,9 @@ CutResult Cutter::run(const std::vector<label>& cellList, const Vec3& dir) {
         }
     }
 
-    return setRefinement(faceSplitCut);
+    CutResult r = setRefinement(faceSplitCut);
+    r.badCells = std::move(badCells);
+    return r;
 }
 
 CutResult Cutter::setRefinement(const LabelHash<Edge>& faceSplitCut) {
@@ -1328,6 +1345,12 @@ CutResult cutCells(const PolyMesh& m, const std::vector<Vec3>& cellCentres, cons
                    const Vec3& dir) {
     Cutter cutter(m, cellCentres);
     return cutter.run(cells, dir);
+}
+
+CutResult cutCellsDirs(const PolyMesh& m, const std::vector<Vec3>& cellCentres, const std::vector<label>& cells,
+                       const std::vector<Vec3>& dirs, bool geometric, bool dropBad) {
+    Cutter cutter(m, cellCentres);
+    return cutter.run(cells, dirs, geometric, dropBad);
 }
 
 CutResult cutCellsByEdges(const PolyMesh& m, const std::vector<label>& cells, const std::vector<label>& cutEdges,

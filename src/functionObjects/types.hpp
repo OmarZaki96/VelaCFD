@@ -1934,6 +1934,7 @@ private:
     std::vector<double> srcCentres_;  // correctedCellVolumeWeight
     std::vector<PatchMap> patches_;
     std::vector<parallel::ProcessorPatch> tgtProc_;  // the mapped region's processor patches
+    std::shared_ptr<MappedRegion> mapped_;           // the region's mapped fields (serial)
 };
 
 // fieldValueDelta: add, subtract, min, max or average of the results of two
@@ -3231,5 +3232,9 @@ private:
     std::map<std::string, std::unique_ptr<fv::volScalarField>> storedScalars_;
     std::map<std::string, std::unique_ptr<fv::volVectorField>> storedVectors_;
 };
+
+// DMD (v2412 STDMD; dmd.cpp).
+std::unique_ptr<FunctionObject> newDmd(Host& host, std::string name, const io::Dictionary& dict);
+// propellerInfo (v2412; propeller_info.cpp).
 
 }  // namespace vela::functionObjects

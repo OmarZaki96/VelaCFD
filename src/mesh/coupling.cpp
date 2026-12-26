@@ -918,6 +918,11 @@ std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, co
                       std::max(all.hi.z, nbBox[j].hi.z)};
         meanSize += std::sqrt(double(mag(g.faceAreas[nb.start + j])));
     }
+    if (nPoly > 0 &&
+        !(std::isfinite(double(all.lo.x)) && std::isfinite(double(all.lo.y)) && std::isfinite(double(all.lo.z)) &&
+          std::isfinite(double(all.hi.x)) && std::isfinite(double(all.hi.y)) && std::isfinite(double(all.hi.z))))
+        throw std::runtime_error("AMI patches " + p.name + " and " + nb.name +
+                                 ": the neighbour faces do not map to this side (no transform found)");
     // cyclicAMI: OpenFOAM v1912's own walk (cyclicACMI and the periodic
     // images keep the overlap search below).
     if (image.k == 0 && p.type == "cyclicAMI" && nb.type == "cyclicAMI")
@@ -1418,14 +1423,38 @@ std::vector<std::pair<label, scalar>> acmiFaceScales(const PolyMesh& mesh, const
         // OpenFOAM v2412 scales the overlap mask by scale(t) at every time
         // step (opening or closing the coupling); running with the fixed
         // geometric overlap would give a different answer.
-        if ((p.coupling.hasScale || nb->coupling.hasScale) && !acmiScaleAllowed())
-            io::refuse("cyclicACMI", "constant/polyMesh/boundary: patch " + (p.coupling.hasScale ? p.name : nb->name) +
-                                         ": a cyclicACMI `scale` (overlap scaled in time) is not supported");
         bool isIdentity = true;
         const Tensor R = forwardTransform(mesh, g, p, *nb, isIdentity);
         const AmiWeights w = amiWeights(mesh, g, p, *nb, pointMap(g, p, *nb, R, isIdentity));
+        // OpenFOAM v2412 `scale` of the owner (lower patch index; a scale
+        // on the other half is ignored): the overlap clamped to [0, 1],
+        // times the scale, kept within [tol, 1 - tol]
+        // (cyclicACMIPolyPatch::updateAreas).
+        const Patch& owner = &p < nb ? p : *nb;
+        // (interFoam rescales the unscaled overlap itself, fv::AcmiScaling;
+        // pimpleFoam and simpleFoam set acmiScaleValue at each time.)
+        const bool scaled = static_cast<bool>(owner.coupling.acmiScale) && !acmiScaleAllowed();
+        if (scaled && owner.coupling.acmiScaleValue < 0)
+            io::refuse("cyclicACMIScale", "cyclicACMI patch " + owner.name +
+                                              ": a time-varying scale is only supported by pimpleFoam, simpleFoam "
+                                              "and interFoam");
+        const scalar sc = owner.coupling.acmiScaleValue;
+        // v1912: one mask within [tol, 1 - tol] for both faces. v2412
+        // (cyclicACMIPolyPatch::scalePatchFaceAreas): the mask is the overlap
+        // clamped to [0, 1] (or the scaled mask); the coupled face takes
+        // max(tol, mask), its nonOverlapPatch face 1 - min(max(mask, tol),
+        // 1 - tol), so a covered pair sums to 1 + tol.
+        const bool v2412 = io::v2412Dialect();
         for (label i = 0; i < p.size; ++i) {
-            const scalar m = acmiMask(w.coverage[static_cast<std::size_t>(i)]);
+            const scalar cov = w.coverage[static_cast<std::size_t>(i)];
+            const scalar m0 = std::min(scalar(1), std::max(scalar(0), cov));
+            if (scaled || v2412) {
+                const scalar m = scaled ? std::min(1 - acmiTolerance, std::max(acmiTolerance, sc * m0)) : m0;
+                out.emplace_back(p.start + i, std::max(acmiTolerance, m));
+                out.emplace_back(no->start + i, scalar(1) - std::min(std::max(m, acmiTolerance), 1 - acmiTolerance));
+                continue;
+            }
+            const scalar m = acmiMask(cov);
             out.emplace_back(p.start + i, m);
             out.emplace_back(no->start + i, scalar(1) - m);
         }
@@ -1485,6 +1514,20 @@ std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh) {
         if (isNonOverlapFace[b]) w[b] = s;
     }
     return w;
+}
+
+std::vector<scalar> acmiAreaFractions(const PolyMesh& mesh) {
+    bool any = false;
+    for (const Patch& p : mesh.patches) any = any || p.type == "cyclicACMI";
+    if (!any) return {};
+    MeshGeometry g;
+    g.faceCentres.resize(static_cast<std::size_t>(mesh.nFaces()));
+    g.faceAreas.resize(g.faceCentres.size());
+    for (label f = 0; f < mesh.nFaces(); ++f) faceCentreAndArea(mesh, f, g.faceCentres[f], g.faceAreas[f]);
+    const label nIn = mesh.nInternalFaces();
+    std::vector<scalar> fr(static_cast<std::size_t>(mesh.nFaces() - nIn), scalar(-1));
+    for (const auto& [f, s] : acmiFaceScales(mesh, g)) fr[static_cast<std::size_t>(f - nIn)] = s;
+    return fr;
 }
 
 AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& g, label patchIndex) {

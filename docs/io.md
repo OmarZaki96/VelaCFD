@@ -50,12 +50,24 @@ c.writeParaViewStub();                        // <case>.foam for ParaView
   from another dictionary file, relative to the one being read.
 - `#include`, `#includeIfPresent`, `#sinclude` (with `$FOAM_CASE`, `<case>`,
   `<system>`, `<constant>`), `#includeEtc` (searches `$FOAM_ETC` and
-  `$WM_PROJECT_DIR/etc`, with a built-in `caseDicts/setConstraintTypes`),
+  `$WM_PROJECT_DIR/etc`, then Vela's built-in copies of the etc files
+  tutorials include, so a case reads the same without an OpenFOAM
+  installation: `caseDicts/setConstraintTypes`, and for OpenFOAM.com cases
+  `caseDicts/meshQualityDict`, `mesh/generation/snappyHexMeshDict.cfg` and
+  `meshQualityDict.cfg`, `profiling/parallel.cfg` and the
+  `postProcessing` files `solverInfo.cfg`, `residuals.cfg`, `probes.cfg`,
+  `sampleDict.cfg`, `graph.cfg`, `streamlines.cfg`, `scalarTransport.cfg`
+  and `runTimePostPro.cfg`),
   `#remove`, `#inputMode merge|overwrite|protect|error`, `#neg` (OpenFOAM
   Foundation: the negated number or `$variable` that follows).
-- `#includeFunc` / `#includeModel` are ignored with a warning (function objects
-  are not implemented yet). `#calc` is rejected with a message asking for a
-  literal value.
+- `#includeFunc` (OpenFOAM.com) reads the template from `system/`, then
+  `$FOAM_ETC` or `$WM_PROJECT_DIR/etc/caseDicts/postProcessing`, then
+  Vela's built-in templates (Q, MachNo, mag, components, writeCellCentres,
+  wallShearStress, solverInfo, residuals, probes, singleGraph, streamlines,
+  scalarTransport). A template found nowhere stops the read, as in OpenFOAM
+  ("Cannot find functionObject file", then a fatal error);
+  `#includeFuncIfPresent` skips it. `#calc` is rejected with a message
+  asking for a literal value.
 - `#codeStream { codeInclude ...; localCode ...; code ...; }` compiles its
   code (with `$var` / `${var}` expanded, scalars at the stream precision)
   against VelaCFD's OpenFOAM-style interface (docs/coded.md), runs it, and

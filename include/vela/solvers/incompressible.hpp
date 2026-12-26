@@ -1079,6 +1079,21 @@ protected:
     std::vector<ActiveBaffle> activeBaffles_;
     void readActiveBaffles();
     void updateActiveBaffles();
+    // OpenFOAM v2412 cyclicACMI `scale` (a Function1 of time on the owner
+    // patch): readAcmiScales evaluates it at the start time before the
+    // geometry is built; once per time step, at the first momentum matrix,
+    // updateAcmiScales evaluates it at the new time and, when it changed,
+    // rescales the face areas of both halves and their nonOverlapPatches
+    // (cyclicACMIPolyPatch::updateAreas; cell volumes, weights and delta
+    // coefficients are kept, and so is the wall distance).
+    struct AcmiScale {
+        label patch = -1;
+        std::unique_ptr<fv::Function1<scalar>> fn;
+    };
+    std::vector<AcmiScale> acmiScales_;
+    long long acmiScaleTimeIndex_ = -1;
+    void readAcmiScales(double t0);
+    void updateAcmiScales();
     std::unique_ptr<fv::volVectorField> U_;
     // OpenFOAM 13 isothermalFluid's netForce: the relaxed net
     // pressure-buoyancy force of the last p_rgh corrector, which the next
