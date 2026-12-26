@@ -29,6 +29,9 @@
 #  - patch lengths scaled with the points (make_foundation14_mesh_steps_case.py's
 #    scaledPatches case: convertToMeters with mapped offset/distance and a
 #    cyclic separation);
+#  - mesh points written at max(writePrecision, 15) digits
+#    (make_foundation14_mesh_steps_case.py's precision17 case, byte for
+#    byte);
 #  - the coded field function (make_foundation14_mesh_steps_case.py's coded
 #    case: velocity and temperature from the cell and face centres with
 #    OpenFOAM 14's named dimensions) on a mesh whose length is a #calc of
@@ -98,6 +101,11 @@ makeScaled() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_
 scaledOut() {  # case dir, out file: blockMesh's boundary file
     (cd "$1" && "${V[@]}" blockMesh > log.blockMesh 2>&1) || return 1
     python3 "$HERE/case_bundle.py" "$1" "$2" constant/polyMesh/boundary
+}
+makePrecision() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.precision17('$1')"; }
+precisionOut() {  # case dir, out file: blockMesh's points at writePrecision 17
+    (cd "$1" && "${V[@]}" blockMesh > log.blockMesh 2>&1) || return 1
+    python3 "$HERE/case_bundle.py" "$1" "$2" constant/polyMesh/points
 }
 makeAbl() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.abl('$1')"; }
 makeSurfaces() { python3 -c "import sys; sys.path.insert(0, '$HERE'); import make_foundation14_mesh_steps_case as m; m.surfaces('$1')"; }
@@ -211,6 +219,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     gzip -9n -c "$WORK/out/regionRefine" > "$REF/regionRefine.gz"
     rm -rf "$WORK/scaled"; makeScaled "$WORK/scaled"; scaledOut "$WORK/scaled" "$WORK/out/scaled"
     gzip -9n -c "$WORK/out/scaled" > "$REF/scaled.gz"
+    rm -rf "$WORK/precision"; makePrecision "$WORK/precision"; precisionOut "$WORK/precision" "$WORK/out/precision"
+    gzip -9n -c "$WORK/out/precision" > "$REF/precision.gz"
     echo "reference written to $REF"
     exit 0
 fi
@@ -292,6 +302,13 @@ if cmp -s <(gunzip -c "$REF/scaled.gz") "$WORK/out/scaled"; then
     echo "PASS patch lengths scaled with the points (mapped offset and distance, cyclic separation)"
 else
     echo "FAIL patch lengths scaled with the points"; fail=1
+fi
+rm -rf "$WORK/precision"; makePrecision "$WORK/precision"
+precisionOut "$WORK/precision" "$WORK/out/precision" || { echo "vela failed on the precision case"; tail -n 5 "$WORK"/precision/log.*; exit 1; }
+if cmp -s <(gunzip -c "$REF/precision.gz") "$WORK/out/precision"; then
+    echo "PASS mesh points at max(writePrecision, 15) digits (writePrecision 17)"
+else
+    echo "FAIL mesh points at max(writePrecision, 15) digits (writePrecision 17)"; fail=1
 fi
 if compareValues abl "$WORK/out/abl"; then echo "PASS atmospheric boundary layer functions and Lagrangian cloud"; else echo "FAIL atmospheric boundary layer functions and Lagrangian cloud"; fail=1; fi
 rm -rf "$WORK/ablControl"; makeAbl "$WORK/ablControl"

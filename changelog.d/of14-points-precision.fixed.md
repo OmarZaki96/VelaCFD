@@ -1,0 +1,1 @@
+- OpenFOAM 14 cases: mesh points are written at max(writePrecision, 15) digits, as OpenFOAM 14 does (they were cut to 15, so at writePrecision 17 some points differed in the last bit).
