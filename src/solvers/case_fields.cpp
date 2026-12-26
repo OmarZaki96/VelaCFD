@@ -186,6 +186,9 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
                 pd.dict.setText("plenumTemperature", buf);
             }
         }
+        // OpenFOAM 13's codedFixedValue writes fixedValue's part (type,
+        // value) before its code entries.
+        pd.valueAfterType = io::foundationDialect() && pd.type == "codedFixedValue";
         // State written back by the condition (syringePressure's ams).
         for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         for (const std::string& key : pf.droppedEntries()) pd.dict.remove(key);
