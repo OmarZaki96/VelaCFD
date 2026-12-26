@@ -1470,8 +1470,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             writeFunction1(d, "p0", 1, out, tool, where, &wo);
         std::vector<double> v;
         if (!has("value")) {
-            if (io::foundationDialect() && d.findEntry("p0", false, false)->isDict())
-                io::refuse(tool, where + ": a p0 dictionary and no value");
+            // OpenFOAM 13 sets the patch to p0 at the current time, a
+            // Function1 dictionary as any other form.
             v = fill(evaluateFunction1(d, "p0", 1, tool, where));
         }
         if (const io::Entry* e = d.findEntry("value", false, false)) out.set("value", e->stream());
@@ -2756,15 +2756,15 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
                 continue;
             }
             // pointBoundaryMesh is in libOpenFOAM; drivenLinearMotion in
-            // meshTools, which blockMesh and topoSet link.
+            // meshTools, which blockMesh, topoSet, mergeMeshes and setFields
+            // link.
             // MULES: in libfiniteVolume, which these OpenFOAM 13 utilities
             // link (damBreakPorousBaffle merges damBreakLaminar's switch).
+            static const std::set<std::string> meshTools = {"blockMesh", "topoSet", "mergeMeshes", "setFields"};
             static const std::set<std::string> finiteVolumeTools = {"createBaffles", "setFields"};
             const bool known = registered.count(e->keyword()) || e->keyword() == "pointBoundaryMesh" ||
-                               (e->keyword() == "MULES" && io::foundationDialect() &&
-                                finiteVolumeTools.count(tool)) ||
-                               (e->keyword() == "drivenLinearMotion" &&
-                                (std::string(tool) == "blockMesh" || std::string(tool) == "topoSet"));
+                               (e->keyword() == "MULES" && io::foundationDialect() && finiteVolumeTools.count(tool)) ||
+                               (e->keyword() == "drivenLinearMotion" && meshTools.count(tool));
             if (e->isDict() || !known)
                 io::refuse(tool,
                            "DebugSwitches entry " + e->keyword() + " (whether OpenFOAM registers it is not known)");
