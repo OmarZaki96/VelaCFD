@@ -43,6 +43,10 @@ on:
         description: "OpenFOAM gates to run with the GPU build against their stored references (names from ci/openfoam-gates/gates.toml, space-separated)"
         required: false
         default: ""
+      gate_logs:
+        description: "With gates: print the first N lines of each solver log of a failing gate"
+        required: false
+        default: "0"
       package_mpi:
         description: "Release tag whose CUDA .deb is installed and run with mpirun -np 2, optional cells per side (e.g. v0.9.0 1000)"
         required: false
@@ -237,7 +241,7 @@ jobs:
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
-            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='$GATES' PKG_MPI='$PKG_MPI' timeout 3300 bash /tmp/remote-test.sh"
+            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='$GATES' GATE_LOGS='${{ inputs.gate_logs || 0 }}' PKG_MPI='$PKG_MPI' timeout 3300 bash /tmp/remote-test.sh"
 
       - name: Fetch profiles
         if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'

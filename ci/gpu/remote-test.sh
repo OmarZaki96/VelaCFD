@@ -133,7 +133,15 @@ PY
     timeout "${GATE_TIMEOUT:-840}" bash "/opt/vela/src/$sc" /opt/vela/build "/tmp/gates/$g" > "/tmp/gates/$g.log" 2>&1
     grc=$?
     t1=$(date +%s)
-    if [ $grc = 0 ]; then tail -n 5 "/tmp/gates/$g.log"; else tail -n 400 "/tmp/gates/$g.log"; fi
+    if [ $grc = 0 ]; then tail -n 5 "/tmp/gates/$g.log"; else
+      tail -n 400 "/tmp/gates/$g.log"
+      # GATE_LOGS=<n>: also the first n lines of each solver log of a failing
+      # gate (log.run / log.vela*), to compare with a CPU run.
+      if [ "${GATE_LOGS:-0}" -gt 0 ]; then
+        find "/tmp/gates/$g" \( -name log.run -o -name 'log.vela*' \) -not -path '*control*' | sort | head -6 |
+          while read -r f; do echo "---- $f"; head -n "$GATE_LOGS" "$f"; done
+      fi
+    fi
     case $grc in 0) st=PASS ;; 124) st="TIMEOUT" ;; *) st="FAIL (rc $grc)" ;; esac
     gsum+="$g  $st  $((t1 - t0)) s"$'\n'
     rm -rf "/tmp/gates/$g"
