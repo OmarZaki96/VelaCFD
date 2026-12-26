@@ -1101,7 +1101,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                     fs::create_directories(d, ec);
                     io::WriteOptions so = wo;
                     so.binary = false;
-                    std::string text = io::fileHeader(cls, location + "/sets", name, wo);
+                    std::string text = io::fileHeader(cls, location + "/sets", name, so);
                     // (a HashSet: one key per line, each followed by a space)
                     text += "\n" + std::to_string(cur.size()) + "\n(\n";
                     for (label k : cur) text += std::to_string(k) + " \n";
