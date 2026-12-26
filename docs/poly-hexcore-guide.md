@@ -208,6 +208,26 @@ thicker, the columns at a convex edge fail and the edge keeps a fin of
 the offset surface (on a fridge-sized box with 2 layers of 0.5, 2.1 m2
 of slanted wall).
 
+To mitre only the edges between large flat faces, add `mitreFlatSpan`:
+a corner is then mitred only where every face meeting there stays flat
+(triangles within `mitreFlatAngle`, default 5 degrees) out to that many
+layer thicknesses, and only those edges stay sharp in the cut. It is off
+(0) by default, because no single setting suited every body tested:
+
+| 3 layers | Box (kN) | windAroundBuildings (N) | motorBike starter Cd, coverage |
+|---|---|---|---|
+| no mitring | 43.1-45.8 | diverges | 0.4165, 64% |
+| `mitreEdges` | 49.6-51.0 | 912k | 0.4254, 50% |
+| `mitreFlatSpan 4` | 49.6-51.0 | diverges | 0.4140, 63% |
+| `mitreFlatSpan 2` | 49.6-51.0 | 908k | 0.4215, 57% |
+| `mitreFlatSpan 2; mitreFlatAngle 1` | 49.6-51.0 | 909k | 0.4204, 65% |
+
+(Box: 2 lattice positions; motorBike converges to about 0.413.) On an
+Ahmed-like body (1 m, rounded nose, 25 degree slant) the scaled drag at
+surface levels (5 6) is 0.0457 without mitring, 0.0480 with
+`mitreFlatSpan 4` and 0.0488 from snappyHexMesh with 3 layers; at (6 7),
+0.0438, 0.0441 and 0.0465.
+
 With the default layer settings, layers on sharp-edged bodies lower the
 drag and can make the solver diverge, in OpenFOAM as well as in Vela. If a
 layered mesh diverges, add `layerControls { minFaceWeight 0.05; }`, which

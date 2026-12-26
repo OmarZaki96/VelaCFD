@@ -43,6 +43,13 @@ struct OffsetSettings {
     // normals more than mitreAngle (degrees) apart.
     bool mitre = false;
     double mitreAngle = 30;
+    // Mitre only where every face plane at the vertex is flat (triangles
+    // within mitreFlatAngle degrees of the plane, edge-connected) out to
+    // mitreFlatSpan times the vertex's thickness from it: the edges of
+    // boxes and buildings, not the many small facets of a rounded body,
+    // which keep the smoothed normal. 0: every sharp convex vertex.
+    double mitreFlatSpan = 0;
+    double mitreFlatAngle = 5;
     // The meshed domain: an open edge outside it (a surface running through
     // the domain's sides, as a 2-D wing through a slab) does not stop the
     // layers. Empty (lo > hi) by default: every open edge stops them.
@@ -54,6 +61,8 @@ struct OffsetStats {
     std::size_t stopped = 0;          // of those, left at thickness 0
     std::size_t gapLimited = 0;       // thinner than wanted for lack of room
     std::size_t flipPasses = 0;       // passes that shrank folded triangles
+    std::size_t mitred = 0;           // vertices given a mitred direction
+    std::vector<char> mitredVertex;   // per point: given a mitred direction
 };
 
 // points/tris: the triangulation (tris index points; the normal of

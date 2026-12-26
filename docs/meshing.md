@@ -693,7 +693,10 @@ offset edges, Cd moves from 0.4172 to 0.4189 (0.4212 with
 `mitreAngle` (30 degrees) is the angle between two triangles' normals
 above which they count as different faces at a point; mitres longer than
 2.5 layer thicknesses (edges turning by more than about 130 degrees) keep
-the smoothed normal.
+the smoothed normal. `mitreFlatSpan n` (0: off) mitres only points where
+every face plane stays flat (within `mitreFlatAngle`, 5 degrees) out to n
+layer thicknesses, and keeps only those edges sharp in the cut (results in
+poly-hexcore-guide.md).
 
 A single sharp-edged body: a 28 m cube in windAroundBuildings' domain
 (no layers, 400 iterations on 4 CPU threads, a box around it one level

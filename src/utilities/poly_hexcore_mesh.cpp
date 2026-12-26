@@ -673,6 +673,10 @@ struct Triangle {
     // Layered with mitred corners (layerControls mitreEdges): its convex
     // edges stay sharp in the cut.
     bool mitred = false;
+    // With mitreFlatSpan: bit k set where corner p[k] was mitred; then only
+    // edges with both ends mitred stay sharp.
+    unsigned char mitredCorners = 0;
+    bool mitreByCorner = false;
     // The refinement surface it came from (its first triangle's index), or -1.
     int surface = -1;
     // Closed parts (triangles joined by shared corners, every edge used
@@ -1221,7 +1225,22 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             // On a layered offset surface, not where the solid is convex
             // (the fluid wraps round the edge): the wall there stays one
             // face, and a bent one keeps the layer columns from forming.
-            if (t1.fluidSide != 0 && t2.fluidSide != 0 && !(t1.mitred && t2.mitred)) {
+            auto mitredEdge = [&](const Triangle& tr) {
+                if (!tr.mitred) return false;
+                if (!tr.mitreByCorner) return true;
+                int n = 0;
+                for (int k = 0; k < 3; ++k)
+                    if ((tr.mitredCorners >> k & 1u) &&
+                        (tr.p[k] == D3{e.k[0], e.k[1], e.k[2]} || tr.p[k] == D3{e.k[3], e.k[4], e.k[5]}))
+                        ++n;
+                return n == 2;
+            };
+            // With mitreFlatSpan only the mitred (flat-sided) edges of the
+            // offset surface stay sharp, convex or not.
+            if (t1.fluidSide != 0 && t2.fluidSide != 0 && t1.mitreByCorner && t2.mitreByCorner &&
+                !(mitredEdge(t1) && mitredEdge(t2)))
+                continue;
+            if (t1.fluidSide != 0 && t2.fluidSide != 0 && !(mitredEdge(t1) && mitredEdge(t2))) {
                 const D3 n1f = mul(static_cast<double>(t1.fluidSide), unitNormal(t1));
                 D3 far = t2.p[0];
                 for (const D3& q : t2.p)
@@ -4065,6 +4084,12 @@ void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, 
     for (std::size_t t = 0; t < nTris; ++t) {
         Triangle& tr = tris[t];
         for (int k = 0; k < 3; ++k) tr.p[k] = moved[static_cast<std::size_t>(tv[t][static_cast<std::size_t>(k)])];
+        if (tr.mitred && os.mitreFlatSpan > 0) {
+            tr.mitreByCorner = true;
+            for (int k = 0; k < 3; ++k)
+                if (st.mitredVertex[static_cast<std::size_t>(tv[t][static_cast<std::size_t>(k)])])
+                    tr.mitredCorners |= static_cast<unsigned char>(1u << k);
+        }
         for (int q = 0; q < 3; ++q) {
             tr.lo[q] = std::min({tr.p[0][q], tr.p[1][q], tr.p[2][q]});
             tr.hi[q] = std::max({tr.p[0][q], tr.p[1][q], tr.p[2][q]});
@@ -4075,6 +4100,7 @@ void offsetTriangles(const mesher::Octree& tree, const std::vector<char>& keep, 
     }
     std::cout << "Offset surface: " << st.layeredVertices << " layered vertices, " << st.stopped << " stopped, "
               << st.gapLimited << " limited by gaps, " << st.flipPasses << " unfold passes";
+    if (os.mitre) std::cout << ", " << st.mitred << " mitred";
     if (nFlipped) std::cout << ", " << nFlipped << " triangles facing away from the fluid";
     if (nNoSide) std::cout << ", " << nNoSide << " triangles with fluid on both or no sides left without layers";
     std::cout << "\n";
@@ -6713,6 +6739,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 os.mitre = controls->getOrDefault<bool>("mitreEdges", os.mitre);
                 ls.mitreEdges = os.mitre;
                 os.mitreAngle = controls->getOrDefault<double>("mitreAngle", os.mitreAngle);
+                os.mitreFlatSpan = controls->getOrDefault<double>("mitreFlatSpan", os.mitreFlatSpan);
+                os.mitreFlatAngle = controls->getOrDefault<double>("mitreFlatAngle", os.mitreFlatAngle);
             }
             // Unless set, the volume-ratio limit allows what the layers
             // themselves ask for: ten times a cube over the first layer

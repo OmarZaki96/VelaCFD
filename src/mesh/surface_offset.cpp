@@ -214,12 +214,60 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
     // displacement per unit thickness that is 1 from each of them.
     std::vector<char> sharp(nP, 0);
     std::vector<V3> mitreDir(nP, V3{0, 0, 0});
+    stats.mitredVertex.assign(nP, 0);
     if (s.mitre) {
         const double cosM = std::cos(s.mitreAngle * 3.14159265358979323846 / 180.0);
         std::vector<std::vector<std::size_t>> vt(nP);
         for (std::size_t t = 0; t < nT; ++t)
             if (layered[t])
                 for (int j = 0; j < 3; ++j) vt[static_cast<std::size_t>(tris[t][j])].push_back(t);
+        // Edge neighbours of each triangle, for the flatness test.
+        std::vector<std::vector<std::size_t>> tn;
+        if (s.mitreFlatSpan > 0) {
+            tn.resize(nT);
+            for (const auto& [e, ts] : edges)
+                if (ts.size() == 2) {
+                    tn[ts[0]].push_back(ts[1]);
+                    tn[ts[1]].push_back(ts[0]);
+                }
+        }
+        const double cosFlat = std::cos(s.mitreFlatAngle * 3.14159265358979323846 / 180.0);
+        std::vector<std::size_t> stamp(s.mitreFlatSpan > 0 ? nT : 0, 0);
+        std::size_t stampNow = 0;
+        // Every plane's flat, edge-connected patch of layered triangles
+        // reaches mitreFlatSpan thicknesses from v.
+        auto flatAround = [&](std::size_t v, const std::vector<V3>& planes) {
+            const double need = s.mitreFlatSpan * std::max(0.0, thickness[v]);
+            if (!(need > 0)) return false;
+            const V3& p = points[v];
+            for (V3 n : planes) {
+                const double m = norm(n);
+                if (!(m > 0)) return false;
+                n = mul(1.0 / m, n);
+                ++stampNow;
+                std::vector<std::size_t> stack;
+                for (std::size_t t : vt[v])
+                    if (dot(triN[t], n) >= cosFlat) {
+                        stack.push_back(t);
+                        stamp[t] = stampNow;
+                    }
+                bool reached = false;
+                std::size_t visited = 0;
+                while (!stack.empty() && !reached && ++visited < 4000) {
+                    const std::size_t t = stack.back();
+                    stack.pop_back();
+                    for (int j = 0; j < 3 && !reached; ++j)
+                        reached = norm(sub(points[static_cast<std::size_t>(tris[t][j])], p)) >= need;
+                    for (std::size_t q : tn[t])
+                        if (layered[q] && stamp[q] != stampNow && dot(triN[q], n) >= cosFlat) {
+                            stamp[q] = stampNow;
+                            stack.push_back(q);
+                        }
+                }
+                if (!reached) return false;
+            }
+            return true;
+        };
         for (std::size_t v = 0; v < nP; ++v) {
             if (!isLayered[v] || stop[v]) continue;
             std::vector<V3> planes;  // angle-weighted sums
@@ -243,6 +291,7 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
                 if (!placed) planes.push_back(w);
             }
             if (planes.size() < 2) continue;
+            if (s.mitreFlatSpan > 0 && !flatAround(v, planes)) continue;
             // Least squares n_i . d = 1 (normal equations, a little
             // regularised along the mean normal for two planes).
             double A[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}, b[3] = {0, 0, 0};
@@ -275,6 +324,8 @@ std::vector<V3> offsetSurface(const std::vector<V3>& points, const std::vector<s
             const double len = norm(d);
             if (!(len > 0) || len > 2.5 || dot(d, normal[v]) <= 0) continue;
             sharp[v] = 1;
+            ++stats.mitred;
+            stats.mitredVertex[v] = 1;
             mitreDir[v] = d;
         }
     }
