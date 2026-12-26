@@ -124,6 +124,15 @@ public:
     // field across a coupled patch with the current weights).
     void refreshOldTimeGhosts();
     label nOldTimes() const { return nOld_; }
+    // True once after the storeOldTime() that created the old level (no
+    // earlier level, no restart file): OpenFOAM creates that level lazily,
+    // at its first use in the step, so values set in the cells before then
+    // (wall-function epsilon and omega) are in it. Cleared by the call.
+    bool takeFreshOldTime() {
+        const bool f = freshOld_;
+        freshOld_ = false;
+        return f;
+    }
     const Array<T>& oldTime() const { return old_; }
     Array<T>& oldTimeRef() { return old_; }
     const Array<T>& oldOldTime() const { return oldOld_; }
@@ -221,6 +230,7 @@ private:
     Array<T> frozenValues_;
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
+    bool freshOld_ = false;
     Array<T> restartOld_, restartOldB_;
     bool hasRestartOld_ = false;
     long long timeIndex_ = 0;
@@ -261,7 +271,14 @@ using surfaceVectorField = SurfaceField<Vec3>;
 
 // OpenFOAM's fixedFluxPressure and fixedFluxExtrapolatedPressure, the
 // latter a fixedFluxPressure in every respect but constrainHbyA.
+// The conditions whose gradient the pressure equation sets
+// (constrainPressure): fixedFluxPressure, fixedFluxExtrapolatedPressure and
+// v2412's prghPermeableAlphaTotalPressure (OpenFOAM's updateableSnGrad).
 bool isFixedFluxPressure(const PatchField<scalar>& pf);
+// After the pressure equation wrote such a condition's refGrad: the rest of
+// its update (prghPermeableAlphaTotalPressure's total pressure and value
+// fraction). Nothing for the fixed-flux conditions.
+void snGradConstrained(MixedPatchField<scalar>& pf);
 // constrainHbyA: HbyA takes U's boundary values on the patches where U is
 // not assignable, except where the pressure p is
 // fixedFluxExtrapolatedPressure (HbyA keeps its extrapolated values there).

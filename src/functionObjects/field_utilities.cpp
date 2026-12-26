@@ -19,11 +19,13 @@
 #include <limits>
 #include <map>
 #include <ostream>
+#include <regex>
 #include <stdexcept>
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/fv/mrf.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -288,10 +290,8 @@ void TimeDerivative::write() {
 ZeroGradient::ZeroGradient(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     fields_ = dict.get<std::vector<std::string>>("fields");
-    for (const std::string& f : fields_) {
-        if (f.find_first_of(".*+?|()[]{}^$\\") != std::string::npos)
-            io::refuse("functionObjects", dict.path() + ": field pattern " + f + " (list the fields by name)");
-    }
+    for (const std::string& f : fields_)
+        if (f.find_first_of(".*+?|()[]{}^$\\") != std::string::npos) patterns_ = true;
     pattern_ = dict.getOrDefault<std::string>("result", "zeroGradient(@@)");
 }
 
@@ -300,7 +300,16 @@ void ZeroGradient::execute() {
     const FvMeshView m = ctx.mesh().view();
     const label nInt = ctx.nInternalFaces();
     if (results_.empty()) {
-        for (const std::string& f : fields_) {
+        // With patterns (OpenFOAM wordRes): the registered fields they
+        // match, scalars then vectors, each sorted.
+        std::vector<std::string> fields = fields_;
+        if (patterns_) {
+            std::vector<std::string> scalars, vectors;
+            selectVolFields(fields_, scalars, vectors, "zeroGradient");
+            fields = scalars;
+            fields.insert(fields.end(), vectors.begin(), vectors.end());
+        }
+        for (const std::string& f : fields) {
             Result r;
             r.field = f;
             std::string n = pattern_;
@@ -343,6 +352,126 @@ void ZeroGradient::write() {
     if (log_) host_.log() << "\n";
 }
 
+// ============================================================== relativeVelocity
+
+namespace {
+
+// Angular velocity vector from axis and omega [rad/s] | rpm | n [rev/s].
+Vec3 specifiedOmega(const io::Dictionary& d) {
+    Vec3 axis = d.get<Vec3>("axis");
+    const scalar len = mag(axis);
+    if (len > 0) axis = axis / len;
+    scalar w = 0;
+    if (d.readIfPresent("omega", w)) {
+    } else if (d.readIfPresent("rpm", w)) {
+        w *= 2 * M_PI / 60;
+    } else if (d.readIfPresent("n", w)) {
+        w *= 2 * M_PI;
+    } else {
+        w = d.get<scalar>("omega");  // the missing-entry error names omega
+    }
+    return w * axis;
+}
+
+}  // namespace
+
+RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string bg = dict.getOrDefault<std::string>("backgroundMode", "zero");
+    if (bg == "specified") {
+        background_ = Background::specified;
+        refVelocity_ = dict.get<Vec3>("refVelocity");
+    } else if (bg == "copy") {
+        background_ = Background::copy;
+    } else if (bg != "zero") {
+        // OpenFOAM warns and keeps zero for an unknown name.
+        io::notices().ignored(dict, "backgroundMode", "relativeVelocity: unknown backgroundMode " + bg + ", using zero");
+    }
+    UName_ = dict.getOrDefault<std::string>("U", "U");
+    resultName_ = dict.getOrDefault<std::string>("result", "U_relative");
+    const std::string mode = dict.get<std::string>("rotationMode");
+    if (mode == "MRF") {
+        mrf_ = true;
+        if (!fv::activeMrfZones())
+            throw std::runtime_error(dict.path() + ": rotationMode MRF but the case has no MRF zones");
+    } else if (mode == "specified") {
+        const io::Dictionary& spec = dict.subDict("specified");
+        if (spec.findEntry("origin")) {
+            specs_.push_back({spec.get<Vec3>("origin"), specifiedOmega(spec), spec.getOrDefault<std::string>("zone", "")});
+        } else {
+            for (const io::Entry* e : spec.entries()) {
+                if (!e->isDict()) {
+                    io::notices().ignored(spec, e->keyword(), "relativeVelocity: not a dictionary");
+                    continue;
+                }
+                const io::Dictionary& c = e->dict();
+                specs_.push_back({c.get<Vec3>("origin"), specifiedOmega(c), c.getOrDefault<std::string>("zone", e->keyword())});
+            }
+        }
+        if (specs_.empty()) throw std::runtime_error(dict.path() + ": no entries in the 'specified' sub-dictionary");
+    } else if (mode == "solidBodyRotation") {
+        io::refuse("functionObjects", dict.path() + ": relativeVelocity rotationMode solidBodyRotation is not supported");
+    } else {
+        throw std::runtime_error(dict.path() + ": rotationMode " + mode + " (specified | MRF | solidBodyRotation)");
+    }
+    if (log_) {
+        host_.log() << "relativeVelocity " << name_ << ":\n    mode:" << mode << "\n    background:"
+                    << (background_ == Background::zero ? "zero" : background_ == Background::copy ? "copy" : "specified")
+                    << "\n\n";
+    }
+}
+
+void RelativeVelocity::execute() {
+    const fv::FvContext& ctx = host_.context();
+    const fv::volVectorField* U = vectorField(UName_);
+    if (!U) throw std::runtime_error("function object " + name_ + ": field " + UName_ + " not found");
+    if (!result_) {
+        result_ = std::make_unique<fv::volVectorField>(ctx, resultName_, Vec3{}, "calculated");
+        dims_ = dimensionsOf(UName_);
+        publish(*result_, &dims_);
+    }
+    const std::vector<Vec3> u = U->internal().toHost();
+    const std::vector<Vec3> cc = computeGeometry(host_.polyMesh()).cellCentres;
+    const std::size_t n = u.size();
+    std::vector<Vec3> r(n, background_ == Background::specified ? refVelocity_ : Vec3{});
+    if (background_ == Background::copy) r = u;
+    auto apply = [&](label c, const Vec3& o, const Vec3& w) { r[c] = u[c] - cross(w, cc[c] - o); };
+    if (mrf_) {
+        const auto frames = fv::activeMrfZones()->frames(host_.time());
+        for (const auto& f : frames)
+            for (label c : f.cells) apply(c, f.origin, f.Omega);
+        if (frames.empty()) host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No MRF zones applied\n";
+    } else {
+        const auto& zones = host_.caseRef().meshExtras().cellZones;
+        for (const Spec& sp : specs_) {
+            if (sp.zone.empty()) {
+                for (std::size_t c = 0; c < n; ++c) apply(static_cast<label>(c), sp.origin, sp.omega);
+                continue;
+            }
+            // wordRe: a regular expression when it has regex characters.
+            const bool isRe = sp.zone.find_first_of(".*+?|()[]{}^$\\") != std::string::npos;
+            std::regex re;
+            if (isRe) re = std::regex(sp.zone);
+            bool any = false;
+            for (const io::Zone& z : zones) {
+                if (!(z.name == sp.zone || (isRe && std::regex_match(z.name, re)))) continue;
+                any = true;
+                for (label c : z.labels) apply(c, sp.origin, sp.omega);
+            }
+            if (!any) host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No cellZones matches for name: " << sp.zone << "\n";
+        }
+    }
+    result_->setInternal(r);
+    const FvMeshView m = ctx.mesh().view();
+    ownerCopy(m, ctx.nInternalFaces(), result_->boundary().size(), result_->internal().data(), result_->boundary().data());
+}
+
+void RelativeVelocity::write() {
+    if (!result_) return;
+    if (log_) host_.log() << "relativeVelocity " << name_ << " write: " << resultName_ << "\n";
+    writeField(solvers::toFieldData(*result_, dims_, "zeroGradient"));
+}
+
 // ============================================================== surfaceInterpolate
 
 SurfaceInterpolate::SurfaceInterpolate(Host& host, std::string name, const io::Dictionary& dict)
@@ -369,17 +498,19 @@ void SurfaceInterpolate::execute() {
         } else if (const fv::volVectorField* v = vectorField(r.field)) {
             r.v = std::make_unique<fv::surfaceVectorField>(fv::fvc::interpolate(*v));
         } else {
-            throw std::runtime_error("function object " + name_ + ": field " + r.field + " not found");
+            continue;  // OpenFOAM interpolates the listed fields that exist, quietly
         }
         r.dims = dimensionsOf(r.field);
     }
+    executed_ = true;
 }
 
 void SurfaceInterpolate::write() {
-    if (results_.empty() || (!results_.front().s && !results_.front().v)) execute();
+    if (!executed_) execute();
     if (log_)
         host_.log() << "    functionObjects::surfaceInterpolate " << name_ << " writing interpolated surface fields:\n";
     for (Result& r : results_) {
+        if (!r.s && !r.v) continue;  // not found when executed
         if (log_) host_.log() << "        " << r.result << "\n";
         io::FieldData d = r.s ? solvers::toFieldData(*r.s, r.dims) : surfaceVectorData(*r.v, r.dims);
         d.name = r.result;
@@ -527,6 +658,18 @@ TimeInfo::TimeInfo(Host& host, std::string name, const io::Dictionary& dict, boo
 
 void TimeInfo::execute() {}
 
+void TimeStep13::write() {
+    DatFile& f = file("timeStep");
+    if (!headerWritten_) {
+        f.header("Time step");
+        f.columnsUnpadded({"deltaT"});
+        headerWritten_ = true;
+    }
+    f.time(host_.timeName());
+    f << host_.deltaT();
+    f.endRow();
+}
+
 void TimeInfo::write() {
     if (foundation_) {
         DatFile& f = file("time");
@@ -538,8 +681,7 @@ void TimeInfo::write() {
                 f.columns({"cpu", "clock"});
             headerWritten_ = true;
         }
-        const double wall =
-            std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         f.time(host_.timeName());
         // elapsedCpuTime (the process's, formatted) and elapsedClockTime
         // (whole seconds, an integer).
@@ -838,6 +980,7 @@ namespace vela::functionObjects {
 namespace {
 
 constexpr double kGreatExt = 1e300;
+constexpr double kSmallV2412 = 1e-15;  // OpenFOAM SMALL (double)
 
 std::string fmtGeneral(double v, int precision) {
     char buf[64];
@@ -979,6 +1122,36 @@ void FieldExtents::write() {
 Histogram::Histogram(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     field_ = dict.get<std::string>("field");
+    if (io::v2412Dialect()) {
+        // v2412: histogram models, one histogram.dat table.
+        model_ = dict.get<std::string>("model");
+        if (model_ == "equalBinWidth") {
+            nBins_ = static_cast<int>(dict.get<double>("nBins"));  // read as a scalar, kept as a label
+            if (nBins_ < 1) throw std::runtime_error(dict.path() + ": nBins cannot be negative or zero");
+            min_ = dict.getOrDefault<double>("min", kGreatExt);
+            max_ = dict.getOrDefault<double>("max", -kGreatExt);
+        } else if (model_ == "unequalBinWidth") {
+            io::TokenStream ts(dict.lookupStream("ranges"), dict.path() + "/ranges");
+            ts.expectPunct('(');
+            while (!ts.peek().isPunct(')')) {
+                double a = 0, b = 0;
+                ts.expectPunct('(');
+                io::readValue(ts, a);
+                io::readValue(ts, b);
+                ts.expectPunct(')');
+                if (!(a <= b)) throw std::runtime_error(dict.path() + "/ranges: invalid range");
+                ranges_.emplace_back(a, b);
+            }
+            ts.expectPunct(')');
+            nBins_ = static_cast<int>(ranges_.size());
+            if (nBins_ < 1) throw std::runtime_error(dict.path() + "/ranges: invalid number of histogram bins");
+        } else {
+            throw std::runtime_error(dict.path() + "/model: unknown histogram model " + model_ +
+                                     " (equalBinWidth, unequalBinWidth)");
+        }
+        volumes_ = computeGeometry(host.polyMesh()).cellVolumes;
+        return;
+    }
     nBins_ = dict.get<int>("nBins");
     if (nBins_ < 1) throw std::runtime_error(dict.path() + ": nBins must be positive");
     hasMin_ = dict.readIfPresent("min", min_);
@@ -992,10 +1165,81 @@ void Histogram::attachMesh() { volumes_ = computeGeometry(host_.polyMesh()).cell
 
 void Histogram::execute() {}
 
+// OpenFOAM v2412's histogram models: bins of cell volume fractions and
+// cell counts, a row per bin (time, |bin mid point|, count, fraction) in
+// postProcessing/<name>/<start>/histogram.dat, none when no cell is binned.
+void Histogram::writeV2412(const std::vector<scalar>& x) {
+    const std::size_t n = static_cast<std::size_t>(nBins_);
+    std::vector<double> mid(n, 0);
+    std::vector<scalar> vol(n, 0), count(n, 0);
+    if (model_ == "equalBinWidth") {
+        double lo = min_, hi = max_;
+        if (hi == -kGreatExt) {
+            hi = -kGreatExt;
+            for (scalar v : x) hi = std::max(hi, static_cast<double>(v));
+            hi = parallel::max(static_cast<scalar>(hi));
+            if (lo == kGreatExt) {
+                for (scalar v : x) lo = std::min(lo, static_cast<double>(v));
+                lo = parallel::min(static_cast<scalar>(lo));
+            }
+        } else if (lo == kGreatExt) {
+            lo = 0;
+        }
+        if (!(lo <= hi)) throw std::runtime_error("histogram " + name_ + ": invalid histogram range");
+        const double delta = (hi - lo) / nBins_;
+        double m = lo + 0.5 * delta;
+        for (std::size_t b = 0; b < n; ++b, m += delta) mid[b] = std::abs(m);
+        for (std::size_t c = 0; c < x.size(); ++c) {
+            // Truncated towards zero (values just below min go to bin 0).
+            const long long b = static_cast<long long>((static_cast<double>(x[c]) - lo) / delta);
+            if (b < 0 || b >= nBins_) continue;
+            vol[static_cast<std::size_t>(b)] += volumes_[c];
+            count[static_cast<std::size_t>(b)] += 1;
+        }
+    } else {
+        for (std::size_t b = 0; b < n; ++b) mid[b] = std::abs(0.5 * (ranges_[b].first + ranges_[b].second));
+        for (std::size_t c = 0; c < x.size(); ++c) {
+            const double v = static_cast<double>(x[c]);
+            for (std::size_t b = 0; b < n; ++b) {
+                if (v >= ranges_[b].first && v < ranges_[b].second) {
+                    vol[b] += volumes_[c];
+                    count[b] += 1;
+                    break;
+                }
+            }
+        }
+    }
+    if (parallel::nRanks() > 1) {
+        parallel::sum(vol.data(), nBins_);
+        parallel::sum(count.data(), nBins_);
+    }
+    if (log_) host_.log() << "histogram " << name_ << " write:\n\n";
+    DatFile& f = file("histogram");
+    if (!headerWritten_) {
+        f.header("Histogram");
+        f.columns({"binMidPoints", "dataCounts", "dataValues"});
+        headerWritten_ = true;
+    }
+    if (!parallel::master()) return;
+    double total = 0;
+    for (scalar v : vol) total += v;
+    if (total < kSmallV2412) return;
+    // (writeFile's stream: scientific at writePrecision.)
+    const std::string t = f.fmt(host_.time());
+    for (std::size_t b = 0; b < n; ++b)
+        f.os() << t << "\t" << f.fmt(mid[b]) << "\t" << std::llround(static_cast<double>(count[b])) << "\t"
+               << f.fmt(vol[b] / total) << "\n";
+    f.os() << std::flush;
+}
+
 void Histogram::write() {
     const fv::volScalarField* s = scalarField(field_);
     if (!s) throw std::runtime_error("function object " + name_ + ": " + field_ + " is not a scalar field");
     const std::vector<scalar> x = s->internalToHost();
+    if (!model_.empty()) {
+        writeV2412(x);
+        return;
+    }
     double lo = min_, hi = max_;
     if (!hasMin_) {
         lo = kGreatExt;
@@ -1147,15 +1391,26 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
     if (faceWeight)
         log << "    Including faceWeight between: " << g(minFaceWeight) << " and " << g(maxFaceWeight) << "\n";
     if (skewness) log << "    Including skewness between: " << g(minSkewness) << " and " << g(maxSkewness) << "\n";
-    // Quality fields not loaded (readFields) are read from constant/, as
-    // v1912 (checkMesh -writeFields -constant); missing ones are an error.
+    // The result face field (zero) is stored before the quality fields are
+    // looked up, as in OpenFOAM. Quality fields not loaded (readFields) are
+    // read from constant/, as v1912 (checkMesh -writeFields -constant). A
+    // missing one drops the function object with a warning, as in OpenFOAM
+    // (v1912 and v2412), and the zero result field stays registered: a
+    // localBlended scheme then takes its second scheme everywhere.
     const io::Case& cs = host.caseRef();
     fv::FieldRegistry& reg = host.context().registry();
+    // `registered` is cleared once the object's own result field takes over.
+    auto registered = std::make_shared<bool>(true);
+    std::shared_ptr<fv::SurfaceField<scalar>> stored(new fv::SurfaceField<scalar>(host.context(), result, scalar(0)),
+                                                     [&reg, registered](fv::SurfaceField<scalar>* f) {
+                                                         if (*registered) reg.remove(f->name());
+                                                         delete f;
+                                                     });
+    reg.add(*stored);
     for (const Criterion& c : criteria_) {
         if (c.field.empty() || scalarField(c.field)) continue;
         if (!cs.hasField(c.field, "constant"))
-            throw std::runtime_error(dict.path() + ": field " + c.field +
-                                     " not found (in the registry or constant/); the function object cannot be used");
+            throw NotUsed("field " + c.field + " not found (in the registry or constant/)", stored);
         io::FieldData data = cs.readField(c.field, "constant");
         data.name = c.field;
         quality_.push_back(std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data)));
@@ -1184,6 +1439,8 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
     indicator_.assign(n, scalar(0));
     error_.assign(n, 0.0);
     errorIntegral_.assign(n, 0.0);
+    reg.remove(stored->name());
+    *registered = false;
     result_ = std::make_unique<fv::SurfaceField<scalar>>(host.context(), result, scalar(0));
     reg.add(*result_);
     if (writeToFile_) {

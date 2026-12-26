@@ -1,1 +1,0 @@
-- `vela decomposePar` and `vela reconstructPar` on OpenFOAM 13 cases write fields with at least 10 significant digits, as OpenFOAM 13 does after writing the meshes (it raises the default precision then); `decomposePar -fields`, which writes no mesh, keeps writePrecision.

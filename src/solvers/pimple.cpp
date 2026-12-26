@@ -46,12 +46,14 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const 
     setupMeshMotion();
     if (schemes_.ddt("default").kind == fv::DdtScheme::Kind::localEuler) {
         if (!io::foundationDialect() || typeid(*this) != typeid(PimpleSolver))
-            io::refuse("localEuler", "local time stepping (localEuler) in this solver is only implemented for "
-                                     "OpenFOAM 13 incompressibleFluid cases");
+            io::refuse("localEuler",
+                       "local time stepping (localEuler) in this solver is only implemented for "
+                       "OpenFOAM 13 incompressibleFluid cases");
         if (meshDynamic()) io::refuse("localEuler", "local time stepping on a moving mesh is not supported");
         if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
-            io::refuse("localEuler", "local time stepping across coupled (cyclic or processor) faces is not "
-                                     "supported in incompressibleFluid yet");
+            io::refuse("localEuler",
+                       "local time stepping across coupled (cyclic or processor) faces is not "
+                       "supported in incompressibleFluid yet");
         lts_ = true;
         ltsStartIndex_ = time_->timeIndex();
         // READ_IF_PRESENT, otherwise 1; boundary = the owner cell's value
@@ -288,7 +290,8 @@ int PimpleSolver::run() {
             ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
             log_ << "Time = " << time_->timeName() << "\n\n";
             if (algorithm_ == "PIMPLE" && !functionsModule_) log_ << "PIMPLE: iteration 1\n";
-            if (refineMesh() || changeLayerTopology() || changeMeshToMesh()) return 0;  // rebuilt on the new mesh
+            if (refineMesh() || changeLayerTopology() || changeMeshToMesh() || changeAmiTopology())
+                return 0;  // rebuilt on the new mesh
         }
         if (lts_) setRDeltaT();
         profileMark("other (logging, time control)");

@@ -68,6 +68,11 @@ enum class Interp {
     // f the registered face field <field>BlendingFactor (written by the
     // stabilityBlendingFactor function object).
     localBlended,
+    // CoBlended Co1 <scheme1> Co2 <scheme2>: as localBlended with
+    // f = 1 - clamp((Co - Co1)/(Co2 - Co1), 0, 1) per face, Co =
+    // deltaT deltaCoeffs |phi|/|Sf| (phi divided by the linearly
+    // interpolated rho when it is a mass flux).
+    CoBlended,
 };
 
 struct DesHybridScheme;
@@ -86,7 +91,7 @@ struct InterpScheme {
     bool skewCorrected = false;
     std::string gradName;  // linearUpwind/LUST gradient name, e.g. grad(U)
     std::shared_ptr<const DesHybridScheme> des;  // DEShybrid: its schemes and coefficients
-    std::shared_ptr<const LocalBlendedScheme> local;  // localBlended: its two schemes
+    std::shared_ptr<const LocalBlendedScheme> local;  // localBlended/CoBlended: its two schemes
     bool isTVD() const {
         return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
                kind == Interp::Minmod || kind == Interp::vanAlbada || kind == Interp::vanAlbadaClipped ||
@@ -99,6 +104,11 @@ struct DesHybridScheme {
     InterpScheme scheme1, scheme2;
     std::string deltaName;  // registered LES delta ("delta", "hmax")
     scalar CDES = 0.65, U0 = 1, L0 = 1, sigmaMin = 0, sigmaMax = 1, OmegaLim = 1e-3;
+    // OpenFOAM v2412: the optional nut limiter after OmegaLim (default 1;
+    // above 1 the GAM extension raises nut to min((Cs delta)^2 S, nutLim nut)
+    // in the turbulent length scale).
+    scalar nutLim = 1;
+    bool nutLimGiven = false;  // the optional nutLim token is present
 };
 
 struct LocalBlendedScheme {
@@ -113,7 +123,8 @@ struct LocalBlendedScheme {
 
 inline bool InterpScheme::needsGrad() const {
     if (kind == Interp::DEShybrid) return des && (des->scheme1.needsGrad() || des->scheme2.needsGrad());
-    if (kind == Interp::localBlended) return local && (local->scheme1.needsGrad() || local->scheme2.needsGrad());
+    if (kind == Interp::localBlended || kind == Interp::CoBlended)
+        return local && (local->scheme1.needsGrad() || local->scheme2.needsGrad());
     return kind == Interp::linearUpwind || kind == Interp::LUST || isTVD();
 }
 

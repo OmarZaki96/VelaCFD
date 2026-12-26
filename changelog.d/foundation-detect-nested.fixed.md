@@ -1,1 +1,0 @@
-- A v1912 case whose controlDict holds a nested `solver` entry (an ODE solver inside a function object) is no longer taken for an OpenFOAM Foundation case, so its utilities run with the v1912 options again.

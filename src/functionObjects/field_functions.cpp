@@ -10,14 +10,15 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <ostream>
 #include <regex>
-#include <iomanip>
 #include <sstream>
 #include <type_traits>
 
 #include "../utilities/vol_expr.hpp"
+#include "iso_surface_topo.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
@@ -533,6 +534,11 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
     // interpolationScheme (it warns and ignores the scheme). Without mesh
     // motion the setting changes nothing.
     fixedLocations_ = dict.getOrDefault<bool>("fixedLocations", true);
+    // v2412 includeOutOfBounds (default true): false leaves out the columns
+    // of probes no processor holds.
+    includeOutOfBounds_ = dict.getOrDefault<bool>("includeOutOfBounds", true);
+    if (!includeOutOfBounds_ && !io::v2412Dialect())
+        io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300, as v1912");
     // Tutorials (v2412 TJunction) give probes a `name`, which OpenFOAM's
     // probes do not read either: the output directory is the function name.
     if (const io::Entry* e = dict.findEntry("name"); e && !patch) e->markUsed();
@@ -559,7 +565,6 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         io::notices().approximated(file, scope + "/fixedLocations",
                                    "patchProbes keep the faces found at the start on a moving mesh");
     }
-    io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
     // Files of fields made by other function objects start at the time they
     // are first written (as OpenFOAM v1912, which opens a probe file when
@@ -785,10 +790,10 @@ void Probes::write() {
                 os << "\n";
             }
             if (esiLeft) {
-                // v2412 probes: one "# Time  0  1 ..." line, every column
-                // left-aligned in the file width.
+                // v2412: one left-aligned "# Time" line, columns width P+7.
                 os << padRight("# Time", w);
-                for (std::size_t k = 0; k < n; ++k) os << " " << padRight(std::to_string(k), w);
+                for (std::size_t k = 0; k < n; ++k)
+                    if (includeOutOfBounds_ || found_[k]) os << " " << padRight(std::to_string(k), w);
                 os << "\n";
             } else {
                 os << "#" << padLeft("Probe", w - 1);
@@ -799,14 +804,17 @@ void Probes::write() {
         }
         if (mode == 2) continue;
         if (esiLeft) {
+            // probes::writeValues (v2412): setw(P+7) left-aligned, each value
+            // written to a string first.
             os << padRight(fmtG(host_.time(), P), w);
             for (std::size_t k = 0; k < n; ++k) {
+                if (!includeOutOfBounds_ && !found_[k]) continue;
                 if (s) {
                     os << " " << padRight(fmtG(found_[k] ? vals[3 * k] : -vGreat, P), w);
                 } else {
-                    std::string q = "(";
-                    for (int c = 0; c < 3; ++c) q += (c ? " " : "") + fmtG(found_[k] ? vals[3 * k + c] : -vGreat, P);
-                    os << " " << padRight(q + ")", w);
+                    const double q[3] = {found_[k] ? vals[3 * k] : -vGreat, found_[k] ? vals[3 * k + 1] : -vGreat,
+                                         found_[k] ? vals[3 * k + 2] : -vGreat};
+                    os << " " << padRight("(" + fmtG(q[0], P) + " " + fmtG(q[1], P) + " " + fmtG(q[2], P) + ")", w);
                 }
             }
             os << std::endl;
@@ -1162,8 +1170,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                     std::vector<label> faces =
                         utilities::generateFaceZone(host.polyMesh(), extras, zd, host.caseRef().dir(), type);
                     const std::size_t n = faces.size();
-                    generatedZone_ = std::make_unique<io::Zone>(io::Zone{
-                        zd.getOrDefault<std::string>("name", k), "faceZone", std::move(faces), std::vector<bool>(n, false), true});
+                    generatedZone_ =
+                        std::make_unique<io::Zone>(io::Zone{zd.getOrDefault<std::string>("name", k), "faceZone",
+                                                            std::move(faces), std::vector<bool>(n, false), true});
                     foundationRegion = generatedZone_->name;
                 } else {
                     foundationRegion = dict.get<std::string>(k);
@@ -1231,8 +1240,8 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                   (patches_.size() > 1 ? regionName : host.context().patches()[static_cast<std::size_t>(patch_)].name);
         of13_ = !foundationRegion.empty();
         if (of13_) {
-            static const std::vector<std::string> ops13 = {"sum",           "sumMag", "orientedSum", "average",
-                                                           "areaAverage", "areaIntegrate", "min", "max"};
+            static const std::vector<std::string> ops13 = {"sum",         "sumMag",        "orientedSum", "average",
+                                                           "areaAverage", "areaIntegrate", "min",         "max"};
             if (std::find(ops13.begin(), ops13.end(), operation_) == ops13.end())
                 io::refuse("surfaceFieldValue", "OpenFOAM 13 operation " + operation_ +
                                                     " (sum, sumMag, orientedSum, average, areaAverage, "
@@ -1261,6 +1270,9 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         if (weightField_ == "none") weightField_.clear();
     }
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
+    // writeTotalArea: an OpenFOAM 2.x keyword that v1912, v2412 and
+    // OpenFOAM 13 all ignore (the oscillatingBox tutorials still set it).
+    if (const io::Entry* e = dict.findEntry("writeTotalArea")) e->markUsed();
     if (dict.getOrDefault<bool>("writeFields", false)) {
         io::notices().ignored(file, scope + "/writeFields", "surfaceFieldValue does not write surface files");
         io::notices().ignored(dict, "surfaceFormat", "surfaceFieldValue does not write surface files");
@@ -1324,6 +1336,40 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
             io::notices().approximated(file, scope + "/sampledSurfaceDict/interpolate",
                                        "surfaceFieldValue: sampled surfaces use the cell value of each face "
                                        "(interpolate true is not implemented)");
+        }
+        std::string method = "point";
+        if (io::v2412Dialect()) {
+            // v2412: isoMethod (isoAlgorithm) topo by default.
+            method = "topo";
+            for (const char* k : {"isoMethod", "isoAlgorithm"})
+                if (sd.found(k)) method = sd.get<std::string>(k);
+            if (method != "topo" && method != "default" && method != "point") {
+                io::notices().approximated(
+                    file, scope + "/sampledSurfaceDict/isoMethod",
+                    "surfaceFieldValue: cuttingPlane isoMethod " + method + " is cut with the point algorithm");
+            }
+        }
+        if (method == "topo" || method == "default") {
+            const io::Dictionary& pn =
+                sd.found("planeType") || sd.findDict("pointAndNormalDict") ? sd.subDict("pointAndNormalDict") : sd;
+            Vec3 n = pn.get<Vec3>("normal");
+            n = n / mag(n);
+            const TopoIsoSurface t = topoCuttingPlane(host.polyMesh(), cutGeometry(host), sd, pn.get<Vec3>("point"), n);
+            for (std::size_t k = 0; k + 1 < t.offsets.size(); ++k) {
+                std::vector<Vec3> fp;
+                for (label q = t.offsets[k]; q < t.offsets[k + 1]; ++q)
+                    fp.push_back(t.points[static_cast<std::size_t>(t.conn[static_cast<std::size_t>(q)])]);
+                const Vec3 Sf = foamFaceAreaNormal(fp);
+                magSf_.push_back(static_cast<double>(mag(Sf)));
+                Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
+                area_ += magSf_.back();
+                cutCells_.push_back(t.cells[k]);
+            }
+            sd.findEntry("triangulate");
+            nFaces_ = static_cast<long long>(cutCells_.size());
+            if (log_)
+                host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n\n\n";
+            return;
         }
         const bool regularise = sd.getOrDefault<bool>("regularise", true);
         if (regularise && parallel::nRanks() > 1) {
@@ -1671,7 +1717,7 @@ void SurfaceFieldValue::write() {
                     double s2 = 0;
                     for (std::size_t f = 0; f < nf; ++f) s2 += magSf_[f] * (at(f, c) - mean) * (at(f, c) - mean);
                     s2 = parallel::sum(static_cast<scalar>(s2));
-                    r = std::sqrt(s2 / den) / mean;
+                    r = std::sqrt(s2 / den) / (mean + 1e-150);  // OpenFOAM: / (mean + ROOTVSMALL)
                 }
                 o.v[c] = r;
             }
@@ -1819,7 +1865,18 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     const bool meanDefault = dict.getOrDefault<bool>("mean", true);
     const bool prime2MeanDefault = dict.getOrDefault<bool>("prime2Mean", false);
     const std::string baseDefault = dict.getOrDefault<std::string>("base", "time");
-    io::notices().ignored(dict, "restartOnRestart", "averaging always starts with the run");
+    // restartOnRestart false (the default) continues the averages saved at
+    // the start time; VelaCFD starts them with the run, which is the same
+    // when none were saved there.
+    if (!dict.getOrDefault<bool>("restartOnRestart", false)) {
+        const std::string props = host.caseRef().dataDir() + "/" + host.startTimeName() +
+                                  "/uniform/functionObjects/functionObjectProperties";
+        bool saved = false;
+        if (std::filesystem::exists(props)) saved = io::readDictionary(props).findDict(name_) != nullptr;
+        if (saved)
+            io::notices().ignored(dict, "restartOnRestart",
+                                  "the averages saved at the start time are not read: averaging starts with the run");
+    }
     // Off is what VelaCFD does.
     if (dict.getOrDefault<bool>("restartOnOutput", false))
         io::notices().ignored(dict, "restartOnOutput", "averages are not reset at write times");
@@ -2208,7 +2265,8 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
             reg.add(*it.sPrime2);
         }
         if (it.vPrime2Diag) {
-            host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(), it.vPrime2Off.get()};
+            host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(),
+                                                                              it.vPrime2Off.get()};
             host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
         }
     }
@@ -2262,7 +2320,9 @@ void FieldAverage::write() {
 
 VelocityGradientField::VelocityGradientField(Host& host, std::string name, const io::Dictionary& dict, bool Q)
     : FunctionObject(host, std::move(name), dict), Q_(Q) {
-    UName_ = dict.getOrDefault<std::string>(Q ? "U" : "field", host.U().name());
+    // Q: v1912 names the velocity `U`, v2412 (a fieldExpression there)
+    // `field`.
+    UName_ = dict.getOrDefault<std::string>(Q && !io::v2412Dialect() ? "U" : "field", host.U().name());
     if (!Q && dict.found("U")) UName_ = dict.get<std::string>("U");
     resultName_ = dict.getOrDefault<std::string>("result", Q ? "Q" : "vorticity");
     if (UName_ != host.U().name()) {
@@ -2724,11 +2784,12 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
     // CourantNo needs only the flux (postProcess may have no velocity).
     UName_ = dict.getOrDefault<std::string>("U", kind == Kind::CourantNo && !host.hasU() ? "U" : host.U().name());
     if (kind == Kind::CourantNo) {
-        phiName_ = dict.getOrDefault<std::string>("phi", "phi");
+        // (OpenFOAM's fieldExpression `field`, default phi)
+        phiName_ = dict.getOrDefault<std::string>("field", dict.getOrDefault<std::string>("phi", "phi"));
         resultName_ = dict.getOrDefault<std::string>("result", "Co");
-        if (!host.compressible()) {
-            io::notices().ignored(dict, "rho", "CourantNo: volumetric flux (incompressible solver), rho not used");
-        } else if (dict.getOrDefault<std::string>("rho", "rho") != "rho") {
+        // rho is read always and used only with a mass flux, as in OpenFOAM.
+        const std::string rhoName = dict.getOrDefault<std::string>("rho", "rho");
+        if (host.compressible() && rhoName != "rho") {
             throw std::runtime_error(dict.path() + ": rho " + dict.get<std::string>("rho") +
                                      " (the density field is rho)");
         }

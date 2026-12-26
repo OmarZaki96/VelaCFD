@@ -28,6 +28,15 @@
 
 namespace vela::io {
 
+// The precision OpenFOAM's streams have when a file is read (its
+// IOstream::precision): 6 until the case's Time exists, then controlDict's
+// writePrecision. #calc and #eval write their results, and the scalar
+// $variables in their expressions, at this precision. Vela sets it for
+// OpenFOAM Foundation cases once their controlDict is read (setStreamPrecision);
+// ParseOptions take it as their default evalPrecision.
+int streamPrecision();
+void setStreamPrecision(int precision);
+
 struct ParseOptions {
     // Case directory, used for $FOAM_CASE, <case>, <system>, <constant>.
     std::string caseDir;
@@ -39,13 +48,21 @@ struct ParseOptions {
     // Significant digits a scalar $variable has inside an #eval expression:
     // OpenFOAM writes it into the expression at the stream precision, which
     // is controlDict's writePrecision once the case's Time exists.
-    int evalPrecision = 6;
+    int evalPrecision = streamPrecision();
     // Keep $variables inside entry values as written, unexpanded (OpenFOAM
     // tools that read with function entries disabled, e.g. changeDictionary).
     bool keepVariables = false;
+    // OpenFOAM's foamDictionary reads with function entries disabled unless
+    // -expand: #calc, #neg and an #include whose file does not exist yet are
+    // kept inside entry values as written ("pRes3 #calc "2*$pRes";",
+    // "times ( #include "$FOAM_CASE/x" );"), for printing and writing back.
+    bool keepFunctionEntries = false;
     // OpenFOAM Foundation (13) case: #includeEtc takes the built-in
     // Foundation defaults (caseDicts/mesh/generation/...) first.
     bool foundation = false;
+    // Keep OpenFOAM Foundation "value [unit]" entries as written (by
+    // default the value is scaled to SI and the unit dropped).
+    bool keepUnits = false;
 };
 
 // Contents of a FoamFile { ... } header.

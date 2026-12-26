@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.8.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.9.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -45,6 +45,7 @@ endif()
 set(VELA_HOST_SOURCES
   src/thermo/chemistry_isat.cpp
   src/core/profile.cpp
+  src/core/case_local.cpp
   src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp
@@ -73,11 +74,13 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/foundation_configs.cpp
   src/io/calc_expression.cpp
   src/io/expression.cpp
   src/io/writer.cpp
   src/io/file_handler.cpp
   src/io/mesh_io.cpp
+  src/io/point_mesh_boundary.cpp
   src/io/field_io.cpp
   src/io/case.cpp
   src/io/foundation_fv_models.cpp
@@ -129,6 +132,7 @@ set(VELA_CUDA_SOURCES
   src/core/deferred.cpp
   src/mesh/fv_mesh.cpp
   src/mesh/device_geometry.cpp
+  src/mesh/overset_overlap_device.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp
   src/linalg/solver.cpp
@@ -146,6 +150,7 @@ set(VELA_CUDA_SOURCES
   src/fv/electrostatic_deposition_patch_field.cpp
   src/fv/derived_patch_fields.cpp
   src/fv/turbulent_inlet_patch_fields.cpp
+  src/fv/dfsem_kernels.cpp
   src/fv/boundary_data.cpp
   src/fv/time_varying_mapped_patch_field.cpp
   src/fv/mapped_mixed_field_patch_field.cpp
@@ -178,6 +183,8 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_ou_force.cpp
   src/fv/fv_option_wave_damping.cpp
   src/fv/fv_option_solid_thermal_equilibrium.cpp
+  src/fv/fv_option_atm.cpp
+  src/fv/sorption_patch_fields.cpp
   src/fv/fv_option_vof_turbulence_damping.cpp
   src/fv/fv_option_mangroves.cpp
   src/fv/fv_option_energy.cpp
@@ -197,12 +204,14 @@ set(VELA_CUDA_SOURCES
   src/models/k_omega_sst_sas.cpp
   src/models/v2f.cpp
   src/models/k_epsilon_phit_f.cpp
+  src/models/k_l.cpp
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
   src/models/les_filter.cpp
   src/models/dynamic_k_eqn.cpp
   src/models/dynamic_lagrangian.cpp
   src/models/reynolds_stress.cpp
+  src/models/generalized_newtonian.cpp
   src/models/maxwell.cpp
   src/models/des.cpp
   src/models/k_omega_sst_lm.cpp
@@ -219,6 +228,10 @@ set(VELA_CUDA_SOURCES
   src/solvers/adjoint_shape.cpp
   src/solvers/adjoint_topology.cpp
   src/solvers/adjoint_topology_iso.cpp
+  src/solvers/adjoint_isqp.cpp
+  src/solvers/adjoint_mma.cpp
+  src/solvers/adjoint_komega_sst.cpp
+  src/solvers/adjoint_shape_isqp.cpp
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
@@ -232,6 +245,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/potential_free_surface.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/coded_motion.cpp
+  src/solvers/point_smoothing_motion.cpp
   src/solvers/lumped_point_movement.cpp
   src/solvers/wave_maker.cpp
   src/solvers/engine_motion.cpp
@@ -245,7 +260,9 @@ set(VELA_CUDA_SOURCES
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/over_buoyant.cpp
+  src/solvers/inter_overset.cpp
   src/solvers/over_inter.cpp
+  src/solvers/over_inter_phase_change.cpp
   src/solvers/over_rho_pimple.cpp
   src/solvers/over_rho_simple.cpp
   src/solvers/mesh_refinement.cpp
@@ -286,6 +303,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/reacting_interface_composition.cpp
   src/solvers/reacting_face_momentum.cpp
   src/solvers/two_phase_euler_face.cpp
+  src/solvers/two_phase_euler_of13.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
@@ -332,14 +350,17 @@ set(VELA_CUDA_SOURCES
   src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/comfort_age.cpp
+  src/functionObjects/propeller_info.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/electric_potential.cpp
   src/functionObjects/graph_function_object.cpp
+  src/functionObjects/foam_report.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp
   src/functionObjects/zone_sub_mesh.cpp
   src/functionObjects/field_operations.cpp
+  src/functionObjects/obukhov_length.cpp
   src/functionObjects/field_utilities.cpp
   src/functionObjects/euler_function_objects.cpp
   src/functionObjects/map_fields.cpp
@@ -391,6 +412,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/fa_mesh_tools.cpp
   src/fa/fa_mesh.cpp
   src/fa/fa_operators.cpp
+  src/fa/film_ibm.cpp
   src/fa/kinematic_thin_film.cpp
   src/fa/external_file_source.cpp
   src/fa/kirchhoff_shell.cpp
@@ -530,6 +552,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/sets.cpp
   src/functionObjects/sets_of13.cpp
   src/functionObjects/iso_surface_cell.cpp
+  src/functionObjects/iso_surface_topo.cpp
   src/functionObjects/area_write.cpp
   src/functionObjects/vtk_write.cpp
   src/functionObjects/ensight_write.cpp
@@ -550,6 +573,10 @@ vela_cuda_sources(${VELA_CUDA_SOURCES})
 # The moving-mesh geometry on the device must match the host's bit for bit:
 # no fused multiply-adds there.
 set_source_files_properties(src/mesh/device_geometry.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+# The turbulentDFSEMInlet eddy sums match the host loop they replaced the
+# same way.
+set_source_files_properties(src/fv/dfsem_kernels.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
+set_source_files_properties(src/mesh/overset_overlap_device.cpp PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>")
 
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)

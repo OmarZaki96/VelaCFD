@@ -19,6 +19,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/mesh/coupling.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace fs = std::filesystem;
 
@@ -109,6 +110,9 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
     return zones;
 }
 
+// setReadSplitAmiFaces.
+thread_local bool tlReadSplitAmi = false;
+
 // cyclic / cyclicAMI settings of a boundary-file entry.
 void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("neighbourPatch", c.neighbourPatch);
@@ -136,6 +140,17 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     if (d.readIfPresent("nTransforms", v)) c.nTransforms = static_cast<int>(v);
     if (d.readIfPresent("nSectors", v)) c.nSectors = static_cast<int>(v);
     if (d.readIfPresent("maxIter", v)) c.maxIter = static_cast<int>(v);
+    // v2412 createAMIFaces (a mesh written by dynamicMotionSolverFvMeshAMI):
+    // the split faces are not reconstructed from the file.
+    if (d.getOrDefault<bool>("createAMIFaces", false) && tlReadSplitAmi) {
+        c.amiSplitRead = true;
+        d.readIfPresent("srcSize", c.amiSrcSize);
+        d.readIfPresent("tgtSize", c.amiTgtSize);
+    } else if (d.getOrDefault<bool>("createAMIFaces", false)) {
+        refuse("dynamicMesh", d.path() +
+                                  ": a cyclicAMI mesh written with createAMIFaces (a restart of a "
+                                  "dynamicMotionSolverFvMeshAMI run) is not supported yet");
+    }
 }
 
 // mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
@@ -303,11 +318,16 @@ bool nonConformalMeshMoves(const std::string& dir) {
     const fs::path pm(dir);
     std::error_code ec;
     // constant/polyMesh, <time>/polyMesh, or OpenFOAM 13's meshToMesh meshes
-    // constant/meshes/<time>/polyMesh.
+    // constant/meshes/<time>/polyMesh (constant/meshes/<time>/<region>/polyMesh).
     std::vector<fs::path> dicts{pm.parent_path() / "dynamicMeshDict",
                                 pm.parent_path().parent_path() / "constant" / "dynamicMeshDict"};
     if (pm.parent_path().parent_path().filename() == "meshes")
         dicts.insert(dicts.begin(), pm.parent_path().parent_path().parent_path() / "dynamicMeshDict");
+    // A region's meshToMesh meshes: constant/meshes/<time>/<region>/polyMesh
+    // move with constant/<region>/dynamicMeshDict.
+    if (pm.parent_path().parent_path().parent_path().filename() == "meshes")
+        dicts.insert(dicts.begin(), pm.parent_path().parent_path().parent_path().parent_path() /
+                                        pm.parent_path().filename() / "dynamicMeshDict");
     for (const fs::path& f : dicts) {
         if (!fs::exists(f, ec)) continue;
         ParseOptions po;
@@ -335,6 +355,7 @@ thread_local bool tlNonConformalAsAMI = true;
 }
 
 void setNonConformalAsAMI(bool on) { tlNonConformalAsAMI = on; }
+void setReadSplitAmiFaces(bool on) { tlReadSplitAmi = on; }
 bool nonConformalAsAMIEnabled() { return tlNonConformalAsAMI; }
 
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
@@ -366,6 +387,13 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
         for (const auto& [n2, d2] : entries)
             if (n2 == nbr && d2.found("originalPatch")) nonConformal[orig] = {d2.get<std::string>("originalPatch"), &d};
     }
+    // Decomposed runs: every process must take the same path (the AMI
+    // fallback has collectives), so one processor holding a
+    // nonConformalProcessorCyclic patch decides for all of them.
+    if (tlNonConformalAsAMI && parallel::active() &&
+        fs::path(dir).lexically_normal().string().find("processor" + std::to_string(parallel::myRank())) !=
+            std::string::npos)
+        stitchable = !parallel::any(!stitchable);
     bool stitchMoving = false;
     // Couples between regions (nonConformalMappedWall) are stitched with
     // the neighbour region's mesh. When any region of the case moves (the
@@ -468,8 +496,9 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             // centres moved by the offset (mappedInternalPatchBase).
             if (info.type == "mappedInternal") {
                 if (d.found("neighbourRegion"))
-                    refuse("mappedSampleMode", d.sourceName() + ": " + d.path() +
-                                                   ": a mappedInternal patch sampling another region is not supported yet");
+                    refuse("mappedSampleMode",
+                           d.sourceName() + ": " + d.path() +
+                               ": a mappedInternal patch sampling another region is not supported yet");
                 readMapping(d, p.size, p.mapping);
                 p.mapping.sampleMode = "nearestCell";
                 // offsetMode direction: face centre + offset.
@@ -679,6 +708,8 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     // utilities; see WriteOptions::pointsMinPrecision).
     WriteOptions popts = opts;
     if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
+    // OpenFOAM 14 writes mesh points at full precision (log10(1/small) = 15).
+    if (foundationVersion() >= 14 && opts.pointsFullPrecision14 && popts.precision > 0) popts.precision = 15;
     std::string s = fileHeader("vectorField", location, object, popts);
     const std::size_t at = s.size();
     const std::size_t n = points.size();
@@ -762,7 +793,12 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         // (v2412 mappedPatch adds its own group, mappedWall "wall" then
         // "mappedPatch", when read.)
         std::vector<std::string> add;
-        if (ownGroup.count(type)) add.push_back(type);
+        // (OpenFOAM 14's processor patches are in no group when a utility
+        // makes them, as decomposePar does; read back from a boundary file
+        // they get their type's group like any constraint patch.)
+        const bool proc14 = foundationVersion() >= 14 && (type == "processor" || type == "processorCyclic") &&
+                            (info->constructed || !info->dict.found("nFaces"));
+        if (ownGroup.count(type) && !proc14) add.push_back(type);
         const bool esi24 = !foundationDialect() && esiVersion() >= 2412;
         const bool readGroups = esi24 && !(info && info->constructed);
         if (readGroups && type == "mappedWall") add = {"wall", "mappedPatch"};
@@ -782,7 +818,8 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
         } else if (g) {
             copy(g);
         }
-    } else if (type == "wall" || isConstraintPatchType(type)) {
+    } else if ((type == "wall" || isConstraintPatchType(type)) &&
+               !(foundationVersion() >= 14 && (type == "processor" || type == "processorCyclic"))) {
         d.setText("inGroups", "List<word> 1(" + type + ")");
     }
     d.setText("nFaces", std::to_string(p.size));
@@ -868,6 +905,14 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
             for (const Token& t : w->stream()) text += (text.empty() ? "" : " ") + t.toString();
             w->stream() = TokenList{Token::makeWord(text)};
         }
+    }
+    // v2412 cyclicAMIPolyPatch::write with split faces (createAMIFaces).
+    if (type == "cyclicAMI" &&
+        (!p.coupling.amiPartner.empty() || p.coupling.amiPartnerGlobal || p.coupling.amiSplitRead)) {
+        d.setText("createAMIFaces", "1");
+        d.setText("srcSize", std::to_string(p.coupling.amiSrcSize));
+        d.setText("tgtSize", std::to_string(p.coupling.amiTgtSize));
+        d.setText("moveFaceCentres", "0");
     }
     return d;
 }

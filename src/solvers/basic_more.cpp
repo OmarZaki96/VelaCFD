@@ -5,6 +5,7 @@
 // financialFoam (financial).
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <ostream>
 #include <stdexcept>
@@ -122,6 +123,16 @@ LaplacianSolver::LaplacianSolver(const std::string& caseDir, std::ostream& log, 
         tp = io::readDictionary(file, po);
         io::notices().watch(tp, file, {});
         const scalar DT = fv::options_detail::readDimensionedScalar(tp, "DT");
+        // OpenFOAM's laplacianFoam family reads DT only; tutorials keep
+        // incompressible leftovers (transportModel, nu, model coefficients)
+        // it ignores too.
+        std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
+            for (const io::Entry* e : d.entries()) {
+                e->markUsed();
+                if (e->isDict()) markAll(e->dict());
+            }
+        };
+        markAll(tp);
         DT_ = std::make_unique<fv::volScalarField>(ctx, "DT", DT, "calculated");
     }
     ctx_->registry().add(*DT_);
@@ -188,6 +199,7 @@ void LaplacianSolver::solveT() {
         fvOptions_->constrain(M);
         logSolve(M.solve(linearSolver(n)));
         fvOptions_->correct(T);
+        afterTSolve(M);
     }
     profileMark("laplacian");
 }
@@ -301,13 +313,31 @@ void FinancialSolver::extraWriteData(std::vector<io::FieldData>& data) const {
 }
 
 void FinancialSolver::writeGraphs() const {
+    Array<scalar> xs(ctx_->nCells());
+    cellX(ctx_->view(), ctx_->nCells(), xs.data());
+    const std::vector<scalar> x = xs.toHost();
+    if (io::foundationDialect()) {
+        // OpenFOAM 13/14: one raw set file postProcessing/financialFoam/
+        // <time>/financialFoam.xy, columns x V delta, each right-aligned in
+        // writePrecision + 7 characters (the header's first after "# ").
+        const std::string dir = case_.dataDir() + "/postProcessing/financialFoam/" + time_->timeName();
+        std::filesystem::create_directories(dir);
+        const int P = case_.control().writePrecision;
+        const int cw = P + 7;
+        std::ofstream os(dir + "/financialFoam.xy");
+        os << "# " << std::setw(cw - 2) << "x" << ' ' << std::setw(cw) << "V" << ' ' << std::setw(cw) << "delta"
+           << "\n";
+        const std::vector<scalar> v = V_->internalToHost(), d = delta_->internalToHost();
+        os << std::setprecision(P);
+        for (size_t i = 0; i < x.size(); ++i)
+            os << std::setw(cw) << x[i] << ' ' << std::setw(cw) << v[i] << ' ' << std::setw(cw) << d[i] << '\n';
+        if (!os) throw std::runtime_error("cannot write " + dir + "/financialFoam.xy");
+        return;
+    }
     // writeCellGraph: <time path>/graphs/<time>/<name>.xy, raw format (x and
     // the cell value, setw(10), at the controlDict writePrecision).
     const std::string dir = case_.dataDir() + "/graphs/" + time_->timeName();
     std::filesystem::create_directories(dir);
-    Array<scalar> xs(ctx_->nCells());
-    cellX(ctx_->view(), ctx_->nCells(), xs.data());
-    const std::vector<scalar> x = xs.toHost();
     for (const fv::volScalarField* f : {V_.get(), delta_.get()}) {
         const std::vector<scalar> y = f->internalToHost();
         std::ofstream os(dir + "/" + f->name() + ".xy");

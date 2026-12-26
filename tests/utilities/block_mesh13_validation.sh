@@ -31,7 +31,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/blockMesh13"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="graded curved nodefault quiet cyclicT cyclicR mapped meshes dict"
+CASES="graded curved nodefault quiet cyclicT cyclicR mapped meshes dict projected"
 rm -rf "$WORK/cases"
 python3 "$HERE/make_block_mesh13_cases.py" "$WORK/cases"
 

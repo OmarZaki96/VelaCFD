@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <ostream>
+#include <set>
 
 #include "../mesh/ncc/stitcher.hpp"
 #include "vela/core/exec.hpp"
@@ -107,13 +108,20 @@ void remapNonConformalMappedPatchFields(const fv::FvContext& ctx, const NonConfo
                                         const std::vector<fv::volScalarField*>& more) {
     const std::vector<NonConformalPatchFaceMap> maps = nonConformalMappedPatchMaps(before, after);
     if (maps.empty()) return;
-    // (the registry holds the solver's own, non-const fields)
+    // (the registry holds the solver's own, non-const fields). A field
+    // registered under two names (nut is also "turbulence:nut") or passed
+    // in more as well is remapped once: a second remap would move its
+    // already-remapped values again.
+    std::set<const void*> done;
     for (const auto& [name, f] : ctx.registry().scalarFields())
-        for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<scalar>&>(*f), m);
+        if (done.insert(f).second)
+            for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<scalar>&>(*f), m);
     for (const auto& [name, f] : ctx.registry().vectorFields())
-        for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<Vec3>&>(*f), m);
+        if (done.insert(f).second)
+            for (const auto& m : maps) remapMappedPatchField(ctx, const_cast<fv::VolField<Vec3>&>(*f), m);
     for (fv::volScalarField* f : more)
-        for (const auto& m : maps) remapMappedPatchField(ctx, *f, m);
+        if (done.insert(f).second)
+            for (const auto& m : maps) remapMappedPatchField(ctx, *f, m);
 }
 
 void IncompressibleSolver::createMeshMotion(double t0) {
@@ -137,6 +145,17 @@ void IncompressibleSolver::createMeshMotion(double t0) {
     }
     movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
     meshPoints0_ = polyMesh_->points;
+    if (motion_->amiTopoChanger()) {
+        createAmiTopology();
+        if (io::caseOverlay() && amiTopo_) {
+            // Rebuilt after the split: the overlay mesh is at the current points.
+            polyMesh_ = movedMesh_.get();
+            if (ctx_) ctx_->registry().setPolyMesh(polyMesh_);
+            return;
+        }
+        if (amiTopo_ && t0 != 0)
+            io::refuse("dynamicMesh", "restarting a dynamicMotionSolverFvMeshAMI run is not supported yet");
+    }
     if (motion_->topoChanger()) {
         createLayerTopology();
         if (io::caseOverlay()) {
@@ -544,6 +563,7 @@ MotionSolveServices IncompressibleSolver::motionServices(bool logSolves) {
     };
     services.host = &functionObjectHost();
     services.deltaT0 = time_->deltaT0();
+    services.gravity = gravityRead_ ? &g_ : nullptr;
     services.patchForce = [this](label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR, Vec3& F,
                                  Vec3& M) {
         std::unique_ptr<functionObjects::PatchForces>& pf = bcForces_[patch];
@@ -584,9 +604,14 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
             if (part->bodyMotion()) {
                 q = bodyPoints(*part, newStep);
             } else {
-                if (auto* dl = dynamic_cast<fv::DrivenLinearMotion*>(part->function()); dl && newStep) {
-                    const auto it = publishedVelocities_.find(dl->velocityName());
-                    dl->advance(it == publishedVelocities_.end() ? Vec3{} : it->second, dt);
+                if (auto* dl = dynamic_cast<fv::DrivenLinearMotion*>(part->function()); dl) {
+                    if (!dl->displacementName().empty()) {
+                        const auto it = publishedDisplacements_.find(dl->displacementName());
+                        dl->setDisplacement(it == publishedDisplacements_.end() ? Vec3{} : it->second);
+                    } else if (newStep) {
+                        const auto it = publishedVelocities_.find(dl->velocityName());
+                        dl->advance(it == publishedVelocities_.end() ? Vec3{} : it->second, dt);
+                    }
                 }
                 q = part->points(time_->value());
             }
@@ -726,6 +751,15 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
     // (the others when U is next corrected).
     if (walls && !correctPhi && !moveKeepsUBoundary_) U.correctFixedValueBoundaries();
+    if (amiTopo_) {
+        // dynamicMotionSolverFvMeshAMI::update: U.correctBoundaryConditions(),
+        // Uf = fvc::interpolate(U).
+        U.correctBoundaryConditions();
+        const auto Ui = fv::fvc::interpolateDefault(U);
+        const Vec3* ui = Ui.values().data();
+        Vec3* uf = Uf_.data();
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
+    }
 
     if (correctPhi) {
         // phi = Sf & Uf: the absolute flux through the moved faces.
@@ -837,15 +871,28 @@ std::vector<Vec3> IncompressibleSolver::bodyPoints(const fv::MeshMotion& motion,
             if (was) ov->setSolving(true);
         }
     } notSolving(ctx_->overset());
+    // v2412 cOfGdisplacement: each solve adds the centre of rotation's move
+    // to the displacement a drivenLinearMotion reads (a part listed after
+    // the body sees it this step, one listed before it the next step).
+    Vec3 c0{};
+    const bool track = !bodyMotion_->displacementName().empty() && bodyMotion_->displacementPoint(c0);
+    std::vector<Vec3> points;
     if (bodyForces_.size() == 1) {
         Vec3 F{}, M{};
         bodyForces_[0]->compute(bodyMotion_->momentPoint(), F, M);
-        return bodyMotion_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+        points = bodyMotion_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+    } else {
+        std::vector<Vec3> F(bodyForces_.size()), M(bodyForces_.size());
+        for (std::size_t b = 0; b < bodyForces_.size(); ++b)
+            bodyForces_[b]->compute(bodyMotion_->forceMomentPoint(b), F[b], M[b]);
+        points = bodyMotion_->newPointsBodies(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
     }
-    std::vector<Vec3> F(bodyForces_.size()), M(bodyForces_.size());
-    for (std::size_t b = 0; b < bodyForces_.size(); ++b)
-        bodyForces_[b]->compute(bodyMotion_->forceMomentPoint(b), F[b], M[b]);
-    return bodyMotion_->newPointsBodies(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+    Vec3 c1{};
+    if (track && bodyMotion_->displacementPoint(c1)) {
+        Vec3& acc = publishedDisplacements_[bodyMotion_->displacementName()];
+        acc = acc + (c1 - c0);
+    }
+    return points;
 }
 
 void IncompressibleSolver::writeBodyState() const {

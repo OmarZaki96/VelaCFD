@@ -1,1 +1,0 @@
-- `vela zeroDimensionalMesh` writes the one-cell mesh of zero-dimensional cases, as OpenFOAM 13 does.

@@ -8,6 +8,8 @@
 #include <tuple>
 #include <type_traits>
 
+#include "vela/io/case.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::functionObjects {
@@ -95,6 +97,7 @@ void CellPointInterpolation::syncPoints(std::vector<T>& v) const {
     // Separated contributions: cyclic patches, then processorCyclic ones
     // (patch order).
     addCyclic(v);
+    addAmi(v);
     for (std::size_t i = 0; i < procCyclic_.size(); ++i)
         for (const auto& [p, slot] : procCyclic_[i].add)
             v[static_cast<std::size_t>(p)] = v[static_cast<std::size_t>(p)] + in[i][static_cast<std::size_t>(slot)];
@@ -276,6 +279,7 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
             }
         }
     }
+    if (io::v2412Dialect() && parallel::nRanks() == 1) buildAmi();
     // Inverse-distance weights; those of shared points are normalised by
     // the sum over all processors.
     pointOffsets_.assign(sz(nPoints) + 1, 0);
@@ -284,7 +288,8 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
         auto& s = src[sz(p)];
         std::sort(s.begin(), s.end());
         s.erase(std::unique(s.begin(), s.end()), s.end());
-        if (!patchPoint[sz(p)] && coupledPoint[sz(p)] && !cyclicPoint[sz(p)]) coupledPoints_ = true;
+        if (!patchPoint[sz(p)] && coupledPoint[sz(p)] && !cyclicPoint[sz(p)] && amiPairs_.empty())
+            coupledPoints_ = true;
         const Vec3 x = mesh.points[sz(p)];
         for (label k : s) {
             const Vec3 c = k >= 0 ? geo_.cellCentres[sz(k)] : geo_.faceCentres[sz(nInt - k - 1)];
@@ -339,6 +344,138 @@ void CellPointInterpolation::addCyclic(std::vector<T>& v) const {
             v[static_cast<std::size_t>(pairs[i].first)] = a[i] + b[i];
             v[static_cast<std::size_t>(pairs[i].second)] = b[i] + a[i];
         }
+    }
+}
+
+void CellPointInterpolation::buildAmi() {
+    const PolyMesh& mesh = mesh_;
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    bool any = false;
+    for (const Patch& p : mesh.patches) any = any || p.type == "cyclicAMI";
+    if (!any) return;
+    const Couplings cp = buildCouplings(mesh, geo_);
+    const auto patchIndex = [&](const std::string& name) {
+        for (std::size_t k = 0; k < mesh.patches.size(); ++k)
+            if (mesh.patches[k].name == name) return static_cast<label>(k);
+        return label(-1);
+    };
+    // One side's patch interpolation (PrimitivePatchInterpolation) and its
+    // AMI donors on the other side.
+    const auto side = [&](label pi, label ni) {
+        const Patch& p = mesh.patches[sz(pi)];
+        const Patch& n = mesh.patches[sz(ni)];
+        AmiSide s;
+        std::vector<label> local(sz(mesh.nPoints()), -1);
+        s.facePoints.resize(sz(p.size));
+        for (label i = 0; i < p.size; ++i) {
+            const label f = p.start + i;
+            const label* v = mesh.face(f);
+            for (label j = 0; j < mesh.faceSize(f); ++j) {
+                label& l = local[sz(v[j])];
+                if (l < 0) {
+                    l = static_cast<label>(s.points.size());
+                    s.points.push_back(v[j]);
+                }
+                s.facePoints[sz(i)].push_back(l);
+            }
+        }
+        std::vector<std::vector<label>> pf(s.points.size());
+        for (label i = 0; i < p.size; ++i)
+            for (label l : s.facePoints[sz(i)]) pf[sz(l)].push_back(i);
+        s.pointFaceOffsets.assign(s.points.size() + 1, 0);
+        for (std::size_t l = 0; l < s.points.size(); ++l) {
+            double sum = 0;
+            std::vector<double> w;
+            for (label i : pf[l]) {
+                const Vec3 d = geo_.faceCentres[sz(p.start + i)] - mesh.points[sz(s.points[l])];
+                w.push_back(1.0 / std::sqrt(static_cast<double>(magSqr(d))));
+                sum += w.back();
+            }
+            for (std::size_t k = 0; k < pf[l].size(); ++k) {
+                s.pointFaces.push_back(pf[l][k]);
+                s.pointFaceWeights.push_back(static_cast<scalar>(w[k] / sum));
+            }
+            s.pointFaceOffsets[l + 1] = static_cast<label>(s.pointFaces.size());
+        }
+        const label g0 = cp.patchGhostStart[sz(pi)];
+        for (label i = 0; i < p.size; ++i) {
+            const label g = g0 + i;
+            for (label k = cp.donorOffsets[sz(g)]; k < cp.donorOffsets[sz(g) + 1]; ++k) {
+                const label df = cp.donorFaces.empty() ? -1 : cp.donorFaces[sz(k)];
+                s.donorFaces.push_back(df >= n.start && df < n.start + n.size ? df - n.start : -1);
+                s.donorWeights.push_back(cp.donorWeights[sz(k)]);
+            }
+            s.donorOffsets.push_back(static_cast<label>(s.donorFaces.size()));
+        }
+        return s;
+    };
+    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+        const Patch& p = mesh.patches[pi];
+        if (p.type != "cyclicAMI") continue;
+        const label ni = patchIndex(p.coupling.neighbourPatch);
+        if (ni < 0 || sz(ni) <= pi) continue;  // the owner side is the lower patch
+        const label g0 = cp.patchGhostStart[pi], h0 = cp.patchGhostStart[sz(ni)];
+        if (g0 < 0 || h0 < 0) continue;
+        bool transformed = false;
+        for (label i = 0; i < p.size; ++i) transformed = transformed || cp.ghostTransform[sz(g0 + i)] >= 0;
+        if (transformed) {
+            coupledPoints_ = true;  // not added (rotational AMI)
+            continue;
+        }
+        amiPairs_.emplace_back(side(static_cast<label>(pi), ni), side(ni, static_cast<label>(pi)));
+    }
+}
+
+template <class T>
+void CellPointInterpolation::addAmi(std::vector<T>& v) const {
+    // fromSide's point values -> its faces -> toSide's faces -> toSide's points.
+    const auto transfer = [&](const AmiSide& to, const AmiSide& from, const std::vector<T>& toPts,
+                              const std::vector<T>& fromPts) {
+        const auto faceValues = [](const AmiSide& s, const std::vector<T>& pts) {
+            std::vector<T> fv(s.facePoints.size(), T{});
+            for (std::size_t i = 0; i < s.facePoints.size(); ++i) {
+                T sum{};
+                for (label l : s.facePoints[i]) sum = sum + pts[static_cast<std::size_t>(l)];
+                fv[i] = sum / static_cast<scalar>(s.facePoints[i].size());
+            }
+            return fv;
+        };
+        const std::vector<T> fromF = faceValues(from, fromPts);
+        std::vector<T> ownF;
+        std::vector<T> toF(to.facePoints.size(), T{});
+        for (std::size_t i = 0; i < to.facePoints.size(); ++i) {
+            T sum{};
+            for (label k = to.donorOffsets[i]; k < to.donorOffsets[i + 1]; ++k) {
+                const label df = to.donorFaces[static_cast<std::size_t>(k)];
+                if (df < 0) {  // under lowWeightCorrection: the face's own value
+                    if (ownF.empty()) ownF = faceValues(to, toPts);
+                    sum = ownF[i];
+                    break;
+                }
+                sum = sum + to.donorWeights[static_cast<std::size_t>(k)] * fromF[static_cast<std::size_t>(df)];
+            }
+            toF[i] = sum;
+        }
+        std::vector<T> add(to.points.size(), T{});
+        for (std::size_t l = 0; l < to.points.size(); ++l) {
+            T sum{};
+            for (label k = to.pointFaceOffsets[l]; k < to.pointFaceOffsets[l + 1]; ++k)
+                sum = sum + to.pointFaceWeights[static_cast<std::size_t>(k)] *
+                                toF[static_cast<std::size_t>(to.pointFaces[static_cast<std::size_t>(k)])];
+            add[l] = sum;
+        }
+        return add;
+    };
+    for (const auto& [a, b] : amiPairs_) {
+        std::vector<T> pa(a.points.size()), pb(b.points.size());
+        for (std::size_t l = 0; l < a.points.size(); ++l) pa[l] = v[static_cast<std::size_t>(a.points[l])];
+        for (std::size_t l = 0; l < b.points.size(); ++l) pb[l] = v[static_cast<std::size_t>(b.points[l])];
+        const std::vector<T> toA = transfer(a, b, pa, pb);
+        const std::vector<T> toB = transfer(b, a, pb, pa);
+        for (std::size_t l = 0; l < a.points.size(); ++l)
+            v[static_cast<std::size_t>(a.points[l])] = v[static_cast<std::size_t>(a.points[l])] + toA[l];
+        for (std::size_t l = 0; l < b.points.size(); ++l)
+            v[static_cast<std::size_t>(b.points[l])] = v[static_cast<std::size_t>(b.points[l])] + toB[l];
     }
 }
 

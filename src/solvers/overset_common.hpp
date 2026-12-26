@@ -28,5 +28,12 @@ void writeOversetFields(const fv::FvContext& ctx, const fv::Overset& ov, std::ve
 // Whether interpolateFields reaches name_0 before name is overwritten
 // (v1912 visits the registry in hash order: lookup3 bucket of 64).
 bool oversetOldLevelInterpolated(const std::string& name);
+// v2412 builds HbyA as a copy of U and assigns the (constrained) rAU*H to
+// it, so U's own conditions take the assignment: inletOutlet keeps its
+// inlet value where the flux enters, and a transform condition (symmetry,
+// wedge, partialSlip, ...) evaluates itself from the new internal values,
+// which removes the normal component. Non-assignable, empty and coupled
+// patches are left as they are.
+void assignHbyAThroughU(const fv::volVectorField& U, fv::volVectorField& HbyA);
 
 }  // namespace vela::solvers::detail

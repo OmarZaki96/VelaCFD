@@ -154,10 +154,10 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
              : (coal || simpleCoal_) ? "\nConstructing coal cloud\n"
                                      : "\nConstructing reacting cloud\n");
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(
-        spray    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
+        spray                    ? std::string(simple ? "sprayCloud1" : "sprayCloud")
         : simple && !foundation_ ? std::string("reactingCloud1")
-        : coal   ? std::string("coalCloud1")
-                 : cloudName(),
+        : coal                   ? std::string("coalCloud1")
+                                 : cloudName(),
         case_, *trackMesh_, g_, log_, "", false,
         spray                           ? lagrangian::CloudKind::reacting
         : parcelFoam && heterogeneous() ? lagrangian::CloudKind::heterogeneous
@@ -1132,11 +1132,14 @@ void ReactingParcelSolver::foundationStep() {
             }
         }
     }
+    // OpenFOAM 13 stores the previous iterate at the top of the PIMPLE loop,
+    // before prePredictor solves rhoEqn in the first iteration.
+    storePrevIterRho();
     solveContinuity();
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
-        storePrevIterRho();
+        if (outer > 1) storePrevIterRho();
         if (alphatAtPredict_ && alphat_ && (outer == 1 || !d.getOrDefault<bool>("transportPredictionFirst", true)))
             updateAlphat();
         auto UEqn = assembleMomentumRho(final);

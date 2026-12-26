@@ -136,6 +136,21 @@ void CompressibleMultiphaseInterSolver::readThermo() {
     pStatic_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, pData_));
     ctx_->registry().add(*pStatic_);
     ctx_->registry().add(*T_);
+    if (of13_) {
+        // OpenFOAM 13 and 14 build each phase's thermo from the case's
+        // T.<phase> (its first density comes from it) and only then set it
+        // to T; v2412 and v1912 write T.<phase> from T. VelaCFD starts each
+        // phase from T, so a T.<phase> that differs is refused.
+        for (const Phase& phase : phases_) {
+            const std::string& ph = phase.name;
+            if (!case_.hasField("T." + ph, startTimeName_)) continue;
+            const io::FieldData tp = case_.readField("T." + ph, startTimeName_);
+            if (!io::sameValues(tp, Tdata_, static_cast<std::size_t>(ctx_->nCells())))
+                io::refuse("compressibleMultiphaseVoF", startTimeName_ + "/T." + ph +
+                                         " differs from T: OpenFOAM 13 and 14 start the phase's density from "
+                                         "T." + ph + ", VelaCFD starts it from T");
+        }
+    }
     // Each phase's thermo starts from a copy of T (OpenFOAM writes
     // T.<phase> from T and reads it back), then phaseModel::correct().
     for (const Phase& ph : phases_) {

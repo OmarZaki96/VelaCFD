@@ -1,1 +1,0 @@
-- Moving meshes with a turbulence model: after each mesh move only the centres of the wall cells come back from the device for the wall distances (the whole mesh geometry did), and the mesh flux is no longer copied to the host, where nothing read it. OpenFOAM 13 floatingObject: 1.9 -> 0.4 MB copied to the host per step, results identical.

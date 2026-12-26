@@ -218,7 +218,8 @@ the compiler's message and the path of the generated source.
 | Names | `wordRe` (quoted entries are regular expressions), `wordRes` (`match`), `mesh().cellZones().selection(wordRes or word)` (the cells of the matching zones, in order) |
 | New fields | `volScalarField::New(name, mesh(), dimensioned value or dimensions, patchType)` / `volVectorField::New(...)` (a `tmp`), `fvPatchField<T>::zeroGradientType()` / `calculatedType()`; `dimensioned<T>(dims, value)` and `dimensioned<T>(dims, Zero)`; `write()` of a zeroGradient field writes zeroGradient patches evaluated from the cells |
 | Function-object log | `Log << ...` (as `Info` while the object's `log` is on) |
-| Tensors | `tensor` (`xx()`...`zz()`, `T()`), `symmTensor` (`symm`, `twoSymm`), `sphericalTensor` and `I`; outer product `vector*vector`, `sqr(vector)`, `tensor & vector`, `vector & tensor`, `tr`, `mag`/`magSqr` (OpenFOAM's order of terms), as values, fields and volume fields |
+| IOFields | function objects: `scalarIOField`, `vectorIOField`, `tensorIOField` made from an `IOobject` and a field, `write()` writes `<instance>/<name>` (writeFormat and writePrecision of controlDict; an ASCII list of equal values as OpenFOAM's `N{value}`), as OpenFOAM 13's mesh/refineMesh/sector makes its `fieldBased` directions |
+| Tensors | `tensor` (`xx()`...`zz()`, `T()`, `tensor::I`), `symmTensor` (`symm`, `twoSymm`), `sphericalTensor` and `I`; outer product `vector*vector`, `sqr(vector)`, `tensor & vector`, `vector & tensor`, `tr`, `mag`/`magSqr` (OpenFOAM's order of terms), as values, fields and volume fields |
 | Gradients | function objects: `fvc::grad(field)` of a `volScalarField` or `volVectorField` of the run (include `fvcGrad.H`): the run computes it from the field's values in the run with fvSchemes' `grad(<name>)` scheme, boundary values corrected by the patch normal gradient, as OpenFOAM; changes the code made to its copy are not seen. `volScalarField::New(name, field)->write()` writes a result (OpenFOAM 13's mixerSRF `strainRate`) |
 | Files and lists | `OFstream` (a file written as the code streams into it; scalars at controlDict's writePrecision, as OpenFOAM), `autoPtr`, `PtrList`, `wordList`, `scalarList`, `fileName` with `/`, `mkDir`, `isDir`, `isFile`; `mesh().time().globalPath()` (the case directory), `time().name()`; `Pstream::master()`, `reduce(x, sumOp<scalar>())` |
 | Faces | function objects: `mesh().faceZones()` (by name or index: the zone's face labels and `flipMap()`), `mesh().magSf()`, `fvc::interpolate(field)` of a `volScalarField` of the run (linear), `lookupObject<surfaceScalarField>` of a face flux of the run (`phi`, OpenFOAM 13's `alphaPhi.<phase>` in incompressibleVoF), `slicedSurfaceScalarField(..., field, false).splice()` (all faces in OpenFOAM's numbering), `lookupObject<uniformDimensionedVectorField>("g")`, `fvc::domainIntegrate`; OpenFOAM 13's parshallFlume `flumeMonitor` runs as written |
@@ -239,6 +240,19 @@ solvers (`pointDisplacement`, `pointDisplacementy`, ...): the code sees the
 time, `this->patch().Cf()` as the patch points and sets the values with
 `operator==` (XiDyMFoam oscillatingCylinder, validated in
 `tests/combustion/xi_validation.sh`).
+
+A coded motion solver (OpenFOAM v2412's `motionSolver coded`, in
+`constant/dynamicMeshDict` with `name`, `code`, `codeInclude` and
+`localCode`) gives the new mesh points: `code` is the body of
+`curPoints()` and returns a `tmp<pointField>`, with `points0()` (the
+initial points), `mesh().time()` and `mesh().points()` (the current ones).
+`boundBox(points, doReduce)` (`min()`, `max()`, `span()`, `centre()`,
+`mag()`) and `tmp<T>::New(...)` are available for it. It runs in
+`moveDynamicMesh` and the solvers that move a mesh with a motion solver
+(the v2412 twistingColumn tutorial matches v2412 to the last bit; gate
+v2412CodedMotion, `tests/solvers/v2412_coded_motion_validation.sh`). As
+in v2412, such a case needs no time directory: the run starts from
+controlDict's `startTime`.
 
 `vela -postProcess -dict <file>` runs the `functions` of another file
 instead of controlDict's, as OpenFOAM's `-postProcess -dict` (tutorials

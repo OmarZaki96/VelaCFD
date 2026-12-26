@@ -1,0 +1,1 @@
+- Decomposed OpenFOAM 13 cases with non-conformal couples no longer hang at start-up when only some processors hold a `nonConformalProcessorCyclic` patch: all processors now take the same cyclicAMI fallback.

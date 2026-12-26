@@ -225,7 +225,9 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, bool polyFaces) {
     // Cyclics (translational or rotational): the points of face k of one side and of its
     // partner, matched through the rigid transform.
     couplePartnerPatch_.assign(mesh.patches.size(), -1);
-    const scalar tol = scalar(1e-6) * level0Edge_;
+    // (OpenFOAM's default matchTolerance, 1e-4, of the edge length: a pipe
+    // cut by a rotational cyclic is only round-off rotationally symmetric.)
+    const scalar tol = scalar(1e-4) * level0Edge_;
     for (std::size_t a = 0; a < mesh.patches.size(); ++a) {
         const Patch& pa = mesh.patches[a];
         if (pa.type != "cyclic" && pa.type != "cyclicSlip") continue;
@@ -250,6 +252,22 @@ HexRefinement::HexRefinement(const PolyMesh& mesh, bool polyFaces) {
             faceCentreAndArea(mesh, pb.start + k, cb, sb);
             if (k == 0) {
                 R = rotationOnto(sa / mag(sa), -sb / mag(sb));
+                const PatchCoupling& cp = pa.coupling;
+                if (cp.transform == "rotational" && cp.hasRotationAngle && mag(cp.rotationAxis) > 0) {
+                    // The stated rotation, in whichever sense takes this
+                    // side's first face onto its partner's.
+                    const Vec3 u = cp.rotationAxis / mag(cp.rotationAxis);
+                    const auto about = [&](scalar deg) {
+                        const scalar th = deg * scalar(M_PI) / 180, c = std::cos(th), s = std::sin(th);
+                        return Tensor{c + u.x * u.x * (1 - c),       u.x * u.y * (1 - c) - u.z * s, u.x * u.z * (1 - c) + u.y * s,
+                                      u.y * u.x * (1 - c) + u.z * s, c + u.y * u.y * (1 - c),       u.y * u.z * (1 - c) - u.x * s,
+                                      u.z * u.x * (1 - c) - u.y * s, u.z * u.y * (1 - c) + u.x * s, c + u.z * u.z * (1 - c)};
+                    };
+                    const Tensor Rp = about(cp.rotationAngle), Rm = about(-cp.rotationAngle);
+                    const Vec3 o = cp.rotationCentre;
+                    const scalar ep = mag(dot(Rp, ca - o) + o - cb), em = mag(dot(Rm, ca - o) + o - cb);
+                    R = ep <= em ? Rp : Rm;
+                }
                 t = cb - dot(R, ca);
             }
             if (mag(dot(R, ca) + t - cb) > tol)

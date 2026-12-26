@@ -86,7 +86,7 @@ class TableF : public Function1<T> {
 public:
     enum class Bounds { clamp, error, warn, repeat };
     TableF(std::vector<std::pair<double, T>> pts, Bounds b, bool step, std::string ctx)
-        : pts_(std::move(pts)), bounds_(b), step_(step), ctx_(std::move(ctx)) {
+        : pts_(std::move(pts)), bounds_(b), step_(step), ctx_(std::move(ctx)), foundation_(io::foundationDialect()) {
         if (pts_.empty()) throw std::runtime_error(ctx_ + ": table has no entries");
         for (std::size_t i = 1; i < pts_.size(); ++i) {
             if (!(pts_[i].first > pts_[i - 1].first))
@@ -104,8 +104,13 @@ public:
                     throw std::runtime_error(ctx_ + ": " + std::to_string(x) + " is outside the table range");
                 case Bounds::repeat: {
                     const double span = x1 - x0;
-                    x = x0 + std::fmod(x - x0, span);
-                    if (x < x0) x += span;
+                    if (foundation_) {
+                        // OpenFOAM 13 Table: shifted by whole periods.
+                        x -= std::floor((x - x0) / span) * span;
+                    } else {
+                        x = x0 + std::fmod(x - x0, span);
+                        if (x < x0) x += span;
+                    }
                     break;
                 }
                 case Bounds::clamp:
@@ -121,10 +126,17 @@ public:
         const auto& hi = *it;
         const auto& lo = *(it - 1);
         if (step_) return lo.second;
-        // OpenFOAM's linearInterpolationWeights: w0 = (x1 - x)/(x1 - x0),
-        // w1 = 1 - w0, value w0 y0 + w1 y1.
-        const scalar w0 = static_cast<scalar>((hi.first - x) / (hi.first - lo.first));
-        const scalar w1 = scalar(1.0) - w0;
+        // OpenFOAM's linearInterpolationWeights: v1912 w0 = (x1 - x)/(x1 -
+        // x0), w1 = 1 - w0; OpenFOAM 13 w1 = (x - x0)/(x1 - x0), w0 = 1 - w1;
+        // value w0 y0 + w1 y1.
+        scalar w0, w1;
+        if (foundation_) {
+            w1 = static_cast<scalar>((x - lo.first) / (hi.first - lo.first));
+            w0 = scalar(1.0) - w1;
+        } else {
+            w0 = static_cast<scalar>((hi.first - x) / (hi.first - lo.first));
+            w1 = scalar(1.0) - w0;
+        }
         T v = w0 * lo.second;
         v = v + w1 * hi.second;
         return v;
@@ -164,6 +176,7 @@ private:
     Bounds bounds_;
     bool step_;
     std::string ctx_;
+    bool foundation_ = false;  // OpenFOAM 13 weights and repeat
 };
 
 template <class T>
@@ -239,6 +252,24 @@ public:
         }
         const scalar a = amplitude_->value(t) * static_cast<scalar>(w);
         return mulCmpt(scale_->value(t), FieldTraits<T>::uniform(a)) + level_->value(t);
+    }
+    // OpenFOAM v2606 integrates sine as cosValue(x2) - cosValue(x1) and
+    // cosine as sinValue(x1) - sinValue(x2): the other wave form at the two
+    // ends (amplitude scale wave + level), without the 1/(2 pi frequency)
+    // factor or the level's integral. Earlier ESI releases and v1912 have
+    // no integral for them.
+    bool integrable() const override {
+        return kind_ != Kind::square && !io::foundationDialect() && io::esiVersion() >= 2606;
+    }
+    T integrate(double x1, double x2) const override {
+        const auto other = [&](double t) {
+            const double cycle =
+                frequency_ ? (t - t0_) * frequency_->value(t) : (t - t0_) / (period_->value(t) + 1e-300);
+            const double w = kind_ == Kind::cosine ? std::sin(2 * pi * cycle) : std::cos(2 * pi * cycle);
+            const scalar a = static_cast<scalar>(w) * amplitude_->value(t);
+            return mulCmpt(scale_->value(t), FieldTraits<T>::uniform(a)) + level_->value(t);
+        };
+        return kind_ == Kind::cosine ? other(x1) - other(x2) : other(x2) - other(x1);
     }
 
 private:
@@ -413,11 +444,18 @@ private:
 template <class T>
 class RampF : public Function1<T> {
 public:
-    enum class Shape { linear, quadratic, halfCosine, quarterSine, quarterCosine };
-    RampF(Shape s, double start, double duration, std::string name)
-        : shape_(s), start_(start), duration_(duration), name_(std::move(name)) {}
+    enum class Shape { linear, quadratic, halfCosine, quarterSine, quarterCosine, step };
+    RampF(Shape s, double start, double duration, std::string name, double interval = 0)
+        : shape_(s), start_(start), duration_(duration), name_(std::move(name)), interval_(interval) {}
     std::string type() const override { return name_; }
     T value(double t) const override {
+        if (shape_ == Shape::step) {
+            // OpenFOAM v2412 stepRamp (adjoint library): steps of
+            // `interval`, floor(duration/interval) of them (at least 1).
+            const double steps = std::max(std::floor(duration_ / interval_), 1.0);
+            const double r = std::max(std::min((std::floor((t - start_) / interval_) + 1) / steps, 1.0), 0.0);
+            return FieldTraits<T>::uniform(static_cast<scalar>(r));
+        }
         const double x = std::clamp((t - start_) / duration_, 0.0, 1.0);
         double r = x;
         switch (shape_) {
@@ -435,6 +473,8 @@ public:
             case Shape::quarterCosine:
                 r = 1 - std::cos(0.5 * pi * x);
                 break;
+            case Shape::step:
+                break;
         }
         return FieldTraits<T>::uniform(static_cast<scalar>(r));
     }
@@ -443,6 +483,7 @@ private:
     Shape shape_;
     double start_, duration_;
     std::string name_;
+    double interval_;
 };
 
 // "(x y)" pairs: "((0 1) (1 2))", optionally with a leading count.
@@ -898,8 +939,11 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
                 if (!io::unitFactor(text, f)) fail(owner, key, "cannot read the unit [" + text + "]");
                 v = v * static_cast<scalar>(f);
             }
-        } else if (coeffs.found("value")) {
-            io::TokenStream ts(coeffs.lookupStream("value"), ctx);
+        } else if (coeffs.found(key) || coeffs.found("value")) {
+            // Constant from a dictionary: the entry named as the function
+            // (a leading word, such as `constant`, skipped), else `value`.
+            io::TokenStream ts(coeffs.lookupStream(coeffs.found(key) ? key : "value"), ctx);
+            if (!ts.eof() && ts.peek().isWord()) ts.next();
             readOne(ts, v);
         } else {
             fail(owner, key, type + " needs a value");
@@ -1009,6 +1053,12 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         return std::make_unique<RampF<T>>(shape, coeffs.getOrDefault<double>("start", 0.0) * argumentUnit(),
                                           duration * argumentUnit(), type);
     }
+    if (type == "stepRamp") {
+        if (!coeffs.found("duration") || !coeffs.found("interval"))
+            fail(owner, key, type + " needs 'duration' and 'interval'");
+        return std::make_unique<RampF<T>>(S::step, coeffs.getOrDefault<double>("start", 0.0),
+                                          coeffs.get<double>("duration"), type, coeffs.get<double>("interval"));
+    }
     if (type == "squarePulse") {
         // OpenFOAM 13: 1 strictly inside (start, start + duration), else 0.
         if (!coeffs.found("duration")) fail(owner, key, type + " needs 'duration'");
@@ -1073,7 +1123,8 @@ std::vector<std::string> supportedFunction1Types() {
             "quadraticRamp",
             "halfCosineRamp",
             "quarterSineRamp",
-            "quarterCosineRamp"};
+            "quarterCosineRamp",
+            "stepRamp"};
 }
 
 template <class T>

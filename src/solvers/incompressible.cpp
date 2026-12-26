@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <limits>
 #include <ostream>
 #include <set>
 #include <stdexcept>
@@ -90,6 +91,7 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
         dt_ = dt0_ = control_.deltaT;
     }
     initDt_ = writtenDt0_ = dt_;
+    basePrecision_ = control_.timePrecision;
     name_ = io::timeName(t_ * userScale_, control_);
     fv::setRelaxationTime(t_ * userScale_);
     const std::string& sa = control_.stopAt;
@@ -185,13 +187,18 @@ void RunTime::increment() {
             control_.endTime = t_;
         }
     }
-    // OpenFOAM Time::operator++: at a write time, raise timePrecision until
-    // the name read back differs from the previous time by deltaT (within
-    // max(min(10^-precision, 0.1 deltaT), SMALL)); the raised precision stays.
-    if (writeTime_) {
-        const int maxPrecision = 3 + 15;  // 3 - log10(SMALL)
+    // OpenFOAM Time::operator++: at a write time (v1912; every step in
+    // OpenFOAM 13), raise timePrecision until the name read back differs
+    // from the previous time by deltaT (within max(min(10^-precision,
+    // 0.1 deltaT), small), OpenFOAM 13 with the controlDict precision and
+    // small = epsilon); the raised precision stays.
+    const bool foundation = io::foundationDialect();
+    if (writeTime_ || foundation) {
+        const int maxPrecision = 3 + 15;  // 3 - log10(small), both versions
+        const int tolPrecision = foundation ? basePrecision_ : control_.timePrecision;
+        const double small = foundation ? std::numeric_limits<double>::epsilon() : 1e-15;
         // In user time (crank-angle degrees on an engine), as the name is.
-        const double tol = std::max(std::min(std::pow(10.0, -control_.timePrecision), 0.1 * dt_ * userScale_), 1e-15);
+        const double tol = std::max(std::min(std::pow(10.0, -tolPrecision), 0.1 * dt_ * userScale_), small);
         auto off = [&] {
             char* end = nullptr;
             const double v = std::strtod(name_.c_str(), &end);
@@ -225,14 +232,21 @@ public:
     // An incompressible model (no density field) takes the kinematic
     // sources even where the momentum sources are density-weighted
     // (interFoam: fvOptions(k) of the mixture's incompressible model).
+    // (None yet while the turbulence model is built: the v2412 wall
+    // distance equation asks for them.)
     void addSources(fv::fvScalarMatrix& eqn) override {
+        if (!s_.fvOptions_) return;
         if (s_.densityField())
             s_.fvOptions_->addSup(eqn);
         else
             s_.fvOptions_->addSupKinematic(eqn);
     }
-    void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
-    void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
+    void constrain(fv::fvScalarMatrix& eqn) override {
+        if (s_.fvOptions_) s_.fvOptions_->constrain(eqn);
+    }
+    void correctField(fv::volScalarField& psi) override {
+        if (s_.fvOptions_) s_.fvOptions_->correct(psi);
+    }
     void addSources(fv::FvMatrix<SymmTensor>& eqn) override {
         if (s_.densityField())
             s_.fvOptions_->addSup(eqn);
@@ -274,6 +288,7 @@ public:
     const io::Case& caseRef() const override { return s().case_; }
     bool runsCloudsModel() const override { return s().runsCloudsModel(); }
     const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
+    const LaplacianMotion* laplacianMotion() const override { return s().laplacianMotion_.get(); }
     bool interfaceTrackingMesh() const override { return s().interfaceTracking_ != nullptr; }
     std::vector<Vec3> freeSurfaceControlPoints() const override {
         return s().interfaceTracking_ ? s().interfaceTracking_->controlPointsFaOrder() : std::vector<Vec3>{};
@@ -430,7 +445,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     allowAcmiScale(setup.acmiScale);
     const io::ControlDict& control = case_.control();
     io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh, setup.interfaceTracking,
-                         setup.meshToMesh);
+                         setup.meshToMesh, algorithm == "potentialFlow");
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     functionsModule_ = io::foundationDialect() && control.dict.getOrDefault<std::string>("solver", "") == "functions";
     if (functionsModule_ && control.dict.found("subSolverTime") &&
@@ -478,10 +493,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             for (const io::Entry* e : fos->entries()) {
                 if (!e->isDict() || !e->dict().getOrDefault<bool>("enabled", true)) continue;
                 const std::string type = e->dict().getOrDefault<std::string>("type", "");
-                if (type != "coded" && type != "momentum" && type != "setTimeStep" && type != "fluidMaxDeltaT")
+                // Checked in user time: these and, in OpenFOAM 13 cases
+                // (tables write the time name), the ones below.
+                static const std::set<std::string> checked = {"coded", "momentum", "setTimeStep", "fluidMaxDeltaT"};
+                static const std::set<std::string> checked13 = {"multiValveEngineState", "bXiProgress",
+                                                                "volFieldValue",         "checkMesh",
+                                                                "stopAtTimeStep",        "writeObjects"};
+                if (!checked.count(type) && !(io::foundationDialect() && checked13.count(type)))
                     io::refuse("functions", "function object " + e->keyword() + " (" + type +
                                                 ") with a crank-angle engine time (engineType crankConRod): "
-                                                "only coded, momentum, setTimeStep and fluidMaxDeltaT are supported");
+                                                "only coded, momentum, setTimeStep, fluidMaxDeltaT and (OpenFOAM 13) "
+                                                "multiValveEngineState, bXiProgress, volFieldValue, checkMesh, "
+                                                "stopAtTimeStep and writeObjects are supported");
             }
         }
     }
@@ -798,6 +821,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 
 IncompressibleSolver::~IncompressibleSolver() = default;
 
+void IncompressibleSolver::releaseSetupMemory() {
+    if (ctx_) ctx_->mesh().releaseHostGeometry();
+}
+
 void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb, bool validate) {
     const io::TurbulenceProperties& turb = *turbulenceProps_;
     log_ << "Selecting momentum transport model type "
@@ -854,8 +881,23 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
     if (!perfs.empty()) {
         // Field name without component suffix.
         std::string n = perfs.front().fieldName;
-        if (perfs.size() > 1 || (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
-                                 n.substr(0, n.size() - 1) == U_->name())) {
+        if (perfs.size() > 1) {
+            // A vector or tensor solve (Ux Uy, sigmaxx sigmaxy ...): the
+            // name its components share.
+            for (const auto& p : perfs) {
+                std::size_t k = 0;
+                while (k < n.size() && k < p.fieldName.size() && n[k] == p.fieldName[k]) ++k;
+                n.resize(k);
+            }
+            // (Uxx Uxy: the components' common start may run into them.)
+            while (!n.empty() && n.size() < perfs.front().fieldName.size() &&
+                   (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
+                   !ctx_->registry().vectorField(n) && !ctx_->registry().symmTensorField(n) &&
+                   !ctx_->registry().tensorField(n))
+                n.pop_back();
+            if (n.empty()) n = U_->name();
+        } else if (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
+                   n.substr(0, n.size() - 1) == U_->name()) {
             n = U_->name();
         }
         if (record) residuals_.emplace(n, maxInit);
@@ -932,6 +974,7 @@ void IncompressibleSolver::startFunctionObjects(const io::Dictionary& controlDic
     readRestartOldTimes();
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, controlDict);
+    functionObjectsStarted();
     if (refinement_) {
         std::string list;
         for (const auto& n : functionObjects_->withoutMeshChange()) list += (list.empty() ? "" : ", ") + n;
@@ -1393,7 +1436,11 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
     if (U_ && phi_ && case_.hasField("ddtCorrDdt0(" + U_->name() + ")", t) && case_.hasField(fluxCorr, t)) {
         std::vector<Vec3> c, b;
         readCellFieldValues<Vec3>(*ctx_, case_.readField("ddtCorrDdt0(" + U_->name() + ")", t), c, b);
+        // The ghost slots (coupled and processor faces read them as the
+        // neighbour values) are filled from the owned values.
+        c.resize(static_cast<std::size_t>(ctx_->nCellsWithGhosts()), Vec3{});
         cnCorrU_.assign(c);
+        if (ctx_->nGhosts() > 0) ctx_->fillGhosts(cnCorrU_.data());
         cnCorrUB_.assign(b);
         if (meshDynamic()) {
             cnCorrUf_.assign(readSurfaceVectorValues(*ctx_, case_.readField(fluxCorr, t)));
@@ -1493,7 +1540,11 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     // D(phi) stays zero until the third step; U's old-old level is the
     // initial field.
     const fv::volVectorField& U = *U_;
-    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
+    // ddtCorrDdt0(U) keeps its ghost values too: the flux correction
+    // interpolates it on coupled and processor faces, whose neighbours are
+    // ghosts. They follow from the ghosts of U's old levels, as OpenFOAM's
+    // patch neighbour values do.
+    const label nc = ctx_->nCellsWithGhosts(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
     if (cnCorrIndex_ != U.timeIndex()) {
         ++cnCorrSteps_;
         cnCorrIndex_ = U.timeIndex();
@@ -1649,6 +1700,22 @@ void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
             parallel_sum<scalar>(pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] > 0 ? ph[s0 + k] : scalar(0); });
         massIn += in;
         (fixedForAdjustPhi(pf) ? fixedOut : adjOut) += out;
+    }
+    if (io::foundationDialect()) {
+        // OpenFOAM 13 skips only processor patches in the sums (v1912 and
+        // v2412 every coupled one): a cyclic's flux counts as inflow and
+        // adjustable outflow. It still scales only the plain patches.
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            const std::string& t = ctx_->patches()[i].type;
+            if (pf.isEmpty() || !pf.coupled() || pf.size() == 0 || t == "processor" || t == "processorCyclic") continue;
+            if (!ctx_->mesh().coupledPatch(i)) continue;
+            const label f0 = ctx_->mesh().coupledFace(i, 0);
+            massIn += parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[f0 + k] < 0 ? -ph[f0 + k] : scalar(0); });
+            adjOut += parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[f0 + k] > 0 ? ph[f0 + k] : scalar(0); });
+        }
     }
     scalar sums[3] = {static_cast<scalar>(massIn), static_cast<scalar>(fixedOut), static_cast<scalar>(adjOut)};
     parallel::sum(sums, 3);
@@ -2247,6 +2314,7 @@ void IncompressibleSolver::writeFields() {
     writeRefinedMesh();
     writeLayerMesh();
     writeMeshToMeshMesh();
+    writeAmiMesh();
     fvOptions_->write(case_.dataDir() + "/" + time_->timeName());
     writeExtraFiles(case_.dataDir() + "/" + time_->timeName());
     {

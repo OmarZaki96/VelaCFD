@@ -26,7 +26,8 @@
 # Must-fail controls: direction (0.3 0.2 1.01) and cut normal (1 -1 0.301)
 # in the VelaCFD copy.
 #
-# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
+# MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference
+# (MAKE_REFERENCE=raw: only the raw cut planes).
 #
 # Usage: tests/io/foundation_cut_layer_average_validation.sh <build-dir> [work-dir]
 
@@ -62,6 +63,12 @@ CUTS=(
     "c2|cutPlaneSurface(name=c2, T, point=(0 0 0), normal=(1 -1 0), interpolate=no)"
     "c3|cutPlaneSurface(name=c3, U, point=(0 0 0.035), normal=(0 0 1), interpolate=no)"
     "c4|cutPlaneSurface(name=c4, T, point=(0.0111111111111111 0 0), normal=(1 0 0), interpolate=no)"
+)
+# name|-func call of cut planes written with OpenFOAM 13's raw surface
+# writer (rawSetWriter on the face centres or points: <surface>.xy)
+RAWCUTS=(
+    "r1|cutPlaneSurface(name=r1, T, U, point=(0.05 0.05 0.03), normal=(1 -1 0.3), interpolate=no, surfaceFormat=raw)"
+    "r2|cutPlaneSurface(name=r2, U, T, point=(0 0 0.035), normal=(0 0 1), interpolate=yes, surfaceFormat=raw)"
 )
 
 header() {
@@ -190,6 +197,21 @@ serialFunctions() {  # dir
 }
 SL='streamlinesPatch(p,patch=walls,nPoints=12,U=reconstruct(phi))'
 
+rawReference() {  # case dir
+    local c=$1 s
+    for s in "${RAWCUTS[@]}"; do
+        (cd "$c" && foamPostProcess -time 0 -func "${s#*|}" >> log.foamPostProcess 2>&1) ||
+            { echo "OpenFOAM failed: ${s#*|}"; exit 1; }
+        cp "$c/postProcessing/${s%%|*}/0/cutPlane.xy" "$REF/rawCut_${s%%|*}.xy"
+    done
+}
+if [ "${MAKE_REFERENCE:-}" = raw ]; then  # the raw cut planes only
+    c="$WORK/ref"
+    setUp "$c"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+    rawReference "$c"
+    exit 0
+fi
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     s="$WORK/refSerial"
     setUp "$s"
@@ -211,6 +233,7 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             { echo "OpenFOAM failed: ${s#*|}"; exit 1; }
         cp "$c/postProcessing/${s%%|*}/0/cutPlane.vtk" "$REF/cutPlane_${s%%|*}.vtk"
     done
+    rawReference "$c"
     cutTests "$c"
     (cd "$c" && foamPostProcess -time 0 -func cutTests >> log.foamPostProcess 2>&1) || { echo "OpenFOAM failed: cutTests"; exit 1; }
     for s in "${CUT_FILE[@]}"; do cp "$c/postProcessing/cutTests/0/${s%%|*}.vtk" "$REF/cutPlane_${s%%|*}.vtk"; done
@@ -226,8 +249,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
 fi
 
 # The graph: the same header and rows, values within the tolerance.
-compareGraph() {  # file reference tol
-    python3 - "$1" "$2" "$3" <<'EOF'
+compareGraph() {  # file reference tol [floor of the reference magnitude]
+    python3 - "$1" "$2" "$3" "${4:-1e-12}" <<'EOF'
 import sys
 try:
     a = open(sys.argv[1]).read().splitlines()
@@ -244,7 +267,7 @@ for la, lb in zip(a[1:], b[1:]):
         sys.exit(f"  row differs:\n  {la}\n  {lb}")
     for u, v in zip(x, y):
         u, v = float(u), float(v)
-        worst = max(worst, abs(u - v) / max(abs(v), 1e-12))
+        worst = max(worst, abs(u - v) / max(abs(v), float(sys.argv[4])))
 print(f"  {sys.argv[1].split('/postProcessing/')[-1]}: max relative difference {worst:.3e} (tol {tol:g})")
 sys.exit(0 if worst <= tol else 1)
 EOF
@@ -265,6 +288,17 @@ for s in "${SPECS[@]}"; do
     fi
 done
 
+for s in "${RAWCUTS[@]}"; do
+    n=${s%%|*}
+    (cd "$c" && "$BUILD/vela" foamPostProcess -time 0 -func "${s#*|}" >> log.foamPostProcess 2>&1) ||
+        { tail -n 20 "$c/log.foamPostProcess"; exit 1; }
+    # (interpolated values at wall points: round-off of zero)
+    if compareGraph "$c/postProcessing/$n/0/cutPlane.xy" "$REF/rawCut_$n.xy" 1e-12 1e-2; then
+        echo "PASS raw cut plane $n"
+    else
+        echo "FAIL raw cut plane $n"; fail=1
+    fi
+done
 for s in "${CUTS[@]}"; do
     n=${s%%|*}
     (cd "$c" && "$BUILD/vela" foamPostProcess -time 0 -func "${s#*|}" >> log.foamPostProcess 2>&1) ||

@@ -1,0 +1,2 @@
+- OpenFOAM 13/14 cases: `sets`, field operations such as `mag`, `time` and `fieldMinMax` now write their row at the start time, as OpenFOAM's `executeAtStart` does (shockTube's graph at time 0 is identical to OpenFOAM 14's).
+- OpenFOAM 13/14 `wallHeatFlux` writes OpenFOAM's columns (`min [W/m^2]`, `max [W/m^2]`, `Q [W]`, `q [W/m^2]` with the patch-mean flux), the time as a number, and a row at the start time computed from `alphat` as read.
