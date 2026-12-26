@@ -42,6 +42,7 @@
 #include "vela/io/values.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/utilities/create_non_conformal_couples.hpp"
 #include "vela/utilities/create_zones.hpp"
 #include "vela/utilities/topo_sources.hpp"
@@ -625,9 +626,12 @@ void setFoundationZones(const io::Dictionary& dict, const io::Case& c, const Pol
 
 int runSetFields(const std::vector<std::string>& args) {
     std::string caseDir = ".", dictPath, region;
+    bool parallelRun = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
-        if ((a == "-case" || a == "-dict") && i + 1 < args.size()) {
+        if (a == "-parallel") {
+            parallelRun = true;
+        } else if ((a == "-case" || a == "-dict") && i + 1 < args.size()) {
             (a == "-case" ? caseDir : dictPath) = args[++i];
         } else if (a == "-region" && i + 1 < args.size()) {
             region = args[++i];
@@ -641,6 +645,20 @@ int runSetFields(const std::vector<std::string>& args) {
         }
     }
     try {
+        // -parallel (mpirun -np <n>): each process sets the fields of its
+        // processor directory (the case reads the processor's mesh and
+        // fields, system/ from the case); only the first one logs. The
+        // processor patch values are left to the solver's start.
+        if (parallelRun) {
+            int argc0 = 0;
+            char** argv0 = nullptr;
+            if (!parallel::init(argc0, argv0, true))
+                throw std::runtime_error("-parallel: this VelaCFD was built without MPI (VELA_ENABLE_MPI)");
+            if (parallel::myRank() != 0) {
+                static std::ostream* null = new std::ostream(nullptr);
+                std::cout.rdbuf(null->rdbuf());
+            }
+        }
         // -region: the mesh, fields and system/<region>/setFieldsDict of
         // one region of a multi-region case.
         io::Case c(caseDir, region);

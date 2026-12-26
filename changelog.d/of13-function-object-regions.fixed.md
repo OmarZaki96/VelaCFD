@@ -1,0 +1,5 @@
+- OpenFOAM 13/14 `volFieldValue` accepts `minMag` and `maxMag`, and `min`, `max`, `minMag` and `maxMag` with `writeLocation` write the location and cell of the extreme value, as OpenFOAM 13 does. Its log line and read report follow OpenFOAM 13.
+- OpenFOAM 13 `specieFlux` and `cutLayerAverage` write their start-time row.
+- v1912 `solverInfo` columns follow OpenFOAM v1912's own field order.
+- OpenFOAM 13 multi-region cases: `residuals` of a solid region reports its energy `e`; function objects of a compressibleVoF region run, and a compressibleVoF region hosts the solid regions' function objects when the case has no fluid region; coupled walls keep the values read from file until their first update, so start-time rows match OpenFOAM 13.
+- `wallHeatFlux` with `phase` is refused with a clear message instead of being ignored.

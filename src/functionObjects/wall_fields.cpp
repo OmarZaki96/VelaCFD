@@ -149,6 +149,12 @@ MinMax patchStats(const std::vector<Vec3>& s, label b0, label n) {
 
 WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
+    // OpenFOAM 13's multiphaseEuler wallHeatFlux of one phase (phase <name>:
+    // the phase's thermophysical transport, field wallHeatFlux.<name>).
+    if (kind_ == Kind::wallHeatFlux && dict.found("phase"))
+        io::refuse("functionObjects", dict.path() + "/phase: wallHeatFlux of the phase " +
+                                          dict.get<std::string>("phase") +
+                                          " (the heat flux of one phase of a multiphase solver)");
     multiphase_ = kind_ == Kind::wallHeatFlux && !host.thermo() && host.context().registry().boundaryKappaEff() &&
                   host.findScalarField("T");
     if (host.compressible() && !host.thermo() && !multiphase_) {
@@ -234,7 +240,11 @@ void WallFunctionObject::reportWallHeatFlux() {
     DatFile& f = file("wallHeatFlux");
     if (!headerWritten_) {
         f.header("Wall heat-flux");
-        f.columns({"patch", "min", "max", "integral"});
+        // OpenFOAM 13/14 add the patch-mean flux and units to the names.
+        if (io::foundationDialect())
+            f.columns({"patch", "min [W/m^2]", "max [W/m^2]", "Q [W]", "q [W/m^2]"});
+        else
+            f.columns({"patch", "min", "max", "integral"});
         headerWritten_ = true;
     }
     for (label i : patches_) {
@@ -242,11 +252,25 @@ void WallFunctionObject::reportWallHeatFlux() {
         const label b0 = pl[i].start - nInt;
         MinMax s = patchStats(qb, b0, pl[i].size);
         scalar integral = 0;
+        scalar area = 0;
         for (label k = 0; k < pl[i].size; ++k) {
-            integral +=
-                qb[static_cast<std::size_t>(b0 + k)] * mag(geo.faceAreas[static_cast<std::size_t>(pl[i].start + k)]);
+            const scalar a = mag(geo.faceAreas[static_cast<std::size_t>(pl[i].start + k)]);
+            integral += qb[static_cast<std::size_t>(b0 + k)] * a;
+            area += a;
         }
         integral = parallel::sum(integral);
+        if (io::foundationDialect()) {
+            const scalar mean = integral / parallel::sum(area);
+            if (log_) {
+                log << "    min, max, Q [W], q [W/m^2] for patch " << pl[i].name << " = " << host_.num(s.mn.x) << ", "
+                    << host_.num(s.mx.x) << ", " << host_.num(integral) << ", " << host_.num(mean) << "\n";
+            }
+            // The time column is the user time as a number, not the name.
+            f.os() << f.fmt(std::strtod(host_.timeName().c_str(), nullptr));
+            f.word(pl[i].name) << s.mn.x << s.mx.x << integral << mean;
+            f.endRow();
+            continue;
+        }
         if (log_) {
             log << "    min/max/integ(" << pl[i].name << ") = " << host_.num(s.mn.x) << ", " << host_.num(s.mx.x)
                 << ", " << host_.num(integral) << "\n";

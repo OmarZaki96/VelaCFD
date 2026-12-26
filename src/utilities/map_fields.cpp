@@ -786,9 +786,11 @@ int runMapFields(const std::vector<std::string>& argv) {
         if (a.method != "interpolate" && a.method != "mapNearest" && a.method != "cellPointInterpolate")
             throw std::runtime_error("Unknown mapMethod " + a.method +
                                      ". Valid options are: mapNearest, interpolate and cellPointInterpolate");
-        // A relative source case is relative to the target case, as in OpenFOAM.
+        // A relative source case is relative to the target case, as in
+        // OpenFOAM v1912; OpenFOAM 13 makes it absolute from the working
+        // directory (fileName::toAbsolute).
         fs::path src(a.source);
-        if (src.is_relative()) src = fs::path(a.caseDir) / src;
+        if (src.is_relative() && !io::foundationDialect()) src = fs::path(a.caseDir) / src;
         if (!a.consistent && !io::foundationDialect() && io::esiVersion() >= 2412)
             return mapSubMesh2412(a.caseDir, a.source, a.sourceTime, a.method, a.methodGiven);
         if (!a.consistent) {

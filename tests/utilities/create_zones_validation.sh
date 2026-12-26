@@ -30,6 +30,10 @@
 #               from system/air): intersection (cells, oriented faces),
 #               remove, disk and cylinder surfaces, a radius read from
 #               another file with $params!geom/r; zone files and log
+#   cylBaffles  createBaffles with a cylinder surface (the faces whose
+#               owner-to-neighbour centre segment crosses it, flipped by the
+#               surface normal) on a mesh whose vertices #codeStream makes
+#               with transformField.H (Rz, transform, pointField append)
 #   zeroDimensionalMesh  OpenFOAM 13's one-cell mesh (files and log)
 #   splitBaffles  OpenFOAM 13's splitBaffles on the baffles case (the points
 #               the two sides of the plate share are duplicated, the cyclic
@@ -183,6 +187,55 @@ EOF
     } > "$c/system/createBafflesDict"
 }
 
+setUpCylBaffles() {  # dir
+    local c=$1
+    rm -rf "$c"; mkdir -p "$c/system" "$c/constant"
+    { header dictionary controlDict
+      echo "application foamRun; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;"
+      echo "writeControl timeStep; writeInterval 1; writeFormat ascii; writePrecision 12;"
+    } > "$c/system/controlDict"
+    { header dictionary blockMeshDict
+      cat <<'EOF2'
+halfWidth 0.5;
+vertices #codeStream
+{
+    codeInclude
+    #{
+        #include "pointField.H"
+        #include "transformField.H"
+    #};
+    code
+    #{
+        const pointField corner({point(-$halfWidth, -$halfWidth, 0)});
+        pointField points;
+        for (label i = 0; i < 4; i++)
+        {
+            points.append(transform(Rz(degToRad(i*90)), corner));
+        }
+        points.append(points + vector(0, 0, 0.1));
+        os << points;
+    #};
+};
+blocks ( hex (0 1 2 3 4 5 6 7) (17 15 1) simpleGrading (1 1.2 1) );
+boundary ( walls { type wall; faces ((0 3 2 1) (4 5 6 7) (0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); } );
+EOF2
+    } > "$c/system/blockMeshDict"
+    { header dictionary createBafflesDict
+      cat <<'EOF2'
+internalFacesOnly true;
+baffles
+{
+    ring
+    {
+        type surface; surface cylinder; point1 (0.03 -0.02 -100); point2 (0.03 -0.02 100); radius 0.31;
+        owner { name ring1; type patch; }
+        neighbour { name ring2; type patch; }
+    }
+}
+EOF2
+    } > "$c/system/createBafflesDict"
+}
+
 setUpRegions() {  # dir disk-radius
     local c=$1 r=$2
     rm -rf "$c"; mkdir -p "$c/system/air"
@@ -258,6 +311,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         gzip -9 -c "$WORK/baffles/constant/polyMesh/$f" > "$REF/splitBaffles/$f.gz"
     done
     sed -n '/^Create time/,$p' "$WORK/baffles/log.splitBaffles" | gzip -9 > "$REF/splitBaffles/log.gz"
+    setUpCylBaffles "$WORK/cylBaffles"
+    (cd "$WORK/cylBaffles" && blockMesh > log.blockMesh 2>&1 && createBaffles > log.createBaffles 2>&1) ||
+        { echo "OpenFOAM failed for cylBaffles"; exit 1; }
+    mkdir -p "$REF/cylBaffles"
+    for f in $MESH; do
+        [ -f "$WORK/cylBaffles/constant/polyMesh/$f" ] || continue
+        gzip -9 -n -c "$WORK/cylBaffles/constant/polyMesh/$f" > "$REF/cylBaffles/$f.gz"
+    done
     setUpRegions "$WORK/regions" 0.19
     (cd "$WORK/regions" && blockMesh -region air > log.blockMesh 2>&1 &&
         createZones -region air -dict createZonesDict.air > log.createZones 2>&1) ||
@@ -397,6 +458,12 @@ runRegions() {  # dir disk-radius -> 0 when zone files and log match
         { echo "  log differs"; r=1; }
     return $r
 }
+
+echo "== cylBaffles (createBaffles with a cylinder surface)"
+setUpCylBaffles "$WORK/cylBaffles"
+(cd "$WORK/cylBaffles" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+    "$BUILD/vela" createBaffles > log.createBaffles 2>&1) || { echo "vela failed for cylBaffles"; tail -5 "$WORK/cylBaffles"/log.*; exit 1; }
+if meshSame "$REF/cylBaffles" "$WORK/cylBaffles/constant/polyMesh"; then echo "PASS cylBaffles"; else echo "FAIL cylBaffles"; fail=1; fi
 
 echo "== regions"
 if runRegions "$WORK/regions" 0.19; then echo "PASS regions"; else echo "FAIL regions"; fail=1; fi

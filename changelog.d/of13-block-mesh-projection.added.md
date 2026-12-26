@@ -1,0 +1,1 @@
+- `vela blockMesh` on OpenFOAM 13 cases accepts `type triSurface` geometry (including a gzipped file in `constant/geometry`), projects onto geometry when `convertToMeters`/`scale` is not 1, and stops face projection with OpenFOAM 13's rule (absolute floor of 1e-4 per point, judged before the second correction). The ballValve tutorial's mesh now matches OpenFOAM 13's.

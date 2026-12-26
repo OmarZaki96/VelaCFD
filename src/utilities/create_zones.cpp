@@ -27,13 +27,17 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
+#include "../fv/coded/coded_library.hpp"
 #include "field_files.hpp"
+#include "searchable_surface_line.hpp"
 #include "tri_surface_io.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
@@ -43,6 +47,7 @@
 #include "vela/io/values.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/utilities/set_waves.hpp"
 
 namespace vela::utilities {
 
@@ -109,6 +114,26 @@ bool hasCoupled(const PolyMesh& m) {
 }
 
 ZoneSet generate(const std::string& name, const io::Dictionary& dict, const std::string& type, Ctx& c);
+
+// The face each cyclic (or cyclicSlip) face is coupled to, matched in order
+// with the neighbour patch's faces; -1 elsewhere. Other couplings are
+// refused (`what` names the selection for the message).
+std::vector<label> cyclicPartners(const PolyMesh& m, const std::string& what) {
+    std::vector<label> partner(static_cast<std::size_t>(m.nFaces()), -1);
+    for (const Patch& p : m.patches) {
+        if (p.type == "cyclic" || p.type == "cyclicSlip") {
+            const auto it = std::find_if(m.patches.begin(), m.patches.end(),
+                                         [&](const Patch& q) { return q.name == p.coupling.neighbourPatch; });
+            if (it == m.patches.end() || it->size != p.size)
+                throw std::runtime_error(what + ": cyclic " + p.name + " has no matching neighbour patch");
+            for (label i = 0; i < p.size; ++i) partner[static_cast<std::size_t>(p.start + i)] = it->start + i;
+        } else if (p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "processor" ||
+                   p.type == "processorCyclic" || p.type == "nonConformalCyclic") {
+            io::refuse(kTool, what + " on a mesh with " + p.type + " patches");
+        }
+    }
+    return partner;
+}
 
 // zoneGeneratorList(mesh, dict): the entries of `dict` that are generators
 // (dictionaries; empty entries `<zone>;` look a zone up).
@@ -422,8 +447,7 @@ ZoneSet faceGenerate(const io::Dictionary& d, Ctx& c) {
                 for (label x : *zs.cells)
                     for (label f : c.cellFaces[static_cast<std::size_t>(x)]) sel[static_cast<std::size_t>(f)] = 1;
             } else {
-                if (hasCoupled(m))
-                    io::refuse(kTool, d.path() + ": cellFaces " + mode + " on a mesh with coupled patches");
+                const std::vector<label> partner = cyclicPartners(m, d.path() + ": cellFaces " + mode);
                 for (label f = 0; f < m.nInternalFaces(); ++f) {
                     const bool o = in[static_cast<std::size_t>(m.owner[f])];
                     const bool n = in[static_cast<std::size_t>(m.neighbour[f])];
@@ -437,9 +461,25 @@ ZoneSet faceGenerate(const io::Dictionary& d, Ctx& c) {
                         flip[static_cast<std::size_t>(f)] = 1;
                     }
                 }
-                if (mode == "outer")
-                    for (label f = m.nInternalFaces(); f < m.nFaces(); ++f)
-                        if (in[static_cast<std::size_t>(m.owner[f])]) sel[static_cast<std::size_t>(f)] = 1;
+                for (label f = m.nInternalFaces(); f < m.nFaces(); ++f) {
+                    const auto fi = static_cast<std::size_t>(f);
+                    const bool o = in[static_cast<std::size_t>(m.owner[f])];
+                    if (partner[fi] < 0) {
+                        if (mode == "outer" && o) sel[fi] = 1;
+                        continue;
+                    }
+                    // (a cyclic face: the cell across the couple)
+                    const bool n = in[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(partner[fi])])];
+                    if (mode == "inner") {
+                        if (o && n) sel[fi] = 1;
+                    } else if (o && !n) {
+                        sel[fi] = 1;
+                        flip[fi] = 0;
+                    } else if (!o && n) {
+                        sel[fi] = 1;
+                        flip[fi] = 1;
+                    }
+                }
             }
         }
         if (zs.faces)
@@ -510,7 +550,10 @@ label findCell(const Ctx& c, const Vec3& p) {
 // region whose area-weighted centre is nearest the point.
 ZoneSet planeGenerate(const io::Dictionary& d, Ctx& c) {
     const PolyMesh& m = *c.mesh;
-    if (hasCoupled(m)) io::refuse(kTool, d.path() + ": plane zones on a mesh with coupled patches");
+    // Cyclic patches (faces matched in order with the neighbour patch's)
+    // take the neighbour cell's centre across the couple, moved by the
+    // translation between the two faces; other couplings are refused.
+    const std::vector<label> partner = cyclicPartners(m, d.path() + ": plane zones");
     const Vec3 pt = vec(d, "point"), nrm = vec(d, "normal");
     const std::string inc = d.getOrDefault<std::string>("include", "all");
     if (inc != "all" && inc != "closest") throw std::runtime_error(d.path() + ": include must be all or closest");
@@ -521,6 +564,29 @@ ZoneSet planeGenerate(const io::Dictionary& d, Ctx& c) {
     for (label f = 0; f < m.nInternalFaces(); ++f)
         if (above[static_cast<std::size_t>(m.owner[f])] != above[static_cast<std::size_t>(m.neighbour[f])])
             faces.push_back(f);
+    bool coupledFaces = false;
+    {
+        std::vector<char> on(static_cast<std::size_t>(m.nFaces()), 0);
+        for (label fl = m.nInternalFaces(); fl < m.nFaces(); ++fl) {
+            const auto f = static_cast<std::size_t>(fl);
+            if (partner[f] < 0) continue;
+            const auto g = static_cast<std::size_t>(partner[f]);
+            const Vec3 &af = c.geo->faceAreas[f], &ag = c.geo->faceAreas[g];
+            const double cosA = dot(af, ag) / std::sqrt(dot(af, af) * dot(ag, ag));
+            if (cosA > -1 + 1e-6) io::refuse(kTool, d.path() + ": plane zones across a rotational cyclic");
+            // (the neighbour cell's centre moved across the couple)
+            const Vec3 nbr = c.geo->cellCentres[static_cast<std::size_t>(m.owner[g])] +
+                             (c.geo->faceCentres[f] - c.geo->faceCentres[g]);
+            if (above[static_cast<std::size_t>(m.owner[f])] != (dot(nbr - pt, nrm) > 0)) on[f] = on[g] = 1;
+        }
+        for (label f = m.nInternalFaces(); f < m.nFaces(); ++f)
+            if (on[static_cast<std::size_t>(f)]) {
+                faces.push_back(f);
+                coupledFaces = true;
+            }
+    }
+    if (inc == "closest" && coupledFaces)
+        io::refuse(kTool, d.path() + ": include closest with plane faces on cyclic patches");
     if (inc == "closest" && !faces.empty()) {
         // Edge-connected regions, numbered by their first face.
         std::vector<label> parent(faces.size());
@@ -959,6 +1025,18 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
             return dot(dv, dv) <= r2;
         });
     }
+    if (type == "hemisphere") {
+        // OpenFOAM 14 zoneGenerators::hemisphere: inside the sphere and on
+        // the side of the centre that (axis - centre) points to (axis is
+        // read as a point).
+        const Vec3 ce = vec(d, "centre"), ax = vec(d, "axis");
+        const double r = d.get<double>("radius"), r2 = r * r;
+        const Vec3 dir = ax - ce;
+        return volumeGenerate(d, c, [&](const Vec3& q) {
+            const Vec3 dv = q - ce;
+            return dot(dv, dv) <= r2 && dot(dv, dir) >= 0;
+        });
+    }
     if (type == "cylinder" || type == "annulus") {
         const Vec3 p1 = vec(d, "point1"), p2 = vec(d, "point2");
         const Vec3 ax = p2 - p1;
@@ -1057,10 +1135,11 @@ ZoneSet generate(const std::string& name, const io::Dictionary& d, const std::st
     if (type == "difference") return unionGenerate(d, c, true);
     if (type == "surface") return surfaceGenerate(d, c);
     if (type == "cylinderHeadPoints") return cylinderHeadGenerate(d, c);
-    io::refuse(kTool, d.path() + ": zone generator " + type +
-                          " (box, sphere, cylinder, annulus, containsPoints, lookup, face, patch, normal, plane, "
-                          "point, union, intersection, remove, "
-                          "difference, surface and cylinderHeadPoints are supported)");
+    io::refuse(kTool,
+               d.path() + ": zone generator " + type +
+                   " (box, sphere, hemisphere, cylinder, annulus, containsPoints, lookup, face, patch, normal, plane, "
+                   "point, union, intersection, remove, "
+                   "difference, surface and cylinderHeadPoints are supported)");
     return {};
 }
 
@@ -1076,6 +1155,13 @@ void store(std::vector<io::Zone>& zones, io::Zone z) {
 
 }  // namespace
 
+SurfaceLine searchableSurfaceLine(const io::Dictionary& d, const std::string& caseDir) {
+    Ctx c;
+    c.caseDir = caseDir;
+    auto s = std::make_shared<Surface>(readSurface(d, c));
+    return [s](const Vec3& a, const Vec3& b) { return findLine(*s, a, b); };
+}
+
 bool writeOptionalEntries(const std::string& caseDir) {
     const fs::path cd = fs::path(caseDir) / "system" / "controlDict";
     if (!fs::exists(cd)) return false;
@@ -1083,6 +1169,332 @@ bool writeOptionalEntries(const std::string& caseDir) {
     const io::Dictionary* is = d.findDict("InfoSwitches");
     return is && is->getOrDefault<double>("writeOptionalEntries", 0) != 0;
 }
+
+namespace {
+
+// OpenFOAM 14's "surfaces" field function: a value inside each surface, a
+// default elsewhere, blended in the cells (patch faces) the surface cuts by
+// the fraction of the cell volume (face area) inside it. The fraction comes
+// from the signed distance of the points to the surface (negative inside):
+// the part of the element where that distance, linear along each edge, is
+// negative.
+struct InsideShape {
+    enum class Kind { sphere, cylinder, box, plane } kind;
+    D3a a{}, b{};  // sphere centre / cylinder point1 / box min / plane point; cylinder point2 / box max / normal
+    double r = 0;
+    D3a lo{}, hi{};  // bounds (a plane: none)
+    bool bounded = true;
+};
+
+InsideShape readInsideShape(const io::Dictionary& d) {
+    InsideShape s;
+    const std::string type = d.get<std::string>("type");
+    auto v = [&](const char* k) { return d3(d.get<Vec3>(k)); };
+    if (type == "sphere") {
+        s.kind = InsideShape::Kind::sphere;
+        s.a = v("centre");
+        s.r = d.get<double>("radius");
+        s.lo = sub3(s.a, {s.r, s.r, s.r});
+        s.hi = add3(s.a, {s.r, s.r, s.r});
+    } else if (type == "cylinder") {
+        s.kind = InsideShape::Kind::cylinder;
+        s.a = v("point1");
+        s.b = v("point2");
+        s.r = d.get<double>("radius");
+        for (int k = 0; k < 3; ++k) {
+            s.lo[k] = std::min(s.a[k], s.b[k]) - s.r;
+            s.hi[k] = std::max(s.a[k], s.b[k]) + s.r;
+        }
+    } else if (type == "box") {
+        s.kind = InsideShape::Kind::box;
+        s.a = v("min");
+        s.b = v("max");
+        s.lo = s.a;
+        s.hi = s.b;
+    } else if (type == "plane") {
+        s.kind = InsideShape::Kind::plane;
+        s.a = v("point");
+        const D3a n = v("normal");
+        s.b = div3(n, mag3(n));
+        s.bounded = false;
+    } else {
+        io::refuse("fieldFunction", d.path() + ": a surfaces field function surface of type '" + type +
+                                        "' (sphere, cylinder, box and plane are supported)");
+    }
+    return s;
+}
+
+// Signed distance from x to the shape's surface, negative inside.
+double signedDistance(const InsideShape& s, const D3a& x) {
+    switch (s.kind) {
+        case InsideShape::Kind::sphere: {
+            // (the distance to the nearest point on the sphere; inside where
+            // the square distance to the centre is at most the radius squared)
+            const D3a n = sub3(x, s.a);
+            const double magN = mag3(n);
+            const D3a hit = magN < kRootVSmall ? add3(s.a, D3a{s.r, 0, 0}) : add3(s.a, mul3(s.r, div3(n, magN)));
+            const double dist = mag3(sub3(x, hit));
+            return dot3(n, n) <= s.r * s.r ? -dist : dist;
+        }
+        case InsideShape::Kind::plane:
+            return dot3(sub3(x, s.a), s.b);
+        case InsideShape::Kind::box: {
+            double out = 0, in = -kVGreat;
+            for (int k = 0; k < 3; ++k) {
+                const double e = std::max(s.a[k] - x[k], x[k] - s.b[k]);  // > 0 outside this slab
+                if (e > 0) out += e * e;
+                in = std::max(in, e);
+            }
+            return out > 0 ? std::sqrt(out) : in;
+        }
+        case InsideShape::Kind::cylinder: {
+            // OpenFOAM 14's nearest point on a finite cylinder: beyond an end,
+            // the end disc; between the ends, the wall or the end disc on the
+            // nearer half's side, whichever is closer. Inside: within the ends
+            // and the radius.
+            const D3a ax = sub3(s.b, s.a);
+            const double len = mag3(ax);
+            const D3a u = div3(ax, len);
+            D3a v = sub3(x, s.a);
+            const double t = dot3(v, u);
+            v = sub3(v, mul3(t, u));
+            const double magV = mag3(v);
+            v = magV < kRootVSmall ? D3a{0, 0, 0} : div3(v, magV);
+            const bool inside = t >= 0 && t <= len && magV <= s.r;
+            D3a hit;
+            if (t <= 0) {
+                hit = add3(s.a, mul3(std::min(magV, s.r), v));
+            } else if (t >= len) {
+                hit = add3(s.b, mul3(std::min(magV, s.r), v));
+            } else {
+                D3a wall;
+                if (magV < kRootVSmall) {
+                    D3a e = cross3(D3a{1, 0, 0}, u);
+                    if (mag3(e) < 1e-15) e = cross3(D3a{0, 1, 0}, u);
+                    wall = add3(x, mul3(s.r, div3(e, mag3(e))));
+                } else {
+                    wall = add3(x, mul3(s.r - magV, v));
+                }
+                const D3a end = add3(t < 0.5 * len ? s.a : s.b, mul3(std::min(magV, s.r), v));
+                const D3a dw = sub3(x, wall), de = sub3(x, end);
+                hit = dot3(dw, dw) < dot3(de, de) ? wall : end;
+            }
+            const double dist = mag3(sub3(x, hit));
+            return inside ? -dist : dist;
+        }
+    }
+    return kVGreat;
+}
+
+// Point distances; points whose neighbourhood (the longest edge through
+// them) misses the shape's bounds are far outside.
+std::vector<double> pointDistances(const InsideShape& s, const PolyMesh& m, const std::vector<label>* pointsOnly) {
+    std::vector<double> len(m.points.size(), -kVGreat);
+    for (label f = 0; f < m.nFaces(); ++f) {
+        const label n = m.faceSize(f);
+        const label* fv = m.face(f);
+        for (label i = 0; i < n; ++i) {
+            const label p = fv[i], q = fv[(i + 1) % n];
+            const double l =
+                mag3(sub3(d3(m.points[static_cast<std::size_t>(p)]), d3(m.points[static_cast<std::size_t>(q)])));
+            len[static_cast<std::size_t>(p)] = std::max(len[static_cast<std::size_t>(p)], l);
+            len[static_cast<std::size_t>(q)] = std::max(len[static_cast<std::size_t>(q)], l);
+        }
+    }
+    std::vector<double> d(m.points.size(), 1e150);
+    auto one = [&](std::size_t p) {
+        const D3a x = d3(m.points[p]);
+        if (s.bounded)
+            for (int k = 0; k < 3; ++k)
+                if (x[k] + len[p] < s.lo[k] || x[k] - len[p] > s.hi[k]) return;
+        d[p] = signedDistance(s, x);
+    };
+    if (pointsOnly)
+        for (label p : *pointsOnly) one(static_cast<std::size_t>(p));
+    else
+        for (std::size_t p = 0; p < d.size(); ++p) one(p);
+    return d;
+}
+
+// The part of face f where d < 0, its vertices in the face's order (the
+// face's own points and the crossings of its edges), with the crossings'
+// edge keys (-1 for the face's own points).
+struct ClippedFace {
+    std::vector<D3a> pts;
+    std::vector<std::pair<label, label>> key;
+};
+// The inside (d < 0) part of a face: one piece for each run of inside
+// points between two crossings, so that inside corners that only touch
+// across the face are separate pieces (as OpenFOAM 14 cuts a face: the
+// inside side is the separated one). A face wholly inside is one piece.
+std::vector<ClippedFace> clipFace(const PolyMesh& m, label f, const std::vector<double>& d) {
+    std::vector<ClippedFace> out;
+    const label n = m.faceSize(f);
+    const label* fv = m.face(f);
+    const auto dd = [&](label i) { return d[static_cast<std::size_t>(fv[i % n])]; };
+    const auto xx = [&](label i) { return d3(m.points[static_cast<std::size_t>(fv[i % n])]); };
+    label s0 = 0;
+    while (s0 < n && dd(s0) < 0) ++s0;
+    if (s0 == n) {
+        ClippedFace c;
+        for (label i = 0; i < n; ++i) {
+            c.pts.push_back(xx(i));
+            c.key.push_back({-1, -1});
+        }
+        out.push_back(std::move(c));
+        return out;
+    }
+    ClippedFace* cur = nullptr;
+    for (label k = 0; k < n; ++k) {
+        const label i = s0 + k;
+        const double dp = dd(i), dq = dd(i + 1);
+        if (dp < 0 && cur) {
+            cur->pts.push_back(xx(i));
+            cur->key.push_back({-1, -1});
+        }
+        if ((dp < 0) != (dq < 0)) {
+            const label p = fv[i % n], q = fv[(i + 1) % n];
+            const D3a xp = xx(i), xq = xx(i + 1);
+            const double w = dp / (dp - dq);
+            if (!cur) {
+                out.emplace_back();
+                cur = &out.back();
+            }
+            cur->pts.push_back(add3(xp, mul3(w, sub3(xq, xp))));
+            cur->key.push_back({std::min(p, q), std::max(p, q)});
+            if (dp < 0) cur = nullptr;  // (the run ends at this crossing)
+        }
+    }
+    return out;
+}
+
+D3a meanPoint(const std::vector<D3a>& p) {
+    D3a m{0, 0, 0};
+    for (const D3a& x : p) m = add3(m, x);
+    return div3(m, double(p.size()));
+}
+
+// Area vector of a polygon from triangles on each edge and `base`.
+D3a fanArea(const std::vector<D3a>& p, const D3a& base) {
+    D3a a{0, 0, 0};
+    for (std::size_t i = 0; i < p.size(); ++i) {
+        const D3a& p0 = p[i];
+        const D3a& p1 = p[(i + 1) % p.size()];
+        a = add3(a, mul3(0.5, cross3(sub3(p1, p0), sub3(base, p0))));
+    }
+    return a;
+}
+
+// The cap's area vector and centre: triangles on the edges of all of its
+// loops (a cell can be cut in more than one) and the mean of all their
+// points, the centre weighted by each triangle's area projected on the
+// cap's area vector.
+std::pair<D3a, D3a> capAreaAndCentre(const std::vector<std::vector<D3a>>& loops) {
+    D3a base{0, 0, 0};
+    std::size_t np = 0;
+    for (const auto& p : loops)
+        for (const D3a& x : p) base = add3(base, x), ++np;
+    base = div3(base, double(np));
+    D3a area{0, 0, 0};
+    for (const auto& p : loops) area = add3(area, fanArea(p, base));
+    const double a2 = dot3(area, area);
+    if (a2 <= kVSmall) return {area, base};
+    D3a c{0, 0, 0};
+    for (const auto& p : loops)
+        for (std::size_t i = 0; i < p.size(); ++i) {
+            const D3a& p0 = p[i];
+            const D3a& p1 = p[(i + 1) % p.size()];
+            const D3a t = mul3(0.5, cross3(sub3(p1, p0), sub3(base, p0)));
+            c = add3(c, mul3(dot3(area, t) / a2 / 3, add3(add3(p0, p1), base)));
+        }
+    return {area, c};
+}
+
+// Fraction of each cell's volume where d < 0, as OpenFOAM 14 measures it:
+// the pyramids from the average of the cell's face centres to each face's
+// (uncut) centre, over that face's area where d < 0, plus the pyramid to
+// the cap (the surface where d = 0 inside the cell), over the cell volume.
+std::vector<double> cellInsideFractions(const PolyMesh& m, const std::vector<double>& d) {
+    const MeshGeometry g = computePolyGeometry(m);
+    std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(m.nCells));
+    for (label f = 0; f < m.nFaces(); ++f) {
+        cellFaces[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)])].push_back(f);
+        if (f < m.nInternalFaces())
+            cellFaces[static_cast<std::size_t>(m.neighbour[static_cast<std::size_t>(f)])].push_back(f);
+    }
+    std::vector<double> frac(static_cast<std::size_t>(m.nCells), 0.0);
+    for (label c = 0; c < m.nCells; ++c) {
+        const auto& cf = cellFaces[static_cast<std::size_t>(c)];
+        int nIn = 0, nAll = 0;
+        for (label f : cf)
+            for (label i = 0; i < m.faceSize(f); ++i) {
+                ++nAll;
+                nIn += d[static_cast<std::size_t>(m.face(f)[i])] < 0;
+            }
+        if (nIn == 0) continue;
+        if (nIn == nAll) {
+            frac[static_cast<std::size_t>(c)] = 1;
+            continue;
+        }
+        D3a avg{0, 0, 0};
+        for (label f : cf) avg = add3(avg, d3(g.faceCentres[static_cast<std::size_t>(f)]));
+        avg = div3(avg, double(cf.size()));
+        double vIn = 0;
+        // Cap edges: from the entry crossing to the exit crossing reversed.
+        std::map<std::pair<label, label>, std::pair<label, label>> next;
+        std::map<std::pair<label, label>, D3a> at;
+        for (label f : cf) {
+            const bool own = m.owner[static_cast<std::size_t>(f)] == c;
+            std::vector<D3a> all;
+            for (label i = 0; i < m.faceSize(f); ++i)
+                all.push_back(d3(m.points[static_cast<std::size_t>(m.face(f)[i])]));
+            for (ClippedFace& cl : clipFace(m, f, d)) {
+                if (cl.pts.size() >= 3) {
+                    const D3a a = fanArea(cl.pts, meanPoint(all));  // (the face's own orientation)
+                    vIn += (own ? 1 : -1) * dot3(a, sub3(d3(g.faceCentres[static_cast<std::size_t>(f)]), avg)) / 3;
+                }
+                if (!own) {
+                    std::reverse(cl.pts.begin(), cl.pts.end());
+                    std::reverse(cl.key.begin(), cl.key.end());
+                }
+                // In the clipped polygon (outward), a crossing followed by a
+                // crossing is a straight cut A -> B; the cap runs B -> A.
+                const std::size_t n = cl.pts.size();
+                for (std::size_t i = 0; i < n; ++i) {
+                    const std::size_t j = (i + 1) % n;
+                    if (cl.key[i].first < 0 || cl.key[j].first < 0) continue;
+                    next[cl.key[j]] = cl.key[i];
+                    at[cl.key[j]] = cl.pts[j];
+                    at[cl.key[i]] = cl.pts[i];
+                }
+            }
+        }
+        // Chain the cap edges into loops.
+        std::set<std::pair<label, label>> done;
+        std::vector<std::vector<D3a>> loops;
+        for (const auto& kv : next) {
+            if (done.count(kv.first)) continue;
+            std::vector<D3a> loop;
+            auto k = kv.first;
+            while (!done.count(k)) {
+                done.insert(k);
+                loop.push_back(at[k]);
+                const auto it = next.find(k);
+                if (it == next.end()) break;
+                k = it->second;
+            }
+            if (loop.size() >= 3) loops.push_back(std::move(loop));
+        }
+        if (!loops.empty()) {
+            const auto [area, centre] = capAreaAndCentre(loops);
+            vIn += dot3(area, sub3(centre, avg)) / 3;
+        }
+        frac[static_cast<std::size_t>(c)] = vIn / double(g.cellVolumes[static_cast<std::size_t>(c)]);
+    }
+    return frac;
+}
+
+}  // namespace
 
 void registerZonalInternalField() {
     io::setInternalFieldFunction([](const std::string& path, const io::Dictionary& spec, int nComp,
@@ -1095,6 +1507,223 @@ void registerZonalInternalField() {
         if (!fs::is_directory(caseDir / "constant", ec)) {
             region = file.parent_path().filename().string();
             caseDir = caseDir.parent_path();
+        }
+        // (OpenFOAM 14's wave field functions: the waves at the file's time.)
+        const std::string type = spec.getOrDefault<std::string>("type", "zonal");
+        if (type == "atmosphericBoundaryLayerVelocity" || type == "atmosphericBoundaryLayerTurbulentKineticEnergy" ||
+            type == "atmosphericBoundaryLayerTurbulentEpsilon") {
+            // OpenFOAM 14's atmospheric boundary layer field functions: the
+            // log-law profiles of constant/atmosphericBoundaryLayerProperties
+            // at the cell centres (Richards and Hoxey's neutral layer).
+            const bool vel = type == "atmosphericBoundaryLayerVelocity";
+            if (nComp != (vel ? 3 : 1))
+                throw std::runtime_error(path + ": " + type + " needs a " + (vel ? "vector" : "scalar") + " field");
+            const fs::path propsFile = caseDir / "constant" / region / "atmosphericBoundaryLayerProperties";
+            const io::Dictionary props = io::readDictionary(propsFile.string());
+            auto vec = [&](const char* k) {
+                const std::vector<double> v = props.get<std::vector<double>>(k);
+                if (v.size() != 3) throw std::runtime_error(propsFile.string() + ": " + k + " must be a vector");
+                const double m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                if (m < 1e-15) throw std::runtime_error(propsFile.string() + ": " + k + " must not be zero");
+                return std::array<double, 3>{v[0] / m, v[1] / m, v[2] / m};
+            };
+            // A Function2 of the flow-direction and cross coordinates; only
+            // constant values are supported.
+            auto constant2 = [&](const char* k) {
+                using T = io::Token::Type;
+                const io::TokenList& toks = props.lookupStream(k);
+                auto num = [](const io::Token& t) { return t.type == T::Label ? double(t.labelValue) : t.scalarValue; };
+                auto isNum = [](const io::Token& t) { return t.type == T::Label || t.type == T::Scalar; };
+                if (toks.size() == 1 && isNum(toks[0])) return num(toks[0]);
+                if (toks.size() == 2 && toks[0].type == T::Word && toks[0].text == "constant" && isNum(toks[1]))
+                    return num(toks[1]);
+                io::refuse("fieldFunction",
+                           propsFile.string() + ": " + k + " other than a constant value is not supported yet");
+                return 0.0;
+            };
+            const auto n = vec("flowDir"), zd = vec("zDir");
+            const double kappa = props.getOrDefault<double>("kappa", 0.41);
+            const double Cmu = props.getOrDefault<double>("Cmu", 0.09);
+            const double Uref = props.get<double>("Uref"), Zref = props.get<double>("Zref");
+            const double z0 = constant2("z0"), zGround = constant2("zGround");
+            const bool offset = props.found("Ulower");
+            const double Ulower = props.getOrDefault<double>("Ulower", 0.0);
+            const double kLower = props.getOrDefault<double>("kLower", 0.0);
+            const double epsLower = props.getOrDefault<double>("epsilonLower", 0.0);
+            const double Ustar = kappa * Uref / std::log((Zref + z0) / z0);
+            // (cell centres, or the patch's face centres for a patch value)
+            const PolyMesh mesh = io::readPolyMesh((caseDir / "constant" / region / "polyMesh").string());
+            std::vector<Vec3> centres;
+            if (patch.empty()) {
+                centres = computePolyGeometry(mesh).cellCentres;
+            } else {
+                const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                             [&](const Patch& p) { return p.name == patch; });
+                if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
+                for (label f = it->start; f < it->start + it->size; ++f) {
+                    Vec3 fc, fa;
+                    faceCentreAndArea(mesh, f, fc, fa);
+                    centres.push_back(fc);
+                }
+            }
+            values.clear();
+            for (const auto& x : centres) {
+                double c[3];
+                for (int k = 0; k < 3; ++k) c[k] = double(FieldTraits<Vec3>::cmpt(x, k));
+                const double z = zd[0] * c[0] + zd[1] * c[1] + zd[2] * c[2];
+                const double zmg = z - zGround;
+                if (vel) {
+                    const double Un = Ustar / kappa * std::log(std::max(zmg + z0, z0) / z0) + (offset ? Ulower : 0.0);
+                    for (int k = 0; k < 3; ++k) values.push_back(n[k] * Un);
+                } else if (type == "atmosphericBoundaryLayerTurbulentKineticEnergy") {
+                    const double k = Ustar * Ustar / std::sqrt(Cmu);
+                    values.push_back(offset && zmg < 0 ? kLower : k);
+                } else {
+                    const double e = Ustar * Ustar * Ustar / (kappa * (zmg + z0));
+                    values.push_back(offset && zmg < 0 ? epsLower : e);
+                }
+            }
+            return;
+        }
+        if (type == "coded") {
+            // OpenFOAM 14's coded field function: `evaluate` sets `field` from
+            // the cell centres (or the patch's face centres) C and the time t.
+            if (nComp != 1 && nComp != 3)
+                throw std::runtime_error(path +
+                                         ": a coded field function is supported for scalar and vector "
+                                         "fields only");
+            const PolyMesh mesh = io::readPolyMesh((caseDir / "constant" / region / "polyMesh").string());
+            std::vector<double> C;
+            if (patch.empty()) {
+                const MeshGeometry g = computePolyGeometry(mesh);
+                for (const auto& x : g.cellCentres)
+                    for (int k = 0; k < 3; ++k) C.push_back(double(FieldTraits<Vec3>::cmpt(x, k)));
+            } else {
+                const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                             [&](const Patch& p) { return p.name == patch; });
+                if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
+                for (label f = it->start; f < it->start + it->size; ++f) {
+                    Vec3 fc, fa;
+                    faceCentreAndArea(mesh, f, fc, fa);
+                    for (int k = 0; k < 3; ++k) C.push_back(double(FieldTraits<Vec3>::cmpt(fc, k)));
+                }
+            }
+            fv::coded::Source src;
+            src.kind = fv::coded::Source::Kind::fieldFunction;
+            const std::string fieldName = file.filename().string();
+            if (!spec.readIfPresent("name", src.name))
+                src.name = fieldName + "_" + (patch.empty() ? "internalField" : patch);
+            src.fieldType = nComp == 1 ? "scalar" : "vector";
+            src.code = fv::coded::codeEntry(spec, "evaluate");
+            src.codeInclude = fv::coded::codeEntry(spec, "codeInclude");
+            src.localCode = fv::coded::codeEntry(spec, "localCode");
+            if (src.code.empty()) throw std::runtime_error(path + ": a coded field function needs `evaluate`");
+            if (spec.found("update"))
+                io::notices().ignored(spec, "update",
+                                      "the field is set once from `evaluate`; VelaCFD does not update it in time");
+            io::notices().ignored(spec, "codeOptions",
+                                  "VelaCFD compiles the code against its own interface header; compiler options for "
+                                  "OpenFOAM libraries do not apply");
+            io::notices().ignored(spec, "codeLibs", "VelaCFD does not link OpenFOAM libraries into coded code");
+            src.where = path + (patch.empty() ? std::string("/internalField") : "/boundaryField/" + patch + "/value");
+            src.caseDir = caseDir.string();
+            const fv::coded::EntryFunction entry = fv::coded::load(src, std::cout);
+            const long n = static_cast<long>(C.size() / 3);
+            values.assign(static_cast<std::size_t>(n * nComp), 0.0);
+            VelaCodedContext c{};
+            c.kind = VELA_CODED_PATCH_FUNCTION1;
+            c.nComponents = nComp;
+            c.nFaces = n;
+            c.Cf = C.data();
+            c.value = values.data();
+            c.patchIndex = -1;
+            c.patchName = patch.c_str();
+            c.fieldName = fieldName.c_str();
+            const std::string timeName = file.parent_path().filename().string() == region && !region.empty()
+                                             ? file.parent_path().parent_path().filename().string()
+                                             : file.parent_path().filename().string();
+            double t = 0;
+            try {
+                t = std::stod(timeName);
+            } catch (const std::exception&) {
+            }
+            fv::coded::run(entry, c, src.where, t, 0, 0, 0, timeName);
+            return;
+        }
+        if (type == "surfaces") {
+            const PolyMesh mesh = io::readPolyMesh((caseDir / "constant" / region / "polyMesh").string());
+            const auto nc = static_cast<std::size_t>(nComp);
+            auto readValue = [&](const io::Dictionary& d, const std::string& key) {
+                io::TokenStream ts(d.lookupStream(key), d.sourceName() + ": " + d.path() + "/" + key);
+                std::vector<double> v;
+                io::readValueTuple(ts, nComp, v);
+                ts.expectEnd();
+                return v;
+            };
+            label start = 0, size = mesh.nCells;
+            if (!patch.empty()) {
+                const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                             [&](const Patch& p) { return p.name == patch; });
+                if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
+                start = it->start;
+                size = it->size;
+            }
+            const std::vector<double> def = readValue(spec, "defaultValue");
+            values.resize(static_cast<std::size_t>(size) * nc);
+            for (std::size_t i = 0; i < values.size(); ++i) values[i] = def[i % nc];
+            for (const io::Entry* e : spec.subDict("surfaces").entries()) {
+                if (!e->isDict()) continue;
+                const InsideShape shape = readInsideShape(e->dict());
+                const std::vector<double> v = readValue(e->dict(), "value");
+                std::vector<double> frac;
+                if (patch.empty()) {
+                    frac = cellInsideFractions(mesh, pointDistances(shape, mesh, nullptr));
+                } else {
+                    std::vector<label> pts;
+                    for (label f = start; f < start + size; ++f)
+                        for (label i = 0; i < mesh.faceSize(f); ++i) pts.push_back(mesh.face(f)[i]);
+                    const std::vector<double> dist = pointDistances(shape, mesh, &pts);
+                    for (label f = start; f < start + size; ++f) {
+                        std::vector<D3a> all;
+                        for (label i = 0; i < mesh.faceSize(f); ++i)
+                            all.push_back(d3(mesh.points[static_cast<std::size_t>(mesh.face(f)[i])]));
+                        // (OpenFOAM 14: the cut area over the face's area.)
+                        Vec3 fc, fa;
+                        faceCentreAndArea(mesh, f, fc, fa);
+                        D3a cut{0, 0, 0};
+                        for (const ClippedFace& cl : clipFace(mesh, f, dist))
+                            cut = add3(cut, fanArea(cl.pts, meanPoint(all)));
+                        int nIn = 0;
+                        for (label i = 0; i < mesh.faceSize(f); ++i)
+                            nIn += dist[static_cast<std::size_t>(mesh.face(f)[i])] < 0;
+                        const double whole = std::max(mag3(d3(fa)), kRootVSmall);
+                        frac.push_back(nIn == mesh.faceSize(f) ? mag3(d3(fa)) / whole
+                                       : nIn == 0              ? 0
+                                                               : mag3(cut) / whole);
+                    }
+                }
+                for (std::size_t i = 0; i < frac.size(); ++i)
+                    for (std::size_t k = 0; k < nc; ++k) {
+                        double& x = values[i * nc + k];
+                        x += frac[i] * (v[k] - x);
+                    }
+            }
+            return;
+        }
+        if (type != "zonal") {
+            if (!patch.empty()) io::refuse("fieldFunction", path + ": a " + type + " patch value function");
+            double t = 0;
+            try {
+                t = std::stod(file.parent_path().filename().string() == region && !region.empty()
+                                  ? file.parent_path().parent_path().filename().string()
+                                  : file.parent_path().filename().string());
+            } catch (const std::exception&) {
+                io::refuse("fieldFunction", path + ": a " + type + " field outside a time directory");
+            }
+            const std::string liquid = spec.found("liquid") ? spec.lookupStream("liquid").front().text : "";
+            if (!evaluateWaveFieldFunction(caseDir.string(), region, t, type, liquid, nComp, values))
+                io::refuse("fieldFunction", path + ": internalField of type '" + type + "'");
+            return;
         }
         const fs::path meshDir = caseDir / "constant" / region / "polyMesh";
         io::MeshExtras extras;
@@ -1211,6 +1840,22 @@ void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io:
             // moveUpdate: zones that follow a moving mesh (static here).
             sd.findEntry("moveUpdate");
             zs = generate(key, sd, sd.found("type") ? sd.get<std::string>("type") : key, c);
+        } else if (e->stream().empty() && key == "print") {
+            // OpenFOAM 14's print generator (`print;`): the zones made so far,
+            // in the log only.
+            std::map<std::string, std::array<long, 3>> sizes;  // points, faces, cells
+            for (const io::Zone& z : extras.pointZones) sizes[z.name][0] = long(z.labels.size());
+            for (const io::Zone& z : extras.faceZones) sizes[z.name][1] = long(z.labels.size());
+            for (const io::Zone& z : extras.cellZones) sizes[z.name][2] = long(z.labels.size());
+            for (const auto& [name, n] : sizes) {
+                std::string what;
+                if (n[0]) what += " " + std::to_string(n[0]) + " points";
+                if (n[1]) what += (what.empty() ? "" : " and") + std::string(" ") + std::to_string(n[1]) + " faces";
+                if (n[2]) what += (what.empty() ? "" : " and") + std::string(" ") + std::to_string(n[2]) + " cells";
+                std::cout << "Zone '" << name << "' has" << (what.empty() ? std::string(" 0 cells") : what) << "\n";
+            }
+            std::cout << "\n";
+            continue;
         } else if (e->stream().empty()) {
             io::refuse(kTool, dictPath + ": a top-level generator entry without a dictionary (" + key + ";)");
         } else {

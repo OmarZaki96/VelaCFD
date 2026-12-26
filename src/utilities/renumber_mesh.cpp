@@ -292,8 +292,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             }
         }
         if (of13)
-            for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory", "sets",
-                                  "cellProcAddressing", "faceProcAddressing", "pointProcAddressing"}) {
+            for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory", "sets"}) {
                 // (OpenFOAM 13 hexRef8Data: the levels follow their cells
                 // and points, written with the mesh; supported in place.)
                 const bool levels = std::strcmp(f, "cellLevel") == 0 || std::strcmp(f, "pointLevel") == 0 ||
@@ -337,10 +336,11 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
         const label nCells = mesh.nCells;
         const label nI = mesh.nInternalFaces();
         tReadMesh = lap();
-        // (OpenFOAM 13 and v2412 forms: serial, CuthillMcKee, no maps.)
-        if ((of13 || esi2412) && (parallelRun || processorCase || writeMaps || method != "CuthillMcKee"))
-            io::refuse(kTool, std::string(of13 ? "OpenFOAM 13" : "OpenFOAM v2412") +
-                                  " forms with -parallel, writeMaps or method " + method);
+        // (OpenFOAM 13/14 forms: CuthillMcKee, no maps, serial or
+        // decomposed; v2412 forms: serial too.)
+        if ((of13 || esi2412) && (writeMaps || method != "CuthillMcKee" || (esi2412 && (parallelRun || processorCase))))
+            io::refuse(kTool, std::string(of13 ? "OpenFOAM 13" : "OpenFOAM v2412") + " forms with writeMaps, method " +
+                                  method + (esi2412 ? " or -parallel" : ""));
         const label nTotalCells = sumLabels(nCells);
         // getBand per processor; band reduced with max, the sums with sum.
         auto bandAll = [&](Band b) {
@@ -823,7 +823,13 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             bool ok = static_cast<label>(m.v.size()) == want;
             if (parallelRun) ok = !parallel::any(!ok);
             m.ok = ok;
-            if (nm == "boundaryProcAddressing") continue;
+            // OpenFOAM 13/14 leave boundaryProcAddressing alone, and delete
+            // a map whose size no longer fits.
+            if (nm == "boundaryProcAddressing") {
+                if (of13) m.ok = false;
+                continue;
+            }
+            if (!ok && of13) io::refuse(kTool, nm + " whose size does not fit the mesh, in an OpenFOAM 13 case");
             if (!ok) {
                 std::cout << "Not writing inconsistent processor "
                           << (nm[0] == 'c'   ? "cell"
@@ -871,7 +877,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 const fs::path f = fs::path(pmDir) / n;
                 if (!fs::exists(f, ec) && !fs::exists(f.string() + ".gz", ec)) continue;
                 const std::string cls = fieldClass(f.string());
-                const std::string want = std::strcmp(n, "level0Edge") == 0          ? "uniformDimensionedScalarField"
+                const std::string want = std::strcmp(n, "level0Edge") == 0          ? io::level0EdgeClass()
                                          : std::strcmp(n, "refinementHistory") == 0 ? "refinementHistory"
                                                                                     : "labelList";
                 if (cls != want) continue;
@@ -914,7 +920,7 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
                 }
                 if ((of13 || esi2412) && level0Edge) {
                     std::ostringstream ls;
-                    ls << io::fileHeader("uniformDimensionedScalarField", location, "level0Edge", wo);
+                    ls << io::fileHeader(io::level0EdgeClass(), location, "level0Edge", wo);
                     ls.precision(control.writePrecision);
                     ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << *level0Edge << ";\n\n"
                        << io::fileFooter();
@@ -938,8 +944,17 @@ int runRenumberMesh(const std::vector<std::string>& argv) {
             text += io::fileFooter();
             io::writeFileContents((outDir / name).string(), text, mo.compress);
         };
-        for (const ProcMap& m : procMaps)
-            if (m.ok) writeLabels(m.name, m.v);
+        // (OpenFOAM 13/14 log the maps' renumbering but leave none behind:
+        // the new mesh's polyMesh directory has no decomposition maps.)
+        for (const ProcMap& m : procMaps) {
+            if (of13) {
+                if (std::string(m.name) == "boundaryProcAddressing") continue;
+                fs::remove(outDir / m.name, ec);
+                fs::remove(outDir / (std::string(m.name) + ".gz"), ec);
+            } else if (m.ok) {
+                writeLabels(m.name, m.v);
+            }
+        }
         if (ox.cellZones.empty() && !of13)
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", mo, location);
         if (ox.faceZones.empty() && !of13)

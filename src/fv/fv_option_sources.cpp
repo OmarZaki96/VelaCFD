@@ -1068,7 +1068,9 @@ public:
         const std::string inlet = c.get<std::string>("inletFlowType");
         tipEffect_ = c.get<scalar>("tipEffect");
         // OpenFOAM 14 typeDict: `flap { }` or flapCoeffs.
-        const io::Dictionary& flap = io::foundation14Case() ? io::modelTypeDict(c, "flap") : c.subDict("flapCoeffs");
+        const io::Dictionary* flapDict =
+            io::foundation14Case() ? &io::modelTypeDict(c, "flap") : &c.subDict("flapCoeffs");
+        const io::Dictionary& flap = *flapDict;
         const double beta0 = degToRad(flap.get<double>("beta0"));
         const double beta1c = degToRad(flap.get<double>("beta1c"));
         const double beta2s = degToRad(flap.get<double>("beta2s"));

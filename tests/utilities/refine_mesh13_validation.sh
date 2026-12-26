@@ -10,8 +10,10 @@
 # coordinates (the second cutting cells next to split ones, so through
 # the geometric looper), a geometricCut zone with -noOverwrite, a cellSet
 # with a tilted e1 and the deprecated -overwrite, a blockMesh cellZone,
-# hexRef8 (useHexTopology, three directions) and -all on 3-D and 2-D
-# meshes.
+# hexRef8 (useHexTopology, three directions), `hexRef8 yes` across a
+# cyclic (with the hexRef8 level files), -all on 3-D and 2-D meshes, and
+# two zones on a tapered wedge (cuts rejected with OpenFOAM's warning and
+# retried on the refined mesh through existing points).
 #
 # The mesh files from their FoamFile line on and the log from "Create
 # time" on must be identical. Must-fail control: the cases with their
@@ -31,8 +33,8 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/refineMesh13"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="zones zone set cellZone hex all all2d"
-FILES="points faces owner neighbour boundary cellZones"
+CASES="zones zone set cellZone hex hexRef8 all all2d wedge"
+FILES="points faces owner neighbour boundary cellZones cellLevel pointLevel level0Edge refinementHistory"
 body() { sed -n '/^FoamFile/,$p'; }
 logBody() { sed -n '/^Create time/,$p'; }
 CMD=("$BUILD/vela")

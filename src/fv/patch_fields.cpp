@@ -1694,8 +1694,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "matchedFlowRateOutletVelocity")
             return std::make_unique<MatchedFlowRateOutletVelocityPatchField>(ctx, patchi, spec);
         if (t == "turbulentDFSEMInlet") return std::make_unique<TurbulentDfsemInletPatchField>(ctx, patchi, spec);
-        if (t == "turbulentDigitalFilterInlet")
+        if (t == "turbulentDigitalFilterInlet") {
+            if (io::v2412Dialect())
+                return std::make_unique<TurbulentDigitalFilterInlet2412PatchField>(ctx, patchi, spec);
             return std::make_unique<TurbulentDigitalFilterInletPatchField>(ctx, patchi, spec);
+        }
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "MRFslip" && io::foundationDialect()) return std::make_unique<MrfSlipPatchField>(ctx, patchi, spec);
         if (t == "MRFFreestreamVelocity" && io::foundationDialect())

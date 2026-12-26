@@ -3,22 +3,31 @@
 //
 // solverInfo and residuals: linear-solver statistics per time step.
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <ostream>
+#include <regex>
 
 #include "types.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/utilities/foam_hash.hpp"
 
 namespace vela::functionObjects {
 
 SolverInfo::SolverInfo(Host& host, std::string name, const io::Dictionary& dict, bool residualsOnly)
     : FunctionObject(host, std::move(name), dict), residualsOnly_(residualsOnly) {
     fields_ = dict.get<std::vector<std::string>>("fields");
+    userFields_ = fields_;
     writeResidualFields_ = dict.getOrDefault<bool>("writeResidualFields", false);
-    // OpenFOAM keeps the selection in a hash set; VelaCFD writes the fields
-    // in sorted (ASCII) order, which is what v1912 gives for (p U).
-    std::sort(fields_.begin(), fields_.end());
-    fields_.erase(std::unique(fields_.begin(), fields_.end()), fields_.end());
+    // The Foundation's residuals keeps the list as given. OpenFOAM v1912
+    // keeps the selection in a hash set; VelaCFD writes the fields in sorted
+    // (ASCII) order, which is what v1912 gives for (p U).
+    foundation_ = residualsOnly_ && io::foundationDialect();
+    if (!foundation_) {
+        std::sort(fields_.begin(), fields_.end());
+        fields_.erase(std::unique(fields_.begin(), fields_.end()), fields_.end());
+    }
 }
 
 // v1912 makes the residual fields at its first execute (after the first
@@ -65,13 +74,99 @@ std::vector<io::FieldData> SolverInfo::writeData() const {
     return out;
 }
 
+double SolverInfo::storedDigits(double x) const {
+    if (foundation_) return x;
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%.*g", std::max(1, host_.caseRef().control().writePrecision), x);
+    return std::strtod(buf, nullptr);
+}
+
 void SolverInfo::write() {
     const auto& perf = host_.solverPerformance();
     DatFile& f = file(residualsOnly_ ? "residuals" : "solverInfo");
+    if (foundation_) {
+        // A column per solved component of every listed field that exists
+        // (vectors: the directions the mesh solves), N/A where the field
+        // was not solved in this step (and in the start-time row).
+        if (!headerWritten_) {
+            std::vector<std::string> cols;
+            for (const std::string& name : fields_) {
+                std::vector<std::string> c;
+                if (scalarField(name)) {
+                    c.push_back(name);
+                } else if (vectorField(name)) {
+                    for (int d = 0; d < 3; ++d)
+                        if (host_.context().solveDirection(d)) c.push_back(name + "xyz"[d]);
+                } else if (const fv::FieldRegistry& reg = host_.context().registry();
+                           reg.symmTensorField(name) || reg.tensorField(name)) {
+                    // fvMesh::validComponents: the outer product of the
+                    // solution directions (+1 solved, -1 not): a tensor
+                    // component is valid where both or neither of its
+                    // directions are solved (2-D: zz stays, xz/yz go).
+                    static const char* xyz = "xyz";
+                    const bool symm = reg.symmTensorField(name) != nullptr;
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = symm ? i : 0; j < 3; ++j)
+                            if (host_.context().solveDirection(i) == host_.context().solveDirection(j))
+                                c.push_back(name + xyz[i] + xyz[j]);
+                } else if (auto it = perf.find(name); it != perf.end() && !it->second.empty()) {
+                    for (const auto& r : it->second.front()) c.push_back(r.fieldName);
+                }
+                cols.insert(cols.end(), c.begin(), c.end());
+                columnNames_.push_back(std::move(c));
+            }
+            f.header("Residuals");
+            f.columns(cols);
+            headerWritten_ = true;
+        }
+        f.time(host_.timeName());
+        for (std::size_t i = 0; i < fields_.size(); ++i) {
+            const std::vector<std::string>& c = columnNames_[i];
+            auto it = perf.find(fields_[i]);
+            for (const std::string& col : c) {
+                const linalg::SolverPerformance* r = nullptr;
+                if (it != perf.end() && !it->second.empty())
+                    for (const auto& x : it->second.front())
+                        if (x.fieldName == col || (c.size() == 1 && x.fieldName == fields_[i])) r = &x;
+                if (!r) {
+                    f.tabbed("N/A");
+                    continue;
+                }
+                namedResults_[col + "_initial"] = {static_cast<double>(r->initialResidual)};
+                f << r->initialResidual;
+            }
+        }
+        f.endRow();
+        return;
+    }
     if (!headerWritten_) {
-        // Columns from the fields solved in this (first) time step.
+        // Columns from the fields solved in this (first) time step. A
+        // pattern selects every solved field it matches, in sorted order
+        // (OpenFOAM's solverFieldSelection against the solver performance
+        // dictionary).
+        // v1912 iterates the selection as a hash set (128 buckets, filled in
+        // the listed order, each entry's matches in sorted order); v2412
+        // sorts it.
+        std::vector<std::string> selected;
+        for (const auto& name : userFields_) {
+            if (!isPattern(name)) {
+                if (perf.count(name)) selected.push_back(name);
+                continue;
+            }
+            const std::regex re(name);
+            for (const auto& kv : perf)
+                if (std::regex_match(kv.first, re)) selected.push_back(kv.first);
+        }
+        if (io::v2412Dialect()) {
+            std::sort(selected.begin(), selected.end());
+            selected.erase(std::unique(selected.begin(), selected.end()), selected.end());
+        } else {
+            utilities::FoamHashOrder order(128);
+            for (const auto& n : selected) order.insert(n);
+            selected = order.keys();
+        }
         std::vector<std::string> cols;
-        for (const auto& name : fields_) {
+        for (const auto& name : selected) {
             auto it = perf.find(name);
             if (it == perf.end() || it->second.empty()) continue;
             columnFields_.push_back(name);
@@ -105,13 +200,19 @@ void SolverInfo::write() {
         const bool vector = first.size() > 1 || first.front().fieldName != name;
         if (!residualsOnly_) f.word(first.front().solverName);
         for (const auto& c : first) {
+            // OpenFOAM keeps the performance in the mesh's solver
+            // performance dictionary, set through a text stream at the
+            // controlDict writePrecision, so the numbers read back from it
+            // carry that many significant digits.
+            const double ri = storedDigits(static_cast<double>(c.initialResidual));
+            const double rf = storedDigits(static_cast<double>(c.finalResidual));
             // v2412 publishes the numbers as results (graphFunctionObject).
-            namedResults_[c.fieldName + "_initial"] = {static_cast<double>(c.initialResidual)};
-            namedResults_[c.fieldName + "_final"] = {static_cast<double>(c.finalResidual)};
+            namedResults_[c.fieldName + "_initial"] = {ri};
+            namedResults_[c.fieldName + "_final"] = {rf};
             namedResults_[c.fieldName + "_iters"] = {static_cast<double>(c.nIterations)};
-            f << c.initialResidual;
+            f << ri;
             if (!residualsOnly_) {
-                f << c.finalResidual;
+                f << rf;
                 f.os() << "\t" << c.nIterations;
             }
         }

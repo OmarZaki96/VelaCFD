@@ -306,3 +306,23 @@ if of13:
     for nm, reg in (('regions', True), ('single', False), ('trimmed', True)):
         p, t, g = fold(angles, reg)
         write_obj(os.path.join(ts, nm + '.obj'), p, t, g)
+
+if of13:
+    # A shell between a bumpy sphere and a smaller, off-centre one turned
+    # inside out (two groups): point closeness across the gap and through
+    # the inner hole, the VTK file, and geometricTestOnly with verboseObj.
+    crng = random.Random(13)
+    op, otri = icosphere(2, crng, 0.06)
+    ip, itri = icosphere(1, crng, 0.04)
+    ip = [(0.45 * x + 0.12, 0.45 * y - 0.05, 0.45 * z + 0.03) for (x, y, z) in ip]
+    n = len(op)
+    pts = op + ip
+    tris = otri + [(a + n, c + n, b + n) for (a, b, c) in itri]
+    groups = ['outer'] * len(otri) + ['inner'] * len(itri)
+    ts = case('closeness', [
+        ('shell.obj', ['includedAngle 160;', 'closeness { pointCloseness yes; externalAngleTolerance 70; }',
+                       'writeVTK yes;']),
+        ('shellGeom.obj', ['includedAngle 160;', 'geometricTestOnly yes;', 'writeObj yes;', 'verboseObj yes;']),
+    ])
+    for nm in ('shell', 'shellGeom'):
+        write_obj(os.path.join(ts, nm + '.obj'), pts, tris, groups)

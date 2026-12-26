@@ -43,9 +43,12 @@
 // OpenFOAM 13 cases go to runRefineMesh13 (zone generators, e1/e2/e3,
 // OpenFOAM 13 geometry and log).
 //
-// Non-hexahedra in a hexRef8 refinement, patchLocal and fieldBased
-// coordinate systems, and cuts that OpenFOAM would have to resolve
-// in further iterations (conflicting cuts, cuts near vertices) are refused.
+// A loop that conflicts with an earlier cut (an edge cut elsewhere, a face
+// split along other cuts) is dropped and its cell cut again on the refined
+// mesh, as OpenFOAM's refinementIterator does; the geometric looper cuts
+// through points within 1e-3 of their shortest edge of the plane and snaps
+// edge cuts within 0.1 of an end to it. Non-hexahedra in a hexRef8
+// refinement and patchLocal coordinate systems are refused.
 
 #include "vela/utilities/refine_mesh.hpp"
 
@@ -61,6 +64,7 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "coupled_order13.hpp"
 #include "field_files.hpp"
 #include "hex_refinement_faces.hpp"
 #include "vela/io/case.hpp"
@@ -72,6 +76,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/hex_refinement.hpp"
 #include "vela/utilities/create_zones.hpp"
+#include "vela/utilities/refine_hex_mesh.hpp"
 
 namespace vela::utilities {
 
@@ -299,7 +304,19 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
         return e;
     };
 
+    // Shortest mesh edge at each point (geomCellLooper's point tolerance).
+    std::vector<double> minLen(static_cast<std::size_t>(nP0), 1e300);
+    for (label f = 0; f < nF; ++f)
+        for (const Edge& e : faceEdges(f)) {
+            const double l =
+                mag(m.points[static_cast<std::size_t>(e.second)] - m.points[static_cast<std::size_t>(e.first)]);
+            for (label v : {e.first, e.second})
+                minLen[static_cast<std::size_t>(v)] = std::min(minLen[static_cast<std::size_t>(v)], l);
+        }
+    auto minEdgeLen = [&](label v) { return minLen[static_cast<std::size_t>(v)]; };
+
     std::map<label, Loop> loops;
+    std::set<label> rejected;  // cells whose loop OpenFOAM's validLoop rejects
     std::map<Edge, double> weight;
     std::map<label, std::vector<std::pair<Edge, double>>> cellWeights;
     for (label c : set) {
@@ -403,74 +420,232 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
             }
             for (const Edge& x : L.edges) cellWeights[c].emplace_back(x, 0.5);
         } else {
+            // geomCellLooper: the plane through the cell centre normal to
+            // the direction. A point closer to the plane than 1e-3 of its
+            // shortest edge is cut itself; an edge the plane crosses is cut,
+            // snapped to its end point when within 0.1 of it.
             const D3 cc = cellCentre(m, c, cf);
             std::map<label, double> sd;
             for (label v : cellPoints) sd[v] = dot(m.points[static_cast<std::size_t>(v)] - cc, d);
-            std::vector<Edge> cut;
-            for (const auto& [e, fs] : edgeFaces)
-                if ((sd[e.first] < 0) != (sd[e.second] < 0)) cut.push_back(e);
-            if (cut.size() < 3) io::refuse(kTool, "cell " + std::to_string(c) + ": the cutting plane misses the cell");
-            int axis = 0;
-            {
-                const double a[3] = {std::abs(d.x), std::abs(d.y), std::abs(d.z)};
-                for (int k = 1; k < 3; ++k)
-                    if (a[k] < a[axis]) axis = k;
-            }
-            D3 e0v{axis == 0 ? 1.0 : 0.0, axis == 1 ? 1.0 : 0.0, axis == 2 ? 1.0 : 0.0};
-            e0v = e0v - dot(e0v, d) * d;
-            e0v = e0v / mag(e0v);
-            const D3 e1v = cross(d, e0v);
-            std::vector<std::pair<double, Edge>> byAngle;
-            for (const Edge& e : cut) {
+            std::vector<Edge> lc;
+            std::vector<double> lw;
+            std::set<label> checked;
+            auto addVertex = [&](label v) {
+                if (std::find(lc.begin(), lc.end(), Edge{v, v}) != lc.end()) return;
+                lc.push_back(Edge{v, v});
+                lw.push_back(-1);
+            };
+            for (const auto& [e, fs] : edgeFaces) {
+                bool used = false;
+                for (label v : {e.first, e.second})
+                    if (checked.insert(v).second && std::abs(sd[v]) < 1e-3 * minEdgeLen(v)) {
+                        addVertex(v);
+                        used = true;
+                    }
+                if (used) continue;
                 const D3 &pa = m.points[static_cast<std::size_t>(e.first)],
                          &pb = m.points[static_cast<std::size_t>(e.second)];
-                const double w = dot(cc - pa, d) / dot(pb - pa, d);
-                if (w < 0.15 || w > 0.85)
-                    io::refuse(kTool, "cell " + std::to_string(c) + ": the cutting plane passes close to a vertex");
-                cellWeights[c].emplace_back(e, w);
-                const D3 x = w * m.points[static_cast<std::size_t>(e.second)] +
-                             (1.0 - w) * m.points[static_cast<std::size_t>(e.first)] - cc;
-                double a = std::atan2(dot(x, e1v), dot(x, e0v));
-                if (a < 0) a += 2 * 3.14159265358979323846;
-                byAngle.emplace_back(a, e);
+                const double den = dot(pb - pa, d);
+                if (den == 0) continue;
+                const double w = dot(cc - pa, d) / den;
+                if (!(w > -1e-3 && w < 1 + 1e-3)) continue;
+                if (w < 0.1)
+                    addVertex(e.first);
+                else if (w > 0.9)
+                    addVertex(e.second);
+                else {
+                    lc.push_back(e);
+                    lw.push_back(w);
+                }
             }
-            std::sort(byAngle.begin(), byAngle.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-            for (const auto& [a, e] : byAngle) L.edges.push_back(e);
+            if (lc.size() <= 2) continue;  // no cut: the cell stays as it is
+            std::vector<D3> lp(lc.size());
+            D3 ctr;
+            for (std::size_t i = 0; i < lc.size(); ++i) {
+                const Edge& e = lc[i];
+                lp[i] = e.first == e.second ? m.points[static_cast<std::size_t>(e.first)]
+                                            : lw[i] * m.points[static_cast<std::size_t>(e.second)] +
+                                                  (1.0 - lw[i]) * m.points[static_cast<std::size_t>(e.first)];
+                ctr = ctr + lp[i];
+            }
+            ctr = ctr / static_cast<double>(lc.size());
+            // Base: x, or y when the direction is within acos(0.8) of x,
+            // then z likewise.
+            D3 base{1, 0, 0};
+            double nc = dot(d, base);
+            if (std::abs(nc) > 0.8) {
+                base = D3{0, 1, 0};
+                nc = dot(d, base);
+                if (std::abs(nc) > 0.8) {
+                    base = D3{0, 0, 1};
+                    nc = dot(d, base);
+                }
+            }
+            D3 e0v = base - nc * d;
+            e0v = e0v / (mag(e0v) + 1e-300);
+            const D3 e1v = cross(d, e0v);
+            std::vector<std::pair<double, std::size_t>> byAngle;
+            for (std::size_t i = 0; i < lc.size(); ++i) {
+                D3 t = lp[i] - ctr;
+                t = t / mag(t);
+                const double cs = dot(t, e0v), sn = dot(t, e1v);
+                const double a =
+                    sn < -1e-15 ? (3.0 + cs) * 1.57079632679489661923 : (1.0 - cs) * 1.57079632679489661923;
+                byAngle.emplace_back(a, i);
+            }
+            std::stable_sort(byAngle.begin(), byAngle.end(),
+                             [](const auto& a, const auto& b) { return a.first < b.first; });
+            std::vector<Edge> ordered;
+            std::vector<double> ow;
+            for (const auto& [a, i] : byAngle) {
+                ordered.push_back(lc[i]);
+                ow.push_back(lw[i]);
+            }
+            // An edge cut whose two neighbours in the loop are its end
+            // points says nothing more: dropped.
+            {
+                const std::size_t n = ordered.size();
+                std::vector<char> drop(n, 0);
+                for (std::size_t i = 0; i < n; ++i) {
+                    const Edge& e = ordered[i];
+                    if (e.first == e.second) continue;
+                    const Edge& pv = ordered[(i + n - 1) % n];
+                    const Edge& nx = ordered[(i + 1) % n];
+                    if (pv.first == pv.second && nx.first == nx.second &&
+                        ((pv.first == e.first && nx.first == e.second) ||
+                         (pv.first == e.second && nx.first == e.first)))
+                        drop[i] = 1;
+                }
+                std::vector<Edge> fo;
+                std::vector<double> fw;
+                for (std::size_t i = 0; i < n; ++i)
+                    if (!drop[i]) {
+                        fo.push_back(ordered[i]);
+                        fw.push_back(ow[i]);
+                    }
+                ordered = std::move(fo);
+                ow = std::move(fw);
+            }
+            for (std::size_t i = 0; i < ordered.size(); ++i) {
+                L.edges.push_back(ordered[i]);
+                if (ordered[i].first != ordered[i].second) cellWeights[c].emplace_back(ordered[i], ow[i]);
+            }
+            // The face each step of the loop crosses: -1 when the step runs
+            // along an existing edge (two cut points joined by an edge, or an
+            // edge cut and one of its end points).
+            auto onFace = [&](const Edge& x, label f) {
+                const auto& q = m.faces[static_cast<std::size_t>(f)];
+                if (x.first == x.second) return std::find(q.begin(), q.end(), x.first) != q.end();
+                const auto fe = faceEdges(f);
+                return std::find(fe.begin(), fe.end(), x) != fe.end();
+            };
+            bool bad = false;
             for (std::size_t i = 0; i < L.edges.size(); ++i) {
-                const auto& fa = edgeFaces[L.edges[i]];
-                const auto& fb = edgeFaces[L.edges[(i + 1) % L.edges.size()]];
+                const Edge& a = L.edges[i];
+                const Edge& b = L.edges[(i + 1) % L.edges.size()];
+                const bool va = a.first == a.second, vb = b.first == b.second;
+                bool alongEdge = false;
+                if (va && vb) alongEdge = edgeFaces.count(edgeOf(a.first, b.first)) > 0;
+                if (va && !vb) alongEdge = b.first == a.first || b.second == a.first;
+                if (!va && vb) alongEdge = a.first == b.first || a.second == b.first;
+                if (alongEdge) {
+                    L.crossed.push_back(-1);
+                    continue;
+                }
                 label common = -1;
-                for (label f : fa)
-                    if (std::find(fb.begin(), fb.end(), f) != fb.end()) common = f;
-                if (common < 0) io::refuse(kTool, "cell " + std::to_string(c) + ": the cut is not a simple loop");
+                for (label f : cf)
+                    if (onFace(a, f) && onFace(b, f)) {
+                        common = f;
+                        break;
+                    }
+                if (common < 0) bad = true;
                 L.crossed.push_back(common);
             }
-            std::set<label> distinct(L.crossed.begin(), L.crossed.end());
-            if (distinct.size() != L.crossed.size())
-                io::refuse(kTool, "cell " + std::to_string(c) + ": the cut is not a simple loop");
+            std::set<label> distinct;
+            std::size_t nCross = 0;
+            for (label f : L.crossed)
+                if (f >= 0) {
+                    distinct.insert(f);
+                    ++nCross;
+                }
+            if (bad || distinct.size() != nCross) {
+                cellWeights.erase(c);
+                rejected.insert(c);  // OpenFOAM's validLoop rejects such a loop
+                continue;
+            }
+            // A loop lying on one face of the cell is rejected too.
+            for (label f : cf) {
+                bool all = true;
+                for (const Edge& x : L.edges) all = all && onFace(x, f);
+                if (all) bad = true;
+            }
+            if (bad) {
+                cellWeights.erase(c);
+                rejected.insert(c);
+                continue;
+            }
         }
         loops[c] = std::move(L);
     }
 
-    // Geometric weights of edges shared by several cells: the last cell in
-    // OpenFOAM's visiting order sets it.
-    for (label c : visit) {
-        auto it = cellWeights.find(c);
-        if (it == cellWeights.end()) continue;
-        for (const auto& [e, w] : it->second) {
-            // cellCuts::validEdgeLoop: a cut more than snapTol (0.1) times
-            // the edge length (sic: a weight against a length) from the
-            // edge's earlier cut makes the loop invalid; OpenFOAM retries
-            // such cells in further iterations. Otherwise the last cut wins.
-            auto jt = weight.find(e);
-            if (jt != weight.end()) {
-                const D3 v = m.points[static_cast<std::size_t>(e.second)] - m.points[static_cast<std::size_t>(e.first)];
-                if (std::abs(w - jt->second) > 0.1 * mag(v))
-                    io::refuse(kTool,
-                               "cells cut a shared edge at different places (OpenFOAM refines them in "
-                               "further iterations)");
+    // Loops are accepted in OpenFOAM's visiting order (cellCuts::
+    // setFromCellCutter). A loop is dropped, and its cell left uncut, when
+    // it cuts an already cut edge more than snapTol (0.1) times the edge
+    // length (sic: a weight against a length) away from the earlier cut
+    // (validEdgeLoop), or crosses an already split face along other edges
+    // (validLoop). Otherwise the last cut of an edge sets its weight.
+    {
+        std::map<label, std::pair<Edge, Edge>> faceSplit;
+        // OpenFOAM 13 warns about every rejected loop (v1912 is silent).
+        auto warn = [&](label c) {
+            if (!of13) return;
+            std::cout << "--> FOAM Warning : \n"
+                         "    From function void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const "
+                         "Foam::List<Foam::refineCell>&)\n"
+                         "    in file meshCut/cellCuts/cellCuts.C at line 2393\n"
+                         "    Found loop on cell "
+                      << c
+                      << " that resulted in an unexpected bad cut.\n"
+                         "    Suggestions:\n"
+                         "      - Turn on the debug switch for 'cellCuts' to get geometry files that identify this "
+                         "cell.\n"
+                         "      - Also keep in mind to check the defined reference directions, as these are most "
+                         "likely the origin of the problem.\n\n"
+                      << std::flush;
+        };
+        for (label c : visit) {
+            if (rejected.count(c)) {
+                warn(c);
+                continue;
             }
-            weight[e] = w;
+            auto lit = loops.find(c);
+            if (lit == loops.end()) continue;
+            const Loop& L = lit->second;
+            const auto& cw = cellWeights[c];
+            bool ok = true;
+            for (const auto& [e, w] : cw) {
+                auto jt = weight.find(e);
+                if (jt == weight.end()) continue;
+                const D3 v = m.points[static_cast<std::size_t>(e.second)] - m.points[static_cast<std::size_t>(e.first)];
+                if (std::abs(w - jt->second) > 0.1 * mag(v)) ok = false;
+            }
+            for (std::size_t i = 0; ok && i < L.crossed.size(); ++i) {
+                if (L.crossed[i] < 0) continue;
+                const Edge a = L.edges[i], b = L.edges[(i + 1) % L.edges.size()];
+                auto ft = faceSplit.find(L.crossed[i]);
+                if (ft != faceSplit.end() &&
+                    !(ft->second == std::make_pair(a, b) || ft->second == std::make_pair(b, a)))
+                    ok = false;
+            }
+            if (!ok) {
+                warn(c);
+                loops.erase(lit);
+                continue;
+            }
+            for (const auto& [e, w] : cw) weight[e] = w;
+            for (std::size_t i = 0; i < L.crossed.size(); ++i)
+                if (L.crossed[i] >= 0)
+                    faceSplit.emplace(L.crossed[i], std::make_pair(L.edges[i], L.edges[(i + 1) % L.edges.size()]));
         }
     }
 
@@ -480,11 +655,14 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
     for (const auto& [c, L] : loops)
         for (std::size_t i = 0; i < L.crossed.size(); ++i) {
             const label f = L.crossed[i];
+            if (f < 0) continue;
             const Edge a = L.edges[i], b = L.edges[(i + 1) % L.edges.size()];
-            std::set<Edge> cutHere;
+            std::set<Edge> cutHere, expect;
             for (const Edge& e : faceEdges(f))
                 if (weight.count(e)) cutHere.insert(e);
-            if (cutHere != std::set<Edge>{a, b})
+            for (const Edge& e : {a, b})
+                if (e.first != e.second) expect.insert(e);
+            if (!std::includes(cutHere.begin(), cutHere.end(), expect.begin(), expect.end()))
                 io::refuse(kTool, "face " + std::to_string(f) + " is cut inconsistently by its cells' loops");
             crossedBy.emplace(f, c);
         }
@@ -516,6 +694,14 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
                            (1.0 - w) * m.points[static_cast<std::size_t>(e.first)]);
     }
 
+    // Cuts through existing points keep them.
+    std::map<label, std::set<label>> loopVerts;  // cell -> the points of its loop
+    for (const auto& [c, L] : loops)
+        for (const Edge& e : L.edges) {
+            if (e.first == e.second) newPoint[e] = e.first;
+            loopVerts[c].insert(newPoint.at(e));
+        }
+
     // Added cells and the side of each cut cell's points.
     std::map<label, label> child;
     for (const auto& [c, L] : loops) child[c] = nC + static_cast<label>(child.size());
@@ -533,8 +719,11 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
         auto it = plane.find(c);
         if (it == plane.end()) return c;
         int side = -1;
+        const auto lv = loopVerts.find(c);
+        // The side of a face's points off the cell's own loop (points of
+        // other cells' cuts included).
         for (label v : verts) {
-            if (v >= nP0) continue;
+            if (lv != loopVerts.end() && lv->second.count(v)) continue;
             const int s = dot(m.points[static_cast<std::size_t>(v)] - it->second.first, it->second.second) > 0 ? 1 : 0;
             if (side >= 0 && s != side) throw std::logic_error("refineMesh: face straddles a cut");
             side = s;
@@ -587,10 +776,12 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
             std::size_t cap = 1;
             while (cap < lit->second.edges.size()) cap *= 2;
             LabelHashOrder local(cap, 1);
-            for (label f : lit->second.crossed) local.insert(f);
+            for (label f : lit->second.crossed)
+                if (f >= 0) local.insert(f);
             for (label f : local.order()) hash.insert(f);
         } else {
-            for (auto it = lit->second.crossed.rbegin(); it != lit->second.crossed.rend(); ++it) hash.insert(*it);
+            for (auto it = lit->second.crossed.rbegin(); it != lit->second.crossed.rend(); ++it)
+                if (*it >= 0) hash.insert(*it);
         }
     }
     // The insertion above follows the visiting order and walks each loop
@@ -657,11 +848,16 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
     }
     out.cellZone = m.cellZone;
     out.cellOrigin = m.cellOrigin;
-    addedCells.clear();
     for (const auto& [c, ch] : child) {
         out.cellZone.push_back(m.cellZone[static_cast<std::size_t>(c)]);
         out.cellOrigin.push_back(m.cellOrigin[static_cast<std::size_t>(c)]);
-        addedCells.push_back(ch);
+    }
+    // One entry per cell of the set: its added cell, or -1 when its loop
+    // was dropped.
+    addedCells.clear();
+    for (label c : set) {
+        auto it = child.find(c);
+        addedCells.push_back(it == child.end() ? -1 : it->second);
     }
     m = std::move(out);
 }
@@ -802,11 +998,33 @@ void refineMultiDir(const PolyMesh& mesh, const std::vector<D3>& pts, const io::
         visit = h.order();
     }
     for (std::size_t di = 0; di < (fieldDirs.empty() ? dirs.size() : fieldDirs.size()); ++di) {
-        std::vector<label> added;
-        refinePass(w, cells, visit, fieldDirs.empty() ? std::vector<D3>{dirs[di]} : fieldDirs[di], geometric, added,
-                   hashMinimum < 8);
+        // refinementIterator: cells whose loop was rejected are tried again
+        // on the refined mesh, in the same order, until none is left or an
+        // iteration cuts nothing. (OpenFOAM's packing of the cells left
+        // never keeps the first of them.)
         std::map<label, label> childOf;
-        for (std::size_t i = 0; i < cells.size(); ++i) childOf[cells[i]] = added[i];
+        {
+            std::vector<label> cur = visit;
+            while (!cur.empty()) {
+                std::vector<label> set = cur, added;
+                std::sort(set.begin(), set.end());
+                std::vector<D3> dirOf = fieldDirs.empty() ? std::vector<D3>{dirs[di]} : fieldDirs[di];
+                if (!fieldDirs.empty()) dirOf.resize(static_cast<std::size_t>(w.nCells));
+                refinePass(w, set, cur, dirOf, geometric, added, hashMinimum < 8);
+                std::size_t nCut = 0;
+                for (std::size_t i = 0; i < set.size(); ++i)
+                    if (added[i] >= 0) {
+                        childOf[set[i]] = added[i];
+                        ++nCut;
+                    }
+                if (nCut == 0) break;
+                std::vector<label> left;
+                for (std::size_t i = 1; i < cur.size(); ++i)
+                    if (!childOf.count(cur[i])) left.push_back(cur[i]);
+                if (left.size() == cur.size()) break;
+                cur = std::move(left);
+            }
+        }
         // Added cells take their parent's directions (all fields).
         for (auto& fd : fieldDirs) {
             fd.resize(static_cast<std::size_t>(w.nCells));
@@ -815,7 +1033,7 @@ void refineMultiDir(const PolyMesh& mesh, const std::vector<D3>& pts, const io::
         std::vector<label> next;
         for (label c : listed) {
             next.push_back(c);
-            next.push_back(childOf.at(c));
+            if (childOf.count(c)) next.push_back(childOf.at(c));
         }
         const std::size_t nVisit = visit.size();
         {
@@ -823,10 +1041,11 @@ void refineMultiDir(const PolyMesh& mesh, const std::vector<D3>& pts, const io::
             while (cap < nVisit) cap *= 2;
             LabelHashOrder h(2 * cap, hashMinimum);
             for (label c : visit) h.insert(c);
-            for (label c : h.order()) visit.push_back(childOf.at(c));
+            for (label c : h.order())
+                if (childOf.count(c)) visit.push_back(childOf.at(c));
         }
         listed = std::move(next);
-        cells.insert(cells.end(), added.begin(), added.end());
+        for (const auto& [par, ch] : childOf) cells.push_back(ch);
         std::sort(cells.begin(), cells.end());
     }
     // Written in the iteration order of OpenFOAM's label hash set, sized
@@ -897,10 +1116,31 @@ void printEdgeStats13(const PolyMesh& m, int precision) {
     }
     std::sort(edges.begin(), edges.end());
     edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    // syncTools::getMasterEdges: an edge of a cyclic couple is counted on
+    // one side only (here the side whose patch comes second is dropped);
+    // the "other" number is all edges less the aligned ones.
+    std::vector<std::pair<label, label>> slaveEdges;
+    for (std::size_t pi = 0; pi < m.patches.size(); ++pi) {
+        const Patch& p = m.patches[pi];
+        if (p.type != "cyclic") continue;
+        label nb = -1;
+        for (std::size_t j = 0; j < m.patches.size(); ++j)
+            if (m.patches[j].name == p.coupling.neighbourPatch) nb = static_cast<label>(j);
+        if (nb < 0 || nb > static_cast<label>(pi)) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label* v = m.face(f);
+            const label k = m.faceSize(f);
+            for (label q = 0; q < k; ++q)
+                slaveEdges.emplace_back(std::min(v[q], v[(q + 1) % k]), std::max(v[q], v[(q + 1) % k]));
+        }
+    }
+    std::sort(slaveEdges.begin(), slaveEdges.end());
+    slaveEdges.erase(std::unique(slaveEdges.begin(), slaveEdges.end()), slaveEdges.end());
     constexpr double edgeTol = 1e-3;
     long n[4] = {0, 0, 0, 0};
     double mn[4] = {0, 0, 0, 0}, mx[4] = {0, 0, 0, 0};
     for (const auto& e : edges) {
+        if (std::binary_search(slaveEdges.begin(), slaveEdges.end(), e)) continue;
         const Vec3& p0 = m.points[static_cast<std::size_t>(e.first)];
         const Vec3& p1 = m.points[static_cast<std::size_t>(e.second)];
         double d[3] = {static_cast<double>(p1.x) - p0.x, static_cast<double>(p1.y) - p0.y,
@@ -917,16 +1157,73 @@ void printEdgeStats13(const PolyMesh& m, int precision) {
         mx[k] = n[k] ? std::max(mx[k], len) : len;
         ++n[k];
     }
+    const bool anyOther = n[3] > 0;
+    n[3] = static_cast<long>(edges.size()) - n[0] - n[1] - n[2];
     const auto old = std::cout.precision(precision);
     std::cout << "Mesh edge statistics:\n";
     const char* names[4] = {"    x aligned :", "    y aligned :", "    z aligned :", "    other     :"};
     const char* maxNames[4] = {"maxLen", "mayLen", "mazLen", "maxLen"};
     for (int a = 0; a < 4; ++a)
-        if (n[a])
+        if (a < 3 ? n[a] > 0 : anyOther)
             std::cout << names[a] << "  number:" << n[a] << "\tminLen:" << mn[a] << "\t" << maxNames[a] << ":" << mx[a]
                       << "\n";
     std::cout << "\n";
     std::cout.precision(old);
+}
+
+// polyTopoChange's ordering of cyclic pairs in OpenFOAM 13
+// (coupledPolyPatch::order: a walk over each owner half and its
+// neighbour), applied to the boundary faces of `m`.
+void orderCyclics13(PolyMesh& m, const io::MeshExtras& extras) {
+    std::vector<label> perm(static_cast<std::size_t>(m.nFaces()));
+    for (label f = 0; f < m.nFaces(); ++f) perm[static_cast<std::size_t>(f)] = f;
+    std::vector<label> rotateBy(static_cast<std::size_t>(m.nFaces()), 0);
+    bool any = false;
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        if (m.patches[p].type != "cyclic") continue;
+        std::size_t q = m.patches.size();
+        for (std::size_t j = 0; j < m.patches.size(); ++j)
+            if (m.patches[j].name == m.patches[p].coupling.neighbourPatch) q = j;
+        if (q == m.patches.size())
+            throw std::runtime_error("cyclic patch " + m.patches[p].name + ": no neighbourPatch");
+        if (q < p) continue;
+        const Patch& po = m.patches[p];
+        const Patch& pn = m.patches[q];
+        if (po.size != pn.size || po.size == 0) continue;
+        const auto faceList = [&](const Patch& pp) {
+            FaceVerts fl;
+            for (label f = pp.start; f < pp.start + pp.size; ++f) fl.emplace_back(m.face(f), m.face(f) + m.faceSize(f));
+            return fl;
+        };
+        const FaceVerts fo = faceList(po), fn = faceList(pn);
+        const CyclicTransform13 tN = CyclicTransform13::fromDict(extras.patches[q].dict, false);
+        std::vector<label> om, op, nm, np;
+        order13(m.points, fo, fn, om, op, nm, np, &tN);
+        for (label k = 0; k < po.size; ++k) {
+            const std::size_t K = static_cast<std::size_t>(k);
+            perm[static_cast<std::size_t>(po.start + k)] = po.start + om[K];
+            rotateBy[static_cast<std::size_t>(po.start + om[K])] = op[K];
+            perm[static_cast<std::size_t>(pn.start + k)] = pn.start + nm[K];
+            rotateBy[static_cast<std::size_t>(pn.start + nm[K])] = np[K];
+        }
+        any = true;
+    }
+    if (!any) return;
+    std::vector<label> oldOf(static_cast<std::size_t>(m.nFaces()));
+    for (label f = 0; f < m.nFaces(); ++f) oldOf[static_cast<std::size_t>(perm[static_cast<std::size_t>(f)])] = f;
+    PolyMesh re = m;
+    re.faceVertices.resize(static_cast<std::size_t>(m.faceOffsets[static_cast<std::size_t>(m.nInternalFaces())]));
+    re.faceOffsets.resize(static_cast<std::size_t>(m.nInternalFaces()) + 1);
+    re.owner.resize(static_cast<std::size_t>(m.nInternalFaces()));
+    for (label nf = m.nInternalFaces(); nf < m.nFaces(); ++nf) {
+        const label f = oldOf[static_cast<std::size_t>(nf)];
+        const label n = m.faceSize(f);
+        const label r = rotateBy[static_cast<std::size_t>(nf)];
+        for (label k = 0; k < n; ++k) re.faceVertices.push_back(m.face(f)[(k + r) % n]);
+        re.faceOffsets.push_back(static_cast<label>(re.faceVertices.size()));
+        re.owner.push_back(m.owner[static_cast<std::size_t>(f)]);
+    }
+    m = std::move(re);
 }
 
 // OpenFOAM 13's refineMesh: a cellSet, one zone (a generator or a cellZone)
@@ -934,7 +1231,7 @@ void printEdgeStats13(const PolyMesh& m, int precision) {
 // one left, with the zone's own coordinates (or the dictionary's).
 int runRefineMesh13(const std::vector<std::string>& argv) {
     gGeometry13 = true;
-    std::string caseDir = ".", dictArg;
+    std::string caseDir = ".", dictArg, region;
     bool overwrite = true, deprecatedOverwrite = false, all = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -949,9 +1246,12 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 deprecatedOverwrite = true;
             } else if (s == "-all") {
                 all = true;
+            } else if (s == "-region" && i + 1 < argv.size()) {
+                region = argv[++i];
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela refineMesh [-case <dir>] [-dict <file>] [-all] [-noOverwrite]\n"
-                             "Split cells in one or more directions, as OpenFOAM 13's refineMesh does.\n";
+                std::cout
+                    << "Usage: vela refineMesh [-case <dir>] [-dict <file>] [-all] [-region <name>] [-noOverwrite]\n"
+                       "Split cells in one or more directions, as OpenFOAM 13's refineMesh does.\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
                 io::refuse(kTool, s + " is not supported yet");
@@ -960,6 +1260,8 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             }
         }
         const fs::path root(caseDir);
+        const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
+        const std::string meshLoc = (fs::path("constant") / regionPath / "polyMesh").string();
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;
@@ -969,20 +1271,29 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             if (!e.is_directory()) continue;
             const std::string n = e.path().filename().string();
             if (n == "constant" || n == "system") continue;
-            if (fs::exists(e.path() / "polyMesh" / "points", ec) || fs::exists(e.path() / "polyMesh" / "faces", ec))
+            if (fs::exists(e.path() / regionPath / "polyMesh" / "points", ec) ||
+                fs::exists(e.path() / regionPath / "polyMesh" / "faces", ec))
                 io::refuse(kTool, "a mesh in time directory " + n);
         }
         std::cout << "Create time\n\n";
         printTimeDefaults(caseDir);
-        std::cout << "Create mesh for time = " << start.name << "\n\n";
-        const std::string pmDir = io::polyMeshDir(caseDir, "");
+        std::cout << "Create mesh " << (region.empty() ? "" : region + " ") << "for time = " << start.name << "\n\n";
+        const std::string pmDir = io::polyMeshDir(caseDir, region);
         io::MeshExtras extras;
         PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
-        for (const Patch& p : mesh.patches)
-            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclic" || p.type == "cyclicAMI" ||
+        // Cyclics are refined only by hexRef8 (its 2:1 rule and new faces
+        // follow the couple); multiDirRefinement's cell cutter is not.
+        std::string cyclicPatch;
+        for (const Patch& p : mesh.patches) {
+            if (p.type == "cyclic") {
+                if (cyclicPatch.empty()) cyclicPatch = p.type + " patch " + p.name;
+                continue;
+            }
+            if (p.type == "processor" || p.type == "processorCyclic" || p.type == "cyclicAMI" ||
                 p.type == "cyclicACMI" || p.type == "cyclicSlip" || p.type == "nonConformalCyclic" ||
-                p.type == "nonConformalError" || p.type == "nonConformalProcessorCyclic" || p.type == "wedge")
+                p.type == "nonConformalError" || p.type == "nonConformalProcessorCyclic")
                 io::refuse(kTool, p.type + " patch " + p.name);
+        }
         for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
             if (fs::exists(fs::path(pmDir) / f) || fs::exists(fs::path(pmDir) / (std::string(f) + ".gz")))
                 io::refuse(kTool, std::string("refinement data (") + f + ") in the mesh");
@@ -1030,9 +1341,148 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         // multiDirRefinement of `cells` (in the order given) on the
         // current mesh. `refineDict` holds useHexTopology and geometricCut,
         // `coords` the coordinate system and its directions.
+        // hexRef8 yes: the refined mesh's hexRef8 data, written with it.
+        bool hexRef8Refine = false;
+        // (one hexRef8 across the zones: levels, history and the level-0
+        // edge carried from one zone's refinement to the next)
+        bool hexRefined = false;
+        std::vector<label> hexCellLevel, hexPointLevel;
+        scalar hexLevel0Edge = 0;
+        HexRefinementHistory hexHistory;
         const auto refineCells = [&](std::vector<label> cells, const io::Dictionary& refineDict,
                                      const io::Dictionary& coords, bool countLine = true) {
             const label nCells0 = mesh.nCells;
+            if (hexRef8Refine) {
+                // hexRef8::consistentRefinement (the set extended to keep
+                // 2:1) then setRefinement; added cells keep their parent's
+                // zone.
+                auto hex = hexRefined ? std::make_unique<HexRefinement>(mesh, hexCellLevel, hexPointLevel)
+                                      : std::make_unique<HexRefinement>(mesh);
+                if (!hexRefined) hexLevel0Edge = hex->level0Edge();
+                const std::vector<label> oldCellLevel = hex->cellLevel(), oldPointLevel = hex->pointLevel();
+                std::vector<char> flags(static_cast<std::size_t>(mesh.nCells), 0);
+                for (label c : cells) {
+                    if (c < 0 || c >= mesh.nCells)
+                        throw std::runtime_error("cell " + std::to_string(c) + " out of range");
+                    if (hex->isProtected(c)) io::refuse(kTool, "cells that are not hexahedra in a hexRef8 refinement");
+                    flags[static_cast<std::size_t>(c)] = 1;
+                }
+                hex->consistentRefinement(flags);
+                for (label c : cells)
+                    if (!flags[static_cast<std::size_t>(c)])
+                        io::refuse(kTool, "2:1 refinement that reaches cells that are not hexahedra");
+                // Cyclics: the new mid points of coupled edges and faces
+                // are synced as hexRef8 does (syncTools, componentwise
+                // max: a face side takes the max of its own and its
+                // partner's moved over; an edge's second side then takes
+                // the first side's value, moved back).
+                std::vector<CyclicTransform13> toSide(mesh.patches.size());  // partner -> this side
+                std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
+                std::vector<char> onFirst(static_cast<std::size_t>(mesh.nPoints()), 0);
+                bool anyCyclic = false;
+                for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                    const Patch& pa = mesh.patches[pi];
+                    for (label f = pa.start; f < pa.start + pa.size; ++f)
+                        facePatch[static_cast<std::size_t>(f)] = static_cast<label>(pi);
+                    if (pa.type != "cyclic" || pa.size == 0) continue;
+                    std::size_t q = mesh.patches.size();
+                    for (std::size_t j = 0; j < mesh.patches.size(); ++j)
+                        if (mesh.patches[j].name == pa.coupling.neighbourPatch) q = j;
+                    if (q == mesh.patches.size()) continue;
+                    const CyclicTransform13 t = CyclicTransform13::fromDict(extras.patches[pi].dict, false);
+                    const auto centre = [&](label f) {
+                        return faceCentre13(mesh.points,
+                                            std::vector<label>(mesh.face(f), mesh.face(f) + mesh.faceSize(f)));
+                    };
+                    const Vec3 ca = centre(pa.start), cb = centre(mesh.patches[q].start);
+                    const CyclicTransform13 ti = t.inverse();
+                    toSide[pi] = mag(t.transformPosition(cb) - ca) <= mag(ti.transformPosition(cb) - ca) ? t : ti;
+                    anyCyclic = true;
+                    if (q > pi)
+                        for (label f = pa.start; f < pa.start + pa.size; ++f)
+                            for (label k = 0; k < mesh.faceSize(f); ++k)
+                                onFirst[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                }
+                const auto cmax = [](const Vec3& x, const Vec3& y) {
+                    return Vec3{std::max(x.x, y.x), std::max(x.y, y.y), std::max(x.z, y.z)};
+                };
+                const auto edgePatch = [&](label p0, label p1) {
+                    // a boundary face holding the edge on a cyclic patch
+                    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                        const Patch& pa = mesh.patches[pi];
+                        if (pa.type != "cyclic") continue;
+                        for (label f = pa.start; f < pa.start + pa.size; ++f) {
+                            const label* v = mesh.face(f);
+                            const label n = mesh.faceSize(f);
+                            for (label k = 0; k < n; ++k)
+                                if ((v[k] == p0 && v[(k + 1) % n] == p1) || (v[k] == p1 && v[(k + 1) % n] == p0))
+                                    return static_cast<label>(pi);
+                        }
+                    }
+                    return label(-1);
+                };
+                if (anyCyclic)
+                    hex->setCoupledPositionSync(
+                        [&](label p0, label p1, label q0, label q1, Vec3& x, Vec3& y) {
+                            const bool xFirst =
+                                onFirst[static_cast<std::size_t>(p0)] && onFirst[static_cast<std::size_t>(p1)];
+                            const label px = edgePatch(p0, p1), py = edgePatch(q0, q1);
+                            if (px < 0 || py < 0) return;
+                            Vec3& m = xFirst ? x : y;
+                            Vec3& sl = xFirst ? y : x;
+                            const label pm = xFirst ? px : py, ps = xFirst ? py : px;
+                            m = cmax(m, toSide[static_cast<std::size_t>(pm)].transformPosition(sl));
+                            sl = toSide[static_cast<std::size_t>(ps)].transformPosition(m);
+                        },
+                        [&](label fa, label fb, Vec3& x, Vec3& y) {
+                            const label pa = facePatch[static_cast<std::size_t>(fa)];
+                            const label pb = facePatch[static_cast<std::size_t>(fb)];
+                            const Vec3 xb = toSide[static_cast<std::size_t>(pb)].transformPosition(x);
+                            x = cmax(x, toSide[static_cast<std::size_t>(pa)].transformPosition(y));
+                            y = cmax(y, xb);
+                        });
+                std::vector<label> refine;
+                for (label c = 0; c < mesh.nCells; ++c)
+                    if (flags[static_cast<std::size_t>(c)]) refine.push_back(c);
+                PolyMesh out = hex->mesh();
+                std::vector<label> cellMap(static_cast<std::size_t>(mesh.nCells));
+                for (label c = 0; c < mesh.nCells; ++c) cellMap[static_cast<std::size_t>(c)] = c;
+                if (!refine.empty()) {
+                    // (the new points: OpenFOAM 13's face and cell centres)
+                    const bool geo0 = foundationGeometry();
+                    setFoundationGeometry(true);
+                    const MeshGeometry g = computeGeometry(hex->mesh());
+                    setFoundationGeometry(geo0);
+                    const HexRefinementMap map = hex->refine(refine, g.cellCentres, g.faceCentres);
+                    out = hex->mesh();
+                    cellMap = map.cellMap;
+                    const std::vector<label> mids =
+                        orderHexRefinementFaces(mesh, oldPointLevel, oldCellLevel, refine, out);
+                    orderCyclics13(out, extras);
+                    hexHistory.addRefinement(mesh, oldCellLevel, oldPointLevel, out, refine, mids, map.reverseCellMap);
+                } else if (hexHistory.visible.empty()) {
+                    hexHistory.visible.assign(static_cast<std::size_t>(mesh.nCells), -1);
+                }
+                hexCellLevel = hex->cellLevel();
+                hexPointLevel = hex->pointLevel();
+                hexRefined = true;
+                std::vector<label> oldZone(static_cast<std::size_t>(mesh.nCells), -1);
+                for (std::size_t z = 0; z < extras.cellZones.size(); ++z)
+                    for (label c : extras.cellZones[z].labels)
+                        oldZone[static_cast<std::size_t>(c)] = static_cast<label>(z);
+                for (io::Zone& z : extras.cellZones) z.labels.clear();
+                for (label c = 0; c < out.nCells; ++c) {
+                    const label z = oldZone[static_cast<std::size_t>(cellMap[static_cast<std::size_t>(c)])];
+                    if (z >= 0) extras.cellZones[static_cast<std::size_t>(z)].labels.push_back(c);
+                }
+                pts.clear();
+                for (const Vec3& q : out.points) pts.push_back({q.x, q.y, q.z});
+                mesh = std::move(out);
+                if (countLine)
+                    std::cout << "    total number of cell increased from " << nCells0 << " to " << mesh.nCells
+                              << "\n\n";
+                return;
+            }
             const bool useHex = refineDict.getOrDefault<bool>("useHexTopology", false);
             const bool geometric = refineDict.getOrDefault<bool>("geometricCut", false);
             if (refineDict.getOrDefault<bool>("writeMesh", false)) io::refuse(kTool, "writeMesh true");
@@ -1056,7 +1506,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                     // vectorIOFields <instance>/<name>, in the order listed.
                     std::vector<std::vector<D3>> fieldDirs;
                     for (const std::string& wn : words) {
-                        const fs::path fp = root / start.name / wn;
+                        const fs::path fp = root / start.name / regionPath / wn;
                         std::string resolved;
                         io::Lexer lx(io::readFileContents(fp.string(), &resolved), resolved);
                         io::FileHeader h;
@@ -1121,6 +1571,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         };
 
         if (all) {
+            if (!cyclicPatch.empty()) io::refuse(kTool, cyclicPatch);
             std::cout << "Refining all cells\n\n";
             std::vector<label> cells(static_cast<std::size_t>(mesh.nCells));
             for (label c = 0; c < mesh.nCells; ++c) cells[static_cast<std::size_t>(c)] = c;
@@ -1172,7 +1623,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             // systemDict("refineMeshDict"): -dict names a file in system/
             // when it is a plain name, else a path from the case.
             std::string shown = "refineMeshDict";
-            fs::path dictPath = root / "system" / "refineMeshDict";
+            fs::path dictPath = root / "system" / regionPath / "refineMeshDict";
             if (!dictArg.empty()) {
                 const fs::path given(dictArg);
                 const fs::path probe = given.is_absolute() ? given : root / given;
@@ -1188,11 +1639,16 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             io::ParseOptions po;
             po.caseDir = caseDir;
             const io::Dictionary d = io::readDictionary(dictPath.string(), po);
-            if (d.getOrDefault<bool>("hexRef8", false)) io::refuse(kTool, "hexRef8 yes");
+            hexRef8Refine = d.getOrDefault<bool>("hexRef8", false);
+            if (!hexRef8Refine && !cyclicPatch.empty()) io::refuse(kTool, cyclicPatch);
+            if (hexRef8Refine)
+                std::cout << "Refining using hexRef8\n    cellLevel : min:0 max:0\n    pointLevel : min:0 max:0\n\n";
             const std::string defaults = writeOptionalEntries(caseDir) ? "system/" + shown : std::string();
             const auto coordsOf = [&](const io::Dictionary& zd) -> const io::Dictionary& {
                 if (const io::Dictionary* c = zd.findDict("coordinates")) return *c;
                 if (const io::Dictionary* c = d.findDict("coordinates")) return *c;
+                static const io::Dictionary none;
+                if (hexRef8Refine) return none;  // (hexRef8 has no directions)
                 throw std::runtime_error(dictPath.string() + ": coordinates not found");
             };
             if (d.found("set")) {
@@ -1214,7 +1670,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 LabelHashOrder h(cap, 1);
                 for (label c : cells) h.insert(c);
                 const std::vector<label> toc = h.order();
-                std::cout << "Refining " << toc.size() << " cells in set \"constant/polyMesh/sets/" << setName
+                std::cout << "Refining " << toc.size() << " cells in set \"" << meshLoc << "/sets/" << setName
                           << "\"\n";
                 refineCells(toc, d, coordsOf(d));
             } else if (d.found("zone")) {
@@ -1253,15 +1709,22 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         std::string location;
         if (overwrite) {
             outDir = pmDir;
-            location = "constant/polyMesh";
+            location = meshLoc;
         } else {
             const std::string outTime = io::timeName(start.value + control.deltaT, control);
-            outDir = root / outTime / "polyMesh";
-            location = outTime + "/polyMesh";
+            outDir = root / outTime / regionPath / "polyMesh";
+            location = (fs::path(outTime) / regionPath / "polyMesh").string();
         }
         extras.topoChangeNote = true;
         std::cout << "Writing mesh to \"" << location << "\"\n";
         io::writePolyMesh(mesh, outDir.string(), wo, &extras, location);
+        if (hexRefined) {
+            // (OpenFOAM 14 writes them with the mesh, as a mesh object.)
+            if (io::foundationVersion() < 14)
+                std::cout << "Writing hexRef8 refinement level files to \"" << location << "\"\n";
+            writeHexRefinementData(mesh, hexCellLevel, hexPointLevel, hexLevel0Edge, hexHistory, outDir.string(),
+                                   location, wo, control.writePrecision, kTool);
+        }
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela refineMesh):\n" << e.what() << "\n";

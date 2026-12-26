@@ -758,6 +758,8 @@ using Surfaces = std::vector<const Geometry*>;
 struct ProjFace {
     std::array<label, 4> v{};
     const Geometry* surf = nullptr;
+    // OpenFOAM 14 "sweep (a b c d) <rotation fraction>" (no surface).
+    double sweepFraction = -1;
     // v2412 "(block face)": that face of that block only.
     const void* block = nullptr;
     long long blockIndex = -1;
@@ -1013,6 +1015,78 @@ std::vector<Vec3> projectEdgePoints(const Vec3& startPt, const Vec3& endPt, cons
     return points;
 }
 
+// OpenFOAM 14 sweep face. The face's first and third edges are profiles
+// and its second and fourth edges are rails. Each row of interior points
+// between the profiles is made by mapping both profiles onto that row's
+// chord (the line between its two rail points), then blending the two
+// mapped profiles and the four corners bilinearly. Mapping a profile turns
+// its chord onto the row's chord and scales it to the row chord's length.
+// It also twists the profile about its chord by `fraction` of the angle
+// that the rail faces turn through between the profile and the row. The
+// points are in rows of `nCols` (column fastest). `transposed` swaps the
+// two roles.
+void sweepFacePoints(int nStoredCols, int nStoredRows, std::vector<Vec3>& pts, double fraction, bool transposed) {
+    const int nRows = transposed ? nStoredCols : nStoredRows;
+    const int nCols = transposed ? nStoredRows : nStoredCols;
+    auto P = [&](int r, int c) -> Vec3& {
+        if (r < 0) r += nRows;
+        if (c < 0) c += nCols;
+        return pts[static_cast<std::size_t>(transposed ? c * nStoredCols + r : r * nStoredCols + c)];
+    };
+    auto unit = [](const Vec3& v) { return v / mag(v); };
+    // Rotation of v by `angle` about the unit vector k (Rodrigues).
+    auto rotateAbout = [](const Vec3& k, double angle, const Vec3& v) {
+        const double c = std::cos(angle), sn = std::sin(angle);
+        return v * c + cross(k, v) * sn + k * (dot(k, v) * (1 - c));
+    };
+    // Rotation of v by the smallest turn that takes unit a onto unit b.
+    auto turn = [&](const Vec3& a, const Vec3& b, const Vec3& v) {
+        const Vec3 n = cross(a, b);
+        const double sn = mag(n), c = dot(a, b);
+        if (sn < 1e-300) return c > 0 ? v : v * scalar(-1);
+        return rotateAbout(n / sn, std::atan2(sn, c), v);
+    };
+    auto quadArea = [](const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) {
+        return cross(c - a, d - b) * scalar(0.5);
+    };
+    if (nRows < 3 || nCols < 3) return;
+    // Turn of the rail faces about each interior row's chord.
+    std::vector<double> dTurn(static_cast<std::size_t>(nRows), 0.0);
+    for (int r = 1; r < nRows - 1; ++r) {
+        const Vec3 ax = unit(P(r, -1) - P(r, 0));
+        auto inPlane = [&](const Vec3& v) { return unit(v - ax * dot(ax, v)); };
+        const Vec3 before = inPlane(quadArea(P(r, 0), P(r, -1), P(r - 1, -1), P(r - 1, 0)));
+        const Vec3 after = inPlane(quadArea(P(r + 1, 0), P(r + 1, -1), P(r, -1), P(r, 0)));
+        dTurn[static_cast<std::size_t>(r)] = std::asin(dot(cross(before, after), ax));
+    }
+    std::vector<double> fromFirst(static_cast<std::size_t>(nRows), 0.0), fromLast(static_cast<std::size_t>(nRows), 0.0);
+    for (int r = 1; r < nRows - 1; ++r)
+        fromFirst[static_cast<std::size_t>(r)] =
+            fromFirst[static_cast<std::size_t>(r - 1)] + dTurn[static_cast<std::size_t>(r)];
+    for (int r = nRows - 2; r > 0; --r)
+        fromLast[static_cast<std::size_t>(r)] =
+            fromLast[static_cast<std::size_t>(r + 1)] - dTurn[static_cast<std::size_t>(r)];
+    const Vec3 chordFirst = P(0, -1) - P(0, 0), chordLast = P(-1, -1) - P(-1, 0);
+    const Vec3 axFirst = unit(chordFirst), axLast = unit(chordLast);
+    for (int r = 1; r < nRows - 1; ++r) {
+        const Vec3 chord = P(r, -1) - P(r, 0);
+        const Vec3 ax = unit(chord);
+        const double sFirst = mag(chord) / mag(chordFirst), sLast = mag(chord) / mag(chordLast);
+        const double aFirst = fraction * fromFirst[static_cast<std::size_t>(r)];
+        const double aLast = fraction * fromLast[static_cast<std::size_t>(r)];
+        auto mapFirst = [&](const Vec3& v) { return turn(axFirst, ax, rotateAbout(axFirst, aFirst, v)) * sFirst; };
+        auto mapLast = [&](const Vec3& v) { return turn(axLast, ax, rotateAbout(axLast, aLast, v)) * sLast; };
+        const double fr = double(r) / (nRows - 1);
+        for (int c = 1; c < nCols - 1; ++c) {
+            const double fc = double(c) / (nCols - 1);
+            P(r, c) = (1 - fr) * (1 - fc) * (P(r, 0) + mapFirst(P(0, c) - P(0, 0))) +
+                      (1 - fr) * fc * (P(r, -1) + mapFirst(P(0, c) - P(0, -1))) +
+                      fr * (1 - fc) * (P(r, 0) + mapLast(P(-1, c) - P(-1, 0))) +
+                      fr * fc * (P(r, -1) + mapLast(P(-1, c) - P(-1, -1)));
+        }
+    }
+}
+
 // v1912 projectFace::project: the face points (n.first fastest) projected
 // onto the surface, then predicted along i lines and j lines from their
 // initial normalised lengths, up to 10 times.
@@ -1033,6 +1107,7 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
         const double l = lambdaI[at(ni - 1, j)];
         for (int i = 1; i < ni; ++i) lambdaI[at(i, j)] /= l;
     }
+    const bool foundation13 = io::foundationDialect();
     double initialResidual = 0, iResidual = 0, jResidual = 0;
     for (int iter = 0; iter < 10; ++iter) {
         const double distSqr = magSqr(points[0] - points[np - 1]);
@@ -1041,7 +1116,7 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
             if (h.hit) p = h.pt;
         }
         if (iter > 0 && g_esi2412 && initialResidual < 1e-150) break;  // v2412 tests a zero start
-        if (iter > 0 && (iResidual + jResidual) / initialResidual < 0.1) break;
+        if (!foundation13 && iter > 0 && (iResidual + jResidual) / initialResidual < 0.1) break;
         std::vector<Vec3> residual(np, Vec3{0, 0, 0});
         for (int j = 1; j < nj - 1; ++j) {
             std::vector<double> proj(static_cast<std::size_t>(ni), 0.0);
@@ -1083,7 +1158,18 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
         }
         jResidual = 0;
         for (const Vec3& r : residual) jResidual += mag(r);
-        if (iter == 0) initialResidual = iResidual + jResidual;
+        if (foundation13) {
+            // OpenFOAM 13 judges this iteration's residuals before the
+            // second correction, with an absolute floor of 1e-4 per point.
+            const double r = iResidual + jResidual;
+            if (r < 1e-4 * static_cast<double>(np)) break;
+            if (iter == 0)
+                initialResidual = r;
+            else if (r / initialResidual < 0.1)
+                break;
+        } else if (iter == 0) {
+            initialResidual = iResidual + jResidual;
+        }
         for (std::size_t k = 0; k < np; ++k) points[k] += residual[k];
     }
 }
@@ -1541,6 +1627,7 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
     // points from the projected face points, the i, j then k faces, the
     // points on the block faces last; block edges are left alone.
     std::array<const Geometry*, 6> curvedFace{};
+    std::array<const ProjFace*, 6> sweepFace{};
     int nCurvedFaces = 0;
     for (int f = 0; f < 6; ++f) {
         std::array<label, 4> fv;
@@ -1554,6 +1641,7 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
                     if (std::count(pf.v.begin(), pf.v.end(), x) != std::count(fv.begin(), fv.end(), x)) same = false;
             if (same) {
                 curvedFace[static_cast<std::size_t>(f)] = pf.surf;
+                if (pf.sweepFraction >= 0) sweepFace[static_cast<std::size_t>(f)] = &pf;
                 ++nCurvedFaces;
                 break;
             }
@@ -1587,18 +1675,34 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
             fp[5][static_cast<std::size_t>(i + j * (ni + 1))] = P(i, j, nk);
         }
     for (int f = 0; f < 6; ++f)
-        if (curvedFace[static_cast<std::size_t>(f)]) {
+        if (const ProjFace* sf = sweepFace[static_cast<std::size_t>(f)]) {
+            // The stored first row runs along these block vertices; it is
+            // the first profile unless the sweep face lists it as a rail.
+            constexpr int kRow0[6][2] = {{0, 3}, {1, 2}, {0, 1}, {3, 2}, {0, 1}, {4, 5}};
+            const label a = b.v[static_cast<std::size_t>(kRow0[f][0])], c = b.v[static_cast<std::size_t>(kRow0[f][1])];
+            bool transposed = false;
+            for (int e = 0; e < 4; ++e) {
+                const label x = sf->v[static_cast<std::size_t>(e)], y = sf->v[static_cast<std::size_t>((e + 1) % 4)];
+                if ((x == a && y == c) || (x == c && y == a)) {
+                    transposed = e % 2 == 1;
+                    break;
+                }
+            }
+            const int n1 = fn1[static_cast<std::size_t>(f)];
+            const int n2 = static_cast<int>(fp[static_cast<std::size_t>(f)].size()) / n1;
+            sweepFacePoints(n1, n2, fp[static_cast<std::size_t>(f)], sf->sweepFraction, transposed);
+        } else if (curvedFace[static_cast<std::size_t>(f)]) {
             const int n1 = fn1[static_cast<std::size_t>(f)];
             const int n2 = static_cast<int>(fp[static_cast<std::size_t>(f)].size()) / n1;
             projectFacePoints(n1, n2, fp[static_cast<std::size_t>(f)], *curvedFace[static_cast<std::size_t>(f)]);
         }
     auto flatFaceOrEdge = [&](int i, int j, int k) {
-        if (i == 0 && !curvedFace[0]) return true;
-        if (i == ni && !curvedFace[1]) return true;
-        if (j == 0 && !curvedFace[2]) return true;
-        if (j == nj && !curvedFace[3]) return true;
-        if (k == 0 && !curvedFace[4]) return true;
-        if (k == nk && !curvedFace[5]) return true;
+        if (i == 0 && !curvedFace[0] && !sweepFace[0]) return true;
+        if (i == ni && !curvedFace[1] && !sweepFace[1]) return true;
+        if (j == 0 && !curvedFace[2] && !sweepFace[2]) return true;
+        if (j == nj && !curvedFace[3] && !sweepFace[3]) return true;
+        if (k == 0 && !curvedFace[4] && !sweepFace[4]) return true;
+        if (k == nk && !curvedFace[5] && !sweepFace[5]) return true;
         const bool iEnd = i == 0 || i == ni, jEnd = j == 0 || j == nj, kEnd = k == 0 || k == nk;
         return (iEnd && jEnd) || (iEnd && kEnd) || (jEnd && kEnd);
     };
@@ -2223,18 +2327,21 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     } else {
                         G.radius = g.get<double>("radius");
                     }
-                } else if (type == "triSurfaceMesh" || (g_esi2412 && type == "closedTriSurfaceMesh")) {
+                } else if (type == "triSurfaceMesh" || (g_esi2412 && type == "closedTriSurfaceMesh") ||
+                           (io::foundationDialect() && type == "triSurface")) {
                     G.kind = Geometry::Kind::triSurface;
                     for (const io::Entry* k : g.entries())
                         if (k->keyword() != "type" && k->keyword() != "file")
-                            io::refuse("blockMesh",
-                                       "triSurfaceMesh entries with " + k->keyword() + " (" + G.name + ")");
+                            io::refuse("blockMesh", type + " entries with " + k->keyword() + " (" + G.name + ")");
                     const std::string file = g.found("file") ? g.get<std::string>("file") : G.name;
                     fs::path fp = fs::path(file);
                     if (fp.is_relative()) {
                         fp = fs::path(caseDir) / "constant" / "geometry" / file;
                         // v2412 also reads constant/triSurface, and a ".gz" copy
-                        // when the file itself is missing.
+                        // when the file itself is missing; OpenFOAM 13 the
+                        // ".gz" copy in constant/geometry.
+                        if (io::foundationDialect() && !fs::exists(fp) && fs::exists(fp.string() + ".gz"))
+                            fp = fp.string() + ".gz";
                         if (g_esi2412 && !fs::exists(fp))
                             for (const char* dir : {"geometry", "triSurface"})
                                 for (const char* gz : {"", ".gz"}) {
@@ -2369,7 +2476,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             scale = dict.get<double>("scale");
         else if (dict.found("convertToMeters"))
             scale = dict.get<double>("convertToMeters");
-        if (!geometry.empty() && scale != 1)
+        // OpenFOAM 13 projects in the dictionary's (unscaled) units and
+        // scales the final points (as finalPoint does).
+        if (!geometry.empty() && scale != 1 && !io::foundationDialect())
             io::refuse("blockMesh", "projection onto geometry with scale != 1 is not supported yet");
         // v2412 point transforms, applied to the final points in OpenFOAM's
         // order: prescale, rotate (R p), translate (origin), scale.
@@ -2518,7 +2627,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 c.open();
                 while (!c.closeIf()) {
                     const std::string kind = c.word();
-                    if (kind != "project")
+                    if (kind != "project" && !(kind == "sweep" && io::foundationDialect()))
                         io::refuse("blockMesh", "face type '" + kind + "' is not supported (project)");
                     ProjFace f;
                     c.open();
@@ -2536,6 +2645,15 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                             f.v[static_cast<std::size_t>(k)] = checkVertex(l[static_cast<std::size_t>(k)], c.where);
                     } else {
                         throw std::runtime_error(c.where + ": a face of 4 vertices expected");
+                    }
+                    if (kind == "sweep") {
+                        f.sweepFraction = c.number();
+                        if (f.sweepFraction < 0 || f.sweepFraction > 1)
+                            throw std::runtime_error(c.where +
+                                                     ": the rotation fraction of a sweep face must be "
+                                                     "between 0 and 1");
+                        projFaces.push_back(f);
+                        continue;
                     }
                     const std::string g = c.word();
                     auto it = geometry.find(g);
@@ -3532,6 +3650,21 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         // digits (IOstream::minPrecision(10)).
         io::WriteOptions mwo = wo;
         if (g_esi2412) mwo.precision = std::max(10, wo.precision > 0 ? wo.precision : 6);
+        // OpenFOAM 14 builds the patches with the mesh's length unit
+        // (units::setLength(scaleFactor)): their lengths, a mapped patch's
+        // offset or distance and a cyclic's rotation centre or separation,
+        // are written scaled like the points.
+        if (io::foundationVersion() >= 14 && scale != 1)
+            for (auto& pe : extras.patches)
+                for (const char* k : {"offset", "distance", "rotationCentre", "separation", "separationVector"})
+                    if (const io::Entry* e = pe.dict.findEntry(k, false, false); e && !e->isDict()) {
+                        io::TokenList t = e->stream();
+                        for (io::Token& v : t)
+                            if (v.isScalar() || v.isLabel())
+                                v = io::Token::makeScalar(
+                                    (v.isScalar() ? v.scalarValue : static_cast<double>(v.labelValue)) * scale);
+                        pe.dict.set(k, std::move(t));
+                    }
         io::writePolyMesh(mesh, outDir.string(), mwo, &extras, location);
         if (ordered && !of13) {
             // The topology change writes every zone file.
