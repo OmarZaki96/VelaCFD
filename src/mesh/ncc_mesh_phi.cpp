@@ -693,6 +693,36 @@ void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& C, const No
             }
         }
     }
+    // (decomposed: as OpenFOAM's nonConformalBoundary, also the edges of this
+    // processor's processor faces that are edges of another processor's
+    // owner original faces, which none of its own may touch)
+    if (decomposed()) {
+        if (!C.pointAddr || C.pointAddr->size() != static_cast<std::size_t>(pm.nPoints()))
+            throw std::logic_error("correctMeshPhi: a decomposed run needs the global point numbers");
+        const std::vector<label>& gp = *C.pointAddr;
+        auto globalKey = [&](std::uint64_t e) {
+            return edgeKey(gp[static_cast<std::size_t>(e >> 32)], gp[static_cast<std::size_t>(e & 0xffffffffu)]);
+        };
+        std::vector<std::uint64_t> mine;
+        mine.reserve(edgeCount.size());
+        for (const auto& en : edgeCount) mine.push_back(globalKey(en.first));
+        const std::vector<std::uint64_t> all = parallel::allGathervOf(mine);
+        const std::unordered_set<std::uint64_t> origEdges(all.begin(), all.end());
+        for (const label pi : processorPatches(pm)) {
+            const Patch& p = pm.patches[static_cast<std::size_t>(pi)];
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label n = pm.faceSize(f);
+                const label* v = pm.face(f);
+                for (label k = 0; k < n; ++k) {
+                    const label a = v[k], b = v[(k + 1) % n];
+                    const std::uint64_t e = edgeKey(a, b);
+                    if (edgeCount.count(e) || !origEdges.count(globalKey(e))) continue;
+                    edgeCount.emplace(e, 0);
+                    onOrig[static_cast<std::size_t>(a)] = onOrig[static_cast<std::size_t>(b)] = 1;
+                }
+            }
+        }
+    }
     std::unordered_map<std::uint64_t, std::vector<label>> edgeFaces;
     for (label f = 0; f < nF; ++f) {
         const label n = pm.faceSize(f);

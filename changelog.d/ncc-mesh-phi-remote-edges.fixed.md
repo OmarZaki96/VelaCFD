@@ -1,0 +1,1 @@
+- Decomposed `correctMeshPhi yes` on moving non-conformal couples now also corrects the cells around processor-face edges that belong to another processor's original couple faces, as OpenFOAM 13/14 do. The mesh-flux correction matrix now matches OpenFOAM exactly on every processor (OF14 mixerVessel phi went from 3.7e-3 to 1.6e-7 relative).
