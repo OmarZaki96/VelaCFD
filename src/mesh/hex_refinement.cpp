@@ -513,37 +513,51 @@ void HexRefinement::appendEdge(label a, label b, std::vector<label>& out) const 
     appendEdge(m, b, out);
 }
 
-std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
-    const label nCells = static_cast<label>(anchors_.size());
-    // The (cell, local face) users of each face key (at most two; n > 2
-    // flags a face shared by more cells).
-    struct Users {
-        std::array<std::pair<label, int>, 2> u{};
-        int n = 0;
-        std::size_t size() const { return static_cast<std::size_t>(n); }
-        const std::pair<label, int>& operator[](std::size_t i) const { return u[i]; }
-        void emplace_back(label c, int lf) {
-            if (n < 2) u[static_cast<std::size_t>(n)] = {c, lf};
-            ++n;
+void HexRefinement::FaceUsers::erase(label c, int lf) {
+    if (n > 2) throw std::runtime_error("hex refinement: a face is shared by more than two cells");
+    for (int i = 0; i < n; ++i)
+        if (u[static_cast<std::size_t>(i)] == std::make_pair(c, lf)) {
+            if (i == 0 && n == 2) u[0] = u[1];
+            --n;
+            return;
         }
-    };
-    KeyMap<Users> users;
-    // Unique faces = (6 nCells + nBoundary) / 2; the boundary of the mesh
-    // being replaced, each face split at most into 4, bounds nBoundary.
-    users.reserve(static_cast<std::size_t>(nCells) * 3 +
-                  2 * static_cast<std::size_t>(mesh_.nFaces() - mesh_.nInternalFaces()));
-    std::vector<label> corners;
-    for (label c = 0; c < nCells; ++c) {
-        if (frozen_[c] < 0) {
-            for (int lf = 0; lf < 6; ++lf) users[faceKey(anchors_[c], lf)].emplace_back(c, lf);
-        } else {
-            const int n = nLocalFaces(c);
-            for (int lf = 0; lf < n; ++lf) {
-                faceCorners(c, lf, corners);
-                users[polyKey(corners)].emplace_back(c, lf);
-            }
+    throw std::runtime_error("hex refinement: a face user to remove is missing");
+}
+
+void HexRefinement::addCellUsers(label c) {
+    if (frozen_[static_cast<std::size_t>(c)] < 0) {
+        for (int lf = 0; lf < 6; ++lf) users_[faceKey(anchors_[static_cast<std::size_t>(c)], lf)].emplace_back(c, lf);
+    } else {
+        std::vector<label> corners;
+        const int n = nLocalFaces(c);
+        for (int lf = 0; lf < n; ++lf) {
+            faceCorners(c, lf, corners);
+            users_[polyKey(corners)].emplace_back(c, lf);
         }
     }
+}
+
+std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
+    const label nCells = static_cast<label>(anchors_.size());
+    // The (cell, local face) users of each face key (kept between calls,
+    // see users_), rebuilt when invalid or when too many entries are empty.
+    if (!usersValid_ || usersEmpty_ > users_.size() / 2) {
+        users_.clear();
+        usersEmpty_ = 0;
+        // Unique faces = (6 nCells + nBoundary) / 2; the boundary of the mesh
+        // being replaced, each face split at most into 4, bounds nBoundary.
+        users_.reserve(static_cast<std::size_t>(nCells) * 3 +
+                       2 * static_cast<std::size_t>(mesh_.nFaces() - mesh_.nInternalFaces()));
+        for (label c = 0; c < nCells; ++c) addCellUsers(c);
+        usersValid_ = true;
+    }
+    KeyMap<FaceUsers>& users = users_;
+    // A key with users (entries emptied by refine() count as absent).
+    const auto used = [&](const Key& k) {
+        const auto it = users.find(k);
+        return it != users.end() && it->second.n > 0;
+    };
+    std::vector<label> corners;
     struct Face {
         label owner, neighbour, patch;
         label cell;  // the cell whose corners give the polygon
@@ -568,6 +582,7 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
     std::vector<Face> faces;
     faces.reserve(users.size());
     for (const auto& [key, us] : users) {
+        if (us.size() == 0) continue;
         if (us.size() == 2) {
             const auto& a = us[0].first < us[1].first ? us[0] : us[1];
             const auto& b = us[0].first < us[1].first ? us[1] : us[0];
@@ -586,7 +601,7 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
             const auto fmIt = faceMid_.find(key);
             int nUsed = 0, nExposed = 0;
             for (const Key& sub : ch->second) {
-                if (users.count(sub))
+                if (used(sub))
                     ++nUsed;
                 else if (boundaryPatch_.count(sub))
                     ++nExposed;
@@ -602,7 +617,7 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
                     if (e1 == edgeMid_.end() || e2 == edgeMid_.end())
                         throw std::runtime_error("hex refinement: split face without its edge points");
                     const Key sub = sortedKey(p, e1->second, fmIt->second, e2->second);
-                    if (users.count(sub)) continue;
+                    if (used(sub)) continue;
                     const auto sp = boundaryPatch_.find(sub);
                     if (sp == boundaryPatch_.end())
                         throw std::runtime_error("unmatched face part of cell " + std::to_string(c));
@@ -611,13 +626,13 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
                 continue;
             }
         }
-        if (ch != faceChildren_.end() && users.count(ch->second[0])) continue;  // the finer side emits
+        if (ch != faceChildren_.end() && used(ch->second[0])) continue;  // the finer side emits
         if (bp != boundaryPatch_.end()) {
             // A coupled face whose partner is split: its parts.
             if (ch != faceChildren_.end() && couplePartnerPatch_[static_cast<std::size_t>(bp->second)] >= 0) {
                 Key pk;
                 const auto pch = partnerKey(key, pk) ? faceChildren_.find(pk) : faceChildren_.end();
-                if (pch != faceChildren_.end() && users.count(pch->second[0])) {
+                if (pch != faceChildren_.end() && used(pch->second[0])) {
                     // Part i: corner i, the edge midpoints next to it and the
                     // face centre (lf encodes the face and the part).
                     for (int i = 0; i < 4; ++i) faces.push_back({c, -1, bp->second, c, -2 - (4 * lf + i), false});
@@ -629,7 +644,7 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
         }
         const auto par = faceParent_.find(key);
         const auto coarse = par == faceParent_.end() ? users.end() : users.find(par->second);
-        if (coarse == users.end() || coarse->second.size() != 1) {
+        if (coarse == users.end() || coarse->second.size() != 1) {  // an emptied entry has size 0
             throw std::runtime_error("hex refinement: unmatched face of cell " + std::to_string(c));
         }
         const label n = coarse->second[0].first;
@@ -639,7 +654,6 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
             faces.push_back({n, c, -1, c, lf, true});
         }
     }
-    users.clear();  // frees it before the mesh arrays grow
     for (Face& f : faces) {
         if (f.neighbour >= 0) continue;
         const auto r = boundaryRank_.find(keyOf(f));
@@ -922,6 +936,7 @@ void HexRefinement::adoptFaceStarts(const PolyMesh& m) {
 
 void HexRefinement::removeCells(const PolyMesh& m, const std::vector<label>& cellMap,
                                 const std::vector<label>& pointMap, const std::vector<label>& faceMap) {
+    usersValid_ = false;  // cells or points renumbered
     // The key of every current face.
     std::vector<Key> oldKey(static_cast<std::size_t>(mesh_.nFaces()));
     std::vector<char> hasKey(oldKey.size(), 0);
@@ -1368,9 +1383,20 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     for (label c = 0; c < nOldCells; ++c) map.cellMap[c] = c;
     map.addedCell.assign(static_cast<std::size_t>(nOldCells), 0);
     map.reverseCellMap = map.cellMap;
+    // The face users of the split cells change; marked invalid until they
+    // are updated, so a throw in between leaves them to be rebuilt.
+    const std::size_t nCellsBeforeSplit = anchors_.size();
+    const bool trackUsers = usersValid_;
+    usersValid_ = false;
     for (std::size_t ci = 0; ci < cells.size(); ++ci) {
         const label c = cells[ci];
         const std::array<label, 8> a = anchors_[c];
+        if (trackUsers)
+            for (int lf = 0; lf < 6; ++lf) {
+                FaceUsers& u = users_[faceKey(a, lf)];
+                u.erase(c, lf);
+                if (u.n == 0) ++usersEmpty_;
+            }
         const label level = cellLevel_[c];
         // Point at lattice position (x, y, z) in {0, 1, 2}^3.
         const auto lattice = [&](int x, int y, int z) -> label {
@@ -1457,6 +1483,11 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
             }
         }
         if (!oneShot_) splits_[node] = s;
+    }
+    if (trackUsers) {
+        for (label c : cells) addCellUsers(c);
+        for (std::size_t c = nCellsBeforeSplit; c < anchors_.size(); ++c) addCellUsers(static_cast<label>(c));
+        usersValid_ = true;
     }
     if (!oneShot_) map.cellSources.resize(map.cellMap.size());
     // The parts of the partner faces.
@@ -1586,6 +1617,7 @@ void HexRefinement::consistentUnrefinement(std::vector<char>& unrefine) const {
 }
 
 HexRefinementMap HexRefinement::unrefine(const std::vector<label>& points) {
+    usersValid_ = false;  // cells or points renumbered
     std::unordered_map<label, label> nodeOfPoint;
     for (std::size_t n = 0; n < splits_.size(); ++n) {
         if (splits_[n].split) nodeOfPoint[splits_[n].centre] = static_cast<label>(n);
@@ -1715,6 +1747,7 @@ std::vector<label> HexRefinement::compactPoints() {
 }
 
 void HexRefinement::remapPoints(const std::vector<label>& newIndex, std::vector<Vec3> pts, std::vector<label> lev) {
+    usersValid_ = false;  // cells or points renumbered
     mesh_.points = std::move(pts);
     pointLevel_ = std::move(lev);
     for (std::size_t c = 0; c < anchors_.size(); ++c) {
@@ -1819,6 +1852,7 @@ void HexRefinement::remapPoints(const std::vector<label>& newIndex, std::vector<
 }
 
 void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& targetPointLevel) {
+    usersValid_ = false;  // cells or points renumbered
     const auto fail = [](const std::string& why) {
         throw std::runtime_error("the refined mesh does not match the starting mesh refined by hexRef8: " + why);
     };
