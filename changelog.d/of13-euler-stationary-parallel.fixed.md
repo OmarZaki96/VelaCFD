@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 multiphaseEuler cases with a stationary phase (beds) no longer go NaN in decomposed runs: the void fraction's processor ghost cells are now filled before the moving phases' flux phi/upwind(alphaVoid) is formed.
