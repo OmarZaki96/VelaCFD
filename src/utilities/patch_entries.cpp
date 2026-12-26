@@ -343,6 +343,32 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
             else
                 p.dict.setText("offset", "(0 0 0)");
         }
+        // v2412: the AMI mappedPatchBase makes for nearestPatchFaceAMI
+        // writes itself (AMIInterpolation, advancingFrontAMI,
+        // faceAreaWeightAMI::write).
+        if (esi24 && sm == "nearestPatchFaceAMI") {
+            const std::string method = info.getOrDefault<std::string>("AMIMethod", "faceAreaWeightAMI");
+            if (method != "faceAreaWeightAMI")
+                io::refuse(utility, "patch " + name + ": AMIMethod " + method + " (its v2412 written form)");
+            if (info.found("triMode") || info.found("areaNormalisationMode"))
+                io::refuse(utility, "patch " + name + ": triMode/areaNormalisationMode (its v2412 written form)");
+            const auto num = [](double v) {
+                std::string t;
+                io::appendScalar(t, v, 6);
+                return t;
+            };
+            p.dict.setText("AMIMethod", method);
+            if (!info.getOrDefault<bool>("requireMatch", true)) p.dict.setText("requireMatch", "0");
+            if (info.getOrDefault<bool>("flipNormals", false)) p.dict.setText("reverseTarget", "1");
+            const double lwc = info.getOrDefault<double>("lowWeightCorrection", -1);
+            if (lwc > 0) p.dict.setText("lowWeightCorrection", num(lwc));
+            const double md2 = info.getOrDefault<double>("maxDistance2", -1);
+            if (md2 != -1) p.dict.setText("maxDistance2", num(md2));
+            const double mca = info.getOrDefault<double>("minCosAngle", -1);
+            if (mca != -1) p.dict.setText("minCosAngle", num(mca));
+            if (info.getOrDefault<bool>("restartUncoveredSourceFace", true))
+                p.dict.setText("restartUncoveredSourceFace", "1");
+        }
     }
     return p;
 }
