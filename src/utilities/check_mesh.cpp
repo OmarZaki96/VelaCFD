@@ -221,11 +221,14 @@ protected:
     }
     int sync() override {
         flushLine();
-        return to_->pubsync();
+        return to_ ? to_->pubsync() : 0;
     }
 private:
     void flushLine() {
-        if (!g_dropSetLines || line_.rfind("  <<Writing ", 0) != 0) to_->sputn(line_.data(), static_cast<std::streamsize>(line_.size()));
+        // (A silenced output, as other processors' in a decomposed run, has
+        // no buffer.)
+        if (to_ && (!g_dropSetLines || line_.rfind("  <<Writing ", 0) != 0))
+            to_->sputn(line_.data(), static_cast<std::streamsize>(line_.size()));
         line_.clear();
     }
     std::streambuf* to_;

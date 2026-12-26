@@ -1478,6 +1478,14 @@ void perProcessorTopoSetCheck(const std::vector<std::string>& args) {
                             "surfaceToPoint", "regionsToCell", "holeToFace", "targetVolumeToCell"})
         if (text.find(src) != std::string::npos)
             io::refuse("topoSet", std::string("-parallel with source ") + src + " (it looks across processors)");
+    // OpenFOAM synchronises point sets over the processor patches (a point
+    // a cell selects on one side is in the other side's set too) and counts
+    // a cell's neighbours across them; run per processor these would differ
+    // silently.
+    for (const char* src : {"cellToPoint", "faceToPoint", "nbrToCell"})
+        if (text.find(src) != std::string::npos)
+            io::refuse("topoSet", std::string("-parallel with source ") + src +
+                                      " (OpenFOAM synchronises it across processors; run topoSet before decomposePar)");
 }
 
 }  // namespace
