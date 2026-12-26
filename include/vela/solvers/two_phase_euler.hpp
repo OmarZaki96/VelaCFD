@@ -1248,7 +1248,9 @@ private:
                                    bool& hasSecond) const;
     // populationBalanceSystem::heatTransfer() of phase i (addDmdtHefs of the
     // interfacial, expansion and model-source rates), into heEqn.
+public:  // holds extended __device__ lambdas (nvcc needs public access)
     void addPopBal13Energy(int i, fv::fvScalarMatrix& M) const;
+private:
     PopBal13 pb13_;
     // populationBalanceTwoPhaseSystem: one population balance with one
     // velocity group (the phase whose diameterModel is velocityGroup).
