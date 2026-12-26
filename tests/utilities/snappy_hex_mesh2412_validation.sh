@@ -33,7 +33,9 @@
 # (explicit feature edges on mesh faces: v2412's particle tracking) and
 # "curv" (a cylinder with curvatureLevel: curvature-based levels) and
 # "split" (a rotated box snapped to its edges with face splitting) and
-# "sym" (the foil between two tilted symmetryPlanes).
+# "sym" (the foil between two tilted symmetryPlanes) and "fzn" (the rotated
+# box with three surface regions as a zoned surface with faceZoneNaming
+# region: a faceZone and master/slave patches per region, one cellZone).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off, and so
@@ -114,6 +116,19 @@ snap true;
 addLayers false;'
         snapFeat='implicitFeatureSnap false; nFaceSplitInterval 2;' expl=true nfs=5
         top='mergePatchFaces false;'  # (keeps the split faces in the mesh)
+    elif [ "$zone" = fzn ]; then
+        # "fzn": the rotated box, three solids (regions), zoned per region
+        # (faceZoneNaming region; side1 renamed in the geometry), its
+        # inside a cellZone, snapped without layers.
+        ball='ball { type triSurfaceMesh; file "rotbox.stl"; regions { side1 { name myside; } } }'
+        mkdir -p "$d/constant/triSurface"
+        header featureEdgeMesh | python3 "$HERE/make_snappy2412_rotbox.py" \
+            "$d/constant/triSurface/rotbox.stl" "$d/constant/triSurface/rotbox.eMesh" regions
+        surf='ball { level (1 1); faceZoneNaming region; cellZone boxCells; cellZoneInside inside; }'
+        steps='castellatedMesh true;
+snap true;
+addLayers false;'
+        nfs=3 free=false
     elif [ "$zone" = sint ]; then
         # "sint": the main case snapped without layers, the points between
         # refinement levels smoothed in the first patch smoothing
@@ -340,7 +355,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym" "$WORK/fzn"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
@@ -359,14 +374,15 @@ make_case "$WORK/gap" 0.42 gap
 make_case "$WORK/inpts" 0.42 inpts
 make_case "$WORK/leak" 0.42 leak
 make_case "$WORK/hole" 0.42 hole
+make_case "$WORK/fzn" 0.42 fzn
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split | sym) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split | sym | fzn) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym; do
+    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -396,7 +412,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym; do
+for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

@@ -5188,6 +5188,14 @@ Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 `surfaceIndex` (compressed with `writeCompression on`) and the log are OpenFOAM's; the mesh goes to constant
 (`-overwrite`) or the next time.
 
+On v2412 and later cases a zoned surface may name its faceZones per region
+(`faceZoneNaming region`): each region gets a faceZone named after its
+patch, with the region's master and `_slave` patches as the zone's baffle
+patches (gate `snappyHexMesh2412` case fzn; faceZoneRegions with
+`useTopologicalSnapDetection true` gives v2606's mesh and log). The
+geometric problem-cell test (`useTopologicalSnapDetection false`) is
+refused for now.
+
 Refused (not approximated): open triangulated shells (in inside/outside mode), `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `gapLevelIncrement`, directional smoothing (`smoothDirection`),
 `perpendicularAngle`, `minVolCollapseRatio`, `releasePoints`, `avoidDiagonal`,
 `baffleFeaturePoints`, `detectBaffles false`,

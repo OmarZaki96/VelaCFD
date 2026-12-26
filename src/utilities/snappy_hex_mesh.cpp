@@ -1074,6 +1074,14 @@ struct RefSurface {
     std::string faceType = "internal";
     bool closed = true;                      // OpenFOAM 13: inside/outside on an open surface is ignored
     label cellZoneID = -1, faceZoneID = -1;  // in st.extras
+    // v2412 surfaceZonesInfo: a faceZone per region (`faceZone` gives every
+    // region the same one, `faceZoneNaming region` the region's patch name).
+    bool regionZoneNames = false;
+    std::vector<std::string> faceZoneNames;
+    std::vector<label> faceZoneIDs;  // per region, in st.extras
+    bool hasFaceZone(label z) const {
+        return z >= 0 && std::find(faceZoneIDs.begin(), faceZoneIDs.end(), z) != faceZoneIDs.end();
+    }
 };
 
 // ------------------------------------------------------------ lists
@@ -5590,7 +5598,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (const io::Entry* k : d.entries())
                     if (!kSurfKeys.count(k->keyword()) && !(of13 && k->keyword() == "mode") &&
                         !(esiBuffer && (k->keyword() == "addBufferLayers" || k->keyword() == "insidePoints" ||
-                                        k->keyword() == "curvatureLevel")))
+                                        k->keyword() == "curvatureLevel" || k->keyword() == "faceZoneNaming")))
                         io::refuse(kTool, "refinementSurfaces entries with " + k->keyword());
 
                 RefSurface rs;
@@ -5639,8 +5647,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (d.found("blockLevel")) base.blockLevel = d.get<label>("blockLevel");
                 if (esiBuffer) base.addBufferLayers = d.getOrDefault<bool>("addBufferLayers", true);
                 // surfaceZonesInfo(surface, dict)
-                if (d.found("faceZone")) {
-                    rs.faceZone = d.get<std::string>("faceZone");
+                if (esiBuffer && d.found("faceZoneNaming")) {
+                    if (d.found("faceZone")) fatal("Cannot provide both \"faceZone\" and \"faceZoneNaming\"");
+                    const std::string m = d.get<std::string>("faceZoneNaming");
+                    if (m == "region")
+                        rs.regionZoneNames = true;
+                    else if (m == "single")
+                        fatal("Entry 'faceZone' not found in dictionary " + d.path());
+                    else if (m != "none")
+                        fatal(m + " is not in enumeration: 3 ( none single region )");
+                }
+                if (d.found("faceZone") || rs.regionZoneNames) {
+                    // (region naming: the names follow once the regions are read)
+                    rs.faceZone = rs.regionZoneNames ? std::string("\x01") : d.get<std::string>("faceZone");
                     bool hasSide = false;
                     // OpenFOAM 13 reads `mode` first, then `cellZoneInside`.
                     const char* sideKey = of13 && d.found("mode") ? "mode" : "cellZoneInside";
@@ -5734,6 +5753,14 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         if (rd.found("blockLevel")) rr.blockLevel = rd.get<label>("blockLevel");
                     }
                     rs.regions.push_back(rr);
+                }
+                if (!rs.faceZone.empty()) {
+                    for (const RefRegion& rr : rs.regions)
+                        rs.faceZoneNames.push_back(rs.regionZoneNames ? rr.name : rs.faceZone);
+                    if (rs.regionZoneNames) {
+                        if (rs.regions.empty()) io::refuse(kTool, "faceZoneNaming region on a surface without regions");
+                        rs.faceZone = rs.faceZoneNames.front();
+                    }
                 }
                 // refinementSurfaces ignores region keys that match no region.
                 surfaces.push_back(rs);
@@ -7252,18 +7279,22 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (!rs.faceZone.empty()) rr.slavePatch = addPatch(rr, rr.name + "_slave");
             }
             if (!rs.faceZone.empty() && !rs.regions.empty()) {
-                // meshRefinement::addFaceZone (master/slave patch of the
-                // first region).
-                label z = findZone(st.extras.faceZones, rs.faceZone);
-                if (z < 0) {
-                    io::Zone nz;
-                    nz.name = rs.faceZone;
-                    nz.type = "faceZone";
-                    st.extras.faceZones.push_back(nz);
-                    z = static_cast<label>(st.extras.faceZones.size() - 1);
+                // meshRefinement::addFaceZone per region (the first region
+                // naming a zone gives its master/slave patch).
+                rs.faceZoneIDs.clear();
+                for (const std::string& fzName : rs.faceZoneNames) {
+                    label z = findZone(st.extras.faceZones, fzName);
+                    if (z < 0) {
+                        io::Zone nz;
+                        nz.name = fzName;
+                        nz.type = "faceZone";
+                        st.extras.faceZones.push_back(nz);
+                        z = static_cast<label>(st.extras.faceZones.size() - 1);
+                    }
+                    rs.faceZoneIDs.push_back(z);
+                    surfaceFaceZones.insert(fzName);
                 }
-                rs.faceZoneID = z;
-                surfaceFaceZones.insert(rs.faceZone);
+                rs.faceZoneID = rs.faceZoneIDs.front();
             }
             std::cout << "\n";
         }
@@ -7324,10 +7355,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         zoneSlavePatch.assign(st.extras.faceZones.size(), -1);
         zoneFaceType.assign(st.extras.faceZones.size(), "internal");
         for (const RefSurface& rs : surfaces)
-            if (rs.faceZoneID >= 0) {
-                zoneFaceType[static_cast<std::size_t>(rs.faceZoneID)] = rs.faceType;
-                zoneMasterPatch[static_cast<std::size_t>(rs.faceZoneID)] = rs.regions[0].patch;
-                zoneSlavePatch[static_cast<std::size_t>(rs.faceZoneID)] = rs.regions[0].slavePatch;
+            for (std::size_t r = 0; r < rs.faceZoneIDs.size(); ++r) {
+                const std::size_t z = static_cast<std::size_t>(rs.faceZoneIDs[r]);
+                if (rs.regionZoneNames || r == 0) {
+                    zoneFaceType[z] = rs.faceType;
+                    zoneMasterPatch[z] = rs.regions[r].patch;
+                    zoneSlavePatch[z] = rs.regions[r].slavePatch;
+                }
             }
         if (of13) {
             // OpenFOAM 13 adds no patches for the mesh's own faceZones: they
@@ -9313,6 +9347,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             (surfaces[si].faceZone.empty() ? unnamedSurfaces : namedSurfaces).push_back(static_cast<label>(si));
         const bool allowFreeStandingZoneFaces =
             namedSurfaces.empty() ? true : refineDict.get<bool>("allowFreeStandingZoneFaces");
+        // Per face the region (within its surface) of the named-surface hit
+        // the last zonify found (meshRefinement's namedSurfaceRegion).
+        std::vector<label> zonifyNamedRegion;
         auto zonify = [&](std::vector<label>& region1, std::vector<label>& region2, std::vector<label>& cellToZone,
                           std::vector<label>* namedOut = nullptr, std::vector<char>* posOut = nullptr,
                           bool allowFreeStanding = true, label backgroundZoneID = -2, label nErodeCellZones = 0,
@@ -9474,6 +9511,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             if (!namedSurfaces.empty()) {
                 namedSurfaceIndex.assign(static_cast<std::size_t>(nF), -1);
+                zonifyNamedRegion.assign(static_cast<std::size_t>(nF), 0);
                 posOrientation.assign(static_cast<std::size_t>(nF), 0);
                 for (std::size_t i = 0; i < testFaces.size(); ++i) {
                     NearHit h1, h2;
@@ -9482,6 +9520,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     const Vec3& area = g.faceAreas[f];
                     auto useHit = [&](const NearHit& h) {
                         namedSurfaceIndex[f] = h.surf;
+                        zonifyNamedRegion[f] = h.region - surfaces[static_cast<std::size_t>(h.surf)].firstRegion;
                         const Vec3 n = hitNormal(
                             shapes[static_cast<std::size_t>(surfaces[static_cast<std::size_t>(h.surf)].geom)], h.hit);
                         posOrientation[f] = dotV(area, n) > 0;
@@ -9636,6 +9675,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (std::size_t si = 0; si < surfaceToCellZone.size(); ++si)
                             if (surfaceToCellZone[si] == minZone) {
                                 namedSurfaceIndex[static_cast<std::size_t>(f)] = static_cast<label>(si);
+                                zonifyNamedRegion[static_cast<std::size_t>(f)] = 0;  // region 0 of the surface
                                 break;
                             }
                     }
@@ -9655,6 +9695,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         for (std::size_t si = 0; si < surfaceToCellZone.size(); ++si)
                             if (surfaceToCellZone[si] == minZone) {
                                 namedSurfaceIndex[static_cast<std::size_t>(f)] = static_cast<label>(si);
+                                zonifyNamedRegion[static_cast<std::size_t>(f)] = 0;  // region 0 of the surface
                                 break;
                             }
                     }
@@ -10386,7 +10427,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             std::cout << "    From void Foam::meshRefinement::nearestFace(const Foam::labelUList&, "
                                          "const Foam::bitSet&, Foam::autoPtr<Foam::mapDistribute>&, "
                                          "Foam::labelList&, Foam::label) const\n    in file "
-                                         "meshRefinement/meshRefinement.C at line 527\n    Did not visit some "
+                                         "meshRefinement/meshRefinement.C at line "
+                                      << (io::esiVersion() >= 2606 ? 526 : 527)
+                                      << "\n    Did not visit some "
                                          "faces, e.g. face "
                                       << f << " at " << out.vec(g.faceCentres[static_cast<std::size_t>(f)]) << "\n";
                             warned = true;
@@ -12081,11 +12124,15 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                             std::cout << "Surface : " << rs.name << "\n    faceZones : " << n;
                             if (n <= 10) {
                                 std::cout << "(";
-                                for (std::size_t r = 0; r < n; ++r) std::cout << (r ? " " : "") << rs.faceZone;
+                                for (std::size_t r = 0; r < n; ++r)
+                                    std::cout << (r ? " " : "")
+                                              << (r < rs.faceZoneNames.size() ? rs.faceZoneNames[r] : rs.faceZone);
                                 std::cout << ")";
                             } else {
                                 std::cout << "\n(\n";
-                                for (std::size_t r = 0; r < n; ++r) std::cout << rs.faceZone << "\n";
+                                for (std::size_t r = 0; r < n; ++r)
+                                    std::cout << (r < rs.faceZoneNames.size() ? rs.faceZoneNames[r] : rs.faceZone)
+                                              << "\n";
                                 std::cout << ")";
                             }
                             std::cout << "\n    cellZone  : " << rs.cellZone << "\n";
@@ -12105,9 +12152,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const label nF = mesh.nFaces(), nInt = mesh.nInternalFaces();
                 std::vector<label> faceToZone(static_cast<std::size_t>(nF), -1);
                 for (label f = 0; f < nF && !named.empty(); ++f)
-                    if (named[static_cast<std::size_t>(f)] != -1)
+                    if (named[static_cast<std::size_t>(f)] != -1) {
+                        const RefSurface& rs = surfaces[static_cast<std::size_t>(named[static_cast<std::size_t>(f)])];
+                        const label r =
+                            of13 || zonifyNamedRegion.empty() ? 0 : zonifyNamedRegion[static_cast<std::size_t>(f)];
                         faceToZone[static_cast<std::size_t>(f)] =
-                            surfaces[static_cast<std::size_t>(named[static_cast<std::size_t>(f)])].faceZoneID;
+                            rs.faceZoneIDs.empty() ? rs.faceZoneID : rs.faceZoneIDs[static_cast<std::size_t>(r)];
+                    }
                 auto zoneOf = [&](label f) {
                     return cellToZone[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
                 };
@@ -13654,10 +13705,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             // snappySnapDriver::getZoneSurfacePoints: the patch points on the
             // faces of a zoned surface's faceZone, ascending.
             auto zonePoints = [&](label si) {
-                const label z = surfaces[static_cast<std::size_t>(si)].faceZoneID;
+                const RefSurface& zs = surfaces[static_cast<std::size_t>(si)];
                 std::vector<char> on(nPP, 0);
                 for (label f = 0; f < mesh.nFaces(); ++f) {
-                    if (st.faceZone[static_cast<std::size_t>(f)] != z) continue;
+                    if (!zs.hasFaceZone(st.faceZone[static_cast<std::size_t>(f)])) continue;
                     for (label k = 0; k < mesh.faceSize(f); ++k) {
                         const label q = pp.pointMap[static_cast<std::size_t>(mesh.face(f)[k])];
                         if (q != -1) on[static_cast<std::size_t>(q)] = 1;
@@ -13898,7 +13949,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 cpl.syncVec(disp, maxMagEq);
                 std::cout << "Moving mesh using displacement scaling : min:"
                           << out.num(*std::min_element(scale.begin(), scale.end()))
-                          << "  max:" << out.num(*std::max_element(scale.begin(), scale.end())) << "\n";
+                          << (io::esiVersion() >= 2606 ? " max:" : "  max:")
+                          << out.num(*std::max_element(scale.begin(), scale.end())) << "\n";
                 // curPoints: oldPoints + slip-corrected scale*disp.
                 std::vector<Vec3> total(static_cast<std::size_t>(nP));
                 for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
@@ -15202,10 +15254,10 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         };
                         std::vector<char> zoned(nF, 0);
                         for (const label si : zonedSurfaces) {
-                            const label z = surfaces[static_cast<std::size_t>(si)].faceZoneID;
+                            const RefSurface& zs = surfaces[static_cast<std::size_t>(si)];
                             std::size_t k = 0;
                             for (std::size_t f = 0; f < nF; ++f)
-                                if (st.faceZone[static_cast<std::size_t>(pp.faces[f])] == z) {
+                                if (zs.hasFaceZone(st.faceZone[static_cast<std::size_t>(pp.faces[f])])) {
                                     zoned[f] = 1;
                                     nearestFace(f, {si}, nWarnFaceCentreZone, of13 ? k++ : f);
                                 }
@@ -16522,7 +16574,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         std::cout << "    From void Foam::snappySnapDriver::doSnap(const Foam::dictionary&, const "
                                      "Foam::dictionary&, Foam::meshRefinement::FaceMergeType, Foam::scalar, "
                                      "Foam::scalar, const Foam::snapParameters&)\n    in file "
-                                     "snappyHexMeshDriver/snappySnapDriver.C at line 3446\n";
+                                     "snappyHexMeshDriver/snappySnapDriver.C at line "
+                                  << (io::esiVersion() >= 2606 ? 3440 : 3446) << "\n";
                     std::cout << "    Did not successfully snap mesh. Continuing to snap to resolve easy\n"
                                  "    surfaces but the resulting mesh will not satisfy your quality constraints\n\n";
                 }
@@ -17571,7 +17624,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     layerCpl.syncVec(disp, maxMagEq);
                     std::cout << "Moving mesh using displacement scaling : min:"
                               << out.num(*std::min_element(scale.begin(), scale.end()))
-                              << "  max:" << out.num(*std::max_element(scale.begin(), scale.end())) << "\n";
+                              << (io::esiVersion() >= 2606 ? " max:" : "  max:")
+                              << out.num(*std::max_element(scale.begin(), scale.end())) << "\n";
                     std::vector<Vec3> total(static_cast<std::size_t>(nP));
                     for (std::size_t q = 0; q < total.size(); ++q) total[q] = scale[q] * disp[q];
                     slipOthers(total);

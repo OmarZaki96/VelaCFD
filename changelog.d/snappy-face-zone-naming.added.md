@@ -1,0 +1,1 @@
+- `vela snappyHexMesh` on v2412-or-later cases: `faceZoneNaming region` on zoned refinement surfaces (a faceZone per surface region, named after its patch, with that region's master/slave patches), and v2606's log forms (warning line numbers, displacement scaling line). Gate snappyHexMesh2412 case fzn.
