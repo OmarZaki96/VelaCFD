@@ -217,6 +217,39 @@ boundary
 """ % ("1e-3" if mm else "1", scaled))
 
 
+def mergeCase(case, tgtCells=4):
+    # An L of two blocks whose faces on x = 0.04 coincide for y < 0.04
+    # (OpenFOAM 13 mergePatchPairs; tgtCells 5 does not coincide).
+    write(case, "system/controlDict", "dictionary",
+          (CONTROL % {"end": 1, "wi": 1, "extra": ""}).replace("writePrecision  15", "writePrecision  17"))
+    write(case, "system/blockMeshDict", "dictionary", """convertToMeters 1;
+vertices
+(
+    (0 0 -0.01) (0.04 0 -0.01) (0.04 0.14 -0.01) (0 0.14 -0.01)
+    (0 0 0.01) (0.04 0 0.01) (0.04 0.14 0.01) (0 0.14 0.01)
+    (0.04 0 -0.01) (0.5 0 -0.01) (0.5 0.04 -0.01) (0.04 0.04 -0.01)
+    (0.04 0 0.01) (0.5 0 0.01) (0.5 0.04 0.01) (0.04 0.04 0.01)
+);
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (5 14 1) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (23 %d 1) simpleGrading (1 1 1)
+);
+boundary
+(
+    inlet { type patch; faces ((3 7 6 2)); }
+    wall1 { type wall; faces ((0 4 7 3) (1 5 4 0)); }
+    merge1 { type wall; faces ((2 6 5 1)); }
+    sides1 { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+    wall2 { type wall; faces ((11 15 14 10) (9 13 12 8)); }
+    merge2 { type wall; faces ((8 12 15 11)); }
+    outlet { type patch; faces ((10 14 13 9)); }
+    sides2 { type empty; faces ((8 11 10 9) (12 13 14 15)); }
+);
+mergePatchPairs ( (merge1 merge2) );
+""" % tgtCells)
+
+
 def main(out):
     os.makedirs(out, exist_ok=True)
     flowCase(os.path.join(out, "quiet"), 0.02, 1, "        type fixedValue; value uniform (1 0 0);")
@@ -225,6 +258,8 @@ def main(out):
     zonesCase(os.path.join(out, "mapint"), "type mappedInternal; neighbourRegion left; offset (0.25 0 0);")
     projectCase(os.path.join(out, "project"))
     projectCase(os.path.join(out, "projectmm"), mm=True)
+    mergeCase(os.path.join(out, "merge"))
+    mergeCase(os.path.join(out, "mergeoff"), tgtCells=5)
     flowCase(os.path.join(out, "post"), 0.02, 2, "        type fixedValue; value uniform (1 0 0);",
              extraControl="functions\n{\n    #includeFunc removeObjects(nonexistent)\n}\n")
     coded = """        type            codedFixedValue;

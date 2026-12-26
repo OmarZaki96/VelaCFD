@@ -62,12 +62,13 @@ files() {
                 echo "0.01/$r/T"
             done ;;
         project | projectmm) echo constant/polyMesh/points constant/polyMesh/faces ;;
+        merge) for f in $MESHF; do echo "constant/polyMesh/$f"; done ;;
         post) echo postProcessing/ps/0.02/patch.xy ;;
         coded) echo 0.02/U 0.02/p ;;
         table) echo 0.03/U 0.03/p ;;
     esac
 }
-CASES="quiet split splitnew splitold mapint project projectmm post coded table"
+CASES="quiet split splitnew splitold mapint project projectmm merge post coded table"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v foamRun >/dev/null || { echo "OpenFOAM 13 is not sourced"; exit 1; }
@@ -106,7 +107,7 @@ runCase() {  # case dir name
                 (cd "$d" && "${U[@]}" foamPostProcess -region left -latestTime -func \
                     "graphCell(name=g, start=(0.01 0.5 0.25), end=(0.99 0.5 0.25), fields=(T))" > log.foamPostProcess 2>&1)
             fi ;;
-        project | projectmm) (cd "$d" && "${U[@]}" blockMesh > log.blockMesh 2>&1) ;;
+        project | projectmm | merge) (cd "$d" && "${U[@]}" blockMesh > log.blockMesh 2>&1) ;;
         post)
             (cd "$d" && "${U[@]}" blockMesh > log.blockMesh 2>&1 && "${SOLVER[@]}" > log.foamRun 2>&1 &&
                 "${U[@]}" foamPostProcess -latestTime -func "$FUNC" > log.foamPostProcess 2>&1) ;;
@@ -139,8 +140,8 @@ fi
 
 # Mesh files and command outputs: the same tokens. Fields and samples: the
 # same words, numbers within 1e-9 of the file's largest magnitude.
-compareFile() {  # reference .gz, file
-    python3 - "$1" "$2" <<'PY'
+compareFile() {  # reference .gz, file [relative tolerance, default 1e-9]
+    python3 - "$1" "$2" "${3:-1e-9}" <<'PY'
 import gzip, re, sys
 ref = gzip.open(sys.argv[1], "rt").read()
 with open(sys.argv[2]) as f:
@@ -164,8 +165,41 @@ if wa != wb or len(na) != len(nb):
     print("  different words or number count"); sys.exit(1)
 scale = max([abs(x) for x in na] + [1e-300])
 d = max([abs(x - y) for x, y in zip(na, nb)] + [0.0])
-if d > 1e-9 * scale:
+if d > float(sys.argv[3]) * scale:
     print("  max |diff| %.3e (scale %.3e)" % (d, scale)); sys.exit(1)
+PY
+}
+
+# A merged mesh: OpenFOAM 13 numbers the merged patch points in an order of
+# its intersection engine that Vela does not follow. The geometry must be the
+# same to the last digit: the same set of points, and every face the same
+# sequence of point coordinates (which fixes face centres and areas).
+compareMerge() {  # reference dir, case dir
+    python3 - "$1" "$2" <<'PY'
+import gzip, re, sys
+def body(path, gz):
+    t = (gzip.open(path, "rt") if gz else open(path)).read()
+    if "FoamFile" in t[:4096]:
+        t = t[t.index("FoamFile"):]
+        t = t[t.index("}") + 1:]
+    m = re.search(r"(\d+)\s*\(", t)
+    return int(m.group(1)), t[m.end():]
+def points(path, gz):
+    n, b = body(path, gz)
+    return [tuple(float(x) for x in v.split()) for v in re.findall(r"\(([^()]*)\)", b)[:n]]
+def faces(path, gz):
+    n, b = body(path, gz)
+    return [[int(x) for x in v.split()] for v in re.findall(r"\d+\(([^()]*)\)", b)[:n]]
+r, c = sys.argv[1], sys.argv[2]
+pr, pc = points(r + "/points.gz", True), points(c + "/points", False)
+fr, fc = faces(r + "/faces.gz", True), faces(c + "/faces", False)
+if sorted(pr) != sorted(pc):
+    print("  different points"); sys.exit(1)
+if len(fr) != len(fc):
+    print("  different number of faces"); sys.exit(1)
+bad = [i for i in range(len(fr)) if [pr[k] for k in fr[i]] != [pc[k] for k in fc[i]]]
+if bad:
+    print("  %d faces with other point coordinates (first %d)" % (len(bad), bad[0])); sys.exit(1)
 PY
 }
 
@@ -173,11 +207,16 @@ checkCase() {  # case dir -> 0 when all files agree
     local c=$1 d=$2 r=0 f
     for f in $(files "$c"); do
         if [ ! -f "$d/$f" ]; then echo "  $f missing"; r=1; continue; fi
-        compareFile "$REF/$c/$f.gz" "$d/$f" > "$WORK/cmp.out" 2>&1 || { echo "  $f:"; cat "$WORK/cmp.out"; r=1; }
+        local tol=1e-9
+        [ "$c" = merge ] && tol=0  # merged meshes: the same numbers to the last digit
+        # (points and faces of a merge: compareMerge below)
+        [ "$c" = merge ] && { [ "$f" = constant/polyMesh/points ] || [ "$f" = constant/polyMesh/faces ]; } && continue
+        compareFile "$REF/$c/$f.gz" "$d/$f" "$tol" > "$WORK/cmp.out" 2>&1 || { echo "  $f:"; cat "$WORK/cmp.out"; r=1; }
     done
     if [ "$c" = splitold ] && ! cmp -s <(gunzip -c "$REF/splitold/deprecated.gz") <(grep '^Deprecated' "$d/log.splitMeshRegions"); then
         echo "  no deprecation line"; r=1
     fi
+    if [ "$c" = merge ] && ! compareMerge "$REF/merge/constant/polyMesh" "$d/constant/polyMesh"; then r=1; fi
     if [ "$c" = splitnew ] && [ -d "$d/constant/left" ]; then echo "  -noOverwrite wrote constant/left"; r=1; fi
     return $r
 }
@@ -206,6 +245,21 @@ if runCase coded "$WORK/cases/coded" && checkCase coded "$WORK/cases/coded" > /d
     echo "FAIL must-fail control passed"; fail=1
 else
     echo "PASS must-fail control (coded)"
+fi
+echo "== must-fail control (merge without mergePatchPairs)"
+sed -i 's/^mergePatchPairs .*/mergePatchPairs ();/' "$WORK/cases/merge/system/blockMeshDict"
+if runCase merge "$WORK/cases/merge" && checkCase merge "$WORK/cases/merge" > /dev/null; then
+    echo "FAIL must-fail control passed"; fail=1
+else
+    echo "PASS must-fail control (merge)"
+fi
+echo "== mergePatchPairs whose faces do not coincide: refused"
+if (cd "$WORK/cases/mergeoff" && "${U[@]}" blockMesh > log.blockMesh 2>&1); then
+    echo "FAIL non-coinciding merge ran"; fail=1
+elif grep -q "faces do not coincide" "$WORK/cases/mergeoff/log.blockMesh"; then
+    echo "PASS non-coinciding merge refused"
+else
+    echo "FAIL non-coinciding merge: no refusal"; tail -n 3 "$WORK/cases/mergeoff/log.blockMesh"; fail=1
 fi
 
 if [ "$fail" = 0 ]; then echo "== OpenFOAM 13 Allrun forms validation: PASS"; else echo "== OpenFOAM 13 Allrun forms validation: FAIL"; exit 1; fi

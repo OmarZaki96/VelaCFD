@@ -1,0 +1,1 @@
+- `vela blockMesh`: OpenFOAM 13 `mergePatchPairs` for patches whose faces coincide (multiphaseEuler LBend, and OpenFOAM 14's condenser). The merged mesh has OpenFOAM 13's geometry: the same points and every face with the same points in the same order. Merging faces that do not coincide needs OpenFOAM's general patch intersection and is refused.
