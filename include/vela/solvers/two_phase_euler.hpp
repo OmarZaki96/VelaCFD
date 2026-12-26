@@ -1208,8 +1208,6 @@ public:
 public:  // holds extended __device__ lambdas (nvcc needs public access)
     void popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S, bool kappa,
                               Array<scalar>& sc, Array<scalar>& ic) const;
-
-private:
     bool popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const;
 
 private:
