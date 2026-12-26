@@ -1,1 +1,0 @@
-- OpenFOAM 13 and 14 compressibleVoF and compressibleMultiphaseVoF cases with a `T.<phase>` field that differs from `T` are refused. OpenFOAM starts the phase's density from `T.<phase>`, while VelaCFD started from `T` and skipped the file without a word.

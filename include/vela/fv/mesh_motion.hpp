@@ -148,6 +148,10 @@ public:
     // Replaces the initial points of the solid-body motions (and of the
     // listed parts): the points0 a topology change mapped.
     void setPoints0(const std::vector<Vec3>& points0);
+    // dynamicMotionSolverFvMeshAMI (OpenFOAM v2412): the motion of a
+    // dynamicMotionSolverFvMesh, with the cyclicAMI faces split 1-to-1 at
+    // every update (createAMIFaces).
+    bool amiTopoChanger() const { return amiTopoChanger_; }
     // sixDoFRigidBodyMotion or rigidBodyMotion: bodies moved by the flow
     // (solvers::BodyMotion); topDict() is the dictionary holding motionSolver.
     bool bodyMotion() const { return solver_ == "sixDoFRigidBodyMotion" || solver_ == "rigidBodyMotion"; }
@@ -201,6 +205,7 @@ private:
     bool refining_ = false;
     bool refiner_ = false;
     bool meshToMesh_ = false;
+    bool amiTopoChanger_ = false;
     std::string description_;
     std::string solver_ = "solidBody";
     int component_ = -1;

@@ -1,1 +1,0 @@
-- `vela cumulativeDisplacement` writes each time's point `displacement` from the `constant/` mesh and its `normalDisplacement` along the initial boundary normals, matching OpenFOAM v1912's cumulativeDisplacement (adjoint shape optimisation post-processing).

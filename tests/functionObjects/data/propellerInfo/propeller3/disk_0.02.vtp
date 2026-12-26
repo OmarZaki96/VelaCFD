@@ -1,0 +1,40 @@
+<?xml version='1.0'?>
+<!-- time='0.02' -->
+<VTKFile type='PolyData' version='0.1' byte_order='LittleEndian' header_type='UInt64'>
+  <PolyData>
+    <FieldData>
+      <DataArray type='Float32' Name='TimeValue' NumberOfTuples='1' format='binary'>
+BAAAAAAAAAAK16M8
+      </DataArray>
+    </FieldData>
+    <Piece NumberOfPoints='31' NumberOfPolys='30'>
+      <Points>
+        <DataArray type='Float32' Name='Points' NumberOfComponents='3' format='binary'>
+dAEAAAAAAADXo/A+uB4FP3sUrj+emJQ+uB4FP6Susj8eO6c+dVTTPoofsz/N59U+xGSxPkyjsT9WZQc/xGSxPijLrj+bFB4/dVTTPjytqz+IVyY/uB4FP1J6qT9IBh0/NpMgP2sJqT/wrwU/D4sxP6mFqj8CfdI+D4sxP85drT93HqU+NpMgP7l7sD+UNeI9uB4FP81Itz/MpDs+emucPpoquD/DK7s+MBgxPh4ytT/BeBY/MBgxPtWBrz9L10M/emucPv5FqT8lXVQ/uB4FPyjgpD+kukE/tAc8P1z+oz/1DRM/ZfddP9j2pj8sVrQ+ZfddPyGnrD8vMjM+tAc8P/jisj9R9429uB4FP/fiuz9pTSM9/gRLPqk1vT+5b6A+MykZuvDAuD8sjCU/MykZuoE4sD/7mWk//gRLPr/epj9hMYE/uB4FP/9FoD8Ab2Y/MXxXP0zznj/6ayA/3TGFPwZooz9XL5Y+3TGFP3Twqz95O+E8MXxXPzZKtT8=
+        </DataArray>
+      </Points>
+      <Polys>
+        <DataArray type='Int32' Name='connectivity' format='binary'>
+4AYAAAAAAAAAAAAAAQAAAAIAAAAAAAAAAgAAAAMAAAAAAAAAAwAAAAQAAAAAAAAABAAAAAUAAAAAAAAABQAAAAYAAAAAAAAABgAAAAcAAAAAAAAABwAAAAgAAAAAAAAACAAAAAkAAAAAAAAACQAAAAoAAAAAAAAACgAAAAEAAAABAAAAAgAAAAwAAAALAAAAAgAAAAMAAAANAAAADAAAAAMAAAAEAAAADgAAAA0AAAAEAAAABQAAAA8AAAAOAAAABQAAAAYAAAAQAAAADwAAAAYAAAAHAAAAEQAAABAAAAAHAAAACAAAABIAAAARAAAACAAAAAkAAAATAAAAEgAAAAkAAAAKAAAAFAAAABMAAAAKAAAAAQAAAAsAAAAUAAAACwAAAAwAAAAWAAAAFQAAAAwAAAANAAAAFwAAABYAAAANAAAADgAAABgAAAAXAAAADgAAAA8AAAAZAAAAGAAAAA8AAAAQAAAAGgAAABkAAAAQAAAAEQAAABsAAAAaAAAAEQAAABIAAAAcAAAAGwAAABIAAAATAAAAHQAAABwAAAATAAAAFAAAAB4AAAAdAAAAFAAAAAsAAAAVAAAAHgAAAA==
+        </DataArray>
+        <DataArray type='Int32' Name='offsets' format='binary'>
+eAAAAAAAAAADAAAABgAAAAkAAAAMAAAADwAAABIAAAAVAAAAGAAAABsAAAAeAAAAIgAAACYAAAAqAAAALgAAADIAAAA2AAAAOgAAAD4AAABCAAAARgAAAEoAAABOAAAAUgAAAFYAAABaAAAAXgAAAGIAAABmAAAAagAAAG4AAAA=
+        </DataArray>
+      </Polys>
+      <PointData>
+        <DataArray type='Float32' Name='U' NumberOfComponents='3' format='binary'>
+dAEAAAAAAAApN8o1KTfKtcL/gT8KSqM2IwXKta7/gT8KVYQ2tSXKNdH/gT+1Jco1ClWENtH/gT+1Jcq1ClWENtH/gT8KVYS2tSXKNdH/gT8KVYS2tSXKtdH/gT+VSIS2lUiEtuD/gT+1Jcq1ClWEttH/gT+1Jco1ClWEttH/gT+VSIQ2lUiEtuD/gT+/nA82JI5etXntgT+1gw829owRNoHtgT/2jBE2tYMPNoHtgT/yxsm1WHiCNnLtgT8XN6O2mzGENr3/gT8oS+22J882tmftgT/zFhS38xYUt5r/gT/yxsm1WHiCtnLtgT9QB4Q2P2KCtoLtgT8ePII2bduitl7tgT///3////9/////f/+obFM1570KNo70eT///3////9/////f////3////9/////f/+nKsC1ZRd8Nsn0eT///3////9/////f//e7S62PT/ltjT1eT///3////9/////f////3////9/////f/+obFM1570Kto70eT8=
+        </DataArray>
+        <DataArray type='Float32' Name='Ur' NumberOfComponents='3' format='binary'>
+dAEAAAAAAAC88WI+zm7oPnK7fT/U8GI+sW/oPla7fT/w8GI+223oPp27fT838WI+7GvoPpm7fT/o8WI+IGvoPo+7fT++8mI+xWvoPoO7fT8W82I+XW3oPn67fT9482I+p27oPpe7fT/P8mI+TG/oPoK7fT8e8mI+GHDoPoy7fT+q8WI+vXDoPrG7fT+Y0WI+nW7oPsWXfT9O0WI+B23oPtmXfT9N0WI+DW3oPtqXfT/X0WI+J2voPrSXfT+J8mI+PWroPly7fT/L02I+Lm3oPoCXfT+q9GI+8m/oPva6fT+70mI+RW/oPqeXfT+X0WI+tXDoPteXfT950WI+NXHoPpCXfT///39/1stXP///f/9fLVo+sGzoPnXucz///39/1stXP///f////39/1stXP///f//jLVo+JmvoPqrucz///39/1stXP///f/+8L1o+p3DoPv7ucz///39/1stXP///f////39/1stXP///f//YLVo+927oPm7ucz8=
+        </DataArray>
+        <DataArray type='Float32' Name='UNorm' NumberOfComponents='3' format='binary'>
+dAEAAAAAAABwDsw1cA7Mtbsugz+YxqQ29dvLtaYugz9yiYU20/zLNcougz/T/Ms1comFNsougz/T/Mu1comFNsougz9yiYW20/zLNcougz9yiYW20/zLtcougz/hfIW24XyFttkugz/T/Mu1comFtsougz/T/Ms1comFtsougz/hfIU24XyFttkugz9x6xA20pRgtUccgz8t0hA2LeASNk8cgz8t4BI2LdIQNk8cgz8zncu1aqiDNkAcgz95s6S2smWFNrUugz8vdO+2M3k4tjQcgz8VcBW3FXAVt5Iugz8zncu1aqiDtkAcgz8EO4U2HZKDtlAcgz+ja4M2+laktiwcgz///3////9/////f/9lWVU1QAEMNhc7fD///3////9/////f////3////9/////f/+D6sG16WJ+NlM7fD///3////9/////f/+NhTC2g1Xntr87fD///3////9/////f////3////9/////f/9lWVU1QAEMthc7fD8=
+        </DataArray>
+        <DataArray type='Float32' Name='UrNorm' NumberOfComponents='3' format='binary'>
+dAEAAAAAAAClAmU+gYzqPmQFgD+7AWU+Zo3qPlYFgD/WAWU+jIvqPnoFgD8eAmU+mInqPngFgD/QAmU+yojqPnMFgD+pA2U+cYnqPm0FgD8CBGU+DYvqPmoFgD9kBGU+WozqPncFgD+6A2U+AI3qPmwFgD8IA2U+zo3qPnEFgD+SAmU+dI7qPoQFgD814mQ+UIzqPsnmfz/r4WQ+torqPt3mfz/q4WQ+vIrqPt3mfz924mQ+0ojqPrfmfz9zA2U+5ofqPlkFgD9t5GQ+3YrqPoPmfz+ZBWU+p43qPiYFgD9b42Q++YzqPqvmfz814mQ+bY7qPtrmfz8W4mQ+7Y7qPpPmfz///39/xMJZP///f//ZKVw+XorqPvQmdj///39/xMJZP///f////39/xMJZP///f/9eKlw+0YjqPiondj///39/xMJZP///f/87LFw+Xo7qPn4ndj///39/xMJZP///f////39/xMJZP///f/9TKlw+qozqPu4mdj8=
+        </DataArray>
+      </PointData>
+    </Piece>
+  </PolyData>
+</VTKFile>

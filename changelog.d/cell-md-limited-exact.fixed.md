@@ -1,1 +1,0 @@
-- `cellMDLimited` gradients are now OpenFOAM's multi-directional limiter, applied face by face; before, it ran as `cellLimited` with a notice.

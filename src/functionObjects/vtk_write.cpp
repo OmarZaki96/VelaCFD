@@ -30,15 +30,73 @@ namespace {
 
 constexpr std::uint8_t vtkTetra = 10, vtkHexahedron = 12, vtkWedge = 13, vtkPyramid = 14, vtkPolyhedron = 42;
 
+// The regions of one multi-region vtkWrite (OpenFOAM v2412 `regions`): the
+// files each region wrote at the current time, for <case>-regions_<index>.vtm,
+// and the series of those files.
+struct RegionGroup {
+    long long index = -1;
+    struct Block {
+        std::string internal;
+        std::vector<std::pair<std::string, std::string>> patches;
+    };
+    std::map<std::string, Block> blocks;  // by region name (OpenFOAM's sorted order)
+    std::vector<std::pair<std::string, std::string>> series;
+};
+std::map<std::string, RegionGroup>& regionGroups() {
+    static std::map<std::string, RegionGroup> g;
+    return g;
+}
+
+void writeRegionsVtm(const fs::path& path, const std::string& timeName, double t, const RegionGroup& g, int P) {
+    std::ofstream os(path);
+    os << "<?xml version='1.0'?>\n<!-- time='" << timeName
+       << "' -->\n<VTKFile type='vtkMultiBlockDataSet' version='1.0' byte_order='LittleEndian' "
+          "header_type='UInt64'>\n  <vtkMultiBlockDataSet>\n";
+    for (const auto& [region, b] : g.blocks) {
+        os << "    <Block name='" << region << "'>\n";
+        if (!b.internal.empty()) os << "      <DataSet name='internal' file='" << b.internal << "' />\n";
+        if (!b.patches.empty()) {
+            os << "      <Block name='boundary'>\n";
+            for (const auto& [n, f] : b.patches) os << "        <DataSet name='" << n << "' file='" << f << "' />\n";
+            os << "      </Block>\n";
+        }
+        os << "    </Block>\n";
+    }
+    os << "  </vtkMultiBlockDataSet>\n";
+    vtkxml::writeTimeValue(os, "  ", t, true, P);
+    os << "</VTKFile>\n";
+}
+
+void writeSeries(const fs::path& path, const std::vector<std::pair<std::string, std::string>>& series) {
+    std::ofstream os(path);
+    os << "{\n  \"file-series-version\" : \"1.0\",\n  \"files\" : [\n";
+    for (std::size_t i = 0; i < series.size(); ++i) {
+        os << "    { \"name\" : \"" << series[i].second << "\", \"time\" : " << series[i].first << " }"
+           << (i + 1 < series.size() ? "," : "") << "\n";
+    }
+    os << "  ]\n}\n";
+}
+
 }  // namespace
 
 VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
+    region_ = dict.getOrDefault<std::string>("vtkWriteRegion", "");
+    group_ = dict.getOrDefault<std::string>("vtkWriteGroup", "");
     if (dict.getOrDefault<bool>("legacy", false))
         io::refuse("functionObjects", dict.path() + ": vtkWrite legacy format");
     // Names or regular expressions (OpenFOAM wordRes): a pattern selects
     // every registered volume field whose whole name matches it.
     fields_ = dict.get<std::vector<std::string>>("fields");
+    // In a region of a multi-region case a pattern selects the fields this
+    // region keeps, which are fewer than OpenFOAM registers (it also writes
+    // intermediates such as K, dpdt, gh, h and thermo:alpha).
+    if (!region_.empty() &&
+        std::any_of(fields_.begin(), fields_.end(), [](const std::string& f) { return isPattern(f); }))
+        io::notices().approximated(dict.sourceName(), "functions/" + group_ + "/fields",
+                                   group_ +
+                                       " (vtkWrite of several regions): a field pattern writes the fields VelaCFD "
+                                       "keeps for each region, not every field OpenFOAM registers there");
     const std::string format = dict.getOrDefault<std::string>("format", "binary");
     if (format != "ascii" && format != "binary") {
         throw std::runtime_error(dict.path() + ": vtkWrite format " + format + " (ascii or binary)");
@@ -53,7 +111,11 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
 
     const PolyMesh& mesh = host.polyMesh();
     if (dict.found("patches")) {
-        patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
+        // A region of a multi-region vtkWrite takes the patches of the
+        // selection it has (OpenFOAM v2412 selects per region).
+        std::vector<std::string> missing;
+        patches_ =
+            selectPatches(dict.get<std::vector<std::string>>("patches"), false, region_.empty() ? nullptr : &missing);
         std::sort(patches_.begin(), patches_.end());
     } else {
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) patches_.push_back(static_cast<label>(i));
@@ -324,7 +386,12 @@ void VtkWrite::write() {
     char idx[32];
     std::snprintf(idx, sizeof(idx), "%08lld", host_.timeIndex());
     const std::string base = caseName + "_" + idx;
-    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_;
+    // A region of a multi-region vtkWrite: postProcessing/<group>/<region>.
+    const std::string outName = group_.empty() ? name_ : group_;
+    const fs::path top = fs::path(host_.caseRef().dir()) / "postProcessing" / outName;
+    const fs::path dir = region_.empty() ? top : top / region_;
+    const fs::path shown =
+        region_.empty() ? fs::path("postProcessing") / name_ : fs::path("postProcessing") / outName / region_;
     const bool master = parallel::master();
     if (master) fs::create_directories(dir / base);
     const std::string& tn = host_.timeName();
@@ -355,13 +422,17 @@ void VtkWrite::write() {
         data.push_back(std::move(h));
     }
 
-    if (log_) host_.log() << name_ << " output Time: " << tn << "\n";
+    RegionGroup* group = region_.empty() ? nullptr : &regionGroups()[top.string()];
+    // The group's first region of this time prints the heading.
+    if (log_ && (!group || group->index != host_.timeIndex())) host_.log() << outName << " output Time: " << tn << "\n";
+    if (group && group->index != host_.timeIndex()) {
+        group->index = host_.timeIndex();
+        group->blocks.clear();
+    }
     std::string internalFile;
     if (internal_) {
         internalFile = base + "/internal.vtu";
-        if (log_)
-            host_.log() << "    Internal  : \"" << (fs::path("postProcessing") / name_ / internalFile).string()
-                        << "\"\n";
+        if (log_) host_.log() << "    Internal  : \"" << (shown / internalFile).string() << "\"\n";
         Piece piece{mesh.points, conn_, offsets_, types_, {}, {}};
         for (const Host2& h : data) {
             Array a{h.name, h.nc, {}};
@@ -396,7 +467,8 @@ void VtkWrite::write() {
         gather(piece);
         if (master) {
             std::ofstream os(dir / internalFile);
-            os << "<?xml version='1.0'?>\n<!-- case='" << caseName << "' region='region0' time='" << tn << "' index='"
+            os << "<?xml version='1.0'?>\n<!-- case='" << caseName << "' region='"
+               << (region_.empty() ? std::string("region0") : region_) << "' time='" << tn << "' index='"
                << host_.timeIndex()
                << "' -->\n<VTKFile type='UnstructuredGrid' version='0.1' byte_order='LittleEndian' "
                   "header_type='UInt64'>\n  <UnstructuredGrid>\n";
@@ -453,8 +525,7 @@ void VtkWrite::write() {
             const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
             const std::string file = base + "/boundary/" + p.name + ".vtp";
             patchFiles.push_back({p.name, file});
-            if (log_)
-                host_.log() << "    Boundary  : \"" << (fs::path("postProcessing") / name_ / file).string() << "\"\n";
+            if (log_) host_.log() << "    Boundary  : \"" << (shown / file).string() << "\"\n";
             // Local points in order of first appearance.
             std::map<label, std::int32_t> local;
             std::vector<label> global;
@@ -564,13 +635,20 @@ void VtkWrite::write() {
     series_.erase(std::remove_if(series_.begin(), series_.end(), [&](const auto& e) { return e.first == tn; }),
                   series_.end());
     series_.push_back({tn, base + ".vtm"});
-    std::ofstream os(dir / (caseName + ".vtm.series"));
-    os << "{\n  \"file-series-version\" : \"1.0\",\n  \"files\" : [\n";
-    for (std::size_t i = 0; i < series_.size(); ++i) {
-        os << "    { \"name\" : \"" << series_[i].second << "\", \"time\" : " << series_[i].first << " }"
-           << (i + 1 < series_.size() ? "," : "") << "\n";
-    }
-    os << "  ]\n}\n";
+    writeSeries(dir / (caseName + ".vtm.series"), series_);
+    if (!group) return;
+    // The group's files: every region written so far at this time, with
+    // paths from postProcessing/<group>.
+    RegionGroup::Block& b = group->blocks[region_];
+    b.internal = internalFile.empty() ? "" : region_ + "/" + internalFile;
+    b.patches.clear();
+    for (const auto& [n, f] : patchFiles) b.patches.push_back({n, region_ + "/" + f});
+    const std::string gbase = caseName + "-regions_" + idx;
+    writeRegionsVtm(top / (gbase + ".vtm"), tn, t, *group, P);
+    auto& gs = group->series;
+    gs.erase(std::remove_if(gs.begin(), gs.end(), [&](const auto& e) { return e.first == tn; }), gs.end());
+    gs.push_back({tn, gbase + ".vtm"});
+    writeSeries(top / (caseName + "-regions.vtm.series"), gs);
 }
 
 }  // namespace vela::functionObjects

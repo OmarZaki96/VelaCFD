@@ -1,1 +1,0 @@
-- In v2412 mode, `inletOutlet` and `outletInlet` without a `value` entry start from the cell values, as v2412 does (v1912 starts from `inletValue`). The gas phase of simpleReactingParcelFoam/verticalChannel now matches v2412.

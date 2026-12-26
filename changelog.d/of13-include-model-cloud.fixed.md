@@ -1,1 +1,0 @@
-- `#includeModel parcelCloud(...)` and the other Lagrangian-library cloud models in `constant/fvModels` were silently skipped, so OpenFOAM 13 cases ran without their cloud even with `-strict`; they now expand to the cloud model, which runs or is refused by name.

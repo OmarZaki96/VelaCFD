@@ -1,1 +1,0 @@
-- `polyHexcoreMesh` runs its per-cube searches (refinement marking, cube cut test, edge crossings, cube pieces) on all cores and frees its lattice tables once the faces are built: the LES motorBike (3.6M cells) went from 178 s and 5.5 GB peak to about 150 s and 4.9 GB on 4 cores. The meshes are byte for byte the same.

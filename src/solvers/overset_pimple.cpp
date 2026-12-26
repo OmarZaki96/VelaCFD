@@ -353,6 +353,21 @@ namespace detail {
 void oversetCellMask(label n, const label* types, scalar* mask, scalar* interp) {
     cellMaskKernel(n, types, mask, interp);
 }
+void assignHbyAThroughU(const fv::volVectorField& U, fv::volVectorField& HbyA) {
+    Vec3* hbb = HbyA.boundary().data();
+    for (label i = 0; i < U.nPatches(); ++i) {
+        const fv::PatchField<Vec3>& pf = U.patchField(i);
+        if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+        const std::string t = pf.type();
+        if (t == "symmetry" || t == "symmetryPlane" || t == "wedge" || t == "partialSlip" || t == "fixedNormalSlip" ||
+            t == "directionMixed") {
+            pf.evaluate(HbyA.internal().data(), hbb);
+            continue;
+        }
+        pf.assign(hbb, hbb);
+    }
+}
+
 void oversetFaceMask(const fv::FvView v, const scalar* cellMask, scalar* faceMask) {
     faceMaskKernel(v, cellMask, faceMask);
 }
@@ -570,6 +585,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
             if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             copyBoundaryKernel(pf.size(), pf.boundaryStart(), ub, hbb);
         }
+        detail::assignHbyAThroughU(U, HbyA);
     }
 
     fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
@@ -948,6 +964,7 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
             if (pf.assignable() || pf.isEmpty() || fv::extrapolatesHbyA(*p_, i)) continue;
             copyBoundaryKernel(pf.size(), pf.boundaryStart(), ub, hbb);
         }
+        detail::assignHbyAThroughU(U, HbyA);
     }
 
     fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);

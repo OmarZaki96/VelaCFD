@@ -1,1 +1,0 @@
-- Multi-region heat transfer couples regions meshed on their own: mapped walls with `sampleMode nearestPatchFaceAMI` take the neighbour's temperature and conductance as face-area-weighted AMI sums, as OpenFOAM v2412 (multiRegionHeater_autoPatch).
