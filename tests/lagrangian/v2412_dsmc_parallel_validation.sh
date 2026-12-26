@@ -93,8 +93,14 @@ logBody() {  # log -> from "Starting time loop" on, without timings and run trai
         sed -e '/^$/N;/^\n$/D'
 }
 
+initLogBody() {  # dsmcInitialise log -> from "Create time" on, without timings and run trailers
+    sed -n '/^Create time/,$p' "$1" |
+        grep -v -E '^(ExecutionTime|End$|Finalising parallel run|Notices:|--> VelaCFD notice)' |
+        sed -e '/^$/N;/^\n$/D'
+}
+
 # The per-processor results at the end time: the SHA-256 of every file after
-# its FoamFile header (fields, clouds, uniform files), and the log.
+# its FoamFile header (fields, clouds, uniform files), and both logs.
 collect() {  # <case dir> <out dir>
     local c=$1 o=$2 p f
     rm -rf "${o:?}"
@@ -106,6 +112,7 @@ collect() {  # <case dir> <out dir>
         done
     done > "$o/files.sha256"
     logBody "$c/log.dsmcFoam" > "$o/log.dsmcFoam"
+    initLogBody "$c/log.dsmcInitialise" > "$o/log.dsmcInitialise"
 }
 
 c="$WORK/v2412"
@@ -117,7 +124,7 @@ if [ -n "$MAKE_REFERENCE" ]; then
     rm -rf "${REF:?}"
     collect "$c" "$WORK/ref"
     mkdir -p "$REF"
-    cp "$WORK/ref/files.sha256" "$WORK/ref/log.dsmcFoam" "$REF/"
+    cp "$WORK/ref/files.sha256" "$WORK/ref/log.dsmcFoam" "$WORK/ref/log.dsmcInitialise" "$REF/"
     echo "reference written to $REF"
     exit 0
 fi
@@ -132,14 +139,14 @@ run() {  # <case dir>
 
 rm -rf "$WORK/ref"
 mkdir -p "$WORK/ref"
-cp "$REF/files.sha256" "$REF/log.dsmcFoam" "$WORK/ref/"
+cp "$REF/files.sha256" "$REF/log.dsmcFoam" "$REF/log.dsmcInitialise" "$WORK/ref/"
 
 fail=0
 run "$c"
 collect "$c" "$WORK/out"
 echo "== v2412 banner, $NP processors: results at $END against OpenFOAM v2412"
 if diff -r "$WORK/ref" "$WORK/out" > "$WORK/diff.log"; then
-    echo "  every processor's fields, clouds, uniform files and the log identical"
+    echo "  every processor's fields, clouds, uniform files and both logs identical"
 else
     echo "  differs from OpenFOAM v2412  FAILED"
     head -n 20 "$WORK/diff.log"

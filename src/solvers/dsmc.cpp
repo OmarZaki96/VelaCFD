@@ -15,8 +15,17 @@
 
 namespace vela::solvers {
 
+namespace {
+// dsmcInitialise: the solver set-up's own lines (MRF, schemes) are not
+// part of its log.
+std::ostream& quietLog() {
+    static thread_local std::ostream sink(nullptr);
+    return sink;
+}
+}  // namespace
+
 DsmcSolver::DsmcSolver(const std::string& caseDir, std::ostream& log, bool initialise)
-    : IncompressibleSolver(caseDir, log, "dsmc", [] {
+    : IncompressibleSolver(caseDir, initialise ? quietLog() : log, "dsmc", [] {
           Setup s;
           s.passive = true;
           s.readU = false;
@@ -26,10 +35,16 @@ DsmcSolver::DsmcSolver(const std::string& caseDir, std::ostream& log, bool initi
     (void)case_.fvSolution().findDict("solvers");
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_, nullptr, &case_.meshExtras());
-    log_ << "\nConstructing dsmcCloud\n";
-    cloud_ = std::make_unique<lagrangian::DsmcCloud>("dsmc", case_, *trackMesh_, startTimeName_, log_, initialise);
+    realLog_ = &log;
+    if (initialise) log << "Create time\n\nCreate mesh for time = " << startTimeName_ << "\n\n";
+    if (!initialise) log_ << "\nConstructing dsmcCloud\n";
+    // (dsmcInitialise: the cloud's construction lines come after
+    // "Initialising dsmc for Time", so they wait in initLog_.)
+    cloud_ =
+        std::make_unique<lagrangian::DsmcCloud>("dsmc", case_, *trackMesh_, startTimeName_,
+                                                initialise ? static_cast<std::ostream&>(initLog_) : log_, initialise);
     if (!initialise) publishFields();
-    reportNotices(false);
+    if (!initialise) reportNotices(false);
 }
 
 DsmcSolver::~DsmcSolver() {
@@ -132,10 +147,12 @@ int DsmcInitialiseSolver::run() {
     static thread_local io::Dictionary dict;
     dict = io::readDictionary(file, po);
     io::notices().watch(dict, file, {});
-    log_ << "Initialising dsmc for Time = " << startTimeName_ << "\n\n";
+    std::ostream& out = *realLog_;
+    out << "Initialising dsmc for Time = " << startTimeName_ << "\n\n";
     cloud_->initialise(dict);
+    out << initLog_.str();
     const long long total = static_cast<long long>(cloud_->size());
-    log_ << "\nTotal number of molecules added: " << (parallel::active() ? parallel::sum(total) : total) << "\n\n";
+    out << "\nTotal number of molecules added: " << (parallel::active() ? parallel::sum(total) : total) << "\n\n";
     // mesh.write() with IOstream::defaultPrecision(15): the cloud and
     // dsmcSigmaTcRMax in the start time.
     const std::string dir = case_.dataDir() + "/" + startTimeName_;
@@ -143,9 +160,20 @@ int DsmcInitialiseSolver::run() {
     opts.precision = 15;
     for (const io::FieldData& f : cloud_->fieldData()) io::writeField(dir + "/" + f.name, f, startTimeName_, opts);
     cloud_->write(dir, 15);
-    reportNotices(true);
-    io::notices().printSummary(log_);
-    log_ << "End\n\n" << std::flush;
+    if (fvOptions_) fvOptions_->checkApplied();
+    io::notices().scanUnread();
+    io::notices().report(out);
+    // Time::printExecutionTime (OpenFOAM 13: the clock time alone).
+    const double cpu = static_cast<double>(std::clock() - cpu0_) / CLOCKS_PER_SEC;
+    const long clock = static_cast<long>(std::difftime(std::time(nullptr), wall0_) + 0.5);
+    char buf[96];
+    if (io::foundationDialect())
+        std::snprintf(buf, sizeof(buf), "\nClockTime = %ld s\n\n", clock);
+    else
+        std::snprintf(buf, sizeof(buf), "\nExecutionTime = %g s  ClockTime = %ld s\n\n", cpu, clock);
+    out << buf;
+    io::notices().printSummary(out);
+    out << "End\n\n" << std::flush;
     return 0;
 }
 
