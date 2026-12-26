@@ -2,9 +2,12 @@
 # Installs a released CUDA .deb on the GPU pod and runs a small lid-driven
 # cavity serial and decomposed (mpirun -np 2, both ranks on the pod's GPUs),
 # then compares the reconstructed fields with the serial ones.
-#   bash package-mpi-check.sh <tag>      e.g. v0.9.0
+# Peak memory on each GPU is sampled with nvidia-smi during both runs.
+#   bash package-mpi-check.sh <tag> [cells per side]      e.g. v0.9.0 1000
 set -u
-tag=$1; v=${tag#v}
+tag=$1; v=${tag#v}; N=${2:-64}
+dt=$(awk -v n="$N" 'BEGIN{printf "%.6g", 0.064/n}')   # Courant number 0.64 with the 1 m/s lid
+tol=1e-12; lim=1e-8; [ "$N" -gt 200 ] && { tol=1e-9; lim=1e-5; }
 SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
 need=""
 for p in curl:curl mpirun:openmpi-bin python3:python3; do command -v "${p%%:*}" >/dev/null || need="$need ${p#*:}"; done
@@ -20,10 +23,10 @@ nvidia-smi -L
 
 hdr() { printf 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class %s;\n    object %s;\n}\n' "$1" "$2"; }
 c=$d/serial; mkdir -p $c/system $c/constant $c/0
-{ hdr dictionary blockMeshDict; cat <<'D'
+{ hdr dictionary blockMeshDict; cat <<D
 convertToMeters 0.1;
 vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1));
-blocks (hex (0 1 2 3 4 5 6 7) (64 64 1) simpleGrading (1 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) ($N $N 1) simpleGrading (1 1 1));
 boundary
 (
     lid { type wall; faces ((3 7 6 2)); }
@@ -32,9 +35,9 @@ boundary
 );
 D
 } > $c/system/blockMeshDict
-{ hdr dictionary controlDict; cat <<'D'
+{ hdr dictionary controlDict; cat <<D
 application icoFoam;
-startFrom startTime; startTime 0; stopAt endTime; endTime 0.1; deltaT 0.001;
+startFrom startTime; startTime 0; stopAt endTime; endTime $(awk -v d="$dt" 'BEGIN{printf "%.6g", 100*d}'); deltaT $dt;
 writeControl timeStep; writeInterval 100; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;
 D
@@ -48,12 +51,12 @@ interpolationSchemes { default linear; }
 snGradSchemes { default orthogonal; }
 D
 } > $c/system/fvSchemes
-{ hdr dictionary fvSolution; cat <<'D'
+{ hdr dictionary fvSolution; cat <<D
 solvers
 {
-    p { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; }
-    pFinal { $p; }
-    U { solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; }
+    p { solver PCG; preconditioner DIC; tolerance $tol; relTol 0; }
+    pFinal { \$p; }
+    U { solver PBiCGStab; preconditioner DILU; tolerance $tol; relTol 0; }
 }
 PISO { nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
 D
@@ -74,18 +77,31 @@ D
 } > $c/0/p
 (cd $c && vela blockMesh > log.blockMesh 2>&1) || { echo "PKGMPI: blockMesh failed"; tail $c/log.blockMesh; exit 1; }
 cp -r $c $d/par
-(cd $c && vela > log.vela 2>&1) || { echo "PKGMPI: serial run failed"; tail -20 $c/log.vela; exit 1; }
-echo "PKGMPI: serial run OK"; grep -m3 -iE "device|gpu|backend" $c/log.vela
+# Peak used memory per GPU (MiB) while the command runs.
+peakmem() {  # label command...
+  local label=$1; shift
+  nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits -lms 200 > $d/mem.$label 2>/dev/null &
+  local mon=$!
+  "$@"; local r=$?
+  kill $mon 2>/dev/null; wait $mon 2>/dev/null
+  awk -F', *' -v l="$label" '{ if ($2 > m[$1]) m[$1] = $2 } END { for (g in m) printf "PKGMPI: %s peak memory GPU %s: %d MiB\n", l, g, m[g] }' $d/mem.$label | sort
+  return $r
+}
+echo "PKGMPI: cavity ${N}x${N} = $((N * N)) cells, deltaT $dt, 100 steps"
+nvidia-smi --query-gpu=index,memory.used --format=csv,noheader | sed 's/^/PKGMPI: idle memory GPU /'
+peakmem serial bash -c "cd $c && vela > log.vela 2>&1" || { echo "PKGMPI: serial run failed"; tail -20 $c/log.vela; exit 1; }
+echo "PKGMPI: serial run OK"; grep -m3 -iE "device|gpu|backend|Timing" $c/log.vela
 p=$d/par
 (cd $p && vela decomposePar > log.decomposePar 2>&1) || { echo "PKGMPI: decomposePar failed"; tail $p/log.decomposePar; exit 1; }
 MPIRUN="mpirun -np 2 --oversubscribe"; [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
-(cd $p && $MPIRUN vela -parallel > log.vela 2>&1 < /dev/null); prc=$?
+peakmem parallel bash -c "cd $p && $MPIRUN vela -parallel > log.vela 2>&1 < /dev/null"; prc=$?
 echo "PKGMPI: mpirun -np 2 vela -parallel rc=$prc"
-grep -iE "rank|device|gpu|parallel|nProcs|processor" $p/log.vela | head -12
+grep -iE "rank|device|gpu|parallel|nProcs|processor|Timing" $p/log.vela | head -12
 tail -5 $p/log.vela
 [ $prc = 0 ] || exit 1
 (cd $p && vela reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "PKGMPI: reconstructPar failed"; tail $p/log.reconstructPar; exit 1; }
-python3 - $c/0.1 $p/0.1 <<'PY'
+last=$(cd $c && ls -d [0-9]* | sort -g | tail -1)
+python3 - $c/$last $p/$last $lim <<'PY'
 import re, sys
 def vals(path):
     t = open(path).read()
@@ -100,5 +116,5 @@ for f in ("U", "p"):
     d = max(abs(x - y) for x, y in zip(a, b)) / s
     worst = max(worst, d)
     print(f"PKGMPI: {f} decomposed vs serial max rel diff {d:.3e} ({len(a)} values)")
-print("PKGMPI: RESULT", "MATCH" if worst < 1e-8 else "DIFFERS")
+print("PKGMPI: RESULT", "MATCH" if worst < float(sys.argv[3]) else "DIFFERS", f"(limit {sys.argv[3]})")
 PY

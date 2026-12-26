@@ -44,9 +44,13 @@ on:
         required: false
         default: ""
       package_mpi:
-        description: "Release tag whose CUDA .deb is installed and run with mpirun -np 2 (e.g. v0.9.0)"
+        description: "Release tag whose CUDA .deb is installed and run with mpirun -np 2, optional cells per side (e.g. v0.9.0 1000)"
         required: false
         default: ""
+      gpu_count:
+        description: "GPUs on the RunPod pod (2 for a two-GPU check)"
+        required: false
+        default: "1"
       provider:
         description: "GPU provider: packet (packet.ai) or runpod (RunPod Secure Cloud, real NVIDIA driver)"
         type: choice
@@ -156,6 +160,8 @@ jobs:
 
       - name: Launch pod
         id: launch
+        env:
+          RUNPOD_GPU_COUNT: ${{ inputs.gpu_count || '1' }}
         run: |
           if [ "$PROVIDER" = runpod ]; then
             [ -n "$RUNPOD_API_KEY" ] || { echo "::error::RUNPOD_API_KEY secret is not set"; exit 1; }

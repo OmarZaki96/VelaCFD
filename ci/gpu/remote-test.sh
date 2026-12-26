@@ -102,8 +102,9 @@ fi
 
 # PKG_MPI: install the released CUDA .deb of this tag and run a cavity with
 # mpirun -np 2 against a serial run (multi-GPU / multi-rank smoke test).
+# PKG_MPI="<tag> [cells per side]".
 if [ -n "${PKG_MPI:-}" ]; then
-  bash /opt/vela/src/ci/gpu/package-mpi-check.sh "$PKG_MPI" || rc=1
+  bash /opt/vela/src/ci/gpu/package-mpi-check.sh $PKG_MPI || rc=1
 fi
 
 # GATES: OpenFOAM validation gates (names from ci/openfoam-gates/gates.toml) run
