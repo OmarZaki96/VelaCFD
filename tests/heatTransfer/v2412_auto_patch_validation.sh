@@ -215,6 +215,22 @@ c5="$WORK/walls"
 fresh "$c5" walls
 runVela "$c5"
 compare "$c5" "$WORK/refWalls" || { echo "FAILED"; fail=1; }
+# The written form of the external walls (v2412's write(): mode, the
+# conductivity entries, h/q, Ta, qr, then refValue, refGradient and
+# valueFraction): the keywords in order, as OpenFOAM wrote them.
+wallKeys() {  # T file
+    awk '/^boundaryField/{b=1} b && /type +externalWallHeatFluxTemperature;/{w=1; next}
+         w && /^    }/{w=0; print "--"} w && /^        [A-Za-z]/{print $1}' "$1"
+}
+for r in leftSolid rightSolid; do
+    if [ "$(wallKeys "$c5/$END/$r/T")" = "$(wallKeys "$WORK/refWalls/$r/T")" ]; then
+        echo "  $r external walls written as v2412: OK"
+    else
+        echo "  $r external walls written differently from v2412  FAILED"
+        diff <(wallKeys "$WORK/refWalls/$r/T") <(wallKeys "$c5/$END/$r/T") | head -10
+        fail=1
+    fi
+done
 
 echo "== vtkWrite of several regions (2 steps)"
 c3="$WORK/vtk"
