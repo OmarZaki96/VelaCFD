@@ -243,12 +243,17 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             if (!pp.findEntry(key)) continue;
             for (const PairEntry& p : pairTable(pp, key, false)) {
                 const std::string type = p.dict.get<std::string>("type");
-                const int ht = type == "RanzMarshall" ? 0 : type == "spherical" ? 3 : type == "constantNu" ? 2 : -1;
+                const int ht = type == "RanzMarshall"   ? 0
+                               : type == "spherical"    ? 3
+                               : type == "constantNu"   ? 2
+                               : type == "Gunn"         ? 4
+                               : type == "nonSpherical" ? 5
+                                                        : -1;
                 if (p.kind != "in" || ht < 0)
                     io::refuse("heatTransferModel", src + ": " + key + ": heat transfer model " + type + " for (" +
                                                         p.first + " " + p.kind + " " + p.second +
-                                                        ") is not implemented (RanzMarshall, spherical, constantNu "
-                                                        "for a dispersed phase)");
+                                                        ") is not implemented (RanzMarshall, spherical, constantNu, "
+                                                        "Gunn, nonSpherical for a dispersed phase)");
                 MPair* pr = nullptr;
                 const int k = side(p, pr);
                 const int si = static_cast<int>(s);
@@ -259,6 +264,7 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
                 m.present = true;
                 m.type = ht;
                 if (ht == 2) m.Nu = entryValue(p.dict, "Nu");
+                if (ht == 5) m.Nu = entryValue(p.dict, "factor");
                 m.residualAlpha = p.dict.findEntry("residualAlpha")
                                       ? entryValue(p.dict, "residualAlpha")
                                       : std::sqrt(phases_[static_cast<std::size_t>(pr->a)].residualAlpha *

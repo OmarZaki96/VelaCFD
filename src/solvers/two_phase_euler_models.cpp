@@ -1547,7 +1547,7 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
 
 void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, fv::volScalarField& K) const {
     // v1912 AttouFerschneider::K(), by the pair's phases:
-    // gas-liquid E2 mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
+    // gas-liquid E2 (OpenFOAM 14: E1) mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
     //            + E2 rho_g |U_g - U_l| (1 - a_g)/d_s R,
     //   oms = max(1 - a_g, ra_l), R = cbrt(max(a_s, ra_s)/oms);
     // gas-solid  E1 mu_g (oms/d_s)^2 R^2/max(a_g, ra_g)
@@ -1585,6 +1585,7 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
     const VP Ul = rd(*pl.U);
     const scalar rag = pg.residualAlpha, ral = pl.residualAlpha, ras = ps.residualAlpha;
     const scalar E1 = dm.E1, E2 = dm.E2;
+    const scalar Egl = dm.afGasLiquidE1 ? E1 : E2;
     const SW o = wr(K);
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool bf) {
@@ -1597,7 +1598,7 @@ void TwoPhaseEulerSolver::attouFerschneiderK(const DragModel& dm, int a, int b, 
             const scalar oms = maxS(scalar(1) - aG, kind == 0 ? ral : ras);
             const scalar R = cbrtS(maxS(aS, ras) / oms);
             const scalar mag = kind == 0 ? magV(Ug(k, bf) - Ul(k, bf)) : magV(Ug(k, bf));
-            o(k, bf) = (kind == 0 ? E2 : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
+            o(k, bf) = (kind == 0 ? Egl : E1) * mug(k, bf) * sqrS(oms / d) * sqrS(R) / maxS(aG, rag) +
                        E2 * rg(k, bf) * mag * (scalar(1) - aG) / d * R;
         });
 }
@@ -1692,8 +1693,8 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
     fv::volScalarField cpc = calculated(ctx, "Cp");
     fv::volScalarField kc = calculated(ctx, "kappa");
     phaseDiameter(disp, d);
-    phaseKappa(type == 3 ? disp : cont, kc);
-    if (type == 0) {
+    phaseKappa(type == 3 || type == 5 ? disp : cont, kc);
+    if (type == 0 || type == 4) {
         phaseNu(cont, nuc);
         phaseCp(cont, cpc, cpv);
     }
@@ -1705,10 +1706,28 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
     const scalar* ad = pd.alpha->internal().data();
     const Vec3* Ud = pd.U->internal().data();
     const Vec3* Uc = pc.U->internal().data();
+    const scalar* ac = pc.alpha->internal().data();
+    const scalar raC = pc.residualAlpha;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             if (type == 1 || type == 3) {
                 o[c] = scalar(60.0) * maxS(ad[c], resA) * ka[c] / sqrS(dd[c]);
+            } else if (type == 5) {
+                // OpenFOAM 13 nonSpherical: factor (in Nu0) times spherical.
+                o[c] = Nu0 * (scalar(60.0) * maxS(ad[c], resA) * ka[c] / sqrS(dd[c]));
+            } else if (type == 4) {
+                // OpenFOAM 13 Gunn: alpha2 = max(alpha_c, residualAlpha_c),
+                // Nu = (7 - 10 alpha2 + 5 alpha2^2)(1 + 0.7 Re^0.2 cbrt(Pr))
+                //    + (1.33 - 2.4 alpha2 + 1.2 alpha2^2) Re^0.7 cbrt(Pr).
+                const scalar a2 = maxS(ac[c], raC);
+                const scalar sa2 = sqrS(a2);
+                const scalar Re = magV(Ud[c] - Uc[c]) * dd[c] / nu[c];
+                const scalar Pr = nu[c] * cp[c] * rc[c] / ka[c];
+                const scalar Nu = (scalar(7) - scalar(10) * a2 + scalar(5) * sa2) *
+                                      (scalar(1) + scalar(0.7) * std::pow(Re, scalar(0.2)) * cbrtS(Pr)) +
+                                  (scalar(1.33) - scalar(2.4) * a2 + scalar(1.2) * sa2) * std::pow(Re, scalar(0.7)) *
+                                      cbrtS(Pr);
+                o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu / sqrS(dd[c]);
             } else if (type == 2) {
                 o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu0 / sqrS(dd[c]);
             } else {
@@ -1828,6 +1847,7 @@ TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::str
         m.afSolid = idx("solid");
         m.E1 = entryValue(d, "E1");
         m.E2 = entryValue(d, "E2");
+        m.afGasLiquidE1 = io::foundationBannerVersion(case_.dir()) >= 14;
     }
     // OpenFOAM Foundation dropped residualRe from SchillerNaumann, WenYu,
     // GidaspowErgunWenYu and GidaspowSchillerNaumann: v1912's max(Re,

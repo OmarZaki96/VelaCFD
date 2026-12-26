@@ -1339,7 +1339,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         t == "compressible::alphatJayatillekeWallFunction" || t == "alphatJayatillekeWallFunction" ||
         t == "compressible::alphatPhaseChangeJayatillekeWallFunction" ||
         t == "compressible::alphatWallBoilingWallFunction" || t == "nutkFilmWallFunction" ||
-        t == "alphatFilmWallFunction" || (multiphaseExternalTemperature && t == "alphatBoilingWallFunction")) {
+        t == "alphatFilmWallFunction" || (multiphaseExternalTemperature && isWallBoilingAlphatType(t))) {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") {

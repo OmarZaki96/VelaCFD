@@ -180,13 +180,24 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             of13_ = true;
             // OpenFOAM 13's heThermo keeps Cp and kappa from correct().
             for (Phase& ph : phases_) ph.thermo->setStoreCpKappa(true);
+            for (Phase& ph : phases_) {
+                if (ph.stationary) continue;
+                ph.contErrField =
+                    std::make_unique<fv::volScalarField>(calculated(*ctx_, "continuityError." + ph.name));
+                ctx_->registry().add(*ph.contErrField);
+            }
+            ctx_->registry().setPhaseWallHeatFlux(
+                [this](const std::string& n, Array<scalar>& coef, const fv::volScalarField*& field) {
+                    return of13PhaseWallHeatFlux(n, coef, field);
+                });
             of13ReadControls();
             of13ReadExternalWalls();
         } else {
             if (alphaSubCyclesFunction_)
                 io::refuse("nSubCycles",
                            "alpha nSubCycles as a function of the Courant number is read on OpenFOAM 13's "
-                           "multiphaseEuler steps only, which this case cannot use: " + of13Why);
+                           "multiphaseEuler steps only, which this case cannot use: " +
+                               of13Why);
             if (mixture_.on)
                 io::refuse("mixtureKEpsilon",
                            "OpenFOAM 13's mixtureKEpsilon runs on OpenFOAM 13's multiphaseEuler steps only, which "
@@ -204,10 +215,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                                    ": runs only in OpenFOAM 13's multiphaseEuler forms");
             if (ph.alphat)
                 for (const io::PatchFieldData& pd : ph.alphatData.patches)
-                    if (pd.type == "alphatBoilingWallFunction")
-                        io::refuse("alphatBoilingWallFunction",
-                                   ph.alphat->name() + " patch " + pd.name +
-                                       ": runs only in OpenFOAM 13's multiphaseEuler forms");
+                    if (fv::isWallBoilingAlphatType(pd.type))
+                        io::refuse(pd.type, ph.alphat->name() + " patch " + pd.name +
+                                                ": runs only in OpenFOAM 13's multiphaseEuler forms");
         }
     if (!of13_)
         for (const auto& o : fvOptions_->options())
@@ -684,6 +694,14 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& phaseDict) 
         if (!c && io::foundationDialect()) c = &d;
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": constantCoeffs not found");
         ph.d = entryValue(*c, "d");
+    } else if (dm == "residualDiameter" && io::foundationDialect()) {
+        // OpenFOAM 13 residualDiameter: d where alpha >= residualAlpha,
+        // dResidual elsewhere (cells and boundary faces).
+        const io::Dictionary* c = d.findDict("residualDiameterCoeffs");
+        if (!c) c = &d;
+        ph.residualDiameter = true;
+        ph.d = entryValue(*c, "d");
+        ph.dResidual = entryValue(*c, "dResidual");
     } else if (dm == "isothermal") {
         // OpenFOAM 13 diameterModel: optionalSubDict("isothermalCoeffs").
         const io::Dictionary* c = d.findDict("isothermalCoeffs");
@@ -842,7 +860,7 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& phaseDict) 
     } else {
         io::refuse("diameterModel", d.sourceName() + ": " + ph.name + ": diameterModel " + dm +
                                         (reacting_ ? " in reactingTwoPhaseEulerFoam cases is not implemented yet "
-                                                     "(constant, isothermal, linearTsub, IATE; velocityGroup in "
+                                                     "(constant, isothermal, linearTsub, IATE, residualDiameter; velocityGroup in "
                                                      "populationBalanceTwoPhaseSystem)"
                                                    : " is not implemented (constant, isothermal, IATE)"));
     }
@@ -1450,6 +1468,20 @@ void TwoPhaseEulerSolver::initFields() {
             // objects read it).
             if (io::foundationDialect())
                 ctx_->registry().add(thermo::energyName(ph.thermo->properties()) + "." + ph.name, ph.thermo->he());
+            // OpenFOAM 13's stored thermo fields mu.<phase>, psi.<phase> and
+            // kappa.<phase> (writeObjects writes them).
+            if (io::foundationDialect()) {
+                ctx_->registry().add("mu." + ph.name, ph.thermo->mu());
+                ctx_->registry().add("psi." + ph.name, ph.thermo->psi());
+                thermo::FluidThermo* th = ph.thermo.get();
+                const std::string kn = "kappa." + ph.name;
+                ctx_->registry().addComputed(kn, [this, th, kn]() -> const fv::volScalarField* {
+                    auto& k = of13PhaseKappa_[kn];
+                    if (!k) k = std::make_unique<fv::volScalarField>(*ctx_, kn, scalar(0), "calculated");
+                    th->kappaInto(*k);
+                    return k.get();
+                });
+            }
             // OpenFOAM 13: the phase species (<specie>.<phase>), which
             // function objects (sets, probes) read.
             if (io::foundationDialect())
@@ -1541,6 +1573,13 @@ void TwoPhaseEulerSolver::phaseDiameter(int i, fv::volScalarField& d) const {
         // d_ starts at d1.
         const scalar dc = ph.tsubD1;
         cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = dc; });
+        return;
+    }
+    if (ph.residualDiameter) {
+        // pos0(alpha - residualAlpha) d + neg(alpha - residualAlpha) dResidual
+        const SP a = rd(*ph.alpha);
+        const scalar dc = ph.d, dr = ph.dResidual, ra = ph.residualAlpha;
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b) - ra >= 0 ? dc : dr; });
         return;
     }
     if (!ph.isothermal) {
@@ -2455,7 +2494,9 @@ void TwoPhaseEulerSolver::movingAlphaSum(Array<scalar>& cells, Array<scalar>& fa
         if (ph.stationary) continue;
         const SP a = rd(*ph.alpha);
         if (first) {
-            upd = reactingArithmeticFaces(*ph.alpha).data();
+            // (OpenFOAM 13's sumAlphaMoving() copies it with calculated
+            // patches: every face takes the sum.)
+            upd = of13_ ? nullptr : reactingArithmeticFaces(*ph.alpha).data();
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b); });
             first = false;
             continue;
@@ -2463,7 +2504,7 @@ void TwoPhaseEulerSolver::movingAlphaSum(Array<scalar>& cells, Array<scalar>& fa
         const scalar* u = upd;
         cellsAndFaces(
             ctx, VELA_LAMBDA(label k, bool b) {
-                if (b && u[k] == 0) return;
+                if (b && u && u[k] == 0) return;
                 o(k, b) = o(k, b) + a(k, b);
             });
     }
@@ -5114,7 +5155,7 @@ void TwoPhaseEulerSolver::createPhaseAlphat(int i) {
             ph.of13JayWalls.push_back({p, static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85))});
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
             for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = -1;
-        } else if (io::foundationDialect() && pd.type == "alphatBoilingWallFunction") {
+        } else if (io::foundationDialect() && fv::isWallBoilingAlphatType(pd.type)) {
             // OpenFOAM 13: the wallBoiling fvModel's alphat of this phase.
             if (const io::Entry* e = pd.dict.findEntry("libs")) e->markUsed();
             const fv::PatchField<scalar>& pf = ph.alphat->patchField(p);
@@ -5155,8 +5196,9 @@ void TwoPhaseEulerSolver::correctEnergyTransport(int i) {
     if (of13_) of13BoilingAlphat(i);
     if (!ph.of13JayWalls.empty()) {
         if (!of13_)
-            io::refuse("bc", "alphat." + ph.name +
-                                 ": compressible::alphatJayatillekeWallFunction needs OpenFOAM 13's multiphaseEuler steps");
+            io::refuse("bc",
+                       "alphat." + ph.name +
+                           ": compressible::alphatJayatillekeWallFunction needs OpenFOAM 13's multiphaseEuler steps");
         of13JayatillekeAlphat(i);
     }
     // OpenFOAM 13 alphat_ = rho nut/Prt is a field assignment that a
@@ -5736,6 +5778,8 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         }
         if (pc.kind == 2)
             of13WallBoilingWrite(pc, data);
+        else if (pc.kind == 5)
+            of13SurfaceBoilingWrite(pc, data);
         else if (pc.kind != 3)
             internalField(pc.mDot, pc.name + ":mDot", dimensions(1, -3, -1));
     }

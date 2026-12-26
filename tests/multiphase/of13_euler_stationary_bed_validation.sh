@@ -44,7 +44,14 @@ BUILD=$(cd "${1:?usage: of13_euler_stationary_bed_validation.sh <build-dir> [wor
 WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
-REF="$HERE/data/of13EulerStationaryBed"
+# VELA_FOUNDATION=14 runs the same case as an OpenFOAM 14 case (banner
+# "Version: 14") against OpenFOAM 14's results in data/of14EulerStationaryBed.
+# OpenFOAM 14 changed AttouFerschneider's gas-liquid viscous term (E1, was
+# E2), which the extra must-fail control (the case read as OpenFOAM 13)
+# checks.
+FOUNDATION=${VELA_FOUNDATION:-13}
+case $FOUNDATION in 13|14) ;; *) echo "VELA_FOUNDATION must be 13 or 14"; exit 1 ;; esac
+REF="$HERE/data/of${FOUNDATION}EulerStationaryBed"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_OF13_STATIONARY_BED_TOL:-1e-7}
 END_TIME=0.012
@@ -55,8 +62,8 @@ header() {  # class object
     echo "FoamFile { format ascii; class $1; object $2; }"
 }
 
-writeCase() {  # dir solidCv E1
-    local c=$1 cv=${2:-2000} e1=${3:-280}
+writeCase() {  # dir solidCv E1 [foundation version]
+    local c=$1 cv=${2:-2000} e1=${3:-280} fv=${4:-$FOUNDATION}
     mkdir -p "$c/constant" "$c/system" "$c/0"
     { header dictionary blockMeshDict
       cat <<'EOF'
@@ -75,7 +82,12 @@ boundary
 );
 EOF
     } > "$c/system/blockMeshDict"
-    { header dictionary controlDict
+    { [ "$fv" = 13 ] || printf '%s\n' "// =========                 |" \
+          "// \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox" \
+          "//  \\\\    /   O peration     | Website:  https://openfoam.org" \
+          "//   \\\\  /    A nd           | Version:  $fv" \
+          "//    \\\\/     M anipulation  |"
+      header dictionary controlDict
       cat <<EOF
 solver multiphaseEuler;
 startFrom startTime;
@@ -345,22 +357,63 @@ rm -rf "${c:?}"
 writeCase "$c"
 (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed"; exit 1; }
 (cd "$c" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed"; tail -20 "$c/log.vela"; exit 1; }
-if grep -q "\[approximated\]" "$c/log.vela"; then
-    echo "FAIL: ran approximated (not OpenFOAM 13's algorithm)"; grep "approximated" "$c/log.vela" | head -3; exit 1
+# (The general "OpenFOAM 14 case run with 13's forms" notice is expected:
+# the forms 14 changed for this case are the ones checked here.)
+if grep "\[approximated\]" "$c/log.vela" | grep -vq "is run with OpenFOAM 13's solver forms"; then
+    echo "FAIL: ran approximated (not OpenFOAM $FOUNDATION's algorithm)"; grep "approximated" "$c/log.vela" | head -3; exit 1
 fi
 grep -q "Solving for e.solid" "$c/log.vela" || { echo "FAIL: no solid energy equation"; fail=1; }
 if python3 "$FIELDS" "$c/$END_TIME" "$ref" "$TOL" $COMPARE; then echo "PASS bed"; else echo "FAIL bed"; fail=1; fi
 
-# Must-fail controls.
-for k in cv e1; do
+# Decomposed on 2 processors, split in x (2 1 1) and in y (1 2 1): vela
+# decomposePar, mpirun -np 2 vela -parallel, vela reconstructPar, against
+# the serial reference. (The void fraction's upwind value across processor
+# faces needs its ghost cells: NaN before.) OpenFOAM 13's own 2 1 1 run
+# differs from its serial one by 1e-3 in U.air at the processor faces next
+# to the bed; its 1 2 1 run and Vela's both agree with serial. Skipped
+# without mpirun or an MPI build.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+mkdir -p "$WORK/none"
+if ! command -v mpirun > /dev/null; then
+    echo "== decomposed bed: SKIPPED (mpirun not found)"
+elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "== decomposed bed: SKIPPED (VelaCFD built without MPI)"
+else
+    for n in "2 1 1" "1 2 1"; do
+        pc=$WORK/bed-par-${n// /}
+        rm -rf "${pc:?}"
+        writeCase "$pc"
+        cp -r "$c/constant/polyMesh" "$pc/constant/"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\n' > "$pc/system/decomposeParDict"
+        printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (%s); }\n' "$n" >> "$pc/system/decomposeParDict"
+        if (cd "$pc" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 &&
+            "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) &&
+            python3 "$FIELDS" "$pc/$END_TIME" "$ref" "$TOL" $COMPARE; then
+            echo "PASS bed on 2 processors ($n)"
+        else
+            tail -5 "$pc"/log.* 2>/dev/null; echo "FAIL bed on 2 processors ($n)"; fail=1
+        fi
+    done
+fi
+
+# Must-fail controls (and, for OpenFOAM 14, the case read as OpenFOAM 13).
+controls="cv e1"; [ "$FOUNDATION" = 14 ] && controls="cv e1 of13"
+for k in $controls; do
     ctl=$WORK/control-$k
     rm -rf "${ctl:?}"
     if [ $k = cv ]; then
         writeCase "$ctl" 2200 280; what="solid Cv 2200"
         grep -q "Cv 2200;" "$ctl/constant/physicalProperties.solid" || { echo "control edit failed ($k)"; exit 1; }
-    else
+    elif [ $k = e1 ]; then
         writeCase "$ctl" 2000 300; what="AttouFerschneider E1 300"
         grep -q "E1 300;" "$ctl/constant/momentumTransfer" || { echo "control edit failed ($k)"; exit 1; }
+    else
+        writeCase "$ctl" 2000 280 13; what="OpenFOAM 13 forms (gas-liquid E2)"
+        ! grep -q "Version:" "$ctl/system/controlDict" || { echo "control edit failed ($k)"; exit 1; }
     fi
     cp -r "$c/constant/polyMesh" "$ctl/constant/"
     (cd "$ctl" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed for the $k control"; exit 1; }
@@ -372,4 +425,4 @@ for k in cv e1; do
     fi
 done
 
-[ $fail = 0 ] && echo "of13EulerStationaryBed: all cases passed" || { echo "of13EulerStationaryBed: FAILED"; exit 1; }
+[ $fail = 0 ] && echo "of${FOUNDATION}EulerStationaryBed: all cases passed" || { echo "of${FOUNDATION}EulerStationaryBed: FAILED"; exit 1; }

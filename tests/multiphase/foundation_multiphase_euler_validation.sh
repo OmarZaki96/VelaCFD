@@ -110,6 +110,9 @@
 # Fourteenth case (iate): keps with the IATE diameter model on the air
 # (wake entrainment and random coalescence, turbulent break-up with a low
 # critical Weber number so that it acts). Must-fail control: Cti 0.0935.
+# iateLU: the same with kappai convected by "Gauss linearUpwind limited"
+# (gradSchemes limited = cellLimited Gauss linear 1): linearUpwind takes
+# the gradient it names. Must-fail control: linearUpwind grad(kappai.air).
 # Must-fail control: the virtual-mass coefficient 1% higher.
 #
 # Population-balance cases (pb, pbLehr, pbPrince, pbMass): see their writers.
@@ -1184,6 +1187,22 @@ edit("system/fvSolution", '    "e.*"', '    "kappai.*" { solver PBiCGStab; preco
 PYEOF
 }
 
+writeCaseIATELU() {  # dir: iate with kappai convected by linearUpwind with a named gradient
+    local c=$1 grad=${2:-limited}
+    writeCaseIATE "$c"
+    python3 - "$c" "$grad" <<'PYEOF'
+import sys
+c, grad = sys.argv[1], sys.argv[2]
+def edit(f, a, b):
+    p = c + "/" + f
+    s = open(p).read()
+    assert a in s, (p, a)
+    open(p, "w").write(s.replace(a, b, 1))
+edit("system/fvSchemes", "div(phi.air,kappai.air) Gauss upwind;", "div(phi.air,kappai.air) Gauss linearUpwind %s;" % grad)
+edit("system/fvSchemes", "gradSchemes { default Gauss linear; }", "gradSchemes { default Gauss linear; limited cellLimited Gauss linear 1; }")
+PYEOF
+}
+
 writeCasePB() {  # dir: keps (RNG water) with an OpenFOAM 13 population balance on the air
     local c=$1
     writeCaseKEps "$c"
@@ -1475,6 +1494,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCaseIATE "$c"; mkdir -p "$REF/iate"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (iate)"; exit 1; }
     for f in $STORE_IATE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/iate/$f.gz"; done
+    c=$WORK/caseIATELU
+    rm -rf "${c:?}"; writeCaseIATELU "$c"; mkdir -p "$REF/iateLU"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (iateLU)"; exit 1; }
+    for f in $STORE_IATE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/iateLU/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -2066,6 +2089,26 @@ if compareI "$ctlI" > "$ctlI/compare.log" 2>&1; then
 else
     echo "PASS must-fail control (iate Cti 0.0935)"
 fi
+
+# iateLU: the iate case with kappai convected by "linearUpwind limited",
+# whose gradient is gradSchemes' "limited" (cellLimited), not grad(kappai).
+refL=$WORK/refIATELU
+rm -rf "${refL:?}"; mkdir -p "$refL"
+for f in $STORE_IATE; do gunzip -c "$REF/iateLU/$f.gz" > "$refL/$f"; done
+for k in case control; do
+    cL=$WORK/${k}IATELU
+    rm -rf "${cL:?}"
+    if [ $k = case ]; then writeCaseIATELU "$cL"; else writeCaseIATELU "$cL" "grad(kappai.air)"; fi
+    cp -r "$cI/constant/polyMesh" "$cL/constant/"
+    (cd "$cL" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (iateLU $k)"; tail -20 "$cL/log.vela"; exit 1; }
+    if python3 "$FIELDS" "$cL/$END_TIME" "$refL" "$TOL" $COMPARE_IATE > "$cL/compare.log" 2>&1; then
+        if [ $k = case ]; then cat "$cL/compare.log"; echo "PASS iateLU"; else
+            cat "$cL/compare.log"; echo "must-fail control PASSED: the comparison cannot see linearUpwind's named gradient"; fail=1; fi
+    else
+        if [ $k = case ]; then cat "$cL/compare.log"; echo "FAIL iateLU"; fail=1; else
+            echo "PASS must-fail control (iateLU linearUpwind grad(kappai.air))"; fi
+    fi
+done
 
 # pb: OpenFOAM 13 population balance (AdachiStuartFokkink, Kusters with
 # Laakkonen daughters) on the air.

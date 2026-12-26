@@ -666,6 +666,10 @@ PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patch
       total_(total),
       entrainment_(entrainment) {
     toDevice(p_, readPatchValues<scalar>(*spec.dict, total || entrainment ? "p0" : "p", size_), size_);
+    // (OpenFOAM 13's prghTotalPressure ignores a "p" entry, as some of its
+    // tutorials give one.)
+    if (total && io::foundationDialect())
+        if (const io::Entry* e = spec.dict->findEntry("p")) e->markUsed();
     rhoName_ = word(*spec.dict, "rho", "rho");
     if (entrainment) {
         phiName_ = word(*spec.dict, "phi", "phi");

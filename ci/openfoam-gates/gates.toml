@@ -1081,8 +1081,31 @@ script = "tests/multiphase/of13_euler_stationary_bed_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14EulerStationaryBed"
+title = "OpenFOAM 14 multiphaseEuler stationary bed (the of13EulerStationaryBed case as an OpenFOAM 14 case: AttouFerschneider gas-liquid viscous term with E1) against stored OpenFOAM 14 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_stationary_bed_validation.sh"
+env = { VELA_FOUNDATION = "14" }
+estimate = 1
+
+[[gate]]
+name = "of13EulerSurfaceBoiling"
+title = "OpenFOAM 13 multiphaseEuler phaseSurfaceBoiling fvModel (boiling on a stationary solid bed: surface temperature from the two-resistance heat transfer, Lavieville, TolubinskiKostanchuk, KocamustafaogullariIshii, LemmertChawla, quenching), residualDiameter, Gunn and nonSpherical heat transfer against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_surface_boiling_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14EulerSurfaceBoiling"
+title = "OpenFOAM 14 multiphaseEuler phaseSurfaceBoiling (the of13EulerSurfaceBoiling case as an OpenFOAM 14 case: latent heat at the saturation temperature) against stored OpenFOAM 14 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_surface_boiling_validation.sh"
+env = { VELA_FOUNDATION = "14" }
+estimate = 1
+
+[[gate]]
 name = "of13EulerWallBoiling"
-title = "OpenFOAM 13 multiphaseEuler wallBoiling fvModel (Lavieville, LemmertChawla, TolubinskiKostanchuk, KocamustafaogullariIshii; alphatBoilingWallFunction), multiphaseExternalTemperature walls, phase thermophysicalTransport files and tabulated properties against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 multiphaseEuler wallBoiling fvModel (Lavieville, LemmertChawla, TolubinskiKostanchuk, KocamustafaogullariIshii; alphatBoilingWallFunction), multiphaseExternalTemperature walls, phase thermophysicalTransport files, tabulated properties and wall boiling into a population balance (nucleationSizeGroup), also across two velocity groups, against stored OpenFOAM 13 results"
 shard = "compressible-1"
 script = "tests/multiphase/of13_euler_wall_boiling_validation.sh"
 estimate = 1

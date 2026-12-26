@@ -981,6 +981,10 @@ public:
     const Array<scalar>& storedKappaBoundary() const { return storedKappaBoundary_; }
     // Cp at the boundary faces' p and T (all boundary faces).
     Array<scalar> CpBoundary() const;
+    // The thermal conductivity kappa(p, T) on cells and boundary faces
+    // (OpenFOAM 13's stored thermo kappa; the stored values of the last
+    // correct() where the thermo keeps them), into k.
+    void kappaInto(fv::volScalarField& k) const;
     // Cp (alpha + alphat) at the boundary faces (OpenFOAM kappaEff(patchi));
     // alphat may be null (laminar).
     Array<scalar> kappaEffBoundary(const fv::volScalarField* alphat) const;

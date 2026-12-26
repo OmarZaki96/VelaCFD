@@ -396,10 +396,10 @@ public:
     }
     void execute() override;
     void write() override;
-    // OpenFOAM 13 runs it at the start time too (0/wallShearStress or
-    // 0/yPlus, the first rows of its file), before the function objects
-    // that use it.
-    bool foundationExecuteAtStart() const override { return kind_ != Kind::wallHeatFlux; }
+    // OpenFOAM 13 runs it at the start time too (0/wallShearStress,
+    // 0/yPlus or 0/wallHeatFlux, the first rows of its file), before the
+    // function objects that use it.
+    bool foundationExecuteAtStart() const override { return true; }
     bool supportsMeshChange() const override { return kind_ != Kind::wallHeatFlux; }
     void releaseMesh() override;
     void attachMesh() override { makeFields(); }
@@ -427,7 +427,9 @@ private:
     // wallHeatFlux in icoReactingMultiphaseInterFoam (OpenFOAM v2412): no
     // single thermo; q = kappaEff snGrad(T) with the phase mixture's kappaEff.
     bool multiphase_ = false;
-    // yPlus(phase=...) (OpenFOAM 13 multiphaseEuler): the phase's y+.
+    // The phase of OpenFOAM 13's multiphaseEuler yPlus(phase=...) (its y+)
+    // or wallHeatFlux with "phase" (wallHeatFlux.<phase> from that phase's
+    // transport).
     std::string phase_;
 };
 

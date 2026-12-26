@@ -109,7 +109,7 @@ std::string Host::regionName() const { return caseRef().region(); }
 
 bool RegionHost::supports(const std::string& type) {
     return type == "fieldExtents" || type == "fieldMinMax" || type == "probes" || type == "volFieldValue" ||
-           type == "surfaceFieldValue" || type == "filmFlux";
+           type == "surfaceFieldValue" || type == "filmFlux" || type == "wallHeatFlux";
 }
 
 DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,

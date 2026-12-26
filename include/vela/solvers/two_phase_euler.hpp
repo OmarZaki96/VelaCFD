@@ -167,6 +167,10 @@ public:
         // Tsat(p) between (Tsub1, d1) and (Tsub2, d2), clipped to [d1, d2];
         // d1 without a saturation model.
         bool linearTsub = false;
+        // OpenFOAM 13 residualDiameter: d (above), dResidual where alpha <
+        // residualAlpha.
+        bool residualDiameter = false;
+        scalar dResidual = 0;
         std::string tsubLiquid;
         scalar tsubD1 = 0, tsubD2 = 0, tsubT1 = 0, tsubT2 = 0;
         scalar dMax = 0, dMin = 0, iateResidualAlpha = 0;
@@ -280,6 +284,9 @@ public:
         long long of13ChemTimeIndex = -1;
         // OpenFOAM 13: Qdot.<phase>, registered for the Qdot function object.
         std::unique_ptr<fv::volScalarField> QdotField;
+        // OpenFOAM 13: continuityError.<phase> of a moving phase, for
+        // function objects (the last correctContinuityError()).
+        std::unique_ptr<fv::volScalarField> contErrField;
         thermo::ChemistrySettings chem;
         std::unique_ptr<thermo::Chemistry> chemistry;
         // phaseSurfaceArrhenius: per surface phase of the mechanism the
@@ -367,6 +374,9 @@ public:
         // E1, E2; K is given directly (no CdRe, no swarm correction).
         int afGas = -1, afLiquid = -1, afSolid = -1;
         scalar E1 = 0, E2 = 0;
+        // OpenFOAM 14 corrected the gas-liquid viscous term's coefficient
+        // from E2 (v1912, OpenFOAM 13) to E1.
+        bool afGasLiquidE1 = false;
         // OpenFOAM 13 aerosolDrag (type 15): the gas mean free path from
         // sigma, and the Cunningham coefficients A1-A3.
         scalar aeroSigma = 0, A1 = scalar(2.514), A2 = scalar(0.8), A3 = scalar(0.55);
@@ -613,6 +623,10 @@ public:
     // equations, cellPressureCorrector with the implicit drag and virtual
     // mass coupling), selected for Foundation cases whose models it covers.
     bool of13Supported(std::string& why) const;
+    // wallHeatFlux of one phase (the function object's "phase"): coef =
+    // alpha kappa on the boundary faces and the phase's T, for a stationary
+    // solid phase (isotropic conduction); false for an unknown phase.
+    bool of13PhaseWallHeatFlux(const std::string& name, Array<scalar>& coef, const fv::volScalarField*& field) const;
     bool of13TurbulenceSupported(const Phase& ph) const;
     void of13ReadTurbulenceStabilisation();
     // OpenFOAM 13 momentumTransferSystem::Fs: adds the flux of the blended
@@ -697,6 +711,13 @@ public:
             Array<scalar> wet, dDep, fDep, N, qQ, qE, atL, atV, mDot;
         };
         std::vector<WallPatch> patches;
+        // phaseSurfaceBoiling (kind 5): boiling on the surface of the
+        // (stationary) phase `solid`, per cell: the liquid-solid pair (its
+        // two-resistance heat transfer), the model's state and OpenFOAM
+        // 14's latent heat (both enthalpies at Tsat).
+        int solid = -1, lsPair = -1;
+        bool latentAtTsat = false;
+        Array<scalar> cWet, cDep, cFDep, cN, cQq, cQe;
     };
     struct Of13PhaseChange {
         std::string name;
@@ -712,7 +733,8 @@ public:
         // (heatTransferLimitedPhaseChange), linearised into p_rgh's equation.
         bool pressureImplicit = false;
         Array<scalar> dmDotdp;
-        // kind 2: wallBoiling; kind 3: reactionDrivenPhaseChange (species).
+        // kind 2: wallBoiling; kind 3: reactionDrivenPhaseChange (species);
+        // kind 5: phaseSurfaceBoiling.
         std::unique_ptr<Of13WallBoiling> wb;
         // massDiffusionLimitedPhaseChange (kind 1): the interface
         // temperature Ts, nIter, the model's species, and per side (0: p1,
@@ -805,6 +827,10 @@ public:
     // wallBoiling (two_phase_euler_of13_boiling.cpp).
     void of13ReadWallBoiling(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
     void of13CorrectWallBoiling(Of13PhaseChange& pc);
+    void of13PublishContinuityErrors();
+    void of13ReadSurfaceBoiling(Of13PhaseChange& pc, const io::Dictionary& d, const std::string& src);
+    void of13CorrectSurfaceBoiling(Of13PhaseChange& pc);
+    void of13SurfaceBoilingWrite(const Of13PhaseChange& pc, std::vector<io::FieldData>& data) const;
     void of13WallBoilingPatch(Of13PhaseChange& pc, Of13WallBoiling::WallPatch& w);
     // alphatBoilingWallFunction faces of phase i take the wall boiling's
     // alphat (liquid or vapour).
@@ -1063,6 +1089,9 @@ public:
     void setRDeltaT();
 
 private:
+    // OpenFOAM 13: the phases' thermal conductivities kappa.<phase>,
+    // computed when a function object looks them up.
+    std::map<std::string, std::unique_ptr<fv::volScalarField>> of13PhaseKappa_;
     void readPhaseProperties();
     void readPhase(Phase& ph, const io::Dictionary& d);
     void readInterfacialModels(const io::Dictionary& d);
@@ -1109,7 +1138,10 @@ private:
         // (dmdtf) and of the expansion across the groups' boundary.
         struct Iface {
             int a = -1, b = -1;
-            Array<scalar> dmdtf, expansion;
+            // modelSource: the growth across a velocity group's end
+            // (populationBalanceModel::modelSourceDmdtfs).
+            Array<scalar> dmdtf, expansion, modelSource;
+            bool hasModelSource = false;
         };
         std::vector<Iface> ifaces;
         // populationBalanceSystem::dmdts() per phase (empty: none), as of
@@ -1152,10 +1184,15 @@ private:
             // uniformFixedValueSurfaceAreaVolumeRatio (kappaValue) or
             // ParkRogakSurfaceAreaVolumeRatio (parkRogak, with growth).
             bool growth = false, parkRogak = false;
+            // nucleationSizeGroup (wallBoiling): eta_i of each cell's
+            // nucleation volume pi/6 d^3 (OpenFOAM's etaV(i, v), not
+            // normalised over the velocity group).
+            bool nucleation = false;
             // growth: the weight normalisation W (OpenFOAM 13's stored
             // <phase>:<model>:w, computed at its first use in a time step).
-            mutable Array<scalar> W;
-            mutable long long wTimeIndex = -1;
+            // W per velocity group (OpenFOAM's <phase>:<model>:w).
+            mutable std::vector<Array<scalar>> W;
+            mutable std::vector<long long> wTimeIndex;
             std::vector<scalar> eta;
             std::vector<std::shared_ptr<fv::Function1<scalar>>> kappaValue;
         };
@@ -1195,6 +1232,23 @@ private:
     void popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S, bool kappa,
                               Array<scalar>& sc, Array<scalar>& ic) const;
     bool popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const;
+    // nucleationSizeGroup: the wallBoiling model's d() (the vapour's
+    // diameter where no wall boils into the cell, else the rate-weighted
+    // departure diameters of its boiling wall faces) as the cells' eta_i.
+    void popBal13NucleationEta(const PopBal13::PcSource& q, std::size_t i, Array<scalar>& eta) const;
+    // The velocity group of size group i, and the growth weight
+    // normalisation W of phase change source q over velocity group g.
+    std::size_t popBal13Vg(std::size_t i) const;
+    const scalar* popBal13GrowthW(const PopBal13::PcSource& q, std::size_t g) const;
+    // populationBalanceModel::modelSourceRhoSus(i): the growth into size
+    // group i across its velocity group's first (first) or last (second)
+    // end, from the last phase change that adds to the other group's phase
+    // and whose source on f_i is a growth source. False: neither.
+    bool popBal13ModelSourceRhoSus(std::size_t i, Array<scalar>& first, bool& hasFirst, Array<scalar>& second,
+                                   bool& hasSecond) const;
+    // populationBalanceSystem::heatTransfer() of phase i (addDmdtHefs of the
+    // interfacial, expansion and model-source rates), into heEqn.
+    void addPopBal13Energy(int i, fv::fvScalarMatrix& M) const;
     PopBal13 pb13_;
     // populationBalanceTwoPhaseSystem: one population balance with one
     // velocity group (the phase whose diameterModel is velocityGroup).
@@ -1306,7 +1360,7 @@ private:
     bool hasPOld_ = false;
     std::vector<std::unique_ptr<fv::fvVectorMatrix>> UEqn_ = std::vector<std::unique_ptr<fv::fvVectorMatrix>>(2);
     label nAlphaSubCycles_ = 1, nAlphaCorr_ = 1;
-    bool alphaSubCyclesFunction_ = false;                 // Foundation nSubCycles not a plain count
+    bool alphaSubCyclesFunction_ = false;                    // Foundation nSubCycles not a plain count
     std::unique_ptr<fv::Function1<scalar>> of13NSubCycles_;  // OF13 nSubCycles(CoNum)
     fv::mules::Controls mulesControls_;
 
@@ -1494,6 +1548,8 @@ private:
     std::vector<Array<scalar>> of14ZeroFluxB_;
     Array<scalar> of13AllFixedB_;
     bool of13MulesCorr_ = false, of13Clip_ = true, of13DragCorrection_ = false, of13VmDdtCorrection_ = false;
+    // OpenFOAM 13: the first step's old U boundary values are the evaluated ones.
+    bool of13U0BEvaluated_ = false;
     // OpenFOAM 13 pressureReference: when every phase is incompressible and
     // p_rgh has no fixed level (-1 otherwise).
     label of13PRefCell_ = -1;

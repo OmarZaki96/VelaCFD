@@ -1,0 +1,1 @@
+- OpenFOAM 13 population balance: the size-group equations use linearUpwind's named gradient (for example `Gauss linearUpwind limited`) instead of the field's own gradient scheme. Before this fix, a cell that gained gas for the first time could keep up to a quarter of its bubbles in the wrong size group.
