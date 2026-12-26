@@ -29,6 +29,8 @@
 // while types that createPatch does not load (overset, ...) keep every
 // patchInfo entry.
 #include "vela/utilities/create_patch.hpp"
+#include "vela/utilities/per_processor.hpp"
+#include "coupled_order13.hpp"
 
 #include <algorithm>
 #include <array>
@@ -37,6 +39,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <tuple>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -342,6 +345,76 @@ void writeDictOF(std::ostream& os, const io::Dictionary& d, const std::string& i
 // OpenFOAM 13's createPatch: `patches` as a dictionary (or the older
 // list), faces from patches, a face set, a faceZone or a zone generator;
 // no point synchronisation; the mesh overwritten unless -noOverwrite.
+// createPatch -parallel: every processor mesh in turn, twice. The first
+// (dry) pass adds up each patch's faces over the processors; the second
+// removes only the patches empty on every processor, as OpenFOAM's
+// decomposed createPatch does (fvMeshTools::removeEmptyPatches).
+struct ParallelRun {
+    bool on = false, dry = false;
+    std::map<std::string, long> globalSize;
+    // OpenFOAM 13: each processor patch's faces (their points) as read, by
+    // (myProcNo, neighbProcNo), for the ordering of the other side.
+    std::map<std::pair<label, label>, std::vector<std::vector<Vec3>>> procFaces;
+};
+ParallelRun& parallelRun() {
+    static ParallelRun r;
+    return r;
+}
+bool processorType(const std::string& t) { return t == "processor" || t == "processorCyclic"; }
+// A patch's index as OpenFOAM prints it: new patches go before the
+// processor patches (here they are added after them and moved at the end).
+label shownIndex(const std::vector<Patch>& patches, label p) {
+    if (!parallelRun().on || p < 0 || processorType(patches[static_cast<std::size_t>(p)].type)) return p;
+    label n = p;
+    for (label q = 0; q < p; ++q)
+        if (processorType(patches[static_cast<std::size_t>(q)].type)) --n;
+    return n;
+}
+// Processor patches last, the others in order.
+void processorPatchesLast(std::vector<Patch>& patches, std::vector<io::PatchInfo>& infos,
+                          std::vector<std::vector<label>>& faces) {
+    std::vector<std::size_t> order;
+    for (int pass = 0; pass < 2; ++pass)
+        for (std::size_t p = 0; p < patches.size(); ++p)
+            if (processorType(patches[p].type) == (pass == 1)) order.push_back(p);
+    std::vector<Patch> np;
+    std::vector<io::PatchInfo> ni;
+    std::vector<std::vector<label>> nf;
+    for (std::size_t p : order) {
+        np.push_back(patches[p]);
+        ni.push_back(infos[p]);
+        nf.push_back(faces[p]);
+    }
+    patches = std::move(np);
+    infos = std::move(ni);
+    faces = std::move(nf);
+}
+// Dry pass: each patch's faces on this processor added up. Real pass:
+// whether a patch has faces on any processor.
+bool recordOrHasFaces(const std::vector<Patch>& patches, const std::vector<std::vector<label>>& faces,
+                      std::size_t p) {
+    ParallelRun& r = parallelRun();
+    if (!r.on || processorType(patches[p].type)) return !faces[p].empty();
+    if (r.dry) return !faces[p].empty();
+    const auto it = r.globalSize.find(patches[p].name);
+    return it != r.globalSize.end() ? it->second > 0 : !faces[p].empty();
+}
+// A decomposed mesh changed in place: OpenFOAM's mesh write deletes the
+// processor's addressing files (they no longer fit).
+void dropProcAddressing(const fs::path& outDir, const fs::path& readDir) {
+    if (!parallelRun().on) return;
+    std::error_code ec;
+    if (!fs::equivalent(outDir, readDir, ec)) return;
+    for (const char* f : {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing", "boundaryProcAddressing"}) {
+        fs::remove(outDir / f, ec);
+        fs::remove(outDir / (std::string(f) + ".gz"), ec);
+    }
+}
+void recordSizes(const std::vector<Patch>& patches, const std::vector<std::vector<label>>& faces) {
+    for (std::size_t p = 0; p < patches.size(); ++p)
+        parallelRun().globalSize[patches[p].name] += static_cast<long>(faces[p].size());
+}
+
 int runCreatePatch13(const std::vector<std::string>& argv) {
     std::string caseDir = ".", dictArg, region, meshName;
     bool noOverwrite = false, overwriteOpt = false;
@@ -428,9 +501,10 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
             patchOf[static_cast<std::size_t>(mesh.patches[p].start - nInternal + k)] = static_cast<label>(p);
     std::vector<Patch> patches = mesh.patches;
     std::vector<io::PatchInfo> infos = extras.patches;
-    for (const Patch& p : patches)
-        if (p.type == "processor" || p.type == "processorCyclic")
-            io::refuse("createPatch", "processor patches (decomposed meshes)");
+    if (!parallelRun().on)
+        for (const Patch& p : patches)
+            if (p.type == "processor" || p.type == "processorCyclic")
+                io::refuse("createPatch", "processor patches (decomposed meshes)");
     auto findPatch = [&](const std::string& n) -> label {
         for (std::size_t p = 0; p < patches.size(); ++p)
             if (patches[p].name == n) return static_cast<label>(p);
@@ -453,7 +527,13 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
             io::refuse("createPatch", "new " + np.type + " patch " + name + " (OpenFOAM 13 ordering)");
         np.start = mesh.nFaces();
         infos.push_back(patchEntry(name, info, "createPatch", false, region.empty() ? "region0" : region));
-        std::cout << "Adding new patch " << name << " as patch " << patches.size() << " from \n{\n";
+        np.type = info.get<std::string>("type");
+        {
+            std::vector<Patch> withNew = patches;
+            withNew.push_back(np);
+            std::cout << "Adding new patch " << name << " as patch "
+                      << shownIndex(withNew, static_cast<label>(patches.size())) << " from \n{\n";
+        }
         writeDictOF(std::cout, info, "    ");
         std::cout << "}\n\n";
         patches.push_back(np);
@@ -479,7 +559,7 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
                     hit = hit ||
                           std::any_of(names.begin(), names.end(), [&](const NameMatcher& m) { return m.matches(g); });
                 if (!hit) continue;
-                std::cout << "Moving faces from patch " << pn << " to patch " << dest << "\n";
+                std::cout << "Moving faces from patch " << pn << " to patch " << shownIndex(patches, dest) << "\n";
                 for (label k = 0; k < mesh.patches[p].size; ++k)
                     patchOf[static_cast<std::size_t>(mesh.patches[p].start - nInternal + k)] = dest;
             }
@@ -521,6 +601,74 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
     std::vector<std::vector<label>> faces(patches.size());
     for (label b = 0; b < nBoundary; ++b)
         faces[static_cast<std::size_t>(patchOf[static_cast<std::size_t>(b)])].push_back(b + nInternal);
+    // Rotation (first point) of each face written.
+    std::vector<label> rot13(static_cast<std::size_t>(mesh.nFaces()), 0);
+    if (parallelRun().on) {
+        processorPatchesLast(patches, infos, faces);
+        auto procNos = [&](std::size_t q) {
+            return std::make_pair(infos[q].dict.getOrDefault<label>("myProcNo", -1),
+                                  infos[q].dict.getOrDefault<label>("neighbProcNo", -1));
+        };
+        if (parallelRun().dry) {
+            recordSizes(patches, faces);
+            for (std::size_t q = 0; q < patches.size(); ++q) {
+                if (patches[q].type != "processor") continue;
+                auto& rec = parallelRun().procFaces[procNos(q)];
+                rec.clear();
+                for (label f : faces[q]) {
+                    std::vector<Vec3> fp;
+                    for (label k = 0; k < mesh.faceSize(f); ++k)
+                        fp.push_back(mesh.points[static_cast<std::size_t>(mesh.face(f)[k])]);
+                    rec.push_back(fp);
+                }
+            }
+            return 0;
+        }
+        // The mesh is written through polyTopoChange, which orders each
+        // processor patch by walking it from seed faces (the neighbour side
+        // matching the owner's seeds), as a cyclic pair.
+        for (std::size_t q = 0; q < patches.size(); ++q) {
+            if (patches[q].type != "processor" || faces[q].empty()) continue;
+            const auto [me, nb] = procNos(q);
+            const auto it = parallelRun().procFaces.find({nb, me});
+            if (it == parallelRun().procFaces.end() || it->second.size() != faces[q].size()) continue;
+            std::vector<Vec3> pts = mesh.points;
+            FaceVerts mine, other;
+            for (label f : faces[q]) mine.emplace_back(mesh.face(f), mesh.face(f) + mesh.faceSize(f));
+            // (the other side's points, one label per position, so that its
+            // faces are connected as on that processor)
+            std::map<std::tuple<double, double, double>, label> at;
+            for (const auto& fp : it->second) {
+                std::vector<label> v;
+                for (const Vec3& x : fp) {
+                    const auto key = std::make_tuple(static_cast<double>(x.x), static_cast<double>(x.y),
+                                                     static_cast<double>(x.z));
+                    auto [pos, isNew] = at.emplace(key, static_cast<label>(pts.size()));
+                    if (isNew) pts.push_back(x);
+                    v.push_back(pos->second);
+                }
+                other.push_back(v);
+            }
+            const bool owner = me < nb;
+            std::vector<label> om, op, nm, np;
+            if (owner)
+                order13(pts, mine, other, om, op, nm, np);
+            else
+                order13(pts, other, mine, om, op, nm, np);
+            const std::vector<label>& map = owner ? om : nm;
+            const std::vector<label>& pt = owner ? op : np;
+            if (map.size() != faces[q].size() ||
+                std::any_of(map.begin(), map.end(),
+                            [&](label m) { return m < 0 || m >= static_cast<label>(map.size()); }))
+                throw std::runtime_error("processor patch " + patches[q].name + ": its faces could not be ordered");
+            std::vector<label> ordered(faces[q].size());
+            for (std::size_t i = 0; i < faces[q].size(); ++i) {
+                ordered[static_cast<std::size_t>(map[i])] = faces[q][i];
+                rot13[static_cast<std::size_t>(faces[q][i])] = pt[i];
+            }
+            faces[q] = std::move(ordered);
+        }
+    }
 
     // 3. Remove the patches without faces (constraint types are kept).
     std::cout << "Removing patches with no faces in them.\n\n";
@@ -534,7 +682,7 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
     std::vector<io::PatchInfo> outInfos;
     std::vector<std::vector<label>> outFaces;
     for (std::size_t p = 0; p < patches.size(); ++p) {
-        if (faces[p].empty() && !added.count(patches[p].name) && !constraint(patches[p].type)) {
+        if (!recordOrHasFaces(patches, faces, p) && !added.count(patches[p].name) && !constraint(patches[p].type)) {
             std::cout << "Removing zero-sized patch " << patches[p].name << " type " << patches[p].type
                       << " at position " << p << "\n";
             continue;
@@ -570,7 +718,8 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
         const label f = oldOf[nf];
         newIndex[static_cast<std::size_t>(f)] = static_cast<label>(nf);
         const label n = mesh.faceSize(f);
-        for (label k = 0; k < n; ++k) out.faceVertices.push_back(mesh.face(f)[k]);
+        const label r = rot13[static_cast<std::size_t>(f)];
+        for (label k = 0; k < n; ++k) out.faceVertices.push_back(mesh.face(f)[(k + r) % n]);
         out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
         out.owner.push_back(mesh.owner[static_cast<std::size_t>(f)]);
         if (f < nInternal) out.neighbour.push_back(mesh.neighbour[static_cast<std::size_t>(f)]);
@@ -598,6 +747,7 @@ int runCreatePatch13(const std::vector<std::string>& argv) {
     }
     std::cout << "Writing repatched mesh to " << timeName << "\n\n";
     io::writePolyMesh(out, outDir.string(), wo, &extras, location);
+    dropProcAddressing(outDir, pmDir);
     std::cout << "End\n\n";
     return 0;
 }
@@ -953,7 +1103,8 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                     }
                     for (label pl : chosen) {
                         const std::size_t p = static_cast<std::size_t>(pl);
-                        std::cout << "Moving faces from patch " << patches[p].name << " to patch " << dest << "\n";
+                        std::cout << "Moving faces from patch " << patches[p].name << " to patch "
+                                  << shownIndex(patches, dest) << "\n";
                         // (A patch added by the dictionary has no faces yet.)
                         if (p >= mesh.patches.size()) continue;
                         for (label k = 0; k < mesh.patches[p].size; ++k) assign(mesh.patches[p].start + k, dest);
@@ -1072,6 +1223,13 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                 std::cout << (pointSync ? "Synchronising points.\n\n" : "Not synchronising points.\n\n");
             }
 
+            if (parallelRun().on) {
+                processorPatchesLast(patches, infos, faces);
+                if (parallelRun().dry) {
+                    recordSizes(patches, faces);
+                    return 0;
+                }
+            }
             // Remove the patches without faces.
             std::cout << "Removing patches with no faces in them.\n\n";
             std::vector<Patch> outPatches;
@@ -1085,7 +1243,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             };
             for (std::size_t p = 0; p < patches.size(); ++p) {
                 // (v2412 fvMeshTools::removeEmptyPatches: every empty patch.)
-                if (esi24 && faces[p].empty()) {
+                if (esi24 && !recordOrHasFaces(patches, faces, p)) {
                     if (coupled(patches[p].type)) {
                         const std::string nb = infos[p].dict.getOrDefault<std::string>("neighbourPatch", "");
                         for (std::size_t q = 0; q < patches.size(); ++q)
@@ -1097,7 +1255,8 @@ int runCreatePatch(const std::vector<std::string>& argv) {
                               << " at position " << p << "\n";
                     continue;
                 }
-                if (!esi24 && faces[p].empty() && !added.count(patches[p].name) && !coupled(patches[p].type)) {
+                if (!esi24 && !recordOrHasFaces(patches, faces, p) && !added.count(patches[p].name) &&
+                    !coupled(patches[p].type)) {
                     std::cout << "Removing zero-sized patch " << patches[p].name << " type " << patches[p].type
                               << " at position " << p << "\n";
                     continue;
@@ -1204,6 +1363,7 @@ int runCreatePatch(const std::vector<std::string>& argv) {
             mwo.precision = std::max(wo.precision > 0 ? wo.precision : 6, 10);
             mwo.boundaryPrecision = mwo.precision;
             io::writePolyMesh(out, outDir.string(), mwo, &extras, location);
+            dropProcAddressing(outDir, pmDir);
             if (extras.cellZones.empty())
                 io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", wo, location);
             if (extras.faceZones.empty())
@@ -1221,6 +1381,45 @@ int runCreatePatch(const std::vector<std::string>& argv) {
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
     return 0;
+}
+
+int runCreatePatchParallel(const std::vector<std::string>& args) {
+    ParallelRun& r = parallelRun();
+    r = ParallelRun{};
+    r.on = true;
+    r.dry = true;
+    int rc = 0;
+    {
+        // (the dry pass prints nothing and writes nothing)
+        std::ostringstream quietOut, quietErr;
+        std::streambuf* oldOut = std::cout.rdbuf(quietOut.rdbuf());
+        std::streambuf* oldErr = std::cerr.rdbuf(quietErr.rdbuf());
+        try {
+            rc = runPerProcessor("createPatch", args, runCreatePatch, true);
+        } catch (...) {
+            std::cout.rdbuf(oldOut);
+            std::cerr.rdbuf(oldErr);
+            r = ParallelRun{};
+            throw;
+        }
+        std::cout.rdbuf(oldOut);
+        std::cerr.rdbuf(oldErr);
+        io::notices().clear();
+        if (rc != 0) {
+            // (the real pass reports the failure)
+            r = ParallelRun{};
+            r.on = true;
+        }
+    }
+    r.dry = false;
+    try {
+        rc = runPerProcessor("createPatch", args, runCreatePatch, true);
+    } catch (...) {
+        r = ParallelRun{};
+        throw;
+    }
+    r = ParallelRun{};
+    return rc;
 }
 
 }  // namespace vela::utilities

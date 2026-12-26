@@ -1618,8 +1618,21 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "blockMesh")
         return utilities::runBlockMesh(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "createPatch")
-        return utilities::runCreatePatch(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createPatch") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            try {
+                return utilities::runCreatePatchParallel(args);
+            } catch (const io::UnsupportedError& e) {
+                std::cerr << "--> VelaCFD FATAL ERROR (vela createPatch):\n" << e.what() << "\n";
+                return 2;
+            } catch (const std::exception& e) {
+                std::cerr << "--> VelaCFD FATAL ERROR (vela createPatch):\n" << e.what() << "\n";
+                return 1;
+            }
+        }
+        return utilities::runCreatePatch(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "subsetMesh") {
         const std::vector<std::string> args(argv + 2, argv + argc);
         if (std::find(args.begin(), args.end(), "-parallel") != args.end() &&

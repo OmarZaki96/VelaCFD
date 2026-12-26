@@ -94,7 +94,8 @@ std::string sumSizeLogs(const std::vector<std::string>& logs) {
                                               l0.compare(pos - 5, 5, "size:") == 0)) ||
                                 (pos >= 5 && l0.compare(pos - 5, 5, "with ") == 0 &&
                                  (after.rfind(" faces", 0) == 0 || after.rfind(" cells", 0) == 0 ||
-                                  after.rfind(" points", 0) == 0));
+                                  after.rfind(" points", 0) == 0)) ||
+                                (pos >= 5 && l0.compare(pos - 5, 5, "Read ") == 0 && after.rfind(" faces", 0) == 0);
             long long sum = 0;
             bool equal = true;
             for (std::size_t p = 0; p < lines.size(); ++p) {
