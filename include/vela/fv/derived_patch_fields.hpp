@@ -1200,6 +1200,12 @@ public:
     // OpenFOAM 13 constructs it with valueFraction 1: before the first
     // update an assignment leaves the profile (refValue).
     void assign(const T* values, T* boundary) const override;
+    // v2412 writes initABL false once the condition is constructed (the
+    // value then comes from the file on a restart).
+    std::vector<std::pair<std::string, std::string>> stateEntries() const override {
+        if (!v2412_) return {};
+        return {{"initABL", "0"}};
+    }
 
 private:
     std::vector<T> profile() const;

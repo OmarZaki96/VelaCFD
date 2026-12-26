@@ -2920,3 +2920,10 @@ title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal int
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "setExprFields2412"
+title = "v2412 setExprFields/setExprBoundaryFields (readFields, fieldMask, dimensions, v2412 log, binary output) vs stored v2412 references"
+shard = "utilities"
+script = "tests/utilities/set_expr_fields2412_validation.sh"
+estimate = 1

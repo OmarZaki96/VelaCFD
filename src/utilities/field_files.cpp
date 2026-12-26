@@ -2108,13 +2108,18 @@ void writeGraph(const std::filesystem::path& dir, const std::string& name, const
 
 namespace vela::utilities {
 
-void refuseControlDictLibs(const std::string& caseDir, const char* tool, const io::ParseOptions& opts) {
+bool hasControlDictLibs(const std::string& caseDir, const io::ParseOptions& opts) {
     const io::Dictionary cd = io::readDictionary(caseDir + "/system/controlDict", opts);
     if (cd.found("libs") && !cd.lookupStream("libs").empty()) {
         const io::TokenList& t = cd.lookupStream("libs");
-        if (!(t.size() == 2 && t[0].isPunct('(') && t[1].isPunct(')')))
-            io::refuse(tool, "controlDict libs (their patch types are written in their own form)");
+        if (!(t.size() == 2 && t[0].isPunct('(') && t[1].isPunct(')'))) return true;
     }
+    return false;
+}
+
+void refuseControlDictLibs(const std::string& caseDir, const char* tool, const io::ParseOptions& opts) {
+    if (hasControlDictLibs(caseDir, opts))
+        io::refuse(tool, "controlDict libs (their patch types are written in their own form)");
 }
 
 namespace {
@@ -3214,6 +3219,55 @@ std::string pointBoundaryPatchEntries(const PolyMesh& out, const io::MeshExtras&
         text += "    }\n";
     }
     return text;
+}
+
+}  // namespace vela::utilities
+
+namespace vela::utilities {
+
+bool readVolFieldValues(const std::string& path, const PolyMesh& mesh, const std::vector<io::PatchInfo>& infos,
+                        const std::vector<std::array<double, 3>>& pts, bool libs, const io::WriteOptions& wo,
+                        const io::ParseOptions& po, const char* tool, VolFieldValues& out) {
+    const std::string cls = fieldClass(path);
+    if (cls != "volScalarField" && cls != "volVectorField") {
+        if (cls.rfind("vol", 0) == 0 || cls.rfind("surface", 0) == 0)
+            io::refuse(tool, path + ": readFields of a " + cls);
+        return false;
+    }
+    std::vector<label> sizes;
+    for (const Patch& p : mesh.patches) sizes.push_back(p.size);
+    const io::FieldData f = io::readField(path, &infos, &sizes, -1, po);
+    out.cls = cls;
+    out.nc = f.nComponents;
+    out.dims = f.dimensions.exponents;
+    out.cells = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+    out.patches.clear();
+    for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
+        const Patch& mp = mesh.patches[q];
+        const io::PatchFieldData& pd = f.patches[q];
+        const std::string& t = pd.type;
+        const std::string where = path + ": patch " + mp.name;
+        std::vector<double> v;
+        if (mp.type == "empty") {
+            if (t != "empty") io::refuse(tool, where + ": patch field type " + t + " on an empty patch");
+        } else if (t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "slip") {
+            if (!transformConstraintValues(t, out.nc, mesh, pts, mp, out.cells, v)) {
+                if (out.nc != 1) io::refuse(tool, where + ": " + t + " on a non-scalar field (transformed value)");
+                for (label i = 0; i < mp.size; ++i)
+                    v.push_back(
+                        out.cells[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(mp.start + i)])]);
+            }
+        } else if (libs && t.rfind("atmBoundaryLayerInlet", 0) == 0) {
+            // (initABL false: the value as read; true: the profile)
+            if (pd.dict.getOrDefault<bool>("initABL", true) || !pd.hasValue)
+                io::refuse(tool, where + ": " + t + " with initABL true");
+            v = f.patchValues(q, static_cast<std::size_t>(mp.size));
+        } else {
+            v = patchValueOnRead(f, q, mp, mesh.owner, out.cells, libs, wo, where, tool);
+        }
+        out.patches.push_back(std::move(v));
+    }
+    return true;
 }
 
 }  // namespace vela::utilities

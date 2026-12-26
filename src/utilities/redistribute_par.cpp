@@ -253,6 +253,17 @@ const std::map<std::string, LibForm>& libraryForms2412() {
     static const LibKey blending{"blending", "stepwise"};
     static const std::map<std::string, LibForm> forms = {
         {"nutkWallFunction", {T, {"U"}, sd("Cmu", "0.09"), sd("kappa", "0.41"), sd("E", "9.8"), blending, V}},
+        // atmNutkWallFunction: nutWallFunction's entries (no blending), then
+        // boundNut if true and the z0 PatchFunction1.
+        {"atmNutkWallFunction",
+         {T,
+          {"U"},
+          sd("Cmu", "0.09"),
+          sd("kappa", "0.41"),
+          sd("E", "9.8"),
+          {"boundNut", "0", false, true, true},
+          {"z0", "@patchFunction1"},
+          V}},
         {"epsilonWallFunction",
          {T,
           blending,

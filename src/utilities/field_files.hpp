@@ -130,6 +130,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
 
 // Refuses a non-empty top-level controlDict `libs` list: patch types from
 // libraries are written in their own form.
+// True if system/controlDict lists libraries (libs, not empty).
+bool hasControlDictLibs(const std::string& caseDir, const io::ParseOptions& opts);
 void refuseControlDictLibs(const std::string& caseDir, const char* tool, const io::ParseOptions& opts);
 
 // Every patch of a vol field read from `path` and modified in its cells, in
@@ -220,6 +222,23 @@ std::vector<double> patchValueOnRead(const io::FieldData& f, std::size_t q, cons
                                      const std::vector<label>& owner, const std::vector<double>& cells, bool libs,
                                      const io::WriteOptions& wo, const std::string& where, const char* tool,
                                      bool generic = false);
+
+// A volScalarField or volVectorField file as OpenFOAM v2412's readFields
+// handler (setExprFields, setExprBoundaryFields) reads it: the cells'
+// values and every patch's values as its condition constructs them
+// (patchValueOnRead; slip and symmetry types transformed; with controlDict
+// libs, atmBoundaryLayerInlet* with initABL false keep their value). False
+// for files of other classes (not loaded); refuses what it cannot decode.
+struct VolFieldValues {
+    std::string cls;
+    int nc = 1;
+    std::array<double, 7> dims{};
+    std::vector<double> cells;
+    std::vector<std::vector<double>> patches;  // per patch (empty patches: none)
+};
+bool readVolFieldValues(const std::string& path, const PolyMesh& mesh, const std::vector<io::PatchInfo>& infos,
+                        const std::vector<std::array<double, 3>>& pts, bool libs, const io::WriteOptions& wo,
+                        const io::ParseOptions& po, const char* tool, VolFieldValues& out);
 
 // Puts a file written by VelaCFD's writer in OpenFOAM's header layout: the
 // arch line only in binary files, after the class.
