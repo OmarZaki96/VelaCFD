@@ -335,7 +335,7 @@ installPackage() {
   cd /
   [ -n "$exe" ] && [ -x "$exe" ] || { echo "PACKAGE $tag: no vela binary"; return 1; }
   mkdir -p "$dir"
-  for a in velaSimple velaPimple velaRhoSimple velaInter; do printf '#!/bin/sh\nexec %s "$@"\n' "$exe" > "$dir/$a"; chmod +x "$dir/$a"; done
+  for a in vela velaSimple velaPimple velaRhoSimple velaInter; do printf '#!/bin/sh\nexec %s "$@"\n' "$exe" > "$dir/$a"; chmod +x "$dir/$a"; done
   "$exe" -version 2>&1 | head -2
 }
 # EXTRA_RUNS: extra VelaCFD runs, ";"-separated "case variant VAR=value ...".
