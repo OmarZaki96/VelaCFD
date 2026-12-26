@@ -334,9 +334,6 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
         if (!mrf_->empty()) return no("faceMomentum with MRF zones");
         for (const MPair& pr : mpairs_) {
             if (!pr.dispDrag.empty()) return no("faceMomentum with displaced drag");
-            for (int k = 0; k < 2; ++k)
-                if (pr.vm[k] || pr.lift[k].present || pr.wallLub[k].present)
-                    return no("faceMomentum with virtual mass, lift or wall lubrication");
         }
     }
     if (popBal_.on || thermalPhaseChange_ || !deposition_.empty()) return no("mass transfer");
@@ -657,6 +654,20 @@ void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
         for (int model = 3; model <= 4; ++model) {
             const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
             if (!ms[0].present && !ms[1].present) continue;
+            if (faceMomentum_) {
+                Array<scalar> Ff;
+                of13FaceForce(model, pr, Ff);
+                const scalar* pf = Ff.data();
+                scalar* ga = Fg[static_cast<std::size_t>(pr.a)].data();
+                scalar* gb = Fg[static_cast<std::size_t>(pr.b)].data();
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) {
+                        if (v.active(f) == 0) return;
+                        ga[f] += pf[f];
+                        gb[f] -= pf[f];
+                    });
+                continue;
+            }
             fv::volVectorField F = calculatedV(ctx, "F");
             std::vector<Vec3> procF;
             bool pinF = false;
@@ -729,6 +740,98 @@ void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
                     });
             }
         }
+    }
+}
+
+void TwoPhaseEulerSolver::of13FaceForce(int model, const MPair& pr, Array<scalar>& Ff) {
+    // Ff = interpolate(f1D2) Ff_(a in b) + interpolate(f2D1) Ff_(b in a),
+    // Ff_k = sign interpolate(alpha_d) flux(Fi) (a wallDamped lift times
+    // interpolate(damping)); zero where either phase's flux is fixed.
+    const fv::FvContext& ctx = *ctx_;
+    const label nf = ctx.nFaces(), ni = ctx.nInternalFaces();
+    const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
+    fv::volScalarField f1 = calculated(ctx, "f1");
+    fv::volScalarField f2 = calculated(ctx, "f2");
+    of13Blending(model, pr, ms[0].present ? &f1 : nullptr, ms[1].present ? &f2 : nullptr);
+    fillArray(Ff, nf, scalar(0));
+    scalar* o = Ff.data();
+    for (int k = 0; k < 2; ++k) {
+        const ForceModel& m = ms[k];
+        if (!m.present) continue;
+        const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
+        fv::volVectorField Fi = calculatedV(ctx, "Fi");
+        pairForce(model, m, d, c, pr.aspect[k], pr.sigma, Fi, true);
+        // Fi's wedge values are products of the factors' transformed values.
+        evaluateWedgePatches(Fi);
+        const fv::surfaceScalarField fl = fv::fvc::flux(Fi);
+        const fv::surfaceScalarField ad = fv::fvc::interpolate(*phases_[static_cast<std::size_t>(d)].alpha);
+        const fv::surfaceScalarField wf = fv::fvc::interpolate(k == 0 ? f1 : f2);
+        const bool damped = model == 3 && m.type == 4 && m.damping != 0;
+        std::unique_ptr<fv::surfaceScalarField> lim;
+        if (damped) {
+            // wallDampingModel::dampingf: interpolate(damping); the near-wall
+            // cells zeroed after the limiter's boundary values were set, so a
+            // processor patch keeps the neighbour's unzeroed value.
+            ensureWallDistance();
+            fv::volScalarField dd = calculated(ctx, "d");
+            phaseDiameter(d, dd);
+            fv::volScalarField l = calculated(ctx, "limiter");
+            {
+                const SP dp = rd(dd);
+                const SP y = rd(*yWall_);
+                const scalar Cd = m.c4, y0 = m.zeroWallDist;
+                const int damping = m.damping;
+                const scalar pi = scalar(3.14159265358979323846);
+                const SW ol = wr(l);
+                cellsAndFaces(
+                    ctx, VELA_LAMBDA(label kk, bool b) {
+                        const scalar r = minS(maxS(y(kk, b) - y0, scalar(0)) / (Cd * dp(kk, b)), scalar(1));
+                        ol(kk, b) = damping == 1   ? r
+                                    : damping == 2 ? scalar(0.5) * (scalar(1) - std::cos(pi * r))
+                                                   : std::sin(pi / scalar(2) * r);
+                    });
+            }
+            std::vector<scalar> procL;
+            const label npg = ctx.nProcessorGhosts();
+            if (m.zeroNearWall) {
+                if (npg > 0) {
+                    ctx.fillGhosts(l.internal().data());
+                    const std::vector<scalar> all = l.internal().toHost();
+                    const auto first = all.begin() + ctx.nCells() + ctx.processorGhostOffset();
+                    procL.assign(first, first + npg);
+                }
+                const fv::FvView v = ctx.view();
+                scalar* lc = l.internal().data();
+                for (const Patch& pt : ctx.patches()) {
+                    if (!isWallPatchType(pt.type) || pt.size == 0) continue;
+                    const label f0 = pt.start, fn = pt.size;
+                    parallel_for(fn, VELA_LAMBDA(label q) { lc[v.m.owner[f0 + q]] = scalar(0); });
+                }
+            }
+            if (!procL.empty()) ctx.pinGhosts(l.internal().data(), ctx.processorGhostOffset(), procL);
+            lim = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(l));
+            if (!procL.empty()) ctx.unpinGhosts(l.internal().data());
+        }
+        const scalar sgn = k == 0 ? scalar(1) : scalar(-1);
+        const scalar* a = ad.values().data();
+        const scalar* x = fl.values().data();
+        const scalar* w = wf.values().data();
+        const scalar* li = lim ? lim->values().data() : nullptr;
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                const scalar y = (sgn * a[f]) * x[f];
+                o[f] = o[f] + w[f] * (li ? li[f] * y : y);
+            });
+    }
+    // correctFixedFluxBCs.
+    const label nb = ctx.nBoundaryFaces();
+    if (nb > 0) {
+        const scalar* fa = phases_[static_cast<std::size_t>(pr.a)].phiFixed.data();
+        const scalar* fb = phases_[static_cast<std::size_t>(pr.b)].phiFixed.data();
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                if (fa[b] != 0 || fb[b] != 0) o[ni + b] = 0;
+            });
     }
 }
 
@@ -984,8 +1087,9 @@ void TwoPhaseEulerSolver::of13HeatTransfer(const MPair& pr, Array<scalar>& H) co
         });
 }
 
-void TwoPhaseEulerSolver::of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H) const {
-    // fvm::ddt(U) + fvm::div(phi, U) - fvm::Sp(fvc::div(phi), U).
+void TwoPhaseEulerSolver::of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H, bool ddt) const {
+    // fvm::ddt(U) + fvm::div(phi, U) - fvm::Sp(fvc::div(phi), U) (ddt false:
+    // UgradU, without the time derivative).
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), ni = ctx.nInternalFaces();
@@ -1006,8 +1110,10 @@ void TwoPhaseEulerSolver::of13DUDt(int i, fv::volScalarField& A, fv::volVectorFi
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const scalar V = v.m.V[c];
-                D[c] = rDt[c] * V + D[c];
-                S[c] = rDt[c] * u0[c] * v.m.V0[c] + S[c];
+                if (ddt) {
+                    D[c] = rDt[c] * V + D[c];
+                    S[c] = rDt[c] * u0[c] * v.m.V0[c] + S[c];
+                }
                 D[c] -= V * dp[c];
             });
     }
@@ -1250,7 +1356,13 @@ void TwoPhaseEulerSolver::of13SolveAlphas(bool finalIter) {
     for (int i : mv)
         if (i != of13Reference_) solve.push_back(i);
     const int nm = static_cast<int>(mv.size());
-    for (Phase& ph : phases_) ph.alpha->correctBoundaryConditions();
+    for (Phase& ph : phases_) {
+        ph.alpha->correctBoundaryConditions();
+        if (ph.alpha0Lazy) {
+            ph.alpha0B = ph.alpha->boundary().clone();
+            ph.alpha0Lazy = false;
+        }
+    }
     const bool anyStill = nm != np;
     if (anyStill && of13Reference_ >= 0)
         io::refuse("foundationDialect",
@@ -2551,7 +2663,7 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             if (AD[I(i)]) continue;
             AD[I(i)] = std::make_unique<fv::volScalarField>(calculated(ctx, "ADUDt"));
             HD[I(i)] = std::make_unique<fv::volVectorField>(calculatedV(ctx, "HDUDt"));
-            of13DUDt(i, *AD[I(i)], *HD[I(i)]);
+            of13DUDt(i, *AD[I(i)], *HD[I(i)], !face);
         }
     }
     for (int i = 0; i < n && of13Debug(); ++i) {
@@ -2569,8 +2681,79 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
         out.push_back(weighted(pr.b, Vm, "VmPhase"));
         out.push_back(weighted(pr.a, Vm, "VmPhase"));
     };
+    // faceMomentum (invADVfs): M_ii += byDt(VmPhasef_i) +
+    // interpolate(VmPhase_i AUgradU_i), M_ij -= byDt(VmPhasef_i) +
+    // interpolate(VmPhase_i AUgradU_j); HVmf_i = VmPhasef_i byDt(phi0_i) +
+    // flux(VmPhase_i HUgradU_i) - VmPhasef_i byDt(phi0_j) - flux(VmPhase_i
+    // HUgradU_j).
+    std::vector<Array<scalar>> HVmf(face ? I(n) : 0);
+    const scalar* rDfVm = face && lts_ ? rDeltaTf_.data() : nullptr;
+    const scalar dtVm = rt.dt;
     for (const MPair& pr : mpairs_) {
-        if (!(pr.vm[0] || pr.vm[1])) continue;
+        if (!face || !(pr.vm[0] || pr.vm[1])) continue;
+        std::vector<fv::volScalarField> vp;
+        vmPhase(pr, vp);
+        for (int side = 0; side < 2; ++side) {
+            const int i = side == 0 ? pr.a : pr.b, j = side == 0 ? pr.b : pr.a;
+            const fv::volScalarField& w = vp[I(side)];
+            const fv::surfaceScalarField wf = fv::fvc::interpolate(w);
+            for (int t = 0; t < 2; ++t) {
+                const int k = t == 0 ? i : j;
+                fv::volScalarField AVm = calculated(ctx, "AVm");
+                fv::volVectorField HVk = calculatedV(ctx, "HVm");
+                {
+                    const SP x = rd(w);
+                    const SP y = rd(*AD[I(k)]);
+                    const VP h = rd(*HD[I(k)]);
+                    const SW o = wr(AVm);
+                    const VW oh = wr(HVk);
+                    cellsAndFaces(
+                        ctx, VELA_LAMBDA(label c, bool b) {
+                            o(c, b) = x(c, b) * y(c, b);
+                            oh(c, b) = x(c, b) * h(c, b);
+                        });
+                }
+                // UgradU.H() takes the wedge patches' transformed values.
+                evaluateWedgePatches(HVk);
+                const fv::surfaceScalarField AVmf = fv::fvc::interpolate(AVm);
+                const fv::surfaceScalarField HVkf = fv::fvc::flux(HVk);
+                const scalar* ww = wf.values().data();
+                const scalar* av = AVmf.values().data();
+                const scalar* hv = HVkf.values().data();
+                const scalar* p0 = phases_[I(k)].phi0.data();
+                const scalar* rf = rDfVm;
+                scalar* m = Mf[at(i, k)].data();
+                const bool add = t == 0;
+                const bool first = HVmf[I(i)].size() == 0;
+                if (first) fillArray(HVmf[I(i)], nf, scalar(0));
+                scalar* oh = HVmf[I(i)].data();
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) {
+                        const scalar bw = rf ? rf[f] * ww[f] : ww[f] / dtVm;
+                        const scalar x = bw + av[f];
+                        m[f] = add ? m[f] + x : m[f] - x;
+                        const scalar bp = rf ? rf[f] * p0[f] : p0[f] / dtVm;
+                        const scalar h = add ? ww[f] * bp + hv[f] : -ww[f] * bp - hv[f];
+                        oh[f] = first ? h : oh[f] + h;
+                    });
+            }
+        }
+    }
+    if (face && of13Debug()) {
+        for (int i = 0; i < n; ++i) {
+            if (AD[I(i)]) {
+                of13Dbg(log_, "fdudtA" + std::to_string(i), AD[I(i)]->internal().data(), nc);
+                of13Dbg(log_, "fdudtH" + std::to_string(i), HD[I(i)]->internal().data(), nc);
+            }
+            if (HVmf[I(i)].size() != 0)
+                of13Dbg(log_, "fhvmf" + std::to_string(i), HVmf[I(i)].data(), ctx.nInternalFaces());
+        }
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                of13Dbg(log_, "fM" + std::to_string(i) + std::to_string(j), Mf[at(i, j)].data(), ctx.nInternalFaces());
+    }
+    for (const MPair& pr : mpairs_) {
+        if (face || !(pr.vm[0] || pr.vm[1])) continue;
         std::vector<fv::volScalarField> vp;
         vmPhase(pr, vp);
         for (int side = 0; side < 2; ++side) {
@@ -2974,6 +3157,11 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                 const scalar* p0 = ph.phi0.data();
                 const scalar* rf = rDf;
                 parallel_for(nf, VELA_LAMBDA(label f) { o[f] = wf[f] * ((rf ? rf[f] : rDeltaT) * p0[f]) + a[f]; });
+                if (HVmf.size() > I(i) && HVmf[I(i)].size() != 0) {
+                    // phiHs_i += HVmfs_i.
+                    const scalar* hv = HVmf[I(i)].data();
+                    parallel_for(nf, VELA_LAMBDA(label f) { o[f] = o[f] + hv[f]; });
+                }
                 continue;
             }
             const scalar* c = ddtC[I(i)].data();

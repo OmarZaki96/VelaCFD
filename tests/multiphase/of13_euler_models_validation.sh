@@ -28,7 +28,14 @@
 #     rDeltaTSmoothingCoeff 0.1) and nAlphaSubCycles 2: the cells' rDeltaT
 #     (times 2 in the alpha sub-cycles) in MULES, the momentum and energy
 #     equations, and interpolate(rDeltaT) in ddtCorr; rDeltaT itself is
-#     compared too.
+#     compared too;
+#   G B with faceMomentum: constant virtual mass, Moraga lift, Frank wall
+#     lubrication and Gosman dispersion in the face corrector (the virtual
+#     mass and force fluxes take the wedge patches' transformed values, and
+#     the first old phase fraction takes the inletOutlet outlet's evaluated
+#     values, as OpenFOAM 13 creates alpha's old level at the first
+#     phase-fraction solution);
+#   H E with A's Lamb virtual mass in the face corrector.
 # Each of these used to drop to the v1912 algorithm (and stop on its
 # scheme names) or differ from OpenFOAM 13.
 # OpenFOAM 13 is not in CI, so its fields are stored gzipped in
@@ -37,8 +44,8 @@
 # mesh nudge, is 8e-10 for A and 1.4e-9 for C).
 # Must-fail controls: A with the Lamb aspect ratio 0.7, B with Burns in
 # place of Gosman, D with MULESCorrRelax 0.5, E with faceMomentum off and
-# F with maxCo 0.0021 must each FAIL against the references; E with A's Lamb virtual mass
-# (not ported to the face corrector) must be refused; A with linear
+# F with maxCo 0.0021, G with Cvm 0.55 and H with the Lamb aspect ratio 0.7
+# must each FAIL against the references; A with linear
 # blending that gives negative coefficients and B without fvSchemes
 # wallDist must be refused, as OpenFOAM 13 refuses them, and A with
 # Crank-Nicolson, on which OpenFOAM 13 itself stops (it used to run v1912's
@@ -67,12 +74,16 @@ STORE[C]="T.air T.particles U.air U.particles alpha.air alpha.particles alphat.p
 STORE[D]="${STORE[B]}"
 STORE[E]="${STORE[A]}"
 STORE[F]="${STORE[A]} rDeltaT"
+STORE[G]="${STORE[B]}"
+STORE[H]="${STORE[A]}"
 END[A]=0.015
 END[B]=0.003
 END[C]=0.0006
 END[D]=0.002
 END[E]=0.015
 END[F]=0.015
+END[G]=0.003
+END[H]=0.015
 
 mk() {  # mk <case> <dir>
     rm -rf "${2:?}"
@@ -112,7 +123,7 @@ refused() {  # refused <label> <dir> <pattern>: vela must stop with the pattern
 }
 
 fail=0
-for c in A B C D E F; do
+for c in A B C D E F G H; do
     echo "== case $c"
     mk "$c" "$WORK/$c"
     run "$c" "$WORK/$c"
@@ -150,11 +161,19 @@ grep -q "faceMomentum no;" "$d/system/fvSolution"
 run E "$d"
 control "E with faceMomentum off" E "$d"
 
-d=$WORK/E_virtualMass
-mk E "$d"
-tar -xzf "$REF/caseA.tar.gz" -C "$d" ./constant/momentumTransfer
-grep -q "Lamb" "$d/constant/momentumTransfer"
-refused "E with virtual mass" "$d" "faceMomentum with virtual mass"
+d=$WORK/G_cvm055
+mk G "$d"
+sed -i 's/Cvm *0.5;/Cvm 0.55;/' "$d/constant/momentumTransfer"
+grep -q "Cvm 0.55;" "$d/constant/momentumTransfer"
+run G "$d"
+control "G with Cvm 0.55" G "$d"
+
+d=$WORK/H_lamb07
+mk H "$d"
+sed -i 's/E0 *0.6;/E0 0.7;/' "$d/constant/momentumTransfer"
+grep -q "E0 0.7;" "$d/constant/momentumTransfer"
+run H "$d"
+control "H with the Lamb aspect ratio 0.7" H "$d"
 
 d=$WORK/F_maxCo
 mk F "$d"

@@ -1453,6 +1453,11 @@ void TwoPhaseEulerSolver::initFields() {
         ph.alpha0 = ph.alpha->internal().clone();
         ph.alpha0B = ph.alpha->boundary().clone();
         ph.hasAlpha0 = true;
+        // OpenFOAM 13 creates alpha's old level when the first phase-fraction
+        // solution asks for it, after that solution has evaluated the patches
+        // (an inletOutlet outlet then holds the cells' values, not the
+        // file's); faceMomentum's A and phiH take its patch values.
+        ph.alpha0Lazy = io::foundationCompressibleForms() && reacting_ && ph.alphaFromFile;
     }
     // The phase densities, as conditions look them up (thermo:rho.<phase>),
     // and temperatures (copiedFixedValue); fixedMultiPhaseHeatFlux walls

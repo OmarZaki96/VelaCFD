@@ -217,6 +217,9 @@ public:
         Array<Vec3> DDtU;
         // Old-time levels (cells, and boundary faces where needed).
         Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
+        // OpenFOAM 13: the old level's patch values are taken at the first
+        // phase-fraction solution (OpenFOAM creates the old level there).
+        bool alpha0Lazy = false;
         // OpenFOAM 13 with MRF zones: Sf . Uf (MovingPhaseModel::correctUf), and at the step start.
         Array<scalar> of13PhiUf, of13PhiUf0;
         // OpenFOAM 13 on a moving mesh: the face velocity Uf.<phase> (its
@@ -621,6 +624,9 @@ public:
     // (Df snGrad(alpha_k/max(alpha_a + alpha_b, residualAlpha_k)) magSf) of
     // every pair to the phases' explicit force fluxes Fg (faces).
     void of13ForceFluxes(std::vector<Array<scalar>>& Fg);
+    // faceMomentum: the blended lift (3) or wall lubrication (4) face force
+    // flux of a pair (on its first phase).
+    void of13FaceForce(int model, const MPair& pr, Array<scalar>& Ff);
     // The blended turbulent dispersion D of a pair (OpenFOAM 13 models;
     // zero on the boundary faces where either phase's flux is fixed).
     void of13TurbulentDispersion(const MPair& pr, fv::volScalarField& D);
@@ -828,7 +834,8 @@ public:
     std::vector<Of13PhaseChange> of13Pc_;
     // The DUDt matrices' A and H of a phase (fvm::ddt(U) + fvm::div(phi, U)
     // - fvm::Sp(div(phi), U)), cells and boundary faces.
-    void of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H) const;
+    // ddt false: UgradU only (faceMomentum virtual mass).
+    void of13DUDt(int i, fv::volScalarField& A, fv::volVectorField& H, bool ddt = true) const;
     // IATE: the kappai equation and the diameter (fluid.correct()).
     void correctIATE(int i, bool finalIter);
     void correctIATEReacting(int i, bool finalIter);
