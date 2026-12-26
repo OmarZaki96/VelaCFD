@@ -129,32 +129,72 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
     }
 
     // Points on processor patches are shared with other processors: they
-    // are matched by their coordinates (decomposePar copies them exactly)
-    // and numbered by the sorted list of all shared points, so that every
-    // processor adds its contributions to the same entry. A shared point is
-    // a patch point if it is one on any processor.
+    // are matched by their coordinates and numbered by the sorted list of all
+    // shared points, so that every processor adds its contributions to the
+    // same entry. decomposePar copies the points exactly, but on a moving
+    // mesh each processor moves its copy of a point itself, so copies can
+    // differ by round-off: points closer than a tolerance (1e-9 of the
+    // mesh's extent, far below any edge length) are the same point. A shared
+    // point is a patch point if it is one on any processor.
     std::vector<label> sharedLocal;  // this processor's shared points, by entry
     if (parallel::nRanks() > 1) {
         std::vector<scalar> mine;
+        Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
         for (label p = 0; p < nPoints; ++p) {
-            if (!procPoint[sz(p)]) continue;
             const Vec3 x = mesh.points[sz(p)];
+            lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
+            hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+            if (!procPoint[sz(p)]) continue;
             mine.insert(mine.end(), {x.x, x.y, x.z});
         }
-        const std::vector<scalar> all = parallel::allGatherv(mine);
-        using Key = std::tuple<scalar, scalar, scalar>;
-        std::vector<Key> keys;
-        for (std::size_t i = 0; i + 2 < all.size(); i += 3) keys.emplace_back(all[i], all[i + 1], all[i + 2]);
-        std::sort(keys.begin(), keys.end());
-        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-        nShared_ = static_cast<label>(keys.size());
+        scalar ext = std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, scalar(0)});
+        parallel::max(&ext, 1);
+        const scalar tol = 1e-9 * ext;
+        std::vector<int> counts;
+        const std::vector<scalar> all = parallel::allGatherv(mine, &counts);
+        const std::size_t n = all.size() / 3;
+        const auto X = [&](std::size_t i) { return Vec3{all[3 * i], all[3 * i + 1], all[3 * i + 2]}; };
+        // Cluster: sort by x, join points within tol in every coordinate.
+        std::vector<std::size_t> order(n);
+        for (std::size_t i = 0; i < n; ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            const Vec3 xa = X(a), xb = X(b);
+            return std::tie(xa.x, xa.y, xa.z) < std::tie(xb.x, xb.y, xb.z);
+        });
+        std::vector<std::size_t> root(n);
+        for (std::size_t i = 0; i < n; ++i) root[i] = i;
+        const auto find = [&](std::size_t i) {
+            while (root[i] != i) i = root[i] = root[root[i]];
+            return i;
+        };
+        for (std::size_t k = 0; k < n; ++k) {
+            const Vec3 a = X(order[k]);
+            for (std::size_t j = k + 1; j < n; ++j) {
+                const Vec3 b = X(order[j]);
+                if (b.x - a.x > tol) break;
+                if (std::abs(b.y - a.y) <= tol && std::abs(b.z - a.z) <= tol) {
+                    const std::size_t ra = find(order[k]), rb = find(order[j]);
+                    if (ra != rb) root[std::max(ra, rb)] = std::min(ra, rb);
+                }
+            }
+        }
+        // Entries numbered by their smallest member in sorted order.
+        std::vector<label> entryOf(n, -1), clusterEntry(n, -1);
+        label nEntries = 0;
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::size_t r = find(order[k]);
+            if (clusterEntry[r] < 0) clusterEntry[r] = nEntries++;
+            entryOf[order[k]] = clusterEntry[r];
+        }
+        nShared_ = nEntries;
         sharedEntry_.assign(sz(nPoints), -1);
-        std::vector<scalar> flags(keys.size(), 0);
+        std::vector<scalar> flags(sz(nEntries), 0);
+        std::size_t first = 0;
+        for (int r = 0; r < parallel::myRank(); ++r) first += static_cast<std::size_t>(counts[sz(r)]) / 3;
+        std::size_t i = first;
         for (label p = 0; p < nPoints; ++p) {
             if (!procPoint[sz(p)]) continue;
-            const Vec3 x = mesh.points[sz(p)];
-            const auto it = std::lower_bound(keys.begin(), keys.end(), Key{x.x, x.y, x.z});
-            const label e = static_cast<label>(it - keys.begin());
+            const label e = entryOf[i++];
             sharedEntry_[sz(p)] = e;
             if (patchPoint[sz(p)]) flags[sz(e)] = 1;
         }

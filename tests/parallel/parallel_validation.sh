@@ -994,6 +994,18 @@ fd -entry ddtSchemes/default -set backward "$c31b/system/fvSchemes"
 fd -entry endTime -set 3e-5 "$c31b/system/controlDict"
 fd -entry writeInterval -set 6 "$c31b/system/controlDict"
 cases+=("movingConeSolidBodyBackward pimpleFoam 3e-05 2_1_1 2 U p phi meshPhi")
+# The tutorial's own Laplacian motion with pointLinear: each processor moves
+# its copy of a processor point itself, so the copies differ by round-off
+# and the point interpolation must still treat them as one point.
+c31c="$WORK/movingConePointLinear"
+newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c31c"
+tight "$c31c" p pFinal U UFinal '"pcorr.*"' cellMotionUx
+fd -entry functions -remove "$c31c/system/controlDict" || true
+fd -entry endTime -set 1.5e-5 "$c31c/system/controlDict"
+fd -entry writeInterval -set 3 "$c31c/system/controlDict"
+fd -entry writeFormat -set ascii "$c31c/system/controlDict"
+fd -entry gradSchemes/default -set "Gauss pointLinear" "$c31c/system/fvSchemes"
+cases+=("movingConePointLinear pimpleFoam 1.5e-05 2_1_1 2 U p phi")
 
 # Rigid bodies moved by the flow (sixDoFRigidBodyMotion, rigidBodyMotion)
 # on the floatingObject mesh, the body split between the processors: the
@@ -1190,7 +1202,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # run: only their loose linear solves depend on the decomposition
 # (cavityPBiCG, relTol 0.1).
 gatherSerialRef=" cavityPBiCG "
-decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG elbowFaceMD elbowPointLinear "
+decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG elbowFaceMD elbowPointLinear movingConePointLinear "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
