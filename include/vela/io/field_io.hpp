@@ -52,6 +52,10 @@ struct FieldData {
     // Other top-level entries, preserved on write ("referenceLevel" is
     // applied to the values when read, as OpenFOAM does, and dropped).
     Dictionary extra;
+    // Entries computed when the field is read, by patch name, that are not
+    // written back (OpenFOAM 14's atmospheric boundary layer conditions:
+    // the profile they relax to, the layer's wall-function coefficients).
+    Dictionary computed;
 
     // Internal values expanded to n tuples (uniform values replicated).
     std::vector<double> internalValues(std::size_t n) const;

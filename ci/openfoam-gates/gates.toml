@@ -3110,3 +3110,10 @@ title = "Forms OpenFOAM 13 refuses are refused (bounded 01 scheme on a vector, n
 shard = "solvers-1"
 script = "tests/io/foundation_refusals_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foundation14Abl"
+title = "OpenFOAM 14 atmospheric boundary layer conditions (atmosphericBoundaryLayerVelocity/TurbulentKineticEnergy/TurbulentEpsilon patches as inletOutlet towards the log-law profile, nutAtmosphericBoundaryLayerWallFunction) on turbineSiting's blockMesh mesh, serial and on 2 processors, against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/io/foundation14_abl_validation.sh"
+estimate = 1

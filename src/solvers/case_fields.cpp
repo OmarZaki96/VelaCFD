@@ -98,7 +98,14 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         s.dict = std::make_shared<io::Dictionary>(pd.dict);
         if (pd.hasValue && n > 0) s.value = toValues<T>(data.patchValues(i, n));
         s.gradient = patchEntry<T>(pd.dict, "gradient", n);
-        s.inletValue = patchEntry<T>(pd.dict, "inletValue", n);
+        // (entries computed on read, not written back: OpenFOAM 14's
+        // atmospheric boundary layer conditions)
+        if (const io::Dictionary* cd = data.computed.findDict(patches[i].name)) {
+            auto merged = std::make_shared<io::Dictionary>(pd.dict);
+            for (const io::Entry* e : cd->entries()) merged->set(e->keyword(), e->stream());
+            s.dict = merged;
+        }
+        s.inletValue = patchEntry<T>(*s.dict, "inletValue", n);
         if (s.inletValue.empty()) s.inletValue = patchEntry<T>(pd.dict, "outletValue", n);
         // OpenFOAM v2412's mixed conditions write a `source` entry that no
         // condition reads back (thermalBaffle1D after createBaffles).

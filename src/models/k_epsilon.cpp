@@ -716,6 +716,15 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
         const label pi = static_cast<label>(i);
+        // The patch entries plus those computed when nut was read (OpenFOAM
+        // 14's atmospheric boundary layer z0, Cmu and kappa).
+        io::Dictionary withComputed;
+        const io::Dictionary* cd = nutData_.computed.findDict(patches[i].name);
+        if (cd) {
+            withComputed = nutData_.patches[i].dict;
+            for (const io::Entry* e : cd->entries()) withComputed.set(e->keyword(), e->stream());
+        }
+        const io::Dictionary& pdict = cd ? withComputed : nutData_.patches[i].dict;
         if (nt.size() > 12 && nt.compare(nt.size() - 12, 12, "WallFunction") == 0)
             checkWallFunctionBlending(nutData_.patches[i].dict, nt, patches[i].name);
         if (nt == "nutkWallFunction") {
@@ -765,7 +774,12 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                 ksH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(ks[j]);
                 csH[static_cast<std::size_t>(patches[i].start - nIn) + j] = static_cast<scalar>(cs[j]);
             }
-        } else if (nt == "nutkAtmRoughWallFunction" || nt == "atmNutkWallFunction") {
+        } else if (nt == "nutkAtmRoughWallFunction" || nt == "atmNutkWallFunction" ||
+                   nt == "nutAtmosphericBoundaryLayerWallFunction") {
+            // OpenFOAM 14's nutAtmosphericBoundaryLayerWallFunction is the
+            // same law with z0, Cmu and kappa from the boundary layer
+            // (constant/atmosphericBoundaryLayerProperties, put on the patch
+            // when the field is read).
             // v2412's atmNutkWallFunction is the same law (z0 a
             // PatchFunction1); its boundNut true (nut >= 0) is not ported.
             if (nt == "atmNutkWallFunction") {
@@ -777,7 +791,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             const auto n = static_cast<std::size_t>(patches[i].size);
             const std::vector<double> z0 = nt == "atmNutkWallFunction"
                                                ? io::readPatchFunction1Constant(nutData_.patches[i].dict, "z0", 1, n)
-                                               : io::readPatchEntry(nutData_.patches[i].dict, "z0", 1, n);
+                                               : io::readPatchEntry(pdict, "z0", 1, n);
             // The tutorials #include the whole atmospheric boundary layer
             // dictionary here (OpenFOAM reads z0 only, and ignores the rest).
             for (const char* key : {"flowDir", "zDir", "Uref", "Zref", "zGround"})
@@ -798,7 +812,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         }
         // The nut wall functions' Cmu, kappa and E (one set for the model:
         // patches giving different ones are refused).
-        const io::Dictionary& d = nutData_.patches[i].dict;
+        const io::Dictionary& d = pdict;
         WallFunctionCoeffs c;
         c.Cmu = static_cast<scalar>(d.getOrDefault<double>("Cmu", 0.09));
         c.kappa = static_cast<scalar>(d.getOrDefault<double>("kappa", 0.41));

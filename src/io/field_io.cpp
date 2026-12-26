@@ -374,7 +374,36 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 if (!pd) continue;
                 const std::string t = pd->getOrDefault<std::string>("type", "");
                 const Dictionary* fs = pd->findDict("freestreamValue");
-                const bool patchAbl = isAbl(t) && !pd->found("value");
+                // The patch conditions are inletOutlet towards the profile
+                // (inletValue, which OpenFOAM 14 does not write back); value
+                // is the profile where the file gives none.
+                const bool patchAbl = isAbl(t);
+                if (t == "nutAtmosphericBoundaryLayerWallFunction") {
+                    // z0, Cmu and kappa of the layer, as the wall function
+                    // reads them (dropped again when the field is written).
+                    if (looksLikePattern(k))
+                        refuse("fieldFunction", ctx + ": boundaryField/" + k + ": " + t +
+                                                    " under a patch-name pattern is not supported");
+                    std::vector<double> c;
+                    Dictionary spec;
+                    spec.setText("type", "atmosphericBoundaryLayerWallCoeffs");
+                    internalFieldFunction()(path, spec, 3, k, c);
+                    std::vector<double> z0;
+                    for (std::size_t i = 0; i < c.size(); i += 3) z0.push_back(c[i]);
+                    Dictionary cd;
+                    cd.setText("z0", listText(z0));
+                    if (!c.empty()) {
+                        std::ostringstream cm, ka;
+                        cm.precision(17);
+                        ka.precision(17);
+                        cm << c[1];
+                        ka << c[2];
+                        cd.setText("Cmu", cm.str());
+                        cd.setText("kappa", ka.str());
+                    }
+                    f.computed.set(k, cd);
+                    continue;
+                }
                 const bool fsAbl = fs && isAbl(fs->getOrDefault<std::string>("type", ""));
                 if (!patchAbl && !fsAbl) continue;
                 if (looksLikePattern(k))
@@ -385,7 +414,12 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 Dictionary spec;
                 spec.setText("type", patchAbl ? t : fs->get<std::string>("type"));
                 internalFieldFunction()(path, spec, f.nComponents, k, v);
-                if (patchAbl) pd->setText("value", listText(v));
+                if (patchAbl) {
+                    Dictionary cd;
+                    cd.setText("inletValue", listText(v));
+                    f.computed.set(k, cd);
+                    if (!pd->found("value")) pd->setText("value", listText(v));
+                }
                 if (fsAbl) pd->setText("freestreamValue", listText(v));
             }
         }

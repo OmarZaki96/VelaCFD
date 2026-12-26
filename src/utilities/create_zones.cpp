@@ -1508,11 +1508,15 @@ void registerZonalInternalField() {
         // (OpenFOAM 14's wave field functions: the waves at the file's time.)
         const std::string type = spec.getOrDefault<std::string>("type", "zonal");
         if (type == "atmosphericBoundaryLayerVelocity" || type == "atmosphericBoundaryLayerTurbulentKineticEnergy" ||
-            type == "atmosphericBoundaryLayerTurbulentEpsilon") {
+            type == "atmosphericBoundaryLayerTurbulentEpsilon" || type == "atmosphericBoundaryLayerWallCoeffs") {
             // OpenFOAM 14's atmospheric boundary layer field functions: the
             // log-law profiles of constant/atmosphericBoundaryLayerProperties
             // at the cell centres (Richards and Hoxey's neutral layer).
-            const bool vel = type == "atmosphericBoundaryLayerVelocity";
+            // (atmosphericBoundaryLayerWallCoeffs is Vela's own: z0, Cmu and
+            // kappa on a patch's faces, for nutAtmosphericBoundaryLayerWallFunction.)
+            const bool coeffs = type == "atmosphericBoundaryLayerWallCoeffs";
+            const bool vel = type == "atmosphericBoundaryLayerVelocity" || coeffs;
+            if (coeffs && patch.empty()) throw std::runtime_error(path + ": " + type + " is for patch faces only");
             if (nComp != (vel ? 3 : 1))
                 throw std::runtime_error(path + ": " + type + " needs a " + (vel ? "vector" : "scalar") + " field");
             fs::path propsFile = caseDir / "constant" / region / "atmosphericBoundaryLayerProperties";
@@ -1575,7 +1579,11 @@ void registerZonalInternalField() {
                 for (int k = 0; k < 3; ++k) c[k] = double(FieldTraits<Vec3>::cmpt(x, k));
                 const double z = zd[0] * c[0] + zd[1] * c[1] + zd[2] * c[2];
                 const double zmg = z - zGround;
-                if (vel) {
+                if (coeffs) {
+                    values.push_back(z0);
+                    values.push_back(Cmu);
+                    values.push_back(kappa);
+                } else if (vel) {
                     const double Un = Ustar / kappa * std::log(std::max(zmg + z0, z0) / z0) + (offset ? Ulower : 0.0);
                     for (int k = 0; k < 3; ++k) values.push_back(n[k] * Un);
                 } else if (type == "atmosphericBoundaryLayerTurbulentKineticEnergy") {
