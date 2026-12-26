@@ -422,8 +422,8 @@ void TwoPhaseEulerSolver::correctKineticTheory(int i, bool finalIter) {
         //    + Sp(-J1) + Sp(J2/(Theta + ThetaSmall))
         // alpha here is the local max(alpha, 0), whose old time is itself.
         const fv::GradScheme gs = schemes_.grad("grad(" + tn + ")");
-        fv::fvScalarMatrix M =
-            fv::fvm::div(*ph.alphaRhoPhi, Theta, schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + tn + ")"), gs);
+        const fv::DivScheme tds = schemes_.div("div(" + ph.alphaRhoPhi->name() + "," + tn + ")");
+        fv::fvScalarMatrix M = fv::fvm::div(*ph.alphaRhoPhi, Theta, tds, schemes_.divGrad(tds, tn));
         {
             const RDt rt = rdt();
             scalar* D = M.ldu().diag().data();
@@ -1103,7 +1103,8 @@ void TwoPhaseEulerSolver::correctMixtureKEpsilon(bool finalIter) {
         const fv::GradScheme gs = schemes_.grad("grad(" + n + ")");
         fv::fvScalarMatrix M =
             fv::fvm::ddt(psi, static_cast<scalar>(dt), schemes_.ddt("ddt(" + n + ")"), static_cast<scalar>(dt0));
-        M += fv::fvm::div(*mx.phim, psi, schemes_.div("div(phim," + n + ")"), gs);
+        const fv::DivScheme mds = schemes_.div("div(phim," + n + ")");
+        M += fv::fvm::div(*mx.phim, psi, mds, schemes_.divGrad(mds, n));
         {
             // - Sp(div(phim)) (v1912), + SuSp(-div(phim)) (OpenFOAM 13).
             const auto dp = fv::fvc::div(*mx.phim);
