@@ -117,7 +117,9 @@ if [ -n "${GATES:-}" ]; then
   command -v python3 >/dev/null || { $SUDO apt-get update -qq; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 >/dev/null; }
   mkdir -p /tmp/gates
   gsum=""
-  for g in $GATES; do
+  # An entry may carry environment settings for that run: name@VAR=value,VAR2=value.
+  for ge in $GATES; do
+    g=${ge%%@*}; genv=""; [ "$ge" != "$g" ] && genv=${ge#*@}
     sc=$(python3 - "$g" <<'PY'
 import re, sys
 s = open("/opt/vela/src/ci/openfoam-gates/gates.toml").read()
@@ -127,10 +129,11 @@ for b in s.split("[[gate]]")[1:]:
         print(re.search(r'script = "([^"]+)"', b).group(1))
 PY
 )
-    if [ -z "$sc" ]; then gsum+="$g  NOT FOUND"$'\n'; continue; fi
-    echo "== Gate $g ($sc)"
+    if [ -z "$sc" ]; then gsum+="$ge  NOT FOUND"$'\n'; continue; fi
+    echo "== Gate $ge ($sc)"
     t0=$(date +%s)
-    timeout "${GATE_TIMEOUT:-840}" bash "/opt/vela/src/$sc" /opt/vela/build "/tmp/gates/$g" > "/tmp/gates/$g.log" 2>&1
+    # shellcheck disable=SC2086 # genv is VAR=value words
+    env ${genv//,/ } timeout "${GATE_TIMEOUT:-840}" bash "/opt/vela/src/$sc" /opt/vela/build "/tmp/gates/$g" > "/tmp/gates/$g.log" 2>&1
     grc=$?
     t1=$(date +%s)
     if [ $grc = 0 ]; then tail -n 5 "/tmp/gates/$g.log"; else
@@ -143,7 +146,7 @@ PY
       fi
     fi
     case $grc in 0) st=PASS ;; 124) st="TIMEOUT" ;; *) st="FAIL (rc $grc)" ;; esac
-    gsum+="$g  $st  $((t1 - t0)) s"$'\n'
+    gsum+="$ge  $st  $((t1 - t0)) s"$'\n'
     rm -rf "/tmp/gates/$g"
   done
   echo "== Gate summary (GPU build vs stored OpenFOAM references)"
