@@ -322,6 +322,8 @@ installPackage() {
   local tag=$1 dir=$2 v=${1#v} url=https://github.com/OmarZaki96/VelaCFD/releases/download/$1 d=/tmp/pkg-$1
   local deb=velacfd-$v-linux-x86_64-cuda.deb
   mkdir -p "$d" && cd "$d" || return 1
+  command -v curl > /dev/null || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates > /dev/null 2>&1 \
+    || { $SUDO apt-get update -qq > /dev/null 2>&1; $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates > /dev/null 2>&1; }
   curl -fsSL -o "$deb" "$url/$deb" && curl -fsSL -o SHA256SUMS-cuda "$url/SHA256SUMS-cuda" || { echo "PACKAGE $tag: download failed"; cd /; return 1; }
   if grep " $deb\$" SHA256SUMS-cuda | sha256sum -c -; then echo "PACKAGE $tag: checksum OK"; else echo "PACKAGE $tag: CHECKSUM MISMATCH"; cd /; return 1; fi
   local exe=""
