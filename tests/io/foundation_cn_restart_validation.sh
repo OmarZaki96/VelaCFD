@@ -93,7 +93,7 @@ for c in cavity14 movingCone14 damBreak14 cavity13; do
     # 3. Vela's own step-2 files against OpenFOAM's.
     setUp "$c" "$W/write"
     mv "$W/write/$T2" "$W/ofT2"
-    rm -rf "${W:?}/ofT2/uniform" "${W:?}/ofT2/rho" "${W:?}/ofT2/rho_0"
+    rm -rf "${W:?}/ofT2/uniform" "${W:?}/ofT2/rho_0"
     sed -i "s/^endTime .*/endTime $T2;/" "$W/write/system/controlDict"
     runVela "$W/write"
     # (polyMesh/tetBasePtIs: a mesh file OpenFOAM writes with moved points.)

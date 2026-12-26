@@ -229,7 +229,6 @@ cyclicSlip { type cyclicSlip; }
 empty { type empty; }
 nonConformalCyclic { type nonConformalCyclic; value $internalField; }
 nonConformalError { type nonConformalError; }
-nonConformalProcessorCyclic { type nonConformalProcessorCyclic; value $internalField; }
 nonuniformTransformCyclic { type nonuniformTransformCyclic; }
 processor { type processor; value $internalField; }
 processorCyclic { type processorCyclic; value $internalField; }
@@ -2268,8 +2267,13 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
     }
     if (d == "includeEtc" || d == "includeEtcIfPresent") {
         const std::string name = nextWord("a file name");
-        if (opts_.foundation && opts_.etcDirs.empty()) {
-            if (const char* builtin = builtinEtcFile(name, true); builtin && name.rfind("caseDicts/mesh/", 0) == 0) {
+        // (An OpenFOAM 13/14 case's setConstraintTypes is its own release's,
+        // with the non-conformal types, whatever OpenFOAM WM_PROJECT_DIR names.)
+        const bool foundationConstraints =
+            name == "caseDicts/setConstraintTypes" && (opts_.foundation || foundationDialect());
+        if ((opts_.foundation || foundationConstraints) && opts_.etcDirs.empty()) {
+            if (const char* builtin = builtinEtcFile(name, true);
+                builtin && (name.rfind("caseDicts/mesh/", 0) == 0 || foundationConstraints)) {
                 Lexer sub(builtin, "<builtin etc/" + name + ">");
                 Parser p(opts_, depth_ + 1, topDirFor(lx));
                 p.mode_ = mode_;

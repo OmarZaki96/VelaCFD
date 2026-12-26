@@ -794,9 +794,9 @@ protected:
     // distance, which F1's processor-patch value uses).
     Array<label> procFaces_;
     Array<scalar> procY_;
-    void setProcessorWallDistance(const WallDistance& wd);
 
 public:  // device lambdas
+    void setProcessorWallDistance(const WallDistance& wd);
     // DkEff/DomegaEff processor-patch values: alpha(F1p) nut + nu from the
     // neighbour cell's k, omega, CDkOmega, nut and nu with the face's y.
     // omegaP, cdP: omega's and CDkOmega's processor-patch values.

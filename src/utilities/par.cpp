@@ -5165,16 +5165,25 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 // OpenFOAM 13 keeps the barycentric form in positions (no
                 // coordinates file) and names the fields by class, in the
                 // order of its object table.
-                const std::string coordName = of13 ? "positions" : "coordinates";
                 std::set<std::string> clouds;
                 for (int p = 0; p < nProcs; ++p)
                     for (const auto& e : fs::directory_iterator(procDir(p) / t / "lagrangian", ec))
                         if (e.is_directory(ec)) clouds.insert(e.path().filename().string());
                 for (const std::string& cloudName : clouds) {
-                    bool any = false;
-                    for (int p = 0; p < nProcs && !any; ++p)
-                        any = io::fileExists((procDir(p) / t / "lagrangian" / cloudName / coordName).string());
-                    const bool barycentricPositions = false;  // OpenFOAM 13 positions: written above
+                    // OpenFOAM 13 writes the coordinates as positions
+                    // (IOPosition), and no other locations file.
+                    auto coordPath = [&](const fs::path& cdir) {
+                        const std::string c = (cdir / "coordinates").string(), q = (cdir / "positions").string();
+                        if (io::fileExists(c)) return c;
+                        if (io::fileExists(q) && cloud::fileClass(q) == "IOPosition") return q;
+                        return std::string();
+                    };
+                    bool any = false, barycentricPositions = false;
+                    for (int p = 0; p < nProcs && !any; ++p) {
+                        const std::string c = coordPath(procDir(p) / t / "lagrangian" / cloudName);
+                        any = !c.empty();
+                        barycentricPositions = any && fs::path(c).filename() == "positions";
+                    }
                     if (!any) continue;
                     std::cout << "Reconstructing lagrangian fields for cloud " << cloudName << "\n";
                     const std::string loc = t + "/lagrangian/" + cloudName;
@@ -5186,8 +5195,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     std::map<std::string, cloud::ListFile> joined;
                     for (int p = 0; p < nProcs; ++p) {
                         const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
-                        const std::string cpath = (cdir / coordName).string();
-                        if (io::fileExists(cpath)) {
+                        const std::string cpath = coordPath(cdir);
+                        if (!cpath.empty()) {
                             cloud::ListFile c = cloud::readList(cpath);
                             if (!haveCoords) {
                                 coords = cloud::emptyLike(c);
@@ -5239,7 +5248,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         std::vector<std::string> objects{"positions"};
                         for (int p = 0; p < nProcs; ++p) {
                             const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
-                            if (!io::fileExists((cdir / coordName).string())) continue;
+                            if (coordPath(cdir).empty()) continue;
                             objects.clear();
                             for (const auto& e : fs::directory_iterator(cdir, ec))
                                 if (e.is_regular_file(ec)) objects.push_back(e.path().filename().string());
@@ -5266,7 +5275,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         std::cout << "\n";
                         continue;
                     }
-                    cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
+                    if (barycentricPositions) cloud::writeList((outDir / "positions").string(), coords, loc, opts);
+                    if (!barycentricPositions) cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
                     // positions: the points on the whole mesh, with the cell
                     if (!barycentricPositions) {
                         if (!track) {
