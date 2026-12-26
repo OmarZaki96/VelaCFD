@@ -13,15 +13,20 @@
 #     13 takes nCorrectors);
 #   B Grossetete: Moraga lift, Frank wall lubrication, Gosman turbulent
 #     dispersion (Ki nut_c/sigma alpha_d);
-#   C fluidisedBedLaminar: Tenneti drag (no residualRe).
+#   C fluidisedBedLaminar: Tenneti drag (no residualRe);
+#   D B with MULESCorr (MULESCorrRelax 0.3, nCorrectors 2): the implicit
+#     upwind predictor and its limited corrections, 2 steps; the relaxation
+#     leaves the mapped inlet and inletOutlet outlet values alone, as
+#     OpenFOAM's fixedValue and mixed patch fields ignore +=.
 # Each of these used to drop to the v1912 algorithm (and stop on its
 # scheme names) or differ from OpenFOAM 13.
 # OpenFOAM 13 is not in CI, so its fields are stored gzipped in
 # tests/multiphase/data/of13EulerModels with the cases and meshes.
 # Tolerance 1e-8 (Vela matches to 3e-9; OpenFOAM's own spread, a 1e-12
 # mesh nudge, is 8e-10 for A and 1.4e-9 for C).
-# Must-fail controls: A with the Lamb aspect ratio 0.7 and B with Burns in
-# place of Gosman must each FAIL against the references; A with linear
+# Must-fail controls: A with the Lamb aspect ratio 0.7, B with Burns in
+# place of Gosman and D with MULESCorrRelax 0.5 must each FAIL against the
+# references; A with linear
 # blending that gives negative coefficients and B without fvSchemes
 # wallDist must be refused, as OpenFOAM 13 refuses them, and A with
 # Crank-Nicolson, which VelaCFD has not ported to OpenFOAM 13's algorithm
@@ -47,9 +52,11 @@ declare -A STORE END
 STORE[A]="T.air T.water U.air U.water alpha.air alpha.water p p_rgh"
 STORE[B]="T.gas T.liquid U.gas U.liquid alpha.gas alpha.liquid k.liquid nut.liquid omega.liquid p p_rgh"
 STORE[C]="T.air T.particles U.air U.particles alpha.air alpha.particles alphat.particles nut.particles p p_rgh"
+STORE[D]="${STORE[B]}"
 END[A]=0.015
 END[B]=0.003
 END[C]=0.0006
+END[D]=0.002
 
 mk() {  # mk <case> <dir>
     rm -rf "${2:?}"
@@ -89,7 +96,7 @@ refused() {  # refused <label> <dir> <pattern>: vela must stop with the pattern
 }
 
 fail=0
-for c in A B C; do
+for c in A B C D; do
     echo "== case $c"
     mk "$c" "$WORK/$c"
     run "$c" "$WORK/$c"
@@ -112,6 +119,13 @@ sed -i 's/type *Gosman;/type Burns;/' "$d/constant/momentumTransfer"
 grep -q "type Burns;" "$d/constant/momentumTransfer"
 run B "$d"
 control "B with Burns dispersion" B "$d"
+
+d=$WORK/D_relax05
+mk D "$d"
+sed -i 's/MULESCorrRelax *0.3;/MULESCorrRelax 0.5;/' "$d/system/fvSolution"
+grep -q "MULESCorrRelax 0.5;" "$d/system/fvSolution"
+run D "$d"
+control "D with MULESCorrRelax 0.5" D "$d"
 
 d=$WORK/A_badLinear
 mk A "$d"

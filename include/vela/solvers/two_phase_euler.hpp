@@ -629,7 +629,7 @@ public:
     const io::Dictionary* of13Pimple() const;
     // The region's Courant numbers (OpenFOAM 13 correctCoNum; printed).
     void of13RegionCourant(scalar& mean, scalar& co) const { courant(mean, co); }
-    void of13SolveAlphas();
+    void of13SolveAlphas(bool finalIter);
     // OpenFOAM 13 multiphaseEuler on a moving mesh (two_phase_euler_of13_motion.cpp):
     // moveMesh and motionCorrector of the first outer corrector (divU0, the
     // move, the phases' moving walls, phaseSystem::correctPhi), the face

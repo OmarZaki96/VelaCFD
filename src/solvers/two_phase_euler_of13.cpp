@@ -1146,7 +1146,22 @@ void TwoPhaseEulerSolver::of13AlphaDByAf(fv::surfaceScalarField& out) {
     }
 }
 
-void TwoPhaseEulerSolver::of13SolveAlphas() {
+namespace {
+// Restores the boundary values of the patches whose OpenFOAM patch field
+// ignores =, += and the like (fixedValue and mixed, inletOutlet included).
+void of13KeepUnassignable(fv::volScalarField& f, const Array<scalar>& keep) {
+    for (label pi = 0; pi < f.nPatches(); ++pi) {
+        const fv::PatchField<scalar>& pf = f.patchField(pi);
+        if (!pf.valueSetOnUpdate() && !(pf.fixesValue() && pf.type() != "calculated")) continue;
+        const label s0 = pf.boundaryStart(), sz = pf.size();
+        scalar* fb = f.boundary().data();
+        const scalar* kb = keep.data();
+        parallel_for(sz, VELA_LAMBDA(label k) { fb[s0 + k] = kb[s0 + k]; });
+    }
+}
+}  // namespace
+
+void TwoPhaseEulerSolver::of13SolveAlphas(bool finalIter) {
     // phaseSystem::solve (no stationary phases, no implicit phase pressure,
     // a static mesh): the phases other than the reference one by MULES with
     // the bounded (upwind) predictor, sub-cycled.
@@ -1380,7 +1395,6 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                     o[f] = p[f] * ab[f - ni];
             });
     };
-    if (of13MulesCorr_) io::refuse("of13MULESCorr", "OpenFOAM 13 multiphaseEuler with MULESCorr is not implemented yet");
     // implicitPhasePressure (once a pressure corrector has made rAs): the
     // explicit phase-pressure diffusion fluxes alphaDByAf snGrad(alpha,
     // bounded) magSf of the start fractions, added to the phase fluxes.
@@ -1401,12 +1415,75 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
         }
     }
 
+    const auto reportFraction = [&](const Phase& ph, const char* what) {
+        const scalar* a = ph.alpha->internal().data();
+        const scalar* V = v.m.V;
+        const scalar sv = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return V[c]; }));
+        const scalar sa = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return V[c] * a[c]; }));
+        const scalar mx = parallel::max(
+            parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return a[c]; }, std::numeric_limits<scalar>::lowest()));
+        log_ << ph.name << what << num(sa / sv) << ' ' << num(minOf(nc, a)) << ' ' << num(mx) << "\n";
+    };
     // Sub-cycles: each starts from the fractions of the last.
     std::vector<fv::surfaceScalarField> alphaPhiSum;
     for (int i = 0; i < np; ++i) alphaPhiSum.emplace_back(ctx, "alphaPhiSum", scalar(0));
     std::vector<Array<scalar>> psi0(I(np));
     for (label sub = 1; sub <= nSub; ++sub) {
         for (int i : mv) psi0[I(i)] = sub == 1 ? phases_[I(i)].alpha0.clone() : phases_[I(i)].alpha->internal().clone();
+        // MULESCorr: a bounded implicit prediction of every solved fraction
+        // (Euler ddt + upwind convection by the mixture flux, with the
+        // sources), whose fluxes the corrector then corrects.
+        std::vector<Array<scalar>> alphaPreds(I(np)), alphaPredsB(I(np));
+        std::vector<fv::surfaceScalarField> alphaPhiPreds;
+        if (of13MulesCorr_) {
+            for (int i = 0; i < np; ++i) alphaPhiPreds.emplace_back(ctx, "alphaPhiPred", scalar(0));
+            const fv::DivScheme up = fv::parseDivScheme("Gauss upwind");
+            for (int i : solve) {
+                Phase& ph = phases_[I(i)];
+                fv::volScalarField& a = *ph.alpha;
+                fv::fvScalarMatrix M = fv::fvm::div(phi, a, up);
+                {
+                    scalar* Dg = M.ldu().diag().data();
+                    scalar* S = M.source().data();
+                    const scalar* a0 = psi0[I(i)].data();
+                    const scalar* sp = Sp[I(i)].data();
+                    const scalar* su = Su[I(i)].data();
+                    const scalar r = rDtSub;
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c) {
+                            Dg[c] += (r - sp[c]) * v.m.V[c];
+                            S[c] += (r * a0[c] + su[c]) * v.m.V[c];
+                        });
+                }
+                logSolve(M.solve(linearSolver(finalIter ? a.name() + "Final" : a.name())));
+                alphaPreds[I(i)] = a.internal().clone();
+                alphaPredsB[I(i)] = a.boundary().clone();
+                const auto fl = M.flux();
+                const scalar* x = fl.values().data();
+                scalar* o = alphaPhiPreds[I(i)].values().data();
+                parallel_for(nf, VELA_LAMBDA(label f) { o[f] = x[f]; });
+                reportFraction(ph, " predicted fraction, min, max = ");
+            }
+            if (of13Reference_ >= 0) {
+                of13ReferenceAlpha(solve);
+                const int rf = of13Reference_;
+                alphaPreds[I(rf)] = phases_[I(rf)].alpha->internal().clone();
+                alphaPredsB[I(rf)] = phases_[I(rf)].alpha->boundary().clone();
+                scalar* o = alphaPhiPreds[I(rf)].values().data();
+                const scalar* p = phi.values().data();
+                parallel_for(nf, VELA_LAMBDA(label f) { o[f] = p[f]; });
+                for (int i : solve) {
+                    const scalar* x = alphaPhiPreds[I(i)].values().data();
+                    parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= x[f]; });
+                }
+            }
+            for (int i : solve) {
+                scalar* o = alphaPhiSum[I(i)].values().data();
+                const scalar* x = alphaPhiPreds[I(i)].values().data();
+                const bool firstSub = sub == 1;
+                parallel_for(nf, VELA_LAMBDA(label f) { o[f] = firstSub ? x[f] : o[f] + x[f]; });
+            }
+        }
         for (label acorr = 0; acorr < nAlphaCorr_; ++acorr) {
             std::vector<fv::surfaceScalarField> alphaPhis, alphaPhiBDs;
             for (int i = 0; i < np; ++i) {
@@ -1459,8 +1536,27 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                 }
             }
             std::vector<fv::surfaceScalarField>& lim = boundedPredictor ? alphaPhiBDs : alphaPhis;
+            if (of13MulesCorr_) {
+                // The bounded (or high-order) flux corrections over the
+                // implicit prediction: limitCorr, limitSumCorr, correct.
+                for (int i : mv) {
+                    Phase& ph = phases_[I(i)];
+                    scalar* o = lim[I(i)].values().data();
+                    const scalar* x = alphaPhiPreds[I(i)].values().data();
+                    parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= x[f]; });
+                    fv::mules::limitCorrector(*ph.alpha, rDtSub, alphaPhiPreds[I(i)], lim[I(i)], ph.alphaMax, scalar(0),
+                                              boundedPredictor ? ctrlBD : ctrl, Sp[I(i)].data(), psiMaxOf(i));
+                }
+                limitSumCorr(lim);
+                for (int i : solve) {
+                    Phase& ph = phases_[I(i)];
+                    log_ << "MULES: Correcting " << ph.alpha->name() << "\n";
+                    fv::mules::correctUnlimited(*ph.alpha, rDtSub, lim[I(i)], Sp[I(i)].data());
+                }
+            }
             // MULES::limit(..., returnCorr false) of every moving phase.
             for (int i : mv) {
+                if (of13MulesCorr_) break;
                 Phase& ph = phases_[I(i)];
                 fv::surfaceScalarField& ap = lim[I(i)];
                 // psiPhi = phiBD + lambda (psiPhi - phiBD), phiBD the
@@ -1483,7 +1579,7 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                     of13Dbg(log_, "aHO" + std::to_string(i), alphaPhis[I(i)].values().data(), ni);
                 }
             // MULES::limitSum(alphas, fluxes, phi): about the mixture's upwind fluxes.
-            {
+            if (!of13MulesCorr_) {
                 std::vector<fv::surfaceScalarField> ups;
                 for (int i = 0; i < np; ++i) ups.emplace_back(ctx, "phiBD", scalar(0));
                 for (int i : mv) {
@@ -1502,6 +1598,7 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             for (int i : mv)
                 if (of13Debug()) of13Dbg(log_, "aLimS" + std::to_string(i), lim[I(i)].values().data(), ni);
             for (int i : solve) {
+                if (of13MulesCorr_) break;
                 Phase& ph = phases_[I(i)];
                 log_ << "MULES: Solving for " << ph.alpha->name() << "\n";
                 fv::mules::explicitUpdate(*ph.alpha, psi0[I(i)], rDtSub, lim[I(i)], Sp[I(i)].data(), Su[I(i)].data());
@@ -1530,11 +1627,17 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                 for (int i : mv) {
                     scalar* o = alphaPhis[I(i)].values().data();
                     const scalar* b = alphaPhiBDs[I(i)].values().data();
-                    parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= b[f]; });
+                    const scalar* pr = of13MulesCorr_ ? alphaPhiPreds[I(i)].values().data() : nullptr;
+                    parallel_for(
+                        nf, VELA_LAMBDA(label f) {
+                            if (pr) o[f] -= pr[f] + b[f];
+                            else o[f] -= b[f];
+                        });
                 }
                 for (int i : mv) {
                     Phase& ph = phases_[I(i)];
-                    fv::mules::limitCorrector(*ph.alpha, rDtSub, alphaPhiBDs[I(i)], alphaPhis[I(i)], ph.alphaMax,
+                    fv::mules::limitCorrector(*ph.alpha, rDtSub, of13MulesCorr_ ? alphaPhiPreds[I(i)] : alphaPhiBDs[I(i)],
+                                              alphaPhis[I(i)], ph.alphaMax,
                                               scalar(0), ctrl, Sp[I(i)].data(), psiMaxOf(i));
                 }
                 for (int i : mv)
@@ -1587,16 +1690,7 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                     parallel_for(nf, VELA_LAMBDA(label f) { o[f] += x[f]; });
                 }
             }
-            for (int i : solve) {
-                const Phase& ph = phases_[I(i)];
-                const scalar* a = ph.alpha->internal().data();
-                const scalar* V = v.m.V;
-                const scalar sv = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return V[c]; }));
-                const scalar sa = parallel::sum(parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return V[c] * a[c]; }));
-                const scalar mx = parallel::max(
-                    parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return a[c]; }, std::numeric_limits<scalar>::lowest()));
-                log_ << ph.name << " fraction, min, max = " << num(sa / sv) << ' ' << num(minOf(nc, a)) << ' ' << num(mx) << "\n";
-            }
+            for (int i : solve) reportFraction(phases_[I(i)], " fraction, min, max = ");
             referenceFromOthers();
             if (of13Reference_ < 0 && of13Clip_) {
                 Array<scalar> sum(nc);
@@ -1612,7 +1706,44 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                     parallel_for(nc, VELA_LAMBDA(label c) { a[c] *= av[c] / s[c]; });
                 }
             }
-            if (acorr == nAlphaCorr_ - 1) {
+            if (of13MulesCorr_) {
+                // Relax the fractions towards the prediction and accumulate
+                // the relaxed flux corrections (the semi-implicit form).
+                const scalar rx = of13MulesCorrRelax_;
+                for (int i : mv) {
+                    Phase& ph = phases_[I(i)];
+                    scalar* a = ph.alpha->internal().data();
+                    scalar* ap = alphaPreds[I(i)].data();
+                    parallel_for(
+                        nc, VELA_LAMBDA(label c) {
+                            a[c] += (1 - rx) * (ap[c] - a[c]);
+                            ap[c] = a[c];
+                        });
+                    // The boundary values too, except where the condition
+                    // ignores += (OpenFOAM's fixedValue and mixed patch
+                    // fields, inletOutlet included).
+                    fv::volScalarField& af = *ph.alpha;
+                    {
+                        const Array<scalar> keep = af.boundary().clone();
+                        scalar* fb = af.boundary().data();
+                        const scalar* pb = alphaPredsB[I(i)].data();
+                        parallel_for(
+                            af.boundary().size(), VELA_LAMBDA(label k) { fb[k] += (1 - rx) * (pb[k] - fb[k]); });
+                        of13KeepUnassignable(af, keep);
+                    }
+                    alphaPredsB[I(i)] = af.boundary().clone();
+                    scalar* o = alphaPhiSum[I(i)].values().data();
+                    scalar* pr = alphaPhiPreds[I(i)].values().data();
+                    const scalar* b = boundedPredictor ? alphaPhiBDs[I(i)].values().data() : nullptr;
+                    const scalar* h = alphaPhis[I(i)].values().data();
+                    parallel_for(
+                        nf, VELA_LAMBDA(label f) {
+                            const scalar inc = b ? rx * (b[f] + h[f]) : rx * h[f];
+                            o[f] += inc;
+                            pr[f] += inc;
+                        });
+                }
+            } else if (acorr == nAlphaCorr_ - 1) {
                 for (int i : mv) {
                     scalar* o = alphaPhiSum[I(i)].values().data();
                     const scalar* b = boundedPredictor ? alphaPhiBDs[I(i)].values().data() : nullptr;
@@ -1657,10 +1788,13 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
         Phase& ph = phases_[I(i)];
         setAlphaRhoPhi(ph);
         if (of13Clip_) {
-            // alpha.maxMin(0, alphaMax), boundary values included.
+            // alpha.maxMin(0, alphaMax), boundary values included except
+            // where the condition ignores assignment (fixedValue, mixed).
+            const Array<scalar> keep = ph.alpha->boundary().clone();
             const SW a = wr(*ph.alpha);
             const scalar mx = ph.alphaMax;
             cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a(k, b) = minS(maxS(a(k, b), scalar(0)), mx); });
+            of13KeepUnassignable(*ph.alpha, keep);
         }
     }
     if (of13Reference_ >= 0) {
@@ -3401,7 +3535,7 @@ void TwoPhaseEulerSolver::of13StagePre(bool finalIter) {
         io::refuse("multiphaseEulerMomentumPredictor",
                    "system/fvSolution: PIMPLE: momentumPredictor yes is not implemented in OpenFOAM 13's "
                    "multiphaseEuler forms");
-    of13SolveAlphas();
+    of13SolveAlphas(finalIter);
     // populationBalanceSystem::solve(), then fluid.correct() (the velocity
     // group's correct with the other diameters).
     if (pb13_.on) solvePopBal13(finalIter);
