@@ -20,7 +20,7 @@ import math, os, random, struct, sys
 
 root = sys.argv[1]
 of13 = '--of13' in sys.argv[2:]
-UNSUPPORTED13 = ('baffles', 'plane', 'openEdges no', 'nonManifoldEdges no')
+UNSUPPORTED13 = ('baffles', 'plane')
 
 
 def case(name, entries, fmt='ascii', prec=6):
@@ -200,18 +200,18 @@ write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
 # --- insideBox/outsideBox subsets (the box also goes to subsetBox.obj /
 # deleteBox.obj in the working directory) and geometricTestOnly (region
 # changes alone are no features).
+ts = case('geometric', [
+    ('ball.obj', ['extractFromSurfaceCoeffs { includedAngle 165; geometricTestOnly yes; }', 'writeObj no;']),
+    ('plate.stl', ['includedAngle 150;', 'geometricTestOnly yes;', 'writeObj no;']),
+])
+write_obj(os.path.join(ts, 'ball.obj'), bp, bt, bg)
+write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
+          [('a', [k for k in range(len(gt)) if gg[k] == 'a']), ('b', [k for k in range(len(gt)) if gg[k] == 'b'])])
 if not of13:
     ts = case('boxes', [
         ('ball.obj', ['includedAngle 165;', 'subsetFeatures { insideBox (-0.6 -0.5 -2) (0.5 0.45 0.3); }',
                       'writeObj no;']),
         ('plate.stl', ['includedAngle 150;', 'subsetFeatures { outsideBox (0 0 -1) (0.5 1 1); }', 'writeObj no;']),
-    ])
-    write_obj(os.path.join(ts, 'ball.obj'), bp, bt, bg)
-    write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
-              [('a', [k for k in range(len(gt)) if gg[k] == 'a']), ('b', [k for k in range(len(gt)) if gg[k] == 'b'])])
-    ts = case('geometric', [
-        ('ball.obj', ['extractFromSurfaceCoeffs { includedAngle 165; geometricTestOnly yes; }', 'writeObj no;']),
-        ('plate.stl', ['includedAngle 150;', 'geometricTestOnly yes;', 'writeObj no;']),
     ])
     write_obj(os.path.join(ts, 'ball.obj'), bp, bt, bg)
     write_stl(os.path.join(ts, 'plate.stl'), gp, gt,
@@ -278,7 +278,7 @@ if not of13:
     p, t, g = fold([0.07, 0.2, 0.08], False)
     write_obj(os.path.join(ts, 'fold.obj'), p, t, g)
 
-if not of13:
+if True:
     # nonManifoldEdges no on edges of more than two faces: duplicated faces
     # (one normal bin: dropped; flipped copies in the same region: dropped;
     # copies in another region: kept), a fin across a plate (two bins at a

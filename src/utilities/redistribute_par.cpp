@@ -156,6 +156,43 @@ const std::map<std::string, LibForm>& libraryForms() {
         // n follows the value.
         {"nutUBlendedWallFunction",
          {T, {"U"}, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), V, sc("n", "4")}},
+        // OpenFOAM 13's atmosphericModels (z0 and zGround are patch fields;
+        // atmBoundaryLayer::write).
+        {"atmBoundaryLayerInletVelocity",
+         {T,
+          {"z0"},
+          {"flowDir"},
+          {"zDir"},
+          sc("kappa", "0.41"),
+          sc("Cmu", "0.09"),
+          sc("Uref"),
+          sc("Zref"),
+          {"zGround"},
+          V}},
+        {"atmBoundaryLayerInletK",
+         {T,
+          {"z0"},
+          {"flowDir"},
+          {"zDir"},
+          sc("kappa", "0.41"),
+          sc("Cmu", "0.09"),
+          sc("Uref"),
+          sc("Zref"),
+          {"zGround"},
+          V}},
+        {"atmBoundaryLayerInletEpsilon",
+         {T,
+          {"z0"},
+          {"flowDir"},
+          {"zDir"},
+          sc("kappa", "0.41"),
+          sc("Cmu", "0.09"),
+          sc("Uref"),
+          sc("Zref"),
+          {"zGround"},
+          V}},
+        // OpenFOAM 13's atmosphericModels (z0 a patch field; uniform here).
+        {"nutkAtmRoughWallFunction", {T, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), {"z0"}, V}},
         {"nutkRoughWallFunction",
          {T, {"U"}, sc("Cmu", "0.09"), sc("kappa", "0.41"), sc("E", "9.8"), {"Cs"}, {"Ks"}, V}},
         {"alphatJayatillekeWallFunction", {T, sc("Prt"), sc("kappa", "0.41"), sc("E", "9.8"), V}},
@@ -771,6 +808,31 @@ void decomposeLibraryForms(io::FieldData& f, const std::string& path, const Poly
             pd.valueUniform = false;
             pd.valueInPlace = false;
             pd.hasValue = true;
+        }
+        if (io::foundationDialect() &&
+            (pd.type == "epsilonWallFunction" || pd.type == "epsilonmWallFunction" || pd.type == "omegaWallFunction")) {
+            // OpenFOAM 13's wallCellWallFunction: the dictionary constructor
+            // sets the value to the cells' values (the file's is ignored);
+            // omega writes beta1 and blended (a Switch, as read) first.
+            io::Dictionary out;
+            if (pd.type == "omegaWallFunction") {
+                std::string b1;
+                io::appendScalar(b1, pd.dict.getOrDefault<double>("beta1", 0.075), wo.precision);
+                out.setText("beta1", b1);
+                const io::Entry* bl = pd.dict.findEntry("blended", false, false);
+                out.setText("blended", bl && bl->isStream() && bl->stream().size() == 1 ? bl->stream()[0].text
+                                                                                        : std::string("false"));
+            }
+            out.setText("type", pd.type);
+            pd.value.clear();
+            for (label i = 0; i < mp.size; ++i)
+                pd.value.push_back(internal[static_cast<std::size_t>(mesh.owner[mp.start + i])]);
+            pd.valueUniform = false;
+            pd.valueInPlace = false;
+            pd.hasValue = true;
+            pd.typeInPlace = true;
+            pd.dict = std::move(out);
+            continue;
         }
         if (pd.type == "freeSurfacePressure" && !pd.hasValue) {
             // Without a value it is pa.

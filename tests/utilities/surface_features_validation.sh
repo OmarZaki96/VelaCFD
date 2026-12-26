@@ -37,9 +37,10 @@ python3 "$HERE/make_feature_surfaces.py" "$WORK/cases" --of13
 CASES=$(cd "$WORK/cases" && for c in *; do grep -q surfaces "$c/system/surfaceFeaturesDict" && echo "$c"; done)
 
 outputs() {  # case dir -> output files, relative
-    (cd "$1" && find constant/extendedFeatureEdgeMesh constant/geometry -type f \
-        \( -name '*.extendedFeatureEdgeMesh' -o -name '*.eMesh' -o -name '*.obj' -o -name '*PointCloseness' \
-        -o -name '*.vtk' \) ! -path 'constant/geometry/*.obj' | sort)
+    (cd "$1" && { [ -d constant/extendedFeatureEdgeMesh ] && find constant/extendedFeatureEdgeMesh -type f \
+        \( -name '*.extendedFeatureEdgeMesh' -o -name '*.obj' -o -name '*.vtk' \)
+        find constant/geometry -type f \( -name '*.eMesh' -o -name '*_edgeMesh.obj' -o -name '*PointCloseness' \
+            -o -name '*.vtk' \); } | sort)
 }
 body() {  # file -> data after the header (OBJ: without the date line)
     case $1 in

@@ -1,0 +1,1 @@
+- OpenFOAM 13 `createBaffles` converts faces of cyclic patches with `internalFacesOnly` and keeps empty constraint and baffle patches, as OpenFOAM 13 does, so the trayedPipe tutorial prepares its mesh with Vela alone.

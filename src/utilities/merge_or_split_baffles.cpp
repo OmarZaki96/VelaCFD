@@ -83,6 +83,7 @@ bool coupledPatchType(const std::string& t) {
 
 int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
     std::string caseDir = ".", region;
+    bool noOverwrite = false;
     bool overwrite = false, detectOnly = false, split = false;
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -91,6 +92,8 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
                 caseDir = argv[++i];
             } else if (s == "-region" && i + 1 < argv.size()) {
                 region = argv[++i];
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-detectOnly") {
@@ -98,11 +101,12 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
             } else if (s == "-split") {
                 split = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela mergeOrSplitBaffles [-case <dir>] [-region <name>] [-overwrite] "
-                             "[-detectOnly] [-split]\n"
-                             "Merge pairs of boundary faces with the same points (baffles) into internal faces,\n"
-                             "as OpenFOAM's mergeOrSplitBaffles does (-detectOnly: only write the faceSet\n"
-                             "duplicateFaces; -split: duplicate the points the two sides of baffles share).\n";
+                std::cout
+                    << "Usage: vela mergeOrSplitBaffles [-case <dir>] [-region <name>] [-overwrite] [-noOverwrite] "
+                       "[-detectOnly] [-split]\n"
+                       "Merge pairs of boundary faces with the same points (baffles) into internal faces,\n"
+                       "as OpenFOAM's mergeOrSplitBaffles does (-detectOnly: only write the faceSet\n"
+                       "duplicateFaces; -split: duplicate the points the two sides of baffles share).\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
                 io::refuse(kTool, s + " is not supported yet");
@@ -111,6 +115,12 @@ int runMergeOrSplitBaffles(const std::vector<std::string>& argv) {
             }
         }
         const fs::path root(caseDir);
+        // OpenFOAM 13 overwrites by default; -noOverwrite writes the mesh to
+        // the next time.
+        if (io::isFoundationCase(caseDir))
+            overwrite = !noOverwrite;
+        else if (noOverwrite)
+            io::refuse(kTool, "-noOverwrite outside OpenFOAM 13 cases");
         const fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();

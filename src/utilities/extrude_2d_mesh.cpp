@@ -273,6 +273,7 @@ Mesh2D fromSurface(const msurf::MeshedSurface& s) {
 
 int runExtrude2DMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
+    bool noOverwrite = false;
     bool overwrite = false;
     std::string format;
     try {
@@ -280,10 +281,13 @@ int runExtrude2DMesh(const std::vector<std::string>& argv) {
             const std::string& s = argv[i];
             if (s == "-case" && i + 1 < argv.size()) {
                 caseDir = argv[++i];
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela extrude2DMesh [-case <dir>] [-overwrite] <polyMesh2D|MeshedSurface>\n"
+                std::cout << "Usage: vela extrude2DMesh [-case <dir>] [-overwrite] [-noOverwrite] "
+                             "<polyMesh2D|MeshedSurface>\n"
                              "Extrude a two-dimensional mesh into a three-dimensional one "
                              "(system/extrude2DMeshDict), as OpenFOAM's extrude2DMesh does.\n";
                 return 0;
@@ -297,6 +301,12 @@ int runExtrude2DMesh(const std::vector<std::string>& argv) {
         if (format != "polyMesh2D" && format != "MeshedSurface")
             throw std::runtime_error(format + " is not in enumeration: 2 ( polyMesh2D MeshedSurface )");
         const fs::path root(caseDir);
+        // OpenFOAM 13 overwrites by default; -noOverwrite writes the mesh to
+        // the next time.
+        if (io::isFoundationCase(caseDir))
+            overwrite = !noOverwrite;
+        else if (noOverwrite)
+            io::refuse(kTool, "-noOverwrite outside OpenFOAM 13 cases");
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;  // polyMesh::write at writePrecision

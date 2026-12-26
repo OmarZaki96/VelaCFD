@@ -1750,6 +1750,10 @@ int runSurfaceFeatures(const std::vector<std::string>& args) {
                         st << "Removing features of length < "
                            << (trim->found("minLen") ? opt.minLen : -1.0 / std::numeric_limits<double>::epsilon())
                            << "\nRemoving features with number of edges < " << opt.minElem << "\n";
+                    if (!opt.nonManifoldEdges)
+                        st << "Removing all non-manifold edges (edges with > 2 connected faces) unless they cross "
+                              "multiple regions\n";
+                    if (!opt.openEdges) st << "Removing all open edges (edges with 1 connected face)\n";
                     std::cout << st.str();
                 }
                 Result R;
