@@ -1085,6 +1085,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `vela selectCells` (and the new snappyRefineMesh) test surface edges only against the mesh faces near them, and the cell cutter builds OpenFOAM's edge numbering without hash sets.
 - OpenFOAM 13 VoFFilmTransfer: the transfer test and rates between a compressibleVoF region and its film stay on the device, copying only the film patch's values: VoFToFilm 2.77 to 0.08 MB per step, cylinderVoF 4.5 to 1.3 MB, results identical.
 
+### Known issues
+
+- The VOF solvers (interFoam and its family: interIsoFoam, multiphaseInterFoam, interPhaseChangeFoam, compressibleInterFoam, driftFluxFoam, twoLiquidMixingFoam, interMixingFoam, icoReactingMultiphaseInterFoam) ignore the v2412 laminar model `generalizedNewtonian`: their momentum equation uses the plain mixture viscosity, so velocities are wrong without a warning. The incompressible and compressible single-phase solvers are not affected. Fixed after 0.9.0 (the VOF solvers use the model's viscosity, and solvers that would ignore it refuse it).
+
 ## [0.8.0] - 2026-12-23
 
 ### Highlights

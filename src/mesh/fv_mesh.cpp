@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -349,6 +350,8 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology, bool deviceAssemble)
     nonOrthDeltaCoeffs_.assign(ndc);
     if (boundaryCoupling_) boundaryCorrVecs_.assign(bk);
     uploadCouplings();
+    // geometry_ was computed again above (a released copy is back).
+    geometryStale_.store(false, std::memory_order_release);
 }
 
 // The face cells and the cell -> faces CSR of a new topology (or new
@@ -927,14 +930,33 @@ std::vector<Vec3> FvMesh::cellCentresHost() const {
     return c;
 }
 
+namespace {
+std::mutex& hostGeometryMutex() {
+    static std::mutex m;
+    return m;
+}
+}  // namespace
+
 void FvMesh::refreshHostGeometry() const {
+    std::lock_guard<std::mutex> lock(hostGeometryMutex());
+    if (!geometryStale_.load(std::memory_order_relaxed)) return;
     geometry_.faceAreas = Sf_.toHost();
     geometry_.faceCentres = Cf_.toHost();
     geometry_.cellCentres = C_.toHost();
     geometry_.cellCentres.resize(static_cast<std::size_t>(nCells_));
     geometry_.cellVolumes = V_.toHost();
     geometry_.cellVolumes.resize(static_cast<std::size_t>(nCells_));
-    geometryStale_ = false;
+    geometryStale_.store(false, std::memory_order_release);
+}
+
+void FvMesh::releaseHostGeometry() const {
+    std::lock_guard<std::mutex> lock(hostGeometryMutex());
+    if (geometryStale_.load(std::memory_order_relaxed)) return;
+    std::vector<Vec3>().swap(geometry_.faceAreas);
+    std::vector<Vec3>().swap(geometry_.faceCentres);
+    std::vector<Vec3>().swap(geometry_.cellCentres);
+    std::vector<scalar>().swap(geometry_.cellVolumes);
+    geometryStale_.store(true, std::memory_order_release);
 }
 
 void FvMesh::uploadCouplings() {

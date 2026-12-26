@@ -100,6 +100,10 @@ private:
     // OpenFOAM 13 (Foundation geometry): the old cell centres are the
     // mesh's cell centres before the motion (polyMesh::oldCellCentres).
     std::vector<Vec3> prevCentres_;
+    // The points of the last movePoints, and whether its centres were the
+    // geometry's (OpenFOAM 13): the next move's old points and centres.
+    std::vector<Vec3> lastPointsHost_;
+    bool lastMoved_ = false;
     Array<Vec3> oldPoints_, ccOld_, ccNew_;
     std::vector<label> amiReceiveHost_;
     mutable scalar spanStart_ = 0, spanScale_ = 1;

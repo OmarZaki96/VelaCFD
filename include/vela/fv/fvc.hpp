@@ -48,6 +48,10 @@ bool addSkewCorrection(const FvContext& ctx, const std::string& name, const T* i
 template <class T>
 SurfaceField<T> interpolateDefault(const VolField<T>& vf);
 
+// The face blending factor sigma of a DEShybrid scheme (scheme 2's share),
+// from the current U and turbulence fields.
+SurfaceField<scalar> desHybridBlendingFactor(const FvContext& ctx, const DesHybridScheme& d);
+
 // Gradient (Gauss linear or least squares, optionally cellLimited).
 // Boundary values: patch-internal gradient with its normal component
 // replaced by the patch snGrad (OpenFOAM gaussGrad::correctBoundaryConditions).
@@ -135,6 +139,11 @@ VolField<T> laplacian(const surfaceScalarField& gammaf, const VolField<T>& vf, c
 template <class T>
 VolField<T> laplacian(const volScalarField& gamma, const VolField<T>& vf, const LaplacianScheme& scheme = {},
                       const GradScheme& gradScheme = {});
+// laplacian with a face tensor diffusivity (nFaces values): the face-normal
+// part with the snGrad scheme, the tangential part through the
+// interpolated gradient (OpenFOAM gaussLaplacianScheme, surface tensor gamma).
+volScalarField laplacian(const Array<SymmTensor>& gammaFaces, const volScalarField& vf,
+                         const LaplacianScheme& scheme = {}, const GradScheme& gradScheme = {});
 
 // sum over faces of sign*ssf (no division by V): OpenFOAM fvc::surfaceSum
 // with owner/neighbour signs, i.e. V*div for flux fields.

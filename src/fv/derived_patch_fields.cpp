@@ -682,15 +682,12 @@ PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patch
     if (total) {
         UName_ = word(*spec.dict, "U", "U");
         phiName_ = word(*spec.dict, "phi", "phi");
-        // OpenFOAM 13 writes its dynamicPressure parent's psi and gamma
-        // (decomposePar, foamFormatConvert): with psi none the density
-        // form is the one above and gamma is not read.
-        if (spec.dict->found("psi")) {
-            if (word(*spec.dict, "psi", "none") != "none")
-                throw std::runtime_error("patch " + patchName(ctx, patchi) +
-                                         ": prghTotalPressure with psi (compressible form) is not implemented yet");
-            if (spec.dict->found("gamma")) spec.dict->findEntry("gamma")->markUsed();
-        }
+        // OpenFOAM 13 writes totalPressure's psi and gamma here (psi none,
+        // gamma 1: the incompressible form, which gamma does not enter).
+        if (spec.dict->found("psi") && word(*spec.dict, "psi", "none") != "none")
+            throw std::runtime_error("patch " + patchName(ctx, patchi) +
+                                     ": prghTotalPressure with psi (compressible form) is not implemented yet");
+        (void)spec.dict->getOrDefault<scalar>("gamma", 1);
     }
 }
 
@@ -1459,12 +1456,13 @@ PressureInletOutletVelocityPatchField::PressureInletOutletVelocityPatchField(con
     std::vector<Vec3> tv{Vec3{0, 0, 0}};
     if (spec.dict) {
         if (spec.dict->found("tangentialVelocity")) {
-            // OpenFOAM 13: a Function1 of time (uniform over the patch). OpenFOAM 14 holds a
-            // functional patch field, which decomposePar and every write store as a plain
-            // `nonuniform` list: read that as fixed values.
-            const auto* e = spec.dict->findEntry("tangentialVelocity");
-            const bool written = !e->isDict() && !e->stream().empty() && e->stream().front().isWord("nonuniform");
-            if (!written && (io::foundationDialect() || e->isDict())) {
+            // OpenFOAM 13: a Function1 of time (uniform over the patch);
+            // OpenFOAM 14 also writes per-face values (`nonuniform List`,
+            // as its decomposePar does).
+            const io::Entry* te = spec.dict->findEntry("tangentialVelocity");
+            const bool faceValues =
+                !te->isDict() && !te->stream().empty() && te->stream().front().isWord("nonuniform");
+            if (!faceValues && (io::foundationDialect() || te->isDict())) {
                 tangentialFn_ = Function1<Vec3>::New("tangentialVelocity", *spec.dict);
                 tv.assign(static_cast<std::size_t>(size_), tangentialFn_->value(ctx_.registry().time()));
             } else {
@@ -2361,7 +2359,7 @@ void SemiPermeableBaffleMassFractionPatchField::updateCoeffs(const PatchUpdateAr
 SemiPermeableBaffleVelocityPatchField::SemiPermeableBaffleVelocityPatchField(const FvContext& ctx, label patchi,
                                                                              const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, spec, "semiPermeableBaffleVelocity") {
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) +
                                  ": semiPermeableBaffleVelocity needs a value entry");
     if (spec.dict) rhoName_ = word(*spec.dict, "rho", "rho");
@@ -2599,7 +2597,7 @@ void SpecieTransferMassFraction13PatchField::updateCoeffs(const PatchUpdateArgs&
 SpecieTransferVelocity13PatchField::SpecieTransferVelocity13PatchField(const FvContext& ctx, label patchi,
                                                                        const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, spec, "specieTransferVelocity") {
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": specieTransferVelocity needs a value entry");
     if (spec.dict) {
         phiName_ = word(*spec.dict, "phi", "phi");
@@ -6122,7 +6120,7 @@ const char* pressureInletName(PressureInletVelocityPatchField::Mode m) {
 PatchFieldSpec<Vec3> pressureInletSpec(const FvContext& ctx, label patchi, PatchFieldSpec<Vec3> s,
                                        PressureInletVelocityPatchField::Mode m) {
     using M = PressureInletVelocityPatchField::Mode;
-    if (s.value.empty())
+    if (s.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + pressureInletName(m) +
                                  " needs a value entry");
     if (m == M::directedInletOutlet || m == M::normalInletOutlet) {
@@ -6254,7 +6252,7 @@ PlenumPressurePatchField::PlenumPressurePatchField(const FvContext& ctx, label p
                                                    const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, spec, "plenumPressure"), fieldName_(spec.fieldName) {
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "plenumPressure");
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": plenumPressure needs a value entry");
     const auto g = [&](const char* k) { return static_cast<scalar>(d.get<double>(k)); };
     gamma_ = g("gamma");

@@ -500,6 +500,13 @@ protected:
     // OpenFOAM 13 fluid: alphat from nut at the start of each PIMPLE
     // iteration instead of after the turbulence correction.
     bool alphatAtPredict_ = false;
+    // OpenFOAM 13/14: alphat kept as read through the start-time function
+    // objects; solvers that do not predict it set it before the first step.
+    bool alphatAsRead_ = false;
+    void functionObjectsStarted() override {
+        if (alphatAsRead_ && !alphatAtPredict_ && alphat_) updateAlphat();
+        alphatAsRead_ = false;
+    }
     mutable std::unique_ptr<fv::volScalarField> nuThermo13_;
     label inert_ = -1;
     std::unique_ptr<thermo::Chemistry> chemistry_;
@@ -525,6 +532,10 @@ protected:
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
+    // The thermodynamic pressure's previous iterate (buoyant; OpenFOAM 13's p.relax()).
+    Array<scalar> ptPrevC_, ptPrevB_;
+    void relaxRhoField(bool final);        // OpenFOAM 13 rho.relax() (buoyant)
+    void relaxThermoPressure(bool final);  // OpenFOAM 13 p.relax() (buoyant)
     // pressureControl.
     bool limitMaxP_ = false, limitMinP_ = false;
     scalar pMax_ = 0, pMin_ = 0;

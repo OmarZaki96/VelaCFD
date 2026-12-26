@@ -658,8 +658,9 @@ void InterSolver::initFields() {
     updateStaticPressure(!io::foundationDialect());
     ctx_->registry().add(*pStatic_);
 
-    // alphaPhi0.<phase1>: read on a restart, else phi interpolate(alpha1).
-    const std::string apName = "alphaPhi0." + phase1_;
+    // alphaPhi0.<phase1> (OpenFOAM 13/14 incompressibleVoF: alphaPhi.<phase1>,
+    // the same flux): read on a restart, else phi interpolate(alpha1).
+    const std::string apName = alphaPhiName();
     if (case_.hasField(apName, startTimeName_)) {
         log_ << "Restarting alpha\n";
         restartAlphaPhi_ = true;
@@ -688,6 +689,8 @@ void InterSolver::initFields() {
     }
 }
 
+std::string InterSolver::alphaPhiName() const { return (foundationVoF_ ? "alphaPhi." : "alphaPhi0.") + phase1_; }
+
 const fv::volScalarField* InterSolver::findExtraScalarField(const std::string& name) const {
     if (pStatic_ && name == pStatic_->name()) return pStatic_.get();
     if (rho_ && name == "rho") return rho_.get();
@@ -706,8 +709,11 @@ void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     phaseTransport13WriteData(data);
     data.push_back(toFieldData(*pStatic_, dimensions(1, -1, -2), "calculated"));
     io::FieldData ap = toFieldData(*alphaPhi10_, dimensions(0, 3, -1));
-    ap.name = "alphaPhi0." + phase1_;
+    ap.name = alphaPhiName();
     data.push_back(std::move(ap));
+    // OpenFOAM 13/14 incompressibleVoF writes the mixture density
+    // (incompressibleTwoPhaseVoFMixture's rho is AUTO_WRITE).
+    if (foundationVoF_ && rho_) data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
     // Crank-Nicolson ddt(rho,U): its DDt0Field (boundary values untracked:
     // written as zero, not read back).
     if (rhoUCnSteps_ > 0)
@@ -1530,7 +1536,7 @@ Array<scalar> InterSolver::waveContinuity() {
             rhoCnIndex_ = ti;
             const scalar c0 = (ti > rhoCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0;
             scalar* d = ddt0Rho_.data();
-            const scalar* r00 = rho00_.size() == nc ? rho00_.data() : r0;
+            const scalar* r00 = rho00_.size() >= nc ? rho00_.data() : r0;  // (+ ghost cells when coupled)
             if (moving) {
                 // (c0 (V0 rho0 - V00 rho00) - V00 psi ddt0)/V0
                 parallel_for(
@@ -1659,8 +1665,17 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         const fv::volScalarField* nut = turbulence_->findField("nut");
         const scalar* ti = nut ? nut->internal().data() : nullptr;
         const scalar* tb = nut ? nut->boundary().data() : nullptr;
-        parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = ri[i] * (ni[i] + (ti ? ti[i] : scalar(0))); });
-        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rb[i] * (nbv[i] + (tb ? tb[i] : scalar(0))); });
+        // v2412 laminar generalizedNewtonian: nuEff is the model's nu
+        // (viscosityModel of the mixture nu and the strain rate).
+        if (const fv::volScalarField* gn = turbulence_->findField("generalizedNewtonian:nu")) {
+            const scalar* gi = gn->internal().data();
+            const scalar* gb = gn->boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = ri[i] * gi[i]; });
+            parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rb[i] * gb[i]; });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = ri[i] * (ni[i] + (ti ? ti[i] : scalar(0))); });
+            parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rb[i] * (nbv[i] + (tb ? tb[i] : scalar(0))); });
+        }
         if (ctx.nGhosts() > 0) rhoNu_->updateGhosts();
         if (!fvOptions_->empty()) {
             scalar* mi = mu_->internal().data();
@@ -1703,7 +1718,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                 const scalar c = (ti > rhoUCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0, k = psi;
                 Vec3* d = ddt0RhoU_.data();
                 const scalar* r0 = rho0_.data();
-                const scalar* r00 = rho00_.size() == nc ? rho00_.data() : r0;
+                const scalar* r00 = rho00_.size() >= nc ? rho00_.data() : r0;  // (+ ghost cells when coupled)
                 const Vec3* u0 = U.oldTime().data();
                 const Vec3* u00 = U.nOldTimes() >= 2 ? U.oldOldTime().data() : u0;
                 if (meshMoving()) {
@@ -1823,10 +1838,13 @@ void InterSolver::correctPhiInitial(bool logContinuity) {
         const auto divPhi = fv::fvc::div(*phi_);
         fv::fvScalarMatrix eqn = fv::fvm::laplacian(scalar(1), pcorr, lapS, gradS) == divPhi.internal();
         if (pcorr.needReference()) eqn.setReference(0, 0);
-        // OpenFOAM 13 (incompressibleDriftFlux) solves the initial
-        // correction with the pcorr settings alone.
+        // OpenFOAM 13 and 14 solve the initial correction with the pcorr
+        // settings alone, even when pcorrFinal exists: CorrectPhi steps its
+        // non-orthogonal loop with finalIter false, so the solution control
+        // never marks the solve final. pcorrFinal is used only when a case
+        // gives no pcorr entry.
         const bool finalName =
-            final && (!io::foundationDialect() || case_.fvSolution().subDict("solvers").findEntry("pcorrFinal"));
+            final && (!io::foundationDialect() || !case_.fvSolution().subDict("solvers").findEntry("pcorr"));
         logSolve(eqn.solve(linearSolver(finalName ? "pcorrFinal" : "pcorr")), false);
         if (final) {
             const auto fl = eqn.flux();

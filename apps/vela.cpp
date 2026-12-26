@@ -1084,9 +1084,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
     try {
         // An OpenFOAM 14 case: its own syntax (values with units, ...) is
         // read from the first file on, the controlDict and what it includes.
-        if (io::foundationBannerVersion(o.caseDir) >= 14) {
+        if (const int v = io::foundationBannerVersion(o.caseDir); v >= 14) {
             io::setFoundationDialect(true);
             io::setTypeDictFallback(true);
+            io::setFoundationVersion(v);
         }
         if (app.empty()) {
             app = applicationOf(o.caseDir);
@@ -1099,7 +1100,15 @@ int runCase(const apps::Options& o, std::ostream& out) {
         } else if (!foundationLibraryOnlyApp(app) && (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir)) ||
                                                       legacyFoundationCase(o.caseDir))) {
             io::setFoundationDialect(true);
+        } else if (!foundationLibraryOnlyApp(app) && io::readControlDict(o.caseDir).dict.findEntry("solver")) {
+            // An OpenFOAM 13 application (potentialFoam, ...) run on a case
+            // of a solver module.
+            io::setFoundationDialect(true);
         }
+        // (OpenFOAM 14 cases are read in the Foundation dialect from the
+        // start; its legacy applications keep their own equations, as on an
+        // OpenFOAM 13 case.)
+        if (io::foundationVersion() >= 14 && foundationLibraryOnlyApp(app)) io::setFoundationLibraryOnly(true);
         selectEsiVersion(o.caseDir, out);
         // v2412 merged rhoCentralDyMFoam into rhoCentralFoam (the same
         // algorithm, plus LTS on a static mesh): a moving mesh runs as
@@ -1419,6 +1428,11 @@ int main(int argc, char** argv) {
             if (std::string(argv[i]) == "-case") caseDir = argv[i + 1];
         if (io::isFoundationCase(caseDir)) {
             io::setFoundationDialect(true);
+            // OpenFOAM 14: model coefficients in a "<type>" sub-dictionary.
+            if (const int v = io::foundationBannerVersion(caseDir); v >= 14) {
+                io::setFoundationVersion(v);
+                io::setTypeDictFallback(true);
+            }
             // Utilities keep OpenFOAM 13 non-conformal couples as they are
             // (solvers below read them as cyclicAMI pairs).
             io::setNonConformalAsAMI(false);
@@ -1530,8 +1544,45 @@ int main(int argc, char** argv) {
         return utilities::runFoamRestoreFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "postProcess")
         return utilities::runPostProcess(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "foamPostProcess")
-        return utilities::runFoamPostProcess(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamPostProcess") {
+        // OpenFOAM 13's foamPostProcess -solver <module> runs the function
+        // objects with that solver module's fields and models: the solver's
+        // own -postProcess.
+        bool withSolver = false;
+        for (int i = 2; i + 1 < argc; ++i) withSolver = withSolver || std::string(argv[i]) == "-solver";
+        if (!withSolver) return utilities::runFoamPostProcess(std::vector<std::string>(argv + 2, argv + argc));
+        static std::string postFlag = "-postProcess";
+        std::vector<char*> pargs{argv[0]};
+        std::string caseDir = ".";
+        for (int i = 2; i + 1 < argc; ++i)
+            if (std::string(argv[i]) == "-case") caseDir = argv[i + 1];
+        for (int i = 2; i < argc; ++i) {
+            if (std::string(argv[i]) == "-solver" && i + 1 < argc) {
+                // The module runs as foamRun runs the case: it must be the
+                // controlDict's solver.
+                std::string module;
+                io::readControlDict(caseDir).dict.readIfPresent("solver", module);
+                if (module != argv[i + 1]) {
+                    std::cerr << "--> VelaCFD FATAL ERROR (vela foamPostProcess):\nunsupported [foamPostProcess]: "
+                                 "-solver "
+                              << argv[i + 1] << " in a case whose controlDict solver is "
+                              << (module.empty() ? std::string("not set") : module) << "\n";
+                    return 2;
+                }
+                ++i;
+                continue;
+            }
+            pargs.push_back(argv[i]);
+        }
+        pargs.push_back(postFlag.data());
+        int pargc = static_cast<int>(pargs.size());
+        char** pargv = pargs.data();
+        apps::Options po;
+        if (!apps::parseOptions(pargc, pargv, "vela", true, po)) return 1;
+        if (!apps::startParallel(pargc, pargv, "vela", po)) return 2;
+        io::setNonConformalAsAMI(true);
+        return runCase(po, std::cout);
+    }
     if (argc > 1 && std::string(argv[1]) == "refinementLevel")
         return utilities::runRefinementLevel(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "autoPatch")

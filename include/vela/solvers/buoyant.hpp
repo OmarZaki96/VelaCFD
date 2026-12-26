@@ -111,6 +111,9 @@ public:
     void foundationEnergy(bool final);
     void foundationPressure(bool final, bool turbulence);
 
+    // (public: CUDA device lambdas need a public enclosing function)
+    void syncWaveZeta();
+
 protected:
     std::unique_ptr<fv::fvVectorMatrix> stageUEqn_;
     std::vector<const lagrangian::KinematicCloud*> lagrangianClouds() const override;
@@ -126,6 +129,13 @@ protected:
     bool foundationMulticomponent_ = false;
     io::FieldData phRghData_;
     std::unique_ptr<fv::volScalarField> phRgh_;
+    // zeta of waveSurfacePressure conditions on p_rgh (OpenFOAM 13/14
+    // isothermalFluid): a registered field (surfaceFieldValue samples it),
+    // read if present, written, its patch values from the conditions.
+    std::unique_ptr<fv::volVectorField> waveZeta_;
+    io::FieldData waveZetaData_;
+    bool waveZetaFromFile_ = false;
+    void setUpWaveZeta();
     std::unique_ptr<FoundationExternalTemperatures> externalTemperatures_;
     // OpenFOAM 13 externalCoupledTemperature conditions that exchange their
     // values themselves (one per commsDir and file), before the energy
@@ -138,15 +148,6 @@ public:
     // The wall heat flux alphaEff snGrad(he) on patch patchi.
     void wallHeatFlux(label patchi, std::vector<scalar>& q) const;
 
-public:  // (it holds an extended device lambda, which nvcc refuses in a protected member)
-    // OpenFOAM 13 waveSurfacePressure's zeta (its patch values from the
-    // conditions after each step).
-    void syncZeta();
-
-protected:
-    std::unique_ptr<fv::volVectorField> zeta_;
-    io::FieldData zetaData_;
-    bool zetaFromFile_ = false;
 };
 
 class BuoyantSimpleSolver : public BuoyantSolver {
@@ -186,6 +187,9 @@ private:
     // region) with a dynamicMeshDict mover: the mesh moves at the start of
     // the first PIMPLE iteration of each step.
     bool singleRegionMotion_ = false;
+    // step() has stored the first outer iteration's previous iterates
+    // (OpenFOAM 13: before rhoEqn).
+    bool prevIterStored_ = false;
 };
 
 // OpenFOAM 13 fluid/isothermalFluid with a dynamicMeshDict mover.

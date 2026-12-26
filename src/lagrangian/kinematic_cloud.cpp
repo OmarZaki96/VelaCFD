@@ -5857,17 +5857,29 @@ void KinematicCloud::setFilmState(const std::vector<scalar>& delta, const std::v
 }
 
 void KinematicCloud::setWallVelocity(const std::vector<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld) {
+    Array<Vec3> u;
+    u.assign(Uw1);
+    setWallVelocity(u, fixesValue, lazyOld);
+}
+
+void KinematicCloud::setWallVelocity(const Array<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld) {
     // Called before each evolve. The old level: the previous call's values
     // once U.oldTime() exists (lazy: only after a wall hit asked for it).
     if (wallVel_ && wallHit_.size() && wallHit_.toHost()[0] != 0) wallOldCreated_ = true;
     wallLazy_ = lazyOld;
-    std::vector<Vec3> w0 = Uw1;
-    if (wallPrevSet_ && (!wallLazy_ || wallOldCreated_)) w0 = wallUPrev_;
-    wallU1_.assign(Uw1);
-    wallU0_.assign(w0);
-    wallFix_.assign(fixesValue);
-    wallHit_.assign(std::vector<label>{0});
-    wallUPrev_ = Uw1;
+    Array<Vec3> u1 = Uw1.clone();
+    if (wallPrevSet_ && (!wallLazy_ || wallOldCreated_))
+        wallU0_ = std::move(wallU1_);  // the previous call's values
+    else
+        wallU0_ = u1.clone();
+    wallU1_ = std::move(u1);
+    if (fixesValue != wallFixHost_ || wallFix_.size() != label(fixesValue.size())) {
+        wallFix_.assign(fixesValue);
+        wallFixHost_ = fixesValue;
+    }
+    if (wallHit_.size() != 1) wallHit_ = Array<label>(1);
+    label* h = wallHit_.data();
+    parallel_for(1, VELA_LAMBDA(label) { h[0] = 0; });
     wallPrevSet_ = true;
     wallVel_ = true;
 }

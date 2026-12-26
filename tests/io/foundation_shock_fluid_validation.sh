@@ -55,7 +55,7 @@ TOL=${VELA_SHOCK_FLUID_TOL:-1e-9}
 # moving: the piston's compression waves grow round-off (1e-13 at step 3)
 # through the limiters to 3e-9 by the end.
 TOL_MOVING=${VELA_SHOCK_FLUID_TOL_MOVING:-1e-8}
-CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous lts albada loose moving}
+CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous lts albada loose moving facelim}
 NAMES="U p T rho"
 names() { if [ "$1" = albada ]; then echo "$NAMES Cf"; else echo "$NAMES"; fi; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -237,7 +237,7 @@ solverControls() {  # case
 setUp() {  # dir case control
     local c=$1 k=$2 ctl=$3
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
-    local L H nx ny dt end adjust nOuter bottom ddt=Euler pimple="" rec=vanLeer
+    local L H nx ny dt end adjust nOuter bottom ddt=Euler pimple="" rec=vanLeer grad="default Gauss linear;"
     if [ "$k" = moving ]; then
         setUpMoving "$c" "${ctl:-100}"
         return
@@ -253,6 +253,7 @@ setUp() {  # dir case control
         bottom="wall"
         [ "$k" != loose ] || nOuter=2
         [ "$k" != albada ] || { rec=vanAlbada; codedFunctions "$c"; }
+        [ "$k" != facelim ] || grad="default Gauss linear; grad(rho) faceLimited Gauss linear 1;"
     fi
     { header dictionary blockMeshDict
       cat <<EOF2
@@ -282,7 +283,7 @@ EOF2
       cat <<EOF2
 fluxScheme Kurganov;
 ddtSchemes { default $ddt; }
-gradSchemes { default Gauss linear; }
+gradSchemes { $grad }
 divSchemes { default none; }
 laplacianSchemes { default Gauss linear corrected; }
 interpolationSchemes { default linear; reconstruct(rho) $rec; reconstruct(U) ${rec}V; reconstruct(T) $rec; }
@@ -403,7 +404,7 @@ for k in $CASES; do
     else
         echo "FAIL $k"; fail=1
     fi
-    case $k in oblique) ctl=1.26 ;; viscous | albada | loose) ctl=1.5e-06 ;; *) ctl=101 ;; esac
+    case $k in oblique) ctl=1.26 ;; viscous | albada | loose | facelim) ctl=1.5e-06 ;; *) ctl=101 ;; esac
     setUp "$WORK/control-$k" "$k" "$ctl"
     runVela "$WORK/control-$k" "$k"
     # shellcheck disable=SC2086

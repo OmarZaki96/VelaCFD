@@ -32,8 +32,9 @@
 # Case "maxDeltaT": adjustTimeStep on with OpenFOAM 13's fluidMaxDeltaT
 # function object (maxCo and maxDeltaT as Function1s of crank angle:
 # maxDeltaT 1 CAD, maxCo 0.06 falling to 0.03 at 66 CAD), the steps growing by
-# at most 1.2 and landing on the write time. Must-fail control: maxCo at
-# 66 CAD 0.03 -> 0.033.
+# at most 1.2 and landing on the write time, and OpenFOAM 13's
+# multiValveEngineState function object (piston and valve state per step).
+# Must-fail control: maxCo at 66 CAD 0.03 -> 0.033.
 #
 # Mover-only cases (solver movingMesh; the moved points at 70 CAD):
 # "of14" and "of14head" are the first two with an OpenFOAM 14 banner, whose
@@ -329,7 +330,9 @@ s = s.replace("writeControl timeStep;", "writeControl adjustableRunTime;")
 s = s.replace("deltaT 1;", "deltaT 0.25;")
 s += ("adjustTimeStep yes;\nfunctions\n{\n    maxDeltaT\n    {\n        type fluidMaxDeltaT;\n"
       "        maxCo { type table; values ((60 0.06) (63 0.06) (66 %s)); outOfBounds clamp; "
-      "interpolationScheme linear; }\n        maxDeltaT 1;\n    }\n}\n" % co)
+      "interpolationScheme linear; }\n        maxDeltaT 1;\n    }\n"
+      "    multiValveEngineState\n    {\n        type multiValveEngineState;\n"
+      "        libs (\"libfvMeshMoversMultiValveEngine.so\");\n        writeControl timeStep;\n    }\n}\n" % co)
 with open(p, "w") as f:
     f.write(s)
 PYEOF
@@ -435,6 +438,8 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         { echo "OpenFOAM failed (maxDeltaT)"; exit 1; }
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/refmaxdt/$END/$f" > "$REF/maxDeltaT/$f.gz"; done
     grep "^deltaT = " "$WORK/refmaxdt/log.foamRun" > "$REF/maxDeltaT/deltaT.txt"
+    gzip -9 -n -c "$WORK/refmaxdt/postProcessing/multiValveEngineState/60/multiValveEngineState.dat" \
+        > "$REF/maxDeltaT/multiValveEngineState.dat.gz"
     moverCase "$WORK/refcouple" engineCase 500 couple
     (cd "$WORK/refcouple" && blockMesh > log.blockMesh 2>&1 &&
         createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && foamRun > log.foamRun 2>&1) ||
@@ -547,6 +552,31 @@ if stepsMatch "$WORK/maxDeltaT/log.vela" "$REF/maxDeltaT/deltaT.txt" &&
     echo "PASS fluidMaxDeltaT time steps (fluid)"
 else
     echo "FAIL fluidMaxDeltaT time steps (fluid)"
+    fail=1
+fi
+# multiValveEngineState: the header exactly, a row per step (and the
+# start), each value within 1e-9 of its column's largest value.
+if python3 - "$WORK/maxDeltaT/postProcessing/multiValveEngineState/60/multiValveEngineState.dat" \
+    "$REF/maxDeltaT/multiValveEngineState.dat.gz" <<'PY'; then
+import gzip, sys
+a = open(sys.argv[1]).read().splitlines()
+b = gzip.open(sys.argv[2], "rt").read().splitlines()
+ha, hb = [l for l in a if l.startswith("#")], [l for l in b if l.startswith("#")]
+ra = [[float(x) for x in l.split()] for l in a if l.strip() and not l.startswith("#")]
+rb = [[float(x) for x in l.split()] for l in b if l.strip() and not l.startswith("#")]
+ok = ha == hb and len(ra) == len(rb) and all(len(x) == len(y) for x, y in zip(ra, rb))
+worst = 0.0
+if ok:
+    for j in range(len(rb[0])):
+        scale = max(abs(r[j]) for r in rb) or 1.0
+        worst = max(worst, max(abs(x[j] - y[j]) for x, y in zip(ra, rb)) / scale)
+print("  multiValveEngineState: %d rows, reference %d, header %s, max relative difference %.2e"
+      % (len(ra), len(rb), "identical" if ha == hb else "differs", worst))
+sys.exit(0 if ok and worst <= 1e-9 else 1)
+PY
+    echo "PASS multiValveEngineState function object"
+else
+    echo "FAIL multiValveEngineState function object"
     fail=1
 fi
 if stepsMatch "$WORK/maxDeltaTControl/log.vela" "$REF/maxDeltaT/deltaT.txt" > /dev/null 2>&1; then
