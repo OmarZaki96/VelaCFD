@@ -219,19 +219,20 @@ void InterSolver::setupAcmiScaling() {
 }
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
-          allowOversetPatches(d.overset);
-          Setup s{d.pressureName, true, d.compressible};
-          s.pressureReference = d.pressureReference;
-          s.noPressureReference = d.noPressureReference;
-          s.movingMesh = d.movingMesh || d.overset;
-          s.refiningMesh = d.refiningMesh && !d.overset;
-          s.layerChanges = d.layerChanges;
-          s.overset = d.overset;
-          s.stitchMovingCouples = d.stitchMovingCouples;
-          s.region = d.region;
-          return s;
-      }()),
+    : IncompressibleSolver(caseDir, log, "PIMPLE",
+                           [&] {
+                               allowOversetPatches(d.overset);
+                               Setup s{d.pressureName, true, d.compressible};
+                               s.pressureReference = d.pressureReference;
+                               s.noPressureReference = d.noPressureReference;
+                               s.movingMesh = d.movingMesh || d.overset;
+                               s.refiningMesh = d.refiningMesh && !d.overset;
+                               s.layerChanges = d.layerChanges;
+                               s.overset = d.overset;
+                               s.stitchMovingCouples = d.stitchMovingCouples;
+                               s.region = d.region;
+                               return s;
+                           }()),
       mrfUse_(d.mrf) {
     checkSupport();
 }

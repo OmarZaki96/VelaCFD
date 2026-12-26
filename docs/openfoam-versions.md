@@ -316,12 +316,20 @@ is `cellLimited Gauss linear k` (`cellMDLimited` and the face limiters still
 iterate). A bare `iterativeGauss` gradient listed in fvSolution `cache` is
 updated the same way, so it iterates only the first time it is computed.
 
+v2606's fused incompressible models `incompressibleKOmegaSST` and
+`incompressibleKEpsilon` (`libs (fusedTurbulenceModels)`) run as kOmegaSST
+and kEpsilon, and `fusedLeastSquares` runs as `leastSquares`: v2606 gives
+bit-identical fields for them (pitzDaily_fused).
+
 OpenFOAM 14 cases (`| Version:  14 |` in the banner of `system/controlDict`)
 are run with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: run
 with OpenFOAM 13 forms (controlDict header)` and an approximated notice is
 recorded, since results can differ where 14 changed a solver or a default.
-OpenFOAM 14's `XiFluid` (rewritten with unburnt and burnt phases) is
-refused. OpenFOAM 14's case syntax is read:
+OpenFOAM 14's `XiFluid` (rewritten with unburnt and burnt gas thermos) runs
+in its OpenFOAM 14 form, so far for laminar flow and RAS with turbulence
+off, uHomogeneous and bHomogeneous gases, the unstrained constant laminar
+flame speed, uniformConstant or equilibrium Xi and bXiIgnited ignition; other models are refused (see
+"XiFluid (OpenFOAM 14)" below). OpenFOAM 14's case syntax is read:
 
 - named dimension sets (`[velocity]`, `[turbulentViscosity]`,
   `[turbulentKineticEnergy]`, `[turbulentEpsilon]`, `[turbulentOmega]`,
@@ -335,8 +343,8 @@ refused. OpenFOAM 14's case syntax is read:
   OpenFOAM writes them once its Time exists (OpenFOAM 13 cases too);
 - `internalField { type zonal; defaultValue ...; zones { ... } }`: the zone
   generators (`box`, `cylinder`, `lookup`, ...) are run on the case mesh;
-  other field functions (`coded`, `surfaces`, wave and atmospheric
-  functions) are refused;
+  the `coded`, `surfaces`, wave and atmospheric field functions are read
+  too (below);
 - `functionalFixedValue` patches with a `zonal` value (evaluated once, when
   the field is read; written back as `fixedValue`);
 - the renamed turbulence inlets `turbulentKineticEnergy`,
@@ -358,8 +366,38 @@ refused. OpenFOAM 14's case syntax is read:
   `combustionProperties` and `combustionModel`).
 
 OpenFOAM 14's chemistry (`chemistryProperties` without `chemistryType`, the
-solver in its own dictionary such as `ode { solver seulex; }`) is refused:
-VelaCFD has OpenFOAM 13's EulerImplicit chemistry.
+solver in its own dictionary such as `ode { solver seulex; }`, an optional
+`type standard`) is OpenFOAM 13's chemistryModel with the ode solver, and is
+run as that; `reduction` (DAC) is read as in 13. ISAT `tabulation` is
+refused for OpenFOAM 14 cases. Gate `foundationChemistry13` (run `of14`)
+checks it against stored OpenFOAM 14 results.
+
+`waveAlpha` and `waveVelocity` as an `internalField` (the field functions
+that replace OpenFOAM 13's setWaves) are read, and so are those conditions
+without a `value` entry, which OpenFOAM 14 starts from the cell values.
+A `coded` field function (`evaluate #{ ... #}` with `field`, `C`, `t` and
+the named dimensions such as `velocity(1, 0, 0)`) is compiled like other
+coded entries and evaluated once, on the cells or, as the value of
+`functionalFixedValue`, on the patch faces; one with `update` code is
+refused. `$name` in coded code is expanded from the dictionary, as
+OpenFOAM does. Gates `of14Wave` and `of14CodedField`.
+
+The `atmosphericBoundaryLayer` field functions (`internalField` of U, k and
+epsilon), the `atmosphericBoundaryLayerVelocity`, `...TurbulentKineticEnergy`
+and `...TurbulentEpsilon` inlets and `nutAtmosphericBoundaryLayerWallFunction`
+read `constant/atmosphericBoundaryLayerProperties` (`z0` and `zGround` as
+constants). The inlets run as OpenFOAM 13's `atmBoundaryLayerInlet*` with
+OpenFOAM 14's profile: U from `max(z - zGround + z0, z0)` and, with
+`Ulower`, `Ulower` added to U and `kLower`/`epsilonLower` below the ground.
+Gate `of14Atmospheric`.
+
+A `surfaces` field function starts from `defaultValue` and, for each
+cylinder, sphere or plane in turn, blends the field towards the surface's
+`value` by the fraction of each cell inside it (of each face, for a
+`functionalFixedValue` patch). The fraction is OpenFOAM 14's: the cell cut
+on its edges at the zero level of the points' signed distances to the
+surface. Other surface types (box, triSurface) are refused. Gate
+`of14SurfacesField`.
 
 Gate `of14CaseSyntax` checks the syntax on a small channel against stored
 OpenFOAM 14 results.
@@ -1010,6 +1048,81 @@ Checked against OpenFOAM 13: SnakeRiverCanyon with tight solvers, 3 steps,
 1e-11 (with the tutorial's GAMG at 1e-8 the two codes' solver paths
 differ by 2 cm out of 50 m); gate foundationMovingMesh (SBRStress and
 Laplacian solvers on a box pressed onto a wavy terrain) 1e-15.
+
+### XiFluid (OpenFOAM 14)
+
+OpenFOAM 14's XiFluid holds two gas thermos, the unburnt gas
+(`physicalProperties.u`, `T.u`, `h.u`) and the burnt gas
+(`physicalProperties.b`, `T.b`, `h.b`), and their mixture by the regress
+variable b (c = 1 - b): rho = 1/(b/rho_u + c/rho_b), psi alike, mu = b mu_u
++ c mu_b. The momentum and pressure equations are isothermalFluid's with the
+mixture; the pressure corrector's `correctRho(p - p0)` adds psi dp to each
+gas's density. Each step's thermophysical predictor:
+
+- at ignition (bXiIgnited: the first step) the burnt gas takes h.b = h.u +
+  hf_u - hf_b;
+- b: an implicit predictor, upwind on alphaPhi.u = phi + phiSt (phiSt =
+  interpolate(rho_u Su Xi) nf), with the stabilising sink rho_u Su Xi mgbStab
+  max(bMin - b, 0), then OpenFOAM 14's MULES corrector with a density, the
+  `div(phi,b)` scheme's flux corrections of phi and phiSt limited together;
+- alphaPhi.u becomes the corrected b flux and alphaPhi.b = phi - alphaPhi.u;
+- h.u and h.b: ddt(b rho h) + div(alphaPhi, h) + the stabilisation where b
+  (or c) is below bMin + the kinetic energy and pressure work terms, with the
+  b equation's source moving enthalpy (h.u + hf_u - hf_b) from one gas to
+  the other;
+- the thermo correction (both gases, then the mixture).
+
+With RAS the flame diffusivity is rho nut (b's laplacian), the
+stabilisation uses rho (nut + nu_gas), and each gas's heat flux is its
+unityLewisEddyDiffusivity (the default; `Prt` from
+`constant/thermophysicalTransport.u` or `.b`, default 1): alphat.u =
+rho_u nut/Prt, computed at the start of each step, with alphaEff = kappa/Cp
++ alphat. The `equilibrium` Xi model sets Xi = 1 + profile (XiEq - 1) after
+the b solve, with a `constant` XiEq and the `uniform`, `linear` (1 + 2 s
+(0.5 - b)) or `cubic` (1 + s (2 (0.5 - b))^3) profile, s = `XiShapeCoeff`
+(default 1).
+
+The `transport` Xi model solves ddt(rho, Xi) + div(phi + phiSt, Xi) -
+Sp(div(phiSt), Xi) - laplacian(Db, Xi) = rho R - Sp(rho (R - G), Xi), with R
+= GEta XiEqEta/(XiEqEta - 0.999), XiEq* = R/(R - GEta), XiEq = 1 + profile
+(XiEq* - 1) and G = R (XiEq - 1)/XiEq, the strain-rate reduction rho max((n
+& n) tr(grad U) - n & grad U & n, 0) (default on), then Xi >= 1 and Xi <= 2
+XiEqEta. It reads `0/Xi` and writes Xi. The `Gulder` XiEq is 1 + XiEqCoeff
+(0.62) sqrt(u'/max(Su, SuMin)) Re_eta, with u' = sqrt(2/3 k) and the
+Kolmogorov time sqrt(|mu_u/(rho_u epsilon)|) (`SuMin` defaults to 1% of the
+initial mean Su); the `KTS` generation rate is GEtaCoeff (0.28) over that
+time. The `Gulder` unstrained flame speed is W Phi^eta exp(-xi (Phi -
+1.075)^2) (T_u/300)^alpha (p/1.013e5)^beta, on cells and patches, its
+coefficients from the `fuel` sub-dictionary and Phi from
+`physicalProperties.u`; the `RaviPetersen` speed is v1912's correlation
+(its equivalence-ratio points named `PhiPoints`), also on cells and patches. `constantbXiIgnition` adds the sink rho_u
+strength/(duration (b + 0.001)) on its cell zone while igniting, and
+`bXiKernelCorr` the kernel-propagation sink rho_u Su Xi max(Ak f(b)/Vkd -
+mgb/max(b, bMin), 0) with a `cylindrical`, `spherical` or `planar` kernel
+area, both as OpenFOAM 14. The heat of formation that moves with the b
+source is each gas's ha - hs at standard conditions (janaf keeps it in its
+polynomial).
+
+Supported so far: laminar flow and RAS models (turbulence on or off),
+uHomogeneous/bHomogeneous gases, the `unstrained` laminar flame speed with
+the `constant`, `Gulder` and `RaviPetersen` models, `uniformConstant`, `equilibrium` and
+`transport` Xi (constant or Gulder XiEq, KTS generation), `bXiIgnited`,
+`constantbXiIgnition` and `bXiKernelCorr` ignition, Euler time stepping,
+serial runs. Periodic ignition (`period`, `combustionDuration`), the
+curvature and differential-propagation Xi reductions and other models are
+refused. The 1Dlaminar, 1D and moriyoshiHomogeneous (propane and hydrogen)
+tutorials match OpenFOAM 14: their first step to round-off; later steps of 1Dlaminar within OpenFOAM
+14's own spread when its initial pressure is perturbed by 1e-15, 1D to 1e-9
+over 20 steps with linear schemes (its limitedLinear schemes on
+near-uniform temperatures amplify round-off, in OpenFOAM 14 too), and
+moriyoshiHomogeneous to 2e-7 over 20 steps with OpenFOAM's sequential DILU
+order (`VELA_NATURAL_DIC=1`), below OpenFOAM 14's own spread after one step
+(1.7e-6 with the pressure perturbed by 1e-12; the hydrogen case 1e-6, equal
+to OpenFOAM 14's own spread over the same 20 steps). Gate `of14XiFluid` (a
+laminar flame, a RAS flame with turbulence off, and a turbulent kernel in a
+closed 2-D box with LaunderSharmaKE, transported Gulder/KTS Xi, the Gulder
+or RaviPetersen flame speed, janaf gases, timed ignition and the kernel
+correction).
 
 ### XiFluid (OpenFOAM 13)
 

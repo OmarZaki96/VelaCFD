@@ -317,6 +317,18 @@ void setFoundationLegacy(bool on) {
 bool foundationLegacy() { return foundationLegacyFlag(); }
 
 namespace {
+CaseLocal<int> foundationVersionValueStore(0);  // per case (vela ensemble)
+int& foundationVersionValue() { return foundationVersionValueStore.get(); }
+}  // namespace
+void setFoundationVersion(int v) { foundationVersionValue() = v; }
+int foundationVersion() { return foundationVersionValue(); }
+namespace {
+CaseLocal<bool> keepOf14PatchFormsStore(false);  // per case (vela ensemble)
+}  // namespace
+void setKeepOf14PatchForms(bool on) { keepOf14PatchFormsStore.get() = on; }
+bool keepOf14PatchForms() { return keepOf14PatchFormsStore.get(); }
+
+namespace {
 CaseLocal<bool> steadyCorrectorsFlagValue(false);  // per case (vela ensemble)
 bool& steadyCorrectorsFlag() { return steadyCorrectorsFlagValue.get(); }
 }  // namespace
@@ -334,14 +346,6 @@ int& esiVersionFlag() { return esiVersionFlagValue.get(); }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
 
-namespace {
-int& foundationVersionFlag() {
-    static int v = 0;
-    return v;
-}
-}  // namespace
-void setFoundationVersion(int version) { foundationVersionFlag() = version; }
-int foundationVersion() { return foundationVersionFlag(); }
 namespace {
 CaseLocal<bool> combinedWallFlagValue(true);  // per case (vela ensemble)
 bool& combinedWallFlag() { return combinedWallFlagValue.get(); }
@@ -438,8 +442,7 @@ int foundationBannerVersion(const std::string& caseDir) {
     const std::size_t end = text.find("FoamFile");
     const std::size_t site = text.find("openfoam.org");
     const std::size_t v = text.find("Version:");
-    if (site == std::string::npos || v == std::string::npos ||
-        (end != std::string::npos && (v > end || site > end)))
+    if (site == std::string::npos || v == std::string::npos || (end != std::string::npos && (v > end || site > end)))
         return 0;
     std::size_t i = v + 8;
     while (i < text.size() && text[i] == ' ') ++i;
@@ -666,6 +669,9 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "bXiKernelCorr") {
+                    // OpenFOAM 14 XiFluid's ignition-kernel correction.
+                    r.bXiKernelCorr.emplace_back(n, p.string());
                 } else if (type == "phaseTurbulenceStabilisation") {
                     // OpenFOAM 13 multiphaseEuler: only its solver applies them.
                     for (const char* k : {"type", "libs"})
@@ -1084,6 +1090,13 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
         refuse("momentumTransport", t.file + ": " + t.simulationType + "/viscosityModel " + viscosityModel +
                                         " (generalised Newtonian) is not supported; only Newtonian");
     if (const Dictionary* c = sub.findDict(t.model + "Coeffs")) t.coeffs = *c;
+    // OpenFOAM v2606's fused incompressible models (libfusedTurbulenceModels):
+    // kEpsilon and kOmegaSST with their loops fused. v2606 gives bit-identical
+    // fields to the plain models (checked on pitzDaily_fused), so they run as
+    // those, with the coefficients read from the fused model's dictionary.
+    if (!foundationDialect() && t.simulationType == "RAS" &&
+        (t.model == "incompressibleKOmegaSST" || t.model == "incompressibleKEpsilon"))
+        t.model = t.model == "incompressibleKOmegaSST" ? "kOmegaSST" : "kEpsilon";
     if (foundationDialect()) foundationThermophysicalTransport(t);
     return t;
 }
@@ -1107,13 +1120,17 @@ void Case::reloadSystem() {
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
     // OpenFOAM v2412's fusedGauss grad, div and laplacian schemes are Gauss
     // with the loops fused (libfusedFiniteVolume): the same discretisation.
+    // fusedLeastSquares is leastSquares the same way.
     for (const char* section : {"gradSchemes", "divSchemes", "laplacianSchemes"}) {
         const Dictionary* d = fvSchemes_.findDict(section);
         if (!d) continue;
         for (const Entry* e : d->entries()) {
             if (!e->isStream()) continue;
             for (Token& t : const_cast<Entry*>(e)->stream())
-                if (t.isWord("fusedGauss")) t.text = "Gauss";
+                if (t.isWord("fusedGauss"))
+                    t.text = "Gauss";
+                else if (t.isWord("fusedLeastSquares"))
+                    t.text = "leastSquares";
         }
     }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();

@@ -100,6 +100,11 @@ int foundationBannerVersion(const std::string& caseDir);
 // utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
 void setFoundationVersion(int version);
 int foundationVersion();
+// Decomposing or reconstructing utilities keep OpenFOAM 14's atmospheric
+// boundary layer patch conditions as written (with their profile as the
+// value) instead of reading them as the solver's equivalent conditions.
+void setKeepOf14PatchForms(bool on);
+bool keepOf14PatchForms();
 // hexRef8's level0Edge file class: OpenFOAM 14 keeps it as a
 // localUniformDimensionedScalarField, earlier releases (and ESI) as a
 // uniformDimensionedScalarField.
@@ -182,6 +187,8 @@ struct FoundationOptions {
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;
+    // OpenFOAM 14 bXiKernelCorr: entry name, file.
+    std::vector<std::pair<std::string, std::string>> bXiKernelCorr;
     // fvModels `radiation` (with constant/radiationProperties): OpenFOAM 13
     // corrects the radiation model while it assembles the energy equation.
     bool radiation = false;

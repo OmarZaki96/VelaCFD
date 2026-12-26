@@ -3066,6 +3066,15 @@ AtmBoundaryLayerInletPatchField<T>::AtmBoundaryLayerInletPatchField(const FvCont
     double v = 0;
     if (d.readIfPresent("kappa", v)) kappa_ = static_cast<scalar>(v);
     if (d.readIfPresent("Cmu", v)) Cmu_ = static_cast<scalar>(v);
+    // Set when the case's OpenFOAM 14 atmosphericBoundaryLayer* condition was
+    // read into this one (vela/io/field_io.cpp).
+    of14_ = d.getOrDefault<bool>("velaOpenFOAM14", false);
+    if (of14_) {
+        offset_ = d.found("Ulower");
+        if (d.readIfPresent("Ulower", v)) Ulower_ = static_cast<scalar>(v);
+        if (d.readIfPresent("kLower", v)) kLower_ = static_cast<scalar>(v);
+        if (d.readIfPresent("epsilonLower", v)) epsilonLower_ = static_cast<scalar>(v);
+    }
     const std::size_t n = static_cast<std::size_t>(this->size_);
     z0_ = io::readPatchFunction1Constant(d, "z0", 1, n);
     Cf_.resize(n);
@@ -3145,6 +3154,21 @@ std::vector<T> AtmBoundaryLayerInletPatchField<T>::profile() const {
             continue;
         }
         const scalar dz = dot(zDir, Cf_[i]) - static_cast<scalar>(zGround_[i]) + z0;
+        if (of14_) {
+            // OpenFOAM 14 atmosphericBoundaryLayer::U, k, epsilon.
+            const scalar zmg = dot(zDir, Cf_[i]) - static_cast<scalar>(zGround_[i]);
+            if constexpr (std::is_same_v<T, Vec3>) {
+                const scalar Un = (Ustar / kappa_) * std::log(std::max(zmg + z0, z0) / z0);
+                out[i] = offset_ ? flowDir * Un + flowDir * Ulower_ : flowDir * Un;
+            } else if (q_ == Quantity::k) {
+                const scalar k = Ustar * Ustar / std::sqrt(Cmu_);
+                out[i] = offset_ && zmg < 0 ? kLower_ : k;
+            } else {
+                const scalar e = Ustar * Ustar * Ustar / (kappa_ * (zmg + z0));
+                out[i] = offset_ && zmg < 0 ? epsilonLower_ : e;
+            }
+            continue;
+        }
         if constexpr (std::is_same_v<T, Vec3>) {
             out[i] = flowDir * ((Ustar / kappa_) * std::log(dz / z0));
         } else if (q_ == Quantity::k) {

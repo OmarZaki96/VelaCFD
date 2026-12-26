@@ -270,7 +270,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     } else {
         pt_ = p_.get();
     }
-    thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
+    if (premixed && io::foundationVersion() >= 14)
+        makeUbThermo14();
+    else
+        thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
     // OpenFOAM 13: alphaEff = kappa/Cpv + alphat (v1912 scales alphat by Cp/Cv too).
     // (A thermophysical transport library rule: legacy applications on
     // OpenFOAM 13 cases too.)
@@ -287,7 +290,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         if (thermo_->nSpecies() > 0)
             io::refuse("dynamicMesh", "dynamicRefineFvMesh with a multi-component mixture is not supported yet");
     }
-    if (thermo_->unburnt() != premixed)
+    if (!uThermo14_ && thermo_->unburnt() != premixed)
         io::refuse("thermophysicalProperties",
                    premixed ? "XiFoam needs heheuPsiThermo" : "heheuPsiThermo is the thermo of XiFoam only");
     {
@@ -617,7 +620,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // addNonUnityLewisHeatFlux); unityLewis models stay fvm::laplacian(alphaEff, he).
     temperatureHeatFlux_ = foundationPressureWork_ && turbulenceProps_->temperatureGradientHeatFlux;
     if (temperatureHeatFlux_) thermo_->Cp(thermoCpCells_, thermoCpBoundary_);
-    if (turbulence_->findField("nut")) {
+    // OpenFOAM 14 XiFluid: each gas has its own alphat (XiSolver).
+    if (turbulence_->findField("nut") && !uThermo14_) {
         alphatData_ = case_.readField("alphat", startTimeName_);
         alphat_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, alphatData_));
         double prt = 1.0;
@@ -791,6 +795,51 @@ const fv::volScalarField* CompressibleSolver::laminarViscosityField() const {
 }
 
 void CompressibleSolver::rhoFromThermo() { thermo_->rho(*rho_); }
+
+void CompressibleSolver::makeUbThermo14() {
+    // OpenFOAM 14 XiFluid's ubRhoThermo: the regress variable b, the
+    // unburnt (physicalProperties.u, T.u, h.u) and burnt (.b) gas thermos
+    // and their mixture (thermo_): rho = 1/(b/rho_u + c/rho_b), psi alike,
+    // mu = b mu_u + c mu_b.
+    const fv::FvContext& ctx = *ctx_;
+    b14Data_ = case_.readField("b", startTimeName_);
+    b14_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, b14Data_));
+    const auto settingsOf = [&](const std::string& phase) {
+        const std::string file = case_.constantDir() + "/physicalProperties." + phase;
+        if (!io::fileExists(file))
+            io::refuse("physicalProperties", "XiFluid: constant/physicalProperties." + phase + " not found");
+        io::Dictionary d = io::readDictionary(file, case_.parseOptions());
+        io::Dictionary& tt = d.subDict("thermoType");
+        const std::string type = tt.get<std::string>("type"), mix = tt.get<std::string>("mixture");
+        const bool u = phase == "u";
+        const std::string wantType = u ? "uRhoThermo" : "bRhoThermo", wantMix = u ? "uHomogeneous" : "bHomogeneous";
+        if (type != wantType || mix != wantMix)
+            io::refuse("physicalProperties", file + ": OpenFOAM 14 XiFluid: only " + wantType + " with the " +
+                                                 wantMix + " mixture is supported yet (not " + type + " " + mix + ")");
+        if (tt.get<std::string>("energy") != "sensibleEnthalpy")
+            io::refuse("physicalProperties", file + ": OpenFOAM 14 XiFluid needs sensibleEnthalpy");
+        tt.setText("type", "heRhoThermo");
+        tt.setText("mixture", "pureMixture");
+        io::Dictionary gas = d.subDict(u ? "reactants" : "products");
+        d.set("mixture", std::move(gas));
+        return thermo::parseThermoSettings(std::move(d), file, &case_);
+    };
+    const auto make = [&](const std::string& phase) {
+        const io::FieldData td = case_.readField("T." + phase, startTimeName_);
+        auto t = std::make_unique<thermo::FluidThermo>(ctx, settingsOf(phase), td, *pt_);
+        t->he().setName("h." + phase);
+        return t;
+    };
+    uThermo14_ = make("u");
+    bThermo14_ = make("b");
+    io::FieldData tm = uThermo14_->TwriteData();
+    tm.name = "T";
+    thermo_ = std::make_unique<thermo::FluidThermo>(ctx, settingsOf("u"), std::move(tm), *pt_);
+    thermo_->setUbMixture(*uThermo14_, *bThermo14_, *b14_);
+    ctx_->registry().add(uThermo14_->T());
+    ctx_->registry().add(bThermo14_->T());
+    ctx_->registry().add(*b14_);
+}
 
 bool CompressibleSolver::keepsOldTime(const std::string& name) const {
     // rho, p, the energy and K have time derivatives in the equations.
@@ -1908,6 +1957,10 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
     // psip0 = psi*p before the pressure solution (transient).
     fv::volScalarField psip0 = scalarTemp(ctx, "psip0");
     if (transient_ || o.simpleParcel) product(psip0, psi, p);
+    if (thermo_->ubMixture()) {
+        ubP0c_ = p.internal().clone();
+        ubP0b_ = p.boundary().clone();
+    }
 
     // rAU = 1/A, extrapolated to the boundary.
     fv::volScalarField rAU(ctx, "(1|A(U))", scalar(0), "zeroGradient");
@@ -2944,6 +2997,16 @@ void CompressibleSolver::correctThermoRho(const fv::volScalarField& psip0, bool 
     scalar* o1 = dc.data();
     scalar* o2 = db.data();
     const scalar big = std::numeric_limits<scalar>::max();
+    if (thermo_->ubMixture()) {
+        // OpenFOAM 14 ubRhoThermo: correctRho(p - p0).
+        if (twoPart || ubP0c_.size() != nc) throw std::logic_error("ubRhoThermo: correctRho without p0");
+        const scalar* p0c = ubP0c_.data();
+        const scalar* p0b = ubP0b_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { o1[c] = pc[c] - p0c[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { o2[b] = pb[b] - p0b[b]; });
+        thermo_->correctRho(dc, db, clip ? rhoMin_ : -big, clip ? rhoMax_ : big);
+        return;
+    }
     if (twoPart) {
         // simpleCoalParcelFoam: thermo.rho() -= psi*p before the pressure
         // solution, thermo.rho() += psi*p after it.
@@ -3359,7 +3422,14 @@ void CompressibleSolver::writeFieldsRho() {
     std::vector<io::FieldData> data;
     data.push_back(toFieldData(*U_, Udata_));
     data.push_back(toFieldData(*p_, pdata_));
-    data.push_back(thermo_->TwriteData());
+    if (uThermo14_) {
+        // OpenFOAM 14 XiFluid writes T.u, T.b and b (no mixture T).
+        data.push_back(uThermo14_->TwriteData());
+        data.push_back(bThermo14_->TwriteData());
+        data.push_back(toFieldData(*b14_, b14Data_));
+    } else {
+        data.push_back(thermo_->TwriteData());
+    }
     // The buoyant solvers write p (not rho).
     if (buoyant_) {
         data.push_back(toFieldData(*pt_, ptData_));

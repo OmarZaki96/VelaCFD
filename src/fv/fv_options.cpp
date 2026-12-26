@@ -1221,9 +1221,9 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
         const bool movingGeometric =
             std::any_of(moving.begin(), moving.end(), [](const CellSelection* m) { return !m->cellTypeSelection(); });
         if (movingGeometric) {
-            static const char* const movable[] = {
-                "scalarSemiImplicitSource",   "vectorSemiImplicitSource",   "symmTensorSemiImplicitSource",
-                "scalarFixedValueConstraint", "vectorFixedValueConstraint", "symmTensorFixedValueConstraint"};
+            static const char* const movable[] = {"scalarSemiImplicitSource",     "vectorSemiImplicitSource",
+                                                  "symmTensorSemiImplicitSource", "scalarFixedValueConstraint",
+                                                  "vectorFixedValueConstraint",   "symmTensorFixedValueConstraint"};
             bool ok = false;
             for (const char* m : movable) ok = ok || type == m;
             if (!ok)

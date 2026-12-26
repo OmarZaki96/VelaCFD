@@ -443,6 +443,13 @@ protected:
     std::vector<parallel::ProcessorPatch> ltsProcs_;
     long long startTimeIndex_ = 0;
     std::unique_ptr<thermo::FluidThermo> thermo_;
+    // OpenFOAM 14 XiFluid (ubRhoThermo): the unburnt and burnt gas thermos
+    // and the regress variable b; thermo_ holds their mixture.
+    std::unique_ptr<thermo::FluidThermo> uThermo14_, bThermo14_;
+    std::unique_ptr<fv::volScalarField> b14_;
+    io::FieldData b14Data_;
+    void makeUbThermo14();
+    Array<scalar> ubP0c_, ubP0b_;  // p before the pressure solution (ubRhoThermo correctRho(p - p0))
     // Thermal radiation (buoyant solvers; null without a model).
     std::unique_ptr<Radiation> radiation_;
     // fireFoam: radiation->correct() before the energy equation (the

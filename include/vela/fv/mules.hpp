@@ -72,6 +72,10 @@ struct Controls {
     bool foundation = false;
     scalar tol = 0;
     bool globalBounds = false;
+    // The Foundation corrector with a density (OpenFOAM 14 CMULES
+    // correct(rho, ...)): SuCorr = V (rho rDeltaT - Sp) psi and
+    // psi = ((rho rDeltaT - Sp) psi - div(phiCorr))/(rho rDeltaT - Sp).
+    bool foundationRho = false;
 };
 // Reads the limiter settings; the corrector form requires nLimiterIter.
 Controls readControls(const io::Dictionary& solverDict, bool corrector);
@@ -91,9 +95,12 @@ Controls readFoundationControls(const io::Dictionary& solverDict);
 // rho, when given, is a per-cell density of the transported quantity
 // (MULES::correct(rho, psi, ...)): psi = (rho psi rDeltaT + Su -
 // div(phiCorr))/(rho rDeltaT - Sp).
+// lambdaOut, when given, receives the face limiter (OpenFOAM's list form
+// scales each of the summed corrections by it).
 void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi, surfaceScalarField& phiCorr,
              scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc = nullptr,
-             const scalar* Sp = nullptr, const scalar* Su = nullptr, const scalar* rho = nullptr);
+             const scalar* Sp = nullptr, const scalar* Su = nullptr, const scalar* rho = nullptr,
+             Array<scalar>* lambdaOut = nullptr);
 
 // OpenFOAM 13 CMULES::limitCorr(controls, rho = 1, psi, phiBD, phiCorr, Sp,
 // psiMax, psiMin) (Controls::foundation): limits phiCorr in place, psi

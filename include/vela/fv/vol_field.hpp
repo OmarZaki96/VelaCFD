@@ -51,6 +51,8 @@ public:
 
     const FvContext& context() const { return *ctx_; }
     const std::string& name() const { return name_; }
+    // Renames the field (before it is registered or written).
+    void setName(std::string name) { name_ = std::move(name); }
 
     Array<T>& internal() { return internal_; }
     const Array<T>& internal() const { return internal_; }

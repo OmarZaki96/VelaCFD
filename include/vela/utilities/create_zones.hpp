@@ -58,6 +58,10 @@ GeneratedZone generateZone(const PolyMesh& mesh, io::MeshExtras& extras, const s
 // zone's value on the cells its zone generator selects, in order. The
 // zones are generated on the mesh of the field's case (or region).
 void registerZonalInternalField();
+// OpenFOAM 14 waveAlpha/waveVelocity internal fields (set_waves.cpp).
+std::vector<double> waveFieldFunctionValues(const std::string& caseDir, const std::string& region,
+                                            const std::string& timeName, const io::Dictionary& spec, int nComp,
+                                            const PolyMesh& mesh);
 // controlDict InfoSwitches/writeOptionalEntries set.
 bool writeOptionalEntries(const std::string& caseDir);
 

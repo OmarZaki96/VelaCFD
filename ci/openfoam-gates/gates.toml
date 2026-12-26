@@ -1607,7 +1607,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationChemistry13"
-title = "OpenFOAM 13 chemistryModel (mass-fraction ODE, analytic jacobian, every rate form, reaction Tlow/Thigh; EulerImplicit and seulex) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 chemistryModel (mass-fraction ODE, analytic jacobian, every rate form, reaction Tlow/Thigh; EulerImplicit and seulex) against stored OpenFOAM 13 results, and the OpenFOAM 14 chemistry layout against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/foundation_chemistry13_validation.sh"
 estimate = 1
@@ -2730,6 +2730,48 @@ name = "of14CaseSyntax"
 title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2606FusedModels"
+title = "OpenFOAM v2606 fused incompressible models and schemes (incompressibleKOmegaSST, incompressibleKEpsilon, fusedGauss, fusedLeastSquares) against stored v2606 fields"
+shard = "solvers-1"
+script = "tests/solvers/v2606_fused_models_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14Wave"
+title = "OpenFOAM 14 waveAlpha and waveVelocity field functions and value-less wave conditions on a 2-D wave channel against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/solvers/of14_wave_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14CodedField"
+title = "OpenFOAM 14 coded field functions (internalField and functionalFixedValue, named dimensions, $variables in the code) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_coded_field_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14Atmospheric"
+title = "OpenFOAM 14 atmospheric boundary layer (field functions, atmosphericBoundaryLayer* inlets with Ulower offsets, nutAtmosphericBoundaryLayerWallFunction) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_atmospheric_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14SurfacesField"
+title = "OpenFOAM 14 surfaces field function (cylinder, sphere and plane inside fractions, internalField and functionalFixedValue) against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/io/of14_surfaces_field_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of14XiFluid"
+title = "OpenFOAM 14 XiFluid (ubRhoThermo unburnt/burnt gases, bounded b predictor with MULES, h.u and h.b; RAS, transported Gulder/KTS Xi, Gulder flame speed, timed ignition and kernel correction) on a 1-D flame and a 2-D turbulent kernel against stored OpenFOAM 14 fields"
+shard = "solvers-1"
+script = "tests/solvers/of14_xifluid_validation.sh"
 estimate = 1
 
 [[gate]]
