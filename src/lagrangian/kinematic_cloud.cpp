@@ -8020,7 +8020,11 @@ void KinematicCloud::inject(double time, double deltaT) {
                     mesh_.cellFaces()[static_cast<std::size_t>(mesh_.cellOffsets()[static_cast<std::size_t>(cell)])];
                 st.tetPt = 1;
                 st.face = -1;
-                st.stepFraction = 0;
+                // v2412: particle(mesh, position, celli) starts at step
+                // fraction 1, so on a moving mesh it is located in the moved
+                // geometry; checkParcelProperties then sets the step
+                // fraction (sf0).
+                st.stepFraction = !foundation_ && io::v2412Dialect() ? 1 : 0;
                 if (direct) st = st13;
                 pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, in.injectorId);
                 if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);

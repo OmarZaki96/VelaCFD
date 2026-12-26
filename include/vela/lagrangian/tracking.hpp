@@ -520,7 +520,8 @@ VELA_HD inline scalar trackToMovingTri(const TrackMeshView& m, TrackState& s, co
     }
     s.y = yH;
     tetTri = iH;
-    s.stepFraction += fraction * muH * detA[0];
+    // v2412 multiplies the advance first (advance = muH*detA[0]).
+    s.stepFraction += m.v2412 ? fraction * (muH * detA[0]) : fraction * muH * detA[0];
     if (m.v2412) updateBehind(s, muH, detA[0], x1);
     return iH != -1 ? scalar(1) - muH * detA[0] : scalar(0);
 }

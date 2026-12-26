@@ -21,16 +21,25 @@
 #                     packing correction and writes it);
 #   injectionChannel  relaxation damping + stochastic isotropy, patch
 #                     injection with normal sizes, every block count halved
-#                     (rounded up), 4 steps.
+#                     (rounded up), 4 steps;
+#   columnDyM         column run as v2412's MPPICDyMFoam/column (the mesh
+#                     moves, correctPhi no), 8 steps: the carrier flux is
+#                     Sf & Ucf made relative, and a parcel's step fraction
+#                     advances by fraction*(muH*detA) (v2412's order: in
+#                     step 6 one parcel otherwise ends 1 ulp short of 1 and
+#                     takes an extra sub-step with a full packing
+#                     correction); fields and parcel U and UCorrect.
 # Converged linear solvers. OpenFOAM v1912, which CI installs, has no v2412,
 # so the fields are compared with what OpenFOAM v2412 computed for the same
 # cases, stored in tests/lagrangian/data/v2412MPPIC/<case> (17 digits);
 # TOL 1e-9 (U.air of column has an absolute floor: it is round-off, 1e-14).
 # Checks: the log names the v2412 forms; each case with a v1912 banner must
-# FAIL against its reference.
+# FAIL against its reference (columnDyM: be refused, v1912 has no MPPIC
+# packing on a moving mesh).
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored references
-# (with FOAM_TUTORIALS pointing at the v1912 tutorials, the cases CI runs).
+# (with FOAM_TUTORIALS pointing at the v1912 tutorials, the cases CI runs);
+# MAKE_REFERENCE_CASES limits it to the cases named.
 #
 # Usage: tests/lagrangian/v2412_mppic_validation.sh <build-dir> [work-dir]
 
@@ -70,8 +79,12 @@ open(p, "w").write(s2)
 PY
 }
 
-endTime() {  # <case>
-    python3 - "$1/system/controlDict" "$NSTEPS" <<'PY'
+nSteps() {  # <case name>
+    if [ "$1" = columnDyM ]; then echo 8; else echo "$NSTEPS"; fi
+}
+
+endTime() {  # <case> <steps>
+    python3 - "$1/system/controlDict" "$2" <<'PY'
 import re, sys
 s = open(sys.argv[1]).read()
 dt = float(re.search(r"\ndeltaT\s+([^;]+);", s).group(1))
@@ -79,11 +92,13 @@ print(repr(dt * int(sys.argv[2])))
 PY
 }
 
-makeCase() {  # <dir> <tutorial> <release>
-    local c=$1
+makeCase() {  # <dir> <case name> <release>
+    local c=$1 src=$2 n
+    [ "$2" = columnDyM ] && src=column
+    n=$(nSteps "$2")
     rm -rf "${c:?}"
     mkdir -p "$c"
-    cp -r "$TUT/$2/0" "$TUT/$2/constant" "$TUT/$2/system" "$c/"
+    cp -r "$TUT/$src/0" "$TUT/$src/constant" "$TUT/$src/system" "$c/"
     chmod -R u+w "$c"
     rm -rf "$c/constant/polyMesh"
     if [ "$2" = injectionChannel ]; then
@@ -97,7 +112,7 @@ s = re.sub(r"\)\s*\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)\s*simpleGrading",
 open(p, "w").write(s)
 PY
     fi
-    if [ "$2" = column ]; then
+    if [ "$src" = column ]; then
         cat > "$c/constant/dynamicMeshDict" <<'EOF'
 FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
 dynamicFvMesh dynamicMotionSolverFvMesh;
@@ -107,12 +122,16 @@ amplitude (3 0 0);
 omega 0.1;
 EOF
     fi
+    if [ "$2" = columnDyM ]; then
+        edit "$c/system/controlDict" "re.sub(r'\napplication\s+[^;]*;', '\napplication MPPICDyMFoam;', s)"
+        edit "$c/system/fvSolution" "re.sub(r'(\nPIMPLE\s*\{)', r'\\1\n    correctPhi no;', s)"
+    fi
     sed -i "0,/Version:  v[0-9]*/s//Version:  $3/" "$c/system/controlDict"
     grep -q "Version:  $3 " "$c/system/controlDict" || { echo "no banner in the tutorial's controlDict"; exit 1; }
     local et
-    et=$(endTime "$c")
+    et=$(endTime "$c" "$n")
     edit "$c/system/controlDict" "re.sub(r'\nendTime\s+[^;]*;', '\nendTime $et;', s)"
-    edit "$c/system/controlDict" "re.sub(r'\nwriteInterval\s+[^;]*;', '\nwriteInterval $NSTEPS;', s)"
+    edit "$c/system/controlDict" "re.sub(r'\nwriteInterval\s+[^;]*;', '\nwriteInterval $n;', s)"
     edit "$c/system/controlDict" "re.sub(r'\nwriteControl\s+[^;]*;', '\nwriteControl timeStep;', s)"
     edit "$c/system/controlDict" "re.sub(r'\nwriteFormat\s+[^;]*;', '\nwriteFormat ascii;', s)"
     edit "$c/system/controlDict" "re.sub(r'\nwritePrecision\s+[^;]*;', '\nwritePrecision 17;', s)"
@@ -130,17 +149,19 @@ PY
     echo "$et"
 }
 
-CASES="column injectionChannel"
+CASES="column injectionChannel columnDyM"
 if [ -n "$MAKE_REFERENCE" ]; then
-    rm -rf "${REF:?}"
-    for t in $CASES; do
+    for t in ${MAKE_REFERENCE_CASES:-$CASES}; do
         c="$WORK/$t"
         et=$(makeCase "$c" "$t" v2412)
-        (cd "$c" && blockMesh > log.blockMesh 2>&1 && MPPICFoam > log.MPPICFoam 2>&1) ||
-            { echo "MPPICFoam failed in $c"; tail "$c/log.MPPICFoam"; exit 1; }
+        app=MPPICFoam
+        [ "$t" = columnDyM ] && app=MPPICDyMFoam
+        (cd "$c" && blockMesh > log.blockMesh 2>&1 && $app > log.$app 2>&1) ||
+            { echo "$app failed in $c"; tail "$c/log.$app"; exit 1; }
+        rm -rf "${REF:?}/$t"
         mkdir -p "$REF/$t"
         cp "$c/$et/alpha.air" "$c/$et/U.air" "$c/$et/p" "$REF/$t/"
-        if [ "$t" = column ]; then
+        if [ "$t" != injectionChannel ]; then
             cp "$c/$et/lagrangian/kinematicCloud/U" "$REF/$t/parcelU"
             cp "$c/$et/lagrangian/kinematicCloud/UCorrect" "$REF/$t/parcelUCorrect"
         fi
@@ -225,9 +246,20 @@ for t in $CASES; do
     echo "$out" | grep -v WORST
     w=$(echo "$out" | sed -n 's/^WORST //p')
     python3 -c "import sys; sys.exit(0 if $w <= $TOL else 1)" || { echo "  FAILED"; fail=1; }
-    if [ "$t" = column ]; then cmpParcels "$c/$et/lagrangian/kinematicCloud" "$REF/$t" || fail=1; fi
+    if [ "$t" != injectionChannel ]; then cmpParcels "$c/$et/lagrangian/kinematicCloud" "$REF/$t" || fail=1; fi
     o="$WORK/${t}_v1912"
     makeCase "$o" "$t" v1912 > /dev/null
+    if [ "$t" = columnDyM ]; then
+        # v1912 has no MPPIC packing on a moving mesh: refused by name.
+        (cd "$o" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1) &&
+            { echo "  control: a v1912 banner ran MPPIC packing on a moving mesh  FAILED"; fail=1; continue; }
+        if grep -q "MPPIC packing and damping models do not support moving meshes" "$o/log.vela"; then
+            echo "  control: a v1912 banner is refused (no MPPIC packing on a moving mesh), as it should"
+        else
+            echo "  control: a v1912 banner failed for another reason  FAILED"; tail -3 "$o/log.vela"; fail=1
+        fi
+        continue
+    fi
     run "$o"
     w=$(cmp "$o/$et" "$REF/$t" alpha.air U.air p | sed -n 's/^WORST //p')
     if python3 -c "import sys; sys.exit(0 if $w <= $TOL else 1)"; then
