@@ -739,7 +739,8 @@ void FunctionObjectList::writeState() const {
     // OpenFOAM v1912/v2412 write the (possibly empty) properties at every
     // write time; OpenFOAM 13 keeps no such dictionary.
     // (Decomposed runs: every processor writes the same dictionary.)
-    if (body.empty() && io::foundationDialect()) return;
+    // (postProcess and -postProcess run no runTime.write: no empty one.)
+    if (body.empty() && (io::foundationDialect() || host_.postProcessing())) return;
     const std::string& tn = host_.timeName();
     io::WriteOptions opts;
     opts.precision = std::max(1, host_.caseRef().control().writePrecision);
