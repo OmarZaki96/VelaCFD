@@ -618,7 +618,8 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
 }
 
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
-                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces) {
+                                int nProcs, const std::vector<std::vector<label>>* ncPolyFaces,
+                                const std::vector<std::vector<label>>* mappedNbrProc) {
     const label nInt = mesh.nInternalFaces();
     const std::size_t nPatches = mesh.patches.size();
     std::vector<ProcMesh> out(static_cast<std::size_t>(nProcs));
@@ -704,8 +705,9 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 procsOf[q].insert(cellProc[mesh.owner[mesh.patches[q].start + i]]);
         for (std::size_t q = 0; q < nPatches; ++q) {
             const std::string t = ncType(q);
-            if (t == "nonConformalMappedWall")
-                io::refuse("decomposePar", "non-conformal mapped walls (patch " + mesh.patches[q].name + ")");
+            if (t == "nonConformalMappedWall" && (!mappedNbrProc || q >= mappedNbrProc->size() ||
+                                                  (*mappedNbrProc)[q].size() != (*ncPolyFaces)[q].size()))
+                throw std::runtime_error("patch " + mesh.patches[q].name + ": no neighbour region decomposition");
             if (t != "nonConformalCyclic") continue;
             ncPartner[q] = patchIndex(ncEntry(q, "neighbourPatch"));
             if (ncPartner[q] < 0)
@@ -925,6 +927,7 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
             pm.ncFaces.assign(pm.mesh.patches.size(), {});
             pm.ncPolyFaces.assign(pm.mesh.patches.size(), {});
             pm.ncAcross.assign(pm.mesh.patches.size(), {});
+            pm.ncProcOffsets.assign(pm.mesh.patches.size(), {});
         }
         auto procPatch = [&](label p, label nbr, label q) -> label {
             const ProcMesh& pm = out[p];
@@ -960,6 +963,25 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                     const label a = cellProc[mesh.owner[f]], b = cellProc[mesh.owner[g]];
                     add(a, procPatch(a, b, static_cast<label>(q)), static_cast<label>(k), f, mesh.owner[g]);
                     add(b, procPatch(b, a, nq), static_cast<label>(k), g, mesh.owner[f]);
+                }
+            } else if (t == "nonConformalMappedWall") {
+                // domainDecomposition::decomposeNonConformalMappedWallAddressing:
+                // on each processor, the faces in blocks by the neighbour
+                // region's processor, each block in the complete patch's order.
+                const auto& v = faces(q);
+                const auto& nbrProc = (*mappedNbrProc)[q];
+                std::vector<std::vector<std::vector<label>>> blocks(
+                    static_cast<std::size_t>(nProcs),
+                    std::vector<std::vector<label>>(static_cast<std::size_t>(nProcs)));
+                for (std::size_t k = 0; k < v.size(); ++k)
+                    blocks[static_cast<std::size_t>(cellProc[mesh.owner[v[k]]])][static_cast<std::size_t>(nbrProc[k])]
+                        .push_back(static_cast<label>(k));
+                for (int p = 0; p < nProcs; ++p) {
+                    auto& offsets = out[p].ncProcOffsets[q];
+                    for (const auto& b : blocks[static_cast<std::size_t>(p)]) {
+                        offsets.push_back(static_cast<label>(out[p].ncFaces[q].size()));
+                        for (const label k : b) add(p, static_cast<label>(q), k, v[static_cast<std::size_t>(k)], -1);
+                    }
                 }
             } else if (t == "nonConformalError") {
                 const auto& v = faces(q);

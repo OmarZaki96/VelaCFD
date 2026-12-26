@@ -5126,8 +5126,8 @@ void jjThetaKernel(const FvMeshView m, label start, label n, scalar e, scalar sp
             } else {
                 rv[i] = 0;
                 const scalar p0 = alpha[i] - jjSm >= 0 ? scalar(1) : scalar(0);
-                rg[i] = p0 * jjPi * spec * alpha[i] * gs0[i] * std::sqrt(3 * th) * u2 /
-                        maxS(6 * kappa[i] * alphaMax, jjSm);
+                rg[i] =
+                    p0 * jjPi * spec * alpha[i] * gs0[i] * std::sqrt(3 * th) * u2 / maxS(6 * kappa[i] * alphaMax, jjSm);
                 vf[i] = 0;
             }
         });

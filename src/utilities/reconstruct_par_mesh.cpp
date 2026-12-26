@@ -1049,11 +1049,12 @@ ReconstructedMesh reconstructProcessorMeshes13(const std::vector<std::string>& p
             master[static_cast<std::size_t>(next)] = Mesh();
         }
     Mesh& out = master[0];
-    // Processor patches go (they must be empty by now).
+    // Processor patches go (they must be empty by now), OpenFOAM 13's
+    // nonConformalProcessorCyclic ones too (they have no poly faces).
     {
         std::vector<MPatch> kept;
         for (const MPatch& pp : out.patches) {
-            if (isProcessorType(pp.type)) {
+            if (isProcessorType(pp.type) || pp.type == "nonConformalProcessorCyclic") {
                 if (pp.size != 0)
                     throw std::runtime_error("Non-empty processor patch \"" + pp.name +
                                              "\" found in reconstructed mesh");

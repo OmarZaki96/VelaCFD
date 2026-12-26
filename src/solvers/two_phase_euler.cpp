@@ -174,8 +174,9 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     if (multiphaseSystem_ && !of13_)
         for (const Phase& ph : phases_)
             if (ph.iate)
-                io::refuse("diameterModel", ph.name + ": the IATE diameter model in a multiphase system runs on "
-                                                      "OpenFOAM 13's multiphaseEuler steps only (two phases)");
+                io::refuse("diameterModel", ph.name +
+                                                ": the IATE diameter model in a multiphase system runs on "
+                                                "OpenFOAM 13's multiphaseEuler steps only (two phases)");
     if (cn_) {
         // Crank-Nicolson: laminar phases (fvm and fvc ddt terms in the
         // momentum, energy, species, continuity and pressure equations and
@@ -1754,8 +1755,8 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
                     if (pt.type != "fixedValue" && pt.type != "zeroGradient" && pt.type != "inletOutlet" &&
                         pt.type != "calculated" && pt.type != "empty" && pt.type != "symmetry" &&
                         pt.type != "symmetryPlane" && pt.type != "wedge")
-                        io::refuse("mixtureKEpsilon", "patch " + pt.name + ": boundary condition " + pt.type +
-                                                          " of " + n + " is not implemented");
+                        io::refuse("mixtureKEpsilon", "patch " + pt.name + ": boundary condition " + pt.type + " of " +
+                                                          n + " is not implemented");
                 }
                 (f == 0 ? mx.km : mx.epsm) = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, data));
             }
@@ -2843,8 +2844,8 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     // The other phase's DDtU (two phases), or the multiphase sum.
     const Vec3* ddOther = vmOther || of13_ ? nullptr
-                          : faceMomentum_ ? ugradUPsi_[static_cast<std::size_t>(1 - i)].data()
-                                          : phases_[static_cast<std::size_t>(1 - i)].DDtU.data();
+                          : faceMomentum_  ? ugradUPsi_[static_cast<std::size_t>(1 - i)].data()
+                                           : phases_[static_cast<std::size_t>(1 - i)].DDtU.data();
     fv::volVectorField& U = *ph.U;
     const std::string un = U.name();
     const RDt rDt = rdt();

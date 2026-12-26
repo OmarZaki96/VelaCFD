@@ -91,7 +91,8 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
     // In a region of a multi-region case a pattern selects the fields this
     // region keeps, which are fewer than OpenFOAM registers (it also writes
     // intermediates such as K, dpdt, gh, h and thermo:alpha).
-    if (!region_.empty() && std::any_of(fields_.begin(), fields_.end(), [](const std::string& f) { return isPattern(f); }))
+    if (!region_.empty() &&
+        std::any_of(fields_.begin(), fields_.end(), [](const std::string& f) { return isPattern(f); }))
         io::notices().approximated(dict.sourceName(), "functions/" + group_ + "/fields",
                                    group_ +
                                        " (vtkWrite of several regions): a field pattern writes the fields VelaCFD "
@@ -113,8 +114,8 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
         // A region of a multi-region vtkWrite takes the patches of the
         // selection it has (OpenFOAM v2412 selects per region).
         std::vector<std::string> missing;
-        patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"), false,
-                                 region_.empty() ? nullptr : &missing);
+        patches_ =
+            selectPatches(dict.get<std::vector<std::string>>("patches"), false, region_.empty() ? nullptr : &missing);
         std::sort(patches_.begin(), patches_.end());
     } else {
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) patches_.push_back(static_cast<label>(i));
@@ -389,8 +390,8 @@ void VtkWrite::write() {
     const std::string outName = group_.empty() ? name_ : group_;
     const fs::path top = fs::path(host_.caseRef().dir()) / "postProcessing" / outName;
     const fs::path dir = region_.empty() ? top : top / region_;
-    const fs::path shown = region_.empty() ? fs::path("postProcessing") / name_
-                                           : fs::path("postProcessing") / outName / region_;
+    const fs::path shown =
+        region_.empty() ? fs::path("postProcessing") / name_ : fs::path("postProcessing") / outName / region_;
     const bool master = parallel::master();
     if (master) fs::create_directories(dir / base);
     const std::string& tn = host_.timeName();
@@ -431,8 +432,7 @@ void VtkWrite::write() {
     std::string internalFile;
     if (internal_) {
         internalFile = base + "/internal.vtu";
-        if (log_)
-            host_.log() << "    Internal  : \"" << (shown / internalFile).string() << "\"\n";
+        if (log_) host_.log() << "    Internal  : \"" << (shown / internalFile).string() << "\"\n";
         Piece piece{mesh.points, conn_, offsets_, types_, {}, {}};
         for (const Host2& h : data) {
             Array a{h.name, h.nc, {}};
@@ -525,8 +525,7 @@ void VtkWrite::write() {
             const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
             const std::string file = base + "/boundary/" + p.name + ".vtp";
             patchFiles.push_back({p.name, file});
-            if (log_)
-                host_.log() << "    Boundary  : \"" << (shown / file).string() << "\"\n";
+            if (log_) host_.log() << "    Boundary  : \"" << (shown / file).string() << "\"\n";
             // Local points in order of first appearance.
             std::map<label, std::int32_t> local;
             std::vector<label> global;

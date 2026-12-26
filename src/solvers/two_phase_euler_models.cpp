@@ -2116,8 +2116,7 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
             const fv::FvView v = ctx.view();
             const label* wf = wallBoundaryFaces_->data();
             Vec3* fc = F.internal().data();
-            parallel_for(
-                nw, VELA_LAMBDA(label q) { fc[v.m.owner[ni + wf[q]]] = Vec3{}; });
+            parallel_for(nw, VELA_LAMBDA(label q) { fc[v.m.owner[ni + wf[q]]] = Vec3{}; });
         }
     }
 }

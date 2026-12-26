@@ -1952,8 +1952,8 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
     // (OpenFOAM 13 names them granularViscosityModel and
     // granularConductivityModel.)
     const bool f13 = io::foundationDialect();
-    viscosityModel = model(f13 ? "granularViscosityModel" : "viscosityModel",
-                           {"Gidaspow", "Syamlal", "HrenyaSinclair", "none"});
+    viscosityModel =
+        model(f13 ? "granularViscosityModel" : "viscosityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair", "none"});
     conductivityModel =
         model(f13 ? "granularConductivityModel" : "conductivityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair"});
     granularPressureModel = model("granularPressureModel", {"Lun", "SyamlalRogersOBrien"});

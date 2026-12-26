@@ -380,8 +380,8 @@ public:
     void add(FvMatrix<T>& eqn, label fieldi) {
         // (the field the option matched: Euler-Euler phase equations may
         // name their matrix field without the phase)
-        const std::string f = phase_.empty() || fieldi < 0 ? eqn.psi().name()
-                                                           : fieldNames()[static_cast<std::size_t>(fieldi)];
+        const std::string f =
+            phase_.empty() || fieldi < 0 ? eqn.psi().name() : fieldNames()[static_cast<std::size_t>(fieldi)];
         const std::vector<scalar> S = rates();
         if constexpr (std::is_same_v<T, scalar>) {
             if (!rhoName_.empty() && f == rhoName_) {

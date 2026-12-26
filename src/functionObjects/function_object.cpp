@@ -557,11 +557,10 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                 const bool ok = RegionHost::supports(type) || (type == "vtkWrite" && d.found("vtkWriteRegion"));
                 Host* rh = ok ? host.regionHost(region) : nullptr;
                 if (!rh)
-                    io::refuse("functionObjectRegion",
-                               "functions/" + name + ": region " + region + " (" +
-                                   (ok ? std::string("this case has no such region")
-                                       : "a " + type + " function object in another region") +
-                                   " is not supported)");
+                    io::refuse("functionObjectRegion", "functions/" + name + ": region " + region + " (" +
+                                                           (ok ? std::string("this case has no such region")
+                                                               : "a " + type + " function object in another region") +
+                                                           " is not supported)");
                 foHost = rh;
             }
         }
