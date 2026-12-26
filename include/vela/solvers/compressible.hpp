@@ -531,6 +531,10 @@ protected:
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
+    // The thermodynamic pressure's previous iterate (buoyant; OpenFOAM 13's p.relax()).
+    Array<scalar> ptPrevC_, ptPrevB_;
+    void relaxRhoField(bool final);        // OpenFOAM 13 rho.relax() (buoyant)
+    void relaxThermoPressure(bool final);  // OpenFOAM 13 p.relax() (buoyant)
     // pressureControl.
     bool limitMaxP_ = false, limitMinP_ = false;
     scalar pMax_ = 0, pMin_ = 0;

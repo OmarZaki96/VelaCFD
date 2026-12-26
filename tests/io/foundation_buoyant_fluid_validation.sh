@@ -36,6 +36,14 @@
 # wall pressure in both terms Vela was 1.4e-6 off in T. Must-fail control:
 # Cp 1000 -> 1010.
 #
+# Case "relax": the room with 3 PIMPLE outer correctors and field
+# relaxation (rho 0.8, p 0.7; equations 0.7). OpenFOAM 13 relaxes rho after
+# taking it from the thermo at the start of every corrector, transient too,
+# and relaxes the thermodynamic p (not p_rgh) after the correction, against
+# the values at the start of the outer iteration; Vela relaxed rho only in
+# steady runs and never p (5e-2 off in p_rgh at the second step). Must-fail
+# control: the same case without the p factor.
+#
 # The case also runs wallHeatFlux and a later sets function object that
 # samples p and wallHeatFlux on lineFace sets (OpenFOAM 13 stores the
 # wallHeatFlux field, so the sample finds it); the .xy files are compared.
@@ -88,8 +96,9 @@ heaterT() {  # 10 x 5 x 10 cells (x fastest), the heater cells at 600 K
     printf ')\n'
 }
 
-setUp() {  # dir C1 [external ceiling h | coupled | boussinesq] [Cp]
-    local c=$1 hExt=${3:-} cp=${4:-1000} eos="equationOfState perfectGas;" eosCoeffs=""
+setUp() {  # dir C1 [external ceiling h | coupled | boussinesq [Cp] | relax "<fields>"]
+    local c=$1 hExt=${3:-} cp=1000 eos="equationOfState perfectGas;" eosCoeffs=""
+    [ "$hExt" = boussinesq ] && cp=${4:-1000}
     if [ "$hExt" = boussinesq ]; then
         eos="equationOfState Boussinesq;"
         eosCoeffs="equationOfState { rho0 1.2; T0 300; beta 3e-4; }"
@@ -159,6 +168,10 @@ EOF2
     } > "$c/system/fvSolution"
     # Boussinesq is incompressible: OpenFOAM 13 needs a pressure reference.
     [ "$hExt" = boussinesq ] && sed -i 's/nNonOrthogonalCorrectors 0;/& pRefCell 0; pRefValue 1e5;/' "$c/system/fvSolution"
+    if [ "$hExt" = relax ]; then
+        sed -i 's/nOuterCorrectors 1;/nOuterCorrectors 3;/' "$c/system/fvSolution"
+        printf 'relaxationFactors { fields { %s } equations { ".*" 0.7; } }\n' "$4" >> "$c/system/fvSolution"
+    fi
     { header dictionary physicalProperties
       cat <<EOF2
 thermoType
@@ -187,7 +200,7 @@ EOF2
         field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
             'type externalCoupledTemperature; commsDir "${FOAM_CASE}/comms"; file "data"; initByExternal yes; log true; value uniform 300;' \
             'type zeroGradient;'
-    elif [ -n "$hExt" ] && [ "$hExt" != boussinesq ]; then
+    elif [ -n "$hExt" ] && [ "$hExt" != boussinesq ] && [ "$hExt" != relax ]; then
         field "$c/0/T" volScalarField '[0 0 0 1 0 0 0]' "$(heaterT)" 'type fixedValue; value uniform 300;' \
             "type externalTemperature; Ta constant 280; h uniform $hExt; thicknessLayers (0.1); kappaLayers (0.5); relaxation 0.8; value uniform 300;" \
             'type externalTemperature; Ta constant 290; Q constant -500; emissivity 0.5; value uniform 300;'
@@ -231,6 +244,11 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$WORK/refBq" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
         { tail -20 "$WORK"/refBq/log.*; echo "OpenFOAM failed"; exit 1; }
     for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refBq/$END/$f" > "$REF/boussinesq/$f.gz"; done
+    mkdir -p "$REF/relax"
+    setUp "$WORK/refRx" 1.44 relax "rho 0.8; p 0.7;"
+    (cd "$WORK/refRx" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+        { tail -20 "$WORK"/refRx/log.*; echo "OpenFOAM failed"; exit 1; }
+    for f in $NAMES; do f=${f%@*}; gzip -9 -n -c "$WORK/refRx/$END/$f" > "$REF/relax/$f.gz"; done
     gzip -9 -n -c "$WORK/ref/constant/polyMesh/points" > "$REF/points.gz"
     mkdir -p "$REF/sample"
     for s in floorLine wallLine; do cp "$WORK/ref/postProcessing/sample/$END/$s.xy" "$REF/sample/"; done
@@ -373,6 +391,26 @@ if python3 "$FIELDS" "$WORK/controlBq/$END" "$rb" "$TOL" $NAMES > "$WORK/control
     echo "must-fail control PASSED: the comparison cannot see Cp"; fail=1
 else
     echo "PASS must-fail control (Boussinesq Cp 1000 -> 1010)"
+fi
+rx="$WORK/referenceRx/$END"
+rm -rf "$WORK/referenceRx"; mkdir -p "$rx"
+for f in $NAMES; do f=${f%@*}; gunzip -c "$REF/relax/$f.gz" > "$rx/$f"; done
+setUp "$WORK/relax" 1.44 relax "rho 0.8; p 0.7;"
+runVela "$WORK/relax"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/relax/$END" "$rx" "$TOL" $NAMES; then
+    echo "PASS relax (rho and p field relaxation in the transient corrector)"
+else
+    echo "FAIL relax (rho and p field relaxation in the transient corrector)"; fail=1
+fi
+setUp "$WORK/controlRx" 1.44 relax "rho 0.8;"
+runVela "$WORK/controlRx"
+# shellcheck disable=SC2086
+if python3 "$FIELDS" "$WORK/controlRx/$END" "$rx" "$TOL" $NAMES > "$WORK/controlRx/compare.log" 2>&1; then
+    cat "$WORK/controlRx/compare.log"
+    echo "must-fail control PASSED: the comparison cannot see the p factor"; fail=1
+else
+    echo "PASS must-fail control (no p field relaxation)"
 fi
 [ "$fail" = 0 ] && echo "== foundation buoyant fluid validation: PASS" ||
     { echo "== foundation buoyant fluid validation: FAIL"; exit 1; }

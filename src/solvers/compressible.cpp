@@ -1182,6 +1182,10 @@ void CompressibleSolver::storePrevIterRho() {
     pPrevB_ = p_->boundary().clone();
     rhoPrevC_ = rho_->internal().clone();
     rhoPrevB_ = rho_->boundary().clone();
+    if (buoyant_ && pt_) {
+        ptPrevC_ = pt_->internal().clone();
+        ptPrevB_ = pt_->boundary().clone();
+    }
 }
 
 void CompressibleSolver::storeOldTimesRho() {
