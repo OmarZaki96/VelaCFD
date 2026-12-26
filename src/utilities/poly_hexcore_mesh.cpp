@@ -1051,7 +1051,8 @@ struct CutStats {
     std::size_t pockets = 0, splitWalls = 0, cutCubes = 0, cutCells = 0, wallFaces = 0, dropped = 0, broken = 0,
                 unmatched = 0, merged = 0, agglomerated = 0, joined = 0, sheetWalls = 0, sheetSnapped = 0,
                 invertedWalls = 0, cornerSnapped = 0, cornerCells = 0, skewJoined = 0, skewMerged = 0,
-                sheetFallback = 0, featurePoints = 0, featureSplits = 0, tangentSides = 0, zoneMerged = 0;
+                sheetFallback = 0, sheetWallSplits = 0, featurePoints = 0, featureSplits = 0, tangentSides = 0,
+                zoneMerged = 0;
     std::vector<long> splitLeaves;  // cubes split in two along a corner
 };
 
@@ -1798,16 +1799,79 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     };
     // The run with its sheet points inserted, cut in two along the chord
     // when it has exactly two.
+    std::map<std::pair<label, label>, label> chordSheetId;
+    std::vector<char> isChordSheet;  // sheet points on a run's closing chord (see sheetSplit)
+    auto chordSheetPoint = [&](label q) {
+        return static_cast<std::size_t>(q) < isChordSheet.size() && isChordSheet[static_cast<std::size_t>(q)];
+    };
+    std::vector<double> chordTs;
+    std::vector<int> chordHits;
+    std::vector<std::pair<double, int>> chordSheet;
+    // The sheet point where a sheet crosses the segment between two points
+    // (once), keyed by the two points; -1 if none.
+    auto chordSheetOn = [&](label a, label b) -> label {
+        const std::pair<label, label> key{std::min(a, b), std::max(a, b)};
+        auto it = chordSheetId.find(key);
+        if (it != chordSheetId.end()) return it->second;
+        label id = -1;
+        segmentCrossings(grid, tris, points[static_cast<std::size_t>(key.first)],
+                         points[static_cast<std::size_t>(key.second)], chordTs, chordHits, chordSheet);
+        // Zone surfaces only (a thin wall sheet keeps its cut as before).
+        if (chordSheet.size() == 1 && tris[static_cast<std::size_t>(chordSheet.front().second)].zone) {
+            const double t = std::clamp(chordSheet.front().first, clampFraction, 1.0 - clampFraction);
+            const D3 pa = points[static_cast<std::size_t>(key.first)];
+            const D3 pb = points[static_cast<std::size_t>(key.second)];
+            points.push_back(add(pa, mul(t, sub(pb, pa))));
+            pointOn.push_back(1);
+            id = static_cast<label>(points.size()) - 1;
+            isSheetPoint.resize(points.size(), 0);
+            isSheetPoint[static_cast<std::size_t>(id)] = 1;
+            isChordSheet.resize(points.size(), 0);
+            isChordSheet[static_cast<std::size_t>(id)] = 1;
+        }
+        chordSheetId.emplace(key, id);
+        return id;
+    };
     auto sheetSplit = [&](const std::vector<label>& r, std::vector<std::vector<label>>& out) {
         std::vector<label> v;
         std::vector<std::size_t> at;
         for (std::size_t i = 0; i < r.size(); ++i) {
             if (sheetPoint(r[i])) at.push_back(v.size());
             v.push_back(r[i]);
-            const label q = sheetOn(r[i], r[(i + 1) % r.size()]);
+            const label nx = r[(i + 1) % r.size()];
+            label q = sheetOn(r[i], nx);
+            // A lattice edge whose ends both snapped onto a wall (it runs
+            // along the wall) crossed by a sheet at its snapped position.
+            if (q < 0 && !edgeSheet.empty() && pointOn[static_cast<std::size_t>(r[i])] &&
+                pointOn[static_cast<std::size_t>(nx)] && !sheetPoint(r[i]) && !sheetPoint(nx) &&
+                (maybeSheetEnd(r[i]) || maybeSheetEnd(nx)) && latOf.count(r[i]) && latOf.count(nx))
+                q = chordSheetOn(r[i], nx);
             if (q >= 0) {
                 at.push_back(v.size());
                 v.push_back(q);
+            }
+        }
+        // One sheet point: where a wall also crosses the cube face (a zone
+        // surface that crosses a wall), the sheet leaves through the run's
+        // closing chord along the wall. That crossing becomes a sheet point
+        // too, keyed by the chord's ends so both cubes insert the same one.
+        if (at.size() < 2 && !edgeSheet.empty()) {
+            std::vector<label> w;
+            std::vector<std::size_t> atW;
+            for (std::size_t i = 0; i < v.size(); ++i) {
+                const label a = v[i], b = v[(i + 1) % v.size()];
+                if (sheetPoint(a)) atW.push_back(w.size());
+                w.push_back(a);
+                if (sheetPoint(a) || sheetPoint(b)) continue;
+                if (latOf.count(a) && latOf.count(b)) continue;  // a lattice edge: above
+                const label q = chordSheetOn(a, b);
+                if (q < 0) continue;
+                atW.push_back(w.size());
+                w.push_back(q);
+            }
+            if (atW.size() == 2) {
+                v = std::move(w);
+                at = std::move(atW);
             }
         }
         // Both halves need three points (two sheet points next to each
@@ -2432,6 +2496,26 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         // edge between them, one face on each side.
         auto addWallSplit = [&](const std::vector<label>& loop) {
             std::vector<std::size_t> at;
+            // Two sheet points, one of them on a closing chord: the sheet
+            // crosses the wall face; it is split along the line between
+            // them, one face each side.
+            bool anyChord = false;
+            for (std::size_t i = 0; i < loop.size(); ++i)
+                if (sheetPoint(loop[i])) {
+                    at.push_back(i);
+                    anyChord = anyChord || chordSheetPoint(loop[i]);
+                }
+            if (anyChord && at.size() == 2 && at[1] - at[0] >= 2 && loop.size() - (at[1] - at[0]) >= 2) {
+                std::vector<label> a(loop.begin() + static_cast<std::ptrdiff_t>(at[0]),
+                                     loop.begin() + static_cast<std::ptrdiff_t>(at[1]) + 1);
+                std::vector<label> b(loop.begin() + static_cast<std::ptrdiff_t>(at[1]), loop.end());
+                b.insert(b.end(), loop.begin(), loop.begin() + static_cast<std::ptrdiff_t>(at[0]) + 1);
+                ++stats.sheetWallSplits;
+                addWall(a);
+                addWall(b);
+                return;
+            }
+            at.clear();
             for (std::size_t i = 0; i < loop.size(); ++i)
                 if (featurePoint(loop[i])) at.push_back(i);
             if (at.size() != 2 || at[1] - at[0] < 2 || loop.size() - (at[1] - at[0]) < 2) {
@@ -2544,9 +2628,11 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         auto sheetWalls = [&](std::vector<CellFace>& faces) {
             std::set<std::pair<label, label>> chords;
             for (const CellFace& f : faces) {
-                if (f.wall) continue;
                 for (std::size_t k = 0; k < f.v.size(); ++k) {
                     const label p0 = f.v[k], p1 = f.v[(k + 1) % f.v.size()];
+                    // On a wall face only the line across it that ends at a
+                    // chord sheet point (addWallSplit).
+                    if (f.wall && !(chordSheetPoint(p0) || chordSheetPoint(p1))) continue;
                     if (sheetPoint(p0) && sheetPoint(p1)) chords.emplace(p0, p1);
                 }
             }
@@ -7817,6 +7903,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 if (st.sheetFallback)
                     std::cout << ", " << st.sheetFallback
                               << " cut cubes a sheet crosses left whole (its walls did not close)";
+                if (st.sheetWallSplits)
+                    std::cout << ", " << st.sheetWallSplits << " wall faces split where a sheet crosses them";
                 if (st.skewJoined) std::cout << ", " << st.skewJoined << " skewed wall faces joined to a neighbour";
                 if (st.cornerCells) std::cout << ", " << st.cornerCells << " cubes split in two along a corner";
                 if (st.featurePoints)
