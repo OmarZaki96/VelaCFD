@@ -1074,6 +1074,8 @@ public:
     std::string type() const override { return "sets"; }
     void execute() override {}
     void write() override;
+    // OpenFOAM 13 also writes the sets at the start time.
+    bool foundationExecuteAtStart() const override { return true; }
 
 private:
     struct Set {
