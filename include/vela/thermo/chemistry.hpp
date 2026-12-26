@@ -171,6 +171,9 @@ struct ChemistrySettings {
     // fast or exact jacobian (chemistryProperties `jacobian`).
     bool of13 = false;
     bool exactJacobian = false;
+    // OpenFOAM 14's chemistry (no chemistryType; the ode solver dictionary
+    // `ode`): OpenFOAM 13's model with OpenFOAM 14's seulex and Kc forms.
+    bool of14 = false;
 };
 
 // Reads constant/chemistryProperties and combustionProperties; refuses

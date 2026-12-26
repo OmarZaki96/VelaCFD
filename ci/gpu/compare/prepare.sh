@@ -300,6 +300,28 @@ for spec in ${MORE_CASES:-}; do
         { tail -5 "$c"/log.*; exit 1; }
       echo "$name: $(grep -m1 -oE 'nCells: [0-9]+' "$c/log.blockMesh")"
       echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
+    of13bcl)  # of13bcl:N  OpenFOAM 13 multiphaseEuler bubbleColumnLaminar made 3-D: (6N 40N 4N)
+              # cells (N=10: 960,000), walls on all four sides, deltaT 1e-3, 7 steps, run by the
+              # vela CLI. Meshed and set with OpenFOAM 13's own tools.
+      name=of13BubbleColumnLaminar3D_r$f; c="$OUT/$name"; of13=/opt/openfoam13
+      [ -f $of13/etc/bashrc ] || { echo "of13bcl: OpenFOAM 13 is not installed"; exit 1; }
+      cp -r $of13/tutorials/multiphaseEuler/bubbleColumnLaminar "$c"; chmod -R u+w "$c"
+      perl -pi -e "s/\(25 75 1\)/($(( 6 * f )) $(( 40 * f )) $(( 4 * f )))/" "$c/system/blockMeshDict"
+      perl -0pi -e 's/\(2 6 5 1\)/(2 6 5 1)\n            (0 3 2 1)\n            (4 5 6 7)/; s/defaultPatch\s*\{[^}]*\}\n//' "$c/system/blockMeshDict"
+      grep -E 'hex' "$c/system/blockMeshDict"
+      (cd "$c" && env -i HOME="$HOME" PATH=/usr/bin:/bin bash -c "set --; source $of13/etc/bashrc > /dev/null 2>&1; set -e
+        blockMesh > log.blockMesh 2>&1
+        cp 0/alpha.air.orig 0/alpha.air; cp 0/alpha.water.orig 0/alpha.water
+        setFields > log.setFields 2>&1
+        rm -f system/functions; foamDictionary -entry functions -set '{}' system/controlDict > /dev/null
+        foamDictionary -entry deltaT -set 1e-3 system/controlDict > /dev/null
+        foamDictionary -entry endTime -set 7e-3 system/controlDict > /dev/null
+        foamDictionary -entry writeInterval -set 100000 system/controlDict > /dev/null
+        foamDictionary -entry writeControl -set timeStep system/controlDict > /dev/null
+        foamDictionary -entry writeFormat -set binary system/controlDict > /dev/null") ||
+        { tail -5 "$c"/log.*; exit 1; }
+      echo "$name: $(grep -m1 -oE 'nCells: [0-9]+' "$c/log.blockMesh")"
+      echo "$name cli 9" >> "$OUT/cases.txt.tmp" ;;
     *) echo "unknown MORE_CASES entry $spec"; exit 1 ;;
   esac
 done

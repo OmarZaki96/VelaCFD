@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 `sets` and graph function objects now sample vector fields with cellPoint next to wedge patches (the wedge point projection), and fields that `phaseForces` computes are visible to the function objects after it (bubblePipe's graph).

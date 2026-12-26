@@ -97,6 +97,41 @@ functions
             file()<< mesh().time().userTimeValue() << tab << Su[0].x() << tab << Su[7].x() << endl;
         #};
     }
+    holdup
+    {
+        // aeratedStirredTankMRF's gasHoldup: a volField times a cell
+        // scalarField (mesh().V()) is a cell field.
+        libs            ("libutilityFunctionObjects.so");
+        type            coded;
+        executeAtStart  no;
+        writeControl    timeStep;
+        writeInterval   1;
+        codeInclude
+        #{
+            #include "volFields.H"
+            #include "OFstream.H"
+            #include "OSspecific.H"
+        #};
+        codeData
+        #{
+            autoPtr<OFstream> file;
+        #};
+        codeRead
+        #{
+            fileName dir(mesh().time().globalPath()/"postProcessing"/name());
+            mkDir(dir);
+            file = new OFstream(dir/"data");
+        #};
+        codeWrite
+        #{
+            const volVectorField& U = mesh().lookupObject<volVectorField>("U");
+            const scalarField& V = mesh().V();
+            const volScalarField magU(mag(U)/dimensionedScalar(dimVelocity, 1));
+            const scalar h =
+                gSum(neg(magU - 1e30)*magU*V)/gSum(neg(magU - 1e30)*V);
+            file()<< mesh().time().userTimeValue() << tab << h << endl;
+        #};
+    }
     writeSource
     {
         type            writeObjects;
@@ -219,6 +254,7 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     (cd "$WORK/ref" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1)
     mkdir -p "$REF"
     cp "$WORK/ref/postProcessing/gradPValue/data" "$REF/gradPValue.dat"
+    cp "$WORK/ref/postProcessing/holdup/data" "$REF/holdup.dat"
     for t in 1 2 3; do sourceFile "$WORK/ref/$t/tmp<gradPUSu>"; done > "$REF/source.txt"
     echo "reference written to $REF"
     exit 0
@@ -230,6 +266,12 @@ run() {  # <dir>
 }
 setup "$WORK/vela" gradP
 run "$WORK/vela" || { echo "vela failed"; tail -20 "$WORK/vela/log.vela"; exit 1; }
+echo "== coded function object weighting a field by the cell volumes"
+if diff "$REF/holdup.dat" "$WORK/vela/postProcessing/holdup/data"; then
+    echo "  identical to OpenFOAM 13"
+else
+    echo "  differs from OpenFOAM 13"; fail=1
+fi
 echo "== coded function object reading gradPUSu"
 if diff "$REF/gradPValue.dat" "$WORK/vela/postProcessing/gradPValue/data"; then
     echo "  identical to OpenFOAM 13"

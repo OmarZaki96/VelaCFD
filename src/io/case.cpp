@@ -323,6 +323,15 @@ void setFoundationLegacy(bool on) {
 bool foundationLegacy() { return foundationLegacyFlag(); }
 
 namespace {
+int& foundationVersionValue() {
+    static int v = 0;
+    return v;
+}
+}  // namespace
+void setFoundationVersion(int v) { foundationVersionValue() = v; }
+int foundationVersion() { return foundationVersionValue(); }
+
+namespace {
 CaseLocal<bool> steadyCorrectorsFlagValue(false);  // per case (vela ensemble)
 bool& steadyCorrectorsFlag() { return steadyCorrectorsFlagValue.get(); }
 }  // namespace
@@ -340,14 +349,6 @@ int& esiVersionFlag() { return esiVersionFlagValue.get(); }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
 
-namespace {
-int& foundationVersionFlag() {
-    static int v = 0;
-    return v;
-}
-}  // namespace
-void setFoundationVersion(int version) { foundationVersionFlag() = version; }
-int foundationVersion() { return foundationVersionFlag(); }
 namespace {
 CaseLocal<bool> combinedWallFlagValue(true);  // per case (vela ensemble)
 bool& combinedWallFlag() { return combinedWallFlagValue.get(); }
@@ -420,14 +421,19 @@ int esiBannerVersion(const std::string& caseDir) {
     return digits == 4 ? n : 0;
 }
 std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix) {
+    const std::string renamed = constantDir + "/reactionProperties" + suffix;
+    // OpenFOAM 14 reads only reactionProperties: without it the reaction
+    // model is none, whatever combustionProperties says.
+    if (foundationFlag() && foundationVersion() >= 14) return fileExists(renamed) ? renamed : std::string();
     const std::string old = constantDir + "/combustionProperties" + suffix;
     if (fileExists(old)) return old;
-    const std::string renamed = constantDir + "/reactionProperties" + suffix;
     if (foundationFlag() && fileExists(renamed)) return renamed;
     return std::string();
 }
 
 std::string combustionModelName(const Dictionary& d, const std::string& fallback) {
+    if (foundationFlag() && foundationVersion() >= 14)
+        return d.found("reactionModel") ? d.get<std::string>("reactionModel") : fallback;
     if (d.found("combustionModel")) return d.get<std::string>("combustionModel");
     if (foundationFlag() && d.found("reactionModel")) return d.get<std::string>("reactionModel");
     return fallback;
@@ -1103,7 +1109,11 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
     if (viscosityModel != "Newtonian")
         refuse("momentumTransport", t.file + ": " + t.simulationType + "/viscosityModel " + viscosityModel +
                                         " (generalised Newtonian) is not supported; only Newtonian");
-    if (const Dictionary* c = sub.findDict(t.model + "Coeffs")) t.coeffs = *c;
+    // OpenFOAM 14 (dictionary::optionalTypeDict): the model's coefficients
+    // in a sub-dictionary named by the model, else <model>Coeffs.
+    const Dictionary* c = foundationDialect() ? sub.findDict(t.model) : nullptr;
+    if (!c) c = sub.findDict(t.model + "Coeffs");
+    if (c) t.coeffs = *c;
     if (foundationDialect()) foundationThermophysicalTransport(t);
     return t;
 }

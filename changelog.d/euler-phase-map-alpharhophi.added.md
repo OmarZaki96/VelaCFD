@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 multiphaseEuler cases write `alphaRhoPhi.<phase>` at write times (OpenFOAM 14's `zeroFixedValue` patches where a phase's flux is held at zero), and the `phaseMap` function object writes `alpha.map`.

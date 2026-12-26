@@ -1020,7 +1020,8 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
         io::setStreamPrecision(io::readControlDict(caseDir).writePrecision);
         // OpenFOAM 14 cases are read with OpenFOAM 13's solver forms, since
         // Vela has none of 14's own yet; the log says so.
-        if (const int v = io::foundationBannerVersion(caseDir); v >= 14) {
+        io::setFoundationVersion(io::foundationBannerVersion(caseDir));
+        if (const int v = io::foundationVersion(); v >= 14) {
             out << "OpenFOAM " << v << " case: run with OpenFOAM 13 forms (controlDict header)\n";
             io::notices().approximated("system/controlDict", "Version",
                                        "an OpenFOAM " + std::to_string(v) +

@@ -1,0 +1,2 @@
+- OpenFOAM 14 multiphaseEuler cases with the new population balance layout (`diameterModel { type populationBalance; nGroups; }` and `sphericalDiameters` exponential, uniform or manual, one coalescence and breakup model per balance) now run; pipeBend matches OpenFOAM 14.
+- The OpenFOAM 13 and 14 `phaseForces` function object now sums each force over all of a phase's pairs, so phases in more than one pair (bubblePipe) are no longer refused.

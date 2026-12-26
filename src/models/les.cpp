@@ -87,7 +87,9 @@ std::array<bool, 3> emptyDirections(const PolyMesh& mesh, const MeshGeometry& ge
 }
 
 const io::Dictionary& coeffsOf(const io::Dictionary& d, const std::string& type) {
-    const io::Dictionary* c = d.findDict(type + "Coeffs");
+    // OpenFOAM 14 (optionalTypeDict): <type> first, then <type>Coeffs.
+    const io::Dictionary* c = io::foundationDialect() ? d.findDict(type) : nullptr;
+    if (!c) c = d.findDict(type + "Coeffs");
     return c ? *c : d;
 }
 

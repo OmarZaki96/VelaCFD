@@ -626,7 +626,8 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
 }
 
 void limitCorrector(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phiBD, surfaceScalarField& phiCorr,
-                    scalar psiMax, scalar psiMin, const Controls& c, const scalar* Sp, const scalar* psiMaxCells) {
+                    scalar psiMax, scalar psiMin, const Controls& c, const scalar* Sp, const scalar* psiMaxCells,
+                    const scalar* rDeltaTc) {
     const FvContext& ctx = psi.context();
     if (!c.foundation) throw std::logic_error("MULES limitCorrector: OpenFOAM Foundation controls only");
     psi.updateGhosts();
@@ -641,7 +642,7 @@ void limitCorrector(volScalarField& psi, scalar rDeltaT, const surfaceScalarFiel
                   rDeltaT,
                   psiMax,
                   psiMin,
-                  nullptr,
+                  rDeltaTc,
                   Sp,
                   nullptr,
                   nullptr,
@@ -654,7 +655,8 @@ void limitCorrector(volScalarField& psi, scalar rDeltaT, const surfaceScalarFiel
     parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { pc[f] *= lam[f]; });
 }
 
-void correctUnlimited(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phiCorr, const scalar* Sp) {
+void correctUnlimited(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phiCorr, const scalar* Sp,
+                      const scalar* rDeltaTc) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     const Array<int> kinds = boundaryKinds(psi);
@@ -674,7 +676,7 @@ void correctUnlimited(volScalarField& psi, scalar rDeltaT, const surfaceScalarFi
                 }
             }
             s /= Vi[cell];
-            const scalar kk = rDeltaT - (Sp ? Sp[cell] : scalar(0));
+            const scalar kk = (rDeltaTc ? rDeltaTc[cell] : rDeltaT) - (Sp ? Sp[cell] : scalar(0));
             p[cell] = (kk * p[cell] - s) / kk;
         });
     psi.correctBoundaryConditions();
@@ -825,7 +827,7 @@ void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, c
 
 void limitCorrBD(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiBD,
                  surfaceScalarField& psiPhi, scalar psiMax, scalar psiMin, const Controls& c, const scalar* Sp,
-                 const scalar* Su, const scalar* psiMaxCells) {
+                 const scalar* Su, const scalar* psiMaxCells, const scalar* rDeltaTc) {
     const FvContext& ctx = psi.context();
     if (!c.foundation) throw std::logic_error("MULES limitCorrBD: OpenFOAM Foundation controls only");
     psi.updateGhosts();
@@ -846,7 +848,7 @@ void limitCorrBD(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT,
                   rDeltaT,
                   psiMax,
                   psiMin,
-                  nullptr,
+                  rDeltaTc,
                   Sp,
                   Su};
     a.psiMaxc = psiMaxCells;
