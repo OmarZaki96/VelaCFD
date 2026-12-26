@@ -344,7 +344,8 @@ else
 fi
 # The v1912 layout's surfaceFieldValue (regionType/name) against v1912;
 # the Foundation layout's (`patch`) writes OpenFOAM 13's header
-# (Selection/Faces/Area) over the same rows.
+# (Selection/Faces/Area) over the same rows, after OpenFOAM 13's row for
+# the start time.
 python3 "$COMPARE_PP" "${c}_v1912vela" "$c" 1e-8 || fail=1
 sfv=postProcessing/outletFlux/0/surfaceFieldValue.dat
 # OpenFOAM 13 also executes and writes the function objects at the start

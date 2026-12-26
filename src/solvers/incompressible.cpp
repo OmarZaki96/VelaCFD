@@ -370,6 +370,12 @@ public:
     bool phaseForces(const std::string& phase, std::vector<io::FieldData>& out) override {
         return s().phaseForceFields(phase, out);
     }
+    bool wallBoilingProperty(const std::string& property, io::FieldData& out) const override {
+        return s().wallBoilingPropertyField(property, out);
+    }
+    bool phaseYPlus(const std::string& phase, label patchi, scalar* out) const override {
+        return s().phaseYPlusPatch(phase, patchi, out);
+    }
     bool populationBalance(const std::string& name, functionObjects::PopulationBalanceView& out) const override {
         return s().populationBalanceView(name, out);
     }
@@ -803,6 +809,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             // interpolate(rAU) and the ddtCorr old-time flux add OpenFOAM's
             // skewness correction.
             if (e->keyword() == "default" && ctx_->skewCorrectedInterpolation()) continue;
+            // OpenFOAM 13 multiphaseEuler: "fi" is the fractal size groups'
+            // flux interpolation, which the population balance reads.
+            if (e->keyword() == "fi" && io::foundationDialect() &&
+                io::fileExists(case_.constantDir() + "/phaseProperties"))
+                continue;
             if (!e->isStream() || io::toString(e->stream()) != "linear")
                 io::notices().approximated(is->sourceName(), "interpolationSchemes/" + e->keyword(),
                                            "face interpolation is always linear");

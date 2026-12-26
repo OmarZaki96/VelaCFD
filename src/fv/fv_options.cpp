@@ -1053,6 +1053,8 @@ private:
 
 std::vector<std::string> supportedFvOptionTypes() {
     return {"scalarSemiImplicitSource",
+            "foundationPhaseChange",
+            "foundationPopulationBalanceSource",
             "vectorSemiImplicitSource",
             "scalarFixedValueConstraint",
             "vectorFixedValueConstraint",
@@ -1199,6 +1201,10 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             o = makeTopOSourceOption(n, type, d, host_);
         } else if (type == "meanVelocityForce" || type == "patchMeanVelocityForce") {
             o = std::make_unique<MeanVelocityForce>(n, type, d, host_);
+        } else if (type == "foundationPhaseChange" || type == "foundationPopulationBalanceSource") {
+            // OpenFOAM 13 multiphaseEuler phase change models: the Euler
+            // solver reads and applies them; the option adds nothing.
+            o = std::make_unique<FvOption>(n, type, d, host_);
         } else {
             o = makeEnergyOption(n, type, d, host_);
             if (!o) o = makeSourceOption(n, type, d, host_);
