@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of function-object settings found by the settings sweep,
+# against stored OpenFOAM 13 and v2412 results on the pitzDaily mesh (four
+# steps, written every two):
+#   OpenFOAM 13 (incompressibleFluid): yPlus writes its start-time row and
+#   0/yPlus; surfaces reads `cuttingPlane` as cutPlane; volFieldValue CoV
+#   divides as OpenFOAM 13's protectedDivide (0/0 at the start row);
+#   surfaceFieldValue's window is startTime/endTime (OpenFOAM 13 ignores
+#   timeStart/timeEnd).
+#   v2412 (simpleFoam): forces and forceCoeffs writeFields write force,
+#   moment, forceCoeff and momentCoeff without the "<name>:" prefix
+#   (useNamePrefix false).
+# Every stored postProcessing file and field must exist in VelaCFD's run with
+# the same words and numbers within VELA_FO_SETTINGS_TOL of the column (or
+# row) magnitude.
+# Must-fail control: the OpenFOAM 13 window endTime 0.0003 -> 0.0004.
+#
+# MAKE_REFERENCE=13|2412 with that OpenFOAM sourced rewrites a stored reference.
+#
+# Usage: tests/functionObjects/fo_settings_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+trap 'echo "fo_settings_validation.sh: failed at line $LINENO" >&2' ERR
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: fo_settings_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+DATA="$HERE/data/foSettings"
+TOL=${VELA_FO_SETTINGS_TOL:-1e-9}
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+
+unpack() {  # tree dir
+    rm -rf "${2:?}"; mkdir -p "$2"
+    tar -C "$2" -xzf "$DATA/case$1.tar.gz"
+}
+
+if [ -n "${MAKE_REFERENCE:-}" ]; then
+    t=$MAKE_REFERENCE
+    unpack "$t" "$WORK/ref$t"
+    app=foamRun; [ "$t" = 2412 ] && app=simpleFoam
+    (cd "$WORK/ref$t" && blockMesh > log.blockMesh 2>&1 && $app > log.run 2>&1)
+    if [ "$t" = 13 ]; then
+        (cd "$WORK/ref$t" && tar -czf "$DATA/ref13.tar.gz" postProcessing 0/yPlus 0.0004/yPlus)
+    else
+        (cd "$WORK/ref$t" && tar -czf "$DATA/ref2412.tar.gz" postProcessing \
+            2/force 2/moment 2/forceCoeff 2/momentCoeff 4/force 4/moment 4/forceCoeff 4/momentCoeff)
+    fi
+    echo "reference $t rewritten"
+    exit 0
+fi
+
+runVela() {  # tree dir
+    (cd "$2" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" > log.vela 2>&1) \
+        || { tail -n 20 "$2/log.vela" "$2/log.blockMesh" 2>/dev/null; return 1; }
+}
+
+compare() {  # tree dir -> 0 when every reference file matches
+    local ref="$WORK/expected$1"
+    rm -rf "$ref"; mkdir -p "$ref"
+    tar -C "$ref" -xzf "$DATA/ref$1.tar.gz"
+    python3 - "$ref" "$2" "$TOL" <<'EOF'
+import os, re, sys
+ref, case, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+NUM = re.compile(r'^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$')
+def lines(p):
+    t = open(p).read()
+    if t.startswith('/*'):
+        t = t[t.find('*/') + 2:]
+    return [l for l in t.splitlines() if not l.startswith('//')]
+def toks(l):
+    return re.findall(r'[^\s()]+|[()]', l)
+bad = 0
+for root, _, files in os.walk(ref):
+    for f in files:
+        rel = os.path.relpath(os.path.join(root, f), ref)
+        mine = os.path.join(case, rel)
+        if not os.path.exists(mine):
+            print('missing in VelaCFD:', rel); bad += 1; continue
+        a, b = lines(os.path.join(root, f)), lines(mine)
+        if len(a) != len(b):
+            print('%s: %d lines, OpenFOAM %d' % (rel, len(b), len(a))); bad += 1; continue
+        rows = [(toks(x), toks(y)) for x, y in zip(a, b)]
+        col = {}
+        for ta, _ in rows:
+            for i, s in enumerate(ta):
+                if NUM.match(s): col[i] = max(col.get(i, 0.0), abs(float(s)))
+        worst = 0.0
+        for ta, tb in rows:
+            if len(ta) != len(tb):
+                print('%s: "%s" vs OpenFOAM "%s"' % (rel, ' '.join(tb)[:100], ' '.join(ta)[:100])); bad += 1; break
+            row = max([abs(float(s)) for s in ta[1:] if NUM.match(s)] or [0.0])
+            ok = True
+            for i, (s, t) in enumerate(zip(ta, tb)):
+                if NUM.match(s) and NUM.match(t):
+                    d = abs(float(s) - float(t)) / max(col.get(i, 0.0), 1e-4 * row, 1e-300)
+                    worst = max(worst, d)
+                    if d > tol: ok = False
+                elif s != t:
+                    ok = False
+            if not ok:
+                print('%s: "%s" vs OpenFOAM "%s"' % (rel, ' '.join(tb)[:100], ' '.join(ta)[:100])); bad += 1; break
+        else:
+            print('%-45s max rel %.1e' % (rel, worst))
+sys.exit(1 if bad else 0)
+EOF
+}
+
+status=0
+for t in 13 2412; do
+    unpack "$t" "$WORK/v$t"
+    runVela "$t" "$WORK/v$t"
+    if compare "$t" "$WORK/v$t"; then
+        echo "PASS: OpenFOAM $t function-object settings match"
+    else
+        echo "FAIL: OpenFOAM $t function-object settings differ"; status=1
+    fi
+done
+
+# Must-fail control: a different window must show up in surfaceFieldValue.dat.
+unpack 13 "$WORK/control"
+sed -i 's/endTime 0.0003;/endTime 0.0004;/' "$WORK/control/system/controlDict"
+grep -q 'endTime 0.0004; }' "$WORK/control/system/controlDict" || { echo "FAIL: control edit"; exit 1; }
+runVela 13 "$WORK/control"
+if compare 13 "$WORK/control" > "$WORK/control.log" 2>&1; then
+    echo "FAILED: must-fail control (window endTime 0.0004) passed"; status=1
+else
+    echo "PASS: must-fail control (window endTime 0.0004) fails"
+fi
+exit $status

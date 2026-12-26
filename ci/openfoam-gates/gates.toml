@@ -3124,3 +3124,10 @@ title = "OpenFOAM 13/14 forces and forceCoeffs files (forces.dat, forces_bins.da
 shard = "heat-b"
 script = "tests/functionObjects/of14_forces_files_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "foSettings"
+title = "Function-object settings from the settings sweep (OpenFOAM 13 yPlus start row, cuttingPlane, volFieldValue CoV, startTime/endTime window and first-write directory; v2412 forces/forceCoeffs writeFields names) on pitzDaily against stored OpenFOAM 13 and v2412 results"
+shard = "heat-b"
+script = "tests/functionObjects/fo_settings_validation.sh"
+estimate = 1

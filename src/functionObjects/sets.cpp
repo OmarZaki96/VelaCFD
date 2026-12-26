@@ -1681,7 +1681,9 @@ void Surfaces::build() {
             continue;
         }
         d.findEntry("surfMeshStore");
-        const std::string type = d.get<std::string>("type");
+        std::string type = d.get<std::string>("type");
+        // (OpenFOAM 13/14 read the old name cuttingPlane as cutPlane.)
+        if (io::foundationDialect() && type == "cuttingPlane") type = "cutPlane";
         if (type == "cutPlane") {
             // OpenFOAM 13 sampledCutPlane: the cut polygons of each cell
             // (of the cell zone `zone`), cell values on them, or with
