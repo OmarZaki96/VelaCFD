@@ -1865,8 +1865,6 @@ public:
     const polyBoundaryMesh& boundaryMesh() const { return boundaryMesh_; }
     const std::vector<fvPatch>& boundary() const { return boundary_; }
     const cellZoneMesh& cellZones() const { return cellZones_; }
-    // The registry (OpenFOAM v2412's thisDb()): the mesh itself here.
-    const fvMesh& thisDb() const { return *this; }
     const faceZoneMesh& faceZones() const { return faceZones_; }
     label nFaces() const { return static_cast<label>(c_->nAllFaces); }
     label nInternalFaces() const { return static_cast<label>(c_->nInternalFaces); }
