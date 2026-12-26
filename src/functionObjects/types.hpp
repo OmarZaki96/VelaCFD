@@ -2880,6 +2880,7 @@ private:
         double soi, d;
         label origId;
     };
+    static Particle sumParticles(const Particle& a, const Particle& b);
     void collect(double time, label region);
     std::string stateEntry() const override;
 
@@ -2890,6 +2891,14 @@ private:
     Array<label> zoneIdx_;
     std::vector<Vec3> Cf_;
     std::vector<std::vector<label>> edgeFaces_, faceEdges_;
+    // Decomposed runs (v2412): zone faces before this processor's (all
+    // processors' zones, as OpenFOAM's globalIndex), coarse faces before
+    // this processor's, faces on the neighbour side of a processor patch
+    // (never blocked), and per patch edge the global ids of its two points
+    // when both are on processor patches (-1 otherwise).
+    long long zoneOffset_ = 0, coarseOffset_ = 0;
+    std::vector<char> procNeighbour_;
+    std::vector<std::array<long long, 2>> edgeKey_;
     std::vector<Particle> particles_;
     std::map<label, label> regionToParticle_;
     std::vector<Injected> cloud_;

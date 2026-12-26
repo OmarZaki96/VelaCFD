@@ -2934,3 +2934,10 @@ title = "v2412 setExprFields/setExprBoundaryFields (readFields, fieldMask, dimen
 shard = "utilities"
 script = "tests/utilities/set_expr_fields2412_validation.sh"
 estimate = 1
+
+[[gate]]
+name = "v2412ExtractEulerianParallel"
+title = "OpenFOAM v2412 extractEulerianParticles in a decomposed run (regions across processors, tree-reduced particles, per-processor clouds and properties) against stored v2412 output"
+shard = "multiphase-b"
+script = "tests/functionObjects/v2412_extract_eulerian_parallel_validation.sh"
+estimate = 2
