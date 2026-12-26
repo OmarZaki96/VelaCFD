@@ -82,35 +82,56 @@ label processorCouplePatch(const PolyMesh& local, const std::string& refer, int 
 
 }  // namespace
 
-// The couples' part of the whole mesh (see DecomposedNcc::region).
+// The couples' part of the whole mesh (see DecomposedNcc::CoupleRegion).
 struct DecomposedNcc::CoupleRegion {
-    // The stitch's mesh: the faces (whole-mesh numbers in stitchFace, in
-    // ascending order, so that each patch's faces stay together and in
-    // order) with the whole mesh's point numbers (only the points of
-    // `points` are kept current).
+    // The region as a mesh: its faces in the whole mesh's order (faceGlobal,
+    // ascending, so that each patch's faces stay together and in order), the
+    // whole mesh's patches over them, its points (pointGlobal, ascending),
+    // and its faces' cells (cellGlobal, ascending) with the processor and
+    // local number of each. Owners and neighbours are region cells, -1
+    // where no processor sent it: the other side of a face of a region cell
+    // next to an original face, which only that cell needs.
+    PolyMesh poly;
+    std::vector<label> faceGlobal, pointGlobal, cellGlobal;
+    std::vector<int> cellRank;
+    std::vector<label> cellLocal;
+    // Per region face, this processor's face (-1: none).
+    std::vector<label> localFace;
+    // The stitch's mesh: the faces at the original and cyclic patches'
+    // points (whole-mesh numbers in stitchFace), on the region's points.
     ncc::StitchMesh mesh;
     std::vector<label> stitchFace;
     std::vector<ncc::NccCoupleSpec> specs;
-    // The points the region uses (whole-mesh numbers), and this processor's
-    // own ones among them (local numbers) with their whole-mesh numbers
-    // gathered from every processor.
-    std::vector<label> points;
+    // This processor's own points of the region (local numbers), and the
+    // region point of each point gathered from every processor.
     std::vector<label> sendLocal, gatheredPoint;
-    // The cells next to the original faces: their faces as the owner and as
-    // the neighbour (each in ascending order), their centres, and the
-    // region index of a whole-mesh cell (-1: none).
+    // The cells next to the original faces (region cells): their faces as
+    // the owner and as the neighbour (region faces, each in ascending
+    // order), their centres, and the index of a region cell among them
+    // (-1: none).
     std::vector<label> cells;
     std::vector<std::vector<label>> ownFaces, nbrFaces;
     std::vector<Vec3> centres;
     std::vector<label> cellIndex;
     // The stitch, in whole-mesh face numbers.
     std::shared_ptr<ncc::StitchResult> stitch;
+
+    label regionFace(label gf) const {
+        const auto it = std::lower_bound(faceGlobal.begin(), faceGlobal.end(), gf);
+        return it != faceGlobal.end() && *it == gf ? static_cast<label>(it - faceGlobal.begin()) : -1;
+    }
+    label ownerCell(label gf) const {
+        const label rf = regionFace(gf);
+        const label c = rf < 0 ? -1 : poly.owner[static_cast<std::size_t>(rf)];
+        if (c < 0) throw std::logic_error("non-conformal couples: a face outside the couples' region");
+        return c;
+    }
 };
 
 namespace {
 
 // The couple specs and cyclic pairs of a whole mesh (as
-// stitchNonConformalCouples builds them).
+// stitchNonConformalCouples builds them; from its patches only).
 std::vector<ncc::NccCoupleSpec> coupleSpecs(const PolyMesh& mesh) {
     std::vector<ncc::NccCoupleSpec> specs;
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
@@ -153,41 +174,253 @@ std::vector<ncc::StitchMesh::Cyclic> stitchCyclics(const PolyMesh& mesh) {
     return out;
 }
 
-// The region of ctx's whole mesh (collective: the gathered point numbers).
-void buildRegion(DecomposedNcc& ctx) {
+bool sortedHas(const std::vector<label>& v, label x) { return std::binary_search(v.begin(), v.end(), x); }
+
+label sortedIndex(const std::vector<label>& v, label x) {
+    const auto it = std::lower_bound(v.begin(), v.end(), x);
+    return it != v.end() && *it == x ? static_cast<label>(it - v.begin()) : -1;
+}
+
+// Every processor's labels, sorted and without repeats (collective).
+std::vector<label> gatheredSet(std::vector<label> mine) {
+    std::sort(mine.begin(), mine.end());
+    mine.erase(std::unique(mine.begin(), mine.end()), mine.end());
+    std::vector<label> all = allGathervOf(mine);
+    std::sort(all.begin(), all.end());
+    all.erase(std::unique(all.begin(), all.end()), all.end());
+    return all;
+}
+
+// The region's points at this processor's and the others' current points
+// (each sends its own; collective).
+void gatherRegionPoints(DecomposedNcc& ctx, const PolyMesh& local) {
+    DecomposedNcc::CoupleRegion& R = *ctx.couples;
+    std::vector<Vec3> mine;
+    mine.reserve(R.sendLocal.size());
+    for (label i : R.sendLocal) mine.push_back(local.points[static_cast<std::size_t>(i)]);
+    const std::vector<Vec3> pts = allGathervOf(mine);
+    R.poly.points.resize(R.pointGlobal.size());
+    R.mesh.points.resize(R.pointGlobal.size());
+    for (std::size_t i = 0; i < pts.size(); ++i) {
+        const std::size_t q = static_cast<std::size_t>(R.gatheredPoint[i]);
+        R.poly.points[q] = pts[i];
+        R.mesh.points[q] = {double(pts[i].x), double(pts[i].y), double(pts[i].z)};
+    }
+    ctx.geometryValid = false;
+}
+
+// The region of ctx's whole mesh, gathered from every processor's part
+// (collective). Each processor sends the faces of its own it has of the
+// region with their whole-mesh numbers (faceProcAddressing); a face seen
+// from the neighbour side (a processor face) is turned back as
+// decomposePar turned it (face::reverseFace: the first point kept, the
+// others reversed).
+void buildRegion(DecomposedNcc& ctx, const PolyMesh& local) {
     const PolyMesh& G = ctx.global;
     auto R = std::make_shared<DecomposedNcc::CoupleRegion>();
     R->specs = coupleSpecs(G);
     if (R->specs.empty())
         throw std::runtime_error("non-conformal couples in a decomposed run: the undecomposed mesh has none");
-    const std::size_t nP = G.points.size(), nF = static_cast<std::size_t>(G.nFaces());
-    // The original and cyclic patches' points; the faces touching them.
-    std::vector<char> patchPoint(nP, 0), wanted(nF, 0), pointUsed(nP, 0);
-    std::vector<char> orig(G.patches.size(), 0);
-    for (const ncc::NccCoupleSpec& sp : R->specs) orig[static_cast<std::size_t>(sp.origPatch)] = 1;
     const std::vector<ncc::StitchMesh::Cyclic> cyclics = stitchCyclics(G);
-    for (const auto& cy : cyclics)
-        orig[static_cast<std::size_t>(cy.patch)] = orig[static_cast<std::size_t>(cy.nbrPatch)] = 1;
-    for (std::size_t pi = 0; pi < G.patches.size(); ++pi) {
-        if (!orig[pi]) continue;
-        const Patch& p = G.patches[pi];
-        for (label f = p.start; f < p.start + p.size; ++f)
-            for (label k = 0; k < G.faceSize(f); ++k) patchPoint[static_cast<std::size_t>(G.face(f)[k])] = 1;
+    const label gIn = ctx.globalInternalFaces;
+    const std::size_t nF = static_cast<std::size_t>(local.nFaces());
+    const label nIn = local.nInternalFaces();
+    // The whole mesh's original and cyclic patches (face ranges), and the
+    // original patches alone.
+    std::vector<std::pair<label, label>> origRanges, patchRanges;
+    {
+        std::vector<char> orig(G.patches.size(), 0), any(G.patches.size(), 0);
+        for (const ncc::NccCoupleSpec& sp : R->specs)
+            orig[static_cast<std::size_t>(sp.origPatch)] = any[static_cast<std::size_t>(sp.origPatch)] = 1;
+        for (const auto& cy : cyclics)
+            any[static_cast<std::size_t>(cy.patch)] = any[static_cast<std::size_t>(cy.nbrPatch)] = 1;
+        for (std::size_t pi = 0; pi < G.patches.size(); ++pi) {
+            const Patch& p = G.patches[pi];
+            if (any[pi]) patchRanges.push_back({p.start, p.start + p.size});
+            if (orig[pi]) origRanges.push_back({p.start, p.start + p.size});
+        }
+    }
+    auto inRanges = [](const std::vector<std::pair<label, label>>& r, label gf) {
+        for (const auto& [a, b] : r)
+            if (gf >= a && gf < b) return true;
+        return false;
+    };
+    auto gface = [&](std::size_t f) { return ctx.faceAddr[f]; };
+    auto gpoint = [&](label v) { return ctx.pointAddr[static_cast<std::size_t>(v)]; };
+    // The original and cyclic patches' points (every processor's).
+    std::vector<label> patchPoints;
+    {
+        std::vector<label> mine;
+        for (std::size_t f = 0; f < nF; ++f)
+            if (inRanges(patchRanges, gface(f)))
+                for (label k = 0; k < local.faceSize(static_cast<label>(f)); ++k)
+                    mine.push_back(gpoint(local.face(static_cast<label>(f))[k]));
+        patchPoints = gatheredSet(std::move(mine));
+    }
+    // The faces touching them (the stitch's faces), the cells next to the
+    // original faces (every processor's) and their faces.
+    std::vector<char> wanted(nF, 0), sent(nF, 0);
+    std::vector<label> regionCells;
+    {
+        std::vector<label> mine;
+        for (std::size_t f = 0; f < nF; ++f) {
+            const label* v = local.face(static_cast<label>(f));
+            for (label k = 0; k < local.faceSize(static_cast<label>(f)); ++k)
+                if (sortedHas(patchPoints, gpoint(v[k]))) {
+                    wanted[f] = sent[f] = 1;
+                    break;
+                }
+            if (inRanges(origRanges, gface(f))) mine.push_back(ctx.cellAddr[static_cast<std::size_t>(local.owner[f])]);
+        }
+        regionCells = gatheredSet(std::move(mine));
     }
     for (std::size_t f = 0; f < nF; ++f) {
-        const label* v = G.face(static_cast<label>(f));
-        for (label k = 0; k < G.faceSize(static_cast<label>(f)); ++k)
-            if (patchPoint[static_cast<std::size_t>(v[k])]) {
-                wanted[f] = 1;
-                break;
-            }
+        if (sortedHas(regionCells, ctx.cellAddr[static_cast<std::size_t>(local.owner[f])])) sent[f] = 1;
+        if (static_cast<label>(f) < nIn &&
+            sortedHas(regionCells, ctx.cellAddr[static_cast<std::size_t>(local.neighbour[f])]))
+            sent[f] = 1;
     }
+    // Every processor's faces of the region: whole-mesh face, turned,
+    // wanted, owner and neighbour (local and whole-mesh cells; -1: none),
+    // points (whole-mesh numbers).
+    std::vector<label> pack;
+    for (std::size_t f = 0; f < nF; ++f) {
+        if (!sent[f]) continue;
+        const label o = local.owner[f], n = static_cast<label>(f) < nIn ? local.neighbour[f] : -1;
+        pack.push_back(gface(f));
+        pack.push_back(ctx.faceFlip[f] ? 1 : 0);
+        pack.push_back(wanted[f] ? 1 : 0);
+        pack.push_back(o);
+        pack.push_back(ctx.cellAddr[static_cast<std::size_t>(o)]);
+        pack.push_back(n);
+        pack.push_back(n >= 0 ? ctx.cellAddr[static_cast<std::size_t>(n)] : -1);
+        pack.push_back(static_cast<label>(f));
+        pack.push_back(local.faceSize(static_cast<label>(f)));
+        for (label k = 0; k < local.faceSize(static_cast<label>(f)); ++k)
+            pack.push_back(gpoint(local.face(static_cast<label>(f))[k]));
+    }
+    std::vector<int> counts;
+    const std::vector<label> all = allGathervOf(pack, &counts);
+    struct Face {
+        label gf = -1;
+        bool wanted = false, haveVerts = false, turnedVerts = false;
+        std::vector<label> verts;
+        label ownerCell = -1, nbrCell = -1;
+        int ownerRank = -1, nbrRank = -1;
+        label ownerLocal = -1, nbrLocal = -1, local = -1;
+    };
+    std::vector<Face> faces;
+    {
+        std::map<label, std::size_t> at;
+        const int me = myRank();
+        std::size_t k = 0;
+        for (int r = 0; r < static_cast<int>(counts.size()); ++r) {
+            const std::size_t end = k + static_cast<std::size_t>(counts[static_cast<std::size_t>(r)]);
+            while (k < end) {
+                const label gf = all[k], turned = all[k + 1], wnt = all[k + 2], lo = all[k + 3], co = all[k + 4],
+                            ln = all[k + 5], cn = all[k + 6], lf = all[k + 7], nv = all[k + 8];
+                std::vector<label> v(all.begin() + static_cast<std::ptrdiff_t>(k + 9),
+                                     all.begin() + static_cast<std::ptrdiff_t>(k + 9 + static_cast<std::size_t>(nv)));
+                k += 9 + static_cast<std::size_t>(nv);
+                auto [it, added] = at.emplace(gf, faces.size());
+                if (added) faces.emplace_back().gf = gf;
+                Face& F = faces[it->second];
+                F.wanted = F.wanted || wnt;
+                if (r == me) F.local = lf;
+                if (turned) {
+                    // (the local owner is the whole mesh's neighbour)
+                    std::reverse(v.begin() + 1, v.end());
+                    F.nbrCell = co;
+                    F.nbrRank = r;
+                    F.nbrLocal = lo;
+                    if (F.haveVerts) {
+                        if (F.verts != v)
+                            throw std::runtime_error(
+                                "non-conformal couples in a decomposed run: processor faces do not match the "
+                                "addressing (decompose the case again)");
+                    } else {
+                        F.verts = std::move(v);
+                        F.haveVerts = F.turnedVerts = true;
+                    }
+                } else {
+                    F.ownerCell = co;
+                    F.ownerRank = r;
+                    F.ownerLocal = lo;
+                    if (ln >= 0) {
+                        F.nbrCell = cn;
+                        F.nbrRank = r;
+                        F.nbrLocal = ln;
+                    }
+                    if (F.haveVerts && F.verts != v)
+                        throw std::runtime_error(
+                            "non-conformal couples in a decomposed run: processor faces do not match the "
+                            "addressing (decompose the case again)");
+                    F.verts = std::move(v);
+                    F.haveVerts = true;
+                    F.turnedVerts = false;
+                }
+            }
+        }
+    }
+    std::sort(faces.begin(), faces.end(), [](const Face& a, const Face& b) { return a.gf < b.gf; });
+    // The region's points and cells.
+    {
+        std::vector<label>& pg = R->pointGlobal;
+        std::vector<std::pair<label, std::pair<int, label>>> cells;
+        for (const Face& F : faces) {
+            pg.insert(pg.end(), F.verts.begin(), F.verts.end());
+            if (F.ownerCell >= 0) cells.push_back({F.ownerCell, {F.ownerRank, F.ownerLocal}});
+            if (F.nbrCell >= 0) cells.push_back({F.nbrCell, {F.nbrRank, F.nbrLocal}});
+        }
+        std::sort(pg.begin(), pg.end());
+        pg.erase(std::unique(pg.begin(), pg.end()), pg.end());
+        std::sort(cells.begin(), cells.end());
+        for (const auto& [c, rl] : cells) {
+            if (!R->cellGlobal.empty() && R->cellGlobal.back() == c) continue;
+            R->cellGlobal.push_back(c);
+            R->cellRank.push_back(rl.first);
+            R->cellLocal.push_back(rl.second);
+        }
+    }
+    // The region mesh.
+    PolyMesh& pm = R->poly;
+    pm.faceOffsets.push_back(0);
+    for (const Face& F : faces) {
+        if (F.ownerCell < 0 && F.wanted)
+            throw std::logic_error("non-conformal couples in a decomposed run: a stitched face without its owner");
+        R->faceGlobal.push_back(F.gf);
+        R->localFace.push_back(F.local);
+        for (label v : F.verts) pm.faceVertices.push_back(sortedIndex(R->pointGlobal, v));
+        pm.faceOffsets.push_back(static_cast<label>(pm.faceVertices.size()));
+        pm.owner.push_back(F.ownerCell >= 0 ? sortedIndex(R->cellGlobal, F.ownerCell) : -1);
+        if (F.gf < gIn) pm.neighbour.push_back(F.nbrCell >= 0 ? sortedIndex(R->cellGlobal, F.nbrCell) : -1);
+    }
+    pm.nCells = static_cast<label>(R->cellGlobal.size());
+    for (const Patch& p : G.patches) {
+        Patch q = p;
+        const auto lo = std::lower_bound(R->faceGlobal.begin(), R->faceGlobal.end(), p.start);
+        const auto hi = std::lower_bound(R->faceGlobal.begin(), R->faceGlobal.end(), p.start + p.size);
+        q.start = static_cast<label>(lo - R->faceGlobal.begin());
+        q.size = static_cast<label>(hi - lo);
+        pm.patches.push_back(std::move(q));
+    }
+    // This processor's points of the region, every processor's gathered,
+    // and their positions.
+    std::vector<label> mine;
+    for (std::size_t i = 0; i < ctx.pointAddr.size(); ++i)
+        if (sortedHas(R->pointGlobal, ctx.pointAddr[i])) {
+            R->sendLocal.push_back(static_cast<label>(i));
+            mine.push_back(ctx.pointAddr[i]);
+        }
+    for (label q : allGathervOf(mine)) R->gatheredPoint.push_back(sortedIndex(R->pointGlobal, q));
     // The cells next to the original faces, and their faces.
-    R->cellIndex.assign(static_cast<std::size_t>(G.nCells), -1);
+    R->cellIndex.assign(static_cast<std::size_t>(pm.nCells), -1);
     for (const ncc::NccCoupleSpec& sp : R->specs) {
-        const Patch& p = G.patches[static_cast<std::size_t>(sp.origPatch)];
+        const Patch& p = pm.patches[static_cast<std::size_t>(sp.origPatch)];
+        if (p.size != G.patches[static_cast<std::size_t>(sp.origPatch)].size)
+            throw std::logic_error("non-conformal couples in a decomposed run: original faces missing from the region");
         for (label f = p.start; f < p.start + p.size; ++f) {
-            const label c = G.owner[static_cast<std::size_t>(f)];
+            const label c = pm.owner[static_cast<std::size_t>(f)];
             if (R->cellIndex[static_cast<std::size_t>(c)] >= 0) continue;
             R->cellIndex[static_cast<std::size_t>(c)] = static_cast<label>(R->cells.size());
             R->cells.push_back(c);
@@ -195,34 +428,25 @@ void buildRegion(DecomposedNcc& ctx) {
     }
     R->ownFaces.resize(R->cells.size());
     R->nbrFaces.resize(R->cells.size());
-    for (std::size_t f = 0; f < nF; ++f) {
-        const label o = R->cellIndex[static_cast<std::size_t>(G.owner[f])];
+    for (std::size_t f = 0; f < R->faceGlobal.size(); ++f) {
+        const label o = pm.owner[f] >= 0 ? R->cellIndex[static_cast<std::size_t>(pm.owner[f])] : -1;
         if (o >= 0) R->ownFaces[static_cast<std::size_t>(o)].push_back(static_cast<label>(f));
-        if (static_cast<label>(f) < G.nInternalFaces()) {
-            const label n = R->cellIndex[static_cast<std::size_t>(G.neighbour[f])];
+        if (f < pm.neighbour.size() && pm.neighbour[f] >= 0) {
+            const label n = R->cellIndex[static_cast<std::size_t>(pm.neighbour[f])];
             if (n >= 0) R->nbrFaces[static_cast<std::size_t>(n)].push_back(static_cast<label>(f));
         }
     }
-    auto usePoints = [&](label f) {
-        for (label k = 0; k < G.faceSize(f); ++k) pointUsed[static_cast<std::size_t>(G.face(f)[k])] = 1;
-    };
-    for (std::size_t c = 0; c < R->cells.size(); ++c) {
-        for (label f : R->ownFaces[c]) usePoints(f);
-        for (label f : R->nbrFaces[c]) usePoints(f);
-    }
     // The stitch's mesh.
     ncc::StitchMesh& sm = R->mesh;
-    sm.points.assign(nP, ncc::D3{});
     sm.faceOffsets.push_back(0);
-    for (std::size_t f = 0; f < nF; ++f) {
-        if (!wanted[f]) continue;
-        usePoints(static_cast<label>(f));
-        R->stitchFace.push_back(static_cast<label>(f));
-        const label* v = G.face(static_cast<label>(f));
-        sm.faceVertices.insert(sm.faceVertices.end(), v, v + G.faceSize(static_cast<label>(f)));
+    for (std::size_t f = 0; f < faces.size(); ++f) {
+        if (!faces[f].wanted) continue;
+        R->stitchFace.push_back(faces[f].gf);
+        const label* v = pm.face(static_cast<label>(f));
+        sm.faceVertices.insert(sm.faceVertices.end(), v, v + pm.faceSize(static_cast<label>(f)));
         sm.faceOffsets.push_back(static_cast<int>(sm.faceVertices.size()));
-        sm.owner.push_back(static_cast<int>(G.owner[f]));
-        if (static_cast<label>(f) < G.nInternalFaces()) ++sm.nInternalFaces;
+        sm.owner.push_back(static_cast<int>(pm.owner[f]));
+        if (faces[f].gf < gIn) ++sm.nInternalFaces;
     }
     for (const Patch& p : G.patches) {
         const auto lo = std::lower_bound(R->stitchFace.begin(), R->stitchFace.end(), p.start);
@@ -230,21 +454,8 @@ void buildRegion(DecomposedNcc& ctx) {
         sm.patches.push_back({static_cast<int>(lo - R->stitchFace.begin()), static_cast<int>(hi - lo)});
     }
     sm.cyclics = cyclics;
-    for (std::size_t q = 0; q < nP; ++q)
-        if (pointUsed[q]) R->points.push_back(static_cast<label>(q));
-    // This processor's points of the region, every processor's gathered.
-    for (std::size_t i = 0; i < ctx.pointAddr.size(); ++i)
-        if (pointUsed[static_cast<std::size_t>(ctx.pointAddr[i])]) R->sendLocal.push_back(static_cast<label>(i));
-    std::vector<label> mine;
-    mine.reserve(R->sendLocal.size());
-    for (label i : R->sendLocal) mine.push_back(ctx.pointAddr[static_cast<std::size_t>(i)]);
-    R->gatheredPoint = allGathervOf(mine);
-    for (label q : R->points) {
-        const Vec3& x = G.points[static_cast<std::size_t>(q)];
-        sm.points[static_cast<std::size_t>(q)] = {double(x.x), double(x.y), double(x.z)};
-    }
     ctx.couples = std::move(R);
-    ctx.geometryValid = false;
+    gatherRegionPoints(ctx, local);
 }
 
 // The region's cell centres and stitch at the current points: the cells as
@@ -261,9 +472,9 @@ void ensureGlobalGeometry(DecomposedNcc& ctx) {
         ctx.geometryValid = true;
         return;
     }
-    if (!ctx.couples) buildRegion(ctx);
+    if (!ctx.couples) throw std::logic_error("non-conformal couples in a decomposed run: no couple region");
     DecomposedNcc::CoupleRegion& R = *ctx.couples;
-    const PolyMesh& G = ctx.global;
+    const PolyMesh& G = R.poly;
     R.centres.assign(R.cells.size(), Vec3{});
     for (std::size_t c = 0; c < R.cells.size(); ++c) {
         std::vector<Vec3> fc, fa;
@@ -298,10 +509,12 @@ void ensureGlobalGeometry(DecomposedNcc& ctx) {
     ctx.geometryValid = true;
 }
 
-// The centre of whole-mesh cell c (one next to an original face).
-const Vec3& regionCentre(const DecomposedNcc& ctx, label c) {
-    if (ctx.mapped) return ctx.globalGeometry.cellCentres[static_cast<std::size_t>(c)];
-    const label i = ctx.couples->cellIndex[static_cast<std::size_t>(c)];
+// The centre of the owner cell of whole-mesh face gf (one next to an
+// original face).
+const Vec3& ownerCentre(const DecomposedNcc& ctx, label gf) {
+    if (ctx.mapped)
+        return ctx.globalGeometry.cellCentres[static_cast<std::size_t>(ctx.global.owner[static_cast<std::size_t>(gf)])];
+    const label i = ctx.couples->cellIndex[static_cast<std::size_t>(ctx.couples->ownerCell(gf))];
     if (i < 0) throw std::logic_error("non-conformal couples: a cell outside the couples' region");
     return ctx.couples->centres[static_cast<std::size_t>(i)];
 }
@@ -313,6 +526,35 @@ const ncc::StitchResult& contextStitch(const DecomposedNcc& ctx) {
 }
 
 }  // namespace
+
+label DecomposedNcc::localFaceOf(label gf) const {
+    if (mapped) return localFace[static_cast<std::size_t>(gf)];
+    const label rf = couples->regionFace(gf);
+    return rf < 0 ? -1 : couples->localFace[static_cast<std::size_t>(rf)];
+}
+
+int DecomposedNcc::ownerRankOf(label gf) const {
+    if (mapped) return cellRank[static_cast<std::size_t>(global.owner[static_cast<std::size_t>(gf)])];
+    return couples->cellRank[static_cast<std::size_t>(couples->ownerCell(gf))];
+}
+
+label DecomposedNcc::ownerLocalOf(label gf) const {
+    if (mapped) return cellLocal[static_cast<std::size_t>(global.owner[static_cast<std::size_t>(gf)])];
+    return couples->cellLocal[static_cast<std::size_t>(couples->ownerCell(gf))];
+}
+
+const PolyMesh& decomposedRegionMesh(const DecomposedNcc& ctx) {
+    if (ctx.mapped || !ctx.couples) throw std::logic_error("decomposedRegionMesh: no couple region");
+    return ctx.couples->poly;
+}
+
+label decomposedRegionFace(const DecomposedNcc& ctx, label gf) {
+    return ctx.couples ? ctx.couples->regionFace(gf) : -1;
+}
+
+label decomposedGlobalFace(const DecomposedNcc& ctx, label rf) {
+    return ctx.couples->faceGlobal[static_cast<std::size_t>(rf)];
+}
 
 bool hasNonConformalCouples(const PolyMesh& mesh) {
     for (const Patch& p : mesh.patches)
@@ -501,9 +743,16 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const st
         ctx->localDir = localPolyMeshDir;
         return ctx;
     }
-    if (!io::fileExists(globalPolyMeshDir + "/faces"))
+    if (!io::fileExists(globalPolyMeshDir + "/boundary"))
         throw std::runtime_error("non-conformal couples in a decomposed run need the undecomposed mesh " +
                                  globalPolyMeshDir);
+    // Only the undecomposed mesh's patches (the couple region comes from the
+    // processors' faces), unless it has couples between regions.
+    PolyMesh global;
+    io::readBoundary(globalPolyMeshDir, &global.patches);
+    bool mapped = false;
+    for (const Patch& p : global.patches) mapped = mapped || p.type == "nonConformalMappedWall";
+    if (mapped) global = io::readPolyMesh(globalPolyMeshDir);
     std::vector<label> faceAddr;
     std::vector<char> faceFlip;
     for (label v : io::readSetLabels(localPolyMeshDir + "/faceProcAddressing")) {
@@ -512,8 +761,7 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const st
         faceAddr.push_back((v < 0 ? -v : v) - 1);
         faceFlip.push_back(v < 0 ? 1 : 0);
     }
-    auto ctx = makeDecomposedNcc(local, io::readPolyMesh(globalPolyMeshDir),
-                                 io::readSetLabels(localPolyMeshDir + "/cellProcAddressing"),
+    auto ctx = makeDecomposedNcc(local, std::move(global), io::readSetLabels(localPolyMeshDir + "/cellProcAddressing"),
                                  io::readSetLabels(localPolyMeshDir + "/pointProcAddressing"), std::move(faceAddr),
                                  std::move(faceFlip), localPolyMeshDir);
     ctx->globalDir = globalPolyMeshDir;
@@ -525,21 +773,32 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, PolyMesh
                                                  std::vector<label> pointAddr, std::vector<label> faceAddr,
                                                  std::vector<char> faceFlip, const std::string& where) {
     auto ctx = std::make_shared<DecomposedNcc>();
-    ctx->global = std::move(global);
     ctx->cellAddr = std::move(cellAddr);
     ctx->pointAddr = std::move(pointAddr);
     ctx->faceAddr = std::move(faceAddr);
     ctx->faceFlip = std::move(faceFlip);
-    for (const Patch& p : ctx->global.patches) ctx->mapped = ctx->mapped || p.type == "nonConformalMappedWall";
-    const PolyMesh& G = ctx->global;
+    for (const Patch& p : global.patches) ctx->mapped = ctx->mapped || p.type == "nonConformalMappedWall";
     if (static_cast<label>(ctx->cellAddr.size()) != local.nCells ||
         static_cast<label>(ctx->faceAddr.size()) != local.nFaces() || ctx->pointAddr.size() != local.points.size())
         throw std::runtime_error("non-conformal couples in a decomposed run: " + where +
                                  " addressing does not match the processor mesh");
+    label nFaces = 0;
+    for (const Patch& p : global.patches) nFaces = std::max(nFaces, p.start + p.size);
+    ctx->globalInternalFaces = global.patches.empty() ? 0 : global.patches.front().start;
+    for (label f : ctx->faceAddr)
+        if (f < 0 || f >= nFaces) throw std::runtime_error("faceProcAddressing out of range");
+    if (!ctx->mapped) {
+        // The couple region only (collective); the whole mesh's patches.
+        PolyMesh patches;
+        patches.patches = std::move(global.patches);
+        ctx->global = std::move(patches);
+        buildRegion(*ctx, local);
+        return ctx;
+    }
+    ctx->global = std::move(global);
+    const PolyMesh& G = ctx->global;
     for (label c : ctx->cellAddr)
         if (c < 0 || c >= G.nCells) throw std::runtime_error("cellProcAddressing out of range");
-    for (label f : ctx->faceAddr)
-        if (f < 0 || f >= G.nFaces()) throw std::runtime_error("faceProcAddressing out of range");
     ctx->localFace.assign(static_cast<std::size_t>(G.nFaces()), -1);
     for (std::size_t f = 0; f < ctx->faceAddr.size(); ++f)
         ctx->localFace[static_cast<std::size_t>(ctx->faceAddr[f])] = static_cast<label>(f);
@@ -557,7 +816,6 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, PolyMesh
         }
     for (int r : ctx->cellRank)
         if (r < 0) throw std::runtime_error("non-conformal couples in a decomposed run: a cell on no processor");
-    if (!ctx->mapped) buildRegion(*ctx);  // (collective)
     return ctx;
 }
 
@@ -573,21 +831,11 @@ void updateDecomposedNccPoints(DecomposedNcc& ctx, const PolyMesh& local) {
         const std::vector<Vec3> pts = allGathervOf(local.points);
         ctx.previousPoints = ctx.global.points;
         for (std::size_t i = 0; i < addr.size(); ++i) ctx.global.points[static_cast<std::size_t>(addr[i])] = pts[i];
+        ctx.geometryValid = false;
     } else {
-        if (!ctx.couples) buildRegion(ctx);
-        DecomposedNcc::CoupleRegion& R = *ctx.couples;
         // Only the region's points (each processor sends its own).
-        std::vector<Vec3> mine;
-        mine.reserve(R.sendLocal.size());
-        for (label i : R.sendLocal) mine.push_back(local.points[static_cast<std::size_t>(i)]);
-        const std::vector<Vec3> pts = allGathervOf(mine);
-        for (std::size_t i = 0; i < pts.size(); ++i) {
-            const std::size_t q = static_cast<std::size_t>(R.gatheredPoint[i]);
-            ctx.global.points[q] = pts[i];
-            R.mesh.points[q] = {double(pts[i].x), double(pts[i].y), double(pts[i].z)};
-        }
+        gatherRegionPoints(ctx, local);
     }
-    ctx.geometryValid = false;
 }
 
 void stitchDecomposed(DecomposedNcc& ctx, const PolyMesh& mesh, MeshGeometry& g) {
@@ -601,9 +849,7 @@ void stitchDecomposed(DecomposedNcc& ctx, const PolyMesh& mesh, MeshGeometry& g)
     R->polyFaces.resize(np);
     R->Sf.resize(np);
     R->Cf.resize(np);
-    auto rankOf = [&](label gf) {
-        return ctx.cellRank[static_cast<std::size_t>(G.owner[static_cast<std::size_t>(gf)])];
-    };
+    auto rankOf = [&](label gf) { return ctx.ownerRankOf(gf); };
     for (std::size_t P = 0; P < G.patches.size(); ++P) {
         const Patch& gp = G.patches[P];
         if (gp.type != "nonConformalCyclic") continue;
@@ -617,7 +863,7 @@ void stitchDecomposed(DecomposedNcc& ctx, const PolyMesh& mesh, MeshGeometry& g)
         for (std::size_t k = 0; k < faces.size(); ++k) {
             const label f = faces[k];
             if (rankOf(f) != me) continue;
-            const label lf = ctx.localFace[static_cast<std::size_t>(f)];
+            const label lf = ctx.localFaceOf(f);
             if (lf < 0) throw std::logic_error("stitchDecomposed: original face not on its owner's processor");
             const int rn = rankOf(nbrFaces[k]);
             label target = lp;
@@ -662,7 +908,7 @@ void stitchDecomposed(DecomposedNcc& ctx, const PolyMesh& mesh, MeshGeometry& g)
         }
         for (const std::size_t k : order) {
             const label f = faces[k];
-            const label lf = ctx.localFace[static_cast<std::size_t>(f)];
+            const label lf = ctx.localFaceOf(f);
             if (lf < 0) throw std::logic_error("stitchDecomposed: original face not on its owner's processor");
             R->polyFaces[static_cast<std::size_t>(lp)].push_back(static_cast<int>(lf));
             R->Sf[static_cast<std::size_t>(lp)].push_back(S.Sf[P][k]);
@@ -672,7 +918,7 @@ void stitchDecomposed(DecomposedNcc& ctx, const PolyMesh& mesh, MeshGeometry& g)
         R->pairOrigSize[static_cast<std::size_t>(lp)] = S.pairOrigSize[P];
     }
     for (std::size_t i = 0; i < S.changedFaces.size(); ++i) {
-        const label lf = ctx.localFace[static_cast<std::size_t>(S.changedFaces[i])];
+        const label lf = ctx.localFaceOf(S.changedFaces[i]);
         if (lf < 0) continue;
         const double s = ctx.faceFlip[static_cast<std::size_t>(lf)] ? -1.0 : 1.0;
         R->changedFaces.push_back(static_cast<int>(lf));
@@ -709,8 +955,7 @@ AmiHaloPlan addSplitNonConformalCouplings(Couplings& cp, const PolyMesh& local, 
     if (cp.patchGhostStart.empty()) cp.patchGhostStart.assign(np, -1);
     if (cp.donorOffsets.empty()) cp.donorOffsets.push_back(0);
     if (cp.stitchedPatchSize.empty()) cp.stitchedPatchSize.assign(np, -1);
-    auto ownerOf = [&](label gf) { return G.owner[static_cast<std::size_t>(gf)]; };
-    auto rankOf = [&](label gf) { return ctx.cellRank[static_cast<std::size_t>(ownerOf(gf))]; };
+    auto rankOf = [&](label gf) { return ctx.ownerRankOf(gf); };
 
     // Receive and send lists in the whole mesh's couple order, which every
     // processor walks the same way.
@@ -725,7 +970,7 @@ AmiHaloPlan addSplitNonConformalCouplings(Couplings& cp, const PolyMesh& local, 
         for (std::size_t k = 0; k < faces.size(); ++k) {
             const int ro = rankOf(faces[k]), rn = rankOf(nbrFaces[k]);
             if (ro == rn || (ro != me && rn != me)) continue;
-            const label cell = ctx.cellLocal[static_cast<std::size_t>(ownerOf(nbrFaces[k]))];
+            const label cell = ctx.ownerLocalOf(nbrFaces[k]);
             if (ro == me) {
                 auto [it, added] =
                     recvSeen[static_cast<std::size_t>(rn)].emplace(cell, static_cast<label>(recvFrom[rn].size()));
@@ -790,13 +1035,12 @@ AmiHaloPlan addSplitNonConformalCouplings(Couplings& cp, const PolyMesh& local, 
         for (std::size_t k = 0; k < faces.size(); ++k) {
             const label f = faces[k], fn = nbrFaces[k];
             if (rankOf(f) != me || rankOf(fn) != rn) continue;
-            const label o = ownerOf(f), on = ownerOf(fn);
             const Vec3 Sf = v3(S.Sf[static_cast<std::size_t>(P)][k]), Cf = v3(S.Cf[static_cast<std::size_t>(P)][k]);
             const Vec3 nSf = v3(S.Sf[static_cast<std::size_t>(Q)][k]), nCf = v3(S.Cf[static_cast<std::size_t>(Q)][k]);
             // As addNonConformalGhosts (OpenFOAM 13's cyclicFvPatch::delta and
             // nonConformalCoupledFvPatch::makeWeights), from the whole mesh.
-            const Vec3 d = Cf - regionCentre(ctx, o);
-            const Vec3 dn = nCf - regionCentre(ctx, on);
+            const Vec3 d = Cf - ownerCentre(ctx, f);
+            const Vec3 dn = nCf - ownerCentre(ctx, fn);
             const scalar magSf = std::max(mag(Sf), rootVs);
             const scalar ndo = dot(Sf / magSf, d);
             const scalar ndn = dot(nSf / (mag(nSf) + vs), dn);
@@ -815,11 +1059,11 @@ AmiHaloPlan addSplitNonConformalCouplings(Couplings& cp, const PolyMesh& local, 
             } else {
                 cp.delta.push_back(d - dn);
             }
-            cp.ghostFace.push_back(ctx.localFace[static_cast<std::size_t>(f)]);
+            cp.ghostFace.push_back(ctx.localFaceOf(f));
             cp.ghostTransform.push_back(tIndex);
             cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
             plan.slots.push_back(cp.nGhosts);
-            slotDonor.push_back({rn, ctx.cellLocal[static_cast<std::size_t>(on)]});
+            slotDonor.push_back({rn, ctx.ownerLocalOf(fn)});
             ++cp.nGhosts;
             ++count;
         }

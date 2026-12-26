@@ -176,10 +176,11 @@ void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicClou
 void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() {
     setAmiCrossing(*polyMesh_, *mesh_, *trackMesh_);
     // OpenFOAM 13 non-conformal couples (stitched): the rays on the moved
-    // points, onto the faces of the whole mesh in a decomposed run.
+    // points, onto the faces of the couple region (in the whole mesh's
+    // numbering) in a decomposed run.
     const PolyMesh& local = *polyMesh_;
     const parallel::DecomposedNcc* ctx = nccDecomposed_.get();
-    const PolyMesh& rm = ctx ? ctx->global : local;
+    const PolyMesh& rm = ctx ? parallel::decomposedRegionMesh(*ctx) : local;
     std::vector<label> goff, gfaces;
     nonConformalRayFaces(rm, goff, gfaces);
     lagrangian::TrackMesh::NonConformalRays r;
@@ -190,8 +191,9 @@ void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() {
         r.offsets.assign(static_cast<std::size_t>(nb) + 1, 0);
         r.targetOffsets.push_back(0);
         for (label b = 0; b < nb; ++b) {
-            const label g = ctx ? ctx->faceAddr[static_cast<std::size_t>(nIn + b)] : nIn + b;
-            const label gb = g - gIn;
+            const label g =
+                ctx ? parallel::decomposedRegionFace(*ctx, ctx->faceAddr[static_cast<std::size_t>(nIn + b)]) : nIn + b;
+            const label gb = g < 0 ? -1 : g - gIn;
             if (gb >= 0 && gb < static_cast<label>(goff.size()) - 1) {
                 for (label k = goff[static_cast<std::size_t>(gb)]; k < goff[static_cast<std::size_t>(gb) + 1]; ++k) {
                     const label tf = gfaces[static_cast<std::size_t>(k)];
@@ -206,13 +208,16 @@ void IcoUncoupledKinematicParcelSolver::updateAmiCrossing() {
                         r.targetOffsets.push_back(static_cast<label>(r.targetNew.size()));
                         // The cell a parcel entering the face is located
                         // from: the owner of the face on its processor.
-                        label cell = local.owner[static_cast<std::size_t>(tf)];
+                        label cell = -1, face = tf;
                         if (ctx) {
-                            const label lf = ctx->localFace[static_cast<std::size_t>(tf)];
+                            face = parallel::decomposedGlobalFace(*ctx, tf);
+                            const label lf = ctx->localFaceOf(face);
                             cell = lf >= 0 ? local.owner[static_cast<std::size_t>(lf)] : -1;
+                        } else {
+                            cell = local.owner[static_cast<std::size_t>(tf)];
                         }
                         r.targetCell.push_back(cell);
-                        r.targetFace.push_back(tf);
+                        r.targetFace.push_back(face);
                     }
                     r.targets.push_back(it->second);
                 }

@@ -9342,7 +9342,7 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
                         // prepareForNonConformalCyclicTransfer: the face and
                         // the position travel as they are.
                         const label g = st.face;
-                        rank = ncc->cellRank[static_cast<std::size_t>(ncc->global.owner[static_cast<std::size_t>(g)])];
+                        rank = ncc->ownerRankOf(g);
                     } else {
                         const std::size_t i = patchOfFace(st.face);
                         st.face -= procPatches_[i].start;  // prepareForParallelTransfer
@@ -9397,7 +9397,7 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
                 unpackParcel(p, R);
                 TrackState& st = R.state.back();
                 if (kind == 2) {
-                    const label lf = ncc->localFace[static_cast<std::size_t>(st.face)];
+                    const label lf = ncc->localFaceOf(st.face);
                     if (lf < 0)
                         throw std::logic_error("cloud " + name_ + ": a couple parcel came to the wrong processor");
                     const Vec3 pos{st.y.b, st.y.c, st.y.d};

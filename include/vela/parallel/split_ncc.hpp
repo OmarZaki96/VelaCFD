@@ -5,10 +5,10 @@
 // decomposePar gives each processor the nonConformalCyclic patches of its
 // part and one nonConformalProcessorCyclic patch per neighbouring processor
 // and couple (both with no faces until stitched). Every processor here
-// stitches the couples of the whole mesh (the undecomposed
-// constant/polyMesh, at the moved points on a moving mesh) exactly as a
-// serial run does, from the faces and points around them only, and keeps
-// its part:
+// stitches the couples of the whole mesh exactly as a serial run does,
+// from the faces and points around them only (the couple region, gathered
+// from every processor's own faces at the moved points on a moving mesh, in
+// the undecomposed mesh's numbering), and keeps its part:
 // - the stitched faces whose two original faces are both its own go on its
 //   nonConformalCyclic patches, in the serial run's order;
 // - those whose other side is on processor r go on its
@@ -29,21 +29,33 @@
 namespace vela::parallel {
 
 struct DecomposedNcc {
+    // The undecomposed mesh's patches (start and size in its numbering);
+    // with couples between regions (mapped) the whole mesh.
     PolyMesh global;
+    label globalInternalFaces = 0;
     // This processor's addressing (decomposePar's): local face -> global
     // face and whether the processor sees it from the other side, local
     // cell and point -> global.
     std::vector<label> faceAddr, cellAddr, pointAddr;
     std::vector<char> faceFlip;
-    // Every processor's cells: global cell -> (processor, local cell).
+    // Couples between regions only (whole-mesh tables): every processor's
+    // cells, global cell -> (processor, local cell), and global face ->
+    // this processor's face (-1 where it has none).
     std::vector<int> cellRank;
     std::vector<label> cellLocal;
-    // Global face -> this processor's face (-1 where it has none).
     std::vector<label> localFace;
+    // A face of the couple region (the stitched faces, the original faces,
+    // the faces of the cells next to them), by its whole-mesh number: this
+    // processor's face (-1: none), the processor of its owner cell and the
+    // owner's number there.
+    label localFaceOf(label globalFace) const;
+    int ownerRankOf(label globalFace) const;
+    label ownerLocalOf(label globalFace) const;
     // The part of the whole mesh the stitch needs (the faces at the couples'
-    // original and cyclic patches, the cells next to the original faces):
-    // its points are gathered after each move and only it is stitched, so
-    // the cost per move follows the couples' size, not the mesh's.
+    // original and cyclic patches, the cells next to the original faces),
+    // gathered from every processor's own faces: its points are gathered
+    // after each move and only it is stitched, so the cost per move and the
+    // memory follow the couples' size, not the mesh's.
     // (Couples between regions, nonConformalMappedWall, stitch the whole
     // mesh with the other regions instead: globalGeometry.)
     struct CoupleRegion;
@@ -65,6 +77,14 @@ struct DecomposedNcc {
     // takes it instead of reading the files).
     bool carried = false;
 };
+
+// The couple region as a mesh of its own (faces in whole-mesh order, the
+// whole mesh's patches over them, owners numbered in the region), and the
+// whole-mesh number of a region face and back (-1: not in the region).
+// Not for couples between regions.
+const PolyMesh& decomposedRegionMesh(const DecomposedNcc& ctx);
+label decomposedRegionFace(const DecomposedNcc& ctx, label globalFace);
+label decomposedGlobalFace(const DecomposedNcc& ctx, label regionFace);
 
 // Whether a processor mesh has non-conformal couples (nonConformalCyclic,
 // nonConformalProcessorCyclic or nonConformalMappedWall patches).
@@ -110,8 +130,9 @@ std::shared_ptr<DecomposedNcc> activeDecomposedNcc();
 // processor mesh while a context is active).
 void stitchDecomposed(DecomposedNcc& ctx, const PolyMesh& mesh, MeshGeometry& g);
 
-// A moving mesh: the whole mesh takes every processor's moved points (each
-// sends its own), and its stitch is made again at the next
+// A moving mesh: the couple region (with couples between regions the whole
+// mesh) takes every processor's moved points (each sends its own), and its
+// stitch is made again at the next
 // computeGeometry. Collective.
 void updateDecomposedNccPoints(DecomposedNcc& ctx, const PolyMesh& local);
 
