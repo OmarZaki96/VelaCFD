@@ -1662,6 +1662,13 @@ script = "tests/cht/of14_contact_h_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14RadiationProperties"
+title = "OpenFOAM 14 radiationProperties with model coefficients in <model> sub-dictionaries (P1, constant absorption) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/heatTransfer/of14_radiation_properties_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412WaterCooler"
 title = "OpenFOAM v2412 waterCooler (compressibleInterFoam and solidFoam worlds coupled by turbulentTemperatureRadCoupledMixed through the syncObjects database) against stored v2412 results"
 shard = "heat-b"

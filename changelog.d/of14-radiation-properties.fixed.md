@@ -1,0 +1,1 @@
+- OpenFOAM 14 `radiationProperties` with coefficients in sub-dictionaries named after the model (`constant { absorptivity ...; }`, `fvDOM { nPhi ...; }`) now run. Vela stopped with "constantAbsorptionEmissionCoeffs not found" before.

@@ -2446,7 +2446,23 @@ namespace {
 // scatter models without their v1912 suffix ("constant" for
 // constantAbsorptionEmission, coefficients in constantCoeffs); the v1912
 // names and coefficient dictionaries are added.
-void foundationRadiationNames(Dictionary& d) {
+void foundationRadiationNames(Dictionary& d, bool of14 = false) {
+    // OpenFOAM 14 (optionalTypeDict) reads a model's coefficients from a
+    // sub-dictionary named after the model ("fvDOM", "constant") before
+    // <model>Coeffs: given as <model>Coeffs here.
+    if (of14) {
+        for (const char* key : {"radiationModel", "absorptionEmissionModel", "scatterModel", "sootModel",
+                                "transmissivityModel", "sunDirectionModel", "sunLoadModel"}) {
+            const Entry* e = d.findEntry(key);
+            if (!e || !e->isStream() || e->stream().size() != 1) continue;
+            const std::string name = e->stream()[0].text;
+            if (const Dictionary* c = d.findDict(name); c && !d.findDict(name + "Coeffs")) {
+                Dictionary copy(*c);
+                d.findEntry(name)->markUsed();
+                d.set(name + "Coeffs", std::move(copy));
+            }
+        }
+    }
     const auto rename = [&](const char* key, const std::string& suffix, std::initializer_list<const char*> shortNames) {
         const Entry* e = d.findEntry(key);
         if (!e || !e->isStream() || e->stream().size() != 1) return;
@@ -2467,7 +2483,7 @@ void foundationRadiationNames(Dictionary& d) {
         for (const char* m : {"model1", "model2"}) {
             if (const Dictionary* md = bc.findDict(m)) {
                 Dictionary sub(*md);
-                foundationRadiationNames(sub);
+                foundationRadiationNames(sub, of14);
                 bc.set(m, std::move(sub));
                 changed = true;
             }
@@ -2498,7 +2514,7 @@ Dictionary readDictionary(const std::string& path, const ParseOptions& opts, Fil
     }
     Dictionary d = parseDictionary(std::move(text), resolved, o, header);
     if (foundationDialect() && std::filesystem::path(path).filename() == "radiationProperties")
-        foundationRadiationNames(d);
+        foundationRadiationNames(d, !o.caseDir.empty() && foundationBannerVersion(o.caseDir) >= 14);
     return d;
 }
 
