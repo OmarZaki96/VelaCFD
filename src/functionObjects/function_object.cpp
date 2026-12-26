@@ -3,6 +3,7 @@
 //
 // Function object framework: the controlDict `functions` list, execute and
 // write controls, and the postProcessing/ table files.
+#include "vela/io/case.hpp"
 #include "vela/functionObjects/function_object.hpp"
 
 #include <algorithm>
@@ -270,7 +271,7 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
             continue;
         }
         if (!any && warnMissing) {
-            host_.log() << "--> FOAM Warning : \n    From Foam::labelHashSet "
+            host_.log() << io::foamWarningHead() << "\n    From Foam::labelHashSet "
                            "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const\n"
                            "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line "
                         << (anyGroups ? "1112\n    Cannot find any patch or group names"

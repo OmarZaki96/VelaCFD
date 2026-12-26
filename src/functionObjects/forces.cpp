@@ -714,7 +714,7 @@ void Forces::addPorosity() {
         }
     }
     if (!any && !warnedNoPorosity_) {
-        host_.log() << "--> FOAM Warning : Porosity effects requested, but no porosity models found in the database\n";
+        host_.log() << io::foamWarningHead() << "Porosity effects requested, but no porosity models found in the database\n";
         warnedNoPorosity_ = true;
     }
     if (parallel::nRanks() > 1) {

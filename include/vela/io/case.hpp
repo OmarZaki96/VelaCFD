@@ -100,6 +100,11 @@ int foundationBannerVersion(const std::string& caseDir);
 // utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
 void setFoundationVersion(int version);
 int foundationVersion();
+// The head of an OpenFOAM warning: OpenFOAM 14 writes "Warning:" (no space
+// before the colon), earlier releases and ESI "Warning :".
+inline const char* foamWarningHead() {
+    return foundationVersion() >= 14 ? "--> FOAM Warning: " : "--> FOAM Warning : ";
+}
 // hexRef8's level0Edge file class: OpenFOAM 14 keeps it as a
 // localUniformDimensionedScalarField, earlier releases (and ESI) as a
 // uniformDimensionedScalarField.

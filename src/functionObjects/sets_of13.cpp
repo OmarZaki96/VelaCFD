@@ -203,7 +203,7 @@ std::pair<bool, double> toFace(const lg::TrackMeshView& m, Particle& p, const Ve
     }
     if (!stuckLog) refuse("particle tracking along a set stalled (OpenFOAM 13 warns and abandons the track)");
     const Vec3 x = lg::position(m, p.s);
-    *stuckLog << "--> FOAM Warning : \n    Track got stuck at (" << x.x << ' ' << x.y << ' ' << x.z << ")\n";
+    *stuckLog << io::foamWarningHead() << "\n    Track got stuck at (" << x.x << ' ' << x.y << ' ' << x.z << ")\n";
     p.stepFraction += f * fraction;
     p.behind = 0;
     p.nBehind = 0;
@@ -1678,7 +1678,7 @@ void SetsOF13::write() {
         } else if (reg.tensorField(n)) {
             refuse("tensor field " + n + " in sets");
         } else {
-            host_.log() << "--> FOAM Warning :     functionObjects::sets " << name_ << " cannot find required object "
+            host_.log() << io::foamWarningHead() << "    functionObjects::sets " << name_ << " cannot find required object "
                         << n << "\n";
             continue;
         }
@@ -2309,7 +2309,7 @@ void StreamlinesOF13::write() {
         if (!getField(n, f)) {
             if (reg.symmTensorField(n) || reg.tensorField(n))
                 io::refuse("streamlines", "tensor field " + n + " along streamlines");
-            host_.log() << "--> FOAM Warning :     functionObjects::streamlines " << name_
+            host_.log() << io::foamWarningHead() << "    functionObjects::streamlines " << name_
                         << " cannot find required object " << n << "\n";
             continue;
         }
@@ -2338,7 +2338,7 @@ void StreamlinesOF13::write() {
     if (boundaryRandom_) {
         // OpenFOAM 13 warns when it first seeds.
         for (const std::string& n : missingSeedPatches_)
-            host_.log() << "--> FOAM Warning : \n    From function Foam::labelHashSet "
+            host_.log() << io::foamWarningHead() << "\n    From function Foam::labelHashSet "
                            "Foam::polyBoundaryMesh::patchSet(const Foam::UList<Foam::wordRe>&, bool, bool) const\n"
                            "    in file meshes/polyMesh/polyBoundaryMesh/polyBoundaryMesh.C at line 814\n"
                            "    Cannot find any patch "

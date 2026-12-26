@@ -2850,7 +2850,7 @@ void Randomise::execute() {
         v_->setInternal(c);
         v_->boundary().assign(x->boundaryToHost());
     } else {
-        host_.log() << "--> FOAM Warning :     functionObjects::randomise " << name_ << " failed to execute.\n";
+        host_.log() << io::foamWarningHead() << "    functionObjects::randomise " << name_ << " failed to execute.\n";
         return;
     }
     done_ = true;

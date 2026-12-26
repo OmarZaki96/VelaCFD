@@ -638,7 +638,7 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
             if (found_[k]) continue;
             std::ostringstream at;
             at << std::setprecision(6) << "(" << points_[k].x << " " << points_[k].y << " " << points_[k].z << ")";
-            host.log() << "--> FOAM Warning : \n    From function virtual void "
+            host.log() << io::foamWarningHead() << "\n    From function virtual void "
                           "Foam::probes::findElements(const Foam::fvMesh&)\n"
                           "    in file probes/probes.C at line 121\n    Did not find location "
                        << at.str() << " in any cell. Skipping location.\n";

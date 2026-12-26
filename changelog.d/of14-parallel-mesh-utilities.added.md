@@ -4,3 +4,4 @@
 - OpenFOAM 13/14 `vela reconstructPar` rebuilds a missing complete mesh with its hexRef8 `cellLevel`, `pointLevel` and `level0Edge`, as OpenFOAM does.
 - OpenFOAM 13/14 `vela renumberMesh` renumbers the mesh's cell, face and point sets as OpenFOAM does (renumberSets); `vela decomposePar` and `vela topoSet` write OpenFOAM 13/14 sets as labelHashSets in OpenFOAM's table order.
 - OpenFOAM 14 `vela splitMeshRegions` writes OpenFOAM 14's log (region and interface tables, the steps for every region) and sets the interface patches' fields to `extrapolatedCalculated` with the cell values; `-parallel` now works on OpenFOAM 14 cases, which write no cellRegionAddressing.
+- OpenFOAM 14 warnings from function objects and `vela foamPostProcess` start "--> FOAM Warning:" as OpenFOAM 14's do, and OpenFOAM 14's `foamPostProcess` log names the function objects it constructs.
