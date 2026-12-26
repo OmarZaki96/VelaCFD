@@ -1,1 +1,0 @@
-- v2412 finite-area meshes use v2412's geometry: point normals by the face-dual method, edge normals and edge length vectors with v2412's degenerate-edge rules, and skew correction vectors on every edge (v1912 keeps them only on meshes with a skewness ratio of 0.1 or more). Area meshes on curved, warped walls now match v2412.

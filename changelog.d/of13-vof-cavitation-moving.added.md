@@ -1,1 +1,0 @@
-- OpenFOAM 13 `incompressibleVoF` runs `VoFCavitation` on moving meshes (non-conformal couples included), as the propeller tutorial does: CorrectPhi after the motion keeps the divergence of the absolute flux from before the motion, the alpha predictor's divU adds the mesh flux, and the momentum continuity source takes the old density times V0/V. Overset meshes are still refused.

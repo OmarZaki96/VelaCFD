@@ -1,0 +1,49 @@
+Create time
+
+Overriding DebugSwitches according to controlDict
+    pointBoundaryMesh 1;
+
+Overriding DebugSwitches according to controlDict
+    pointBoundaryMesh 1;
+
+Overriding DebugSwitches according to controlDict
+    pointBoundaryMesh 1;
+
+Reconstructing fields
+region=region0
+
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): Constructing from boundary file "constant/polyMesh/pointMesh/boundary"
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): constructed pointBoundaryMesh:
+    index:0 patch:walls type:wall
+    index:1 patch:edgeLine type:meshPoint
+    index:2 patch:corners type:meshPoint
+    index:3 patch:procBoundary0to1 type:processor
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): Constructing from boundary file "constant/polyMesh/pointMesh/boundary"
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): constructed pointBoundaryMesh:
+    index:0 patch:walls type:wall
+    index:1 patch:edgeLine type:meshPoint
+    index:2 patch:corners type:meshPoint
+    index:3 patch:procBoundary1to0 type:processor
+Time = 0.25
+
+Reconstructing FV fields
+
+No FV fields
+
+Reconstructing point fields
+
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): Constructing from boundary file "constant/polyMesh/pointMesh/boundary"
+pointBoundaryMesh::pointBoundaryMesh(const IOobject&, const pointMesh&, const polyBoundaryMesh&): constructed pointBoundaryMesh:
+    index:0 patch:walls type:wall
+    index:1 patch:edgeLine type:meshPoint
+    index:2 patch:corners type:meshPoint
+    Reconstructing pointVectorFields
+
+        pointDisplacement
+
+No lagrangian fields
+
+No FA fields
+
+End
+

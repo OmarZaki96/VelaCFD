@@ -1,1 +1,0 @@
-- OpenFOAM 13 foamMultiRun fluid regions without `p_rgh` now run, as OpenFOAM 13 runs them: not buoyant, solving p with the single-region fluid's equations and ignoring g (they stopped at "cannot find 0/<region>/p_rgh"). misalignedDuct, notchedRoller and the CHT engine2Valve2D have such regions; they still need non-conformal couples between regions.

@@ -1,0 +1,4 @@
+- OpenFOAM 13/14 cases: `$<file>!<keyword>` inside an included file (an `#includeFunc` configuration such as moodyChart's `Uprofile`) is read relative to the top-level dictionary's directory, as OpenFOAM does, instead of being refused.
+- OpenFOAM 13 `mapFields <source> -case <target>`: a relative source case is taken from the working directory, as OpenFOAM 13 does (icoFoam cavity's cavityFine step).
+- OpenFOAM 13 `cacheTemporaryObjects` is also read from `system/controlDict.orig` when there is no controlDict (moodyChart's `gradPUSu`).
+- OpenFOAM 13 `createBaffles` and `setFields` accept the `MULES` debug switch (damBreakPorousBaffle, merged from damBreakLaminar).

@@ -1,1 +1,0 @@
-- Cell-volume intersection (mapFieldsPar `intersection`, mapFields function objects, meshToMesh swaps) could count up to a sixth too much overlap between two cells whose faces coincide within round-off; faces within 1e-10 of the cell size now count as coplanar.

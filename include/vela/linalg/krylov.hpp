@@ -112,9 +112,7 @@ private:
     enum class Replacement { none, krylov, natural };
     Replacement replacement_ = Replacement::none;
     std::unique_ptr<LinearSolver> krylov_;
-    std::vector<Array<scalar>> guesses_;
     Array<scalar> r_, tmp_;
-    Array<scalar> perm_;  // colour-ordered smoother vectors (gsIterate)
     std::unique_ptr<detail::DeviceSolveState> dev_;
 };
 

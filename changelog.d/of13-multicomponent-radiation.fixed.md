@@ -1,1 +1,0 @@
-- OpenFOAM 13 multicomponentFluid cases without buoyancy (SandiaD_LTS) now run the radiation fvModel; before, the radiation model was silently left out. MarshakRadiation's `T` entry is read.

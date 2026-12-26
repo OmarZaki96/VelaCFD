@@ -1,2 +1,0 @@
-- `momentumError` function object (OpenFOAM v2412): the residual of the steady momentum equation, div(phi,U) + grad(p) + divDevRhoReff, as the airFoil2D tutorial; `turbulenceFields` estimates k and epsilon of Spalart-Allmaras as v2412, and `mag`/`magSqr` take its `R` tensor. Matches v2412 to 1e-13 (gate `v2412MomentumError`); `cellZones` is refused.
-- `exprField` function object (OpenFOAM v2412): fields from expressions of the run's fields, `action modify` with a `fieldMask` (`pos()`, `cellZone(...)`), as compressible/rhoSimpleFoam/squareBend.

@@ -1,1 +1,0 @@
-- A `PCG`/`PBiCGStab` solve with `DIC` or `DILU` that stops at `maxIter` without converging is now solved again with OpenFOAM's sequential DIC/DILU, with one notice (VelaCFD's multicolour factorisations stall on extreme meshes such as v2412 `windshieldDefrost`'s ice region, which now matches v2412). `VELA_DIC_SEQUENTIAL_FALLBACK=0` turns it off.

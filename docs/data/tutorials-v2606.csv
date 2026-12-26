@@ -1,0 +1,148 @@
+tutorial,status,reason
+DNS/dnsFoam/boxTurb16,runs,Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed.
+basic/chtMultiRegionFoam/2DImplicitCyclic,matches,
+combustion/PDRFoam/flamePropagationWithObstacles,matches,
+compressible/acousticFoam/obliqueAirJet/main,not-checked,The tutorial's mesh or setup step did not run on the test machine.
+compressible/acousticFoam/obliqueAirJet/precursor,runs,Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed.
+compressible/rhoCentralFoam/LadenburgJet60psi,matches,
+compressible/rhoCentralFoam/biconic25-55Run35,matches,
+compressible/rhoSimpleFoam/squareBendLiq,refused,Not supported yet: a coded function object includes an OpenFOAM header that VelaCFD's coded API does not provide.
+finiteArea/sphereSurfactantFoam/sphereTransport,not-checked,The tutorial's mesh or setup step did not run on the test machine.
+heatTransfer/buoyantPimpleFoam/hotRoomWithThermalShell,matches,
+heatTransfer/buoyantPimpleFoam/hotRoomWithThermalShell.multi-area,matches,
+heatTransfer/chtMultiRegionFoam/externalCoupledHeater,not-checked,"Needs the external program the tutorial couples to (externalCoupled), which the comparison does not run."
+heatTransfer/chtMultiRegionFoam/externalSolarLoad,matches,
+heatTransfer/chtMultiRegionFoam/multiRegionHeater,matches,
+heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater,not-checked,The tutorial's mesh or setup step did not run on the test machine.
+heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeaterImplicit,not-checked,The tutorial's mesh or setup step did not run on the test machine.
+heatTransfer/chtMultiRegionFoam/solarBeamWithTrees,not-checked,Did not finish within the time limit of the comparison run.
+heatTransfer/chtMultiRegionSimpleFoam/cpuCabinet,matches,
+heatTransfer/chtMultiRegionSimpleFoam/externalCoupledHeater,not-checked,"Needs the external program the tutorial couples to (externalCoupled), which the comparison does not run."
+heatTransfer/chtMultiRegionSimpleFoam/multiRegionHeaterRadiation,matches,
+heatTransfer/chtMultiRegionTwoPhaseEulerFoam/solidQuenching2D,runs,Runs; follows v2412's result where OpenFOAM v2606 changed the formula.
+heatTransfer/solidFoam/multiSolidWithAnisoConduction,refused,"Not supported yet (thermophysicalProperties): ./constant/thermophysicalProperties: mixture pureZoneMixture is not implemented (supported: pureMixture, multiComponentMixture, reactingMixt"
+incompressible/overPimpleDyMFoam/rotatingSquare,refused,"Not supported yet (fvOptions): limitU: selectionMode cellType is not supported (all, cellZone, cellSet, points, geometric)"
+incompressible/pimpleFoam/LES/NACA4412,refused,Not supported yet (LESModel): SpalartAllmarasDDES: shielding ZDES2020 is not implemented
+incompressible/pimpleFoam/LES/periodicPlaneChannel,matches,
+incompressible/pimpleFoam/RAS/TJunctionSwitching,refused,Not supported yet (cyclicACMI): constant/polyMesh/boundary: patch bottom_central_couple: a cyclicACMI `scale` (overlap scaled in time) is not supported
+incompressible/pimpleFoam/RAS/axialTurbine_rotating_oneBlade,matches,
+incompressible/pimpleFoam/RAS/propeller,matches,
+incompressible/pimpleFoam/RAS/propeller1,matches,
+incompressible/pimpleFoam/laminar/filmPanel0,runs,Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed.
+incompressible/pimpleFoam/laminar/mixerVesselAMI2D/mixerVesselAMI2D,matches,
+incompressible/pimpleFoam/laminar/mixerVesselAMI2D/mixerVesselAMI2D-topologyChange,refused,Not supported yet: this kind of moving or changing mesh.
+incompressible/pisoFoam/RAS/cavity,refused,Not supported yet (functionObjects): functions/blendingFactor1: blendingFactor of the blended scheme CoBlended
+incompressible/simpleFoam/airFoil2D,runs-open,Runs; the difference from OpenFOAM v2606 is still being investigated.
+incompressible/simpleFoam/backwardFacingStep2D,matches,
+incompressible/simpleFoam/mixerVessel2D,matches,
+incompressible/simpleFoam/motorBike,matches,
+incompressible/simpleFoam/pitzDaily_fused,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressible/simpleFoam/squareBend,matches,
+incompressible/simpleFoam/turbineSiting,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+incompressible/simpleFoam/windAroundBuildings,matches,
+lagrangian/MPPICDyMFoam/column,refused,Not supported yet: this kind of moving or changing mesh.
+lagrangian/kinematicParcelFoam/particleDrag/parcelInBox,not-checked,The tutorial's mesh or setup step did not run on the test machine.
+lagrangian/kinematicParcelFoam/particleDrag/parcelInBox-full,matches,
+lagrangian/kinematicParcelFoam/particleDrag/parcelInBox-pure,matches,
+lagrangian/kinematicParcelFoam/particleDrag/parcelInBox-slight,matches,
+lagrangian/kinematicParcelFoam/windshield,refused,Not supported yet (velocityFilmShell): patch windshield (velocityFilmShell): liquidFilmModel kinematicThinFilmIBM (kinematicThinFilm only)
+mesh/createPatch/TJunctionSwitching_createPatch,mesh,Mesh-only tutorial; no solver runs.
+mesh/createPatch/TJunctionSwitching_createPatch/bottom,mesh,Mesh-only tutorial; no solver runs.
+mesh/createPatch/TJunctionSwitching_createPatch/inlet,mesh,Mesh-only tutorial; no solver runs.
+mesh/createPatch/TJunctionSwitching_createPatch/top,mesh,Mesh-only tutorial; no solver runs.
+mesh/createPatch/multiRegionHeater_autoPatch,matches,
+mesh/moveDynamicMesh/rotorDisk_inclined,matches,
+mesh/moveDynamicMesh/twistingColumn,mesh,Mesh-only tutorial; no solver runs.
+mesh/refineMesh/cylinder,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/addLayersToFaceZone,matches,
+mesh/snappyHexMesh/aerofoilNACA0012_directionalRefinement,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/airfoilWithLayers,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/block_with_curvature,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/distributedTriSurfaceMesh,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/faceZoneRegions,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/flange,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/gap_detection,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/iglooWithFridgesDirectionalRefinement,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/insidePoints,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/motorBike_leakDetection,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/opposite_walls,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/rotated_block,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/sphere_gapClosure,mesh,Mesh-only tutorial; no solver runs.
+mesh/snappyHexMesh/sphere_multiRegion,mesh,Mesh-only tutorial; no solver runs.
+multiphase/compressibleInterIsoFoam/laminar/climbingRod,runs,Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed.
+multiphase/compressibleInterIsoFoam/laminar/depthCharge2D,matches,
+multiphase/compressibleInterIsoFoam/laminar/depthCharge3D,matches,
+multiphase/driftFluxFoam/RAS/tank3D,runs,Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed.
+multiphase/icoReactingMultiphaseInterFoam/oxideFormation,refused,Not supported yet (phaseProperties): ./constant/phaseProperties: massTransferModel type interfaceOxideRate is not implemented yet (Lee is)
+multiphase/icoReactingMultiphaseInterFoam/poolEvaporation,refused,Not supported yet (phaseProperties): ./constant/phaseProperties: massTransferModel type kineticGasEvaporation is not implemented yet (Lee is)
+multiphase/interFoam/RAS/electrostaticDeposition,runs,Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed.
+multiphase/interFoam/laminar/sloshingCylinder,matches,
+multiphase/interFoam/laminar/sloshingTank2D,matches,
+multiphase/interFoam/laminar/waves/waveMakerMultiPaddlePiston,not-checked,Did not finish within the time limit of the comparison run.
+multiphase/overInterDyMFoam/rigidBodyHull/background,coming,"Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs."
+multiphase/overInterDyMFoam/rigidBodyHull/overset-1,mesh,Mesh-only tutorial; no solver runs.
+multiphase/overInterDyMFoam/rigidBodyHull/overset-2,mesh,Mesh-only tutorial; no solver runs.
+multiphase/reactingMultiphaseEulerFoam/laminar/mixerVessel2D,matches,
+multiphase/reactingTwoPhaseEulerFoam/RAS/bubbleColumnPolydisperse,runs,Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed.
+multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnIATE,runs-open,Runs; the difference from OpenFOAM v2606 is still being investigated.
+multiphase/twoPhaseEulerFoam/laminar/bubbleColumnIATE,openfoam-fails,OpenFOAM v2606 itself stopped on this tutorial on the test machine.
+verificationAndValidation/multiphase/StefanProblem/results/icoReactingMultiphaseInterFoam,refused,Not supported yet: the interfaceHeight function object.
+verificationAndValidation/multiphase/StefanProblem/results/interCondensatingEvaporatingFoam,refused,"Not supported yet (phaseChangeTwoPhaseModel): ./constant/phaseChangeProperties: phase change model interfaceHeatResistance is not implemented (constant only, as v1912)"
+verificationAndValidation/multiphase/StefanProblem/setups.orig/icoReactingMultiphaseInterFoam,not-checked,The tutorial's mesh step did not run on the test machine.
+verificationAndValidation/multiphase/StefanProblem/setups.orig/interCondensatingEvaporatingFoam,not-checked,The tutorial's mesh step did not run on the test machine.
+verificationAndValidation/multiphase/StefanProblem/setups/icoReactingMultiphaseInterFoam,refused,Not supported yet: the interfaceHeight function object.
+verificationAndValidation/multiphase/StefanProblem/setups/interCondensatingEvaporatingFoam,refused,"Not supported yet (phaseChangeTwoPhaseModel): ./constant/phaseChangeProperties: phase change model interfaceHeatResistance is not implemented (constant only, as v1912)"
+verificationAndValidation/multiphase/interIsoFoam/porousDamBreak,matches,
+verificationAndValidation/schemes/skewnessCavity/results/Gauss-linear,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/Gauss-pointLinear,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/cellLimited-Gauss-linear-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/cellLimited-Gauss-pointLinear-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/cellLimited-iterativeGauss-linear-5-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/cellLimited-leastSquares-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/cellMDLimited-Gauss-linear-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/cellMDLimited-Gauss-pointLinear-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/cellMDLimited-iterativeGauss-linear-5-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/cellMDLimited-leastSquares-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/faceLimited-Gauss-linear-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/faceLimited-Gauss-pointLinear-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/faceLimited-iterativeGauss-linear-5-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/faceLimited-leastSquares-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/faceMDLimited-Gauss-linear-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/faceMDLimited-Gauss-pointLinear-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/faceMDLimited-iterativeGauss-linear-5-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/faceMDLimited-leastSquares-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-1,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-10,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-2,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-20,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-3,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-4,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-5,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/results/leastSquares,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/setups.orig/common,not-a-case,Holds files that another tutorial uses; not a case itself.
+verificationAndValidation/schemes/skewnessCavity/setups/Gauss-linear,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/Gauss-pointLinear,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/cellLimited-Gauss-linear-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/cellLimited-Gauss-pointLinear-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/cellLimited-iterativeGauss-linear-5-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/cellLimited-leastSquares-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/cellMDLimited-Gauss-linear-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/cellMDLimited-Gauss-pointLinear-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/cellMDLimited-iterativeGauss-linear-5-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/cellMDLimited-leastSquares-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/faceLimited-Gauss-linear-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/faceLimited-Gauss-pointLinear-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/faceLimited-iterativeGauss-linear-5-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/faceLimited-leastSquares-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/faceMDLimited-Gauss-linear-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/faceMDLimited-Gauss-pointLinear-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/faceMDLimited-iterativeGauss-linear-5-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/faceMDLimited-leastSquares-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/iterativeGauss-linear-1,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/iterativeGauss-linear-10,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/iterativeGauss-linear-2,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/iterativeGauss-linear-20,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/iterativeGauss-linear-3,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/iterativeGauss-linear-4,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/iterativeGauss-linear-5,matches,
+verificationAndValidation/schemes/skewnessCavity/setups/leastSquares,matches,

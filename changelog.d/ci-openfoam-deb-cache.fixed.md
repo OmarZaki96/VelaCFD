@@ -1,1 +1,0 @@
-- CI keeps the OpenFOAM packages in the Actions cache and retries a stalled apt mirror, so gate jobs no longer fail when the Azure Ubuntu mirror is slow.

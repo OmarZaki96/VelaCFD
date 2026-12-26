@@ -1,1 +1,0 @@
-- solidFoam on a moving mesh (OpenFOAM v2412 movingCone): one motion solver or a solid-body motion, the energy's old level on the old volumes, PIMPLE `meshFluxCorrection`, and the points, motion fields and meshPhi written. The movingCone tutorial matches v2412 to 8e-13; new gate `v2412SolidMovingCone`.

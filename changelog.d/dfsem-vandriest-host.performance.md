@@ -1,2 +1,0 @@
-- `turbulentDFSEMInlet` sums the eddies at its inlet faces on the GPU instead of in a single host thread, which took faces times eddies operations every step (3772 x 601 on channel395DFSEM). The kernel is compiled without fused multiply-adds, so results are unchanged.
-- The `vanDriest` LES filter width copies only the wall faces and their cells to the host each step, not the whole velocity field (1.25 MB to 0.09 MB per step on a 38k-cell channel). Its wall-distance wave still runs on the host.

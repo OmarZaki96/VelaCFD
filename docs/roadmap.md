@@ -123,6 +123,16 @@ boundary conditions and setExprFields. The full list is in
 [CHANGELOG.md](../CHANGELOG.md#060---2026-12-14), and every supported
 application is listed in [features.md](features.md).
 
+## 0.9: newer OpenFOAM tutorials, safer memory (released 2026-12-25)
+
+Tutorial-by-tutorial matching against OpenFOAM v2412 and OpenFOAM 13, listed
+in [tutorial-compatibility.md](tutorial-compatibility.md): v2412 turbulence,
+wall, cloud, heat-transfer, overset and adjoint (ISQP, topology) forms;
+Foundation functions-module, VoF, wave and chemistry cases; OpenFOAM 14 case
+syntax. Lower memory per cell, more work kept on the device, and fixes found
+by AddressSanitizer and ThreadSanitizer runs. The full list is in
+[CHANGELOG.md](../CHANGELOG.md#090---2026-12-25).
+
 ## 0.8: ready-to-install builds and the remaining meshers (released 2026-12-23)
 
 Ubuntu packages (CPU and CUDA), container images and a Windows `vela.exe`

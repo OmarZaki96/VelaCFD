@@ -1,1 +1,0 @@
-- adjointOptimisationFoam: the adjoint eikonal source of `nutUSpaldingWallFunction` walls uses the adjoint velocity the wall holds when that wall is not `adjointWallVelocity` (a fixedValue wall), as OpenFOAM does.

@@ -13,11 +13,27 @@
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/sixdof_motion.hpp"
 
 namespace vela::solvers {
 
 namespace bodymotion {
+
+namespace {
+// Whether every face of the patch has the same unit normal (to 1e-8).
+bool planarPatch(const PolyMesh& mesh, const Patch& p) {
+    if (p.size == 0) return true;
+    const MeshGeometry g = computeGeometry(mesh);
+    const Vec3 a0 = g.faceAreas[static_cast<std::size_t>(p.start)];
+    const Vec3 n0 = a0 / mag(a0);
+    for (label f = p.start; f < p.start + p.size; ++f) {
+        const Vec3& a = g.faceAreas[static_cast<std::size_t>(f)];
+        if (mag(a / mag(a) - n0) > scalar(1e-8)) return false;
+    }
+    return true;
+}
+}  // namespace
 
 void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::string>& patches, double innerDistance,
                       double outerDistance, const PolyMesh& mesh, const std::vector<Vec3>& points0, const io::Case& c,
@@ -59,10 +75,10 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
     // OpenFOAM measures the distance with a wave through the mesh edges from
     // the patch points: points of mesh regions that do not touch the patches
     // (the other zones of an overset mesh) are never reached and stay put.
-    // Decomposed runs keep every point (a region may reach the body through
-    // another processor).
+    // Decomposed runs: a region also reaches the body through the processor
+    // faces.
     std::vector<char> reached(points0.size(), 1);
-    if (parallel::nRanks() == 1) {
+    {
         std::vector<label> root(points0.size());
         for (std::size_t i = 0; i < root.size(); ++i) root[i] = static_cast<label>(i);
         auto find = [&](label a) {
@@ -80,6 +96,28 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
         std::vector<char> bodyRoot(points0.size(), 0);
         for (std::size_t i = 0; i < points0.size(); ++i)
             if (onBody[i]) bodyRoot[find(static_cast<label>(i))] = 1;
+        if (parallel::nRanks() > 1) {
+            const std::vector<parallel::ProcessorPatch> procs = parallel::processorPatches(mesh, c.meshExtras());
+            std::size_t nGhost = 0;
+            for (const auto& pp : procs) nGhost += static_cast<std::size_t>(pp.size);
+            for (;;) {
+                std::vector<label> mine(nGhost, 0);
+                for (const auto& pp : procs)
+                    for (label k = 0; k < pp.size; ++k)
+                        mine[static_cast<std::size_t>(pp.ghostStart + k)] = bodyRoot[find(mesh.face(pp.start + k)[0])];
+                const std::vector<label> theirs = parallel::exchangeFaceLabels(procs, mine);
+                bool changed = false;
+                for (const auto& pp : procs)
+                    for (label k = 0; k < pp.size; ++k) {
+                        const label r = find(mesh.face(pp.start + k)[0]);
+                        if (theirs[static_cast<std::size_t>(pp.ghostStart + k)] && !bodyRoot[r]) {
+                            bodyRoot[r] = 1;
+                            changed = true;
+                        }
+                    }
+                if (!parallel::any(changed)) break;
+            }
+        }
         for (std::size_t i = 0; i < points0.size(); ++i) reached[i] = bodyRoot[find(static_cast<label>(i))];
     }
     scale.assign(points0.size(), 0.0);
@@ -150,11 +188,16 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
             }
         } else if (pd.type == "symmetryPlane" && mesh.patches[i].type == "symmetryPlane" && !body) {
             symmetryPatches.push_back(static_cast<label>(i));
+        } else if (pd.type == "symmetry" && mesh.patches[i].type == "symmetry" && !body &&
+                   planarPatch(mesh, mesh.patches[i])) {
+            // A planar symmetry patch constrains its points as a symmetry
+            // plane does.
+            symmetryPatches.push_back(static_cast<label>(i));
         } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient" && pd.type != "processor" &&
                    pd.type != "empty" && pd.type != "internal") {
             io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
                                           " is not supported with " + what +
-                                          " yet (fixedValue, symmetryPlane, "
+                                          " yet (fixedValue, symmetryPlane, planar symmetry, "
                                           "calculated, zeroGradient and empty are)");
         }
     }

@@ -1,1 +1,0 @@
-- The `age` and `comfort` function objects also run OpenFOAM v2412 cases (heatTransfer/buoyantSimpleFoam/comfortHotRoom): inletOutlet age patches, v2412's `muEff = rho*nut + mu` diffusion, the cloth temperature clamped to 10-40 degC at each iteration, and the operative temperature `Top`.

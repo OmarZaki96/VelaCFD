@@ -84,7 +84,11 @@ bool SharedPoints::shared(label point) const {
     return point >= 0 && static_cast<sz>(point) < isShared_.size() && isShared_[static_cast<sz>(point)];
 }
 
-void SharedPoints::sum(std::vector<double>& values, int nComp) const {
+void SharedPoints::sum(std::vector<double>& values, int nComp) const { combine(values, nComp, false); }
+
+void SharedPoints::maxMagSqr(std::vector<double>& values, int nComp) const { combine(values, nComp, true); }
+
+void SharedPoints::combine(std::vector<double>& values, int nComp, bool largest) const {
     if (!active()) return;
     const sz nc = static_cast<sz>(nComp);
     std::vector<long long> ids(gid_);
@@ -102,6 +106,24 @@ void SharedPoints::sum(std::vector<double>& values, int nComp) const {
     for (sz k = 0; k < points_.size(); ++k) {
         const auto lo = std::lower_bound(sortedIds.begin(), sortedIds.end(), gid_[k]) - sortedIds.begin();
         const auto hi = std::upper_bound(sortedIds.begin(), sortedIds.end(), gid_[k]) - sortedIds.begin();
+        if (largest) {
+            // The copy of largest magnitude, the first in rank order on ties
+            // (OpenFOAM's maxMagSqrEqOp keeps the value it has unless the
+            // other is strictly larger).
+            sz best = order[static_cast<sz>(lo)];
+            double bestMag = -1;
+            for (auto e = lo; e < hi; ++e) {
+                const sz src = order[static_cast<sz>(e)];
+                double m = 0;
+                for (sz c = 0; c < nc; ++c) m += allVals[src * nc + c] * allVals[src * nc + c];
+                if (m > bestMag) {
+                    bestMag = m;
+                    best = src;
+                }
+            }
+            for (sz c = 0; c < nc; ++c) values[static_cast<sz>(points_[k]) * nc + c] = allVals[best * nc + c];
+            continue;
+        }
         for (sz c = 0; c < nc; ++c) {
             double s = 0;
             for (auto e = lo; e < hi; ++e) {

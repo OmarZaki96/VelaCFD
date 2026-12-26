@@ -213,6 +213,22 @@ std::vector<unsigned char> interWorldSwap(int rank, int tag, const void* data, s
     throw std::logic_error("parallel::interWorldSwap: VelaCFD was built without MPI");
 #endif
 }
+int runAlone(const std::function<int()>& work) {
+    State& s = state();
+    struct Restore {
+        State& s;
+        bool active;
+        int size;
+        ~Restore() {
+            s.active = active;
+            s.size = size;
+        }
+    } restore{s, s.active, s.size};
+    s.active = false;
+    s.size = 1;
+    return work();
+}
+
 int myRank() { return state().rank; }
 int nRanks() { return state().size; }
 int localRank() { return state().localRank; }

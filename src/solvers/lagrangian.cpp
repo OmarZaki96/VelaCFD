@@ -141,8 +141,8 @@ void setAmiCrossing(const PolyMesh& pm, const FvMesh& fm, lagrangian::TrackMesh&
 // KinematicCloud::patchData: U's boundary values and fixesValue flags.
 void setCloudWallVelocity(const fv::volVectorField& U, lagrangian::KinematicCloud& cloud, bool lazyOld) {
     // Per PolyMesh boundary face (the boundary arrays share its numbering).
-    const std::vector<Vec3> Ub = U.boundary().toHost();
-    std::vector<char> fix(Ub.size(), 0);
+    const Array<Vec3>& Ub = U.boundary();
+    std::vector<char> fix(static_cast<std::size_t>(Ub.size()), 0);
     for (label i = 0; i < U.nPatches(); ++i) {
         const auto& pf = U.patchField(i);
         if (!pf.fixesValue()) continue;

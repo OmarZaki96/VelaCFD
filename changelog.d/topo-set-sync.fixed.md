@@ -1,1 +1,0 @@
-- `vela topoSet` synchronises face and point sets across cyclic patches, lets plain cell and point sources act on cell/point zone sets, finds regionToCell points with OpenFOAM's cell-tree search, prints log numbers at the controlDict writePrecision, gzips sets with writeCompression on, and matches v2412's regionsToCell and missing-patch messages.

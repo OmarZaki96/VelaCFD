@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 decomposePar carries `refinementHistory` to the processors, and in OpenFOAM 14 cases also `level0Edge` (as OpenFOAM 14 writes it), instead of refusing a refined mesh (incompressibleFluid/pipeCyclic).

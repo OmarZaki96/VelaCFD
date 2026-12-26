@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases run without an OpenFOAM install: Vela carries its own versions of the `#includeFunc`, `#includeModel`, `#includeConstraint` and `#includeEtc` configuration files those tutorials use (forces, graphs, surfaces, streamlines, field values, scalar transport, TDAC chemistry and others), and `mirrorMesh -dict` finds a bare dictionary name in `system/`.

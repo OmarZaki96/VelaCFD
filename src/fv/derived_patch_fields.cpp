@@ -676,6 +676,12 @@ PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patch
     if (total) {
         UName_ = word(*spec.dict, "U", "U");
         phiName_ = word(*spec.dict, "phi", "phi");
+        // OpenFOAM 13 writes totalPressure's psi and gamma here (psi none,
+        // gamma 1: the incompressible form, which gamma does not enter).
+        if (spec.dict->found("psi") && word(*spec.dict, "psi", "none") != "none")
+            throw std::runtime_error("patch " + patchName(ctx, patchi) +
+                                     ": prghTotalPressure with psi (compressible form) is not implemented yet");
+        (void)spec.dict->getOrDefault<scalar>("gamma", 1);
     }
 }
 
@@ -1444,8 +1450,13 @@ PressureInletOutletVelocityPatchField::PressureInletOutletVelocityPatchField(con
     std::vector<Vec3> tv{Vec3{0, 0, 0}};
     if (spec.dict) {
         if (spec.dict->found("tangentialVelocity")) {
-            // OpenFOAM 13: a Function1 of time (uniform over the patch).
-            if (io::foundationDialect() || spec.dict->findEntry("tangentialVelocity")->isDict()) {
+            // OpenFOAM 13: a Function1 of time (uniform over the patch);
+            // OpenFOAM 14 also writes per-face values (`nonuniform List`,
+            // as its decomposePar does).
+            const io::Entry* te = spec.dict->findEntry("tangentialVelocity");
+            const bool faceValues =
+                !te->isDict() && !te->stream().empty() && te->stream().front().isWord("nonuniform");
+            if (!faceValues && (io::foundationDialect() || te->isDict())) {
                 tangentialFn_ = Function1<Vec3>::New("tangentialVelocity", *spec.dict);
                 tv.assign(static_cast<std::size_t>(size_), tangentialFn_->value(ctx_.registry().time()));
             } else {
@@ -1581,23 +1592,24 @@ PatchFieldSpec<Vec3> needValueOrZero(PatchFieldSpec<Vec3> s) {
 // from the nearest centre of the patch's edges on a wall patch, carried
 // face to edge to face as PatchEdgeFaceWave does (patchEdgeFacePoint:
 // propagation tolerance 0.01 on the squared distance).
-std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
-    const PolyMesh* pm = ctx.registry().polyMesh();
-    const std::string pn = patchName(ctx, patchi);
-    if (!pm) io::refuse("flowRateInletVelocity", "patch " + pn + ": profile needs the mesh topology");
-    if (parallel::active())
-        io::refuse("flowRateInletVelocity", "patch " + pn + ": profile in a decomposed run is not supported yet");
-    const Patch& p = pm->patches[static_cast<std::size_t>(patchi)];
+// The patch's faces (point ids), centres and point coordinates, and the
+// faces of every wall patch, for edgeFaceWaveDistance.
+struct DistanceTopology {
+    std::vector<std::vector<label>> faces;
+    std::vector<Vec3> centres;
+    std::unordered_map<label, Vec3> points;
+    std::vector<std::vector<std::vector<label>>> walls;
+};
+std::vector<scalar> edgeFaceWaveDistance(const DistanceTopology& t, const std::string& pn) {
+    const label nFaces = static_cast<label>(t.faces.size());
     using E = std::pair<label, label>;
     const auto key = [](label a, label b) { return a < b ? E{a, b} : E{b, a}; };
     // Boundary edges of the wall patches.
     std::set<E> wallEdges;
-    for (const Patch& w : pm->patches) {
-        if (!isWallPatchType(w.type)) continue;
+    for (const auto& w : t.walls) {
         std::map<E, int> count;
-        for (label f = w.start; f < w.start + w.size; ++f) {
-            const label n = pm->faceSize(f);
-            const label* v = pm->face(f);
+        for (const std::vector<label>& v : w) {
+            const label n = static_cast<label>(v.size());
             for (label k = 0; k < n; ++k) ++count[key(v[k], v[(k + 1) % n])];
         }
         for (const auto& [e, c] : count)
@@ -1607,12 +1619,10 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
     // order of first appearance; faceEdges in face order.
     std::map<E, label> first;
     std::vector<E> order;
-    std::vector<std::vector<label>> faceEdgesTmp(static_cast<std::size_t>(p.size));
     std::map<E, std::vector<label>> facesOf;
-    for (label i = 0; i < p.size; ++i) {
-        const label f = p.start + i;
-        const label n = pm->faceSize(f);
-        const label* v = pm->face(f);
+    for (label i = 0; i < nFaces; ++i) {
+        const std::vector<label>& v = t.faces[static_cast<std::size_t>(i)];
+        const label n = static_cast<label>(v.size());
         for (label k = 0; k < n; ++k) {
             const E e = key(v[k], v[(k + 1) % n]);
             if (!first.count(e)) {
@@ -1630,11 +1640,10 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
         if (facesOf[e].size() == 1) edges.push_back(e);
     std::map<E, label> index;
     for (std::size_t k = 0; k < edges.size(); ++k) index[edges[k]] = static_cast<label>(k);
-    std::vector<std::vector<label>> faceEdges(static_cast<std::size_t>(p.size)), edgeFaces(edges.size());
-    for (label i = 0; i < p.size; ++i) {
-        const label f = p.start + i;
-        const label n = pm->faceSize(f);
-        const label* v = pm->face(f);
+    std::vector<std::vector<label>> faceEdges(static_cast<std::size_t>(nFaces)), edgeFaces(edges.size());
+    for (label i = 0; i < nFaces; ++i) {
+        const std::vector<label>& v = t.faces[static_cast<std::size_t>(i)];
+        const label n = static_cast<label>(v.size());
         for (label k = 0; k < n; ++k)
             faceEdges[static_cast<std::size_t>(i)].push_back(index[key(v[k], v[(k + 1) % n])]);
     }
@@ -1663,15 +1672,13 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
         cur.origin = w.origin;
         return true;
     };
-    const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
-    const auto& pts = pm->points;
-    std::vector<Info> edgeInfo(edges.size()), faceInfo(static_cast<std::size_t>(p.size));
+    const auto pt = [&](label id) { return t.points.at(id); };
+    std::vector<Info> edgeInfo(edges.size()), faceInfo(static_cast<std::size_t>(nFaces));
     std::vector<label> changedEdges;
-    std::vector<char> edgeChanged(edges.size(), 0), faceChanged(static_cast<std::size_t>(p.size), 0);
+    std::vector<char> edgeChanged(edges.size(), 0), faceChanged(static_cast<std::size_t>(nFaces), 0);
     for (std::size_t k = nInternalEdges; k < edges.size(); ++k) {
         if (!wallEdges.count(edges[k])) continue;
-        const Vec3 c = scalar(0.5) *
-                       (pts[static_cast<std::size_t>(edges[k].first)] + pts[static_cast<std::size_t>(edges[k].second)]);
+        const Vec3 c = scalar(0.5) * (pt(edges[k].first) + pt(edges[k].second));
         edgeInfo[k] = Info{true, c, 0};
         edgeChanged[k] = 1;
         changedEdges.push_back(static_cast<label>(k));
@@ -1684,7 +1691,7 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
             for (label fi : edgeFaces[static_cast<std::size_t>(e)]) {
                 Info& cur = faceInfo[static_cast<std::size_t>(fi)];
                 if (cur == w) continue;
-                if (update(cur, Cf[static_cast<std::size_t>(p.start + fi)], w) &&
+                if (update(cur, t.centres[static_cast<std::size_t>(fi)], w) &&
                     !faceChanged[static_cast<std::size_t>(fi)]) {
                     faceChanged[static_cast<std::size_t>(fi)] = 1;
                     changedFaces.push_back(fi);
@@ -1700,8 +1707,7 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
                 Info& cur = edgeInfo[static_cast<std::size_t>(e)];
                 if (cur == w) continue;
                 const E& ed = edges[static_cast<std::size_t>(e)];
-                const Vec3 mid =
-                    scalar(0.5) * (pts[static_cast<std::size_t>(ed.first)] + pts[static_cast<std::size_t>(ed.second)]);
+                const Vec3 mid = scalar(0.5) * (pt(ed.first) + pt(ed.second));
                 if (update(cur, mid, w) && !edgeChanged[static_cast<std::size_t>(e)]) {
                     edgeChanged[static_cast<std::size_t>(e)] = 1;
                     changedEdges.push_back(e);
@@ -1710,7 +1716,7 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
         }
         if (changedEdges.empty()) break;
     }
-    std::vector<scalar> y(static_cast<std::size_t>(p.size), 0);
+    std::vector<scalar> y(static_cast<std::size_t>(nFaces), 0);
     for (std::size_t i = 0; i < y.size(); ++i) {
         if (!faceInfo[i].valid)
             io::refuse("flowRateInletVelocity",
@@ -1720,13 +1726,138 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
     return y;
 }
 
+std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
+    const PolyMesh* pm = ctx.registry().polyMesh();
+    const std::string pn = patchName(ctx, patchi);
+    if (!pm) io::refuse("flowRateInletVelocity", "patch " + pn + ": profile needs the mesh topology");
+    const Patch& p = pm->patches[static_cast<std::size_t>(patchi)];
+    // Face centres in the solver mesh's numbering (in decomposed runs its
+    // processor faces come before the boundary patches).
+    const auto& Cf0 = ctx.mesh().hostGeometry().faceCentres;
+    const label fvStart = ctx.patches()[static_cast<std::size_t>(patchi)].start;
+    const auto centre = [&](label f) { return Cf0[static_cast<std::size_t>(fvStart + (f - p.start))]; };
+    const auto facePoints = [&](label f) {
+        const label* v = pm->face(f);
+        return std::vector<label>(v, v + pm->faceSize(f));
+    };
+    DistanceTopology t;
+    if (!parallel::active()) {
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            t.faces.push_back(facePoints(f));
+            t.centres.push_back(centre(f));
+            for (label id : t.faces.back()) t.points[id] = pm->points[static_cast<std::size_t>(id)];
+        }
+        for (const Patch& w : pm->patches) {
+            if (!isWallPatchType(w.type)) continue;
+            t.walls.emplace_back();
+            for (label f = w.start; f < w.start + w.size; ++f) t.walls.back().push_back(facePoints(f));
+        }
+        return edgeFaceWaveDistance(t, pn);
+    }
+    // Decomposed: OpenFOAM's patchPatchDist waves across the processors and
+    // gives the undecomposed result, so the whole patch (and the wall
+    // patches' faces) is gathered in global face and point numbering from
+    // decomposePar's addressing, the distance computed on it, and each
+    // processor keeps its own faces' values.
+    const std::string ldir = ctx.registry().dataDir() + "/constant/polyMesh";
+    const bool have = !ctx.registry().dataDir().empty() && io::fileExists(ldir + "/faceProcAddressing") &&
+                      io::fileExists(ldir + "/pointProcAddressing");
+    if (parallel::any(!have))
+        io::refuse("flowRateInletVelocity",
+                   "patch " + pn +
+                       ": profile in a decomposed run needs decomposePar's face and point "
+                       "addressing (constant/polyMesh/faceProcAddressing, pointProcAddressing)");
+    const std::vector<label> pointAddr = io::readSetLabels(ldir + "/pointProcAddressing");
+    std::vector<label> faceAddr;
+    for (label v : io::readSetLabels(ldir + "/faceProcAddressing")) faceAddr.push_back((v < 0 ? -v : v) - 1);
+    // Patch faces: [global face, n, global points...]; centres and points.
+    std::vector<long long> pl;
+    std::vector<scalar> ps;
+    for (label f = p.start; f < p.start + p.size; ++f) {
+        const std::vector<label> v = facePoints(f);
+        pl.push_back(faceAddr[static_cast<std::size_t>(f)]);
+        pl.push_back(static_cast<long long>(v.size()));
+        const Vec3 c = centre(f);
+        ps.insert(ps.end(), {c.x, c.y, c.z});
+        for (label id : v) {
+            pl.push_back(pointAddr[static_cast<std::size_t>(id)]);
+            const Vec3& x = pm->points[static_cast<std::size_t>(id)];
+            ps.insert(ps.end(), {x.x, x.y, x.z});
+        }
+    }
+    // Wall faces: [wall patch, n, global points...] (the processor's
+    // patches start with the undecomposed mesh's, in its order).
+    std::vector<long long> wl;
+    for (std::size_t wi = 0; wi < pm->patches.size(); ++wi) {
+        const Patch& w = pm->patches[wi];
+        if (w.type == "processor" || w.type == "processorCyclic") continue;
+        if (!isWallPatchType(w.type)) continue;
+        for (label f = w.start; f < w.start + w.size; ++f) {
+            const std::vector<label> v = facePoints(f);
+            wl.push_back(static_cast<long long>(wi));
+            wl.push_back(static_cast<long long>(v.size()));
+            for (label id : v) wl.push_back(pointAddr[static_cast<std::size_t>(id)]);
+        }
+    }
+    const std::vector<long long> apl = parallel::allGathervOf(pl);
+    const std::vector<scalar> aps = parallel::allGathervOf(ps);
+    const std::vector<long long> awl = parallel::allGathervOf(wl);
+    struct GFace {
+        long long id;
+        std::vector<label> pts;
+        Vec3 centre;
+    };
+    std::vector<GFace> gf;
+    for (std::size_t i = 0, j = 0; i < apl.size();) {
+        GFace g;
+        g.id = apl[i++];
+        const auto n = static_cast<std::size_t>(apl[i++]);
+        g.centre = Vec3{aps[j], aps[j + 1], aps[j + 2]};
+        j += 3;
+        for (std::size_t k = 0; k < n; ++k) {
+            const auto id = static_cast<label>(apl[i++]);
+            g.pts.push_back(id);
+            t.points[id] = Vec3{aps[j], aps[j + 1], aps[j + 2]};
+            j += 3;
+        }
+        gf.push_back(std::move(g));
+    }
+    std::sort(gf.begin(), gf.end(), [](const GFace& a, const GFace& b) { return a.id < b.id; });
+    std::map<long long, std::size_t> position;
+    for (std::size_t i = 0; i < gf.size(); ++i) {
+        position[gf[i].id] = i;
+        t.faces.push_back(gf[i].pts);
+        t.centres.push_back(gf[i].centre);
+    }
+    std::map<long long, std::vector<std::vector<label>>> walls;
+    for (std::size_t i = 0; i < awl.size();) {
+        const long long wi = awl[i++];
+        const auto n = static_cast<std::size_t>(awl[i++]);
+        std::vector<label> v;
+        for (std::size_t k = 0; k < n; ++k) v.push_back(static_cast<label>(awl[i++]));
+        walls[wi].push_back(std::move(v));
+    }
+    for (auto& [wi, faces] : walls) t.walls.push_back(std::move(faces));
+    const std::vector<scalar> yAll = edgeFaceWaveDistance(t, pn);
+    std::vector<scalar> y(static_cast<std::size_t>(p.size));
+    for (label i = 0; i < p.size; ++i)
+        y[static_cast<std::size_t>(i)] = yAll[position.at(faceAddr[static_cast<std::size_t>(p.start + i)])];
+    return y;
+}
+
 // The profile of the faces: y = distance/max(distance), then laminarBL,
 // turbulentBL or any Function1 of y.
+// Distances y (already divided by their largest value) -> the profile.
+std::vector<scalar> profileShape(std::vector<scalar> y, const io::Dictionary& d);
 std::vector<scalar> inletProfile(const FvContext& ctx, label patchi, const io::Dictionary& d) {
     std::vector<scalar> y = patchWallDistance(ctx, patchi);
     scalar mx = 0;
     for (scalar v : y) mx = std::max(mx, v);
+    mx = parallel::max(mx);  // gMax: the whole patch in decomposed runs
     for (scalar& v : y) v /= mx;
+    return profileShape(std::move(y), d);
+}
+std::vector<scalar> profileShape(std::vector<scalar> y, const io::Dictionary& d) {
     std::string type;
     const io::Dictionary* coeffs = &d;
     if (const io::Dictionary* pd = d.findDict("profile")) {
@@ -1756,6 +1887,31 @@ scalar patchArea(const FvContext& ctx, label patchi) {
     return parallel::sum(static_cast<scalar>(a));  // whole patch in decomposed runs
 }
 }  // namespace
+
+std::vector<scalar> flowRateInletProfile(const PolyMesh& pm, const std::vector<Vec3>& faceCentres, label patchi,
+                                         const io::Dictionary& d) {
+    const Patch& p = pm.patches[static_cast<std::size_t>(patchi)];
+    const auto facePoints = [&](label f) {
+        const label* v = pm.face(f);
+        return std::vector<label>(v, v + pm.faceSize(f));
+    };
+    DistanceTopology t;
+    for (label f = p.start; f < p.start + p.size; ++f) {
+        t.faces.push_back(facePoints(f));
+        t.centres.push_back(faceCentres[static_cast<std::size_t>(f)]);
+        for (label id : t.faces.back()) t.points[id] = pm.points[static_cast<std::size_t>(id)];
+    }
+    for (const Patch& w : pm.patches) {
+        if (!isWallPatchType(w.type)) continue;
+        t.walls.emplace_back();
+        for (label f = w.start; f < w.start + w.size; ++f) t.walls.back().push_back(facePoints(f));
+    }
+    std::vector<scalar> y = edgeFaceWaveDistance(t, p.name);
+    scalar mx = 0;
+    for (scalar v : y) mx = std::max(mx, v);
+    for (scalar& v : y) v /= mx;
+    return profileShape(std::move(y), d);
+}
 
 FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext& ctx, label patchi,
                                                                  const PatchFieldSpec<Vec3>& spec)
@@ -2293,7 +2449,7 @@ void SemiPermeableBaffleMassFractionPatchField::updateCoeffs(const PatchUpdateAr
 SemiPermeableBaffleVelocityPatchField::SemiPermeableBaffleVelocityPatchField(const FvContext& ctx, label patchi,
                                                                              const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, spec, "semiPermeableBaffleVelocity") {
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) +
                                  ": semiPermeableBaffleVelocity needs a value entry");
     if (spec.dict) rhoName_ = word(*spec.dict, "rho", "rho");
@@ -2456,15 +2612,13 @@ SpecieTransferMassFraction13PatchField::SpecieTransferMassFraction13PatchField(c
     phiName_ = word(d, "phi", "phi");
     UName_ = word(d, "U", "U");
     const std::string property = word(d, "property", "massFraction");
-    if (property != "massFraction")
-        io::refuse("semiPermeableBaffleMassFraction", where + " with property " + property);
+    if (property != "massFraction") io::refuse("semiPermeableBaffleMassFraction", where + " with property " + property);
     phiYp_.resize(size_);
     if (c_ == scalar(0)) return;
     if (parallel::active()) io::refuse("semiPermeableBaffleMassFraction", where + " is supported in serial runs only");
     const auto& patches = ctx.patches();
     const Patch& p = patches[patchi];
-    if (p.type != "mappedWall" && p.type != "mappedPatch")
-        throw std::runtime_error(where + " needs a mapped patch");
+    if (p.type != "mappedWall" && p.type != "mappedPatch") throw std::runtime_error(where + " needs a mapped patch");
     const PatchMapping& mp = p.mapping;
     if (!mp.sampleRegion.empty() && mp.sampleRegion != "region0")
         io::refuse("semiPermeableBaffleMassFraction", where + " sampling another region (" + mp.sampleRegion + ")");
@@ -2500,8 +2654,8 @@ const Array<scalar>& SpecieTransferMassFraction13PatchField::phiYp(const scalar*
         return phiYp_;
     }
     const Array<scalar> D = needBoundaryArray(ctx_, patchi_, "DEff", "semiPermeableBaffleMassFraction")(0);
-    specieTransferPhiYpKernel(ctx_.mesh().view(), start_, bstart_, ctx_.nInternalFaces(), size_, c_,
-                              nbrFaces_.data(), D.data(), Y, phiYp_.data());
+    specieTransferPhiYpKernel(ctx_.mesh().view(), start_, bstart_, ctx_.nInternalFaces(), size_, c_, nbrFaces_.data(),
+                              D.data(), Y, phiYp_.data());
     return phiYp_;
 }
 
@@ -2525,15 +2679,15 @@ void SpecieTransferMassFraction13PatchField::updateCoeffs(const PatchUpdateArgs&
     patchSnGrad(ctx_, *Y, patchi_, sg.data());
     const Array<scalar> D = needBoundaryArray(ctx_, patchi_, "DEff", "semiPermeableBaffleMassFraction")(0);
     const Array<scalar>& phiY = phiYp(static_cast<const scalar*>(args.internal));
-    specieTransferYCoeffKernel(ctx_.mesh().view(), start_, bstart_, size_, phip, uPhip.data(), D.data(),
-                               phiY.data(), sg.data(), static_cast<const scalar*>(args.boundary), refValue().data(),
+    specieTransferYCoeffKernel(ctx_.mesh().view(), start_, bstart_, size_, phip, uPhip.data(), D.data(), phiY.data(),
+                               sg.data(), static_cast<const scalar*>(args.boundary), refValue().data(),
                                refGrad().data(), valueFraction().data());
 }
 
 SpecieTransferVelocity13PatchField::SpecieTransferVelocity13PatchField(const FvContext& ctx, label patchi,
                                                                        const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, spec, "specieTransferVelocity") {
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": specieTransferVelocity needs a value entry");
     if (spec.dict) {
         phiName_ = word(*spec.dict, "phi", "phi");
@@ -2575,7 +2729,7 @@ void SpecieTransferVelocity13PatchField::valueInternalCoeffs(Vec3* out) const {
 }
 
 void SpecieTransferVelocity13PatchField::valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary,
-                                                            Vec3* out) const {
+                                                             Vec3* out) const {
     if (size_ == 0) return;
     const scalar* phi = flux();
     const label b0 = bstart_, s0 = start_;
@@ -3026,7 +3180,8 @@ PatchFieldSpec<T> ablSpec(PatchFieldSpec<T> s) {
 const char* ablName(int q) {
     return q == 0   ? "atmBoundaryLayerInletVelocity"
            : q == 1 ? "atmBoundaryLayerInletK"
-                    : "atmBoundaryLayerInletEpsilon";
+           : q == 2 ? "atmBoundaryLayerInletEpsilon"
+                    : "atmBoundaryLayerInletOmega";
 }
 }  // namespace
 
@@ -3058,14 +3213,48 @@ AtmBoundaryLayerInletPatchField<T>::AtmBoundaryLayerInletPatchField(const FvCont
     if (d.readIfPresent("Cmu", v)) Cmu_ = static_cast<scalar>(v);
     const std::size_t n = static_cast<std::size_t>(this->size_);
     z0_ = io::readPatchFunction1Constant(d, "z0", 1, n);
-    zGround_ = io::readPatchFunction1Constant(d, "zGround", 1, n);
     Cf_.resize(n);
     if (n) mem::copyBackendToHost(Cf_.data(), ctx.mesh().view().Cf + this->start_, sizeof(Vec3) * n);
+    v2412_ = io::v2412Dialect();
+    if (q == Quantity::omega && !v2412_) io::refuse(type, "is a v2412 condition: give the case a v2412 header");
+    if (!v2412_) {
+        zGround_ = io::readPatchFunction1Constant(d, "zGround", 1, n);
+    } else {
+        // v2412 atmBoundaryLayer: zGround = (zDir . min of the patch
+        // points' bounding box over all processors) + d. zDir is taken
+        // at the start time (its value at each update below).
+        if (d.readIfPresent("C1", v)) C1_ = static_cast<scalar>(v);
+        if (d.readIfPresent("C2", v)) C2_ = static_cast<scalar>(v);
+        bool init = true;
+        d.readIfPresent("initABL", init);
+        initProfile_ = init;
+        zGround_ = io::readPatchFunction1Constant(d, "d", 1, n);
+        const PolyMesh* pm = ctx.registry().polyMesh();
+        if (!pm)
+            io::refuse(type, "patch " + patchName(ctx, patchi) + ": the v2412 ground height needs the mesh points");
+        const Patch& pp = pm->patches[static_cast<std::size_t>(patchi)];
+        const double big = 1e300;
+        double lo[3] = {big, big, big};
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+            for (label k = 0; k < pm->faceSize(f); ++k) {
+                const Vec3& x = pm->points[static_cast<std::size_t>(pm->face(f)[k])];
+                lo[0] = std::min(lo[0], double(x.x));
+                lo[1] = std::min(lo[1], double(x.y));
+                lo[2] = std::min(lo[2], double(x.z));
+            }
+        if (parallel::active())
+            for (double& c : lo) c = double(parallel::min(static_cast<scalar>(c)));
+        ppMin_ = Vec3{static_cast<scalar>(lo[0]), static_cast<scalar>(lo[1]), static_cast<scalar>(lo[2])};
+    }
     constant_ = flowDir_->isConstant() && zDir_->isConstant() && Uref_->isConstant() && Zref_->isConstant();
     const std::vector<T> p = profile();
     if (n) mem::copyHostToBackend(this->refValue().data(), p.data(), sizeof(T) * n);
-    // Without a value entry the first evaluation (value fraction 1) gives
-    // the profile, as OpenFOAM's constructor.
+    // As OpenFOAM's constructor (v1912 and v2412): value fraction 1 from
+    // the start, so before the first update the snGrad (seen by gradients
+    // taken then, such as the k-omega SST nut at the start) is that of the
+    // profile, and without a value entry the first evaluation gives it.
+    fillArray(this->valueFraction(), this->size_, scalar(1));
+    this->markCoeffsSet();
 }
 
 template <class T>
@@ -3086,6 +3275,20 @@ std::vector<T> AtmBoundaryLayerInletPatchField<T>::profile() const {
     for (std::size_t i = 0; i < Cf_.size(); ++i) {
         const scalar z0 = std::max(static_cast<scalar>(z0_[i]), rootVSmall);
         const scalar Ustar = kappa_ * Uref / std::log((Zref + z0) / z0);
+        if (v2412_) {
+            const scalar dz = dot(zDir, Cf_[i]) - dot(zDir, ppMin_) - static_cast<scalar>(zGround_[i]) + z0;
+            const scalar lg = std::log(dz / z0);
+            if constexpr (std::is_same_v<T, Vec3>) {
+                out[i] = flowDir * ((Ustar / kappa_) * lg);
+            } else if (q_ == Quantity::k) {
+                out[i] = Ustar * Ustar / std::sqrt(Cmu_) * std::sqrt(C1_ * lg + C2_);
+            } else if (q_ == Quantity::omega) {
+                out[i] = Ustar / (kappa_ * std::sqrt(Cmu_) * dz);
+            } else {
+                out[i] = Ustar * (Ustar * Ustar) / (kappa_ * dz) * std::sqrt(C1_ * lg + C2_);
+            }
+            continue;
+        }
         const scalar dz = dot(zDir, Cf_[i]) - static_cast<scalar>(zGround_[i]) + z0;
         if constexpr (std::is_same_v<T, Vec3>) {
             out[i] = flowDir * ((Ustar / kappa_) * std::log(dz / z0));
@@ -3889,9 +4092,11 @@ PatchFieldSpec<scalar> freestreamPressureSpec(const FvContext& ctx, label patchi
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": freestreamPressure needs freestreamValue");
     s.refValue = readPatchValues<scalar>(d, "freestreamValue", ctx.patches()[patchi].size);
     s.refGradient = {scalar(0)};
-    // OpenFOAM 13 starts from valueFraction 0 (zero gradient until the
-    // first update).
-    s.valueFraction = {io::foundationDialect() ? scalar(0) : scalar(1)};
+    // OpenFOAM (v1912, v2412 and 13 alike) starts from valueFraction 0:
+    // zero gradient until the first update. It shows in a restart, where
+    // SIMPLEC's snGrad(p) is taken before the pressure equation updates
+    // the condition.
+    s.valueFraction = {scalar(0)};
     return s;
 }
 }  // namespace
@@ -3981,6 +4186,44 @@ void MrfFreestreamVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) 
     const Vec3 r = static_cast<scalar>(std::cos(theta)) * U0_ - static_cast<scalar>(std::sin(theta)) * cross(axis, U0_);
     fillArray(refValue(), size_, r);
     FreestreamVelocityPatchField::updateCoeffs(args);
+}
+
+MrfSlipPatchField::MrfSlipPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "MRFslip") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "MRFslip");
+    fromFile_ = d.found("value");
+    zone_ = d.getOrDefault<std::string>("MRFZoneName", "");
+}
+
+void MrfSlipPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    if (!args.internal)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": MRFslip needs the cell values");
+    const MRFZoneList* mrf = activeMrfZones();
+    Vec3 Omega{}, origin{};
+    if (!mrf || !mrf->zoneFrame(zone_, ctx_.registry().time(), Omega, origin))
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": MRFslip needs " +
+                                 (zone_.empty() ? std::string("a single MRF zone") : "the MRF zone " + zone_));
+    const FvMeshView m = ctx_.mesh().view();
+    const Vec3* uc = static_cast<const Vec3*>(args.internal);
+    Vec3* o = refValue().data();
+    const label s0 = start_;
+    parallel_for(
+        size_, VELA_LAMBDA(label k) {
+            const label f = s0 + k;
+            const Vec3 n = m.Sf[f] / m.magSf[f];
+            const Vec3 r = cross(Omega, m.Cf[f] - origin);
+            const Vec3 u = uc[m.owner[f]] - r;
+            // transform(I - 2 sqr(n), u), with OpenFOAM's tensor arithmetic.
+            const scalar txx = scalar(1) - scalar(2) * (n.x * n.x), txy = -(scalar(2) * (n.x * n.y)),
+                         txz = -(scalar(2) * (n.x * n.z)), tyx = -(scalar(2) * (n.y * n.x)),
+                         tyy = scalar(1) - scalar(2) * (n.y * n.y), tyz = -(scalar(2) * (n.y * n.z)),
+                         tzx = -(scalar(2) * (n.z * n.x)), tzy = -(scalar(2) * (n.z * n.y)),
+                         tzz = scalar(1) - scalar(2) * (n.z * n.z);
+            const Vec3 t{txx * u.x + txy * u.y + txz * u.z, tyx * u.x + tyy * u.y + tyz * u.z,
+                         tzx * u.x + tzy * u.y + tzz * u.z};
+            o[k] = (u + t) / scalar(2) + r;
+        });
 }
 
 // ------------------------------------------------------------- SRF
@@ -5001,19 +5244,24 @@ scalar unitCoefficient(const FvContext& ctx, label patchi, const io::Dictionary&
     return x;
 }
 
+// OpenFOAM 13: nut is the kinetic part alone (v1912: nut - nuFric) and
+// small is the machine epsilon.
 void jjSlipKernel(const FvMeshView m, label start, label n, scalar spec, scalar alphaMax, const scalar* alpha,
-                  const scalar* gs0, const scalar* nu, const scalar* nuFric, const scalar* Theta, scalar* vf) {
+                  const scalar* gs0, const scalar* nu, const scalar* nuFric, const scalar* Theta, scalar* vf,
+                  bool f13) {
+    const scalar sm = f13 ? std::numeric_limits<scalar>::epsilon() : jjSmall;
     parallel_for(
         n, VELA_LAMBDA(label i) {
-            const scalar c = jjPi * alpha[i] * gs0[i] * spec * std::sqrt(3 * Theta[i]) /
-                             maxS(6 * (nu[i] - nuFric[i]) * alphaMax, jjSmall);
+            const scalar nk = f13 ? nu[i] : nu[i] - nuFric[i];
+            const scalar c = jjPi * alpha[i] * gs0[i] * spec * std::sqrt(3 * Theta[i]) / maxS(6 * nk * alphaMax, sm);
             vf[i] = c / (c + m.deltaCoeffs[start + i]);
         });
 }
 
 void jjThetaKernel(const FvMeshView m, label start, label n, scalar e, scalar spec, scalar alphaMax,
                    const scalar* internal, const scalar* alpha, const Vec3* U, const scalar* gs0, const scalar* kappa,
-                   scalar* rv, scalar* rg, scalar* vf) {
+                   scalar* rv, scalar* rg, scalar* vf, bool f13) {
+    const scalar jjSm = f13 ? std::numeric_limits<scalar>::epsilon() : jjSmall;
     const bool elastic = e == scalar(1.0);
     const scalar e2 = scalar(1) - e * e;
     parallel_for(
@@ -5025,13 +5273,13 @@ void jjThetaKernel(const FvMeshView m, label start, label n, scalar e, scalar sp
                 rv[i] = scalar(2.0 / 3.0) * spec * u2 / e2;
                 rg[i] = 0;
                 const scalar c =
-                    jjPi * alpha[i] * gs0[i] * e2 * std::sqrt(3 * th) / maxS(4 * kappa[i] * alphaMax, jjSmall);
+                    jjPi * alpha[i] * gs0[i] * e2 * std::sqrt(3 * th) / maxS(4 * kappa[i] * alphaMax, jjSm);
                 vf[i] = c / (c + m.deltaCoeffs[f]);
             } else {
                 rv[i] = 0;
-                const scalar p0 = alpha[i] - jjSmall >= 0 ? scalar(1) : scalar(0);
-                rg[i] = p0 * jjPi * spec * alpha[i] * gs0[i] * std::sqrt(3 * th) * u2 /
-                        maxS(6 * kappa[i] * alphaMax, jjSmall);
+                const scalar p0 = alpha[i] - jjSm >= 0 ? scalar(1) : scalar(0);
+                rg[i] =
+                    p0 * jjPi * spec * alpha[i] * gs0[i] * std::sqrt(3 * th) * u2 / maxS(6 * kappa[i] * alphaMax, jjSm);
                 vf[i] = 0;
             }
         });
@@ -5072,7 +5320,8 @@ void JohnsonJacksonParticleSlipPatchField::updateCoeffs(const PatchUpdateArgs&) 
     const scalar* alpha = patchValues("alpha" + g);
     const scalar* theta = reg.scalarField(thetaName) ? patchValues(thetaName) : alpha;
     jjSlipKernel(ctx_.mesh().view(), start_, size_, specularity_, alphaMax_, alpha, patchValues("gs0" + g),
-                 patchValues("nut" + g), patchValues("nuFric" + g), theta, valueFraction_.data());
+                 patchValues("nut" + g), patchValues("nuFric" + g), theta, valueFraction_.data(),
+                 io::foundationCompressibleForms());
 }
 
 JohnsonJacksonParticleThetaPatchField::JohnsonJacksonParticleThetaPatchField(const FvContext& ctx, label patchi,
@@ -5099,7 +5348,94 @@ void JohnsonJacksonParticleThetaPatchField::updateCoeffs(const PatchUpdateArgs& 
     jjThetaKernel(ctx_.mesh().view(), start_, size_, restitution_, specularity_, alphaMax_,
                   static_cast<const scalar*>(args.internal), patchValues("alpha" + g), patchVectorValues("U" + g),
                   patchValues("gs0" + g), patchValues("kappa" + g), refValue().data(), refGrad().data(),
-                  valueFraction().data());
+                  valueFraction().data(), io::foundationCompressibleForms());
+}
+
+// ---------------------------------------------------- freestream (freestreamBC)
+template <class T>
+FreestreamBCPatchField<T>::FreestreamBCPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec)
+    : MixedPatchField<T>(
+          ctx, patchi, MixedPatchField<T>::Kind::inletOutlet,
+          [&] {
+              PatchFieldSpec<T> s = spec;
+              const std::string where = "patch " + patchName(ctx, patchi) + ": freestream";
+              if (!s.dict || !s.dict->found("value"))
+                  throw std::runtime_error(where + " with freestreamBC needs value");
+              s.inletValue = s.value;
+              return s;
+          }(),
+          "freestream") {
+    const io::Dictionary& sub = spec.dict->subDict("freestreamBC");
+    PatchFieldSpec<T> in;
+    in.type = sub.get<std::string>("type");
+    in.fieldName = spec.fieldName;
+    in.dict = std::make_shared<io::Dictionary>(sub);
+    if (sub.found("value")) in.value = readPatchValues<T>(sub, "value", this->size_);
+    inner_ = makePatchField<T>(ctx, patchi, in);
+    work_ = Array<T>(ctx.nBoundaryFaces());
+}
+
+template <class T>
+void FreestreamBCPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
+    // freestreamBC->evaluate(); freestreamValue() = freestreamBC.
+    inner_->updateCoeffs(args);
+    inner_->evaluate(static_cast<const T*>(args.internal), work_.data());
+    if (this->size_ > 0) copyPatchSlice(work_.data() + this->bstart_, this->refValue().data(), this->size_);
+    MixedPatchField<T>::updateCoeffs(args);
+}
+
+template <class T>
+void copyPatchSlice(const T* from, T* to, label n) {
+    parallel_for(n, VELA_LAMBDA(label i) { to[i] = from[i]; });
+}
+
+// ------------------------------------------ atmTurbulentHeatFluxTemperature
+namespace {
+PatchFieldSpec<scalar> atmHeatFluxSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "atmTurbulentHeatFluxTemperature");
+    // Without both gradient and value: zero gradient from the cell values.
+    if (!d.found("gradient") || !d.found("value")) s.gradient = {scalar(0)};
+    return s;
+}
+}  // namespace
+
+AtmTurbulentHeatFluxTemperaturePatchField::AtmTurbulentHeatFluxTemperaturePatchField(const FvContext& ctx, label patchi,
+                                                                                     const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, MixedPatchField<scalar>::Kind::fixedGradient,
+                              atmHeatFluxSpec(ctx, patchi, spec), "atmTurbulentHeatFluxTemperature") {
+    const io::Dictionary& d = *spec.dict;
+    const std::string t = "patch " + patchName(ctx, patchi) + ": atmTurbulentHeatFluxTemperature";
+    const std::string hs = d.getOrDefault<std::string>("heatSource", "power");
+    if (hs != "power" && hs != "flux") throw std::runtime_error(t + ": heatSource must be power or flux, not " + hs);
+    power_ = hs == "power";
+    alphaEffName_ = d.get<std::string>("alphaEff");
+    Cp0_ = Function1<scalar>::New("Cp0", d);
+    const std::vector<double> q = io::readPatchFunction1Constant(d, "q", 1, static_cast<std::size_t>(size_));
+    std::vector<scalar> qs(q.begin(), q.end());
+    q_.assign(qs);
+    // gSum(magSf), summed as OpenFOAM's gSum (in face order, then reduced).
+    double A = 0;
+    const std::vector<Vec3>& Sf = ctx.mesh().hostGeometry().faceAreas;
+    for (label i = 0; i < size_; ++i) A += mag(Sf[static_cast<std::size_t>(start_ + i)]);
+    area_ = parallel::sum(static_cast<scalar>(A));
+}
+
+void AtmTurbulentHeatFluxTemperaturePatchField::updateCoeffs(const PatchUpdateArgs&) {
+    const volScalarField* a = ctx_.registry().scalarField(alphaEffName_);
+    if (!a)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) + ": atmTurbulentHeatFluxTemperature: field " +
+                                 alphaEffName_ + " not found");
+    const scalar Cp0 = Cp0_->value(ctx_.registry().time());
+    if (Cp0 < scalar(1e-15))
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": atmTurbulentHeatFluxTemperature: Cp0 must be positive");
+    if (size_ == 0) return;
+    atmHeatFluxGradient(refGrad().data(), q_.data(), a->boundary().data() + bstart_, size_, power_ ? area_ * Cp0 : Cp0);
+}
+
+void atmHeatFluxGradient(scalar* g, const scalar* q, const scalar* alphaEff, label n, scalar c) {
+    const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    parallel_for(n, VELA_LAMBDA(label i) { g[i] = q[i] / (c * alphaEff[i] + small); });
 }
 
 // ---------------------------------------------------------- instantiation
@@ -5595,7 +5931,16 @@ ExternalCoupledMixedPatchField::ExternalCoupledMixedPatchField(const FvContext& 
     if (r != "cell" && r != "user")
         throw std::runtime_error("patch " + p.name + ": htcRefTemperature " + r + " (expected cell or user)");
     userRef_ = r == "user";
-    if (userRef_) Tref_ = static_cast<scalar>(d.get<double>("Tref"));
+    // v1912 reads Tref as a number; v2412 as a Function1 of the time
+    // (evaluated at the time output value when the data are written). A
+    // number reads the same in both.
+    if (userRef_) {
+        TrefFn_ = std::shared_ptr<Function1<scalar>>(Function1<scalar>::New("Tref", d));
+        if (TrefFn_->isConstant()) {
+            Tref_ = TrefFn_->value(0);
+            TrefFn_.reset();
+        }
+    }
     for (const char* k : {"refValue", "refGradient", "valueFraction", "Tref"})
         if (const io::Entry* e = d.findEntry(k)) e->markUsed();
     if (io::foundationDialect() && d.found("commsDir")) {
@@ -5606,6 +5951,8 @@ ExternalCoupledMixedPatchField::ExternalCoupledMixedPatchField(const FvContext& 
     }
 }
 
+scalar ExternalCoupledMixedPatchField::Tref() const { return TrefFn_ ? TrefFn_->value(ctx_.registry().time()) : Tref_; }
+
 std::vector<std::pair<std::string, std::string>> ExternalCoupledMixedPatchField::stateEntries() const {
     std::vector<std::pair<std::string, std::string>> out = {
         {"refValue", coefficientText(refValue().toHost())},
@@ -5614,7 +5961,7 @@ std::vector<std::pair<std::string, std::string>> ExternalCoupledMixedPatchField:
     if (temperature_) {
         out.emplace_back("outputTemperature", fluidOutput_ ? "fluid" : "wall");
         out.emplace_back("htcRefTemperature", userRef_ ? "user" : "cell");
-        if (userRef_) {
+        if (userRef_ && !TrefFn_) {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(Tref_));
             out.emplace_back("Tref", buf);
@@ -5711,6 +6058,8 @@ template std::vector<SymmTensorGrad> readPatchValues<SymmTensorGrad>(const io::D
 template class AtmBoundaryLayerInletPatchField<scalar>;
 template class AtmBoundaryLayerInletPatchField<Vec3>;
 template class UniformFixedValuePatchField<scalar>;
+template class FreestreamBCPatchField<scalar>;
+template class FreestreamBCPatchField<Vec3>;
 template class UniformFixedValuePatchField<Vec3>;
 template class FixedMeanPatchField<scalar>;
 template class ScaledFixedValuePatchField<scalar>;
@@ -5862,7 +6211,7 @@ const char* pressureInletName(PressureInletVelocityPatchField::Mode m) {
 PatchFieldSpec<Vec3> pressureInletSpec(const FvContext& ctx, label patchi, PatchFieldSpec<Vec3> s,
                                        PressureInletVelocityPatchField::Mode m) {
     using M = PressureInletVelocityPatchField::Mode;
-    if (s.value.empty())
+    if (s.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + pressureInletName(m) +
                                  " needs a value entry");
     if (m == M::directedInletOutlet || m == M::normalInletOutlet) {
@@ -5994,7 +6343,7 @@ PlenumPressurePatchField::PlenumPressurePatchField(const FvContext& ctx, label p
                                                    const PatchFieldSpec<scalar>& spec)
     : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, spec, "plenumPressure"), fieldName_(spec.fieldName) {
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "plenumPressure");
-    if (spec.value.empty())
+    if (spec.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": plenumPressure needs a value entry");
     const auto g = [&](const char* k) { return static_cast<scalar>(d.get<double>(k)); };
     gamma_ = g("gamma");

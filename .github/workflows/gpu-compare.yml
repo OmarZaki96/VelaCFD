@@ -43,7 +43,7 @@ on:
         description: "Extra VelaCFD commits built into the same pod (space-separated); pick one per extra run with BIN=<ref> in extra_runs"
         default: ""
       more_cases:
-        description: "Extra cases 'kind:N ...': pimpleCo:N (adjustable-step pimpleFoam, 40 steps), squareBend:N (rhoSimpleFoam), damBreak:N (interFoam, 40 steps), cht:N (chtMultiRegionFoam multiRegionHeater, counts x N in 3-D, 40 steps)"
+        description: "Extra cases 'kind:N ...': pimpleCo:N (adjustable-step pimpleFoam, 40 steps), squareBend:N (rhoSimpleFoam), damBreak:N (interFoam, 40 steps), cht:N (chtMultiRegionFoam multiRegionHeater, counts x N in 3-D, 40 steps), mixerAMI:N, of13mixer:N (OpenFOAM 13 rotating non-conformal couples), tut:<name>=<v1912 tutorial>@<steps>[,pre,...] (see ci/gpu/compare/prepare.sh)"
         default: ""
       provider:
         description: "GPU provider: runpod (RunPod Secure Cloud, real NVIDIA driver, needed for brae) or packet (packet.ai)"
@@ -148,6 +148,15 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
             openfoam openfoam-examples >/dev/null
+          if [[ " $MORE_CASES" == *" of13"* ]]; then  # OpenFOAM 13 (Foundation) meshes the of13* cases
+            apt-get install -y -qq --no-install-recommends curl ca-certificates gnupg >/dev/null
+            curl -fsSL https://dl.openfoam.org/gpg.key | gpg --dearmor -o /etc/apt/trusted.gpg.d/openfoam.gpg
+            # http: dl.openfoam.org redirects package files to http://downloads.sourceforge.net,
+            # and apt refuses an https->http redirect. The signed Release file (key above,
+            # fetched over https) still verifies every package.
+            echo "deb http://dl.openfoam.org/ubuntu noble main" > /etc/apt/sources.list.d/openfoam.list
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends openfoam13 >/dev/null
+          fi
           if [ "$FACTORS" = none ]; then FACTORS=""; fi       # "none": no pitzDaily steady cases
           if [ "$TRANSIENT" = none ]; then TRANSIENT=""; fi   # a blank dispatch input falls back to the default
           args=("$FACTORS"); [ -n "$TRANSIENT" ] && args+=(--transient "$TRANSIENT")

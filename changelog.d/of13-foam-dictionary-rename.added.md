@@ -1,0 +1,1 @@
+- `vela foamDictionary -rename` renames keywords as OpenFOAM 13 does, in the list form (`"a/b=new, c/d=other"`) and with `-entry`; the entry keeps its place in the dictionary. OpenFOAM 13's `engine2Valve2D` mesh script uses it to rename patches.

@@ -35,6 +35,28 @@ private:
     label curTimeIndex_ = -1;
 };
 
+// turbulentDigitalFilterInlet as v2412 rewrote it (IntegralScaleBox): n,
+// L (time scales over deltaT, length scales over the virtual-patch
+// spacing), kernelType Gaussian or exponential, fsm, mean and R as
+// PatchFunction1 entries (value or mappedFile). Random numbers come from
+// Foam::Random seeded with time(0), as in v2412, so runs are not
+// repeatable. The box is convolved each time step and mapped to the faces
+// by area-weighted overlaps with the virtual nx x ny patch
+// (faceAreaWeightAMI), followed by the forward-stepwise blend (fsm), the
+// Lund-Wu-Squires transform of R, the mean and the flow-rate correction.
+class TurbulentDigitalFilterInlet2412PatchField : public MixedPatchField<Vec3> {
+public:
+    TurbulentDigitalFilterInlet2412PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    ~TurbulentDigitalFilterInlet2412PatchField() override;
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    struct State;
+
+private:
+    std::unique_ptr<State> s_;
+    label curTimeIndex_ = -1;
+};
+
 }  // namespace vela::fv
 
 namespace vela::fv {

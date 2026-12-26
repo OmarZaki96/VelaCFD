@@ -108,6 +108,24 @@ private:
     std::vector<std::vector<std::pair<label, label>>> cyclicPairs_;
     template <class T>
     void addCyclic(std::vector<T>& v) const;
+    // OpenFOAM v2412 cyclicAMIPointPatchField::swapAddSeparated (serial,
+    // no transform), per owner-side cyclicAMI patch: each side's point
+    // values go to its faces (mean of the face's points), through the AMI
+    // weights to the other side's faces (a face under lowWeightCorrection
+    // keeps its own value) and back to that side's points (inverse distance
+    // from the point to the face centres), and are added there.
+    struct AmiSide {
+        std::vector<label> points;                        // patch points (first appearance)
+        std::vector<std::vector<label>> facePoints;       // per patch face: local points
+        std::vector<label> pointFaceOffsets, pointFaces;  // CSR per local point
+        std::vector<scalar> pointFaceWeights;
+        std::vector<label> donorOffsets{0}, donorFaces;  // per face: other side's local faces (-1: own)
+        std::vector<scalar> donorWeights;
+    };
+    std::vector<std::pair<AmiSide, AmiSide>> amiPairs_;
+    void buildAmi();
+    template <class T>
+    void addAmi(std::vector<T>& v) const;
     // Point constraints of symmetry, symmetryPlane and wedge patches.
     struct PointOp {
         bool project = false;  // wedge: projection; symmetry: mean with the reflection

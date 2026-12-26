@@ -92,6 +92,9 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     b1_ = coeff(coeffs, "b1", b1_);
     c1_ = coeff(coeffs, "c1", c1_);
     F3_ = coeffs.getOrDefault<bool>("F3", false);
+    // v2412's atmospheric fvOptions read C1 and C2 from these coefficients.
+    atmC1_ = coeffs.findEntry("C1");
+    atmC2_ = coeffs.findEntry("C2");
     if (coeffs.getOrDefault<bool>("decayControl", false)) {
         kInf_ = coeff(coeffs, "kInf", 0);
         omegaInf_ = coeff(coeffs, "omegaInf", 0);
@@ -103,10 +106,11 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     std::vector<bool> omegaWall(patches.size(), false);
     std::vector<scalar> beta1(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     std::vector<scalar> blended(beta1.size(), 0);
+    std::vector<scalar> blendN(beta1.size(), 2);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& ot = omegaData_.patches[i].type;
         const std::string& kt = kData_.patches[i].type;
-        if (ot == "omegaWallFunction") {
+        if (ot == "omegaWallFunction" || (ot == "atmOmegaWallFunction" && io::v2412Dialect())) {
             omegaWall[i] = true;
             omegaWallPatches_.push_back(static_cast<label>(i));
             const io::Dictionary& d = omegaData_.patches[i].dict;
@@ -114,10 +118,32 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
             for (const char* key : {"Cmu", "kappa", "E"}) d.getOrDefault<double>(key, 0);
             const scalar b = coeff(d, "beta1", scalar(0.075));
             // v1912 blends by default; OpenFOAM 13 switches by yPlusLam.
-            const scalar bl = d.getOrDefault<bool>("blended", !foundation_) ? scalar(1) : scalar(0);
+            scalar bl = d.getOrDefault<bool>("blended", !foundation_) ? scalar(1) : scalar(0);
+            scalar n = 2;
+            if (io::v2412Dialect()) {
+                // v2412 wallFunctionBlenders: `blending` (default binomial)
+                // with exponent n (default 2) for binomial.
+                const std::string bt = d.getOrDefault<std::string>("blending", "binomial");
+                if (bt == "stepwise") {
+                    bl = 0;
+                } else if (bt == "binomial") {
+                    bl = 5;
+                    n = coeff(d, "n", scalar(2));
+                } else if (bt == "max") {
+                    bl = 2;
+                } else if (bt == "exponential") {
+                    bl = 3;
+                } else if (bt == "tanh") {
+                    bl = 4;
+                } else {
+                    io::refuse("omegaWallFunction", "blending " + bt + " on patch " + patches[i].name +
+                                                        " (v2412 offers stepwise, binomial, max, exponential, tanh)");
+                }
+            }
             for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) {
                 beta1[f - nIn] = b;
                 blended[f - nIn] = bl;
+                blendN[f - nIn] = n;
             }
         } else if (ot.find("WallFunction") != std::string::npos) {
             throw std::runtime_error(model + ": omega boundary condition " + ot + " is not implemented");
@@ -130,10 +156,13 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
                                      ", which is not of type wall");
         }
     }
+    readEpsilonWallCoeffs(omegaData_, omegaWallPatches_, model, "omegaWallFunction");
     wallBeta1_.assign(beta1);
     wallBlended_.assign(blended);
+    wallBlendN_.assign(blendN);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
     wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall, fixedInternalValuePatches(omegaData_), foundation_);
+    setWallRoughness(wall_, omegaData_, mc.U.context(), omegaWallPatches_);
     if (foundation_) setFoundationWallFractions(wall_, polyMesh_, mc.U.context().mesh());
     if (wallDistance) {
         const WallDistance wd = caseWallDistance(mc, model);
@@ -363,12 +392,13 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
         return;
     }
     const FvMeshView m = k_.context().mesh().view();
-    const scalar nu0 = nu_, kappa = wf_.kappa, ypl = wf_.yPlusLam();
+    const scalar nu0 = nu_, kappa = epsWf().kappa, ypl = epsWf().yPlusLam();
     const scalar* vf = nuFaces();
-    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar Cmu25 = std::pow(epsWf().Cmu, scalar(0.25));
     const scalar* y = wall_.y.data();
     const scalar* bt = wallBeta1_.data();
     const scalar* bl = wallBlended_.data();
+    const scalar* bn = wallBlendN_.data();
     const scalar* ki = k_.internal().data();
     const scalar* nutb = nut_.boundary().data();
     const Vec3* Ui = U_.internal().data();
@@ -379,6 +409,7 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     scalar* wi = omega_.internal().data();
     scalar* g = G.data();
     const scalar* fw = wall_.faceWeight.empty() ? nullptr : wall_.faceWeight.data();
+    const scalar* z0 = wall_.z0.empty() ? nullptr : wall_.z0.data();
     parallel_for(
         wall_.nWallCells, VELA_LAMBDA(label i) {
             const label c = cells[i];
@@ -389,12 +420,39 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
                 const label b = faces[j];
                 const label f = m.nInternalFaces + b;
                 const scalar nu = vf ? vf[b] : nu0;
+                if (z0 && z0[b] > 0) {
+                    // v2412 atmOmegaWallFunction: the log law at y + z0,
+                    // no viscous branch.
+                    const scalar yz = y[b] + z0[b];
+                    const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+                    om += w * sk / (Cmu25 * kappa * yz);
+                    gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * sk / (kappa * yz);
+                    continue;
+                }
                 const scalar yPlus = Cmu25 * y[b] * sk / nu;
                 const scalar omegaVis = 6 * nu / (bt[b] * sqrS(y[b]));
                 const scalar omegaLog = sk / (Cmu25 * kappa * y[b]);
                 bool includeG = true;
-                if (bl[b] != 0) {
+                // Blending codes: 1 v1912 blended, 5 v2412 binomial (n),
+                // 2 max, 3 exponential, 4 tanh, 0 stepwise.
+                const scalar code = bl[b];
+                if (code == 1) {
                     om += w * std::sqrt(sqrS(omegaVis) + sqrS(omegaLog));
+                } else if (code == 5) {
+                    const scalar n = bn[b];
+                    om += w * std::pow(std::pow(omegaVis, n) + std::pow(omegaLog, n), scalar(1) / n);
+                } else if (code == 2) {
+                    om += w * (omegaVis > omegaLog ? omegaVis : omegaLog);
+                } else if (code == 3) {
+                    const scalar gam = scalar(0.01) * sqrS(sqrS(yPlus)) / (1 + 5 * yPlus);
+                    const scalar invGam = scalar(1) / (gam + detail::kRootVSmall);
+                    om += w * (omegaVis * std::exp(-gam) + omegaLog * std::exp(-invGam));
+                } else if (code == 4) {
+                    const scalar b1 = omegaVis + omegaLog;
+                    const scalar b2 =
+                        std::pow(std::pow(omegaVis, scalar(1.2)) + std::pow(omegaLog, scalar(1.2)), scalar(1.0 / 1.2));
+                    const scalar ph = std::tanh(sqrS(sqrS(scalar(0.1) * yPlus)));
+                    om += w * (ph * b1 + (1 - ph) * b2);
                 } else if (ypl < yPlus) {
                     om += w * omegaLog;
                 } else {
@@ -697,6 +755,32 @@ void KOmegaSST::correct(bool finalIter) {
                 spp[c] = beta * w;
                 susv2[c] = (f1[c] - scalar(1)) * cd[c] / w;
             });
+        // v2412 atmospheric fvOptions read kOmegaSST:GbyNu (limited), gamma
+        // and beta.
+        if (type() == "kOmegaSST" && !foundation_) {
+            if (auto t = std::dynamic_pointer_cast<fv::TurbulenceSourceTerms>(
+                    ctx.registry().object(fv::TurbulenceSourceTerms::registryName))) {
+                t->model = "kOmegaSST";
+                t->epsilon = false;
+                t->Cmu = betaStar_;
+                if (atmC1_) atmC1_->markUsed();
+                if (atmC2_) atmC2_->markUsed();
+                t->GbyNu.resize(nc);
+                t->gamma.resize(nc);
+                t->beta.resize(nc);
+                scalar* tg = t->GbyNu.data();
+                scalar* tga = t->gamma.data();
+                scalar* tb = t->beta.data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar w = wi[c];
+                        tga[c] = f1[c] * (g1 - g2) + g2;
+                        tb[c] = f1[c] * (be1 - be2) + be2;
+                        tg[c] = limit ? minS(g0[c], (c1 / a1) * bs * w * maxS(a1 * w, b1 * f23[c] * std::sqrt(s2[c])))
+                                      : g0[c];
+                    });
+            }
+        }
         // Compressible: alpha*rho*(...) sources.
         rhoScale(su);
         rhoScale(susp);
@@ -713,6 +797,7 @@ void KOmegaSST::correct(bool finalIter) {
                 eqn.addSource(q, 1);
             }
         }
+        freshOldTimeWallCells(omega_, wall_);
         relaxWallCells(eqn, finalIter, omega_);
         solve(eqn, finalIter);
         if (foundation_)
@@ -847,6 +932,7 @@ void KOmega::correct(bool finalIter) {
         eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
+        freshOldTimeWallCells(omega_, wall_);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
         bound(omega_, omegaMin_);

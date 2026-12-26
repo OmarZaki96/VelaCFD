@@ -1,1 +1,0 @@
-- `polyHexcoreMesh`: `domain { cellSize h; }` without `min`/`max` meshes inside the surfaces in their bounding box grown by 1.5 cells (foamyHexMesh's blob and flange cases).
