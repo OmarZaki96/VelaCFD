@@ -486,6 +486,10 @@ public:
     // ghost ghostOffset), used by fillGhosts and by the matrices' row
     // products (LduAddressing halo).
     void setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset);
+    // The processor halo (null outside decomposed runs) and its first ghost
+    // slot after nCells.
+    const parallel::ProcessorHalo* processorHalo() const { return halo_.get(); }
+    label processorHaloOffset() const { return haloOffset_; }
     // Decomposed runs with cyclicAMI patches split between processes: the
     // halo of their ghosts (call after setProcessorHalo, if any).
     void setAmiHalo(std::shared_ptr<const parallel::AmiHalo> halo);

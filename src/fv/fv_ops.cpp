@@ -6,8 +6,10 @@
 //  * cell results are gathers over FvMeshView::cellFaces with owner sign;
 //  * faces of empty patches are multiplied by FvView::active() = 0.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
@@ -1831,22 +1833,39 @@ public:
         std::vector<label> fvOf(static_cast<std::size_t>(pm.nFaces()), -1);
         for (std::size_t f = 0; f < polyFace.size(); ++f)
             if (polyFace[f] >= 0) fvOf[static_cast<std::size_t>(polyFace[f])] = static_cast<label>(f);
+        // Valid boundary faces: not empty, not processor (coupled) faces.
         std::vector<char> valid(static_cast<std::size_t>(nb), 1);
-        for (const Patch& p : pm.patches)
-            if (p.type == "empty")
+        std::vector<char> onProc(static_cast<std::size_t>(pm.nPoints()), 0);
+        for (const Patch& p : pm.patches) {
+            const bool proc = p.type == "processor" || p.type == "processorCyclic";
+            if (p.type == "empty" || proc)
                 for (label i = 0; i < p.size; ++i) valid[static_cast<std::size_t>(p.start - nInt + i)] = 0;
-        // Point -> cells and point -> valid boundary faces.
-        std::vector<std::vector<label>> pointMembers(static_cast<std::size_t>(pm.nPoints()));
+            if (proc)
+                for (label f = p.start; f < p.start + p.size; ++f)
+                    for (label k = 0; k < pm.faceSize(f); ++k) onProc[static_cast<std::size_t>(pm.face(f)[k])] = 1;
+        }
+        const bool decomposed = ctx.processorHalo() && parallel::nRanks() > 1;
+        long long keyOffset = 0;
+        if (decomposed) {
+            const std::vector<long long> sizes =
+                parallel::allGathervOf(std::vector<long long>{static_cast<long long>(nCells + nb)});
+            for (int r = 0; r < parallel::myRank(); ++r) keyOffset += sizes[static_cast<std::size_t>(r)];
+        }
+        // Point -> cells and point -> valid boundary faces (local id, key).
+        std::vector<std::vector<std::pair<label, long long>>> pointMembers(static_cast<std::size_t>(pm.nPoints()));
         for (label f = 0; f < pm.nFaces(); ++f) {
             const label* fv = pm.face(f);
             for (label k = 0; k < pm.faceSize(f); ++k) {
                 auto& m = pointMembers[static_cast<std::size_t>(fv[k])];
-                m.push_back(pm.owner[static_cast<std::size_t>(f)]);
-                if (f < nInt)
-                    m.push_back(pm.neighbour[static_cast<std::size_t>(f)]);
-                else if (valid[static_cast<std::size_t>(f - nInt)]) {
+                const label o = pm.owner[static_cast<std::size_t>(f)];
+                m.emplace_back(o, keyOffset + o);
+                if (f < nInt) {
+                    const label n = pm.neighbour[static_cast<std::size_t>(f)];
+                    m.emplace_back(n, keyOffset + n);
+                } else if (valid[static_cast<std::size_t>(f - nInt)]) {
                     const label fvf = fvOf[static_cast<std::size_t>(f)];
-                    m.push_back(nCells + (fvf >= 0 ? fvf - ctx.nInternalFaces() : f - nInt));
+                    m.emplace_back(nCells + (fvf >= 0 ? fvf - ctx.nInternalFaces() : f - nInt),
+                                   keyOffset + nCells + (f - nInt));
                 }
             }
         }
@@ -1865,7 +1884,63 @@ public:
             const label fvf = fvOf[static_cast<std::size_t>(f)];
             const label b = fvf >= 0 ? fvf - ctx.nInternalFaces() : f - nInt;
             if (b >= 0 && b < static_cast<label>(bCf.size()))
-                bCf[static_cast<std::size_t>(b)] = geo.faceCentres[static_cast<std::size_t>(f)];
+                bCf[static_cast<std::size_t>(b)] =
+                    geo.faceCentres[static_cast<std::size_t>(fvf >= 0 ? fvf : f)];  // fv numbering
+        }
+        // Decomposed runs: the cells and boundary faces of the other
+        // processors that share a point with this one (OpenFOAM's
+        // CPCCellToCellStencil collects them through the coupled points).
+        // Points are matched by their coordinates, which decomposePar writes
+        // identically on every processor. Remote members get local ids from
+        // nCells + nBoundaryFaces on.
+        const label nLocal = nCells + ctx.nBoundaryFaces();
+        std::vector<std::vector<std::pair<label, long long>>> remoteOfPoint;
+        if (decomposed) {
+            struct Rec {
+                double px, py, pz, cx, cy, cz;
+                long long key;
+            };
+            std::vector<Rec> mine;
+            for (label pt = 0; pt < pm.nPoints(); ++pt) {
+                if (!onProc[static_cast<std::size_t>(pt)]) continue;
+                const Vec3 x = pm.points[static_cast<std::size_t>(pt)];
+                std::vector<std::pair<label, long long>> mem = pointMembers[static_cast<std::size_t>(pt)];
+                std::sort(mem.begin(), mem.end());
+                mem.erase(std::unique(mem.begin(), mem.end()), mem.end());
+                for (const auto& [m, key] : mem) {
+                    const Vec3 c = m < nCells ? geo.cellCentres[static_cast<std::size_t>(m)]
+                                              : bCf[static_cast<std::size_t>(m - nCells)];
+                    mine.push_back(Rec{x.x, x.y, x.z, c.x, c.y, c.z, key});
+                    publishedLocal.push_back(m);
+                }
+            }
+            std::vector<int> counts;
+            const std::vector<Rec> all = parallel::allGathervOf(mine, &counts);
+            std::vector<long long> first(counts.size() + 1, 0);
+            for (std::size_t r = 0; r < counts.size(); ++r) first[r + 1] = first[r] + counts[r];
+            const int me = parallel::myRank();
+            std::map<std::array<double, 3>, label> pointOf;
+            for (label pt = 0; pt < pm.nPoints(); ++pt)
+                if (onProc[static_cast<std::size_t>(pt)]) {
+                    const Vec3 x = pm.points[static_cast<std::size_t>(pt)];
+                    pointOf[{x.x, x.y, x.z}] = pt;
+                }
+            remoteOfPoint.resize(static_cast<std::size_t>(pm.nPoints()));
+            std::map<long long, label> remoteId;
+            for (std::size_t r = 0; r < counts.size(); ++r) {
+                if (static_cast<int>(r) == me) continue;
+                for (long long i = first[r]; i < first[r + 1]; ++i) {
+                    const Rec& q = all[static_cast<std::size_t>(i)];
+                    const auto it = pointOf.find({q.px, q.py, q.pz});
+                    if (it == pointOf.end()) continue;
+                    auto [rit, fresh] = remoteId.emplace(q.key, static_cast<label>(remoteSource.size()));
+                    if (fresh) {
+                        remoteSource.push_back(i);
+                        remoteCentre.push_back(Vec3{q.cx, q.cy, q.cz});
+                    }
+                    remoteOfPoint[static_cast<std::size_t>(it->second)].emplace_back(nLocal + rit->second, q.key);
+                }
+            }
         }
         // dd0: 1 on the diagonal of the directions not solved (2D).
         const scalar e0 = ctx.solveDirection(0) ? 0 : 1, e1 = ctx.solveDirection(1) ? 0 : 1,
@@ -1873,19 +1948,26 @@ public:
         std::vector<label> off(1, 0), ent;
         std::vector<Vec3> vec;
         for (label c = 0; c < nCells; ++c) {
-            std::vector<label> st;
-            for (label pt : cellPoints[static_cast<std::size_t>(c)])
-                for (label m : pointMembers[static_cast<std::size_t>(pt)])
-                    if (m != c) st.push_back(m);
-            std::sort(st.begin(), st.end());
-            st.erase(std::unique(st.begin(), st.end()), st.end());
+            // Stencil members in increasing key (global number) order.
+            std::vector<std::pair<long long, label>> keyed;
+            for (label pt : cellPoints[static_cast<std::size_t>(c)]) {
+                for (const auto& [m, key] : pointMembers[static_cast<std::size_t>(pt)])
+                    if (m != c) keyed.emplace_back(key, m);
+                if (!remoteOfPoint.empty())
+                    for (const auto& [m, key] : remoteOfPoint[static_cast<std::size_t>(pt)]) keyed.emplace_back(key, m);
+            }
+            std::sort(keyed.begin(), keyed.end());
+            keyed.erase(std::unique(keyed.begin(), keyed.end()), keyed.end());
+            std::vector<label> st(keyed.size());
+            for (std::size_t j = 0; j < keyed.size(); ++j) st[j] = keyed[j].second;
             const Vec3 c0 = geo.cellCentres[static_cast<std::size_t>(c)];
             std::vector<Vec3> l(st.size());
             scalar xx = e0, xy = 0, xz = 0, yy = e1, yz = 0, zz = e2;
             for (std::size_t j = 0; j < st.size(); ++j) {
                 const label m = st[j];
-                const Vec3 x = m < nCells ? geo.cellCentres[static_cast<std::size_t>(m)]
-                                          : bCf[static_cast<std::size_t>(m - nCells)];
+                const Vec3 x = m < nCells   ? geo.cellCentres[static_cast<std::size_t>(m)]
+                               : m < nLocal ? bCf[static_cast<std::size_t>(m - nCells)]
+                                            : remoteCentre[static_cast<std::size_t>(m - nLocal)];
                 Vec3 d = x - c0;
                 const scalar m2 = d.x * d.x + d.y * d.y + d.z * d.z;
                 xx += d.x * d.x / m2;
@@ -1920,16 +2002,23 @@ public:
     }
     Array<label> offsets, entries;
     Array<Vec3> vectors;
+    // Decomposed runs: the local members this processor publishes (one per
+    // coupled point and member, in the gathered order), and for each remote
+    // member its position in the gathered list and its centre.
+    std::vector<label> publishedLocal;
+    std::vector<long long> remoteSource;
+    std::vector<Vec3> remoteCentre;
 };
 
 template <class T>
 void pointCellsLSGrad(const VolField<T>& vf, GradType<T>* g) {
     const FvContext& ctx = vf.context();
-    if (!ctx.registry().polyMesh() || ctx.mesh().couplings().nGhosts > 0 || dist::active() || ctx.overset() ||
+    const label nProcGhosts = ctx.processorHalo() ? ctx.processorHalo()->nGhosts() : 0;
+    if (!ctx.registry().polyMesh() || ctx.mesh().couplings().nGhosts != nProcGhosts || ctx.overset() ||
         ctx.mesh().moving())
         io::refuse("gradSchemes", "pointCellsLeastSquares gradient of " + vf.name() +
-                                      " on a moving mesh or one with coupled or processor patches (supported on "
-                                      "static uncoupled meshes)");
+                                      " on a moving mesh or one with cyclic or overset patches (supported on "
+                                      "static uncoupled and decomposed meshes)");
     for (const Patch& p : ctx.registry().polyMesh()->patches)
         if (p.type == "wedge")
             io::refuse("gradSchemes", "pointCellsLeastSquares gradient of " + vf.name() + " on a wedge mesh");
@@ -1940,17 +2029,32 @@ void pointCellsLSGrad(const VolField<T>& vf, GradType<T>* g) {
         reg.storeObject("fv:pointCellsLS", data);
     }
     const label nCells = ctx.nCells();
+    const label nLocal = nCells + ctx.nBoundaryFaces();
+    // Values of the other processors' members (collective in decomposed runs).
+    Array<T> remote(static_cast<label>(data->remoteSource.size()));
+    if (ctx.processorHalo() && parallel::nRanks() > 1) {
+        const std::vector<T> hi = vf.internalToHost(), hb = vf.boundaryToHost();
+        std::vector<T> pub;
+        pub.reserve(data->publishedLocal.size());
+        for (label m : data->publishedLocal)
+            pub.push_back(m < nCells ? hi[static_cast<std::size_t>(m)] : hb[static_cast<std::size_t>(m - nCells)]);
+        const std::vector<T> all = parallel::allGathervOf(pub);
+        std::vector<T> rv(data->remoteSource.size());
+        for (std::size_t i = 0; i < rv.size(); ++i) rv[i] = all[static_cast<std::size_t>(data->remoteSource[i])];
+        if (!rv.empty()) remote = Array<T>(rv);
+    }
     const label* off = data->offsets.data();
     const label* ent = data->entries.data();
     const Vec3* w = data->vectors.data();
     const T* vi = vf.internal().data();
     const T* vb = vf.boundary().data();
+    const T* vr = remote.data();
     parallel_for(
         nCells, VELA_LAMBDA(label c) {
             GradType<T> G{};
             for (label k = off[c]; k < off[c + 1]; ++k) {
                 const label e = ent[k];
-                G += outerProduct(w[k], e < nCells ? vi[e] : vb[e - nCells]);
+                G += outerProduct(w[k], e < nCells ? vi[e] : e < nLocal ? vb[e - nCells] : vr[e - nLocal]);
             }
             g[c] = G;
         });

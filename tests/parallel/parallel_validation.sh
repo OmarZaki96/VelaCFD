@@ -130,10 +130,12 @@ cases+=("cavityPBiCG pimpleFoam 0.05 2_2_1 4 U p phi")
 # Gradient schemes across processor faces on the elbow's skewed
 # triangular mesh (5 icoFoam steps): skewCorrected (coupled-face skew
 # vectors, the skewness test over all processors, the other side's
-# gradient), fourth (the other side's leastSquares gradient) and
-# faceMDLimited (processor faces in OpenFOAM's face order: the limited
-# gradient depends on the decomposition, so it is compared with the serial
-# run for information only, as OpenFOAM's own runs differ the same way).
+# gradient), fourth (the other side's leastSquares gradient), pointLinear
+# and pointCellsLeastSquares (point values and point stencils across
+# processors) and faceMDLimited (processor faces in OpenFOAM's face order).
+# pointLinear and faceMDLimited depend on the decomposition (OpenFOAM's
+# pointLinear corrects no processor faces), so they are compared with the
+# serial run for information only, as OpenFOAM's own runs differ the same way.
 ce="$WORK/elbowBase"
 newCase "$TUT/incompressible/icoFoam/elbow" "$ce"
 (cd "$ce" && fluentMeshToFoam elbow.msh > log.fluentMeshToFoam 2>&1)
@@ -141,12 +143,15 @@ fd -entry endTime -set 0.25 "$ce/system/controlDict"
 fd -entry writeInterval -set 5 "$ce/system/controlDict"
 fd -entry solvers/U -set '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }' "$ce/system/fvSolution"
 tight "$ce" p pFinal
-for g in "Skew|Gauss skewCorrected linear" "Fourth|fourth" "FaceMD|faceMDLimited Gauss linear 0.5"; do
+for g in "Skew|Gauss skewCorrected linear" "Fourth|fourth" "FaceMD|faceMDLimited Gauss linear 0.5" "PointLinear|Gauss pointLinear" "PointCells|pointCellsLeastSquares"; do
     c="$WORK/elbow${g%%|*}"
     newCase "$ce" "$c"
     fd -entry gradSchemes/default -set "${g#*|}" "$c/system/fvSchemes"
     cases+=("elbow${g%%|*} icoFoam 0.25 2_1_1 2 U p phi")
 done
+# Four processors meeting at points (pointCellsLeastSquares collects the
+# cells of every processor that shares a point).
+cases+=("elbowPointCells icoFoam 0.25 2_2_1 4 U p phi")
 
 # Laminar pitzDaily (steady SIMPLEC, GAMG pressure, linearUpwind), cut across
 # the step and the shear layer.
@@ -1185,7 +1190,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # run: only their loose linear solves depend on the decomposition
 # (cavityPBiCG, relTol 0.1).
 gatherSerialRef=" cavityPBiCG "
-decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG elbowFaceMD "
+decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG elbowFaceMD elbowPointLinear "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
