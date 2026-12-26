@@ -352,6 +352,9 @@ set(VELA_CUDA_SOURCES
   src/thermo/fluid_thermo.cpp
   src/thermo/liquid_properties.cpp
   src/functionObjects/forces.cpp
+  src/functionObjects/propeller_info.cpp
+  src/functionObjects/dmd.cpp
+  src/functionObjects/dmd_linalg.cpp
   src/functionObjects/comfort_age.cpp
   src/functionObjects/propeller_info.cpp
   src/functionObjects/scalar_transport.cpp
@@ -477,6 +480,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/surface_feature_convert.cpp
   src/utilities/refinement_level.cpp
   src/utilities/post_process.cpp
+  src/utilities/cell_decomposer.cpp
   src/utilities/time_selector.cpp
   src/utilities/foam_restore_fields.cpp
   src/utilities/surface_inertia.cpp
@@ -550,6 +554,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/foam_to_vtk.cpp
   src/utilities/lumped_point_tools.cpp
   src/utilities/topo_set.cpp
+  src/utilities/per_processor.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/iso_surface.cpp
   src/functionObjects/sets.cpp

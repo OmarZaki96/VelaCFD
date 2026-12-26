@@ -460,6 +460,9 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI" || info.type == "nonConformalCyclic")
                 readCoupling(d, p.coupling);
+            // v2412 cyclicACMI `scale` (kept for fv::AcmiScales).
+            if (info.type == "cyclicACMI" && d.found("scale"))
+                p.coupling.acmiScale = std::make_shared<const Dictionary>(d);
             if (info.type == "nonConformalCyclic") p.coupling.stitchMoving = stitchMoving;
             if (info.type == "nonConformalMappedWall") {
                 if (p.size != 0)

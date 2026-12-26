@@ -992,6 +992,7 @@ int runPolyDualMesh(const std::vector<std::string>& argv) {
         m.build();
         m.setZones(extras);
 
+        std::cout << "Create time\n\nCreate mesh for time = " << startName << "\n\n";
         std::cout.precision(control.writePrecision);
         std::cout << "Feature:" << featureAngle << "\nminCos :" << std::cos(featureAngle * M_PI / 180.0) << "\n\n";
         if (splitAllFaces) std::cout << "Splitting all internal faces to create multiple faces between two cells.\n\n";

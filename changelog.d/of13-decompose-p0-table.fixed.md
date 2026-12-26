@@ -1,0 +1,1 @@
+- OpenFOAM 13 decomposePar: a `uniformTotalPressure` patch with a `p0` Function1 dictionary and no `value` is now set to p0 at the field's time, as OpenFOAM 13 does (the TJunction tutorial). It was refused before. OpenFOAM 13 reconstructPar now writes the `values` of table Function1 dictionaries in patch fields one row per line, as OpenFOAM 13 does.

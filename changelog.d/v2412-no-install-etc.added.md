@@ -1,0 +1,1 @@
+- A v2412 case now reads without an OpenFOAM installation: Vela carries its own copies of the `#includeEtc` files and `#includeFunc` templates that v2412 tutorials use (meshQualityDict, snappyHexMeshDict.cfg, solverInfo, probes, singleGraph, streamlines, scalarTransport, parallel profiling, runTimePostPro), checked against v2412's `foamDictionary -expand`.

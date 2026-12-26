@@ -1369,8 +1369,8 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             writeFunction1(d, "p0", 1, out, tool, where, &wo);
         std::vector<double> v;
         if (!has("value")) {
-            if (io::foundationDialect() && d.findEntry("p0", false, false)->isDict())
-                io::refuse(tool, where + ": a p0 dictionary and no value");
+            // OpenFOAM 13 sets the patch to p0 at the current time, a
+            // Function1 dictionary as any other form.
             v = fill(evaluateFunction1(d, "p0", 1, tool, where));
         }
         if (const io::Entry* e = d.findEntry("value", false, false)) out.set("value", e->stream());
@@ -2128,23 +2128,38 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
                 return w == "true" || w == "on" || w == "yes" || w == "y" || w == "1";
             }();
             const fs::path rhoFile = fs::path(path).parent_path() / rhoName;
-            if (!extrapolate &&
-                (volumetric || rhoName == "none" || (d.findEntry("rhoInlet", false, false) && !fs::exists(rhoFile)))) {
+            // OpenFOAM 13/14 profile: the flow rate's mean velocity times the
+            // profile of each face (meanVelocity: U(t) area/sum(profile magSf)).
+            const bool profiled = io::foundationDialect() && d.findEntry("profile", false, false);
+            const bool mean = profiled && d.findEntry("meanVelocity", false, false);
+            if (!extrapolate && (mean || volumetric || rhoName == "none" ||
+                                 (d.findEntry("rhoInlet", false, false) && !fs::exists(rhoFile)))) {
                 const std::string where = path + ": patch " + mp.name;
-                const double q =
-                    evaluateFunction1(d, volumetric ? "volumetricFlowRate" : "massFlowRate", 1, tool, where)[0];
-                const double rho = (volumetric || rhoName == "none") ? 1.0 : d.get<double>("rhoInlet");
+                const double q = evaluateFunction1(
+                    d, mean ? "meanVelocity" : (volumetric ? "volumetricFlowRate" : "massFlowRate"), 1, tool, where)[0];
+                const double rho = (mean || volumetric || rhoName == "none") ? 1.0 : d.get<double>("rhoInlet");
                 if (!geo) geo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
-                double sum = 0;
-                for (label i = 0; i < mp.size; ++i) sum += rho * double(mag(geo->faceAreas[mp.start + i]));
-                const double avgU = -q / sum;
+                std::vector<double> prof(static_cast<std::size_t>(mp.size), 1.0);
+                if (profiled) {
+                    const std::vector<scalar> pr =
+                        fv::flowRateInletProfile(mesh, geo->faceCentres, static_cast<label>(p), d);
+                    for (std::size_t i = 0; i < prof.size(); ++i) prof[i] = double(pr[i]);
+                }
+                double sum = 0, area = 0;
+                for (label i = 0; i < mp.size; ++i) {
+                    const double m = double(mag(geo->faceAreas[mp.start + i]));
+                    sum += rho * prof[static_cast<std::size_t>(i)] * m;
+                    area += m;
+                }
+                const double avgU = -(mean ? area : 1.0) * q / sum;
                 std::vector<double> v;
                 for (label i = 0; i < mp.size; ++i) {
                     const Vec3 a = geo->faceAreas[mp.start + i];
                     const Vec3 n = a / mag(a);
-                    v.push_back(avgU * double(n.x));
-                    v.push_back(avgU * double(n.y));
-                    v.push_back(avgU * double(n.z));
+                    const double u = avgU * prof[static_cast<std::size_t>(i)];
+                    v.push_back(u * double(n.x));
+                    v.push_back(u * double(n.y));
+                    v.push_back(u * double(n.z));
                 }
                 pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
                 pd.value = v;
@@ -2300,8 +2315,8 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
                 io::WriteOptions ao = wo;
                 ao.binary = false;
                 ao.precision = 0;  // (exact: written at the file's precision)
-                pd.dict.setText("tangentialVelocity",
-                                mp.size > 0 ? entryText(rv, 3, "vector", ao) : listText(rv, 3, "vector", ao));
+                pd.dict.setText("tangentialVelocity", mp.size > 0 ? entryText(rv, 3, "vector", ao)
+                                                                  : listText(rv, 3, "vector", ao));
             }
             pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
             pd.value = v;
@@ -2559,14 +2574,15 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
                 continue;
             }
             // pointBoundaryMesh is in libOpenFOAM; drivenLinearMotion in
-            // meshTools, which blockMesh and topoSet link.
+            // meshTools, which blockMesh, topoSet, mergeMeshes and setFields
+            // link.
             // MULES: in libfiniteVolume, which these OpenFOAM 13 utilities
             // link (damBreakPorousBaffle merges damBreakLaminar's switch).
+            static const std::set<std::string> meshTools = {"blockMesh", "topoSet", "mergeMeshes", "setFields"};
             static const std::set<std::string> finiteVolumeTools = {"createBaffles", "setFields"};
             const bool known = registered.count(e->keyword()) || e->keyword() == "pointBoundaryMesh" ||
                                (e->keyword() == "MULES" && io::foundationDialect() && finiteVolumeTools.count(tool)) ||
-                               (e->keyword() == "drivenLinearMotion" &&
-                                (std::string(tool) == "blockMesh" || std::string(tool) == "topoSet"));
+                               (e->keyword() == "drivenLinearMotion" && meshTools.count(tool));
             if (e->isDict() || !known)
                 io::refuse(tool,
                            "DebugSwitches entry " + e->keyword() + " (whether OpenFOAM registers it is not known)");

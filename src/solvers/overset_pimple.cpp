@@ -288,6 +288,14 @@ std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext&
             io::refuse("overset", "overset in a decomposed run: the processors do not cover the undecomposed mesh");
     }
     auto ov = std::make_shared<fv::Overset>(ctx, std::move(zoneID), settings, std::move(dec));
+    // The start time's cellTypes are the stencil's old-time cell types.
+    if (c.hasField("cellTypes", startTime)) {
+        const io::FieldData t = c.readField("cellTypes", startTime);
+        const std::vector<double> tv = t.internalValues(static_cast<std::size_t>(ctx.nCells()));
+        std::vector<label> types(tv.size());
+        for (std::size_t i = 0; i < tv.size(); ++i) types[i] = static_cast<label>(tv[i]);
+        ov->setStartCellTypes(types);
+    }
     // createFields.H / createOversetFields.H.
     for (const char* n : {"HbyA", "grad(p)", "surfaceIntegrate(phi)", "surfaceIntegrate(phiHbyA)", "cellMask",
                           "cellDisplacement", "interpolatedCells", "cellInterpolationWeight"}) {
