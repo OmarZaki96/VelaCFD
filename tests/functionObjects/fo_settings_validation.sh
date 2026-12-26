@@ -11,11 +11,11 @@
 #   surfaceFieldValue's window is startTime/endTime (OpenFOAM 13 ignores
 #   timeStart/timeEnd); fieldAverage restartOnOutput with an object-level
 #   window and windowName (pMean_w); surfaceFieldValue areaNormalAverage and
-#   UI.
+#   UI; sets in csv (lineUniform, ordered and unordered points sets).
 #   v2412 (simpleFoam): forces and forceCoeffs writeFields write force,
 #   moment, forceCoeff and momentCoeff without the "<name>:" prefix
 #   (useNamePrefix false); fieldAverage periodicRestart with an approximate
-#   window (pMean_w); surfaceFieldValue sumDirection.
+#   window (pMean_w); surfaceFieldValue sumDirection; sets in csv.
 # Every stored postProcessing file and field must exist in VelaCFD's run with
 # the same words and numbers within VELA_FO_SETTINGS_TOL of the column (or
 # row) magnitude.
@@ -76,7 +76,7 @@ def lines(p):
         t = t[t.find('*/') + 2:]
     return [l for l in t.splitlines() if not l.startswith('//')]
 def toks(l):
-    return re.findall(r'[^\s()]+|[()]', l)
+    return re.findall(r'[^\s(),]+|[(),]', l)
 bad = 0
 for root, _, files in os.walk(ref):
     for f in files:

@@ -1491,7 +1491,16 @@ SetsOF13::SetsOF13(Host& host, std::string name, const io::Dictionary& dict)
     if (interp_ != "cell" && interp_ != "cellPoint" && interp_ != "cellPointFace")
         refuse("interpolationScheme " + interp_ + " (cell, cellPoint and cellPointFace are implemented)");
     const std::string format = dict.get<std::string>("setFormat");
-    if (format != "raw") refuse("setFormat " + format + " (raw is implemented)");
+    if (format != "raw" && format != "csv") refuse("setFormat " + format + " (raw and csv are implemented)");
+    csv_ = format == "csv";
+    if (csv_) {
+        // OpenFOAM 13 formatOptions { csv { separator ...; } }: only the
+        // default comma.
+        const io::Dictionary* fo = dict.findDict("formatOptions");
+        const io::Dictionary* cd = fo ? fo->findDict("csv") : nullptr;
+        if (cd && cd->found("separator") && cd->get<std::string>("separator").substr(0, 1) != ",")
+            refuse("csv separator other than a comma");
+    }
     for (const char* k : {"writeFormat", "writeCompression"})
         if (dict.found(k)) refuse(std::string(k) + " for sets");
     const io::Entry* se = dict.findEntry("sets");
@@ -1520,9 +1529,17 @@ SetsOF13::SetsOF13(Host& host, std::string name, const io::Dictionary& dict)
             throw std::runtime_error(d.path() + ": axis " + s.axis);
         if (s.type == "uniform" || s.type == "face" || s.type == "midPoint" || s.type == "midPointAndFace")
             refuse("set type " + s.type + " (OpenFOAM 13 renamed it and stops)");
-        if (s.type != "lineUniform" && s.type != "lineFace" && s.type != "lineCell" && s.type != "lineCellFace")
-            refuse("set type " + s.type + " (lineUniform, lineFace, lineCell and lineCellFace are implemented)");
+        if (s.type != "lineUniform" && s.type != "lineFace" && s.type != "lineCell" && s.type != "lineCellFace" &&
+            s.type != "points")
+            refuse("set type " + s.type +
+                   " (lineUniform, lineFace, lineCell, lineCellFace and points are implemented)");
         if (d.found(s.type + "Coeffs")) refuse("set " + s.name + ": " + s.type + "Coeffs");
+        if (s.type == "points") {
+            s.points = d.get<std::vector<Vec3>>("points");
+            s.ordered = d.get<bool>("ordered");
+            sets_.push_back(std::move(s));
+            continue;
+        }
         s.start = d.get<Vec3>("start");
         s.end = d.get<Vec3>("end");
         if (s.type == "lineUniform") s.nPoints = d.get<label>("nPoints");
@@ -1695,6 +1712,20 @@ void SetsOF13::write() {
             }
             pointSamples(sm, pts, smp);
             for (std::size_t i = 0; i < smp.x.size(); ++i) smp.dist[i] = mag(smp.x[i] - s.start);
+        } else if (s.type == "points" && s.ordered) {
+            // Tracked from point to point: distances along the points.
+            pointSamples(sm, s.points, smp);
+        } else if (s.type == "points") {
+            // Unordered: every point found in a cell, its index the segment;
+            // no distances.
+            for (std::size_t i = 0; i < s.points.size(); ++i) {
+                const label c = sm.findCell(s.points[i]);
+                if (c == -1) continue;
+                smp.x.push_back(s.points[i]);
+                smp.seg.push_back(static_cast<label>(i));
+                smp.cell.push_back(c);
+                smp.face.push_back(-1);
+            }
         } else {
             lineSamples(sm, s.start, s.end, s.type != "lineCell", s.type != "lineFace", smp);
         }
@@ -1757,13 +1788,47 @@ void SetsOF13::write() {
         // Header.
         std::vector<std::string> names;
         // (axis default: the distance and the position.)
-        const bool scalarAxis = s.axis != "xyz";
+        const bool hasDist = !(s.type == "points" && !s.ordered);
+        const bool scalarAxis = s.axis == "x" || s.axis == "y" || s.axis == "z" ||
+                                ((s.axis == "distance" || s.axis == "default") && hasDist);
         const bool pointAxis = s.axis == "xyz" || s.axis == "default";
         if (scalarAxis) names.push_back(s.axis == "default" ? "distance" : s.axis);
         if (pointAxis) names.insert(names.end(), {"x", "y", "z"});
         for (const Field& f : fields)
             for (const auto& c : f.cmpts) names.push_back(c.empty() ? f.name : f.name + "_" + c);
-        std::ofstream os(dir / (s.name + ".xy"));
+        std::ofstream os(dir / (s.name + (csv_ ? ".csv" : ".xy")));
+        if (csv_) {
+            // csv: unaligned names and values joined by commas, segments not
+            // separated.
+            for (std::size_t i = 0; i < names.size(); ++i) os << (i > 0 ? "," : "") << names[i];
+            os << "\n" << std::setprecision(P);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (i > 0) os << "\n";
+                bool first = true;
+                auto put = [&](double v) {
+                    if (!first) os << ',';
+                    os << v;
+                    first = false;
+                };
+                if (s.axis == "x") {
+                    put(smp.x[i].x);
+                } else if (s.axis == "y") {
+                    put(smp.x[i].y);
+                } else if (s.axis == "z") {
+                    put(smp.x[i].z);
+                } else if (scalarAxis) {
+                    put(smp.dist[i]);
+                }
+                if (pointAxis) {
+                    put(smp.x[i].x);
+                    put(smp.x[i].y);
+                    put(smp.x[i].z);
+                }
+                for (const auto& c : cols) put(c[i]);
+            }
+            os << "\n";
+            continue;
+        }
         os << "# ";
         for (std::size_t i = 0; i < names.size(); ++i) {
             if (i > 0) os << ' ';

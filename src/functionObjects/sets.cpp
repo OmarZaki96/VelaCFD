@@ -612,10 +612,12 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
     const std::string interp = dict.getOrDefault<std::string>("interpolationScheme", "cell");
     if (format == "vtk") {
         vtk_ = true;
+    } else if (format == "csv" && !io::foundationDialect()) {
+        csv_ = true;
     } else if (format != "raw") {
-        io::notices().ignored(
-            file, scope + "/setFormat",
-            "sets: setFormat " + format + " is not implemented (raw and vtk are) and the sets are not written");
+        io::notices().ignored(file, scope + "/setFormat",
+                              "sets: setFormat " + format + " is not implemented (raw, csv and vtk are) and the sets are "
+                                                            "not written");
         disabled_ = true;
     }
     if (!vtk_ && io::v2412Dialect() && !io::foundationDialect()) {
@@ -1131,16 +1133,42 @@ void Sets::write() {
             prev = x;
             coords.push_back(c);
         }
-        auto writeFile = [&](const std::string& fileName, std::size_t first, std::size_t count) {
+        // csv: a header of the axis and value column names (v1912 ends each
+        // axis name with a comma; v2412 joins all with commas), then the
+        // rows comma-separated.
+        const char* sep = csv_ ? "," : " \t";
+        auto axisNames = [&]() {
+            std::vector<std::string> a;
+            if (set.axis == "xyz")
+                a = {"x", "y", "z"};
+            else
+                a = {set.axis};
+            return a;
+        };
+        auto writeFile = [&](const std::string& fileName, std::size_t first, std::size_t count,
+                             const std::vector<std::string>& header = {}) {
             std::ofstream os(dir / fileName);
+            if (csv_) {
+                std::vector<std::string> h = axisNames();
+                h.insert(h.end(), header.begin(), header.end());
+                for (std::size_t c = 0; c < h.size(); ++c) os << (c > 0 ? "," : "") << h[c];
+                os << "\n";
+            }
             for (std::size_t j = 0; j < keep.size(); ++j) {
                 const double* r = rows.data() + keep[j] * width;
                 std::vector<double> cols = coords[j];
                 for (std::size_t c = 0; c < count; ++c) cols.push_back(r[first + c]);
                 for (std::size_t c = 0; c < cols.size(); ++c) {
-                    os << fmtG(cols[c], P) << (c + 1 < cols.size() ? " \t" : "\n");
+                    os << fmtG(cols[c], P) << (c + 1 < cols.size() ? sep : "\n");
                 }
             }
+        };
+        const std::string ext = csv_ ? ".csv" : ".xy";
+        auto componentNames = [](const std::vector<std::string>& names) {
+            std::vector<std::string> r;
+            for (const auto& n : names)
+                for (int c = 0; c < 3; ++c) r.push_back(n + "_" + std::to_string(c));
+            return r;
         };
         if (vtk_) {
             // Legacy VTK, one file per field type as the raw files: the
@@ -1181,23 +1209,31 @@ void Sets::write() {
             for (const auto& s : sNames) fn += "_" + s;
             for (const auto& v : vNames) fn += "_" + v;
             for (const auto& t : tNames) fn += "_" + t;
-            writeFile(fn + ".xy", 5, sNames.size() + 3 * vNames.size() + 6 * tNames.size());
+            std::vector<std::string> header = sNames, vc = componentNames(vNames);
+            header.insert(header.end(), vc.begin(), vc.end());
+            for (const auto& t : tNames)
+                for (int c = 0; c < 6; ++c) header.push_back(t + "_" + std::to_string(c));
+            if (!sNames.empty() || !vNames.empty() || !tNames.empty())
+                writeFile(fn + ext, 5, sNames.size() + 3 * vNames.size() + 6 * tNames.size(), header);
             continue;
         }
         if (!sNames.empty()) {
             std::string fn = set.name;
             for (const auto& s : sNames) fn += "_" + s;
-            writeFile(fn + ".xy", 5, sNames.size());
+            writeFile(fn + ext, 5, sNames.size(), sNames);
         }
         if (!vNames.empty()) {
             std::string fn = set.name;
             for (const auto& v : vNames) fn += "_" + v;
-            writeFile(fn + ".xy", 5 + sNames.size(), 3 * vNames.size());
+            writeFile(fn + ext, 5 + sNames.size(), 3 * vNames.size(), componentNames(vNames));
         }
         if (!tNames.empty()) {
             std::string fn = set.name;
             for (const auto& t : tNames) fn += "_" + t;
-            writeFile(fn + ".xy", tFirst, 6 * tNames.size());
+            std::vector<std::string> header;
+            for (const auto& t : tNames)
+                for (int c = 0; c < 6; ++c) header.push_back(t + "_" + std::to_string(c));
+            writeFile(fn + ext, tFirst, 6 * tNames.size(), header);
         }
     }
     if (v2412Results && !sets_.empty()) {

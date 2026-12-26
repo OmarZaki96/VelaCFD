@@ -1108,6 +1108,7 @@ private:
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
     bool vtk_ = false;  // setFormat vtk (else raw)
+    bool csv_ = false;  // setFormat csv (v1912/v2412)
 };
 
 // interfaceHeight (OpenFOAM v2006+): along a line through each location in
@@ -1154,10 +1155,13 @@ private:
         std::string name, type, axis;
         Vec3 start{}, end{};
         label nPoints = 0;
+        std::vector<Vec3> points;  // points set
+        bool ordered = false;      // points: tracked from point to point (distances)
     };
     std::shared_ptr<io::Dictionary> setsDict_;
     std::vector<std::string> fields_;
     std::string interp_;
+    bool csv_ = false;  // setFormat csv: comma-separated, unaligned
     std::vector<Set> sets_;
 };
 

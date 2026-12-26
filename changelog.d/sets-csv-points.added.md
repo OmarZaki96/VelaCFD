@@ -1,0 +1,1 @@
+- `sets` `setFormat csv` (v1912 per field type, v2412 one buffered file, OpenFOAM 13 one file per set with `U_x` names) and OpenFOAM 13 `points` sets (`ordered yes` tracked from point to point with distances, `ordered no` every point found in a cell).
