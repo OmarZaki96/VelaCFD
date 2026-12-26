@@ -95,7 +95,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamHelp` | foamHelp | done (lists VelaCFD's own types; no `-fixedValue`, `-browse`) |
 | `vela smapToFoam` | smapToFoam | done |
 | `vela engineCompRatio` | engineCompRatio | done (layered and static engine meshes) |
-| `vela noise` | noise | done (pointNoise, raw graphs) |
+| `vela noise` | noise | done (pointNoise, raw graphs; v2412 log, checks and -parallel) |
 | `vela foamToTetDualMesh` | foamToTetDualMesh | done |
 
 ## setFields
@@ -6396,7 +6396,7 @@ static (`constant/engineGeometry`). Refused: `engineMesh fvMotionSolver`.
 ## noise
 
 ```bash
-vela noise [-case <dir>] [-dict <file>]
+vela noise [-case <dir>] [-dict <file>] [-parallel]
 ```
 
 v1912's noise utility with the `pointNoise` model: for each pressure
@@ -6405,6 +6405,21 @@ history (probe files or CSV), windowed spectra written as raw graphs under
 1/3-octave SPL, with Hanning or uniform windows. VelaCFD uses its own
 Fourier transform, so values agree with OpenFOAM's FFTW results to
 round-off. Refused: `surfaceNoise` and graph formats other than raw.
+
+In a v2412 case (the controlDict's banner) the log takes v2412's form: the
+dictionary file named as given, the frequency bounds (`minFreq`/`maxFreq`,
+`sampleFreq`) and SPL weighting, data files shown relative to the case,
+and v2412's checks in its order (bounds, then at least two samples, then
+the window size). `surfaceNoise` reads the EnSight case of each file
+(variable names, time values) and checks the window against the times
+from `startTime` on, so a case with too few samples stops as v2412 does,
+for example the vortexShed tutorial (11 samples, N 4096). `-parallel`
+(v2412 only) runs on every processor with the master alone logging;
+errors carry v2412's `[0] ` tags. Past those checks v2412 writes `.dat`
+graphs (pointNoise) or reads and transforms the surfaces (surfaceNoise),
+which VelaCFD refuses; so are other readers and writers than ensight,
+EnSight file sets and pressure data outside the bounds or with an uneven
+time step.
 
 ## foamToTetDualMesh
 
@@ -6438,6 +6453,13 @@ on generated probe files (graphs to 1e-5, or 1e-9 at writePrecision 12)
 and foamToTetDualMesh on pitzDaily after a few simpleFoam iterations with a
 generated pointDualAddressing (identical files). Every section has a
 must-fail control.
+
+`tests/utilities/noise2412_validation.sh` (gate `noise2412`) runs the
+v2412 forms serially and with `-parallel` on 4 processors against stored
+v2412 logs: pointNoise and surfaceNoise stopping at the window check, one
+sample, a missing pressure field, a missing EnSight case, and a window
+that fits (logged, then refused). The control runs the v1912 dialect,
+whose log must differ and which must refuse `-parallel`.
 
 ## lumpedPointZones, lumpedPointForces and lumpedPointMovement
 

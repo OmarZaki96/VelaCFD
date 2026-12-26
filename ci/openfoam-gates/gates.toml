@@ -2941,3 +2941,10 @@ title = "OpenFOAM v2412 extractEulerianParticles in a decomposed run (regions ac
 shard = "multiphase-b"
 script = "tests/functionObjects/v2412_extract_eulerian_parallel_validation.sh"
 estimate = 2
+
+[[gate]]
+name = "noise2412"
+title = "OpenFOAM v2412 noise (pointNoise/surfaceNoise log, EnSight case reading, window checks, -parallel) against stored v2412 logs"
+shard = "utilities"
+script = "tests/utilities/noise2412_validation.sh"
+estimate = 1
