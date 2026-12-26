@@ -21,6 +21,11 @@
 #            Foam::constant::thermodynamic::RR, $variables of its
 #            dictionary in the code, lookupObject of wallShearStress)
 #            writing Cf, 4 steps.
+#   loose    the viscous case with two outer correctors and unconverged
+#            smoothSolver solves (maxIter 4; relTol 0.1, <field>Final
+#            relTol 0): OpenFOAM 13 selects the Final controls on the last
+#            corrector and solves its one U and e equations from the fields
+#            at the start of the corrector, 4 steps.
 #   moving   a laminar gas in an axisymmetric wedge pushed by a piston wall
 #            (velocityComponentLaplacian mover; OpenFOAM 13 keeps a moving
 #            wall's values on a move, relaxes UEqn and EEqn at factor 1 and
@@ -30,7 +35,7 @@
 # All start with fields that change at the first step, where OpenFOAM 13
 # creates the old time of K lazily (K_0 = the new K).
 # Must-fail controls: top T 1.25853 -> 1.26 (oblique), As 1.458e-6 ->
-# 1.5e-6 (viscous, lts, albada), piston speed 100 -> 101 (moving).
+# 1.5e-6 (viscous, lts, albada, loose), piston speed 100 -> 101 (moving).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -50,7 +55,7 @@ TOL=${VELA_SHOCK_FLUID_TOL:-1e-9}
 # moving: the piston's compression waves grow round-off (1e-13 at step 3)
 # through the limiters to 3e-9 by the end.
 TOL_MOVING=${VELA_SHOCK_FLUID_TOL_MOVING:-1e-8}
-CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous lts albada moving}
+CASES=${VELA_SHOCK_FLUID_CASES:-oblique viscous lts albada loose moving}
 NAMES="U p T rho"
 names() { if [ "$1" = albada ]; then echo "$NAMES Cf"; else echo "$NAMES"; fi; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
@@ -219,6 +224,16 @@ EOF2
     } > "$1/system/functions"
 }
 
+solverControls() {  # case
+    if [ "$1" = loose ]; then
+        printf '    "(U|e)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-300; relTol 0.1; maxIter 4; }\n'
+        printf '    "(U|e)Final" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-300; relTol 0; maxIter 4; }\n'
+    else
+        printf '    "U.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }\n'
+        printf '    "e.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }\n'
+    fi
+}
+
 setUp() {  # dir case control
     local c=$1 k=$2 ctl=$3
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
@@ -236,6 +251,7 @@ setUp() {  # dir case control
     else
         L=1e-3; H=5e-4; nx=30; ny=15; dt=1e-9; end=4e-9; adjust="adjustTimeStep no;"; nOuter=1
         bottom="wall"
+        [ "$k" != loose ] || nOuter=2
         [ "$k" != albada ] || { rec=vanAlbada; codedFunctions "$c"; }
     fi
     { header dictionary blockMeshDict
@@ -278,8 +294,7 @@ EOF2
 solvers
 {
     "(rho|rhoU|rhoE).*" { solver diagonal; }
-    "U.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "e.*" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+$(solverControls "$k")
 }
 PIMPLE { nOuterCorrectors $nOuter; $pimple }
 EOF2
@@ -388,7 +403,7 @@ for k in $CASES; do
     else
         echo "FAIL $k"; fail=1
     fi
-    case $k in oblique) ctl=1.26 ;; viscous | albada) ctl=1.5e-06 ;; *) ctl=101 ;; esac
+    case $k in oblique) ctl=1.26 ;; viscous | albada | loose) ctl=1.5e-06 ;; *) ctl=101 ;; esac
     setUp "$WORK/control-$k" "$k" "$ctl"
     runVela "$WORK/control-$k" "$k"
     # shellcheck disable=SC2086
