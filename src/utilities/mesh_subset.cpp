@@ -280,11 +280,22 @@ io::FieldData subsetField(const io::FieldData& read, const PolyMesh& mesh, const
         pd.name = pp.name;
         if (sp.orig < 0) {
             if (newPatchesCalculated) {
-                pd.type = "calculated";
-                pd.dict.setText("type", "calculated");
+                // (OpenFOAM 14's splitMeshRegions adds the interface patches
+                // as extrapolatedCalculated and sets them to the cell values.)
+                const bool of14 = io::foundationVersion() >= 14;
+                const char* newType = of14 ? "extrapolatedCalculated" : "calculated";
+                pd.type = newType;
+                pd.dict.setText("type", newType);
                 pd.hasValue = true;
                 pd.valueUniform = false;
                 pd.value.assign(static_cast<std::size_t>(pp.size * nc), 0.0);
+                for (label i = 0; i < pp.size && of14; ++i) {
+                    const SubsetFace& sf = sub.faces[static_cast<std::size_t>(pp.start + i)];
+                    const label c = sf.flip ? mesh.neighbour[static_cast<std::size_t>(sf.orig)]
+                                            : mesh.owner[static_cast<std::size_t>(sf.orig)];
+                    for (int k = 0; k < nc; ++k)
+                        pd.value[static_cast<std::size_t>(i * nc + k)] = internal[static_cast<std::size_t>(c * nc + k)];
+                }
                 const char* type = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
                 pd.dict.setText("value", dictFieldText(pd.value, nc, type, wo));
             } else {

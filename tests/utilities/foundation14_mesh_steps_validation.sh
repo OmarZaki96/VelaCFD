@@ -69,8 +69,9 @@ steps() {  # case dir, out dir
     rm -rf "${c:?}-split/0"
     mkdir "$c-split/0"
     (cd "$c-split" && "${V[@]}" splitMeshRegions -cellZones "zoneB zoneA" -defaultRegion rest > log.split 2>&1)
+    sed -n '/^Create time/,$p' "$c-split/log.split" | grep -v '^--> VelaCFD notice' > "$c-split/split.log"
     python3 "$HERE/case_bundle.py" "$c-split" "$o/splitMeshRegions" constant/zoneA/polyMesh \
-        constant/zoneB/polyMesh constant/rest/polyMesh constant/cellToRegion 0/cellToRegion
+        constant/zoneB/polyMesh constant/rest/polyMesh constant/cellToRegion 0/cellToRegion split.log
     (cd "$c" && "${V[@]}" decomposePar > log.decomposePar 2>&1)
     python3 "$HERE/case_bundle.py" "$c" "$o/decomposePar" processor0 processor1
 }

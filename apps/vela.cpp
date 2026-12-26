@@ -2051,10 +2051,20 @@ int main(int argc, char** argv) {
             // A region's cells come from the cells cellRegionAddressing names.
             utilities::MergedCaseHooks hooks;
             hooks.parentCells = [](const std::string& meshDir, label) {
-                const std::string f = meshDir + "/cellRegionAddressing";
-                return io::fileExists(f) ? io::readSetLabels(f) : std::vector<label>{};
+                // (OpenFOAM 14 writes none: the split leaves a private copy)
+                for (const char* n : {"/cellRegionAddressing", "/.velaCellRegionAddressing"}) {
+                    const std::string f = meshDir + n;
+                    if (io::fileExists(f)) return io::readSetLabels(f);
+                }
+                return std::vector<label>{};
             };
-            return utilities::runOnMergedCase("splitMeshRegions", args, utilities::runSplitMeshRegions, hooks);
+            const auto run = [](const std::vector<std::string>& a) {
+                utilities::setSplitMeshRegionsPrivateAddressing(true);
+                const int rc = utilities::runSplitMeshRegions(a);
+                utilities::setSplitMeshRegionsPrivateAddressing(false);
+                return rc;
+            };
+            return utilities::runOnMergedCase("splitMeshRegions", args, run, hooks);
         }
         return utilities::runSplitMeshRegions(args);
     }
