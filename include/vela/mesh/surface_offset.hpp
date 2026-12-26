@@ -35,6 +35,14 @@ struct OffsetSettings {
     // Largest change of thickness per unit length along the surface (0:
     // no limit): the layers end in ramps at most this steep.
     double maxSlope = 0.25;
+    // Mitred corners: a vertex on a sharp edge or corner that the layers
+    // go round (convexFeatureAngle) moves to the point at its thickness
+    // from every face plane meeting there, instead of along one smoothed
+    // normal, so the offset surface keeps the edge sharp; normals are not
+    // smoothed across such vertices. Face planes: incident triangle
+    // normals more than mitreAngle (degrees) apart.
+    bool mitre = false;
+    double mitreAngle = 30;
     // The meshed domain: an open edge outside it (a surface running through
     // the domain's sides, as a 2-D wing through a slab) does not stop the
     // layers. Empty (lo > hi) by default: every open edge stops them.

@@ -286,13 +286,19 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
         }
         normal[p] = mul(1.0 / m, normal[p]);
     }
-    // A wall face far from a point's normal would fold over.
+    // A wall face far from a point's normal would fold over. Grown from
+    // the surface, the column runs to the point's place on the real
+    // surface instead (a mitred corner: between the faces' normals), and
+    // the wrong-way test below checks it against every wall face.
     for (std::size_t f : wall) {
         D3 fc, fa;
         faceGeom(P, F[f].v, fc, fa);
         const double a = std::sqrt(dot(fa, fa));
-        for (label q : F[f].v)
-            if (a > 0 && dot(fa, normal[static_cast<std::size_t>(q)]) < 0.2 * a) fixed[static_cast<std::size_t>(q)] = 1;
+        for (label q : F[f].v) {
+            const auto u = static_cast<std::size_t>(q);
+            if (s.mitreEdges && bottom && std::isfinite((*bottom)[u][0])) continue;
+            if (a > 0 && dot(fa, normal[u]) < 0.2 * a) fixed[u] = 1;
+        }
     }
     // Points of cells that are already invalid stay where they are. Cut
     // cells with inverted face tets (bit 2) are common next to the wall:

@@ -568,6 +568,32 @@ ledge_check edgeRefinement 1 pass
 ledge_check cornerSplit 0 pass
 ledge_check control_noSharpEdges 0 fail straight
 
+# Wall layers on a box (off the lattice): the core is cut against the
+# offset surface. Mitred corners (layerControls mitreEdges) keep its edges
+# sharp, so the corner cubes are split and the layer columns end on the
+# real edges: wall area within 1% of the box's, under 2% of it slanted.
+# The control (columns bent round the edges, convexFeatureAngle alone)
+# chamfers every edge.
+box_layer_check() {  # name mitre(0|1) expect(pass|fail)
+    local name=$1 dir=$WORK/$1 res mc=""
+    make_case "$dir" 2 3 true "(-1.9 -1.9 -1.9)"
+    python3 "$HERE/poly_hexcore_cases.py" box "$dir" 4 >/dev/null
+    [ "$2" = 1 ] && mc="mitreEdges true;"
+    printf '%s\n' 'addLayers true; layers { sphere { nSurfaceLayers 3; } } sharpEdgeAngle 45;' \
+        "layerControls { convexFeatureAngle 120; $mc }" >>"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    res=$(python3 "$HERE/poly_hexcore_cases.py" slanted "$dir" sphere | awk '{ok = $2 < 0.02 * 3.84 && $1 > 0.99 * 3.84 && $1 < 1.01 * 3.84; printf "%s area %.4f slanted %.4f", ok ? "ok" : "bad", $1, $2}')
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="bad checkMesh: $(grep -m1 '\*\*\*' "$dir/log.checkMesh" | tr -s ' ')"
+    case "$3:$res" in
+        pass:ok*) echo "ok   $name (${res#ok })" ;;
+        fail:bad*) echo "ok   $name (must-fail control failed as it should: ${res#bad })" ;;
+        *) echo "FAIL $name: $res"; fail=1 ;;
+    esac
+}
+box_layer_check layersMitre 1 pass
+box_layer_check control_layersNoMitre 0 fail
+
 # skewRefinement: the propeller tip's thin blade edge leaves a skewed wall
 # face at this level (checkMesh's skewness above 4); with skewRefinement
 # the cubes next to it are refined and the cut redone, and checkMesh

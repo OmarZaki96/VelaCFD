@@ -83,7 +83,7 @@ and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 finalLayerThickness 0.3; minThickness 0.05; nSmoothThickness 10;
 maxEdgeFraction 0.5; maxNonOrtho 70; maxVolumeRatio 1000; minFaceWeight 0;
 mixedFaceLayers 0; featureAngle 60; convexFeatureAngle 60; maxGapFraction 0.4;
-nSmoothNormals 3; maxSlope 0.25; slidePatches (); }` (featureAngle to maxSlope: the offset surface;
+nSmoothNormals 3; maxSlope 0.25; mitreEdges false; mitreAngle 30; slidePatches (); }` (featureAngle to mitreAngle: the offset surface; mitreEdges: below;
 slidePatches: box sides that layers slide along, for meshes one cell thick). The
 Inputs section below is the full design.
 
@@ -637,6 +637,36 @@ limit, takes the layers back there, and the case runs:
 `minFaceWeight` stays 0 by default: on motorBike, 0.05 lowers the
 layer coverage from 63% to 41% and moves Cd from 0.4172 to 0.4253. Set
 it when layers on a sharp-edged body make the solver diverge.
+
+**Mitred corners, for layers on sharp-edged bodies.** With layers the
+core is cut against the offset surface, and by default that surface has
+no sharp edges: the layers taper to nothing at every sharp edge, or, with
+`convexFeatureAngle 120`, their columns bend round it into a 45-degree
+bevel. The cut then chamfers the building corners (only 2 cubes split
+along a corner on windAroundBuildings, against 1899 without layers), and
+layered meshes come out lower than unlayered ones. With
+`layerControls { convexFeatureAngle 120; mitreEdges true; }` and
+`sharpEdgeAngle 45;`, a point on a sharp edge or corner moves to the
+point one layer thickness from every face meeting there, so the offset
+surface keeps the edges; the cubes holding them are split as without
+layers, and the layer columns end on the real edges:
+
+| Mesh, 3 layers | Box Fx (kN), 4 lattice positions | windAroundBuildings Fx (N) |
+|---|---|---|
+| snappyHexMesh | 50.3-50.8 | 935k |
+| poly-hexcore, default layers | 45.7 (one position) | 881k, only with `minFaceWeight 0.05` |
+| poly-hexcore, `mitreEdges` | 48.4-51.0, mean 49.7 | 910k (OpenFOAM's simpleFoam on the same mesh: 910k) |
+
+windAroundBuildings with `mitreEdges` runs to the end without
+`minFaceWeight`, in Vela and in OpenFOAM. It stays off by default: on
+motorBike, whose thin fairings and rounded parts gain little from sharp
+offset edges, Cd moves from 0.4172 to 0.4189 (0.4212 with
+`sharpEdgeAngle 45` as well). snappyHexMesh's thicker layers
+(`finalLayerThickness 0.5`) made the box worse (mean 48.3 kN).
+`mitreAngle` (30 degrees) is the angle between two triangles' normals
+above which they count as different faces at a point; mitres longer than
+2.5 layer thicknesses (edges turning by more than about 130 degrees) keep
+the smoothed normal.
 
 A single sharp-edged body: a 28 m cube in windAroundBuildings' domain
 (no layers, 400 iterations on 4 CPU threads, a box around it one level
