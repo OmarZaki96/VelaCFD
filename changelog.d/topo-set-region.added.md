@@ -1,1 +1,0 @@
-- `vela topoSet -region <name>` (mesh, sets and fields of the region; `-dict <dir>/<file>` read from `<dir>/<name>/<file>` as OpenFOAM does), the boundaryToFace and v2412 boundaryToCell sources, and named action dictionaries (v2412); set files now have OpenFOAM's exact layout.

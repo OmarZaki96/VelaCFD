@@ -1,0 +1,1 @@
+- OpenFOAM 13 `potentialFoam` runs on cases whose `constant/dynamicMeshDict` moves the mesh (such as compressibleVoF ballValve), as OpenFOAM 13 does: it reads the dictionary but never moves the mesh.

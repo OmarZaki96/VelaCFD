@@ -1,1 +1,0 @@
-- compressibleInterFoam on OpenFOAM v2412 cases drops `- contErr/rho*p` from the temperature equation's pressure work, as v2412 does (was v1912's form: 0.3% temperature error at the interface from the second step of waterCooler).

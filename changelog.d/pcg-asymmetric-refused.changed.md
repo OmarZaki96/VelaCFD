@@ -1,0 +1,1 @@
+- PCG, PPCG and PPCR are now refused for an equation with an asymmetric matrix, such as one with a convection term (for example a radiation intensity or energy equation), as OpenFOAM refuses them. Before, Vela ran the solve and the result could diverge later. One case: solarBeamWithTrees with PCG for `Ii` ended in a failed temperature inversion.

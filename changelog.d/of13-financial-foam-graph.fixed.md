@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `financialFoam` writes OpenFOAM's single raw set file `postProcessing/financialFoam/<time>/financialFoam.xy` (columns x, V, delta) instead of v1912's `graphs/<time>/V.xy` and `delta.xy` (new gate foundationFinancial).

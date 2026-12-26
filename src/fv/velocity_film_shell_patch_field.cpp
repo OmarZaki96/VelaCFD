@@ -163,7 +163,7 @@ void VelocityFilmShellPatchField::updateCoeffs(const PatchUpdateArgs& args) {
             up[i] = fa::P3{-double(v.x), -double(v.y), -double(v.z)};
         }
     }
-    s_->film->evolve(up, reg.deltaT());
+    s_->film->evolve(up, reg.deltaT(), reg.time());
     // Patch values = film surface velocity (other faces keep theirs).
     Vec3* boundary = const_cast<Vec3*>(static_cast<const Vec3*>(args.boundary)) + bstart_;
     std::vector<Vec3> pv(n);

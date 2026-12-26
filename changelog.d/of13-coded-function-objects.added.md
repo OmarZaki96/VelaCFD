@@ -1,1 +1,0 @@
-- OpenFOAM 13 coded function objects: `$variables` of the dictionary in the code (as OpenFOAM 13 expands them), `#include "constants.H"` (physical constants as the run uses them), tensors (`I`, `sqr(vector)`, `&`), include-only `codeOptions` and `codeFields` are read; the diffuserIntake tutorial now matches OpenFOAM 13.

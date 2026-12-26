@@ -1,2 +1,0 @@
-- OpenFOAM 13 cases: the `radiation` fvModel alone decides whether radiation runs (OpenFOAM 13 never reads the `radiation on|off` switch), and the radiation energy source uses Cpv as of the last thermo update, as OpenFOAM 13 does.
-- v1912 cases with radiation solve it before the energy boundary update again (the order changed by the OpenFOAM 13 reverseBurner work broke the fire and pyrolysis gates).

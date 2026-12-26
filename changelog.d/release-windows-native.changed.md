@@ -1,1 +1,0 @@
-- The Release workflow now runs the released Windows zip on a real Windows runner and compares the icoFoam cavity with the Linux package. A `windows_only` run on a release that already has its zip re-checks that zip without replacing it.

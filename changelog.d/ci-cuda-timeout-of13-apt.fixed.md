@@ -1,0 +1,1 @@
+- CI: the CUDA compile-only jobs get 120 minutes (a cold CUDA 12.9 build now takes up to 75), and the GPU comparison installs OpenFOAM 13 from an http apt source, since dl.openfoam.org redirects its packages to http. The packages are still checked against OpenFOAM's signing key.

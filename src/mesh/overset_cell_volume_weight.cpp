@@ -29,9 +29,17 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <memory>
 #include <stdexcept>
+#include <string>
+#include <unordered_map>
 
+#include "vela/core/host_parallel.hpp"
 #include "vela/mesh/overset.hpp"
+#include "vela/mesh/overset_overlap_device.hpp"
+#include "vela/mesh/overset_overlap_kernels.hpp"
 
 namespace vela::overset {
 
@@ -40,7 +48,6 @@ namespace {
 constexpr scalar kGreat = 1e15;
 constexpr double kOfSmall = 1e-15;
 constexpr double kOfVSmall = 1e-300;
-constexpr double kRootVSmall = 1e-150;
 constexpr scalar kMapTolerance = 1e-6;      // meshToMeshMethod::tolerance_
 constexpr scalar kOverlapTolerance = 1e-6;  // cellVolumeWeight::overlapTolerance_
 
@@ -73,6 +80,15 @@ struct SubMesh {
     Box bounds;
 
     label nCells() const { return mesh.nCells; }
+    OverlapMeshHost hostView() const {
+        return OverlapMeshHost{&cellFaceOffsets, &cellFaces,   &mesh.faceOffsets, &mesh.faceVertices,
+                               &mesh.owner,      &mesh.points, &geom.cellCentres};
+    }
+    kernels::CellsView view() const {
+        return kernels::CellsView{cellFaceOffsets.data(),   cellFaces.data(),  mesh.faceOffsets.data(),
+                                  mesh.faceVertices.data(), mesh.owner.data(), mesh.points.data(),
+                                  geom.cellCentres.data()};
+    }
 };
 
 // Mesh cells(): owned faces in face order, then neighboured faces.
@@ -216,249 +232,37 @@ SubMesh subset(const PolyMesh& m, const std::vector<label>& cellOff, const std::
     return s;
 }
 
-// ---- Tet-tet overlap volume ----------------------------------------------
+// ---- Overlap volumes (overset_overlap_kernels.hpp) ----------------------
 
-using Tet = std::array<Vec3, 4>;
+using kernels::Overlap;
 
-scalar tetVolume(const Tet& t) { return (1.0 / 6.0) * dot(cross(t[1] - t[0], t[2] - t[0]), t[3] - t[0]); }
-
-// Face i of a tet (OpenFOAM's tetrahedron::tri order).
-std::array<Vec3, 3> tetFace(const Tet& t, int i) {
-    switch (i) {
-        case 0:
-            return {t[1], t[2], t[3]};
-        case 1:
-            return {t[0], t[3], t[2]};
-        case 2:
-            return {t[0], t[1], t[3]};
-        default:
-            return {t[0], t[2], t[1]};
-    }
-}
-
-Vec3 triAreaNormal(const std::array<Vec3, 3>& f) { return scalar(0.5) * cross(f[1] - f[0], f[2] - f[0]); }
-
-struct Plane {
-    Vec3 origin, normal;
-    scalar distance(const Vec3& p) const { return dot(p - origin, normal); }
-};
-
-constexpr int kMaxTets = 200;
-
-struct TetList {
-    std::array<Tet, kMaxTets> tets;
-    int n = 0;
-    void push(const Tet& t) {
-        if (n >= kMaxTets) throw std::runtime_error("overset cellVolumeWeight: tet clipping overflow");
-        tets[static_cast<std::size_t>(n++)] = t;
-    }
-};
-
-// Where edge (a, b) crosses the plane.
-Vec3 crossing(const std::array<scalar, 4>& d, const Tet& t, int a, int b) {
-    return (d[b] * t[a] - d[a] * t[b]) / (-d[a] + d[b]);
-}
-
-// The three tets of a prism (p0 p1 p2 bottom, p3 p4 p5 top).
-template <class Op>
-void prismTets(const std::array<Vec3, 6>& p, Op& op) {
-    op(Tet{p[1], p[3], p[2], p[0]});
-    op(Tet{p[1], p[2], p[3], p[4]});
-    op(Tet{p[4], p[2], p[3], p[5]});
-}
-
-// Splits a tet by a plane into tets on its positive side (above) and the
-// rest (below), in OpenFOAM's decomposition (the volumes add up in its order).
-template <class Above, class Below>
-void slice(const Plane& pl, const Tet& t, Above& above, Below& below) {
-    std::array<scalar, 4> d{};
-    int nPos = 0;
-    for (int i = 0; i < 4; ++i) {
-        d[i] = pl.distance(t[i]);
-        if (d[i] > 0) ++nPos;
-    }
-    auto lone = [&](int i0, auto& loneOp, auto& prismOp) {
-        const int i1 = (i0 + 1) % 4, i2 = (i1 + 1) % 4, i3 = (i2 + 1) % 4;
-        const Vec3 p01 = crossing(d, t, i0, i1), p02 = crossing(d, t, i0, i2), p03 = crossing(d, t, i0, i3);
-        if (i0 == 0 || i0 == 2) {
-            loneOp(Tet{t[i0], p01, p02, p03});
-            prismTets({t[i1], t[i3], t[i2], p01, p03, p02}, prismOp);
-        } else {
-            loneOp(Tet{p01, p02, p03, t[i0]});
-            prismTets({t[i3], t[i1], t[i2], p03, p01, p02}, prismOp);
-        }
-    };
-    if (nPos == 4) {
-        above(t);
-    } else if (nPos == 0) {
-        below(t);
-    } else if (nPos == 3) {
-        int i0 = 0;
-        while (d[i0] > 0) ++i0;
-        lone(i0, below, above);
-    } else if (nPos == 1) {
-        int i0 = 0;
-        while (!(d[i0] > 0)) ++i0;
-        lone(i0, above, below);
-    } else {
-        int a = -1, b = -1;
-        for (int i = 0; i < 4; ++i) {
-            if (d[i] > 0) (a < 0 ? a : b) = i;
-        }
-        auto x = [&](int i, int j) { return crossing(d, t, i, j); };
-        // Positive edge (a, b): the above and below prisms.
-        if (a == 0 && b == 1) {
-            const Vec3 p02 = x(0, 2), p03 = x(0, 3), p12 = x(1, 2), p13 = x(1, 3);
-            prismTets({t[0], p02, p03, t[1], p12, p13}, above);
-            prismTets({t[2], p02, p12, t[3], p03, p13}, below);
-        } else if (a == 1 && b == 2) {
-            const Vec3 p01 = x(0, 1), p13 = x(1, 3), p02 = x(0, 2), p23 = x(2, 3);
-            prismTets({t[1], p01, p13, t[2], p02, p23}, above);
-            prismTets({t[3], p23, p13, t[0], p02, p01}, below);
-        } else if (a == 0 && b == 2) {
-            const Vec3 p01 = x(0, 1), p03 = x(0, 3), p12 = x(1, 2), p23 = x(2, 3);
-            prismTets({t[2], p12, p23, t[0], p01, p03}, above);
-            prismTets({t[1], p12, p01, t[3], p23, p03}, below);
-        } else if (a == 0 && b == 3) {
-            const Vec3 p01 = x(0, 1), p02 = x(0, 2), p13 = x(1, 3), p23 = x(2, 3);
-            prismTets({t[3], p23, p13, t[0], p02, p01}, above);
-            prismTets({t[2], p23, p02, t[1], p13, p01}, below);
-        } else if (a == 1 && b == 3) {
-            const Vec3 p01 = x(0, 1), p12 = x(1, 2), p03 = x(0, 3), p23 = x(2, 3);
-            prismTets({t[1], p12, p01, t[3], p23, p03}, above);
-            prismTets({t[2], p12, p23, t[0], p01, p03}, below);
-        } else {  // (2, 3)
-            const Vec3 p02 = x(0, 2), p12 = x(1, 2), p03 = x(0, 3), p13 = x(1, 3);
-            prismTets({t[2], p02, p12, t[3], p03, p13}, above);
-            prismTets({t[0], p02, p03, t[1], p12, p13}, below);
-        }
-    }
-}
-
-struct Store {
-    TetList& list;
-    void operator()(const Tet& t) { list.push(t); }
-};
-struct Discard {
-    void operator()(const Tet&) {}
-};
-struct SumVolume {
-    scalar vol = 0;
-    void operator()(const Tet& t) { vol += tetVolume(t); }
-};
-
-// Adds the volume of tet A inside tet B to sum.
-void tetTetOverlap(const Tet& A, const Tet& B, SumVolume& sum) {
-    std::array<Vec3, 4> nb{};
-    std::array<scalar, 4> nb2{};
-    for (int i = 0; i < 4; ++i) {
-        const Vec3 a = -triAreaNormal(tetFace(A, i));
-        if (magSqr(a) < kRootVSmall) return;
-    }
-    for (int i = 0; i < 4; ++i) {
-        nb[i] = -triAreaNormal(tetFace(B, i));
-        nb2[i] = magSqr(nb[i]);
-        if (nb2[i] < kRootVSmall) return;
-    }
-    auto plane = [&](int i) { return Plane{tetFace(B, i)[0], nb[i] / std::sqrt(nb2[i])}; };
-    static thread_local TetList l1, l2;
-    Discard out;
-    l1.n = 0;
-    {
-        Store st{l1};
-        slice(plane(0), A, st, out);
-        if (l1.n == 0) return;
-    }
-    l2.n = 0;
-    {
-        Store st{l2};
-        const Plane p = plane(1);
-        for (int i = 0; i < l1.n; ++i) slice(p, l1.tets[i], st, out);
-        if (l2.n == 0) return;
-    }
-    l1.n = 0;
-    {
-        Store st{l1};
-        const Plane p = plane(2);
-        for (int i = 0; i < l2.n; ++i) slice(p, l2.tets[i], st, out);
-        if (l1.n == 0) return;
-    }
-    const Plane p = plane(3);
-    for (int i = 0; i < l1.n; ++i) slice(p, l1.tets[i], sum, out);
-}
-
-Box tetBox(const Tet& t) {
-    Box b;
-    for (const Vec3& p : t) b.add(p);
-    return b;
+// cellOverlap on the host, with per-thread clipping lists.
+Overlap hostOverlap(const SubMesh& A, label a, const SubMesh& B, label b, scalar threshold) {
+    static thread_local std::vector<kernels::Tet> store(2 * static_cast<std::size_t>(kernels::kMaxTets));
+    kernels::TetList l1, l2;
+    l1.tets = store.data();
+    l2.tets = store.data() + kernels::kMaxTets;
+    const Overlap r = kernels::cellOverlap(A.view(), a, B.view(), b, threshold, l1, l2);
+    if (r.overflow) throw std::runtime_error("overset cellVolumeWeight: tet clipping overflow");
+    return r;
 }
 
 Box cellBox(const SubMesh& s, label c) {
+    const kernels::Box k = kernels::cellBox(s.view(), c);
     Box b;
-    for (label k = s.cellFaceOffsets[c]; k < s.cellFaceOffsets[c + 1]; ++k) {
-        const label f = s.cellFaces[k];
-        const label* fv = s.mesh.face(f);
-        for (label i = 0; i < s.mesh.faceSize(f); ++i) b.add(s.mesh.points[fv[i]]);
-    }
+    b.min = k.min;
+    b.max = k.max;
     return b;
-}
-
-// Visits the tets of a cell (cell centre + fan of each face from its first
-// point, turned to point out of the cell) with the bounding box of the
-// pyramid of their face.
-template <class F>
-bool forCellTets(const SubMesh& s, label c, F&& f) {
-    const Vec3 cc = s.geom.cellCentres[c];
-    const PolyMesh& m = s.mesh;
-    for (label k = s.cellFaceOffsets[c]; k < s.cellFaceOffsets[c + 1]; ++k) {
-        const label face = s.cellFaces[k];
-        const label* fv = m.face(face);
-        const label n = m.faceSize(face);
-        Box pyr;
-        pyr.add(cc);
-        for (label i = 0; i < n; ++i) pyr.add(m.points[fv[i]]);
-        const bool own = m.owner[face] == c;
-        for (label tp = 1; tp < n - 1; ++tp) {
-            label i0 = tp % n, i1 = (i0 + 1) % n;
-            if (!own) std::swap(i0, i1);
-            const Tet t{cc, m.points[fv[0]], m.points[fv[i0]], m.points[fv[i1]]};
-            if (f(pyr, t, k)) return true;
-        }
-    }
-    return false;
 }
 
 // Overlap volume of cell a (of A) and cell b (of B); with a threshold,
 // stops as soon as the sum exceeds it and returns true.
-scalar overlap(const SubMesh& A, label a, const SubMesh& B, label b, scalar threshold, bool& exceeded) {
-    const Box bbB = cellBox(B, b);
-    SumVolume sum;
-    exceeded = false;
-    // Pyramid boxes of the faces of a: skip faces whose pyramid misses b.
-    label skipFace = -1;
-    Box pyrA;
-    label pyrFace = -1;
-    const bool stop = forCellTets(A, a, [&](const Box& pa, const Tet& ta, label kA) {
-        if (kA != pyrFace) {
-            pyrFace = kA;
-            pyrA = pa;
-            skipFace = pa.overlaps(bbB) ? -1 : kA;
-        }
-        if (skipFace == kA) return false;
-        const Box tab = tetBox(ta);
-        return forCellTets(B, b, [&](const Box& pb, const Tet& tb, label) {
-            if (!pb.overlaps(pyrA)) return false;
-            if (!tetBox(tb).overlaps(tab)) return false;
-            tetTetOverlap(ta, tb, sum);
-            if (threshold >= 0 && sum.vol > threshold) {
-                exceeded = true;
-                return true;
-            }
-            return false;
-        });
-    });
-    (void)stop;
-    return sum.vol;
+scalar overlap(const SubMesh& A, label a, const SubMesh& B, label b, scalar threshold, bool& exceeded,
+               scalar* maxPartial = nullptr) {
+    const Overlap r = hostOverlap(A, a, B, b, threshold);
+    exceeded = r.exceeded;
+    if (maxPartial) *maxPartial = kernels::maxOf(*maxPartial, r.maxPartial);
+    return r.vol;
 }
 
 bool intersect(const SubMesh& src, label s, const SubMesh& tgt, label t) {
@@ -490,10 +294,10 @@ bool pointInCell(const SubMesh& s, label c, const Vec3& p) {
             label i1 = tp % n, i2 = (i1 + 1) % n;
             if (!own) std::swap(i1, i2);
             const Vec3 b = m.points[fv[0]], cc = m.points[fv[i1]], d = m.points[fv[i2]];
-            if (outsidePlane(p, b, triAreaNormal({b, cc, d}))) continue;
-            if (outsidePlane(p, cc, triAreaNormal({a, d, cc}))) continue;
-            if (outsidePlane(p, b, triAreaNormal({a, b, d}))) continue;
-            if (outsidePlane(p, b, triAreaNormal({a, cc, b}))) continue;
+            if (outsidePlane(p, b, kernels::triAreaNormal(kernels::Tri{{b, cc, d}}))) continue;
+            if (outsidePlane(p, cc, kernels::triAreaNormal(kernels::Tri{{a, d, cc}}))) continue;
+            if (outsidePlane(p, b, kernels::triAreaNormal(kernels::Tri{{a, b, d}}))) continue;
+            if (outsidePlane(p, b, kernels::triAreaNormal(kernels::Tri{{a, cc, b}}))) continue;
             return true;
         }
     }
@@ -554,6 +358,7 @@ public:
         }
         mapFlag_.assign(static_cast<std::size_t>(src_.nCells()), 0);
         for (label c : srcCellIDs_) mapFlag_[c] = 1;
+        if (batchOverlaps()) buildPairTable();
         label srcSeed = -1, tgtSeed = -1, startSeed = 0;
         if (!findInitialSeeds(startSeed, srcSeed, tgtSeed)) return r;
         walk(r, srcSeed, tgtSeed, startSeed);
@@ -581,7 +386,7 @@ private:
             if (!mapFlag_[s]) continue;
             for (label p : cellPoints(src_, s)) {
                 const label t = findInside(src_.mesh.points[p]);
-                if (t != -1 && intersect(src_, s, tgt_, t)) {
+                if (t != -1 && intersectSeed(s, t)) {
                     srcSeed = s;
                     tgtSeed = t;
                     return true;
@@ -601,6 +406,148 @@ private:
         }
     }
 
+    // The walk asks for the same (src, tgt) pairs twice: setNextCells tests
+    // a neighbour's overlap with the cells just visited, and that
+    // neighbour's own walk then takes the volumes. One full evaluation
+    // serves both (the same sums in the same order).
+    struct PairOverlap {
+        scalar vol, maxPartial;
+    };
+    mutable std::unordered_map<std::uint64_t, PairOverlap> pairs_;
+    static std::uint64_t pairKey(label s, label t) {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(s)) << 32) | static_cast<std::uint32_t>(t);
+    }
+    // The batched alternative (VELA_OVERSET_BATCH=1): the overlaps of every
+    // src/tgt pair whose cell boxes touch, computed in one parallel pass
+    // before the walk. A pair whose boxes miss has no overlap (the culls
+    // skip every tet), so the walk reads the same numbers either way.
+    struct PairTable {
+        bool built = false;
+        std::vector<label> offsets;  // per src cell, into tgt
+        std::vector<label> tgt;      // ascending per src cell
+        std::vector<PairOverlap> o;
+    } table_;
+    static bool batchOverlaps() {
+        static const bool on = [] {
+            const char* v = std::getenv("VELA_OVERSET_BATCH");
+            return v && *v && *v != '0';
+        }();
+        return on;
+    }
+    // VELA_OVERSET_BATCH=backend: the batched pass as backend kernels (the
+    // device in CUDA builds); any other value: host threads.
+    static bool batchOnBackend() {
+        static const bool on = [] {
+            const char* v = std::getenv("VELA_OVERSET_BATCH");
+            return v && std::string(v) == "backend";
+        }();
+        return on;
+    }
+    const PairOverlap* tableFind(label s, label t) const {
+        const auto b = table_.tgt.begin() + table_.offsets[s], e = table_.tgt.begin() + table_.offsets[s + 1];
+        const auto it = std::lower_bound(b, e, t);
+        return it != e && *it == t ? &table_.o[static_cast<std::size_t>(it - table_.tgt.begin())] : nullptr;
+    }
+    void buildPairTable() {
+        const label nSrc = src_.nCells(), nTgt = tgt_.nCells();
+        // A uniform grid of bins over the tgt boxes.
+        Box all;
+        for (const Box& b : tgtBoxes_) {
+            all.min = Vec3{std::min(all.min.x, b.min.x), std::min(all.min.y, b.min.y), std::min(all.min.z, b.min.z)};
+            all.max = Vec3{std::max(all.max.x, b.max.x), std::max(all.max.y, b.max.y), std::max(all.max.z, b.max.z)};
+        }
+        const Vec3 span = all.max - all.min;
+        const scalar vol =
+            std::max(span.x, scalar(1e-300)) * std::max(span.y, scalar(1e-300)) * std::max(span.z, scalar(1e-300));
+        const scalar h = std::cbrt(vol / std::max<label>(nTgt, 1));
+        auto nb = [&](scalar l) { return std::max<label>(1, std::min<label>(256, static_cast<label>(l / h) + 1)); };
+        const label nx = nb(span.x), ny = nb(span.y), nz = nb(span.z);
+        auto bin = [&](scalar x, scalar lo, scalar l, label n) {
+            const label i = l > 0 ? static_cast<label>((x - lo) / l * n) : 0;
+            return std::max<label>(0, std::min<label>(n - 1, i));
+        };
+        std::vector<label> binStart(static_cast<std::size_t>(nx * ny * nz + 1), 0), binCells;
+        auto forBins = [&](const Box& b, auto&& f) {
+            const label i0 = bin(b.min.x, all.min.x, span.x, nx), i1 = bin(b.max.x, all.min.x, span.x, nx);
+            const label j0 = bin(b.min.y, all.min.y, span.y, ny), j1 = bin(b.max.y, all.min.y, span.y, ny);
+            const label k0 = bin(b.min.z, all.min.z, span.z, nz), k1 = bin(b.max.z, all.min.z, span.z, nz);
+            for (label k = k0; k <= k1; ++k)
+                for (label j = j0; j <= j1; ++j)
+                    for (label i = i0; i <= i1; ++i) f((k * ny + j) * nx + i);
+        };
+        for (label t = 0; t < nTgt; ++t) forBins(tgtBoxes_[t], [&](label q) { ++binStart[q + 1]; });
+        for (std::size_t q = 1; q < binStart.size(); ++q) binStart[q] += binStart[q - 1];
+        binCells.resize(static_cast<std::size_t>(binStart.back()));
+        {
+            std::vector<label> fill(binStart.begin(), binStart.end() - 1);
+            for (label t = 0; t < nTgt; ++t) forBins(tgtBoxes_[t], [&](label q) { binCells[fill[q]++] = t; });
+        }
+        // Candidates per mapped src cell (boxes that touch), ascending.
+        std::vector<std::vector<label>> cand(static_cast<std::size_t>(nSrc));
+        hostParallelFor(
+            static_cast<label>(srcCellIDs_.size()),
+            [&](label i) {
+                const label s = srcCellIDs_[static_cast<std::size_t>(i)];
+                const Box sb = cellBox(src_, s);
+                std::vector<label>& c = cand[static_cast<std::size_t>(s)];
+                forBins(sb, [&](label q) {
+                    for (label k = binStart[q]; k < binStart[q + 1]; ++k)
+                        if (tgtBoxes_[binCells[k]].overlaps(sb)) c.push_back(binCells[k]);
+                });
+                std::sort(c.begin(), c.end());
+                c.erase(std::unique(c.begin(), c.end()), c.end());
+            },
+            64);
+        table_.offsets.assign(static_cast<std::size_t>(nSrc + 1), 0);
+        for (label s = 0; s < nSrc; ++s)
+            table_.offsets[s + 1] = table_.offsets[s] + static_cast<label>(cand[static_cast<std::size_t>(s)].size());
+        table_.tgt.resize(static_cast<std::size_t>(table_.offsets.back()));
+        std::vector<label> pairSrc(table_.tgt.size());
+        for (label s = 0; s < nSrc; ++s) {
+            std::copy(cand[s].begin(), cand[s].end(), table_.tgt.begin() + table_.offsets[s]);
+            std::fill(pairSrc.begin() + table_.offsets[s], pairSrc.begin() + table_.offsets[s + 1], s);
+        }
+        table_.o.resize(table_.tgt.size());
+        if (batchOnBackend()) {
+            std::vector<scalar> vol, maxPartial;
+            backendCellOverlaps(src_.hostView(), tgt_.hostView(), pairSrc, table_.tgt, vol, maxPartial);
+            for (std::size_t k = 0; k < vol.size(); ++k) table_.o[k] = PairOverlap{vol[k], maxPartial[k]};
+        } else {
+            hostParallelFor(
+                static_cast<label>(table_.tgt.size()),
+                [&](label k) {
+                    const Overlap r = hostOverlap(src_, pairSrc[k], tgt_, table_.tgt[k], -1);
+                    table_.o[static_cast<std::size_t>(k)] = PairOverlap{r.vol, r.maxPartial};
+                },
+                16);
+        }
+        table_.built = true;
+    }
+
+    bool intersectSeed(label s, label t) const {
+        if (table_.built)
+            if (const PairOverlap* o = tableFind(s, t)) return o->maxPartial > kMapTolerance * src_.geom.cellVolumes[s];
+        return intersect(src_, s, tgt_, t);
+    }
+    bool intersectCached(label s, label t) const {
+        if (table_.built)
+            if (const PairOverlap* o = tableFind(s, t)) return o->maxPartial > kMapTolerance * src_.geom.cellVolumes[s];
+        PairOverlap o{0, 0};
+        bool ex = false;
+        o.vol = overlap(src_, s, tgt_, t, -1, ex, &o.maxPartial);
+        pairs_[pairKey(s, t)] = o;
+        return o.maxPartial > kMapTolerance * src_.geom.cellVolumes[s];
+    }
+    scalar interVolCached(label s, label t) const {
+        if (table_.built)
+            if (const PairOverlap* o = tableFind(s, t)) return o->vol;
+        const auto it = pairs_.find(pairKey(s, t));
+        if (it == pairs_.end()) return interVol(src_, s, tgt_, t);
+        const scalar v = it->second.vol;
+        pairs_.erase(it);
+        return v;
+    }
+
     void walk(ZoneMap& r, label srcCell, label tgtCell, label startSeed) {
         std::vector<label> nbrTgt, visited;
         std::vector<label> seedCells(static_cast<std::size_t>(src_.nCells()), -1);
@@ -615,7 +562,7 @@ private:
                 tgtCell = nbrTgt.back();
                 nbrTgt.pop_back();
                 visited.push_back(tgtCell);
-                const scalar vol = interVol(src_, srcCell, tgt_, tgtCell);
+                const scalar vol = interVolCached(srcCell, tgtCell);
                 if (vol / srcVol[srcCell] > kMapTolerance) {
                     r.srcToTgt[srcCell].push_back(tgtCell);
                     r.srcToTgtW[srcCell].push_back(vol);
@@ -637,7 +584,7 @@ private:
             const label cs = src_.cellCells[k];
             if (!mapFlag_[cs] || seedCells[cs] != -1) continue;
             for (label ct : visited) {
-                if (intersect(src_, cs, tgt_, ct)) {
+                if (intersectCached(cs, ct)) {
                     seedCells[cs] = ct;
                     if (!set) {
                         srcCell = cs;
@@ -740,13 +687,25 @@ CellCellStencil cellVolumeWeight(const PolyMesh& m, const MeshGeometry& g, const
             }
         }
     };
-    for (label a = 0; a + 1 < nZones; ++a) {
-        for (label b = a + 1; b < nZones; ++b) {
+    // The zone pairs map independently (on host threads); they combine in
+    // OpenFOAM's pair order.
+    std::vector<std::pair<label, label>> zonePairs;
+    for (label a = 0; a + 1 < nZones; ++a)
+        for (label b = a + 1; b < nZones; ++b) zonePairs.emplace_back(a, b);
+    std::vector<ZoneMap> zoneMaps(zonePairs.size());
+    hostParallelFor(
+        static_cast<label>(zonePairs.size()),
+        [&](label i) {
+            const auto [a, b] = zonePairs[static_cast<std::size_t>(i)];
             Mapper mapper(parts[a], parts[b]);
-            const ZoneMap zm = mapper.calculate();
-            combine(parts[a], a, parts[b], b, zm.srcToTgt, zm.srcToTgtW);
-            combine(parts[b], b, parts[a], a, zm.tgtToSrc, zm.tgtToSrcW);
-        }
+            zoneMaps[static_cast<std::size_t>(i)] = mapper.calculate();
+        },
+        1);
+    for (std::size_t i = 0; i < zonePairs.size(); ++i) {
+        const auto [a, b] = zonePairs[i];
+        const ZoneMap& zm = zoneMaps[i];
+        combine(parts[a], a, parts[b], b, zm.srcToTgt, zm.srcToTgtW);
+        combine(parts[b], b, parts[a], a, zm.tgtToSrc, zm.tgtToSrcW);
     }
 
     // Overset-patch cells: interpolated if the donors cover enough of them.

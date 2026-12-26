@@ -1,0 +1,1 @@
+- Single-precision builds: the linear solvers' breakdown guards compared against 1e-300, which is 0 in float, so a PBiCGStab breakdown (a round-off right-hand side, as in a still fluid) produced NaN. Float builds now use 1e-37, and PBiCGStab also stops on a zero `r0 . A y`.

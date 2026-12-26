@@ -1,0 +1,1 @@
+- OpenFOAM 13's `phaseMap` function for multiphaseEuler cases (damBreak4phase, mixerVessel2D, mixerVessel2DMRF): writes `alpha.map`, each phase's index weighted by its fraction.

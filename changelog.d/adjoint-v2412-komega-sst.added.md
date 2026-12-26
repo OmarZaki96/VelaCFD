@@ -1,1 +1,0 @@
-- adjointOptimisationFoam (v2412 cases): the adjoint k-omega SST model (`adjointRASModel adjointkOmegaSST`) with its v2412 boundary conditions (`adjointZeroInlet`, `adjointOutletKa`/`Wa`, `adjointFarFieldTMVar1`/`2`, `kaqRWallFunction`, `waWallFunction`) and dJ/dnut of force and moment objectives; new `adjointKOmegaSSTV2412` gate.

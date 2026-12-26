@@ -1,1 +1,0 @@
-- OpenFOAM 13 LaunderSharmaKE: epsilon is bounded below by Cmu k²/(nutMaxCoeff nu) on cells and boundary faces when the model is built, before each nut update and after each epsilon solve, as OpenFOAM 13 does (OpenFOAM 13's nacaAirfoil tutorial: nut gap 1.3 → 1e-3 after one step). The foundationFluidRAS gate now includes LaunderSharmaKE.

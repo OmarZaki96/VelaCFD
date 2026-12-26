@@ -1,1 +1,0 @@
-- `compressibleInterDyMFoam` adds and removes cell layers (`dynamicMotionSolverTopoFvMesh`), so the sphereDrop tutorial runs, its `sixDoFRigidBodyDisplacement` sphere moving smoothly across each layer change.

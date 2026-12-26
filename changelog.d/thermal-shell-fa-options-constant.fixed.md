@@ -1,1 +1,0 @@
-- Thermal shells read `constant/faOptions` when the case has one, before `system/faOptions`, as OpenFOAM v2412 does. Before, a `constant/faOptions` was skipped without a word.

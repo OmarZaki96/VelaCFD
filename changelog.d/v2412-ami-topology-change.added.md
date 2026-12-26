@@ -1,0 +1,1 @@
+- pimpleFoam runs OpenFOAM v2412's `dynamicMotionSolverFvMeshAMI` (the mixerVesselAMI2D-topologyChange tutorial): the cyclicAMI faces are split 1-to-1 at every mesh update, with v2412's face areas, cell geometry, mesh fluxes and face velocity (gate `amiTopology2412`).

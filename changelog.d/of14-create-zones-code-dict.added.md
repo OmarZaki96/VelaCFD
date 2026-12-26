@@ -1,0 +1,2 @@
+- OpenFOAM 14 dictionaries: `#codeDict` (code that sets the entries of `dict`, which become entries of the enclosing dictionary) and `#codeBlock`/`#endCodeBlock`.
+- `vela createZones`: OpenFOAM 14's top-level `print;` generator (zone sizes in the log), and plane zones and `cellFaces` selections across translational cyclic patches, as OpenFOAM 13/14 do. trayedPipe (OpenFOAM 13 and 14) and OpenFOAM 14's filter now mesh with only Vela, identically to OpenFOAM.

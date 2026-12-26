@@ -588,13 +588,21 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
         const scalar magSnGrad = mag(deltaCoeff * (Ub[i] - Ui[i]));
         ystar[b] = nu / std::sqrt((nu + nb[i]) * magSnGrad + kVSmall);
     }
-    const WallDistance w =
-        meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar, scalar(500));
+    // v1912 (wallDistData<wallPointYPlus>): the wave stops where y/y* > 500.
+    // v2412 (wallDistAddressing): every cell takes the y* of its nearest
+    // wall face, and y+ = y/y* above 500 (or an unreached cell) counts as
+    // y* = GREAT, i.e. no damping.
+    const bool v2412 = io::v2412Dialect();
+    constexpr scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);  // OpenFOAM GREAT
+    const WallDistance w = meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar,
+                                                v2412 ? scalar(0) : scalar(500));
     std::vector<scalar> d(geometric_.size());
     const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     for (std::size_t i = 0; i < d.size(); ++i) {
         const scalar y = w.cells[i];
-        d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-y / w.data[i] / Aplus_))) * y);
+        scalar yPlus = y / w.data[i];
+        if (v2412 && (y > great / 2 || yPlus > 500)) yPlus = great;
+        d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-yPlus / Aplus_))) * y);
     }
     return d;
 }

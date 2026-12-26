@@ -1,1 +1,0 @@
-- `vela setFields` on OpenFOAM v2412 cases prints v2412's warning for face sources that catch internal faces and writes `totalPressure` with v2412's defaults; new gate `setFields2412` checks the log and fields against stored v2412 output.

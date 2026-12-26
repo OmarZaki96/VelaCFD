@@ -155,7 +155,7 @@ private:
     Array<scalar> rhoP_, muP_;
     Array<Vec3> UP_;
     bool solvePrimary_ = true;  // PIMPLE solvePrimaryRegion (v2412)
-    label filmPatch_ = -1;  // the velocityFilmShell patch a kinematicSurfaceFilm couples to
+    label filmPatch_ = -1;      // the velocityFilmShell patch a kinematicSurfaceFilm couples to
     bool filmAttached_ = false;
     void filmBeforeEvolve();
     void filmAfterEvolve();

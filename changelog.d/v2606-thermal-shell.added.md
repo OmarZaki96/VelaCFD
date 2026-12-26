@@ -1,1 +1,0 @@
-- ESI v2606 thermal shells (`compressible::thermalShell`) run: the v2606 field names without the region suffix (`suffixing`, the `Ts`, `h`, `qs` and `Tprimary` entries) and the faOptions file under `finite-area/` are read. The v2606 hotRoomWithThermalShell tutorial matches v2606. Area-solver dictionaries with regular-expression keys no longer crash the finite-area solvers.

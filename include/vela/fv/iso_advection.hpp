@@ -111,6 +111,14 @@ public:
     // limiting, and surfaceIntegrate divides by Vsc.
     void meshMoved();
 
+    // OpenFOAM v2412's cutCellIso (Controls::v2412) on the point values of
+    // alpha (interpolated as advect() does, alphaB as advect() takes it):
+    // per cell |isoface area|/V where the isosurface at iso cuts the cell
+    // (calcSubCell status 0), else 0 (kineticGasEvaporation's
+    // interfaceArea).
+    std::vector<scalar> isoFaceAreaDensity(const std::vector<scalar>& alpha, const std::vector<scalar>& alphaB,
+                                           scalar iso);
+
     // gradAlphaNormal: grad(alpha) of the cells and of the boundary faces
     // (index f - nInternalFaces; non-coupled patches), set before each
     // advect(). As OpenFOAM's normaliseAndSmooth: the cell gradients are

@@ -1,1 +1,0 @@
-- adjointOptimisationFoam (v2412 topology): the STL fluid-solid interface is written at the case's `writePrecision`, as v2412 writes it, instead of 6 digits.

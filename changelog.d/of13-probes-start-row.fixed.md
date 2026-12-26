@@ -1,0 +1,1 @@
+- OpenFOAM 13 `probes` and `patchProbes` write their start-time row, as OpenFOAM 13 runs every function object at the start.

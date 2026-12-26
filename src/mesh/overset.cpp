@@ -162,23 +162,29 @@ using Divs = std::array<label, 3>;
 
 label voxelIndex(const Divs& n, label i, label j, label k) { return (i * n[1] + j) * n[2] + k; }
 
-std::array<label, 3> index3(const Box& bb, const Divs& n, const Vec3& pt) {
+// Voxel of pt. inverseDistance: floor(rel/span*n); trackingInverseDistance
+// (voxelMeshSearch): floor(rel/(span/n)), which rounds differently at
+// voxel faces.
+std::array<label, 3> index3(const Box& bb, const Divs& n, const Vec3& pt, bool tracking) {
     const Vec3 d = bb.span();
     const Vec3 rel = pt - bb.min;
     std::array<label, 3> ijk{};
     for (int c = 0; c < 3; ++c) {
-        ijk[c] = static_cast<label>(std::floor(cmpt(rel, c) / cmpt(d, c) * static_cast<scalar>(n[c])));
+        const scalar nc = static_cast<scalar>(n[c]);
+        ijk[c] = static_cast<label>(tracking ? std::floor(cmpt(rel, c) / (cmpt(d, c) / nc))
+                                             : std::floor(cmpt(rel, c) / cmpt(d, c) * nc));
     }
     return ijk;
 }
 
-// Voxel range of subBb inside bb; false if it misses (OpenFOAM's test,
-// including its "> nDivs" bound).
-bool voxelRange(const Box& bb, const Divs& n, const Box& subBb, std::array<label, 3>& lo, std::array<label, 3>& hi) {
-    lo = index3(bb, n, subBb.min);
-    hi = index3(bb, n, subBb.max);
+// Voxel range of subBb inside bb; false if it misses (inverseDistance
+// rejects lo > nDivs, voxelMeshSearch lo >= nDivs).
+bool voxelRange(const Box& bb, const Divs& n, const Box& subBb, std::array<label, 3>& lo, std::array<label, 3>& hi,
+                bool tracking) {
+    lo = index3(bb, n, subBb.min, tracking);
+    hi = index3(bb, n, subBb.max, tracking);
     for (int c = 0; c < 3; ++c) {
-        if (hi[c] < 0 || lo[c] > n[c]) return false;
+        if (hi[c] < 0 || (tracking ? lo[c] >= n[c] : lo[c] > n[c])) return false;
     }
     for (int c = 0; c < 3; ++c) {
         lo[c] = std::max<label>(0, lo[c]);
@@ -187,17 +193,19 @@ bool voxelRange(const Box& bb, const Divs& n, const Box& subBb, std::array<label
     return true;
 }
 
-void fillVoxels(std::vector<unsigned char>& v, const Box& bb, const Divs& n, const Box& subBb, unsigned char val) {
+void fillVoxels(std::vector<unsigned char>& v, const Box& bb, const Divs& n, const Box& subBb, unsigned char val,
+                bool tracking) {
     std::array<label, 3> lo{}, hi{};
-    if (!voxelRange(bb, n, subBb, lo, hi)) return;
+    if (!voxelRange(bb, n, subBb, lo, hi, tracking)) return;
     for (label i = lo[0]; i <= hi[0]; ++i)
         for (label j = lo[1]; j <= hi[1]; ++j)
             for (label k = lo[2]; k <= hi[2]; ++k) v[static_cast<std::size_t>(voxelIndex(n, i, j, k))] = val;
 }
 
-bool overlapsPatchVoxel(const std::vector<unsigned char>& v, const Box& bb, const Divs& n, const Box& subBb) {
+bool overlapsPatchVoxel(const std::vector<unsigned char>& v, const Box& bb, const Divs& n, const Box& subBb,
+                        bool tracking) {
     std::array<label, 3> lo{}, hi{};
-    if (!voxelRange(bb, n, subBb, lo, hi)) return false;
+    if (!voxelRange(bb, n, subBb, lo, hi, tracking)) return false;
     for (label i = lo[0]; i <= hi[0]; ++i)
         for (label j = lo[1]; j <= hi[1]; ++j)
             for (label k = lo[2]; k <= hi[2]; ++k)
@@ -253,29 +261,6 @@ Vec3 triAreaNormal(const Vec3& a, const Vec3& b, const Vec3& c) { return scalar(
 bool outsidePlane(const Vec3& pt, const Vec3& base, Vec3 n) {
     n = n / (mag(n) + kOfVSmall);
     return dot(pt - base, n) > kOfSmall;
-}
-
-// polyMesh::pointInCell(p, celli, CELL_TETS): the cell cut into tets (cell
-// centre + face triangle fans from the face's first point).
-bool pointInCell(const PolyMesh& m, const Topology& t, const MeshGeometry& g, label c, const Vec3& p) {
-    const Vec3 a = g.cellCentres[c];
-    for (label k = t.cellFaceOffsets[c]; k < t.cellFaceOffsets[c + 1]; ++k) {
-        const label f = t.cellFaces[k];
-        const label* fv = m.face(f);
-        const label n = m.faceSize(f);
-        const bool own = m.owner[f] == c;
-        for (label tp = 1; tp < n - 1; ++tp) {
-            label i1 = tp % n, i2 = (i1 + 1) % n;
-            if (!own) std::swap(i1, i2);
-            const Vec3 b = m.points[fv[0]], cc = m.points[fv[i1]], d = m.points[fv[i2]];
-            if (outsidePlane(p, b, triAreaNormal(b, cc, d))) continue;
-            if (outsidePlane(p, cc, triAreaNormal(a, d, cc))) continue;
-            if (outsidePlane(p, b, triAreaNormal(a, b, d))) continue;
-            if (outsidePlane(p, b, triAreaNormal(a, cc, b))) continue;
-            return true;
-        }
-    }
-    return false;
 }
 
 // One zone as OpenFOAM's fvMeshSubset sees it (cells in increasing order,
@@ -339,6 +324,97 @@ ZoneMesh buildZone(const PolyMesh& m, const std::vector<label>& zoneID, label z)
     return zm;
 }
 
+// polyMeshTetDecomposition::minQuality: the smallest tetrahedron quality
+// (signed volume over that of the regular tet with the same circumradius)
+// of the fan of face s (point labels in the subset mesh's order) from base
+// index b, seen from the cell centre cC on the owner side (or not).
+scalar minTetQuality(const PolyMesh& m, const std::vector<label>& s, const Vec3& cC, bool isOwner, label b) {
+    const label n = static_cast<label>(s.size());
+    const Vec3 base = m.points[s[b]];
+    scalar q = scalar(1e300);
+    for (label tp = 1; tp < n - 1; ++tp) {
+        const label i = (tp + b) % n, j = (i + 1) % n;
+        const Vec3 pA = m.points[isOwner ? s[i] : s[j]];
+        const Vec3 pB = m.points[isOwner ? s[j] : s[i]];
+        // tetrahedron(cC, base, pA, pB)
+        const Vec3 a = base - cC, bb = pA - cC, c = pB - cC;
+        const scalar vol = (scalar(1) / scalar(6)) * dot(cross(a, bb), c);
+        const scalar lambda = magSqr(c) - dot(a, c);
+        const scalar mu = magSqr(bb) - dot(a, bb);
+        const Vec3 ba = cross(bb, a), ca = cross(c, a);
+        const Vec3 num = lambda * ba - mu * ca;
+        const scalar denom = dot(c, ba);
+        const scalar r = std::abs(denom) < kRootVSmall ? scalar(1e15) : mag(scalar(0.5) * (a + num / denom));
+        const scalar rr = std::min(r, scalar(1e15));
+        const scalar qual = vol / (scalar(8.0 / (9.0 * std::sqrt(3.0))) * rr * rr * rr + scalar(kRootVSmall));
+        if (qual < q) q = qual;
+    }
+    return q;
+}
+
+// polyMesh::tetBasePtIs() of a zone's subset mesh, as the point label of
+// each face's base point (computed on first use). The subset mesh keeps
+// internal and boundary faces as they are and turns exposed faces whose
+// owner is outside the zone (reversed: s[0] = f[0], s[i] = f[n - i]).
+// Internal faces: first base whose fans are good from both cells
+// (findSharedBasePoint); the rest from the zone cell (findBasePoint); none
+// good: index 0. The overset and other patches are not coupled.
+struct TetBasePoints {
+    const PolyMesh* m;
+    const MeshGeometry* g;
+    const ZoneMesh* zm;
+    std::vector<label> point;
+    TetBasePoints(const PolyMesh& mesh, const MeshGeometry& geom, const ZoneMesh& z)
+        : m(&mesh), g(&geom), zm(&z), point(static_cast<std::size_t>(mesh.nFaces()), -1) {}
+    label operator()(label f) {
+        label& bp = point[static_cast<std::size_t>(f)];
+        if (bp >= 0) return bp;
+        const label* fv = m->face(f);
+        const label n = m->faceSize(f);
+        std::vector<label> s(fv, fv + n);
+        const label own = zm->faceOwner[f], nei = zm->faceNeighbour[f];
+        if (own != m->owner[f])
+            for (label i = 1; i < n; ++i) s[i] = fv[n - i];
+        constexpr scalar tol = scalar(kOfSmall * kOfSmall);
+        label b = -1;
+        for (label k = 0; k < n && b < 0; ++k) {
+            const scalar qo = minTetQuality(*m, s, g->cellCentres[own], true, k);
+            const scalar q = nei >= 0 ? std::min(qo, minTetQuality(*m, s, g->cellCentres[nei], false, k)) : qo;
+            if (q > tol) b = k;
+        }
+        bp = s[b < 0 ? 0 : b];
+        return bp;
+    }
+};
+
+// polyMesh::pointInCell(p, celli, CELL_TETS): the cell cut into tets (cell
+// centre + the fan of each face from its tetBasePtIs point), in the subset
+// mesh's face order of the cell.
+bool pointInCell(const PolyMesh& m, const Topology& t, const MeshGeometry& g, TetBasePoints& basePts, label c,
+                 const Vec3& p) {
+    const Vec3 a = g.cellCentres[c];
+    for (label k = t.cellFaceOffsets[c]; k < t.cellFaceOffsets[c + 1]; ++k) {
+        const label f = t.cellFaces[k];
+        const label* fv = m.face(f);
+        const label n = m.faceSize(f);
+        const bool own = m.owner[f] == c;
+        const label bpt = basePts(f);
+        label b = 0;
+        while (fv[b] != bpt) ++b;
+        for (label tp = 1; tp < n - 1; ++tp) {
+            label i1 = (b + tp) % n, i2 = (i1 + 1) % n;
+            if (!own) std::swap(i1, i2);
+            const Vec3 bb = m.points[fv[b]], cc = m.points[fv[i1]], d = m.points[fv[i2]];
+            if (outsidePlane(p, bb, triAreaNormal(bb, cc, d))) continue;
+            if (outsidePlane(p, cc, triAreaNormal(a, d, cc))) continue;
+            if (outsidePlane(p, bb, triAreaNormal(a, bb, d))) continue;
+            if (outsidePlane(p, bb, triAreaNormal(a, cc, bb))) continue;
+            return true;
+        }
+    }
+    return false;
+}
+
 // waveMethod::calculate(src, tgt): for every src zone cell the tgt zone cell
 // holding its centre (-1: none), by OpenFOAM's FaceCellWave walk (the result
 // on centres that lie on a face shared by two tgt cells depends on it).
@@ -349,6 +425,7 @@ std::vector<label> waveDonors(const PolyMesh& m, const Topology& t, const MeshGe
     std::vector<label> cellData(static_cast<std::size_t>(ns), unset);  // by src zone cell
     std::vector<label> faceData(static_cast<std::size_t>(m.nFaces()), unset);
     if (tgt.cells.empty()) return std::vector<label>(static_cast<std::size_t>(ns), -1);
+    TetBasePoints basePts(m, g, tgt);
 
     // tgt cell tree bounding box (points of the tgt zone, slightly wider).
     Box tbb;
@@ -435,7 +512,7 @@ std::vector<label> waveDonors(const PolyMesh& m, const Topology& t, const MeshGe
         const label k = (binOf(p, 2) * nBins[1] + binOf(p, 1)) * nBins[0] + binOf(p, 0);
         for (label j = binOff[static_cast<std::size_t>(k)]; j < binOff[static_cast<std::size_t>(k) + 1]; ++j) {
             const label c = tgt.cells[static_cast<std::size_t>(binCells[static_cast<std::size_t>(j)])];
-            if (pointInCell(m, t, g, c, p)) return c;
+            if (pointInCell(m, t, g, basePts, c, p)) return c;
         }
         return -1;
     };
@@ -443,14 +520,14 @@ std::vector<label> waveDonors(const PolyMesh& m, const Topology& t, const MeshGe
         const label li = src.local[sc];
         if (cellData[li] != unset) return false;
         const Vec3 p = g.cellCentres[sc];
-        if (pointInCell(m, t, g, tgti, p)) {
+        if (pointInCell(m, t, g, basePts, tgti, p)) {
             cellData[li] = tgti;
             return true;
         }
         const label lt = tgt.local[tgti];
         for (label k = tgt.cellCellOffsets[lt]; k < tgt.cellCellOffsets[lt + 1]; ++k) {
             const label nb = tgt.cellCells[k];
-            if (pointInCell(m, t, g, nb, p)) {
+            if (pointInCell(m, t, g, basePts, nb, p)) {
                 cellData[li] = nb;
                 return true;
             }
@@ -561,7 +638,9 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
 
     Box allBb;
     for (const Vec3& p : m.points) allBb.add(p);
-    const Vec3 smallVec = s.tolerance * allBb.span();
+    // trackingInverseDistance never sets inverseDistance's smallVec_ (it is
+    // set in inverseDistance::update(), which tracking overrides): zero.
+    const Vec3 smallVec = s.tracking ? Vec3{} : s.tolerance * allBb.span();
 
     CellCellStencil out;
     label nZones = 0;
@@ -646,7 +725,7 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
                     Box fb = faceBox(m, f);
                     fb.min = fb.min - smallVec;
                     fb.max = fb.max + smallVec;
-                    if (patchBb[z].overlaps(fb)) fillVoxels(vox, patchBb[z], divs, fb, val);
+                    if (patchBb[z].overlaps(fb)) fillVoxels(vox, patchBb[z], divs, fb, val, s.tracking);
                 }
             }
         }
@@ -660,7 +739,7 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
             Box cb = cellBox(m, t, c);
             cb.min = cb.min - smallVec;
             cb.max = cb.max + smallVec;
-            if (overlapsPatchVoxel(patchParts[srcI], patchBb[srcI], divs, cb)) cellTypes[c] = hole;
+            if (overlapsPatchVoxel(patchParts[srcI], patchBb[srcI], divs, cb, s.tracking)) cellTypes[c] = hole;
         }
     };
     for (label a = 0; a < nZones - 1; ++a) {
@@ -677,8 +756,10 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
         const ZoneMesh& tz = zones[tgtI];
         for (std::size_t i = 0; i < tz.cells.size(); ++i) {
             const label sc = tgtToSrc[i];
-            if (sc == -1 || cellTypes[sc] == hole) continue;
             const label c = tz.cells[i];
+            // v1912 skips hole donors; v2412 skips hole acceptors instead
+            // (holes then reach the stencil, see porousDonors).
+            if (sc == -1 || cellTypes[s.porousDonors ? c : sc] == hole) continue;
             if (betterDonor(tgtI, donorZone[c], srcI)) {
                 donor[c] = sc;
                 donorZone[c] = srcI;
@@ -696,7 +777,10 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
     for (label c = 0; c < nc; ++c) {
         if (cellTypes[c] != hole && allPatchTypes[c] == kOverset) cellTypes[c] = donor[c] >= 0 ? interpolated : hole;
     }
-    if (static_cast<label>(previousCellTypes.size()) == nc) {
+    // Holes that became calculated: interpolated if they have a donor, else
+    // holes again (v1912 here; v2412 after the front walk).
+    auto holesBecomingCalculated = [&] {
+        if (static_cast<label>(previousCellTypes.size()) != nc) return;
         for (label c = 0; c < nc; ++c) {
             if (cellTypes[c] == calculated && previousCellTypes[c] == hole) {
                 if (donor[c] < 0) {
@@ -706,7 +790,8 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
                 }
             }
         }
-    }
+    };
+    if (!s.porousDonors) holesBecomingCalculated();
 
     // 5. findHoles: regions split by faces between holes and non-holes.
     {
@@ -781,6 +866,23 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
         }
     }
 
+    // 5b. v2412 holeLayers/useLayer: grow the holes by useLayer - 1 layers.
+    for (label layer = 1; layer < s.useLayer; ++layer) {
+        std::vector<char> grow(static_cast<std::size_t>(nc), 0);
+        for (label f = 0; f < ni; ++f) {
+            const label o = m.owner[f], n = m.neighbour[f];
+            if ((cellTypes[o] == hole) != (cellTypes[n] == hole)) grow[cellTypes[o] == hole ? n : o] = 1;
+        }
+        for (label c = 0; c < nc; ++c)
+            if (grow[c]) cellTypes[c] = hole;
+    }
+
+    // v2412: the holes found so far lose their donors.
+    if (s.porousDonors) {
+        for (label c = 0; c < nc; ++c)
+            if (cellTypes[c] == hole) donor[c] = -1;
+    }
+
     // 6. walkFront.
     std::vector<scalar> weight(static_cast<std::size_t>(nc), 0);
     {
@@ -830,6 +932,20 @@ CellCellStencil inverseDistance(const PolyMesh& m, const MeshGeometry& g, const 
             }
             isFront.swap(newIsFront);
             fraction.swap(newFraction);
+        }
+    }
+
+    if (s.porousDonors) holesBecomingCalculated();
+
+    // 6b. v2412: acceptors whose nearest donor is a hole (or interpolated,
+    // without allowInterpolatedDonors) become porous; judged on the types
+    // after the front walk.
+    if (s.porousDonors) {
+        const std::vector<label> walked = cellTypes;
+        for (label c = 0; c < nc; ++c) {
+            if (walked[c] != interpolated || donor[c] < 0) continue;
+            const label dt = walked[donor[c]];
+            if (dt == hole || (!s.allowInterpolatedDonors && dt == interpolated)) cellTypes[c] = porous;
         }
     }
 
