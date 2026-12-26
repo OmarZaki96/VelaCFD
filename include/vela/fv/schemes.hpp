@@ -104,6 +104,11 @@ struct DesHybridScheme {
     InterpScheme scheme1, scheme2;
     std::string deltaName;  // registered LES delta ("delta", "hmax")
     scalar CDES = 0.65, U0 = 1, L0 = 1, sigmaMin = 0, sigmaMax = 1, OmegaLim = 1e-3;
+    // OpenFOAM v2412: the optional nut limiter after OmegaLim (default 1;
+    // above 1 the GAM extension raises nut to min((Cs delta)^2 S, nutLim nut)
+    // in the turbulent length scale).
+    scalar nutLim = 1;
+    bool nutLimGiven = false;  // the optional nutLim token is present
 };
 
 struct LocalBlendedScheme {

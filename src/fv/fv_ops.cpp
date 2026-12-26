@@ -647,6 +647,35 @@ VELA_HD inline Tensor skewOf(const Tensor& t) {
 //   sigma = max(sigmaMax tanh(A^3), sigmaMin),
 // recomputed at every use from the current U and nuEff, then linearly
 // interpolated to the faces (coupled faces from both sides).
+// OpenFOAM v2412 takes lTurb from max(nut, min((Cs delta)^2 S, nutLim nut))
+// + nu (Cs 0.18), which is nuEff for nutLim 1.
+struct DesSigmaCoeffs {
+    scalar omegaLimSqr, kMin, c09, lMin, CDES, sMin, sMax, nutLim;
+};
+
+// sigma of one cell or boundary face; gam: the v2412 form, from nut and nu
+// (else from nuEff).
+VELA_HD inline scalar desSigma(const DesSigmaCoeffs& k, const Tensor& g, bool gam, scalar nuEff, scalar nut, scalar nu,
+                               scalar delta) {
+    const scalar CH1 = 3, CH2 = 1, CH3 = 2, Cs = scalar(0.18);
+    const scalar sqrt2 = std::sqrt(scalar(2));
+    const scalar S = sqrt2 * std::sqrt(magSqr(symm(g)));
+    const scalar Om = sqrt2 * std::sqrt(magSqr(skewOf(g)));
+    const scalar S2O2 = scalar(0.5) * (S * S + Om * Om);
+    const scalar B = CH3 * Om * maxS(S, Om) / maxS(S2O2, k.omegaLimSqr);
+    const scalar K = maxS(std::sqrt(S2O2), k.kMin);
+    scalar nuT = nuEff;
+    if (gam) {
+        const scalar csd = Cs * delta;
+        nuT = maxS(nut, minS(csd * csd * S, k.nutLim * nut)) + nu;
+    }
+    const scalar lTurb = std::sqrt(maxS(nuT / (k.c09 * K), scalar(0)));
+    const scalar B2 = B * B;
+    const scalar gB = std::tanh(B2 * B2);
+    const scalar A = CH2 * maxS(scalar(0), k.CDES * delta / maxS(lTurb * gB, k.lMin) - scalar(0.5));
+    return maxS(k.sMax * std::tanh(std::pow(A, CH1)), k.sMin);
+}
+
 SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme& d) {
     const FieldRegistry& reg = ctx.registry();
     const VolField<Vec3>* U = reg.vectorField("U");
@@ -656,6 +685,11 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
         throw std::runtime_error(
             "DEShybrid scheme requires a turbulence model (velocity U and nuEff); not "
             "available in this solver");
+    const bool v2412 = io::v2412Dialect();
+    const VolField<scalar>* nutF = v2412 ? reg.scalarField("turbulence:nut") : nullptr;
+    if (v2412 && !nutF) throw std::runtime_error("DEShybrid scheme: the turbulence model's nut is not registered");
+    const VolField<scalar>* nuF = v2412 ? reg.turbulenceNuField() : nullptr;
+    const scalar nuConst = static_cast<scalar>(reg.turbulenceNu());
     const Array<scalar>* delta = reg.lesDelta(d.deltaName);
     if (!delta)
         throw std::runtime_error("DEShybrid scheme: the turbulence model has no LES delta field '" + d.deltaName +
@@ -665,33 +699,55 @@ SurfaceField<scalar> desHybridFactor(const FvContext& ctx, const DesHybridScheme
     auto factor = derivedField<scalar>(ctx, "DEShybrid:Factor");
     const Tensor* g = gU->internal().data();
     const scalar* nu = nuEff->internal().data();
+    const scalar* nut = nutF ? nutF->internal().data() : nullptr;
+    const scalar* nuL = nuF ? nuF->internal().data() : nullptr;
     const scalar* dl = delta->data();
     scalar* fc = factor.internal().data();
+    DesSigmaCoeffs k;
     const scalar tau0 = d.L0 / d.U0;
     const scalar omegaLim = d.OmegaLim / tau0;
-    const scalar omegaLimSqr = omegaLim * omegaLim;
-    const scalar kMin = scalar(0.1) / tau0;
-    const scalar c09 = std::pow(scalar(0.09), scalar(1.5));
-    const scalar lMin = scalar(1.0e-15) * d.L0;
-    const scalar CDES = d.CDES, sMin = d.sigmaMin, sMax = d.sigmaMax;
-    const scalar CH1 = 3, CH2 = 1, CH3 = 2;
-    const scalar sqrt2 = std::sqrt(scalar(2));
+    k.omegaLimSqr = omegaLim * omegaLim;
+    k.kMin = scalar(0.1) / tau0;
+    k.c09 = std::pow(scalar(0.09), scalar(1.5));
+    k.lMin = scalar(1.0e-15) * d.L0;
+    k.CDES = d.CDES;
+    k.sMin = d.sigmaMin;
+    k.sMax = d.sigmaMax;
+    k.nutLim = d.nutLim;
+    const bool gam = nut != nullptr;
     parallel_for(
         ctx.nCells(), VELA_LAMBDA(label c) {
-            const scalar S = sqrt2 * std::sqrt(magSqr(symm(g[c])));
-            const scalar Om = sqrt2 * std::sqrt(magSqr(skewOf(g[c])));
-            const scalar S2O2 = scalar(0.5) * (S * S + Om * Om);
-            const scalar B = CH3 * Om * maxS(S, Om) / maxS(S2O2, omegaLimSqr);
-            const scalar K = maxS(std::sqrt(S2O2), kMin);
-            const scalar lTurb = std::sqrt(maxS(nu[c] / (c09 * K), scalar(0)));
-            const scalar B2 = B * B;
-            const scalar gB = std::tanh(B2 * B2);
-            const scalar A = CH2 * maxS(scalar(0), CDES * dl[c] / maxS(lTurb * gB, lMin) - scalar(0.5));
-            fc[c] = maxS(sMax * std::tanh(std::pow(A, CH1)), sMin);
+            const scalar nuT = gam ? scalar(0) : nu[c];
+            fc[c] = desSigma(k, g[c], gam, nuT, gam ? nut[c] : scalar(0), nuL ? nuL[c] : nuConst, dl[c]);
         });
-    // Boundary values only feed boundary faces, where both schemes take the
-    // boundary value; coupled faces read the neighbour cells.
     factor.correctBoundaryConditions();
+    // Boundary values only feed boundary faces, where both schemes take the
+    // boundary value (coupled faces read the neighbour cells), but they are
+    // part of the field the blendingFactor function object reduces: on the
+    // uncoupled patches OpenFOAM evaluates the expression with the patch
+    // values of grad(U), nut, nu and the LES delta, which keeps its
+    // constructed value SMALL there.
+    {
+        const auto& patches = ctx.patches();
+        const label nIn = ctx.nInternalFaces();
+        const Tensor* gb = gU->boundary().data();
+        const scalar* nub = nuEff->boundary().data();
+        const scalar* nutb = nutF ? nutF->boundary().data() : nullptr;
+        const scalar* nuLb = nuF ? nuF->boundary().data() : nullptr;
+        scalar* fb = factor.boundary().data();
+        const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);  // OpenFOAM SMALL
+        for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+            const Patch& p = patches[pi];
+            if (ctx.coupledPatch(static_cast<label>(pi)) || p.type == "empty" || p.size == 0) continue;
+            const label b0 = p.start - nIn;
+            parallel_for(
+                p.size, VELA_LAMBDA(label i) {
+                    const label b = b0 + i;
+                    const scalar nuT = gam ? scalar(0) : nub[b];
+                    fb[b] = desSigma(k, gb[b], gam, nuT, gam ? nutb[b] : scalar(0), nuLb ? nuLb[b] : nuConst, small);
+                });
+        }
+    }
     return fvc::interpolate(factor);
 }
 
@@ -1345,6 +1401,10 @@ void tensorRowKernel(label n, const Tensor* t, int r, Vec3* out) {
 
 // ==================================================================== fvc
 namespace fvc {
+
+SurfaceField<scalar> desHybridBlendingFactor(const FvContext& ctx, const DesHybridScheme& d) {
+    return desHybridFactor(ctx, d);
+}
 
 template <class T>
 SurfaceField<T> interpolate(const VolField<T>& vf) {
