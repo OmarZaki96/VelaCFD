@@ -7058,10 +7058,10 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             std::vector<std::pair<label, label>> joinedNow;
             std::vector<label> o2n;
             const std::size_t nj = meshing::joinBafflePairs(mesh, a, b, unmatched, &joinedNow, &o2n);
-            // Walls left without a partner that lie on another surface
-            // (where the zone surface ends on a wall or the domain's side:
-            // a face there may have taken the zone's patch) go to that
-            // surface's patch.
+            // Walls left without a partner that lie on or within their own
+            // size of another surface (where the zone surface ends on or
+            // crosses a wall or the domain's side: a face there may have
+            // taken the zone's patch) go to that surface's patch.
             std::size_t moved = 0;
             if (unmatched) {
                 std::vector<Triangle> other;
@@ -7084,7 +7084,15 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                         patchIndex[mesh.patches[p].name] = static_cast<label>(p);
                     std::vector<label> to(static_cast<std::size_t>(mesh.nFaces() - mesh.nInternalFaces()), -1);
                     std::vector<int> near;
-                    for (label p : {a, b})
+                    // The join drops a side's patch once it is empty, so
+                    // a and b may now name other patches: find the zone's
+                    // two by name.
+                    std::vector<label> sides;
+                    for (std::size_t p = 0; p < mesh.patches.size(); ++p)
+                        if (mesh.patches[p].name == patchNames[static_cast<std::size_t>(z.patchOut)] ||
+                            mesh.patches[p].name == patchNames[static_cast<std::size_t>(z.patchIn)])
+                            sides.push_back(static_cast<label>(p));
+                    for (label p : sides)
                         for (label f = mesh.patches[static_cast<std::size_t>(p)].start;
                              f < mesh.patches[static_cast<std::size_t>(p)].start +
                                      mesh.patches[static_cast<std::size_t>(p)].size;
@@ -7095,9 +7103,18 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                                 c = add(c, D3{x.x, x.y, x.z});
                             }
                             c = toCube(mul(1.0 / static_cast<double>(mesh.faceSize(f)), c));
-                            og.query(D3{c[0] - tol, c[1] - tol, c[2] - tol}, D3{c[0] + tol, c[1] + tol, c[2] + tol},
-                                     near);
-                            double best = tol * tol;
+                            // Within the face's own size: where the zone
+                            // surface crosses a wall (propeller's cylinder cap
+                            // through the shaft), the faces at the crossing
+                            // lose their partner to the solid side.
+                            double rf = tol;
+                            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                                const Vec3& x = mesh.points[static_cast<std::size_t>(mesh.face(f)[k])];
+                                const D3 d = sub(toCube(D3{x.x, x.y, x.z}), c);
+                                rf = std::max(rf, std::sqrt(dot(d, d)));
+                            }
+                            og.query(D3{c[0] - rf, c[1] - rf, c[2] - rf}, D3{c[0] + rf, c[1] + rf, c[2] + rf}, near);
+                            double best = rf * rf;
                             int bt = -1;
                             for (int t : near) {
                                 const Triangle& tr = other[static_cast<std::size_t>(t)];
