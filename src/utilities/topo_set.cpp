@@ -419,6 +419,10 @@ int runTopoSet(const std::vector<std::string>& argv) {
             const std::string name = ad.get<std::string>("name");
             const std::string type = ad.get<std::string>("type");
             std::string action = ad.get<std::string>("action");
+            // OpenFOAM 13/14 name it "delete" only: "subtract" fails there.
+            if (action == "subtract" && io::foundationDialect())
+                throw std::runtime_error(where + ": subtract not found in table.  Valid entries: clear invert remove "
+                                                 "list subset new delete add (OpenFOAM 13/14 name it delete)");
             if (action == "delete") action = "subtract";
             const SetType st = setType(type, where);
             const std::size_t n = static_cast<std::size_t>(st.kind == SetKind::cell   ? mesh.nCells

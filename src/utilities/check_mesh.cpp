@@ -655,7 +655,7 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
     const auto write = [&](const char* cls, const std::string& name, const char* dims,
                            const std::vector<double>& internal, Bnd bnd, const std::vector<double>& faces, double value,
                            const char* message) {
-        std::string s = io::fileHeader(cls, timeName, name, wo);
+        std::string s = io::fileHeader(cls, (g_region.empty() ? timeName : timeName + "/" + g_region), name, wo);
         s += std::string("dimensions      ") + dims + (esi24 ? ";\n\n" : ";\n\n\n");
         s += "internalField   " + valueText(internal) + "\nboundaryField\n{\n";
         for (const Patch& p : mesh.patches) {
@@ -684,7 +684,7 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
             s += "    }\n";
         }
         s += "}\n" + io::fileFooter();
-        io::writeFileContents((fs::path(caseDir) / timeName / name).string(), s, wo.compress);
+        io::writeFileContents((fs::path(caseDir) / timeName / (g_region.empty() ? fs::path(name) : fs::path(g_region) / name)).string(), s, wo.compress);
         std::cout << "    " << message << name << "\n";
     };
     const auto maxOver = [&](const std::vector<double>& faces) {
@@ -901,7 +901,7 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
             // Written only when fvSchemes has wallDist { method ...; }:
             // wallDist::New(mesh).y(), fixedValue on walls, zeroGradient on
             // the other patches.
-            const fs::path schemes = fs::path(caseDir) / "system" / "fvSchemes";
+            const fs::path schemes = fs::path(caseDir) / "system" / (g_region.empty() ? fs::path("fvSchemes") : fs::path(g_region) / "fvSchemes");
             io::ParseOptions po;
             po.caseDir = caseDir;
             const io::Dictionary d = io::readDictionary(schemes.string(), po);
@@ -918,7 +918,8 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
             std::vector<double> y(wd.cells.begin(), wd.cells.end());
             std::vector<double> bf(static_cast<std::size_t>(nFaces), 0.0);
             for (label f = nInt; f < nFaces; ++f) bf[static_cast<std::size_t>(f)] = wd.boundary[f - nInt];
-            std::string s = io::fileHeader("volScalarField", timeName, "wallDistance", wo);
+            std::string s =
+                io::fileHeader("volScalarField", (g_region.empty() ? timeName : timeName + "/" + g_region), "wallDistance", wo);
             s += esi24 ? "dimensions      [0 1 0 0 0 0 0];\n\n" : "dimensions      [0 1 0 0 0 0 0];\n\n\n";
             s += "internalField   " + valueText(y) + "\nboundaryField\n{\n";
             for (const Patch& p : mesh.patches) {
@@ -934,7 +935,8 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
                 s += "    }\n";
             }
             s += "}\n" + io::fileFooter();
-            io::writeFileContents((fs::path(caseDir) / timeName / "wallDistance").string(), s, wo.compress);
+            io::writeFileContents((fs::path(caseDir) / timeName / (g_region.empty() ? fs::path("wallDistance") : fs::path(g_region) / "wallDistance")).string(), s,
+                                  wo.compress);
             std::cout << "    Writing wall distance to wallDistance\n";
         } else if (name == "cellZone") {
             std::vector<double> v(static_cast<std::size_t>(nCells), -1.0);
@@ -952,7 +954,7 @@ void writeQualityFields(const PolyMesh& mesh, const MeshGeometry& geo, const io:
 }
 
 void printSolverSyntaxUpgrades(const std::string& caseDir) {
-    const fs::path file = fs::path(caseDir) / "system" / "fvSolution";
+    const fs::path file = fs::path(caseDir) / "system" / (g_region.empty() ? fs::path("fvSolution") : fs::path(g_region) / "fvSolution");
     if (!fs::exists(file)) return;
     io::ParseOptions po;
     po.caseDir = caseDir;
@@ -1001,6 +1003,7 @@ void printSolverSyntaxUpgrades(const std::string& caseDir) {
 
 int runCheckMesh(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
+    g_region.clear();
     bool constantTime = false;
     bool allGeometry = false, allTopology = false, meshQuality = false, noTopology = false;
     // -writeFields: the cell fields to write, sorted (as v2412 lists them).
@@ -1079,8 +1082,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         std::vector<std::string> regions{""};
         std::string usingRegions;
         if (allRegions || !regionsArg.empty() || !regionArg.empty()) {
-            if (io::foundationDialect() || io::esiVersion() < 2412)
-                io::refuse("checkMesh", "-region/-regions/-allRegions on a case that is not OpenFOAM v2412");
+            // (-region alone works in every version.)
+            if ((allRegions || !regionsArg.empty()) && (io::foundationDialect() || io::esiVersion() < 2412))
+                io::refuse("checkMesh", "-regions/-allRegions on a case that is not OpenFOAM v2412");
             if (allRegions) {
                 const fs::path rp = fs::path(caseDir) / "constant" / "regionProperties";
                 if (!fs::exists(rp)) io::refuse("checkMesh", "-allRegions without constant/regionProperties");
@@ -1182,7 +1186,9 @@ int runCheckMesh(const std::vector<std::string>& argv) {
         if (regions.size() > 1) {
             for (const std::string& r : regions) std::cout << "Create mesh " << r << " for time = " << t0 << "\n";
         } else {
-            std::cout << "Create mesh for time = " << t0 << "\n";
+            // v2412 names the region only in "Mesh stats <region>".
+            const std::string& r1 = regions.front();
+            std::cout << "Create mesh " << (r1.empty() || esi24 ? "" : r1 + " ") << "for time = " << t0 << "\n";
         }
         if (esi24) printSolverSyntaxUpgrades(caseDir);
         std::cout << "\n";
@@ -1235,7 +1241,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     }
                     prevPatches = std::move(now);
                 }
-                if (ri == 0) std::cout << "Time = " << t << "\n\n";
+                // (OpenFOAM 13/14 print the user time with its unit.)
+                if (ri == 0) std::cout << "Time = " << t << (of13 && t != "constant" ? "s" : "") << "\n\n";
                 io::MeshExtras extras;
                 const auto [pmDir, pointsDir] = instancesAt(t);
                 PolyMesh mesh = io::readPolyMesh(pmDir, &extras, false);
@@ -2711,7 +2718,8 @@ int runCheckMesh(const std::vector<std::string>& argv) {
                     if (p.size > 0 && isCoupledType(p.type))
                         io::refuse("checkMesh", "-meshQuality on a mesh with " + p.type + " patch " + p.name);
                 const io::Dictionary qdict =
-                    io::readDictionary(caseDir + "/system/meshQualityDict", io::ParseOptions{});
+                    io::readDictionary((fs::path(caseDir) / "system" / (g_region.empty() ? fs::path("meshQualityDict") : fs::path(g_region) / "meshQualityDict")).string(),
+                                       io::ParseOptions{});
                 const quality::Controls qc = quality::readControls(qdict, of13);
                 std::vector<label> all(static_cast<std::size_t>(nFaces));
                 std::iota(all.begin(), all.end(), label{0});

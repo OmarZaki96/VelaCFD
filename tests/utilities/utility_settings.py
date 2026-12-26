@@ -16,7 +16,7 @@ usage: utility_settings.py check <vela> <data-dir> <work-dir> [case...]
        utility_settings.py pack <sweep-run-dir> <data-dir> <tree-case>...
        (pack reads a run of the settings sweep harness: base/, of/, of.log,
        steps; see the gate script.)"""
-import filecmp, io, os, re, shutil, subprocess, sys, tarfile
+import filecmp, io, os, re, shlex, shutil, subprocess, sys, tarfile
 
 TOL = 1e-9
 NUM = re.compile(r'^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$')
@@ -52,7 +52,7 @@ def cmpText(a, b, name):
                 return '%s: "%s" vs OpenFOAM "%s"' % (name, y.strip()[:120], x.strip()[:120])
     return None
 
-SKIPLOG = re.compile(r'Build|Arch|Exec|Date|Time =|Host|PID|I/O|Case|nProcs|Pstream|fileModificationChecking|'
+SKIPLOG = re.compile(r'Build|Arch|Exec|Date|Host|PID|I/O|Case|nProcs|Pstream|fileModificationChecking|'
                      r'allowSystemOperations|ExecutionTime|ClockTime|Version|Website|OpenFOAM|VelaCFD|\\\\|/\*|\*/|'
                      r'^\s*$|^\s*\\\\|trapFpe|fileHandler|Allowing user-supplied|floatTransfer|commsType|polling|'
                      r'nProcsSimpleSum|Roots|^Slaves|^\(|^\)|^"|^\s*"|^[0-9]+$|Create time|^End|^Finalising|'
@@ -131,7 +131,7 @@ def check(vela, data, work, names):
         log, rc = '', 0
         for st in open(os.path.join(w, 'steps')).read().splitlines():
             if not st.strip(): continue
-            p = subprocess.run([vela] + st.split(), cwd=v, env=env, capture_output=True, text=True)
+            p = subprocess.run([vela] + shlex.split(st), cwd=v, env=env, capture_output=True, text=True)
             log += p.stdout + p.stderr; rc = p.returncode
             if rc: break
         open(os.path.join(w, 'v.log'), 'w').write(log)

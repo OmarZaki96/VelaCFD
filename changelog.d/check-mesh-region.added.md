@@ -1,0 +1,1 @@
+- `vela checkMesh -region <name>` checks a region's mesh in v1912, v2412, OpenFOAM 13 and OpenFOAM 14 cases, with each version's log, sets and `-writeFields` output.
