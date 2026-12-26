@@ -1069,7 +1069,11 @@ targetVolumeToCell, cellToFaceZone, faceZoneToCell, regionToFace, the
 sphere/cylinder face and point sources, missing-patch warnings and
 searchableSurfaceToCell. searchableSurfaceToCell takes the cells whose
 centre a box, sphere or cylinder encloses (boundary included, as v2412's
-volume test); other surface types and `transform` are refused.
+volume test), or a closed triangulated surface from constant/triSurface
+(`triSurfaceMesh` / `closedTriSurfaceMesh`, read as triSurface reads
+it; a cell is in when the nearest triangle faces away from its centre,
+an open surface is refused; not in single-precision builds); other
+surface types and `transform` are refused.
 
 ## createPatch
 

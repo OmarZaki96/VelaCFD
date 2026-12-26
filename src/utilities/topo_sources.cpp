@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -23,6 +24,7 @@
 #include "vela/lagrangian/random.hpp"
 #ifndef VELA_SINGLE_PRECISION
 #include "foam_octree.hpp"
+#include "tri_surface_io.hpp"
 #endif
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
@@ -651,9 +653,27 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
                     selected[c] = 1;
             }
             full = "searchableBox";
+        } else if (st == "triSurfaceMesh" || st == "closedTriSurfaceMesh") {
+            // A closed triangulated surface from constant/triSurface: the
+            // nearest triangle's side (triSurfaceMesh::getVolumeType).
+#ifdef VELA_SINGLE_PRECISION
+            io::refuse("topoSet", dict.path() + ": searchableSurfaceToCell " + st +
+                                      " in a single-precision build (the surface search needs double precision)");
+#else
+            const std::string file = dict.getOrDefault<std::string>("surfaceName", ctx.caseName);
+            namespace fs = std::filesystem;
+            fs::path root = fs::path(ctx.polyMeshDir).parent_path();
+            while (!root.empty() && root.has_relative_path() && !fs::is_directory(root / "system"))
+                root = root.parent_path();
+            const TriSurfaceData d = readTriSurface((root / "constant" / "triSurface" / file).string(), "topoSet");
+            const std::vector<char> in = triSurfaceCalcInside(d, centres, "topoSet");
+            for (label c = 0; c < nCells; ++c)
+                if (in[static_cast<std::size_t>(c)]) selected[c] = 1;
+            full = st;
+#endif
         } else {
             io::refuse("topoSet", dict.path() + ": searchableSurfaceToCell surfaceType " + st +
-                                      " (box, sphere and cylinder are supported)");
+                                      " (box, sphere, cylinder and triSurfaceMesh are supported)");
         }
         const std::string name = dict.getOrDefault<std::string>("surfaceName", ctx.caseName);
         return "Adding cells enclosed by surface '" + (name.empty() ? std::string("surface") : name) +

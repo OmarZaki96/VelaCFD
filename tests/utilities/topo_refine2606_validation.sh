@@ -9,7 +9,9 @@
 #  - topoSet with v2606's patchDistanceToCell (one patch, a list, a
 #    regular expression, a group, a [minDistance, distance] band and a
 #    subtract), cylinderToCell (v2606 takes the axis distance from a cross
-#    product), cylinderAnnulusToCell (outerRadius / innerRadius) and cell,
+#    product), cylinderAnnulusToCell (outerRadius / innerRadius),
+#    searchableSurfaceToCell on a closed STL surface the test writes
+#    (triSurfaceMesh and closedTriSurfaceMesh) and cell,
 #    face and point zone sets whose labels pass twice their number (the set
 #    files list them in the zone set's hash-table order; v2606's zones file
 #    layout);
@@ -21,7 +23,8 @@
 # identical from their FoamFile line on, the logs from "Reading" /
 # "Refining" on.
 # Must-fail control: a patchDistanceToCell distance of 0.13 (not 0.12) and
-# an annulus inner radius of 0.2 (not 0.15) must FAIL.
+# an annulus inner radius of 0.2 (not 0.15) and a surface apex at x 0.75
+# (not 0.55) must FAIL.
 # MAKE_REFERENCE=1 with v2606 sourced rewrites the reference.
 #
 # Usage: tests/utilities/topo_refine2606_validation.sh <build-dir> [work-dir]
@@ -40,9 +43,24 @@ REF="$HERE/data/topoRefine2606"
 V=("$BUILD/vela")
 [ "${MAKE_REFERENCE:-}" = 1 ] && V=()
 
-makeCase() {  # dir, distance, inner radius
+makeCase() {  # dir, distance, inner radius, surface apex x
     local c=$1
-    rm -rf "$c" && mkdir -p "$c/system" "$c/constant"
+    rm -rf "$c" && mkdir -p "$c/system" "$c/constant/triSurface"
+    # A closed tetrahedron (outward normals) around part of the square.
+    python3 - "$c/constant/triSurface/blob.stl" "$4" << 'PY'
+import sys
+a = float(sys.argv[2])
+v = [(0.15, 0.1, -1.0), (0.9, 0.3, -1.0), (0.3, 0.85, -1.0), (a, 0.45, 1.5)]
+t = [(0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3)]
+with open(sys.argv[1], "w") as f:
+    f.write("solid blob\n")
+    for i, j, k in t:
+        f.write("  facet normal 0 0 0\n    outer loop\n")
+        for n in (i, j, k):
+            f.write("      vertex %.6g %.6g %.6g\n" % v[n])
+        f.write("    endloop\n  endfacet\n")
+    f.write("endsolid blob\n")
+PY
     cat > "$c/system/controlDict" << 'EOF'
 /*--------------------------------*- C++ -*----------------------------------*\
 | =========                 |                                                 |
@@ -88,6 +106,8 @@ actions
     { name p1; type pointSet; action new; source cellToPoint; set c1; option all; }
     { name pz1; type pointZoneSet; action new; source setToPointZone; set p1; }
     { name r1; type cellSet; action new; source cylinderAnnulusToCell; p1 (0.5 0.5 -1); p2 (0.5 0.5 1); innerRadius $3; outerRadius 0.4; }
+    { name s1; type cellSet; action new; source searchableSurfaceToCell; surfaceType triSurfaceMesh; surfaceName blob.stl; }
+    { name s2; type cellSet; action new; source searchableSurfaceToCell; surfaceType closedTriSurfaceMesh; surfaceName blob.stl; }
 );
 EOF
     cat > "$c/system/topoSetDict_level2" << 'EOF'
@@ -131,7 +151,7 @@ logOf() {  # from the first "Reading"/"Refining" line, End and paths dropped
     sed -n '/^Reading \|^Refining /,$p' | grep -v '^End$' | sed -e '/^$/d' -e 's|"/[^"]*/\([0-9]*/polyMesh/cellMap\)"|"\1"|'
 }
 FILES="constant/polyMesh/cellZones constant/polyMesh/faceZones constant/polyMesh/pointZones"
-for s in d1 d2 d3 d4 c1 c2 c3 z1 f1 fz1 p1 pz1 r1; do FILES="$FILES constant/polyMesh/sets/$s"; done
+for s in d1 d2 d3 d4 c1 c2 c3 z1 f1 fz1 p1 pz1 r1 s1 s2; do FILES="$FILES constant/polyMesh/sets/$s"; done
 for t in 1 2; do
     for f in points faces owner neighbour boundary cellMap sets/refinedCells; do FILES="$FILES $t/polyMesh/$f"; done
 done
@@ -140,7 +160,7 @@ LOGS="topoSet refineMesh topoSet2 refineMesh2"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v topoSet >/dev/null || { echo "OpenFOAM v2606 is not sourced"; exit 1; }
-    makeCase "$WORK/case" 0.12 0.15
+    makeCase "$WORK/case" 0.12 0.15 0.55
     runCase "$WORK/case" || { echo "OpenFOAM failed"; tail -n 5 "$WORK"/case/log.*; exit 1; }
     rm -rf "${REF:?}" && mkdir -p "$REF"
     for f in $FILES; do mkdir -p "$REF/$(dirname "$f")"; body < "$WORK/case/$f" > "$REF/$f"; done
@@ -161,13 +181,13 @@ compare() {  # case dir -> 0 when every file and log matches
 }
 
 fail=0
-makeCase "$WORK/case" 0.12 0.15
+makeCase "$WORK/case" 0.12 0.15 0.55
 if runCase "$WORK/case" && compare "$WORK/case"; then
     echo "PASS case"
 else
     echo "FAIL case"; tail -n 5 "$WORK"/case/log.*; fail=1
 fi
-makeCase "$WORK/control" 0.13 0.2
+makeCase "$WORK/control" 0.13 0.2 0.75
 if runCase "$WORK/control" && compare "$WORK/control" > /dev/null; then
     echo "control unexpectedly PASSED"; fail=1
 else

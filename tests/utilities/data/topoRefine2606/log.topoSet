@@ -62,3 +62,11 @@ Created cellSet r1
     Applying source cylinderAnnulusToCell
     Adding cells with centres within cylinder, with point1 = (0.5 0.5 -1), point2 = (0.5 0.5 1), radius = 0.4, inner radius = 0.15
     cellSet r1 now size 95
+Created cellSet s1
+    Applying source searchableSurfaceToCell
+    Adding cells enclosed by surface 'blob.stl' (type: triSurfaceMesh) ...
+    cellSet s1 now size 19
+Created cellSet s2
+    Applying source searchableSurfaceToCell
+    Adding cells enclosed by surface 'blob.stl' (type: closedTriSurfaceMesh) ...
+    cellSet s2 now size 19
