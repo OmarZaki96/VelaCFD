@@ -8,6 +8,7 @@ usage: poly_hexcore_cases.py sphere <case> <subdivisions>
        poly_hexcore_cases.py volume <case>
        poly_hexcore_cases.py areas <case>
        poly_hexcore_cases.py cellSizes <case> <x> <y> <z> <rmin> <rmax>
+       poly_hexcore_cases.py zoneRadius <case> <cellZone>
 
 sphere: writes <case>/constant/triSurface/sphere.obj (an icosphere of radius
 0.5 at the origin) and prints its enclosed volume (divergence theorem over
@@ -338,6 +339,35 @@ elif sys.argv[1] == 'cellSizes':
             n += 1
             big = max(big, max(max(v[k] for v in q) - min(v[k] for v in q) for k in range(3)))
     print(n, big)
+elif sys.argv[1] == 'zoneRadius':
+    # zoneRadius <case> <cellZone>: cells of the zone, the largest distance
+    # of their centres (mean of points) from the y axis, and the smallest
+    # of the other cells'.
+    d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
+    pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    own = list(map(int, re.findall(r'-?\d+', body(d + '/owner'))))[1:]
+    nei = list(map(int, re.findall(r'-?\d+', body(d + '/neighbour'))))[1:]
+    nc = max(max(own), max(nei, default=-1)) + 1
+    cp = [set() for _ in range(nc)]
+    for i, c in enumerate(own):
+        cp[c].update(faces[i])
+    for i, c in enumerate(nei):
+        cp[c].update(faces[i])
+    text = open(d + '/cellZones').read()
+    m = re.search(sys.argv[3] + r'\s*\{[^}]*?cellLabels\s+List<label>\s+\d+\s*\(([\d\s]*)\)', text)
+    zone = set(map(int, m.group(1).split())) if m else set()
+    rin, rout = 0.0, 1e300
+    for c in range(nc):
+        q = [pts[i] for i in cp[c]]
+        x = sum(v[0] for v in q) / len(q)
+        z = sum(v[2] for v in q) / len(q)
+        r = math.hypot(x, z)
+        if c in zone:
+            rin = max(rin, r)
+        else:
+            rout = min(rout, r)
+    print(len(zone), rin, rout)
 elif sys.argv[1] == 'volume':
     d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
     pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]

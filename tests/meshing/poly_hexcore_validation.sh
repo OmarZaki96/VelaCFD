@@ -245,12 +245,26 @@ zone_case "$WORK/zoneOut" outside
 SPHERE_VOLUME=0
 check zoneSurface_outside "$WORK/zoneOut" 1e-9 pass 0
 zone_check zoneSurface_outside_zones "$WORK/zoneOut" "$(python3 -c "print(128 - $ZONE_SPHERE)")"
+# Must-fail control: an open zone surface (the sphere's upper half
+# removed) that nothing closes off has no inside, and is refused.
 zone_case "$WORK/zoneOpen" inside
-sed -i '$d' "$WORK/zoneOpen/constant/triSurface/sphere.obj"
+python3 - "$WORK/zoneOpen/constant/triSurface/sphere.obj" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+pts = [list(map(float, l.split()[1:4])) for l in lines if l.startswith("v ")]
+keep = []
+for l in lines:
+    if l.startswith("f "):
+        ids = [int(x.split("/")[0]) - 1 for x in l.split()[1:]]
+        if sum(pts[i][2] for i in ids) / len(ids) > 0:
+            continue
+    keep.append(l)
+open(sys.argv[1], "w").write("\n".join(keep))
+PY
 if (cd "$WORK/zoneOpen" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1); then
     echo "FAIL control_zoneOpen: an open zone surface was meshed"; fail=1
 else
-    echo "ok   control_zoneOpen (refused: $(grep -o 'zone surface [^)]*' "$WORK/zoneOpen/log.mesh" | head -1))"
+    echo "ok   control_zoneOpen (refused: $(grep -A1 FATAL "$WORK/zoneOpen/log.mesh" | tail -1))"
 fi
 # cellZoneInside insidePoint: the side holding the point (inside here,
 # outside for a point out of the sphere), as with inside / outside.
@@ -714,6 +728,45 @@ PY
     if [ "$res" = ok ]; then echo "ok   tangentCylinder"; else echo "FAIL tangentCylinder: $res"; fail=1; fi
 }
 tangent_check
+
+# openZoneInside: a cell zone inside an open surface with no insidePoint
+# (annularThermalMixer's "couple": a tube whose ends meet other walls). The
+# side comes from the normals: the zone must be the cells inside the tube,
+# all of them and no others.
+open_zone_check() {
+    local dir="$WORK/openZoneInside" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    python3 - "$dir/constant/triSurface/tube.obj" <<'PY'
+import math, sys
+n, L, r = 48, 2.0, 0.5
+with open(sys.argv[1], "w") as f:
+    for y in (-L, L):
+        for k in range(n):
+            a = 2 * math.pi * (k + 0.5) / n
+            f.write(f"v {r * math.cos(a):.17g} {y} {r * math.sin(a):.17g}\n")
+    for k in range(n):  # normals out of the tube
+        a, b = k + 1, (k + 1) % n + 1
+        f.write(f"f {a} {b + n} {b}\nf {a} {a + n} {b + n}\n")
+PY
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { tube.obj { type triSurfaceMesh; name tube; } }' \
+        'domain { min (-1 -2 -1); max (1 2 1); cellSize 0.25; }' \
+        'locationInMesh (0.8 0.1 0.8);' \
+        'refinement { surfaces { tube { level (2 2); faceZone tube; cellZone core; cellZoneInside inside; } } resolveFeatureAngle 30; nCellsBetweenLevels 2; }' \
+        'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL openZoneInside: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    local got
+    got=$(python3 "$HERE/poly_hexcore_cases.py" zoneRadius "$dir" core)
+    read -r nz rin rout <<<"$got"
+    # (the tube's facets sit up to 0.0011 inside r = 0.5)
+    python3 -c "import sys; sys.exit(0 if $nz > 0 and $rin <= 0.5 and $rout >= 0.49 else 1)" ||
+        res="zone core: $nz cells, centres out to $rin; other cells from $rout (want <= 0.5 and >= 0.49)"
+    if [ "$res" = ok ]; then echo "ok   openZoneInside"; else echo "FAIL openZoneInside: $res"; fail=1; fi
+}
+open_zone_check
 
 # fromSnappy: an OpenFOAM tutorial's own snappyHexMeshDict (flange: a
 # blockMesh background, features, a refinement sphere, layers off) drives

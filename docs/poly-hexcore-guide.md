@@ -102,14 +102,13 @@ installation, `#includeEtc` files are read as empty (they hold the mesh
 quality defaults, which polyHexcoreMesh does not use).
 
 On the 125 snappyHexMesh tutorials of v1912, v2412 and OpenFOAM 13
-(December 2026), 108 mesh straight from their snappyHexMeshDict: 84 pass
+(December 2026), 109 mesh straight from their snappyHexMeshDict: 85 pass
 every checkMesh test and 24 have a few skewed faces (motorBike's tiny rim
 triangles, propeller tips; `skewRefinement` clears most). Of the rest, 7
 are refused (`castellatedMesh false`, and the adjoint reEval cases whose
-dictionary is filled in by their Allrun), 6 fail (annularCombustorTurbine's
-cylindrical background, annularThermalMixer's open zone surface,
-block_with_curvature's `curvatureLevel`, and a surface that an earlier
-Allrun step writes) and 4 have no blockMesh background.
+dictionary is filled in by their Allrun), 5 fail (annularCombustorTurbine's
+sector background with single-triangle blades, block_with_curvature's
+`curvatureLevel`, and a surface that an earlier Allrun step writes) and 4 have no blockMesh background.
 
 ## Refinement regions
 

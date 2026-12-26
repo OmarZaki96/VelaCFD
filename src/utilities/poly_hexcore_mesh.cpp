@@ -4910,9 +4910,13 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     for (std::size_t t = first; t < last; ++t)
                         for (std::size_t k = 0; k < 3; ++k) ++edges[std::minmax(tris[t].p[k], tris[t].p[(k + 1) % 3])];
                     for (const auto& [e, n] : edges) z.closed = z.closed && n == 2;
+                    // Open with inside / outside and no insidePoint: the
+                    // side comes from the surface normals (against them for
+                    // inside), as OpenFOAM decides it for an open surface.
                     if (!z.closed && !z.cellZone.empty() && !z.hasPoint)
-                        io::refuse(kTool, "cellZoneInside " + side + " on zone surface " + name +
-                                              " that is not closed (insidePoint needed)");
+                        std::cout << "Zone " << z.cellZone << ": surface " << name
+                                  << " is open; its cells are those reached from the " << side
+                                  << " of it (by its normals) without crossing it\n";
                 }
                 for (std::size_t t = first; t < last; ++t) {
                     tris[t].patch = z.patchOut;
@@ -7525,18 +7529,32 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                                 cellFaces[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])]
                                     .push_back(mesh.owner[static_cast<std::size_t>(f)]);
                             }
-                        const D3 x = toCube(z.point);
-                        std::size_t seed = 0;
-                        double best = 1e300;
-                        for (std::size_t c = 0; c < cen.size(); ++c) {
-                            const D3 d = sub(cen[c], x);
-                            if (dot(d, d) < best) {
-                                best = dot(d, d);
-                                seed = c;
+                        std::vector<std::size_t> st;
+                        if (z.hasPoint) {
+                            const D3 x = toCube(z.point);
+                            std::size_t seed = 0;
+                            double best = 1e300;
+                            for (std::size_t c = 0; c < cen.size(); ++c) {
+                                const D3 d = sub(cen[c], x);
+                                if (dot(d, d) < best) {
+                                    best = dot(d, d);
+                                    seed = c;
+                                }
                             }
+                            st.push_back(seed);
+                            in[seed] = 1;
+                        } else {
+                            // Every cell beside the surface on the wanted side.
+                            const signed char want = z.inside ? -1 : 1;
+                            for (std::size_t c = 0; c < cen.size(); ++c)
+                                if (sgn[c] == want) {
+                                    st.push_back(c);
+                                    in[c] = 1;
+                                }
+                            if (st.empty())
+                                throw std::runtime_error("zone " + z.cellZone + ": no cell beside the open surface " +
+                                                         z.faceZone + " on its " + (z.inside ? "inside" : "outside"));
                         }
-                        std::vector<std::size_t> st{seed};
-                        in[seed] = 1;
                         while (!st.empty()) {
                             const std::size_t c = st.back();
                             st.pop_back();
@@ -7550,7 +7568,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                         for (char v : in) nIn += v != 0;
                         if (nIn == in.size())
                             throw std::runtime_error("zone " + z.cellZone + ": the open surface " + z.faceZone +
-                                                     " and the walls do not close off insidePoint's side");
+                                                     " and the walls do not close off " +
+                                                     (z.hasPoint ? "insidePoint's side" : "one side"));
                     }
                 } else if (z.hasPoint) {
                     const D3 x = toCube(z.point);
