@@ -933,7 +933,8 @@ void TurbulenceFields::execute() {
             scalar b = 0;
             if (it.field == "fd") {
                 model.desFd(it.s->internal().data(), &b);
-                it.s->boundary().assign(std::vector<scalar>(nuEff[1].size(), b));
+                if (!model.desFdBoundary(it.s->boundary().data()))
+                    it.s->boundary().assign(std::vector<scalar>(nuEff[1].size(), b));
             } else {
                 model.lesRegion(it.s->internal().data());
                 if (model.lesRegionBoundary(it.s->boundary().data())) continue;

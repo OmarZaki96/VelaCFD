@@ -42,10 +42,16 @@ public:
     void correct(bool finalIter) override;
     bool lesRegion(scalar* out) const override;
     bool desFd(scalar* out, scalar* boundary) const override;
+    bool desFdBoundary(scalar* boundary) const override;
     const Array<scalar>* lesDeltaField(const std::string& name) const override {
         if (name == "delta") return &delta_;
         return name == "hmax" && hmax_.size() > 0 ? &hmax_ : nullptr;
     }
+    // Public only because it launches device lambdas: v2412 DDES `shielding
+    // ZDES2020` (Deck & Renard 2020) fd per cell (out) and, when given, per
+    // uncoupled boundary face (outBoundary), from the current nuTilda, nuEff
+    // and grad(U).
+    void zdesFd(const fv::volTensorField& gradU, scalar* out, scalar* outBoundary) const;
 
     struct DesCoeffs {
         scalar CDES, ck, Ct3, Ct4, fwStar, Cd1, Cd2;
@@ -59,15 +65,15 @@ public:
         scalar Ctrans = 67.7;
         // v2412 IDDES `fe false`: the Gritskevich et al. (2011) form.
         bool fe = true;
-        // v2412 SpalartAllmarasDDES `shielding ZDES2020` (Deck & Renard):
-        // fd is reduced by the nuTilda and vorticity wall-normal gradients.
-        bool zdes = false, usefP2 = false;
-        scalar Cd3 = 25, Cd4 = 0.03, betaZDES = 2.5;
         // psi without the low-Re correction: 1 in v1912, 0 in v2412 (its
         // psi field starts at zero and only the correction fills it).
         scalar psiUncorrected = 1;
         DesMode mode;
         IddesCoeffs iddes;
+        // v2412 DDES shielding ZDES2020 (fd from zdesFd).
+        bool zdes = false;
+        scalar Cd3 = 25, Cd4 = scalar(0.03), betaZDES = scalar(2.5);
+        bool usefP2 = false;
     };
 
 private:
@@ -78,13 +84,15 @@ private:
     Array<scalar> hmax_;   // IDDES: the hmax of IDDESDelta [nCells]
     std::unique_ptr<VanDriestDelta> vanDriest_;  // delta vanDriest
     std::unique_ptr<VorticityDelta> vortDelta_;  // delta DeltaOmegaTilde or SLADelta (v2412)
+    // ZDES2020: the nearest-wall unit normals (wallDist n) of the cells and
+    // of the uncoupled boundary faces (wall faces: their own normal).
+    Array<Vec3> wallN_, wallNb_;
+    mutable Array<scalar> yBoundaryDevice_;
     void updateVorticityDelta();
-    Array<Vec3> wallN_;  // ZDES2020: wallDist n [nCells]
 
 public:
-    // ZDES2020: grad(nuTilda) & n and grad(mag(curl(U))) & n per cell.
-    // (Public: CUDA device lambdas need a public enclosing function.)
-    void zdesTerms(Array<scalar>& gn, Array<scalar>& gw) const;
+    // Public: nvcc needs the parent of an extended __device__ lambda public.
+    void updateWallNormals();
 };
 
 // kOmegaSSTDES, kOmegaSSTDDES and kOmegaSSTIDDES: k dissipation

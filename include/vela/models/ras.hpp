@@ -183,14 +183,8 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 // wall faces SMALL, other boundary faces their cell's value (coupled faces
 // are left for the caller to evaluate). Not in single-precision builds.
 // withNormals: also the unit normal of each cell's nearest wall triangle
-// (OpenFOAM v2412 patchDistMethods::exact with wallDist nRequired).
+// (distributedTriSurfaceMesh::getNormal), in normals.
 WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres, bool withNormals = false);
-
-// OpenFOAM v2412's exactDistance wall distance (serial): each cell centre's
-// distance to the nearest point of the triangulated wall faces (cells);
-// wall faces SMALL, other boundary faces their cell's value (coupled faces
-// are left for the caller to evaluate). Not in single-precision builds.
-WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres);
 
 // OpenFOAM 13's meshWave wall distance correction (fvPatchDistWave::
 // correct): a second face-cell wave carrying the nearest wall-face polygon
