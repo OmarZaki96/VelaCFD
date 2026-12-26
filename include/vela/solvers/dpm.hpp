@@ -102,6 +102,10 @@ private:
     // ddt(alphac) uses the previous step's alphac; in the first step the old
     // level is created on first use, after the update (zero rate).
     Array<scalar> alphacOld_;
+    // p at the start of the outer corrector (pimple.storePrevIter) and
+    // whether it is the final one (the field relaxation factor's Final).
+    Array<scalar> pPrev_, pPrevB_;
+    bool finalOuter_ = true;
     // Cloud momentum source: the implicit coefficient (diagonal, per cell,
     // already divided by rhoc) and the explicit part per unit volume.
     Array<scalar> cloudDiag_;

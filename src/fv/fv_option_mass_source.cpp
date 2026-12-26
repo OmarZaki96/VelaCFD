@@ -79,7 +79,11 @@ public:
         // OpenFOAM 13 phase massSource (multiphaseEuler): the fields of the
         // phase (U.<phase>, T.<phase>, ...) and its continuity, the density
         // thermo:rho.<phase>.
-        phase_ = coeffs().getOrDefault<std::string>("phase", "");
+        // OpenFOAM 14 VoF phase sources (below) name the mixture's fields:
+        // the phase is an Euler-Euler phase only when it has its own U or T.
+        const std::string ph = coeffs().getOrDefault<std::string>("phase", "");
+        const fs::path t0 = fs::path(host.dir(host.startTime));
+        if (!ph.empty() && (fs::exists(t0 / ("U." + ph)) || fs::exists(t0 / ("T." + ph)))) phase_ = ph;
         const std::string sfx = phase_.empty() ? "" : "." + phase_;
         if (!phase_.empty()) rhoName_ = "thermo:rho" + sfx;
         // volumeSource (incompressible solvers): a volumetric flow rate
@@ -94,14 +98,14 @@ public:
         // OpenFOAM 14 phase massSource (compressibleVoF): a source of the
         // phase's continuity; the mixture's momentum, energy and turbulence
         // equations take it mass-weighted (the solver adds the phase terms).
-        if (const io::Entry* pe = coeffs().findEntry("phase")) {
+        if (const io::Entry* pe = phase_.empty() ? coeffs().findEntry("phase") : nullptr) {
             if (!volume_ && host.volumeSources)
                 io::refuse("fvModels", name_ +
                                            ": massSource of one phase is supported in compressibleVoF "
                                            "(incompressibleVoF takes volumeSource)");
-            phase_ = io::toString(pe->stream());
-            alphaName_ = coeffs().getOrDefault<std::string>("alpha", "alpha." + phase_);
-            if (volume_) rhoPhase_ = phaseDensity(host, phase_);
+            vofPhase_ = io::toString(pe->stream());
+            alphaName_ = coeffs().getOrDefault<std::string>("alpha", "alpha." + vofPhase_);
+            if (volume_) rhoPhase_ = phaseDensity(host, vofPhase_);
         }
         readSources(host);
         std::vector<std::string> names;
@@ -140,7 +144,7 @@ public:
         Sp.assign(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(0)));
     }
     bool phaseContinuity(Array<scalar>& S) override {
-        if (phase_.empty() || !volume_) return false;
+        if (vofPhase_.empty() || !volume_) return false;
         const label nc = host_.ctx.nCells();
         const std::vector<scalar> s = rates();
         std::vector<scalar> o(static_cast<std::size_t>(nc), scalar(0));
@@ -149,7 +153,7 @@ public:
         return true;
     }
     bool phaseMass(Array<scalar>& S, Array<scalar>& T, Array<Vec3>& U) override {
-        if (phase_.empty() || volume_) return false;
+        if (vofPhase_.empty() || volume_) return false;
         const label nc = host_.ctx.nCells();
         const std::vector<scalar> s = rates();
         // The energy source takes he(T of the condition): a condition with
@@ -210,7 +214,7 @@ private:
     std::string phase_, rhoName_;
     bool continuityUsed_ = false;
     bool volume_ = false;
-    std::string phase_, alphaName_;  // phase volumeSource (OpenFOAM 14 incompressibleVoF)
+    std::string vofPhase_, alphaName_;  // phase volume/massSource (OpenFOAM 14 VoF)
     scalar rhoPhase_ = 1;
 
     // rho of constant/physicalProperties.<phase> (OpenFOAM reads it there).
@@ -514,7 +518,7 @@ public:
         if constexpr (std::is_same_v<T, Vec3>) {
             // A phase source in the mixture momentum equation: rho_phase
             // times the volumetric source (OpenFOAM's eqn += rhoi*volEqn).
-            if (!phase_.empty() && volume_)
+            if (!vofPhase_.empty() && volume_)
                 for (std::size_t i = 0; i < S.size(); ++i) {
                     su[i] = rhoPhase_ * su[i];
                     sp[i] = rhoPhase_ * sp[i];

@@ -2316,10 +2316,10 @@ estimate = 240
 
 [[gate]]
 name = "oversetV2412"
-title = "OpenFOAM v2412 overset solvers (overLaplacian, overPimple, overInter, overInterPhaseChange, overCompressibleInter, overRho, overBuoyant) against stored v2412 results"
+title = "OpenFOAM v2412 overset solvers (overLaplacian, overPimple incl. linearUpwind and cellLimited leastSquares, overInter, overInterPhaseChange, overCompressibleInter, overRho, overBuoyant) against stored v2412 results"
 shard = "multiphase-b"
 script = "tests/solvers/overset_v2412_validation.sh"
-estimate = 420
+estimate = 435
 
 [[gate]]
 name = "sphereDropV2412"
@@ -3192,4 +3192,11 @@ name = "v2412ReferenceSets"
 title = "v2412 sets results and one-file raw sets, valueAverage's regionFunctionObject.dat, reference refValue (functionObjectValue, sample, constant), binField and unprefixed forceCoeffs fields against a stored v2412 reference"
 shard = "heat-b"
 script = "tests/functionObjects/v2412_reference_sets_results_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13VoFPcorrNames"
+title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr settings, alphaPhi.<phase> and rho written, and a restart from OpenFOAM 13's own fields, against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
 estimate = 1

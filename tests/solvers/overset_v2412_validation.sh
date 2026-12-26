@@ -225,7 +225,7 @@ check "$C" 0.003 U p cellTypes
 # rotatingSquare case divScheme nSteps
 RSQ_MESH="$REF/rotatingSquareMesh"
 rotatingSquare() {
-local c=$1 div=$2 n=$3 end
+local c=$1 div=$2 n=$3 grad=${4:-Gauss linear} end
 end=$(python3 -c "print(repr(0.02 * $n))")
 rm -rf "$c"
 mkdir -p "$c/constant/polyMesh" "$c/system" "$c/0"
@@ -250,7 +250,7 @@ EOF
 } > "$c/system/controlDict"
 { rsqHeader dictionary fvSchemes; cat <<EOF
 ddtSchemes { default Euler; }
-gradSchemes { default Gauss linear; }
+gradSchemes { default $grad; }
 divSchemes
 {
     default none;
@@ -400,6 +400,22 @@ check "$C" 0.04 U p cellTypes
 
 # The walls as a symmetry patch: HbyA is a copy of U assigned rAU*H, so the
 # symmetry condition evaluates and carries no normal flux.
+# linearUpwind: its correction enters as fvc::surfaceIntegrate, whose result
+# interpolates its interpolated cells.
+C="$WORK/rotatingSquareLinearUpwind"
+echo "== rotatingSquareLinearUpwind"
+rotatingSquare "$C" "Gauss linearUpwind grad(U)" 2
+run "$C" overPimpleDyMFoam
+check "$C" 0.04 U p cellTypes
+
+# leastSquares and cellLimited take the overset patch's neighbour value,
+# which is zero (oversetFvPatchField::patchNeighbourField).
+C="$WORK/rotatingSquareLeastSquares"
+echo "== rotatingSquareLeastSquares"
+rotatingSquare "$C" "Gauss limitedLinear 1" 2 "cellLimited leastSquares 1"
+run "$C" overPimpleDyMFoam
+check "$C" 0.04 U p cellTypes
+
 C="$WORK/rotatingSquareSymmetry"
 echo "== rotatingSquareSymmetry"
 rotatingSquare "$C" "Gauss linear" 3

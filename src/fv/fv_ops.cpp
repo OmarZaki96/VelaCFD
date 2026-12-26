@@ -1658,7 +1658,8 @@ functionObjects::CellPointInterpolation makePointInterpolation(const FvContext& 
 
 class PointLinearData : public RegistryObject {
 public:
-    explicit PointLinearData(const FvContext& ctx) : interp(makePointInterpolation(ctx)) {
+    explicit PointLinearData(const FvContext& ctx)
+        : interp(makePointInterpolation(ctx)), version(ctx.mesh().geometryVersion()) {
         const label nf = ctx.nFaces();
         Array<scalar> w(nf);
         linalg::copy(w.span(), Span<const scalar>(ctx.view().m.weights, nf));
@@ -1694,6 +1695,7 @@ public:
         }
     }
     functionObjects::CellPointInterpolation interp;
+    std::uint64_t version;  // mesh geometry it was built for (moving meshes rebuild)
     std::vector<scalar> weights;
     std::vector<label> fvFace;
     std::unordered_map<label, Vec3> procNbrC;
@@ -1718,7 +1720,7 @@ Array<T> pointLinearCorrection(const VolField<T>& vf) {
                                       " on a mesh with coupled patches other than cyclic and processor ones");
     FieldRegistry& reg = ctx.registry();
     auto data = std::dynamic_pointer_cast<PointLinearData>(reg.object("fv:pointLinear"));
-    if (!data) {
+    if (!data || data->version != ctx.mesh().geometryVersion()) {
         data = std::make_shared<PointLinearData>(ctx);
         reg.storeObject("fv:pointLinear", data);
     }
@@ -1987,7 +1989,10 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     // stored patch value (stale after the mesh update's interpolation).
     // Derived fields (magSqr(U) of the limiters, ...) have the overset
     // patch too, since it is a constraint type: go by the mesh patch.
-    Array<T> vbOverset;
+    Array<T> vbOverset, vbOversetNei;
+    // The neighbour value of such a patch (patchNeighbourField) is zero:
+    // that is what leastSquares and the cell limiters take there.
+    const T* vbNei = vb;
     if (io::v2412Dialect() && ctx.overset()) {
         const auto& mp = ctx.mesh().patches();
         bool any = false;
@@ -2005,11 +2010,21 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
                         ob[f - v.m.nInternalFaces] = vi[v.m.owner[f]];
                     });
             }
+            vbOversetNei = vf.boundary().clone();
+            T* nb = vbOversetNei.data();
+            for (label i = 0; i < vf.nPatches(); ++i) {
+                const PatchField<T>& pf = vf.patchField(i);
+                if (pf.size() == 0 || mp[i].type != "overset") continue;
+                const label b0 = pf.start() - v.m.nInternalFaces;
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label j) { nb[b0 + j] = FieldTraits<T>::uniform(0); });
+            }
             vb = vbOverset.data();
+            vbNei = vbOversetNei.data();
         }
     }
     if (s.kind == GradScheme::Kind::leastSquares) {
-        lsGradKernel(v, vi, vb, g.internal().data());
+        lsGradKernel(v, vi, vbNei, g.internal().data());
     } else if (s.kind == GradScheme::Kind::pointCellsLeastSquares) {
         pointCellsLSGrad(vf, g.internal().data());
     } else if (s.kind == GradScheme::Kind::fourth) {
@@ -2126,7 +2141,7 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
         }
     } else if (s.cellLimited && s.multiDirectional) {
         // OpenFOAM returns the unlimited gradient for k < SMALL.
-        if (s.limitCoeff >= smallNum) cellMDLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+        if (s.limitCoeff >= smallNum) cellMDLimitKernel(v, vi, vbNei, s.limitCoeff, g.internal().data());
         interp();
     } else if (s.cellLimited) {
         // OpenFOAM's small: DBL_EPSILON in OpenFOAM 13, SMALL (1e-15) in
@@ -2152,7 +2167,7 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
         } else if (s.limiter == GradScheme::Limiter::Venkatakrishnan) {
             lf.fn = 2;
         }
-        cellLimitKernel(v, vi, vb, s.limitCoeff, small, g.internal().data(), lf);
+        cellLimitKernel(v, vi, vbNei, s.limitCoeff, small, g.internal().data(), lf);
         interp();
     }
     // Coupled patches: the gradient across the coupling (OpenFOAM evaluates
@@ -2654,7 +2669,20 @@ FvMatrix<T> assembleDiv(const surfaceScalarField& phi, VolField<T>& psi, const A
         const T* pc = corr->data();
         const scalar* pphi = phi.values().data();
         parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pf[f] = pphi[f] * pc[f]; });
-        surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
+        bool done = false;
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            const Overset* ov = ctx.overset();
+            if (ov && !ov->solving()) {
+                // Overset: the surfaceIntegrate result corrects its boundary
+                // conditions, which interpolates its interpolated cells.
+                Array<T> d(ctx.nCells());
+                surfaceSumKernel(v, ffc.data(), 1, true, false, d.data());
+                ov->interpolate(d.data());
+                subtractVolumeScaledKernel(v, d.data(), M.source().data());
+                done = true;
+            }
+        }
+        if (!done) surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
     }
 
     if (bounded) {
