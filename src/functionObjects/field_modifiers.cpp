@@ -2161,7 +2161,9 @@ SetFlow::SetFlow(Host& host, std::string name, const io::Dictionary& dict)
         const auto& U = host.U();
         for (std::size_t i = 0; i < pl.size(); ++i) {
             const std::string& t = U.patchField(static_cast<label>(i)).type();
-            if (t != "zeroGradient" && t != "empty")
+            // (processor patches take the neighbour cells' values, and their
+            // faces get phi from the raw face centres as other boundary faces)
+            if (t != "zeroGradient" && t != "empty" && pl[i].type != "processor")
                 io::refuse("functionObjects", dict.path() + ": setFlow mode " + mode + " with a " + t + " U patch (" +
                                                   pl[i].name + "); zeroGradient and empty are implemented");
         }
