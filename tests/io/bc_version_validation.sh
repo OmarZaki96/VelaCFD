@@ -34,7 +34,13 @@
 #     on a processor without their faces;
 #   v2412Decomposed (v2412, as above): decomposePar starts an inletOutlet
 #     without a value entry from the cells next to the patch (v2412's
-#     extrapolateInternal), plus the decomposePar rules above.
+#     extrapolateInternal), plus the decomposePar rules above;
+#   of13Decomposed (OpenFOAM 13, as above): decomposePar writes
+#     pressureInletOutletVelocity's tangentialVelocity as the Function1 it
+#     is in OpenFOAM 13 (a field in v1912/v2412), uniformTotalPressure p0
+#     at the start time. No wall functions: OpenFOAM 13's own near-wall
+#     distance (nearWallDist) changes with the decomposition (~5e-7 in nut
+#     next to a processor cut; VelaCFD gives its serial value).
 # Every case: a 2-D channel (480 cells graded to both walls), simpleFoam /
 # incompressibleFluid, kEpsilon or kOmegaSST, upwind (no limiter ties on
 # the uniform initial fields), five SIMPLE iterations with tight solver
@@ -58,7 +64,7 @@ REF="$HERE/data/bcVersions"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_BC_TOL:-1e-9}
 END=5
-CASES=${VELA_BC_CASES:-"v2412Blend v2412SST v1912Pressure v1912OutletInlet of13Walls of13Ramp v1912Decomposed v2412Decomposed"}
+CASES=${VELA_BC_CASES:-"v2412Blend v2412SST v1912Pressure v1912OutletInlet of13Walls of13Ramp v1912Decomposed v2412Decomposed of13Decomposed"}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
@@ -217,6 +223,14 @@ EOF
             pin='type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;'
             Uin='type pressureInletOutletVelocity; value uniform (10 0 0);'
             kout='type inletOutlet; inletValue uniform 0.2;' ;;
+        of13Decomposed)
+            Ui='uniform (10 0 0)'
+            pin='type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;'
+            Uin='type pressureInletVelocity; value uniform (10 0 0);'
+            Uout='type pressureInletOutletVelocity; tangentialVelocity uniform (0 1 0); value uniform (10 0 0);'
+            kU='type fixedValue; value uniform 1e-10;' kL=$kU
+            eU='type zeroGradient;' eL=$eU
+            nU='type calculated; value uniform 0;' nL=$nU ;;
         of13Walls)
             Ui='uniform (5 0.1 0)'
             nU='type nutUSpaldingWallFunction; maxIter 3; tolerance 1e-3; value uniform 0;'
