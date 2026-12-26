@@ -15,6 +15,7 @@
 // dictionary), environmentVariable, userValue and functionObjectValue (a
 // result another function object publishes).
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <cctype>
 #include <cstdio>
@@ -124,8 +125,10 @@ std::string clockNow() {
 // directory, as OpenFOAM opens them.
 std::string expandPath(const std::string& raw, const std::string& caseDir) {
     std::string p = raw;
-    for (const auto& [tag, sub] : {std::pair<std::string, std::string>{"<case>", ""}, {"<system>", "/system"},
-                                   {"<constant>", "/constant"}})
+    // (a named array: CUDA 12.6 cannot deduce a braced list's type here)
+    using Tag = std::pair<std::string, std::string>;
+    const std::array<Tag, 3> tags{Tag{"<case>", ""}, Tag{"<system>", "/system"}, Tag{"<constant>", "/constant"}};
+    for (const auto& [tag, sub] : tags)
         if (p.rfind(tag, 0) == 0) {
             p = caseDir + sub + p.substr(tag.size());
             break;
