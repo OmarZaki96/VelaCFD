@@ -159,11 +159,11 @@ def render(vela):
                 for a, n in sorted(apps, key=lambda x: x[0].lower())],
                ["Application", "What it solves", "Validation against OpenFOAM"])
     missing = sorted((x for x in of_solvers if x not in app_names), key=str.lower)
-    L += ["", f"### OpenFOAM v1912 solvers not supported yet ({len(missing)})", "",
-          "A case naming one of these stops with `unsupported [application]`. Many are",
-          "variants (`*DyMFoam`) or rarely used; the [roadmap](roadmap.md) says what",
-          "is planned.", ""]
-    L += columns(missing)
+    if missing:
+        L += ["", f"### OpenFOAM v1912 solvers not supported yet ({len(missing)})", "",
+              "A case naming one of these stops with `unsupported [application]`; the",
+              "[roadmap](roadmap.md) says what is next.", ""]
+        L += columns(missing)
     L += ["", "## Utilities", "",
           "`vela <utility>` writes the same files as the OpenFOAM utility of that name,",
           "so a case can be meshed, set up and post-processed without OpenFOAM. See",
