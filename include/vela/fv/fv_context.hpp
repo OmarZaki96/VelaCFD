@@ -264,6 +264,12 @@ public:
     void add(const VolField<scalar>& f);
     // Registers f under another name (a phase density as thermo:rho.<phase>).
     void add(const std::string& name, const VolField<scalar>& f) { scalars_[name] = &f; }
+    // A field computed when it is looked up (OpenFOAM 13's stored thermo
+    // fields that VelaCFD derives, kappa.<phase>): scalarField(name) calls
+    // f when no field of that name is registered.
+    void addComputed(const std::string& name, std::function<const VolField<scalar>*()> f) {
+        computedScalars_[name] = std::move(f);
+    }
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
     void add(const std::string& name, const SurfaceField<scalar>& f) { surfaces_[name] = &f; }
@@ -436,6 +442,7 @@ private:
     long long timeIndex_ = 0;
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;
+    std::map<std::string, std::function<const VolField<scalar>*()>> computedScalars_;
     std::map<std::string, const VolField<Vec3>*> vectors_;
     std::map<std::string, std::array<double, 7>> modelSources_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;

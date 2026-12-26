@@ -380,7 +380,9 @@ void FieldRegistry::remove(const std::string& name) {
 }
 const VolField<scalar>* FieldRegistry::scalarField(const std::string& name) const {
     const auto it = scalars_.find(name);
-    return it == scalars_.end() ? nullptr : it->second;
+    if (it != scalars_.end()) return it->second;
+    const auto c = computedScalars_.find(name);
+    return c == computedScalars_.end() ? nullptr : c->second();
 }
 const VolField<Vec3>* FieldRegistry::vectorField(const std::string& name) const {
     const auto it = vectors_.find(name);

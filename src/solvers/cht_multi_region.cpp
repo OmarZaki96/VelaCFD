@@ -224,6 +224,9 @@ struct ChtMultiRegionSolver::Region {
     thermo::FluidThermo* thermo = nullptr;
     const fv::volScalarField* p = nullptr;
     Array<scalar> kappaB;  // conductivity on the boundary faces (coupled conditions)
+    // OpenFOAM 13 solids: the temperature as read, before the set-up update
+    // of the coupled walls (function objects executed at the start see it).
+    std::unique_ptr<fv::volScalarField> startT;
     // Solid regions.
     std::unique_ptr<io::Case> cs;
     std::unique_ptr<FvMesh> mesh;
@@ -2647,6 +2650,12 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         // after an OpenFOAM 13 mesh swap: the mapped values stay until the
         // conditions are next updated.
         if (rp->euler || carried) continue;
+        if (io::foundationDialect() && rp->solid && rp->thermo) {
+            const fv::volScalarField& T = rp->thermo->T();
+            rp->startT = std::make_unique<fv::volScalarField>(*rp->ctx, T.name() + ":start", scalar(0), "calculated");
+            rp->startT->internal() = T.internal().clone();
+            rp->startT->boundary() = T.boundary().clone();
+        }
         updateCoupledTemperature(*rp, false);
         rp->temperature().correctBoundaryConditions();
     }
@@ -2771,6 +2780,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
                         if (sr->thermo && n == sr->thermo->T().name()) return &sr->thermo->T();
                         if (sr->p && n == sr->p->name()) return sr->p;
                         if (sr->rho && n == sr->rho->name()) return sr->rho.get();
+                        if (sr->startT && n == sr->startT->name()) return sr->startT.get();
                         return nullptr;
                     };
                     h = std::make_unique<functionObjects::RegionHost>(primary, std::move(rr));
@@ -2805,11 +2815,12 @@ void ChtMultiRegionSolver::createFunctionObjects() {
             continue;
         }
         if (type != "externalCoupled") {
-            io::notices().ignored(*fos, e->keyword(),
-                                  "function object " + e->keyword() + " (" + type +
-                                      "): multi-region cases run externalCoupled, function objects of a "
-                                      "fluid region, and probes, volFieldValue, fieldMinMax and fieldExtents "
-                                      "of a solid region");
+            io::notices().ignored(
+                *fos, e->keyword(),
+                "function object " + e->keyword() + " (" + type +
+                    "): multi-region cases run externalCoupled, function objects of a "
+                    "fluid region, and probes, volFieldValue, surfaceFieldValue, fieldMinMax, fieldExtents and "
+                    "wallHeatFlux of a solid region");
             continue;
         }
         if (external_)

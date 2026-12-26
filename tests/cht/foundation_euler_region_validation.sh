@@ -29,7 +29,12 @@
 # water's wallHeatFlux (eddyDiffusivity: alpha (kappa + Cp alphat)
 # snGrad(T), the coupled wall's snGrad from its mixed coefficients), whose
 # wall values are compared, and writeObjects of rho.water and alphat.water
-# (written under those names).
+# (written under those names), and of OpenFOAM 13's stored thermo fields
+# mu.water, psi.water and kappa.water (compared). A wallHeatFlux of the
+# solid region (region solid: kappa snGrad(T), the coupled wall's from its
+# coefficients, as read at the start) is compared on the walls and in its
+# file (OpenFOAM 13's layout: min, max, Q and q per patch, a row at the
+# start).
 # A third case runs the laminar one decomposed on 2 processors (the fluid
 # split in x, the solid in y, so processor 0 holds none of the solid's
 # coupled faces and its fluid faces sample processor 1's), from OpenFOAM
@@ -104,7 +109,14 @@ functions
         type            writeObjects;
         libs            ("libutilityFunctionObjects.so");
         region          fluid;
-        objects         (rho.water alphat.water);
+        objects         (rho.water alphat.water mu.water psi.water kappa.water);
+        writeControl    writeTime;
+    }
+    solidWallHeatFlux
+    {
+        type            wallHeatFlux;
+        libs            ("libfieldFunctionObjects.so");
+        region          solid;
         writeControl    writeTime;
     }
 }
@@ -349,6 +361,8 @@ decomposeDict() {  # <file> <simple n>
       printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n %s; }\n' "$2"; } > "$1"
 }
 FIELDS="fluid/T.oil fluid/T.water solid/T fluid/U.oil fluid/U.water fluid/alpha.oil fluid/p_rgh"
+# The turbulent case's writeObjects of OpenFOAM 13's stored thermo fields.
+TURBFIELDS="fluid/mu.water fluid/psi.water fluid/kappa.water"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v foamMultiRun >/dev/null || { echo "OpenFOAM 13 is not sourced"; exit 1; }
@@ -363,8 +377,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             foamMultiRun > log.foamMultiRun 2>&1)
         mkdir -p "$REF/fluid" "$REF/solid"
         fields=$FIELDS
-        [ $TURB = 1 ] && fields="$FIELDS fluid/k.water fluid/wallHeatFlux.water"
+        [ $TURB = 1 ] && fields="$FIELDS fluid/k.water fluid/wallHeatFlux.water $TURBFIELDS solid/wallHeatFlux"
         for f in $fields; do gzip -9 -n -c "$WORK/ref$TURB/$END/$f" > "$REF/$f.gz"; done
+        [ $TURB = 1 ] && gzip -9 -n -c "$WORK/ref1/postProcessing/solid/solidWallHeatFlux/0/wallHeatFlux.dat" \
+            > "$REF/solidWallHeatFlux.dat.gz"
     done
     # The decomposed case: OpenFOAM 13 decomposePar's processor meshes and
     # fields (input) and its 2-processor run (reference).
@@ -432,6 +448,27 @@ sys.exit(0 if d <= 1e-8 else 1)
 PY
 }
 
+# compareTable <run dir>: the solid's wallHeatFlux file (OpenFOAM 13
+# layout: time, patch, min, max, Q, q; a row per wall patch at the start
+# and at every write), each number within 1e-8 of max(|reference|, 1).
+compareTable() {
+    python3 - "$REF/solidWallHeatFlux.dat.gz" "$1/postProcessing/solid/solidWallHeatFlux/0/wallHeatFlux.dat" <<'PY'
+import gzip, sys
+a = gzip.open(sys.argv[1], "rt").read().splitlines()
+b = open(sys.argv[2]).read().splitlines()
+ok = len(a) == len(b) and [l for l in a if l.startswith("#")] == [l for l in b if l.startswith("#")]
+d = 0.0
+for x, y in zip(a, b):
+    if x.startswith("#"): continue
+    x, y = x.split("\t"), y.split("\t")
+    ok = ok and len(x) == len(y) == 6 and x[1] == y[1]
+    for u, v in zip(x[:1] + x[2:], y[:1] + y[2:]):
+        d = max(d, abs(float(u) - float(v)) / max(abs(float(u)), 1.0))
+print(f"   solid wallHeatFlux.dat: {len(b)} lines (reference {len(a)}), max rel diff {d:.3e}")
+sys.exit(0 if ok and d <= 1e-8 else 1)
+PY
+}
+
 # compare <run dir>: temperatures relative to their change from the start,
 # the rest relative to their ranges, within 1e-8.
 compare() {
@@ -442,6 +479,8 @@ def internal(text):
     body = text[text.index("internalField"):]
     body = body[: body.index("boundaryField")]
     m = re.search(r"List<\w+>\s*(\d+)\s*\(", body)
+    if not m:  # uniform
+        return [float(num.findall(body[len("internalField"):])[0])]
     return [float(x) for x in num.findall(body[m.end():])]
 ref, run, end = sys.argv[1:4]
 ok = True
@@ -474,8 +513,9 @@ echo "-- the same with turbulent water (kOmegaSST, eddyDiffusivity alphat, fixed
 TURB=1
 REF=$REF0/turbulent
 SAVED=$FIELDS
-FIELDS="$FIELDS fluid/k.water"
+FIELDS="$FIELDS fluid/k.water $TURBFIELDS"
 if run "$WORK/turbulent" 200 && compare "$WORK/turbulent" && compareWall "$WORK/turbulent" fluid/wallHeatFlux.water &&
+    compareWall "$WORK/turbulent" solid/wallHeatFlux && compareTable "$WORK/turbulent" &&
     grep -q "object *rho.water;" "$WORK/turbulent/$END/fluid/rho.water"; then
     echo "   PASS"
 else

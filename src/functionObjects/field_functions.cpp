@@ -2969,6 +2969,14 @@ void WriteObjects::write() {
                 dims = solvers::dimensions(0, 2, -2);
             else if (o.rfind("rho.", 0) == 0)
                 dims = solvers::dimensions(1, -3, 0);
+            else if (o.rfind("mu.", 0) == 0)
+                dims = solvers::dimensions(1, -1, -1);
+            else if (o.rfind("psi.", 0) == 0)
+                dims = solvers::dimensions(0, -2, 2);
+            else if (o.rfind("kappa.", 0) == 0) {
+                dims = solvers::dimensions(1, 1, -3);
+                dims.exponents[3] = -1;
+            }
             // Under the requested name: a phase's thermo field can be found
             // by its OpenFOAM name (h.liquid) while it carries another.
             io::FieldData d = solvers::toFieldData(*f, dims);

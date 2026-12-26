@@ -1468,6 +1468,20 @@ void TwoPhaseEulerSolver::initFields() {
             // objects read it).
             if (io::foundationDialect())
                 ctx_->registry().add(thermo::energyName(ph.thermo->properties()) + "." + ph.name, ph.thermo->he());
+            // OpenFOAM 13's stored thermo fields mu.<phase>, psi.<phase> and
+            // kappa.<phase> (writeObjects writes them).
+            if (io::foundationDialect()) {
+                ctx_->registry().add("mu." + ph.name, ph.thermo->mu());
+                ctx_->registry().add("psi." + ph.name, ph.thermo->psi());
+                thermo::FluidThermo* th = ph.thermo.get();
+                const std::string kn = "kappa." + ph.name;
+                ctx_->registry().addComputed(kn, [this, th, kn]() -> const fv::volScalarField* {
+                    auto& k = of13PhaseKappa_[kn];
+                    if (!k) k = std::make_unique<fv::volScalarField>(*ctx_, kn, scalar(0), "calculated");
+                    th->kappaInto(*k);
+                    return k.get();
+                });
+            }
             // OpenFOAM 13: the phase species (<specie>.<phase>), which
             // function objects (sets, probes) read.
             if (io::foundationDialect())

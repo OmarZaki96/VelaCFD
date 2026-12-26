@@ -267,9 +267,15 @@ void WallFunctionObject::reportWallHeatFlux() {
     const std::vector<scalar> qb = q_->boundaryToHost();
     const auto geo = host_.context().mesh().hostGeometry();
     DatFile& f = file("wallHeatFlux");
+    // OpenFOAM 13: min, max, Q = integral and q = Q/area per patch; the time
+    // column is a plain number in the file's (scientific) format.
+    const bool of13 = io::foundationDialect() && !io::v2412Dialect();
     if (!headerWritten_) {
         f.header("Wall heat-flux");
-        f.columns({"patch", "min", "max", "integral"});
+        if (of13)
+            f.columns({"patch", "min [W/m^2]", "max [W/m^2]", "Q [W]", "q [W/m^2]"});
+        else
+            f.columns({"patch", "min", "max", "integral"});
         headerWritten_ = true;
     }
     for (label i : patches_) {
@@ -282,6 +288,22 @@ void WallFunctionObject::reportWallHeatFlux() {
                 qb[static_cast<std::size_t>(b0 + k)] * mag(geo.faceAreas[static_cast<std::size_t>(pl[i].start + k)]);
         }
         integral = parallel::sum(integral);
+        if (of13) {
+            scalar area = 0;
+            for (label k = 0; k < pl[i].size; ++k)
+                area += mag(geo.faceAreas[static_cast<std::size_t>(pl[i].start + k)]);
+            area = parallel::sum(area);
+            const scalar qAvg = integral / area;
+            if (log_)
+                log << "    min, max, Q [W], q [W/m^2] for patch " << pl[i].name << " = " << host_.num(s.mn.x) << ", "
+                    << host_.num(s.mx.x) << ", " << host_.num(integral) << ", " << host_.num(qAvg) << "\n";
+            if (parallel::master()) {
+                f.os() << f.fmt(host_.timeToUserTime(host_.time()));
+                f.word(pl[i].name) << s.mn.x << s.mx.x << integral << qAvg;
+                f.endRow();
+            }
+            continue;
+        }
         if (log_) {
             log << "    min/max/integ(" << pl[i].name << ") = " << host_.num(s.mn.x) << ", " << host_.num(s.mx.x)
                 << ", " << host_.num(integral) << "\n";
@@ -423,6 +445,27 @@ void WallFunctionObject::computeWallHeatFlux() {
         const label nInt = ctx.nInternalFaces();
         const fv::volScalarField* qr = host_.findScalarField(qrName_);
         for (label i : patches_) {
+            // OpenFOAM 13 solid regions (q = kappa snGrad(T)): a mixed wall's
+            // snGrad from its coefficients, as for a phase above.
+            const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&T.patchField(i));
+            // At the start (OpenFOAM 13 executeAtStart) the walls are still
+            // as read (a mixed wall's refValue its value, valueFraction 1):
+            // the solid's temperature before the set-up update.
+            if (io::foundationDialect() && host_.time() == host_.startTime()) {
+                if (const fv::volScalarField* T0 = host_.findScalarField("T:start")) {
+                    wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, T0->internal().data(),
+                                      T0->boundary().data(), ke.data(), q_->boundary().data());
+                    if (qr) subtractPatch(pl[i].start - nInt, pl[i].size, qr->boundary().data(), q_->boundary().data());
+                    continue;
+                }
+            }
+            if (io::foundationDialect() && mp && pl[i].size > 0 && !mp->coupled()) {
+                wallHeatFluxMixedPatch(ctx.view(), pl[i].start - nInt, pl[i].size, T.internal().data(),
+                                       mp->valueFraction().data(), mp->refValue().data(), mp->refGrad().data(),
+                                       ke.data(), q_->boundary().data());
+                if (qr) subtractPatch(pl[i].start - nInt, pl[i].size, qr->boundary().data(), q_->boundary().data());
+                continue;
+            }
             // q = kappaEff snGrad(T), the mixture's kappaEff (OpenFOAM v2412
             // multiphaseInterSystem).
             wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, T.internal().data(), T.boundary().data(),

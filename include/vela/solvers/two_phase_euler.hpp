@@ -1089,6 +1089,9 @@ public:
     void setRDeltaT();
 
 private:
+    // OpenFOAM 13: the phases' thermal conductivities kappa.<phase>,
+    // computed when a function object looks them up.
+    std::map<std::string, std::unique_ptr<fv::volScalarField>> of13PhaseKappa_;
     void readPhaseProperties();
     void readPhase(Phase& ph, const io::Dictionary& d);
     void readInterfacialModels(const io::Dictionary& d);
