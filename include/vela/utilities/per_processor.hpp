@@ -73,6 +73,10 @@ struct MergedCaseHooks {
     // the utility has run (and read the case's dialect); unset: fresh.
     enum class ProcAddressing { fresh, keepOld, remove };
     std::function<ProcAddressing()> procAddressing;
+    // Called with each processor mesh directory written (after the
+    // decomposition), for what OpenFOAM's decomposed utility writes
+    // differently from decomposePar (refineMesh: a topology change's note).
+    std::function<void(const std::string& procMeshDir)> afterProcessorMesh;
 };
 
 // `-parallel` for utilities that change the mesh across processors

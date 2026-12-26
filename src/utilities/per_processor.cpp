@@ -716,6 +716,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
                     fs::copy_file(spMesh / z, to / z);
             carryLevel0Edge(spMesh.string(), to.string());
             fixMeshLocation(to, rel);
+            if (hooks.afterProcessorMesh) hooks.afterProcessorMesh(to.string());
         }
         writeProcessorCellMaps(merged, root, outRegion, procNewCells, cellLocal);
         if (hooks.leaveUndecomposedMesh) continue;

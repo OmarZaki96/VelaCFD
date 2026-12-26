@@ -11,6 +11,7 @@
 #include <iostream>
 #include <iterator>
 #include <sstream>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -1868,6 +1869,33 @@ int main(int argc, char** argv) {
             hooks.procAddressing = [] {
                 return io::foundationDialect() ? utilities::MergedCaseHooks::ProcAddressing::remove
                                                : utilities::MergedCaseHooks::ProcAddressing::keepOld;
+            };
+            // OpenFOAM 13/14 write each processor mesh after a topology
+            // change: the compact note in owner and neighbour, and (OpenFOAM
+            // 14, which reads the processor patches back from file) the
+            // processor group on the processor patches.
+            hooks.afterProcessorMesh = [](const std::string& dir) {
+                if (!io::foundationDialect()) return;
+                namespace fs = std::filesystem;
+                static const std::regex note(
+                    R"re(note(\s+)"nPoints: (\d+) nCells: (\d+) nFaces: (\d+) nInternalFaces: (\d+)";)re");
+                for (const char* f : {"owner", "neighbour"}) {
+                    const fs::path file = fs::path(dir) / f;
+                    if (!fs::exists(file)) continue;
+                    const std::string text = io::readFileContents(file.string());
+                    const std::string out = std::regex_replace(
+                        text, note, "note$1\"nPoints:$2  nCells:$3  nFaces:$4  nInternalFaces:$5\";",
+                        std::regex_constants::format_first_only);
+                    if (out != text) io::writeFileContents(file.string(), out, false);
+                }
+                if (io::foundationVersion() < 14) return;
+                const fs::path boundary = fs::path(dir) / "boundary";
+                if (!fs::exists(boundary)) return;
+                const std::string text = io::readFileContents(boundary.string());
+                static const std::regex proc(R"re((\n(\s+)type(\s+)processor;\n)(?!\s+inGroups))re");
+                const std::string out =
+                    std::regex_replace(text, proc, "$1$2inGroups        List<word> 1(processor);\n");
+                if (out != text) io::writeFileContents(boundary.string(), out, false);
             };
             hooks.parentCells = [](const std::string& meshDir, label) {
                 // (written to <time>/polyMesh/cellMap, also with -overwrite;
