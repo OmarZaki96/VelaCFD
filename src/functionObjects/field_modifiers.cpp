@@ -2990,7 +2990,7 @@ ColumnAverage::ColumnAverage(Host& host, std::string name, const io::Dictionary&
     for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
         Item it;
         it.field = f;
-        it.result = name_ + ":columnAverage(" + f + ")";
+        it.result = scopedName("columnAverage(" + f + ")");
         items_.push_back(std::move(it));
     }
 }
@@ -2999,35 +2999,22 @@ template <class T>
 void ColumnAverage::average(const fv::VolField<T>& src, fv::VolField<T>& out, const io::FieldData& original) const {
     const std::vector<T> x = src.internalToHost();
     std::vector<T> b = src.boundaryToHost();
-    std::vector<std::array<double, 3>> sum(count_.size(), {0.0, 0.0, 0.0});
-    const auto comp = [](const T& v, int d) -> double {
-        if constexpr (std::is_same_v<T, Vec3>) {
-            return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z);
-        } else {
-            (void)d;
-            return static_cast<double>(v);
-        }
-    };
-    constexpr int nc = std::is_same_v<T, Vec3> ? 3 : 1;
+    // (Three sums per column even for a scalar, as before: the extra ones
+    // stay zero; a symmTensor's six components.)
+    constexpr int nc = FieldTraits<T>::nComponents;
+    constexpr std::size_t ns = nc > 3 ? std::size_t(nc) : 3;
+    std::vector<double> sum(count_.size() * ns, 0.0);
     for (std::size_t c = 0; c < x.size(); ++c)
         for (int d = 0; d < nc; ++d)
-            sum[static_cast<std::size_t>(column_[c])][static_cast<std::size_t>(d)] += comp(x[c], d);
-    if (parallel::nRanks() > 1) {
-        std::vector<double> flat;
-        for (const auto& v : sum) flat.insert(flat.end(), v.begin(), v.end());
-        flat = sumOverProcessors(flat);
-        for (std::size_t k = 0; k < sum.size(); ++k)
-            for (std::size_t d = 0; d < 3; ++d) sum[k][d] = flat[3 * k + d];
-    }
+            sum[static_cast<std::size_t>(column_[c]) * ns + static_cast<std::size_t>(d)] +=
+                static_cast<double>(FieldTraits<T>::cmpt(x[c], d));
+    if (parallel::nRanks() > 1) sum = sumOverProcessors(sum);
     std::vector<T> y(x.size());
     for (std::size_t c = 0; c < x.size(); ++c) {
         const std::size_t k = static_cast<std::size_t>(column_[c]);
-        if constexpr (std::is_same_v<T, Vec3>) {
-            y[c] = Vec3{static_cast<scalar>(sum[k][0] / count_[k]), static_cast<scalar>(sum[k][1] / count_[k]),
-                        static_cast<scalar>(sum[k][2] / count_[k])};
-        } else {
-            y[c] = static_cast<scalar>(sum[k][0] / count_[k]);
-        }
+        for (int d = 0; d < nc; ++d)
+            FieldTraits<T>::setCmpt(y[c], d,
+                                    static_cast<scalar>(sum[k * ns + static_cast<std::size_t>(d)] / count_[k]));
     }
     // zeroGradient (and kqRWallFunction) patches follow the new cell values.
     const PolyMesh& mesh = host_.polyMesh();
@@ -3063,6 +3050,14 @@ void ColumnAverage::execute() {
                 publish(*it.v, &it.original.dimensions);
             }
             average(*x, *it.v, it.original);
+        } else if (const fv::VolField<SymmTensor>* x = host_.context().registry().symmTensorField(it.field)) {
+            // (A symmTensor field read from the case: postProcess, readFields.)
+            if (!it.t) {
+                it.original = readStartField(it.field);
+                it.t =
+                    std::make_unique<fv::VolField<SymmTensor>>(host_.context(), it.result, SymmTensor{}, "calculated");
+            }
+            average(*x, *it.t, it.original);
         } else {
             throw std::runtime_error("function object " + name_ + ": field " + it.field + " not found");
         }
@@ -3073,6 +3068,7 @@ void ColumnAverage::write() {
     for (const Item& it : items_) {
         if (it.s) writeField(solvers::toFieldData(*it.s, it.original));
         if (it.v) writeField(solvers::toFieldData(*it.v, it.original));
+        if (it.t) writeField(solvers::toFieldData(*it.t, it.original));
     }
 }
 

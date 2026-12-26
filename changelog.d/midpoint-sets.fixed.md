@@ -1,0 +1,1 @@
+- `midPoint` and `midPointAndFace` sample sets take the midpoint of the two crossing points as vectors, as OpenFOAM does (one coordinate could differ in its last digits).

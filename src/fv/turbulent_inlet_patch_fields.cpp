@@ -279,18 +279,48 @@ std::vector<double> entryOrBoundaryData(const io::Dictionary& d, const std::stri
 // constant/boundaryData/<patch> (boundaryData format, no filter, offset or
 // setAverage), mapped to the face centres with pointToPointPlanarInterpolation
 // and linear in time between the sample times around t.
+// <case>/constant/boundaryData/<patch>; a processor directory of a
+// decomposed run reads the case's (OpenFOAM's MappedFile: globalPath).
+std::string boundaryDataDir(const std::string& data, const std::string& patch) {
+    namespace fs = std::filesystem;
+    const std::string own = data + "/constant/boundaryData/" + patch;
+    if (!fs::exists(own) && parallel::active() && fs::exists(data + "/../constant/boundaryData/" + patch))
+        return data + "/../constant/boundaryData/" + patch;
+    return own;
+}
+
 class PatchFunction1Values {
 public:
     PatchFunction1Values(const io::Dictionary& d, const std::string& key, int nc, label n, const std::string& bdDir,
                          const std::vector<D3>& Cf, const std::string& type, const std::string& where)
         : nc_(nc), n_(n), dir_(bdDir), where_(where + "/" + key) {
-        if (!d.isDict(key)) {
-            constant_ = io::readPatchEntry(d, key, nc, static_cast<std::size_t>(n));
-            return;
+        // The dictionary form ({type mappedFile; ...}), or the written one
+        // ("mappedFile;" and its <key>Coeffs, "constant <value>").
+        const io::Dictionary* mp = nullptr;
+        std::string t;
+        if (d.isDict(key)) {
+            mp = &d.subDict(key);
+            t = mp->found("type") ? mp->get<std::string>("type") : "";
+        } else {
+            const io::TokenList& ts = d.lookupStream(key);
+            if (ts.size() == 1 && ts[0].isWord()) {
+                t = ts[0].text;
+                mp = d.findDict(key + "Coeffs");
+                if (!mp) mp = &d;
+            } else if (!ts.empty() && ts[0].isWord("constant")) {
+                io::Dictionary u;
+                io::TokenList v{io::Token::makeWord("uniform")};
+                v.insert(v.end(), ts.begin() + 1, ts.end());
+                u.set(key, v);
+                constant_ = io::readPatchEntry(u, key, nc, static_cast<std::size_t>(n));
+                return;
+            } else {
+                constant_ = io::readPatchEntry(d, key, nc, static_cast<std::size_t>(n));
+                return;
+            }
         }
-        const io::Dictionary& m = d.subDict(key);
-        const std::string t = m.found("type") ? m.get<std::string>("type") : "";
         if (t != "mappedFile") io::refuse(type, where_ + " of type " + (t.empty() ? "(none)" : t) + " (mappedFile)");
+        const io::Dictionary& m = *mp;
         mapped_ = true;
         for (const char* k : {"sampleFormat", "sampleFile", "offset", "coordinateSystem"})
             if (m.found(k)) io::refuse(type, where_ + ": mappedFile with " + k);
@@ -391,6 +421,9 @@ struct TurbulentDfsemInletPatchField::State {
     std::vector<label> triToFace;
     std::vector<double> triCum;
     double patchArea = -1, v0 = 0, maxSigmaX = 0;
+    // The processors' cumulative patch areas (sumTriMagSf: 0, then one
+    // entry per processor; 0 and the patch area in a serial run).
+    std::vector<double> sumTri;
     std::vector<Eddy> eddies;
     long nEddy = 0;
     Rng rnd{123456};
@@ -408,13 +441,25 @@ struct TurbulentDfsemInletPatchField::State {
     D3 face(label f) const { return Cf[static_cast<std::size_t>(f)]; }
 
     // setNewPosition(global): a random point of the patch, area-weighted.
+    // Global: the master draws the area fraction and every processor gets
+    // it; the processor holding it draws the point (face -1 elsewhere).
     std::pair<label, D3> newPosition(bool global) {
         double af;
         std::size_t triI = 0;
         if (global) {
-            af = position(rnd, 0, patchArea);
+            af = 0;
+            if (!parallel::active() || parallel::master()) af = position(rnd, 0, patchArea);
+            if (parallel::active()) parallel::broadcastBytes(&af, sizeof af);
+            std::size_t proci = 0;
+            for (std::size_t i = sumTri.size(); i-- > 0;)
+                if (af >= sumTri[i]) {
+                    proci = i;
+                    break;
+                }
+            if (parallel::active() && static_cast<int>(proci) != parallel::myRank()) return {-1, D3{}};
+            const double offset = sumTri[proci];
             for (std::size_t i = triCum.size(); i-- > 0;)
-                if (af > triCum[i] + 0.0) {
+                if (af > triCum[i] + offset) {
                     triI = i;
                     break;
                 }
@@ -443,7 +488,9 @@ TurbulentDfsemInletPatchField::TurbulentDfsemInletPatchField(const FvContext& ct
     s.where = "patch " + p.name + ": turbulentDFSEMInlet";
     if (!spec.dict) throw std::runtime_error(s.where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
-    if (parallel::active()) io::refuse("turbulentDFSEMInlet", s.where + " in a decomposed run");
+    s.v2412 = io::v2412Dialect();
+    if (parallel::active() && !s.v2412)
+        io::refuse("turbulentDFSEMInlet", s.where + " in a decomposed run (OpenFOAM v1912 form)");
     s.delta = d.get<double>("delta");
     s.d = d.getOrDefault<double>("d", 1.0);
     s.kappa = d.getOrDefault<double>("kappa", 0.41);
@@ -469,12 +516,11 @@ TurbulentDfsemInletPatchField::TurbulentDfsemInletPatchField(const FvContext& ct
     // R, L and U: patch entries, else interpolated (nearest sample point)
     // from constant/boundaryData/<patch>/{points,0/<field>}.
     std::vector<label> nearest;
-    const std::string bdDir = ctx.registry().dataDir() + "/constant/boundaryData/" + p.name;
+    const std::string bdDir = boundaryDataDir(ctx.registry().dataDir(), p.name);
     const std::string log = "Turbulent DFSEM patch " + p.name + ": interpolating field ";
     const auto values = [&](const std::string& key, int nc) {
         return entryOrBoundaryData(d, key, nc, n, bdDir, s.Cf, nearest, mapMethod, "turbulentDFSEMInlet", s.where, log);
     };
-    s.v2412 = io::v2412Dialect();
     std::vector<double> R, L, U;
     if (s.v2412) {
         const auto atLeast = [&](const char* k, double def, double lo) {
@@ -532,6 +578,11 @@ TurbulentDfsemInletPatchField::TurbulentDfsemInletPatchField(const FvContext& ct
         sumU = sumU + s.U[k] * s.magSf[k];
         sumA += s.magSf[k];
     }
+    {
+        const std::vector<double> g = parallel::treeSum({sumU.x, sumU.y, sumU.z});
+        sumU = D3{g[0], g[1], g[2]};
+        sumA = parallel::treeSum({sumA})[0];
+    }
     sumA += kRootVSmall;
     s.UMean = D3{sumU.x / sumA, sumU.y / sumA, sumU.z / sumA};
 
@@ -559,7 +610,10 @@ TurbulentDfsemInletPatchField::TurbulentDfsemInletPatchField(const FvContext& ct
     double area = 0;
     for (double a : s.triCum) area += a;
     for (std::size_t i = 1; i < s.triCum.size(); ++i) s.triCum[i] += s.triCum[i - 1];
-    s.patchArea = area;
+    s.sumTri.assign(1, 0.0);
+    for (double a : parallel::active() ? parallel::allGathervOf(std::vector<double>{area}) : std::vector<double>{area})
+        s.sumTri.push_back(s.sumTri.back() + a);
+    s.patchArea = s.sumTri.back();
 
     // patchNormal = -gAverage(nf), normalised.
     D3 an;
@@ -567,7 +621,11 @@ TurbulentDfsemInletPatchField::TurbulentDfsemInletPatchField(const FvContext& ct
         const auto k = static_cast<std::size_t>(i);
         an = an + D3{s.Sf[k].x / s.magSf[k], s.Sf[k].y / s.magSf[k], s.Sf[k].z / s.magSf[k]};
     }
-    an = D3{an.x / double(n), an.y / double(n), an.z / double(n)};
+    {
+        const std::vector<double> g = parallel::treeSum({an.x, an.y, an.z});
+        const double nAll = parallel::active() ? double(parallel::sum(static_cast<long long>(n))) : double(n);
+        an = D3{g[0] / nAll, g[1] / nAll, g[2] / nAll};
+    }
     an = -1.0 * an;
     const double ma = mag(an) + kRootVSmall;
     s.patchNormal = D3{an.x / ma, an.y / ma, an.z / ma};
@@ -590,7 +648,8 @@ TurbulentDfsemInletPatchField::TurbulentDfsemInletPatchField(const FvContext& ct
         sumMagSf += s.magSf[k];
     }
     s.maxSigmaX = n ? *std::max_element(s.sigmax.begin(), s.sigmax.end()) : -1e300;
-    s.v0 = 2 * sumMagSf * s.maxSigmaX;
+    if (parallel::active()) s.maxSigmaX = parallel::max(s.maxSigmaX);  // gMax
+    s.v0 = 2 * parallel::treeSum({sumMagSf})[0] * s.maxSigmaX;
 }
 
 void TurbulentDfsemInletPatchField::updateCoeffs(const PatchUpdateArgs&) {
@@ -599,30 +658,49 @@ void TurbulentDfsemInletPatchField::updateCoeffs(const PatchUpdateArgs&) {
     const label n = size_;
     if (curTimeIndex_ == -1) {
         // initialiseEddies: seed until the eddies fill d times the box.
-        double sumVol = 0;
+        // (Decomposed: each eddy is drawn by the processor holding its
+        // position, with that processor's generator; the volumes are summed
+        // over the processors.)
+        double sumVolLocal = 0, sumVol = 0;
         while (sumVol / s.v0 < s.d) {
             bool search = true;
             int iter = 0;
             while (search && iter++ < 1000) {
                 const auto [face, p] = s.newPosition(true);
-                const double x = position(s.rnd, -s.maxSigmaX, s.maxSigmaX);
-                Eddy e(face, p, x, s.sigmax[static_cast<std::size_t>(face)], s.R[static_cast<std::size_t>(face)],
-                       s.rnd);
-                if (e.face != -1) {
-                    s.eddies.push_back(e);
-                    sumVol += e.volume();
-                    search = false;
+                if (face != -1) {
+                    const double x = position(s.rnd, -s.maxSigmaX, s.maxSigmaX);
+                    Eddy e(face, p, x, s.sigmax[static_cast<std::size_t>(face)], s.R[static_cast<std::size_t>(face)],
+                           s.rnd);
+                    if (e.face != -1) {
+                        s.eddies.push_back(e);
+                        sumVolLocal += e.volume();
+                        search = false;
+                    }
                 }
+                if (parallel::active()) search = !parallel::any(!search);  // reduce(andOp)
             }
+            sumVol = parallel::active() ? double(parallel::sum(scalar(sumVolLocal))) : sumVolLocal;
         }
         s.nEddy = static_cast<long>(s.eddies.size());
-        if (s.nEddy > 0) {
-            char vol[32];
-            std::snprintf(vol, sizeof vol, "%g", sumVol);
+        if (parallel::active()) s.nEddy = static_cast<long>(parallel::sum(static_cast<long long>(s.nEddy)));
+        if (s.nEddy > 0 && parallel::master()) {
+            // (Info writes at the controlDict's writePrecision.)
+            int prec = 6;
+            {
+                namespace fs = std::filesystem;
+                std::string cdPath = reg.dataDir() + "/system/controlDict";
+                if (!fs::exists(cdPath)) cdPath = reg.dataDir() + "/../system/controlDict";
+                io::ParseOptions po;
+                po.caseDir = fs::path(cdPath).parent_path().parent_path().string();
+                if (fs::exists(cdPath)) prec = io::readDictionary(cdPath, po).getOrDefault<int>("writePrecision", 6);
+            }
+            std::string vol;
+            io::appendScalar(vol, sumVol, prec);
             std::cout << "Turbulent DFSEM patch: " << ctx_.patches()[patchi_].name << " seeded " << s.nEddy
                       << " eddies with total volume " << vol << "\n";
         } else {
-            std::cerr << "Warning: " << s.where << ": no eddies seeded - please check your set-up\n";
+            if (parallel::master())
+                std::cerr << "Warning: " << s.where << ": no eddies seeded - please check your set-up\n";
         }
     }
     if (curTimeIndex_ == reg.timeIndex()) return;
@@ -640,6 +718,11 @@ void TurbulentDfsemInletPatchField::updateCoeffs(const PatchUpdateArgs&) {
                 s.R[k][static_cast<std::size_t>(c)] = R[6 * k + static_cast<std::size_t>(c)] / (s.Uref * s.Uref);
             sumU = sumU + s.U[k] * s.magSf[k];
             sumA += s.magSf[k];
+        }
+        {
+            const std::vector<double> g = parallel::treeSum({sumU.x, sumU.y, sumU.z});
+            sumU = D3{g[0], g[1], g[2]};
+            sumA = parallel::treeSum({sumA})[0];
         }
         sumA += kRootVSmall;
         s.UMean = D3{sumU.x / sumA, sumU.y / sumA, sumU.z / sumA};
@@ -699,12 +782,38 @@ void TurbulentDfsemInletPatchField::updateCoeffs(const PatchUpdateArgs&) {
         const D3 ud{sums[3 * k], sums[3 * k + 1], sums[3 * k + 2]};
         U[k] = s.U[k] + c * ud;
     }
+    if (parallel::active()) {
+        // The other processors' eddies, added per processor in order
+        // (calcOverlappingProcEddies sends those whose bounds overlap this
+        // processor's patch; the others contribute nothing here).
+        std::vector<int> counts;
+        const std::vector<dfsem::EddyData> all = parallel::allGathervOf(ed, &counts);
+        std::size_t first = 0;
+        for (int q = 0; q < static_cast<int>(counts.size()); ++q) {
+            const auto cnt = static_cast<std::size_t>(counts[static_cast<std::size_t>(q)]);
+            if (q != parallel::myRank() && cnt > 0 && n > 0) {
+                s.eddyDev.assign(std::vector<dfsem::EddyData>(all.begin() + static_cast<std::ptrdiff_t>(first),
+                                                              all.begin() + static_cast<std::ptrdiff_t>(first + cnt)));
+                dfsem::eddySums(n, s.CfDev, nrm, s.eddyDev, s.sumDev, s.v2412);
+                const std::vector<double> r = s.sumDev.toHost();
+                for (label i = 0; i < n; ++i) {
+                    const auto k = static_cast<std::size_t>(i);
+                    U[k] = U[k] + c * D3{r[3 * k], r[3 * k + 1], r[3 * k + 2]};
+                }
+            }
+            first += cnt;
+        }
+    }
     double num = 0, den = 0;
     const double un = dot(s.UMean, s.patchNormal);
     for (label i = 0; i < n; ++i) {
         const auto k = static_cast<std::size_t>(i);
         num += un * s.magSf[k];
         den += dot(U[k], -1.0 * s.Sf[k]);
+    }
+    if (parallel::active()) {
+        num = parallel::treeSum({num})[0];
+        den = parallel::treeSum({den})[0];
     }
     const double fCorr = num / den;
     std::vector<Vec3> out(static_cast<std::size_t>(n));
@@ -1010,7 +1119,7 @@ TurbulentDigitalFilterInletPatchField::TurbulentDigitalFilterInletPatchField(con
 
     // R (Lund-Wu-Squires transform) and UMean.
     std::vector<label> nearest;
-    const std::string bdDir = ctx.registry().dataDir() + "/constant/boundaryData/" + p.name;
+    const std::string bdDir = boundaryDataDir(ctx.registry().dataDir(), p.name);
     const std::string log = "Turbulent DFM/FSM patch " + p.name + ": Interpolating field ";
     const std::vector<double> R = entryOrBoundaryData(d, "R", 6, n, bdDir, Cf, nearest, mapMethod, type, s.where, log);
     s.lws.resize(static_cast<std::size_t>(n));
@@ -1419,13 +1528,16 @@ TurbulentDigitalFilterInlet2412PatchField<T>::TurbulentDigitalFilterInlet2412Pat
     s.where = "patch " + p.name + ": " + type;
     if (!spec.dict) throw std::runtime_error(s.where + " needs its dictionary entries");
     const io::Dictionary& d = *spec.dict;
-    if (parallel::active()) io::refuse(type, s.where + " in a decomposed run");
     const PolyMesh* pm = ctx.registry().polyMesh();
     if (!pm) io::refuse(type, s.where + " with this solver");
     if (d.found("coordinateSystem")) io::refuse(type, s.where + " with a coordinateSystem");
+    bool nearestFace = false;
     {
         const std::string ami = d.found("AMIMethod") ? d.get<std::string>("AMIMethod") : "faceAreaWeightAMI";
-        if (ami != "faceAreaWeightAMI") io::refuse(type, s.where + ": AMIMethod " + ami + " (faceAreaWeightAMI)");
+        if (ami != "faceAreaWeightAMI" && ami != "nearestFaceAMI")
+            io::refuse(type, s.where + ": AMIMethod " + ami + " (faceAreaWeightAMI nearestFaceAMI)");
+        nearestFace = ami == "nearestFaceAMI";
+        if (nearestFace && d.found("maxDistance2")) io::refuse(type, s.where + ": nearestFaceAMI with maxDistance2");
         if (!d.getOrDefault<bool>("requireMatch", true)) io::refuse(type, s.where + " with requireMatch false");
         if (d.getOrDefault<double>("lowWeightCorrection", -1) > 0)
             io::refuse(type, s.where + " with lowWeightCorrection");
@@ -1459,7 +1571,13 @@ TurbulentDigitalFilterInlet2412PatchField<T>::TurbulentDigitalFilterInlet2412Pat
             throw std::runtime_error(s.where + ": integral scale set contains a very small input");
     }
     // v2412 seeds its generator with time(0).
-    s.rnd = std::make_unique<GaussRng>(static_cast<std::uint32_t>(static_cast<std::int32_t>(std::time(nullptr))));
+    // (In a decomposed run the master's generator fills the box, so its
+    // seed goes to every processor, each of which fills the same box.)
+    {
+        std::int64_t seed = std::int64_t(std::time(nullptr));
+        if (parallel::active()) parallel::broadcastBytes(&seed, sizeof seed);
+        s.rnd = std::make_unique<GaussRng>(static_cast<std::uint32_t>(static_cast<std::int32_t>(seed)));
+    }
 
     const label n = p.size;
     const MeshGeometry& g = ctx.mesh().hostGeometry();
@@ -1478,7 +1596,12 @@ TurbulentDigitalFilterInlet2412PatchField<T>::TurbulentDigitalFilterInlet2412Pat
         const auto k = static_cast<std::size_t>(i);
         nf = nf + D3{s.Sf[k].x / s.magSf[k], s.Sf[k].y / s.magSf[k], s.Sf[k].z / s.magSf[k]};
     }
-    nf = D3{nf.x / double(n), nf.y / double(n), nf.z / double(n)};
+    {
+        // gAverage: gSum over the processors' faces / their total count.
+        const std::vector<double> g = parallel::treeSum({nf.x, nf.y, nf.z});
+        const double nAll = parallel::active() ? double(parallel::sum(static_cast<long long>(n))) : double(n);
+        nf = D3{g[0] / nAll, g[1] / nAll, g[2] / nAll};
+    }
     nf = D3{-nf.x, -nf.y, -nf.z};
     {
         const double m = mag(nf);
@@ -1544,6 +1667,11 @@ TurbulentDigitalFilterInlet2412PatchField<T>::TurbulentDigitalFilterInlet2412Pat
                 }
             }
         }
+        if (parallel::active())  // (a globally reduced boundBox)
+            for (int c = 0; c < 3; ++c) {
+                lo[c] = parallel::min(lo[c]);
+                hi[c] = parallel::max(hi[c]);
+            }
         for (int c = 0; c < 3; ++c) {
             s.bbSpan[c] = hi[c] - lo[c];
             s.bbMin[c] = lo[c];
@@ -1551,10 +1679,35 @@ TurbulentDigitalFilterInlet2412PatchField<T>::TurbulentDigitalFilterInlet2412Pat
         s.delta[0] = s.bbSpan[1] / double(s.nx);
         s.delta[1] = s.bbSpan[2] / double(s.ny);
     }
-    // faceAreaWeightAMI from the virtual patch (nx x ny rectangles in the
-    // patch plane) to the patch faces: overlaps above 1e-6 of the face
-    // area, weights normalised by their sum (requireMatch).
-    {
+    if (nearestFace) {
+        // nearestFaceAMI: each face takes the virtual face nearest to its
+        // centre, weight 1. The virtual faces tile the plane, so that is the
+        // one holding the centre's projection; a centre on a virtual face's
+        // edge is equally near two or four of them, and which one OpenFOAM's
+        // octree search returns is not reproduced: refused.
+        s.amiStart.assign(1, 0);
+        for (label i = 0; i < n; ++i) {
+            const D3& c = s.Cf[static_cast<std::size_t>(i)];
+            const double y = (dot(s.e2, c) - s.bbMin[1]) / s.delta[0];
+            const double z = (dot(s.e3, c) - s.bbMin[2]) / s.delta[1];
+            const long ii = std::clamp(long(std::floor(y)), 0L, s.nx - 1);
+            const long j = std::clamp(long(std::floor(z)), 0L, s.ny - 1);
+            const double fy = y - double(ii), fz = z - double(j);
+            const double tol = 1e-8;
+            if ((fy < tol && ii > 0) || (fy > 1 - tol && ii < s.nx - 1) || (fz < tol && j > 0) ||
+                (fz > 1 - tol && j < s.ny - 1))
+                io::refuse(type, s.where + ": nearestFaceAMI with face " + std::to_string(i) +
+                                     "'s centre on an edge of the virtual patch's faces");
+            s.amiFace.push_back(static_cast<label>(j * s.nx + ii));
+            s.amiWeight.push_back(1.0);
+            s.amiStart.push_back(static_cast<label>(s.amiFace.size()));
+        }
+        s.facePolys.clear();
+        s.facePolys.shrink_to_fit();
+    } else {
+        // faceAreaWeightAMI from the virtual patch (nx x ny rectangles in the
+        // patch plane) to the patch faces: overlaps above 1e-6 of the face
+        // area, weights normalised by their sum (requireMatch).
         s.amiStart.assign(1, 0);
         for (label i = 0; i < n; ++i) {
             const auto& poly = s.facePolys[static_cast<std::size_t>(i)];
@@ -1591,7 +1744,7 @@ TurbulentDigitalFilterInlet2412PatchField<T>::TurbulentDigitalFilterInlet2412Pat
         s.facePolys.clear();
         s.facePolys.shrink_to_fit();
     }
-    const std::string bdDir = ctx.registry().dataDir() + "/constant/boundaryData/" + p.name;
+    const std::string bdDir = boundaryDataDir(ctx.registry().dataDir(), p.name);
     s.mean = std::make_unique<PatchFunction1Values>(d, "mean", s.nc, n, bdDir, s.Cf, type, s.where);
     s.R = std::make_unique<PatchFunction1Values>(d, "R", s.nc == 3 ? 6 : 1, n, bdDir, s.Cf, type, s.where);
     // checkStresses
@@ -1680,6 +1833,11 @@ void TurbulentDigitalFilterInlet2412PatchField<T>::updateCoeffs(const PatchUpdat
             sumMA = sumMA + D3{M[3 * i] * s.magSf[i], M[3 * i + 1] * s.magSf[i], M[3 * i + 2] * s.magSf[i]};
             sumA += s.magSf[i];
         }
+        {
+            const std::vector<double> g = parallel::treeSum({sumMA.x, sumMA.y, sumMA.z});
+            sumMA = D3{g[0], g[1], g[2]};
+            sumA = parallel::treeSum({sumA})[0];
+        }
         sumA += kRootVSmall;
         const D3 bulk{sumMA.x / sumA, sumMA.y / sumA, sumMA.z / sumA};
         const double bn = dot(bulk, s.patchNormal);
@@ -1688,6 +1846,12 @@ void TurbulentDigitalFilterInlet2412PatchField<T>::updateCoeffs(const PatchUpdat
             num += bn * s.magSf[i];
             const D3 m{M[3 * i], M[3 * i + 1], M[3 * i + 2]};
             den += dot(m, D3{-s.Sf[i].x, -s.Sf[i].y, -s.Sf[i].z});
+        }
+        {
+            const std::vector<double> g = parallel::treeSum({num});
+            const std::vector<double> h = parallel::treeSum({den});
+            num = g[0];
+            den = h[0];
         }
         const double correct = num / den;
         for (std::size_t i = 0; i < U.size(); ++i) U[i] = (U[i] + M[i]) * correct;

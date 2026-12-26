@@ -784,6 +784,72 @@ std::string& meshNameSlot() {
     static std::string name;
     return name;
 }
+
+// A list of numbers as v2412 writes it inline: "(a b c)", or the bare
+// number for one component.
+std::string numbersText(const std::vector<double>& v, bool bare, int precision) {
+    std::string s = bare ? "" : "(";
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        if (i) s += ' ';
+        io::appendScalar(s, v[i], precision);
+    }
+    if (!bare) s += ')';
+    return s;
+}
+
+// v2412 PatchFunction1::writeData of a ConstantField (uniform value:
+// "<key> constant <v>"; Zero on a patch without faces, where nothing is
+// read) or a MappedFile ("<key> mappedFile;" and its non-default entries in
+// <key>Coeffs). Other types are refused.
+void writePatchFunction1Esi2412(const io::Dictionary& d, const std::string& key, int nc, label size,
+                                io::Dictionary& out, int precision, const char* tool, const std::string& where) {
+    const std::string at = where + ": " + key;
+    const io::Entry* e = d.findEntry(key, false, false);
+    if (!e) io::refuse(tool, at + " missing");
+    const io::Dictionary* C = nullptr;
+    std::string type;
+    if (e->isDict()) {
+        C = &e->dict();
+        type = C->getOrDefault<std::string>("type", "");
+        if (type.empty()) io::refuse(tool, at + ": PatchFunction1 dictionary without a type");
+    } else {
+        const io::TokenList& ts = e->stream();
+        if (ts.empty()) io::refuse(tool, at + ": empty PatchFunction1");
+        if (!ts[0].isWord() || ts[0].isWord("constant") || ts[0].isWord("uniform")) {
+            std::vector<double> c = constantOf(ts, nc);
+            if (c.empty()) io::refuse(tool, at + ": PatchFunction1 value other than one uniform value");
+            if (size == 0) c.assign(static_cast<std::size_t>(nc), 0.0);
+            out.setText(key, "constant " + numbersText(c, nc == 1, precision));
+            return;
+        }
+        if (ts.size() != 1) io::refuse(tool, at + ": PatchFunction1 " + ts[0].text + " with inline arguments");
+        type = ts[0].text;
+        C = d.findDict(key + "Coeffs");
+        if (!C) C = &d;
+    }
+    if (type != "mappedFile") io::refuse(tool, at + ": PatchFunction1 type " + type + " (v2412 form)");
+    for (const char* k : {"sampleFormat", "offset", "coordinateSystem"})
+        if (C->found(k)) io::refuse(tool, at + ": mappedFile with " + k + " (v2412 form)");
+    io::Dictionary sub;
+    std::string ft = C->getOrDefault<std::string>("fieldTable", key);
+    if (ft.empty()) ft = key;
+    if (ft != key) sub.setText("fieldTable", ft);
+    const std::string pts = C->getOrDefault<std::string>("points", "points");
+    if (pts != "points") sub.setText("points", pts);
+    const std::string mm = C->getOrDefault<std::string>("mapMethod", "");
+    if (!mm.empty() && mm.rfind("planar", 0) != 0) sub.setText("mapMethod", mm);
+    if (C->getOrDefault<bool>("setAverage", false)) sub.setText("setAverage", "1");
+    const double perturb = C->getOrDefault<double>("perturb", 1e-5);
+    if (perturb != 1e-5) sub.setText("perturb", numbersText({perturb}, true, precision));
+    const double fr = C->getOrDefault<double>("filterRadius", 0.0);
+    const label fs = C->getOrDefault<label>("filterSweeps", 0);
+    if (fs >= 1 && fr > 1e-300) {
+        sub.setText("filterRadius", numbersText({fr}, true, precision));
+        sub.setText("filterSweeps", std::to_string(fs));
+    }
+    out.setText(key, "mappedFile");
+    out.set(key + "Coeffs", sub);
+}
 }  // namespace
 
 void setWrittenFormMeshName(const std::string& name) { meshNameSlot() = name; }
@@ -1401,6 +1467,87 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         }
         d = std::move(out);
         pd.trailing = std::move(rest);
+        return;
+    }
+    if (t == "turbulentDFSEMInlet" && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        // turbulentDFSEMInletFvPatchVectorField::write: delta, the scalars
+        // and nCellPerEddy/writeEddies when not the default, the U, R and L
+        // PatchFunction1s, then the value.
+        static const std::set<std::string> known = {
+            "type", "patchType",    "value",       "delta", "d",       "kappa", "Uref",    "Lref", "scale",
+            "m",    "nCellPerEddy", "writeEddies", "U",     "UCoeffs", "R",     "RCoeffs", "L",    "LCoeffs"};
+        for (const std::string& k : d.keys())
+            if (!known.count(k)) io::refuse(tool, where + ": turbulentDFSEMInlet entry " + k + " (v2412 form)");
+        if (!pd.hasValue && !has("value")) io::refuse(tool, where + ": turbulentDFSEMInlet without a value");
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
+            out.set("patchType", e->stream());
+        out.setText("delta", numbersText({d.get<double>("delta")}, true, wo.precision));
+        for (const auto& [k, def] : std::vector<std::pair<const char*, double>>{
+                 {"d", 1.0}, {"kappa", 0.41}, {"Uref", 1.0}, {"Lref", 1.0}, {"scale", 1.0}, {"m", 0.5}}) {
+            const double v = d.getOrDefault<double>(k, def);
+            if (v != def) out.setText(k, numbersText({v}, true, wo.precision));
+        }
+        if (const label n = d.getOrDefault<label>("nCellPerEddy", 5); n != 5)
+            out.setText("nCellPerEddy", std::to_string(n));
+        if (d.getOrDefault<bool>("writeEddies", false)) out.setText("writeEddies", "1");
+        writePatchFunction1Esi2412(d, "U", 3, size, out, wo.precision, tool, where);
+        writePatchFunction1Esi2412(d, "R", 6, size, out, wo.precision, tool, where);
+        writePatchFunction1Esi2412(d, "L", 1, size, out, wo.precision, tool, where);
+        d = std::move(out);
+        return;
+    }
+    if (t == "turbulentDigitalFilterInlet" && !io::foundationDialect() && io::esiVersion() >= 2412 &&
+        (nc == 1 || nc == 3)) {
+        // turbulentDigitalFilterInletFvPatchField::write: the mean and R
+        // PatchFunction1s, the AMI (AMIInterpolation::write and the
+        // method's own entries), IntegralScaleBox::write (fsm when on, n, L,
+        // kernelType), then the value.
+        static const std::set<std::string> known = {"type",
+                                                    "patchType",
+                                                    "value",
+                                                    "mean",
+                                                    "meanCoeffs",
+                                                    "R",
+                                                    "RCoeffs",
+                                                    "AMIMethod",
+                                                    "fsm",
+                                                    "n",
+                                                    "L",
+                                                    "kernelType",
+                                                    "reverseTarget",
+                                                    "restartUncoveredSourceFace"};
+        for (const std::string& k : d.keys())
+            if (!known.count(k)) io::refuse(tool, where + ": turbulentDigitalFilterInlet entry " + k + " (v2412 form)");
+        if (!pd.hasValue && !has("value")) io::refuse(tool, where + ": turbulentDigitalFilterInlet without a value");
+        const std::string ami = d.getOrDefault<std::string>("AMIMethod", "faceAreaWeightAMI");
+        if (ami != "faceAreaWeightAMI" && ami != "nearestFaceAMI")
+            io::refuse(tool, where + ": turbulentDigitalFilterInlet AMIMethod " + ami + " (v2412 form)");
+        const std::string kernel = d.getOrDefault<std::string>("kernelType", "Gaussian");
+        if (kernel != "Gaussian" && kernel != "exponential")
+            io::refuse(tool, where + ": turbulentDigitalFilterInlet kernelType " + kernel);
+        const std::vector<label> n = d.get<std::vector<label>>("n");
+        const std::vector<double> L = d.get<std::vector<double>>("L");
+        if (n.size() != 2) io::refuse(tool, where + ": turbulentDigitalFilterInlet n: not two labels");
+        if (L.size() != static_cast<std::size_t>(nc == 1 ? 3 : 9))
+            io::refuse(tool, where + ": turbulentDigitalFilterInlet L of the wrong size");
+        io::Dictionary out;
+        out.setText("type", t);
+        if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
+            out.set("patchType", e->stream());
+        writePatchFunction1Esi2412(d, "mean", nc, size, out, wo.precision, tool, where);
+        writePatchFunction1Esi2412(d, "R", nc == 1 ? 1 : 6, size, out, wo.precision, tool, where);
+        out.setText("AMIMethod", ami);
+        // (reverseTarget defaults to flipNormals, on.)
+        if (d.getOrDefault<bool>("reverseTarget", true)) out.setText("reverseTarget", "1");
+        if (ami == "faceAreaWeightAMI" && d.getOrDefault<bool>("restartUncoveredSourceFace", true))
+            out.setText("restartUncoveredSourceFace", "1");
+        if (d.getOrDefault<bool>("fsm", false)) out.setText("fsm", "1");
+        out.setText("n", "(" + std::to_string(n[0]) + " " + std::to_string(n[1]) + ")");
+        out.setText("L", numbersText(L, false, wo.precision));
+        out.setText("kernelType", kernel);
+        d = std::move(out);
         return;
     }
     for (const char* r : {"turbulentDFSEMInlet", "turbulentDigitalFilterInlet", "codedFixedValue", "codedMixed"})

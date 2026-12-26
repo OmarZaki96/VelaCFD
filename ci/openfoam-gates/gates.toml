@@ -1495,6 +1495,13 @@ script = "tests/solvers/turbulent_inflow2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "turbulentInflow2412Parallel"
+title = "OpenFOAM v2412 planeChannel LES inlets decomposed on 4 processors (turbulentDigitalFilterInlet on U and T, nearestFaceAMI, turbulentDFSEMInlet; decomposePar written forms) against stored v2412 parallel results"
+shard = "heat-a"
+script = "tests/solvers/turbulent_inflow2412_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "redistributePar"
 title = "v1912 tutorial mesh/parallel/cavity step by step: renumberMesh -parallel, redistributePar 2 -> 5 processors and -reconstruct; 5 -> 3 in place (-overwrite) and a region (-region)"
 shard = "heat-a"

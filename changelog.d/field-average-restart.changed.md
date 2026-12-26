@@ -1,0 +1,1 @@
+- `fieldAverage` continues the averages saved by an earlier run on a restart (each field's `totalIter`/`totalTime` from functionObjectProperties and the means written at the start time), as OpenFOAM v1912 and v2412 do unless `restartOnRestart` is on; it used to start averaging again.

@@ -797,8 +797,10 @@ void Sets::buildSets() {
                 if (near) {
                     if (set.type != "midPoint") samples.push_back({0.0, set.start, c0, 1});
                     if (set.type != "face" && !unique.empty()) {
+                        // (midPointSet: the mean of the two sample points.)
                         const double tm = 0.5 * unique[0].t;
-                        samples.push_back({tm, set.start + static_cast<scalar>(tm) * dir, c0, 1});
+                        const Vec3 x1 = set.start + static_cast<scalar>(unique[0].t) * dir;
+                        samples.push_back({tm, scalar(0.5) * (set.start + x1), c0, 1});
                     }
                 }
             }
@@ -816,7 +818,8 @@ void Sets::buildSets() {
                 }
                 if (set.type != "face" && entered >= 0 && i + 1 < unique.size()) {
                     const double tm = 0.5 * (unique[i].t + unique[i + 1].t);
-                    samples.push_back({tm, set.start + static_cast<scalar>(tm) * dir, entered, 1});
+                    const Vec3 x1 = set.start + static_cast<scalar>(unique[i + 1].t) * dir;
+                    samples.push_back({tm, scalar(0.5) * (x + x1), entered, 1});
                 }
             }
         } else if (set.type == "cellCentre") {

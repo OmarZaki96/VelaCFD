@@ -112,6 +112,19 @@ std::vector<T> allGathervOf(const std::vector<T>& local, std::vector<int>* count
     }
     return all;
 }
+// OpenFOAM's gSum of each entry over the ranks, in the order of its tree
+// reduction (rank p adds what rank p + 2^j holds, j = 0, 1, ...): every
+// rank gets rank 0's result. Serial runs return `mine`.
+inline std::vector<double> treeSum(const std::vector<double>& mine) {
+    if (!active()) return mine;
+    const std::size_t n = mine.size();
+    std::vector<double> all = allGathervOf(mine);
+    const std::size_t np = n ? all.size() / n : 0;
+    for (std::size_t step = 1; step < np; step *= 2)
+        for (std::size_t q = 0; q + step < np; q += 2 * step)
+            for (std::size_t j = 0; j < n; ++j) all[q * n + j] = all[q * n + j] + all[(q + step) * n + j];
+    return std::vector<double>(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(n));
+}
 // Broadcast from rank 0.
 void broadcast(std::string& s);
 void broadcastBytes(void* data, std::size_t bytes);

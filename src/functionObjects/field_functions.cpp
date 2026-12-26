@@ -1870,16 +1870,24 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     const bool restartFlag =
         dict.getOrDefault<bool>("restartOnRestart", false) || dict.getOrDefault<bool>("restartOnOutput", false);
     // restartOnRestart false (the default) continues the averages saved at
-    // the start time; VelaCFD starts them with the run, which is the same
-    // when none were saved there.
-    if (!dict.getOrDefault<bool>("restartOnRestart", false)) {
+    // the start time (v1912/v2412 readAveragingProperties: totalIter and
+    // totalTime of each field in functionObjectProperties, the means read
+    // from the start time at the first execute). The Foundation form is not
+    // read: there averaging starts with the run.
+    const io::Dictionary* saved = nullptr;
+    io::Dictionary savedProps;
+    if (!restartFlag) {
         const std::string props = host.caseRef().dataDir() + "/" + host.startTimeName() +
                                   "/uniform/functionObjects/functionObjectProperties";
-        bool saved = false;
-        if (std::filesystem::exists(props)) saved = io::readDictionary(props).findDict(name_) != nullptr;
-        if (saved)
+        if (std::filesystem::exists(props)) {
+            savedProps = io::readDictionary(props);
+            saved = savedProps.findDict(name_);
+        }
+        if (saved && io::foundationDialect()) {
             io::notices().ignored(dict, "restartOnRestart",
                                   "the averages saved at the start time are not read: averaging starts with the run");
+            saved = nullptr;
+        }
     }
     // Off is what VelaCFD does.
     if (dict.getOrDefault<bool>("restartOnOutput", false))
@@ -1960,21 +1968,46 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         if (subRegion_.empty()) resolve(it);
         items_.push_back(std::move(it));
     }
-    if (host.startTime() > 0) {
+    if (io::foundationDialect() && host.startTime() > 0)
         io::notices().approximated(file, scope,
                                    "fieldAverage starts averaging at the start time of this run; averages stored by "
                                    "an earlier run are not continued");
+    // The saved state of each field (an exact window, which can't restart
+    // here, starts again as OpenFOAM's item.clear does).
+    for (auto& it : items_) {
+        const io::Dictionary* fd = saved ? saved->findDict(it.field) : nullptr;
+        if (!fd || it.windowType == Item::Window::exact) continue;
+        if (!subRegion_.empty())
+            io::refuse("functionObjects",
+                       "functions/" + name_ +
+                           ": fieldAverage on a subRegion surface continuing the "
+                           "averages saved at the start time (restartOnRestart yes starts them again)");
+        it.count = fd->get<std::int64_t>("totalIter");
+        it.totalTime = fd->get<double>("totalTime");
+        if (it.count > 0 && !it.resolved)
+            io::refuse("functionObjects", "functions/" + name_ + "/fields/" + it.field +
+                                              ": continuing the saved average of a field made after this function "
+                                              "object (restartOnRestart yes starts it again)");
+        if (it.count > 0) restore(it);
     }
     if (log_) {
         // readAveragingProperties: with restartOnRestart or restartOnOutput
         // one line, else each field (none stored: starting at this time).
         host.log() << "fieldAverage " << name_ << ":\n";
         if (restartFlag) {
-            host.log() << "    Starting averaging at time " << host.startTimeName() << "\n";
+            host.log() << "    Starting averaging at time " << host.num(host.startTime()) << "\n";
         } else {
             host.log() << "    Restarting averaging for fields:\n";
-            for (const auto& it : items_)
-                host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName() << "\n";
+            for (const auto& it : items_) {
+                const io::Dictionary* fd = saved ? saved->findDict(it.field) : nullptr;
+                if (fd && it.windowType != Item::Window::exact) {
+                    host.log() << "        " << it.field << ": iters = " << it.count
+                               << " time = " << host.num(it.totalTime) << "\n";
+                } else {
+                    host.log() << "        " << it.field << ": starting averaging at time "
+                               << host.num(host.startTime()) << "\n";
+                }
+            }
         }
         host.log() << "\n";
     }
@@ -2001,6 +2034,51 @@ bool FieldAverage::resolve(Item& it) {
         }
     }
     return true;
+}
+
+// The means (and prime2Means) saved at the start time, continued by a
+// restart (OpenFOAM reads them READ_IF_PRESENT at initialize; a missing
+// file would start from the current field, refused here).
+void FieldAverage::restore(Item& it) {
+    const io::Case& c = host_.caseRef();
+    const std::string tn = host_.startTimeName();
+    const fv::FvContext& ctx = host_.context();
+    auto read = [&](const std::string& name) {
+        if (!c.hasField(name, tn))
+            io::refuse("functionObjects", "functions/" + name_ + "/fields/" + it.field + ": " + tn + "/" + name +
+                                              " is missing but functionObjectProperties continues its average");
+        return c.readField(name, tn);
+    };
+    if (it.vector) {
+        it.vMean = std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(ctx, read(it.meanName)));
+        if (it.prime2Mean) {
+            // symmTensor XX XY XZ YY YZ ZZ into the diagonal and off-diagonal
+            // vectors.
+            const io::FieldData t = read(it.prime2MeanName);
+            io::FieldData dg = t, od = t;
+            dg.nComponents = od.nComponents = 3;
+            dg.className = od.className = "volVectorField";
+            auto split = [](const std::vector<double>& v, std::vector<double>& a, std::vector<double>& b) {
+                a.clear();
+                b.clear();
+                for (std::size_t i = 0; i + 5 < v.size(); i += 6) {
+                    a.insert(a.end(), {v[i], v[i + 3], v[i + 5]});
+                    b.insert(b.end(), {v[i + 1], v[i + 2], v[i + 4]});
+                }
+            };
+            split(t.internal, dg.internal, od.internal);
+            for (std::size_t p = 0; p < t.patches.size(); ++p) {
+                if (t.patches[p].hasValue) split(t.patches[p].value, dg.patches[p].value, od.patches[p].value);
+            }
+            it.vPrime2Diag = std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(ctx, dg));
+            it.vPrime2Off = std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(ctx, od));
+        }
+    } else {
+        it.sMean = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(ctx, read(it.meanName)));
+        if (it.prime2Mean)
+            it.sPrime2 =
+                std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(ctx, read(it.prime2MeanName)));
+    }
 }
 
 void FieldAverage::executeSurface() {
@@ -2123,7 +2201,8 @@ void FieldAverage::execute() {
         if (!it.resolved) continue;
         // From the first execute the means are fields of the run for the
         // function objects after this one (OpenFOAM makes them then).
-        if (it.count == 0) {
+        if (!it.published) {
+            it.published = true;
             const io::DimensionSet d = dimensionsOf(it.field);
             io::DimensionSet d2 = d;
             for (double& e : d2.exponents) e *= 2;
@@ -2210,7 +2289,7 @@ void FieldAverage::executeWindowExact(Item& it, double dt) {
 }
 
 void FieldAverage::unregister(const Item& it) const {
-    if (it.count == 0) return;
+    if (!it.published) return;
     fv::FieldRegistry& reg = host_.context().registry();
     if (it.vMean) reg.remove(it.vMean->name());
     if (it.sMean) reg.remove(it.sMean->name());
@@ -2274,7 +2353,7 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
             scalarOf(it.sMean, it.meanName);
             if (it.prime2Mean) scalarOf(it.sPrime2, it.prime2MeanName);
         }
-        if (it.count == 0) continue;
+        if (!it.published) continue;
         const io::DimensionSet d = dimensionsOf(it.field);
         io::DimensionSet d2 = d;
         for (double& e : d2.exponents) e *= 2;

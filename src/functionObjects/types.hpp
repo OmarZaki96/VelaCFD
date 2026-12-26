@@ -678,6 +678,7 @@ private:
         long long count = 0;
         double totalTime = 0;
         bool resolved = false, missing = false;  // field found / not found at the first execute
+        bool published = false;                  // means in the registry (from the first execute)
         std::vector<double> surfMean;            // subRegion: the mean on each face (nc per face)
         // Windowed averages (OpenFOAM v2412 fieldAverageItem): window > 0
         // with windowType approximate (beta = dt/window once the averaging
@@ -691,6 +692,7 @@ private:
     };
     void executeWindowExact(Item& it, double dt);
     bool resolve(Item& it);
+    void restore(Item& it);
     void unregister(const Item& it) const;
     void executeSurface();
     void writeSurface() const;
@@ -2593,6 +2595,7 @@ private:
         std::string field, result;
         std::unique_ptr<fv::volScalarField> s;
         std::unique_ptr<fv::volVectorField> v;
+        std::unique_ptr<fv::VolField<SymmTensor>> t;
         io::FieldData original;
     };
     template <class T>

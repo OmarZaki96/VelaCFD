@@ -376,6 +376,11 @@ void libraryForm(io::PatchFieldData& pd, int nc, label size, const std::vector<d
         if (b != "stepwise" && b != "max" && b != "exponential" && b != "tanh")
             io::refuse(tool, where + ": " + pd.type + " blending " + b);
     }
+    if (esi24 && pd.type == "turbulentDigitalFilterInlet") {
+        // (v2412 constructs it for scalars and vectors: field_files.cpp's form.)
+        writtenForm(pd, {}, nc, size, false, wo, where, tool, "", nullptr);
+        return;
+    }
     std::string formName = pd.type;
     if (pd.type == "MarshakRadiation" || pd.type == "greyDiffusiveRadiation") {
         // writeEntryIfDifferent("T") comes after the value.

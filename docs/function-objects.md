@@ -357,8 +357,16 @@ boundary value is sampled, in the probes layout.
 with `prime2Mean`, the variance (a symmTensor for vectors) are updated on
 the GPU each time the function object executes, weighted by the time step
 (`base time`) or equally (`base iteration`), and written at write times.
-Averaging starts with the run: a restarted run does not continue the
-averages of an earlier one (reported as approximated).
+A restarted run continues the averages saved at its start time, as v1912
+and v2412 do unless `restartOnRestart` (or `restartOnOutput`) is on: each
+field's `totalIter` and `totalTime` from
+`<start>/uniform/functionObjects/functionObjectProperties` (each
+processor's own in decomposed runs) and the means and variances written at
+the start time, with the log's `<field>: iters = <n> time = <t>`; a field
+without saved state starts again, as does an exact window. A saved average
+whose mean file is missing, or one on a `subRegion` surface, is refused.
+OpenFOAM Foundation cases start averaging with the run (reported as
+approximated).
 
 In cases with an OpenFOAM v2412 banner, `window <w>` with `windowType`
 `approximate` (the weight becomes dt/w once the averaging time exceeds the
@@ -366,7 +374,7 @@ window) or `exact` (the fields of the steps inside the window are kept and
 averaged exactly, as v2412's fieldAverageItem, on a time or iteration
 base), `windowName` (the means become `<field>Mean_<windowName>`) and
 `useNamePrefix` (`<name>:` before the mean names) follow v2412 (gate
-fieldAverage2412). An exact window refuses `allowRestart yes` (the
+fieldAverage2412, which also continues the case from a restart). An exact window refuses `allowRestart yes` (the
 intermediate window fields are not written) and `prime2Mean`; in other
 cases `window` stops the run with `unsupported [fieldAverageWindow]`.
 
