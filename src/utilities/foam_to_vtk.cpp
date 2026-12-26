@@ -1496,8 +1496,120 @@ void writeCellDistVtu(const std::string& file, const std::string& caseName, cons
     os << "      </CellData>\n    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n";
 }
 
+// v2412's decomposed foamToVTK writes one file per time as the serial run
+// does, each holding every processor's piece in turn (processor 0 first;
+// points not merged). The processor meshes are joined here into one mesh
+// of disjoint pieces: internal faces processor by processor, then each
+// (non-processor) patch with the processors' faces in turn, then the
+// processor patches. The point values at shared points are the
+// undecomposed case's, as OpenFOAM's decomposed volPointInterpolation joins
+// the processors (par13PointValues).
+struct ParUnion {
+    int nProcs = 0;
+    fs::path root;
+    std::vector<PolyMesh> meshes;
+    std::vector<io::MeshExtras> extras;
+    std::vector<std::vector<label>> sizes;
+    PolyMesh mesh;
+    std::vector<label> cellOffset, pointOffset;
+    std::vector<std::vector<label>> boundaryMap;  // per processor: its boundary face -> union boundary face
+};
+
+ParUnion buildParUnion(const fs::path& root, int nProcs) {
+    ParUnion u;
+    u.nProcs = nProcs;
+    u.root = root;
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    for (int q = 0; q < nProcs; ++q) {
+        io::MeshExtras ex;
+        u.meshes.push_back(io::readPolyMesh(io::polyMeshDir((root / ("processor" + std::to_string(q))).string()), &ex));
+        u.extras.push_back(std::move(ex));
+        std::vector<label> sizes;
+        for (const Patch& p : u.meshes.back().patches) {
+            sizes.push_back(p.size);
+            if (p.size > 0 && (p.type == "processorCyclic" || functionObjects::isCoupledPatchType(p.type)) &&
+                p.type != "processor")
+                io::refuse("foamToVTK", "-parallel with coupled patch " + p.name + " (" + p.type + ")");
+        }
+        u.sizes.push_back(std::move(sizes));
+    }
+    PolyMesh& m = u.mesh;
+    m.faceOffsets.push_back(0);
+    auto addFace = [&](int q, label f) {
+        const PolyMesh& pm = u.meshes[sz(q)];
+        for (label i = 0; i < pm.faceSize(f); ++i) m.faceVertices.push_back(pm.face(f)[i] + u.pointOffset[sz(q)]);
+        m.faceOffsets.push_back(static_cast<label>(m.faceVertices.size()));
+        m.owner.push_back(pm.owner[sz(f)] + u.cellOffset[sz(q)]);
+    };
+    for (int q = 0; q < nProcs; ++q) {
+        const PolyMesh& pm = u.meshes[sz(q)];
+        u.cellOffset.push_back(m.nCells);
+        u.pointOffset.push_back(static_cast<label>(m.points.size()));
+        m.points.insert(m.points.end(), pm.points.begin(), pm.points.end());
+        m.nCells += pm.nCells;
+        u.boundaryMap.emplace_back(sz(pm.nBoundaryFaces()), -1);
+    }
+    for (int q = 0; q < nProcs; ++q) {
+        const PolyMesh& pm = u.meshes[sz(q)];
+        for (label f = 0; f < pm.nInternalFaces(); ++f) {
+            addFace(q, f);
+            m.neighbour.push_back(pm.neighbour[sz(f)] + u.cellOffset[sz(q)]);
+        }
+    }
+    const label nInt = m.nInternalFaces();
+    auto addPatchFaces = [&](int q, const Patch& p) {
+        const label nIntQ = u.meshes[sz(q)].nInternalFaces();
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            u.boundaryMap[sz(q)][sz(f - nIntQ)] = m.nFaces() - nInt;
+            addFace(q, f);
+        }
+    };
+    for (const Patch& p0 : u.meshes[0].patches) {
+        if (p0.type == "processor") continue;
+        Patch p = p0;
+        p.start = m.nFaces();
+        for (int q = 0; q < nProcs; ++q)
+            for (const Patch& pq : u.meshes[sz(q)].patches)
+                if (pq.name == p0.name) addPatchFaces(q, pq);
+        p.size = m.nFaces() - p.start;
+        m.patches.push_back(p);
+    }
+    for (int q = 0; q < nProcs; ++q)
+        for (const Patch& pq : u.meshes[sz(q)].patches) {
+            if (pq.type != "processor") continue;
+            Patch p = pq;
+            p.start = m.nFaces();
+            addPatchFaces(q, pq);
+            p.size = m.nFaces() - p.start;
+            m.patches.push_back(p);
+        }
+    return u;
+}
+
+// A field of the joined mesh, read from every processor (whose own
+// fields are kept for the undecomposed point values).
+Field loadParUnionField(const ParUnion& u, const std::string& time, const std::string& name, int nc) {
+    Field out{name, nc, {}, std::vector<double>(static_cast<std::size_t>(u.mesh.nBoundaryFaces()) * nc, 0.0)};
+    for (int q = 0; q < u.nProcs; ++q) {
+        const auto qi = static_cast<std::size_t>(q);
+        const fs::path file = u.root / ("processor" + std::to_string(q)) / time / name;
+        Field f = loadVolField(file, name, nc, u.meshes[qi], u.extras[qi], u.sizes[qi], Couplings{});
+        out.cells.insert(out.cells.end(), f.cells.begin(), f.cells.end());
+        const std::size_t nb = f.boundary.size() / nc;
+        for (std::size_t b = 0; b < nb; ++b) {
+            const label ub = u.boundaryMap[qi][b];
+            if (ub < 0) continue;
+            for (int k = 0; k < nc; ++k) out.boundary[static_cast<std::size_t>(ub) * nc + k] = f.boundary[b * nc + k];
+        }
+        par13().store[std::to_string(q) + "|" + time + "|" + name] =
+            Par13Field{nc, u.meshes[qi].nInternalFaces(), std::move(f.cells), std::move(f.boundary)};
+    }
+    return out;
+}
+
 int runFoamToVTK(const std::vector<std::string>& argv) {
     Options o;
+    bool parallel = false;
     try {
         // OpenFOAM 13 cases: OpenFOAM 13's legacy-format foamToVTK.
         {
@@ -1557,10 +1669,12 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                 return 0;
             } else if (s == "-legacy") {
                 o.legacy = true;
+            } else if (s == "-parallel") {
+                parallel = true;
             } else if (s == "-poly-decomp" || s == "-one-boundary" || s == "-surfaceFields" ||
                        s == "-faceZones" || s == "-cellSet" || s == "-cellZone" || s == "-faceSet" ||
                        s == "-pointSet" || s == "-region" || s == "-regions" || s == "-allRegions" ||
-                       s == "-with-ids" || s == "-with-point-ids" || s == "-nearCellValue" || s == "-parallel" ||
+                       s == "-with-ids" || s == "-with-point-ids" || s == "-nearCellValue" ||
                        s == "-constant" || s == "-finiteAreaFields" || s == "-processor-fields") {
                 io::refuse("foamToVTK", s + " is not supported yet");
             } else {
@@ -1569,6 +1683,27 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
         }
 
         const io::ControlDict control = io::readControlDict(o.caseDir);
+        // Decomposed: process 0 writes every processor's piece.
+        std::unique_ptr<ParUnion> par;
+        std::string timesDir = o.caseDir;
+        if (parallel) {
+            fs::path root = fs::absolute(o.caseDir).lexically_normal();
+            if (root.filename().empty()) root = root.parent_path();
+            if (io::fileHandler::hasCollated(root.string()))
+                io::refuse("foamToVTK", "-parallel with collated processor data");
+            int nProcs = 0;
+            while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
+            if (nProcs == 0) throw std::runtime_error("-parallel: no processor directories in " + root.string());
+            if (launcherRank() != 0) return 0;
+            if (launcherSize() != 1 && launcherSize() != nProcs)
+                throw std::runtime_error("-parallel: " + std::to_string(launcherSize()) + " processes for " +
+                                         std::to_string(nProcs) + " processor directories");
+            par = std::make_unique<ParUnion>(buildParUnion(root, nProcs));
+            par13() = Par13{};
+            par13().root = root;
+            par13().nProcs = nProcs;
+            timesDir = (root / "processor0").string();
+        }
         const bool esi24log = !io::foundationDialect() && io::esiVersion() >= 2412;
         if (esi24log && !o.pointData)
             std::cout << "Point fields and interpolated point data disabled with the '-no-point-data' option\n";
@@ -1587,7 +1722,7 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
             std::cout << ")\n\n";
         }
         const int P = control.writePrecision;
-        std::vector<io::TimeDir> all = io::listTimes(o.caseDir);
+        std::vector<io::TimeDir> all = io::listTimes(timesDir);
         // OpenFOAM v2412 timeSelector::select0: no time directories at all
         // selects 'constant' (as time 0), with a warning.
         if (all.empty() && o.times.empty() && !io::foundationDialect() && io::esiVersion() >= 2412) {
@@ -1634,7 +1769,7 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
         if (times.empty()) throw std::runtime_error("no time directories selected in " + o.caseDir);
 
         io::MeshExtras extras;
-        const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(o.caseDir), &extras);
+        const PolyMesh mesh = par ? par->mesh : io::readPolyMesh(io::polyMeshDir(o.caseDir), &extras);
         const MeshGeometry geo = computeGeometry(mesh);
         std::vector<label> sizes;
         for (const auto& p : mesh.patches) sizes.push_back(p.size);
@@ -1699,7 +1834,7 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
             std::cout << "Initial memory " << memKb() << " kB\nCreate mesh for time = " << times.front().first.name
                       << "\n\nVTK mesh topology: 0 s, " << memKb() << " kB\n";
         for (const auto& [td, position] : times) {
-            const fs::path tdir = fs::path(o.caseDir) / td.name;
+            const fs::path tdir = fs::path(timesDir) / td.name;
             long long index = position;
             if (io::fileExists((tdir / "uniform" / "time").string())) {
                 const io::Dictionary tdict = io::readDictionary((tdir / "uniform" / "time").string());
@@ -1731,7 +1866,8 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                 for (std::size_t k = 0; k < names.size(); ++k) std::cout << (k ? " " : "") << names[k];
                 std::cout << "\n";
                 for (const std::string& name : names) {
-                    Field f = loadVolField(tdir / name, name, nc, mesh, extras, sizes, cyclics);
+                    Field f = par ? loadParUnionField(*par, td.name, name, nc)
+                                  : loadVolField(tdir / name, name, nc, mesh, extras, sizes, cyclics);
                     fields.push_back(std::move(f));
                 }
             }
@@ -1753,6 +1889,19 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                     for (std::size_t c = 0; c < static_cast<std::size_t>(nCells); ++c)
                         appendTuple(a.values, f.cells, c, f.nc);
                     cellArrays.push_back(std::move(a));
+                    if (par && o.pointData) {
+                        if (const std::vector<double>* full = par13PointValues(td.name, f.name, f.nc)) {
+                            VArray q{f.name, f.nc, {}};
+                            for (int pq = 0; pq < par->nProcs; ++pq) {
+                                const auto& pa = par13().merged->pointAddr[static_cast<std::size_t>(pq)];
+                                for (label a : pa) appendTuple(q.values, *full, static_cast<std::size_t>(a), f.nc);
+                            }
+                            if (q.values.size() == mesh.points.size() * static_cast<std::size_t>(f.nc)) {
+                                pointArrays.push_back(std::move(q));
+                                continue;
+                            }
+                        }
+                    }
                     if (cyclicPoints) {
                         const std::vector<double> pv = cyclicPoints->values(f.cells, f.boundary, f.nc);
                         VArray q{f.name, f.nc, {}};
@@ -1973,6 +2122,10 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
             std::cout << "\nEnd: 0 s, " << memKb() << " kB (peak)\n\n";
         else
             std::cout << "End\n";
+        if (par) {
+            std::cout << (esiMem ? "" : "\n") << "Finalising parallel run\n";
+            par13() = Par13{};
+        }
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela foamToVTK):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
