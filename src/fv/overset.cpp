@@ -12,6 +12,7 @@
 #include "vela/fv/fv_context.hpp"
 #include "vela/io/case.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
+#include "vela/linalg/preconditioners.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -76,11 +77,12 @@ private:
 
 }  // namespace
 
-Overset::~Overset() = default;
+Overset::~Overset() { linalg::blockNaturalDICDefault(false); }
 
 Overset::Overset(const FvContext& ctx, std::vector<label> zoneID, overset::InverseDistanceSettings settings,
                  std::unique_ptr<Decomposition> decomposition)
     : ctx_(ctx), zoneID_(std::move(zoneID)), settings_(settings), dec_(std::move(decomposition)) {
+    linalg::blockNaturalDICDefault(true);
     if (static_cast<label>(zoneID_.size()) != ctx.nCells()) {
         throw std::runtime_error("overset: zoneID has " + std::to_string(zoneID_.size()) + " values, the mesh " +
                                  std::to_string(ctx.nCells()) + " cells");
