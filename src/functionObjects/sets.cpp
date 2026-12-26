@@ -1240,7 +1240,6 @@ void Sets::write() {
 
 InterfaceHeight::InterfaceHeight(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", "interfaceHeight in decomposed runs is not implemented");
     alphaName_ = dict.getOrDefault<std::string>("alpha", "alpha");
     liquid_ = dict.getOrDefault<bool>("liquid", true);
     locations_ = dict.get<std::vector<Vec3>>("locations");
@@ -1268,19 +1267,44 @@ InterfaceHeight::InterfaceHeight(Host& host, std::string name, const io::Diction
         gHat_ = g / mag(g);
     }
     const PolyMesh& mesh = host.polyMesh();
+    // Decomposed runs: each processor samples the part of the line in its
+    // own cells (processor faces end and start its segments), and the
+    // heights are reduced as OpenFOAM does (max of the height above the
+    // boundary, sums of the integrals). Point values add the contributions
+    // across processor patches.
     if (cellPointScheme_) {
-        cellPoint_ = makeCellPoint(host, mesh);
+        if (parallel::nRanks() > 1) {
+            cellPoint_ = std::make_unique<CellPointInterpolation>(
+                mesh, parallel::processorPatches(mesh, host.caseRef().meshExtras()));
+            if (cellPoint_->coupledPoints())
+                io::refuse("functionObjects", "interfaceHeight: cellPoint values across coupled patches other than "
+                                              "processor and translational cyclic patches in decomposed runs");
+        } else {
+            cellPoint_ = makeCellPoint(host, mesh);
+        }
         geo_ = cellPoint_->geometry();
     } else {
         geo_ = computeGeometry(mesh);
     }
-    // mesh.bounds().mag(): the diagonal of the points' bounding box.
-    Vec3 lo = mesh.points.empty() ? Vec3{} : mesh.points[0], hi = lo;
+    // mesh.bounds().mag(): the diagonal of the points' bounding box (of
+    // every processor's points in a decomposed run).
+    scalar box[6] = {std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::max(),
+                     std::numeric_limits<scalar>::max(), std::numeric_limits<scalar>::lowest(),
+                     std::numeric_limits<scalar>::lowest(), std::numeric_limits<scalar>::lowest()};
     for (const Vec3& x : mesh.points) {
-        lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
-        hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+        box[0] = std::min(box[0], x.x);
+        box[1] = std::min(box[1], x.y);
+        box[2] = std::min(box[2], x.z);
+        box[3] = std::max(box[3], x.x);
+        box[4] = std::max(box[4], x.y);
+        box[5] = std::max(box[5], x.z);
     }
-    boundsMag_ = mag(hi - lo);
+    if (parallel::nRanks() > 1) {
+        for (int k = 0; k < 3; ++k) box[k] = -box[k];
+        parallel::max(box, 6);
+        for (int k = 0; k < 3; ++k) box[k] = -box[k];
+    }
+    boundsMag_ = box[3] < box[0] ? scalar(0) : mag(Vec3{box[3], box[4], box[5]} - Vec3{box[0], box[1], box[2]});
 
     // The headers (writeFileHeader), written when the object is made.
     for (const char* fn : {"height", "position"}) {
@@ -1377,7 +1401,7 @@ void InterfaceHeight::write() {
     pf.os() << host_.timeName() << '\t';
     for (const Vec3& loc : locations_) {
         const std::vector<Sample> set = lineSamples(loc + gHat_ * boundsMag_, loc - gHat_ * boundsMag_);
-        const double hLB = set.empty() ? -1e300 : -static_cast<double>(dot(gHat_, loc - set[0].x));
+        double hLB = set.empty() ? -1e300 : -static_cast<double>(dot(gHat_, loc - set[0].x));
         double sumLength = 0, sumLengthAlpha = 0;
         for (std::size_t i = 0; i + 1 < set.size(); ++i) {
             if (set[i].segment != set[i + 1].segment) continue;
@@ -1385,6 +1409,14 @@ void InterfaceHeight::write() {
             const double l = -static_cast<double>(dot(gHat_, set[i + 1].x - set[i].x));
             sumLength += l;
             sumLengthAlpha += l * (a0 + a1) / 2;
+        }
+        if (parallel::nRanks() > 1) {
+            scalar h = static_cast<scalar>(std::max(hLB, -1e30));
+            hLB = static_cast<double>(parallel::max(h));
+            scalar sums[2] = {static_cast<scalar>(sumLength), static_cast<scalar>(sumLengthAlpha)};
+            parallel::sum(sums, 2);
+            sumLength = static_cast<double>(sums[0]);
+            sumLengthAlpha = static_cast<double>(sums[1]);
         }
         const double hIB = liquid_ ? sumLengthAlpha : sumLength - sumLengthAlpha;
         const double hIL = hIB - hLB;
