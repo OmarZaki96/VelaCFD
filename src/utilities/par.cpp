@@ -451,6 +451,39 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
 // A v2412 processor field's table Function1s ("<key> table;" and its
 // <key>Coeffs values) written again in v2412's form (the list layout is
 // lost on reading): the values' component count from the first row.
+// OpenFOAM 13's table Function1 dictionaries of a reconstructed patch
+// field written as the patch field writes them (the values one row per
+// line, as decomposePar wrote them): read back from the processor files
+// they would otherwise write inline.
+void rewriteTableFunction1s13(io::Dictionary& d, const io::WriteOptions& opts, const char* tool,
+                              const std::string& where) {
+    std::vector<std::string> keys;
+    for (const io::Entry* e : d.entries()) {
+        if (!e->isDict()) continue;
+        std::string ty;
+        if (e->dict().readIfPresent("type", ty) && ty == "table") keys.push_back(e->keyword());
+    }
+    for (const std::string& k : keys) {
+        const io::Entry* ve = d.findDict(k)->findEntry("values", false, false);
+        if (!ve || !ve->isStream()) continue;
+        const io::TokenList& t = ve->stream();
+        std::size_t i = 0;
+        if (i < t.size() && t[i].isLabel()) ++i;
+        int nc = 0;
+        if (i + 3 < t.size() && t[i].isPunct('(') && t[i + 1].isPunct('(') && t[i + 2].isNumber()) {
+            if (t[i + 3].isNumber()) {
+                nc = 1;
+            } else if (t[i + 3].isPunct('(')) {
+                for (std::size_t j = i + 4; j < t.size() && t[j].isNumber(); ++j) ++nc;
+            }
+        }
+        if (nc == 0) continue;  // (written form already, or not a list)
+        io::Dictionary out;
+        writeFunction1Of13(d, k, nc, out, opts, tool, where);
+        d.set(k, out.findEntry(k, false, false)->dict());
+    }
+}
+
 void rewriteTableFunction1s2412(io::Dictionary& d, const io::WriteOptions& opts, const char* tool,
                                 const std::string& where) {
     std::vector<std::string> keys;
@@ -3192,7 +3225,14 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             if (of13) {
                 const std::vector<std::string> objects = foamHeadedFiles(tdir);
                 std::map<std::string, std::string> plain;
-                for (const auto& [name, cls] : fields) plain[name] = cls;
+                for (const auto& [name, cls] : fields)
+                    if (!(name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0)) plain[name] = cls;
+                // A lone <name>.orig point field as <name>, as the FV fields
+                // (DTCHullMoving's pointDisplacement.orig).
+                for (const auto& [name, cls] : fields)
+                    if (name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0 &&
+                        !plain.count(name.substr(0, name.size() - 5)))
+                        plain[name.substr(0, name.size() - 5)] = cls;
                 for (const char* group : {"pointScalarField", "pointVectorField", "pointSphericalTensorField",
                                           "pointSymmTensorField", "pointTensorField"})
                     for (const std::string& n : foamClassFieldOrder(objects, plain, group))
@@ -5049,6 +5089,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     if (esi24r)
                         rewriteTableFunction1s2412(pds[q].dict, opts, tool,
                                                    (tdir / name).string() + ": patch " + pds[q].name);
+                    if (f13)
+                        rewriteTableFunction1s13(pds[q].dict, opts, tool,
+                                                 (tdir / name).string() + ": patch " + pds[q].name);
                     // (v2412's coded and expression Function1s keep their
                     // dictionary as read: written as primitive entries.)
                     if (esi24r) {
