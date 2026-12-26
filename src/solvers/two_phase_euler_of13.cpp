@@ -1249,13 +1249,17 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
         patchFixedCount.assign(static_cast<std::size_t>(a0.nPatches()), 0);
         of14ZeroFluxB_.clear();
         of14ZeroFluxB_.resize(I(np));
+        of13AlphaFixedB_.clear();
+        of13AlphaFixedB_.resize(I(np));
         for (int i = 0; i < np; ++i) {
             const fv::volScalarField& a = *phases_[I(i)].alpha;
             std::vector<scalar> h(static_cast<std::size_t>(nb), scalar(0));
             std::vector<scalar> zf(static_cast<std::size_t>(nb), scalar(0));
+            std::vector<scalar> af(static_cast<std::size_t>(nb), scalar(0));
             if (phases_[I(i)].stationary) {
                 fixedB[I(i)] = Array<scalar>(h);
                 of14ZeroFluxB_[I(i)] = Array<scalar>(zf);
+                of13AlphaFixedB_[I(i)] = Array<scalar>(h);
                 continue;
             }
             const std::vector<Vec3> ub =
@@ -1287,12 +1291,15 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                 if (fixedFlux) {
                     for (label k = 0; k < pf.size(); ++k) zf[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
                 }
+                if (pf.size() != 0 && of13AlphaFixed(pf))
+                    for (label k = 0; k < pf.size(); ++k) af[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
                 if (pf.size() == 0 || !(fixedFlux || of13AlphaFixed(pf))) continue;
                 ++patchFixedCount[static_cast<std::size_t>(p)];
                 for (label k = 0; k < pf.size(); ++k) h[static_cast<std::size_t>(pf.boundaryStart() + k)] = 1;
             }
             fixedB[I(i)] = Array<scalar>(h);
             of14ZeroFluxB_[I(i)] = Array<scalar>(zf);
+            of13AlphaFixedB_[I(i)] = Array<scalar>(af);
         }
     }
     // Per boundary face: 1 when every phase's fraction is fixed there (the
@@ -1516,7 +1523,10 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                     const scalar* x = alphaPhiDByA[I(i)].values().data();
                     parallel_for(ni, VELA_LAMBDA(label f) { h[f] += x[f]; });
                 }
-                zeroFixedFlux(i, alphaPhis.back());
+                // OpenFOAM 14 builds this flux with the phase flux's patch
+                // types: its zeroFixedValue faces keep flux(phi_i, alpha_i)
+                // (nonzero on a moving wall) and ignore the additions above,
+                // which touch internal faces only.
                 if (boundedPredictor) {
                     alphaPhiBDs.emplace_back(ctx, "alphaPhiBD." + ph.name, scalar(0));
                     upwindFlux(*ph.phi, a, alphaPhiBDs.back());
@@ -1566,7 +1576,6 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                         if (v.active(f) == 0) return;
                         o[f] = b[f] + o[f];
                     });
-                zeroFixedFlux(i, ap);
             }
             for (int i : mv)
                 if (of13Debug()) {
@@ -1676,9 +1685,9 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                     const auto fl = M.flux();
                     const scalar* x = fl.values().data();
                     scalar* o = alphaPhis[I(i)].values().data();
-                    if (mulesCorr && of14 && nb > 0 && of14ZeroFluxB_.size() == I(np)) {
-                        // OpenFOAM 14: += leaves the correction set by == on
-                        // the zeroFixedValue faces as it is.
+                    if (of14 && nb > 0 && of14ZeroFluxB_.size() == I(np)) {
+                        // OpenFOAM 14: += leaves the flux on the
+                        // zeroFixedValue faces as it is.
                         const scalar* z = of14ZeroFluxB_[I(i)].data();
                         parallel_for(
                             nf, VELA_LAMBDA(label f) {
@@ -1686,7 +1695,6 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                             });
                     } else {
                         parallel_for(nf, VELA_LAMBDA(label f) { o[f] += x[f]; });
-                        zeroFixedFlux(i, alphaPhis[I(i)]);
                     }
                 }
             }
@@ -1728,7 +1736,8 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                     if (nb > 0) {
                         scalar* ab = a.boundary().data();
                         const scalar* pb = alphaPredB[I(i)].data();
-                        const scalar* fx = fixedB[I(i)].data();
+                        // Not on the fraction's own fixed-value faces.
+                        const scalar* fx = of13AlphaFixedB_[I(i)].data();
                         parallel_for(
                             nb, VELA_LAMBDA(label b) {
                                 if (fx[b] == 0) ab[b] += w * (pb[b] - ab[b]);
@@ -1763,6 +1772,7 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
                                 o[f] = firstSub ? h[f] : o[f] + h[f];
                             }
                         });
+                    zeroFixedFlux(i, alphaPhiSum[I(i)]);
                 }
             }
         }
@@ -1808,6 +1818,7 @@ void TwoPhaseEulerSolver::of13SolveAlphas() {
             const scalar* a = phases_[I(i)].alphaPhi->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= a[f]; });
         }
+        zeroFixedFlux(of13Reference_, *r.alphaPhi);
         setAlphaRhoPhi(r);
         of13ReferenceAlpha(solve);
     }

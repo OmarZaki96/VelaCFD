@@ -643,6 +643,10 @@ open(p, "w").write(s)
 PYEOF
 }
 
+writeCaseMulesCorr14() {  # dir [banner version]: mulesCorr as an OpenFOAM 14 case
+    writeCaseMulesCorr "$1"; banner14 "$1" "${2:-14}"
+}
+
 writeCaseSST() {  # dir
     local c=$1
     writeCase "$c"
@@ -1400,6 +1404,10 @@ if [ "${MAKE_REFERENCE14:-}" = 1 ]; then
     rm -rf "${c:?}"; writeCasePB14 "$c"; mkdir -p "$REF/pb14"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (pb14)"; exit 1; }
     for f in $STORE_PB; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/pb14/$f.gz"; done
+    c=$WORK/caseMulesCorr14
+    rm -rf "${c:?}"; writeCaseMulesCorr14 "$c"; mkdir -p "$REF/mulesCorr14"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mulesCorr14)"; exit 1; }
+    for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/mulesCorr14/$f.gz"; done
     echo "OpenFOAM 14 reference written to $REF/bed14 ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -1588,6 +1596,19 @@ if compareMc "$ctlMc" > "$ctlMc/compare.log" 2>&1; then
 else
     echo "PASS must-fail control (MULESCorrRelax 0.6)"
 fi
+
+# mulesCorr14: mulesCorr as an OpenFOAM 14 case. OpenFOAM 14 holds the
+# phase fluxes at zero on the walls, but MULESCorrRelax still relaxes the
+# phase fractions' wall values (zeroGradient), as in OpenFOAM 13.
+refMc14=$WORK/refMulesCorr14
+rm -rf "${refMc14:?}"; mkdir -p "$refMc14"
+for f in $STORE4; do gunzip -c "$REF/mulesCorr14/$f.gz" > "$refMc14/$f"; done
+cMc14=$WORK/caseMulesCorr14
+rm -rf "${cMc14:?}"; writeCaseMulesCorr14 "$cMc14"
+(cd "$cMc14" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (mulesCorr14)"; exit 1; }
+(cd "$cMc14" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (mulesCorr14)"; tail -20 "$cMc14/log.vela"; exit 1; }
+grep -q "OpenFOAM 14" "$cMc14/log.vela" || { echo "FAIL: mulesCorr14 did not take OpenFOAM 14 forms"; exit 1; }
+if python3 "$FIELDS" "$cMc14/$END4" "$refMc14" "$TOL" $STORE4; then echo "PASS mulesCorr14"; else echo "FAIL mulesCorr14"; fail=1; fi
 
 # mrf.
 refM=$WORK/refMRF

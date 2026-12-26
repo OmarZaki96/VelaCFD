@@ -1,0 +1,1 @@
+- OpenFOAM 14 multiphaseEuler with `MULESCorr`: the phase fractions' wall values are relaxed by `MULESCorrRelax` again (they were held because the zero-flux walls were treated as fixed phase fractions), and only the phases' own fluxes are held at zero there. aeratedStirredTankMRF now matches OpenFOAM 14 next to the shaft (U 3e-5 before).
