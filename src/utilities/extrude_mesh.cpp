@@ -2084,6 +2084,11 @@ int runExtrudeMesh(const std::vector<std::string>& argv) {
                     info.type = sideType;
                     info.dict.setText("type", sideType);
                     info.dict.setText("inGroups", (of13 ? "List<word> 1(" : "1(") + sideType + ")");
+                    // (OpenFOAM 14 makes the new sides in no group.)
+                    if (io::foundationVersion() >= 14) {
+                        info.dict.remove("inGroups");
+                        info.constructed = true;
+                    }
                 }
                 out.patches.push_back(np);
                 ox.patches.push_back(info);

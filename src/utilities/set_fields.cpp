@@ -794,6 +794,17 @@ int runSetFields(const std::vector<std::string>& args) {
             std::cout << (of13 ? "\nEnd\n\n" : "\nEnd\n");
             return 0;
         }
+        if (of13 && io::foundationVersion() >= 14) {
+            // OpenFOAM 14 reads only defaultValues and zones: the v1912
+            // defaultFieldValues/regions entries are left unread, and the
+            // fields stay as they are.
+            if (dict.found("defaultFieldValues") || dict.found("regions"))
+                std::cerr << "vela setFields: notice: OpenFOAM 14 reads only 'defaultValues' and 'zones'; "
+                             "'defaultFieldValues' and 'regions' are ignored, as OpenFOAM 14 does, and no "
+                             "field is changed\n";
+            std::cout << "\nEnd\n\n";
+            return 0;
+        }
         if (esi2412) {
             // v2412: the defaults block only when given; a finite-area mesh
             // would set area fields too.
@@ -859,7 +870,7 @@ int runSetFields(const std::vector<std::string>& args) {
             if (kind == SetKind::point) io::refuse("setFields", "point source " + type + " in setFieldsDict");
             std::string line = applyTopoSource(type, rd, ctx, selected);
             if (esi2412) line = esi2412Message(line);
-            if (io::foundationDialect() && io::foundationVersion() < 14) line = foundation13Message(line);
+            if (io::foundationDialect()) line = foundation13Message(line);
             std::string::size_type pos = 0;
             while ((pos = line.find('\n', pos)) != std::string::npos) line.replace(pos, 1, "\n    "), pos += 5;
             std::cout << "    " << line << "\n";

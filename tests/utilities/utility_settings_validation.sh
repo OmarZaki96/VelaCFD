@@ -23,6 +23,10 @@
 #   snappyHexMesh (v2412 castellation with its nearestFace warning, v2412
 #   and OpenFOAM 13 layers, OpenFOAM 13 zones): warning headers on stdout
 #   where OpenFOAM writes them.
+#   OpenFOAM 14: setFields leaves the v1912 defaultFieldValues/regions
+#   entries unread; topoSet keeps OpenFOAM 13's warning and wording;
+#   snappyHexMesh "Warning:" head and distance levels without a unit;
+#   extrudeMesh plane sides in no group.
 # Every file OpenFOAM wrote must match (numbers within 1e-9 of the column
 # scale), VelaCFD must write no other file, and the logs must have the same
 # lines after dropping banners, timings and paths.
@@ -47,7 +51,7 @@ DATA="$HERE/data/utilitySettings"
 
 status=0
 if python3 "$HERE/utility_settings.py" check "$BUILD/vela" "$DATA" "$WORK/run"; then
-    echo "PASS: utility settings match v2412 and OpenFOAM 13"
+    echo "PASS: utility settings match v2412, OpenFOAM 13 and 14"
 else
     echo "FAIL: utility settings differ"; status=1
 fi

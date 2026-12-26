@@ -670,7 +670,7 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
                           << std::flush;
                 return;
             }
-            std::cout << "--> FOAM Warning : \n"
+            std::cout << io::foamWarningHead() << "\n"
                          "    From function void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const "
                          "Foam::List<Foam::refineCell>&)\n"
                          "    in file meshCut/cellCuts/cellCuts.C at line 2393\n"

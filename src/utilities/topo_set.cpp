@@ -353,7 +353,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
             // OpenFOAM 13/14: the run time is the start time, directory or
             // not, printed with its unit.
             if (timeName == "constant") timeName = startTimeOf(control, caseDir).name;
-            // OpenFOAM 13 warns first that topoSet is deprecated, and logs
+            // OpenFOAM 13 and 14 warn first that topoSet is deprecated, and log
             // systemDictIO's path: the -dict text (plus topoSetDict when it
             // names a directory), else topoSetDict.
             std::string logged = "topoSetDict";
@@ -363,9 +363,8 @@ int runTopoSet(const std::vector<std::string>& argv) {
                              ? (given / "topoSetDict").string()
                              : dictArg;
             }
-            if (io::foundationVersion() < 14)
-                std::cout << io::foamWarningHead()
-                          << "\ntopoSet has been superseded by createZones and is now deprecated.\n\n";
+            std::cout << io::foamWarningHead()
+                      << "\ntopoSet has been superseded by createZones and is now deprecated.\n\n";
             std::cout << "Create time\n\nCreate mesh " << (region.empty() ? std::string() : region + " ")
                       << "for time = " << timeName << "\n\nReading \"" << logged
                       << "\"\n\nTime = " << timeName << "s\n    mesh not changed.\n";
@@ -492,7 +491,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                         source == "setsToFaceZone")
                         zoneSetOrder = walked;
                     if (io::esiVersion() >= 2412) line = esi2412Message(line);
-                    if (io::foundationDialect() && io::foundationVersion() < 14) line = foundation13Message(line);
+                    if (io::foundationDialect()) line = foundation13Message(line);
                     std::cout << "    " << line << "\n";
                     for (const auto& w : warnings) std::cout << "--> VelaCFD Warning:\n    " << w << "\n";
                 } else {
@@ -519,7 +518,7 @@ int runTopoSet(const std::vector<std::string>& argv) {
                     }
                     if (action == "subtract") line = removingMessage(source, line);
                     if (io::esiVersion() >= 2412) line = esi2412Message(line);
-                    if (io::foundationDialect() && io::foundationVersion() < 14) line = foundation13Message(line);
+                    if (io::foundationDialect()) line = foundation13Message(line);
                     for (std::size_t pos = 0; (pos = line.find('\n', pos)) != std::string::npos; pos += 5)
                         line.replace(pos, 1, "\n    ");
                     std::cout << "    " << line << "\n";
