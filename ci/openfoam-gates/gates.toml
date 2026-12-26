@@ -1648,6 +1648,13 @@ script = "tests/heatTransfer/v2412_solar_tracking_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412FvDomExternalFlux"
+title = "OpenFOAM v2412 greyDiffusiveRadiation external flux (qRadExt with and without qRadExtDir) in fvDOM against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_fvdom_external_flux_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412WaterCooler"
 title = "OpenFOAM v2412 waterCooler (compressibleInterFoam and solidFoam worlds coupled by turbulentTemperatureRadCoupledMixed through the syncObjects database) against stored v2412 results"
 shard = "heat-b"

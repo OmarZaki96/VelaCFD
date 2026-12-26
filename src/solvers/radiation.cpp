@@ -785,7 +785,7 @@ std::vector<RayGeometry> fvDOMRays(int nD, int nPhi, int nTheta) {
 void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m, Vec3 dAve, const scalar* Tb,
                          const scalar* Ib, label nRays, const scalar* const* rayIb, const Vec3* rayDAve,
                          const scalar* emissivityF, scalar sigma, scalar* refValue, scalar* refGrad,
-                         scalar* valueFraction, scalar* qr, scalar* qin, scalar* qem) {
+                         scalar* valueFraction, scalar* qr, scalar* qin, scalar* qem, const scalar* isource) {
     const scalar pi = scalar(3.14159265358979323846);
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -815,7 +815,9 @@ void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m,
                 }
                 const scalar T2 = Tb[b] * Tb[b];
                 valueFraction[k] = scalar(1);
-                refValue[k] = ((scalar(1) - emissivity) * Ir + emissivity * sigma * (T2 * T2)) / pi;
+                // v2412 qRadExt: Isource + ((1 - e) Ir + e sigma Tw^4)/pi.
+                refValue[k] = (isource ? isource[k] : scalar(0)) +
+                              ((scalar(1) - emissivity) * Ir + emissivity * sigma * (T2 * T2)) / pi;
                 qin[b] = scalar(0);
                 qem[b] = Iw * nA;
             }
@@ -1090,7 +1092,15 @@ private:
         // from the solid region behind the wall at every solve.
         Array<scalar> eFace;
         bool solid = false;
+        // v2412 qRadExt/qRadExtDir: the external flux and its direction
+        // (zero: each face's ray closest to its inward normal), and per
+        // ray the intensity source qRadExt/|dAve| on the faces that ray
+        // carries it (empty when the ray carries it on none).
+        double qRadExt = 0;
+        Vec3 qRadExtDir{0, 0, 0};
+        std::vector<Array<scalar>> isource;
     };
+    void setExternalSources();  // Wall::isource from the ray directions
     scalar correctRay(std::size_t ray, bool finalIter);
     void setDirections();        // J and the device copies of d, dAve
     void alignRays(bool first);  // external beam: rays turned to the sun
@@ -1479,10 +1489,69 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         if (!w.wideBand) {
             w.eFace = Array<scalar>(patches[static_cast<std::size_t>(i)].size);
             fillKernel(w.eFace.size(), w.eFace.data(), w.emissivity[0]);
+            // v2412 external flux (v1912 has no such entries: they are
+            // left unused there).
+            const io::Dictionary& fd = rays_.front().data.front().patches[static_cast<std::size_t>(i)].dict;
+            if (io::v2412Dialect()) {
+                w.qRadExt = fd.getOrDefault<double>("qRadExt", 0.0);
+                if (fd.found("qRadExtDir")) w.qRadExtDir = fd.get<Vec3>("qRadExtDir");
+                // Every ray's field is read from the same file.
+                for (const Ray& r : rays_)
+                    for (const io::FieldData& d : r.data)
+                        for (const char* key : {"qRadExt", "qRadExtDir"})
+                            if (const io::Entry* x = d.patches[static_cast<std::size_t>(i)].dict.findEntry(key))
+                                x->markUsed();
+            }
         }
         walls_.push_back(std::move(w));
     }
+    setExternalSources();
     solver_ = linalg::makeSolver(fv::solverControls(io::solverDict(c.fvSolution(), "Ii")));
+}
+
+// v2412 greyDiffusiveRadiation qRadExt > 0: the ray closest to qRadExtDir
+// (largest qRadExtDir & d, the first on ties) carries qRadExt/|dAve| on
+// every face of the wall; with a zero direction each face's ray closest to
+// its inward normal (largest -n & d) carries it on that face.
+void FvDOM::setExternalSources() {
+    const auto& Sf = ctx_.mesh().hostGeometry().faceAreas;
+    for (Wall& w : walls_) {
+        w.isource.clear();
+        if (!(w.qRadExt > 0)) continue;
+        const auto& pf = rays_.front().I.front()->patchField(w.patch);
+        const std::size_t nf = static_cast<std::size_t>(pf.size());
+        const std::size_t f0 = static_cast<std::size_t>(pf.start());  // the FvMesh face numbering
+        std::vector<std::vector<scalar>> src(rays_.size());
+        auto best = [&](const Vec3& v) {
+            std::size_t id = 0;
+            scalar maxRay = -std::numeric_limits<scalar>::max();
+            for (std::size_t r = 0; r < rays_.size(); ++r) {
+                const scalar dir = dot(v, rays_[r].g.d);
+                if (dir > maxRay) {
+                    maxRay = dir;
+                    id = r;
+                }
+            }
+            return id;
+        };
+        auto add = [&](std::size_t r, std::size_t k) {
+            if (src[r].empty()) src[r].assign(nf, scalar(0));
+            src[r][k] += static_cast<scalar>(w.qRadExt) / mag(rays_[r].g.dAve);
+        };
+        if (mag(w.qRadExtDir) > 0) {
+            const std::size_t r = best(w.qRadExtDir);
+            for (std::size_t k = 0; k < nf; ++k) add(r, k);
+        } else {
+            for (std::size_t k = 0; k < nf; ++k) {
+                const Vec3 S = Sf[f0 + k];
+                const Vec3 n = S / mag(S);
+                add(best(-n), k);
+            }
+        }
+        w.isource.resize(rays_.size());
+        for (std::size_t r = 0; r < rays_.size(); ++r)
+            if (!src[r].empty()) w.isource[r].assign(src[r]);
+    }
 }
 
 void FvDOM::setDirections() {
@@ -1580,7 +1649,8 @@ scalar FvDOM::correctRay(std::size_t ray, bool finalIter) {
                 greyDiffusiveKernel(mp.size(), mp.start(), mp.boundaryStart(), m, r.g.dAve, Tb, I.boundary().data(),
                                     static_cast<label>(rays_.size()), rayIb_[jj].data(), rayDAve_.data(),
                                     w.eFace.data(), sigma_, mp.refValue().data(), mp.refGrad().data(),
-                                    mp.valueFraction().data(), r.qr.data(), r.qin.data(), r.qem.data());
+                                    mp.valueFraction().data(), r.qr.data(), r.qin.data(), r.qem.data(),
+                                    w.isource.empty() || w.isource[ray].size() == 0 ? nullptr : w.isource[ray].data());
         }
         const fv::DivScheme ds = schemes_.div("div(Ji,Ii_h)");
         const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(Ii_h)" : ds.interp.gradName);
