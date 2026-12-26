@@ -555,6 +555,7 @@ void Lexer::lexDirective(Token& tok) {
 
 bool Lexer::tryReadCompound(Token& tok) {
     const std::string elem = tok.text.substr(5, tok.text.size() - 6);
+    if (elem == "pointConstraint" && format_.binary) return readBinaryPointConstraints(tok);
     const int nComp = componentCount(elem);
     if (nComp == 0) return false;
 
@@ -632,6 +633,52 @@ bool Lexer::tryReadCompound(Token& tok) {
         }
     } else {
         c->data = readScalarList(nComp);
+    }
+    tok.type = Token::Type::Compound;
+    tok.compound = std::move(c);
+    return true;
+}
+
+// A binary List<pointConstraint> (pointMesh/boundary meshPoint patches):
+// "N (<bytes>)" of Tuple2<label, vector>, each the label, padding to the
+// scalar's alignment, three scalars, padded to the larger alignment. Read
+// as a 4-component compound (count, x, y, z).
+bool Lexer::readBinaryPointConstraints(Token& tok) {
+    const std::size_t savePos = pos_;
+    const int saveLine = line_;
+    skipWhitespaceAndComments();
+    if (pos_ >= buf_.size() || !isDigit(buf_[pos_])) {
+        pos_ = savePos;
+        line_ = saveLine;
+        return false;
+    }
+    const std::int64_t count = readListSize();
+    auto c = std::make_shared<CompoundList>();
+    c->typeName = tok.text;
+    c->elementType = "pointConstraint";
+    c->nComponents = 4;
+    if (count > 0) {
+        if (expectOpen() != '(') error("binary List<pointConstraint> with a uniform value");
+        const auto lb = static_cast<std::size_t>(format_.labelBytes);
+        const auto sb = static_cast<std::size_t>(format_.scalarBytes);
+        const std::size_t align = std::max(lb, sb);
+        const std::size_t off = (lb + sb - 1) / sb * sb;
+        const std::size_t size = (off + 3 * sb + align - 1) / align * align;
+        if (pos_ + size * static_cast<std::size_t>(count) > buf_.size())
+            error("unexpected end of binary pointConstraint data");
+        c->data.resize(static_cast<std::size_t>(count) * 4);
+        const std::size_t start = pos_;
+        for (std::int64_t i = 0; i < count; ++i) {
+            pos_ = start + static_cast<std::size_t>(i) * size;
+            std::int64_t n = 0;
+            readBinaryLabels(&n, 1);
+            pos_ = start + static_cast<std::size_t>(i) * size + off;
+            double* d = c->data.data() + 4 * i;
+            d[0] = static_cast<double>(n);
+            readBinaryScalars(d + 1, 3);
+        }
+        pos_ = start + size * static_cast<std::size_t>(count);
+        expectPunct(')');
     }
     tok.type = Token::Type::Compound;
     tok.compound = std::move(c);

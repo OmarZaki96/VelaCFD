@@ -2843,7 +2843,10 @@ normals. Each point's direction is that of the last edge in OpenFOAM's
 PrimitivePatch edge order. The `DebugSwitches pointBoundaryMesh` report is
 printed; without a time directory the mesh is read from `constant` with
 v2412's warning. Refused: coupled patches (OpenFOAM synchronises across
-them), binary writeFormat, an existing `pointMesh/boundary`. The
+them), an existing `pointMesh/boundary`. With binary writeFormat the
+point patches' lists are written as a binary stream writes them (each
+`pointConstraint` its label, four padding bytes written as zeros where
+OpenFOAM leaves them uninitialised, and three scalars). The
 `surfaceMeshExtract2412` gate
 (`tests/utilities/surface_mesh_extract2412_validation.sh`) compares files
 and logs with stored v2412 output (all patches with the debug report, one
@@ -4844,7 +4847,9 @@ OpenFOAM v1912's layout:
   scoped search does, regular expression keywords included; `-set`
   replaces an entry in place (a dictionary is replaced whole) or appends
   it, `-add` appends a new entry, `-remove` deletes it; the changed file
-  is written back whole, with VelaCFD's banner instead of OpenFOAM's.
+  is written back whole, with VelaCFD's banner instead of OpenFOAM's (for
+  a v2412-or-later case the banner keeps a `Version:` line with the
+  release, so the tools run on the case afterwards still follow it).
   `-diff` drops the entries equal to those of another dictionary.
 
 Refused: printing or rewriting a file whose `#includeFunc` or

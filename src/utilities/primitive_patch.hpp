@@ -60,8 +60,9 @@ void appendInnerList(std::string& out, const std::vector<label>& v);
 void appendInnerList(std::string& out, const std::vector<double>& v, int precision);
 
 // A v2412 meshPoint point patch entry of a pointMesh/boundary file: its
-// points and (constraint count, direction)s in List writeEntry form.
+// points and (constraint count, direction)s in List writeEntry form
+// (`binary`: as a binary stream writes them).
 std::string meshPointPatchText(const std::string& name, const std::vector<label>& pts,
-                               const std::vector<std::pair<int, PPoint>>& cons, int precision);
+                               const std::vector<std::pair<int, PPoint>>& cons, int precision, bool binary = false);
 
 }  // namespace vela::utilities

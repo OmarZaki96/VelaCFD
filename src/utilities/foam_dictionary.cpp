@@ -509,11 +509,17 @@ io::Dictionary readWithHeader(const std::string& file) {
     return d;
 }
 
-std::string banner() {
+// The comment box of a file it writes. For an ESI case (v2412 and later)
+// it keeps the release in a "Version:" line, as OpenFOAM's own banner
+// does, so the tools run on the case afterwards still follow that
+// release's rules (system/controlDict is where they look).
+std::string banner(bool file = true) {
     if (io::foundationDialect()) return io::fileBanner();
+    const std::string version =
+        file && io::esiVersion() > 0 ? "  Version:  " + std::to_string(io::esiVersion()) + "\n" : std::string();
     return "/*--------------------------------*- C++ -*----------------------------------*\\\n"
-           "  VelaCFD (OpenFOAM-compatible case file)\n"
-           "\\*---------------------------------------------------------------------------*/\n";
+           "  VelaCFD (OpenFOAM-compatible case file)\n" +
+           version + "\\*---------------------------------------------------------------------------*/\n";
 }
 
 std::string divider() { return "// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n"; }
@@ -668,7 +674,7 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
 
         if (expand) {
             refuseEval(file);
-            std::cout << banner() << "//\n// " << file << "\n//\n";
+            std::cout << banner(false) << "//\n// " << file << "\n//\n";
             std::string s;
             writeEntries(s, dict, 0, true);
             std::cout << s << divider();

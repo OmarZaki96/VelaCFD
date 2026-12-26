@@ -189,6 +189,12 @@ public:
     enum class Utility { moveDynamicMesh, moveMesh, moveEngineMesh };
     MoveDynamicMeshSolver(const std::string& caseDir, std::ostream& log, Utility u = Utility::moveDynamicMesh);
     int run() override;
+    // moveDynamicMesh -overwrite (v2412+): one step, the mesh written back
+    // to its own instance (constant) instead of the time directory.
+    static bool& overwrite() {
+        static bool v = false;
+        return v;
+    }
 };
 
 // moveMesh: the motionSolver of dynamicMeshDict alone.

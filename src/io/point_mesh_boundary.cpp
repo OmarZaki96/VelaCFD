@@ -38,6 +38,14 @@ std::vector<label> parseLabelList(const TokenList& t, const std::string& where) 
 std::vector<std::pair<label, Vec3>> parsePointConstraints(const TokenList& t, const std::string& where) {
     std::vector<std::pair<label, Vec3>> out;
     std::size_t i = 0;
+    // (a binary list reads as a 4-component compound: count, x, y, z)
+    if (!t.empty() && t[0].isCompound() && t[0].compound->elementType == "pointConstraint") {
+        const std::vector<double>& d = t[0].compound->data;
+        for (std::size_t k = 0; k + 3 < d.size(); k += 4)
+            out.push_back({static_cast<label>(d[k]), Vec3{static_cast<scalar>(d[k + 1]), static_cast<scalar>(d[k + 2]),
+                                                          static_cast<scalar>(d[k + 3])}});
+        return out;
+    }
     if (i < t.size() && t[i].isWord() && t[i].text.rfind("List<", 0) == 0) ++i;
     long long n = -1;
     if (i < t.size() && t[i].isLabel()) n = t[i++].labelValue;

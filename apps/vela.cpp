@@ -413,7 +413,8 @@ const std::vector<Application> applications = {
      "potential flow on an overset mesh (-writep, -writePhi, -initialiseUBCs, -pName)"},
     {"overLaplacianDyMFoam", Kind::overLaplacian, "diffusion of a scalar T on a moving overset mesh (inverseDistance)"},
     {"moveDynamicMesh", Kind::moveDynamicMesh,
-     "moves the mesh of constant/dynamicMeshDict over time, no flow (-checkAMI accepted)"},
+     "moves the mesh of constant/dynamicMeshDict over time, no flow (-overwrite: one step, the mesh "
+     "written to constant)"},
     {"moveMesh", Kind::moveMeshApp,
      "moves the mesh by the motionSolver of constant/dynamicMeshDict over time, no flow"},
     {"moveEngineMesh", Kind::moveEngineMesh, "moves the engine mesh of constant/engineGeometry over time, no flow"},
@@ -1153,7 +1154,13 @@ int runCase(const apps::Options& o, std::ostream& out) {
     }
     for (const auto& a : applications) {
         if (app != a.name) continue;
-        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential && a.kind != Kind::overPotential) {
+        // (moveDynamicMesh takes -overwrite.)
+        bool moveFlagsOnly = a.kind == Kind::moveDynamicMesh && o.pName.empty();
+        for (const auto& f : o.appFlags) moveFlagsOnly = moveFlagsOnly && f == "overwrite";
+        solvers::MoveDynamicMeshSolver::overwrite() =
+            moveFlagsOnly && std::find(o.appFlags.begin(), o.appFlags.end(), "overwrite") != o.appFlags.end();
+        if ((!o.appFlags.empty() || !o.pName.empty()) && !moveFlagsOnly && a.kind != Kind::potential &&
+            a.kind != Kind::overPotential) {
             std::cerr << "--> VelaCFD FATAL ERROR (vela):\n-" << (o.appFlags.empty() ? "pName" : o.appFlags.front())
                       << " is a potentialFoam option\n";
             return 1;

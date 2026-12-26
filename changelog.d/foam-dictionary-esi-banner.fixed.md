@@ -1,0 +1,2 @@
+- `vela foamDictionary` keeps the release of a v2412-or-later case in the banner of the files it rewrites, so tools run after it on `system/controlDict` no longer fall back to v1912 rules (headers, forms).
+- `vela moveDynamicMesh` no longer reads `MRFProperties` or `fvOptions` (OpenFOAM's utility reads neither; a rotorDisk source on a zone that topoSet makes later stopped it).

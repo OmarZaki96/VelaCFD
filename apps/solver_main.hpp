@@ -138,9 +138,9 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             // fields.)
             o.fieldsOption = true;
             ++i;
-        } else if (allowSolver &&
-                   (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") || isOpt(a, "initialiseUBCs") ||
-                    isOpt(a, "withFunctionObjects") || isOpt(a, "functionObjects") || isOpt(a, "checkAMI"))) {
+        } else if (allowSolver && (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") ||
+                                   isOpt(a, "initialiseUBCs") || isOpt(a, "withFunctionObjects") ||
+                                   isOpt(a, "functionObjects") || isOpt(a, "checkAMI") || isOpt(a, "overwrite"))) {
             o.appFlags.push_back(a[1] == '-' ? a + 2 : a + 1);
         } else if (allowSolver && isOpt(a, "pName") && hasValue) {
             o.pName = argv[++i];

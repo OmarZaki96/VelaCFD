@@ -781,7 +781,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     if (!compressible_) optionsHost_->deltaT = [this] { return double(time_->deltaT()); };
     // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
     // MRFProperties there).
-    mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central");
+    mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central" && !setup_.noOptions);
     // With adaptive refinement, v1912 sets the rotating-wall velocity of an
     // MRF zone differently after a refinement (not reproduced yet; zones
     // away from walls, or with their walls in nonRotatingPatches, match).
@@ -789,7 +789,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         io::refuse("dynamicMesh",
                    "dynamicRefineFvMesh with an MRF zone that has rotating walls (boundary faces not in "
                    "nonRotatingPatches) is not supported yet");
-    fvOptions_ = std::make_unique<fv::FvOptions>(*optionsHost_);
+    if (setup_.noOptions)
+        fvOptions_ = std::make_unique<fv::FvOptions>(*optionsHost_, io::Dictionary{}, "");
+    else
+        fvOptions_ = std::make_unique<fv::FvOptions>(*optionsHost_);
 
     // The deviatoric stress divergence is always discretised with Gauss
     // linear (div((nuEff*dev2(T(grad(U))))) in OpenFOAM's tutorials).

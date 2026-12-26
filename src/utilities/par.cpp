@@ -333,6 +333,17 @@ std::vector<ExtraPointPatch> readExtraPointPatches(const fs::path& file, const s
             io::refuse(tool, file.string() + ": point patch " + name + ": meshPoints not a List<label>");
         for (auto v : mp[0].compound->labels) x.points.push_back(static_cast<label>(v));
         const io::TokenList& ct = d.lookupStream("constraints");
+        if (!ct.empty() && ct[0].isCompound() && ct[0].compound->elementType == "pointConstraint") {
+            // (binary: a 4-component compound of count, x, y, z)
+            const std::vector<double>& v = ct[0].compound->data;
+            for (std::size_t k = 0; k + 3 < v.size(); k += 4)
+                x.constraints.push_back({static_cast<int>(v[k]), PPoint{v[k + 1], v[k + 2], v[k + 3]}});
+            if (x.constraints.size() != x.points.size())
+                io::refuse(tool,
+                           file.string() + ": point patch " + name + ": meshPoints and constraints differ in size");
+            out.push_back(std::move(x));
+            continue;
+        }
         std::vector<double> nums;
         bool uniform = false;
         std::size_t i = 0;

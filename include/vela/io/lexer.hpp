@@ -92,6 +92,7 @@ private:
     void lexVariable(Token& tok);
     void lexDirective(Token& tok);
     bool tryReadCompound(Token& tok);
+    bool readBinaryPointConstraints(Token& tok);
 
     // Low-level helpers for the fast list readers
     std::int64_t readListSize();  // expects a Label token

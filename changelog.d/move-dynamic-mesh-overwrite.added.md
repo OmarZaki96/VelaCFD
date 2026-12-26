@@ -1,0 +1,1 @@
+- `vela moveDynamicMesh -overwrite` (v2412+): one step, the moved points written to `constant/polyMesh`; `solidBodyMotionDisplacement` under `displacementPointSmoothing`; `surfaceMeshExtract -featureAngle` with binary writeFormat (binary `pointMesh/boundary`, read back too). mesh/moveDynamicMesh/rotorDisk_inclined (v2606) runs with only Vela: mesh identical, fields within 1e-13.

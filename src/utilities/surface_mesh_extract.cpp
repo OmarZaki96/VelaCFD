@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <iostream>
@@ -123,8 +124,33 @@ std::string numText(double v, int precision) {
 }  // namespace
 
 std::string meshPointPatchText(const std::string& name, const std::vector<label>& pts,
-                               const std::vector<std::pair<int, PPoint>>& cons, int precision) {
+                               const std::vector<std::pair<int, PPoint>>& cons, int precision, bool binary) {
     std::string t = "    " + name + "\n    {\n        type            meshPoint;\n        meshPoints      List<label> ";
+    if (binary) {
+        // A binary stream writes a contiguous list as "\nN\n(<bytes>)"
+        // (no uniform or short form). A pointConstraint is
+        // Tuple2<label, vector>: the label, padding, three scalars.
+        struct Bin {
+            std::int32_t n;
+            scalar v[3];
+        };
+        if (pts.empty() || cons.size() != pts.size())
+            throw std::runtime_error("meshPointPatchText: empty or mismatched point patch " + name);
+        t += "\n" + std::to_string(pts.size()) + "\n(";
+        for (label p : pts) {
+            const std::int32_t v = static_cast<std::int32_t>(p);
+            t.append(reinterpret_cast<const char*>(&v), sizeof v);
+        }
+        t += ");\n        constraints     List<pointConstraint> \n" + std::to_string(cons.size()) + "\n(";
+        for (const auto& c : cons) {
+            Bin b;
+            std::memset(&b, 0, sizeof b);
+            b.n = c.first;
+            for (int k = 0; k < 3; ++k) b.v[k] = static_cast<scalar>(c.second[k]);
+            t.append(reinterpret_cast<const char*>(&b), sizeof b);
+        }
+        return t + ");\n    }\n";
+    }
     if (pts.size() <= 10) {
         t += std::to_string(pts.size()) + "(";
         for (std::size_t i = 0; i < pts.size(); ++i) t += (i ? " " : "") + std::to_string(pts[i]);
@@ -308,7 +334,6 @@ int runSurfaceMeshExtract(const std::vector<std::string>& argv) {
                 if (isCoupledPatchType(p.type))
                     io::refuse(kTool, "-featureAngle with the coupled patch " + p.name +
                                           " (OpenFOAM synchronises feature points across it)");
-            if (control.writeOptions().binary) io::refuse(kTool, "-featureAngle with binary writeFormat");
             out << "Detecting all sharp (>" << gName(featureAngle) << " degrees) patch edges.\n\n";
             if (extractZonePoints) out << "Extracting all faceZone points as pointPatches.\n\n";
             out << "Create pointMesh for time = " << startName << "\n\n";
@@ -458,7 +483,7 @@ int runSurfaceMeshExtract(const std::vector<std::string>& argv) {
                 }
                 names.push_back(name);
                 types.push_back("meshPoint");
-                added += meshPointPatchText(name, ps, cs, control.writePrecision);
+                added += meshPointPatchText(name, ps, cs, control.writePrecision, control.writeOptions().binary);
                 ++nAdded;
                 out << "Added " << what << " pointPatch " << name << " with " << ps.size() << " points\n";
             };

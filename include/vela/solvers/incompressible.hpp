@@ -750,6 +750,9 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // No MRF zones or finite-volume options are read (moveDynamicMesh
+        // creates neither).
+        bool noOptions = false;
         // No pressure field (boundaryFoam): p() is an unwritten zero
         // placeholder, the rest (transport, turbulence) is read as usual.
         bool readP = true;
