@@ -1267,7 +1267,6 @@ public:  // holds extended __device__ lambdas (nvcc needs public access)
     void popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S, bool kappa,
                               Array<scalar>& sc, Array<scalar>& ic) const;
 
-private:
     bool popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const;
     // nucleationSizeGroup: the wallBoiling model's d() (the vapour's
     // diameter where no wall boils into the cell, else the rate-weighted
@@ -1285,7 +1284,6 @@ private:
                                    bool& hasSecond) const;
     // populationBalanceSystem::heatTransfer() of phase i (addDmdtHefs of the
     // interfacial, expansion and model-source rates), into heEqn.
-public:  // holds extended __device__ lambdas (nvcc needs public access)
     void addPopBal13Energy(int i, fv::fvScalarMatrix& M) const;
 private:
     PopBal13 pb13_;
