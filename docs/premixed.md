@@ -67,7 +67,7 @@ meshes) is described in [engine.md](engine.md).
 `application XiDyMFoam` runs XiFoam on a mesh moved by
 `constant/dynamicMeshDict` (`dynamicMotionSolverFvMesh` or
 `dynamicMultiMotionSolverFvMesh`, with the same motion solvers as
-pimpleFoam; see [moving-mesh.md](moving-mesh.md)). As in v1912:
+pimpleFoam; see [moving meshes](solvers.md#moving-meshes)). As in v1912:
 
 - the mesh moves once per time step, before the continuity equation and
   outside the PIMPLE loop; `div(rho*U)` for `correctPhi` is taken on the
