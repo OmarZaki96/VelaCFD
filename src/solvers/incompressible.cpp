@@ -365,6 +365,7 @@ public:
     bool wallBoilingProperty(const std::string& property, io::FieldData& out) const override {
         return s().wallBoilingPropertyField(property, out);
     }
+    bool phaseMap(io::FieldData& out) const override { return s().phaseMapField(out); }
     bool phaseYPlus(const std::string& phase, label patchi, scalar* out) const override {
         return s().phaseYPlusPatch(phase, patchi, out);
     }

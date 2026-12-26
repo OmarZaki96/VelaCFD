@@ -38,6 +38,7 @@
 #include "vela/fv/mules.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 
 namespace vela {
@@ -4308,6 +4309,33 @@ void TwoPhaseEulerSolver::of13PhaseAv(int phase, Array<scalar>& out) const {
                                     "velocityGroup)");
     const scalar d = ph.d;
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = 6 * a[c] / d; });
+}
+
+// phaseMap (OpenFOAM 13 multiphaseEuler function): alpha.map, 0 plus
+// level i times phase i's fraction for each phase in turn (cells and
+// patches, as the field sum does), written with calculated patches.
+bool TwoPhaseEulerSolver::phaseMapField(io::FieldData& out) const {
+    if (!of13_ || phases_.empty()) return false;
+    const std::string& first = phases_.front().alpha->name();
+    const auto dot = first.find('.');
+    fv::volScalarField m = calculated(*ctx_, (dot == std::string::npos ? first : first.substr(0, dot)) + ".map");
+    const label nc = ctx_->mesh().nCells();
+    const label nb = static_cast<label>(m.boundary().size());
+    scalar* mi = m.internal().data();
+    scalar* mb = m.boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { mi[c] = 0; });
+    parallel_for(nb, VELA_LAMBDA(label f) { mb[f] = 0; });
+    scalar level = 0;
+    for (const Phase& ph : phases_) {
+        const scalar* ai = ph.alpha->internal().data();
+        const scalar* ab = ph.alpha->boundary().data();
+        const scalar l = level;
+        parallel_for(nc, VELA_LAMBDA(label c) { mi[c] += l * ai[c]; });
+        parallel_for(nb, VELA_LAMBDA(label f) { mb[f] += l * ab[f]; });
+        level += 1;
+    }
+    out = toFieldData(m, io::DimensionSet{{0, 0, 0, 0, 0, 0, 0}}, "calculated");
+    return true;
 }
 
 }  // namespace vela::solvers

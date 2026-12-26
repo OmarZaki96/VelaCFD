@@ -27,6 +27,7 @@
 # Must-fail control: a virtual-mass coefficient 1% higher must not match.
 #
 # Second case (fourPhase): four isothermal phases (water, oil, mercury, air)
+# (with OpenFOAM 13's phaseMap function, alpha.map compared too)
 # in a 2-D tank of 16 x 16 cells, segregated drag only, interface
 # compression and constant surface tension on every pair (phaseSystem::solve
 # compression flux, surface tension in the pressure corrector), walls with a
@@ -397,6 +398,15 @@ print("nonuniform List<scalar> 120 (" + " ".join(v) + ")")')
       echo "outlet { type prghTotalPressure; p0 uniform 1e5; U U.air; phi phi.air; rho rho.air; value uniform 1e5; }"
       echo "walls { type fixedFluxPressure; value uniform 1e5; } $fb }"
     } > "$c/0/p_rgh"
+}
+
+addPhaseMap() {  # dir: the phaseMap function (OpenFOAM 13 damBreak4phase's #includeFunc phaseMap)
+    cat >> "$1/system/controlDict" <<'EOF'
+functions
+{
+    phaseMap { type phaseMap; libs ("libmultiphaseEulerFunctionObjects.so"); writeControl writeTime; }
+}
+EOF
 }
 
 writeCase4() {  # dir
@@ -1334,9 +1344,9 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed"; exit 1; }
     for f in $STORE; do gzip -9 -n -c "$c/$END_TIME/$f" > "$REF/$f.gz"; done
     c=$WORK/case4
-    rm -rf "${c:?}"; writeCase4 "$c"; mkdir -p "$REF/fourPhase"
+    rm -rf "${c:?}"; writeCase4 "$c"; addPhaseMap "$c"; mkdir -p "$REF/fourPhase"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (fourPhase)"; exit 1; }
-    for f in $STORE4; do gzip -9 -n -c "$c/$END4/$f" > "$REF/fourPhase/$f.gz"; done
+    for f in $STORE4 alpha.map; do gzip -9 -n -c "$c/$END4/$f" > "$REF/fourPhase/$f.gz"; done
     c=$WORK/caseMRF
     rm -rf "${c:?}"; writeCaseMRF "$c"; mkdir -p "$REF/mrf"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) || { echo "OpenFOAM failed (mrf)"; exit 1; }
@@ -1467,7 +1477,7 @@ ref4=$WORK/ref4
 rm -rf "${ref4:?}"; mkdir -p "$ref4"
 for f in $STORE4; do gunzip -c "$REF/fourPhase/$f.gz" > "$ref4/$f"; done
 c4=$WORK/case4
-rm -rf "${c4:?}"; writeCase4 "$c4"
+rm -rf "${c4:?}"; writeCase4 "$c4"; addPhaseMap "$c4"
 (cd "$c4" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { echo "vela blockMesh failed (fourPhase)"; exit 1; }
 (cd "$c4" && "$BUILD/vela" -strict > log.vela 2>&1) || { echo "vela failed (fourPhase)"; tail -20 "$c4/log.vela"; exit 1; }
 if grep -q "\[approximated\]" "$c4/log.vela"; then
@@ -1477,6 +1487,16 @@ compare4() {  # dir
     python3 "$FIELDS" "$1/$END4" "$ref4" "$TOL" $STORE4
 }
 if compare4 "$c4"; then echo "PASS fourPhase"; else echo "FAIL fourPhase"; fail=1; fi
+# OpenFOAM 13's phaseMap function: alpha.map = sum_i i alpha_i (cells and
+# patches), written at the write time.
+gunzip -c "$REF/fourPhase/alpha.map.gz" > "$ref4/alpha.map"
+if python3 "$FIELDS" "$c4/$END4" "$ref4" "$TOL" alpha.map &&
+    [ "$(sed -n '/^boundaryField/,$p' "$c4/$END4/alpha.map" | grep -c 'type *calculated')" = \
+      "$(sed -n '/^boundaryField/,$p' "$ref4/alpha.map" | grep -c 'type *calculated')" ]; then
+    echo "PASS fourPhase phaseMap"
+else
+    echo "FAIL fourPhase phaseMap"; fail=1
+fi
 ctl4=$WORK/control4
 rm -rf "${ctl4:?}"; cp -r "$c4" "$ctl4"; rm -rf "${ctl4:?}/$END4"
 sed -i 's/air_water { type constant; sigma 0.07; }/air_water { type constant; sigma 0.0707; }/' "$ctl4/constant/phaseProperties"

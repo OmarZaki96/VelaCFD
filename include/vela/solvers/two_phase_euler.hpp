@@ -809,6 +809,7 @@ public:
     void of13BoilingAlphat(int i);
     void of13WallBoilingWrite(const Of13PhaseChange& pc, std::vector<io::FieldData>& data) const;
     bool wallBoilingPropertyField(const std::string& property, io::FieldData& out) const override;
+    bool phaseMapField(io::FieldData& out) const override;
     bool phaseYPlusPatch(const std::string& phase, label patchi, scalar* out) const override;
     // multiphaseExternalTemperature: read, and the mixed coefficients of
     // phase i's walls before its energy equation.

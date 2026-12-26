@@ -1525,6 +1525,16 @@ private:
     std::string field_;
 };
 
+// phaseMap (OpenFOAM 13 multiphaseEuler): writes alpha.map, the phase
+// index weighted by the phase fractions, at write times.
+class PhaseMap13 : public FunctionObject {
+public:
+    PhaseMap13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "phaseMap"; }
+    void execute() override {}
+    void write() override;
+};
+
 class RemoveObjects13 : public FunctionObject {
 public:
     RemoveObjects13(Host& host, std::string name, const io::Dictionary& dict)
