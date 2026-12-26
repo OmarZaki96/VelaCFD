@@ -123,18 +123,28 @@ void remapNonConformalMeshFlux(const NonConformalStitchLayout* before, const Non
 // cells next to the couples (the cells around the edges between two coupled
 // original faces) is corrected by a Laplace solve for a flux potential
 // (`MeshPhi` in fvSolution) on that layer of cells, whose remaining error is
-// then swept back to the couples by layers. Host, serial; on OpenFOAM 13's
-// sub-mesh numbering (fvMeshSubset), so that round-off follows it.
+// then swept back to the couples by layers. Host; on OpenFOAM 13's
+// sub-mesh numbering (fvMeshSubset), so that round-off follows it. In a
+// decomposed run each processor works on its own cells, with the
+// processor faces coupled as OpenFOAM's are (syncPar subset, regions over
+// all processors, the solve's interfaces, the waves across processors).
+// Collective then.
 struct NonConformalMeshPhiCorrection {
     const PolyMesh* poly = nullptr;  // the moved mesh
     const FvMesh* mesh = nullptr;    // its V and V0
+    // Decomposed: the global number of each of the mesh's points (edges
+    // shared between processors are matched by them).
+    const std::vector<label>* pointAddr = nullptr;
     double deltaT = 0;
     linalg::SolverControls controls;  // fvSolution MeshPhi
     std::function<void(const linalg::SolverPerformance&)> report;
 };
+// `remote`: the other side's values of the nonConformalProcessorCyclic
+// sides (empty for the others).
 void correctNonConformalMeshPhi(const NonConformalMeshPhiCorrection& c, const NonConformalStitchLayout& layout,
-                                std::vector<std::vector<scalar>>& side, std::vector<std::vector<scalar>>& orig,
-                                std::vector<std::vector<scalar>>& error, Array<scalar>& meshFlux);
+                                std::vector<std::vector<scalar>>& side, const std::vector<std::vector<scalar>>& remote,
+                                std::vector<std::vector<scalar>>& orig, std::vector<std::vector<scalar>>& error,
+                                Array<scalar>& meshFlux);
 
 // The areas of the error faces (FvMesh face, area) for the new mesh flux:
 // enough that the flux over the area is the original face's mesh velocity

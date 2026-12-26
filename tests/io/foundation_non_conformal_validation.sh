@@ -87,6 +87,10 @@
 # and reconstructPar must join them as OpenFOAM 13's does.
 # Must-fail control: U0 (3 0.5 0) -> (3 0.505 0).
 #
+# correctMeshPhi on 3 processors must equal OpenFOAM 13's own decomposed run
+# (its MeshPhi solve stops at 1e-2, so the decomposed run differs from the
+# serial one; must-fail control: the serial reference).
+#
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
 # Usage: tests/io/foundation_non_conformal_validation.sh <build-dir> [work-dir]
@@ -840,12 +844,14 @@ PY
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/sst" "$REF/fluid" "$REF/vof" "$REF/cav" "$REF/cloud"
+    rm -rf "${REF:?}"; mkdir -p "$REF/fan" "$REF/rotor" "$REF/sector" "$REF/meshPhi" "$REF/slide" "$REF/sst" "$REF/fluid" "$REF/vof" "$REF/cav" "$REF/cloud" "$REF/meshPhiParallel"
     setUp "$WORK/ref" 1.02
     setUp "$WORK/reffan" 1.02 0.5
     rotorCase "$WORK/refrotor" 1
     rotorCase "$WORK/refsector" 1 sector
     rotorCase "$WORK/refmeshphi" 1 meshphi
+    rotorCase "$WORK/refmeshphipar" 1 meshphi
+    decomposeDict "$WORK/refmeshphipar" 3 "(3 1 1)"
     slideCase "$WORK/refslide" 0.25
     sstCase "$WORK/refsst" 0.25
     fluidCase "$WORK/reffluid" 1
@@ -870,6 +876,13 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refrotor/$ROTEND/$f" > "$REF/rotor/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refsector/$ROTEND/$f" > "$REF/sector/$f.gz"; done
     for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refmeshphi/$ROTEND/$f" > "$REF/meshPhi/$f.gz"; done
+    # correctMeshPhi decomposed: OpenFOAM 13's own parallel algorithm (its
+    # MeshPhi solve stops at 1e-2, so it differs from the serial run).
+    (cd "$WORK/refmeshphipar" && blockMesh > log.blockMesh 2>&1 &&
+        createNonConformalCouples -overwrite nonCouple1 nonCouple2 > log.ncc 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        mpirun -np 3 foamRun -parallel > log.foamRun 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "OpenFOAM failed for refmeshphipar"; exit 1; }
+    for f in $ROTFIELDS; do gzip -9 -n -c "$WORK/refmeshphipar/$ROTEND/$f" > "$REF/meshPhiParallel/$f.gz"; done
     for f in $SLIDEFIELDS; do gzip -9 -n -c "$WORK/refslide/$FANEND/$f" > "$REF/slide/$f.gz"; done
     for f in $SSTFIELDS; do gzip -9 -n -c "$WORK/refsst/$FANEND/$f" > "$REF/sst/$f.gz"; done
     for f in $FLUIDFIELDS; do gzip -9 -n -c "$WORK/reffluid/$ROTEND/$f" > "$REF/fluid/$f.gz"; done
@@ -909,6 +922,9 @@ for f in $ROTFIELDS; do gunzip -c "$REF/sector/$f.gz" > "$rs/$f"; done
 rm="$WORK/reference/meshPhi/$ROTEND"
 mkdir -p "$rm"
 for f in $ROTFIELDS; do gunzip -c "$REF/meshPhi/$f.gz" > "$rm/$f"; done
+rmp="$WORK/reference/meshPhiParallel/$ROTEND"
+mkdir -p "$rmp"
+for f in $ROTFIELDS; do gunzip -c "$REF/meshPhiParallel/$f.gz" > "$rmp/$f"; done
 
 rl="$WORK/reference/slide/$FANEND"
 mkdir -p "$rl"
@@ -1235,6 +1251,20 @@ if command -v mpirun > /dev/null; then
         echo "PASS rotating non-conformal couple on 3 processors"
     else
         echo "FAIL rotating non-conformal couple on 3 processors"; fail=1
+    fi
+    # correctMeshPhi decomposed, against OpenFOAM 13 on 3 processors.
+    rotorCase "$WORK/meshphiparallel" 1 meshphi
+    runVelaParallel "$WORK/meshphiparallel" 3 "(3 1 1)"
+    if python3 "$FIELDS" "$WORK/meshphiparallel/$ROTEND" "$rmp" "$ROTTOL" $ROTFIELDS; then
+        echo "PASS correctMeshPhi on 3 processors"
+    else
+        echo "FAIL correctMeshPhi on 3 processors"; fail=1
+    fi
+    # Must-fail control: the serial run's corrected mesh flux differs.
+    if python3 "$FIELDS" "$rm" "$rmp" "$ROTTOL" meshPhi > "$WORK/meshphiparallel/control.log" 2>&1; then
+        echo "FAIL must-fail control: the decomposed correctMeshPhi reference equals the serial one"; fail=1
+    else
+        echo "PASS must-fail control (correctMeshPhi decomposed differs from serial)"
     fi
     # The same without the processors' addressing: the complete mesh is
     # merged from the processor meshes in memory.

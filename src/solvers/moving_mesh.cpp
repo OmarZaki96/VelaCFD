@@ -1073,13 +1073,16 @@ void IncompressibleSolver::writeMovedPoints() const {
 std::unique_ptr<NonConformalMeshPhiCorrection> IncompressibleSolver::meshPhiCorrection(double deltaT) {
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     if (!d || !d->getOrDefault<bool>("correctMeshPhi", false)) return nullptr;
-    if (parallel::nRanks() > 1)
-        io::refuse("nonConformalCyclic",
-                   "OpenFOAM 13 non-conformal couples on a moving mesh: correctMeshPhi yes in a decomposed run is "
-                   "not supported yet");
     auto c = std::make_unique<NonConformalMeshPhiCorrection>();
     c->poly = movedMesh_.get();
     c->mesh = mesh_.get();
+    if (parallel::nRanks() > 1) {
+        if (!nccDecomposed_)
+            io::refuse("nonConformalCyclic",
+                       "OpenFOAM 13 non-conformal couples on a moving mesh: correctMeshPhi yes in a decomposed run "
+                       "without the whole mesh's context is not supported yet");
+        c->pointAddr = &nccDecomposed_->pointAddr;
+    }
     c->deltaT = deltaT;
     c->controls = fv::solverControls(io::solverDict(case_.fvSolution(), "MeshPhi"));
     c->report = [this](const linalg::SolverPerformance& p) { log_ << p.str(logPrecision()) << "\n"; };
@@ -1142,8 +1145,6 @@ void IncompressibleSolver::checkMovingNonConformalCouples() const {
     };
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         if (d->getOrDefault<bool>("moveMeshOuterCorrectors", false)) refuse("moveMeshOuterCorrectors");
-        if (parallel::nRanks() > 1 && d->getOrDefault<bool>("correctMeshPhi", false))
-            refuse("correctMeshPhi in a decomposed run");
     }
     if (schemes_.ddt("ddt(" + U_->name() + ")").kind != fv::DdtScheme::Kind::Euler)
         refuse("a ddt(U) scheme other than Euler");

@@ -469,6 +469,8 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
                 info.type == "cyclicPeriodicAMI" || info.type == "nonConformalCyclic" ||
                 info.type == "nonConformalProcessorCyclic")
                 readCoupling(d, p.coupling);
+            if (p.type == "processor")
+                if (label np = -1; d.readIfPresent("neighbProcNo", np)) p.coupling.neighbProcNo = static_cast<int>(np);
             if (info.type == "nonConformalCyclic" || info.type == "nonConformalProcessorCyclic")
                 p.coupling.stitchMoving = stitchMoving;
             if (info.type == "nonConformalMappedWall") {
