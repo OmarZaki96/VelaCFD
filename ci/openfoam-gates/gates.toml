@@ -976,6 +976,13 @@ script = "tests/fv/v2412_grad_schemes_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationFaceLimitedCoupled"
+title = "faceLimited and faceMDLimited gradients across cyclic and processor patches (periodic box, serial and on 2 processors) against stored OpenFOAM 13 results"
+shard = "multiphase-b"
+script = "tests/fv/foundation_face_limited_coupled_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2606FieldFunctions"
 title = "OpenFOAM v2412/v2606 log, pow and relativeVelocity function objects (clip, scale/offset, whole-mesh and per-zone rotation, background modes) against stored v2606 results"
 shard = "multiphase-b"

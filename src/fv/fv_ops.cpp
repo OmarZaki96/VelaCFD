@@ -1714,11 +1714,19 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     if (s.faceLimited) {
         // OpenFOAM returns the unlimited gradient for k < SMALL.
         if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
-            if (ctx.mesh().couplings().nGhosts > 0 || dist::active() || ctx.overset())
+            // Coupled and processor faces are internal faces whose
+            // neighbour is the ghost (patchNeighbourField, transformed),
+            // limited from this side only, in OpenFOAM's face order: as
+            // OpenFOAM's coupled-patch loop. Not checked: ACMI, moving
+            // non-conformal couples (placeholder ghosts) and overset.
+            const auto& gp = ctx.mesh().couplings().ghostPlaceholder;
+            bool acmi = false;
+            if (const PolyMesh* pm = ctx.registry().polyMesh())
+                for (const Patch& p : pm->patches) acmi = acmi || p.type == "cyclicACMI";
+            if (acmi || ctx.overset() || std::find(gp.begin(), gp.end(), char(1)) != gp.end())
                 io::refuse("gradSchemes", std::string(s.multiDirectional ? "faceMDLimited" : "faceLimited") +
                                               " gradient of " + vf.name() +
-                                              " on a mesh with coupled or processor patches (supported on uncoupled "
-                                              "meshes)");
+                                              " on a mesh with ACMI, moving non-conformal or overset patches");
             if (s.limitCoeff >= smallNum) {
                 std::vector<scalar> fixedB(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
                 // OpenFOAM 13 and 14's calculatedFvPatchField does not fix the

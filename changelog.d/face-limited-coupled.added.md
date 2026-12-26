@@ -1,0 +1,1 @@
+- `faceLimited` and `faceMDLimited` gradients now run on meshes with cyclic and processor patches, serially and decomposed: on a coupled face only this side is limited, against the neighbour's value across the couple, as OpenFOAM does. They were refused there before. ACMI, moving non-conformal couples and overset meshes are still refused.
