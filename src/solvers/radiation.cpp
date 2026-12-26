@@ -84,6 +84,14 @@ void Radiation::setSootSource(const fv::volScalarField& mapField, double sootMax
 
 namespace {
 
+// The solar calculator's local standard time in hours. v2412 and later wrap
+// the elapsed time into one day (startTime + fmod(t/3600, 24)), which keeps
+// the morning/afternoon azimuth branch right on later days; v1912 adds the
+// elapsed hours as they are.
+double solarHour(double startHour, double t) {
+    return startHour + (io::v2412Dialect() ? std::fmod(t / 3600.0, 24.0) : t / 3600.0);
+}
+
 // OpenFOAM Foundation radiation walls carry their emissivity in the field's
 // condition (`emissivityMode lookup; emissivity uniform e;`), where v1912
 // reads constant/boundaryRadiationProperties: the entries become a
@@ -1306,7 +1314,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         } else if (dirModel == "sunDirTracking") {
             tracking_ = true;
             interval_ = sd->get<double>("sunTrackingUpdateInterval");
-            sp = sunPositionV1912(day_ + t0 / 86400.0, hour_ + t0 / 3600.0, meridian_, longitude_, latitude_, up_,
+            sp = sunPositionV1912(day_ + t0 / 86400.0, solarHour(hour_, t0), meridian_, longitude_, latitude_, up_,
                                   east_);
         } else {
             io::refuse("radiation", "solarCalculatorCoeffs sunDirectionModel " + dirModel +
@@ -1790,7 +1798,7 @@ void FvDOM::calculate(bool finalIter) {
             log_ << "Updating Sun position...\n";
             updateIndex_ = index;
             const SunPosition sp =
-                sunPositionV1912(day_ + t / 86400.0, hour_ + t / 3600.0, meridian_, longitude_, latitude_, up_, east_);
+                sunPositionV1912(day_ + t / 86400.0, solarHour(hour_, t), meridian_, longitude_, latitude_, up_, east_);
             sunDir_ = sp.dir;
             Edn_ = A_ / std::exp(B_ / sp.sinBeta);
             alignRays(false);
@@ -2208,6 +2216,7 @@ private:
     bool tracking_ = false, wallCoupled_ = false, solidCoupled_ = true;
     double interval_ = 0;
     long long updateIndex_ = 0;
+    double startTime_ = 0;  // the run time when the model was built
     SunPosition sun_;
     double Edn_ = 0;
     TriangleBVH bvh_;
@@ -2274,6 +2283,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     latitude_ = d.get<double>("latitude");
     up_ = d.get<Vec3>("gridUp");
     east_ = d.get<Vec3>("gridEast");
+    startTime_ = ctx.registry().time();
     if (dirModel == "sunDirConstant") {
         tracking_ = false;
     } else if (dirModel == "sunDirTracking") {
@@ -2580,7 +2590,7 @@ void SolarLoad::reflect(std::vector<std::vector<scalar>>& qref) const {
 void SolarLoad::updateSun(double t) {
     // The calendar clock advances with the simulated time.
     const SunPosition sp =
-        sunPosition(day_ + t / 86400.0, hour_ + t / 3600.0, meridian_, longitude_, latitude_, up_, east_);
+        sunPosition(day_ + t / 86400.0, solarHour(hour_, t), meridian_, longitude_, latitude_, up_, east_);
     if (tracking_) sun_ = sp;
     switch (load_) {
         case Load::constant:
@@ -2601,8 +2611,11 @@ void SolarLoad::calculate(bool /*finalIter*/) {
     // As v1912 the sun moves when the time passes the next multiple of the
     // update interval.
     const long long index = tracking_ ? static_cast<long long>(t / interval_) : 0;
-    if (!computed_) {
-        updateSun(0.0);
+    if (!computed_ && !(tracking_ && index > updateIndex_)) {
+        // OpenFOAM places the sun when the model is built, at the start
+        // time, and moves it at the first update past a multiple of the
+        // interval, which in a run from a later time is the first step.
+        updateSun(startTime_);
         shade();
     } else if (tracking_ && index > updateIndex_) {
         log_ << "Updating Sun position...\n";

@@ -1641,6 +1641,13 @@ script = "tests/heatTransfer/v2412_auto_patch_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412SolarTracking"
+title = "OpenFOAM v2412 solarLoad sun tracking in a run from the second day (one-day solar clock, sun moved at the first step) against stored v2412 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2412_solar_tracking_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412WaterCooler"
 title = "OpenFOAM v2412 waterCooler (compressibleInterFoam and solidFoam worlds coupled by turbulentTemperatureRadCoupledMixed through the syncObjects database) against stored v2412 results"
 shard = "heat-b"
