@@ -182,7 +182,9 @@ void PhaseForces::execute() {
         const std::size_t nc = static_cast<std::size_t>(ctx.nCells());
         const std::vector<double> in = f.internalValues(nc);
         std::vector<Vec3> cells(nc);
-        for (std::size_t c = 0; c < nc; ++c) cells[c] = Vec3{in[3 * c], in[3 * c + 1], in[3 * c + 2]};
+        for (std::size_t c = 0; c < nc; ++c)
+            cells[c] = Vec3{static_cast<scalar>(in[3 * c]), static_cast<scalar>(in[3 * c + 1]),
+                            static_cast<scalar>(in[3 * c + 2])};
         v.setInternal(cells);
         std::vector<Vec3> faces(static_cast<std::size_t>(ctx.nBoundaryFaces()));
         for (std::size_t p = 0; p < patches.size() && p < f.patches.size(); ++p) {
@@ -191,7 +193,8 @@ void PhaseForces::execute() {
             if (pv.size() != 3 * n) continue;
             const std::size_t b0 = static_cast<std::size_t>(patches[p].start - nIF);
             for (std::size_t i = 0; i < n && b0 + i < faces.size(); ++i)
-                faces[b0 + i] = Vec3{pv[3 * i], pv[3 * i + 1], pv[3 * i + 2]};
+                faces[b0 + i] = Vec3{static_cast<scalar>(pv[3 * i]), static_cast<scalar>(pv[3 * i + 1]),
+                                     static_cast<scalar>(pv[3 * i + 2])};
         }
         v.boundary().assign(faces);
         publish(v, &f.dimensions);
