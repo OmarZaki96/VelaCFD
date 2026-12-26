@@ -7,7 +7,6 @@
 // (cell centres and volumes, the boundary patches), the fields of the run
 // (copied to the host for each call), the time (and can set the next time
 // step) and can write volume fields.
-#include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
@@ -633,46 +632,6 @@ int CodedFunctionObject::store(const char* name, int nc, const double* cells, do
 int CodedFunctionObject::write(const char* name, int nc, const double* cells, const double* boundary,
                                const double* dims, int mode) {
     const fv::FvContext& ctx = host_.context();
-    // mode 3: an IOField (a plain list of dims[0] values of nc components,
-    // class scalarField/vectorField/tensorField, no dimensions or patches).
-    if (mode == 3) {
-        const std::size_t n = static_cast<std::size_t>(dims[0]);
-        const char* cls = nc == 1   ? "scalarField"
-                          : nc == 3 ? "vectorField"
-                          : nc == 6 ? "symmTensorField"
-                                    : "tensorField";
-        const io::Case& cs = host_.caseRef();
-        const io::WriteOptions wo = cs.control().writeOptions();
-        std::filesystem::path dir = std::filesystem::path(cs.dataDir()) / host_.timeName();
-        if (const std::string region = host_.regionName(); !region.empty()) dir /= region;
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        // OpenFOAM 13 IOField: UList::writeList layout, "N{v}" for two or
-        // more equal values and short lists inline, both ending at their
-        // bracket, a blank line before the long form.
-        std::string s = io::fileHeader(cls, host_.timeName(), name, wo);
-        const std::size_t at = s.size();
-        const std::size_t w = static_cast<std::size_t>(nc);
-        bool uniform = !wo.binary && n >= 2;
-        for (std::size_t i = 1; uniform && i < n; ++i) uniform = std::equal(cells + i * w, cells + (i + 1) * w, cells);
-        if (uniform) {
-            s += std::to_string(n) + "{";
-            if (nc != 1) s += '(';
-            for (std::size_t k = 0; k < w; ++k) {
-                if (k) s += ' ';
-                io::appendScalar(s, cells[k], wo.precision);
-            }
-            if (nc != 1) s += ')';
-            s += '}';
-        } else {
-            io::appendScalarList(s, cells, n, nc, wo);
-            io::foundationListGap(s, at, wo.binary);
-            if (!wo.binary && s.size() > at && s.find('\n', at) == s.size() - 1) s.pop_back();
-        }
-        s += io::fileFooter();
-        io::writeFileContents((dir / name).string(), s, wo.compress);
-        return 1;
-    }
     // mode 1: a field of the run; 2: a new field with zeroGradient patches
     // (evaluated here); 0: calculated patches with the code's values.
     const bool runField = mode == 1;

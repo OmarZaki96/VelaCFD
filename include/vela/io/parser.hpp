@@ -57,9 +57,6 @@ struct ParseOptions {
     // kept inside entry values as written ("pRes3 #calc "2*$pRes";",
     // "times ( #include "$FOAM_CASE/x" );"), for printing and writing back.
     bool keepFunctionEntries = false;
-    // Keep "number [unit]" as written (OpenFOAM 13 utilities that copy
-    // entries without reading them: decomposePar's Lagrangian sources).
-    bool keepUnits = false;
     // OpenFOAM Foundation (13) case: #includeEtc takes the built-in
     // Foundation defaults (caseDicts/mesh/generation/...) first.
     bool foundation = false;
