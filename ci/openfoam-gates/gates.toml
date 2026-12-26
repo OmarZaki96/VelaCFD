@@ -3008,7 +3008,7 @@ estimate = 5
 
 [[gate]]
 name = "interfaceHeightV2412"
-title = "interfaceHeight function object (damBreak, cellPoint and cell, a line ending on the obstacle and one through it) vs stored v2412 files"
+title = "interfaceHeight function object (damBreak, cellPoint and cell, a line ending on the obstacle and one through it, serial and on 4 processors) vs stored v2412 files"
 shard = "solvers-2"
 script = "tests/functionObjects/interface_height_v2412_validation.sh"
 estimate = 2

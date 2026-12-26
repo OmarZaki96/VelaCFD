@@ -34,6 +34,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/utilities/foam_hash.hpp"
 #include "vtk_xml.hpp"
 #include "vtp_surface.hpp"
@@ -1226,7 +1227,6 @@ void Sets::write() {
 
 InterfaceHeight::InterfaceHeight(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", "interfaceHeight in decomposed runs is not implemented");
     alphaName_ = dict.getOrDefault<std::string>("alpha", "alpha");
     liquid_ = dict.getOrDefault<bool>("liquid", true);
     locations_ = dict.get<std::vector<Vec3>>("locations");
@@ -1254,24 +1254,39 @@ InterfaceHeight::InterfaceHeight(Host& host, std::string name, const io::Diction
         gHat_ = g / mag(g);
     }
     const PolyMesh& mesh = host.polyMesh();
+    // In a decomposed run each processor samples its own part of the line
+    // (the processor faces end its segments) and the sums are reduced.
+    const bool decomposed = parallel::nRanks() > 1;
     if (cellPointScheme_) {
-        cellPoint_ = std::make_unique<CellPointInterpolation>(mesh);
+        cellPoint_ = decomposed ? std::make_unique<CellPointInterpolation>(
+                                      mesh, parallel::processorPatches(mesh, host.caseRef().meshExtras()))
+                                : std::make_unique<CellPointInterpolation>(mesh);
         geo_ = cellPoint_->geometry();
     } else {
         geo_ = computeGeometry(mesh);
     }
-    // mesh.bounds().mag(): the diagonal of the points' bounding box.
-    Vec3 lo = mesh.points.empty() ? Vec3{} : mesh.points[0], hi = lo;
+    // mesh.bounds().mag(): the diagonal of the points' bounding box (over
+    // all processors).
+    scalar lo[3] = {scalar(1e300), scalar(1e300), scalar(1e300)}, hi[3] = {-lo[0], -lo[1], -lo[2]};
     for (const Vec3& x : mesh.points) {
-        lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
-        hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+        lo[0] = std::min(lo[0], x.x), lo[1] = std::min(lo[1], x.y), lo[2] = std::min(lo[2], x.z);
+        hi[0] = std::max(hi[0], x.x), hi[1] = std::max(hi[1], x.y), hi[2] = std::max(hi[2], x.z);
     }
-    boundsMag_ = mag(hi - lo);
+    if (decomposed) {
+        for (scalar& v : lo) v = -v;
+        parallel::max(lo, 3);
+        for (scalar& v : lo) v = -v;
+        parallel::max(hi, 3);
+    }
+    boundsMag_ =
+        mesh.points.empty() && !decomposed ? scalar(0) : mag(Vec3{hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
 
     // The headers (writeFileHeader), written when the object is made.
     for (const char* fn : {"height", "position"}) {
         const bool height = fn[0] == 'h';
         DatFile& f = file(fn);
+        // (its own writePrecision is not read: the controlDict's)
+        f.setPrecision(host.caseRef().control().writePrecision);
         const std::size_t W = static_cast<std::size_t>(f.width()) + 1;  // valueWidth(1)
         auto pad = [](std::string t, std::size_t w) { return t.size() >= w ? t : t + std::string(w - t.size(), ' '); };
         for (std::size_t i = 0; i < locations_.size(); ++i)
@@ -1363,7 +1378,13 @@ void InterfaceHeight::write() {
     pf.os() << host_.timeName() << '\t';
     for (const Vec3& loc : locations_) {
         const std::vector<Sample> set = lineSamples(loc + gHat_ * boundsMag_, loc - gHat_ * boundsMag_);
-        const double hLB = set.empty() ? -1e300 : -static_cast<double>(dot(gHat_, loc - set[0].x));
+        // (-GREAT without samples; the largest over the processors)
+        double hLB = set.empty() ? -1e15 : -static_cast<double>(dot(gHat_, loc - set[0].x));
+        if (parallel::nRanks() > 1) {
+            scalar v = static_cast<scalar>(hLB);
+            parallel::max(&v, 1);
+            hLB = v;
+        }
         double sumLength = 0, sumLengthAlpha = 0;
         for (std::size_t i = 0; i + 1 < set.size(); ++i) {
             if (set[i].segment != set[i + 1].segment) continue;
@@ -1371,6 +1392,11 @@ void InterfaceHeight::write() {
             const double l = -static_cast<double>(dot(gHat_, set[i + 1].x - set[i].x));
             sumLength += l;
             sumLengthAlpha += l * (a0 + a1) / 2;
+        }
+        if (parallel::nRanks() > 1) {
+            const std::vector<double> t = parallel::treeSum({sumLength, sumLengthAlpha});
+            sumLength = t[0];
+            sumLengthAlpha = t[1];
         }
         const double hIB = liquid_ ? sumLengthAlpha : sumLength - sumLengthAlpha;
         const double hIL = hIB - hLB;

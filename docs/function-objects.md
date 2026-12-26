@@ -1004,7 +1004,9 @@ from its first step. Other condition types are refused.
   midPointAndFace sample set, in `height.dat` (hB above the boundary, hL
   above the location) and `position.dat` (the interface point), laid out
   as v2412 writes them (gate `interfaceHeightV2412`). As OpenFOAM, its own
-  `writePrecision` is not read. Serial runs only.
+  `writePrecision` is not read. In a decomposed run each processor
+  samples its own part of the line (processor faces end its segments) and
+  the heights are reduced as OpenFOAM reduces them.
 - `fieldValueDelta` (`operation` add, subtract, min, max or average;
   `region1`, `region2`: surfaceFieldValue or volFieldValue dictionaries):
   combines the two results of each field. The regions write their own
