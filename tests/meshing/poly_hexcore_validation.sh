@@ -864,6 +864,31 @@ snap_off_check() {
     grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir/log.checkMesh" | head -1)"
     grep -q "All edges aligned with or perpendicular to non-empty directions" "$dir/log.checkMesh" || res="mesh not 2-D"
     if [ "$res" = ok ]; then echo "ok   snapOff2D"; else echo "FAIL snapOff2D: $res"; fail=1; fi
+    # Cut cells in 2-D (snap on): a merged cell must keep one face on each
+    # empty side (cylinder2D left two, so checkMesh called it not 2-D).
+    local dir2="$WORK/cut2D"
+    rm -rf "$dir2" && cp -r "$dir" "$dir2" && rm -rf "$dir2/constant/polyMesh" "$dir2/system/translated"
+    sed -i 's/snap false;/snap true;/; s/(20 20 1)/(41 37 1)/' "$dir2/system/snappyHexMeshDict" "$dir2/system/blockMeshDict"
+    res=ok
+    (cd "$dir2" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$dir2/log.mesh" | tail -1)"
+    if [ "$res" = ok ]; then
+        (cd "$dir2" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$dir2/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir2/log.checkMesh" | head -1)"
+        grep -q "not 1D or 2D" "$dir2/log.checkMesh" && res="mesh not 2-D (two faces of one cell on an empty side)"
+    fi
+    if [ "$res" = ok ]; then echo "ok   cut2D"; else echo "FAIL cut2D: $res"; fail=1; fi
+    # Must-fail control: several locationsInMesh (a multi-region mesh) are
+    # refused, not meshed as the first region alone.
+    local dir3="$WORK/multiRegionRefused"
+    rm -rf "$dir3" && cp -r "$dir2" "$dir3" && rm -rf "$dir3/constant/polyMesh"
+    sed -i 's/locationInMesh (-0.9 -0.85 0);/locationsInMesh (((-0.9 -0.85 0) fluid) ((0.01 0.02 0) solid));/' "$dir3/system/snappyHexMeshDict"
+    local rc=0
+    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
+    if [ $rc = 2 ] && grep -q "locationsInMesh with 2 locations" "$dir3/log.mesh"; then
+        echo "ok   control_multiRegionRefused (must-fail control refused as it should)"
+    else
+        echo "FAIL control_multiRegionRefused: rc=$rc, expected a refusal"; fail=1
+    fi
 }
 snap_off_check
 

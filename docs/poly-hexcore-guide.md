@@ -106,16 +106,17 @@ installation, `#includeEtc` files are read as empty (they hold the mesh
 quality defaults, which polyHexcoreMesh does not use).
 
 On the 125 snappyHexMesh tutorials of v1912, v2412 and OpenFOAM 13
-(December 2026), 112 mesh straight from their snappyHexMeshDict: 87 pass
+(December 2026), 107 mesh straight from their snappyHexMeshDict: 82 pass
 every checkMesh test, 2 fail its 2-D checks (relativeMotion's box, which
 the tutorial refines in 3-D and then extrudes: snappyHexMesh's mesh fails
 them too) and 23 have a few skewed faces (motorBike's tiny rim
 triangles, propeller tips, mixerVesselAMI, a rigidBodyHull overset part;
 `skewRefinement` clears most). snappyHexMesh's own meshes of those
 tutorials fail the same check (v2412: motorBike 13 skewed faces, propeller
-4, mixerVesselAMI 2, overset-2 27). Of the rest, 7 are refused
-(`castellatedMesh false`, and the adjoint reEval cases whose dictionary
-and surface come from an earlier optimisation run), 2 fail
+4, mixerVesselAMI 2, overset-2 27). Of the rest, 12 are refused
+(`castellatedMesh false`, the adjoint reEval cases whose dictionary
+and surface come from an earlier optimisation run, and 5 multi-region
+cases with several `locationsInMesh`), 2 fail
 (annularCombustorTurbine's sector background with single-triangle
 blades), 2 need a surface that 13 Allrun steps make
 (distributedTriSurfaceMesh), and 2 are foamyHexMesh cases whose Allrun
@@ -243,6 +244,13 @@ on a poly-hexcore mesh with the same levels:
 | turbineSiting | flow speed at the two turbines | -1.0%, -0.1% |
 | injectorPipe | tracer flow through 3 planes | within the planes' own sampling error |
 | iglooWithFridges | air warming | 6.3 K against 7.6 K (one level finer moves snappyHexMesh's own result by 2 K) |
+| cylinder2D (Re 100; walls and snapping on, 180 x 120 background) | drag, lift swing, shedding frequency | -0.7%, -0.3%, +0.1% (21k cells each; meshing 0.4 s against 1.3 s) |
+| airfoilWithLayers, no layers (SA, 8 degrees) | lift, drag at surface levels 2, 3, 4 | lift +9%, +4%, +2.7%; drag within 1-2.5%; poly-hexcore is nearer the finest result at each level, with 1.3 to 2.6 times the cells |
+| airfoilWithLayers, 20 layers | lift at levels 2, 3 | 0.496, 0.521 (finest unlayered 0.53); snappyHexMesh 0.376, then diverges at level 3 |
+| cyclone, gas only (steady k-omega SST) | pressure drop at the tutorial's cubes, then cubes half the size | 504 against 638 Pa, then 974 against about 1,010 Pa: both move 50-90%, poly-hexcore trails by about one level |
+
+On coarse meshes poly-hexcore usually needs about one more level than
+snappyHexMesh for the same answer (motorBike, the box, cyclone).
 
 ## Speed and memory
 
@@ -261,6 +269,8 @@ The mesh is the same, byte for byte, at any thread count.
 ## When to use snappyHexMesh instead
 
 - Rotational cyclic sectors (annularCombustorTurbine): not supported.
+- Multi-region meshes (several `locationsInMesh`, for chtMultiRegionFoam):
+  refused.
 - Adding layers to an existing mesh (`castellatedMesh false`): not
   supported.
 - Zones whose edges meet a wall at a rim (mixerVesselAMI): a few skewed

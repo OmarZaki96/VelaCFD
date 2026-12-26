@@ -2853,6 +2853,43 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             ++w;
         }
         out.resize(w);
+        // A merged cell's faces on one box side become one polygon where
+        // they share an edge, so a 2-D mesh keeps one face per cell on
+        // each empty side.
+        {
+            std::vector<int> nOld(static_cast<std::size_t>(n), 0);
+            for (label c = 0; c < nCellsOut; ++c) ++nOld[static_cast<std::size_t>(renum[static_cast<std::size_t>(find(c))])];
+            std::map<std::pair<label, label>, std::vector<std::size_t>> sides;
+            for (std::size_t i = 0; i < out.size(); ++i)
+                if (out[i].nei < 0 && out[i].patch < 6 && nOld[static_cast<std::size_t>(out[i].own)] > 1)
+                    sides[{out[i].own, out[i].patch}].push_back(i);
+            std::vector<char> gone(out.size(), 0);
+            std::size_t nGone = 0;
+            for (auto& [key, ids] : sides) {
+                for (bool joined = true; joined && ids.size() > 1;) {
+                    joined = false;
+                    for (std::size_t a = 0; a < ids.size() && !joined; ++a)
+                        for (std::size_t b = a + 1; b < ids.size() && !joined; ++b) {
+                            std::vector<label> jv;
+                            if (!joinFaces(out, std::vector<std::size_t>{ids[a], ids[b]}, jv)) continue;
+                            out[ids[a]].v = std::move(jv);
+                            gone[ids[b]] = 1;
+                            ++nGone;
+                            ids.erase(ids.begin() + static_cast<std::ptrdiff_t>(b));
+                            joined = true;
+                        }
+                }
+            }
+            if (nGone) {
+                std::size_t w2 = 0;
+                for (std::size_t i = 0; i < out.size(); ++i)
+                    if (!gone[i]) {
+                        if (w2 != i) out[w2] = std::move(out[i]);
+                        ++w2;
+                    }
+                out.resize(w2);
+            }
+        }
         isCut.swap(cut2);
         refVol.swap(ref2);
         nCellsOut = n;
@@ -5110,12 +5147,14 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
         std::vector<std::pair<D3, double>> surfaceArea0;
         std::vector<int> surfaceArea0Patch;
         std::vector<char> surfaceArea0Hidden;
+        std::vector<std::array<D3, 3>> surfaceArea0Tri;
         for (const Triangle& t : tris) {
             if (t.patch < 6 || static_cast<std::size_t>(t.patch) >= nSurfacePatches || t.zone) continue;
             const D3 c = mul(1.0 / 3.0, add(add(t.p[0], t.p[1]), t.p[2]));
             const D3 n = cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]));
             surfaceArea0.emplace_back(c, 0.5 * std::sqrt(dot(n, n)));
             surfaceArea0Patch.push_back(t.patch);
+            surfaceArea0Tri.push_back({t.p[0], t.p[1], t.p[2]});
         }
         // Gaps in closed bodies: a surface part (triangles joined by shared
         // edges) whose free edges are short against its size (a missing
@@ -5777,6 +5816,15 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 os.mitre = controls->getOrDefault<bool>("mitreEdges", os.mitre);
                 ls.mitreEdges = os.mitre;
                 os.mitreAngle = controls->getOrDefault<double>("mitreAngle", os.mitreAngle);
+            }
+            // Unless set, the volume-ratio limit allows what the layers
+            // themselves ask for: ten times a cube over the first layer
+            // (20 layers expanding 1.5 make a first layer 1/7400 of the
+            // cube; the limit of 1000 refused every column).
+            if (!(controls && controls->found("maxVolumeRatio"))) {
+                const double first =
+                    ls.finalLayerThickness / std::pow(ls.expansionRatio, std::max(ls.nLayers - 1, 0));
+                if (first > 0) ls.maxVolumeRatio = std::max(ls.maxVolumeRatio, 10.0 / first);
             }
             // Layers grow from the surface (default with cut cells) or out
             // of the cells at the wall.
@@ -7185,16 +7233,44 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             std::map<std::string, double> want, got;
             for (std::size_t i = 0; i < surfaceArea0.size(); ++i) {
                 const D3& c = surfaceArea0[i].first;
-                // Inside the box, and not on one of its sides (a car's
+                // The part inside the box (a surface running out through
+                // the domain's sides, as a 2-D wing's span, counts only its
+                // piece inside), and not on one of its sides (a car's
                 // bottom on the ground is wetted by nothing).
-                bool in = true, side = false;
+                bool side = false;
                 for (int k = 0; k < 3; ++k) {
                     const double tol = 1e-6 * (mhi[k] - mlo[k]);
-                    in = in && c[k] > mlo[k] - tol && c[k] < mhi[k] + tol;
                     side = side || std::abs(c[k] - mlo[k]) <= tol || std::abs(c[k] - mhi[k]) <= tol;
                 }
-                in = in && !side && !(i < surfaceArea0Hidden.size() && surfaceArea0Hidden[i]);
-                if (in) want[patchNames[static_cast<std::size_t>(surfaceArea0Patch[i])]] += surfaceArea0[i].second;
+                if (side || (i < surfaceArea0Hidden.size() && surfaceArea0Hidden[i])) continue;
+                std::vector<D3> poly(surfaceArea0Tri[i].begin(), surfaceArea0Tri[i].end());
+                bool clipped = false;
+                for (int k = 0; k < 3 && !poly.empty(); ++k)
+                    for (int sgn = 0; sgn < 2 && !poly.empty(); ++sgn) {
+                        const double tol = 1e-6 * (mhi[k] - mlo[k]);
+                        // inside: x[k] >= lo - tol, or x[k] <= hi + tol
+                        auto dist = [&](const D3& x) { return sgn ? mhi[k] + tol - x[k] : x[k] - (mlo[k] - tol); };
+                        std::vector<D3> outp;
+                        for (std::size_t a = 0; a < poly.size(); ++a) {
+                            const D3& pa = poly[a];
+                            const D3& pb = poly[(a + 1) % poly.size()];
+                            const double da = dist(pa), db = dist(pb);
+                            if (da >= 0) outp.push_back(pa);
+                            if ((da >= 0) != (db >= 0)) {
+                                outp.push_back(add(pa, mul(da / (da - db), sub(pb, pa))));
+                                clipped = true;
+                            }
+                        }
+                        poly.swap(outp);
+                    }
+                double area = surfaceArea0[i].second;
+                if (clipped || poly.size() < 3) {
+                    D3 sum{0, 0, 0};
+                    for (std::size_t a = 1; a + 1 < poly.size(); ++a)
+                        sum = add(sum, cross(sub(poly[a], poly[0]), sub(poly[a + 1], poly[0])));
+                    area = poly.size() < 3 ? 0.0 : 0.5 * std::sqrt(dot(sum, sum));
+                }
+                if (area > 0) want[patchNames[static_cast<std::size_t>(surfaceArea0Patch[i])]] += area;
             }
             for (const Patch& pp : mesh.patches) {
                 if (!want.count(pp.name)) continue;

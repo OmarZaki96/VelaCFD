@@ -5,3 +5,7 @@
 - polyHexcoreMesh gives zone faces left without a partner where a zone surface crosses a wall (OpenFOAM 13 propeller's cylinder cap through the shaft) the wall's patch, instead of leaving a stray zone patch; it also looked for them in the wrong patches once a zone side's patch had emptied.
 - polyHexcoreMesh no longer drops a cell along an edge of a zone surface that crosses the lattice at an angle (v2412 rotated_block) when only its tiny zone face faces back: it merges across the zone instead, so the zone keeps no hole walled by unpartnered faces (25 there before, 6 tiny ones at two corners now).
 - A snappyHexMeshDict's background sides of type `empty` stay `empty` (they were written as `patch`, so 2-D cases such as cylinder2D failed OpenFOAM's 2-D checks).
+- polyHexcoreMesh keeps one face per cell on each empty side of a 2-D mesh where a small cut piece merged into its neighbour (cylinder2D with snapping on failed OpenFOAM's 2-D check).
+- polyHexcoreMesh refuses a snappyHexMeshDict with several `locationsInMesh` (a multi-region mesh) instead of meshing the first region alone.
+- polyHexcoreMesh's patch area check clips the surface to the mesh box, so a wing that runs out through the domain's sides is no longer reported as short (airfoilWithLayers).
+- polyHexcoreMesh's layers allow a volume ratio of up to 10 over the first layer's thickness unless `maxVolumeRatio` is set, so many very thin layers (airfoilWithLayers' 20) are grown instead of all refused.

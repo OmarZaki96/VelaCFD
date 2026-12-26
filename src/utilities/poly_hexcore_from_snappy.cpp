@@ -308,13 +308,18 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
 
     // The point in the fluid.
     if (cmc.found("locationsInMesh")) {
-        nt.approximated(kFile, "castellatedMeshControls/locationsInMesh",
-                        "several regions are not supported: the first location is the fluid, the other regions' "
-                        "cells are left out");
         const io::TokenList& tl = cmc.lookupStream("locationsInMesh");
         std::vector<double> v;
         for (const io::Token& t : tl)
-            if (t.isNumber() && v.size() < 3) v.push_back(t.number());
+            if (t.isNumber()) v.push_back(t.number());
+        // A multi-region mesh (one cellZone per location, for
+        // splitMeshRegions -cellZones) is not built: meshing only the first
+        // region would leave a conjugate heat transfer case without its
+        // solids.
+        if (v.size() > 3)
+            io::refuse("polyHexcoreMesh",
+                       "castellatedMeshControls/locationsInMesh with " + std::to_string(v.size() / 3) +
+                           " locations (a multi-region mesh); use snappyHexMesh for multi-region cases");
         if (v.size() == 3) out << "locationInMesh (" << num(v[0]) << " " << num(v[1]) << " " << num(v[2]) << ");\n";
     } else {
         const std::string key = cmc.found("locationInMesh") ? "locationInMesh" : "insidePoint";

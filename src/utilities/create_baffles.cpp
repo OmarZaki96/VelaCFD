@@ -743,7 +743,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     // moved into it (as lists): refused for patches that
                     // already had faces.
                     const io::FieldData lf =
-                        io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells);
+                        io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells, po);
                     std::set<label> grown;
                     for (const auto& [f, b] : baffled)
                         for (const auto& [m, n] : b.pairs)
@@ -766,7 +766,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 }
                 if (!libNames.empty()) {
                     const io::FieldData lf =
-                        io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells);
+                        io::readField((tdir / file).string(), &extras.patches, &sizes, mesh.nCells, po);
                     for (const io::PatchFieldData& pp : lf.patches)
                         refuseLibraryType(cls, pp.type, (tdir / file).string());
                     for (const NewPatch& nw : newPatches)
@@ -776,7 +776,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 }
                 if (!foundation && !esi2412) std::cout << "Reading " << cls << ": " << name << "\n";
                 const std::string path = (tdir / file).string();
-                const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
+                const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells, po);
                 const int nc = f.nComponents;
                 const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
                 const std::vector<double> internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
