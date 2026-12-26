@@ -1249,6 +1249,13 @@ script = "tests/parallel/parallel_validation.sh"
 estimate = 1210
 
 [[gate]]
+name = "v2412MDLimitedParallel"
+title = "cellMDLimited gradients on a 2-processor mesh (TJunction k-epsilon, one step) against stored OpenFOAM v2412 results"
+shard = "heat-a"
+script = "tests/parallel/v2412_md_limited_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "fileHandler"
 title = "OpenFOAM file handlers (collated, masterUncollated, ioRanks, roots) on the v1912 IO/fileHandler tutorial"
 shard = "heat-a"
