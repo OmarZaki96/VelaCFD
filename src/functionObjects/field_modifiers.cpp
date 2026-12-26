@@ -43,6 +43,16 @@
 namespace vela::functionObjects {
 
 namespace {
+// OpenFOAM 13/14 raw setWriter column titles: right-aligned in the column
+// width, a name of that width or longer cut to width - 3 characters + "...".
+std::string foundationColumnName(const std::string& nm, int width) {
+    const std::size_t w = static_cast<std::size_t>(std::max(width, 3));
+    if (nm.size() < w) return std::string(w - nm.size(), ' ') + nm;
+    return nm.substr(0, w - 3) + "...";
+}
+}  // namespace
+
+namespace {
 
 void clampScalars(label n, scalar* x, bool lower, scalar lo, bool upper, scalar hi) {
     parallel_for(
@@ -633,6 +643,45 @@ Abort::Abort(Host& host, std::string name, const io::Dictionary& dict) : Functio
         throw std::runtime_error(dict.path() + ": action " + action + " (nextWrite, writeNow or noWriteNow)");
     removeFile();  // a stale file from an earlier run does not count
     if (log_) host.log() << "abort activated (" << abortText(action_) << ")\n    File: \"" << file_ << "\"\n";
+}
+
+CheckMesh13::CheckMesh13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string stopAt = dict.getOrDefault<std::string>("stopAt", "endTime");
+    if (stopAt != "endTime")
+        io::refuse("functionObjects", dict.path() + ": checkMesh with stopAt " + stopAt +
+                                          " (VelaCFD does not run the mesh checks in a function object)");
+    for (const char* k : {"noTopology", "allGeometry", "allTopology", "writeSurfaces", "surfaceFormat", "writeSets",
+                          "setFormat", "nonOrthThreshold", "skewThreshold"})
+        if (const io::Entry* e = dict.findEntry(k)) e->markUsed();
+    io::notices().approximated(dict.sourceName(), "functions/" + name_,
+                               "checkMesh function object: the mesh checks are not run (they only write to the log)");
+}
+
+StopAtTimeStep13::StopAtTimeStep13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    // In user units (crank-angle degrees under an engine userTime).
+    minDeltaT_ = host.userTimeToTime(dict.get<double>("minDeltaT")) - host.userTimeToTime(0);
+    const std::string action = dict.getOrDefault<std::string>("action", "writeNow");
+    if (action == "writeNow")
+        action_ = Host::StopAt::writeNow;
+    else if (action == "noWriteNow")
+        action_ = Host::StopAt::noWriteNow;
+    else if (action == "nextWrite")
+        action_ = Host::StopAt::nextWrite;
+    else
+        throw std::runtime_error(dict.path() + ": action " + action + " (nextWrite, writeNow or noWriteNow)");
+}
+
+void StopAtTimeStep13::execute() {
+    if (stopped_ || !(host_.deltaT() < minDeltaT_)) return;
+    stopped_ = true;
+    host_.requestStop(action_);
+    host_.log() << "stopAtTimeStep(timeIndex=" << host_.timeIndex() << "): "
+                << (action_ == Host::StopAt::writeNow     ? "stopping now after writing"
+                    : action_ == Host::StopAt::noWriteNow ? "stopping now without writing"
+                                                          : "stopping after next write")
+                << "\n";
 }
 
 void Abort::removeFile() const {
@@ -2911,8 +2960,6 @@ void ColumnAverage::write() {
 
 LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1)
-        io::refuse("functionObjects", dict.path() + ": layerAverage in a decomposed run (serial runs only)");
     const std::vector<label> ids = selectPatches(dict.get<std::vector<std::string>>("patches"));
     if (dict.found("zones") && !dict.get<std::vector<std::string>>("zones").empty())
         io::refuse("functionObjects", dict.path() + ": layerAverage from faceZones (patches only)");
@@ -2943,40 +2990,73 @@ LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionar
         io::refuse("functionObjects", dict.path() + ": layerAverage layer extrusions collide (OpenFOAM stops too)");
     };
     cellLayer_.assign(sz(mesh.nCells), -1);
+    // Decomposed: the walk goes on across processor faces on the
+    // neighbouring processor (OpenFOAM's FaceCellWave), exchanged until no
+    // processor has a walk left.
+    const std::vector<parallel::ProcessorPatch> procs =
+        parallel::nRanks() > 1 ? parallel::processorPatches(mesh, host.caseRef().meshExtras())
+                               : std::vector<parallel::ProcessorPatch>{};
+    label nGhost = 0;
+    for (const auto& pp : procs) nGhost = std::max(nGhost, pp.ghostStart + pp.size);
+    std::vector<label> toSend(sz(nGhost), -1);
+    bool sent = false;
+    const auto procSlot = [&](label f) -> label {
+        for (const auto& pp : procs)
+            if (f >= pp.start && f < pp.start + pp.size) return pp.referPatch >= 0 ? -2 : pp.ghostStart + f - pp.start;
+        return -1;
+    };
+    // From face f into cell c, which is layer `layer`.
+    const auto walk = [&](label f, label c, label layer) {
+        for (;;) {
+            if (cellLayer_[sz(c)] >= 0) collided();
+            cellLayer_[sz(c)] = layer;
+            nLayers_ = std::max(nLayers_, layer + 1);
+            // cell::opposingFaceLabel: the one face of the same size that
+            // shares no point (none, or several: the walk stops).
+            label opp = -1, n = 0;
+            for (label g : cellFaces[sz(c)]) {
+                if (g == f || mesh.faceSize(g) != mesh.faceSize(f) || shares(f, g)) continue;
+                opp = g;
+                ++n;
+            }
+            if (n != 1) break;
+            if (opp >= mesh.nInternalFaces()) {
+                if (const label slot = procSlot(opp); slot >= 0) {
+                    toSend[sz(slot)] = layer + 1;
+                    sent = true;
+                    break;
+                } else if (slot == -2) {
+                    io::refuse("functionObjects", dict.path() + ": layerAverage layers across coupled patches");
+                }
+                std::string t;
+                for (const Patch& q : mesh.patches)
+                    if (opp >= q.start && opp < q.start + q.size) t = q.type;
+                if (t == "cyclic" || t == "processor" || t == "cyclicAMI")
+                    io::refuse("functionObjects", dict.path() + ": layerAverage layers across coupled patches");
+                break;
+            }
+            c = mesh.owner[sz(opp)] == c ? mesh.neighbour[sz(opp)] : mesh.owner[sz(opp)];
+            f = opp;
+            ++layer;
+        }
+    };
     for (label id : ids) {
         const Patch* pp = nullptr;
         for (const Patch& q : mesh.patches)
             if (q.name == pl[sz(id)].name) pp = &q;
         if (!pp) continue;
-        for (label i = 0; i < pp->size; ++i) {
-            label f = pp->start + i, c = mesh.owner[sz(f)], layer = 0;
-            for (;;) {
-                if (cellLayer_[sz(c)] >= 0) collided();
-                cellLayer_[sz(c)] = layer;
-                nLayers_ = std::max(nLayers_, layer + 1);
-                // cell::opposingFaceLabel: the one face of the same size that
-                // shares no point (none, or several: the walk stops).
-                label opp = -1, n = 0;
-                for (label g : cellFaces[sz(c)]) {
-                    if (g == f || mesh.faceSize(g) != mesh.faceSize(f) || shares(f, g)) continue;
-                    opp = g;
-                    ++n;
-                }
-                if (n != 1) break;
-                if (opp >= mesh.nInternalFaces()) {
-                    std::string t;
-                    for (const Patch& q : mesh.patches)
-                        if (opp >= q.start && opp < q.start + q.size) t = q.type;
-                    if (t == "cyclic" || t == "processor" || t == "cyclicAMI")
-                        io::refuse("functionObjects", dict.path() + ": layerAverage layers across coupled patches");
-                    break;
-                }
-                c = mesh.owner[sz(opp)] == c ? mesh.neighbour[sz(opp)] : mesh.owner[sz(opp)];
-                f = opp;
-                ++layer;
-            }
-        }
+        for (label i = 0; i < pp->size; ++i) walk(pp->start + i, mesh.owner[sz(pp->start + i)], 0);
     }
+    while (parallel::nRanks() > 1 && parallel::any(sent)) {
+        const std::vector<label> got = parallel::exchangeFaceLabels(procs, toSend);
+        std::fill(toSend.begin(), toSend.end(), -1);
+        sent = false;
+        for (const auto& pp : procs)
+            for (label i = 0; i < pp.size; ++i)
+                if (const label l = got[sz(pp.ghostStart + i)]; l >= 0)
+                    walk(pp.start + i, mesh.owner[sz(pp.start + i)], l);
+    }
+    if (parallel::nRanks() > 1) nLayers_ = static_cast<label>(parallel::max(static_cast<scalar>(nLayers_)));
     if (nLayers_ == 0) io::refuse("functionObjects", dict.path() + ": layerAverage found no layers");
     const MeshGeometry& g = host.context().mesh().hostGeometry();
     layerVolume_.assign(sz(nLayers_), 0.0);
@@ -2986,6 +3066,20 @@ LayerAverage13::LayerAverage13(Host& host, std::string name, const io::Dictionar
         if (l < 0) continue;
         layerVolume_[sz(l)] += g.cellVolumes[sz(c)];
         vc[sz(l)] = vc[sz(l)] + static_cast<scalar>(g.cellVolumes[sz(c)]) * g.cellCentres[sz(c)];
+    }
+    if (parallel::nRanks() > 1) {
+        std::vector<scalar> buf(sz(4 * nLayers_));
+        for (label l = 0; l < nLayers_; ++l) {
+            buf[sz(4 * l)] = static_cast<scalar>(layerVolume_[sz(l)]);
+            buf[sz(4 * l + 1)] = vc[sz(l)].x;
+            buf[sz(4 * l + 2)] = vc[sz(l)].y;
+            buf[sz(4 * l + 3)] = vc[sz(l)].z;
+        }
+        parallel::sum(buf.data(), static_cast<int>(buf.size()));
+        for (label l = 0; l < nLayers_; ++l) {
+            layerVolume_[sz(l)] = buf[sz(4 * l)];
+            vc[sz(l)] = Vec3{buf[sz(4 * l + 1)], buf[sz(4 * l + 2)], buf[sz(4 * l + 3)]};
+        }
     }
     layerCentre_.resize(sz(nLayers_));
     for (label l = 0; l < nLayers_; ++l) layerCentre_[sz(l)] = (1.0 / layerVolume_[sz(l)]) * vc[sz(l)];
@@ -3006,6 +3100,11 @@ void LayerAverage13::write() {
         std::vector<double> l(sz(nLayers_), 0.0);
         for (label c = 0; c < nc; ++c)
             if (cellLayer_[sz(c)] >= 0) l[sz(cellLayer_[sz(c)])] += g.cellVolumes[sz(c)] * cell[sz(c)];
+        if (parallel::nRanks() > 1) {
+            std::vector<scalar> buf(l.begin(), l.end());
+            parallel::sum(buf.data(), static_cast<int>(buf.size()));
+            l.assign(buf.begin(), buf.end());
+        }
         for (label i = 0; i < nLayers_; ++i) l[sz(i)] /= layerVolume_[sz(i)];
         if (symmetric_) {
             for (label i = 0; i < nLayers_ / 2; ++i) l[sz(i)] = (l[sz(i)] + coeff * l[sz(nLayers_ - i - 1)]) / 2;
@@ -3014,8 +3113,14 @@ void LayerAverage13::write() {
         return l;
     };
     const auto sign = [&](int k) { return ax == k ? -1.0 : 1.0; };
+    // A model's derived field it does not register (an algebraic LES
+    // model's k) is not in OpenFOAM's registry.
+    const auto unregistered = [&](const std::string& f) {
+        return host_.findScalarField(f) && !host_.registersScalarField(f) && !host_.functionObjectScalars.count(f) &&
+               !host_.context().registry().scalarField(f);
+    };
     for (const std::string& f : fields_) {
-        if (const fv::volScalarField* s = scalarField(f)) {
+        if (const fv::volScalarField* s = unregistered(f) ? nullptr : scalarField(f)) {
             const std::vector<scalar> v = s->internal().toHost();
             names.push_back(f);
             cols.push_back(collapse(std::vector<double>(v.begin(), v.end()), 1.0));
@@ -3085,8 +3190,8 @@ void LayerAverage13::write() {
     // OpenFOAM 13's raw setWriter: columns of width precision + 7.
     const int prec = std::max(1, host_.caseRef().control().writePrecision);
     const int w = prec + 7;
-    os << '#' << std::setw(w - 1) << (ax >= 0 ? axis_ : std::string("distance"));
-    for (const auto& nm : names) os << ' ' << std::setw(w) << nm;
+    os << '#' << foundationColumnName(ax >= 0 ? axis_ : std::string("distance"), w - 1);
+    for (const auto& nm : names) os << ' ' << foundationColumnName(nm, w);
     os << '\n';
     os << std::setprecision(prec);
     for (std::size_t i = 0; i < n; ++i) {
@@ -3415,9 +3520,9 @@ void CutLayerAverage13::write() {
     const int w = prec + 7;
     for (std::size_t k = 0; k < head.size(); ++k) {
         if (k == 0)
-            os << '#' << std::setw(w - 1) << head[k];
+            os << '#' << foundationColumnName(head[k], w - 1);
         else
-            os << ' ' << std::setw(w) << head[k];
+            os << ' ' << foundationColumnName(head[k], w);
     }
     os << '\n' << std::setprecision(prec);
     for (label i = 0; i < nLayers_; ++i) {
