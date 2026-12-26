@@ -111,8 +111,8 @@ private:
     std::vector<std::vector<std::pair<label, label>>> cyclicPairs_;
     template <class T>
     void addCyclic(std::vector<T>& v) const;
-    // OpenFOAM v2412 cyclicAMIPointPatchField::swapAddSeparated (serial,
-    // no transform), per owner-side cyclicAMI patch: each side's point
+    // OpenFOAM v2412 cyclicAMIPointPatchField::swapAddSeparated (no
+    // transform), per owner-side cyclicAMI patch: each side's point
     // values go to its faces (mean of the face's points), through the AMI
     // weights to the other side's faces (a face under lowWeightCorrection
     // keeps its own value) and back to that side's points (inverse distance
@@ -124,6 +124,7 @@ private:
         std::vector<scalar> pointFaceWeights;
         std::vector<label> donorOffsets{0}, donorFaces;  // per face: other side's local faces (-1: own)
         std::vector<scalar> donorWeights;
+        bool gathered = false;  // decomposed: donor faces among every process's faces of the other side
     };
     std::vector<std::pair<AmiSide, AmiSide>> amiPairs_;
     void buildAmi();
