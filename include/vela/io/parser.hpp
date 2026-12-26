@@ -52,6 +52,10 @@ struct ParseOptions {
     // Keep $variables inside entry values as written, unexpanded (OpenFOAM
     // tools that read with function entries disabled, e.g. changeDictionary).
     bool keepVariables = false;
+    // Also keep a "$name;" entry at keyword position as an entry named
+    // "$name" with no value, instead of merging the dictionary it names
+    // (OpenFOAM 13/14 foamDictionary without -expand writes it back as is).
+    bool keepVariableEntries = false;
     // OpenFOAM's foamDictionary reads with function entries disabled unless
     // -expand: #calc, #neg and an #include whose file does not exist yet are
     // kept inside entry values as written ("pRes3 #calc "2*$pRes";",

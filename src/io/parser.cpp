@@ -757,6 +757,14 @@ void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDi
                 parseKeywordEntry(lx, dict, tok.toString(), false, false, tok.line, fileDir);
                 break;
             case Token::Type::Variable: {
+                if (opts_.keepVariableEntries) {
+                    Token semi;
+                    if (lx.next(semi) && !semi.isPunct(';')) lx.putBack(std::move(semi));
+                    auto entry = std::make_unique<Entry>("$" + tok.text, false, TokenList{});
+                    entry->setLine(tok.line);
+                    dict.add(std::move(entry), mode_);
+                    break;
+                }
                 // "$name;" at keyword position merges a dictionary's entries.
                 // "${...$other...}": the inner variables are expanded first
                 // (OpenFOAM's recursive substitution, e.g. "${/$LESModel}",

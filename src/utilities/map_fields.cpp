@@ -921,14 +921,10 @@ int runMapFields(const std::vector<std::string>& argv) {
         if (a.method != "interpolate" && a.method != "mapNearest" && a.method != "cellPointInterpolate")
             throw std::runtime_error("Unknown mapMethod " + a.method +
                                      ". Valid options are: mapNearest, interpolate and cellPointInterpolate");
-        // A relative source case: relative to the target case in OpenFOAM
-        // v1912; v2412 and OpenFOAM 13 make it absolute from the working
-        // directory (argList: casePath.path().toAbsolute(); fileName::toAbsolute).
-        fs::path src(a.source);
-        if (src.is_relative() && !io::foundationDialect() && io::esiVersion() < 2412)
-            src = fs::path(a.caseDir) / src;
-        else
-            src = fs::absolute(src).lexically_normal();
+        // A relative source case is relative to the working directory, not
+        // the target case, in every version (fileName::toAbsolute):
+        // "mapFields cavity -case cavityClipped" from their parent.
+        fs::path src = fs::absolute(fs::path(a.source)).lexically_normal();
         const bool regions = !a.sourceRegion.empty() || !a.targetRegion.empty();
         if (regions && !a.consistent)
             io::refuse("mapFields", "-sourceRegion/-targetRegion without -consistent");

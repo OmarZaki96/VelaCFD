@@ -485,6 +485,7 @@ io::Dictionary readWithHeader(const std::string& file) {
     const bool literal = !gExpand && io::isFoundationCase(fs::current_path().string());
     po.keepFunctionEntries = literal;
     po.keepVariables = literal;
+    po.keepVariableEntries = literal;
     std::vector<std::string> warnings;
     po.warnings = &warnings;
     io::Dictionary body;
@@ -602,7 +603,7 @@ int runFoamDictionary(const std::vector<std::string>& argv) {
 int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
     try {
         std::optional<std::string> entryName, setValue, addValue, diffFile, renameValue, mergeValue, outputFile;
-        bool keywords = false, value = false, remove = false, expand = false, dictOption = false;
+        bool keywords = false, value = false, remove = false, expand = false, dictOption = false, includes = false;
         std::vector<std::string> files;
         gPrecision = 6;
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -651,6 +652,8 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 remove = true;
             } else if (s == "-expand") {
                 expand = true;
+            } else if (s == "-includes") {
+                includes = true;
             } else if (!s.empty() && s[0] == '-') {
                 io::refuse(kTool, s + " is not supported yet");
             } else {
@@ -661,6 +664,14 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
         const std::string file = files[0];
         if (!io::fileExists(file)) throw std::runtime_error("Cannot open file " + file);
         if (outputFile && expand) io::refuse(kTool, "-output with -expand");
+        if (includes) {
+            // -includes lists the files the dictionary includes: nothing
+            // for a file without #include directives (others not yet).
+            const std::string text = io::readFileContents(file);
+            if (text.find("#include") != std::string::npos)
+                io::refuse(kTool, "-includes of a file with #include directives");
+            return 0;
+        }
         const std::string outFile = outputFile ? *outputFile : file;
         gUnexpanded.clear();
         gExpand = expand;
@@ -710,9 +721,14 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             }
         };
         if (dictOption && !mergeValue) io::refuse(kTool, "-dict without -merge");
-        if (mergeValue && (!dictOption || entryName || setValue || addValue || remove || renameValue || keywords ||
-                           value || diffFile))
-            io::refuse(kTool, "-merge other than \"-dict -merge <file>\" of a whole file");
+        // OpenFOAM 13 "-entry <dict> -merge '{ ... }'": the braces' entries
+        // merged into that sub-dictionary.
+        const bool mergeEntry = mergeValue && entryName && !dictOption && !setValue && !addValue && !remove &&
+                                !renameValue && !keywords && !value && !diffFile;
+        if (mergeValue && !mergeEntry &&
+            (!dictOption || entryName || setValue || addValue || remove || renameValue || keywords || value ||
+             diffFile))
+            io::refuse(kTool, "-merge other than \"-dict -merge <file>\" or \"-entry <dict> -merge '{...}'\"");
         if (mergeValue) {
             // OpenFOAM 13 -dict -merge <file>: the file's entries (its
             // FoamFile header too) merged into the dictionary: a keyword
@@ -720,8 +736,17 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             // other entry replaces the one of its name in place or is
             // appended.
             refuseEval(file);
-            if (!fs::is_regular_file(*mergeValue)) throw std::runtime_error("Cannot open file " + *mergeValue);
-            const io::Dictionary from = readWithHeader(*mergeValue);
+            io::Dictionary from;
+            if (mergeEntry) {
+                const std::string& v = *mergeValue;
+                const auto open = v.find_first_not_of(" \t\n"), close = v.find_last_not_of(" \t\n");
+                if (open == std::string::npos || v[open] != '{' || v[close] != '}')
+                    io::refuse(kTool, "-entry -merge of a value that is not a dictionary in braces");
+                from = io::parseDictionary(v.substr(open + 1, close - open - 1), "-merge");
+            } else {
+                if (!fs::is_regular_file(*mergeValue)) throw std::runtime_error("Cannot open file " + *mergeValue);
+                from = readWithHeader(*mergeValue);
+            }
             const std::function<void(io::Dictionary&, const io::Dictionary&)> mergeInto =
                 [&](io::Dictionary& tgt, const io::Dictionary& src) {
                     for (const io::Entry* e : src.entries()) {
@@ -749,7 +774,7 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                         tgt.add(std::move(copy), io::Dictionary::MergeMode::Overwrite);
                     }
                 };
-            mergeInto(dict, from);
+            mergeInto(mergeEntry ? lookupScopedDict(dict, *entryName) : dict, from);
             changed = true;
         }
         if (renameValue && (setValue || addValue || remove || keywords || value || diffFile))
@@ -931,7 +956,20 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             // the divider first: FoamFile is one of the dictionary's entries).
             std::string s = banner();
             io::Dictionary body = dict;
-            writeEntry(s, *dict.findEntry("FoamFile", false, false), 0);
+            const io::Entry& header = *dict.findEntry("FoamFile", false, false);
+            if (outputFile && io::foundationVersion() >= 14 && header.isDict()) {
+                // OpenFOAM 14 -output writes a new header: the object is the
+                // output file's name, keywords padded to 12.
+                s += "FoamFile\n{\n";
+                for (const io::Entry* e : header.dict().entries()) {
+                    std::string k = e->keyword(), v = e->isDict() ? "" : tokens(e->stream());
+                    if (k == "object") v = fs::path(outFile).filename().string();
+                    s += "    " + k + std::string(k.size() < 12 ? 12 - k.size() : 1, ' ') + v + ";\n";
+                }
+                s += "}\n";
+            } else {
+                writeEntry(s, header, 0);
+            }
             s += divider() + "\n";
             body.remove("FoamFile");
             writeEntries(s, body, 0, true);
