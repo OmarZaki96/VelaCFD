@@ -881,6 +881,24 @@ private:
     scalar beta_ = 0.072, gamma_ = 0.52, alphaK_ = 0.5, alphaOmega_ = 0.5;
 };
 
+// OpenFOAM 13/14 kOmega2006 (Wilcox 2006): k-omega with the cross-diffusion
+// term sigmaDo (grad k . grad omega)/omega, the vortex-stretching factor
+// fBeta in the omega dissipation and the stress limiter Clim in nut.
+// OpenFOAM.com has no such model.
+class KOmega2006 : public KOmegaSST {
+public:
+    KOmega2006(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmega2006"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+
+    // Public for nvcc: nut = k/max(omega, Clim sqrt(2/betaStar) |dev(symm(gradU))|).
+    void correctNut2006(const fv::volTensorField& gradU);
+
+private:
+    scalar beta0_ = scalar(0.0708), gamma_ = 0.52, Clim_ = 0.875, sigmaDo_ = 0.125, alphaK_ = 0.6, alphaOmega_ = 0.5;
+};
+
 // k-omega SST with the Langtry-Menter gamma-ReThetat transition model
 // (Langtry & Menter 2009), OpenFOAM kOmegaSSTLM: transport of the
 // intermittency gammaInt and the transition-onset momentum-thickness Reynolds

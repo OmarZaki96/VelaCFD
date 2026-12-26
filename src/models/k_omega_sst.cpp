@@ -978,6 +978,185 @@ void KOmega::correct(bool finalIter) {
     correctNutKOmega();
 }
 
+// ============================================================ kOmega2006
+
+namespace {
+// mag(dev(symm(g))) as OpenFOAM evaluates it (symmTensor magSqr).
+VELA_HD inline scalar magDevSymm(const Tensor& g) {
+    const scalar xy = scalar(0.5) * (g.xy + g.yx), xz = scalar(0.5) * (g.xz + g.zx), yz = scalar(0.5) * (g.yz + g.zy);
+    const scalar t = (scalar(1) / scalar(3)) * (g.xx + g.yy + g.zz);
+    const scalar xx = g.xx - t, yy = g.yy - t, zz = g.zz - t;
+    return std::sqrt(xx * xx + 2 * (xy * xy) + 2 * (xz * xz) + yy * yy + 2 * (yz * yz) + zz * zz);
+}
+
+// fBeta = (1 + 85 ChiOmega)/(1 + 100 ChiOmega), ChiOmega =
+// |(Omega & Omega) && (S - tr(S)/2 I)| / (betaStar omega)^3.
+VELA_HD inline scalar fBeta2006(const Tensor& g, scalar betaStar, scalar omega) {
+    const scalar sxy = scalar(0.5) * (g.xy + g.yx), sxz = scalar(0.5) * (g.xz + g.zx),
+                 syz = scalar(0.5) * (g.yz + g.zy);
+    const scalar h = scalar(0.5) * (g.xx + g.yy + g.zz);
+    const scalar sxx = g.xx - h, syy = g.yy - h, szz = g.zz - h;
+    const Tensor w = detail::skew(g);
+    Tensor ww;
+    ww.xx = w.xx * w.xx + w.xy * w.yx + w.xz * w.zx;
+    ww.xy = w.xx * w.xy + w.xy * w.yy + w.xz * w.zy;
+    ww.xz = w.xx * w.xz + w.xy * w.yz + w.xz * w.zz;
+    ww.yx = w.yx * w.xx + w.yy * w.yx + w.yz * w.zx;
+    ww.yy = w.yx * w.xy + w.yy * w.yy + w.yz * w.zy;
+    ww.yz = w.yx * w.xz + w.yy * w.yz + w.yz * w.zz;
+    ww.zx = w.zx * w.xx + w.zy * w.yx + w.zz * w.zx;
+    ww.zy = w.zx * w.xy + w.zy * w.yy + w.zz * w.zy;
+    ww.zz = w.zx * w.xz + w.zy * w.yz + w.zz * w.zz;
+    const scalar dd = ww.xx * sxx + ww.xy * sxy + ww.xz * sxz + ww.yx * sxy + ww.yy * syy + ww.yz * syz + ww.zx * sxz +
+                      ww.zy * syz + ww.zz * szz;
+    const scalar bw = betaStar * omega;
+    const scalar chi = std::fabs(dd) / (bw * bw * bw);
+    return (1 + 85 * chi) / (1 + 100 * chi);
+}
+}  // namespace
+
+KOmega2006::KOmega2006(const ModelContext& mc, const io::Dictionary& coeffs)
+    : KOmegaSST(mc, coeffs, "kOmega2006", false) {
+    if (!io::foundationDialect())
+        io::refuse("kOmega2006", "kOmega2006 is an OpenFOAM 13/14 model (OpenFOAM.com has none)");
+    betaStar_ = coeff(coeffs, "betaStar", 0.09);
+    beta0_ = coeff(coeffs, "beta0", beta0_);
+    gamma_ = coeff(coeffs, "gamma", gamma_);
+    Clim_ = coeff(coeffs, "Clim", Clim_);
+    sigmaDo_ = coeff(coeffs, "sigmaDo", sigmaDo_);
+    alphaK_ = coeff(coeffs, "alphaK", alphaK_);
+    alphaOmega_ = coeff(coeffs, "alphaOmega", alphaOmega_);
+}
+
+void KOmega2006::validate() {
+    // OpenFOAM 13/14: bound(k, kMin) and boundOmega at construction, then nut.
+    bound(k_, kMin_);
+    boundOmega13();
+    correctNut2006(fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")")));
+}
+
+void KOmega2006::correctNut2006(const fv::volTensorField& gradU) {
+    const fv::FvView v = k_.context().view();
+    const scalar cl = Clim_ * std::sqrt(2 / betaStar_);
+    const Tensor* gi = gradU.internal().data();
+    const Tensor* gb = gradU.boundary().data();
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* wi = omega_.internal().data();
+    const scalar* wb = omega_.boundary().data();
+    scalar* ni = nut_.internal().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = ki[c] / maxS(wi[c], cl * magDevSymm(gi[c])); });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            nb[b] = v.boundaryActive[b] != 0 ? kb[b] / maxS(wb[b], cl * magDevSymm(gb[b])) : scalar(0);
+        });
+    nutWallFunctions(k_);
+    fixNutPatchValues();
+    nut_.correctBoundaryConditions();
+    updateNuEff();
+}
+
+void KOmega2006::correct(bool finalIter) {
+    const fv::FvView v = k_.context().view();
+    const label nc = v.m.nCells;
+    const fv::FvContext& ctx = k_.context();
+    const auto divU = this->divU();
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    Array<scalar> G(nc);
+    {
+        const Tensor* gu = gradU.internal().data();
+        const scalar* ni = nut_.internal().data();
+        scalar* g = G.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { g[c] = ni[c] * devTwoSymmDdot(gu[c]); });
+    }
+    // omega_.boundaryFieldRef().updateCoeffs(): wall functions set G and the
+    // wall cells' omega.
+    omega_.updateCoeffs();
+    omegaWallFunction(G);
+
+    // max(sigmaDo (grad k & grad omega)/omega, 0) and beta0 fBeta, from the
+    // k and omega before the solves.
+    Array<scalar> cd(nc), betaC(nc);
+    {
+        const auto gk = fv::fvc::grad(k_, schemes_.grad("grad(" + k_.name() + ")"));
+        const auto gw = fv::fvc::grad(omega_, schemes_.grad("grad(" + omega_.name() + ")"));
+        const Vec3* gki = gk.internal().data();
+        const Vec3* gwi = gw.internal().data();
+        const Tensor* gu = gradU.internal().data();
+        const scalar* wi = omega_.internal().data();
+        const scalar sd = sigmaDo_, b0 = beta0_, bs = betaStar_;
+        scalar* cp = cd.data();
+        scalar* bp = betaC.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                cp[c] = maxS(sd * dot(gki[c], gwi[c]) / wi[c], scalar(0));
+                bp[c] = b0 * fBeta2006(gu[c], bs, wi[c]);
+            });
+    }
+
+    const fv::volScalarField F1f(ctx, "F1", scalar(0), "calculated");
+    const scalar* dU = divU.internal().data();
+    Array<scalar> sp(nc), susp(nc), su(nc);
+    scalar* spp = sp.data();
+    scalar* susv = susp.data();
+    scalar* sup = su.data();
+
+    // Specific dissipation rate equation.
+    {
+        const auto D = blendedDiffusivity("DomegaEff", F1f, alphaOmega_, alphaOmega_);
+        fv::fvScalarMatrix eqn = transportMatrix(omega_, D);
+        const scalar gamma = gamma_;
+        const scalar* wi = omega_.internal().data();
+        const scalar* ki = k_.internal().data();
+        const scalar* g0 = G.data();
+        const scalar* bp = betaC.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                sup[c] = gamma * g0[c] * wi[c] / ki[c];
+                susv[c] = ((scalar(2) / scalar(3)) * gamma) * dU[c];
+                spp[c] = bp[c] * wi[c];
+            });
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
+        rhoScale(cd);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
+        eqn.addSource(su, 1);
+        eqn.addSource(cd, 1);
+        relax(eqn, finalIter);
+        freshOldTimeWallCells(omega_, wall_);
+        setWallValues(eqn, finalIter);  // OpenFOAM 13/14: the wall fraction of each wall cell
+        solve(eqn, finalIter);
+        boundOmega13();
+    }
+
+    // Turbulent kinetic energy equation.
+    {
+        const auto D = blendedDiffusivity("DkEff", F1f, alphaK_, alphaK_);
+        fv::fvScalarMatrix eqn = transportMatrix(k_, D);
+        const scalar bs = betaStar_;
+        const scalar* wi = omega_.internal().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                susv[c] = scalar(2) / scalar(3) * dU[c];
+                spp[c] = bs * wi[c];
+            });
+        rhoScale(susp);
+        rhoScale(sp);
+        rhoScale(G);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
+        eqn.addSource(G, 1);
+        relax(eqn, finalIter);
+        solve(eqn, finalIter);
+        bound(k_, kMin_);
+    }
+    boundOmega13();
+    correctNut2006(gradU);
+}
+
 std::vector<io::FieldData> KOmegaSST::writeData() const {
     io::FieldData omega = solvers::toFieldData(omega_, omegaData_);
     // v2412 omegaWallFunction writes its blender (default binomial, n 2,
