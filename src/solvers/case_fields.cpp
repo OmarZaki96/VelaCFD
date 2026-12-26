@@ -506,6 +506,9 @@ template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::Fi
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::DimensionSet&, const std::string&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::DimensionSet&, const std::string&);
 template fv::VolField<SymmTensor> makeVolField<SymmTensor>(const fv::FvContext&, const io::FieldData&);
+template fv::VolField<SymmTensor> makeOldTimeField<SymmTensor>(const fv::FvContext&, const io::FieldData&);
+template void seedOldTime<SymmTensor>(fv::VolField<SymmTensor>&, const io::FieldData&);
+template io::FieldData toOldTimeFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::DimensionSet&,
                                                const std::string&);

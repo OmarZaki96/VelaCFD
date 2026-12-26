@@ -75,6 +75,10 @@ struct LaminarMaxwell::Impl {
           sigma(solvers::makeVolField<SymmTensor>(mc.U.context(), sigmaData)),
           nu0(mc.U.context(), "(nu+nuM)", scalar(0), "calculated") {
         sigmaData.name = mc.fieldName("sigma");
+        // A restart with a backward ddt: OpenFOAM wrote sigma's old time as
+        // sigma_0 and reads it back.
+        if (mc.caseRef.hasField(sigmaData.name + "_0", mc.startTime))
+            solvers::seedOldTime(sigma, mc.caseRef.readField(sigmaData.name + "_0", mc.startTime));
     }
 };
 
@@ -97,7 +101,12 @@ LaminarMaxwell::~LaminarMaxwell() { impl_->sigma.context().registry().remove(imp
 void LaminarMaxwell::storeOldTimes() { impl_->sigma.storeOldTime(); }
 
 std::vector<io::FieldData> LaminarMaxwell::writeData() const {
-    return {solvers::toFieldData(impl_->sigma, impl_->sigmaData)};
+    std::vector<io::FieldData> out{solvers::toFieldData(impl_->sigma, impl_->sigmaData)};
+    // With a backward ddt OpenFOAM also writes the old time (sigma_0).
+    if (schemes_.ddt("ddt(" + impl_->sigma.name() + ")").kind == fv::DdtScheme::Kind::backward &&
+        impl_->sigma.nOldTimes() >= 1)
+        out.push_back(solvers::toOldTimeFieldData(impl_->sigma, out[0]));
+    return out;
 }
 
 fv::fvVectorMatrix LaminarMaxwell::divDevReff(fv::volVectorField& U) const {

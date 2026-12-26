@@ -90,6 +90,8 @@ restart_case() {
     # read (the must-fail control removes them; the _0 files stay).
     local n0 pat='*_0' what='_0'
     [ "${KIND:-}" = cn ] && pat='ddt0(* *Ddt0(*' && what='ddt0'
+    # PAT0: only these old-time files (the control removes just them).
+    [ -n "${PAT0:-}" ] && pat=$PAT0 && what=$PAT0
     n0=$(cd "$c/$tr" && { ls -d -- $pat 2>/dev/null || true; } | tr "\n" " ")
     echo "  OpenFOAM's $what files at $tr: ${n0:-none}"
     [ -n "$n0" ] || { echo "  no $what files written: the case does not test anything"; fail=1; }
@@ -276,6 +278,30 @@ if case_on sineWaveDampingCN; then
     sine_wave "$WORK/sineWaveDampingCN"
     cn "$WORK/sineWaveDampingCN"
     KIND=cn restart_case sineWaveDampingCN "$WORK/sineWaveDampingCN" rhoPimpleFoam 0.0005 0.00052 1e-9 U p T rho
+fi
+
+# ------------------------------- pimpleFoam planarContraction, laminar Maxwell
+# The polymer stress's backward ddt: OpenFOAM writes and reads sigma_0.
+planar_contraction() { # dir
+    local c=$1
+    rm -rf "${c:?}"
+    cp -r "$TUT/incompressible/pimpleFoam/laminar/planarContraction" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/constant/polyMesh" "$c"/[1-9]* "$c"/0.[0-9]*
+    # (foamDictionary cannot read the #includeFunc in the functions block.)
+    sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 3 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; }" "$c/system/fvSolution"
+    fd -entry 'solvers/"(U|sigma)"' -set "{ solver PBiCGStab; preconditioner DILU; }" "$c/system/fvSolution"
+    tight "$c" p pFinal '"(U|sigma)"' '"(U|sigma)Final"'
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed"; exit 1; }
+}
+if case_on planarContraction; then
+    planar_contraction "$WORK/planarContraction"
+    PAT0=sigma_0 restart_case planarContraction "$WORK/planarContraction" pimpleFoam 0.0006 0.0012 1e-9 U p sigma
 fi
 
 # ----------------------------------------- interFoam damBreak, Crank-Nicolson
