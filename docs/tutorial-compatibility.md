@@ -11,6 +11,8 @@ Counts include the cases in each release's tutorial tree, one row per case folde
 | OpenFOAM v1912 | 345 | 0 | 0 | 0 | 48 | 393 |
 | OpenFOAM v2412 | 369 | 72 | 3 | 67 | 45 | 556 |
 | OpenFOAM 13 (Foundation) | 191 | 8 | 35 | 12 | 11 | 257 |
+| OpenFOAM 14 (Foundation, early support) | 131 | 14 | 78 | 24 | 33 | 280 |
+| OpenFOAM v2606 (ESI, early support) | 58 | 10 | 15 | 3 | 61 | 147 |
 
 ## OpenFOAM v1912
 
@@ -675,3 +677,407 @@ Foundation `foamRun` cases, compared against OpenFOAM 13.
 | multiphaseEuler/wallBoilingIATE | The multiphaseEuler module is not supported yet. |
 | multiphaseEuler/wallBoilingPolydisperse | The multiphaseEuler module is not supported yet. |
 | multiphaseEuler/wallBoilingPolydisperseTwoGroups | The multiphaseEuler module is not supported yet. |
+
+## OpenFOAM 14 (Foundation, early support)
+
+Early support. VelaCFD reads OpenFOAM 14's case syntax but runs these cases with OpenFOAM 13's solver forms: the log says `OpenFOAM 14 case: run with OpenFOAM 13 forms` and an approximated notice is recorded, because results can differ wherever OpenFOAM 14 changed a solver or a default. The tutorials below were compared against OpenFOAM 14 over their first steps (see [newer versions](openfoam-versions.md)).
+
+| Status | Tutorials |
+|---|---:|
+| Matches OpenFOAM | 131 |
+| Coming: matches OpenFOAM once changes in review are released | 24 |
+| Runs; differences explained | 6 |
+| Runs; differences not yet explained | 8 |
+| Mesh-only tutorial (the mesh is compared, no solver runs) | 14 |
+| OpenFOAM itself cannot run it | 4 |
+| Not a case on its own | 1 |
+| Refused (VelaCFD stops with a message) | 78 |
+| Not checked | 14 |
+
+### Matches OpenFOAM (131)
+
+<details><summary>Show the list</summary>
+
+| Application | Tutorials |
+|---|---|
+| compressibleMultiphaseVoF | damBreak4phaseLaminar |
+| compressibleVoF | angledDuct, climbingRod, damBreak, throttle |
+| fluid | BernardCells, aerofoilNACA0012, angledDuct, angledDuctExplicitFixedCoeff, angledDuctLTS, blockedChannel, cavity, forwardStep, helmholtzResonance, hotRadiationRoomFvDOM, hotRoom, hotRoomBoussinesq, hotRoomBoussinesqSteady, hotRoomComfort, iglooWithFridges, mixerVessel2DMRF, nacaAirfoil, prism, roomHeating, shockTube, squareBend, squareBendLiq, squareBendLiqSteady |
+| fluid/decompressionTank | decompressionTank |
+| fluid/helmholtzResonance | modelled, resolved |
+| incompressibleDenseParticleFluid | Goldschmidt, GoldschmidtMPPIC, column, cyclone, injectionChannel |
+| incompressibleDriftFlux | dahl, mixerVessel2DMRF, tank3D |
+| incompressibleFluid | TJunctionFan, airFoil2D, blockedChannel, boxTurb16, cavity, cavityCoupledU, channel395, cylinder, ductSecondaryFlow, elipsekkLOmega, flowWithOpenBoundary, mixerSRF, mixerVessel2DMRF, motorBikeSteady, offsetCylinder, pipeCyclic, pitzDaily, pitzDailyLES, pitzDailyLESDevelopedInlet, pitzDailyLTS, pitzDailyPulse, pitzDailyScalarTransport, pitzDailySteady, pitzDailySteadyMappedToPart, pitzDailySteadyMappedToRefined, planarCouette, planarPoiseuille, porousBlockage, roomResidenceTime, rotor2DSRF, rotorDisk, simpleRushtonMRF, venturiTube, windAroundBuildings |
+| incompressibleMultiphaseVoF | damBreak4phase, damBreak4phaseFineLaminar, damBreak4phaseLaminar |
+| incompressibleVoF | angledDuct, capillaryRise, climbingRod, containerDischarge2D, damBreak, damBreak3D, damBreakFine, damBreakLaminar, damBreakLaminarFine, damBreakPorousBaffle, forcedUpstreamWave, mixerVessel2DMRF, nozzleFlow2D, parshallFlume, trayedPipe, wave, weirOverflow |
+| legacy/basic | financialFoam/europeanCall, laplacianFoam/flange |
+| legacy/electromagnetics | electrostaticFoam/chargedWire, mhdFoam/hartmann |
+| legacy/incompressible | adjointShapeOptimisationFoam/pitzDaily, icoFoam/elbow, porousSimpleFoam/angledDuctExplicit, porousSimpleFoam/angledDuctImplicit, shallowWaterFoam/squareBump |
+| legacy/lagrangian | dsmcFoam/freeSpacePeriodic, dsmcFoam/freeSpaceStream, dsmcFoam/supersonicCorner, dsmcFoam/wedge15Ma5, mdEquilibrationFoam/periodicCubeArgon, mdEquilibrationFoam/periodicCubeWater |
+| multiRegion/CHT | VoFcoolingCylinder2D, circuitBoardCooling, coolingCylinder2D, heatedDuct, misalignedDuct, shellAndTubeHeatExchanger |
+| multiRegion/film | hotBoxes |
+| multicomponentFluid | counterFlowFlame2D, counterFlowFlame2DLTS, counterFlowFlame2D_GRI, filter, nc7h16, verticalChannel, verticalChannelSteady |
+| shockFluid | LadenburgJet60psi, biconic25-55Run35, diffuserIntake, forwardStep, obliqueShock, shockTube, wedge15Ma5 |
+| solidDisplacement | beamEndLoad, plateHole |
+
+</details>
+
+### Coming: matches OpenFOAM once changes in review are released (24)
+
+| Tutorial | Reason |
+|---|---|
+| XiFluid/1D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| XiFluid/1Dlaminar | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneous | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| XiFluid/moriyoshiHomogeneous/moriyoshiHomogeneousHydrogen | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| XiFluid/stratified | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| fluid/aerofoilNACA0012Steady | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| fluid/pitzDaily | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressibleFluid/T3A | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressibleFluid/moodyChart | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressibleFluid/pitzDailySteadyExperimentalInlet | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressibleFluid/planarContraction | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressibleFluid/turbineSiting | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressibleFluid/waveSubSurface | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| isothermalFluid/potentialFreeSurfaceOscillatingBox | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| legacy/compressible/rhoPorousSimpleFoam/angledDuctExplicit | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| legacy/compressible/rhoPorousSimpleFoam/angledDuctImplicit | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiRegion/CHT/concentricCylinders | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiRegion/CHT/vacuumFurnace | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multicomponentFluid/aachenBomb | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multicomponentFluid/lockExchange | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multicomponentFluid/membrane | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multicomponentFluid/simplifiedSiwek | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multicomponentFluid/smallPoolFire2D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multicomponentFluid/smallPoolFire3D | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+
+### Runs; differences explained (6)
+
+| Tutorial | Reason |
+|---|---|
+| compressibleVoF/depthCharge2D | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
+| compressibleVoF/depthCharge3D | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
+| fluid/buoyantCavity | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
+| fluid/hotRadiationRoom | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
+| incompressibleMultiphaseVoF/mixerVessel2DMRF | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
+| incompressibleVoF/waterChannel | Runs; the difference is round-off growth that OpenFOAM 14's own run shows when perturbed. |
+
+### Runs; differences not yet explained (8)
+
+| Tutorial | Reason |
+|---|---|
+| incompressibleFluid/TJunction | Runs; the difference from OpenFOAM 14 is still being investigated. |
+| incompressibleVoF/cavitatingBullet | Runs; the difference from OpenFOAM 14 is still being investigated. |
+| incompressibleVoF/wave3D | Runs; the difference from OpenFOAM 14 is still being investigated. |
+| isothermalFilm/rivuletPanel | Runs; the difference from OpenFOAM 14 is still being investigated. |
+| multiRegion/film/rivuletBox | Runs; the difference from OpenFOAM 14 is still being investigated. |
+| multiRegion/film/rivuletPanel | Runs; the difference from OpenFOAM 14 is still being investigated. |
+| multicomponentFluid/parcelInBox | Runs; the difference from OpenFOAM 14 is still being investigated. |
+| multiphaseEuler/damBreak4phase | Runs; the difference from OpenFOAM 14 is still being investigated. |
+
+### Mesh-only tutorial (the mesh is compared, no solver runs) (14)
+
+| Tutorial | Reason |
+|---|---|
+| incompressibleFluid/wingMotion/wingMotion_snappyHexMesh | Mesh-only tutorial; no solver runs. |
+| legacy/incompressible/icoFoam/cavity/cavity | Mesh-only tutorial; no solver runs. |
+| legacy/incompressible/icoFoam/cavity/cavityClipped | Mesh-only tutorial; no solver runs. |
+| legacy/incompressible/icoFoam/cavity/cavityGrade | Mesh-only tutorial; no solver runs. |
+| mesh/blockMesh/pipe | Mesh-only tutorial; no solver runs. |
+| mesh/blockMesh/sphere | Mesh-only tutorial; no solver runs. |
+| mesh/blockMesh/sphere7 | Mesh-only tutorial; no solver runs. |
+| mesh/blockMesh/sphere7ProjectedEdges | Mesh-only tutorial; no solver runs. |
+| mesh/blockMesh/sweep | Mesh-only tutorial; no solver runs. |
+| mesh/refineMesh/sector | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/flange | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/pipe | Mesh-only tutorial; no solver runs. |
+| mesh/spiralPipe | Mesh-only tutorial; no solver runs. |
+| multiRegion/CHT/coolingSphere | Mesh-only tutorial; no solver runs. |
+
+### OpenFOAM itself cannot run it (4)
+
+| Tutorial | Reason |
+|---|---|
+| multiRegion/CHT/heatExchanger | OpenFOAM 14 itself stopped on this tutorial on the test machine. |
+| multiRegion/film/cylinder | OpenFOAM 14 itself stopped on this tutorial on the test machine. |
+| multiRegion/film/cylinderDripping | OpenFOAM 14 itself stopped on this tutorial on the test machine. |
+| multiRegion/film/splashPanel | OpenFOAM 14 itself stopped on this tutorial on the test machine. |
+
+### Not a case on its own (1)
+
+| Tutorial | Reason |
+|---|---|
+| incompressibleFluid/motorBike/lesFiles | Holds files that another tutorial uses; not a case itself. |
+
+### Refused (VelaCFD stops with a message) (78)
+
+| Tutorial | Reason |
+|---|---|
+| XiFluid/engine2Valve2D | Not supported yet: this kind of moving or changing mesh. |
+| XiFluid/kivaTest | Not supported yet: this kind of moving or changing mesh. |
+| compressibleVoF/ballValve | Not supported yet: this kind of moving or changing mesh. |
+| compressibleVoF/damBreakInjection | Not supported yet: phase massSource fvModel not implemented. |
+| compressibleVoF/sloshingTank2D | Not supported yet: this kind of moving or changing mesh. |
+| fluid/annularThermalMixer | Not supported yet: this kind of moving or changing mesh. |
+| fluid/stackPlume | Not supported yet: needs OF14's new Lagrangian library. |
+| incompressibleFluid/ballValve | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleFluid/impeller | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleFluid/mixerVessel2D | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleFluid/mixerVesselHorizontal2DParticles | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleFluid/movingCone | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleFluid/oscillatingInlet | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleFluid/propeller | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleFluid/rotor2D | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleFluid/simpleRushtonNCC | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/DTCHullMoving | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/DTCHullProp | Not supported yet: needs the propellerDisk fvModel. |
+| incompressibleVoF/DTCHullWave | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/damBreakInjection | Not supported yet: phase volumeSource fvModel not implemented. |
+| incompressibleVoF/damBreakTracer | Not supported yet: phaseScalarTransport function object not implemented. |
+| incompressibleVoF/floatingBeam | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/floatingObject | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/floatingObjectWaves | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/mixerVessel | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/mixerVesselHorizontal2D | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/planingHullW3 | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/propeller | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/rotatingCube | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/sloshingCylinder | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/sloshingTank2D | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/sloshingTank2D3DoF | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/sloshingTank3D | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/sloshingTank3D3DoF | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/sloshingTank3D6DoF | Not supported yet: this kind of moving or changing mesh. |
+| incompressibleVoF/testTubeMixer | Not supported yet: this kind of moving or changing mesh. |
+| isothermalFluid/potentialFreeSurfaceMovingOscillatingBox | Not supported yet: this kind of moving or changing mesh. |
+| movingMesh/SnakeRiverCanyon | Not supported yet: this kind of moving or changing mesh. |
+| multiRegion/CHT/engine2Valve2D | Not supported yet: this kind of moving or changing mesh. |
+| multiRegion/CHT/hotWire | Not supported yet (foundationDialect): region fluid: a fluid region without p_rgh (OpenFOAM 13 solves p without buoyancy) is supported in transient foamMultiRun cases only |
+| multiRegion/CHT/multiphaseCoolingCylinder2D | Not supported yet (foundationDialect): ./system/controlDict: regionSolvers: region fluid uses module multiphaseEuler (fluid, multicomponentFluid, compressibleVoF, solid and film r |
+| multiRegion/CHT/notchedRoller | Not supported yet: this kind of moving or changing mesh. |
+| multiRegion/CHT/reverseBurner | Not supported yet (chemistryType): ./constant/gas/chemistryProperties: OpenFOAM 14 chemistry (chemistryModel standard, solver ode seulex) is not supported yet |
+| multiRegion/CHT/thermalBending | Not supported yet (foundationDialect): ./system/controlDict: regionSolvers: region plate uses module solidDisplacement (fluid, multicomponentFluid, compressibleVoF, solid and film |
+| multiRegion/CHT/wallBoiling | Not supported yet (foundationDialect): ./system/controlDict: regionSolvers: region fluid uses module multiphaseEuler (fluid, multicomponentFluid, compressibleVoF, solid and film r |
+| multiRegion/film/VoFToFilm | Not supported yet (fvModels): constant/fvModels of region VoF define(s) VoFFilmTransfer (VoFFilmTransfer), which VelaCFD cannot translate to fvOptions |
+| multiRegion/film/cylinderVoF | Not supported yet (fvModels): constant/fvModels of region VoF define(s) VoFClouds (VoFClouds), VoFFilmTransfer (VoFFilmTransfer), which VelaCFD cannot translate to fvOpti |
+| multicomponentFluid/DLR_A_LTS | Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases. |
+| multicomponentFluid/counterFlowFlame2DLTS_GRI_TDAC | Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases. |
+| multicomponentFluid/counterFlowFlame2D_GRI_TDAC | Not supported yet: ISAT chemistry tabulation for OpenFOAM 14 cases. |
+| multiphaseEuler/Grossetete | Not supported yet (reactingMultiphaseEulerFoamTurbulence): liquid: RAS model kOmegaSSTSato in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn ther |
+| multiphaseEuler/LBend | Not supported yet (reactingMultiphaseEulerFoamTurbulence): solids: RAS model kineticTheory in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn ther |
+| multiphaseEuler/aeratedStirredTankMRF | Not supported yet (fvModels): constant/fvModels define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisationLiquid (phaseTurbule |
+| multiphaseEuler/bed | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) massSource (massSource), which VelaCFD cannot translate to fvOptions |
+| multiphaseEuler/boilingBed | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati |
+| multiphaseEuler/bubbleColumn | Not supported yet (reactingMultiphaseEulerFoamTurbulence): air: RAS model mixtureKEpsilon in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn there |
+| multiphaseEuler/bubbleColumnEvaporating | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseChange (massDiffusionLimitedPhaseChange), which VelaCFD cannot translate to fvOptions |
+| multiphaseEuler/bubbleColumnEvaporatingDissolving | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseChange (massDiffusionLimitedPhaseChange), which VelaCFD cannot translate to fvOptions |
+| multiphaseEuler/bubbleColumnEvaporatingReacting | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseChange (massDiffusionLimitedPhaseChange), which VelaCFD cannot translate to fvOptions |
+| multiphaseEuler/bubbleColumnIATE | Not supported yet (diameterModel): ./constant/phaseProperties: air: diameterModel IATE in reactingTwoPhaseEulerFoam cases is not implemented yet (constant, isothermal, linearT |
+| multiphaseEuler/bubbleColumnLES | Not supported yet (reactingMultiphaseEulerFoamTurbulence): air: LES model continuousGasKEqn in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn the |
+| multiphaseEuler/bubbleColumnLaminar | VelaCFD stops: ./system/fvSchemes: no divSchemes entry for 'div(alphaPhi.air,p)' and no default |
+| multiphaseEuler/bubblePipe | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) massSource (massSource), which VelaCFD cannot translate to fvOptions |
+| multiphaseEuler/condenser | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati |
+| multiphaseEuler/fluidisedBed | Not supported yet (reactingMultiphaseEulerFoamTurbulence): particles: RAS model kineticTheory in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn t |
+| multiphaseEuler/fluidisedBedLaminar | Not supported yet (reactingMultiphaseEulerFoamTurbulence): particles: RAS model phasePressure in reactingMultiphaseEulerFoam cases (v1912 offers RAS kEpsilon and kOmegaSST, LES Smagorinsky and kEqn t |
+| multiphaseEuler/hydrofoil | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisation (phaseTurbulenceStabilisation), cavitation (multiphaseEuler:: |
+| multiphaseEuler/injection | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) massSource (massSource), which VelaCFD cannot translate to fvOptions |
+| multiphaseEuler/mixerVessel2D | Not supported yet: this kind of moving or changing mesh. |
+| multiphaseEuler/pipeBend | Not supported yet (diameterModel): ./constant/phaseProperties: particles: diameterModel populationBalance in reactingTwoPhaseEulerFoam cases is not implemented yet (constant,  |
+| multiphaseEuler/steamInjection | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) massSource (massSource), phaseChange (heatTransferLimitedPhaseChange), which VelaCFD canno |
+| multiphaseEuler/titaniaSynthesis | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) reactionDrivenPhaseChange (reactionDrivenPhaseChange), sintering (KochFriedlanderSintering |
+| multiphaseEuler/titaniaSynthesisSurface | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) reactionDrivenPhaseChange (reactionDrivenPhaseChange), surfaceReactionDrivenPhaseChange (r |
+| multiphaseEuler/wallBoilingIATE | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati |
+| multiphaseEuler/wallBoilingPolydisperse | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati |
+| multiphaseEuler/wallBoilingPolydisperseTwoGroups | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati |
+| multiphaseEuler/wallCondensation | Not supported yet (fvModels): constant/fvModels, system/fvConstraints define(s) phaseTurbulenceStabilisationGas (phaseTurbulenceStabilisation), phaseTurbulenceStabilisati |
+| shockFluid/movingCone | Not supported yet: this kind of moving or changing mesh. |
+
+### Not checked (14)
+
+| Tutorial | Reason |
+|---|---|
+| fluid/externalCoupledCavity | Needs the external program the tutorial couples to (externalCoupled), which the comparison does not run. |
+| incompressibleFluid/drivaerFastback | Too large to compare on the test machine. |
+| incompressibleFluid/hopperParticles/hopperEmptying | Runs, but the first steps write nothing to compare. |
+| incompressibleFluid/hopperParticles/hopperInitialState | Runs, but the first steps write nothing to compare. |
+| incompressibleFluid/motorBike/motorBike | The tutorial's mesh or setup step did not run on the test machine. |
+| incompressibleFluid/wingMotion/wingMotion2D_steady | The tutorial's mesh step did not run on the test machine. |
+| incompressibleFluid/wingMotion/wingMotion2D_transient | The tutorial's mesh step did not run on the test machine. |
+| incompressibleVoF/DTCHull | The tutorial's mesh or setup step did not run on the test machine. |
+| legacy/lagrangian/mdFoam/nanoNozzle | Runs, but the first steps write nothing to compare. |
+| multicomponentFluid/SandiaD_LTS | The tutorial's mesh step did not run on the test machine. |
+| multicomponentFluid/verticalChannelLTS | Runs; nothing was written to compare over the first steps. |
+| multiphaseEuler/mixerVessel2DMRF | The tutorial's mesh or setup step did not run on the test machine. |
+| potentialFoam/cylinder | Runs; nothing was written to compare over the first steps. |
+| potentialFoam/pitzDaily | Runs; nothing was written to compare over the first steps. |
+
+## OpenFOAM v2606 (ESI, early support)
+
+Early support. v2606 cases follow v2412's formulas apart from the v2606 changes listed in [newer versions](openfoam-versions.md); where VelaCFD keeps v2412's result (heat diffusion in anisotropic and multi-material solids) the log says so and an approximated notice is recorded. Only the tutorials that are new in v2606 or changed since v2412 are listed; the others behave as in the v2412 table. Compared against OpenFOAM v2606 (release candidate 2) over the first steps.
+
+| Status | Tutorials |
+|---|---:|
+| Matches OpenFOAM | 58 |
+| Coming: matches OpenFOAM once changes in review are released | 3 |
+| Runs; differences explained | 8 |
+| Runs; differences not yet explained | 2 |
+| Mesh-only tutorial (the mesh is compared, no solver runs) | 22 |
+| OpenFOAM itself cannot run it | 1 |
+| Not a case on its own | 27 |
+| Refused (VelaCFD stops with a message) | 15 |
+| Not checked | 11 |
+
+### Matches OpenFOAM (58)
+
+<details><summary>Show the list</summary>
+
+| Application | Tutorials |
+|---|---|
+| basic/chtMultiRegionFoam | 2DImplicitCyclic |
+| combustion/PDRFoam | flamePropagationWithObstacles |
+| compressible/rhoCentralFoam | LadenburgJet60psi, biconic25-55Run35 |
+| heatTransfer/buoyantPimpleFoam | hotRoomWithThermalShell, hotRoomWithThermalShell.multi-area |
+| heatTransfer/chtMultiRegionFoam | externalSolarLoad, multiRegionHeater |
+| heatTransfer/chtMultiRegionSimpleFoam | cpuCabinet, multiRegionHeaterRadiation |
+| incompressible/pimpleFoam | LES/periodicPlaneChannel, RAS/axialTurbine_rotating_oneBlade, RAS/propeller, RAS/propeller1, laminar/mixerVesselAMI2D/mixerVesselAMI2D |
+| incompressible/simpleFoam | backwardFacingStep2D, mixerVessel2D, motorBike, squareBend, windAroundBuildings |
+| lagrangian/kinematicParcelFoam | particleDrag/parcelInBox-full, particleDrag/parcelInBox-pure, particleDrag/parcelInBox-slight |
+| mesh/createPatch | multiRegionHeater_autoPatch |
+| mesh/moveDynamicMesh | rotorDisk_inclined |
+| mesh/snappyHexMesh | addLayersToFaceZone |
+| multiphase/compressibleInterIsoFoam | laminar/depthCharge2D, laminar/depthCharge3D |
+| multiphase/interFoam | laminar/sloshingCylinder, laminar/sloshingTank2D |
+| multiphase/reactingMultiphaseEulerFoam | laminar/mixerVessel2D |
+| verificationAndValidation/multiphase | interIsoFoam/porousDamBreak |
+| verificationAndValidation/schemes | skewnessCavity/setups/Gauss-linear, skewnessCavity/setups/Gauss-pointLinear, skewnessCavity/setups/cellLimited-Gauss-linear-1, skewnessCavity/setups/cellLimited-Gauss-pointLinear-1, skewnessCavity/setups/cellLimited-iterativeGauss-linear-5-1, skewnessCavity/setups/cellLimited-leastSquares-1, skewnessCavity/setups/cellMDLimited-Gauss-linear-1, skewnessCavity/setups/cellMDLimited-Gauss-pointLinear-1, skewnessCavity/setups/cellMDLimited-iterativeGauss-linear-5-1, skewnessCavity/setups/cellMDLimited-leastSquares-1, skewnessCavity/setups/faceLimited-Gauss-linear-1, skewnessCavity/setups/faceLimited-Gauss-pointLinear-1, skewnessCavity/setups/faceLimited-iterativeGauss-linear-5-1, skewnessCavity/setups/faceLimited-leastSquares-1, skewnessCavity/setups/faceMDLimited-Gauss-linear-1, skewnessCavity/setups/faceMDLimited-Gauss-pointLinear-1, skewnessCavity/setups/faceMDLimited-iterativeGauss-linear-5-1, skewnessCavity/setups/faceMDLimited-leastSquares-1, skewnessCavity/setups/iterativeGauss-linear-1, skewnessCavity/setups/iterativeGauss-linear-10, skewnessCavity/setups/iterativeGauss-linear-2, skewnessCavity/setups/iterativeGauss-linear-20, skewnessCavity/setups/iterativeGauss-linear-3, skewnessCavity/setups/iterativeGauss-linear-4, skewnessCavity/setups/iterativeGauss-linear-5, skewnessCavity/setups/leastSquares |
+
+</details>
+
+### Coming: matches OpenFOAM once changes in review are released (3)
+
+| Tutorial | Reason |
+|---|---|
+| incompressible/simpleFoam/pitzDaily_fused | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| incompressible/simpleFoam/turbineSiting | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+| multiphase/overInterDyMFoam/rigidBodyHull/background | Support is written and matches OpenFOAM; it is not in a release yet, so the current version refuses it or differs. |
+
+### Runs; differences explained (8)
+
+| Tutorial | Reason |
+|---|---|
+| DNS/dnsFoam/boxTurb16 | Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed. |
+| compressible/acousticFoam/obliqueAirJet/precursor | Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed. |
+| heatTransfer/chtMultiRegionTwoPhaseEulerFoam/solidQuenching2D | Runs; follows v2412's result where OpenFOAM v2606 changed the formula. |
+| incompressible/pimpleFoam/laminar/filmPanel0 | Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed. |
+| multiphase/compressibleInterIsoFoam/laminar/climbingRod | Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed. |
+| multiphase/driftFluxFoam/RAS/tank3D | Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed. |
+| multiphase/interFoam/RAS/electrostaticDeposition | Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed. |
+| multiphase/reactingTwoPhaseEulerFoam/RAS/bubbleColumnPolydisperse | Runs; the difference is round-off growth that OpenFOAM v2606's own run shows when perturbed. |
+
+### Runs; differences not yet explained (2)
+
+| Tutorial | Reason |
+|---|---|
+| incompressible/simpleFoam/airFoil2D | Runs; the difference from OpenFOAM v2606 is still being investigated. |
+| multiphase/reactingTwoPhaseEulerFoam/laminar/bubbleColumnIATE | Runs; the difference from OpenFOAM v2606 is still being investigated. |
+
+### Mesh-only tutorial (the mesh is compared, no solver runs) (22)
+
+| Tutorial | Reason |
+|---|---|
+| mesh/createPatch/TJunctionSwitching_createPatch | Mesh-only tutorial; no solver runs. |
+| mesh/createPatch/TJunctionSwitching_createPatch/bottom | Mesh-only tutorial; no solver runs. |
+| mesh/createPatch/TJunctionSwitching_createPatch/inlet | Mesh-only tutorial; no solver runs. |
+| mesh/createPatch/TJunctionSwitching_createPatch/top | Mesh-only tutorial; no solver runs. |
+| mesh/moveDynamicMesh/twistingColumn | Mesh-only tutorial; no solver runs. |
+| mesh/refineMesh/cylinder | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/aerofoilNACA0012_directionalRefinement | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/airfoilWithLayers | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/block_with_curvature | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/distributedTriSurfaceMesh | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/faceZoneRegions | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/flange | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/gap_detection | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/iglooWithFridgesDirectionalRefinement | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/insidePoints | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/motorBike_leakDetection | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/opposite_walls | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/rotated_block | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/sphere_gapClosure | Mesh-only tutorial; no solver runs. |
+| mesh/snappyHexMesh/sphere_multiRegion | Mesh-only tutorial; no solver runs. |
+| multiphase/overInterDyMFoam/rigidBodyHull/overset-1 | Mesh-only tutorial; no solver runs. |
+| multiphase/overInterDyMFoam/rigidBodyHull/overset-2 | Mesh-only tutorial; no solver runs. |
+
+### OpenFOAM itself cannot run it (1)
+
+| Tutorial | Reason |
+|---|---|
+| multiphase/twoPhaseEulerFoam/laminar/bubbleColumnIATE | OpenFOAM v2606 itself stopped on this tutorial on the test machine. |
+
+### Not a case on its own (27)
+
+| Tutorial | Reason |
+|---|---|
+| verificationAndValidation/schemes/skewnessCavity/results/Gauss-linear | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/Gauss-pointLinear | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/cellLimited-Gauss-linear-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/cellLimited-Gauss-pointLinear-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/cellLimited-iterativeGauss-linear-5-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/cellLimited-leastSquares-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/cellMDLimited-Gauss-linear-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/cellMDLimited-Gauss-pointLinear-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/cellMDLimited-iterativeGauss-linear-5-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/cellMDLimited-leastSquares-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/faceLimited-Gauss-linear-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/faceLimited-Gauss-pointLinear-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/faceLimited-iterativeGauss-linear-5-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/faceLimited-leastSquares-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/faceMDLimited-Gauss-linear-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/faceMDLimited-Gauss-pointLinear-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/faceMDLimited-iterativeGauss-linear-5-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/faceMDLimited-leastSquares-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-1 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-10 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-2 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-20 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-3 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-4 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/iterativeGauss-linear-5 | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/results/leastSquares | Holds files that another tutorial uses; not a case itself. |
+| verificationAndValidation/schemes/skewnessCavity/setups.orig/common | Holds files that another tutorial uses; not a case itself. |
+
+### Refused (VelaCFD stops with a message) (15)
+
+| Tutorial | Reason |
+|---|---|
+| compressible/rhoSimpleFoam/squareBendLiq | Not supported yet: a coded function object includes an OpenFOAM header that VelaCFD's coded API does not provide. |
+| heatTransfer/solidFoam/multiSolidWithAnisoConduction | Not supported yet (thermophysicalProperties): ./constant/thermophysicalProperties: mixture pureZoneMixture is not implemented (supported: pureMixture, multiComponentMixture, reactingMixt |
+| incompressible/overPimpleDyMFoam/rotatingSquare | Not supported yet (fvOptions): limitU: selectionMode cellType is not supported (all, cellZone, cellSet, points, geometric) |
+| incompressible/pimpleFoam/LES/NACA4412 | Not supported yet (LESModel): SpalartAllmarasDDES: shielding ZDES2020 is not implemented |
+| incompressible/pimpleFoam/RAS/TJunctionSwitching | Not supported yet (cyclicACMI): constant/polyMesh/boundary: patch bottom_central_couple: a cyclicACMI `scale` (overlap scaled in time) is not supported |
+| incompressible/pimpleFoam/laminar/mixerVesselAMI2D/mixerVesselAMI2D-topologyChange | Not supported yet: this kind of moving or changing mesh. |
+| incompressible/pisoFoam/RAS/cavity | Not supported yet (functionObjects): functions/blendingFactor1: blendingFactor of the blended scheme CoBlended |
+| lagrangian/MPPICDyMFoam/column | Not supported yet: this kind of moving or changing mesh. |
+| lagrangian/kinematicParcelFoam/windshield | Not supported yet (velocityFilmShell): patch windshield (velocityFilmShell): liquidFilmModel kinematicThinFilmIBM (kinematicThinFilm only) |
+| multiphase/icoReactingMultiphaseInterFoam/oxideFormation | Not supported yet (phaseProperties): ./constant/phaseProperties: massTransferModel type interfaceOxideRate is not implemented yet (Lee is) |
+| multiphase/icoReactingMultiphaseInterFoam/poolEvaporation | Not supported yet (phaseProperties): ./constant/phaseProperties: massTransferModel type kineticGasEvaporation is not implemented yet (Lee is) |
+| verificationAndValidation/multiphase/StefanProblem/results/icoReactingMultiphaseInterFoam | Not supported yet: the interfaceHeight function object. |
+| verificationAndValidation/multiphase/StefanProblem/results/interCondensatingEvaporatingFoam | Not supported yet (phaseChangeTwoPhaseModel): ./constant/phaseChangeProperties: phase change model interfaceHeatResistance is not implemented (constant only, as v1912) |
+| verificationAndValidation/multiphase/StefanProblem/setups/icoReactingMultiphaseInterFoam | Not supported yet: the interfaceHeight function object. |
+| verificationAndValidation/multiphase/StefanProblem/setups/interCondensatingEvaporatingFoam | Not supported yet (phaseChangeTwoPhaseModel): ./constant/phaseChangeProperties: phase change model interfaceHeatResistance is not implemented (constant only, as v1912) |
+
+### Not checked (11)
+
+| Tutorial | Reason |
+|---|---|
+| compressible/acousticFoam/obliqueAirJet/main | The tutorial's mesh or setup step did not run on the test machine. |
+| finiteArea/sphereSurfactantFoam/sphereTransport | The tutorial's mesh or setup step did not run on the test machine. |
+| heatTransfer/chtMultiRegionFoam/externalCoupledHeater | Needs the external program the tutorial couples to (externalCoupled), which the comparison does not run. |
+| heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater | The tutorial's mesh or setup step did not run on the test machine. |
+| heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeaterImplicit | The tutorial's mesh or setup step did not run on the test machine. |
+| heatTransfer/chtMultiRegionFoam/solarBeamWithTrees | Did not finish within the time limit of the comparison run. |
+| heatTransfer/chtMultiRegionSimpleFoam/externalCoupledHeater | Needs the external program the tutorial couples to (externalCoupled), which the comparison does not run. |
+| lagrangian/kinematicParcelFoam/particleDrag/parcelInBox | The tutorial's mesh or setup step did not run on the test machine. |
+| multiphase/interFoam/laminar/waves/waveMakerMultiPaddlePiston | Did not finish within the time limit of the comparison run. |
+| verificationAndValidation/multiphase/StefanProblem/setups.orig/icoReactingMultiphaseInterFoam | The tutorial's mesh step did not run on the test machine. |
+| verificationAndValidation/multiphase/StefanProblem/setups.orig/interCondensatingEvaporatingFoam | The tutorial's mesh step did not run on the test machine. |
