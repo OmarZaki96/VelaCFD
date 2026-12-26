@@ -115,11 +115,16 @@ namespace {
 // OpenFOAM 13's chemistryProperties (chemistryModel with EulerImplicit; no
 // Treact, no equilibriumRateLimiter).
 ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::string& ch, ChemistrySettings s) {
-    const io::Dictionary& type = d.subDict("chemistryType");
-    const std::string method = type.getOrDefault<std::string>("method", "chemistryModel");
-    if (method != "chemistryModel")
-        io::refuse("chemistryType",
-                   ch + ": OpenFOAM 13 chemistry method " + method + " is not supported yet (chemistryModel)");
+    if (!s.of14) {
+        const io::Dictionary& type = d.subDict("chemistryType");
+        const std::string method = type.getOrDefault<std::string>("method", "chemistryModel");
+        if (method != "chemistryModel")
+            io::refuse("chemistryType",
+                       ch + ": OpenFOAM 13 chemistry method " + method + " is not supported yet (chemistryModel)");
+    }
+    if (s.of14)
+        for (const char* k : {"reduction", "tabulation"})
+            if (d.found(k)) io::refuse(k, ch + ": OpenFOAM 14 chemistry with " + k + " is not supported yet");
     if (s.solver != "EulerImplicit" && s.solver != "ode")
         io::refuse("chemistryType", ch + ": OpenFOAM 13 chemistry solver " + s.solver +
                                         " is not supported yet (EulerImplicit, ode; OpenFOAM 13 integrates mass "
@@ -201,10 +206,13 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
         if (d.found("odeCoeffs")) markAllUsed(d.subDict("odeCoeffs"));  // (unread with EulerImplicit)
     } else {
         // OpenFOAM 13 ODESolver: absTol defaults to SMALL (DBL_EPSILON).
-        const io::Dictionary& oc = d.subDict("odeCoeffs");
+        // OpenFOAM 14 names the dictionary `ode` (typeDict: ode, else
+        // odeCoeffs).
+        const io::Dictionary& oc = s.of14 && d.findDict("ode") ? *d.findDict("ode") : d.subDict("odeCoeffs");
         s.odeSolver = oc.get<std::string>("solver");
         if (s.odeSolver != "seulex")
-            io::refuse("odeCoeffs", ch + ": OpenFOAM 13 ODE solver " + s.odeSolver + " is not supported yet (seulex)");
+            io::refuse("odeCoeffs", ch + (s.of14 ? ": OpenFOAM 14" : ": OpenFOAM 13") + " ODE solver " + s.odeSolver +
+                                        " is not supported yet (seulex)");
         s.absTol = static_cast<scalar>(
             oc.getOrDefault<double>("absTol", static_cast<double>(std::numeric_limits<scalar>::epsilon())));
         s.relTol = static_cast<scalar>(oc.getOrDefault<double>("relTol", 1e-4));
@@ -225,20 +233,22 @@ ChemistrySettings readChemistryProperties13(const io::Dictionary& d, const std::
 ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s, const std::string& phase) {
     const std::string ch = c.constantDir() + "/chemistryProperties" + (phase.empty() ? std::string() : "." + phase);
     const io::Dictionary d = io::readDictionary(ch, c.parseOptions());
-    // OpenFOAM 14: chemistry defaults to on, and there is no chemistryType
-    // (a chemistryModel `type`, standard, and the solver in its own
-    // dictionary such as ode). Not ported yet.
+    // OpenFOAM 14: chemistry defaults to on, there is no chemistryType, and
+    // the one chemistryModel `type` (standard) is OpenFOAM 13's
+    // chemistryModel integrating with its ODE solver (dictionary `ode`):
+    // OpenFOAM 13's mass-fraction chemistry with OpenFOAM 14's seulex and Kc
+    // forms.
     if (io::foundationDialect() && !d.found("chemistryType")) {
-        if (!d.getOrDefault<bool>("chemistry", true)) return s;
-        std::string solver = "(none named)";
-        for (const char* k : {"ode", "EulerImplicit"})
-            if (const io::Dictionary* sd = d.findDict(k)) {
-                solver = std::string(k) + (sd->found("solver") ? " " + sd->get<std::string>("solver") : "");
-                break;
-            }
-        io::refuse("chemistryType", ch + ": OpenFOAM 14 chemistry (chemistryModel " +
-                                        d.getOrDefault<std::string>("type", "standard") + ", solver " + solver +
-                                        ") is not supported yet; VelaCFD has OpenFOAM 13's EulerImplicit chemistry");
+        s.on = d.getOrDefault<bool>("chemistry", true);
+        if (!s.on) return s;
+        const std::string type = d.getOrDefault<std::string>("type", "standard");
+        if (type != "standard")
+            io::refuse("chemistryType",
+                       ch + ": OpenFOAM 14 chemistryModel type " + type + " is not supported yet (standard)");
+        s.of13 = true;
+        s.of14 = true;
+        s.solver = "ode";
+        return readChemistryProperties13(d, ch, s);
     }
     s.on = d.get<bool>("chemistry");
     if (!s.on) return s;
@@ -791,6 +801,9 @@ struct MechView {
     // volume, and the cell being evaluated (OpenFOAM 13 kernels only).
     const scalar* const* surf = nullptr;
     label cell = 0;
+    // OpenFOAM 14: reverse rates divide by Kc without OpenFOAM 13's rootSmall
+    // floor.
+    bool of14 = false;
 };
 
 VELA_HD inline scalar arrhenius(const ArrheniusCoeffs& k, scalar T) {
@@ -1506,6 +1519,9 @@ struct OdeParams {
     scalar absTol, relTol;
     int maxSteps;
     scalar safeScale, alphaInc, alphaDec, minScale, maxScale;
+    // OpenFOAM 14's seulex: the Jacobian-reuse denominator max(1, dy1) and
+    // errOld max(4 err, 1) (OpenFOAM 13: min(1, dy1 + small), min(4 err, 1)).
+    bool of14 = false;
 };
 
 struct StepState {
@@ -1661,7 +1677,7 @@ struct Seulex {
                 ode.derivatives(yTemp, dydx);
                 ode.each(N, [&](int i) { dy[i] = dydx[i] - dy[i] / dx; });
                 ode.backsub(a, N, piv, dy);
-                const scalar denom = minS(1, dy1 + Ode::kSmallC);
+                const scalar denom = P.of14 ? maxS(1, dy1) : minS(1, dy1 + Ode::kSmallC);
                 scalar dy2 = 0;
                 for (int i = 0; i < N; ++i) {
                     if (absS(dy[i]) > scale[i] * denom) {
@@ -1739,7 +1755,7 @@ struct Seulex {
                         dxNew = absS(dx) * f5;
                         break;
                     }
-                    errOld = minS(4 * err, 1);
+                    errOld = P.of14 ? maxS(4 * err, 1) : minS(4 * err, 1);
                     const scalar expo = scalar(1) / (k + 1);
                     const scalar facmin = std::pow(f3, expo);
                     scalar fac;
@@ -2213,7 +2229,8 @@ VELA_HD inline scalar krNonEq13(const MechView& m, const ReactionData& R, scalar
 VELA_HD inline scalar kr13(const MechView& m, const ReactionData& R, scalar kf, scalar T, SV c) {
     if (!R.reversible) return 0;
     if (R.nonEquilibrium) return krNonEq13(m, R, T, c, nullptr);
-    return kf / maxS(reactionKc13(m, R, T), k13RootSmall);
+    const scalar Kc = reactionKc13(m, R, T);
+    return kf / (m.of14 ? Kc : maxS(Kc, k13RootSmall));
 }
 
 // d(ln Kc)/dT of the reaction thermo (species::thermo::dKcdTbyKc).
@@ -2240,6 +2257,7 @@ VELA_HD inline scalar dkrdT13(const MechView& m, const ReactionData& R, scalar T
         krNonEq13(m, R, T, c, &d);
         return d;
     }
+    if (m.of14) return dkfdT / reactionKc13(m, R, T) - kr * dKcdTbyKc13(m, R, T);
     const scalar Kc = maxS(reactionKc13(m, R, T), k13RootSmall);
     return dkfdT / Kc - (Kc > k13RootSmall ? kr * dKcdTbyKc13(m, R, T) : scalar(0));
 }
@@ -2258,7 +2276,7 @@ VELA_HD inline scalar dwdc13(const MechView& m, const ReactionData& R, int j, sc
         if (R.nonEquilibrium)
             dkrdc = m.eff[R.effRev + j] * arrhenius13(R.kRev, T);
         else
-            dkrdc = dkfdc / maxS(reactionKc13(m, R, T), k13RootSmall);
+            dkrdc = dkfdc / (m.of14 ? reactionKc13(m, R, T) : maxS(reactionKc13(m, R, T), k13RootSmall));
     }
     return dkfdc * Cf - dkrdc * Cr;
 }
@@ -2882,7 +2900,9 @@ void Chemistry::solveFoundation(scalar deltaTUniform, const scalar* deltaTCells,
     if (dtMin_.size() != nc) dtMin_ = Array<scalar>(nc);
     const ChemistrySettings& s = settings_;
     const bool ode13 = s.solver == "ode";
-    const OdeParams P{0, s.absTol, s.relTol, s.maxSteps, s.safeScale, s.alphaInc, s.alphaDec, s.minScale, s.maxScale};
+    m.of14 = s.of14;
+    const OdeParams P{0,          s.absTol,   s.relTol,   s.maxSteps, s.safeScale,
+                      s.alphaInc, s.alphaDec, s.minScale, s.maxScale, s.of14};
     if (ode13) {
         int* failed = failed_.data();
         parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
@@ -3623,12 +3643,13 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
     ++timeSteps_;
     const int n = nSpecie_, N = n + 2;
     const label nc = nCells_;
-    const MechView m{hostReactions_.data(),
-                     static_cast<int>(hostReactions_.size()),
-                     hostEfficiencies_.data(),
-                     hostSpecies_.data(),
-                     n,
-                     static_cast<scalar>(universalGasConstant())};
+    MechView m{hostReactions_.data(),
+               static_cast<int>(hostReactions_.size()),
+               hostEfficiencies_.data(),
+               hostSpecies_.data(),
+               n,
+               static_cast<scalar>(universalGasConstant())};
+    m.of14 = settings_.of14;
     std::vector<std::vector<scalar>> Yv(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) Yv[i] = thermo_.Y(i).internal().toHost();
     const std::vector<scalar> T0 = thermo_.T().internal().toHost();
@@ -3637,7 +3658,8 @@ void Chemistry::solveTdac13(scalar deltaTUniform, const std::vector<scalar>& del
     std::vector<scalar> RR(static_cast<std::size_t>(n) * nc, 0);
     const ChemistrySettings& s = settings_;
     const bool ode = s.solver == "ode";
-    const OdeParams P{0, s.absTol, s.relTol, s.maxSteps, s.safeScale, s.alphaInc, s.alphaDec, s.minScale, s.maxScale};
+    const OdeParams P{0,          s.absTol,   s.relTol,   s.maxSteps, s.safeScale,
+                      s.alphaInc, s.alphaDec, s.minScale, s.maxScale, s.of14};
     // Work for the complete system.
     std::vector<scalar> w(static_cast<std::size_t>(4 * n + 4 * N + 6 * n + 2 * N +
                                                    std::max<label>(seulexWork(N), eulerImplicit13Work(n))),

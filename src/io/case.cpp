@@ -418,14 +418,19 @@ int esiBannerVersion(const std::string& caseDir) {
     return digits == 4 ? n : 0;
 }
 std::string combustionPropertiesFile(const std::string& constantDir, const std::string& suffix) {
+    const std::string renamed = constantDir + "/reactionProperties" + suffix;
+    // OpenFOAM 14 reads only reactionProperties: without it the reaction
+    // model is none, whatever combustionProperties says.
+    if (foundationFlag() && foundationVersion() >= 14) return fileExists(renamed) ? renamed : std::string();
     const std::string old = constantDir + "/combustionProperties" + suffix;
     if (fileExists(old)) return old;
-    const std::string renamed = constantDir + "/reactionProperties" + suffix;
     if (foundationFlag() && fileExists(renamed)) return renamed;
     return std::string();
 }
 
 std::string combustionModelName(const Dictionary& d, const std::string& fallback) {
+    if (foundationFlag() && foundationVersion() >= 14)
+        return d.found("reactionModel") ? d.get<std::string>("reactionModel") : fallback;
     if (d.found("combustionModel")) return d.get<std::string>("combustionModel");
     if (foundationFlag() && d.found("reactionModel")) return d.get<std::string>("reactionModel");
     return fallback;
