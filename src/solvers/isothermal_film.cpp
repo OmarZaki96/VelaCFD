@@ -263,6 +263,11 @@ IsothermalFilmSolver::IsothermalFilmSolver(const std::string& caseDir, std::ostr
                    "a film with filmVoFTransfer and a filmCloudTransfer ejection model is not "
                    "supported yet");
     ctx_->registry().setMassFlux("alphaRhoPhi");
+    // The film's equations are assembled with Euler time derivatives.
+    for (const char* t : {"ddt(rho,alpha)", "ddt(alpha,rho,U)", "ddt(alpha,rho,he)"})
+        if (schemes_.ddt(t).kind != fv::DdtScheme::Kind::Euler)
+            io::refuse("ddtSchemes",
+                       std::string("the film's ") + t + ": time schemes other than Euler are not supported yet");
     log_ << "Selecting thermodynamics package \n";
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *p_);
     if (thermo_->psiThermo() || thermo_->multiComponent())
@@ -506,18 +511,40 @@ fv::VolField<GradType<T>> IsothermalFilmSolver::filmGrad(const fv::VolField<T>& 
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nf = ctx.nFaces(), nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
-    Array<T> fvals(nf);
-    vf.updateGhosts();  // coupled faces interpolate to the ghosts
-    faceValuesKernel<T>(v.m, nf, vf.internal().data(), boundaryValues.data(), fvals.data());
-    fv::VolField<GradType<T>> g(ctx, "grad(" + vf.name() + ")", typename fv::VolField<GradType<T>>::Unset{},
-                                "calculated");
+    // OpenFOAM 13 takes the gradient of the field itself, or of
+    // constrainedField(field) ("constrained(<name>)", the film patches'
+    // values zeroed) when the boundary values are not the field's.
+    const bool own = &boundaryValues == &vf.boundary();
+    const std::string gname = own ? "grad(" + vf.name() + ")" : "grad(constrained(" + vf.name() + "))";
     // filmGauss (the film patches contribute V*deltaCoeffs/2 along their
-    // normals) only where the case selects it; plain Gauss otherwise.
-    const std::string sch = schemes_.entry("gradSchemes", "grad(" + vf.name() + ")");
+    // normals) where the case selects it; any other scheme as for any field.
+    const std::string sch = schemes_.entry("gradSchemes", gname);
     const bool filmGauss = sch.compare(0, 9, "filmGauss") == 0;
-    const Array<scalar> noFilm(std::vector<scalar>(static_cast<std::size_t>(filmGauss ? 0 : nb), scalar(0)));
-    filmGaussKernel<T>(v.m, v.boundaryActive, filmGauss ? filmFace_.data() : noFilm.data(), nc, fvals.data(),
-                       g.internal().data());
+    fv::VolField<GradType<T>> g(ctx, gname, typename fv::VolField<GradType<T>>::Unset{}, "calculated");
+    const fv::GradScheme gs0 = filmGauss ? fv::GradScheme{} : schemes_.grad(gname);
+    const bool plainGauss = gs0.kind == fv::GradScheme::Kind::gaussLinear && !gs0.cellLimited && !gs0.faceLimited &&
+                            !gs0.pointLinear && gs0.iterations == 0;
+    if (filmGauss || plainGauss) {
+        // filmGauss, and plain Gauss with its face values from these
+        // boundary values.
+        Array<T> fvals(nf);
+        vf.updateGhosts();  // coupled faces interpolate to the ghosts
+        faceValuesKernel<T>(v.m, nf, vf.internal().data(), boundaryValues.data(), fvals.data());
+        const Array<scalar> noFilm(std::vector<scalar>(static_cast<std::size_t>(filmGauss ? 0 : nb), scalar(0)));
+        filmGaussKernel<T>(v.m, v.boundaryActive, filmGauss ? filmFace_.data() : noFilm.data(), nc, fvals.data(),
+                           g.internal().data());
+    } else {
+        // Any other scheme as for any field, of a copy carrying these
+        // boundary values.
+        fv::VolField<T> cf(ctx, gname.substr(5, gname.size() - 6), typename fv::VolField<T>::Unset{}, "calculated");
+        mem::copyBackendToBackend(cf.internal().data(), vf.internal().data(), sizeof(T) * static_cast<std::size_t>(nc));
+        mem::copyBackendToBackend(cf.boundary().data(), boundaryValues.data(),
+                                  sizeof(T) * static_cast<std::size_t>(nb));
+        cf.updateGhosts();
+        const fv::VolField<GradType<T>> gs = fv::fvc::grad(cf, gs0);
+        mem::copyBackendToBackend(g.internal().data(), gs.internal().data(),
+                                  sizeof(GradType<T>) * static_cast<std::size_t>(nc));
+    }
     // snGrad of the field's patches from their coefficients.
     Array<T> gic(nb), gbc(nb), sn(nb);
     vf.gradientInternalCoeffs(gic);
@@ -1173,8 +1200,27 @@ void IsothermalFilmSolver::correctAlpha(bool final, label nCorr) {
                     }
                 });
         }
-        // alphaf, alpharAUf (constrained), phig, phi.
+        // alphaf, alpharAUf (constrained), phig, phi. OpenFOAM 13
+        // interpolates alpha again in every corrector.
         Array<scalar> alphaf = t.alphaf.clone();
+        if (corr > 1) {
+            alpha.updateGhosts();
+            const scalar* ai = alpha.internal().data();
+            const scalar* ab = alpha.boundary().data();
+            const scalar* act = v.boundaryActive;
+            scalar* af = alphaf.data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (f < m.nInternalFaces) {
+                        const label o = m.owner[f], n = m.neighbour[f];
+                        const scalar w = m.weights[f];
+                        af[f] = w * (ai[o] - ai[n]) + ai[n];
+                    } else {
+                        const label b = f - m.nInternalFaces;
+                        af[f] = act[b] == scalar(0) ? scalar(0) : ab[b];
+                    }
+                });
+        }
         constrainFaces(alphaf);
         Array<scalar> alpharAUf(nf), phig(nf);
         {

@@ -210,6 +210,36 @@ private:
 // and electrostaticDeposition:h when V has electrostaticDeposition walls.
 // graphFunctionObject (OpenFOAM v2412): the results of other function
 // objects against time, written as an SVG graph at every write.
+// foamReport (OpenFOAM v2412): a text template filled with run information
+// (built-ins, log matches, dictionary entries, results) at every write.
+class FoamReport : public FunctionObject {
+public:
+    FoamReport(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "foamReport"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Model {
+        std::string type, path, object, sectionSeparator, separator = " ";
+        bool lastMatch = true;
+        std::map<std::string, std::string> entries;  // cleaned key -> value
+    };
+    struct Key {
+        std::string name;
+        int model = -1;  // -1: a built-in
+        std::vector<std::size_t> lines;
+    };
+    bool substitute(const Model& m, const std::string& key, std::string& line) const;
+    std::string templateFile_, extension_;
+    std::vector<Model> models_;
+    std::vector<Key> keys_;
+    std::vector<std::string> lines_;
+    std::map<std::string, std::string> builtins_;
+    int precision_ = 6;
+    bool debugKeys_ = false;
+};
+
 class GraphFunctionObject : public FunctionObject {
 public:
     GraphFunctionObject(Host& host, std::string name, const io::Dictionary& dict);
@@ -349,18 +379,25 @@ public:
     SolverInfo(Host& host, std::string name, const io::Dictionary& dict, bool residualsOnly);
     std::string type() const override { return residualsOnly_ ? "residuals" : "solverInfo"; }
     bool supportsMeshChange() const override { return true; }
+    bool foundationExecuteAtStart() const override { return residualsOnly_; }
     void execute() override;
     void write() override;
     std::vector<io::FieldData> writeData() const override;
 
 private:
+    double storedDigits(double x) const;
     bool residualsOnly_;
     bool writeResidualFields_ = false;
     bool residualsInitialised_ = false;
     std::vector<std::string> residualFields_;  // registered "initialResidual:<field>" names
+    std::vector<std::string> userFields_;  // as listed
     std::vector<std::string> fields_;
     bool headerWritten_ = false;
     std::vector<std::string> columnFields_;  // fields in the header
+    // The Foundation's residuals: the columns of each listed field, in the
+    // listed order, known before any solve.
+    bool foundation_ = false;
+    std::vector<std::vector<std::string>> columnNames_;
 };
 
 // yPlus (wall patches): from the nut wall function where there is one
@@ -396,10 +433,10 @@ public:
     }
     void execute() override;
     void write() override;
-    // OpenFOAM 13 runs it at the start time too (0/wallShearStress or
-    // 0/yPlus, the first rows of its file), before the function objects
-    // that use it.
-    bool foundationExecuteAtStart() const override { return kind_ != Kind::wallHeatFlux; }
+    // OpenFOAM 13 runs it at the start time too (0/wallShearStress, 0/yPlus
+    // or 0/wallHeatFlux, the first rows of its file), before the function
+    // objects that use it.
+    bool foundationExecuteAtStart() const override { return true; }
     bool supportsMeshChange() const override { return kind_ != Kind::wallHeatFlux; }
     void releaseMesh() override;
     void attachMesh() override { makeFields(); }
@@ -454,6 +491,7 @@ class FieldMinMax : public FunctionObject {
 public:
     FieldMinMax(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "fieldMinMax"; }
+    bool foundationExecuteAtStart() const override { return true; }
     bool supportsMeshChange() const override { return true; }
     void releaseMesh() override { skipFace_ = Array<int>(); }
     void attachMesh() override { setSkipFaces(); }
@@ -478,6 +516,7 @@ public:
     // that face's boundary value).
     Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch = false);
     std::string type() const override { return patch_ ? "patchProbes" : "probes"; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
     // probes find their cells again on a new mesh (OpenFOAM v1912).
@@ -569,6 +608,7 @@ public:
     SurfaceFieldValue(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "surfaceFieldValue"; }
     void execute() override {}
+    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
     // OpenFOAM 13: the first row is the start time's.
     bool foundationExecuteAtStart() const override { return true; }
@@ -793,6 +833,10 @@ private:
 //  cylindrical       (OpenFOAM Foundation) a vector field in the local
 //                    (radial, tangential, axial) frame about origin/axis at
 //                    each cell and face centre, or back (toCartesian)
+//  log, pow          (OpenFOAM v2412+) scale log(max(<field>, clip)) + offset
+//                    and scale pow(<field>, n) + offset of a scalar field;
+//                    checkDimensions false keeps the field's dimensions
+//                    (log) or raises them to n (pow)
 class FieldOperation : public FunctionObject {
 public:
     enum class Kind {
@@ -810,10 +854,13 @@ public:
         lambVector,
         MachNo,
         derivedFields,
-        cylindrical
+        cylindrical,
+        log,
+        pow
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override;
     void write() override;
 
@@ -839,6 +886,9 @@ private:
     double rhoRef_ = 1;              // derivedFields
     Vec3 origin_{}, axis_{0, 0, 1};  // cylindrical
     bool toCartesian_ = false;       // cylindrical
+    // log, pow: scale f(<field>) + offset (log: of max(<field>, clip))
+    double scale_ = 1, offset_ = 0, clip_ = 0, n_ = 1;
+    bool checkDimensions_ = true;
     bool done_ = false;              // results made and published
 };
 
@@ -910,6 +960,7 @@ public:
     VolFieldValue(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "volFieldValue"; }
     void execute() override {}
+    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
     // OpenFOAM 13: the first row is the start time's.
     bool foundationExecuteAtStart() const override { return true; }
@@ -931,6 +982,7 @@ private:
     double scaleFactor_ = 1, volume_ = 0;
     long long nCells_ = 0;
     bool headerWritten_ = false;
+    bool writeLocation_ = false;
 };
 
 // writeObjects: writes the listed fields at write times (those the solver
@@ -1072,6 +1124,7 @@ class SetsOF13 : public FunctionObject {
 public:
     SetsOF13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "sets"; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 
@@ -1268,6 +1321,10 @@ private:
     long long builtAt_ = -1;
     bool disabled_ = false;
     bool noFormat_ = false;  // a surface with surfaceFormat none: sampled, never written
+    // OpenFOAM 13 writes no empty surface (any type) unless writeEmpty;
+    // v1912 skips only empty iso-surfaces.
+    bool foundation_ = false;
+    bool writeEmpty_ = false;
     std::string topFormat_;  // the function object's surfaceFormat
     Format readFormat(const io::Dictionary& surfDict, const std::string& key) const;
     std::vector<label> tetBasePtIs_;  // polyMesh::tetBasePtIs, found once (kept surfaces)
@@ -1371,6 +1428,32 @@ private:
     bool patterns_ = false;  // fields has regular expressions
     std::string pattern_;
     std::vector<Result> results_;
+};
+
+// relativeVelocity (v2606): U minus the frame velocity Omega x (C - origin)
+// in rotating cells, a background value elsewhere; zeroGradient walls.
+class RelativeVelocity : public FunctionObject {
+public:
+    RelativeVelocity(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "relativeVelocity"; }
+    void execute() override;
+    void write() override;
+
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override { result_.reset(); }
+
+private:
+    struct Spec {
+        Vec3 origin, omega;
+        std::string zone;  // empty: every cell
+    };
+    enum class Background { zero, specified, copy } background_ = Background::zero;
+    bool mrf_ = false;
+    Vec3 refVelocity_{};
+    std::string UName_, resultName_;
+    std::vector<Spec> specs_;
+    std::unique_ptr<fv::volVectorField> result_;
+    io::DimensionSet dims_;
 };
 
 class SurfaceInterpolate : public FunctionObject {
@@ -1479,6 +1562,7 @@ public:
     // columns cpu and clock, values unformatted).
     TimeInfo(Host& host, std::string name, const io::Dictionary& dict, bool foundation = false);
     std::string type() const override { return foundation_ ? "time" : "timeInfo"; }
+    bool foundationExecuteAtStart() const override { return true; }
     bool supportsMeshChange() const override { return true; }
     void execute() override;
     void write() override;
@@ -1490,6 +1574,22 @@ private:
     bool perTimeStep_ = false;
     double cpuPrev_ = 0, clockPrev_ = 0;
     bool foundation_ = false;
+};
+
+// OpenFOAM 13/14 timeStep: the time step of each step (file timeStep.dat,
+// a "# Time step" header, one deltaT column), from the start time on.
+class TimeStep13 : public FunctionObject {
+public:
+    TimeStep13(Host& host, std::string name, const io::Dictionary& dict)
+        : FunctionObject(host, std::move(name), dict) {}
+    std::string type() const override { return "timeStep"; }
+    bool foundationExecuteAtStart() const override { return true; }
+    bool supportsMeshChange() const override { return true; }
+    void execute() override {}
+    void write() override;
+
+private:
+    bool headerWritten_ = false;
 };
 
 // phaseForces (reactingEulerFoam function objects): the interfacial force
@@ -1842,6 +1942,21 @@ private:
     DatFile* file_ = nullptr;
 };
 
+// multiValveEngineState (OpenFOAM 13): a row per write of the piston's
+// position from TDC, speed, displacement and clearance, then each valve's
+// lift, speed and displacement (the multiValveEngine mover's state).
+class MultiValveEngineState13 : public FunctionObject {
+public:
+    MultiValveEngineState13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "multiValveEngineState"; }
+    void execute() override {}
+    bool foundationExecuteAtStart() const override { return true; }
+    void write() override;
+
+private:
+    bool headerWritten_ = false;
+};
+
 // mapFields: fields mapped onto the mesh of another region of the case
 // (constant/<mapRegion>/polyMesh) by cell overlap volumes (optionally with
 // each source value extrapolated by its gradient to the overlap centroid),
@@ -2104,6 +2219,30 @@ private:
     void report();  // log lines and the row of the momentum file
 };
 
+// checkMesh (OpenFOAM 13): the mesh checks of a changing mesh. Only
+// written to the log in OpenFOAM unless stopAt is set: VelaCFD does not
+// run the checks (a notice says so) and refuses a stopAt.
+class CheckMesh13 : public FunctionObject {
+public:
+    CheckMesh13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "checkMesh"; }
+    void execute() override {}
+};
+
+// stopAtTimeStep (OpenFOAM 13): ends the run (action, default writeNow)
+// once the time step falls below minDeltaT (in user time units).
+class StopAtTimeStep13 : public FunctionObject {
+public:
+    StopAtTimeStep13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "stopAtTimeStep"; }
+    void execute() override;
+
+private:
+    double minDeltaT_ = 0;  // seconds
+    Host::StopAt action_ = Host::StopAt::writeNow;
+    bool stopped_ = false;
+};
+
 // norm (OpenFOAM v2412): the field divided by a norm (L1: sum of |x| over
 // the cells; L2/Lp: |x| per value; max: the largest |x| of cells and
 // boundary faces; composite: a Function1 of time; divisorField: a scalar
@@ -2230,10 +2369,12 @@ public:
 private:
     std::string field_, scheme_, phiName_;
     fv::DivScheme div_;  // CoBlended: the convection scheme
-    double tolerance_ = 1e-3;
     std::unique_ptr<fv::volScalarField> result_;
     io::DimensionSet dims_;
     bool headerWritten_ = false;
+    // DEShybrid: the scheme. tolerance_: the count tolerance.
+    std::shared_ptr<const fv::DesHybridScheme> des_;
+    scalar tolerance_ = scalar(1e-3);
 };
 
 // nearWallFields: copies of fields whose values on the selected patches are
@@ -2602,6 +2743,8 @@ private:
     std::vector<scalar> volumes_;
     io::DimensionSet dims_;
     bool headerWritten_ = false;
+    bool noDes_ = false;  // no DES model: the field stays 0, execute only logs
+    void writeHeader();
 };
 
 // fluxSummary: positive, negative, net and absolute flux through faceZones,
@@ -2698,6 +2841,7 @@ public:
     ~SpecieFlux13() override;
     std::string type() const override { return type_; }
     void execute() override;
+    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
 
 private:
@@ -2713,6 +2857,7 @@ public:
     BXiProgress13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "bXiProgress"; }
     void execute() override {}
+    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
 
 private:
@@ -2759,6 +2904,7 @@ class LayerAverage13 : public FunctionObject {
 public:
     LayerAverage13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "layerAverage"; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 
@@ -2820,6 +2966,7 @@ class CutLayerAverage13 : public FunctionObject {
 public:
     CutLayerAverage13(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "cutLayerAverage"; }
+    bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
 
@@ -2878,6 +3025,10 @@ private:
     io::DimensionSet dims_;
     std::unique_ptr<fv::volScalarField> s_;
     std::unique_ptr<fv::volVectorField> v_;
+    // The start-time call: an input that does not exist yet (fieldAverage
+    // creates its means at its first execute) gives no result, as OpenFOAM
+    // 13's fieldExpression does; later calls refuse a missing input.
+    bool first_ = true;
 };
 
 // OpenFOAM 13 Qdot: the combustion model's heat-release rate (W/m^3),
@@ -3153,6 +3304,8 @@ private:
     int gradient(const F& field, int* nc, const double** cells, const double** boundary);
     static int gradValuesCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
                             const double** gradCells, const double** gradBoundary);
+    static int writeIOFieldCb(void* host, const char* instance, const char* name, int nc, long n,
+                              const double* values);
     int gradValues(const char* name, int nc, const double* cells, const double* boundary, const double** gradCells,
                    const double** gradBoundary);
     void releaseMesh() override;

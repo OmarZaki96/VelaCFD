@@ -1,0 +1,2 @@
+- `turbulentInlet` runs in decomposed cases. Each process draws from its own generator, as OpenFOAM does. In OpenFOAM 13 cases the seed is offset per process, as OpenFOAM 13's generator does, so decomposed runs such as `multiRegion/film/rivuletBox` follow OpenFOAM 13's own decomposed run.
+- `decomposePar` with `method manual` reads a region's `dataFile` from `constant/<region>`. A controlDict with `regionSolvers` is recognised as an OpenFOAM 13 case.

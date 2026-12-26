@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `residuals` lists tensor fields (planarPoiseuille's Maxwell `sigma`) by their valid components, as OpenFOAM's `fvMesh::validComponents` does, and the solver records every vector or tensor solve under its own field name (they were filed under U, so U's residual could come from another solve).

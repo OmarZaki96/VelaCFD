@@ -28,7 +28,18 @@ extern const std::string abiHeaderText;
 using EntryFunction = int (*)(VelaCodedContext*);
 
 struct Source {
-    enum class Kind { fixedValue, mixed, source, functionObject, codeStream, function1, patchFunction1, motionSolver };
+    enum class Kind {
+        fixedValue,
+        mixed,
+        source,
+        functionObject,
+        codeStream,
+        codeDict,
+        function1,
+        patchFunction1,
+        fieldFunction,
+        motionSolver
+    };
     Kind kind = Kind::fixedValue;
     std::string name;                                                 // "name" (library and directory name)
     std::string fieldType;                                            // "scalar" or "vector"

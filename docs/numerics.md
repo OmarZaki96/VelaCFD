@@ -379,6 +379,22 @@ OpenFOAM v1912 unless noted:
   read past its grid (a patch point on the far edge), the face takes the
   last grid row and a notice says so. Serial runs only; `nearestCell`
   mapping of `constant/boundaryData` only.
+- OpenFOAM v2412 forms of both (a case with a v2412 banner):
+  `turbulentDigitalFilterInlet` follows v2412's rewrite. A virtual patch
+  spans the inlet's bounding box in `n` (`ny nz`) rectangles, each face
+  takes the area-weighted mean of the rectangles it overlaps (AMI weights,
+  `faceAreaWeightAMI` only), `L` is in time and lengths (divided by
+  `deltaT` and the rectangle sizes), `kernelType` is `Gaussian` or
+  `exponential` and `fsm` switches on the forward-stepwise blend. `mean` and
+  `R` are v2412 PatchFunction1 entries: a value, or `mappedFile` (fields in
+  `constant/boundaryData/<patch>`, `mapMethod` nearest or planar,
+  `fieldTable`, times interpolated linearly). `turbulentDFSEMInlet` takes
+  `U`, `R` and `L` the same way, scaled by `Uref`/`Lref`, with v2412's eddy
+  intensity `scale (10 v0)^m / sqrt(nEddy)`, its closed support and its
+  draw order. Both seed their random generators from the clock, as v2412
+  does, so two runs differ unless `time()` is fixed. Serial runs only.
+  v2412's `vanDriest` delta takes y and y* from each cell's nearest wall
+  face (no y+ cut-off in the wave), which these channel cases need.
 - `turbulentInlet` (scalars and vectors): once per time step each face
   value relaxes towards `referenceField` plus a random fluctuation,
   `v = (1 - alpha) v + alpha (ref + rmsCorr cmptMultiply(r - 0.5, fluctuationScale) |ref|)`
@@ -655,6 +671,53 @@ factorisation depends on the thread count (so do the parallel sums of
 every solver already); `n8` gives the same factorisation at any thread
 count and was 1.2x to 4.4x faster than the multicolour order on the same
 cases.
+
+### GAMG on meshes with scattered cell numbers
+
+On CPU builds GAMG follows the mesh instead of its cell numbers on levels
+where the numbering scatters neighbours (`VELA_GAMG_LOCAL_ORDER=1`, the
+CPU default; `0` turns it off; GPU builds keep it off unless set, because
+in their colour order, run on a CPU build, it cost up to 25% more time on
+nozzleFlow2D and forcedUpstreamWave although it saved V-cycles; it has not
+been timed on a GPU). On such a level more than half
+the internal faces join cells more than a 1024-cell run apart, and over
+1.4 times as many as along a Cuthill-McKee order of the cells (on 3-D
+meshes a Cuthill-McKee front is wider than a run, so even a good order
+crosses many runs: well-numbered 3-D meshes reach 1.27, DTCHull after
+`renumberMesh`, and OpenFOAM 14's refined wave3D 1.58). On such a level
+the DIC smoother blocks (item 1 below) are cut from the Cuthill-McKee
+order, and the finest level is agglomerated in that order, so its
+aggregates, and the coarse cells numbered as they are made, follow the
+mesh. Meshes from `refineMesh` or `extrudeMesh` are often numbered like
+this, and pairwise agglomeration (OpenFOAM's too) then makes poor
+aggregates while 1024-cell blocks drop most couplings. On the OpenFOAM 13
+wave tutorial (14.5k cells) with a tolerance of 1e-12 the first pcorr
+solve stops at 1000 V-cycles at 1e-6 by default, takes 42 V-cycles with
+the switch and 709 or more in OpenFOAM 13 (33 after `renumberMesh`), and a
+time step takes 0.27 s instead of 3.3 s. On forcedUpstreamWave the four p
+solves of a step take 51, 35, 41 and 32 V-cycles instead of 151, 94, 93
+and 82 (OpenFOAM 13: 79, 40, 38, 29). GPU builds get the agglomeration
+part (wave tutorial in colour order: 102 V-cycles instead of over 1000).
+Levels numbered well, such as blockMesh meshes, are left as they are, so
+pitzDaily and airFoil2D give the same results with and without the
+switch; there the Cuthill-McKee order would cost V-cycles (pitzDaily
+agglomerated in it: 1904 instead of 993). `VELA_GAMG_LOCAL_ORDER=2`
+applies the order on every level. Results do not depend on the thread
+count, and differ from those without it within the solver tolerances.
+On a GPU build, or with any OpenFOAM solver, `renumberMesh` on such a
+mesh gives the same gain for every solver.
+
+On the finest level in this order the DIC blocks hold at least the widest
+Cuthill-McKee front (the most cells at one distance from where the order
+starts): they are doubled from 1024 cells until they do. On a large 3-D
+mesh a 1024-cell block is only part of one front, so the couplings from
+one front to the next, the strongest across flat cells, never fall inside
+a block. OpenFOAM 14's wave3D (3.2M cells, fronts of 6k cells typical and
+37k at most) gets 64k-cell blocks: its first step takes 30 pressure
+V-cycles instead of 155 (OpenFOAM 14: 87) and 49 s instead of 81 s on 4
+threads. The block size depends only on the mesh, so results still do
+not depend on the thread count. `VELA_GAMG_DIC_BLOCK`, when set, is used
+on every level as given.
 
 ## GPU-motivated differences from OpenFOAM
 

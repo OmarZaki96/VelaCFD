@@ -1,0 +1,2 @@
+- `dsmcInitialise` and `dsmcFoam` run decomposed (`-parallel`): parcels cross processor faces, the logged totals are summed over the processors, processor patch values come from the neighbouring processor, and OpenFOAM 13 cases seed each processor's generator as OpenFOAM 13 does, so supersonicCorner and wedge15Ma5 on 4 processors give OpenFOAM 13's decomposed clouds and fields exactly.
+- Decomposed clouds write every processor's `particleCount` in `uniform/lagrangian/<cloud>/cloudProperties`, without the `geometry` entry in OpenFOAM 13 cases, as OpenFOAM 13 does.
