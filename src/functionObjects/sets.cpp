@@ -2159,8 +2159,6 @@ void Surfaces::build() {
                 if (type == "isoSurface" && d.found(k)) method = d.get<std::string>(k);
             if (method == "topo" || method == "default") {
                 const std::string key = scope + "/surfaces/" + e->keyword();
-                if (parallel::nRanks() > 1)
-                    io::refuse("functionObjects", d.path() + ": v2412 isoSurface (topo) in a decomposed run");
                 // (The cut's point values come from volPointInterpolation:
                 // coupled patches whose points it does not couple here, and
                 // cyclicACMI faces, which the cut ignores, are refused.)
@@ -4353,11 +4351,8 @@ void Surfaces::write() {
             // block a byte count four times too large (the data is right).
             const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
             // (and its ascii formatter puts 9 items on a line, v1912's 6)
-            const int perLine = vtkxml::asciiItemsPerLine();
-            if (esi2412) vtkxml::asciiItemsPerLine() = 9;
             writeVtp(path, host_.timeName(), host_.time(), P, s.fmt.vtpAscii, points, conn, offsets, s.interpolate,
-                     arrays, esi2412 ? 4 : 1);
-            vtkxml::asciiItemsPerLine() = perLine;
+                     arrays, esi2412 ? 4 : 1, esi2412);
             if (log_) host_.log() << "    writing " << path.string() << "\n";
         }
     }
