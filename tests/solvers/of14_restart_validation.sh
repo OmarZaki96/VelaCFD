@@ -16,6 +16,12 @@
 # can restart from it.
 # Must-fail control: the restart without the CrankNicolson:* files must
 # FAIL the comparison.
+# Second case: OpenFOAM 14's capillaryRise (incompressibleVoF) restarted
+# from 3e-05 to 6e-05. OpenFOAM 13/14 write the contact-angle wall back as
+# contactAngle { type constant; theta0 45; } with the gradient it reached,
+# which VelaCFD must read (data in tests/solvers/data/of14CapillaryRestart;
+# U, p_rgh and alpha.water to 1e-9). Must-fail control: theta0 60 in the
+# written sub-dictionary must FAIL.
 #
 # Usage: tests/solvers/of14_restart_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -28,6 +34,7 @@ mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/of14CnRestart"
 FIELDS="U p sigma"
+END=0.0012
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
 unpack() { # dir
@@ -40,7 +47,7 @@ run() { # dir
         { echo "   vela failed:"; tail -n 5 "$1/log.vela"; return 1; }
 }
 compare() { # dir
-    python3 - "$REF" "$1/0.0012" $FIELDS <<'PY'
+    python3 - "$REF" "$1/$END" $FIELDS <<'PY'
 import gzip, re, sys
 ref, d, fields = sys.argv[1], sys.argv[2], sys.argv[3:]
 def internal(s):
@@ -78,6 +85,25 @@ if ! run "$WORK/control"; then
     FAILED="$FAILED control"
 elif compare "$WORK/control" > "$WORK/control.log" 2>&1; then
     echo "   control: the comparison passed without the scheme's state"; FAILED="$FAILED control"
+else
+    echo "   control: FAILED as it must"
+fi
+
+REF="$HERE/data/of14CapillaryRestart"
+FIELDS="U p_rgh alpha.water"
+END=6e-05
+echo "== VelaCFD restarts OpenFOAM 14's capillaryRise at 3e-05 (contactAngle { type constant; } as OpenFOAM 14 wrote it), compared at 6e-05"
+unpack "$WORK/cap"
+grep -q "type            constant;" "$WORK/cap/3e-05/alpha.water" || { echo "   the stored case lost its contactAngle sub-dictionary"; FAILED="$FAILED capdata"; }
+if run "$WORK/cap" && compare "$WORK/cap"; then echo "   PASS"; else echo "   FAILED"; FAILED="$FAILED capillary"; fi
+
+echo "-- control: theta0 60 in the written contactAngle sub-dictionary (must FAIL)"
+unpack "$WORK/capControl"
+sed -i 's/theta0          45;/theta0          60;/' "$WORK/capControl/3e-05/alpha.water"
+if ! run "$WORK/capControl"; then
+    FAILED="$FAILED capControl"
+elif compare "$WORK/capControl" > "$WORK/capControl.log" 2>&1; then
+    echo "   control: the comparison passed with another contact angle"; FAILED="$FAILED capControl"
 else
     echo "   control: FAILED as it must"
 fi
