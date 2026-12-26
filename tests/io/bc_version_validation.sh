@@ -26,7 +26,15 @@
 #     evaluated at construction;
 #   of13Ramp (OpenFOAM 13): surfaceNormalFixedValue ignores ramp (ESI
 #     only), nutUWallFunction's yPlus iteration (viscous start sqrt(Re),
-#     tolerance 1e-4, 20 iterations).
+#     tolerance 1e-4, 20 iterations);
+#   v1912Decomposed (v1912, 2 processors split along the channel, so each
+#     has a patch without faces): decomposePar gives uniformTotalPressure
+#     p0 at the start time (its mapping constructor) and keeps
+#     uniformFixedValue's value entry; pressureInletVelocity and fixedMean
+#     on a processor without their faces;
+#   v2412Decomposed (v2412, as above): decomposePar starts an inletOutlet
+#     without a value entry from the cells next to the patch (v2412's
+#     extrapolateInternal), plus the decomposePar rules above.
 # Every case: a 2-D channel (480 cells graded to both walls), simpleFoam /
 # incompressibleFluid, kEpsilon or kOmegaSST, upwind (no limiter ties on
 # the uniform initial fields), five SIMPLE iterations with tight solver
@@ -50,8 +58,13 @@ REF="$HERE/data/bcVersions"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_BC_TOL:-1e-9}
 END=5
-CASES=${VELA_BC_CASES:-"v2412Blend v2412SST v1912Pressure v1912OutletInlet of13Walls of13Ramp"}
+CASES=${VELA_BC_CASES:-"v2412Blend v2412SST v1912Pressure v1912OutletInlet of13Walls of13Ramp v1912Decomposed v2412Decomposed"}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+decomposed() { case "$1" in *Decomposed) return 0 ;; esac; return 1; }
 
 release() {  # case -> v2412 | v1912 | 13
     case "$1" in v2412*) echo v2412 ;; v1912*) echo v1912 ;; of13*) echo 13 ;; esac
@@ -150,6 +163,11 @@ SIMPLE { nNonOrthogonalCorrectors 0; consistent yes; }
 relaxationFactors { equations { U 0.9; ".*" 0.9; } }
 EOF
     } > "$c/system/fvSolution"
+    if decomposed "$2"; then
+        { header dictionary decomposeParDict "$REL"
+          echo 'numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); delta 0.001; }'
+        } > "$c/system/decomposeParDict"
+    fi
     if foundation "$2"; then
         { header dictionary physicalProperties "$REL"; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 1e-5;'; } \
             > "$c/constant/physicalProperties"
@@ -167,7 +185,7 @@ EOF
 
     # Defaults, then each case's conditions.
     local Ui='uniform (0 0 0)' Uin='type fixedValue; value uniform (10 0 0);' Uout='type zeroGradient;'
-    local pin='type zeroGradient;' pout='type fixedValue; value uniform 0;'
+    local pin='type zeroGradient;' pout='type fixedValue; value uniform 0;' kout=''
     local kU='type kqRWallFunction; value uniform 0.375;' eU='type epsilonWallFunction; value uniform 14.855;'
     local oU='type omegaWallFunction; value uniform 440.15;' nU='type nutkWallFunction; value uniform 0;'
     local kL=$kU eL=$eU oL=$oU nL=$nU
@@ -189,6 +207,16 @@ EOF
             Uout='type pressureDirectedInletOutletVelocity; inletDirection uniform (1 0.1 0); value uniform (10 0 0);' ;;
         v1912OutletInlet)
             Uout='type outletInlet; outletValue uniform (10 0 0); value uniform (10 0 0);' ;;
+        v1912Decomposed)
+            Uin='type pressureInletVelocity; value uniform (10 0 0);'
+            pin='type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;'
+            Uout='type uniformFixedValue; uniformValue table ((0 (5 0 0)) (10 (15 0 0))); value uniform (10 0 0);'
+            pout='type fixedMean; meanValue 5; value uniform 0;' ;;
+        v2412Decomposed)
+            Ui='uniform (10 0 0)'
+            pin='type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;'
+            Uin='type pressureInletOutletVelocity; value uniform (10 0 0);'
+            kout='type inletOutlet; inletValue uniform 0.2;' ;;
         of13Walls)
             Ui='uniform (5 0.1 0)'
             nU='type nutUSpaldingWallFunction; maxIter 3; tolerance 1e-3; value uniform 0;'
@@ -200,10 +228,11 @@ EOF
             nU='type nutUWallFunction; value uniform 0;' nL=$nU ;;
     esac
     local io='type inletOutlet; inletValue uniform'
+    [ -n "${kout:-}" ] || kout="$io 0.375; value uniform 0.375;"
     field "$c/0/U" volVectorField '[0 1 -1 0 0 0 0]' "$Ui" "$Uin" "$Uout" 'type noSlip;' 'type noSlip;'
     field "$c/0/p" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0' "$pin" "$pout" 'type zeroGradient;' 'type zeroGradient;'
     field "$c/0/k" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.375' 'type fixedValue; value uniform 0.375;' \
-        "$io 0.375; value uniform 0.375;" "$kU" "$kL"
+        "$kout" "$kU" "$kL"
     field "$c/0/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 'uniform 14.855' 'type fixedValue; value uniform 14.855;' \
         "$io 14.855; value uniform 14.855;" "$eU" "$eL"
     field "$c/0/omega" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 440.15' 'type fixedValue; value uniform 440.15;' \
@@ -219,8 +248,14 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         [ "$(release "$k")" = "$have" ] || continue
         setUp "$WORK/ref-$k" "$k" 0
         if foundation "$k"; then run=foamRun; else run=simpleFoam; fi
-        (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && $run > log.run 2>&1) ||
-            { echo "OpenFOAM failed ($k)"; tail -20 "$WORK/ref-$k/log.run"; exit 1; }
+        if decomposed "$k"; then
+            (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+                $MPIRUN -np 2 $run -parallel > log.run 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+                { echo "OpenFOAM failed ($k)"; tail -20 "$WORK/ref-$k/log.run"; exit 1; }
+        else
+            (cd "$WORK/ref-$k" && blockMesh > log.blockMesh 2>&1 && $run > log.run 2>&1) ||
+                { echo "OpenFOAM failed ($k)"; tail -20 "$WORK/ref-$k/log.run"; exit 1; }
+        fi
         mkdir -p "$REF/$k"
         for f in $(names "$k"); do gzip -9 -n -c "$WORK/ref-$k/$END/$f" > "$REF/$k/$f.gz"; done
         echo "reference $k written ($have)"
@@ -230,9 +265,16 @@ fi
 
 # Without -strict: several cases set keywords their release ignores
 # (VelaCFD reads past them with a notice, as the release does silently).
-runVela() {  # dir
-    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" > log.vela 2>&1) ||
-        { tail -20 "$1/log.vela"; return 1; }
+runVela() {  # dir case
+    if decomposed "$2"; then
+        (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel > log.vela 2>&1 &&
+            "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+            { tail -20 "$1/log.vela"; return 1; }
+    else
+        (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" > log.vela 2>&1) ||
+            { tail -20 "$1/log.vela"; return 1; }
+    fi
 }
 
 fail=0
@@ -243,14 +285,14 @@ for k in $CASES; do
 
     setUp "$WORK/case-$k" "$k" 0
     # shellcheck disable=SC2046
-    if runVela "$WORK/case-$k" && python3 "$FIELDS" "$WORK/case-$k/$END" "$r" "$TOL" $(names "$k"); then
+    if runVela "$WORK/case-$k" "$k" && python3 "$FIELDS" "$WORK/case-$k/$END" "$r" "$TOL" $(names "$k"); then
         echo "PASS $k"
     else
         echo "FAIL $k"; fail=1
     fi
 
     setUp "$WORK/control-$k" "$k" 1
-    runVela "$WORK/control-$k" || { echo "FAIL $k: control did not run"; fail=1; continue; }
+    runVela "$WORK/control-$k" "$k" || { echo "FAIL $k: control did not run"; fail=1; continue; }
     # shellcheck disable=SC2046
     if python3 "$FIELDS" "$WORK/control-$k/$END" "$r" "$TOL" $(names "$k") > "$WORK/control-$k/compare.log" 2>&1; then
         cat "$WORK/control-$k/compare.log"

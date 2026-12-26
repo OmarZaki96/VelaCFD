@@ -2337,7 +2337,7 @@ void TotalFlowRateAdvectiveDiffusivePatchField::updateCoeffs(const PatchUpdateAr
 // ------------------------------------------------- semiPermeableBaffle*
 namespace {
 PatchFieldSpec<scalar> semiPermeableSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
-    if (s.value.empty())
+    if (s.value.empty() && ctx.patches()[patchi].size > 0)
         throw std::runtime_error("patch " + patchName(ctx, patchi) +
                                  ": semiPermeableBaffleMassFraction needs a value entry");
     s.refValue = {scalar(0)};
@@ -3493,7 +3493,10 @@ FixedMeanPatchField<T>::FixedMeanPatchField(const FvContext& ctx, label patchi, 
     area_ = patchArea(ctx, patchi);
     // OpenFOAM 13/14 fixedMean evaluates when it is constructed (also with
     // a value entry); v1912/v2412 only without one.
-    evaluateAtStart_ = !outletInlet && (spec.value.empty() || io::foundationDialect());
+    // (Decided from the entry, not the values read: a processor patch without
+    // faces reads `value nonuniform 0()`, and every rank must agree, since
+    // the evaluation takes a global mean.)
+    evaluateAtStart_ = !outletInlet && (!d.found("value") || io::foundationDialect());
 }
 
 template <class T>
