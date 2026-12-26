@@ -3,6 +3,7 @@
 #include "vela/lagrangian/cloud13.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cfloat>
 #include <cmath>
 #include <cstdlib>
@@ -21,6 +22,7 @@
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::lagrangian {
 
@@ -180,9 +182,12 @@ Cloud13::Cloud13(const std::string& cloudName, const io::Case& c, const PolyMesh
     cellLengthScale_.resize(geometry_.cellVolumes.size());
     for (std::size_t i = 0; i < cellLengthScale_.size(); ++i)
         cellLengthScale_[i] = std::abs(std::cbrt(geometry_.cellVolumes[i]));
+    setupParallel(c);
     readModels(c);
     readFields(c, startTime);
-    if (UcCellPoint_) pointInterp_ = std::make_unique<PointInterpolation>(mesh_, geometry_);
+    if (UcCellPoint_)
+        pointInterp_ =
+            std::make_unique<PointInterpolation>(mesh_, geometry_, parallel::active() ? &c.meshExtras() : nullptr);
     if (pointInterp_ && pointInterp_->hasConstraintPatches())
         refuse("cellPoint interpolation of the carrier velocity on a mesh with symmetry or wedge patches");
 }
@@ -194,9 +199,12 @@ Cloud13::Cloud13(const std::string& cloudName, const io::Case& c, const PolyMesh
     cellLengthScale_.resize(geometry_.cellVolumes.size());
     for (std::size_t i = 0; i < cellLengthScale_.size(); ++i)
         cellLengthScale_[i] = std::abs(std::cbrt(geometry_.cellVolumes[i]));
+    setupParallel(c);
     readModels(c);
     readFields(c, startTime);
-    if (UcCellPoint_) pointInterp_ = std::make_unique<PointInterpolation>(mesh_, geometry_);
+    if (UcCellPoint_)
+        pointInterp_ =
+            std::make_unique<PointInterpolation>(mesh_, geometry_, parallel::active() ? &c.meshExtras() : nullptr);
     if (pointInterp_ && pointInterp_->hasConstraintPatches())
         refuse("cellPoint interpolation of the carrier velocity on a mesh with symmetry or wedge patches");
     patchIsWall_.resize(mesh_.patches.size());
@@ -223,22 +231,101 @@ Cloud13::Cloud13(const std::string& cloudName, const io::Case& c, const PolyMesh
         for (label pt : cp) pointCells_[static_cast<std::size_t>(pt)].push_back(ci);
     }
     pointCellWeights_.resize(pointCells_.size());
+    std::vector<double> pointWeights(pointCells_.size(), 0.0);
     for (std::size_t pt = 0; pt < pointCells_.size(); ++pt) {
-        scalar sum = 0;
         auto& w = pointCellWeights_[pt];
         w.resize(pointCells_[pt].size());
         for (std::size_t k = 0; k < w.size(); ++k) {
             const Vec3 dx = mesh_.points[pt] - geometry_.cellCentres[static_cast<std::size_t>(pointCells_[pt][k])];
             w[k] = 1 / std::sqrt(dotOF(dx, dx));
-            sum += w[k];
+            pointWeights[pt] += w[k];
         }
-        for (scalar& x : w) x /= sum;
     }
+    // (syncPointList plusEqOp: the weights of every processor's cells.)
+    if (shared_) shared_->sum(pointWeights, 1);
+    for (std::size_t pt = 0; pt < pointCells_.size(); ++pt)
+        for (scalar& x : pointCellWeights_[pt]) x /= pointWeights[pt];
     pointAccumulating_.assign(pointCells_.size(), -1);
     carrierSu_.assign(static_cast<std::size_t>(nc), Vec3{});
 }
 
 Cloud13::~Cloud13() = default;
+
+void Cloud13::setupParallel(const io::Case& c) {
+    // randomGenerator::seed::x(false): the non-global generators are offset
+    // by the processor.
+    Random13::setProcessor(parallel::active() ? parallel::myRank() : 0, parallel::active() ? parallel::nRanks() : 1);
+    procPatchOf_.assign(mesh_.patches.size(), -1);
+    if (!parallel::active()) return;
+    procPatches_ = parallel::processorPatches(mesh_, c.meshExtras());
+    for (std::size_t k = 0; k < procPatches_.size(); ++k) {
+        if (procPatches_[k].referPatch >= 0)
+            refuse("processorCyclic patch " + mesh_.patches[static_cast<std::size_t>(procPatches_[k].patchi)].name +
+                   " in a decomposed run");
+        procPatchOf_[static_cast<std::size_t>(procPatches_[k].patchi)] = static_cast<int>(k);
+    }
+    shared_ = std::make_unique<parallel::SharedPoints>(mesh_, procPatches_);
+    pointShared_.assign(static_cast<std::size_t>(mesh_.nPoints()), 0);
+    for (label pt : shared_->points()) pointShared_[static_cast<std::size_t>(pt)] = 1;
+}
+
+// processorLagrangianPatch initEvaluate/evaluate: the particles on each
+// processor patch go to the neighbour (patch-local face, coordinates,
+// tet triangle and every field) and are removed here; the received ones,
+// patch after patch, are appended in the face's owner cell
+// (tracking::outProcessor: faceTri mirrored, coordinates reflected).
+void Cloud13::crossProcessors() {
+    if (procPatches_.empty()) return;
+    std::vector<std::vector<Particle>> send(procPatches_.size());
+    for (Particle& p : p_) {
+        if (p.state < kOnPatch0) continue;
+        const int k = procPatchOf_[static_cast<std::size_t>(p.state - kOnPatch0)];
+        if (k < 0) continue;
+        Particle q = p;
+        q.cell = -1;
+        q.face -= procPatches_[static_cast<std::size_t>(k)].start;
+        send[static_cast<std::size_t>(k)].push_back(q);
+        p.state = kToBeRemoved;
+    }
+    std::vector<long long> nSend(procPatches_.size()), nRecv(procPatches_.size());
+    {
+        parallel::Exchange ex;
+        for (std::size_t k = 0; k < procPatches_.size(); ++k) {
+            nSend[k] = static_cast<long long>(send[k].size());
+            ex.receive(procPatches_[k].neighbProcNo, 7100 + procPatches_[k].tag, &nRecv[k], sizeof(long long));
+            ex.send(procPatches_[k].neighbProcNo, 7100 + procPatches_[k].tag, &nSend[k], sizeof(long long));
+        }
+        ex.waitAll();
+    }
+    std::vector<std::vector<Particle>> recv(procPatches_.size());
+    {
+        parallel::Exchange ex;
+        for (std::size_t k = 0; k < procPatches_.size(); ++k) {
+            recv[k].resize(static_cast<std::size_t>(nRecv[k]));
+            if (nRecv[k] > 0)
+                ex.receive(procPatches_[k].neighbProcNo, 7200 + procPatches_[k].tag, recv[k].data(),
+                           recv[k].size() * sizeof(Particle));
+            if (nSend[k] > 0)
+                ex.send(procPatches_[k].neighbProcNo, 7200 + procPatches_[k].tag, send[k].data(),
+                        send[k].size() * sizeof(Particle));
+        }
+        ex.waitAll();
+    }
+    for (std::size_t k = 0; k < procPatches_.size(); ++k) {
+        const parallel::ProcessorPatch& pp = procPatches_[k];
+        for (Particle q : recv[k]) {
+            q.face += pp.start;
+            q.cell = mesh_.owner[static_cast<std::size_t>(q.face)];
+            q.faceTri = mesh_.faceSize(q.face) - 1 - q.faceTri;
+            TrackState s;
+            s.y = q.y;
+            reflect(s);
+            q.y = s.y;
+            q.state = kInCell;
+            p_.push_back(q);
+        }
+    }
+}
 
 void Cloud13::readModels(const io::Case& c) {
     const io::ParseOptions& po = c.parseOptions();
@@ -380,6 +467,15 @@ void Cloud13::readModels(const io::Case& c) {
                     in.faceSumArea[static_cast<std::size_t>(pf)] = sum;
                 }
                 for (std::size_t pf = 1; pf < in.faceSumArea.size(); ++pf) in.faceSumArea[pf] += in.faceSumArea[pf - 1];
+                // The cumulative sum over the processors (maxEqOp gather of
+                // each processor's total, -vGreat unset).
+                {
+                    const scalar mine = in.faceSumArea.empty() ? 0 : in.faceSumArea.back();
+                    std::vector<scalar> per = parallel::active() ? parallel::allGatherv(std::vector<scalar>{mine})
+                                                                 : std::vector<scalar>{mine};
+                    for (std::size_t q = 1; q < per.size(); ++q) per[q] += per[q - 1];
+                    in.procSumArea = per;
+                }
                 modelStates_.push_back({k, 1, injections_.size()});
                 injections_.push_back(std::move(in));
             } else if (type == "SchillerNaumannDrag") {
@@ -414,8 +510,17 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
         throw std::runtime_error("Lagrangian cloud " + name_ + ": turbulentDispersion needs a drag model");
     const io::ParseOptions& po = c.parseOptions();
     const std::string dir = c.dataDir() + "/" + startTime + "/Lagrangian/" + name_;
-    if (io::fileExists(dir + "/coordinates") || io::fileExists(dir + "/coordinates.gz"))
-        refuse(dir + ": starting from existing particles (a restart) is not supported yet");
+    if (io::fileExists(dir + "/coordinates") || io::fileExists(dir + "/coordinates.gz")) {
+        // (decomposePar writes empty topology files for a cloud without
+        // particles: no restart.)
+        const std::string t = io::readFileContents(dir + "/coordinates");
+        std::size_t b = t.find("// * * *");
+        b = b == std::string::npos ? 0 : t.find('\n', b);
+        if (b != std::string::npos) b = t.find_first_not_of(" \t\r\n", b);
+        const bool empty = b != std::string::npos && t.compare(b, 1, "0") == 0 &&
+                           (b + 1 >= t.size() || !std::isdigit(static_cast<unsigned char>(t[b + 1])));
+        if (!empty) refuse(dir + ": starting from existing particles (a restart) is not supported yet");
+    }
     // U: the patch conditions and the injected velocity.
     {
         const std::string f = dir + "/U";
@@ -432,11 +537,21 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
                 pi < c.meshExtras().patches.size() ? io::findPatchEntry(bf, c.meshExtras().patches[pi]) : nullptr;
             if (!e) {
                 if (p.type == "empty") continue;
+                // (setConstraintTypes: processor patches take the processor
+                // condition.)
+                if (p.type == "processor") {
+                    patchU_[pi].type = 3;
+                    continue;
+                }
                 throw std::runtime_error(f + ": boundaryField: no condition for patch " + p.name);
             }
             const io::Dictionary& pd = *e;
             const std::string type = pd.get<std::string>("type");
             if (p.type == "empty" && type == "empty") continue;
+            if (p.type == "processor" && type == "processor") {
+                patchU_[pi].type = 3;
+                continue;
+            }
             patchEntries_["U"].resize(mesh_.patches.size());
             if (type == "reboundVelocity") {
                 const scalar e = pd.get<double>("e"), mu = pd.get<double>("mu");
@@ -500,7 +615,7 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
                 pi < c.meshExtras().patches.size() ? io::findPatchEntry(bf, c.meshExtras().patches[pi]) : nullptr;
             if (!e) continue;
             const std::string type = e->get<std::string>("type");
-            if (type != "calculated" && type != "empty")
+            if (type != "calculated" && type != "empty" && !(type == "processor" && p.type == "processor"))
                 refuse(f + ": boundaryField/" + p.name + ": " + type + " is not supported yet (calculated)");
         }
         markConstraintTypesRead(bf);
@@ -543,7 +658,10 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
                 std::string v = io::toString(sd.lookupStream(key));
                 if (const auto b = v.find('['); b != std::string::npos) {
                     const auto e2 = v.find(']', b);
-                    const std::string u = v.substr(b + 1, e2 - b - 1);
+                    // (decomposePar writes "[ kg / s]".)
+                    std::string u = v.substr(b + 1, e2 - b - 1);
+                    u.erase(std::remove_if(u.begin(), u.end(), [](char ch) { return ch == ' ' || ch == '\t'; }),
+                            u.end());
                     if (u != (mass ? "kg/s" : "m^3/s"))
                         refuse(f + "/sources/" + in.name + "/" + key + ": the unit [" + u + "]");
                     v = v.substr(0, b) + v.substr(e2 + 1);
@@ -617,7 +735,7 @@ void Cloud13::readFields(const io::Case& c, const std::string& startTime) {
                 pi < c.meshExtras().patches.size() ? io::findPatchEntry(bf, c.meshExtras().patches[pi]) : nullptr;
             if (!e) continue;
             const std::string type = e->get<std::string>("type");
-            if (type != "calculated" && type != "empty")
+            if (type != "calculated" && type != "empty" && !(type == "processor" && p.type == "processor"))
                 refuse(f + ": boundaryField/" + p.name + ": " + type + " is not supported yet (calculated)");
         }
         markConstraintTypesRead(bf);
@@ -854,7 +972,11 @@ void Cloud13::calculate(std::vector<label>& sub, double dt) {
 // particles' momentum equations (gravity, drag, dispersion, in model order;
 // Euler, implicit drag) and their carrier momentum sources, accumulated.
 void Cloud13::calculateParcels(std::vector<label>& sub, double dt) {
-    if (sub.empty()) return;
+    if (sub.empty()) {
+        // (The accumulation's point synchronisation is collective.)
+        if (shared_) accumulate(sub, {});
+        return;
+    }
     const std::size_t n = sub.size();
     std::vector<scalar> deltaT(n), D(n), m(n);
     std::vector<Vec3> U0(n), Uc(n), avgUturb(n, Vec3{});
@@ -886,7 +1008,7 @@ void Cloud13::calculateParcels(std::vector<label>& sub, double dt) {
             const scalar kc = cellValue(kc_, p), epsc = cellValue(epsc_, p);
             const Vec3 dU = p.U - Uc[k];
             const scalar magUrel = std::sqrt(dotOF(dU, dU));
-            scalar tTurb = std::max(kc / std::max(epsc, kRootVSmall),
+            scalar tTurb = std::min(kc / std::max(epsc, kRootVSmall),
                                     Cmu75_ * kc * std::sqrt(kc) / std::max(epsc * magUrel, kRootVSmall));
             scalar magUturb = std::sqrt(2.0 / 3.0 * kc);
             if (p.state >= kOnPatch0 && patchIsWall_[static_cast<std::size_t>(p.state - kOnPatch0)]) {
@@ -1019,6 +1141,35 @@ void Cloud13::accumulate(const std::vector<label>& sub, const std::vector<Vec3>&
             pv = {pv.x + v.x, pv.y + v.y, pv.z + v.z};
         }
     }
+    if (shared_) {
+        // cellPointLagrangianAddressor::sync + syncPointList plusEqOp: the
+        // shared points any processor accumulated to, with the sums of all.
+        const std::size_t np = static_cast<std::size_t>(mesh_.nPoints());
+        std::vector<char> touched(np, 0);
+        std::vector<double> sums(3 * np, 0.0);
+        for (std::size_t a = 0; a < points.size(); ++a) {
+            const auto pt = static_cast<std::size_t>(points[a]);
+            if (!pointShared_[pt]) continue;
+            touched[pt] = 1;
+            sums[3 * pt] = pointValues[a].x;
+            sums[3 * pt + 1] = pointValues[a].y;
+            sums[3 * pt + 2] = pointValues[a].z;
+        }
+        shared_->orFlags(touched);
+        shared_->sum(sums, 3);
+        for (label pt : shared_->points()) {
+            const auto u = static_cast<std::size_t>(pt);
+            if (!touched[u]) continue;
+            if (pointAccumulating_[u] == -1) {
+                pointAccumulating_[u] = static_cast<label>(points.size());
+                points.push_back(pt);
+                pointValues.push_back(Vec3{});
+            }
+            pointValues[static_cast<std::size_t>(pointAccumulating_[u])] = {static_cast<scalar>(sums[3 * u]),
+                                                                            static_cast<scalar>(sums[3 * u + 1]),
+                                                                            static_cast<scalar>(sums[3 * u + 2])};
+        }
+    }
     for (std::size_t a = 0; a < points.size(); ++a) {
         const auto pt = static_cast<std::size_t>(points[a]);
         for (std::size_t j = 0; j < pointCells_[pt].size(); ++j) {
@@ -1084,7 +1235,7 @@ void Cloud13::inject(double t, double dt, long long timeIndex) {
         std::vector<scalar> fraction(static_cast<std::size_t>(std::max<label>(n, 0)));
         for (auto& f : fraction) f = in.global.scalar01();
         std::vector<scalar> area(fraction.size());
-        const scalar total = in.faceSumArea.empty() ? 0 : in.faceSumArea.back();
+        const scalar total = in.procSumArea.back();
         for (auto& a : area) a = in.global.scalar01() * total;
         auto findVolume = [](const std::vector<scalar>& volumes, scalar& volume) {
             label i0 = -1, i1 = static_cast<label>(volumes.size()) - 1;
@@ -1096,10 +1247,9 @@ void Cloud13::inject(double t, double dt, long long timeIndex) {
             return i1;
         };
         const std::size_t first = p_.size();
+        const label me = parallel::active() ? parallel::myRank() : 0;
         for (std::size_t k = 0; k < area.size(); ++k) {
-            // One process: the processor search is trivial.
-            std::vector<scalar> procSum{total};
-            findVolume(procSum, area[k]);
+            if (findVolume(in.procSumArea, area[k]) != me) continue;
             const label pf = findVolume(in.faceSumArea, area[k]);
             const label face = in.start + pf;
             const label tri = findVolume(in.faceTriSumArea[static_cast<std::size_t>(pf)], area[k]);
@@ -1131,7 +1281,7 @@ void Cloud13::inject(double t, double dt, long long timeIndex) {
             p.d = in.dDistribution ? in.dist.sample() : in.d;
             p.age = 0;
         }
-        if (parcel_ && first < p_.size()) {
+        if (parcel_ && (first < p_.size() || parallel::active())) {
             // flowRateNumber: number = M/size/sum(m/size) (or the volume's),
             // size the parcels' uniform measure; the dispersion state starts
             // from fractionTurb vGreat, tTurb and Uturb NaN.
@@ -1154,6 +1304,8 @@ void Cloud13::inject(double t, double dt, long long timeIndex) {
                 amount[k - first] = in.massFlowRate ? m : v;
                 sum += amount[k - first] / sz;
             }
+            // (sum of a Lagrangian field: gSum over the processors.)
+            if (parallel::active()) sum = parallel::sum(sum);
             for (std::size_t k = first; k < p_.size(); ++k) {
                 Particle& p = p_[k];
                 p.number = flow / size[k - first] / sum;
@@ -1272,6 +1424,7 @@ void Cloud13::solveSteps(double t, double dt, long long timeIndex) {
     for (int iter = 0;; ++iter) {
         bool incomplete = false;
         for (const Particle& p : p_) incomplete = incomplete || p.state != kComplete;
+        if (parallel::active()) incomplete = parallel::any(incomplete);
         if (!incomplete) break;
         if (iter > 100000) throw std::runtime_error("Lagrangian cloud " + name_ + ": particles do not complete");
         // The groups of the last partition.
@@ -1289,11 +1442,22 @@ void Cloud13::solveSteps(double t, double dt, long long timeIndex) {
         // Boundary tracking and calculation (the particles in patch groups:
         // stuck ones), patch by patch; a particle completing keeps its patch
         // state for the next step, the others stay in the patch's group.
+        std::vector<long long> patchCount(mesh_.patches.size(), 0);
+        for (std::size_t i = 0; i < p_.size(); ++i)
+            if (group[i] >= kOnPatch0) ++patchCount[static_cast<std::size_t>(group[i] - kOnPatch0)];
+        if (parallel::active()) {
+            std::vector<scalar> c(patchCount.size());
+            for (std::size_t k = 0; k < c.size(); ++k) c[k] = static_cast<scalar>(patchCount[k]);
+            if (!c.empty()) parallel::sum(c.data(), static_cast<int>(c.size()));
+            for (std::size_t k = 0; k < c.size(); ++k) patchCount[k] = static_cast<long long>(c[k]);
+        }
         for (label pi = 0; pi < static_cast<label>(mesh_.patches.size()); ++pi) {
+            // (subMeshGlobalSizes: a patch's group is visited on every
+            // processor when any has particles in it.)
+            if (patchCount[static_cast<std::size_t>(pi)] <= 0) continue;
             sub.clear();
             for (std::size_t i = 0; i < p_.size(); ++i)
                 if (group[i] == kOnPatch0 + pi) sub.push_back(static_cast<label>(i));
-            if (sub.empty()) continue;
             trackSub(sub, dt);
             for (label i : sub) {
                 Particle& p = p_[static_cast<std::size_t>(i)];
@@ -1326,7 +1490,9 @@ void Cloud13::solveSteps(double t, double dt, long long timeIndex) {
                 p.state = kInCell;
             } else if (p.state >= kOnPatch0) {
                 const PatchVelocity& pv = patchU_[static_cast<std::size_t>(p.state - kOnPatch0)];
-                if (pv.type == 0) {
+                if (pv.type == 3) {
+                    // processor: crossProcessors below
+                } else if (pv.type == 0) {
                     p.state = kToBeRemoved;
                 } else if (pv.type == 2) {
                     // stickVelocity: the patch velocity; the particle stays on
@@ -1357,6 +1523,7 @@ void Cloud13::solveSteps(double t, double dt, long long timeIndex) {
         }
         if (!observers_.empty())
             for (label pi = 0; pi < static_cast<label>(mesh_.patches.size()); ++pi) notify(pi, 0, p_.size(), &crossed);
+        crossProcessors();
         partition();
     }
 }
