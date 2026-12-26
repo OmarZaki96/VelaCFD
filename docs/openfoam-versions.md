@@ -183,10 +183,39 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   than 95% are walked again from the nearest target of each of their
   vertices, keeping the overlaps already found. The `AMIWeights` sums of
   the rotatingFanInRoom tutorial are identical to v2412's.
+- **Implicit cyclicAMI** (`useImplicit true` on a scalar field's cyclicAMI
+  pair): the field's matrices couple the two sides as v2412's assembled
+  matrix does. Each overlap of an owner-side face (the patch with the
+  lower index) with a neighbour-side face is a matrix face with the owner
+  side's coefficient times its AMI weight in both rows, the neighbour
+  cells' diagonals take those instead of their own faces' coefficients,
+  and the flux through the neighbour-side faces comes from the same
+  overlap coefficients. Symmetric matrices only (the pressure equations);
+  refused with lowWeightCorrection, on one side only, in decomposed runs,
+  on vector fields and outside v2412 cases. The simpleFoam implicitAMI
+  tutorial matches v2412 to 3e-11.
+- **cyclicACMI**: v2412 splits a face's area between the coupled face,
+  max(tol, mask), and its nonOverlapPatch face, 1 - min(max(mask, tol),
+  1 - tol), with the mask the overlap clamped to [0, 1] (v1912 clamps the
+  mask to [tol, 1 - tol] for both). A `scale` entry on the owner patch (a
+  Function1 of time) multiplies the mask, kept within [tol, 1 - tol]; it is
+  evaluated at the start time and once each time step at the first
+  momentum matrix, and the face areas of both halves and their
+  nonOverlapPatches follow (pimpleFoam and simpleFoam on static meshes;
+  refused elsewhere). The meshWave wall distance skips nonOverlapPatch
+  faces with at most half of their area as wall ("more cyclic than wall":
+  no seed, no near-wall correction, no value across the AMI). The
+  TJunctionSwitching tutorial matches v2412 to 1e-10 through its switch
+  with upwind convection (its limitedLinear schemes add the round-off of
+  a uniform start field, 3e-4 in k after one step).
 - **Near-wall distance** (wall functions, `wallDist` corrections): all wall
   patches are taken as one patch, so a cell in a corner between two wall
   patches measures to the nearest face of either (v2412
   `useCombinedWallPatch`).
+- **omegaWallFunction `blending`**: v2412's `stepwise`, `binomial` (with
+  exponent `n`, default 2; the default blending), `max`, `exponential` and
+  `tanh` forms of the wall-cell omega; G is set by the wall function except
+  in the viscous sublayer of `stepwise`. Gate `omegaBlending2412`.
 - **nutUSpaldingWallFunction `tolerance`** other than 0.01, and
   **`wallDist { method exactDistance; }`** (the exact distance to the wall
   faces' triangles), which v1912 does not have.
@@ -223,9 +252,13 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   `useSigma` (all but kOmegaSSTIDDES) replaces the strain by the sigma
   strain (`Ctrans`) where the model is in LES mode, and the DDES models
   then read `Cd1Sigma` instead of `Cd1`; SpalartAllmarasIDDES takes
-  `fe false` (Gritskevich et al. 2011). `shielding ZDES2020` is refused.
-  Gates `des2412` and `les2412`; the vortexShed tutorial matches v2412 to
-  2e-9.
+  `fe false` (Gritskevich et al. 2011). `shielding ZDES2020` (the ZDES
+  mode 2 shielding, which needs the wall normals: `wallDist { method
+  exactDistance; nRequired yes; }` gives each cell the unit normal of its
+  nearest wall triangle) and the DEShybrid scheme's optional eighth number,
+  the nut limiter, as v2412 reads it (an integer such as `10` reads as 0,
+  no limiter; `10.0` limits). Gates `des2412`, `les2412` and `zdes2412`;
+  the vortexShed tutorial matches v2412 to 2e-9.
 - **LES deltas `DeltaOmegaTilde` and `SLADelta`** (DES models): the largest
   vorticity-normal extent of the cell, recomputed at every turbulence
   correction; SLADelta scales it by the shear-layer function of the
@@ -235,6 +268,17 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   (v2412 ends with `y.correctBoundaryConditions()`), which kOmegaSST's F2,
   and so nut on inlets and outlets, uses. wingMotion2D_simpleFoam matches
   v2412 to 9e-10. Gate `les2412`.
+- **vanDriest LES delta**: y* comes from each cell's nearest wall
+  (v2412's wallDistAddressing; a cell with a face on a wall takes it from
+  mesh face i + j, i the position of its first wall face in the list of
+  all wall faces and j that of its nearest one, as v2412's
+  correctBoundaryCells does), the wave is not cut at y+ = 500, and beyond
+  y+ = 500 the damping is off. Gate `turbulentInflow2412`.
+- **propellerInfo** function object (`rotationMode specified`):
+  propellerPerformance.dat, the sampled disk (wake.dat, axialWake.dat and
+  the vtk surface) and the results in functionObjectProperties, as v2412
+  writes them, including v2412's shifted ring index for a disk that
+  starts at the axis (`r1` 0). Gate `propellerInfo2412`.
 - **yPlus `writeFields`** (default true) and `useWallFunction` (`false` is
   refused).
 - **interfaceTrackingFvMesh**: the v2412 finite-area layout

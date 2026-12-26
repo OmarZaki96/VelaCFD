@@ -213,6 +213,7 @@ public:
     // The near-wall distances of the wall functions follow the mesh
     // (OpenFOAM nearWallDist::movePoints).
     void meshMoved() override;
+    void acmiAreasChanged() override;
     void updateNearWallDistance() override;
     // Keeps the mapped nut (cells and patches) over validate().
     void validateMapped() override;
@@ -804,7 +805,7 @@ public:  // device lambdas
 protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
-    Array<scalar> wallBeta1_, wallBlended_;
+    Array<scalar> wallBeta1_, wallBlended_, wallBlendN_;
 
     // C1/C2 of the coefficients (read by v2412 atmospheric fvOptions).
     const io::Entry* atmC1_ = nullptr;

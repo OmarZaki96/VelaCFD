@@ -404,7 +404,6 @@ public:
     void update(const scalar* internal) const;
 
 private:
-
     std::string fieldName_, pName_ = "p";
     scalar kabs_ = 1, kl_ = 0, max_ = 1, rhoS_ = 0;
     Array<scalar> thickness_;
@@ -913,6 +912,13 @@ private:
     std::string phiName_ = "phi", UName_ = "U", fieldName_;
     long long timeIndex_ = -1;
 };
+
+// OpenFOAM 13/14 flowRateInletVelocity `profile` of an undecomposed mesh's
+// patch (decomposePar writes the evaluated value): the faces' distance from
+// the walls over the patch, divided by its largest value, through the
+// profile (laminarBL, turbulentBL or a Function1).
+std::vector<scalar> flowRateInletProfile(const PolyMesh& mesh, const std::vector<Vec3>& faceCentres, label patchi,
+                                         const io::Dictionary& d);
 
 // flowRateInletVelocity: velocity normal to the patch giving the flow rate
 // volumetricFlowRate or massFlowRate, a Function1 of time; the density is

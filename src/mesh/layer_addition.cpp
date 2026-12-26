@@ -700,6 +700,10 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
                 if (grownFrom[p] == 1 && t[p] <= 0) grownFrom[p] = 2;
     }
 
+    // The input's faces are not needed past the passes: freed here, so they
+    // do not add to the peak while the result is assembled.
+    std::vector<Face>().swap(F);
+
     // Statistics.
     double sumRel = 0;
     std::size_t moved = 0;
@@ -734,6 +738,19 @@ PolyMesh addLayers(const PolyMesh& mesh, const std::vector<char>& layered, const
     PolyMesh m;
     m.nCells = nCells;
     std::vector<label> pointNew(pts.size(), -1);
+    {
+        // Sized up front: growing by doubling would briefly hold two copies.
+        std::size_t nv = 0, ni = 0;
+        for (const Face& f : faces) {
+            nv += f.v.size();
+            if (f.nei >= 0) ++ni;
+        }
+        m.points.reserve(pts.size());
+        m.faceVertices.reserve(nv);
+        m.faceOffsets.reserve(faces.size() + 1);
+        m.owner.reserve(faces.size());
+        m.neighbour.reserve(ni);
+    }
     m.faceOffsets.push_back(0);
     for (std::size_t i : order) {
         const Face& f = faces[i];
