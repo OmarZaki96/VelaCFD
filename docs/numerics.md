@@ -627,7 +627,8 @@ factorisation, in the mesh's face order, instead of the multicolour one
 (item 1 below); larger matrices keep the threaded multicolour order, which
 is faster there on several threads (the break-even on 4 threads was about
 25k cells). `VELA_NATURAL_DIC_CELLS` moves the limit, and
-`VELA_NATURAL_DIC=1` or `0` forces one order for every size. In a
+`VELA_NATURAL_DIC=1` or `0` forces one order for every size. Overset
+solvers keep the multicolour order unless `VELA_NATURAL_DIC=1` is set. In a
 decomposed run each processor decides by its own cell count. The iteration counts then follow
 OpenFOAM's. It helps where the multicolour order converges poorly and the
 serial sweeps cost little: a single core, small meshes, and structured or

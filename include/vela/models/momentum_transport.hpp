@@ -265,8 +265,15 @@ public:
     void correct(bool finalIter) override;
     std::vector<io::FieldData> writeData() const override;
     const fv::volScalarField* findField(const std::string& name) const override {
-        if (name == "generalizedNewtonian:nu") return &gnNu_;
+        if (name == "generalizedNewtonian:nu") {
+            used_ = true;
+            return &gnNu_;
+        }
         return LaminarStokes::findField(name);
+    }
+    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override {
+        used_ = true;
+        return LaminarStokes::divDevReff(U);
     }
 
     // Public: nvcc needs an extended __device__ lambda's enclosing function to be.
@@ -275,6 +282,10 @@ public:
 private:
     fv::volScalarField gnNu_;
     scalar n_ = 1, nuMin_ = 0, nuMax_ = 0;
+    // Set when a momentum equation takes the model's viscosity (divDevReff,
+    // or a solver that looks up generalizedNewtonian:nu). correct() refuses
+    // a solver that never does, which would run with the fluid viscosity.
+    mutable bool used_ = false;
 };
 
 // simulationType laminar, laminarModel Maxwell (OpenFOAM v1912
