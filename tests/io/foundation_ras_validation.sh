@@ -209,10 +209,13 @@ snGradSchemes { default corrected; }
 wallDist { method meshWave; }
 EOF
     } > "$c/system/fvSchemes"
-    # (upwind turbulence convection in the parallel variants: limitedLinear
-    # there differs from OpenFOAM 13 by 1e-5 in k at a wall cell beside a
-    # processor face of the sheared mesh, not yet understood)
-    if parallelVariant "$2"; then
+    # (kOmegaSSTParallel: upwind turbulence convection. With limitedLinear
+    # the uniform start makes the limiter decide on ties beside the cut:
+    # OpenFOAM 13 moves omega by 2e-3 itself under a 1e-13 m nudge.
+    # kEpsilonParallel keeps limitedLinear: the gradient's face sums in
+    # OpenFOAM's order, processor faces after the wall faces, decide those
+    # ties as OpenFOAM does)
+    if [ "$2" = kOmegaSSTParallel ]; then
         sed -i 's/^\(    div(phi,\(k\|epsilon\|omega\))\) bounded Gauss limitedLinear 1;/\1 bounded Gauss upwind;/' \
             "$c/system/fvSchemes"
     fi

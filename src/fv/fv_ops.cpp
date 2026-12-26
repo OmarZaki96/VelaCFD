@@ -89,7 +89,7 @@ void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g, c
         v.m.nCells, VELA_LAMBDA(label c) {
             GradType<T> G{};
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
+                const label f = v.m.cellFacesFoam[k];
                 if (f < v.m.nInternalFaces) {
                     const scalar w = v.m.weights[f];
                     T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
@@ -856,7 +856,7 @@ SurfaceField<scalar> cellCoBlendingFactor(const FvContext& ctx, const surfaceSca
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar sum = 0;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
+                const label f = v.m.cellFacesFoam[k];
                 sum += f < v.m.nInternalFaces ? pm[f] : v.boundaryActive[f - v.m.nInternalFaces] * pm[f];
             }
             if (ps)
@@ -1164,7 +1164,7 @@ void surfaceSumKernel(const FvView v, const T* faceVal, scalar coeff, bool divid
         v.m.nCells, VELA_LAMBDA(label c) {
             T s = FieldTraits<T>::uniform(0);
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
+                const label f = v.m.cellFacesFoam[k];
                 if (f < v.m.nInternalFaces) {
                     s += (v.m.owner[f] == c ? scalar(1) : scalar(-1)) * faceVal[f];
                 } else {
