@@ -1,0 +1,1 @@
+- OpenFOAM 14 `pressureInletOutletVelocity` reads a `tangentialVelocity` written as a nonuniform field list (as OpenFOAM 14's decomposePar writes it), not only as a Function1.

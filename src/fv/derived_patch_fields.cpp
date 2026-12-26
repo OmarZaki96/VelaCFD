@@ -1455,7 +1455,14 @@ PressureInletOutletVelocityPatchField::PressureInletOutletVelocityPatchField(con
     if (spec.dict) {
         if (spec.dict->found("tangentialVelocity")) {
             // OpenFOAM 13: a Function1 of time (uniform over the patch).
-            if (io::foundationDialect() || spec.dict->findEntry("tangentialVelocity")->isDict()) {
+            // OpenFOAM 14 (UFunctionalDimensionedField) also takes a
+            // nonuniform field, which its decomposePar writes per processor.
+            const bool isDict = spec.dict->findEntry("tangentialVelocity")->isDict();
+            const bool nonuniform = !isDict && [&] {
+                const io::TokenList& t = spec.dict->lookupStream("tangentialVelocity");
+                return !t.empty() && t.front().isWord("nonuniform");
+            }();
+            if (!nonuniform && (io::foundationDialect() || isDict)) {
                 tangentialFn_ = Function1<Vec3>::New("tangentialVelocity", *spec.dict);
                 tv.assign(static_cast<std::size_t>(size_), tangentialFn_->value(ctx_.registry().time()));
             } else {
