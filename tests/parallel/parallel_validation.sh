@@ -118,6 +118,15 @@ fd -entry solvers/UFinal -add '{ solver smoothSolver; smoother symGaussSeidel; t
 tight "$c" p pFinal U UFinal
 cases+=("cavity pimpleFoam 0.5 2_2_1 4 U p phi")
 cases+=("cavity pimpleFoam 0.5 1_3_1 3 U p phi")
+# The same with PBiCG for U: its transposed products cross the processor
+# faces with the neighbour row's coefficient.
+cpb="$WORK/cavityPBiCG"
+newCase "$c" "$cpb"
+fd -entry solvers/U -set '{ solver PBiCG; preconditioner DILU; tolerance 1e-05; relTol 0.1; }' "$cpb/system/fvSolution"
+fd -entry solvers/UFinal -set '{ solver PBiCG; preconditioner DILU; tolerance 1e-05; relTol 0; }' "$cpb/system/fvSolution"
+fd -entry endTime -set 0.05 "$cpb/system/controlDict"
+fd -entry writeInterval -set 10 "$cpb/system/controlDict"
+cases+=("cavityPBiCG pimpleFoam 0.05 2_2_1 4 U p phi")
 
 # Laminar pitzDaily (steady SIMPLEC, GAMG pressure, linearUpwind), cut across
 # the step and the shear layer.
@@ -604,6 +613,11 @@ if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
     interCase laminar/damBreak/damBreak "$WORK/damBreak" 0.05 0.001 no
     cases+=("damBreak interFoam 0.05 2_2_1 4 alpha.water U p_rgh p phi")
     cases+=("damBreak interFoam 0.05 1_3_1 3 alpha.water U p_rgh p phi")
+    # Crank-Nicolson: ddt0(rho,U) takes rho two steps back (the decomposed
+    # fields carry ghost cells).
+    interCase laminar/damBreak/damBreak "$WORK/damBreakCN" 0.005 0.001 no
+    fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$WORK/damBreakCN/system/fvSchemes"
+    cases+=("damBreakCN interFoam 0.005 2_1_1 2 alpha.water U p_rgh p phi")
     interCase RAS/damBreak/damBreak "$WORK/damBreakRAS" 0.05 0.002 no
     cases+=("damBreakRAS interFoam 0.05 2_2_1 4 alpha.water U p_rgh p phi k epsilon nut")
     interCase laminar/capillaryRise "$WORK/capillaryRise" 0.001 1e-5 yes
@@ -947,6 +961,14 @@ linearMotionCoeffs { velocity (1 0.5 0); }
 DICT
 cases+=("movingConeSolidBody pimpleFoam 0.0002 2_1_1 2 U p phi meshPhi")
 cases+=("movingConeSolidBody pimpleFoam 0.0002 3_1_1 3 U p phi meshPhi")
+# The same with backward: fvMesh writes V0 (the cells only, which
+# reconstructPar checks) and the old-old volumes take part.
+c31b="$WORK/movingConeSolidBodyBackward"
+newCase "$c31" "$c31b"
+fd -entry ddtSchemes/default -set backward "$c31b/system/fvSchemes"
+fd -entry endTime -set 3e-5 "$c31b/system/controlDict"
+fd -entry writeInterval -set 6 "$c31b/system/controlDict"
+cases+=("movingConeSolidBodyBackward pimpleFoam 3e-05 2_1_1 2 U p phi meshPhi")
 
 # Rigid bodies moved by the flow (sixDoFRigidBodyMotion, rigidBodyMotion)
 # on the floatingObject mesh, the body split between the processors: the
@@ -1139,7 +1161,11 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # the wall cells (grad(omega) and CDkOmega use them); VelaCFD reproduces
 # both, so its decomposed SST runs follow OpenFOAM's decomposed runs (the
 # pitzDaily SST case's 7e-3 in k from the serial run, the SST duct's 1e-4).
-decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS "
+# Cases in decompRef whose gathered solves still compare with the serial
+# run: only their loose linear solves depend on the decomposition
+# (cavityPBiCG, relTol 0.1).
+gatherSerialRef=" cavityPBiCG "
+decompRef=" pitzDailyKEpsilon pipeCyclicAMIRefined discCyclicIso aachenBombSpray mppicColumn dpmCollide coalSiwek pitzDailyKOmegaSST ductCyclicKOmegaSST filmPanel mixerVesselAMI2D sixDoFBody rigidBodyBody mixerMRFSimple mixerMRFPimple damBreakLTS damBreakCyclicLTS cavityPBiCG "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -1260,7 +1286,7 @@ for entry in "${cases[@]}"; do
     # A case whose setup depends on the decomposition is compared with the
     # distributed run instead of the serial one.
     vg="$WORK/${tag}_vela_gathered"
-    gref="$s"; [[ $decompRef == *" $name "* ]] && gref="$v"
+    gref="$s"; [[ $decompRef == *" $name "* && $gatherSerialRef != *" $name "* ]] && gref="$v"
     decomposed "$base" "$vg" "$dec" "$n"
     if VELA_GATHER_SOLVE_CELLS=100000000 velaParallel "$vg" "$n" && reconstruct "$vg"; then
         echo "  gathered linear solves vs $(basename "$gref"):"

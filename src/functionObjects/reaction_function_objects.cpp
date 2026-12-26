@@ -286,16 +286,20 @@ void BXiProgress13::write() {
     f.endRow();
 }
 
-Qdot13::Qdot13(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
-    if (dict.found("phase"))
-        io::refuse("functionObjectQdotPhase", dict.path() + ": Qdot of a phase (multiphaseEuler) is not supported");
-    if (!scalarField("Qdot"))
-        throw std::runtime_error(dict.path() + ": Qdot needs a combustion model (multicomponentFluid with reactions)");
+Qdot13::Qdot13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    // phase: the reacting phase's Qdot.<phase> (multiphaseEuler)
+    if (dict.found("phase")) field_ = "Qdot." + dict.get<std::string>("phase");
+    if (!scalarField(field_))
+        throw std::runtime_error(dict.path() + ": Qdot needs a combustion model (" +
+                                 (field_ == "Qdot" ? std::string("multicomponentFluid with reactions")
+                                                   : "a reacting phase " + field_.substr(5)) +
+                                 ")");
 }
 
 void Qdot13::write() {
-    const fv::volScalarField& q = *scalarField("Qdot");
-    if (log_) host_.log() << "    Writing heat-release rate field Qdot to " << host_.timeName() << "\n";
+    const fv::volScalarField& q = *scalarField(field_);
+    if (log_) host_.log() << "    Writing heat-release rate field " << field_ << " to " << host_.timeName() << "\n";
     writeField(solvers::toFieldData(q, io::DimensionSet{{1, -1, -3, 0, 0, 0, 0}}, "calculated"));
 }
 

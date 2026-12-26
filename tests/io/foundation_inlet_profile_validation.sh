@@ -24,6 +24,14 @@
 # the case with profiles split 1 2 2 (each inlet on several processors),
 # each compared after reconstructPar with the same case run serially.
 # Must-fail control: meanVelocity 0.1001. Skipped when mpirun is missing.
+# Decomposed profiles: the profiled case on 4 processors split across the
+# inlets (simple 1 2 2), so each inlet's faces and the wall edges that seed
+# the distance lie on several processors (OpenFOAM's patchPatchDist waves
+# across them and gives the undecomposed distance; Vela gathers the patch
+# in decomposePar's global numbering; decomposePar writes the inlets'
+# profiled values, which OpenFOAM's decomposePar evaluates when the file
+# has none), compared with the same case run serially (checked against
+# OpenFOAM 13 above). The run was refused before.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -214,15 +222,15 @@ if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
-# flatInlets dir [meanVelocity]: the case without profiles (decomposed
-# profiles are refused), lbl at the given mean velocity.
+# flatInlets dir [meanVelocity]: the case without profiles, lbl at the
+# given mean velocity.
 flatInlets() {
     setUp "$1" 0.14285714285714285
     sed -i -e 's/ profile { type turbulentBL; exponent 0.14285714285714285; }/ value uniform (0 0 0);/' \
         -e "s/meanVelocity 0.1; profile laminarBL;/meanVelocity ${2:-0.1}; value uniform (0 0 0);/" "$1/0/U"
     grep -q "meanVelocity ${2:-0.1}; value" "$1/0/U" || { echo "flatInlets: edit failed"; exit 1; }
 }
-runParallel() {  # dir [n (simple split)]
+runParallel() {  # dir [simple n]
     { header dictionary decomposeParDict
       echo "numberOfSubdomains 4; method simple; simpleCoeffs { n (${2:-4 1 1}); }"
     } > "$1/system/decomposeParDict"
@@ -271,6 +279,15 @@ else
         echo "PASS must-fail control (decomposed, meanVelocity 0.1 -> 0.1001)"
     else
         echo "must-fail control (decomposed) PASSED or did not run"; fail=1
+    fi
+    # The profiled case as it is (no inlet values: decomposePar writes the
+    # profiled values, as OpenFOAM's decomposePar does), against the serial run.
+    setUp "$WORK/par4profile" 0.14285714285714285
+    if runParallel "$WORK/par4profile" "1 2 2" &&
+        python3 "$FIELDS" "$WORK/par4profile/$END" "$WORK/case/$END" "$TOL" U p; then
+        echo "PASS decomposed inlet profiles (4 processors across the inlets) = serial"
+    else
+        echo "FAIL decomposed inlet profiles"; fail=1
     fi
 fi
 
