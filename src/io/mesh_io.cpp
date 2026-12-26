@@ -1181,7 +1181,10 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
     // typed.
     const bool esi2412 = !foundation && esiVersion() >= 2412;
     if (esi2412 && !zones.empty()) {
-        std::string meta = "    meta\n    {\n        names           " + std::to_string(zones.size()) + " (";
+        // (v2606 drops the list size and starts the first zone on its own line.)
+        const bool esi2606 = esiVersion() >= 2606;
+        std::string meta = "    meta\n    {\n        names           " +
+                           (esi2606 ? std::string() : std::to_string(zones.size()) + " ") + "(";
         for (const Zone& z : zones) meta += " " + z.name;
         meta += " );\n    }\n";
         const std::size_t at = s.find("}\n// * * ");
@@ -1190,7 +1193,7 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
     if (zones.empty()) {
         s += "0()";
     } else if (esi2412) {
-        s += std::to_string(zones.size()) + "\n(";
+        s += std::to_string(zones.size()) + (esiVersion() >= 2606 ? "\n(\n" : "\n(");
         for (const Zone& z : zones) {
             s += z.name + "\n{\n    " + key("type") + z.type + ";\n    " + key(labelsKey);
             appendZoneList(s, "label", z.labels, opts, putLabel, true);

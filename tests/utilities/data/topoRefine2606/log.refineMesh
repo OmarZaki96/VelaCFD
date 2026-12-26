@@ -1,0 +1,9 @@
+Refining according to refineMeshDict
+Read 95 cells from cellSet "constant/polyMesh/sets/r1"
+Writing refined cells (190) to cellSet "1/polyMesh/sets/refinedCells"
+Writing map from new to old cell to "1/polyMesh/cellMap"
+Mesh edge statistics:
+    x aligned :  number:686	minLen:0.028291764	maxLen:0.071029854
+    y aligned :  number:684	minLen:0.032980485	maxLen:0.079668716
+    z aligned :  number:367	minLen:0.1	maxLen:0.1
+    other     :  number:0	minLen:1e+15	maxLen:-1e+15

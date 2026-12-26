@@ -553,6 +553,12 @@ int runTopoSet(const std::vector<std::string>& argv) {
                 for (label l : zoneSetOrder)
                     if (in[static_cast<std::size_t>(l)]) ordered.push_back(l);
                 writeSetFile(setsDir, setsLocation, st.setClass, name, ordered, wo);
+            } else if (st.zone && !io::foundationDialect() && io::esiVersion() >= 2412 && !labels.empty()) {
+                // A zone set's table is rebuilt from its sorted labels with
+                // room for twice as many (ZoneSet::updateSet): the file
+                // lists them in that table's order.
+                writeSetFile(setsDir, setsLocation, st.setClass, name,
+                             labelHashSetOrder(labels, static_cast<label>(2 * labels.size())), wo);
             } else {
                 writeSetFile(setsDir, setsLocation, st.setClass, name, labels, wo);
             }

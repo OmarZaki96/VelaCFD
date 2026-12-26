@@ -1,0 +1,51 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       polyBoundaryMesh;
+    location    "1/polyMesh";
+    object      boundary;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+5
+(
+    lid
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          16;
+        startFace       625;
+    }
+    leftWall
+    {
+        type            wall;
+        inGroups        2(sides wall);
+        nFaces          14;
+        startFace       641;
+    }
+    rightWall
+    {
+        type            wall;
+        inGroups        2(sides wall);
+        nFaces          14;
+        startFace       655;
+    }
+    floor
+    {
+        type            wall;
+        inGroups        1(wall);
+        nFaces          16;
+        startFace       669;
+    }
+    frontAndBack
+    {
+        type            empty;
+        inGroups        1(empty);
+        nFaces          638;
+        startFace       685;
+    }
+)
+
+// ************************************************************************* //

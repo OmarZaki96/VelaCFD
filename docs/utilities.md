@@ -136,6 +136,8 @@ exactly on them):
 | `rotatedBoxToCell` | `origin`, `i`, `j`, `k` | cell centres in the parallelepiped (boundary included) |
 | `sphereToCell` | `origin` or `centre`, `radius`, `innerRadius` | cell centres strictly inside the sphere (and strictly outside the inner one) |
 | `cylinderToCell` | `p1`, `p2`, `radius`, `innerRadius` | cell centres strictly inside the cylinder between its end planes |
+| `cylinderAnnulusToCell` | as cylinderToCell; `outerRadius` for `radius` (v2412 and later) | the same cells as cylinderToCell |
+| `patchDistanceToCell` | `patch` or `patches` (names, groups or quoted regular expressions), `distance`, `minDistance` (default 0) | OpenFOAM v2606: cells whose wall distance from those patches (meshWave, walls corrected) lies in [minDistance, distance] |
 | `labelToCell` | `value (labels)` | the listed cells |
 | `cellToCell` | `set` or `sets` | cells of cellSets in `constant/polyMesh/sets` |
 | `zoneToCell` | `zone`, `zones` or `name` (names or quoted regular expressions) | cells of cellZones |
@@ -4121,7 +4123,14 @@ global`, `globalCoeffs`, `directions`, `useHexTopology`, `geometricCut`):
 - Cells, faces and points are numbered as OpenFOAM numbers them; zones
   follow their cells and faces. Writes `sets/refinedCells` and
   `<time>/polyMesh/cellMap`; fields are left as they are. The mesh goes to
-  `constant` with `-overwrite`, else to the start time plus deltaT.
+  `constant` with `-overwrite`, else to the start time plus deltaT. The
+  mesh is read from the latest time up to the start time that holds one
+  (an earlier refinement's output), the cellSet from the latest
+  `polyMesh/sets` directory between the start time and the mesh.
+- `coordinateSystem user` (OpenFOAM v2606): the `userCoeffs` coordinate
+  system (cartesian or cylindrical) gives each cell its own directions,
+  the system's local x (tan1), y (tan2) and z (normal) axes at the cell
+  centre; for a cylindrical system tan1 is radial.
 - Without a dictionary (or with `-all`) every cell of a 2-D mesh is split
   in its two directions.
 - Three directions with `useHexTopology true` (whatever `geometricCut` and

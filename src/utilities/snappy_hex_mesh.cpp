@@ -5153,6 +5153,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "Overriding OptimisationSwitches according to controlDict\n";
             for (const io::Entry* e : os->entries()) {
                 if (e->isDict()) io::refuse(kTool, "OptimisationSwitches sub-dictionaries");
+                // (localAMIComm: which ranks take part in AMI exchanges; no effect on results.)
                 static const std::set<std::string> known = {"writeNowSignal",
                                                             "stopAtWriteNowSignal",
                                                             "fileModificationSkew",
@@ -5162,7 +5163,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                                             "nProcsSimpleSum",
                                                             "maxThreadFileBufferSize",
                                                             "maxMasterFileBufferSize",
-                                                            "fileHandler"};
+                                                            "fileHandler",
+                                                            "localAMIComm"};
                 // useCombinedWallPatch: the layer shrinker's inverseDistance
                 // wall distance (v2412; read by io::readOptimisationSwitches).
                 if (e->keyword() == "useCombinedWallPatch" && !of13 && io::esiVersion() >= 2412) continue;

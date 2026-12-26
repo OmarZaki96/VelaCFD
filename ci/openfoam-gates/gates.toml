@@ -872,6 +872,13 @@ script = "tests/utilities/create_baffles_thermal_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "topoRefine2606"
+title = "topoSet (patchDistanceToCell, cylinderAnnulusToCell, zone sets) and refineMesh (user coordinate system, mesh in a time directory) on an OpenFOAM v2606 case against stored v2606 output"
+shard = "utilities"
+script = "tests/utilities/topo_refine2606_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "refineMesh2412"
 title = "refineMesh on an OpenFOAM v2412 case (cellMap and refinedCells as v2412 labelIOLists, ASCII and binary) against stored v2412 output"
 shard = "utilities"

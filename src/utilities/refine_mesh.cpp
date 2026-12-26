@@ -59,6 +59,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -70,6 +71,7 @@
 #include "field_files.hpp"
 #include "hex_refinement_faces.hpp"
 #include "mesh_cutter.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/lexer.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -837,15 +839,17 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
     std::size_t hashCap = 1;
     while (hashCap < set.size()) hashCap *= 2;
     LabelHashOrder hash(hashCap, of13 ? 1 : 8);
+    const bool esi2412 = !of13 && !io::foundationDialect() && io::esiVersion() >= 2412;
     for (label c : visit) {
         auto lit = loops.find(c);
         if (lit == loops.end()) continue;
-        if (of13) {
-            // OpenFOAM 13 copies each loop's faces from a map sized to the
-            // loop (filled in loop order).
+        if (of13 || esi2412) {
+            // OpenFOAM 13 and v2412 copy each loop's faces from a map sized
+            // to the loop (filled in loop order; v2412's tables have at
+            // least 8 buckets).
             std::size_t cap = 1;
             while (cap < lit->second.edges.size()) cap *= 2;
-            LabelHashOrder local(cap, 1);
+            LabelHashOrder local(cap, of13 ? 1 : 8);
             for (label f : lit->second.crossed)
                 if (f >= 0) local.insert(f);
             for (label f : local.order()) hash.insert(f);
@@ -1853,6 +1857,65 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
 
 }  // namespace
 
+namespace {
+
+// OpenFOAM v2606 refineMesh "coordinateSystem user": a cartesian or
+// cylindrical coordinate system from userCoeffs; each wanted direction is
+// the system's local axis at the cell centre (coordinateSystem::transform
+// of a unit vector). For a cylindrical system the local x axis is the
+// cell centre's offset from the origin with its axial part removed, made
+// unit (the system's own rotation where that offset is below SMALL), z the
+// axis, y = z ^ x.
+void userDirs(const io::Dictionary& d, const PolyMesh& mesh, const std::vector<std::string>& words,
+              std::vector<std::vector<D3>>& fieldDirs) {
+    const io::Dictionary* uc = d.findDict("userCoeffs");
+    if (!uc) throw std::runtime_error(d.path() + ": userCoeffs not found");
+    const std::string type = uc->getOrDefault<std::string>("type", "cartesian");
+    if (type != "cartesian" && type != "cylindrical")
+        io::refuse(kTool, "coordinateSystem user of type " + type + " (cartesian or cylindrical)");
+    io::Dictionary axes = *uc;
+    axes.remove("type");
+    Vec3 o, e1, e2, e3;
+    fv::options_detail::readCoordinateSystem(axes, o, e1, e2, e3);
+    bool wantN = false, wantT1 = false, wantT2 = false;
+    for (const std::string& w : words) {
+        if (w == "normal")
+            wantN = true;
+        else if (w == "tan1")
+            wantT1 = true;
+        else if (w == "tan2")
+            wantT2 = true;
+        else
+            throw std::runtime_error(w + " is not in enumeration: 3(tan1 tan2 normal)");
+    }
+    const D3 O{o.x, o.y, o.z}, E1{e1.x, e1.y, e1.z}, E2{e2.x, e2.y, e2.z}, E3{e3.x, e3.y, e3.z};
+    const MeshGeometry g = computeGeometry(mesh);
+    const std::size_t n = static_cast<std::size_t>(mesh.nCells);
+    std::vector<D3> nx(n), ny(n), nz(n);
+    for (std::size_t c = 0; c < n; ++c) {
+        D3 x = E1, y = E2;
+        if (type == "cylindrical") {
+            const Vec3& cc = g.cellCentres[c];
+            D3 r = D3{cc.x, cc.y, cc.z} - O;
+            const double a = r.x * E3.x + r.y * E3.y + r.z * E3.z;
+            r = r - D3{a * E3.x, a * E3.y, a * E3.z};
+            const double m = std::sqrt(r.x * r.x + r.y * r.y + r.z * r.z);
+            if (m >= 1e-15) {
+                x = D3{r.x / m, r.y / m, r.z / m};
+                y = cross(E3, x);
+            }
+        }
+        nx[c] = x;
+        ny[c] = y;
+        nz[c] = E3;
+    }
+    if (wantN) fieldDirs.push_back(nz);
+    if (wantT1) fieldDirs.push_back(nx);
+    if (wantT2) fieldDirs.push_back(ny);
+}
+
+}  // namespace
+
 int runRefineMesh(const std::vector<std::string>& argv) {
     if (io::foundationDialect()) return runRefineMesh13(argv);
     std::string caseDir = ".", dictPath, region;
@@ -1891,18 +1954,13 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         const std::string startName = start.name;
         const double startValue = start.value;
         std::error_code ec;
-        for (const auto& e : fs::directory_iterator(root, ec)) {
-            if (!e.is_directory()) continue;
-            const std::string n = e.path().filename().string();
-            if (n == "constant" || n == "system") continue;
-            if (fs::exists(e.path() / regionPath / "polyMesh" / "points", ec) ||
-                fs::exists(e.path() / regionPath / "polyMesh" / "faces", ec))
-                io::refuse(kTool, "a mesh in time directory " + n);
-        }
         std::cout << "Create time\n\n";
         printOptimisationSwitches(control, kTool);
         std::cout << "Create polyMesh for time = " << startName << "\n\n";
-        const std::string pmDir = io::polyMeshDir(caseDir, region);
+        // The mesh instance: the latest time up to the start time holding
+        // polyMesh/faces, else constant (an earlier refineMesh's output).
+        const std::string pmDir = io::meshInstanceDir(caseDir, region, startName == "constant" ? "" : startName);
+        const std::string meshInst = io::meshInstanceName(caseDir, pmDir);
         io::MeshExtras extras;
         const PolyMesh mesh = io::readPolyMesh(pmDir, &extras);
         // A wedge patch is an ordinary boundary patch to multiDirRefinement's
@@ -2009,13 +2067,19 @@ int runRefineMesh(const std::vector<std::string>& argv) {
                 if (!region.empty()) io::refuse(kTool, "coordinateSystem fieldBased with -region");
                 fieldNames = words;
                 geometric = d.get<bool>("geometricCut");
+            } else if (cs == "user" && !io::foundationDialect() && io::esiVersion() >= 2606) {
+                // OpenFOAM v2606: the userCoeffs coordinate system's local
+                // axes at each cell centre (normal = local z, tan1 = local x,
+                // tan2 = local y), in that order whatever the list's.
+                userDirs(d, mesh, words, fieldDirs);
+                geometric = d.get<bool>("geometricCut");
             } else if (cs != "global") {
                 io::refuse(kTool, "coordinateSystem " + cs);
             }
-            const io::Dictionary* gc = cs == "fieldBased" ? nullptr : d.findDict("globalCoeffs");
+            const bool perCell = cs == "fieldBased" || cs == "user";
+            const io::Dictionary* gc = perCell ? nullptr : d.findDict("globalCoeffs");
             if (hexPath) gc = nullptr;
-            if (!gc && !hexPath && cs != "fieldBased")
-                throw std::runtime_error(dp.string() + ": globalCoeffs not found");
+            if (!gc && !hexPath && !perCell) throw std::runtime_error(dp.string() + ": globalCoeffs not found");
             D3 t1{1, 0, 0}, t2{0, 1, 0};
             if (gc) {
                 const auto t1a = gc->get<std::array<double, 3>>("tan1");
@@ -2034,7 +2098,7 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             gTan1 = t1;
             gTan2 = t2;
             bool hasT1 = false, hasT2 = false, hasN = false;
-            for (const std::string& w : hexPath || cs == "fieldBased" ? std::vector<std::string>{} : words) {
+            for (const std::string& w : hexPath || perCell ? std::vector<std::string>{} : words) {
                 bool* flag = w == "tan1" ? &hasT1 : (w == "tan2" ? &hasT2 : (w == "normal" ? &hasN : nullptr));
                 if (!flag) throw std::runtime_error(w + " is not in enumeration: 3(tan1 tan2 normal)");
                 if (*flag) io::refuse(kTool, "direction " + w + " listed twice");
@@ -2044,14 +2108,28 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             if (hasN) dirs.push_back(nrm);
             if (hasT1) dirs.push_back(t1);
             if (hasT2) dirs.push_back(t2);
-            // cellSet(mesh, name) looks for polyMesh/sets from the start time
-            // down to constant: a sets directory in a time directory is
-            // taken from there (not done here).
-            for (const auto& t : io::listTimes(caseDir))
-                if (fs::is_directory(root / t.name / regionPath / "polyMesh" / "sets", ec))
-                    io::refuse(kTool, "cell sets in time directory " + t.name);
-            const std::string setInstance = "constant";
-            const fs::path setPath = fs::path(pmDir) / "sets" / setName;
+            if (hexPath && meshInst != "constant")
+                io::refuse(kTool, "hexRef8 refinement of a mesh in a time directory");
+            // cellSet(mesh, name) looks for a polyMesh/sets directory from
+            // the start time down to the mesh instance (findInstance).
+            std::string setInstance = meshInst;
+            fs::path setDir = fs::path(pmDir) / "sets";
+            {
+                std::vector<io::TimeDir> times = io::listTimes(caseDir);
+                double instValue = -std::numeric_limits<double>::infinity();
+                for (const auto& t : times)
+                    if (t.name == meshInst) instValue = t.value;
+                for (auto t = times.rbegin(); t != times.rend(); ++t) {
+                    if (startName != "constant" && t->value > startValue) continue;
+                    if (startName == "constant" || t->value <= instValue) break;
+                    if (fs::is_directory(root / t->name / regionPath / "polyMesh" / "sets", ec)) {
+                        setInstance = t->name;
+                        setDir = root / t->name / regionPath / "polyMesh" / "sets";
+                        break;
+                    }
+                }
+            }
+            const fs::path setPath = setDir / setName;
             if (!fs::exists(setPath, ec) && !fs::exists(setPath.string() + ".gz", ec))
                 throw std::runtime_error("cannot find cellSet " + setPath.string());
             cells = io::readSetLabels(setPath.string());
@@ -2115,7 +2193,7 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         std::string location;
         if (overwrite) {
             outDir = pmDir;
-            location = (fs::path("constant") / regionPath / "polyMesh").string();
+            location = (fs::path(meshInst) / regionPath / "polyMesh").string();
         } else {
             outDir = root / outTime / regionPath / "polyMesh";
             location = (fs::path(outTime) / regionPath / "polyMesh").string();
@@ -2123,8 +2201,8 @@ int runRefineMesh(const std::vector<std::string>& argv) {
         io::WriteOptions mo = wo;
         mo.pointsMinPrecision = 0;
         // instance/polyMesh/sets/name (no region, relative).
-        std::cout << "Writing refined cells (" << cells.size() << ") to cellSet \""
-                  << (overwrite ? std::string("constant") : outTime) << "/polyMesh/sets/refinedCells\"\n\n";
+        std::cout << "Writing refined cells (" << cells.size() << ") to cellSet \"" << (overwrite ? meshInst : outTime)
+                  << "/polyMesh/sets/refinedCells\"\n\n";
         io::writePolyMesh(out, outDir.string(), mo, &ox, location);
         if (ox.cellZones.empty())
             io::writeZones({}, (outDir / "cellZones").string(), "regIOobject", "cellLabels", mo, location);

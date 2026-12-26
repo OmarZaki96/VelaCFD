@@ -2856,6 +2856,7 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
         std::cout << "Overriding OptimisationSwitches according to controlDict\n";
         for (const io::Entry* e : os->entries()) {
             if (e->isDict()) io::refuse(tool, "OptimisationSwitches sub-dictionaries");
+            // (localAMIComm: which ranks take part in AMI exchanges; no effect on results.)
             static const std::set<std::string> known = {"writeNowSignal",
                                                         "stopAtWriteNowSignal",
                                                         "fileModificationSkew",
@@ -2865,7 +2866,8 @@ void printOptimisationSwitches(const io::ControlDict& control, const char* tool)
                                                         "nProcsSimpleSum",
                                                         "maxThreadFileBufferSize",
                                                         "maxMasterFileBufferSize",
-                                                        "fileHandler"};
+                                                        "fileHandler",
+                                                        "localAMIComm"};
             if (!known.count(e->keyword())) io::refuse(tool, "OptimisationSwitches entry " + e->keyword());
             std::string v;
             for (const io::Token& t : e->stream()) v += (v.empty() ? "" : " ") + t.toString();

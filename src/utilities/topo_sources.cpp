@@ -28,6 +28,7 @@
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/values.hpp"
+#include "vela/models/ras.hpp"
 
 namespace vela::utilities {
 
@@ -247,12 +248,18 @@ std::string boxesText(const std::vector<Box>& boxes) {
 void warn(const std::string& msg) { std::cerr << "--> VelaCFD Warning: " << msg << "\n"; }
 
 const std::vector<std::string>& cellSources() {
-    static const std::vector<std::string> v = {
-        "boxToCell",      "rotatedBoxToCell", "sphereToCell",       "cylinderToCell", "labelToCell",
-        "cellToCell",     "zoneToCell",       "nearestToCell",      "fieldToCell",    "nbrToCell",
-        "faceToCell",     "pointToCell",      "regionToCell",       "regionsToCell",  "boundaryToCell",
-        "patchToCell",    "shapeToCell",      "targetVolumeToCell", "faceZoneToCell", "searchableSurfaceToCell",
-        "clipPlaneToCell"};
+    static const std::vector<std::string> v = {"boxToCell",          "rotatedBoxToCell",
+                                               "sphereToCell",       "cylinderToCell",
+                                               "labelToCell",        "cellToCell",
+                                               "zoneToCell",         "nearestToCell",
+                                               "fieldToCell",        "nbrToCell",
+                                               "faceToCell",         "pointToCell",
+                                               "regionToCell",       "regionsToCell",
+                                               "boundaryToCell",     "patchToCell",
+                                               "shapeToCell",        "targetVolumeToCell",
+                                               "faceZoneToCell",     "searchableSurfaceToCell",
+                                               "clipPlaneToCell",    "cylinderAnnulusToCell",
+                                               "patchDistanceToCell"};
     return v;
 }
 const std::vector<std::string>& faceSources() {
@@ -534,25 +541,75 @@ std::string applyTopoSource(const std::string& type, const io::Dictionary& dict,
         if (ri > 0) s += ", innerRadius = " + formatNumber(ri);
         return s;
     }
-    if (type == "cylinderToCell") {
-        // point1/point2 (v2012+) or p1/p2
+    if (type == "cylinderToCell" || (type == "cylinderAnnulusToCell" && io::esiVersion() >= 2412)) {
+        // point1/point2 (v2012+) or p1/p2; v2412 also takes outerRadius for
+        // radius, and its cylinderAnnulusToCell is cylinderToCell.
         const Vec3 p1 = dict.get<Vec3>(std::string_view(firstKey(dict, {"point1", "p1"})));
         const Vec3 p2 = dict.get<Vec3>(std::string_view(firstKey(dict, {"point2", "p2"})));
-        const double r = dict.get<double>("radius");
+        const double r = io::esiVersion() >= 2412
+                             ? dict.get<double>(std::string_view(firstKey(dict, {"radius", "outerRadius"})))
+                             : dict.get<double>("radius");
         const double ri = dict.getOrDefault<double>("innerRadius", 0.0);
         const Vec3 axis = p2 - p1;
         const double L2 = magSqr(axis);
+        // (v2606 takes the distance from the axis as |d x axis|^2/|axis|^2.)
+        const bool cross2606 = io::esiVersion() >= 2606;
         for (label c = 0; c < nCells; ++c) {
             const Vec3 d = centres[c] - p1;
             const double s = dot(d, axis);
             if (s <= 0 || s >= L2) continue;
-            const double d2 = magSqr(d) - s * s / L2;
+            const double d2 = cross2606 ? magSqr(cross(d, axis)) / L2 : magSqr(d) - s * s / L2;
             if (d2 < r * r && (ri <= 0 || d2 > ri * ri)) selected[c] = 1;
         }
         std::string s = "Adding cells with centre within cylinder, with p1 = " + formatVector(p1) +
                         ", p2 = " + formatVector(p2) + ", radius = " + formatNumber(r);
         if (ri > 0) s += ", innerRadius = " + formatNumber(ri);
         return s;
+    }
+    if (type == "patchDistanceToCell" && io::esiVersion() >= 2606) {
+        // OpenFOAM v2606: cells whose patchWave distance (the meshWave wall
+        // distance from the named patches, walls corrected) lies in
+        // [minDistance, distance].
+        const auto names = readNames(dict, dict.found("patches") ? "patches" : "patch");
+        const double dist = dict.get<double>("distance");
+        const double minDist = dict.getOrDefault<double>("minDistance", 0.0);
+        if (dist < 0 || minDist < 0) throw std::runtime_error(dict.path() + ": negative distance");
+        if (minDist > dist)
+            throw std::runtime_error(dict.path() + ": minDistance (" + formatNumber(minDist) +
+                                     ") must not exceed distance (" + formatNumber(dist) + ")");
+        std::string flat = "(";
+        for (std::size_t i = 0; i < names.size(); ++i) flat += (i ? " " : "") + names[i].text;
+        flat += ")";
+        std::string msg = "Adding cells within distance [" + formatNumber(minDist) + ", " + formatNumber(dist) +
+                          "] from patches: " + flat + " ...";
+        PolyMesh marked = mesh;
+        label nPatches = 0, nPatchFaces = 0;
+        for (std::size_t p = 0; p < marked.patches.size(); ++p) {
+            Patch& patch = marked.patches[p];
+            bool hit = false;
+            for (const auto& n : names) {
+                hit = hit || n.matches(patch.name);
+                if (ctx.extras && p < ctx.extras->patches.size())
+                    for (const auto& g : ctx.extras->patches[p].groups) hit = hit || n.matches(g);
+            }
+            if (hit) {
+                patch.type = "wall";
+                ++nPatches;
+                nPatchFaces += patch.size;
+            } else if (isWallPatchType(patch.type)) {
+                patch.type = "patch";
+            }
+        }
+        esiPatchWarnings(names, mesh, ctx, nPatches > 0);
+        if (nPatches == 0) return msg;
+        msg += "\nComputing distance from " + std::to_string(nPatches) + " patch(es) with " +
+               std::to_string(nPatchFaces) + " faces total ...";
+        const models::WallDistance wd = models::meshWaveWallDistance(marked, geo, true);
+        for (label c = 0; c < nCells; ++c) {
+            const double d = wd.cells[static_cast<std::size_t>(c)];
+            if (d >= minDist && d <= dist) selected[c] = 1;
+        }
+        return msg;
     }
     if (type == "searchableSurfaceToCell") {
         // Cells whose centre the closed analytic surface encloses (OpenFOAM

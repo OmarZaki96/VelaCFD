@@ -1,0 +1,64 @@
+Reading topoSetDict
+Time = 0
+    mesh not changed.
+Created cellSet d1
+    Applying source patchDistanceToCell
+    Adding cells within distance [0, 0.12] from patches: (lid) ...
+    Computing distance from 1 patch(es) with 16 faces total ...
+    cellSet d1 now size 32
+Created cellSet d2
+    Applying source patchDistanceToCell
+    Adding cells within distance [0, 0.2] from patches: (lid floor) ...
+    Computing distance from 2 patch(es) with 32 faces total ...
+    cellSet d2 now size 96
+Created cellSet d3
+    Applying source patchDistanceToCell
+    Adding cells within distance [0.1, 0.3] from patches: ("(left|right).*") ...
+    Computing distance from 2 patch(es) with 28 faces total ...
+    cellSet d3 now size 84
+Read set cellSet d3 size:84
+    Applying source patchDistanceToCell
+    Removing cells within distance [0, 0.15] from patches: (sides) ...
+    Computing distance from 2 patch(es) with 28 faces total ...
+    cellSet d3 now size 56
+Created cellSet d4
+    Applying source patchDistanceToCell
+    Adding cells within distance [0.05, 0.25] from patches: (sides lid) ...
+    Computing distance from 3 patch(es) with 44 faces total ...
+    cellSet d4 now size 102
+Created cellSet c1
+    Applying source cylinderToCell
+    Adding cells with centres within cylinder, with point1 = (0.1 0.2 -1), point2 = (0.7 0.9 1), radius = 0.3
+    cellSet c1 now size 72
+Created cellSet c2
+    Applying source cylinderToCell
+    Adding cells with centres within cylinder, with point1 = (0.5 0.5 -1), point2 = (0.5 0.5 1), radius = 0.4, inner radius = 0.2
+    cellSet c2 now size 84
+Created cellSet c3
+    Applying source cylinderAnnulusToCell
+    Adding cells with centres within cylinder, with point1 = (0.4 0.6 -1), point2 = (0.4 0.6 1), radius = 0.45, inner radius = 0.15
+    cellSet c3 now size 127
+Created cellZoneSet z1
+    Applying source setToCellZone
+    Adding all cells from cell set: c3 ...
+    cellZoneSet z1 now size 127
+Created faceSet f1
+    Applying source cellToFace
+    Adding faces according to cell sets: (d1)
+    faceSet f1 now size 146
+Created faceZoneSet fz1
+    Applying source setToFaceZone
+    Adding all faces from face set: f1 ...
+    faceZoneSet fz1 now size 146
+Created pointSet p1
+    Applying source cellToPoint
+    Adding points in cell sets: (c1)
+    pointSet p1 now size 184
+Created pointZoneSet pz1
+    Applying source setToPointZone
+    Adding all points from point set: p1 ...
+    pointZoneSet pz1 now size 184
+Created cellSet r1
+    Applying source cylinderAnnulusToCell
+    Adding cells with centres within cylinder, with point1 = (0.5 0.5 -1), point2 = (0.5 0.5 1), radius = 0.4, inner radius = 0.15
+    cellSet r1 now size 95

@@ -1,0 +1,8 @@
+Reading topoSetDict_level2
+Time = 1
+    mesh not changed.
+Created cellSet r1
+    Applying source patchDistanceToCell
+    Adding cells within distance [0, 0.25] from patches: (floor) ...
+    Computing distance from 1 patch(es) with 16 faces total ...
+    cellSet r1 now size 60
