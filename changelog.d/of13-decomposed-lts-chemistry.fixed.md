@@ -1,0 +1,1 @@
+- Decomposed reacting runs with local time stepping smooth the time scale across processor patches, and with mechanism reduction every process solves the species active on any process (OpenFOAM's `syncSpeciesActive`), so OpenFOAM 13's DLR_A_LTS runs on 6 processes instead of stalling.

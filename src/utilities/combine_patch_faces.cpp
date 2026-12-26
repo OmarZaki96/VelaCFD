@@ -357,6 +357,7 @@ std::vector<std::vector<label>> mergeSets(const PolyMesh& mesh, double featureCo
 
 int runCombinePatchFaces(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
+    bool noOverwrite = false;
     bool overwrite = false;
     double concaveAngle = 30;
     std::vector<std::string> positional;
@@ -365,14 +366,17 @@ int runCombinePatchFaces(const std::vector<std::string>& argv) {
             const std::string& s = argv[i];
             if (s == "-case" && i + 1 < argv.size()) {
                 caseDir = argv[++i];
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-concaveAngle" && i + 1 < argv.size()) {
                 concaveAngle = std::stod(argv[++i]);
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela combinePatchFaces [-case <dir>] [-overwrite] [-concaveAngle <deg>] "
-                             "<featureAngle>\n"
-                             "Combines the faces of a cell on the same patch, as OpenFOAM's combinePatchFaces does.\n";
+                std::cout
+                    << "Usage: vela combinePatchFaces [-case <dir>] [-overwrite] [-noOverwrite] [-concaveAngle <deg>] "
+                       "<featureAngle>\n"
+                       "Combines the faces of a cell on the same patch, as OpenFOAM's combinePatchFaces does.\n";
                 return 0;
             } else if (s.size() > 1 && s[0] == '-' &&
                        !(std::isdigit(static_cast<unsigned char>(s[1])) || s[1] == '.')) {
@@ -389,6 +393,12 @@ int runCombinePatchFaces(const std::vector<std::string>& argv) {
         const double concaveSin = std::sin(concaveAngle * pi / 180.0);
 
         const fs::path root(caseDir);
+        // OpenFOAM 13 overwrites by default; -noOverwrite writes the mesh to
+        // the next time.
+        if (io::isFoundationCase(caseDir))
+            overwrite = !noOverwrite;
+        else if (noOverwrite)
+            io::refuse(kTool, "-noOverwrite outside OpenFOAM 13 cases");
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;

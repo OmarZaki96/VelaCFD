@@ -47,7 +47,10 @@ exercised on dedicated GPU runners.
    Branch names: `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `perf/<topic>`.
 2. Keep each pull request focused on one change. Smaller PRs are reviewed faster.
 3. Add or update tests. Numerical changes should include a regression or
-   validation case (for example against an OpenFOAM tutorial result).
+   validation case (for example against an OpenFOAM tutorial result). An
+   OpenFOAM comparison is added as a `[[gate]]` entry in
+   `ci/openfoam-gates/gates.toml`, not as a new step in the CI workflow; its
+   stored reference files go under `tests/<area>/data/<gate>/`.
 4. Run the formatter and the test suite locally.
 5. Open a pull request using the template, link the issue it closes, and fill
    in the checklist.

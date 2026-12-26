@@ -1,0 +1,2 @@
+- `foamPostProcess -region <name>` (OpenFOAM 13): functions on a region's mesh and fields, the graphs and surfaces written to `postProcessing/<region>/<name>` as OpenFOAM 13 does (CHT wallBoiling).
+- `foamPostProcess -solver multiphaseEuler` with OpenFOAM 13's `populationBalanceSetSizeDistribution` (fixedValue and multiFixedValue distributions, from a file or inline), serial or `-parallel` (pipeBend): writes the velocity group's size fractions as OpenFOAM 13 does.

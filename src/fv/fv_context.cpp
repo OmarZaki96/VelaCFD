@@ -335,6 +335,8 @@ void FvContext::pinGhosts(const T* x, label first, const std::vector<T>& values)
     p.values.assign(bytes);
 }
 
+label FvContext::nProcessorGhosts() const { return halo_ ? halo_->nGhosts() : 0; }
+
 void FvContext::unpinGhosts(const void* x) const {
     if (!ghostPins_.empty()) ghostPins_.erase(x);
 }
