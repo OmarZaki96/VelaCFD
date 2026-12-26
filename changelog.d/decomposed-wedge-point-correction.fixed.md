@@ -1,0 +1,1 @@
+- Decomposed runs of moving wedge (axisymmetric) meshes: the wedge point correction and the wedge and symmetryPlane point constraints now use the patch normal averaged over all processors, as OpenFOAM does. Each processor used its own average, which tilted the moved points by 1e-8 (decomposed `movingCone`: meshPhi 1.3e-8 and p 4e-8 off after 3 steps, now 1e-12).

@@ -3682,6 +3682,49 @@ amrParallelGate cavityRefineParallel cavityRefine 3 0.1
 amrParallelGate cellZoneRefineParallel cavityRefine2DMRF 3 0.05 mesh
 amrParallelGate prismRefineZonesParallel prismRefineZones 2 0.02 mesh
 
+# movingConeParallel: movingCone decomposed over 2 processors (simple 2 1 1)
+# and run with pimpleFoam -parallel and vela -parallel for 3 steps. The
+# wedge point correction takes the wedge patch's normal averaged over all
+# processors (gAverage), as the wedge and symmetryPlane point constraints
+# do; a processor's own average tilts its points' z by 1e-8. Each
+# processor's fields are compared; the must-fail control changes nu by 0.1%.
+movingParallelGate() {  # name base-case nProcs end
+    local name=$1 n=$3 end=$4
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    local c="$WORK/$name" v="$WORK/${name}_vela" k p nu
+    rm -rf "$c" && mkdir -p "$c" && cp -r "$WORK/$2/0" "$WORK/$2/constant" "$WORK/$2/system" "$c/"
+    rm -rf "$c"/[1-9]* "$c"/0.[0-9]* "$c"/processor*
+    fd -entry endTime -set "$end" "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 1 "$c/system/controlDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s 1 1); delta 0.001; }\n' \
+        "$n" "$n" > "$c/system/decomposeParDict"
+    (cd "$c" && decomposePar > log.decomposePar 2>&1) || { echo "$name: decomposePar failed"; fail=1; return; }
+    for k in "$v" "${v}_control"; do rm -rf "$k"; cp -r "$c" "$k"; done
+    nu=$(foamDictionary -entry nu -value "$c/constant/transportProperties" | awk '{print $NF}')
+    fd -entry nu -set "$(python3 -c "print(repr(float('$nu') * 1.001))")" "${v}_control/constant/transportProperties"
+    (cd "$c" && $MPIRUN -np "$n" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+        { echo "$name: pimpleFoam -parallel failed"; tail "$c/log.pimpleFoam"; fail=1; return; }
+    for k in "$v" "${v}_control"; do
+        (cd "$k" && OMP_NUM_THREADS=1 $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err) ||
+            { echo "$name: vela -parallel failed in $k"; tail "$k/log.vela" "$k/log.vela.err"; fail=1; return; }
+    done
+    echo "== $name (vela -parallel as pimpleFoam -parallel, $n processors)"
+    for ((p = 0; p < n; ++p)); do
+        python3 "$HERE/compare_refined.py" "$v/processor$p" "$end" "$c/processor$p" "$end" 1e-10 U p phi meshPhi cellMotionUx ||
+            fail=1
+    done
+    if python3 "$HERE/compare_refined.py" "${v}_control/processor0" "$end" "$c/processor0" "$end" 1e-10 U p > /dev/null 2>&1; then
+        echo "  must-fail control: NOT detected"
+        fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+}
+movingParallelGate movingConeParallel movingCone 2 1.5e-05
+
 # cavityRefineParallelRestart / cavityRefineParallelFromVela: the decomposed
 # run restarted at 0.04 from the processor meshes OpenFOAM (Restart) or
 # Vela (FromVela) wrote, as pimpleFoam -parallel restarts it. The

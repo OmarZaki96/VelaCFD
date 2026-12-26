@@ -528,12 +528,16 @@ public:
     explicit TwoDCorrector(const PolyMesh& mesh) {
         const MeshGeometry g = computeGeometry(mesh);
         for (const Patch& p : mesh.patches) {
-            if (p.type == "wedge" && p.size > 0 && mode_ == 0) {
-                Vec3 s{0, 0, 0};
-                for (label f = p.start; f < p.start + p.size; ++f) s = s + g.faceAreas[f] / mag(g.faceAreas[f]);
-                // OpenFOAM's wedge patch normal: the plain average of the
-                // face unit normals (not normalised again).
-                const Vec3 n = s / static_cast<scalar>(p.size);
+            if (p.type != "wedge" || mode_ != 0) continue;
+            Vec3 s{0, 0, 0};
+            for (label f = p.start; f < p.start + p.size; ++f) s = s + g.faceAreas[f] / mag(g.faceAreas[f]);
+            // OpenFOAM's wedge patch normal: the plain average of the face
+            // unit normals (not normalised again), over all processors
+            // (gAverage) in a decomposed run.
+            scalar sums[4] = {s.x, s.y, s.z, static_cast<scalar>(p.size)};
+            if (parallel::active()) parallel::sum(sums, 4);
+            if (sums[3] > 0) {
+                const Vec3 n = Vec3{sums[0], sums[1], sums[2]} / sums[3];
                 auto part = [](scalar x) {
                     return x > 0 ? std::max(x, scalar(0.5)) - scalar(0.5) : -(std::max(-x, scalar(0.5)) - scalar(0.5));
                 };
@@ -2264,17 +2268,26 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
             const PointPatch& pp = pointPatches_[i];
-            if (p.size == 0) continue;
             const bool planar = p.type == "wedge" || p.type == "symmetryPlane";
             const bool slip = p.type == "symmetry" || p.type == "empty";
             if (!planar && !slip) continue;
-            any = true;
             if (planar) {
+                // The patch normal of OpenFOAM's wedge and symmetryPlane
+                // patches averages the face normals over all processors.
                 Vec3 s{0, 0, 0};
                 for (label f = p.start; f < p.start + p.size; ++f) s = s + g.faceAreas[f] / mag(g.faceAreas[f]);
+                if (parallel::active()) {
+                    scalar sv[3] = {s.x, s.y, s.z};
+                    parallel::sum(sv, 3);
+                    s = Vec3{sv[0], sv[1], sv[2]};
+                }
+                if (p.size == 0) continue;
+                any = true;
                 const Vec3 n = unit(s);
                 for (label q : pp.points) pc[static_cast<std::size_t>(q)].apply(n);
             } else {
+                if (p.size == 0) continue;
+                any = true;
                 const std::vector<Vec3> pn = pointNormals(p);
                 for (label q : pp.points) {
                     if (mag(pn[q]) > 0) pc[static_cast<std::size_t>(q)].apply(unit(pn[q]));
