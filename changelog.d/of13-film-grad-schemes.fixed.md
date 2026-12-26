@@ -1,0 +1,2 @@
+- OpenFOAM 13 isothermalFilm/film: gradient schemes other than `filmGauss` (leastSquares, limited, pointLinear, ...) are now used as written; Vela had silently replaced them with Gauss linear (rivuletPanel was up to 100% off). Time schemes other than Euler are now refused instead of silently run as Euler.
+- OpenFOAM 13 `isothermalFilm` with `nCorrectors` 2 or more now interpolates the film fraction again in every corrector, as OpenFOAM 13 does (velocity differed by 2e-5).

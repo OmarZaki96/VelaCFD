@@ -1403,6 +1403,28 @@ bool useLocalOrder(const LduAddressing& a) {
     const int m = localOrderMode();
     return m >= 2 || (m == 1 && a.numberingScattered());
 }
+// DIC block size of a level. On a large 3-D mesh a block of 1024 cells
+// can be a small part of one front of cells (cells at the same distance
+// from where a Cuthill-McKee order starts; the cell numbering of a well
+// numbered mesh advances front by front too), so the couplings from front
+// to front fall between blocks and the smoother barely couples them. The
+// finest level's blocks are doubled until they hold the widest front, but
+// stay at most a sixteenth of the level. OpenFOAM 14 wave3D (3.2M cells,
+// widest front 37k): 155 V-cycles in the first step's pressure solves with
+// 1024-cell blocks, 30 with 64k; v2412 DTCHull (846k cells, 19k): 317 in
+// 3 steps, 70 with 32k (OpenFOAM 72). This depends only on the mesh;
+// VELA_GAMG_DIC_BLOCK, when set, is used as given.
+label levelDicBlock(label level, const LduAddressing& a) {
+    const label b = dicBlockSize();
+    static const bool fixed = [] {
+        const char* e = std::getenv("VELA_GAMG_DIC_BLOCK");
+        return e && *e;
+    }();
+    if (fixed || b <= 0 || level != 0) return b;
+    label w = b;
+    while (w < a.cuthillMcKeeMaxFront() && 2 * w <= a.nCells() / 16) w *= 2;
+    return w;
+}
 
 // DIC sweeps from shared memory (dicSweepShared) where a block's data fits
 // (VELA_GAMG_DIC_SHARED=0: always from global memory).
@@ -1442,7 +1464,8 @@ void GAMGHierarchy::updateDic() {
         const LduMatrix& A = matrix(l);
         Level& lev = *levels_[l];
         ensureSize(lev.rD, A.nCells());
-        const BlockSchedule& bs = A.addressing().blockSchedule(dicBlockSize(), useLocalOrder(A.addressing()));
+        const BlockSchedule& bs =
+            A.addressing().blockSchedule(levelDicBlock(l, A.addressing()), useLocalOrder(A.addressing()));
         dicFactor(A.view(), bs, lev.rD.data());
         const label nE = bs.entStart.size() > 0 ? static_cast<label>(bs.entPos.size()) : 0;
         ensureSize(lev.dicCoef, nE);
@@ -2500,7 +2523,8 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
 #endif
         d.postForward = !symmetric;
         if (dicActive_ && l < std::min({fuseStart_, L, dicLevels()})) {
-            const BlockSchedule& bs = A.addressing().blockSchedule(dicBlockSize(), useLocalOrder(A.addressing()));
+            const BlockSchedule& bs =
+                A.addressing().blockSchedule(levelDicBlock(l, A.addressing()), useLocalOrder(A.addressing()));
             d.dic = true;
             d.dicOnly = dicMode_ == 2;
             if constexpr (std::is_same_v<V, scalar>) {

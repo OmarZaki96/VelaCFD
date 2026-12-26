@@ -1687,18 +1687,6 @@ PBiCG::PBiCG(SolverControls c) : LinearSolver(std::move(c)) {}
 PBiCG::~PBiCG() = default;
 
 SolverPerformance PBiCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
-    if (A.addressing().hasInterfaces()) {
-        // PBiCG needs A^T x, and VelaCFD's interface entries (processor and
-        // other coupled patches) hold only their own side's coefficient.
-        if (!coupled_) {
-            coupled_ = std::make_unique<PBiCGStab>(controls_);
-            io::notices().approximated(
-                controls_.noticeFile, controls_.noticeKey.empty() ? "solver" : controls_.noticeKey + "/solver",
-                "PBiCG on a matrix with coupled (processor, cyclic, AMI) interfaces is run as PBiCGStab with the "
-                "same preconditioner and tolerances; with loose tolerances the results differ from OpenFOAM's");
-        }
-        return coupled_->solve(A, x, b);
-    }
     const label n = A.nCells();
     SolverPerformance perf;
     perf.solverName = controls_.preconditioner + "PBiCG";

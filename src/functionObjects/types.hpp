@@ -2309,10 +2309,12 @@ public:
 private:
     std::string field_, scheme_, phiName_;
     fv::DivScheme div_;  // CoBlended: the convection scheme
-    double tolerance_ = 1e-3;
     std::unique_ptr<fv::volScalarField> result_;
     io::DimensionSet dims_;
     bool headerWritten_ = false;
+    // DEShybrid: the scheme. tolerance_: the count tolerance.
+    std::shared_ptr<const fv::DesHybridScheme> des_;
+    scalar tolerance_ = scalar(1e-3);
 };
 
 // nearWallFields: copies of fields whose values on the selected patches are
@@ -2681,6 +2683,8 @@ private:
     std::vector<scalar> volumes_;
     io::DimensionSet dims_;
     bool headerWritten_ = false;
+    bool noDes_ = false;  // no DES model: the field stays 0, execute only logs
+    void writeHeader();
 };
 
 // fluxSummary: positive, negative, net and absolute flux through faceZones,

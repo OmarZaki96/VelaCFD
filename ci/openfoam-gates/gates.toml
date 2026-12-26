@@ -1249,6 +1249,13 @@ script = "tests/parallel/parallel_validation.sh"
 estimate = 1210
 
 [[gate]]
+name = "v2412MDLimitedParallel"
+title = "cellMDLimited gradients on a 2-processor mesh (TJunction k-epsilon, one step) against stored OpenFOAM v2412 results"
+shard = "heat-a"
+script = "tests/parallel/v2412_md_limited_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "fileHandler"
 title = "OpenFOAM file handlers (collated, masterUncollated, ioRanks, roots) on the v1912 IO/fileHandler tutorial"
 shard = "heat-a"
@@ -1309,6 +1316,13 @@ name = "des2412"
 title = "OpenFOAM v2412 SpalartAllmarasDDES (ft2 switch), turbulenceFields fd/LESRegion and Curle (v2412 banner) against stored v2412 results"
 shard = "heat-a"
 script = "tests/solvers/des2412_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "zdes2412"
+title = "OpenFOAM v2412 SpalartAllmarasDDES ZDES2020 shielding, DEShybrid nutLim (GAM), blendingFactor of DEShybrid and DESModelRegions without a DES model against stored v2412 results"
+shard = "heat-a"
+script = "tests/solvers/zdes2412_validation.sh"
 estimate = 1
 
 [[gate]]

@@ -392,7 +392,7 @@ const std::vector<label>& LduAddressing::cuthillMcKeeOrder() const {
     for (label c = 0; c < n; ++c) starts[c] = c;
     std::sort(starts.begin(), starts.end(), before);
     std::vector<char> seen(n, 0);
-    std::vector<label> order;
+    std::vector<label> order, front(n, 0), width;
     order.reserve(n);
     for (label s : starts) {
         if (seen[s]) continue;
@@ -405,14 +405,27 @@ const std::vector<label>& LduAddressing::cuthillMcKeeOrder() const {
             for (label k = off[c]; k < off[c + 1]; ++k) {
                 if (!seen[nbr[k]]) {
                     seen[nbr[k]] = 1;
+                    front[nbr[k]] = front[c] + 1;
                     order.push_back(nbr[k]);
                 }
             }
             std::sort(order.begin() + static_cast<std::ptrdiff_t>(first), order.end(), before);
         }
     }
+    // Widest front (cells at the same distance from a start), over all
+    // components together.
+    for (label c = 0; c < n; ++c) {
+        if (front[c] >= static_cast<label>(width.size())) width.resize(front[c] + 1, 0);
+        ++width[front[c]];
+    }
+    cmMaxFront_ = width.empty() ? 0 : *std::max_element(width.begin(), width.end());
     cmOrder_ = std::move(order);
     return cmOrder_;
+}
+
+label LduAddressing::cuthillMcKeeMaxFront() const {
+    cuthillMcKeeOrder();
+    return cmMaxFront_;
 }
 
 bool LduAddressing::numberingScattered() const {
@@ -426,7 +439,12 @@ bool LduAddressing::numberingScattered() const {
             byNumber += hLower_[f] / run != hUpper_[f] / run;
             byOrder += rank[hLower_[f]] / run != rank[hUpper_[f]] / run;
         }
-        scattered_ = 2 * byNumber > nFaces_ && byNumber > 2 * byOrder ? 1 : 0;
+        // 1.4x: on 3-D meshes a Cuthill-McKee front is itself wider than a
+        // run, so even a good order crosses many runs. Measured (fine
+        // level): well-numbered 3-D meshes reach 1.27 (DTCHull after
+        // renumberMesh), refineMesh's OpenFOAM 14 wave3D 1.58, refined 2-D
+        // meshes 6 to 9.
+        scattered_ = 2 * byNumber > nFaces_ && 5 * byNumber > 7 * byOrder ? 1 : 0;
     }
     return scattered_ == 1;
 }

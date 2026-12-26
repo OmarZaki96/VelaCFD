@@ -1057,13 +1057,17 @@ void regionBoundary(label nb, const char* wall, scalar* b) {
 
 DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    result_ = dict.getOrDefault<std::string>("result", name_);
+    // The default result name: the object's name in v1912, "regions" in
+    // v2412 (scopedName, without the name prefix unless useNamePrefix).
+    std::string def = name_;
+    if (io::v2412Dialect())
+        def = dict.getOrDefault<bool>("useNamePrefix", false) ? name_ + ":regions" : std::string("regions");
+    result_ = dict.getOrDefault<std::string>("result", def);
     if (host.compressible()) io::refuse("functionObjects", "DESModelRegions in compressible solvers");
     field_ = std::make_unique<fv::volScalarField>(host.context(), result_, scalar(0), "calculated");
-    if (!host.turbulence().lesRegion(field_->internal().data())) {
-        throw std::runtime_error(dict.path() + ": DESModelRegions needs a DES model (found " +
-                                 host.turbulence().type() + ")");
-    }
+    // Without a DES model OpenFOAM keeps the field at 0, writes the file
+    // header and only logs at each execute.
+    noDes_ = !host.turbulence().lesRegion(field_->internal().data());
     // Wall faces (boundary-face flags) for the boundary values.
     const auto& pl = host.context().patches();
     const label nInt = host.context().nInternalFaces();
@@ -1075,9 +1079,24 @@ DESModelRegions::DESModelRegions(Host& host, std::string name, const io::Diction
     volumes_ = computeGeometry(host.polyMesh()).cellVolumes;
     publish(*field_, &dims_);
     if (log_) host.log() << "DESModelRegions " << name_ << ":\n\n";
+    if (noDes_) writeHeader();
+}
+
+void DESModelRegions::writeHeader() {
+    DatFile& f = file("DESModelRegions");
+    if (headerWritten_) return;
+    f.header("DES model region coverage (% volume)");
+    f.columns({"LES", "RAS"});
+    headerWritten_ = true;
 }
 
 void DESModelRegions::execute() {
+    if (noDes_) {
+        if (log_)
+            host_.log() << "DESModelRegions " << name_
+                        << " execute:\n    No DES turbulence model found in database\n\n";
+        return;
+    }
     // As OpenFOAM v1912: the LES cells' share of the volume, in per cent.
     host_.turbulence().lesRegion(field_->internal().data());
     if (!host_.turbulence().lesRegionBoundary(field_->boundary().data()))
@@ -1100,12 +1119,8 @@ void DESModelRegions::execute() {
         host_.log() << "DESModelRegions " << name_ << " execute:\n    LES = " << host_.num(lesPct)
                     << " % (volume)\n    RAS = " << host_.num(rasPct) << " % (volume)\n\n";
     }
+    writeHeader();
     DatFile& f = file("DESModelRegions");
-    if (!headerWritten_) {
-        f.header("DES model region coverage (% volume)");
-        f.columns({"LES", "RAS"});
-        headerWritten_ = true;
-    }
     // The time as a number, unpadded (v1912).
     f.os() << f.fmt(host_.time());
     f << lesPct << rasPct;
@@ -1523,8 +1538,10 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
     field_ = dict.get<std::string>("field");
     const std::string phi = dict.getOrDefault<std::string>("phi", "phi");
     phiName_ = phi;
-    tolerance_ = dict.getOrDefault<double>("tolerance", 1e-3);
-    if (!(tolerance_ > 0 && tolerance_ < 1)) throw std::runtime_error(dict.path() + "/tolerance: must be in (0, 1)");
+    tolerance_ = static_cast<scalar>(dict.getOrDefault<double>("tolerance", 1e-3));
+    // v2412 requires 0 < tolerance < 1; v1912 accepts the closed range.
+    const bool tolOk = io::v2412Dialect() ? (tolerance_ > 0 && tolerance_ < 1) : (tolerance_ >= 0 && tolerance_ <= 1);
+    if (!tolOk) throw std::runtime_error(dict.path() + ": tolerance must be in the range 0 to 1");
     const std::string term = "div(" + phi + "," + field_ + ")";
     const io::Dictionary& div = host.schemes().dict().subDict("divSchemes");
     const io::Entry* e = div.findEntry(term);
@@ -1533,6 +1550,17 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
         throw std::runtime_error(div.path() + ": entry '" + term + "' not found (blendingFactor " + name_ + ")");
     for (const io::Token& t : e->stream()) {
         if (!t.isWord()) continue;
+        if (t.text == "DEShybrid" && scheme_.empty()) {
+            // The DEShybrid factor sigma, reduced to each cell's minimum
+            // over its faces (v2412; v1912 gives 1 - that minimum, as for
+            // every blended scheme).
+            const fv::DivScheme ds = host.schemes().div(div.findEntry(term) ? term : "default");
+            if (ds.interp.kind != fv::Interp::DEShybrid || !ds.interp.des)
+                throw std::runtime_error(div.path() + ": could not read the DEShybrid scheme of " + term);
+            des_ = ds.interp.des;
+            scheme_ = t.text;
+            continue;
+        }
         if (t.text != "Gauss" && t.text != "bounded" && scheme_.empty()) scheme_ = t.text;
     }
     if (scheme_ == "CoBlended") {
@@ -1540,7 +1568,7 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
         div_ = fv::parseDivScheme(host.schemes().entry("divSchemes", term));
         if (host.context().mesh().nGhosts() > 0)
             io::refuse("functionObjects", dict.path() + ": blendingFactor of CoBlended on a mesh with coupled patches");
-    } else if (scheme_.find("lended") != std::string::npos || scheme_ == "DEShybrid") {
+    } else if (!des_ && (scheme_.find("lended") != std::string::npos || scheme_ == "DEShybrid")) {
         io::refuse("functionObjects", dict.path() + ": blendingFactor of the blended scheme " + scheme_);
     }
     if (!scalarField(field_) && !vectorField(field_))
@@ -1552,29 +1580,81 @@ BlendingFactor::BlendingFactor(Host& host, std::string name, const io::Dictionar
 }
 
 void BlendingFactor::execute() {
-    if (div_.interp.kind != fv::Interp::CoBlended) return;
-    const fv::surfaceScalarField* phi =
-        phiName_ == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(phiName_);
-    if (!phi) throw std::runtime_error("blendingFactor " + name_ + ": flux " + phiName_ + " not found");
-    const std::vector<scalar> bf = fv::fvc::coBlendedFactor(*phi, *div_.interp.local).toHost();
-    const PolyMesh& mesh = host_.polyMesh();
-    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
-    std::vector<scalar> lo(sz(mesh.nCells), std::numeric_limits<scalar>::max());
-    const auto take = [&](label c, scalar v) { lo[sz(c)] = std::min(lo[sz(c)], v); };
-    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
-        take(mesh.owner[sz(f)], bf[sz(f)]);
-        take(mesh.neighbour[sz(f)], bf[sz(f)]);
+    if (des_) {
+        const fv::FvContext& ctx = host_.context();
+        const fv::SurfaceField<scalar> ff = fv::fvc::desHybridBlendingFactor(ctx, *des_);
+        const FvMeshView m = ctx.mesh().view();
+        const scalar* fv = ff.values().data();
+        scalar* out = result_->internal().data();
+        const scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
+        // v1912 writes 1 - the minimum for every blended scheme, DEShybrid too.
+        const bool oneMinus = !io::v2412Dialect();
+        parallel_for(
+            ctx.nCells(), VELA_LAMBDA(label c) {
+                scalar r = great;
+                for (label k = m.cellFaceOffsets[c]; k < m.cellFaceOffsets[c + 1]; ++k) {
+                    const scalar x = fv[m.cellFaces[k]];
+                    r = x < r ? x : r;
+                }
+                out[c] = oneMinus ? 1 - r : r;
+            });
+    } else {
+        if (div_.interp.kind != fv::Interp::CoBlended) return;
+        const fv::surfaceScalarField* phi =
+            phiName_ == host_.phi().name() ? &host_.phi() : host_.findSurfaceField(phiName_);
+        if (!phi) throw std::runtime_error("blendingFactor " + name_ + ": flux " + phiName_ + " not found");
+        const std::vector<scalar> bf = fv::fvc::coBlendedFactor(*phi, *div_.interp.local).toHost();
+        const PolyMesh& mesh = host_.polyMesh();
+        const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+        std::vector<scalar> lo(sz(mesh.nCells), std::numeric_limits<scalar>::max());
+        const auto take = [&](label c, scalar v) { lo[sz(c)] = std::min(lo[sz(c)], v); };
+        for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+            take(mesh.owner[sz(f)], bf[sz(f)]);
+            take(mesh.neighbour[sz(f)], bf[sz(f)]);
+        }
+        for (const Patch& p : mesh.patches) {
+            if (p.type == "empty") continue;  // OpenFOAM's empty patch fields have no faces
+            for (label i = 0; i < p.size; ++i) take(mesh.owner[sz(p.start + i)], bf[sz(p.start + i)]);
+        }
+        for (scalar& v : lo) v = scalar(1) - v;
+        result_->setInternal(lo);
     }
-    for (const Patch& p : mesh.patches) {
-        if (p.type == "empty") continue;  // OpenFOAM's empty patch fields have no faces
-        for (label i = 0; i < p.size; ++i) take(mesh.owner[sz(p.start + i)], bf[sz(p.start + i)]);
-    }
-    for (scalar& v : lo) v = scalar(1) - v;
-    result_->setInternal(lo);
     result_->correctBoundaryConditions();
 }
 
 void BlendingFactor::write() {
+    if (des_) {
+        if (log_)
+            host_.log() << "    functionObjects::blendingFactor " << name_ << " writing field: " << result_->name()
+                        << "\n";
+        writeField(solvers::toFieldData(*result_, dims_, "zeroGradient"));
+        const std::vector<scalar> v = result_->internal().toHost();
+        scalar n[3] = {0, 0, 0};
+        for (scalar x : v) {
+            if (x < tolerance_)
+                n[0] += 1;
+            else if (x > 1 - tolerance_)
+                n[1] += 1;
+            else
+                n[2] += 1;
+        }
+        if (parallel::nRanks() > 1) parallel::sum(n, 3);
+        long long c[3];
+        for (int i = 0; i < 3; ++i) c[i] = std::llround(static_cast<double>(n[i]));
+        if (log_)
+            host_.log() << "    scheme 1 cells :  " << c[0] << "\n    scheme 2 cells :  " << c[1]
+                        << "\n    blended cells  :  " << c[2] << "\n\n";
+        DatFile& f = file("blendingFactor");
+        if (!headerWritten_) {
+            f.header("Blending factor");
+            f.columns({"Scheme1", "Scheme2", "Blended"});
+            headerWritten_ = true;
+        }
+        f.time(host_.timeName());
+        f.os() << "\t" << c[0] << "\t" << c[1] << "\t" << c[2];
+        f.endRow();
+        return;
+    }
     const bool blended = div_.interp.kind == fv::Interp::CoBlended;
     if (log_) {
         if (!blended)
