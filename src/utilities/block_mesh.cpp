@@ -2156,6 +2156,13 @@ std::size_t firstEar(const std::vector<nc::V3>& ps) {
 void mergePatchPairsFoundation(PolyMesh& mesh, io::MeshExtras& extras,
                                const std::vector<std::pair<std::string, std::string>>& pairs) {
     constexpr const char* kTool = "blockMesh";
+#ifdef VELA_SINGLE_PRECISION
+    // The face geometry (non_conformal13) is double precision only.
+    (void)mesh;
+    (void)extras;
+    (void)pairs;
+    io::refuse(kTool, "mergePatchPairs in single-precision builds (VELA_SINGLE_PRECISION)");
+#else
     if (pairs.size() != 1) io::refuse(kTool, "more than one OpenFOAM 13 mergePatchPairs entry");
     if (!extras.faceZones.empty() || !extras.pointZones.empty())
         io::refuse(kTool, "OpenFOAM 13 mergePatchPairs with face or point zones");
@@ -2370,6 +2377,7 @@ void mergePatchPairsFoundation(PolyMesh& mesh, io::MeshExtras& extras,
     std::cout << "    " << nMerged << " couplings generated\n\n";
     mesh = std::move(out);
     extras.patches = std::move(entries);
+#endif  // VELA_SINGLE_PRECISION
 }
 
 int runBlockMesh(const std::vector<std::string>& argv) {
