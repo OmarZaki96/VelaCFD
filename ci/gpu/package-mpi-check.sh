@@ -7,7 +7,9 @@
 set -u
 tag=$1; v=${tag#v}; N=${2:-64}
 dt=$(awk -v n="$N" 'BEGIN{printf "%.6g", 0.064/n}')   # Courant number 0.64 with the 1 m/s lid
-tol=1e-12; lim=1e-8; [ "$N" -gt 200 ] && { tol=1e-9; lim=1e-5; }
+tol=1e-12; lim=1e-8; steps=100; psolver="PCG; preconditioner DIC"
+# Large meshes: GAMG for p (what such cases use) and fewer steps.
+[ "$N" -gt 200 ] && { tol=1e-9; lim=1e-5; steps=20; psolver="GAMG; smoother GaussSeidel"; }
 SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
 need=""
 for p in curl:curl mpirun:openmpi-bin python3:python3; do command -v "${p%%:*}" >/dev/null || need="$need ${p#*:}"; done
@@ -37,8 +39,8 @@ D
 } > $c/system/blockMeshDict
 { hdr dictionary controlDict; cat <<D
 application icoFoam;
-startFrom startTime; startTime 0; stopAt endTime; endTime $(awk -v d="$dt" 'BEGIN{printf "%.6g", 100*d}'); deltaT $dt;
-writeControl timeStep; writeInterval 100; purgeWrite 0;
+startFrom startTime; startTime 0; stopAt endTime; endTime $(awk -v d="$dt" -v n="$steps" 'BEGIN{printf "%.6g", n*d}'); deltaT $dt;
+writeControl timeStep; writeInterval $steps; purgeWrite 0;
 writeFormat ascii; writePrecision 17; writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;
 D
 } > $c/system/controlDict
@@ -54,7 +56,7 @@ D
 { hdr dictionary fvSolution; cat <<D
 solvers
 {
-    p { solver PCG; preconditioner DIC; tolerance $tol; relTol 0; }
+    p { solver $psolver; tolerance $tol; relTol 0; }
     pFinal { \$p; }
     U { solver PBiCGStab; preconditioner DILU; tolerance $tol; relTol 0; }
 }
@@ -82,12 +84,15 @@ peakmem() {  # label command...
   local label=$1; shift
   nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits -lms 200 > $d/mem.$label 2>/dev/null &
   local mon=$!
+  # A line a minute, so the workflow's no-output guard does not stop long runs.
+  (while sleep 60; do echo "PKGMPI: $label running, $(grep -c '^Time =' $d/*/log.vela 2>/dev/null | tr '\n' ' ')"; done) &
+  local beat=$!
   "$@"; local r=$?
-  kill $mon 2>/dev/null; wait $mon 2>/dev/null
+  kill $mon $beat 2>/dev/null; wait $mon $beat 2>/dev/null
   awk -F', *' -v l="$label" '{ if ($2 > m[$1]) m[$1] = $2 } END { for (g in m) printf "PKGMPI: %s peak memory GPU %s: %d MiB\n", l, g, m[g] }' $d/mem.$label | sort
   return $r
 }
-echo "PKGMPI: cavity ${N}x${N} = $((N * N)) cells, deltaT $dt, 100 steps"
+echo "PKGMPI: cavity ${N}x${N} = $((N * N)) cells, deltaT $dt, $steps steps, p $psolver"
 nvidia-smi --query-gpu=index,memory.used --format=csv,noheader | sed 's/^/PKGMPI: idle memory GPU /'
 peakmem serial bash -c "cd $c && vela > log.vela 2>&1" || { echo "PKGMPI: serial run failed"; tail -20 $c/log.vela; exit 1; }
 echo "PKGMPI: serial run OK"; grep -m3 -iE "device|gpu|backend|Timing" $c/log.vela
