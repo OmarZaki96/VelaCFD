@@ -276,6 +276,9 @@ struct PeriodicImage {
 struct Overlap {
     label i, j;
     double area;
+    // The AMI's own area of face i (v2412: the projected triangle sum),
+    // which the covered fraction divides by; 0: |Sf|.
+    double faceArea = 0;
 };
 
 // --- OpenFOAM v1912 faceAreaWeightAMI addressing -------------------------
@@ -379,6 +382,8 @@ P3 p3(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
 P3 sub3(const P3& a, const P3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 P3 add3(const P3& a, const P3& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
 P3 mul3(double s, const P3& a) { return {s * a[0], s * a[1], s * a[2]}; }
+// (OpenFOAM divides a vector by a scalar component by component.)
+P3 div3(const P3& a, double s) { return {a[0] / s, a[1] / s, a[2] / s}; }
 P3 cross3(const P3& a, const P3& b) {
     return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
 }
@@ -391,7 +396,7 @@ P3 ofAreaNormal(const std::vector<P3>& p) {
     if (n == 3) return mul3(0.5, cross3(sub3(p[1], p[0]), sub3(p[2], p[0])));
     P3 c{0, 0, 0};
     for (const P3& x : p) c = add3(c, x);
-    c = mul3(1.0 / double(n), c);
+    c = div3(c, double(n));
     P3 a{0, 0, 0};
     for (std::size_t k = 0; k < n; ++k) a = add3(a, mul3(0.5, cross3(sub3(p[(k + 1) % n], p[k]), sub3(c, p[k]))));
     return a;
@@ -411,7 +416,7 @@ void ofSplitTriangles(const std::vector<P3>& pts, const std::vector<int>& f, std
     std::vector<P3> edges(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) {
         const P3 v = sub3(poly[static_cast<std::size_t>((i + 1) % n)], poly[static_cast<std::size_t>(i)]);
-        edges[static_cast<std::size_t>(i)] = mul3(1.0 / (mag3(v) + 1e-300), v);
+        edges[static_cast<std::size_t>(i)] = div3(v, mag3(v) + 1e-300);
     }
     const double pi = 3.14159265358979323846;
     const P3 an = ofAreaNormal(poly);
@@ -440,7 +445,7 @@ void ofSplitTriangles(const std::vector<P3>& pts, const std::vector<int>& f, std
     double minDiff = pi;
     for (int i = 0; i < n - 3; ++i) {
         P3 se = sub3(poly[static_cast<std::size_t>(index)], poly[static_cast<std::size_t>(start)]);
-        se = mul3(1.0 / (mag3(se) + 1e-300), se);
+        se = div3(se, mag3(se) + 1e-300);
         const double sa = std::acos(std::max(-1.0, std::min(1.0, dot3(se, rightEdge))));
         const double diff = std::fabs(sa - bisect);
         if (diff < minDiff) minDiff = diff, minIndex = index;
@@ -481,8 +486,8 @@ void triSlice(const Tri3& tri, const P3& b, const P3& m, std::vector<Tri3>& out,
     }
     auto cut = [&](int ni, int pi) {
         const double dp = d[static_cast<std::size_t>(pi)], dn = d[static_cast<std::size_t>(ni)];
-        return mul3(1.0 / (-dn + dp),
-                    sub3(mul3(dp, tri[static_cast<std::size_t>(ni)]), mul3(dn, tri[static_cast<std::size_t>(pi)])));
+        return div3(sub3(mul3(dp, tri[static_cast<std::size_t>(ni)]), mul3(dn, tri[static_cast<std::size_t>(pi)])),
+                    -dn + dp);
     };
     auto at = [&](int i) { return tri[static_cast<std::size_t>(i)]; };
     if (nPos == 3 || (nPos == 2 && nCop == 1) || (nPos == 1 && nCop == 2)) {
@@ -508,8 +513,10 @@ void triSlice(const Tri3& tri, const P3& b, const P3& m, std::vector<Tri3>& out,
     }
 }
 
-// faceAreaIntersect::triangleIntersect
-double triangleIntersect(const Tri3& src, const P3& t0, const P3& t1, const P3& t2, const P3& n) {
+// faceAreaIntersect::triangleIntersect. With `acc` (v2412), each piece's
+// area is added to *acc directly and 0 returned.
+double triangleIntersect(const Tri3& src, const P3& t0, const P3& t1, const P3& t2, const P3& n,
+                         double* acc = nullptr) {
     const double srcArea = triArea3(src);
     if (srcArea < 1e-150) return 0;
     const double len = std::sqrt(srcArea);
@@ -523,11 +530,15 @@ double triangleIntersect(const Tri3& src, const P3& t0, const P3& t1, const P3& 
         const P3 nk = cross3(sub3(a, bb), mul3(-s, n));
         const double m2 = dot3(nk, nk);
         if (m2 < 1e-150) return 0;
-        const P3 unit = mul3(1.0 / std::sqrt(m2), nk);
+        const P3 unit = div3(nk, std::sqrt(m2));
         w2.clear();
         for (const Tri3& t : w1) triSlice(t, a, unit, w2, len);
         if (w2.empty()) return 0;
         std::swap(w1, w2);
+    }
+    if (acc) {
+        for (const Tri3& t : w1) *acc += triArea3(t);
+        return 0;
     }
     double area = 0;
     for (const Tri3& t : w1) area += triArea3(t);
@@ -582,7 +593,7 @@ std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& 
             ofSplitTriangles(o.pts, idx, o.tris);
             const P3 an = ofAreaNormal(o.pts);
             const double m = mag3(an);
-            o.normal = m > 0 ? mul3(1.0 / m, an) : an;
+            o.normal = m > 0 ? div3(an, m) : an;
             for (const auto& t : o.tris) {
                 const P3& a = o.pts[static_cast<std::size_t>(t[0])];
                 const P3& b = o.pts[static_cast<std::size_t>(t[1])];
@@ -628,14 +639,20 @@ std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& 
             const P3 n = sub3(ft.normal, fs.normal);
             const double magN = mag3(n);
             if (magN > 1e-150) {
-                const P3 un = mul3(1.0 / magN, n);
+                const P3 un = div3(n, magN);
                 for (const auto& ta : fs.tris) {
                     const Tri3 tp{fs.pts[static_cast<std::size_t>(ta[0])], fs.pts[static_cast<std::size_t>(ta[1])],
                                   fs.pts[static_cast<std::size_t>(ta[2])]};
-                    for (const auto& tb : ft.tris)
-                        a += triangleIntersect(tp, ft.pts[static_cast<std::size_t>(tb[2])],
-                                               ft.pts[static_cast<std::size_t>(tb[1])],
-                                               ft.pts[static_cast<std::size_t>(tb[0])], un);
+                    // (v2412 adds every piece to the running area.)
+                    for (const auto& tb : ft.tris) {
+                        const P3 &q0 = ft.pts[static_cast<std::size_t>(tb[2])],
+                                 &q1 = ft.pts[static_cast<std::size_t>(tb[1])],
+                                 &q2 = ft.pts[static_cast<std::size_t>(tb[0])];
+                        if (v2412)
+                            triangleIntersect(tp, q0, q1, q2, un, &a);
+                        else
+                            a += triangleIntersect(tp, q0, q1, q2, un);
+                    }
                 }
             }
         }
@@ -883,17 +900,27 @@ std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& 
         const double m = pIsSource ? sMagSf[static_cast<std::size_t>(i)] : tMagSf[static_cast<std::size_t>(i)];
         return m > 0 ? double(mag(g.faceAreas[p.start + i])) / m : 1.0;
     };
+    // (v2412: the raw areas with the AMI's face areas, so that the weights
+    // a/sum(a) and the covered fraction sum(a)/magSf round as OpenFOAM's.)
     std::vector<Overlap> out;
     if (pIsSource) {
         for (label s = 0; s < nS; ++s)
-            for (std::size_t k = 0; k < srcAddr[static_cast<std::size_t>(s)].size(); ++k)
-                out.push_back(
-                    {s, srcAddr[static_cast<std::size_t>(s)][k], srcWght[static_cast<std::size_t>(s)][k] * pScale(s)});
+            for (std::size_t k = 0; k < srcAddr[static_cast<std::size_t>(s)].size(); ++k) {
+                const double a = srcWght[static_cast<std::size_t>(s)][k];
+                if (v2412)
+                    out.push_back({s, srcAddr[static_cast<std::size_t>(s)][k], a, sMagSf[static_cast<std::size_t>(s)]});
+                else
+                    out.push_back({s, srcAddr[static_cast<std::size_t>(s)][k], a * pScale(s)});
+            }
     } else {
         for (label t = 0; t < nT; ++t)
-            for (std::size_t k = 0; k < tgtAddr[static_cast<std::size_t>(t)].size(); ++k)
-                out.push_back(
-                    {t, tgtAddr[static_cast<std::size_t>(t)][k], tgtWght[static_cast<std::size_t>(t)][k] * pScale(t)});
+            for (std::size_t k = 0; k < tgtAddr[static_cast<std::size_t>(t)].size(); ++k) {
+                const double a = tgtWght[static_cast<std::size_t>(t)][k];
+                if (v2412)
+                    out.push_back({t, tgtAddr[static_cast<std::size_t>(t)][k], a, tMagSf[static_cast<std::size_t>(t)]});
+                else
+                    out.push_back({t, tgtAddr[static_cast<std::size_t>(t)][k], a * pScale(t)});
+            }
     }
     return out;
 }
@@ -1015,7 +1042,7 @@ AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& 
     AmiWeights w;
     for (label i = 0; i < p.size; ++i) {
         const label f = p.start + i;
-        const scalar magSf = mag(g.faceAreas[f]);
+        double magSf = mag(g.faceAreas[f]);
         double sum = 0;
         const std::size_t first = w.faces.size();
         for (const auto& [m, o] : perFace[static_cast<std::size_t>(i)]) {
@@ -1023,6 +1050,7 @@ AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& 
             w.image.push_back(m);
             w.weights.push_back(scalar(o.area));
             sum += o.area;
+            if (o.faceArea > 0) magSf = o.faceArea;
         }
         const double denom = conformal ? sum : double(magSf);
         for (std::size_t k = first; k < w.weights.size(); ++k) w.weights[k] = scalar(w.weights[k] / denom);
@@ -1320,16 +1348,23 @@ std::vector<PeriodicImage> periodicImages(const PolyMesh& mesh, const MeshGeomet
     const int a0 = nT > 0 ? nT : 0, b0 = nT < 0 ? -nT : 0;
 
     std::vector<double> srcArea(static_cast<std::size_t>(p.size), 0), tgtArea(static_cast<std::size_t>(nb.size), 0);
+    // (v2412 overlaps carry the AMI's own area of p's face.)
+    std::vector<double> srcMag(static_cast<std::size_t>(p.size), 0);
     auto add = [&](int k) {
         for (const Overlap& o : amiOverlaps(mesh, g, p, nb, toThisSide, image(k))) {
             srcArea[static_cast<std::size_t>(o.i)] += o.area;
             tgtArea[static_cast<std::size_t>(o.j)] += o.area;
+            if (o.faceArea > 0) srcMag[static_cast<std::size_t>(o.i)] = o.faceArea;
         }
     };
     auto average = [&](const Patch& q, const std::vector<double>& area) {
         double s = 0;
-        for (label i = 0; i < q.size; ++i)
-            s += area[static_cast<std::size_t>(i)] / double(mag(g.faceAreas[q.start + i]));
+        for (label i = 0; i < q.size; ++i) {
+            const double m = &q == &p && srcMag[static_cast<std::size_t>(i)] > 0
+                                 ? srcMag[static_cast<std::size_t>(i)]
+                                 : double(mag(g.faceAreas[q.start + i]));
+            s += area[static_cast<std::size_t>(i)] / m;
+        }
         return q.size > 0 ? s / q.size : 0.0;
     };
     std::vector<PeriodicImage> images{image(b0 - a0)};

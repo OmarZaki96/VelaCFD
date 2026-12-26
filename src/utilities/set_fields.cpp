@@ -408,7 +408,10 @@ public:
         if (esi2412_) {
             if (!amiLogged_) {
                 amiLogged_ = true;
+                // (Info prints at writePrecision.)
+                const std::streamsize old = std::cout.precision(precision_);
                 logAllAmiCreation(mesh_, geo_, "setFields");
+                std::cout.precision(old);
             }
             evaluateCoupled2412(f);
         }

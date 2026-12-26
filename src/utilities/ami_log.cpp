@@ -74,16 +74,6 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
     }
     const AmiFaceStats srcStats = amiFaceStats(mesh, geo, static_cast<label>(i));
     const AmiFaceStats tgtStats = amiFaceStats(mesh, geo, static_cast<label>(j));
-    // v2412's faceAreaWeightAMI intersects faces differently from v1912's
-    // where the two sides do not conform (curved 3-D patches: weight sums
-    // above 1); only the v1912 overlaps are known.
-    if (esi24)
-        for (const AmiFaceStats* st : {&srcStats, &tgtStats})
-            for (const double w : st->weightSum)
-                if (w > 1 + 1e-9)
-                    io::refuse(utility, "AMI weights of patches " + p.name + " and " + nb.name +
-                                            " (faces overlapping more than their area; OpenFOAM v2412's "
-                                            "faceAreaWeightAMI overlaps are not matched there)");
     const double tol = p.coupling.lowWeightCorrection;
     // Faces without any overlap (sum 0) are not counted as low.
     const auto report = [&](const char* side, const AmiFaceStats& st) {
