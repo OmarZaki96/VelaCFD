@@ -328,7 +328,8 @@ installPackage() {
   if grep " $deb\$" SHA256SUMS-cuda | sha256sum -c -; then echo "PACKAGE $tag: checksum OK"; else echo "PACKAGE $tag: CHECKSUM MISMATCH"; cd /; return 1; fi
   local exe=""
   if $SUDO dpkg -i "$deb" > dpkg.log 2>&1; then
-    exe=$(dpkg -L velacfd 2>/dev/null | grep -m1 '/bin/vela$')
+    exe=$(dpkg-deb -c "$deb" | awk '{print $NF}' | grep -m1 '/bin/vela$' | sed 's|^\.||')
+    echo "PACKAGE $tag: package $(dpkg-deb -f "$deb" Package) $(dpkg-deb -f "$deb" Version)"
     echo "PACKAGE $tag: dpkg -i OK ($exe)"
   else
     echo "PACKAGE $tag: dpkg -i failed, unpacking instead:"; tail -3 dpkg.log
