@@ -30,6 +30,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "ami_log.hpp"
 #include "coupled_order13.hpp"
 #include "field_files.hpp"
 #include "par_hooks.hpp"
@@ -576,6 +577,9 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 for (const Patch& pt : mesh.patches)
                     if (pt.size > 0 && isCoupledPatchType(pt.type))
                         io::refuse(kTool, "baffle " + bname + ": surface selection on a mesh with coupled patches");
+#ifdef VELA_SINGLE_PRECISION
+                io::refuse(kTool, "surface selections in single-precision builds");
+#else
                 const SurfaceLine line = searchableSurfaceLine(bd, caseDir);
                 for (label f = 0; f < nInternal; ++f) {
                     const Vec3& a = geo.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
@@ -584,6 +588,7 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     const auto n = line(a, b);
                     if (n) sel.emplace_back(f, dot(*n, b - a) < 0);
                 }
+#endif
             } else {
                 io::refuse(kTool, "baffle " + bname + ": selection type " + type +
                                       (type == "searchableSurface" ? " " + bd.get<std::string>("surface") : ""));
@@ -633,8 +638,6 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             }
             for (const auto& [f, flip] : sel) {
                 if (baffled.count(f)) io::refuse(kTool, "a face in more than one baffle");
-                if (f < nInternal && pairs.size() > 1)
-                    io::refuse(kTool, "baffle " + bname + ": internal faces with more than one master/slave pair");
                 baffled[f] = {pairs, flip, baffleNames.size()};
             }
             if (type != "faceZone") zoneCount = sel.size();
@@ -691,6 +694,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             byPatch[static_cast<std::size_t>(b.pairs[0].first)].push_back({f, f, b.flip, b.flip ? n : o, bi, false});
             byPatch[static_cast<std::size_t>(b.pairs[0].second)].push_back(
                 {added++, f, !b.flip, b.flip ? o : n, bi, true});
+            // master2/slave2, ...: added faces, the same two sides (each
+            // patch gets its faces in face order, so one counter will do).
+            for (std::size_t k = 1; k < b.pairs.size(); ++k) {
+                byPatch[static_cast<std::size_t>(b.pairs[k].first)].push_back(
+                    {added++, f, b.flip, b.flip ? n : o, bi, false});
+                byPatch[static_cast<std::size_t>(b.pairs[k].second)].push_back(
+                    {added++, f, !b.flip, b.flip ? o : n, bi, true});
+            }
         }
         for (auto& v : byPatch)
             std::stable_sort(v.begin(), v.end(), [](const BFace& a, const BFace& b) { return a.key < b.key; });
@@ -731,6 +742,9 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 apply(nbr, nm, np);
             }
         }
+        // v2412 builds the cyclicACMI couples' AMI (and logs it) when the
+        // mesh changes, before the field warning.
+        std::ostringstream pendingWarning;
         if (foundation) {
             for (const std::string& l : zoneLines) std::cout << l << "\n";
             std::cout << "\n";
@@ -762,7 +776,10 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                             mesh.patches[static_cast<std::size_t>(q)].size == 0)
                             anyEmpty = true;
                     }
-            std::cout << "Converted " << baffled.size() << " faces into boundary faces in patches " << bp.size() << "(";
+            // (one conversion per face and master/slave pair)
+            std::size_t nConverted = 0;
+            for (const auto& [f, b] : baffled) nConverted += std::max<std::size_t>(1, b.pairs.size());
+            std::cout << "Converted " << nConverted << " faces into boundary faces in patches " << bp.size() << "(";
             bool first = true;
             for (const std::string& n : bp) {
                 std::cout << (first ? "" : " ") << n;
@@ -770,11 +787,12 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             }
             std::cout << ")\n\n";
             if (anyEmpty)
-                std::cout << (esi2412 ? "--> FOAM Warning : \n    From int main(int, char**)\n    in file "
-                                        "createBaffles.C at line 861\n"
-                                      : "--> FOAM Warning : \n    From function int main(int, char**)\n    in file "
-                                        "createBaffles.C at line 867\n")
-                          << "    Setting field on boundary faces to zero.\nYou might have to edit these fields.\n";
+                pendingWarning
+                    << (esi2412 ? "--> FOAM Warning : \n    From int main(int, char**)\n    in file "
+                                  "createBaffles.C at line 861\n"
+                                : "--> FOAM Warning : \n    From function int main(int, char**)\n    in file "
+                                  "createBaffles.C at line 867\n")
+                    << "    Setting field on boundary faces to zero.\nYou might have to edit these fields.\n";
         } else {
             std::cout << "Converted " << baffled.size() << " faces into boundary faces\n";
         }
@@ -857,6 +875,19 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         }
         io::MeshExtras ox = extras;
         ox.patches = infos;
+        {
+            bool acmi = false;
+            for (const Patch& p : out.patches) acmi = acmi || (p.type == "cyclicACMI" && p.size > 0);
+            if (acmi && !esi2412) io::refuse(kTool, "cyclicACMI baffles outside the v2412 dialect (the ACMI log)");
+            if (acmi) {
+                PolyMesh amiMesh = out;
+                std::vector<const io::Dictionary*> dicts;
+                for (const auto& info : infos) dicts.push_back(&info.dict);
+                readPatchCouplings(amiMesh, dicts);
+                logAllAmiCreation(amiMesh, computeGeometry(amiMesh), kTool, true);
+            }
+        }
+        std::cout << pendingWarning.str();
         for (io::Zone& z : ox.faceZones) {
             if (foundation) {
                 std::map<label, bool> m;
@@ -1094,6 +1125,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                         } else if (io::isConstraintPatchType(np.type)) {
                             pd.type = np.type;
                             pd.dict.setText("type", np.type);
+                            if (np.type == "cyclicACMI") {
+                                // (v2412 writes its value: zero, as any new
+                                // baffle face's)
+                                pd.hasValue = true;
+                                pd.valueUniform = false;
+                                pd.value.assign(static_cast<std::size_t>(np.size * nc), 0.0);
+                                setFieldEntry(pd.dict, "value", pd.value, nc, ltype, wo, np.size > 0);
+                            }
                         } else {
                             pd.type = "calculated";
                             pd.dict.setText("type", "calculated");
