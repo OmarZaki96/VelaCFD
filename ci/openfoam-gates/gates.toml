@@ -2348,6 +2348,13 @@ script = "tests/multiphase/permeable_v2412_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "v2412RigidBodyParallel"
+title = "OpenFOAM v2412 decomposed rigidBodyMotion with symmetryPlane patches (floatingObject, 4 processors) against v2412's decomposed run"
+shard = "multiphase-b"
+script = "tests/multiphase/v2412_rigid_body_parallel_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "icoReactingMultiphase"
 title = "N-phase VOF with heat and mass transfer (icoReactingMultiphaseInterFoam)"
 shard = "multiphase-a"

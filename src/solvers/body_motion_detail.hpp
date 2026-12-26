@@ -12,11 +12,13 @@
 #include <string>
 #include <vector>
 
+#include "vela/core/tensor.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
-#include "vela/core/tensor.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/shared_points.hpp"
 #include "vela/solvers/body_motion.hpp"
 
 namespace vela::solvers {
@@ -26,11 +28,15 @@ namespace vela::solvers {
 // maxDist: a point farther than that from its origin keeps the distance
 // but passes nothing on (OpenFOAM's pointDist).
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
-                                          const std::vector<Vec3>* points = nullptr, double maxDist = 0);
+                                          const std::vector<Vec3>* points = nullptr, double maxDist = 0,
+                                          const std::vector<parallel::ProcessorPatch>* procs = nullptr);
 // The same wave from the given seed points (in this order; repeats are
 // skipped) at positions X; unreached points get `unreached`.
+// Decomposed runs pass the processor patches (collective): OpenFOAM's
+// processor-patch and collocated-point exchanges.
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<label>& seeds,
-                                          const std::vector<Vec3>& X, double maxDist, scalar unreached);
+                                          const std::vector<Vec3>& X, double maxDist, scalar unreached,
+                                          const std::vector<parallel::ProcessorPatch>* procs = nullptr);
 }  // namespace vela::solvers
 
 namespace vela::solvers::bodymotion {
@@ -215,6 +221,9 @@ struct BodyPoints {
     std::vector<PatchCondition> conditions;  // patch order
     std::vector<label> cornerPts;
     std::vector<Tensor> cornerT;
+    // Decomposed runs: the processor-shared points (their displacement is
+    // synchronised before the corner constraints).
+    std::shared_ptr<const parallel::SharedPoints> shared;
 
     // what: the motion solver's name (for messages).
     void init(const io::Dictionary& coeffs, const std::vector<std::string>& patches, double innerDistance,

@@ -1002,7 +1002,8 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         v0.dimensions = dimensions(0, 3, 0);
         v0.internalUniform = false;
         const std::vector<scalar> h = ctx_->mesh().V0().toHost();
-        v0.internal.assign(h.begin(), h.end());
+        // (decomposed runs: the cells only, not the processor halo)
+        v0.internal.assign(h.begin(), h.begin() + static_cast<std::ptrdiff_t>(ctx_->nCells()));
         data.push_back(std::move(v0));
     }
     if (meshPhiCNExists_ && meshPhiCN0_.size() == ctx_->nFaces()) {
