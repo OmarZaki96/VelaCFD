@@ -707,7 +707,7 @@ static void checkWallFunctionBlending(const io::Dictionary& d, const std::string
 void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const auto& patches = nut_.context().patches();
     const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
-    std::vector<scalar> blendN(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
+    std::vector<scalar> blendN(static_cast<std::size_t>(nut_.context().nBoundaryFaces()), 0);
     std::vector<label> maxIter(blendN.size(), 0);
     std::vector<scalar> spaldingTol(blendN.size(), scalar(0.01));
     std::vector<scalar> ksH(blendN.size(), 0), csH(blendN.size(), 0), z0H(blendN.size(), 0);
@@ -1588,11 +1588,35 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
             }
         }
     }
+    // OpenFOAM 13/14 seed the waves from every fv face of the wall patches,
+    // the stitched faces of a nonConformalMappedWall included (after the
+    // conformal patches' faces, in patch order).
+    ExtraWallSeeds seeds;
+    if (of13 && geom.stitch) {
+        const ncc::StitchResult& st = *geom.stitch;
+        for (std::size_t pi = 0; pi < pm.patches.size() && pi < st.polyFaces.size(); ++pi) {
+            if (pm.patches[pi].type != "nonConformalMappedWall") continue;
+            for (std::size_t k = 0; k < st.polyFaces[pi].size(); ++k) {
+                const label pf = st.polyFaces[pi][k];
+                if (pf < pm.nInternalFaces()) continue;
+                seeds.face.push_back(pf);
+                seeds.centre.push_back(Vec3{scalar(st.Cf[pi][k][0]), scalar(st.Cf[pi][k][1]), scalar(st.Cf[pi][k][2])});
+                seeds.area.push_back(Vec3{scalar(st.Sf[pi][k][0]), scalar(st.Sf[pi][k][1]), scalar(st.Sf[pi][k][2])});
+            }
+        }
+        if (!seeds.empty())
+            for (std::size_t i = 0; i < st.changedFaces.size(); ++i) {
+                seeds.changedFace.push_back(st.changedFaces[i]);
+                const auto& q = st.changedPolyCf[i];
+                seeds.polyCentre.push_back(Vec3{scalar(q[0]), scalar(q[1]), scalar(q[2])});
+            }
+    }
+    const ExtraWallSeeds* extra = seeds.empty() ? nullptr : &seeds;
     const std::vector<char>* skipWall = skip.empty() ? nullptr : &skip;
     WallDistance out = meshWaveWallDistance(pm, pg, correctWalls && nCorrectors13 < 0, &fvm.couplings(), withNormals,
-                                            nullptr, 0, skipWall, directional ? &direction : nullptr);
+                                            nullptr, 0, skipWall, directional ? &direction : nullptr, extra);
     if (nCorrectors13 >= 0)
-        foundationCorrectWallDistance(moved ? *moved : pm, pg, nCorrectors13, out, &fvm.couplings(), skipWall);
+        foundationCorrectWallDistance(moved ? *moved : pm, pg, nCorrectors13, out, &fvm.couplings(), skipWall, extra);
     if (adCoeffs) advectionDiffusionWallDistance(mc, *adCoeffs, out, withNormals, true);
     else if (io::v2412Dialect() && !io::foundationDialect()) v2412WallDistBoundary(mc, out);
     // OpenFOAM 13 non-conformal couples: the FvMesh has boundary faces after

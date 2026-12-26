@@ -648,6 +648,11 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "solidElectricalConduction") {
+                    // OpenFOAM 14: electric potential and Joule heating in a
+                    // solid region (ChtMultiRegionSolver's region option).
+                    r.text += n + "\n{\ntype foundationSolidElectricalConduction;\n" +
+                              foundationCopy(o, {"type", "libs"}) + "}\n";
                 } else if (type == "phaseTurbulenceStabilisation") {
                     // OpenFOAM 13 multiphaseEuler: only its solver applies them.
                     for (const char* k : {"type", "libs"})

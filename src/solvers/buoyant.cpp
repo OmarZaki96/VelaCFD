@@ -99,10 +99,12 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
       reacting_(reacting),
       nonBuoyant_(!buoyant_) {
     fv::setSingleRegionExternalTemperatureActive(false);
-    if (nonBuoyant_ && (algorithm != "PIMPLE" || reacting))
+    // Steady regions run OpenFOAM 13's PIMPLE loop in SIMPLE mode
+    // (ChtMultiRegionSolver::runFoamMultiRun), as the buoyant ones.
+    if (nonBuoyant_ && reacting)
         io::refuse("foundationDialect", "region " + region +
-                                            ": a fluid region without p_rgh (OpenFOAM 13 solves p without "
-                                            "buoyancy) is supported in transient foamMultiRun cases only");
+                                            ": a reacting fluid region without p_rgh (OpenFOAM 13 solves p "
+                                            "without buoyancy)");
     if (region.empty() && io::foundationDialect()) {
         externalTemperatures_ = std::make_unique<FoundationExternalTemperatures>(*this);
         if (externalTemperatures_->empty()) externalTemperatures_.reset();
