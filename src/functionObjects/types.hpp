@@ -608,7 +608,6 @@ public:
     SurfaceFieldValue(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "surfaceFieldValue"; }
     void execute() override {}
-    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
     // OpenFOAM 13: the first row is the start time's.
     bool foundationExecuteAtStart() const override { return true; }
@@ -960,7 +959,6 @@ public:
     VolFieldValue(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "volFieldValue"; }
     void execute() override {}
-    bool foundationExecuteAtStart() const override { return true; }
     void write() override;
     // OpenFOAM 13: the first row is the start time's.
     bool foundationExecuteAtStart() const override { return true; }
