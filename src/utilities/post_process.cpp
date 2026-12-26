@@ -643,8 +643,13 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             io::ParseOptions po = host.caseRef().parseOptions();
             po.foundation = true;
             try {
+                // #includeFunc takes the rest of its line: a -func argument
+                // written over several lines is one line to OpenFOAM 13.
+                std::string line = spec;
+                for (char& ch : line)
+                    if (ch == '\n' || ch == '\r') ch = ' ';
                 auto d = std::make_unique<io::Dictionary>(
-                    io::parseDictionary("#includeFunc " + spec + "\n", systemDir + "functions", po));
+                    io::parseDictionary("#includeFunc " + line + "\n", systemDir + "functions", po));
                 if (d->entries().size() != 1 || !d->entries().front()->isDict()) return nullptr;
                 const io::Dictionary& f = d->entries().front()->dict();
                 if (!f.found("type")) return nullptr;

@@ -1,7 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// `vela splitMeshRegions -cellZones|-cellZonesOnly -overwrite`: OpenFOAM's
+// `vela splitMeshRegions -cellZones|-cellZonesOnly [-overwrite]`: OpenFOAM's
 // splitMeshRegions, as v1912 writes it:
 //  - regions: with -cellZones the cells connected without crossing a cell
 //    zone boundary, numbered from the lowest cell; with -cellZonesOnly one
@@ -96,7 +96,7 @@ void writeLabels(const fs::path& path, const std::string& location, const std::v
 
 int runSplitMeshRegions(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
-    bool cellZones = false, cellZonesOnly = false, overwrite = false;
+    bool cellZones = false, cellZonesOnly = false, overwrite = false, noOverwrite = false;
     std::string defaultRegionName;  // OpenFOAM Foundation's -defaultRegionName
     try {
         for (std::size_t i = 0; i < argv.size(); ++i) {
@@ -109,11 +109,13 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 cellZonesOnly = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
+            } else if (s == "-noOverwrite" && io::foundationDialect()) {
+                noOverwrite = true;
             } else if (s == "-defaultRegionName" && i + 1 < argv.size()) {
                 defaultRegionName = argv[++i];
             } else if (s == "-help" || s == "-h" || s == "--help") {
                 std::cout
-                    << "Usage: vela splitMeshRegions -cellZones|-cellZonesOnly -overwrite [-defaultRegionName <name>]\n"
+                    << "Usage: vela splitMeshRegions -cellZones|-cellZonesOnly [-overwrite] [-defaultRegionName <name>]\n"
                        "       [-case <dir>]\n"
                        "Split the mesh into regions (one per cell zone) with mappedWall patches between\n"
                        "them, as OpenFOAM's splitMeshRegions does.\n";
@@ -126,7 +128,6 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         }
         if (!cellZones && !cellZonesOnly)
             io::refuse("splitMeshRegions", "regions other than cell zones (-cellZones, -cellZonesOnly)");
-        if (!overwrite) io::refuse("splitMeshRegions", "writing to a new time (use -overwrite)");
 
         const fs::path root(caseDir);
         const io::ControlDict control = io::readControlDict(caseDir);
@@ -144,6 +145,17 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         std::cout << "Create time\n\n";
         printOptimisationSwitches(control, "splitMeshRegions");
         std::cout << "Create mesh for time = " << start.name << "\n\n";
+        // OpenFOAM 13 overwrites by default (-noOverwrite to write a new
+        // time); -overwrite is deprecated there.
+        if (io::foundationDialect()) {
+            if (overwrite)
+                std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
+            overwrite = !noOverwrite;
+        }
+        // Without overwriting, OpenFOAM advances the time by deltaT
+        // (runTime++) and writes the region meshes and fields there.
+        const double tOut = overwrite ? start.value : start.value + control.deltaT;
+        const io::TimeDir out = overwrite ? start : io::TimeDir{tOut, io::timeName(tOut, control)};
         // OpenFOAM v2412: the full log (interface patches, the steps of
         // every region).
         const bool esi2412 = !io::foundationDialect() && io::esiVersion() >= 2412;
@@ -407,12 +419,22 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 sp.patch.size = static_cast<label>(faces.size()) - sp.patch.start;
                 sp.info.name = sp.patch.name;
                 sp.info.type = sp.patch.type;
-                sp.info.groups = {"wall"};
                 sp.info.dict.setText("type", "mappedWall");
-                sp.info.dict.setText("inGroups", "1(wall)");
-                sp.info.dict.setText("sampleMode", "nearestPatchFace");
-                sp.info.dict.setText("sampleRegion", names[static_cast<std::size_t>(other)]);
-                sp.info.dict.setText("samplePatch", names[static_cast<std::size_t>(other)] + "_to_" + rname);
+                if (io::foundationDialect()) {
+                    // OpenFOAM 13's mappedWallPolyPatch: groups wall and
+                    // mapped, the neighbour region and patch, no transform.
+                    sp.info.groups = {"wall", "mapped"};
+                    sp.info.dict.setText("inGroups", "List<word> 2(wall mapped)");
+                    sp.info.dict.setText("neighbourRegion", names[static_cast<std::size_t>(other)]);
+                    sp.info.dict.setText("neighbourPatch", names[static_cast<std::size_t>(other)] + "_to_" + rname);
+                    sp.info.dict.setText("transformType", "none");
+                } else {
+                    sp.info.groups = {"wall"};
+                    sp.info.dict.setText("inGroups", "1(wall)");
+                    sp.info.dict.setText("sampleMode", "nearestPatchFace");
+                    sp.info.dict.setText("sampleRegion", names[static_cast<std::size_t>(other)]);
+                    sp.info.dict.setText("samplePatch", names[static_cast<std::size_t>(other)] + "_to_" + rname);
+                }
                 sp.info.constructed = true;
                 sub.patches.push_back(sp);
             }
@@ -430,8 +452,9 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 }
             }
 
-            const fs::path meshDir = root / "constant" / rname / "polyMesh";
-            const std::string location = "constant/" + rname + "/polyMesh";
+            const std::string meshInstance = overwrite ? std::string("constant") : out.name;
+            const fs::path meshDir = root / meshInstance / rname / "polyMesh";
+            const std::string location = meshInstance + "/" + rname + "/polyMesh";
             fs::create_directories(meshDir);
             io::writePolyMesh(sub.mesh, meshDir.string(), wo, &sub.extras, location);
             if (sub.extras.cellZones.empty())
@@ -468,14 +491,23 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                 io::writeFileContents((sysDir / "fvSolution").string(), text, false);
             }
 
-            const fs::path fdir = root / start.name / rname;
+            const fs::path fdir = root / out.name / rname;
             fs::create_directories(fdir);
             for (const std::string& name : fieldOrder) {
                 const io::FieldData& f =
                     std::find_if(fields.begin(), fields.end(), [&](const auto& x) { return x.first == name; })->second;
                 std::cout << "Mapping field " << name << '\n';
                 io::FieldData o = subsetField(f, mesh, sub, (tdir / name).string(), wo, "splitMeshRegions", true);
-                io::writeField((fdir / name).string(), o, start.name + "/" + rname, wo);
+                // OpenFOAM 13 adds the interface patches to the whole mesh
+                // first (fvMesh::addPatch: extrapolatedCalculated), then
+                // zeroes them.
+                if (io::foundationDialect())
+                    for (std::size_t i = 0; i < sub.patches.size() && i < o.patches.size(); ++i)
+                        if (sub.patches[i].orig < 0 && o.patches[i].type == "calculated") {
+                            o.patches[i].type = "extrapolatedCalculated";
+                            o.patches[i].dict.setText("type", "extrapolatedCalculated");
+                        }
+                io::writeField((fdir / name).string(), o, out.name + "/" + rname, wo);
             }
             if (esi2412) {
                 std::cout << "Deleting empty patches\nWriting new mesh\nWriting addressing to base mesh\n";

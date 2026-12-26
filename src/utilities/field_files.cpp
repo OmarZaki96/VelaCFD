@@ -606,6 +606,47 @@ void writeFunction1(const io::Dictionary& d, const std::string& key, int nc, io:
     const std::string at = where + ": " + key;
     const io::Entry* e = d.findEntry(key, false, false);
     if (!e) io::refuse(tool, at + " missing");
+    // OpenFOAM 13's Function1s::Table read from a CSV file (TableReaders::
+    // Csv): outOfBounds and interpolationScheme when not the defaults, the
+    // format and file, then nHeaderLine, columns (refColumn and
+    // componentColumns folded into it), separator and mergeSeparators.
+    if (io::foundationDialect() && e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "table" &&
+        e->dict().getOrDefault<std::string>("format", "") == "csv") {
+        const io::Dictionary& C = e->dict();
+        if (C.found("units")) io::refuse(tool, at + ": table units");
+        io::Dictionary sub;
+        sub.setText("type", "table");
+        const std::string ob = C.getOrDefault<std::string>("outOfBounds", "clamp");
+        if (ob != "clamp") sub.setText("outOfBounds", ob);
+        const std::string is = C.getOrDefault<std::string>("interpolationScheme", "linear");
+        if (is != "linear") sub.setText("interpolationScheme", is);
+        sub.setText("format", "csv");
+        sub.set("file", io::TokenList{io::Token::makeString(C.get<std::string>("file"))});
+        sub.set("nHeaderLine", io::TokenList{io::Token::makeLabel(C.get<label>("nHeaderLine"))});
+        if (C.found("refColumn") && C.found("componentColumns")) {
+            std::string cols = "(" + std::to_string(C.get<label>("refColumn")) + " ";
+            std::vector<label> cc;
+            for (const io::Token& t : C.lookupStream("componentColumns"))
+                if (t.isLabel()) cc.push_back(static_cast<label>(t.labelValue));
+            // A leading count in "3(1 2 3)" is not a column.
+            if (cc.size() == static_cast<std::size_t>(nc) + 1 && cc[0] == nc) cc.erase(cc.begin());
+            if (cc.size() != static_cast<std::size_t>(nc)) io::refuse(tool, at + ": componentColumns of the wrong size");
+            if (nc == 1) {
+                cols += std::to_string(cc[0]);
+            } else {
+                cols += "(";
+                for (std::size_t k = 0; k < cc.size(); ++k) cols += (k ? " " : "") + std::to_string(cc[k]);
+                cols += ")";
+            }
+            sub.setText("columns", cols + ")");
+        } else {
+            sub.set("columns", C.lookupStream("columns"));
+        }
+        sub.set("separator", io::TokenList{io::Token::makeString(C.getOrDefault<std::string>("separator", ","))});
+        sub.setText("mergeSeparators", C.get<bool>("mergeSeparators") ? "true" : "false");
+        out.set(key, sub);
+        return;
+    }
     const io::Dictionary* coeffs = nullptr;
     std::string type;
     const io::TokenList* ts = nullptr;

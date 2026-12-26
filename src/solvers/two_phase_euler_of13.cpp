@@ -340,7 +340,6 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
                 !(i < pts.size() && pts[i].type == "nonConformalCyclic"))
                 return no("coupled patches");
     }
-    if (pb13_.on && ctx_->nGhosts() > 0) return no("population balances in decomposed runs");
     // fvModels: phase mass sources (continuity, momentum and energy) and
     // phase change (heatTransferLimitedPhaseChange).
     for (const auto& o : fvOptions_->options())

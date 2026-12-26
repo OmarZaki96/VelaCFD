@@ -24,7 +24,8 @@
 #               neighbour patches, `type surface`): a cyclic pair from a
 #               plane face zone cutting both blocks (OpenFOAM 13 orders the
 #               new cyclic faces by walking each of the two regions from a
-#               seed face) and a plate of wall baffles; the mesh files must
+#               seed face), a plate of wall baffles and a cylinder of wall
+#               baffles (searchableSurfaceSelection); the mesh files must
 #               hold the same tokens
 #   regions     -region air with -dict createZonesDict.air (a bare name, read
 #               from system/air): intersection (cells, oriented faces),
@@ -177,6 +178,11 @@ baffles
             owner { name plate0; type wall; }
             neighbour { name plate1; type wall; }
         }
+    }    cyl
+    {
+        type surface; surface cylinder; point1 (0.2 0.18 -1); point2 (0.2 0.18 1); radius 0.11;
+        owner { name cyl0; type wall; }
+        neighbour { name cyl1; type wall; }
     }
 }
 EOF

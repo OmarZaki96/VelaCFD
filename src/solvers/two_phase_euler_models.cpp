@@ -1960,7 +1960,9 @@ void TwoPhaseEulerSolver::zeroGradWallValues(fv::volVectorField& x) {
     const label ni = ctx.nInternalFaces();
     if (!wallBoundaryFaces_) {
         std::vector<label> faces;
-        for (const Patch& pt : polyMesh_->patches)
+        // The fv patches (decomposed runs number processor faces as
+        // internal ones, so the poly mesh's starts are off).
+        for (const Patch& pt : ctx.patches())
             if (isWallPatchType(pt.type))
                 for (label f = pt.start; f < pt.start + pt.size; ++f) faces.push_back(f - ni);
         wallBoundaryFaces_ = std::make_unique<Array<label>>(faces);
@@ -2195,7 +2197,9 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
             const label ni = ctx.nInternalFaces();
             if (!wallBoundaryFaces_) {
                 std::vector<label> faces;
-                for (const Patch& pt : polyMesh_->patches)
+                // The fv patches (decomposed runs number processor faces
+                // as internal ones, so the poly mesh's starts are off).
+                for (const Patch& pt : ctx.patches())
                     if (isWallPatchType(pt.type))
                         for (label f = pt.start; f < pt.start + pt.size; ++f) faces.push_back(f - ni);
                 wallBoundaryFaces_ = std::make_unique<Array<label>>(faces);

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -511,6 +512,15 @@ std::string caseFile(std::string file, const io::Dictionary& owner) {
             throw std::runtime_error(owner.sourceName() + ": file " + file + ": environment variable " + name +
                                      " is not set");
         file = value + (end == std::string::npos ? std::string() : file.substr(end + (braced ? 1 : 0)));
+    }
+    // A relative name is opened from OpenFOAM's working directory, the case
+    // itself, so a decomposed run's processorN/ is not part of it.
+    if (!file.empty() && file[0] != '/') {
+        const std::size_t k = src.find_last_of('/');
+        const std::string last = k == std::string::npos ? src : src.substr(k + 1);
+        if (last.rfind("processor", 0) == 0 && last.size() > 9 &&
+            std::isdigit(static_cast<unsigned char>(last[9])))
+            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
     }
     if (file.empty() || file[0] != '/') file = src + "/" + file;
     return file;

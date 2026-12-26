@@ -1177,6 +1177,24 @@ GeneratedZone generateZone(const PolyMesh& mesh, io::MeshExtras& extras, const s
     return g;
 }
 
+std::vector<std::pair<label, bool>> surfaceLineSelection(const PolyMesh& mesh, const MeshGeometry& geo,
+                                                         const io::Dictionary& dict, const std::string& caseDir) {
+    if (hasCoupled(mesh)) io::refuse("createBaffles", dict.path() + ": surface selections on a mesh with coupled patches");
+    Ctx c;
+    c.mesh = &mesh;
+    c.geo = &geo;
+    c.caseDir = caseDir;
+    const Surface s = readSurface(dict, c);
+    std::vector<std::pair<label, bool>> sel;
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        const Vec3 a = geo.cellCentres[static_cast<std::size_t>(mesh.owner[f])];
+        const Vec3 b = geo.cellCentres[static_cast<std::size_t>(mesh.neighbour[f])];
+        const auto hit = findLine(s, a, b);
+        if (hit) sel.emplace_back(f, dot(*hit, b - a) < 0);
+    }
+    return sel;
+}
+
 std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,
                                     const std::string& caseDir, std::string& type) {
     GeneratedZone g = generateZone(mesh, extras, "zone", dict, caseDir, "face");

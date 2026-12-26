@@ -1040,8 +1040,10 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
             const NearHit h = surf.findNearest(p, distSqr);
             if (h.hit) p = h.pt;
         }
-        if (iter > 0 && g_esi2412 && initialResidual < 1e-150) break;  // v2412 tests a zero start
-        if (iter > 0 && (iResidual + jResidual) / initialResidual < 0.1) break;
+        // OpenFOAM 13 tests the residuals after the corrections (below).
+        const bool foundation = io::foundationDialect();
+        if (!foundation && iter > 0 && g_esi2412 && initialResidual < 1e-150) break;  // v2412 tests a zero start
+        if (!foundation && iter > 0 && (iResidual + jResidual) / initialResidual < 0.1) break;
         std::vector<Vec3> residual(np, Vec3{0, 0, 0});
         for (int j = 1; j < nj - 1; ++j) {
             std::vector<double> proj(static_cast<std::size_t>(ni), 0.0);
@@ -1083,7 +1085,18 @@ void projectFacePoints(int ni, int nj, std::vector<Vec3>& points, const Geometry
         }
         jResidual = 0;
         for (const Vec3& r : residual) jResidual += mag(r);
-        if (iter == 0) initialResidual = iResidual + jResidual;
+        if (foundation) {
+            // OpenFOAM 13: stop (the j corrections not applied) below an
+            // absolute 1e-4 per point or a tenth of the first residual.
+            const double total = iResidual + jResidual;
+            if (total < 1e-4 * static_cast<double>(np)) break;
+            if (iter == 0)
+                initialResidual = total;
+            else if (total / initialResidual < 0.1)
+                break;
+        } else if (iter == 0) {
+            initialResidual = iResidual + jResidual;
+        }
         for (std::size_t k = 0; k < np; ++k) points[k] += residual[k];
     }
 }
@@ -2223,7 +2236,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     } else {
                         G.radius = g.get<double>("radius");
                     }
-                } else if (type == "triSurfaceMesh" || (g_esi2412 && type == "closedTriSurfaceMesh")) {
+                } else if (type == "triSurfaceMesh" || (g_esi2412 && type == "closedTriSurfaceMesh") ||
+                           (io::foundationDialect() && type == "triSurface")) {
+                    // (OpenFOAM 13 names triSurfaceMesh triSurface.)
                     G.kind = Geometry::Kind::triSurface;
                     for (const io::Entry* k : g.entries())
                         if (k->keyword() != "type" && k->keyword() != "file")
@@ -2233,9 +2248,9 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     fs::path fp = fs::path(file);
                     if (fp.is_relative()) {
                         fp = fs::path(caseDir) / "constant" / "geometry" / file;
-                        // v2412 also reads constant/triSurface, and a ".gz" copy
-                        // when the file itself is missing.
-                        if (g_esi2412 && !fs::exists(fp))
+                        // v2412 also reads constant/triSurface, and v2412 and
+                        // OpenFOAM 13 a ".gz" copy when the file itself is missing.
+                        if ((g_esi2412 || io::foundationDialect()) && !fs::exists(fp))
                             for (const char* dir : {"geometry", "triSurface"})
                                 for (const char* gz : {"", ".gz"}) {
                                     const fs::path c = fs::path(caseDir) / "constant" / dir / (file + gz);
