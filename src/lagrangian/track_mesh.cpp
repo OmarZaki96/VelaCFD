@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 
@@ -398,11 +399,27 @@ void TrackMesh::movePoints(const std::vector<Vec3>& oldPoints) {
             ccNewHost_[static_cast<std::size_t>(c)] = cellCentreOF(c, mesh_.points);
         }
     }
+    // The old points and old centres are the last move's new ones, which
+    // are on the device already (when the points are those of that move).
+    const bool reuse =
+        foundationGeometry() && lastMoved_ && points_.size() == label(oldPointsHost_.size()) &&
+        lastPointsHost_.size() == oldPointsHost_.size() && ccNew_.size() == nc &&
+        std::memcmp(lastPointsHost_.data(), oldPointsHost_.data(), sizeof(Vec3) * oldPointsHost_.size()) == 0;
+    if (reuse) {
+        oldPoints_ = points_.clone();
+        ccOld_ = ccNew_.clone();
+    } else {
+        oldPoints_.assign(oldPointsHost_);
+        ccOld_.assign(ccOldHost_);
+    }
     points_.assign(mesh_.points);
     cellCentres_.assign(geometry_.cellCentres);
-    oldPoints_.assign(oldPointsHost_);
-    ccOld_.assign(ccOldHost_);
-    ccNew_.assign(ccNewHost_);
+    if (foundationGeometry())
+        ccNew_ = cellCentres_.clone();  // ccNewHost_ = geometry_.cellCentres
+    else
+        ccNew_.assign(ccNewHost_);
+    lastPointsHost_ = mesh_.points;
+    lastMoved_ = foundationGeometry();
     buildSearch();
 }
 

@@ -1,0 +1,24 @@
+// OpenFOAM v2606 case (Version: v2606): v2412-and-later forms.
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      controlDict;
+}
+
+application     solidFoam;
+startFrom       startTime;
+startTime       0;
+stopAt          endTime;
+endTime         60;
+deltaT          1;
+writeControl    timeStep;
+writeInterval   1000;
+purgeWrite      0;
+writeFormat     ascii;
+writePrecision  17;
+writeCompression off;
+timeFormat      general;
+timePrecision   6;
+runTimeModifiable false;

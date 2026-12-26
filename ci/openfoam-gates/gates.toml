@@ -1684,7 +1684,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412AutoPatch"
-title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers) against stored v2412 results"
+title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers, vtkWrite of several regions) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_auto_patch_validation.sh"
 estimate = 1
@@ -1701,6 +1701,13 @@ name = "v2412SolidMovingCone"
 title = "OpenFOAM v2412 solidFoam movingCone (solid energy on a velocityComponentLaplacian moving mesh with meshFluxCorrection) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_solid_moving_cone_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "v2606MultiSolidAniso"
+title = "OpenFOAM v2606 multi-material solids (solidFoam pureZoneMixture, constAnIso, directionalSolidThermo walls) against stored v2606 results"
+shard = "heat-b"
+script = "tests/heatTransfer/v2606_multi_solid_aniso_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2670,6 +2677,13 @@ script = "tests/solvers/foundation_potential_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "filmIbmV2606"
+title = "v2606 kinematicThinFilmIBM (immersed moving bodies on a velocityFilmShell film: sine and constant rotation, direct and inverse-distance stencils) vs stored v2606 references"
+shard = "solvers-2"
+script = "tests/finiteArea/film_ibm_v2606_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "filmCloudV2412"
 title = "v2412 cloud-film coupling (kinematicSurfaceFilm on a velocityFilmShell film, filmSeparation, limitHeight) vs stored v2412 references"
 shard = "solvers-2"
@@ -2688,4 +2702,11 @@ name = "of14CaseSyntax"
 title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13VoFPcorrNames"
+title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr settings, alphaPhi.<phase> and rho written, and a restart from OpenFOAM 13's own fields, against stored OpenFOAM 13 results"
+shard = "multiphase-a"
+script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
 estimate = 1
