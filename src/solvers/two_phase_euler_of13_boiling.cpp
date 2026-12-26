@@ -52,7 +52,7 @@ constexpr int kMaxPh = 6;
 // vGreat and rootVGreat.
 VELA_HD inline scalar wbSmall() { return std::numeric_limits<scalar>::epsilon(); }
 inline scalar wbRootSmall() { return std::sqrt(std::numeric_limits<scalar>::epsilon()); }
-VELA_HD inline scalar wbVSmall() { return std::numeric_limits<scalar>::min(); }
+[[maybe_unused]] VELA_HD inline scalar wbVSmall() { return std::numeric_limits<scalar>::min(); }
 [[maybe_unused]] inline scalar wbRootVSmall() { return std::sqrt(std::numeric_limits<scalar>::min()); }
 inline scalar wbVGreat() { return std::numeric_limits<scalar>::max() / 10; }
 [[maybe_unused]] inline scalar wbRootVGreat() { return std::sqrt(std::numeric_limits<scalar>::max() / 10); }
