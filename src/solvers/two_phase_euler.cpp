@@ -305,13 +305,12 @@ TwoPhaseEulerSolver::~TwoPhaseEulerSolver() {
 void TwoPhaseEulerSolver::foundationMultiphaseEulerNotices(const std::string& why) {
     // OpenFOAM Foundation's multiphaseEuler module solves the phase momenta
     // with its own implicit coupling (dragCorrection, VmDdtCorrection);
-    // where stepOf13 does not cover the case (why), VelaCFD runs v1912
-    // reactingMultiphaseEulerFoam's algorithm.
-    const std::string fs = case_.fvSolution().sourceName();
-    io::notices().approximated(fs, algorithm_,
-                               "OpenFOAM Foundation multiphaseEuler with " + why +
-                                   " runs as v1912 reactingMultiphaseEulerFoam (its pressure-velocity coupling, drag "
-                                   "and virtual-mass treatment); results differ from OpenFOAM 13");
+    // where stepOf13 does not cover the case (why), v1912
+    // reactingMultiphaseEulerFoam's algorithm would give other results (and
+    // needs scheme entries OpenFOAM 13 cases do not have): refused.
+    io::refuse("of13MultiphaseEuler", "OpenFOAM 13 multiphaseEuler with " + why +
+                                          " is not implemented yet (VelaCFD runs OpenFOAM 13's algorithm only where "
+                                          "it covers the case)");
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
         for (const char* k : {"dragCorrection", "VmDdtCorrection"})
             if (const io::Entry* e = d->findEntry(k)) e->markUsed();

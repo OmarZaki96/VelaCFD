@@ -23,7 +23,9 @@
 # Must-fail controls: A with the Lamb aspect ratio 0.7 and B with Burns in
 # place of Gosman must each FAIL against the references; A with linear
 # blending that gives negative coefficients and B without fvSchemes
-# wallDist must be refused, as OpenFOAM 13 refuses them.
+# wallDist must be refused, as OpenFOAM 13 refuses them, and A with
+# Crank-Nicolson, which VelaCFD has not ported to OpenFOAM 13's algorithm
+# (it used to run v1912's algorithm instead), must be refused.
 #
 # Usage: tests/multiphase/of13_euler_models_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -136,4 +138,10 @@ assert n == 1
 open(p, 'w').write(t)
 EOF
 refused "B without fvSchemes wallDist" "$d" "wallDist not found"
+
+d=$WORK/A_crankNicolson
+mk A "$d"
+sed -i 's/^\( *default *\)Euler;/\1CrankNicolson 0.9;/' "$d/system/fvSchemes"
+grep -q "CrankNicolson 0.9;" "$d/system/fvSchemes"
+refused "A with Crank-Nicolson (not on OpenFOAM 13's algorithm yet)" "$d" "multiphaseEuler with local time stepping or Crank-Nicolson"
 exit $fail
