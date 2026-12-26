@@ -179,6 +179,14 @@ struct LumpedMassWall {
 }  // namespace cht_detail
 
 namespace {
+
+// A device array of n zeros (no host round trip).
+void zeroedBoundaryArray(Array<scalar>& a, label n) {
+    a = Array<scalar>(n);
+    scalar* o = a.data();
+    if (n > 0) parallel_for(n, VELA_LAMBDA(label k) { o[k] = 0; });
+}
+
 // OpenFOAM 13: whether constant/<region>/dynamicMeshDict selects a mover.
 bool regionMeshMoves(const std::string& caseDir, const std::string& region) {
     const std::string f = caseDir + "/constant/" + region + "/dynamicMeshDict";
@@ -4088,7 +4096,7 @@ fv::fvScalarMatrix ChtMultiRegionSolver::zoneHeatDiffusion(Region& r) {
     // from the stored face values; the tangential part keeps the values.
     const auto coefficientFlux = [&](fv::fvScalarMatrix& L, const scalar* gammaN) {
         Array<scalar> d;
-        d.assign(std::vector<scalar>(static_cast<std::size_t>(r.ctx->nBoundaryFaces()), scalar(0)));
+        zeroedBoundaryArray(d, r.ctx->nBoundaryFaces());
         for (label i = 0; i < h.nPatches(); ++i) {
             auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&h.patchField(i));
             if (!mp || mp->size() == 0 || mp->coupled() || mp->isEmpty()) continue;
