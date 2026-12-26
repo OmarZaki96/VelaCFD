@@ -709,9 +709,12 @@ std::shared_ptr<DecomposedNcc> makeDecomposedNcc(const PolyMesh& local, const st
             std::string b = io::fileHeader("polyBoundaryMesh", "constant/polyMesh", "boundary", io::WriteOptions{});
             b += std::to_string(R.mesh.patches.size()) + "\n(\n";
             // (every processor holds every patch of the complete mesh, with
-            // the same entries: take them as the first processor has them)
+            // the same entries: take them as this processor has them; every
+            // processor reads its own, since reading a processor's boundary
+            // there is collective)
             std::map<std::string, io::Dictionary> first;
-            for (io::PatchInfo& pi : io::readBoundary(dirs.front())) first[pi.name] = std::move(pi.dict);
+            for (io::PatchInfo& pi : io::readBoundary(dirs[static_cast<std::size_t>(myRank())]))
+                first[pi.name] = std::move(pi.dict);
             for (std::size_t i = 0; i < R.mesh.patches.size(); ++i) {
                 const auto it = first.find(R.mesh.patches[i].name);
                 io::Dictionary d = it != first.end() ? it->second : R.extras.patches[i].dict;
