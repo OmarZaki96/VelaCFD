@@ -1120,6 +1120,7 @@ private:
     /// ddt0(U) after each fvm::ddt(U) that comes before the phase's lazy
     /// first DUDt (which then advances ddt0(U) once more).
     std::vector<std::vector<Array<Vec3>>> cnZSnap_;
+public:  // PopBal13 and its members are used in extended __device__ lambdas (nvcc needs public access)
     // OpenFOAM 13 populationBalanceModel with one velocity group: size
     // groups x = pi/6 dSph^3 (spherical shape), coalescence
     // AdachiStuartFokkink, breakup Kusters with Laakkonen daughters.
@@ -1248,7 +1249,6 @@ private:
                                    bool& hasSecond) const;
     // populationBalanceSystem::heatTransfer() of phase i (addDmdtHefs of the
     // interfacial, expansion and model-source rates), into heEqn.
-public:  // holds extended __device__ lambdas (nvcc needs public access)
     void addPopBal13Energy(int i, fv::fvScalarMatrix& M) const;
 private:
     PopBal13 pb13_;
