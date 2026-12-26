@@ -79,6 +79,10 @@ bool foundationDialect();
 // OpenFOAM 13's libraries (geometry, number reading, fvModels and
 // fvConstraints files) without the solver modules' forms.
 void setFoundationLegacy(bool on);
+// An OpenFOAM 14 case run by a legacy application that keeps its own
+// (v1912-like) equations (rhoPorousSimpleFoam, ...): the case is read in
+// the Foundation dialect, but the solver forms are not the modules'.
+void setFoundationLibraryOnly(bool on);
 bool foundationLegacy();
 // True for an OpenFOAM Foundation case (controlDict with the Foundation's
 // banner, application foamRun/foamMultiRun or a `solver` entry): utilities
@@ -92,11 +96,21 @@ int esiBannerVersion(const std::string& caseDir);
 // (openfoam.org, "Version: 14" gives 14); 0 without such a banner. Vela
 // reads OpenFOAM 14 cases with OpenFOAM 13's solver forms.
 int foundationBannerVersion(const std::string& caseDir);
-// The Foundation release of the case being run (its banner, set once the
-// dialect is chosen); 0 when none. Conditions whose OpenFOAM 14 form
-// differs from 13's (waveVelocity without a value) look at it.
-void setFoundationVersion(int v);
+// The Foundation release whose forms apply (set from the banner when a
+// utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
+void setFoundationVersion(int version);
 int foundationVersion();
+// Decomposing or reconstructing utilities keep OpenFOAM 14's atmospheric
+// boundary layer patch conditions as written (with their profile as the
+// value) instead of reading them as the solver's equivalent conditions.
+void setKeepOf14PatchForms(bool on);
+bool keepOf14PatchForms();
+// hexRef8's level0Edge file class: OpenFOAM 14 keeps it as a
+// localUniformDimensionedScalarField, earlier releases (and ESI) as a
+// uniformDimensionedScalarField.
+inline const char* level0EdgeClass() {
+    return foundationVersion() >= 14 ? "localUniformDimensionedScalarField" : "uniformDimensionedScalarField";
+}
 
 // The combustion-model file of <constantDir> (suffix ".<phase>" or empty):
 // combustionProperties, else in the Foundation dialect OpenFOAM 14's

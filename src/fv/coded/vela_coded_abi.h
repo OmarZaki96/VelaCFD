@@ -176,6 +176,11 @@ struct VelaCodedContext {
     // grad(<name>) scheme of fvSchemes, its patches taken as calculated.
     int (*gradValues)(void* host, const char* name, int nComponents, const double* cells, const double* boundary,
                       const double** gradCells, const double** gradBoundary);
+    // Function objects: writes a plain list of n values of nComponents
+    // (1, 3 or 9) as <instance>/<name> (OpenFOAM's scalar/vector/tensor
+    // IOField; instance "" is the current time). 0 on failure.
+    int (*writeIOField)(void* host, const char* instance, const char* name, int nComponents, long n,
+                        const double* values);
     // Coded motion solver: the initial points (3 per point) and the
     // current ones; curPoints() writes the new points.
     long nPoints;
@@ -184,4 +189,4 @@ struct VelaCodedContext {
     double* newPoints;
 };
 }
-#define VELA_CODED_ABI 10
+#define VELA_CODED_ABI 11

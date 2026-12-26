@@ -96,6 +96,10 @@ int runSnappyHexMesh(const std::vector<std::string>&) {
 std::vector<char> triSurfaceCalcInside(const TriSurfaceData&, const std::vector<Vec3>&, const char* tool) {
     io::refuse(tool, "inside/outside tests of a surface in single-precision builds (VELA_SINGLE_PRECISION)");
 }
+void triSurfacePointCloseness(const TriSurfaceData&, double, double, std::vector<double>&, std::vector<double>&,
+                              const char* tool) {
+    io::refuse(tool, "surface closeness in single-precision builds (VELA_SINGLE_PRECISION)");
+}
 
 #else
 
@@ -2537,6 +2541,71 @@ std::vector<char> triSurfaceCalcInside(const TriSurfaceData& d, const std::vecto
     for (std::size_t i = 0; i < samples.size(); ++i)
         inside[i] = bb.contains(samples[i]) && triSurfaceInside(s, samples[i]) ? 1 : 0;
     return inside;
+}
+
+void triSurfacePointCloseness(const TriSurfaceData& d, double internalTolDeg, double externalTolDeg,
+                              std::vector<double>& internal, std::vector<double>& external, const char* tool) {
+    (void)tool;
+    Shape s;
+    s.type = "triSurface";
+    for (const auto& q : d.points) s.tp.push_back(Vec3{q[0], q[1], q[2]});
+    for (const auto& f : d.faces) s.tf.push_back({f[0], f[1], f[2]});
+    for (int r : d.region) s.treg.push_back(r);
+    s.regionNames = d.regionNames;
+    // Local points in order of first use, and the faces of each.
+    std::vector<label> local(s.tp.size(), -1);
+    std::vector<label> meshPoints;
+    for (const auto& f : s.tf)
+        for (label v : f)
+            if (local[static_cast<std::size_t>(v)] < 0) {
+                local[static_cast<std::size_t>(v)] = static_cast<label>(meshPoints.size());
+                meshPoints.push_back(v);
+            }
+    std::vector<std::vector<label>> pointFaces(meshPoints.size());
+    for (std::size_t t = 0; t < s.tf.size(); ++t)
+        for (label v : s.tf[t]) pointFaces[static_cast<std::size_t>(local[static_cast<std::size_t>(v)])].push_back(
+            static_cast<label>(t));
+    const double great = 1.0 / std::numeric_limits<double>::epsilon();
+    internal.assign(meshPoints.size(), great);
+    external.assign(meshPoints.size(), great);
+    if (s.tf.empty()) return;
+    buildSideAddressing(s);
+    const bool was13 = of13Mode();
+    of13Mode() = true;
+    // The bounding box of all the points (searchableSurfaces::triSurface).
+    Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+    for (const Vec3& q : s.tp) {
+        lo = Vec3{std::min(lo.x, q.x), std::min(lo.y, q.y), std::min(lo.z, q.z)};
+        hi = Vec3{std::max(hi.x, q.x), std::max(hi.y, q.y), std::max(hi.z, q.z)};
+    }
+    const double span = magV(hi - lo);
+    const double kPi = 3.14159265358979323846;
+    const double cosInt = std::cos(kPi - internalTolDeg * kPi / 180.0);
+    const double cosExt = std::cos(kPi - externalTolDeg * kPi / 180.0);
+    for (std::size_t pi = 0; pi < meshPoints.size(); ++pi) {
+        for (label fi : pointFaces[pi]) {
+            const auto& f = s.tf[static_cast<std::size_t>(fi)];
+            const Vec3 c = (1.0 / 3.0) * (s.tp[static_cast<std::size_t>(f[0])] + s.tp[static_cast<std::size_t>(f[1])] +
+                                          s.tp[static_cast<std::size_t>(f[2])]);
+            const Vec3 p = 0.9 * s.tp[static_cast<std::size_t>(meshPoints[pi])] + 0.1 * c;
+            const Vec3& n = s.faceNormals[static_cast<std::size_t>(fi)];
+            const std::vector<LineHit> hits = lineAll(s, p - span * n, p + span * n);
+            // The ray's own triangle, then the nearest hits on either side.
+            std::size_t own = hits.size();
+            for (std::size_t h = 0; h < hits.size(); ++h)
+                if (hits[h].index == fi) {
+                    own = h;
+                    break;
+                }
+            if (hits.size() < 2 || own == hits.size()) continue;
+            if (own + 1 < hits.size() &&
+                dotV(n, s.faceNormals[static_cast<std::size_t>(hits[own + 1].index)]) < cosExt)
+                external[pi] = std::min(external[pi], magV(p - hits[own + 1].p));
+            if (own > 0 && dotV(n, s.faceNormals[static_cast<std::size_t>(hits[own - 1].index)]) < cosInt)
+                internal[pi] = std::min(internal[pi], magV(p - hits[own - 1].p));
+        }
+    }
+    of13Mode() = was13;
 }
 
 // foam_dictionary.cpp
@@ -11201,7 +11270,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     // Binary format only changes the header (the value is a
                     // plain dictionary entry).
                     std::ostringstream ls;
-                    ls << ofHeader("uniformDimensionedScalarField", location0, "level0Edge", wo);
+                    ls << ofHeader(io::level0EdgeClass(), location0, "level0Edge", wo);
                     ls.precision(control.writePrecision);
                     ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n\n"
                        << io::fileFooter();

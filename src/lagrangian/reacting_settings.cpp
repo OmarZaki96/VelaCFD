@@ -317,9 +317,10 @@ ReactingSettings readReactingSettings(CloudKind kind, const io::Dictionary& dict
             ReactingSettings sol;
             if (const io::Dictionary* sd = thermoDict.findDict("solids")) readSolids(*sd, sol, rel);
             if (ph.empty() || ph[0].type != 2 || sol.solids.empty())
-                refuse("compositionModel", rel + ": an OpenFOAM 13 thermoCloud whose first composition phase is "
-                                                 "not solid or liquid (with carrier solids or liquids) is not "
-                                                 "supported yet");
+                refuse("compositionModel", rel +
+                                               ": an OpenFOAM 13 thermoCloud whose first composition phase is "
+                                               "not solid or liquid (with carrier solids or liquids) is not "
+                                               "supported yet");
             s.thermoCp13 = sol.solids[0].Cp;
         }
         return s;

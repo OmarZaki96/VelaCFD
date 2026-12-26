@@ -15,6 +15,9 @@
 //     (Dullweber, Leimkuhler and McLachlan) in four parts per step,
 //   - interacting cells within rCutMax of each other (cell bounding boxes),
 //   - specular walls; molecules leave through other patches.
+//   - decomposed runs: molecules cross processor patches, and those of the
+//     cells of other processors within rCutMax are referred (as
+//     InteractionLists' referred particles).
 // The cloud runs on the host, one molecule at a time, in OpenFOAM's order.
 
 #include <memory>
@@ -26,6 +29,7 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/lagrangian/random.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::lagrangian {
 
@@ -124,6 +128,10 @@ struct Molecule {
     MdTensor rf;
     label special = 0, id = 0, origProc = 0, origId = 0;
     std::vector<MdVec> sitePositions, siteForces;
+    // A copy referred from another processor: its position (the tracking
+    // state belongs to the other processor's mesh).
+    bool referred = false;
+    MdVec referredPosition;
 };
 
 class MdCloud {
@@ -132,7 +140,8 @@ public:
     // lists); otherwise mdFoam's: the molecules of startTime are read, the
     // high-energy overlaps removed and the forces calculated.
     MdCloud(const io::Case& c, const TrackMesh& mesh, const MdPotential& pot, const std::vector<io::Zone>& cellZones,
-            const std::string& startTime, std::ostream& log, bool initialise);
+            const std::string& startTime, std::ostream& log, bool initialise,
+            std::vector<parallel::ProcessorPatch> procPatches = {});
 
     // mdInitialise: fills each cell zone named in mdInitialiseDict.
     void initialiseMolecules(const io::Dictionary& mdInitialiseDict);
@@ -157,6 +166,12 @@ private:
     // already shifted); I alone keeps the result then.
     void evaluatePair(Molecule& I, Molecule& J, const MdVec& tJ = MdVec{});
     void buildReferredLists(const std::vector<MdVec>& lo, const std::vector<MdVec>& hi);
+    void buildProcessorReferredLists(const std::vector<MdVec>& lo, const std::vector<MdVec>& hi);
+    // The molecules of the cells other processors refer, in the order of
+    // remoteRil_ (sendReferredData/receiveReferredData).
+    std::vector<std::vector<Molecule>> exchangeReferred() const;
+    void transferMolecules(std::vector<Molecule>& onProcessorFaces, double trackTime);
+    void track(Molecule& m, double trackTime, bool& keep, bool& transfer);
     Molecule referredImage(const Molecule& J, const MdVec& t) const;
     bool evaluatePotentialLimit(const Molecule& I, const Molecule& J) const;
     void setSitePositions(Molecule& m) const;
@@ -187,6 +202,16 @@ private:
     std::vector<MdVec> transforms_;
     std::vector<Referred> ril_;
     std::vector<label> cyclicNbr_;
+    // Decomposed runs: the processor patches; per other processor the
+    // cells this one sends; the referred cells of other processors (their
+    // rank, and the real cells here they reach).
+    std::vector<parallel::ProcessorPatch> procPatches_;
+    std::vector<std::vector<label>> sendCells_;
+    struct RemoteReferred {
+        int proc = 0;
+        std::vector<label> real;
+    };
+    std::vector<RemoteReferred> remoteRil_;
     label nextOrigId_ = 0;
     CloudRandom rnd_;
     bool hasGauss_ = false;

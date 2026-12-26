@@ -1528,7 +1528,7 @@ Array<scalar> InterSolver::waveContinuity() {
             rhoCnIndex_ = ti;
             const scalar c0 = (ti > rhoCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0;
             scalar* d = ddt0Rho_.data();
-            const scalar* r00 = rho00_.size() == nc ? rho00_.data() : r0;
+            const scalar* r00 = rho00_.size() >= nc ? rho00_.data() : r0;  // (+ ghost cells when coupled)
             if (moving) {
                 // (c0 (V0 rho0 - V00 rho00) - V00 psi ddt0)/V0
                 parallel_for(
@@ -1655,8 +1655,17 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         const fv::volScalarField* nut = turbulence_->findField("nut");
         const scalar* ti = nut ? nut->internal().data() : nullptr;
         const scalar* tb = nut ? nut->boundary().data() : nullptr;
-        parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = ri[i] * (ni[i] + (ti ? ti[i] : scalar(0))); });
-        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rb[i] * (nbv[i] + (tb ? tb[i] : scalar(0))); });
+        // v2412 laminar generalizedNewtonian: nuEff is the model's nu
+        // (viscosityModel of the mixture nu and the strain rate).
+        if (const fv::volScalarField* gn = turbulence_->findField("generalizedNewtonian:nu")) {
+            const scalar* gi = gn->internal().data();
+            const scalar* gb = gn->boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = ri[i] * gi[i]; });
+            parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rb[i] * gb[i]; });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = ri[i] * (ni[i] + (ti ? ti[i] : scalar(0))); });
+            parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rb[i] * (nbv[i] + (tb ? tb[i] : scalar(0))); });
+        }
         if (ctx.nGhosts() > 0) rhoNu_->updateGhosts();
         if (!fvOptions_->empty()) {
             scalar* mi = mu_->internal().data();
@@ -1699,7 +1708,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                 const scalar c = (ti > rhoUCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0, k = psi;
                 Vec3* d = ddt0RhoU_.data();
                 const scalar* r0 = rho0_.data();
-                const scalar* r00 = rho00_.size() == nc ? rho00_.data() : r0;
+                const scalar* r00 = rho00_.size() >= nc ? rho00_.data() : r0;  // (+ ghost cells when coupled)
                 const Vec3* u0 = U.oldTime().data();
                 const Vec3* u00 = U.nOldTimes() >= 2 ? U.oldOldTime().data() : u0;
                 if (meshMoving()) {

@@ -322,6 +322,11 @@ int& foundationVersionValue() { return foundationVersionValueStore.get(); }
 }  // namespace
 void setFoundationVersion(int v) { foundationVersionValue() = v; }
 int foundationVersion() { return foundationVersionValue(); }
+namespace {
+CaseLocal<bool> keepOf14PatchFormsStore(false);  // per case (vela ensemble)
+}  // namespace
+void setKeepOf14PatchForms(bool on) { keepOf14PatchFormsStore.get() = on; }
+bool keepOf14PatchForms() { return keepOf14PatchFormsStore.get(); }
 
 namespace {
 CaseLocal<bool> steadyCorrectorsFlagValue(false);  // per case (vela ensemble)
@@ -340,6 +345,7 @@ CaseLocal<int> esiVersionFlagValue(0);  // per case (vela ensemble)
 int& esiVersionFlag() { return esiVersionFlagValue.get(); }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
+
 namespace {
 CaseLocal<bool> combinedWallFlagValue(true);  // per case (vela ensemble)
 bool& combinedWallFlag() { return combinedWallFlagValue.get(); }
@@ -371,7 +377,7 @@ bool isFoundationCase(const std::string& caseDir) {
         return false;
     }
     // The Foundation's banner, or its application layout: foamRun or
-    // foamMultiRun with a `solver` (module) entry.
+    // foamMultiRun with a `solver` (module) or `regionSolvers` entry.
     if (text.find("https://openfoam.org") != std::string::npos) return true;
     std::istringstream is(text);
     std::string line;
@@ -385,6 +391,8 @@ bool isFoundationCase(const std::string& caseDir) {
         if (!value.empty() && value.back() == ';') value.pop_back();
         if (key == "application" && (value == "foamRun" || value == "foamMultiRun")) return true;
         if (key == "solver" && !value.empty()) return true;
+        // foamMultiRun's region modules (no older version reads this).
+        if (key == "regionSolvers") return true;
     }
     return false;
 }
@@ -434,8 +442,7 @@ int foundationBannerVersion(const std::string& caseDir) {
     const std::size_t end = text.find("FoamFile");
     const std::size_t site = text.find("openfoam.org");
     const std::size_t v = text.find("Version:");
-    if (site == std::string::npos || v == std::string::npos ||
-        (end != std::string::npos && (v > end || site > end)))
+    if (site == std::string::npos || v == std::string::npos || (end != std::string::npos && (v > end || site > end)))
         return 0;
     std::size_t i = v + 8;
     while (i < text.size() && text[i] == ' ') ++i;
@@ -451,6 +458,11 @@ bool& v2412Flag() { return v2412FlagValue.get(); }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
+namespace {
+CaseLocal<bool> libraryOnlyFlagValue(false);  // per case (vela ensemble)
+bool& libraryOnlyFlag() { return libraryOnlyFlagValue.get(); }
+}  // namespace
+void setFoundationLibraryOnly(bool on) { libraryOnlyFlag() = on; }
 int bannerVersion(const std::string& path) {
     std::ifstream in(path);
     std::string line;
@@ -471,7 +483,7 @@ int bannerVersion(const std::string& path) {
 }
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
-    return foundationFlag() && !v1912;
+    return foundationFlag() && !v1912 && !libraryOnlyFlag();
 }
 
 namespace {
@@ -522,7 +534,9 @@ namespace {
 // controlDict's cacheTemporaryObjects names: OpenFOAM keeps those
 // temporaries (an fvModel's <model><field>Su) for function objects.
 bool cachedTemporaryObject(const std::string& caseDir, const std::string& name) {
-    const fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    // (OpenFOAM 13 reads controlDict.orig when there is no controlDict)
+    if (!fs::exists(p)) p += ".orig";
     if (!fs::exists(p)) return false;
     ParseOptions po;
     const Dictionary d = readDictionary(p.string(), po);
@@ -1113,8 +1127,10 @@ void Case::reloadSystem() {
         for (const Entry* e : d->entries()) {
             if (!e->isStream()) continue;
             for (Token& t : const_cast<Entry*>(e)->stream())
-                if (t.isWord("fusedGauss")) t.text = "Gauss";
-                else if (t.isWord("fusedLeastSquares")) t.text = "leastSquares";
+                if (t.isWord("fusedGauss"))
+                    t.text = "Gauss";
+                else if (t.isWord("fusedLeastSquares"))
+                    t.text = "leastSquares";
         }
     }
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();

@@ -674,7 +674,13 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
             wallY_.assign(models::nearWallDistance(*polyMesh_, ctx.mesh().hostGeometry().cellCentres));
             yPlusB_.resize(ctx.nBoundaryFaces());
         }
-        updateAlphat();
+        // OpenFOAM 13/14 keep alphat as read until the transport model's
+        // first predict(), which comes before any equation uses it; only
+        // a function object at the start time sees the read values.
+        if (foundationStress_)
+            alphatAsRead_ = true;
+        else
+            updateAlphat();
     }
     baffles_ = ThermalBaffles1D::New(ctx, case_, *thermo_, log_);
     baffleRegion_ = ThermalBaffleRegion::New(ctx, case_, *polyMesh_, *thermo_, transient_, startTimeName_, log_);
@@ -1225,6 +1231,10 @@ void CompressibleSolver::storePrevIterRho() {
     pPrevB_ = p_->boundary().clone();
     rhoPrevC_ = rho_->internal().clone();
     rhoPrevB_ = rho_->boundary().clone();
+    if (buoyant_ && pt_) {
+        ptPrevC_ = pt_->internal().clone();
+        ptPrevB_ = pt_->boundary().clone();
+    }
 }
 
 void CompressibleSolver::storeOldTimesRho() {

@@ -34,10 +34,11 @@ struct Source {
         source,
         functionObject,
         codeStream,
+        codeDict,
         function1,
         patchFunction1,
-        motionSolver,
-        fieldFunction
+        fieldFunction,
+        motionSolver
     };
     Kind kind = Kind::fixedValue;
     std::string name;                                                 // "name" (library and directory name)
