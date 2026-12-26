@@ -151,6 +151,36 @@ void VolField<T>::freezeGhosts(const Array<label>& slots) {
 }
 
 template <class T>
+void VolField<T>::releaseHeldGhosts() {
+    if (!heldAtOwn_) return;
+    thawGhosts();
+}
+
+template <class T>
+void VolField<T>::holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces) {
+    thawGhosts();
+    fillGhosts();
+    const label n = coupledFaces.size();
+    if (n == 0) return;
+    Array<label> slots(n);
+    Array<T> vals(n);
+    const FvView v = ctx_->view();
+    const label* f = coupledFaces.data();
+    const T* x = internal_.data();
+    label* s = slots.data();
+    T* o = vals.data();
+    parallel_for(
+        n, VELA_LAMBDA(label j) {
+            s[j] = v.m.neighbour[f[j]];
+            o[j] = x[v.m.owner[f[j]]];
+        });
+    frozenSlots_ = std::move(slots);
+    frozenValues_ = std::move(vals);
+    heldAtOwn_ = true;
+    fillGhosts();
+}
+
+template <class T>
 void VolField<T>::refreshOldTimeGhosts() {
     for (Array<T>* a : {&old_, &oldOld_}) {
         if (a->size() != internal_.size()) continue;
@@ -163,6 +193,7 @@ void VolField<T>::refreshOldTimeGhosts() {
 
 template <class T>
 void VolField<T>::evaluateCoupled() {
+    releaseHeldGhosts();
     touch();
     fillGhosts();
     for (auto& p : patches_) {
@@ -172,6 +203,7 @@ void VolField<T>::evaluateCoupled() {
 
 template <class T>
 void VolField<T>::evaluateBoundaries() {
+    releaseHeldGhosts();
     touch();
     fillGhosts();
     T* b = boundary_.data();
@@ -180,6 +212,7 @@ void VolField<T>::evaluateBoundaries() {
 
 template <class T>
 void VolField<T>::correctBoundaryConditions() {
+    releaseHeldGhosts();
     touch();
     // Overset: the interpolated cells first (oversetFvPatchField's
     // initEvaluate, before any patch is evaluated).

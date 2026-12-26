@@ -3,6 +3,7 @@
 #include "vela/solvers/case_fields.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -121,8 +122,26 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         if (s.value.empty() && (s.type == "fixedValue" || s.type == "calculated") && n > 0 && pd.dict.found("value"))
             s.value = patchEntry<T>(pd.dict, "value", n);
     }
-    return fv::VolField<T>(ctx, data.name, toValues<T>(data.internalValues(static_cast<std::size_t>(ctx.nCells()))),
-                           specs);
+    fv::VolField<T> field(ctx, data.name, toValues<T>(data.internalValues(static_cast<std::size_t>(ctx.nCells()))),
+                          specs);
+    // OpenFOAM v2412 / 13 / 14: a processor patch read without values (no
+    // `value` entry, as in the v2412 and 14 setConstraintTypes, or a field
+    // function dictionary that coupled patches ignore) starts with its own
+    // cells' values and keeps them until the field's first evaluation.
+    const char* hold = std::getenv("VELA_PROCESSOR_HOLD");  // "0": gate control
+    if (ctx.nGhosts() > 0 && (io::foundationDialect() || io::v2412Dialect()) && !(hold && std::string(hold) == "0")) {
+        const Couplings& cp = ctx.mesh().couplings();
+        std::vector<label> faces;
+        for (std::size_t i = 0; i < patches.size(); ++i) {
+            const io::PatchFieldData& pd = data.patches[i];
+            if (i >= cp.patchNeighbProc.size() || cp.patchNeighbProc[i] < 0 || pd.hasValue) continue;
+            if (patches[i].type != "processor" && patches[i].type != "processorCyclic") continue;
+            for (label k = 0; k < patches[i].size; ++k)
+                faces.push_back(ctx.mesh().coupledFace(static_cast<label>(i), k));
+        }
+        if (!faces.empty()) field.holdGhostsAtOwnUntilEvaluated(Array<label>(faces));
+    }
+    return field;
 }
 
 // The boundary values as written: on processor patches the values of the

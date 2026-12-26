@@ -441,7 +441,7 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 (pi.type.rfind("nonConformal", 0) == 0 || pi.type.rfind("cyclic", 0) == 0 ||
                  pi.type.rfind("processor", 0) == 0) &&
                 internalSpec) {
-                ve->markUsed();
+                markAllUsed(*ve);
                 ve = nullptr;
             }
             if (ve) {

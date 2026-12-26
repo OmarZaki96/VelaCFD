@@ -211,7 +211,15 @@ public:
     void thawGhosts() {
         frozenSlots_ = Array<label>();
         frozenValues_ = Array<T>();
+        heldAtOwn_ = false;
     }
+    // A processor patch read without a `value` entry starts with the values
+    // of its own cells (OpenFOAM's processorFvPatchField: patchInternalField)
+    // and keeps them until the field's first evaluation: the ghost slots of
+    // these coupled faces hold their owner cells' values until then
+    // (correctBoundaryConditions, evaluateCoupled, evaluateBoundaries).
+    void holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces);
+    bool ghostsHeldAtOwn() const { return heldAtOwn_; }
     bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
 
 private:
@@ -229,6 +237,8 @@ private:
     std::vector<label> jumpOwners_;  // owner patches of jump cyclics
     Array<label> frozenSlots_;       // freezeGhosts
     Array<T> frozenValues_;
+    bool heldAtOwn_ = false;  // holdGhostsAtOwnUntilEvaluated
+    void releaseHeldGhosts();
     Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
     bool freshOld_ = false;
