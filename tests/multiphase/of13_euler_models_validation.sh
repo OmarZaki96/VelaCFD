@@ -35,7 +35,10 @@
 #     the first old phase fraction takes the inletOutlet outlet's evaluated
 #     values, as OpenFOAM 13 creates alpha's old level at the first
 #     phase-fraction solution);
-#   H E with A's Lamb virtual mass in the face corrector.
+#   H E with A's Lamb virtual mass in the face corrector;
+#   I mixerVessel2DMRF with faceMomentum: the MRF zone in the face
+#     corrector (the old absolute fluxes in phiH and the virtual mass, U
+#     from the absolute flux, Uf corrected).
 # Each of these used to drop to the v1912 algorithm (and stop on its
 # scheme names) or differ from OpenFOAM 13.
 # OpenFOAM 13 is not in CI, so its fields are stored gzipped in
@@ -44,7 +47,8 @@
 # mesh nudge, is 8e-10 for A and 1.4e-9 for C).
 # Must-fail controls: A with the Lamb aspect ratio 0.7, B with Burns in
 # place of Gosman, D with MULESCorrRelax 0.5, E with faceMomentum off and
-# F with maxCo 0.0021, G with Cvm 0.55 and H with the Lamb aspect ratio 0.7
+# F with maxCo 0.0021, G with Cvm 0.55, H with the Lamb aspect ratio 0.7 and
+# I with the zone turning at 66 rpm
 # must each FAIL against the references; A with linear
 # blending that gives negative coefficients and B without fvSchemes
 # wallDist must be refused, as OpenFOAM 13 refuses them, and A with
@@ -76,6 +80,7 @@ STORE[E]="${STORE[A]}"
 STORE[F]="${STORE[A]} rDeltaT"
 STORE[G]="${STORE[B]}"
 STORE[H]="${STORE[A]}"
+STORE[I]="U.air U.mercury U.oil U.water alpha.air alpha.mercury alpha.oil alpha.water p p_rgh"
 END[A]=0.015
 END[B]=0.003
 END[C]=0.0006
@@ -84,6 +89,7 @@ END[E]=0.015
 END[F]=0.015
 END[G]=0.003
 END[H]=0.015
+END[I]=0.0003
 
 mk() {  # mk <case> <dir>
     rm -rf "${2:?}"
@@ -123,7 +129,7 @@ refused() {  # refused <label> <dir> <pattern>: vela must stop with the pattern
 }
 
 fail=0
-for c in A B C D E F G H; do
+for c in A B C D E F G H I; do
     echo "== case $c"
     mk "$c" "$WORK/$c"
     run "$c" "$WORK/$c"
@@ -174,6 +180,13 @@ sed -i 's/E0 *0.6;/E0 0.7;/' "$d/constant/momentumTransfer"
 grep -q "E0 0.7;" "$d/constant/momentumTransfer"
 run H "$d"
 control "H with the Lamb aspect ratio 0.7" H "$d"
+
+d=$WORK/I_omega66
+mk I "$d"
+sed -i 's/omega *60 \[rpm\];/omega 66 [rpm];/' "$d/constant/MRFProperties"
+grep -q "omega 66 \[rpm\];" "$d/constant/MRFProperties"
+run I "$d"
+control "I with the zone at 66 rpm" I "$d"
 
 d=$WORK/F_maxCo
 mk F "$d"

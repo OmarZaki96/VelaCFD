@@ -331,7 +331,6 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
     if (faceMomentum_) {
         // facePressureCorrector: dispersed drag (blended), phase pressure
         // and turbulent dispersion force fluxes.
-        if (!mrf_->empty()) return no("faceMomentum with MRF zones");
         for (const MPair& pr : mpairs_) {
             if (!pr.dispDrag.empty()) return no("faceMomentum with displaced drag");
         }
@@ -2689,6 +2688,12 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
     std::vector<Array<scalar>> HVmf(face ? I(n) : 0);
     const scalar* rDfVm = face && lts_ ? rDeltaTf_.data() : nullptr;
     const scalar dtVm = rt.dt;
+    // byDt(MRF.absolute(phi0)) in HVmf.
+    std::vector<Array<scalar>> phi0Abs(face && !mrf_->empty() ? I(n) : 0);
+    for (std::size_t k = 0; k < phi0Abs.size(); ++k) {
+        phi0Abs[k] = phases_[k].phi0.clone();
+        mrf_->makeAbsolute(phi0Abs[k]);
+    }
     for (const MPair& pr : mpairs_) {
         if (!face || !(pr.vm[0] || pr.vm[1])) continue;
         std::vector<fv::volScalarField> vp;
@@ -2720,7 +2725,7 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                 const scalar* ww = wf.values().data();
                 const scalar* av = AVmf.values().data();
                 const scalar* hv = HVkf.values().data();
-                const scalar* p0 = phases_[I(k)].phi0.data();
+                const scalar* p0 = phi0Abs.empty() ? phases_[I(k)].phi0.data() : phi0Abs[I(k)].data();
                 const scalar* rf = rDfVm;
                 scalar* m = Mf[at(i, k)].data();
                 const bool add = t == 0;
@@ -3154,7 +3159,8 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                 }
                 const fv::surfaceScalarField ar0f = fv::fvc::interpolate(ar0);
                 const scalar* wf = ar0f.values().data();
-                const scalar* p0 = ph.phi0.data();
+                // With MRF zones Uf is valid: Sf . Uf0 (the old absolute flux).
+                const scalar* p0 = mrf_->empty() ? ph.phi0.data() : ph.of13PhiUf0.data();
                 const scalar* rf = rDf;
                 parallel_for(nf, VELA_LAMBDA(label f) { o[f] = wf[f] * ((rf ? rf[f] : rDeltaT) * p0[f]) + a[f]; });
                 if (HVmf.size() > I(i) && HVmf[I(i)].size() != 0) {
@@ -3414,15 +3420,23 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             bool anyCorr = false;
             if (face)
                 for (int i = 0; i < n; ++i) {
-                    // U_i = reconstruct(phi_i).
+                    // U_i = reconstruct(MRF.absolute(phi_i)), then correctUf.
                     Phase& ph = phases_[I(i)];
-                    const fv::volVectorField rec = fv::fvc::reconstruct(*ph.phi, emulateV1912Aliasing());
+                    std::unique_ptr<fv::surfaceScalarField> abs;
+                    if (!mrf_->empty()) {
+                        abs = std::make_unique<fv::surfaceScalarField>(ctx, "phiAbs", scalar(0));
+                        abs->values() = ph.phi->values().clone();
+                        mrf_->makeAbsolute(*abs);
+                    }
+                    const fv::volVectorField rec = fv::fvc::reconstruct(abs ? *abs : *ph.phi, emulateV1912Aliasing());
                     const VP rc = rd(rec);
                     Array<Vec3> tb(nb);
                     const VW o = {ph.U->internal().data(), tb.data()};
                     cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = rc(k, b); });
                     assignBoundary(*ph.U, tb);
                     ph.U->correctBoundaryConditions();
+                    if (abs) ph.of13PhiUf = abs->values().clone();
+                    if (ph.of13Uf.size() == ctx.nFaces()) of13CorrectUf(i);
                 }
             if (of13DragCorrection_ && !face) {
                 std::vector<fv::volVectorField> Uphi;
