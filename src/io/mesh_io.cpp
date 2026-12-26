@@ -103,8 +103,10 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
         if (z.type.empty()) {
             const std::string k = labelsKey;
             z.type = k == "cellLabels" ? "cellZone" : k == "faceLabels" ? "faceZone" : "pointZone";
-            if (z.type == "faceZone") z.oriented = d.found("flipMap");
         }
+        // (OpenFOAM 13 ignores a `type` entry: a zone given one keeps no
+        // orientation without a flipMap either.)
+        if (z.type == "faceZone") z.oriented = d.found("flipMap");
         zones.push_back(std::move(z));
     }
     return zones;

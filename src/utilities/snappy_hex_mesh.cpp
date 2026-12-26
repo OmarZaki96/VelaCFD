@@ -17039,9 +17039,11 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::vector<label> edgePatchID(pp.edges.size(), -1), inflateFaceID(pp.edges.size(), -1);
                 std::vector<label> edgeZoneID(pp.edges.size(), -1);
                 std::vector<char> edgeFlip(pp.edges.size(), 0);
-                // OpenFOAM 13 (addPatchCellLayer ppEdgeFaceZones): a side face
-                // joins the faceZones of the other faces on its edge; not ported.
-                std::vector<char> of13EdgeZoned(pp.edges.size(), 0);
+                // OpenFOAM 13 (addPatchCellLayer ppEdgeFaceZones): per patch
+                // edge the oriented faceZones of the other faces on it, each
+                // face's +-1 summed (flip, and whether the face runs along
+                // the edge as pp.edges has it); opposite ones cancel.
+                std::vector<std::map<label, label> > of13EdgeZones(pp.edges.size());
                 {
                     std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
                     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi)
@@ -17075,10 +17077,22 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         const bool twoFaces = pp.edgeFaces[e].size() == 2;
                         for (label f : meshFaces) {
                             if (ppFaces.count(f)) continue;
-                            if (of13 &&
-                                (st.faceZone[static_cast<std::size_t>(f)] != -1 ||
-                                 (!st.faceZoneExtra.empty() && !st.faceZoneExtra[static_cast<std::size_t>(f)].empty())))
-                                of13EdgeZoned[e] = 1;
+                            if (of13) {
+                                const label n = mesh.faceSize(f);
+                                const label* v = mesh.face(f);
+                                label dir = -1;
+                                for (label k = 0; k < n; ++k)
+                                    if (v[k] == a && v[(k + 1) % n] == b) dir = 1;
+                                auto add = [&](label z, bool flip) {
+                                    if (z < 0 || !st.extras.faceZones[static_cast<std::size_t>(z)].oriented) return;
+                                    of13EdgeZones[e][z] += (flip ? -1 : 1) * dir;
+                                };
+                                add(st.faceZone[static_cast<std::size_t>(f)],
+                                    st.faceFlip[static_cast<std::size_t>(f)] != 0);
+                                if (!st.faceZoneExtra.empty())
+                                    for (const auto& [z, fl] : st.faceZoneExtra[static_cast<std::size_t>(f)])
+                                        add(z, fl != 0);
+                            }
                             const bool internal = f < mesh.nInternalFaces();
                             if (internal && !twoFaces) continue;  // useInternalFaces only for 2-face edges
                             // setFaceProps: patch and zone (flip corrected
@@ -17770,6 +17784,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     {
                         PolyMesh ext = mesh;
                         std::vector<TopoFace> faces = topoFaces(mesh);
+                        // (OpenFOAM 13: per face added, the zones it joins and their flip.)
+                        std::vector<std::vector<std::pair<label, bool> > > of13SideZones;
                         // faceZone and flip per TopoFace (setRefinement rules).
                         std::vector<label> tZone = st.faceZone;
                         std::vector<char> tFlip = st.faceFlip;
@@ -18017,8 +18033,25 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                         if (t.own > t.nei) fatal("addPatchCellLayer: side face owner above neighbour");
                                     }
                                     faces.push_back(std::move(t));
-                                    if (of13 && of13EdgeZoned[static_cast<std::size_t>(startEdge)])
-                                        io::refuse(kTool, "layers next to faceZone faces");
+                                    // OpenFOAM 13: the side face joins those zones
+                                    // only for a string of one edge (for longer
+                                    // strings its edge::compare against the first
+                                    // edge leaves none); flip where the zone's sign,
+                                    // seen along the face's edge, is positive.
+                                    if (of13 && startFp == endFp) {
+                                        const auto& ed = pp.edges[static_cast<std::size_t>(startEdge)];
+                                        const label along = meshPt(f[static_cast<std::size_t>(startFp)]) ==
+                                                                    pp.meshPoints[static_cast<std::size_t>(ed[0])]
+                                                                ? 1
+                                                                : -1;
+                                        for (const auto& [z, sum] : of13EdgeZones[static_cast<std::size_t>(startEdge)])
+                                            if (sum != 0) {
+                                                if (of13SideZones.size() < faces.size())
+                                                    of13SideZones.resize(faces.size());
+                                                of13SideZones[faces.size() - 1].push_back(
+                                                    {z, (sum > 0 ? 1 : -1) * along > 0});
+                                            }
+                                    }
                                     const label ez = edgeZoneID[static_cast<std::size_t>(startEdge)];
                                     tZone.push_back(ez);
                                     tFlip.push_back(ez != -1 && !edgeFlip[static_cast<std::size_t>(startEdge)] ? 1 : 0);
@@ -18050,6 +18083,26 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                 ex.faceFlip[nf] = st.faceFlip[static_cast<std::size_t>(o)];
                                 if (!st.faceZoneExtra.empty())
                                     ex.faceZoneExtra[nf] = st.faceZoneExtra[static_cast<std::size_t>(o)];
+                            }
+                            // (updateZones: the side faces' zones, a face
+                            // already in a zone keeping its flip there.)
+                            for (std::size_t i = 0; i < of13SideZones.size(); ++i) {
+                                if (of13SideZones[i].empty()) continue;
+                                const label nf = ex.r.reverseFaceMap[i];
+                                if (nf < 0) continue;
+                                const auto n = static_cast<std::size_t>(nf);
+                                for (const auto& [z, fl] : of13SideZones[i]) {
+                                    if (ex.faceZone[n] == -1) {
+                                        ex.faceZone[n] = z;
+                                        ex.faceFlip[n] = fl ? 1 : 0;
+                                        continue;
+                                    }
+                                    if (ex.faceZone[n] == z) continue;
+                                    if (ex.faceZoneExtra.empty()) ex.faceZoneExtra.resize(ex.r.faceMap.size());
+                                    auto& xs = ex.faceZoneExtra[n];
+                                    if (std::none_of(xs.begin(), xs.end(), [&](const auto& x) { return x.first == z; }))
+                                        xs.push_back({z, static_cast<char>(fl ? 1 : 0)});
+                                }
                             }
                         } else {
                             for (std::size_t i = 0; i < faces.size(); ++i) {
