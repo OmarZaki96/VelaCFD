@@ -2817,9 +2817,13 @@ struct ChtMultiRegionSolver::FilmSurfaceLink {
         return out;
     }
     template <class T>
-    std::vector<T> fromFluid(const std::vector<T>& v) const { return pull(v, fluidOf); }
+    std::vector<T> fromFluid(const std::vector<T>& v) const {
+        return pull(v, fluidOf);
+    }
     template <class T>
-    std::vector<T> fromFilm(const std::vector<T>& v) const { return pull(v, filmOf); }
+    std::vector<T> fromFilm(const std::vector<T>& v) const {
+        return pull(v, filmOf);
+    }
     // Global mode: the other region's values on this region's faces,
     // refreshed by refreshFilmLinkCaches at fixed points of the time step
     // (a condition's update may run on some processors only, so it must not
@@ -3125,8 +3129,7 @@ void ChtMultiRegionSolver::evolveRegionCloud(Region& r) {
         fp = &r.ctx->patches()[static_cast<std::size_t>(L->fluidPatch)];
         const Patch& sp = f.ctx->patches()[static_cast<std::size_t>(L->filmPatch)];
         Array<scalar> dF(sp.size);
-        faceCellsKernel(sp.size, sp.start, f.ctx->mesh().view(), f.film13->delta().internal().data(),
-                                  dF.data());
+        faceCellsKernel(sp.size, sp.start, f.ctx->mesh().view(), f.film13->delta().internal().data(), dF.data());
         const std::vector<scalar> delta = L->fromFilm(dF.toHost());
         // The patch's boundary values only.
         std::vector<Vec3> Uw(static_cast<std::size_t>(fp->size));
