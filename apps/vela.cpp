@@ -1803,8 +1803,17 @@ int main(int argc, char** argv) {
             utilities::MergedCaseHooks hooks;
             hooks.keepDecomposedFields = true;
             hooks.parentCells = [](const std::string& meshDir, label) {
-                // (written to <time>/polyMesh/cellMap, also with -overwrite)
+                // (written to <time>/polyMesh/cellMap, also with -overwrite;
+                // OpenFOAM 13/14's refineMesh writes no map: the parent
+                // cells it was asked for, beside the merged case's system)
                 namespace fs = std::filesystem;
+                for (fs::path d = fs::path(meshDir).parent_path(); !d.empty() && d != d.parent_path();
+                     d = d.parent_path()) {
+                    if (!fs::is_directory(d / "system")) continue;
+                    if (io::fileExists((d / ".velaRefineMeshParentCells").string()))
+                        return io::readSetLabels((d / ".velaRefineMeshParentCells").string());
+                    break;
+                }
                 const fs::path caseDir = fs::path(meshDir).parent_path().parent_path();
                 std::error_code ec;
                 for (const auto& e : fs::directory_iterator(caseDir, ec)) {
@@ -1813,7 +1822,17 @@ int main(int argc, char** argv) {
                 }
                 return std::vector<label>{};
             };
-            return utilities::runOnMergedCase("refineMesh", args, utilities::runRefineMesh, hooks);
+            const auto run = [](const std::vector<std::string>& sargs) {
+                std::string c = ".";
+                for (std::size_t i = 0; i + 1 < sargs.size(); ++i)
+                    if (sargs[i] == "-case") c = sargs[i + 1];
+                utilities::setRefineMeshParentCellsFile(
+                    (std::filesystem::path(c) / ".velaRefineMeshParentCells").string());
+                const int rc = utilities::runRefineMesh(sargs);
+                utilities::setRefineMeshParentCellsFile("");
+                return rc;
+            };
+            return utilities::runOnMergedCase("refineMesh", args, run, hooks);
         }
         return utilities::runRefineMesh(args);
     }

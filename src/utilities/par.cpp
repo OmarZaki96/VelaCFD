@@ -4654,9 +4654,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                         if (pi.type.rfind("nonConformal", 0) == 0)
                             io::refuse(tool,
                                        "reconstructing a mesh with non-conformal couples (patch " + pi.name + ")");
-                    for (const char* f : {"cellLevel", "pointLevel", "level0Edge", "refinementHistory"})
-                        if (io::fileExists(d + "/" + f))
-                            io::refuse(tool, std::string("reconstructing a mesh with refinement data (") + f + ")");
+                    if (io::fileExists(d + "/refinementHistory"))
+                        io::refuse(tool, "reconstructing a mesh with refinement data (refinementHistory)");
                     if (!a.noSets && fs::is_directory(d + "/sets", ec))
                         io::refuse(tool, "reconstructing a mesh with sets (use -noSets)");
                 }
@@ -4678,6 +4677,38 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 for (int p = 0; p < nProcs; ++p)
                     for (label c : R.cellAddr[static_cast<std::size_t>(p)]) cellProc[static_cast<std::size_t>(c)] = p;
                 writeLabelList(fs::path(meshDir) / "cellProc", "labelList", "cellProc", loc, cellProc, wo);
+                // hexRef8 data (OpenFOAM's hexRef8Data reconstruction):
+                // cellLevel and pointLevel through the addressing, level0Edge
+                // as processor 0 has it.
+                {
+                    const std::string d0 = procMeshDir(0);
+                    for (const auto& [name, isCell] : {std::pair<const char*, bool>{"cellLevel", true},
+                                                       std::pair<const char*, bool>{"pointLevel", false}}) {
+                        if (!io::fileExists(d0 + "/" + name)) continue;
+                        std::vector<label> all(static_cast<std::size_t>(isCell ? R.mesh.nCells : R.mesh.nPoints()),
+                                               0);
+                        for (int p = 0; p < nProcs; ++p) {
+                            const std::vector<label> v = io::readSetLabels(procMeshDir(p) + "/" + name);
+                            const std::vector<label>& addr =
+                                isCell ? R.cellAddr[static_cast<std::size_t>(p)] : R.pointAddr[static_cast<std::size_t>(p)];
+                            if (v.size() != addr.size())
+                                io::refuse(tool, std::string(name) + " of processor " + std::to_string(p) +
+                                                     " not sized to its mesh (a stale hexRef8 file)");
+                            for (std::size_t i = 0; i < v.size(); ++i) all[static_cast<std::size_t>(addr[i])] = v[i];
+                        }
+                        writeLabelList(fs::path(meshDir) / name, "labelList", name, loc, all, wo);
+                    }
+                    if (io::fileExists(d0 + "/level0Edge")) {
+                        const io::Dictionary l0 = io::readDictionary(d0 + "/level0Edge");
+                        std::string t = io::fileHeader(io::level0EdgeClass(), loc, "level0Edge", wo);
+                        t += "dimensions      " + io::renderTokens(l0.lookupStream("dimensions"), io::WriteOptions{}) +
+                             ";\nvalue           ";
+                        io::appendScalar(t, l0.get<double>("value"), wo.precision > 0 ? wo.precision : 6);
+                        t += ";\n\n";
+                        t += io::fileFooter();
+                        io::writeFileContents((fs::path(meshDir) / "level0Edge").string(), t, false);
+                    }
+                }
                 for (int p = 0; p < nProcs; ++p) {
                     const std::size_t up = static_cast<std::size_t>(p);
                     const fs::path d = procMeshDir(p);
@@ -4832,7 +4863,9 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             // (timeSelector::select0), so its "No times selected" never
             // fires.
             if (times.empty()) {
-                std::cout << "--> FOAM Warning : \n    From function static Foam::instantList "
+                // (OpenFOAM 14: no space before the colon)
+                std::cout << (io::foundationVersion() >= 14 ? "--> FOAM Warning: " : "--> FOAM Warning : ")
+                          << "\n    From function static Foam::instantList "
                              "Foam::timeSelector::select0(Foam::Time&, const Foam::argList&)\n    in file "
                              "db/Time/timeSelector.C at line 269\n    No time specified or available, "
                              "selecting 'constant'\n";

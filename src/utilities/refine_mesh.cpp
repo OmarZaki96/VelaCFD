@@ -1347,6 +1347,11 @@ void orderCyclics13(PolyMesh& m, const io::MeshExtras& extras) {
 // OpenFOAM 13's refineMesh: a cellSet, one zone (a generator or a cellZone)
 // or a sequence of zone generators, each refined on the mesh the previous
 // one left, with the zone's own coordinates (or the dictionary's).
+std::string& parentCellsFile() {
+    static std::string f;
+    return f;
+}
+
 int runRefineMesh13(const std::vector<std::string>& argv) {
     gGeometry13 = true;
     std::string caseDir = ".", dictArg, region;
@@ -1468,6 +1473,19 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
         std::vector<label> hexCellLevel, hexPointLevel;
         scalar hexLevel0Edge = 0;
         HexRefinementHistory hexHistory;
+        // Each cell's cell in the mesh read, over every refinement.
+        std::vector<label> parentOf;
+        const auto composeParents = [&](const std::vector<label>& cm, label nOld) {
+            if (parentOf.empty()) {
+                parentOf.resize(static_cast<std::size_t>(nOld));
+                for (label c = 0; c < nOld; ++c) parentOf[static_cast<std::size_t>(c)] = c;
+            }
+            std::vector<label> np(cm.size(), -1);
+            for (std::size_t c = 0; c < cm.size(); ++c)
+                if (cm[c] >= 0 && static_cast<std::size_t>(cm[c]) < parentOf.size())
+                    np[c] = parentOf[static_cast<std::size_t>(cm[c])];
+            parentOf = std::move(np);
+        };
         const auto refineCells = [&](std::vector<label> cells, const io::Dictionary& refineDict,
                                      const io::Dictionary& coords, bool countLine = true) {
             const label nCells0 = mesh.nCells;
@@ -1595,6 +1613,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 }
                 pts.clear();
                 for (const Vec3& q : out.points) pts.push_back({q.x, q.y, q.z});
+                composeParents(cellMap, nCells0);
                 mesh = std::move(out);
                 if (countLine)
                     std::cout << "    total number of cell increased from " << nCells0 << " to " << mesh.nCells
@@ -1642,6 +1661,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                                    &cells, 1);
                     pts = std::move(outPts);
                     keepRetainedCells(ox, cellMap, nCells0);
+                    composeParents(cellMap, nCells0);
                     mesh = std::move(out);
                     extras = std::move(ox);
                     if (countLine)
@@ -1681,6 +1701,7 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
                 for (label c = 0; c < mesh.nCells; ++c) cellMap[static_cast<std::size_t>(c)] = c;
             }
             keepRetainedCells(ox, cellMap, nCells0);
+            composeParents(cellMap, nCells0);
             mesh = std::move(out);
             extras = std::move(ox);
             // (-all calls multiDirRefinement directly: no count line.)
@@ -1843,6 +1864,18 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             writeHexRefinementData(mesh, hexCellLevel, hexPointLevel, hexLevel0Edge, hexHistory, outDir.string(),
                                    location, wo, control.writePrecision, kTool);
         }
+        if (!parentCellsFile().empty()) {
+            if (parentOf.empty()) {
+                parentOf.resize(static_cast<std::size_t>(mesh.nCells));
+                for (label c = 0; c < mesh.nCells; ++c) parentOf[static_cast<std::size_t>(c)] = c;
+            }
+            io::WriteOptions so = wo;
+            so.binary = false;
+            std::string text = io::fileHeader("labelList", "", "parentCells", so);
+            io::appendLabelList(text, parentOf.data(), parentOf.size(), so);
+            text += io::fileFooter();
+            io::writeFileContents(parentCellsFile(), text, false);
+        }
         std::cout << "\nEnd\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela refineMesh):\n" << e.what() << "\n";
@@ -1852,6 +1885,8 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
 }
 
 }  // namespace
+
+void setRefineMeshParentCellsFile(const std::string& path) { parentCellsFile() = path; }
 
 int runRefineMesh(const std::vector<std::string>& argv) {
     if (io::foundationDialect()) return runRefineMesh13(argv);

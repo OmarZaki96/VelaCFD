@@ -16,6 +16,11 @@
 #  - createZones -parallel on a decomposed box (a box cell zone, a sphere's
 #    faces as a face zone, a cylinder's points as a point zone): each
 #    processor's zone files and the log.
+#  - reconstructPar of processor meshes that OpenFOAM 14's refineMesh
+#    -parallel (hexRef8, a box zone) left without the complete mesh and its
+#    addressing (stored as levels.input.tar.gz, refinementHistory removed):
+#    the rebuilt mesh with its cellLevel, pointLevel and level0Edge, the
+#    decomposition, and the log.
 # From their FoamFile line on, the files must be identical, and so must the
 # logs from "Create time" on (the intersection's cpu time cut, and the
 # openness statistics, which OpenFOAM 14 sums differently in parallel).
@@ -82,6 +87,7 @@ zonesCase() {  # case dir
 
 run() {  # case dir, out dir, kind (ncc|zones)
     local c=$1 o=$2 k=$3 args=() n
+    [ "$k" = levels ] && { runLevels "$c" "$o"; return; }
     mkdir -p "$o"
     (cd "$c" && "${V[@]}" blockMesh > log.blockMesh 2>&1 < /dev/null)
     (cd "$c" && "${V[@]}" decomposePar > log.decomposePar 2>&1 < /dev/null)
@@ -112,9 +118,44 @@ make() {  # out dir, curved shift
     nccCase "$1/curved"
     nccCase "$1/dict"
     zonesCase "$1/zones"
+    levelsCase "$1/levels"
 }
 
-CASES="curved:ncc dict:ncc zones:zones"
+levelsCase() {  # case dir: a box for hexRef8 refinement on 2 processors
+    local c=$1
+    mkdir -p "$c/system" "$c/constant"
+    { header controlDict
+      printf 'application     foamRun;\nsolver          incompressibleFluid;\nstartFrom       startTime;\nstartTime       0;\nstopAt          endTime;\nendTime         1;\ndeltaT          1;\nwriteControl    timeStep;\nwriteInterval   1;\nwriteFormat     ascii;\nwritePrecision  6;\n'
+    } > "$c/system/controlDict"
+    { header blockMeshDict
+      printf 'vertices\n(\n    (0 0 0) (1 0 0) (1 1 0) (0 1 0)\n    (0 0 0.25) (1 0 0.25) (1 1 0.25) (0 1 0.25)\n);\n\nblocks\n(\n    hex (0 1 2 3 4 5 6 7) (8 8 2) simpleGrading (1 1 1)\n);\n\nboundary\n(\n    walls\n    {\n        type wall;\n        faces\n        (\n            (0 3 2 1) (4 5 6 7) (0 1 5 4) (1 2 6 5) (2 3 7 6) (3 0 4 7)\n        );\n    }\n);\n'
+    } > "$c/system/blockMeshDict"
+    { header decomposeParDict
+      printf 'numberOfSubdomains 2;\n\ndecomposer      simple;\n\nsimpleCoeffs\n{\n    n               (2 1 1);\n}\n'
+    } > "$c/system/decomposeParDict"
+    { header refineMeshDict
+      printf 'hexRef8 yes;\n\nzones\n{\n    a\n    {\n        type    box;\n        box     (0.3 0.2 -1) (0.7 0.6 1);\n    }\n}\n'
+    } > "$c/system/refineMeshDict"
+}
+
+runLevels() {  # case dir, out dir
+    local c=$1 o=$2
+    mkdir -p "$o"
+    if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+        (cd "$c" && blockMesh > log.blockMesh 2>&1 && decomposePar -noFields > log.decomposePar 2>&1 &&
+            rm -rf constant/polyMesh &&
+            $MPIRUN -np 2 refineMesh -parallel -overwrite > log.refineMesh 2>&1 &&
+            rm -f processor*/constant/polyMesh/refinementHistory &&
+            tar czf "$REF/levels.input.tar.gz" --owner=0 --group=0 --mtime=@0 --sort=name processor0 processor1)
+    else
+        (cd "$c" && tar xzf "$REF/levels.input.tar.gz")
+    fi
+    (cd "$c" && "${V[@]}" reconstructPar > log.run 2>&1 < /dev/null)
+    python3 "$HERE/case_bundle.py" "$c" "$o/files" constant/polyMesh
+    sed -n '/^Create time/,$p' "$c/log.run" | grep -v '^--> VelaCFD notice' > "$o/log"
+}
+
+CASES="curved:ncc dict:ncc zones:zones levels:levels"
 make "$WORK/cases" 0.1
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
