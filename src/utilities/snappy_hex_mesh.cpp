@@ -18169,7 +18169,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     if (ex.faceZone[n] == z) continue;
                                     if (ex.faceZoneExtra.empty()) ex.faceZoneExtra.resize(ex.r.faceMap.size());
                                     auto& xs = ex.faceZoneExtra[n];
-                                    if (std::none_of(xs.begin(), xs.end(), [&](const auto& x) { return x.first == z; }))
+                                    const label zone = z;  // (a structured binding can't be captured in C++17)
+                                    if (std::none_of(xs.begin(), xs.end(),
+                                                     [zone](const auto& x) { return x.first == zone; }))
                                         xs.push_back({z, static_cast<char>(fl ? 1 : 0)});
                                 }
                             }
