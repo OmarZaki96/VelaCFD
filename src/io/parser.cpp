@@ -1176,7 +1176,9 @@ void foldUnits(TokenList& out) {
             char buf[64];
             std::snprintf(buf, sizeof(buf), "%.17g", t.scalarValue);
             text += buf;
-        } else if (t.isPunct('(') || t.isPunct(')')) {
+        } else if (t.isPunct('(') || t.isPunct(')') || t.isPunct('/')) {
+            // '/' on its own is punctuation: "[ m / s]", as foamDictionary
+            // writes "[m/s]", is the same unit.
             text += t.punct;
         } else {
             return;
@@ -1998,6 +2000,8 @@ std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::str
             value = caseDir() + "/system";
         else if (const char* env = std::getenv(var.c_str()))
             value = env;
+        else if (const char* w = var == "FOAM_TUTORIALS" ? std::getenv("WM_PROJECT_DIR") : nullptr)
+            value = std::string(w) + "/tutorials";  // as OpenFOAM's bashrc sets it
         else
             lx.error("undefined variable $" + var + " in path '" + raw + "'");
         return value + name.substr(e);

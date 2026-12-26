@@ -672,6 +672,25 @@ every solver already); `n8` gives the same factorisation at any thread
 count and was 1.2x to 4.4x faster than the multicolour order on the same
 cases.
 
+### GAMG DIC block size on large 3-D meshes
+
+On CPU builds the finest level's DIC smoother blocks (item 1 below) hold
+at least the widest front of cells (the most cells at one distance from
+where a Cuthill-McKee order starts; a well-numbered mesh's cell numbers
+advance front by front too). They are doubled from 1024 cells until they
+do, and stay at most a sixteenth of the level. On a large 3-D mesh a
+1024-cell block is only part of one front, so the couplings from front
+to front, the strongest across flat cells, never fall inside a block.
+v2412 DTCHull (846k cells, widest front 19k, 32k-cell blocks): its first
+3 steps take 78 pressure V-cycles instead of 317 (OpenFOAM v2412: 72) and
+27 s instead of 34 s on 4 threads. OpenFOAM 14 wave3D (3.2M cells, 37k,
+64k-cell blocks): 30 instead of 155 in the first step (OpenFOAM 14: 87),
+49 s instead of 81 s. planeChannel (2.7M cells, 4.5k): 98 instead of 103
+in 3 steps, and a 1M-cell cavity 208 instead of 216. 2-D meshes (pitzDaily, damBreak) keep
+1024-cell blocks. The block size depends only on the mesh, so results do
+not depend on the thread count. `VELA_GAMG_DIC_BLOCK`, when set, is used
+on every level as given.
+
 ### GAMG on meshes with scattered cell numbers
 
 On CPU builds GAMG follows the mesh instead of its cell numbers on levels
@@ -681,7 +700,10 @@ in their colour order, run on a CPU build, it cost up to 25% more time on
 nozzleFlow2D and forcedUpstreamWave although it saved V-cycles; it has not
 been timed on a GPU). On such a level more than half
 the internal faces join cells more than a 1024-cell run apart, and over
-twice as many as along a Cuthill-McKee order of the cells. On such a level
+1.4 times as many as along a Cuthill-McKee order of the cells (on 3-D
+meshes a Cuthill-McKee front is wider than a run, so even a good order
+crosses many runs: well-numbered 3-D meshes reach 1.27, DTCHull after
+`renumberMesh`, and OpenFOAM 14's refined wave3D 1.58). On such a level
 the DIC smoother blocks (item 1 below) are cut from the Cuthill-McKee
 order, and the finest level is agglomerated in that order, so its
 aggregates, and the coarse cells numbered as they are made, follow the

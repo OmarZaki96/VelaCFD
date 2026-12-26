@@ -565,7 +565,8 @@ static void testFoundationUnits() {
     const char* text =
         "nu 1e-05 [m^2/s]; d 2 [mm]; w 60 [rpm]; p 1.5 [bar]; c (1 2 3) [cm]; h 5 [W/m^2/K];"
         " r 10 [%]; dims [0 2 -1 0 0 0 0]; k 3 [kJ/kg/K]; n 4;"
-        " A 6.7e12 [(mol/cm^3)^-0.5/s]; Ea 48.4 [kcal/mol]; W 16 [kg/kmol]; t 2 [hr];";
+        " A 6.7e12 [(mol/cm^3)^-0.5/s]; Ea 48.4 [kcal/mol]; W 16 [kg/kmol]; t 2 [hr];"
+        " su 0.3 [ m / s]; sc 4 [ cm / s ];";
     const Dictionary ese = parseDictionary(text, "units");
     CHECK(ese.lookupStream("d").size() == 4);  // ESI: the bracket stays as written
     setFoundationDialect(true);
@@ -587,6 +588,9 @@ static void testFoundationUnits() {
     CHECK(std::abs(d.get<double>("Ea") / (48.4 * 4.184e6) - 1) < 1e-14);
     CHECK(d.get<double>("W") == 16);
     CHECK(d.get<double>("t") == 7200);
+    // foamDictionary writes [m/s] spaced out: '/' is then a token of its own.
+    CHECK(d.get<double>("su") == 0.3);
+    CHECK(std::abs(d.get<double>("sc") - 0.04) < 1e-17);
     // OpenFOAM 13 writes a unit conversion as [dimensions : exponents : multiplier].
     double f = 0;
     CHECK(unitFactor("0 0 1 0 0 0 0 : : 0.0027777777777777779", f) && f == 0.0027777777777777779);

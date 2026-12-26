@@ -100,6 +100,7 @@ class ViscosityModel;
 // Registry name of the model's effective viscosity (read by
 // fixedShearStress).
 inline constexpr const char* kNuEffRegistryName = "turbulence:nuEff";
+inline constexpr const char* kNutRegistryName = "turbulence:nut";
 
 class IncompressibleMomentumTransport {
 public:
@@ -168,6 +169,9 @@ public:
     // its boundary value to *boundary; false for other models. Models
     // without a delayed form give 0, as v2412.
     virtual bool desFd(scalar* /*out*/, scalar* /*boundary*/) const { return false; }
+    // fd on every uncoupled boundary face (boundary, device), where it is
+    // not one value; false when desFd's single value holds.
+    virtual bool desFdBoundary(scalar* /*boundary*/) const { return false; }
     // An LES delta (cell values) by OpenFOAM field name ("delta", and
     // "hmax" of IDDESDelta), or null (read by the DEShybrid scheme).
     virtual const Array<scalar>* lesDeltaField(const std::string& /*name*/) const { return nullptr; }

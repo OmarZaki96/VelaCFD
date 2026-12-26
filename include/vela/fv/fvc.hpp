@@ -48,6 +48,10 @@ bool addSkewCorrection(const FvContext& ctx, const std::string& name, const T* i
 template <class T>
 SurfaceField<T> interpolateDefault(const VolField<T>& vf);
 
+// The face blending factor sigma of a DEShybrid scheme (scheme 2's share),
+// from the current U and turbulence fields.
+SurfaceField<scalar> desHybridBlendingFactor(const FvContext& ctx, const DesHybridScheme& d);
+
 // Gradient (Gauss linear or least squares, optionally cellLimited).
 // Boundary values: patch-internal gradient with its normal component
 // replaced by the patch snGrad (OpenFOAM gaussGrad::correctBoundaryConditions).

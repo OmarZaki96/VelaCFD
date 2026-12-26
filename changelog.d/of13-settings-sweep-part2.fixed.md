@@ -1,0 +1,3 @@
+- OpenFOAM 13 `multicomponentFluid` (also with clouds): field relaxation of `rho` relaxes towards the iterate OpenFOAM 13 stores at the top of the PIMPLE loop, before the first iteration's continuity equation. With `nOuterCorrectors 3` and `fields { rho 0.7; }` Vela was 1e-1 off on counterFlowFlame2D; it now matches to 1e-8.
+- OpenFOAM 13 and 14 `faceLimited` gradients: calculated patches (a thermodynamic density's) no longer bound the limiter, as Foundation's `calculatedFvPatchField` does not fix the value. shockFluid with `faceLimited` was 1e-3 off.
+- OpenFOAM Foundation units written with spaces, such as `Su 0.3 [ m / s];` as foamDictionary writes them, are now read (XiFluid refused them).
