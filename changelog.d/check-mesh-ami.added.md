@@ -1,1 +1,0 @@
-- `vela checkMesh -allGeometry` handles cyclicAMI meshes: it logs each AMI couple as OpenFOAM does and writes the weight sums of both sides to postProcessing/checkMesh (v1912 and v2412 names), and AMI faces no longer count as internal in `-allTopology`'s cell counts.

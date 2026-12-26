@@ -183,6 +183,43 @@ std::string patchText(const io::PatchFieldData& pd, const std::vector<double>& v
 
 }  // namespace
 
+bool evaluateWaveFieldFunction(const std::string& caseDir, const std::string& region, double time,
+                               const std::string& type, const std::string& liquidSwitch, int nComp,
+                               std::vector<double>& values) {
+    if (type != "waveAlpha" && type != "waveVelocity") return false;
+    const std::string what = "internalField of type '" + type + "'";
+    if ((type == "waveAlpha") != (nComp == 1)) refuse(what + " on a field of the wrong type");
+    const fs::path root(caseDir);
+    const fs::path cdir = region.empty() ? root / "constant" : root / "constant" / region;
+    io::MeshExtras extras;
+    const PolyMesh mesh = io::readPolyMesh((cdir / "polyMesh").string(), &extras);
+    io::ParseOptions popts;
+    popts.caseDir = caseDir;
+    fs::path gFile = cdir / "g";
+    if (!fs::exists(gFile)) gFile = root / "constant" / "g";
+    const io::Dictionary gDict = io::readDictionary(gFile.string(), popts);
+    const std::vector<double> gv = gDict.get<std::vector<double>>("value");
+    if (gv.size() != 3) refuse(gFile.string() + ": expected a vector value");
+    const io::Dictionary props = io::readDictionary((cdir / "waveProperties").string(), popts);
+    std::ostringstream modelLog;
+    const w13::WaveSuperposition waves(props, P{gv[0], gv[1], gv[2]}, modelLog, 6);
+    const MeshGeometry geo = computeGeometry(mesh);
+    const WaveMesh wm(mesh, geo);
+    std::vector<P> cc;
+    cc.reserve(static_cast<std::size_t>(mesh.nCells));
+    for (label c = 0; c < mesh.nCells; ++c) cc.push_back(toP(geo.cellCentres[static_cast<std::size_t>(c)]));
+    const std::vector<double> h = waves.height(time, cc), hp = waves.height(time, wm.points);
+    if (type == "waveAlpha") {
+        const bool liquid = liquidSwitch.empty() || liquidSwitch == "true" || liquidSwitch == "on" ||
+                            liquidSwitch == "yes" || liquidSwitch == "y" || liquidSwitch == "1";
+        values = cellFraction(wm, h, hp, !liquid);
+    } else {
+        values = flat(cellAverage(wm, h, hp, waves.UGas(time, cc), waves.UGas(time, wm.points),
+                                  waves.ULiquid(time, cc), waves.ULiquid(time, wm.points)));
+    }
+    return true;
+}
+
 int runSetWaves(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
     try {

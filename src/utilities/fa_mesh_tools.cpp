@@ -96,7 +96,8 @@ bool parseCaseArgs(const std::vector<std::string>& argv, const char* tool, std::
 // used. Written to constant/finite-area/faMesh with v2412's log.
 int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const std::string& emptyArg) {
     const std::string polyDir = io::polyMeshDir(caseDir);
-    const PolyMesh mesh = io::readPolyMesh(polyDir, nullptr, false);
+    io::MeshExtras extras;
+    const PolyMesh mesh = io::readPolyMesh(polyDir, &extras, false);
     const io::ControlDict control = io::readControlDict(caseDir);
     const std::string timeName = io::timeName(control.startTime, control.timeFormat, control.timePrecision);
     fs::path dictRel;
@@ -114,13 +115,20 @@ int makeFaMesh2412(const std::string& caseDir, const std::string& dictArg, const
     std::cout << "Creating faMesh from definition: \"" << dictRel.generic_string() << "\"\n";
     const io::Dictionary def = io::readDictionary(dictPath.string());
 
-    // polyMeshPatches (wordRes): names, or regular expressions.
+    // polyMeshPatches (wordRes): names, or regular expressions, of patches
+    // or of patch groups (polyBoundaryMesh::indices with groups).
     std::vector<label> patchIDs;
     for (const std::string& n : def.get<std::vector<std::string>>("polyMeshPatches")) {
         const bool rx = n.find_first_of("*[]()|+?^$\\") != std::string::npos;
-        for (std::size_t i = 0; i < mesh.patches.size(); ++i)
-            if (rx ? std::regex_match(mesh.patches[i].name, std::regex(n)) : mesh.patches[i].name == n)
-                patchIDs.push_back(static_cast<label>(i));
+        const auto matches = [&](const std::string& name) {
+            return rx ? std::regex_match(name, std::regex(n)) : name == n;
+        };
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            bool hit = matches(mesh.patches[i].name);
+            if (!hit && i < extras.patches.size())
+                for (const std::string& g : extras.patches[i].groups) hit = hit || matches(g);
+            if (hit) patchIDs.push_back(static_cast<label>(i));
+        }
     }
     std::sort(patchIDs.begin(), patchIDs.end());
     patchIDs.erase(std::unique(patchIDs.begin(), patchIDs.end()), patchIDs.end());

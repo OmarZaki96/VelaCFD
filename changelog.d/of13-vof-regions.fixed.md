@@ -1,1 +1,0 @@
-- OpenFOAM 13 cases: `rhoConst`, `icoPolynomial`, `Boussinesq`, `incompressiblePerfectGas` and `perfectFluid` enthalpies now carry OpenFOAM 13's flow-work term, and `compressibleVoF` with two incompressible phases drops the phase-fraction divergence term, as OpenFOAM 13 does.

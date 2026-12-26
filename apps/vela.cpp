@@ -56,6 +56,7 @@
 #include "vela/solvers/mppic_inter.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
+#include "vela/solvers/over_inter_phase_change.hpp"
 #include "vela/solvers/pdr.hpp"
 #include "vela/solvers/potential_free_surface.hpp"
 #include "vela/solvers/reacting.hpp"
@@ -262,6 +263,8 @@ enum class Kind {
     overPimple,
     overBuoyantPimple,
     overInter,
+    overInterPhaseChange,
+    overCompressibleInter,
     overRhoPimple,
     overRhoSimple,
     rhoCentralDyM,
@@ -459,6 +462,10 @@ const std::vector<Application> applications = {
      "buoyant fires and diffusion flames: single-step combustion (EDM, infinitelyFastChemistry), radiation"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"overInterDyMFoam", Kind::overInter, "interFoam on moving overset meshes (cellVolumeWeight, inverseDistance)"},
+    {"overCompressibleInterDyMFoam", Kind::overCompressibleInter,
+     "compressibleInterFoam on moving overset meshes (OpenFOAM v2412)"},
+    {"overInterPhaseChangeDyMFoam", Kind::overInterPhaseChange,
+     "interPhaseChangeFoam (cavitation) on moving overset meshes (OpenFOAM v2412)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
     {"interPhaseChangeDyMFoam", Kind::interPhaseChange,
@@ -499,8 +506,8 @@ const std::vector<Application> applications = {
     {"compressibleMultiphaseInterFoam", Kind::compressibleMultiphaseInter,
      "N compressible non-isothermal immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS)"},
     {"icoReactingMultiphaseInterFoam", Kind::icoReactingMultiphaseInter,
-     "N incompressible non-isothermal phases with species, VOF with MULES, Lee mass transfer, melting solids (laminar, "
-     "RAS)"},
+     "N incompressible non-isothermal phases with species, VOF with MULES, Lee and (v2412) kinetic gas evaporation, "
+     "melting solids, moving meshes (laminar, RAS)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
     {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
@@ -1079,9 +1086,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
     try {
         // An OpenFOAM 14 case: its own syntax (values with units, ...) is
         // read from the first file on, the controlDict and what it includes.
-        if (io::foundationBannerVersion(o.caseDir) >= 14) {
+        if (const int v = io::foundationBannerVersion(o.caseDir); v >= 14) {
             io::setFoundationDialect(true);
             io::setTypeDictFallback(true);
+            io::setFoundationVersion(v);
         }
         if (app.empty()) {
             app = applicationOf(o.caseDir);
@@ -1094,8 +1102,30 @@ int runCase(const apps::Options& o, std::ostream& out) {
         } else if (!foundationLibraryOnlyApp(app) && (foundationLegacyCase(o.caseDir, io::readControlDict(o.caseDir)) ||
                                                       legacyFoundationCase(o.caseDir))) {
             io::setFoundationDialect(true);
+        } else if (!foundationLibraryOnlyApp(app) && io::readControlDict(o.caseDir).dict.findEntry("solver")) {
+            // An OpenFOAM 13 application (potentialFoam, ...) run on a case
+            // of a solver module.
+            io::setFoundationDialect(true);
         }
+        // (OpenFOAM 14 cases are read in the Foundation dialect from the
+        // start; its legacy applications keep their own equations, as on an
+        // OpenFOAM 13 case.)
+        if (io::foundationVersion() >= 14 && foundationLibraryOnlyApp(app)) io::setFoundationLibraryOnly(true);
         selectEsiVersion(o.caseDir, out);
+        // v2412 merged rhoCentralDyMFoam into rhoCentralFoam (the same
+        // algorithm, plus LTS on a static mesh): a moving mesh runs as
+        // rhoCentralDyMFoam.
+        if (app == "rhoCentralFoam" && io::v2412Dialect()) {
+            const std::filesystem::path dm = std::filesystem::path(o.caseDir) / "constant" / "dynamicMeshDict";
+            if (std::filesystem::exists(dm)) {
+                io::ParseOptions po;
+                po.caseDir = o.caseDir;
+                const io::Dictionary d = io::readDynamicMeshDict(dm.string(), po);
+                std::string type = "staticFvMesh";
+                d.readIfPresent("dynamicFvMesh", type);
+                if (type != "staticFvMesh") app = "rhoCentralDyMFoam";
+            }
+        }
         // As OpenFOAM's argList (no-op when already set, e.g. under
         // `vela ensemble`, whose threads must not change the environment).
         platform::setEnv("FOAM_EXECUTABLE", app.c_str(), false);
@@ -1224,6 +1254,10 @@ int runCase(const apps::Options& o, std::ostream& out) {
                 return apps::runSolver<solvers::OverBuoyantPimpleSolver>(o, label.c_str(), out);
             case Kind::overInter:
                 return apps::runSolver<solvers::OverInterSolver>(o, label.c_str(), out);
+            case Kind::overInterPhaseChange:
+                return apps::runSolver<solvers::OverInterPhaseChangeSolver>(o, label.c_str(), out);
+            case Kind::overCompressibleInter:
+                return apps::runSolver<solvers::OverCompressibleInterSolver>(o, label.c_str(), out);
             case Kind::overRhoPimple:
                 return apps::runSolver<solvers::OverRhoPimpleSolver>(o, label.c_str(), out);
             case Kind::overRhoSimple:
@@ -1396,6 +1430,11 @@ int main(int argc, char** argv) {
             if (std::string(argv[i]) == "-case") caseDir = argv[i + 1];
         if (io::isFoundationCase(caseDir)) {
             io::setFoundationDialect(true);
+            // OpenFOAM 14: model coefficients in a "<type>" sub-dictionary.
+            if (const int v = io::foundationBannerVersion(caseDir); v >= 14) {
+                io::setFoundationVersion(v);
+                io::setTypeDictFallback(true);
+            }
             // Utilities keep OpenFOAM 13 non-conformal couples as they are
             // (solvers below read them as cyclicAMI pairs).
             io::setNonConformalAsAMI(false);
@@ -1507,8 +1546,45 @@ int main(int argc, char** argv) {
         return utilities::runFoamRestoreFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "postProcess")
         return utilities::runPostProcess(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "foamPostProcess")
-        return utilities::runFoamPostProcess(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamPostProcess") {
+        // OpenFOAM 13's foamPostProcess -solver <module> runs the function
+        // objects with that solver module's fields and models: the solver's
+        // own -postProcess.
+        bool withSolver = false;
+        for (int i = 2; i + 1 < argc; ++i) withSolver = withSolver || std::string(argv[i]) == "-solver";
+        if (!withSolver) return utilities::runFoamPostProcess(std::vector<std::string>(argv + 2, argv + argc));
+        static std::string postFlag = "-postProcess";
+        std::vector<char*> pargs{argv[0]};
+        std::string caseDir = ".";
+        for (int i = 2; i + 1 < argc; ++i)
+            if (std::string(argv[i]) == "-case") caseDir = argv[i + 1];
+        for (int i = 2; i < argc; ++i) {
+            if (std::string(argv[i]) == "-solver" && i + 1 < argc) {
+                // The module runs as foamRun runs the case: it must be the
+                // controlDict's solver.
+                std::string module;
+                io::readControlDict(caseDir).dict.readIfPresent("solver", module);
+                if (module != argv[i + 1]) {
+                    std::cerr << "--> VelaCFD FATAL ERROR (vela foamPostProcess):\nunsupported [foamPostProcess]: "
+                                 "-solver "
+                              << argv[i + 1] << " in a case whose controlDict solver is "
+                              << (module.empty() ? std::string("not set") : module) << "\n";
+                    return 2;
+                }
+                ++i;
+                continue;
+            }
+            pargs.push_back(argv[i]);
+        }
+        pargs.push_back(postFlag.data());
+        int pargc = static_cast<int>(pargs.size());
+        char** pargv = pargs.data();
+        apps::Options po;
+        if (!apps::parseOptions(pargc, pargv, "vela", true, po)) return 1;
+        if (!apps::startParallel(pargc, pargv, "vela", po)) return 2;
+        io::setNonConformalAsAMI(true);
+        return runCase(po, std::cout);
+    }
     if (argc > 1 && std::string(argv[1]) == "refinementLevel")
         return utilities::runRefinementLevel(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "autoPatch")

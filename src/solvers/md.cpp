@@ -42,20 +42,20 @@ MdSolver::MdSolver(const std::string& caseDir, std::ostream& log, Mode mode)
                                return s;
                            }()),
       mode_(mode) {
-    if (parallel::active())
-        io::refuse("parallel", "molecular dynamics clouds in decomposed (-parallel) runs are not supported yet");
     // Nothing is solved on the mesh: fvSolution's solvers are not used.
     (void)case_.fvSolution().findDict("solvers");
     polyGeometry_ = computeGeometry(*polyMesh_);
-    (void)io::readPolyMesh(io::polyMeshDir(caseDir), &extras_, false);
+    (void)io::readPolyMesh(io::polyMeshDir(case_.dataDir()), &extras_, false);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
     if (mode == Mode::initialise) {
         pot_ = std::make_unique<lagrangian::MdPotential>(case_, mdInitialiseDict(case_));
     } else {
         pot_ = std::make_unique<lagrangian::MdPotential>(case_, log_);
     }
+    std::vector<parallel::ProcessorPatch> procPatches;
+    if (parallel::active()) procPatches = parallel::processorPatches(*polyMesh_, extras_);
     cloud_ = std::make_unique<lagrangian::MdCloud>(case_, *trackMesh_, *pot_, extras_.cellZones, startTimeName_, log_,
-                                                   mode == Mode::initialise);
+                                                   mode == Mode::initialise, std::move(procPatches));
     reportNotices(false);
 }
 
@@ -81,6 +81,7 @@ int MdSolver::run() {
     }
     double meshVolume = 0;
     for (const scalar v : polyGeometry_.cellVolumes) meshVolume += double(v);
+    if (parallel::active()) meshVolume = double(parallel::sum(scalar(meshVolume)));
 
     lagrangian::MdVec accLinearMomentum;
     double accMass = 0, accLinearKE = 0, accAngularKE = 0, accPE = 0, accRDotF = 0;
@@ -105,7 +106,7 @@ int MdSolver::run() {
         double maxV = 0, mass = 0, linKE = 0, angKE = 0, pe = 0, rDotF = 0;
         long long dofs = 0;
         const auto& mols = cloud_->molecules();
-        const long long nMols = static_cast<long long>(mols.size());
+        const long long nMolsLocal = static_cast<long long>(mols.size());
         for (const auto& m : mols) mass += cloud_->constProps(m.id).mass;
         for (const auto& m : mols) {
             const lagrangian::MdConstProps& cp = cloud_->constProps(m.id);
@@ -125,6 +126,24 @@ int MdSolver::run() {
             pe += m.potentialEnergy;
             rDotF += m.rf.xx + m.rf.yy + m.rf.zz;
             dofs += cp.degreesOfFreedom();
+        }
+        long long nMols = nMolsLocal;
+        if (parallel::active()) {
+            // The sums over every processor (reduce).
+            scalar r[11] = {scalar(linMom.x), scalar(linMom.y), scalar(linMom.z), scalar(angMom.x), scalar(angMom.y),
+                            scalar(angMom.z), scalar(mass),     scalar(linKE),    scalar(angKE),    scalar(pe),
+                            scalar(rDotF)};
+            parallel::sum(r, 11);
+            linMom = {double(r[0]), double(r[1]), double(r[2])};
+            angMom = {double(r[3]), double(r[4]), double(r[5])};
+            mass = double(r[6]);
+            linKE = double(r[7]);
+            angKE = double(r[8]);
+            pe = double(r[9]);
+            rDotF = double(r[10]);
+            maxV = double(parallel::max(scalar(maxV)));
+            nMols = parallel::sum(nMolsLocal);
+            dofs = parallel::sum(dofs);
         }
         auto magv = [](const lagrangian::MdVec& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); };
         if (nMols) {
@@ -212,8 +231,10 @@ MdInitialiseSolver::MdInitialiseSolver(const std::string& caseDir, std::ostream&
 
 int MdInitialiseSolver::run() {
     cloud_->initialiseMolecules(mdInitialiseDict(case_));
-    log_ << "\nTotal number of molecules added: " << cloud_->molecules().size() << "\n\n";
-    pot_->writeIdList(case_.dir());
+    long long added = static_cast<long long>(cloud_->molecules().size());
+    if (parallel::active()) added = parallel::sum(added);
+    log_ << "\nTotal number of molecules added: " << added << "\n\n";
+    if (parallel::master()) pot_->writeIdList(case_.dir());
     // mesh.write() with IOstream::defaultPrecision(15).
     cloud_->write(case_.dataDir() + "/" + startTimeName_, 15);
     reportNotices(true);

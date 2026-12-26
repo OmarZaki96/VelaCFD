@@ -55,10 +55,13 @@ const std::vector<UnreadRule> controlDictRules = {
     {"functions/*/resetOnOutput", L::quiet},
 };
 const std::vector<UnreadRule> fvSchemesRules = {
-    {"*Schemes", L::quiet},      {"*Schemes/*", L::quiet},       {"wallDist", L::quiet},
+    {"*Schemes", L::quiet},
+    {"*Schemes/*", L::quiet},
+    {"wallDist", L::quiet},
     // OpenFOAM 13 patch distance settings (waves tutorials).
     {"patchDist", L::quiet},
-    {"fluxRequired", L::silent}, {"fluxRequired/**", L::silent},
+    {"fluxRequired", L::silent},
+    {"fluxRequired/**", L::silent},
 };
 const std::vector<UnreadRule> fvSolutionRules = {
     {"solvers/*", L::quiet},
@@ -330,6 +333,15 @@ CaseLocal<int> esiVersionFlagValue(0);  // per case (vela ensemble)
 int& esiVersionFlag() { return esiVersionFlagValue.get(); }
 }  // namespace
 void setEsiVersion(int version) { esiVersionFlag() = version; }
+
+namespace {
+int& foundationVersionFlag() {
+    static int v = 0;
+    return v;
+}
+}  // namespace
+void setFoundationVersion(int version) { foundationVersionFlag() = version; }
+int foundationVersion() { return foundationVersionFlag(); }
 namespace {
 CaseLocal<bool> combinedWallFlagValue(true);  // per case (vela ensemble)
 bool& combinedWallFlag() { return combinedWallFlagValue.get(); }
@@ -361,7 +373,7 @@ bool isFoundationCase(const std::string& caseDir) {
         return false;
     }
     // The Foundation's banner, or its application layout: foamRun or
-    // foamMultiRun with a `solver` (module) entry.
+    // foamMultiRun with a `solver` (module) or `regionSolvers` entry.
     if (text.find("https://openfoam.org") != std::string::npos) return true;
     std::istringstream is(text);
     std::string line;
@@ -375,6 +387,8 @@ bool isFoundationCase(const std::string& caseDir) {
         if (!value.empty() && value.back() == ';') value.pop_back();
         if (key == "application" && (value == "foamRun" || value == "foamMultiRun")) return true;
         if (key == "solver" && !value.empty()) return true;
+        // foamMultiRun's region modules (no older version reads this).
+        if (key == "regionSolvers") return true;
     }
     return false;
 }
@@ -441,9 +455,32 @@ bool& v2412Flag() { return v2412FlagValue.get(); }
 }  // namespace
 void setV2412Dialect(bool on) { v2412Flag() = on; }
 bool v2412Dialect() { return v2412Flag() || (!foundationFlag() && esiVersionFlag() >= 2412); }
+namespace {
+CaseLocal<bool> libraryOnlyFlagValue(false);  // per case (vela ensemble)
+bool& libraryOnlyFlag() { return libraryOnlyFlagValue.get(); }
+}  // namespace
+void setFoundationLibraryOnly(bool on) { libraryOnlyFlag() = on; }
+int bannerVersion(const std::string& path) {
+    std::ifstream in(path);
+    std::string line;
+    for (int n = 0; n < 20 && std::getline(in, line); ++n) {
+        const auto k = line.find("Version:");
+        if (k == std::string::npos) continue;
+        std::size_t i = k + 8;
+        while (i < line.size() && line[i] == ' ') ++i;
+        if (i + 5 > line.size() || line[i] != 'v') return 0;
+        int v = 0;
+        for (std::size_t j = i + 1; j < i + 5; ++j) {
+            if (!std::isdigit(static_cast<unsigned char>(line[j]))) return 0;
+            v = 10 * v + (line[j] - '0');
+        }
+        return v;
+    }
+    return 0;
+}
 bool foundationCompressibleForms() {
     static const bool v1912 = std::getenv("VELA_V1912_FORMS") != nullptr;
-    return foundationFlag() && !v1912;
+    return foundationFlag() && !v1912 && !libraryOnlyFlag();
 }
 
 namespace {
@@ -494,7 +531,9 @@ namespace {
 // controlDict's cacheTemporaryObjects names: OpenFOAM keeps those
 // temporaries (an fvModel's <model><field>Su) for function objects.
 bool cachedTemporaryObject(const std::string& caseDir, const std::string& name) {
-    const fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    fs::path p = fs::path(caseDir) / "system" / "controlDict";
+    // (OpenFOAM 13 reads controlDict.orig when there is no controlDict)
+    if (!fs::exists(p)) p += ".orig";
     if (!fs::exists(p)) return false;
     ParseOptions po;
     const Dictionary d = readDictionary(p.string(), po);
@@ -566,8 +605,7 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                                   (foundationDialect() && cachedTemporaryObject(caseDir, n + fe->keyword() + "Su")
                                        ? "foundationSuName " + n + fe->keyword() + "Su;\n"
                                        : "") +
-                                  "sources\n{\n" +
-                                  fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
+                                  "sources\n{\n" + fe->keyword() + "\n{\n" + fe->dict().toString() + "}\n}\n}\n";
                     }
                 } else if (type == "meanVelocityForce" || type == "limitTemperature") {
                     r.text +=
@@ -628,6 +666,12 @@ FoundationOptions foundationFvOptions(const std::string& caseDir, const std::str
                 } else if (type == "bXiIgnited" || type == "constantbXiIgnition" ||
                            type == "multiCycleConstantbXiIgnition") {
                     r.bXiIgnition.emplace_back(n, p.string());
+                } else if (type == "phaseTurbulenceStabilisation") {
+                    // OpenFOAM 13 multiphaseEuler: only its solver applies them.
+                    for (const char* k : {"type", "libs"})
+                        if (o.found(k)) o.lookupStream(k);
+                    r.phaseTurbulenceStabilisation.emplace_back(o.get<std::string>("phase"),
+                                                                o.get<double>("alphaInversion"));
                 } else if (type == "parcelCloud") {
                     for (const char* k : {"type", "libs", "executeControl", "writeControl"})
                         if (o.found(k)) o.lookupStream(k);
@@ -680,7 +724,13 @@ const CaseOverlay* caseOverlay() { return overlaySlot().get(); }
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     if (caseOverlay()) return caseOverlay()->time;
     const auto times = listTimes(caseDir);
-    if (times.empty()) throw ParseError(caseDir + ": no time directories found");
+    if (times.empty()) {
+        // OpenFOAM starts at controlDict's startTime with no time directory
+        // (cases whose motion or fields need nothing from it, e.g. a coded
+        // motion solver in moveDynamicMesh).
+        if (!startTimeOverride().empty()) throw ParseError(caseDir + ": no time directory " + startTimeOverride());
+        return TimeDir{c.startTime, timeName(c.startTime, c)};
+    }
     if (!startTimeOverride().empty()) {
         for (const auto& t : times)
             if (t.name == startTimeOverride()) return t;
@@ -799,7 +849,9 @@ namespace {
 // - the alpha solver entries nCorrectors and nSubCycles are v1912's
 //   nAlphaCorr and nAlphaSubCycles (1 when absent, InterSolver), MULES { nIter extremaCoeff } its
 //   nLimiterIter and extremaCoeff.
-void translateFoundationVoF(Dictionary& schemes, Dictionary& solution) {
+// keepMules (multiphaseEuler): the MULES sub-dictionary stays as well, for
+// OpenFOAM 13's own steps (fv::mules::readFoundationControls).
+void translateFoundationVoF(Dictionary& schemes, Dictionary& solution, bool keepMules) {
     Dictionary* solvers = solution.findDict("solvers");
     if (!solvers) return;
     std::vector<Dictionary*> alpha;
@@ -844,11 +896,12 @@ void translateFoundationVoF(Dictionary& schemes, Dictionary& solution) {
         if (!cAlpha.empty() && !d->found("cAlpha")) d->setText("cAlpha", cAlpha);
         if (const Dictionary* m = d->findDict("MULES")) {
             const Dictionary mules = *m;
-            d->remove("MULES");
+            if (!keepMules) d->remove("MULES");
             for (const Entry* e : mules.entries()) {
                 if (!e->isStream()) continue;
                 const std::string k = e->keyword() == "nIter" ? "nLimiterIter" : e->keyword();
                 if (k == "tolerance" || k == "globalBounds") {
+                    if (keepMules) continue;
                     notices().approximated(solution.sourceName(), "solvers/" + k,
                                            "MULES " + k +
                                                " (OpenFOAM Foundation) is not used: the limiter runs "
@@ -1137,7 +1190,7 @@ void Case::reloadSystem() {
         // (VELA_V1912_FORMS keeps v1912's compression for incompressibleVoF.)
         if (module != "compressibleVoF" && module != "incompressibleDriftFlux" &&
             (module != "incompressibleVoF" || !foundationCompressibleForms()))
-            translateFoundationVoF(fvSchemes_, fvSolution_);
+            translateFoundationVoF(fvSchemes_, fvSolution_, module == "multiphaseEuler");
         // Foundation solids solve the internal energy e, the v1912 solids
         // (as VelaCFD's) the enthalpy h: the same equation with a constant
         // density, so the e settings serve for h.

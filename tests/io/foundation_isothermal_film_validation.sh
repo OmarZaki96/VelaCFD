@@ -10,7 +10,12 @@
 # (maxCo 0.2) for 0.04 s.
 #   panel   gravity along the panel (no film-normal gravity);
 #   incline gravity with a component into the wall, which brings in the
-#           hydrostatic film pressure (pbByAlpha terms of the alpha corrector).
+#           hydrostatic film pressure (pbByAlpha terms of the alpha corrector);
+#   lsq     the incline case with `default leastSquares` gradients (the
+#           film's stress and contact-line gradients take the case's
+#           scheme; only filmGauss adds the film patches' terms);
+#   ncorr   the incline case with nCorrectors 2 (OpenFOAM 13 interpolates
+#           alpha again in every corrector).
 # Vela and OpenFOAM 13 agree to 1e-14 here (a film front can amplify
 # round-off over many steps: 1e-9 after 0.1 s in a rivuletPanel-like case),
 # tolerance 1e-9. Must-fail controls: thetaAdv 90 -> 91 degrees (the contact-line
@@ -38,7 +43,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/foundationIsothermalFilm"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_FILM_TOL:-1e-9}
-CASES=${VELA_FILM_CASES:-panel incline}
+CASES=${VELA_FILM_CASES:-panel incline lsq ncorr}
 # name:case:processors:simple n
 PAR_CASES=${VELA_FILM_PAR_CASES-panel:2:2_1_1 incline:4:2_2_1}
 if [ -z "${MPIRUN:-}" ]; then
@@ -65,8 +70,11 @@ field() {  # file class dims internal boundary...
 }
 
 setUp() {  # dir case [thetaAdv]
-    local c=$1 k=$2 thetaAdv=${3:-90} g="(0 -9.81 0)"
-    [ "$k" = incline ] && g="(0 -8.5 -4.905)"
+    local c=$1 k=$2 thetaAdv=${3:-90} g="(0 -9.81 0)" grad="filmGauss linear"
+    local ncorr=1
+    if [ "$k" = incline ] || [ "$k" = lsq ] || [ "$k" = ncorr ]; then g="(0 -8.5 -4.905)"; fi
+    if [ "$k" = ncorr ]; then ncorr=2; fi
+    if [ "$k" = lsq ]; then grad=leastSquares; fi
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     # x: side strip, inlet span, side strip; y: down the panel; z: the film
     # cell, wall at z = 0.
@@ -127,9 +135,9 @@ deltaWet 1e-8;
 EOF2
     } > "$c/constant/physicalProperties"
     { header dictionary fvSchemes
-      cat <<'EOF2'
+      cat <<EOF2
 ddtSchemes { default Euler; }
-gradSchemes { default filmGauss linear; }
+gradSchemes { default $grad; }
 divSchemes { default none; div(phid,alpha) Gauss upwind; div(alphaRhoPhi,U) Gauss upwind; }
 laplacianSchemes { default Gauss linear orthogonal; }
 interpolationSchemes { default linear; }
@@ -137,13 +145,13 @@ snGradSchemes { default orthogonal; }
 EOF2
     } > "$c/system/fvSchemes"
     { header dictionary fvSolution
-      cat <<'EOF2'
+      cat <<EOF2
 solvers
 {
     "alpha.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
     "U.*" { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
 }
-PIMPLE { momentumPredictor yes; nOuterCorrectors 2; nCorrectors 1; nNonOrthogonalCorrectors 0; }
+PIMPLE { momentumPredictor yes; nOuterCorrectors 2; nCorrectors $ncorr; nNonOrthogonalCorrectors 0; }
 relaxationFactors { equations { ".*" 1; } }
 EOF2
     } > "$c/system/fvSolution"

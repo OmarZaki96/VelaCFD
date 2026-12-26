@@ -1,1 +1,0 @@
-- OpenFOAM v2412 patch expression `PatchFunction1`s (`uniformValue { type expression; }` of `uniformFixedValue`), with `variables` and the patch functions `internalField()`, `snGrad()`, `deltaT()` and `arg()`, so v2412's squareBendLiq tutorial runs `-strict` and matches v2412. A `functions<scalar>` entry that the expression calls is refused by name.

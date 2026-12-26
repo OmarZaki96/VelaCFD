@@ -1,1 +1,0 @@
-- `vela setAlphaField -dict <file>` reads another dictionary, as OpenFOAM's (the StefanProblem tutorial's `setAlphaFieldDict.liquid` and `.gas`).

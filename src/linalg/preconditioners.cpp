@@ -32,7 +32,7 @@ void MulticolorDILUPreconditioner::update(const LduMatrix& A) {
     const label n = A.nCells();
     if (rDinv_.size() != n) rDinv_ = Array<scalar>(n);
 
-    const Coloring& col = A.addressing().coloring();
+    const Coloring& col = A.addressing().diluColoring();
     const LduMatrixView M = A.view();
     const label* color = col.color.data();
     const label* cells = col.cells.data();
@@ -67,12 +67,28 @@ void MulticolorDILUPreconditioner::update(const LduMatrix& A) {
         diluValues_ = Array<scalar>(col.nDilu);
         fill(diluValues_.span(), 0);  // padding, never read
     }
+    // Each position's earlier-colour entries, then its later-colour ones,
+    // in row order (as LduAddressing::diluColoring splits them).
     scalar* dv = diluValues_.data();
-    const scalar* rv = A.view().rowValues;
-    const label* src = col.diluSrc.data();
+    const LduMatrixView V = A.view();
+    const scalar* rv = V.rowValues;
+    const label* ds = col.diluStart.data();
+    const label* dl = col.diluLower.data();
     parallel_for(
-        col.nDilu, VELA_LAMBDA(label q) {
-            if (src[q] >= 0) dv[q] = rv[src[q]];
+        n, VELA_LAMBDA(label p) {
+            const label c = cells[p], k = color[c];
+            label qLo = ds[p], qUp = ds[p] + dl[p] * Coloring::ellSlice;
+            for (label q = V.addr.rowOffsets[c]; q < V.addr.rowOffsets[c + 1]; ++q) {
+                if (V.addr.isInterfaceEntry(V.addr.rowEntries[q])) continue;
+                const label kj = color[V.addr.rowCols[q]];
+                if (kj < k) {
+                    dv[qLo] = rv[q];
+                    qLo += Coloring::ellSlice;
+                } else if (kj > k) {
+                    dv[qUp] = rv[q];
+                    qUp += Coloring::ellSlice;
+                }
+            }
         });
 }
 
@@ -271,9 +287,49 @@ std::vector<const void*> SequentialDILUPreconditioner::graphKey() const {
     return {this, rD_.data(), losort_.data(), &A_->addressing(), M.diag, M.upper, M.lower};
 }
 
-bool naturalDICRequested() {
+namespace {
+// VELA_NATURAL_DIC: "1" forces OpenFOAM's natural order, "0" the
+// multicolour order; unset = natural below naturalDICCells() cells.
+int naturalDICSetting() {
     const char* e = std::getenv("VELA_NATURAL_DIC");
-    return e && *e && std::string(e) != "0";
+    if (!e || !*e) return -1;
+    return std::string(e) == "0" ? 0 : 1;
+}
+}  // namespace
+
+label naturalDICCells() {
+    // Break-even of the sequential sweep against the threaded multicolour
+    // one on 4 CPU threads (pitzDaily, buoyantCavity, multiRegionHeater):
+    // about 25k cells. VELA_NATURAL_DIC_CELLS changes it.
+    const char* e = std::getenv("VELA_NATURAL_DIC_CELLS");
+    if (e && *e) return static_cast<label>(std::strtol(e, nullptr, 10));
+    return 25000;
+}
+
+namespace {
+thread_local bool naturalDICDefaultBlocked = false;
+}
+
+void blockNaturalDICDefault(bool blocked) { naturalDICDefaultBlocked = blocked; }
+
+bool naturalDICRequested(label nCells) {
+#if defined(VELA_ENABLE_CUDA)
+    (void)nCells;
+    return false;  // GPU builds keep the multicolour order
+#else
+    const int s = naturalDICSetting();
+    if (s >= 0) return s == 1;
+    if (naturalDICDefaultBlocked) return false;
+    return nCells < naturalDICCells();
+#endif
+}
+
+bool naturalDICForced() {
+#if defined(VELA_ENABLE_CUDA)
+    return false;
+#else
+    return naturalDICSetting() == 1;
+#endif
 }
 
 label naturalDICBlocks(label nCells) {

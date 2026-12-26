@@ -1,2 +1,0 @@
-- adjointOptimisationFoam (v2412 cases): level-set topology optimisation (`designVariables` of `type levelSet`) with the MMA update method, laminar and Spalart-Allmaras, written as v2412 writes it (`alpha`, `aTilda`, `signedDistances`, `uniform/topOVars` of class `levelSet`, the MMA `uniform/updateMethodDict`, iso-surfaces of the zero level set); new `levelSet2D` case in the `adjointTopologyV2412` gate.
-- The `stepRamp` Function1 and the dictionary form of `constant` whose value sits under the entry's own name (`value constant 0.538;` in a sub-dictionary).

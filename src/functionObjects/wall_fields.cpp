@@ -28,9 +28,11 @@ enum YPlusMode : int { kGeneric = 0, kNutk = 1 };
 
 // yPlus on the faces [b0, b0+n) of one patch (boundary-face indices).
 // nub (generalised-Newtonian wall viscosity) overrides the constant nu when given.
+// yPlusLam > 0 (OpenFOAM v2412's nutkWallFunction::yPlus): below it the
+// viscous-sublayer y+ replaces the k-based one.
 void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, scalar Cmu25, const scalar* y,
-                const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* ki, const scalar* nub,
-                scalar* out) {
+                const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* ki, const scalar* nub, scalar* out,
+                scalar yPlusLam = 0) {
     const label nInt = v.m.nInternalFaces;
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -42,6 +44,10 @@ void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, sca
             if (mode == kNutk) {
                 const scalar kc = ki[c] > 0 ? ki[c] : scalar(0);
                 yp = Cmu25 * y[b] * std::sqrt(kc) / nu;
+                if (yPlusLam > yp) {
+                    const scalar magGradU = mag(Ub[b] - Ui[c]) * v.m.deltaCoeffs[f];
+                    yp = y[b] * std::sqrt(nuEffb[b] * magGradU) / nu;
+                }
             } else {
                 const scalar magGradU = mag(Ub[b] - Ui[c]) * v.m.deltaCoeffs[f];
                 yp = y[b] * std::sqrt(nuEffb[b] * magGradU) / nu;
@@ -143,6 +149,12 @@ MinMax patchStats(const std::vector<Vec3>& s, label b0, label n) {
 
 WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
+    // OpenFOAM 13's multiphaseEuler wallHeatFlux of one phase (phase <name>:
+    // the phase's thermophysical transport, field wallHeatFlux.<name>).
+    if (kind_ == Kind::wallHeatFlux && dict.found("phase"))
+        io::refuse("functionObjects", dict.path() + "/phase: wallHeatFlux of the phase " +
+                                          dict.get<std::string>("phase") +
+                                          " (the heat flux of one phase of a multiphase solver)");
     multiphase_ = kind_ == Kind::wallHeatFlux && !host.thermo() && host.context().registry().boundaryKappaEff() &&
                   host.findScalarField("T");
     if (host.compressible() && !host.thermo() && !multiphase_) {
@@ -228,7 +240,11 @@ void WallFunctionObject::reportWallHeatFlux() {
     DatFile& f = file("wallHeatFlux");
     if (!headerWritten_) {
         f.header("Wall heat-flux");
-        f.columns({"patch", "min", "max", "integral"});
+        // OpenFOAM 13/14 add the patch-mean flux and units to the names.
+        if (io::foundationDialect())
+            f.columns({"patch", "min [W/m^2]", "max [W/m^2]", "Q [W]", "q [W/m^2]"});
+        else
+            f.columns({"patch", "min", "max", "integral"});
         headerWritten_ = true;
     }
     for (label i : patches_) {
@@ -236,11 +252,25 @@ void WallFunctionObject::reportWallHeatFlux() {
         const label b0 = pl[i].start - nInt;
         MinMax s = patchStats(qb, b0, pl[i].size);
         scalar integral = 0;
+        scalar area = 0;
         for (label k = 0; k < pl[i].size; ++k) {
-            integral +=
-                qb[static_cast<std::size_t>(b0 + k)] * mag(geo.faceAreas[static_cast<std::size_t>(pl[i].start + k)]);
+            const scalar a = mag(geo.faceAreas[static_cast<std::size_t>(pl[i].start + k)]);
+            integral += qb[static_cast<std::size_t>(b0 + k)] * a;
+            area += a;
         }
         integral = parallel::sum(integral);
+        if (io::foundationDialect()) {
+            const scalar mean = integral / parallel::sum(area);
+            if (log_) {
+                log << "    min, max, Q [W], q [W/m^2] for patch " << pl[i].name << " = " << host_.num(s.mn.x)
+                    << ", " << host_.num(s.mx.x) << ", " << host_.num(integral) << ", " << host_.num(mean) << "\n";
+            }
+            // The time column is the user time as a number, not the name.
+            f.os() << f.fmt(std::strtod(host_.timeName().c_str(), nullptr));
+            f.word(pl[i].name) << s.mn.x << s.mx.x << integral << mean;
+            f.endRow();
+            continue;
+        }
         if (log_) {
             log << "    min/max/integ(" << pl[i].name << ") = " << host_.num(s.mn.x) << ", " << host_.num(s.mx.x)
                 << ", " << host_.num(integral) << "\n";
@@ -305,7 +335,9 @@ void WallFunctionObject::computeYPlus() {
         int mode = kGeneric;
         if (nut) {
             const std::string& t = nut->patchField(i).type();
-            if ((t == "nutkWallFunction" || t == "nutkRoughWallFunction" || t == "nutkAtmRoughWallFunction") && k)
+            if ((t == "nutkWallFunction" || t == "nutkRoughWallFunction" || t == "nutkAtmRoughWallFunction" ||
+                 t == "atmNutkWallFunction") &&
+                k)
                 mode = kNutk;
             // u_tau iterated from the wall nut (nutWallFunction::yPlus()), or
             // the U-based laws' own y+.
@@ -315,7 +347,8 @@ void WallFunctionObject::computeYPlus() {
                 continue;
         }
         yPlusPatch(ctx.view(), pl[i].start - nInt, pl[i].size, mode, nu, Cmu25, y_.data(), U.internal().data(),
-                   U.boundary().data(), nuEffB, k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data());
+                   U.boundary().data(), nuEffB, k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data(),
+                   io::v2412Dialect() ? models::WallFunctionCoeffs{}.yPlusLam() : scalar(0));
     }
 }
 

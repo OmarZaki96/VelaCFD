@@ -32,6 +32,7 @@
 
 #include "coupled_order13.hpp"
 #include "field_files.hpp"
+#include "searchable_surface_line.hpp"
 #ifndef VELA_SINGLE_PRECISION
 #include "foam_octree.hpp"
 #include "foam_tri_geometry.hpp"
@@ -117,10 +118,21 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
         }
         const fs::path root(caseDir);
         fs::path regionPath = region.empty() ? fs::path() : fs::path(region);
-        if (dictPath.empty())
+        if (dictPath.empty()) {
             dictPath = (root / "system" / regionPath / "createBafflesDict").string();
-        else if (fs::path(dictPath).is_relative())
+        } else if (io::isFoundationCase(caseDir) && fs::path(dictPath).filename() == fs::path(dictPath) &&
+                   !fs::is_directory(root / dictPath)) {
+            // OpenFOAM 13: a bare file name is read from system/[<region>/]
+            // (system/meshes/<name>[/<region>]/ under -mesh <name>).
+            dictPath = (root / "system" / (meshName.empty() ? fs::path() : fs::path("meshes") / meshName) / regionPath /
+                        dictPath)
+                           .string();
+        } else if (fs::is_directory(fs::path(dictPath).is_relative() ? root / dictPath : fs::path(dictPath))) {
+            dictPath = ((fs::path(dictPath).is_relative() ? root / dictPath : fs::path(dictPath)) / "createBafflesDict")
+                           .string();
+        } else if (fs::path(dictPath).is_relative()) {
             dictPath = (root / dictPath).string();
+        }
         // OpenFOAM 13 -mesh <name>: the mesh in constant/meshes/<name>[/<region>]
         // (the dictionary stays system/[<region>/]).
         const std::string regionArg = region;  // as given, for the log
@@ -240,10 +252,16 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
             const label existing = patchIndex(name);
             if (existing >= 0) {
                 if (foundation) {
-                    // (settings beyond the name and patchFields: OpenFOAM 13 warns)
-                    for (const std::string& k : info.keys())
-                        if (k != "name") io::refuse(kTool, "settings for the existing patch " + name);
+                    // Settings beyond the name and patchFields: OpenFOAM 13
+                    // warns and leaves the patch as it is.
                     patchLines.push_back("Patch '" + name + "' already exists in the mesh");
+                    for (const std::string& k : info.keys())
+                        if (k != "name" && k != "patchFields") {
+                            std::cerr << "--> FOAM Warning : Patch settings found in " << dictPath << " for patch '"
+                                      << name << "', but this patch already exists so these settings will not be "
+                                      << "used\n";
+                            break;
+                        }
                 } else if (esi2412) {
                     patchLines.push_back("Patch '" + name +
                                          "' already exists.  Only moving patch faces - type will remain the same");
@@ -383,6 +401,25 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                     const double d = n[0] * (static_cast<double>(b.x) - a.x) + n[1] * (static_cast<double>(b.y) - a.y) +
                                      n[2] * (static_cast<double>(b.z) - a.z);
                     sel.emplace_back(f, d < 0);
+                }
+#endif
+            } else if (foundation && type == "surface") {
+                // OpenFOAM 13 searchableSurfaceSelection: the internal faces
+                // whose owner-to-neighbour centre segment hits the surface,
+                // flipped when the surface normal there opposes the segment.
+                for (const Patch& pt : mesh.patches)
+                    if (pt.size > 0 && isCoupledPatchType(pt.type))
+                        io::refuse(kTool, "baffle " + bname + ": surface selection on a mesh with coupled patches");
+#ifdef VELA_SINGLE_PRECISION
+                io::refuse(kTool, "surface selections in single-precision builds");
+#else
+                const SurfaceLine line = searchableSurfaceLine(bd, caseDir);
+                for (label f = 0; f < nInternal; ++f) {
+                    const Vec3& a = geo.cellCentres[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])];
+                    const Vec3& b =
+                        geo.cellCentres[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])];
+                    const auto n = line(a, b);
+                    if (n) sel.emplace_back(f, dot(*n, b - a) < 0);
                 }
 #endif
             } else {
@@ -776,10 +813,14 @@ int runCreateBaffles(const std::vector<std::string>& argv) {
                 }
                 if (!foundation && !esi2412) std::cout << "Reading " << cls << ": " << name << "\n";
                 const std::string path = (tdir / file).string();
-                const io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
+                io::FieldData f = io::readField(path, &extras.patches, &sizes, mesh.nCells);
                 const int nc = f.nComponents;
                 const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
                 const std::vector<double> internal = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                // (OpenFOAM 14 evaluates pressureInletOutletVelocity without a
+                // value on the original faces.)
+                if (foundation && nc == 3)
+                    evaluateUnsetPatchValues(f, internal, nc, mesh, wo, path, kTool, "pressureInletOutletVelocity");
                 io::FieldData o = f;
                 o.patches.clear();
                 for (std::size_t p = 0; p < patchNames.size(); ++p) {

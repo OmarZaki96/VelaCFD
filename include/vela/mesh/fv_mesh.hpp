@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -54,6 +55,10 @@ struct FvMeshView {
 
     const label* cellFaceOffsets{nullptr};  // nCells+1
     const label* cellFaces{nullptr};        // faces of each cell (internal and boundary, without empty patches)
+    // cellFaces in OpenFOAM's face order (internal faces, then the patches
+    // in order with the coupled ones where their patch is); the same array
+    // as cellFaces on meshes without coupled patches.
+    const label* cellFacesFoam{nullptr};
 
     // Ghost cells of coupled patches (see vela/mesh/coupling.hpp): cell
     // indices nCells .. nCells+nGhosts-1. Coupled faces are internal faces
@@ -116,6 +121,11 @@ struct GhostView {
 // (like empty faces); they only carry the patch values for output. Boundary
 // face indices (f - nInternalFaces) are the same as in the PolyMesh, so
 // boundary-face arrays need no remapping; patches() starts are shifted.
+// Mesh fluxes (swept volumes, polyMesh numbering) of split cyclicAMI
+// faces (PatchCoupling::amiFaceAreas): OpenFOAM v2412's
+// cyclicAMIFvPatch::movePoints scaling.
+void scaleSplitAmiSweptVolumes(const PolyMesh& mesh, std::vector<scalar>& sweptVolumes);
+
 class FvMesh {
 public:
     explicit FvMesh(const PolyMesh& mesh);
@@ -160,17 +170,28 @@ public:
     // Changes whenever the face addressing (owners, neighbours, coupled
     // faces) is built again; a move that keeps the faces keeps it.
     std::uint64_t topologyVersion() const { return topologyVersion_; }
+    // The cell volumes (hostGeometry().cellVolumes), copied from the device
+    // alone when the host geometry is behind.
+    std::vector<scalar> hostCellVolumes() const;
     // The cell centres (hostGeometry().cellCentres), copied from the device
     // alone when the host geometry is behind.
     std::vector<Vec3> cellCentresHost() const;
     // Changes whenever the geometry is computed again (a build or a move).
     std::uint64_t geometryVersion() const { return geometryVersion_; }
     const MeshGeometry& hostGeometry() const {
-        if (geometryStale_) refreshHostGeometry();
+        if (geometryStale_.load(std::memory_order_acquire)) refreshHostGeometry();
         return geometry_;
     }
     // Whether hostGeometry() is current without a copy from the device.
-    bool hostGeometryCurrent() const { return !geometryStale_; }
+    bool hostGeometryCurrent() const { return !geometryStale_.load(std::memory_order_acquire); }
+    // Frees the host copy of the face and cell geometry (face areas and
+    // centres, cell centres and volumes), which the device arrays also
+    // hold; hostGeometry() copies it back from the device, unchanged, when
+    // asked for again. Solvers call it once the case is set up, so that
+    // the time loop does not keep the geometry twice (on CPU builds the
+    // device arrays are host memory too). The stitch of non-conformal
+    // couples is kept.
+    void releaseHostGeometry() const;
     // The centres of the given cells, gathered on the device and copied to
     // the host (when only a few are needed while hostGeometry() is stale).
     std::vector<Vec3> cellCentresAt(const Array<label>& cells) const;
@@ -210,6 +231,13 @@ public:
     // A restart that brings the volumes before the last move (OpenFOAM's
     // V0): the first move makes them the old-old volumes.
     void presetOldVolumes(const std::vector<scalar>& V0);
+    // A mesh rebuilt by a topology change that keeps the cells (v2412
+    // createAMIFaces): the next new-step movePoints takes these as V0 (and
+    // V00) instead of the current volumes, as OpenFOAM maps the old ones.
+    void presetTopoChangeOldVolumes(std::vector<scalar> V0, std::vector<scalar> V00) {
+        topoOldV0_ = std::move(V0);
+        topoOldV00_ = std::move(V00);
+    }
     // Volume swept by each face in the last movePoints (zero before).
     const Array<scalar>& sweptVolumes() const { return sweptVolumes_; }
     // Face centres before the last movePoints (host, this face numbering).
@@ -252,7 +280,9 @@ private:
     std::vector<Patch> patches_;
     Couplings couplings_;
     mutable MeshGeometry geometry_;
-    mutable bool geometryStale_ = false;
+    // Atomic: hostGeometry() may be first asked for again from host threads
+    // after releaseHostGeometry().
+    mutable std::atomic<bool> geometryStale_{false};
     std::uint64_t topologyVersion_ = 0;               // geometry_ behind the device arrays
     std::uint64_t geometryVersion_ = 0;
     std::unique_ptr<DeviceGeometry> deviceGeometry_;  // moving meshes: geometry on the backend
@@ -277,7 +307,8 @@ private:
     Array<scalar> bcWeights_, bcOwnerWeight_;
     bool moving_ = false;
     bool presetV0_ = false;
-    Array<label> cellFaceOffsets_, cellFaces_;
+    std::vector<scalar> topoOldV0_, topoOldV00_;
+    Array<label> cellFaceOffsets_, cellFaces_, cellFacesFoam_;
     Array<label> donorOffsets_, donorCells_, ghostTransform_, donorTransform_;
     Array<scalar> donorWeights_;
     Array<Tensor> transforms_;

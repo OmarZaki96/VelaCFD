@@ -25,7 +25,8 @@ struct EddyData {
 
 // sum[3 i + k] = component k of the sum over the eddies, in their order,
 // of uDash at face centre i (Cf: 3 doubles per face; n: the patch normal).
+// closedSupport: an eddy contributes nothing at |r| = 1 either (v2412).
 void eddySums(label nFaces, const Array<double>& Cf, const double n[3], const Array<EddyData>& eddies,
-              Array<double>& sum);
+              Array<double>& sum, bool closedSupport = false);
 
 }  // namespace vela::fv::dfsem

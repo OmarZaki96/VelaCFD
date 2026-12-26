@@ -1,1 +1,0 @@
-- v2412 cyclicAMI weights now start the advancing-front walk at source face 0 and target face 0 without a search, as OpenFOAM v2412 does. On AMI patches whose target side is in pieces that share no edge this changes the weights; the denseRotor2DAMI weight sums now match v2412 (gate `ami2412Start`).
