@@ -84,6 +84,7 @@ std::vector<label> readSetHashOrder(const std::string& path) {
 
 int runRemoveFaces(const std::vector<std::string>& argv) {
     std::string caseDir = ".";
+    bool noOverwrite = false;
     bool overwrite = false;
     std::vector<std::string> args;
     try {
@@ -91,10 +92,12 @@ int runRemoveFaces(const std::vector<std::string>& argv) {
             const std::string& s = argv[i];
             if (s == "-case" && i + 1 < argv.size()) {
                 caseDir = argv[++i];
+            } else if (s == "-noOverwrite") {
+                noOverwrite = true;
             } else if (s == "-overwrite") {
                 overwrite = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela removeFaces [-case <dir>] [-overwrite] <faceSet>\n"
+                std::cout << "Usage: vela removeFaces [-case <dir>] [-overwrite] [-noOverwrite] <faceSet>\n"
                              "Remove the faces of a faceSet by combining the cells on both sides, as\n"
                              "OpenFOAM's removeFaces does.\n";
                 return 0;
@@ -108,6 +111,12 @@ int runRemoveFaces(const std::vector<std::string>& argv) {
             throw std::runtime_error("Wrong number of arguments, expected 1 found " + std::to_string(args.size()));
         const std::string setName = args[0];
         const fs::path root(caseDir);
+        // OpenFOAM 13 overwrites by default; -noOverwrite writes the mesh to
+        // the next time.
+        if (io::isFoundationCase(caseDir))
+            overwrite = !noOverwrite;
+        else if (noOverwrite)
+            io::refuse(kTool, "-noOverwrite outside OpenFOAM 13 cases");
         const io::ControlDict control = io::readControlDict(caseDir);
         io::WriteOptions wo = control.writeOptions();
         wo.pointsMinPrecision = 0;

@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases: cell-to-point interpolation at points on both a wall and a cyclic patch now sums the values from both sides of the cyclic, as OpenFOAM 13's volPointInterpolation does. Vela kept only this side, which put the `pointLinear` gradient off by 5% in the corner cells. This also applies to function objects that interpolate to points. v1912 cases are unchanged.

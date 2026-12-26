@@ -107,6 +107,7 @@ void CellPointInterpolation::syncPoints(std::vector<T>& v) const {
 
 void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* processorPatches) {
     const PolyMesh& mesh = mesh_;
+    foundationRules_ = io::foundationDialect() || io::foundationLegacy();
     const label nPoints = mesh.nPoints(), nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };
 
@@ -257,7 +258,7 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
                 if (seen[sz(p)]) continue;
                 seen[sz(p)] = 1;
                 const label slot = nbrSlot[i][k];
-                if (patchPoint[sz(p)] || nbrFlag[i][sz(slot)]) continue;
+                if (!foundationRules_ && (patchPoint[sz(p)] || nbrFlag[i][sz(slot)])) continue;
                 pcs[i].add.emplace_back(p, slot);
             }
         }
@@ -299,7 +300,11 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
         }
         pointOffsets_[sz(p) + 1] = static_cast<label>(pointSources_.size());
     }
-    // Patch points take no contributions across cyclics.
+    // Patch points take no contributions across cyclics (v1912). OpenFOAM
+    // 13 sums every point across them (volPointInterpolation syncs the
+    // weighted values and the weight sums of all points, the boundary-face
+    // ones of patch points included).
+    if (!foundationRules_)
     for (auto& pairs : cyclicPairs_) {
         pairs.erase(std::remove_if(pairs.begin(), pairs.end(),
                                    [&](const std::pair<label, label>& q) {
