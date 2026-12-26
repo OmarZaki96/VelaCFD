@@ -4775,6 +4775,557 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
     return total;
 }
 
+// Skewed faces left after the merges: most are tiny strips and triangles
+// cut where a thin sheet's edge or a sharp edge crosses a cube. Their
+// short edges (one, or a thin strip's two ends at once; or a short edge of
+// their cells) are collapsed to a point when every face of the cells
+// around gets no more skewed than the limit (or than it was), no more
+// non-orthogonal than 70 degrees (or than it was), and every cell keeps a
+// positive volume and positive face pyramids. Faces left with fewer than
+// three points go. Points on the pinned patches (the box sides, zone
+// surfaces) do not move. The collapses are kept as a point map and applied
+// in one rebuild at the end; after the first pass only the cells around
+// earlier collapses are looked at again.
+std::size_t collapseSkewedFaceEdges(PolyMesh& m, const std::vector<char>& pinnedPatch, double maxSkew = 4.0) {
+    const auto nF = static_cast<std::size_t>(m.nFaces());
+    const auto nC = static_cast<std::size_t>(m.nCells);
+    const std::size_t nInt = m.neighbour.size();
+    const std::size_t nP = m.points.size();
+    std::vector<D3> P(nP);
+    for (std::size_t i = 0; i < nP; ++i)
+        P[i] = {static_cast<double>(m.points[i].x), static_cast<double>(m.points[i].y),
+                static_cast<double>(m.points[i].z)};
+    // Point map: each point's survivor (itself unless collapsed); members
+    // of each survivor.
+    std::vector<label> mapTo(nP);
+    for (std::size_t p = 0; p < nP; ++p) mapTo[p] = static_cast<label>(p);
+    std::map<label, std::vector<label>> members;
+    auto root = [&](label q) {
+        while (mapTo[static_cast<std::size_t>(q)] != q) q = mapTo[static_cast<std::size_t>(q)];
+        return q;
+    };
+    // A face's vertices after the collapses so far (empty: gone).
+    auto vertsOf = [&](std::size_t f) {
+        const label* x = m.face(static_cast<label>(f));
+        const label n = m.faceSize(static_cast<label>(f));
+        std::vector<label> v;
+        v.reserve(static_cast<std::size_t>(n));
+        for (label k = 0; k < n; ++k) {
+            const label r = root(x[k]);
+            if (v.empty() || v.back() != r) v.push_back(r);
+        }
+        while (v.size() > 1 && v.front() == v.back()) v.pop_back();
+        if (v.size() < 3) v.clear();
+        return v;
+    };
+    // Face centre and area vector of a vertex list (OpenFOAM's way).
+    auto faceGeom = [](const std::vector<D3>& x, D3& c, D3& a) {
+        if (x.size() == 3) {
+            c = mul(1.0 / 3.0, add(add(x[0], x[1]), x[2]));
+            a = mul(0.5, cross(sub(x[1], x[0]), sub(x[2], x[0])));
+            return;
+        }
+        D3 pc{0, 0, 0};
+        for (const D3& q : x) pc = add(pc, q);
+        pc = mul(1.0 / static_cast<double>(x.size()), pc);
+        D3 sumN{0, 0, 0}, sumNc{0, 0, 0};
+        double sumA = 0;
+        for (std::size_t k = 0; k < x.size(); ++k) {
+            const D3& p0 = x[k];
+            const D3& p1 = x[(k + 1) % x.size()];
+            const D3 n = cross(sub(p1, p0), sub(pc, p0));
+            const double an = std::sqrt(dot(n, n));
+            sumN = add(sumN, n);
+            sumA += an;
+            sumNc = add(sumNc, mul(an, add(add(p0, p1), pc)));
+        }
+        c = sumA < 1e-300 ? pc : mul(1.0 / (3.0 * sumA), sumNc);
+        a = mul(0.5, sumN);
+    };
+    // Cell centre and volume from its faces (centre, area, sign).
+    struct CF {
+        D3 c, a;
+        double s;
+    };
+    auto cellGeom = [](const std::vector<CF>& fs, D3& centre, double& vol) {
+        D3 est{0, 0, 0};
+        for (const CF& q : fs) est = add(est, q.c);
+        est = mul(1.0 / static_cast<double>(fs.size()), est);
+        vol = 0;
+        D3 mm{0, 0, 0};
+        for (const CF& q : fs) {
+            const double pv = q.s * dot(q.a, sub(q.c, est)) / 3.0;
+            vol += pv;
+            mm = add(mm, mul(pv, add(mul(0.75, q.c), mul(0.25, est))));
+        }
+        centre = std::abs(vol) > 1e-300 ? mul(1.0 / vol, mm) : est;
+    };
+    // OpenFOAM's face skewness (checkMesh's).
+    auto skewOf = [](const std::vector<D3>& x, const D3& c, const D3& a, const D3& co, const D3* cn) {
+        const double ma = std::sqrt(dot(a, a));
+        if (ma <= 0) return 1e300;
+        D3 sv;
+        double ref;
+        if (cn) {
+            const D3 d = sub(*cn, co), cpf = sub(c, co);
+            const double ad = dot(a, d);
+            if (std::abs(ad) <= 0) return 1e300;
+            sv = sub(cpf, mul(dot(a, cpf) / ad, d));
+            ref = 0.2 * std::sqrt(dot(d, d)) + 1e-300;
+        } else {
+            const D3 n = mul(1.0 / ma, a), cpf = sub(c, co);
+            const D3 d = mul(dot(n, cpf), n);
+            sv = sub(cpf, d);
+            ref = 0.4 * std::sqrt(dot(d, d)) + 1e-300;
+        }
+        const double msv = std::sqrt(dot(sv, sv));
+        const D3 svh = mul(1.0 / (msv + 1e-300), sv);
+        double fd = ref;
+        for (const D3& q : x) fd = std::max(fd, std::abs(dot(svh, sub(q, c))));
+        return msv / fd;
+    };
+    auto nonOrthCos = [](const D3& a, const D3& co, const D3& cn) {
+        const D3 d = sub(cn, co);
+        return dot(a, d) / (std::sqrt(dot(a, a) * dot(d, d)) + 1e-300);
+    };
+    // Faces of each cell, faces of each point (of the mesh as given).
+    std::vector<std::size_t> cfStart(nC + 1, 0), cfList(nF + nInt);
+    for (std::size_t f = 0; f < nF; ++f) {
+        ++cfStart[static_cast<std::size_t>(m.owner[f]) + 1];
+        if (f < nInt) ++cfStart[static_cast<std::size_t>(m.neighbour[f]) + 1];
+    }
+    for (std::size_t c = 0; c < nC; ++c) cfStart[c + 1] += cfStart[c];
+    {
+        std::vector<std::size_t> fill(cfStart.begin(), cfStart.end() - 1);
+        for (std::size_t f = 0; f < nF; ++f) {
+            cfList[fill[static_cast<std::size_t>(m.owner[f])]++] = f;
+            if (f < nInt) cfList[fill[static_cast<std::size_t>(m.neighbour[f])]++] = f;
+        }
+    }
+    std::vector<std::size_t> pfStart(nP + 1, 0), pfList(m.faceVertices.size());
+    for (label q : m.faceVertices) ++pfStart[static_cast<std::size_t>(q) + 1];
+    for (std::size_t p = 0; p < nP; ++p) pfStart[p + 1] += pfStart[p];
+    {
+        std::vector<std::size_t> fill(pfStart.begin(), pfStart.end() - 1);
+        for (std::size_t f = 0; f < nF; ++f)
+            for (label k = 0; k < m.faceSize(static_cast<label>(f)); ++k)
+                pfList[fill[static_cast<std::size_t>(m.face(static_cast<label>(f))[k])]++] = f;
+    }
+    std::vector<char> pinned(nP, 0);
+    for (std::size_t p = 0; p < m.patches.size() && p < pinnedPatch.size(); ++p)
+        if (pinnedPatch[p])
+            for (label f = m.patches[p].start; f < m.patches[p].start + m.patches[p].size; ++f)
+                for (label k = 0; k < m.faceSize(f); ++k) pinned[static_cast<std::size_t>(m.face(f)[k])] = 1;
+    // Geometry of the collapsed mesh, worked out when first needed
+    // (the first pass fills it all, in parallel).
+    std::vector<D3> fc(nF), fa(nF), cc(nC);
+    std::vector<double> cv(nC);
+    std::vector<char> fOk(nF, 0), cOk(nC, 0);
+    auto FG = [&](std::size_t f) {
+        if (!fOk[f]) {
+            std::vector<D3> x;
+            for (label q : vertsOf(f)) x.push_back(P[static_cast<std::size_t>(q)]);
+            if (x.empty()) {
+                fc[f] = fa[f] = {0, 0, 0};
+            } else {
+                faceGeom(x, fc[f], fa[f]);
+            }
+            fOk[f] = 1;
+        }
+    };
+    auto cellFaces = [&](std::size_t c, std::vector<CF>& fs) {
+        fs.clear();
+        for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+            const std::size_t f = cfList[k];
+            FG(f);
+            if (dot(fa[f], fa[f]) > 0 || !vertsOf(f).empty())
+                fs.push_back({fc[f], fa[f], m.owner[f] == static_cast<label>(c) ? 1.0 : -1.0});
+        }
+    };
+    auto CG = [&](std::size_t c) {
+        if (!cOk[c]) {
+            std::vector<CF> fs;
+            cellFaces(c, fs);
+            cellGeom(fs, cc[c], cv[c]);
+            cOk[c] = 1;
+        }
+    };
+    auto faceSkew = [&](std::size_t f) {
+        const std::vector<label> v = vertsOf(f);
+        if (v.empty()) return 0.0;
+        std::vector<D3> x;
+        for (label q : v) x.push_back(P[static_cast<std::size_t>(q)]);
+        FG(f);
+        const auto o = static_cast<std::size_t>(m.owner[f]);
+        CG(o);
+        if (f < nInt) {
+            const auto n = static_cast<std::size_t>(m.neighbour[f]);
+            CG(n);
+            return skewOf(x, fc[f], fa[f], cc[o], &cc[n]);
+        }
+        return skewOf(x, fc[f], fa[f], cc[o], nullptr);
+    };
+    {
+#pragma omp parallel
+        {
+            std::vector<D3> x;
+#pragma omp for schedule(static)
+            for (std::size_t f = 0; f < nF; ++f) {
+                const label* v = m.face(static_cast<label>(f));
+                x.clear();
+                for (label k = 0; k < m.faceSize(static_cast<label>(f)); ++k)
+                    x.push_back(P[static_cast<std::size_t>(v[k])]);
+                faceGeom(x, fc[f], fa[f]);
+                fOk[f] = 1;
+            }
+#pragma omp barrier
+            std::vector<CF> fs;
+#pragma omp for schedule(static)
+            for (std::size_t c = 0; c < nC; ++c) {
+                fs.clear();
+                for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+                    const std::size_t f = cfList[k];
+                    fs.push_back({fc[f], fa[f], m.owner[f] == static_cast<label>(c) ? 1.0 : -1.0});
+                }
+                cellGeom(fs, cc[c], cv[c]);
+                cOk[c] = 1;
+            }
+        }
+    }
+    std::vector<double> skew(nF);
+#pragma omp parallel
+    {
+        std::vector<D3> x;
+#pragma omp for schedule(static)
+        for (std::size_t f = 0; f < nF; ++f) {
+            const label* v = m.face(static_cast<label>(f));
+            x.clear();
+            for (label k = 0; k < m.faceSize(static_cast<label>(f)); ++k)
+                x.push_back(P[static_cast<std::size_t>(v[k])]);
+            const auto o = static_cast<std::size_t>(m.owner[f]);
+            skew[f] =
+                skewOf(x, fc[f], fa[f], cc[o], f < nInt ? &cc[static_cast<std::size_t>(m.neighbour[f])] : nullptr);
+        }
+    }
+    std::vector<std::size_t> skewed;
+    for (std::size_t f = 0; f < nF; ++f)
+        if (skew[f] > maxSkew) skewed.push_back(f);
+    const double cosLimit = std::cos(70.0 * M_PI / 180.0);
+    // A collapse: point `from` joins point `to`, which moves to `at`.
+    struct Move {
+        label from, to;
+        D3 at;
+    };
+    // Faces holding point q (or a point collapsed into it).
+    auto facesAt = [&](label q, std::vector<std::size_t>& out) {
+        auto add1 = [&](label r) {
+            for (std::size_t k = pfStart[static_cast<std::size_t>(r)]; k < pfStart[static_cast<std::size_t>(r) + 1];
+                 ++k)
+                out.push_back(pfList[k]);
+        };
+        add1(q);
+        if (const auto it = members.find(q); it != members.end())
+            for (label r : it->second) add1(r);
+    };
+    // True when the cells around stay valid; worst skew of the faces
+    // around in `worst`, the cells around in `cellsOut`.
+    auto trial = [&](const std::vector<Move>& mv, double& worst, std::vector<std::size_t>& cellsOut) {
+        std::vector<std::size_t> af;
+        for (const Move& x : mv) {
+            facesAt(x.from, af);
+            facesAt(x.to, af);
+        }
+        std::sort(af.begin(), af.end());
+        af.erase(std::unique(af.begin(), af.end()), af.end());
+        auto pos = [&](label q) {
+            for (const Move& x : mv)
+                if (q == x.to) return x.at;
+            return P[static_cast<std::size_t>(q)];
+        };
+        auto target = [&](label q) {
+            for (const Move& x : mv)
+                if (q == x.from) return x.to;
+            return q;
+        };
+        std::map<std::size_t, std::vector<label>> nv;  // new vertex lists (empty: face gone)
+        std::map<std::size_t, std::pair<D3, D3>> ng;
+        std::set<std::vector<label>> seen;
+        for (std::size_t f : af) {
+            const std::vector<label> v0 = vertsOf(f);
+            if (v0.empty()) continue;
+            std::vector<label> v;
+            for (label q : v0) {
+                const label r = target(q);
+                if (v.empty() || v.back() != r) v.push_back(r);
+            }
+            while (v.size() > 1 && v.front() == v.back()) v.pop_back();
+            for (const Move& x : mv)
+                if (std::count(v.begin(), v.end(), x.to) > 1) return false;  // pinched face
+            if (v.size() < 3) v.clear();
+            if (!v.empty()) {
+                // Two faces of one cell made one (the two sides of a sheet
+                // share their points, but not a cell).
+                std::vector<label> key(v);
+                std::sort(key.begin(), key.end());
+                key.push_back(m.owner[f]);
+                bool dup = !seen.insert(key).second;
+                if (f < nInt) {
+                    key.back() = m.neighbour[f];
+                    dup = dup || !seen.insert(key).second;
+                }
+                if (dup) return false;
+                std::vector<D3> x;
+                for (label q : v) x.push_back(pos(q));
+                D3 c, ar;
+                faceGeom(x, c, ar);
+                if (dot(ar, ar) < 1e-28) return false;
+                ng[f] = {c, ar};
+            }
+            nv[f] = std::move(v);
+        }
+        std::vector<std::size_t> cells;
+        for (std::size_t f : af) {
+            cells.push_back(static_cast<std::size_t>(m.owner[f]));
+            if (f < nInt) cells.push_back(static_cast<std::size_t>(m.neighbour[f]));
+        }
+        std::sort(cells.begin(), cells.end());
+        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+        std::map<std::size_t, D3> ncc;
+        for (std::size_t c : cells) {
+            std::vector<CF> fs;
+            for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+                const std::size_t f = cfList[k];
+                const double s = m.owner[f] == static_cast<label>(c) ? 1.0 : -1.0;
+                const auto it = nv.find(f);
+                if (it == nv.end()) {
+                    if (vertsOf(f).empty()) continue;
+                    FG(f);
+                    fs.push_back({fc[f], fa[f], s});
+                } else if (!it->second.empty()) {
+                    const auto& g = ng[f];
+                    fs.push_back({g.first, g.second, s});
+                }
+            }
+            if (fs.size() < 4) return false;
+            D3 centre;
+            double vol;
+            cellGeom(fs, centre, vol);
+            if (!(vol > 0)) return false;
+            for (const CF& q : fs)
+                if (!(q.s * dot(q.a, sub(q.c, centre)) > 0)) return false;
+            ncc[c] = centre;
+        }
+        auto centreOf = [&](std::size_t c) -> const D3& {
+            const auto it = ncc.find(c);
+            if (it != ncc.end()) return it->second;
+            CG(c);
+            return cc[c];
+        };
+        worst = 0;
+        for (std::size_t c : cells)
+            for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+                const std::size_t f = cfList[k];
+                const auto it = nv.find(f);
+                if (it != nv.end() && it->second.empty()) continue;
+                std::vector<label> v = it != nv.end() ? it->second : vertsOf(f);
+                if (v.empty()) continue;
+                std::vector<D3> x;
+                for (label q : v) x.push_back(pos(q));
+                FG(f);
+                const D3 fcN = it != nv.end() ? ng[f].first : fc[f];
+                const D3 faN = it != nv.end() ? ng[f].second : fa[f];
+                const auto o = static_cast<std::size_t>(m.owner[f]);
+                const D3* cn = nullptr;
+                D3 cnv;
+                if (f < nInt) {
+                    const auto n = static_cast<std::size_t>(m.neighbour[f]);
+                    cnv = centreOf(n);
+                    cn = &cnv;
+                    CG(o);
+                    CG(n);
+                    const double cNew = nonOrthCos(faN, centreOf(o), cnv);
+                    const double cOld = nonOrthCos(fa[f], cc[o], cc[n]);
+                    if (cNew < std::min(cosLimit, cOld) - 1e-9) return false;
+                }
+                const double s = skewOf(x, fcN, faN, centreOf(o), cn);
+                if (s > std::max(maxSkew, skew[f])) return false;
+                worst = std::max(worst, s);
+            }
+        cellsOut = std::move(cells);
+        return true;
+    };
+    std::size_t total = 0;
+    for (int pass = 0; pass < 6 && !skewed.empty(); ++pass) {
+        std::vector<char> lockedCell(nC, 0);
+        std::vector<std::size_t> touchedCells;
+        std::size_t done = 0;
+        for (std::size_t f : skewed) {
+            if (vertsOf(f).empty()) continue;
+            std::vector<std::size_t> fcells{static_cast<std::size_t>(m.owner[f])};
+            if (f < nInt) fcells.push_back(static_cast<std::size_t>(m.neighbour[f]));
+            bool locked = false;
+            for (std::size_t c : fcells) locked = locked || lockedCell[c];
+            if (locked) continue;
+            // Candidate edges: of the skewed face and of its cells' faces,
+            // shorter than a quarter of the cell's size, shortest first.
+            double L = 0;
+            for (std::size_t c : fcells) {
+                CG(c);
+                L = std::max(L, std::cbrt(std::max(cv[c], 0.0)));
+            }
+            std::vector<std::pair<double, std::pair<label, label>>> edges;
+            for (std::size_t c : fcells)
+                for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) {
+                    const std::vector<label> v = vertsOf(cfList[k]);
+                    for (std::size_t i = 0; i < v.size(); ++i) {
+                        label p0 = v[i], p1 = v[(i + 1) % v.size()];
+                        if (p0 > p1) std::swap(p0, p1);
+                        const D3 e = sub(P[static_cast<std::size_t>(p1)], P[static_cast<std::size_t>(p0)]);
+                        const double len = std::sqrt(dot(e, e));
+                        if (len < 0.25 * L) edges.push_back({len, {p0, p1}});
+                    }
+                }
+            std::sort(edges.begin(), edges.end());
+            edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+            if (edges.size() > 12) edges.resize(12);
+            // Ways to collapse an edge: into either end (not a pinned one)
+            // or its midpoint.
+            auto ways = [&](label p0, label p1) {
+                std::vector<Move> w;
+                const bool pin0 = pinned[static_cast<std::size_t>(p0)], pin1 = pinned[static_cast<std::size_t>(p1)];
+                if (pin0 && pin1) return w;
+                if (!pin1) w.push_back({p1, p0, P[static_cast<std::size_t>(p0)]});
+                if (!pin0) w.push_back({p0, p1, P[static_cast<std::size_t>(p1)]});
+                if (!pin0 && !pin1)
+                    w.push_back(
+                        {p1, p0, mul(0.5, add(P[static_cast<std::size_t>(p0)], P[static_cast<std::size_t>(p1)]))});
+                return w;
+            };
+            std::vector<std::vector<Move>> tries;
+            for (const auto& [len, e] : edges)
+                for (const Move& x : ways(e.first, e.second)) tries.push_back({x});
+            // A thin strip: two of its three shortest edges, apart, at once.
+            {
+                const std::vector<label> v = vertsOf(f);
+                std::vector<std::pair<double, std::pair<label, label>>> fe;
+                for (std::size_t i = 0; i < v.size(); ++i) {
+                    const label p0 = v[i], p1 = v[(i + 1) % v.size()];
+                    const D3 e = sub(P[static_cast<std::size_t>(p1)], P[static_cast<std::size_t>(p0)]);
+                    fe.push_back({std::sqrt(dot(e, e)), {p0, p1}});
+                }
+                std::sort(fe.begin(), fe.end());
+                for (std::size_t i = 0; i < fe.size() && i < 3; ++i)
+                    for (std::size_t j = i + 1; j < fe.size() && j < 3; ++j) {
+                        const auto [a0, a1] = fe[i].second;
+                        const auto [b0, b1] = fe[j].second;
+                        if (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) continue;
+                        if (fe[j].first > 0.25 * L) continue;
+                        for (const Move& x : ways(a0, a1))
+                            for (const Move& y : ways(b0, b1)) tries.push_back({x, y});
+                    }
+            }
+            double best = 1e300;
+            std::vector<Move> bMoves;
+            std::vector<std::size_t> bCells;
+            for (const std::vector<Move>& mv : tries) {
+                double worst;
+                std::vector<std::size_t> cells;
+                if (!trial(mv, worst, cells)) continue;
+                bool clash = false;
+                for (std::size_t c : cells) clash = clash || lockedCell[c];
+                if (clash) continue;
+                if (worst < best) {
+                    best = worst;
+                    bMoves = mv;
+                    bCells = cells;
+                }
+            }
+            if (bMoves.empty()) continue;
+            // Apply: the faces and cells around get their geometry again.
+            std::vector<std::size_t> af;
+            for (const Move& x : bMoves) {
+                facesAt(x.from, af);
+                facesAt(x.to, af);
+            }
+            for (const Move& x : bMoves) {
+                mapTo[static_cast<std::size_t>(x.from)] = x.to;
+                P[static_cast<std::size_t>(x.to)] = x.at;
+                auto& mt = members[x.to];
+                mt.push_back(x.from);
+                if (const auto it = members.find(x.from); it != members.end()) {
+                    mt.insert(mt.end(), it->second.begin(), it->second.end());
+                    members.erase(it);
+                }
+            }
+            for (std::size_t g : af) fOk[g] = 0;
+            for (std::size_t c : bCells) {
+                lockedCell[c] = 1;
+                cOk[c] = 0;
+                touchedCells.push_back(c);
+            }
+            ++done;
+        }
+        if (done == 0) break;
+        total += done;
+        // Next pass: the faces of the cells around the collapses.
+        std::vector<std::size_t> next;
+        for (std::size_t c : touchedCells)
+            for (std::size_t k = cfStart[c]; k < cfStart[c + 1]; ++k) next.push_back(cfList[k]);
+        std::sort(next.begin(), next.end());
+        next.erase(std::unique(next.begin(), next.end()), next.end());
+        skewed.clear();
+        for (std::size_t f : next) {
+            skew[f] = faceSkew(f);
+            if (skew[f] > maxSkew) skewed.push_back(f);
+        }
+    }
+    if (total == 0) return 0;
+    // Rebuild: faces with the collapsed points, those left with fewer than
+    // three points dropped, unused points dropped.
+    PolyMesh r;
+    r.nCells = m.nCells;
+    std::vector<label> pointNew(nP, -1);
+    r.faceOffsets.reserve(nF + 1);
+    r.faceVertices.reserve(m.faceVertices.size());
+    r.owner.reserve(nF);
+    r.neighbour.reserve(nInt);
+    r.points.reserve(nP);
+    r.faceOffsets.push_back(0);
+    std::vector<label> patchSize(m.patches.size(), 0);
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        const Patch& pp = m.patches[p];
+        for (label f = pp.start; f < pp.start + pp.size; ++f)
+            if (!vertsOf(static_cast<std::size_t>(f)).empty()) ++patchSize[p];
+    }
+    for (std::size_t f = 0; f < nF; ++f) {
+        const std::vector<label> v = vertsOf(f);
+        if (v.empty()) continue;
+        for (label q : v) {
+            label& np = pointNew[static_cast<std::size_t>(q)];
+            if (np < 0) {
+                np = static_cast<label>(r.points.size());
+                const D3& x = P[static_cast<std::size_t>(q)];
+                r.points.push_back({x[0], x[1], x[2]});
+            }
+            r.faceVertices.push_back(np);
+        }
+        r.faceOffsets.push_back(static_cast<label>(r.faceVertices.size()));
+        r.owner.push_back(m.owner[f]);
+        if (f < nInt) r.neighbour.push_back(m.neighbour[f]);
+    }
+    label start = static_cast<label>(r.neighbour.size());
+    for (std::size_t p = 0; p < m.patches.size(); ++p) {
+        Patch pp = m.patches[p];
+        pp.start = start;
+        pp.size = patchSize[p];
+        start += pp.size;
+        r.patches.push_back(pp);
+    }
+    r.validate();
+    m = std::move(r);
+    return total;
+}
+
 }  // namespace
 
 namespace {
@@ -7268,6 +7819,14 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             // The box's sides too (a baffle ending on one cuts small faces there).
             if (const std::size_t nm = mergeSkewedWallCells(mesh, 0, keepPatch, firstWall, true))
                 std::cout << "Skewed faces: " << nm << " joined to a neighbour face or cell\n";
+            // Those left: their short edges collapsed (box sides and zone
+            // surfaces keep their points).
+            std::vector<char> pinnedPatch(keepPatch);
+            for (label p = 0; p < firstWall && p < static_cast<label>(pinnedPatch.size()); ++p)
+                pinnedPatch[static_cast<std::size_t>(p)] = 1;
+            if (dict.getOrDefault<bool>("collapseSkewedEdges", true))
+                if (const std::size_t nc = collapseSkewedFaceEdges(mesh, pinnedPatch))
+                    std::cout << "Skewed faces: " << nc << " short edges collapsed\n";
         }
         // Box side faces lying on a surface (an inlet given as a surface on
         // the block's side, as snappyHexMesh cases do) take that

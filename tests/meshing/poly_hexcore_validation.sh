@@ -611,8 +611,10 @@ box_layer_check control_layersNoMitre 0 fail
 # skewRefinement: the propeller tip's thin blade edge leaves a skewed wall
 # face at this level (checkMesh's skewness above 4); with skewRefinement
 # the cubes next to it are refined and the cut redone, and checkMesh
-# passes. The control (the default, off) must keep the skewed face.
-skew_check() {  # name levels(default|N) expect(pass|fail)
+# passes. The control (the default, off) must keep the skewed face. Both
+# with the collapse of short edges off, which by default clears it too
+# (collapseSkewedEdges: the default must pass).
+skew_check() {  # name levels(default|N) expect(pass|fail) [extra dict entries]
     local name=$1 dir=$WORK/$1 res
     rm -rf "${dir:?}" && mkdir -p "$dir/system" "$dir/constant/triSurface"
     if [ -z "$TUT" ] || [ ! -f "$TUT/resources/geometry/propellerTip.obj.gz" ]; then
@@ -634,7 +636,7 @@ skew_check() {  # name levels(default|N) expect(pass|fail)
         'domain { min (-0.172173912 -0.110243192 -0.172175382); max (0.172173912 0.0982431917 0.172180282); cellSize 0.00812159583; }' \
         'locationInMesh (-0.169168921 -0.106847552 -0.168359044);' \
         "refinement { surfaces { body { level (2 2); patchInfo { type wall; } } } resolveFeatureAngle 30; nCellsBetweenLevels 3; $sr }" \
-        'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+        'cutCells true;' "${4:-}" >"$dir/system/polyHexcoreMeshDict"
     (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
     (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
     if grep -q "^Mesh OK\." "$dir/log.checkMesh"; then res=ok; else res="bad: $(grep -m1 -E 'skew' "$dir/log.checkMesh" | tr -s ' ')"; fi
@@ -644,8 +646,9 @@ skew_check() {  # name levels(default|N) expect(pass|fail)
         *) echo "FAIL $name: $res"; fail=1 ;;
     esac
 }
-skew_check skewRefinement 4 pass
-skew_check control_noSkewRefinement default fail
+skew_check skewRefinement 4 pass "collapseSkewedEdges false;"
+skew_check control_noSkewRefinement default fail "collapseSkewedEdges false;"
+skew_check collapseSkewedEdges default pass
 
 # Refinement regions on shapes other than boxes (snappyHexMesh's shells):
 # a sphere region in mode inside must take the cubes inside it to level 2,

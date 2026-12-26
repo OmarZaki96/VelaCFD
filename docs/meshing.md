@@ -86,7 +86,8 @@ snappyHexMesh's small-gap refinement; a max above 12 means 12;
 `skewRefinement { levels 4; }` refines the cubes next to cells left with a skewed face (checkMesh's
 skewness above 4, mostly parts smaller than the cubes) and redoes the cut, up to `levels` times;
 off by default, and the mesher prints a note naming it when the finished mesh has such faces),
-and `cutCells` (true), `snapFraction` (0.3), `minVolumeFraction` (0.2),
+and `cutCells` (true), `collapseSkewedEdges` (true: faces left skewed have their short edges collapsed
+where no face around gets more skewed or non-orthogonal; box sides and zone surfaces keep their points), `snapFraction` (0.3), `minVolumeFraction` (0.2),
 `crossingClamp` (0.02), `sheetEdgeExtension` (0.5) at the top level; `addLayers` (false),
 `layers { <surface, patch or quoted patch regex> { nSurfaceLayers n; } }` (one n for all) and
 `layerControls { layerMethod surface; expansionRatio 1.2;

@@ -206,7 +206,15 @@ is snappyHexMesh's limit.
 ### Small parts and thin blades (propellers, fan blades)
 
 Parts smaller than the local cubes can leave a few highly skewed wall
-faces. Turn on skewRefinement:
+faces. By default the mesher collapses their short edges (a tiny triangle's
+shortest edge, or both ends of a thin strip) when no face around gets more
+skewed and every cell stays valid (`collapseSkewedEdges true;`, top level).
+On the motorBike at tutorial size that clears both skewed faces, with and
+without layers, and leaves the drag unchanged (Cd 0.4252); at about 6M cells
+it takes 14 skewed faces down to 1 (11 to 3 with layers). On the 42-tutorial
+survey 35 now pass every check, against 29 without it. Points on the box's
+sides and on zone surfaces never move, so faces at a rotating zone's rim
+(the propeller tutorials) can stay skewed. For those, turn on skewRefinement:
 
 ```
 refinement { ... skewRefinement { levels 4; } }
@@ -293,5 +301,6 @@ The mesh is the same, byte for byte, at any thread count.
 - `Warning: patch X has ... (N% short)`: a patch lost more than 10% of its area
   (thin parts).
 - `Warning: N of M wall faces are cut across a sharp edge`: use `edgeRefinement` (printed without layers).
+- `Skewed faces: N short edges collapsed`: tiny cut faces removed (see above).
 - `Note: N cells next to skewed faces`: use `skewRefinement`.
 - `N cubes split in two along a corner`: sharp corners kept by the cut.
