@@ -18,11 +18,15 @@
 //    phi masked after each corrector.
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <ostream>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "overset_common.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -93,6 +97,11 @@ void courantSumKernel(const fv::FvView v, const scalar* phi, const scalar* fm, s
         });
 }
 
+// out = s h (n cells).
+void scaleKernel(label n, const scalar* s, const Vec3* h, Vec3* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = s[i] * h[i]; });
+}
+
 void reciprocalKernel(label n, const scalar* a, scalar* r) {
     parallel_for(n, VELA_LAMBDA(label c) { r[c] = scalar(1) / a[c]; });
 }
@@ -153,6 +162,43 @@ void correctUKernel(const fv::FvView v, const scalar* cm, const Vec3* hb, const 
     parallel_for(
         v.nBoundaryFaces,
         VELA_LAMBDA(label b) { rhs[b] = cm[v.m.owner[v.m.nInternalFaces + b]] * (hbb[b] - rb[b] * gb[b]); });
+}
+
+// v2412 decomposed overset: field operations (1/A, rAU*H, ...) compute
+// their processor patch values patch by patch from the operands'; only the
+// overset patch is evaluated after them (correctLocalBoundaryConditions).
+// So those values miss the later passes over the interpolated cells.
+// Control: VELA_OVERSET_PROCESSOR_FRESH=1 gives the neighbours' final
+// values instead.
+bool freshProcessorValues() {
+    static const bool fresh = [] {
+        const char* e = std::getenv("VELA_OVERSET_PROCESSOR_FRESH");
+        return e && std::string(e) == "1";
+    }();
+    return fresh;
+}
+
+struct GhostPinGuard {
+    const fv::FvContext& ctx;
+    const void* x;
+    GhostPinGuard(const GhostPinGuard&) = delete;
+    GhostPinGuard& operator=(const GhostPinGuard&) = delete;
+    ~GhostPinGuard() {
+        if (x) ctx.unpinGhosts(x);
+    }
+};
+
+// Pins the processor ghosts of the cell array `target` (until
+// FvContext::unpinGhosts) to the neighbours' values of `source` (nCells +
+// nGhosts entries; its ghosts are filled here). Collective.
+template <class T>
+void pinProcessorGhosts(const fv::FvContext& ctx, T* source, const T* target) {
+    ctx.fillGhosts(source);
+    const label np = ctx.nProcessorGhosts();
+    std::vector<T> vals(static_cast<std::size_t>(np));
+    if (np > 0)
+        mem::copyBackendToHost(vals.data(), source + ctx.nCells() + ctx.processorGhostStart(), vals.size() * sizeof(T));
+    ctx.pinGhosts(target, ctx.processorGhostStart(), vals);
 }
 
 // v2412 overPimpleDyMFoam pEqn: reconstruct(pEqn.flux()/rAUf), rAUf =
@@ -488,6 +534,12 @@ void OversetPimpleSolver::updateOverset() {
     U_->correctBoundaryConditions();
     // dynamicOversetFvMesh::interpolateFields: all registered fields' values
     // (not their boundaries), U a second time, U_0 and p once.
+    // Decomposed (v2412): U's and p's processor values stay as they are
+    // now until their next evaluation.
+    if (io::v2412Dialect() && parallel::active() && !freshProcessorValues()) {
+        U_->holdProcessorGhostsUntilEvaluated();
+        p_->holdProcessorGhostsUntilEvaluated();
+    }
     overset_->interpolate(U_->internal().data());
     overset_->interpolate(U_->oldTimeRef().data());
     // v2412, first step of a run without a stored U_0: U has no old time
@@ -539,6 +591,13 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     // rAU = 1/A; its boundary from these values; then mesh.interpolate(rAU)
     // in the interpolated cells.
     fv::volScalarField rAU(ctx, "rAU", scalar(0), "zeroGradient");
+    // v2412 decomposed: the processor values of rAU and HbyA are those of
+    // 1/A and (1/A) H, from before the passes over their acceptors (see
+    // freshProcessorValues).
+    const bool pinProcessor = io::v2412Dialect() && parallel::active() && !freshProcessorValues();
+    Array<scalar> rAUPre(pinProcessor ? ctx.nCellsWithGhosts() : 0);
+    // rAU keeps them for the whole corrector.
+    const GhostPinGuard rAUPin{ctx, pinProcessor ? rAU.internal().data() : nullptr};
     {
         // A(U): its correctBoundaryConditions interpolates; rAU's boundary
         // values are those of 1/A on the non-overset patches.
@@ -547,6 +606,10 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         reciprocalKernel(nc, A.data(), rAU.internal().data());
         // v2412: the 1.0/A result is interpolated once (its coupled overset
         // patches evaluated); there is no mesh.interpolate(rAU).
+        if (pinProcessor) {
+            linalg::copy(rAUPre.span(), rAU.internal().cspan());
+            pinProcessorGhosts(ctx, rAUPre.data(), rAU.internal().data());
+        }
         if (io::v2412Dialect()) overset_->interpolate(rAU.internal().data());
         rAU.evaluateBoundaries();
         // v1912 mesh.interpolate(rAU): interpolate, then correctBoundaryConditions
@@ -570,6 +633,11 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         }
         hbyaKernel(v, rAU.internal().data(), rAU.boundary().data(), H.data(), HbyA.internal().data(),
                    HbyA.boundary().data());
+        if (pinProcessor) {
+            Array<Vec3> pre(ctx.nCellsWithGhosts());
+            scaleKernel(nc, rAUPre.data(), H.data(), pre.data());
+            pinProcessorGhosts(ctx, pre.data(), HbyA.internal().data());
+        }
         // v2412: HbyA is not suppressed, so the acceptors take donor values.
         if (io::v2412Dialect()) overset_->interpolate(HbyA.internal().data());
         const Vec3* ub = U.boundary().data();
@@ -589,6 +657,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     }
 
     fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
+    if (pinProcessor) ctx.unpinGhosts(HbyA.internal().data());
     if (time_->writeTime()) {
         lastRAU_ = std::make_unique<fv::volScalarField>(ctx, "rAU", scalar(0), "zeroGradient");
         linalg::copy(lastRAU_->internal().span(), rAU.internal().cspan());
@@ -637,6 +706,9 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     fv::volScalarField rAUf(ctx, "rAUf", scalar(0), "zeroGradient");
     linalg::copy(rAUf.internal().span(), rAU.internal().cspan());
     linalg::copy(rAUf.boundary().span(), rAU.boundary().cspan());
+    // Its processor values are rAU's (see rAUPre).
+    if (pinProcessor) pinProcessorGhosts(ctx, rAUPre.data(), rAUf.internal().data());
+    const GhostPinGuard rAUfPin{ctx, pinProcessor ? rAUf.internal().data() : nullptr};
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf,p)");
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
     for (label nonOrth = 0; nonOrth <= nNonOrthCorr; ++nonOrth) {
@@ -937,10 +1009,20 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
     // values are 1/A of the owner (extrapolated A). No further interpolation
     // (v1912's overSimpleFoam has no mesh.interpolate(rAU)).
     fv::volScalarField rAU(ctx, "rAU", scalar(0), "zeroGradient");
+    // v2412 decomposed: the processor values of rAU and HbyA are computed
+    // patch by patch from those of 1/A and H (as in overPimpleDyMFoam),
+    // so they miss the later passes over the interpolated cells.
+    const bool pinProcessor = io::v2412Dialect() && parallel::active() && !freshProcessorValues();
+    Array<scalar> rAUPre(pinProcessor ? ctx.nCellsWithGhosts() : 0);
+    const GhostPinGuard rAUPin{ctx, pinProcessor ? rAU.internal().data() : nullptr};
     {
         Array<scalar> A = UEqn.A();
         overset_->interpolate(A.data());
         reciprocalKernel(nc, A.data(), rAU.internal().data());
+        if (pinProcessor) {
+            linalg::copy(rAUPre.span(), rAU.internal().cspan());
+            pinProcessorGhosts(ctx, rAUPre.data(), rAU.internal().data());
+        }
         // v2412: rAU itself takes donor values in the interpolated cells.
         if (io::v2412Dialect()) overset_->interpolate(rAU.internal().data());
         rAU.evaluateBoundaries();
@@ -953,6 +1035,12 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
     {
         Array<Vec3> H = UEqn.H();
         overset_->interpolate(H.data());
+        if (pinProcessor) {
+            Array<Vec3> pre(ctx.nCellsWithGhosts());
+            scaleKernel(nc, rAUPre.data(), H.data(), pre.data());
+            scaleKernel(nc, cellMask_.data(), pre.data(), pre.data());
+            pinProcessorGhosts(ctx, pre.data(), HbyA.internal().data());
+        }
         maskedHbyAKernel(v, cellMask_.data(), rAU.internal().data(), rAU.boundary().data(), H.data(),
                          HbyA.internal().data(), HbyA.boundary().data());
         // v2412: HbyA is interpolated too (as in its overPimpleDyMFoam).
@@ -968,6 +1056,7 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
     }
 
     fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
+    if (pinProcessor) ctx.unpinGhosts(HbyA.internal().data());
     if (p.needReference()) adjustPhi(phiHbyA);
     if (dict().getOrDefault<bool>("oversetAdjustPhi", false)) {
         overset_->adjustPhi(phiHbyA.values().data(), ctx.nInternalFaces(), log_);

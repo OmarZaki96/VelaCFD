@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -473,9 +475,15 @@ void fluxKernel(const FvView v, const linalg::LduMatrixView A, const T* psi, con
 // (the coupled source a segregated vector solve keeps after a topology
 // change of a decomposed run).
 template <class T>
-void staleCoupledSource(const FvView v, label n, int d, const T* st, const T* fr, const scalar* up, scalar* b) {
+void staleCoupledSource(const FvView v, label n, int d, const T* st, const T* fr, const scalar* up, scalar* b,
+                        const label* type = nullptr, const scalar* factor = nullptr) {
     parallel_for(
         n, VELA_LAMBDA(label c) {
+            // Overset rows (OpenFOAM addInterpolation): the processor
+            // coefficients of interpolated rows are scaled by 1 - f, those
+            // of hole rows are zero.
+            if (type && type[c] == 2) return;
+            const scalar sc = type && type[c] == 1 ? scalar(1) - factor[c] : scalar(1);
             scalar s = 0;
             for (label j = v.m.cellFaceOffsets[c]; j < v.m.cellFaceOffsets[c + 1]; ++j) {
                 const label fc = v.m.cellFaces[j];
@@ -484,7 +492,7 @@ void staleCoupledSource(const FvView v, label n, int d, const T* st, const T* fr
                 const scalar ds = d == 0 ? st[nb].x - fr[nb].x : d == 1 ? st[nb].y - fr[nb].y : st[nb].z - fr[nb].z;
                 s -= up[fc] * ds;
             }
-            b[c] += s;
+            b[c] += sc * s;
         });
 }
 
@@ -1117,7 +1125,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             }
         }
         if constexpr (nc == 3) {
-            if (ctx.ghostsPinned(psi_->internal().data())) {
+            if (ctx.ghostsPinned(psi_->internal().data()) || psi_->ghostsFrozen()) {
                 // After a topology change of a decomposed run, OpenFOAM's
                 // segregated vector solve adds the coupled boundary source
                 // from the processor patches' stored (mapped) values and
@@ -1324,12 +1332,31 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
 
     static const char* names3[] = {"x", "y", "z"};
     std::vector<linalg::SolverPerformance> perfs;
+    Array<T> staleFresh;
+    if constexpr (nc == 3) {
+        if (ctx.ghostsPinned(psi_->internal().data()) || psi_->ghostsFrozen()) {
+            staleFresh = psi_->internal().clone();
+            ctx.fillGhosts(staleFresh.data());
+            psi_->updateGhosts();
+        }
+    }
     for (int d = 0; d < nc; ++d) {
         if (nc == 3 && !ctx.solveDirection(d)) continue;
         Array<scalar> x(n), b(n), dd(n);
         componentSystem(v, dMod.data(), srcMod.data(), icMod.data(), bcMod.data(), static_cast<const T*>(nullptr), d,
                         dd.data(), b.data());
         extractComponent(psi_->internal().data(), x.data(), n, d);
+        if constexpr (nc == 3) {
+            // As in the plain solve (fvMatrix::solveSegregated): the coupled
+            // boundary source from the processor patches' stored values,
+            // removed again with the current values across. The processor
+            // values are stale here when the field kept them (v2412
+            // decomposed overset: through mesh.update, after the hole copy).
+            if (staleFresh.size() > 0)
+                staleCoupledSource(v, n, d, psi_->internal().data(), staleFresh.data(),
+                                   std::as_const(A_).upper().data(), b.data(), ov.cellTypes().data(),
+                                   ov.factor().data());
+        }
         linalg::copy(M.diag(), dd.cspan());
         linalg::SolverPerformance perf = solver.solve(M, x.span(), b.cspan());
         perf.fieldName = nc == 1 ? psi_->name() : psi_->name() + names3[d % 3];
@@ -1342,10 +1369,17 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     // OpenFOAM v2412 (oversetFvMeshBase::solveOverset): a hole cell next
     // to a calculated cell takes that cell's value, in internal-face order
     // (decomposed: this processor's internal faces, not its processor faces).
+    // No boundary update follows, so decomposed, the processor values stay
+    // those of the solve until the field's next evaluation.
     if constexpr (nc == 1 || nc == 3) {
         if (io::v2412Dialect()) {
-            // Every process exchanges (the halo is collective), also one
+            static const bool fresh = [] {
+                const char* e = std::getenv("VELA_OVERSET_PROCESSOR_FRESH");  // control: exchange after the copy
+                return e && std::string(e) == "1";
+            }();
+            // Every process takes part (the halo is collective), also one
             // without such hole cells.
+            if (ov.distributed() && !fresh) psi_->holdProcessorGhostsUntilEvaluated();
             const bool copied = ov.copyHoleNeighbours(psi_->internal().data());
             if (copied || ov.distributed()) psi_->updateGhosts();
         }

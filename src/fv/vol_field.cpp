@@ -5,6 +5,7 @@
 #include <atomic>
 #include <stdexcept>
 #include <type_traits>
+#include <vector>
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
@@ -154,6 +155,25 @@ template <class T>
 void VolField<T>::releaseHeldGhosts() {
     if (!heldAtOwn_) return;
     thawGhosts();
+}
+
+template <class T>
+void VolField<T>::holdProcessorGhostsUntilEvaluated() {
+    const label np = ctx_->nProcessorGhosts();
+    if (np == 0) return;
+    const label first = ctx_->nCells() + ctx_->processorGhostStart();
+    std::vector<label> h(static_cast<std::size_t>(np));
+    for (label i = 0; i < np; ++i) h[static_cast<std::size_t>(i)] = first + i;
+    Array<label> slots(np);
+    slots.assign(h);
+    // The ghosts as they stand, ghosts already held included (a second
+    // hold before the next evaluation keeps the first one's values).
+    fillGhosts();
+    Array<T> vals(np);
+    gatherSlots(internal_.data(), slots, vals);
+    frozenSlots_ = std::move(slots);
+    frozenValues_ = std::move(vals);
+    heldAtOwn_ = true;
 }
 
 template <class T>

@@ -220,6 +220,10 @@ public:
     // (correctBoundaryConditions, evaluateCoupled, evaluateBoundaries).
     void holdGhostsAtOwnUntilEvaluated(const Array<label>& coupledFaces);
     bool ghostsHeldAtOwn() const { return heldAtOwn_; }
+    // The processor ghosts keep their current values (the neighbours' cells
+    // now) until the field's next evaluation, as OpenFOAM's processor patch
+    // values do when the cells change without a boundary update.
+    void holdProcessorGhostsUntilEvaluated();
     bool ghostsFrozen() const { return frozenSlots_.size() > 0; }
 
 private:

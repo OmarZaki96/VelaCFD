@@ -2,10 +2,14 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/models/momentum_transport.hpp"
 
+#include <cstdlib>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "vela/core/case_local.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/memory.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/overset.hpp"
@@ -15,6 +19,7 @@
 #include "vela/models/les.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/models/viscosity.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::models {
 
@@ -154,6 +159,31 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     // OpenFOAM v2412 overset: the stress field takes donor values in the
     // interpolated cells (v1912 keeps the product of the interpolated
     // nuEff and grad(U) there).
+    // Decomposed: T(), dev2() and the product evaluate only their local
+    // boundary values (processor patches are computed patch by patch), so
+    // the stress's processor values are those of the neighbours' grad(U)
+    // after fvc::grad's own pass, not after the later passes.
+    const fv::FvContext& uctx = U.context();
+    static const bool freshProcessor = [] {
+        const char* e = std::getenv("VELA_OVERSET_PROCESSOR_FRESH");  // control: neighbours' final values
+        return e && std::string(e) == "1";
+    }();
+    const bool pinTau = io::v2412Dialect() && parallel::active() && uctx.overset() && !uctx.overset()->solving() &&
+                        uctx.nProcessorGhosts() > 0 && !freshProcessor;
+    if (pinTau) {
+        const label nc = uctx.nCells(), np = uctx.nProcessorGhosts();
+        const label first = nc + uctx.processorGhostStart();
+        Array<Tensor> g = gradU.internal().clone();
+        Array<scalar> nu = nuEff.internal().clone();
+        uctx.fillGhosts(g.data());
+        uctx.fillGhosts(nu.data());
+        std::vector<Tensor> gh(static_cast<std::size_t>(np));
+        std::vector<scalar> nh(static_cast<std::size_t>(np));
+        mem::copyBackendToHost(gh.data(), g.data() + first, gh.size() * sizeof(Tensor));
+        mem::copyBackendToHost(nh.data(), nu.data() + first, nh.size() * sizeof(scalar));
+        for (std::size_t i = 0; i < gh.size(); ++i) gh[i] = nuDev2T(foundation_ ? scalar(1) : nh[i], gh[i]);
+        uctx.pinGhosts(tau.internal().data(), uctx.processorGhostStart(), gh);
+    }
     if (io::v2412Dialect()) {
         const fv::Overset* ov = U.context().overset();
         if (ov && !ov->solving()) {
@@ -178,6 +208,7 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     // scheme OpenFOAM cases use for it); a missing entry, as in icoFoam
     // cases, is accepted.
     auto divTau = foundation_ ? fv::fvc::div(nuEff, tau) : fv::fvc::div(tau);
+    if (pinTau) uctx.unpinGhosts(tau.internal().data());
     // v2412 overset: div(tau) is a field result too (one more pass).
     if (io::v2412Dialect()) {
         const fv::Overset* ov = U.context().overset();
