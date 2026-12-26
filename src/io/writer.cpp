@@ -22,14 +22,28 @@ namespace fs = std::filesystem;
 
 namespace vela::io {
 
-std::string fileHeader(const std::string& className, const std::string& location, const std::string& object,
-                       const WriteOptions& opts, const std::string& note) {
-    std::string h;
-    h += "/*--------------------------------*- C++ -*----------------------------------*\\\n";
+std::string fileBanner() {
+    std::string h = "/*--------------------------------*- C++ -*----------------------------------*\\\n";
     h += "  VelaCFD ";
     h += versionString;
-    h += "  (OpenFOAM-compatible case file)\n";
+    if (foundationDialect()) {
+        // Seven lines, as OpenFOAM 13/14 files have: tutorial scripts cut
+        // files by line number (biconic25-55Run35 keeps the first 17 lines
+        // of points).
+        h += "\n  GPU-native finite-volume CFD\n";
+        h += "  OpenFOAM-compatible case file\n";
+        h += "  Website:  https://velacfd.com\n";
+        h += "  Format:   OpenFOAM Foundation (openfoam.org) dialect\n";
+    } else {
+        h += "  (OpenFOAM-compatible case file)\n";
+    }
     h += "\\*---------------------------------------------------------------------------*/\n";
+    return h;
+}
+
+std::string fileHeader(const std::string& className, const std::string& location, const std::string& object,
+                       const WriteOptions& opts, const std::string& note) {
+    std::string h = fileBanner();
     h += "FoamFile\n{\n";
     // OpenFOAM 13 headers carry no version or arch entries; v1912 writes
     // the class, then arch for binary files only (IOobject::writeHeader);

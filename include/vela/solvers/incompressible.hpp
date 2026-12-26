@@ -136,6 +136,7 @@ private:
 
     io::ControlDict control_;
     double userScale_ = 1;
+    int basePrecision_ = 6;  // controlDict timePrecision (OpenFOAM 13's tolerance)
     double start_, t_, dt_, dt0_, lastDt_ = 0;
     double initDt_ = 0, writtenDt0_ = 0;
     long long index_, startIndex_;
@@ -519,6 +520,9 @@ public:
     // The same from another dictionary's `functions` (the entries of one
     // region of a multi-region case).
     void startFunctionObjects(const io::Dictionary& controlDict);
+    // After the function objects' start-time execution (OpenFOAM 13/14
+    // executeAtStart), before the first time step.
+    virtual void functionObjectsStarted() {}
     void executeFunctionObjects();
     // Adaptive refinement: hands the function objects (released from this
     // mesh, their fields mapped by `map`) to the rebuilt solver, which

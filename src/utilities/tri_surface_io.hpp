@@ -79,4 +79,12 @@ std::vector<std::string> patchNames(const TriSurfaceData& s);
 // outside, else the side of the nearest triangle. Open surfaces are refused.
 std::vector<char> triSurfaceCalcInside(const TriSurfaceData& d, const std::vector<Vec3>& samples, const char* tool);
 
+// OpenFOAM 13/14 surfaceFeatures closeness { pointCloseness yes; }: for
+// each surface point (local numbering, first use in the faces) the nearest
+// distance to the surface across its inside and its outside, from rays
+// along each of its faces' normals (with the snappyHexMesh surface search).
+// Points with no hit get 1/eps. Angle tolerances in degrees.
+void triSurfacePointCloseness(const TriSurfaceData& d, double internalTolDeg, double externalTolDeg,
+                              std::vector<double>& internal, std::vector<double>& external, const char* tool);
+
 }  // namespace vela::utilities

@@ -386,7 +386,8 @@ bool knownLibraries(const Entry& e) {
 }
 
 void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh,
-                      bool interfaceTracking, bool /*meshToMesh: the solver refuses swaps itself*/) {
+                      bool interfaceTracking, bool /*meshToMesh: the solver refuses swaps itself*/,
+                      bool staticSolver) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
@@ -451,7 +452,9 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
                                                       "buoyantSimpleFoam", "potentialFoam", "icoFoam",
                                                       "pisoFoam",          "DPMFoam",       "MPPICFoam",
                                                       "adjointOptimisationFoam"};
-    const bool staticApp = staticMeshApps.count(application) > 0;
+    // (staticSolver: a solver that never moves the mesh, as OpenFOAM 13's
+    // potentialFoam, which reads the dynamicMeshDict but does not update.)
+    const bool staticApp = staticSolver || staticMeshApps.count(application) > 0;
     if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p) && !staticApp) {
         const Dictionary d = readDynamicMeshDict(p.string(), po);
         std::string type = "staticFvMesh";

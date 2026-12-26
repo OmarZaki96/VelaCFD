@@ -330,7 +330,14 @@ ListFile readListText(const std::string& text, const std::string& path) {
     std::string type;
     bool compact = false;
     bool cloudForm = false;
-    if (f.cls.rfind("Cloud<", 0) == 0) {
+    if (f.cls == "IOPosition" && f.object == "positions") {
+        // OpenFOAM 13: the barycentric coordinates, cell, tet face and tet
+        // point, under the name positions.
+        cloudForm = true;
+        f.kind = ListFile::Kind::coordinates;
+        f.nScalar = 4;
+        f.nLabel = 3;
+    } else if (f.cls.rfind("Cloud<", 0) == 0) {
         cloudForm = true;
         if (f.object == "coordinates") {
             f.kind = ListFile::Kind::coordinates;

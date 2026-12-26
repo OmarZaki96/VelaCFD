@@ -1178,6 +1178,12 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                     fieldList.emplace_back(
                         fname, io::readField((tdir / fc.first).string(), &extras.patches, &sizes, mesh.nCells));
                     fieldList.back().second.name = fname;
+                    // (OpenFOAM 14 evaluates pressureInletOutletVelocity
+                    // without a value on the original faces.)
+                    io::FieldData& f = fieldList.back().second;
+                    if (f.nComponents == 3)
+                        evaluateUnsetPatchValues(f, f.internalValues(static_cast<std::size_t>(mesh.nCells)), 3, mesh,
+                                                 wo, (tdir / fc.first).string(), kTool, "pressureInletOutletVelocity");
                 }
             }
             // The new patches: the couples' sides, then the error patches,
@@ -1197,7 +1203,7 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 info.type = type;
                 info.groups = groups;
                 info.dict.setText("type", type);
-                info.dict.setText("inGroups", groupsText);
+                if (!groupsText.empty()) info.dict.setText("inGroups", groupsText);
                 // (verbatim: the transform entries carry 16 digits)
                 for (const auto& [k, v] : entries) info.dict.set(k, io::TokenList{io::Token::makeWord(v)});
                 extras.patches.resize(mesh.patches.size() - 1);
@@ -1232,8 +1238,11 @@ int runCreateNonConformalCouples(const std::vector<std::string>& argv) {
                 if (std::find(errorDone.begin(), errorDone.end(), p) != errorDone.end()) continue;
                 errorDone.push_back(p);
                 const std::string& pn = specs[k].patches[static_cast<std::size_t>(side)];
-                addPatch("nonConformalError_on_" + pn, "nonConformalError", {"nonConformalError"},
-                         "List<word> 1(nonConformalError)", {{"originalPatch", pn}});
+                // (OpenFOAM 14 puts the error patches in no group.)
+                const bool v14 = io::foundationVersion() >= 14;
+                addPatch("nonConformalError_on_" + pn, "nonConformalError",
+                         v14 ? std::vector<std::string>{} : std::vector<std::string>{"nonConformalError"},
+                         v14 ? "" : "List<word> 1(nonConformalError)", {{"originalPatch", pn}});
             }
             extras.topoChangeNote = true;
 
