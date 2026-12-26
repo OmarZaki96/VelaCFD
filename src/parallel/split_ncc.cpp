@@ -747,6 +747,19 @@ AmiHaloPlan addSplitNonConformalCouplings(Couplings& cp, const PolyMesh& local, 
     std::vector<std::pair<label, std::pair<Vec3, Vec3>>> ownGeometry;
     std::map<std::size_t, label> transformIndex;
     const scalar vs = scalar(ncc::kVSmall), rootVs = scalar(std::sqrt(ncc::kVSmall));
+    // Every processor's share of each patch of the whole mesh (collective):
+    // a moving nonConformalProcessorCyclic patch pairs this processor's
+    // original faces with its neighbour processor's share of the other
+    // original patch only, so its placeholders are counted from those.
+    std::vector<label> mySizes(G.patches.size(), 0);
+    for (std::size_t P = 0; P < G.patches.size(); ++P) {
+        const label lp = findPatch(local, G.patches[P].name);
+        if (lp >= 0) mySizes[P] = local.patches[static_cast<std::size_t>(lp)].size;
+    }
+    const std::vector<label> allSizes = allGathervOf(mySizes);
+    auto shareOf = [&](int rank, label P) {
+        return allSizes[static_cast<std::size_t>(rank) * G.patches.size() + static_cast<std::size_t>(P)];
+    };
     for (std::size_t lp = 0; lp < np; ++lp) {
         const Patch& p = local.patches[lp];
         if (p.type != "nonConformalProcessorCyclic") continue;
@@ -819,7 +832,7 @@ AmiHaloPlan addSplitNonConformalCouplings(Couplings& cp, const PolyMesh& local, 
             const label gq = findPatch(G, G.patches[static_cast<std::size_t>(Q)].coupling.originalPatch);
             if (oi < 0 || gq < 0) throw std::runtime_error("patch " + p.name + ": original patches not found");
             const Patch& op = local.patches[static_cast<std::size_t>(oi)];
-            const label capacity = nonConformalGhostCapacity(op.size, G.patches[static_cast<std::size_t>(gq)].size);
+            const label capacity = nonConformalGhostCapacity(op.size, shareOf(rn, gq));
             if (count > capacity)
                 throw std::runtime_error("nonConformalProcessorCyclic patch " + p.name + ": " + std::to_string(count) +
                                          " stitched faces, more than the " + std::to_string(capacity) +
