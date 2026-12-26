@@ -1,3 +1,15 @@
 - The CUDA build of the OpenFOAM 13 multiphaseEuler path (a function-local type captured by a device lambda).
 - Foundation multiphaseEuler cases run with `VELA_V1912_FORMS` keep v1912's reactingMultiphaseEulerFoam steps again.
 - OpenFOAM 13 multiphaseEuler uses the Final pressure solver on the last corrector of every outer iteration, as OpenFOAM 13's pisoControl does, not only the last outer iteration.
+- OpenFOAM 13 cases: `turbulentMixingLengthDissipationRateInlet` uses its own `Cmu` (default 0.09), as OpenFOAM 13 does, instead of the turbulence model's (0.0845 for RNGkEpsilon).
+- Euler-Euler momentum convection with `linearUpwind <grad scheme>` now uses the named gradient scheme (for example `limited`), not `grad(U)`'s.
+- OpenFOAM 13 `mappedInternal` inlets sample the lower-numbered cell when the sample point lies on a face between two cells, as OpenFOAM 13's cell search does (bubblePipe's recycled inlet sat exactly on a cell face).
+- OpenFOAM 13 `phaseTurbulenceStabilisation` skips another phase whose fractions equal this phase's in every cell, as OpenFOAM 13 does (it compares the fraction values).
+- OpenFOAM 13 heat transfer models default `residualAlpha` to the square root of the two phases' (v1912: the dispersed phase's); it matters where the dispersed fraction is below its residual value.
+- `system/functions` (OpenFOAM Foundation's function object file) is read as Foundation syntax, so `#includeFunc` calls with dictionary arguments such as `cellZone={...}` work.
+- OpenFOAM 13 EulerImplicit chemistry sized its per-cell work space one temperature-pressure vector short, writing past the end of the buffer in the last cells (seen as a heap corruption on a 96-cell reacting case).
+- OpenFOAM 13 multiphaseEuler: the phase species (`<specie>.<phase>`) are visible to function objects, so `sets`/`graph` output carries their columns (titaniaSynthesis was missing TiCl4, O2 and Cl2).
+- OpenFOAM 13 cases: `volFieldValue`, `surfaceFieldValue` and `yPlus` write the start-time row (and `0/yPlus`) as OpenFOAM 13 does.
+- OpenFOAM 13 multiphaseEuler: the virtual-mass substantive derivative is only built for phases in a pair with virtual mass, so cases without a `div(phi.<phase>,U.<phase>)` scheme run.
+- OpenFOAM 13 multiphaseEuler with a reference phase on a mesh with coupled patches (cyclic, processor, non-conformal couples): the reference phase's fraction now reaches the coupled ghost cells, which were stale in the alpha solve.
+- OpenFOAM 13/14 multiphaseEuler with isothermal phases (mixerVessel2D): the energy solver entry that OpenFOAM leaves unread no longer stops a `-strict` run.
