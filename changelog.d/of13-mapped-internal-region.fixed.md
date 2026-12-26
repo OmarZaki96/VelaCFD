@@ -1,0 +1,1 @@
+- OpenFOAM 13 meshes with a `mappedInternal` patch that names a `neighbourRegion` (the CHT wallBoiling inlet) are read by the mesh utilities instead of being refused. `splitMeshRegions` drops the entry when it names the patch's own region, as OpenFOAM 13 does. Solvers still refuse a `mappedInternal` patch that samples another region.

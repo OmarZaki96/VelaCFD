@@ -487,11 +487,13 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             // OpenFOAM 13 mappedInternal: the cells containing the face
             // centres moved by the offset (mappedInternalPatchBase).
             if (info.type == "mappedInternal") {
-                if (d.found("neighbourRegion"))
-                    refuse("mappedSampleMode",
-                           d.sourceName() + ": " + d.path() +
-                               ": a mappedInternal patch sampling another region is not supported yet");
-                readMapping(d, p.size, p.mapping);
+                // (neighbourRegion: checked where the mapping is set up, which
+                // knows the mesh's own region; not the mapped patches'
+                // neighbourRegion/neighbourPatch form.)
+                Dictionary md = d;
+                md.remove("neighbourRegion");
+                readMapping(md, p.size, p.mapping);
+                d.readIfPresent("neighbourRegion", p.mapping.sampleRegion);
                 p.mapping.sampleMode = "nearestCell";
                 p.mapping.lowestCell = true;
                 // offsetMode direction: face centre + offset.

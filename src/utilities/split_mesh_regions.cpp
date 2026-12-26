@@ -397,6 +397,11 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
                         faces.push_back({f, false});
                 }
                 sp.patch.size = static_cast<label>(faces.size()) - sp.patch.start;
+                // OpenFOAM 13 mappedInternal writes its neighbourRegion only
+                // when it is not the patch's own region.
+                if (io::foundationDialect() && sp.info.type == "mappedInternal" &&
+                    sp.info.dict.getOrDefault<std::string>("neighbourRegion", "") == rname)
+                    sp.info.dict.remove("neighbourRegion");
                 if (sp.patch.size > 0) sub.patches.push_back(sp);
             }
             // This region's side of each of its interfaces: <me>_to_<other>.

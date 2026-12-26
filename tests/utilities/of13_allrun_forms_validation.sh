@@ -50,7 +50,7 @@ files() {
     local r
     case $1 in
         quiet) echo q1.out q2.out ;;
-        split | splitold)
+        split | splitold | mapint)
             for r in left right; do
                 for f in $MESHF; do echo "constant/$r/polyMesh/$f"; done
                 echo "0/$r/T"
@@ -66,7 +66,7 @@ files() {
         table) echo 0.03/U 0.03/p ;;
     esac
 }
-CASES="quiet split splitnew splitold project post coded table"
+CASES="quiet split splitnew splitold mapint project post coded table"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v foamRun >/dev/null || { echo "OpenFOAM 13 is not sourced"; exit 1; }
@@ -94,7 +94,7 @@ runCase() {  # case dir name
                 echo "rc=0" >> q1.out || echo "rc=nonzero" >> q1.out; })
             (cd "$d" && { "${U[@]}" foamDictionary -entry missingEntry -quiet system/controlDict > q2.out 2>&1 &&
                 echo "rc=0" >> q2.out || echo "rc=nonzero" >> q2.out; }) ;;
-        split | splitnew | splitold)
+        split | splitnew | splitold | mapint)
             local opt=()
             [ "$c" = splitnew ] && opt=(-noOverwrite)
             [ "$c" = splitold ] && opt=(-overwrite)

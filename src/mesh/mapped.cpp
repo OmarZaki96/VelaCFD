@@ -150,6 +150,9 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
         // Patches sampling another region (multi-region cases) are coupled
         // by the multi-region solver; they have no sample cells here.
         // (Likewise patches sampling another world, v2412 multiWorld.)
+        if (p.type == "mappedInternal" && !m.sampleRegion.empty() && m.sampleRegion != thisRegion)
+            io::refuse("mappedSampleMode", "patch " + p.name + ": a mappedInternal patch sampling another region (" +
+                                               m.sampleRegion + ") is not supported yet");
         if ((!m.sampleRegion.empty() && m.sampleRegion != thisRegion) || !m.sampleWorld.empty()) {
             m.sampleCells.clear();
             continue;

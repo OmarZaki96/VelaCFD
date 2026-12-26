@@ -11,6 +11,9 @@ around the solver, each in its own Foundation case directory:
             overwrites by default
   splitnew  the same with -noOverwrite (meshes and fields in time 1)
   splitold  the same with the deprecated -overwrite (its warning line)
+  mapint    the same with a mappedInternal wall naming its own region as
+            neighbourRegion (CHT wallBoiling's inlet): OpenFOAM 13 writes
+            that entry only when it names another region
   project   blockMesh projecting block faces onto a `type triSurface`
             geometry read from a gzipped OBJ (constant/geometry); the face
             is not symmetric, since a symmetric one puts sample points
@@ -131,9 +134,12 @@ def flowCase(case, end, wi, inletU, extraControl="", extraFiles=None):
         write(case, rel, cls, body)
 
 
-def zonesCase(case):
+def zonesCase(case, leftWall=None):
     write(case, "system/controlDict", "dictionary", CONTROL % {"end": 1, "wi": 1, "extra": ""})
-    write(case, "system/blockMeshDict", "dictionary", ZONES)
+    mesh = ZONES
+    if leftWall:
+        mesh = mesh.replace("leftWall { type wall;", "leftWall { " + leftWall)
+    write(case, "system/blockMeshDict", "dictionary", mesh)
     write(case, "0/T", "volScalarField",
           "dimensions [0 0 0 1 0 0 0];\ninternalField uniform 300;\nboundaryField\n{\n"
           "    leftWall { type fixedValue; value uniform 350; }\n    rightWall { type zeroGradient; }\n"
@@ -208,6 +214,7 @@ def main(out):
     flowCase(os.path.join(out, "quiet"), 0.02, 1, "        type fixedValue; value uniform (1 0 0);")
     for c in ("split", "splitnew", "splitold"):
         zonesCase(os.path.join(out, c))
+    zonesCase(os.path.join(out, "mapint"), "type mappedInternal; neighbourRegion left; offset (0.25 0 0);")
     projectCase(os.path.join(out, "project"))
     flowCase(os.path.join(out, "post"), 0.02, 2, "        type fixedValue; value uniform (1 0 0);",
              extraControl="functions\n{\n    #includeFunc removeObjects(nonexistent)\n}\n")
