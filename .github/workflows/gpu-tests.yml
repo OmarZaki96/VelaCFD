@@ -99,10 +99,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install CMake
+        env:
+          GATES: ${{ inputs.gates }}
         run: |
           apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
           # gates: decomposed gate cases run with mpirun on the pod's GPU.
-          if [ -n "${{ inputs.gates }}" ]; then apt-get install -y -qq --no-install-recommends libopenmpi-dev openmpi-bin; fi
+          if [ -n "$GATES" ]; then apt-get install -y -qq --no-install-recommends libopenmpi-dev openmpi-bin; fi
       - name: Configure and build
         run: |
           # Fixed path so the build tree works unchanged on the GPU pod.
@@ -229,10 +231,13 @@ jobs:
       - name: Run tests on GPU
         if: steps.launch.outputs.id != ''
         timeout-minutes: 58
+        env:
+          GATES: ${{ inputs.gates }}
+          PKG_MPI: ${{ inputs.package_mpi }}
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
-            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='${{ inputs.gates }}' PKG_MPI='${{ inputs.package_mpi }}' timeout 3300 bash /tmp/remote-test.sh"
+            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' GATES='$GATES' PKG_MPI='$PKG_MPI' timeout 3300 bash /tmp/remote-test.sh"
 
       - name: Fetch profiles
         if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'
