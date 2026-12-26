@@ -4775,6 +4775,190 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
     return total;
 }
 
+// Cells left with an inverted face pyramid (seen from the cell's centre,
+// checkMesh's test) by the stages after the cut's own drops (the cut
+// against a mitred offset surface can leave one where a part is thinner
+// than the layers): dropped, their faces to kept cells becoming wall faces
+// of the dropped cell's wall patch. Cells with no wall face stay. Returns
+// the number dropped; cellData (one value per cell) follows the
+// renumbering.
+std::size_t dropInvertedCells(PolyMesh& m, std::vector<double>* cellData) {
+    std::size_t total = 0;
+    for (int round = 0; round < 3; ++round) {
+        const auto nF = static_cast<std::size_t>(m.nFaces());
+        const auto nC = static_cast<std::size_t>(m.nCells);
+        const std::size_t nInt = m.neighbour.size();
+        std::vector<D3> fc(nF), fa(nF);
+#pragma omp parallel
+        {
+            std::vector<D3> x;
+#pragma omp for schedule(static)
+            for (std::size_t f = 0; f < nF; ++f) {
+                const label* v = m.face(static_cast<label>(f));
+                x.clear();
+                for (label k = 0; k < m.faceSize(static_cast<label>(f)); ++k) {
+                    const Vec3& q = m.points[static_cast<std::size_t>(v[k])];
+                    x.push_back({q.x, q.y, q.z});
+                }
+                D3 pc{0, 0, 0};
+                for (const D3& q : x) pc = add(pc, q);
+                pc = mul(1.0 / static_cast<double>(x.size()), pc);
+                if (x.size() == 3) {
+                    fc[f] = pc;
+                    fa[f] = mul(0.5, cross(sub(x[1], x[0]), sub(x[2], x[0])));
+                    continue;
+                }
+                D3 sumN{0, 0, 0}, sumNc{0, 0, 0};
+                double sumA = 0;
+                for (std::size_t k = 0; k < x.size(); ++k) {
+                    const D3& p0 = x[k];
+                    const D3& p1 = x[(k + 1) % x.size()];
+                    const D3 n = cross(sub(p1, p0), sub(pc, p0));
+                    const double an = std::sqrt(dot(n, n));
+                    sumN = add(sumN, n);
+                    sumA += an;
+                    sumNc = add(sumNc, mul(an, add(add(p0, p1), pc)));
+                }
+                fc[f] = sumA < 1e-300 ? pc : mul(1.0 / (3.0 * sumA), sumNc);
+                fa[f] = mul(0.5, sumN);
+            }
+        }
+        // Cell centres (face-centre estimate, then pyramid-volume weighted),
+        // sums in face order.
+        std::vector<D3> est(nC, D3{0, 0, 0}), cc(nC, D3{0, 0, 0});
+        std::vector<int> nfc(nC, 0);
+        std::vector<double> cv(nC, 0.0);
+        for (std::size_t f = 0; f < nF; ++f)
+            for (int side = 0; side < (f < nInt ? 2 : 1); ++side) {
+                const auto c = static_cast<std::size_t>(side ? m.neighbour[f] : m.owner[f]);
+                est[c] = add(est[c], fc[f]);
+                ++nfc[c];
+            }
+        for (std::size_t c = 0; c < nC; ++c) est[c] = mul(1.0 / std::max(1, nfc[c]), est[c]);
+        for (std::size_t f = 0; f < nF; ++f)
+            for (int side = 0; side < (f < nInt ? 2 : 1); ++side) {
+                const auto c = static_cast<std::size_t>(side ? m.neighbour[f] : m.owner[f]);
+                const double pv = (side ? -1.0 : 1.0) * dot(fa[f], sub(fc[f], est[c])) / 3.0;
+                cv[c] += pv;
+                cc[c] = add(cc[c], mul(pv, add(mul(0.75, fc[f]), mul(0.25, est[c]))));
+            }
+        for (std::size_t c = 0; c < nC; ++c) cc[c] = cv[c] > 0 ? mul(1.0 / cv[c], cc[c]) : est[c];
+        std::vector<char> bad(nC, 0);
+        for (std::size_t f = 0; f < nF; ++f) {
+            const auto o = static_cast<std::size_t>(m.owner[f]);
+            if (!(dot(fa[f], sub(fc[f], cc[o])) > 0)) bad[o] = 1;
+            if (f < nInt) {
+                const auto n = static_cast<std::size_t>(m.neighbour[f]);
+                if (!(dot(fa[f], sub(fc[f], cc[n])) < 0)) bad[n] = 1;
+            }
+        }
+        // The wall patch each bad cell's faces go to: that of its largest
+        // wall face.
+        std::vector<label> wallPatch(nC, -1);
+        std::vector<double> wallArea(nC, 0.0);
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            if (!isWallPatchType(m.patches[p].type)) continue;
+            for (label f = m.patches[p].start; f < m.patches[p].start + m.patches[p].size; ++f) {
+                const auto o = static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)]);
+                const double a = std::sqrt(dot(fa[static_cast<std::size_t>(f)], fa[static_cast<std::size_t>(f)]));
+                if (bad[o] && a > wallArea[o]) {
+                    wallArea[o] = a;
+                    wallPatch[o] = static_cast<label>(p);
+                }
+            }
+        }
+        std::size_t nDrop = 0;
+        for (std::size_t c = 0; c < nC; ++c) {
+            if (bad[c] && wallPatch[c] < 0) bad[c] = 0;
+            if (bad[c]) ++nDrop;
+        }
+        if (nDrop == 0) break;
+        // Never drop two neighbours in one round (the face between them
+        // would have no side left); the other goes next round.
+        for (std::size_t f = 0; f < nInt; ++f) {
+            const auto o = static_cast<std::size_t>(m.owner[f]), n = static_cast<std::size_t>(m.neighbour[f]);
+            if (bad[o] && bad[n]) {
+                bad[n] = 0;
+                --nDrop;
+            }
+        }
+        total += nDrop;
+        std::vector<label> renum(nC, -1);
+        label nNew = 0;
+        for (std::size_t c = 0; c < nC; ++c)
+            if (!bad[c]) renum[c] = nNew++;
+        struct F {
+            std::size_t src;
+            label own, nei, patch;
+            bool rev;
+        };
+        std::vector<F> faces;
+        faces.reserve(nF);
+        for (std::size_t f = 0; f < nF; ++f) {
+            const auto o = static_cast<std::size_t>(m.owner[f]);
+            if (f < nInt) {
+                const auto n = static_cast<std::size_t>(m.neighbour[f]);
+                if (bad[o])
+                    faces.push_back({f, renum[n], -1, wallPatch[o], true});
+                else if (bad[n])
+                    faces.push_back({f, renum[o], -1, wallPatch[n], false});
+                else
+                    faces.push_back({f, renum[o], renum[n], -1, false});
+            } else if (!bad[o]) {
+                faces.push_back({f, renum[o], -1, m.whichPatch(static_cast<label>(f)), false});
+            }
+        }
+        std::stable_sort(faces.begin(), faces.end(), [](const F& a, const F& b) {
+            const bool ia = a.nei >= 0, ib = b.nei >= 0;
+            if (ia != ib) return ia;
+            if (ia) return std::tie(a.own, a.nei) < std::tie(b.own, b.nei);
+            return std::tie(a.patch, a.src) < std::tie(b.patch, b.src);
+        });
+        PolyMesh r;
+        r.nCells = nNew;
+        std::vector<label> pointNew(m.points.size(), -1);
+        r.faceOffsets.push_back(0);
+        std::vector<label> patchSize(m.patches.size(), 0);
+        std::vector<label> v;
+        for (const F& f : faces) {
+            const label* x = m.face(static_cast<label>(f.src));
+            v.assign(x, x + m.faceSize(static_cast<label>(f.src)));
+            if (f.rev) std::reverse(v.begin(), v.end());
+            for (label q : v) {
+                label& np = pointNew[static_cast<std::size_t>(q)];
+                if (np < 0) {
+                    np = static_cast<label>(r.points.size());
+                    r.points.push_back(m.points[static_cast<std::size_t>(q)]);
+                }
+                r.faceVertices.push_back(np);
+            }
+            r.faceOffsets.push_back(static_cast<label>(r.faceVertices.size()));
+            r.owner.push_back(f.own);
+            if (f.nei >= 0)
+                r.neighbour.push_back(f.nei);
+            else
+                ++patchSize[static_cast<std::size_t>(f.patch)];
+        }
+        label start = static_cast<label>(r.neighbour.size());
+        for (std::size_t p = 0; p < m.patches.size(); ++p) {
+            Patch pp = m.patches[p];
+            pp.start = start;
+            pp.size = patchSize[p];
+            start += pp.size;
+            r.patches.push_back(pp);
+        }
+        r.validate();
+        if (cellData && cellData->size() == nC) {
+            std::vector<double> d(static_cast<std::size_t>(nNew));
+            for (std::size_t c = 0; c < nC; ++c)
+                if (renum[c] >= 0) d[static_cast<std::size_t>(renum[c])] = (*cellData)[c];
+            *cellData = std::move(d);
+        }
+        m = std::move(r);
+    }
+    return total;
+}
+
 // Skewed faces left after the merges: most are tiny strips and triangles
 // cut where a thin sheet's edge or a sharp edge crosses a cube. Their
 // short edges (one, or a thin strip's two ends at once; or a short edge of
@@ -6525,7 +6709,6 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 os.maxGapFraction = controls->getOrDefault<double>("maxGapFraction", os.maxGapFraction);
                 os.nSmoothNormals =
                     static_cast<int>(controls->getOrDefault<double>("nSmoothNormals", os.nSmoothNormals));
-                os.nSmoothThickness = ls.nSmoothThickness;
                 os.maxSlope = controls->getOrDefault<double>("maxSlope", os.maxSlope);
                 os.mitre = controls->getOrDefault<bool>("mitreEdges", os.mitre);
                 ls.mitreEdges = os.mitre;
@@ -6535,6 +6718,14 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             // themselves ask for: ten times a cube over the first layer
             // (20 layers expanding 1.5 make a first layer 1/7400 of the
             // cube; the limit of 1000 refused every column).
+            // The offset surface smooths its thickness as the layers do
+            // (also without layerControls).
+            os.nSmoothThickness = ls.nSmoothThickness;
+            // Mitred corners (layerControls mitreEdges, off by default: on
+            // the motorBike starter dictionary they raised Cd from 0.4165
+            // to 0.4254, though they fix boxes and buildings) bend the
+            // columns at convex edges round 120 degrees unless set.
+            if (os.mitre && !(controls && controls->found("convexFeatureAngle"))) os.convexFeatureAngle = 120;
             if (!(controls && controls->found("maxVolumeRatio"))) {
                 const double first = ls.finalLayerThickness / std::pow(ls.expansionRatio, std::max(ls.nLayers - 1, 0));
                 if (first > 0) ls.maxVolumeRatio = std::max(ls.maxVolumeRatio, 10.0 / first);
@@ -7359,11 +7550,14 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 const double clamp = dict.getOrDefault<double>("crossingClamp", 0.02);
                 const double minVolumeFraction = dict.getOrDefault<double>("minVolumeFraction", 0.2);
                 const double snap = dict.getOrDefault<double>("snapFraction", 0.3);
-                // Sharp edges kept in the cut (0: off).
-                // Off by default with layers grown from the surface: on
+                // Sharp edges kept in the cut (0: off). Off by default with
+                // layers grown from the surface without mitred corners: on
                 // motorBike it raised the drag from 0.425 to 0.444 (snappy:
                 // 0.414) and the skewed faces from 2 to 6 (docs/meshing.md).
-                const double sharpAngle = dict.getOrDefault<double>("sharpEdgeAngle", fromSurface ? 0.0 : 45.0);
+                // With mitred corners (the default) the offset surface keeps
+                // the edges, and the cut keeps them too.
+                const double sharpAngle =
+                    dict.getOrDefault<double>("sharpEdgeAngle", fromSurface && !os.mitre ? 0.0 : 45.0);
                 for (int attempt = 0;; ++attempt) {
                     st = CutStats{};
                     mesh = cutCellMesh(tree, cut, seed, *gridPtr, tris, patchNames, patchTypes, clamp, snap,
@@ -7730,6 +7924,8 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
             }
         }
 
+        if (const std::size_t nd = dropInvertedCells(mesh, &cellSize))
+            std::cout << "Cells with an inverted face pyramid: " << nd << " dropped\n";
         // Prism layers (addLayers): on the wall patches of the surfaces (or
         // patches) named in `layers`.
         if (addLayersOn && nLayers > 0) {

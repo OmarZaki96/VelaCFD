@@ -183,20 +183,30 @@ If roofs have ledges or setbacks smaller than one cube, add
 cut straight across two edges. The mesher prints a warning naming it when
 many wall faces are cut that way.
 
-**With layers**, add mitred corners, so the layers keep the edges sharp:
+**With layers**, add mitred corners, so the layers keep the edges sharp
+(`mitreEdges true` also turns on `sharpEdgeAngle 45` and
+`convexFeatureAngle 120` unless they are set):
 
 ```
 addLayers true;
 layers { buildings { nSurfaceLayers 3; } }
-layerControls { convexFeatureAngle 120; mitreEdges true; }
-sharpEdgeAngle 45;
+layerControls { mitreEdges true; }
 ```
 
 | 3 layers | Box drag (kN), 4 positions on the lattice | windAroundBuildings drag (N) |
 |---|---|---|
 | snappyHexMesh | 50.3-50.8 | 935k |
-| poly-hexcore, default layers | 45.7 | 881k (runs only with `minFaceWeight 0.05`) |
-| poly-hexcore, `mitreEdges` | 48.4-51.0, mean 49.7 | 910k (OpenFOAM on the same mesh: 910k) |
+| poly-hexcore, no layers | 48.4 | 886k |
+| poly-hexcore, default layers | 43.1-45.8 | 881k (runs only with `minFaceWeight 0.05`) |
+| poly-hexcore, `mitreEdges` | 48.4-51.0, mean 49.7 | 912k (OpenFOAM on the same mesh: 910k) |
+
+Mitred corners are not the default because they cost rounded bodies:
+on the motorBike starter dictionary above they raise Cd from 0.4165 to
+0.4254 (converged about 0.413) and drop layer coverage from 64% to 50%.
+They also need layers no thicker in total than about 0.8 of the cubes:
+thicker, the columns at a convex edge fail and the edge keeps a fin of
+the offset surface (on a fridge-sized box with 2 layers of 0.5, 2.1 m2
+of slanted wall).
 
 With the default layer settings, layers on sharp-edged bodies lower the
 drag and can make the solver diverge, in OpenFOAM as well as in Vela. If a

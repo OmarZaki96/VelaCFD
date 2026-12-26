@@ -94,7 +94,7 @@ where no face around gets more skewed or non-orthogonal; box sides and zone surf
 finalLayerThickness 0.3; minThickness 0.05; nSmoothThickness 10;
 maxEdgeFraction 0.5; maxNonOrtho 70; maxVolumeRatio 1000; minFaceWeight 0;
 mixedFaceLayers 0; featureAngle 60; convexFeatureAngle 60; maxGapFraction 0.4;
-nSmoothNormals 3; maxSlope 0.25; mitreEdges false; mitreAngle 30; slidePatches (); }` (featureAngle to mitreAngle: the offset surface; mitreEdges: below;
+nSmoothNormals 3; maxSlope 0.25; mitreEdges false; mitreAngle 30; slidePatches (); }` (featureAngle to mitreAngle: the offset surface; mitreEdges: below, with convexFeatureAngle 120 and sharpEdgeAngle 45 unless set;
 slidePatches: box sides that layers slide along, for meshes one cell thick). The
 Inputs section below is the full design.
 
@@ -181,7 +181,7 @@ took the drag's spread over four positions on the lattice from ±4% to
 ±0.9% (48.1-49.0 kN, snappyHexMesh 48.1-48.4 kN), one level finer from
 46.5 to 49.6 kN (snappyHexMesh 49.4), and windAroundBuildings from 856k
 to 886k N (snappyHexMesh 893k). It is on wherever sharp edges
-are (`sharpEdgeAngle` > 0, the default without surface layers). A lattice point snapped onto the surface beside a sharp corner,
+are (`sharpEdgeAngle` > 0, the default without surface layers or with mitred corners). A lattice point snapped onto the surface beside a sharp corner,
 whose crossings lie on two faces of the corner (a box's roof and side),
 moves onto the corner itself rather than to the mean of the crossings,
 which lies on neither and tilted the walls next to it across the corner.
