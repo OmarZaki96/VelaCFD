@@ -593,7 +593,7 @@ void TwoPhaseEulerSolver::of13PairForce(int model, const MPair& pr, fv::volVecto
 void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
-    const label nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    const label nf = ctx.nFaces();
     for (const MPair& pr : mpairs_) {
         // Lift (3) and wall lubrication (4): + flux(F) on a, - on b.
         for (int model = 3; model <= 4; ++model) {
