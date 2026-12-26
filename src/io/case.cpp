@@ -42,6 +42,9 @@ const std::vector<UnreadRule> controlDictRules = {
     {"OptimisationSwitches", L::silent},
     {"OptimisationSwitches/**", L::silent},
     {"graphFormat", L::silent},
+    // ESI profiling (timings and memory/cpu reports only).
+    {"profiling", L::silent},
+    {"profiling/**", L::silent},
     {"cacheTemporaryObjects", L::silent},
     // Entries tutorials carry that OpenFOAM (v1912 and v2412) never reads:
     // scalarTransport's old `write` switch and `enabled` in fvOptions
