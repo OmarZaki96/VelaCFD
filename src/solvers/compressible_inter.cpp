@@ -187,11 +187,8 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
         if (movingMesh || meshDynamic())
             io::refuse("compressibleInterIsoFoamDynamic",
                        "compressibleInterIsoFoam on a moving or refining mesh is not implemented yet");
-        if (parallel::nRanks() > 1)
-            io::refuse("compressibleInterIsoFoamParallel", "decomposed compressibleInterIsoFoam runs are not "
-                                                           "implemented yet");
         for (const Patch& p : polyMeshRef().patches) {
-            if (functionObjects::isCoupledPatchType(p.type))
+            if (p.type != "processor" && functionObjects::isCoupledPatchType(p.type))
                 io::refuse("compressibleInterIsoFoamCoupled",
                            "compressibleInterIsoFoam with " + p.type + " patches is not implemented yet");
         }
@@ -320,6 +317,10 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     if (isoAdvector) {
         refuseIsoContactAngle(isoControls_, *alpha1_);
         isoAdv_ = std::make_unique<fv::IsoAdvection>(polyMeshRef(), isoControls_);
+        // Before the first reconstruction: the v2412 stencil reaches across
+        // the processor patches.
+        if (parallel::nRanks() > 1)
+            isoAdv_->setProcessorPatches(parallel::processorPatches(polyMeshRef(), case_.meshExtras()));
         // The `interface` sampled surface (v2412 reconstructionScheme).
         if (isoControls_.v2412)
             functionObjectHost().reconstructedInterface = [this](std::vector<label>& cells,

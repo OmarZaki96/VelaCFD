@@ -110,7 +110,8 @@ public:
     void setRDeltaT();
     bool localTimeStepping() const { return lts_; }
     const Array<scalar>& rDeltaT() const { return rDeltaT_; }
-    void logPhaseFraction();
+    // maxMinusOne: "Max(alpha) - 1 = " (v2412 compressibleInterIsoFoam).
+    void logPhaseFraction(bool maxMinusOne = false);
     // Fields of the start-up (createFields.H, createAlphaFluxes.H).
     void initFields();
 

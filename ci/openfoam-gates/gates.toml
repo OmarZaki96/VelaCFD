@@ -2282,7 +2282,7 @@ name = "compressibleInterIso"
 title = "Compressible geometric VOF (compressibleInterIsoFoam, OpenFOAM v2412)"
 shard = "compressible-2"
 script = "tests/multiphase/compressible_inter_iso_validation.sh"
-estimate = 10
+estimate = 11
 
 [[gate]]
 name = "fuchsKnudsenV2412"

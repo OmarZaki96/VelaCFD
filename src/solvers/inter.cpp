@@ -863,7 +863,7 @@ scalar InterSolver::phaseVolume() const {
     return parallel::sum(parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return a[c] * v.m.V[c]; }));
 }
 
-void InterSolver::logPhaseFraction() {
+void InterSolver::logPhaseFraction(bool maxMinusOne) {
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const scalar* a = alpha1_->internal().data();
@@ -905,7 +905,8 @@ void InterSolver::logPhaseFraction() {
     mx = parallel::max(mx);
     mn = -parallel::max(-mn);
     log_ << "Phase-1 volume fraction = " << num(s[0] / s[1]) << "  Min(" << alpha1_->name() << ") = " << num(mn)
-         << "  Max(" << alpha1_->name() << ") = " << num(mx) << "\n";
+         << "  Max(" << alpha1_->name() << (maxMinusOne ? ") - 1 = " : ") = ") << num(maxMinusOne ? mx - 1 : mx)
+         << "\n";
 }
 
 // ============================================================== alpha
