@@ -7,6 +7,7 @@ usage: poly_hexcore_cases.py sphere <case> <subdivisions>
        poly_hexcore_cases.py sheet <case> <shadow-offset>
        poly_hexcore_cases.py volume <case>
        poly_hexcore_cases.py areas <case>
+       poly_hexcore_cases.py cellSizes <case> <x> <y> <z> <rmin> <rmax>
 
 sphere: writes <case>/constant/triSurface/sphere.obj (an icosphere of radius
 0.5 at the origin) and prints its enclosed volume (divergence theorem over
@@ -21,7 +22,10 @@ volume: prints the total cell volume and the summed area of the sphere
 patch of <case>/constant/polyMesh, computed as OpenFOAM's primitiveMesh does
 (face triangles around the face average, cell pyramids around the mean of
 the face centres), and checks that every cell is closed (its face area
-vectors sum to zero relative to its size)."""
+vectors sum to zero relative to its size).
+cellSizes: prints the number of cells whose centre (mean of their points)
+lies between rmin and rmax from (x y z), and the largest edge of their
+bounding boxes."""
 import math
 import os
 import re
@@ -311,6 +315,29 @@ elif sys.argv[1] == 'zone':
         enc += sign * sum(n[j] * c[j] for j in range(3)) / 3
         area += math.sqrt(sum(x * x for x in n))
     print('%.17g %.17g %.17g' % (vol, enc, area))
+elif sys.argv[1] == 'cellSizes':
+    d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
+    x0 = tuple(float(v) for v in sys.argv[3:6])
+    rmin, rmax = float(sys.argv[6]), float(sys.argv[7])
+    pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]
+    faces = [list(map(int, x.split())) for x in re.findall(r'\d+\(([\d ]+)\)', body(d + '/faces'))]
+    own = list(map(int, re.findall(r'-?\d+', body(d + '/owner'))))[1:]
+    nei = list(map(int, re.findall(r'-?\d+', body(d + '/neighbour'))))[1:]
+    nc = max(max(own), max(nei, default=-1)) + 1
+    cp = [set() for _ in range(nc)]
+    for i, c in enumerate(own):
+        cp[c].update(faces[i])
+    for i, c in enumerate(nei):
+        cp[c].update(faces[i])
+    n, big = 0, 0.0
+    for c in range(nc):
+        q = [pts[i] for i in cp[c]]
+        cen = [sum(v[k] for v in q) / len(q) for k in range(3)]
+        r = math.sqrt(sum((cen[k] - x0[k]) ** 2 for k in range(3)))
+        if rmin <= r <= rmax:
+            n += 1
+            big = max(big, max(max(v[k] for v in q) - min(v[k] for v in q) for k in range(3)))
+    print(n, big)
 elif sys.argv[1] == 'volume':
     d = os.path.join(sys.argv[2], 'constant', 'polyMesh')
     pts = [tuple(map(float, x.split())) for x in re.findall(r'\(([-\d.eE+ ]+)\)', body(d + '/points'))]

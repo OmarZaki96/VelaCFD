@@ -633,5 +633,87 @@ skew_check() {  # name levels(default|N) expect(pass|fail)
 skew_check skewRefinement 4 pass
 skew_check control_noSkewRefinement default fail
 
+# Refinement regions on shapes other than boxes (snappyHexMesh's shells):
+# a sphere region in mode inside must take the cubes inside it to level 2,
+# and a distance band on the wall sphere the cubes within 0.4 of it, where
+# the surface alone asks for level 1. Must-fail control: without the
+# regions those cubes stay larger.
+region_check() {  # name with-regions(0|1) expect(pass|fail)
+    local name=$1 dir="$WORK/$1"
+    make_case "$dir" 2 1 true "(-1.5 -1.5 -1.5)"
+    local regs="" geo=""
+    if [ "$2" = 1 ]; then
+        geo=' ball { type sphere; origin (3.5 0 0); radius 0.6; }'
+        regs='ball { mode inside; levels ((1e15 2)); } sphere { mode distance; levels ((0.4 2)); }'
+    fi
+    sed -i "s|wake { type searchableBox; min (0 -0.7 -0.7); max (3 0.7 0.7); } }|wake { type searchableBox; min (0 -0.7 -0.7); max (3 0.7 0.7); }$geo }|; s|regions { wake { mode inside; level 2; } }|regions { $regs }|" "$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    local res=ok
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    read -r n1 e1 <<<"$(python3 "$HERE/poly_hexcore_cases.py" cellSizes "$dir" 3.5 0 0 0 0.45)"
+    read -r n2 e2 <<<"$(python3 "$HERE/poly_hexcore_cases.py" cellSizes "$dir" 0 0 0 0.6 0.75)"
+    python3 -c "import sys; sys.exit(0 if $n1 > 0 and $n2 > 0 and $e1 <= 0.1251 and $e2 <= 0.1251 else 1)" ||
+        res="cells inside the ball up to $e1 across ($n1 cells), beside the sphere up to $e2 ($n2), want 0.125"
+    case "$3:$res" in
+        pass:ok) echo "ok   $name" ;;
+        fail:ok) echo "FAIL $name: must-fail control passed"; fail=1 ;;
+        fail:*) echo "ok   $name (must-fail control failed as it should: $res)" ;;
+        *) echo "FAIL $name: $res"; fail=1 ;;
+    esac
+}
+region_check regionShapes 1 pass
+region_check control_noRegionShapes 0 fail
+
+# fromSnappy: an OpenFOAM tutorial's own snappyHexMeshDict (flange: a
+# blockMesh background, features, a refinement sphere, layers off) drives
+# polyHexcoreMesh with no polyHexcoreMeshDict (the inside of the flange).
+# The mesh must pass checkMesh, keep the surface's patch names, use the
+# sphere, report the settings it cannot use (features) as notices, and
+# equal the mesh from the dictionary that
+# -writeDict writes. Must-fail control: castellatedMesh false is refused.
+FL=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    [ -n "$d" ] && [ -f "$d/mesh/snappyHexMesh/flange/system/snappyHexMeshDict" ] && [ -f "$d/resources/geometry/flange.stl.gz" ] && { FL=$d; break; }
+done
+if [ -z "$FL" ]; then echo "FAIL fromSnappy: flange tutorial not found (set FOAM_TUTORIALS)"; fail=1; else
+    rm -rf "$WORK/fromSnappy" "$WORK/fromSnappyDict"
+    cp -r "$FL/mesh/snappyHexMesh/flange" "$WORK/fromSnappy"
+    mkdir -p "$WORK/fromSnappy/constant/triSurface"
+    cp "$FL/resources/geometry/flange.stl.gz" "$WORK/fromSnappy/constant/triSurface/"
+    res=ok
+    (cd "$WORK/fromSnappy" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && true) || res="blockMesh failed"
+    cp -r "$WORK/fromSnappy" "$WORK/fromSnappyDict"
+    if [ $res = ok ]; then
+        (cd "$WORK/fromSnappy" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$WORK/fromSnappy/log.mesh" | tail -1)"
+    fi
+    if [ "$res" = ok ]; then
+        grep -q "No system/polyHexcoreMeshDict: reading system/snappyHexMeshDict" "$WORK/fromSnappy/log.mesh" || res="did not say it read snappyHexMeshDict"
+        grep -q "Refinement region refineHole: inside, level 3" "$WORK/fromSnappy/log.mesh" || res="the refinement sphere was not used"
+        grep -q "notice \[ignored\].*castellatedMeshControls/features" "$WORK/fromSnappy/log.mesh" || res="no notice for features"
+    fi
+    if [ "$res" = ok ]; then
+        (cd "$WORK/fromSnappy" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$WORK/fromSnappy/log.checkMesh" || res="checkMesh: $(grep -m1 '\*\*\*' "$WORK/fromSnappy/log.checkMesh" | tr -s ' ')"
+        grep -qE '^ {4}flange_patch[0-9]+ *$' "$WORK/fromSnappy/constant/polyMesh/boundary" || res="the flange's patches are missing"
+    fi
+    if [ "$res" = ok ]; then
+        (cd "$WORK/fromSnappyDict" && "$BUILD/vela" polyHexcoreMesh -writeDict system/polyHexcoreMeshDict >log.dict 2>&1 &&
+            "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="-writeDict or the written dictionary failed"
+        for f in points faces owner neighbour boundary; do
+            cmp -s "$WORK/fromSnappy/constant/polyMesh/$f" "$WORK/fromSnappyDict/constant/polyMesh/$f" || res="the written dictionary gives a different mesh ($f)"
+        done
+    fi
+    if [ "$res" = ok ]; then echo "ok   fromSnappy"; else echo "FAIL fromSnappy: $res"; fail=1; fi
+    rm -rf "$WORK/fromSnappyOff" && cp -r "$WORK/fromSnappyDict" "$WORK/fromSnappyOff" && rm -f "$WORK/fromSnappyOff/system/polyHexcoreMeshDict"
+    sed -i 's/^castellatedMesh .*/castellatedMesh false;/' "$WORK/fromSnappyOff/system/snappyHexMeshDict"
+    rc=0; (cd "$WORK/fromSnappyOff" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
+    if [ $rc = 2 ] && grep -q "castellatedMesh false" "$WORK/fromSnappyOff/log.mesh"; then
+        echo "ok   control_fromSnappyCastellatedOff (must-fail control refused as it should)"
+    else
+        echo "FAIL control_fromSnappyCastellatedOff: exit $rc"; fail=1
+    fi
+fi
+
 if [ $fail = 0 ]; then echo "== all polyHexcoreMesh checks passed"; else echo "== polyHexcoreMesh checks FAILED"; fi
 exit $fail

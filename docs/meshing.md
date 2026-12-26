@@ -739,7 +739,8 @@ other meshers to polyhedra.
 ### Inputs
 
 `system/polyHexcoreMeshDict`, close to `snappyHexMeshDict` so cases convert
-easily:
+easily. Without one, the case's `snappyHexMeshDict` is translated on the
+fly (see the [user guide](poly-hexcore-guide.md#meshing-from-a-snappyhexmeshdict)):
 
 ```
 geometry          // triangulated surfaces (STL, OBJ, legacy VTK), searchable boxes

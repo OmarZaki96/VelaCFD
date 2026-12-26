@@ -60,13 +60,74 @@ turbineSiting does), use `domain { background true; cellSize h; }`. To mesh
 the inside of a closed surface, give `domain { cellSize h; }` with no
 `min`/`max`.
 
-Converting a `snappyHexMeshDict`: `geometry`, `refinementSurfaces`
-(as `refinement { surfaces }`), `refinementRegions` (as
-`refinement { regions }`), the gap levels and `locationInMesh` carry over
-almost as they are. Zone keys (`faceZone`, `cellZone`, `cellZoneInside`,
-`faceType`) carry over too. `features` (eMesh files) are not needed: sharp
-edges come from the surface itself (`sharpEdgeAngle`, 45 degrees by
-default). The blockMesh background is replaced by `domain`.
+## Meshing from a snappyHexMeshDict
+
+With no `system/polyHexcoreMeshDict`, `vela polyHexcoreMesh` reads the
+case's `system/snappyHexMeshDict` (OpenFOAM v1912, v2412 or 13 forms) and
+the blockMesh background in `constant/polyMesh`, so an OpenFOAM case meshes
+as it is:
+
+```
+vela blockMesh
+vela polyHexcoreMesh                         # reads snappyHexMeshDict
+vela polyHexcoreMesh -writeDict system/polyHexcoreMeshDict   # or write it out to edit
+```
+
+`-fromSnappy` uses the snappyHexMeshDict even when a polyHexcoreMeshDict
+exists. What carries over:
+
+- `geometry`: surface files (`triSurfaceMesh`, `triSurface`,
+  `closedTriSurfaceMesh`, `distributedTriSurfaceMesh`) with their
+  `regions` renames, and boxes, spheres (also `radius (rx ry rz)`),
+  cylinders and collections;
+- the background: a uniform box of hexes becomes `domain` (its sides
+  named after the blockMesh patches on them); any other background is
+  meshed inside its boundary (`domain { background true; }`) with cubes of
+  its mean cell size;
+- `locationInMesh` (or OpenFOAM 13's `insidePoint`), `refinementSurfaces`
+  (levels, regions, `patchInfo`, zones with `cellZoneInside` or OpenFOAM
+  13's `mode`), `refinementRegions` (below), `resolveFeatureAngle`,
+  `nCellsBetweenLevels`, and box gap levels;
+- layers: `nSurfaceLayers` (the largest count on every layered patch),
+  `expansionRatio` and `finalLayerThickness` with `relativeSizes true`.
+  Layer entries that name no patch are skipped, as snappyHexMesh does.
+
+What does not, reported as notices: `features` (sharp edges come from the
+surface itself), `snapControls`, `meshQualityControls`, `limitRegions`,
+`gapLevelIncrement`, `faceZoneControls`, gap levels and `curvatureLevel`
+on surfaces, absolute
+layer sizes and more than one `locationsInMesh` region (the first one is
+kept). `castellatedMesh false` is refused. Without an OpenFOAM
+installation, `#includeEtc` files are read as empty (they hold the mesh
+quality defaults, which polyHexcoreMesh does not use).
+
+On the 125 snappyHexMesh tutorials of v1912, v2412 and OpenFOAM 13
+(December 2026), 108 mesh straight from their snappyHexMeshDict: 84 pass
+every checkMesh test and 24 have a few skewed faces (motorBike's tiny rim
+triangles, propeller tips; `skewRefinement` clears most). Of the rest, 7
+are refused (`castellatedMesh false`, and the adjoint reEval cases whose
+dictionary is filled in by their Allrun), 6 fail (annularCombustorTurbine's
+cylindrical background, annularThermalMixer's open zone surface,
+block_with_curvature's `curvatureLevel`, and a surface that an earlier
+Allrun step writes) and 4 have no blockMesh background.
+
+## Refinement regions
+
+`refinement { regions { ... } }` takes snappyHexMesh's modes on any closed
+shape of `geometry` (a box, sphere, cylinder, collection or surface file):
+
+```
+regions
+{
+    refinementBox { mode inside;  level 4; }                 // cubes whose centre is inside
+    rotatingZone  { mode inside;  levels ((1e15 3)); }       // snappyHexMesh's form
+    farField      { mode outside; level 1; }
+    hull          { mode distance; levels ((0.1 5) (0.4 3)); } // bands from the surface
+}
+```
+
+A shape that is only a refinement region (not listed under `surfaces`) is
+not a wall. `gapLevel` works on boxes in mode inside only.
 
 ## Recipes
 
