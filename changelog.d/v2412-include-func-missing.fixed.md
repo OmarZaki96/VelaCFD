@@ -1,0 +1,1 @@
+- An OpenFOAM.com `#includeFunc` whose template exists nowhere now stops the read with an error, as OpenFOAM does, instead of being dropped without a word; an OpenFOAM.com `scalarTransport(T)` template now reads v2412's form rather than OpenFOAM 13's.

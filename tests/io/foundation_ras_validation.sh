@@ -8,7 +8,10 @@
 #   - the viscous stress div(interpolate(nuEff) (Sf & interpolate(dev2(T(grad
 #     U))))) (v1912 interpolates the product);
 #   - kEpsilon's epsilon source C1 G epsilon/k with the wall-function G, and
-#     its bound epsilon >= Cmu k^2/(nutMaxCoeff nu);
+#     its bound epsilon >= Cmu k^2/(nutMaxCoeff nu); that G cached through
+#     controlDict cacheTemporaryObjects and written by writeObjects as
+#     tmp<kEpsilon:G> (layout identical, values within the tolerance,
+#     compare_internal_field.py);
 #   - epsilonWallFunction: log-law or laminar values by yPlus, averaged over
 #     a cell's wall faces by area;
 #   - kOmegaSST: omega >= k/(nutMaxCoeff nu) after the omega and the k
@@ -160,6 +163,12 @@ writeControl timeStep; writeInterval $END; purgeWrite 0;
 writeFormat ascii; writePrecision 15; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false;
 EOF
+      # kEpsilon's G after the wall functions, cached and written as
+      # tmp<kEpsilon:G> (a volScalarField::Internal).
+      if [ "$m" = kEpsilon ]; then
+          echo 'cacheTemporaryObjects (kEpsilon:G);'
+          echo 'functions { writeG { type writeObjects; libs ("libutilityFunctionObjects.so"); objects (kEpsilon:G); } }'
+      fi
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
       if parallelVariant "$2"; then echo 'ddtSchemes { default Euler; }'; else echo 'ddtSchemes { default steadyState; }'; fi
@@ -281,6 +290,9 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
                 { echo "OpenFOAM failed ($m)"; exit 1; }
         fi
         for f in $(names "$m"); do gzip -9 -c "$WORK/ref-$m/$(endOf "$m")/$f" > "$d/$f.gz"; done
+        if [ "$(model "$m")" = kEpsilon ] && ! parallelVariant "$m"; then
+            gzip -9 -c "$WORK/ref-$m/$END/tmp<kEpsilon:G>" > "$d/G.gz"
+        fi
     done
     gzip -9 -c "$WORK/ref-kEpsilon/constant/polyMesh/points" > "$REF/points.gz"
     if [ -d "$WORK/ref-kEpsilonParallel" ]; then
@@ -314,7 +326,9 @@ for m in $MODELS; do
     runVela "$WORK/case-$m" "$m"
     # shellcheck disable=SC2046
     if python3 "$FIELDS" "$WORK/case-$m/$e" "$r" "$TOL" $(caseNames "$m") &&
-        { [ "${m%Parallel}" = "$(model "$m")" ] || python3 "$FIELDS" "$WORK/case-$m/$e" "$r" "$NUT_TOL" nut; }; then
+        { [ "${m%Parallel}" = "$(model "$m")" ] || python3 "$FIELDS" "$WORK/case-$m/$e" "$r" "$NUT_TOL" nut; } &&
+        { [ ! -f "$(refDir "$m")/G.gz" ] ||
+            python3 "$HERE/compare_internal_field.py" "$WORK/case-$m/$e/tmp<kEpsilon:G>" "$(refDir "$m")/G.gz" "$TOL"; }; then
         echo "PASS $m backward-facing step"
     else
         echo "FAIL $m backward-facing step"; fail=1

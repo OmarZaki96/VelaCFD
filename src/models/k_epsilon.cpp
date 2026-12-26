@@ -2348,6 +2348,20 @@ void KEpsilon::correct(bool finalIter) {
         epsilon_.storeOldTime();
         lazyOld_ = false;
     }
+    if (foundation_) {
+        // OpenFOAM 13 caches the model's G (named <type>:G) when controlDict
+        // lists it under cacheTemporaryObjects; function objects read it
+        // as a volScalarField::Internal of dimensions [0 2 -3].
+        const std::string gName = std::string(rng_ ? "RNGkEpsilon" : type()) + ":G";
+        if (!cachedG_) {
+            cachedG_ = std::make_unique<fv::volScalarField>(k_.context(), gName, scalar(0), "calculated");
+            k_.context().registry().add(gName, *cachedG_);
+            k_.context().registry().setModelSource(gName, {0, 2, -3, 0, 0, 0, 0});
+        }
+        const scalar* gs = G.data();
+        scalar* gc = cachedG_->internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { gc[c] = gs[c]; });
+    }
 
     const scalar* dU = divU.internal().data();
     const scalar* ki = k_.internal().data();

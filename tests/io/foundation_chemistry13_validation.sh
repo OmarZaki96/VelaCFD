@@ -29,6 +29,12 @@
 #     nu = mu/rho of the thermo, the chemistry over tauStar from the old time.
 #   radiation: the EulerImplicit run with P1 radiation from OpenFOAM 13's
 #     radiation fvModel, 3 steps, to 1e-9 (G compared too).
+#   ltsdac: the DAC run with local time stepping (localEuler, smoothed
+#     rDeltaT), decomposed on 2 processes, 3 steps, against OpenFOAM 13's
+#     decomposed run (reconstructed), to 5e-4 (the radicals move with
+#     seulex's step choices, as in the seulex run): every process solves the
+#     species active on any process (OpenFOAM's syncSpeciesActive) and the
+#     time scale is smoothed across the processor patch.
 # Must-fail control: the seulex run without the reaction-level Thigh.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -94,6 +100,12 @@ writeFormat ascii; writePrecision 17; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false; adjustTimeStep no;
 EOF
     } > "$c/system/controlDict"
+    if [ "${6:-}" = lts ]; then
+        sed -i 's/deltaT 1e-06;/deltaT 1;/' "$c/system/controlDict"
+        { header dictionary decomposeParDict
+          printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n'
+        } > "$c/system/decomposeParDict"
+    fi
     { header dictionary fvSchemes
       cat <<'EOF'
 ddtSchemes { default Euler; }
@@ -111,6 +123,7 @@ interpolationSchemes { default linear; }
 snGradSchemes { default orthogonal; }
 EOF
     } > "$c/system/fvSchemes"
+    [ "${6:-}" = lts ] && sed -i 's/^ddtSchemes { default Euler; }/ddtSchemes { default localEuler; }/' "$c/system/fvSchemes"
     { header dictionary fvSolution
       cat <<'EOF'
 solvers
@@ -122,6 +135,7 @@ solvers
 PIMPLE { momentumPredictor yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
 EOF
     } > "$c/system/fvSolution"
+    [ "${6:-}" = lts ] && sed -i 's/nNonOrthogonalCorrectors 0; }/nNonOrthogonalCorrectors 0;\n    maxCo 0.005; maxDeltaT 1e-5; rDeltaTSmoothingCoeff 0.02; rDeltaTDampingCoeff 0.5;\n    alphaTemp 0.05; alphaY 0.05; Yref { O2 0.1; H2 0.1; } }/' "$c/system/fvSolution"
     { header dictionary physicalProperties
       cat <<'EOF'
 thermoType
@@ -226,22 +240,41 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation ltsdac:ode-dac:3:3:lts"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for run in $RUNS; do
         IFS=: read -r name solver end steps mode <<< "$run"
+        # MAKE_ONLY=<name>: rewrite that run's reference only.
+        [ -n "${MAKE_ONLY:-}" ] && [ "$MAKE_ONLY" != "$name" ] && continue
         rm -rf "${DATA:?}/$name"; mkdir -p "$DATA/$name"
         setUp "$WORK/ref-$name" "$solver" "$end" "$steps" "" "$mode"
-        (cd "$WORK/ref-$name" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
-            { echo "OpenFOAM failed"; exit 1; }
+        if [ "$mode" = lts ]; then
+            (cd "$WORK/ref-$name" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+                mpirun -np 2 foamRun -parallel > log.foamRun 2>&1 && reconstructPar > log.reconstructPar 2>&1) ||
+                { echo "OpenFOAM failed"; exit 1; }
+        else
+            (cd "$WORK/ref-$name" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+                { echo "OpenFOAM failed"; exit 1; }
+        fi
         for f in $(namesOf "$name"); do gzip -9 -n -c "$WORK/ref-$name/$end/$f" > "$DATA/$name/$f.gz"; done
     done
     echo "reference written to $DATA ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
-runVela() {  # dir
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+runVela() {  # dir [lts]
+    if [ "${2:-}" = lts ]; then
+        (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -strict -parallel > log.vela 2>&1 &&
+            "$BUILD/vela" reconstructPar > log.reconstructPar 2>&1) ||
+            { tail -n 20 "$1"/log.*; exit 1; }
+        return
+    fi
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1) ||
         { tail -n 20 "$1"/log.*; exit 1; }
 }
@@ -258,7 +291,7 @@ for run in $RUNS; do
     IFS=: read -r name solver end steps mode <<< "$run"
     r=$(reference "$name" "$end")
     setUp "$WORK/$name" "$solver" "$end" "$steps" "" "$mode"
-    runVela "$WORK/$name"
+    runVela "$WORK/$name" "$mode"
     if [ "$name" = tdac ]; then
         # ISAT's results move with the tree's history, which differs from
         # OpenFOAM 13's (VelaCFD's own ISAT): the tabulation's error against
@@ -297,6 +330,8 @@ PY
         continue
     fi
     tol=$TOL; [ "${solver#ode}" != "$solver" ] && tol=$ODE_TOL
+    # (seulex's order and step choices: OH moves by 1.2e-4 of its peak)
+    [ "$name" = ltsdac ] && tol=${VELA_CHEMISTRY13_LTS_TOL:-5e-4}
     # shellcheck disable=SC2086
     if python3 "$FIELDS" "$WORK/$name/$end" "$r" "$tol" $(namesOf "$name"); then
         echo "PASS $name"

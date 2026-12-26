@@ -140,15 +140,6 @@ fields (`tests/`).
 | `XiEngineFoam` | XiFoam (premixed combustion) in an engine on a layered piston mesh | [`combustion/xi_engine_validation.sh`](../tests/combustion/xi_engine_validation.sh), [`lagrangian/engine_validation.sh`](../tests/lagrangian/engine_validation.sh) |
 | `XiFoam` | premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo) | [`combustion/xi_engine_validation.sh`](../tests/combustion/xi_engine_validation.sh), [`combustion/xi_validation.sh`](../tests/combustion/xi_validation.sh), [`io/foundation_xifluid_validation.sh`](../tests/io/foundation_xifluid_validation.sh) |
 
-### OpenFOAM v1912 solvers not supported yet (0)
-
-A case naming one of these stops with `unsupported [application]`. Many are
-variants (`*DyMFoam`) or rarely used; the [roadmap](roadmap.md) says what
-is planned.
-
-| | | | |
-|---|---|---|---|
-
 ## Utilities
 
 `vela <utility>` writes the same files as the OpenFOAM utility of that name,

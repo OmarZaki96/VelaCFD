@@ -677,6 +677,9 @@ public:
     std::vector<io::FieldData> mappedFields() const override;
     void releaseMesh() override;
     void setMappedFields(const std::vector<io::FieldData>& fields) override;
+    // v1912/v2412: per field its totalIter and totalTime (and v2412 window
+    // entries) in uniform/functionObjects/functionObjectProperties.
+    std::string stateEntry() const override;
 
 private:
     struct Item {
@@ -688,6 +691,10 @@ private:
         long long count = 0;
         double totalTime = 0;
         bool resolved = false, missing = false;  // field found / not found at the first execute
+        bool published = false;                  // the means are fields of the run (first execute)
+        // A restart continues this average (count and totalTime from the
+        // stored state); meanRead: the mean was read from the start time.
+        bool restarted = false, meanRead = false;
         std::vector<double> surfMean;            // subRegion: the mean on each face (nc per face)
         // Windowed averages (OpenFOAM v2412 fieldAverageItem): window > 0
         // with windowType approximate (beta = dt/window once the averaging
@@ -701,6 +708,7 @@ private:
     };
     void executeWindowExact(Item& it, double dt);
     bool resolve(Item& it);
+    void readRestartFields(Item& it);
     void unregister(const Item& it) const;
     void executeSurface();
     void writeSurface() const;
@@ -1638,6 +1646,16 @@ private:
     std::string field_;
 };
 
+// phaseMap (OpenFOAM 13 multiphaseEuler): writes alpha.map, the phase
+// index weighted by the phase fractions, at write times.
+class PhaseMap13 : public FunctionObject {
+public:
+    PhaseMap13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "phaseMap"; }
+    void execute() override {}
+    void write() override;
+};
+
 class RemoveObjects13 : public FunctionObject {
 public:
     RemoveObjects13(Host& host, std::string name, const io::Dictionary& dict)
@@ -2029,6 +2047,7 @@ private:
     std::vector<double> srcCentres_;  // correctedCellVolumeWeight
     std::vector<PatchMap> patches_;
     std::vector<parallel::ProcessorPatch> tgtProc_;  // the mapped region's processor patches
+    std::shared_ptr<MappedRegion> mapped_;           // the region's mapped fields (serial)
 };
 
 // fieldValueDelta: add, subtract, min, max or average of the results of two
@@ -3368,5 +3387,9 @@ private:
     std::map<std::string, std::unique_ptr<fv::volScalarField>> storedScalars_;
     std::map<std::string, std::unique_ptr<fv::volVectorField>> storedVectors_;
 };
+
+// DMD (v2412 STDMD; dmd.cpp).
+std::unique_ptr<FunctionObject> newDmd(Host& host, std::string name, const io::Dictionary& dict);
+// propellerInfo (v2412; propeller_info.cpp).
 
 }  // namespace vela::functionObjects

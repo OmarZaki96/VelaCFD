@@ -210,6 +210,9 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
                 pd.dict.setText("plenumTemperature", buf);
             }
         }
+        // OpenFOAM 13's codedFixedValue writes fixedValue's part (type,
+        // value) before its code entries.
+        pd.valueAfterType = io::foundationDialect() && pd.type == "codedFixedValue";
         // State written back by the condition (syringePressure's ams).
         for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         for (const std::string& key : pf.droppedEntries()) pd.dict.remove(key);
@@ -460,7 +463,10 @@ io::FieldData cellFieldData(const fv::FvContext& ctx, const std::string& name, c
                             const std::vector<T>& cells, const std::vector<T>& boundary) {
     io::FieldData out;
     out.name = name;
-    out.className = FieldTraits<T>::nComponents == 1 ? "volScalarField" : "volVectorField";
+    out.className = FieldTraits<T>::nComponents == 1   ? "volScalarField"
+                    : FieldTraits<T>::nComponents == 3 ? "volVectorField"
+                    : FieldTraits<T>::nComponents == 6 ? "volSymmTensorField"
+                                                       : "volTensorField";
     out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
     out.internalUniform = false;
@@ -517,6 +523,10 @@ template void readCellFieldValues<scalar>(const fv::FvContext&, const io::FieldD
                                           std::vector<scalar>&);
 template void readCellFieldValues<Vec3>(const fv::FvContext&, const io::FieldData&, std::vector<Vec3>&,
                                         std::vector<Vec3>&);
+template io::FieldData cellFieldData<SymmTensor>(const fv::FvContext&, const std::string&, const io::DimensionSet&,
+                                                 const std::vector<SymmTensor>&, const std::vector<SymmTensor>&);
+template void readCellFieldValues<SymmTensor>(const fv::FvContext&, const io::FieldData&, std::vector<SymmTensor>&,
+                                              std::vector<SymmTensor>&);
 template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<scalar> makeOldTimeField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<Vec3> makeOldTimeField<Vec3>(const fv::FvContext&, const io::FieldData&);
@@ -530,6 +540,9 @@ template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::Fi
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::DimensionSet&, const std::string&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::DimensionSet&, const std::string&);
 template fv::VolField<SymmTensor> makeVolField<SymmTensor>(const fv::FvContext&, const io::FieldData&);
+template fv::VolField<SymmTensor> makeOldTimeField<SymmTensor>(const fv::FvContext&, const io::FieldData&);
+template void seedOldTime<SymmTensor>(fv::VolField<SymmTensor>&, const io::FieldData&);
+template io::FieldData toOldTimeFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::DimensionSet&,
                                                const std::string&);

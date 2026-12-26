@@ -3,6 +3,7 @@
 //
 // `vela`: runs an OpenFOAM case with the VelaCFD solver that matches the
 // `application` entry of system/controlDict (or -solver <application>).
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
@@ -139,6 +140,7 @@
 #include "vela/utilities/pdr_block_mesh.hpp"
 #include "vela/utilities/pdr_mesh.hpp"
 #include "vela/utilities/pdr_set_fields.hpp"
+#include "vela/utilities/per_processor.hpp"
 #include "vela/utilities/plot3d_to_foam.hpp"
 #include "vela/utilities/poly_dual_mesh.hpp"
 #include "vela/utilities/poly_hexcore_mesh.hpp"
@@ -1421,6 +1423,59 @@ int runCase(const apps::Options& o, std::ostream& out) {
 
 }  // namespace
 
+namespace {
+
+// `-parallel` of a utility that works on each processor mesh on its own.
+void perProcessorTopoSetCheck(const std::vector<std::string>& args);
+
+int perProcessor(const std::string& tool, const std::vector<std::string>& args,
+                 int (*run)(const std::vector<std::string>&)) {
+    try {
+        if (tool == "topoSet") perProcessorTopoSetCheck(args);
+        std::vector<std::string> a = args;
+        if (tool == "checkMesh")
+            for (std::size_t i = 0; i < a.size(); ++i)
+                if (a[i] == "-writeFields" && i + 1 < a.size()) {
+                    // (Quality fields on processor patches need the
+                    // neighbouring processor's cells.)
+                    io::notices().ignored("system", "-writeFields " + a[i + 1],
+                                          "checkMesh -parallel writes no quality fields");
+                    a.erase(a.begin() + static_cast<std::ptrdiff_t>(i), a.begin() + static_cast<std::ptrdiff_t>(i) + 2);
+                    break;
+                }
+        return utilities::runPerProcessor(tool, a, run);
+    } catch (const io::UnsupportedError& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela " << tool << "):\n" << e.what() << "\n";
+        return 2;
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela " << tool << "):\n" << e.what() << "\n";
+        return 1;
+    }
+}
+
+// topoSet -parallel per processor: sources that look across processors
+// (a flood from a point, the nearest cell, a surface's inside) are refused.
+void perProcessorTopoSetCheck(const std::vector<std::string>& args) {
+    std::string caseDir = ".", dict;
+    for (std::size_t i = 0; i + 1 < args.size(); ++i) {
+        if (args[i] == "-case") caseDir = args[i + 1];
+        if (args[i] == "-dict") dict = args[i + 1];
+    }
+    std::filesystem::path p = dict.empty()
+                                  ? std::filesystem::path(caseDir) / "system" / "topoSetDict"
+                                  : (std::filesystem::path(dict).is_absolute() ? std::filesystem::path(dict)
+                                                                               : std::filesystem::path(caseDir) / dict);
+    if (std::filesystem::is_directory(p)) p /= "topoSetDict";
+    std::ifstream in(p);
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    for (const char* src : {"regionToCell", "regionToFace", "nearestToCell", "nearestToPoint", "surfaceToCell",
+                            "surfaceToPoint", "regionsToCell", "holeToFace", "targetVolumeToCell"})
+        if (text.find(src) != std::string::npos)
+            io::refuse("topoSet", std::string("-parallel with source ") + src + " (it looks across processors)");
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
     vela::utilities::registerZonalInternalField();
     // -fileHandler, -ioRanks and -roots (any application or utility).
@@ -1466,8 +1521,13 @@ int main(int argc, char** argv) {
         return utilities::runReconstructPar(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mapFields")
         return utilities::runMapFields(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "checkMesh")
-        return utilities::runCheckMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "checkMesh") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            return perProcessor("checkMesh", args, utilities::runCheckMesh);
+        }
+        return utilities::runCheckMesh(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "lumpedPointZones")
         return utilities::runLumpedPointZones(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "lumpedPointForces")
@@ -1476,8 +1536,13 @@ int main(int argc, char** argv) {
         return utilities::runLumpedPointMovement(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "foamToVTK")
         return utilities::runFoamToVTK(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "topoSet")
-        return utilities::runTopoSet(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "topoSet") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            return perProcessor("topoSet", args, utilities::runTopoSet);
+        }
+        return utilities::runTopoSet(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "blockMesh")
         return utilities::runBlockMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createPatch")
@@ -1562,6 +1627,25 @@ int main(int argc, char** argv) {
         // own -postProcess.
         bool withSolver = false;
         for (int i = 2; i + 1 < argc; ++i) withSolver = withSolver || std::string(argv[i]) == "-solver";
+        // -solver multiphaseEuler with populationBalanceSetSizeDistribution
+        // functions (system/<name> of that type) is foamPostProcess's own.
+        if (withSolver) {
+            std::string dir = ".";
+            for (int i = 2; i + 1 < argc; ++i)
+                if (std::string(argv[i]) == "-case") dir = argv[i + 1];
+            for (int i = 2; i + 1 < argc; ++i) {
+                if (std::string(argv[i]) != "-func") continue;
+                const std::string file = dir + "/system/" + argv[i + 1];
+                if (!std::filesystem::is_regular_file(file)) continue;
+                io::ParseOptions po;
+                po.caseDir = dir;
+                po.foundation = true;
+                io::Dictionary d = io::readDictionary(file, po);
+                if (const io::Dictionary* sub = d.findDict(argv[i + 1])) d = *sub;
+                if (d.getOrDefault<std::string>("type", "") == "populationBalanceSetSizeDistribution")
+                    withSolver = false;
+            }
+        }
         if (!withSolver) return utilities::runFoamPostProcess(std::vector<std::string>(argv + 2, argv + argc));
         static std::string postFlag = "-postProcess";
         std::vector<char*> pargs{argv[0]};
@@ -1693,8 +1777,13 @@ int main(int argc, char** argv) {
         return utilities::runChemkinToFoam(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createZeroDirectory")
         return utilities::runCreateZeroDirectory(std::vector<std::string>(argv + 2, argv + argc));
-    if (argc > 1 && std::string(argv[1]) == "patchSummary")
-        return utilities::runPatchSummary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "patchSummary") {
+        const std::vector<std::string> args(argv + 2, argv + argc);
+        if (std::find(args.begin(), args.end(), "-parallel") != args.end()) {
+            return perProcessor("patchSummary", args, utilities::runPatchSummary);
+        }
+        return utilities::runPatchSummary(args);
+    }
     if (argc > 1 && std::string(argv[1]) == "foamDictionary")
         return utilities::runFoamDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceTransformPoints")

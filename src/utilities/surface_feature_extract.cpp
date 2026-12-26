@@ -1331,6 +1331,16 @@ void writeCurvatureVtp(const fs::path& file, const Surface& S, const std::vector
 
 }  // namespace
 
+std::vector<double> triSurfaceCurvatures(const std::vector<std::array<double, 3>>& points,
+                                         const std::vector<std::array<int, 3>>& faces, const std::string& what) {
+    Surface S;
+    S.points.reserve(points.size());
+    for (const auto& q : points) S.points.push_back(D3{q[0], q[1], q[2]});
+    S.faces = faces;
+    S.region.assign(faces.size(), 0);
+    return surfaceCurvature(S, what);
+}
+
 int runSurfaceFeatureExtract(const std::vector<std::string>& args) {
     const auto cpu0 = std::clock();
     const auto wall0 = std::chrono::steady_clock::now();
@@ -1750,6 +1760,10 @@ int runSurfaceFeatures(const std::vector<std::string>& args) {
                         st << "Removing features of length < "
                            << (trim->found("minLen") ? opt.minLen : -1.0 / std::numeric_limits<double>::epsilon())
                            << "\nRemoving features with number of edges < " << opt.minElem << "\n";
+                    if (!opt.nonManifoldEdges)
+                        st << "Removing all non-manifold edges (edges with > 2 connected faces) unless they cross "
+                              "multiple regions\n";
+                    if (!opt.openEdges) st << "Removing all open edges (edges with 1 connected face)\n";
                     std::cout << st.str();
                 }
                 Result R;
