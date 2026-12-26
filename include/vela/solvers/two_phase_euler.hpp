@@ -1263,8 +1263,11 @@ private:
     // interfacialGrowthSizeGroup (q = 2) of size group i: the source and
     // internal coefficients of f_i's equation (kappa: of kappa_i's, with
     // ParkRogakSurfaceAreaVolumeRatio values), from the current f.
+public:  // holds extended __device__ lambdas (nvcc needs public access)
     void popBal13GrowthCoeffs(const PopBal13::PcSource& q, std::size_t i, const Array<scalar>& S, bool kappa,
                               Array<scalar>& sc, Array<scalar>& ic) const;
+
+private:
     bool popBal13PcRate(const PopBal13::PcSource& q, int p, Array<scalar>& S) const;
     // nucleationSizeGroup: the wallBoiling model's d() (the vapour's
     // diameter where no wall boils into the cell, else the rate-weighted
