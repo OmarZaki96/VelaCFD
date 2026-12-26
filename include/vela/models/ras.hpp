@@ -1176,13 +1176,14 @@ public:
     fv::volScalarField alphaDiffusivity(const std::string& name, const fv::volScalarField& alphaT, scalar sigma) const;
     // nu |grad(sqrt(k))|^2 on cells.
     void dissipationD(const fv::volScalarField& k, Array<scalar>& D) const;
+    // kSum_ = kt + kl (public for nvcc: it holds a device lambda).
+    void updateKSum();
 
 private:
     Coeffs c_;
     io::FieldData ktData_, klData_, omegaData_;
     fv::volScalarField kt_, kl_, omega_;
     fv::volScalarField kSum_;  // kt + kl: OpenFOAM's k() for nutkWallFunction walls
-    void updateKSum();
     Array<scalar> yCells_, yBoundary_;
 };
 
