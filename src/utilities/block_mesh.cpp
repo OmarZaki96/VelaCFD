@@ -2384,8 +2384,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             scale = dict.get<double>("scale");
         else if (dict.found("convertToMeters"))
             scale = dict.get<double>("convertToMeters");
-        if (!geometry.empty() && scale != 1)
-            io::refuse("blockMesh", "projection onto geometry with scale != 1 is not supported yet");
+        // Projection works in the dictionary's units (OpenFOAM 13's
+        // projectFace stop tolerance is absolute in them); scale comes after.
         // v2412 point transforms, applied to the final points in OpenFOAM's
         // order: prescale, rotate (R p), translate (origin), scale.
         double prescale = 1;

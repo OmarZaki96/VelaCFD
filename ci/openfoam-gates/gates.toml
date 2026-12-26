@@ -613,7 +613,7 @@ estimate = 1
 
 [[gate]]
 name = "of13AllrunForms"
-title = "OpenFOAM 13 tutorial Allrun forms (foamDictionary -quiet, splitMeshRegions overwrite and mappedWall forms, blockMesh triSurface projection, multi-line -func with raw patchSurface, removeObjects, codedFixedValue transform API, decomposed CSV tables) against stored OpenFOAM 13 output"
+title = "OpenFOAM 13 tutorial Allrun forms (foamDictionary -quiet, splitMeshRegions overwrite, mappedWall and mappedInternal forms, blockMesh triSurface projection (also with convertToMeters), multi-line -func with raw patchSurface, removeObjects, codedFixedValue transform API, decomposed CSV tables) against stored OpenFOAM 13 output"
 shard = "utilities"
 script = "tests/utilities/of13_allrun_forms_validation.sh"
 estimate = 1

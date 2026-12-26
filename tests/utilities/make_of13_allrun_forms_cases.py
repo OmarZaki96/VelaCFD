@@ -18,6 +18,9 @@ around the solver, each in its own Foundation case directory:
             geometry read from a gzipped OBJ (constant/geometry); the face
             is not symmetric, since a symmetric one puts sample points
             midway between two nearest surface points (a round-off tie)
+  projectmm the same in millimetres with convertToMeters 1e-3 (pipeBend's
+            form): OpenFOAM 13 projects in the dictionary's units and
+            scales afterwards
   post      foamPostProcess with a -func written over several lines
             (patchSurface, raw, cell values) and a controlDict
             `#includeFunc removeObjects(...)` OpenFOAM 13 configuration
@@ -31,6 +34,7 @@ Usage: make_of13_allrun_forms_cases.py <out>
 import gzip
 import math
 import os
+import re
 import sys
 
 
@@ -174,26 +178,29 @@ def icosphere(n):
     return v, f
 
 
-def projectCase(case):
+def projectCase(case, mm=False):
     write(case, "system/controlDict", "dictionary", CONTROL % {"end": 1, "wi": 1, "extra": ""})
     v, f = icosphere(3)
-    r = 1.3
+    k = 1000.0 if mm else 1.0
+    r = 1.3 * k
     os.makedirs(os.path.join(case, "constant/geometry"), exist_ok=True)
     with gzip.open(os.path.join(case, "constant/geometry/ball.obj.gz"), "wt") as g:
         for p in v:
             g.write("v %.15g %.15g %.15g\n" % tuple(r * x for x in p))
         for a, b, c in f:
             g.write("f %d %d %d\n" % (a + 1, b + 1, c + 1))
-    write(case, "system/blockMeshDict", "dictionary", """convertToMeters 1;
+    verts = """    (-0.5 -0.5 -0.5) (0.5 -0.5 -0.5) (0.5 0.5 -0.5) (-0.5 0.5 -0.5)
+    project (-0.93 -0.81 0.9) (ball) project (0.77 -0.88 0.86) (ball)
+    project (0.84 0.97 0.93) (ball) project (-0.86 0.79 0.88) (ball)"""
+    scaled = re.sub(r"[-+]?\d*\.\d+|[-+]?\d+(?=[ )])", lambda m: "%.15g" % (float(m.group(0)) * k), verts)
+    write(case, "system/blockMeshDict", "dictionary", """convertToMeters %s;
 geometry
 {
     ball { type triSurface; file "ball.obj"; }
 }
 vertices
 (
-    (-0.5 -0.5 -0.5) (0.5 -0.5 -0.5) (0.5 0.5 -0.5) (-0.5 0.5 -0.5)
-    project (-0.93 -0.81 0.9) (ball) project (0.77 -0.88 0.86) (ball)
-    project (0.84 0.97 0.93) (ball) project (-0.86 0.79 0.88) (ball)
+%s
 );
 blocks ( hex (0 1 2 3 4 5 6 7) (6 6 5) simpleGrading (1 1 1) );
 edges
@@ -206,7 +213,7 @@ boundary
     top { type wall; faces ((4 5 6 7)); }
     rest { type patch; faces ((0 3 2 1) (0 1 5 4) (1 2 6 5) (2 3 7 6) (3 0 4 7)); }
 );
-""")
+""" % ("1e-3" if mm else "1", scaled))
 
 
 def main(out):
@@ -216,6 +223,7 @@ def main(out):
         zonesCase(os.path.join(out, c))
     zonesCase(os.path.join(out, "mapint"), "type mappedInternal; neighbourRegion left; offset (0.25 0 0);")
     projectCase(os.path.join(out, "project"))
+    projectCase(os.path.join(out, "projectmm"), mm=True)
     flowCase(os.path.join(out, "post"), 0.02, 2, "        type fixedValue; value uniform (1 0 0);",
              extraControl="functions\n{\n    #includeFunc removeObjects(nonexistent)\n}\n")
     coded = """        type            codedFixedValue;

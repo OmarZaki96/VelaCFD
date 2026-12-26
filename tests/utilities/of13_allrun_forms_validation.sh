@@ -60,13 +60,13 @@ files() {
                 for f in $MESHF; do echo "0.01/$r/polyMesh/$f"; done
                 echo "0.01/$r/T"
             done ;;
-        project) echo constant/polyMesh/points constant/polyMesh/faces ;;
+        project | projectmm) echo constant/polyMesh/points constant/polyMesh/faces ;;
         post) echo postProcessing/ps/0.02/patch.xy ;;
         coded) echo 0.02/U 0.02/p ;;
         table) echo 0.03/U 0.03/p ;;
     esac
 }
-CASES="quiet split splitnew splitold mapint project post coded table"
+CASES="quiet split splitnew splitold mapint project projectmm post coded table"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v foamRun >/dev/null || { echo "OpenFOAM 13 is not sourced"; exit 1; }
@@ -100,7 +100,7 @@ runCase() {  # case dir name
             [ "$c" = splitold ] && opt=(-overwrite)
             (cd "$d" && "${U[@]}" blockMesh > log.blockMesh 2>&1 &&
                 "${U[@]}" splitMeshRegions -cellZones "${opt[@]}" > log.splitMeshRegions 2>&1) ;;
-        project) (cd "$d" && "${U[@]}" blockMesh > log.blockMesh 2>&1) ;;
+        project | projectmm) (cd "$d" && "${U[@]}" blockMesh > log.blockMesh 2>&1) ;;
         post)
             (cd "$d" && "${U[@]}" blockMesh > log.blockMesh 2>&1 && "${SOLVER[@]}" > log.foamRun 2>&1 &&
                 "${U[@]}" foamPostProcess -latestTime -func "$FUNC" > log.foamPostProcess 2>&1) ;;
