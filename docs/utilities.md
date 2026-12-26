@@ -6018,11 +6018,15 @@ applyBoundaryLayer does: with the wall distance y (fvSchemes `wallDist`,
 meshWave, corrected near walls) and the thickness ybl given by `-ybl` or as
 `-Cbl` times the mean of y over the cells, every cell with y <= ybl gets
 U (y/ybl)^(1/7). `U` is written back in OpenFOAM's form: the patch values
-are those of the field as read, not re-evaluated.
+are those of the field as read, not re-evaluated, and other top-level
+entries of the file (macros such as `inletVelocity`) are dropped. The
+meshWave distance waves through cyclic patches; on v2412 and later cases
+`wallDist { method exactDistance; }` takes the distance to the nearest
+point of the triangulated walls (not in single-precision builds).
 
 Refused: `-writeTurbulenceFields` (it needs the case's turbulence model to
-blend nut, k, epsilon, omega and nuTilda), `-region`, wall-distance methods
-other than meshWave, coupled patches and controlDict `libs`.
+blend nut, k, epsilon, omega and nuTilda), `-region`, other wall-distance
+methods, coupled patches other than cyclic and controlDict `libs`.
 
 ### Validation
 
@@ -6034,6 +6038,10 @@ uniformFixedValue, inletOutlet and slip patches and `writePrecision 12`;
 the whole `0/` tree must agree. A must-fail control gives VelaCFD
 `-ybl 0.00501`; two VelaCFD runs must write identical bytes, and
 `-writeTurbulenceFields` and the Poisson wall distance must be refused.
+`tests/utilities/apply_boundary_layer2412_validation.sh` checks a v2412
+channel with cyclic sides and macros in `0/U`, with meshWave and with
+exactDistance, against stored v2412 output (must-fail control: another
+`-ybl`).
 
 ## engineSwirl
 

@@ -1,0 +1,1 @@
+- applyBoundaryLayer works on meshes with cyclic patches and, on OpenFOAM v2412 and later cases, with the exactDistance wall distance (the NACA4412 LES tutorial now runs with only VelaCFD); `0/U` is written without the file's macro entries, as OpenFOAM writes it.

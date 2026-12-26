@@ -1,0 +1,7 @@
+Reading field U
+Calculating wall distance field
+Selecting patchDistMethod meshWave
+Creating boundary-layer for U of thickness 0.20000000000000001 m
+Creating mask field
+Setting boundary layer velocity
+Writing U

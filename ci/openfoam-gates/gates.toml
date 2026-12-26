@@ -872,6 +872,13 @@ script = "tests/utilities/create_baffles_thermal_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "applyBoundaryLayer2412"
+title = "applyBoundaryLayer on OpenFOAM v2412 cases (cyclic patches, exactDistance, macros dropped from U) against stored v2412 output"
+shard = "utilities"
+script = "tests/utilities/apply_boundary_layer2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "topoRefine2606"
 title = "topoSet (patchDistanceToCell, cylinderAnnulusToCell, zone sets) and refineMesh (user coordinate system, mesh in a time directory) on an OpenFOAM v2606 case against stored v2606 output"
 shard = "utilities"

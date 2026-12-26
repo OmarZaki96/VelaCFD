@@ -1,0 +1,9 @@
+Reading field U
+Calculating wall distance field
+Selecting patchDistMethod exactDistance
+Triangulating local patch faces
+Redistributing surface
+Creating boundary-layer for U of thickness 0.20000000000000001 m
+Creating mask field
+Setting boundary layer velocity
+Writing U
