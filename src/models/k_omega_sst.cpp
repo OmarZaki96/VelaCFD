@@ -179,6 +179,23 @@ void KOmegaSST::setProcessorWallDistance(const WallDistance& wd) {
     }
     procFaces_.assign(faces);
     procY_.assign(y);
+    // OpenFOAM 13/14 correct y's boundary after the wave
+    // (y.correctBoundaryConditions()), so a processor face carries the
+    // neighbour cell's distance (a processor patch's value), not its own
+    // wall distance.
+    if (foundation_ && forced != "1" && !faces.empty()) {
+        fv::volScalarField yF(k_.context(), "yProcessor", scalar(0), "calculated");
+        const label nC = yCells_.size();
+        const scalar* yc = yCells_.data();
+        scalar* yo = yF.internal().data();
+        parallel_for(nC, VELA_LAMBDA(label c) { yo[c] = yc[c]; });
+        yF.updateGhosts();
+        const fv::FvView v = k_.context().view();
+        const label* pf = procFaces_.data();
+        const scalar* yi = yF.internal().data();
+        scalar* py = procY_.data();
+        parallel_for(procFaces_.size(), VELA_LAMBDA(label j) { py[j] = yi[v.m.neighbour[pf[j]]]; });
+    }
 }
 
 void KOmegaSST::ghostValues(const fv::volScalarField& f, Array<scalar>& out) const {

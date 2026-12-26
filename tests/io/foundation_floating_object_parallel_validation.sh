@@ -93,9 +93,14 @@ MPIRUN=${MPIRUN:-mpirun --oversubscribe}
 runSerial() {  # dir
     (cd "$1" && OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1/log.vela"; exit 1; }
 }
+# The decomposed run is compared with the serial one, so it takes the serial
+# forms of k-epsilon on the processor faces (VELA_PROCESSOR_V1912=0):
+# OpenFOAM 13's decomposed runs keep epsilon's processor values from the
+# last solve while the wall function changes the wall cells (gated in
+# foundationRAS), which moves epsilon by 2e-4 here.
 runParallel() {  # dir
     (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
-        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null) ||
+        VELA_PROCESSOR_V1912=0 OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null) ||
         { tail -n 20 "$1/log.vela"; exit 1; }
 }
 compareAll() {  # dir
