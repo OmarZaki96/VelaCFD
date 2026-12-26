@@ -19,9 +19,13 @@
 #   - mappedValue with samePatch: neighbourRegion region0 and
 #     neighbourPatch after field
 # The processor U, omega, alphat and T files (after the banner) must be
-# identical. Must-fail
+# identical. The decomposed solver reads those forms back: the same case
+# with p and laminar settings (make_..._case.py run) runs two SIMPLE
+# iterations on 2 processors, and the reconstructed U and p must agree
+# with OpenFOAM 14's (data/of14DecomposeForms/run) to 1e-12. Must-fail
 # controls: the internal x velocity reversed (inflow and outflow faces
-# swapped) must FAIL, and so must omegaWallFunction with beta1 0.08. Refusal check: the same case with an OpenFOAM 13
+# swapped) must FAIL, and so must omegaWallFunction with beta1 0.08 and the
+# run with outlet2's tangentialVelocity x 0.3 -> 0.33. Refusal check: the same case with an OpenFOAM 13
 # banner must refuse the missing value.
 #
 # Usage: tests/utilities/of14_decompose_forms_validation.sh <build-dir> [work-dir]
@@ -72,6 +76,49 @@ sed -i 's/walls { type omegaWallFunction;/walls { type omegaWallFunction; beta1 
 (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1)
 if same beta; then echo "FAIL control: omegaWallFunction beta1 0.08 still matches"; fail=1; else
     echo "ok   control: omegaWallFunction beta1 0.08 differs (must-fail)"
+fi
+
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+solve() {  # solve <name> [tangential]: 0 when the reconstructed U and p match
+    local c="$WORK/$1"
+    rm -rf "${c:?}"
+    python3 "$HERE/make_of14_decompose_forms_case.py" "$c" run
+    [ -n "${2:-}" ] && sed -i "s/tangentialVelocity uniform (0.3 0.2 0.1)/tangentialVelocity uniform ($2)/" "$c/0/U"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 timeout 600 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "  vela failed ($1)"; tail -5 "$c/log.vela"; return 2; }
+    python3 - "$REF/run" "$c/2" <<'PY'
+import gzip, re, sys
+def internal(t):
+    i = t.index("internalField")
+    m = re.match(r"internalField\s+nonuniform\s+List<(\w+)>\s*(\d+)\s*\(", t[i:])
+    body = t[i + m.end():]
+    nums = [float(x) for x in re.findall(r"[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?", body[:body.index("\n)")])]
+    return nums
+worst = 0.0
+for f in ("U", "p"):
+    a = internal(gzip.open("%s/%s.gz" % (sys.argv[1], f), "rt").read())
+    b = internal(open("%s/%s" % (sys.argv[2], f)).read())
+    sc = max(abs(x) for x in a) or 1.0
+    d = max(abs(x - y) for x, y in zip(a, b)) / sc if len(a) == len(b) else 1.0
+    print("  %s: %.2e" % (f, d))
+    worst = max(worst, d)
+sys.exit(0 if worst <= 1e-12 else 1)
+PY
+}
+if ! command -v mpirun > /dev/null || "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "skip decomposed OpenFOAM 14 solver run (mpirun or an MPI build not found)"
+else
+    if solve run; then echo "ok   decomposed OpenFOAM 14 solver run reads the written forms"; else
+        echo "FAIL decomposed OpenFOAM 14 solver run"; fail=1
+    fi
+    rc=0; solve runControl "0.33 0.2 0.1" > "$WORK/runControl.log" 2>&1 || rc=$?
+    if [ $rc = 1 ]; then echo "ok   control: tangentialVelocity 0.3 -> 0.33 differs (must-fail)"; else
+        echo "FAIL control: tangentialVelocity 0.3 -> 0.33 (rc $rc)"; cat "$WORK/runControl.log"; fail=1
+    fi
 fi
 
 c="$WORK/of13"

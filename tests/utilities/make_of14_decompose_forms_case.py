@@ -8,10 +8,12 @@ one with a value; omega (turbulentOmega inlet, omegaWallFunction walls
 without beta1, written before type with the patch-internal value), alphat
 (a patch type from a library named by `libs`, written with the list size)
 and T (mappedValue of alphat with samePatch, written as neighbourRegion and
-neighbourPatch). Usage: make_of14_decompose_forms_case.py <dir> [flip]
-(flip: the internal x velocity reversed, the must-fail control)."""
+neighbourPatch). Usage: make_of14_decompose_forms_case.py <dir> [flip|run]
+(flip: the internal x velocity reversed, the must-fail control; run: also
+the files for two SIMPLE iterations of incompressibleFluid, laminar, with
+the U and p of the decomposed case)."""
 import sys, os, math
-d=sys.argv[1]; flip=len(sys.argv)>2
+d=sys.argv[1]; flip=len(sys.argv)>2 and sys.argv[2]=='flip'; runnable=len(sys.argv)>2 and sys.argv[2]=='run'
 B='''/*--------------------------------*- C++ -*----------------------------------*\\
   =========                 |
   \\\\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
@@ -82,3 +84,12 @@ w('0/T','volScalarField','T','dimensions [0 0 0 1 0 0 0];\n\ninternalField unifo
     frontBack { type empty; }
 }
 ''','0')
+
+if runnable:
+    w('system/controlDict','dictionary','controlDict','application foamRun;\nsolver incompressibleFluid;\nstartFrom startTime;\nstartTime 0;\nstopAt endTime;\nendTime 2;\ndeltaT 1;\nwriteControl timeStep;\nwriteInterval 1;\nwriteFormat ascii;\nwritePrecision 17;\nwriteCompression off;\ntimeFormat general;\ntimePrecision 6;\n')
+    w('system/fvSchemes','dictionary','fvSchemes','ddtSchemes{default steadyState;}\ngradSchemes{default Gauss linear;}\ndivSchemes{default none; div(phi,U) bounded Gauss upwind; div((nuEff*dev2(T(grad(U))))) Gauss linear;}\nlaplacianSchemes{default Gauss linear corrected;}\ninterpolationSchemes{default linear;}\nsnGradSchemes{default corrected;}\n')
+    w('system/fvSolution','dictionary','fvSolution','solvers\n{\n    p { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }\n    U { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 1000; }\n}\nSIMPLE { nNonOrthogonalCorrectors 0; }\nrelaxationFactors { fields { p 0.3; } equations { U 0.7; } }\n')
+    w('constant/physicalProperties','dictionary','physicalProperties','viscosityModel constant;\nnu 0.01;\n')
+    w('constant/momentumTransport','dictionary','momentumTransport','simulationType laminar;\n')
+    w('0/p','volScalarField','p','dimensions [0 2 -2 0 0 0 0];\n\ninternalField uniform 0;\n\nboundaryField\n{\n    inlet { type zeroGradient; }\n    outlet1 { type fixedValue; value uniform 0; }\n    outlet2 { type fixedValue; value uniform 0; }\n    walls { type fixedValue; value uniform 0; }\n    frontBack { type empty; }\n}\n','0')
+    for f in ('omega','alphat','T'): os.remove(os.path.join(d,'0',f))

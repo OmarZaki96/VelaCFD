@@ -529,32 +529,51 @@ void move(const SetTrack& td, SetParticle& sp) {
 }
 
 // points::calcSamples (ordered): track from point to point.
-void pointSamples(const SampleMesh& sm, const std::vector<Vec3>& pts, Samples& out) {
+void cloudMove(const SetTrack& td, const std::vector<parallel::ProcessorPatch>& pp, SetParticle& sp, bool& have);
+
+// points::calcSamples: each point not yet sampled starts a track on the
+// lowest-numbered processor whose mesh holds it; the track runs through the
+// following points (across processor patches in decomposed runs) and the
+// global sample count says where the next track starts.
+void pointSamples(const SampleMesh& sm, const std::vector<Vec3>& pts, Samples& out,
+                  const std::vector<parallel::ProcessorPatch>& pp = {}) {
+    const bool par = parallel::nRanks() > 1;
+    const int me = par ? parallel::myRank() : 0, nProcs = par ? parallel::nRanks() : 1;
     label segi = 0;
     std::size_t pointi = 0, pointi0 = static_cast<std::size_t>(-1);
     double distance = 0;
+    long long samplei = 0;
     while (pointi < pts.size()) {
         if (pointi0 != static_cast<std::size_t>(-1)) {
             for (std::size_t j = pointi0; j < pointi; ++j) distance += mag(pts[j + 1] - pts[j]);
         }
         pointi0 = pointi;
         const label cell = sm.findCell(pts[pointi]);
-        if (cell == -1) {
+        int owner = cell != -1 ? me : nProcs;
+        if (par) owner = static_cast<int>(parallel::min(static_cast<scalar>(owner)));
+        if (owner == nProcs) {
             ++pointi;
             continue;
         }
         SetTrack td{sm, pts, true, false, false, out};
         SetParticle sp;
-        sp.p = makeParticle(sm.v, *sm.tm, pts[pointi], cell);
-        sp.seti = pointi;
-        sp.setF = 1;
-        sp.distance = distance;
-        const std::size_t n0 = out.x.size();
-        store(td, sp);
-        move(td, sp);
+        bool have = owner == me;
+        if (have) {
+            sp.p = makeParticle(sm.v, *sm.tm, pts[pointi], cell);
+            sp.seti = pointi;
+            sp.setF = 1;
+            sp.distance = distance;
+            store(td, sp);
+        }
+        if (par)
+            cloudMove(td, pp, sp, have);
+        else
+            move(td, sp);
         out.seg.resize(out.x.size(), segi);
         ++segi;
-        pointi += out.x.size() - n0;
+        const long long samplei0 = samplei;
+        samplei = par ? parallel::sum(static_cast<long long>(out.x.size())) : static_cast<long long>(out.x.size());
+        pointi += static_cast<std::size_t>(samplei - samplei0);
     }
 }
 
@@ -1687,7 +1706,6 @@ SetsOF13::SetsOF13(Host& host, std::string name, const io::Dictionary& dict)
         s.start = d.get<Vec3>("start");
         s.end = d.get<Vec3>("end");
         if (s.type == "lineUniform") s.nPoints = d.get<label>("nPoints");
-        if (s.type == "lineUniform" && parallel::nRanks() > 1) refuse("lineUniform sets in decomposed runs");
         if (s.type == "lineCellFace" && d.getOrDefault<bool>("storeBothProcFaces", false))
             refuse("storeBothProcFaces (decomposed runs only)");
         sets_.push_back(std::move(s));
@@ -1864,7 +1882,7 @@ void SetsOF13::write() {
                 const double t = static_cast<double>(i) / static_cast<double>(s.nPoints - 1);
                 pts.push_back(static_cast<scalar>(1 - t) * s.start + static_cast<scalar>(t) * s.end);
             }
-            pointSamples(sm, pts, smp);
+            pointSamples(sm, pts, smp, procPatches);
             for (std::size_t i = 0; i < smp.x.size(); ++i) smp.dist[i] = mag(smp.x[i] - s.start);
         } else {
             lineSamples(sm, s.start, s.end, s.type != "lineCell", s.type != "lineFace", smp, procPatches);

@@ -1,0 +1,2 @@
+- OpenFOAM 14 cases: decomposed runs read the per-face `tangentialVelocity` list that decomposePar writes for `pressureInletOutletVelocity` (they stopped with "Function1 type 'nonuniform' is not supported").
+- OpenFOAM 13/14 `sets` function object: `lineUniform` sets work in decomposed runs (they were refused); each track starts on the lowest-numbered processor holding its point, as OpenFOAM does.
