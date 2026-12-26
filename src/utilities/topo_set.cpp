@@ -136,6 +136,16 @@ void writeSetFile(const fs::path& dir, const std::string& location, const char* 
     std::error_code ec;
     fs::create_directories(dir, ec);
     std::string s = io::fileHeader(cls, location, name, headerOpts);
+    if (io::foundationDialect()) {
+        // OpenFOAM 13/14 write the labelHashSet itself: one key and a space
+        // per line, in table order.
+        s += "\n" + std::to_string(labels.size()) + "\n(\n";
+        for (label k : labels) s += std::to_string(k) + " \n";
+        s += ")";
+        s += io::fileFooter();
+        io::writeFileContents((dir / name).string(), s, o.compress);
+        return;
+    }
     const std::size_t at = s.size();
     io::appendLabelList(s, labels.data(), labels.size(), o);
     // UList::writeList: a long list after a blank line, a short one ended
@@ -398,7 +408,8 @@ int runTopoSet(const std::vector<std::string>& argv) {
             std::vector<char> in(n, 0), flip(n, 0);
             // v2412 writes a set in hash order: model the table (created
             // with 16384 buckets by new and clear).
-            const bool hashOrder = !st.zone && !io::foundationDialect() && io::esiVersion() >= 2412;
+            // (OpenFOAM 13/14: topoSet::New(..., 10000), also 16384 buckets.)
+            const bool hashOrder = !st.zone && (io::foundationDialect() || io::esiVersion() >= 2412);
             LabelHashModel hash(16384);
             // The order a source inserts its labels in (ascending unless set).
             std::vector<label> sourceOrder;

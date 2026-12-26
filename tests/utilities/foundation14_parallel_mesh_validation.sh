@@ -21,6 +21,10 @@
 #    addressing (stored as levels.input.tar.gz, refinementHistory removed):
 #    the rebuilt mesh with its cellLevel, pointLevel and level0Edge, the
 #    decomposition, and the log.
+#  - decomposePar and renumberMesh -parallel of a mesh with cell, face and
+#    point sets (OpenFOAM 14's topoSet output, stored as sets.input.tar.gz):
+#    the processor sets (labelHashSets in table order) and meshes, and both
+#    logs.
 # From their FoamFile line on, the files must be identical, and so must the
 # logs from "Create time" on (the intersection's cpu time cut, and the
 # openness statistics, which OpenFOAM 14 sums differently in parallel).
@@ -88,6 +92,7 @@ zonesCase() {  # case dir
 run() {  # case dir, out dir, kind (ncc|zones)
     local c=$1 o=$2 k=$3 args=() n
     [ "$k" = levels ] && { runLevels "$c" "$o"; return; }
+    [ "$k" = sets ] && { runSets "$c" "$o"; return; }
     mkdir -p "$o"
     (cd "$c" && "${V[@]}" blockMesh > log.blockMesh 2>&1 < /dev/null)
     (cd "$c" && "${V[@]}" decomposePar > log.decomposePar 2>&1 < /dev/null)
@@ -119,6 +124,7 @@ make() {  # out dir, curved shift
     nccCase "$1/dict"
     zonesCase "$1/zones"
     levelsCase "$1/levels"
+    setsCase "$1/sets"
 }
 
 levelsCase() {  # case dir: a box for hexRef8 refinement on 2 processors
@@ -155,7 +161,33 @@ runLevels() {  # case dir, out dir
     sed -n '/^Create time/,$p' "$c/log.run" | grep -v '^--> VelaCFD notice' > "$o/log"
 }
 
-CASES="curved:ncc dict:ncc zones:zones levels:levels"
+setsCase() {  # case dir: the levels box, finer, with a topoSetDict
+    levelsCase "$1"
+    sed -i 's/(8 8 2)/(14 12 3)/' "$1/system/blockMeshDict"
+    rm -f "$1/system/refineMeshDict"
+    { header topoSetDict
+      printf 'actions\n(\n    { name c1; type cellSet; action new; source boxToCell; box (0.2 0.1 -1) (0.65 0.7 1); }\n    { name f1; type faceSet; action new; source cellToFace; set c1; option all; }\n    { name p1; type pointSet; action new; source cellToPoint; set c1; option all; }\n    { name c2; type cellSet; action new; source boxToCell; box (0.9 0.9 -1) (1 1 1); }\n);\n'
+    } > "$1/system/topoSetDict"
+}
+
+runSets() {  # case dir, out dir
+    local c=$1 o=$2
+    mkdir -p "$o"
+    (cd "$c" && "${V[@]}" blockMesh > log.blockMesh 2>&1 < /dev/null)
+    if [ "${MAKE_REFERENCE:-}" = 1 ]; then
+        (cd "$c" && topoSet > log.topoSet 2>&1 &&
+            tar czf "$REF/sets.input.tar.gz" --owner=0 --group=0 --mtime=@0 --sort=name constant/polyMesh/sets)
+    else
+        (cd "$c" && tar xzf "$REF/sets.input.tar.gz")
+    fi
+    (cd "$c" && "${V[@]}" decomposePar -noFields > log.decomposePar 2>&1 < /dev/null)
+    (cd "$c" && $MPIRUN -np 2 "${V[@]}" renumberMesh -parallel -noFields -overwrite > log.run 2>&1 < /dev/null)
+    python3 "$HERE/case_bundle.py" "$c" "$o/files" processor0 processor1
+    { sed -n '/^Create time/,$p' "$c/log.decomposePar" | grep -v '^Finished decomposition in '
+      sed -n '/^Create time/,$p' "$c/log.run"; } | grep -v '^--> VelaCFD notice' > "$o/log"
+}
+
+CASES="curved:ncc dict:ncc zones:zones levels:levels sets:sets"
 make "$WORK/cases" 0.1
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then

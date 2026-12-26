@@ -3080,7 +3080,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         const bool load = (of13 || esi24) && a.fieldsOnly;
         if (load && a.copyZero) io::refuse(tool, "-fields with -copyZero");
         if (!load && !esi24)
-            std::cout << (of13 ? "Calculating distribution of cells\n\n"
+            // (OpenFOAM 14 prints one more blank line before the decomposer)
+            std::cout << (of13 ? (io::foundationVersion() >= 14 ? "Calculating distribution of cells\n\n\n"
+                                                                : "Calculating distribution of cells\n\n")
                                : "Create mesh\n\nCalculating distribution of cells\n");
         if (esi24) std::cout << "Create mesh\n";
         const std::clock_t cpu0 = std::clock();
@@ -3622,6 +3624,46 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                             out = hashSetOrder(out, static_cast<label>(labels.size()) / nProcs);
                             std::string text = io::fileHeader(cls, loc + "/sets", name, opts);
                             writeKeysAscii(text, out);
+                            text += io::fileFooter();
+                            io::writeFileContents((d / name).string(), text, opts.compress);
+                            continue;
+                        }
+                        if (of13) {
+                            // OpenFOAM 13/14 (domainDecomposition::decomposeSet):
+                            // a set sized for the set's share, filled in local
+                            // order, written as a HashSet (one key and a space
+                            // per line) in table order, always in ASCII.
+                            std::size_t cap = 0;
+                            const label want = static_cast<label>(labels.size()) / nProcs;
+                            if (want > 0) {
+                                cap = 1;
+                                while (cap < static_cast<std::size_t>(want)) cap <<= 1;
+                            }
+                            std::vector<std::vector<label>> table(cap);
+                            std::size_t size = 0;
+                            auto rehash = [&](std::size_t nc) {
+                                std::vector<std::vector<label>> nt(nc);
+                                for (const auto& ch : table)
+                                    for (label k : ch) {
+                                        auto& b = nt[static_cast<std::size_t>(k) & (nc - 1)];
+                                        b.insert(b.begin(), k);
+                                    }
+                                table.swap(nt);
+                                cap = nc;
+                            };
+                            for (label k : out) {
+                                if (cap == 0) rehash(2);
+                                auto& b = table[static_cast<std::size_t>(k) & (cap - 1)];
+                                b.insert(b.begin(), k);
+                                if (static_cast<double>(++size) / static_cast<double>(cap) > 0.8) rehash(2 * cap);
+                            }
+                            io::WriteOptions so = opts;
+                            so.binary = false;
+                            std::string text = io::fileHeader(cls, loc + "/sets", name, so);
+                            text += "\n" + std::to_string(out.size()) + "\n(\n";
+                            for (const auto& ch : table)
+                                for (label k : ch) text += std::to_string(k) + " \n";
+                            text += ")";
                             text += io::fileFooter();
                             io::writeFileContents((d / name).string(), text, opts.compress);
                             continue;
