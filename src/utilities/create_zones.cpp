@@ -1566,7 +1566,12 @@ void registerZonalInternalField() {
             } else {
                 const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
                                              [&](const Patch& p) { return p.name == patch; });
-                if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
+                // (a boundaryField entry for a patch the mesh lacks: OpenFOAM
+                // ignores it, so no values)
+                if (it == mesh.patches.end()) {
+                    values.clear();
+                    return;
+                }
                 for (label f = it->start; f < it->start + it->size; ++f) {
                     Vec3 fc, fa;
                     faceCentreAndArea(mesh, f, fc, fa);

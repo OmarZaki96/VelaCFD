@@ -388,6 +388,7 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                     Dictionary spec;
                     spec.setText("type", "atmosphericBoundaryLayerWallCoeffs");
                     internalFieldFunction()(path, spec, 3, k, c);
+                    if (c.empty()) continue;  // (no such patch in the mesh)
                     std::vector<double> z0;
                     for (std::size_t i = 0; i < c.size(); i += 3) z0.push_back(c[i]);
                     Dictionary cd;
@@ -414,6 +415,7 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 Dictionary spec;
                 spec.setText("type", patchAbl ? t : fs->get<std::string>("type"));
                 internalFieldFunction()(path, spec, f.nComponents, k, v);
+                if (v.empty()) continue;  // (no such patch in the mesh)
                 if (patchAbl) {
                     Dictionary cd;
                     cd.setText("inletValue", listText(v));
