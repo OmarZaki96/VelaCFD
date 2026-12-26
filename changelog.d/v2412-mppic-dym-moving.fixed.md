@@ -1,0 +1,1 @@
+- OpenFOAM v2412 `MPPICDyMFoam`/`DPMDyMFoam` on a moving mesh now match v2412: `correctPhi no` is supported (the carrier flux is `Sf & Ucf` made relative), injected parcels are located in the moved geometry, and a parcel's step fraction advances in v2412's multiplication order (one parcel of the `column` tutorial otherwise took an extra sub-step).

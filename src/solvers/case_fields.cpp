@@ -3,6 +3,7 @@
 #include "vela/solvers/case_fields.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -64,10 +65,15 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 bool writesValue(const std::string& type) {
     return !(type == "zeroGradient" || type == "fixedInternalValue" || type == "noSlip" || type == "empty" ||
              type == "symmetryPlane" || type == "symmetry" || type == "slip" || type == "wedge" || type == "cyclic" ||
-             type == "nonConformalCyclic" || type == "nonConformalError");
+             type == "nonConformalCyclic" || type == "nonConformalError" || type == "nonConformalProcessorCyclic" ||
+             type == "internal");
 }
 
-bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }
+// OpenFOAM 13/14's `internal` patches (no faces; meshToMesh's meshes) take
+// their own type in every field, as the constraint types do.
+bool isConstraint(const std::string& patchType) {
+    return fv::isConstraintPatchType(patchType) || patchType == "internal";
+}
 
 }  // namespace
 
@@ -116,8 +122,26 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         if (s.value.empty() && (s.type == "fixedValue" || s.type == "calculated") && n > 0 && pd.dict.found("value"))
             s.value = patchEntry<T>(pd.dict, "value", n);
     }
-    return fv::VolField<T>(ctx, data.name, toValues<T>(data.internalValues(static_cast<std::size_t>(ctx.nCells()))),
-                           specs);
+    fv::VolField<T> field(ctx, data.name, toValues<T>(data.internalValues(static_cast<std::size_t>(ctx.nCells()))),
+                          specs);
+    // OpenFOAM v2412 / 13 / 14: a processor patch read without values (no
+    // `value` entry, as in the v2412 and 14 setConstraintTypes, or a field
+    // function dictionary that coupled patches ignore) starts with its own
+    // cells' values and keeps them until the field's first evaluation.
+    const char* hold = std::getenv("VELA_PROCESSOR_HOLD");  // "0": gate control
+    if (ctx.nGhosts() > 0 && (io::foundationDialect() || io::v2412Dialect()) && !(hold && std::string(hold) == "0")) {
+        const Couplings& cp = ctx.mesh().couplings();
+        std::vector<label> faces;
+        for (std::size_t i = 0; i < patches.size(); ++i) {
+            const io::PatchFieldData& pd = data.patches[i];
+            if (i >= cp.patchNeighbProc.size() || cp.patchNeighbProc[i] < 0 || pd.hasValue) continue;
+            if (patches[i].type != "processor" && patches[i].type != "processorCyclic") continue;
+            for (label k = 0; k < patches[i].size; ++k)
+                faces.push_back(ctx.mesh().coupledFace(static_cast<label>(i), k));
+        }
+        if (!faces.empty()) field.holdGhostsAtOwnUntilEvaluated(Array<label>(faces));
+    }
+    return field;
 }
 
 // The boundary values as written: on processor patches the values of the
@@ -513,6 +537,16 @@ template io::FieldData toFieldData<Tensor>(const fv::VolField<Tensor>&, const io
 
 void correctBoundaryKeepingFixedFluxValues(fv::volScalarField& p) {
     const Array<scalar> saved = p.boundary().clone();
+    // After a topology change, conditions that do not set their values on
+    // update keep the mapped ones (a merged face: the mean of its parts)
+    // until the field is next evaluated, as OpenFOAM's: the explicit terms
+    // assembled before the solve (the laplacian's non-orthogonal
+    // correction, grad(p_rgh)) see them.
+    std::vector<char> keep(static_cast<std::size_t>(p.nPatches()), 0);
+    for (label i = 0; i < p.nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = p.patchField(i);
+        keep[static_cast<std::size_t>(i)] = pf.valueStillMapped() && !pf.valueSetOnUpdate();
+    }
     p.correctBoundaryConditions();
     for (label i = 0; i < p.nPatches(); ++i) {
         fv::PatchField<scalar>& pf = p.patchField(i);
@@ -524,10 +558,10 @@ void correctBoundaryKeepingFixedFluxValues(fv::volScalarField& p) {
         // evaluates it; the non-orthogonal correction's gradient sees it).
         // Nor does it evaluate a freestreamPressure patch: its file values
         // stay until the solution (mixed conditions ignore assignment).
-        const bool keep =
-            (mp && fv::isFixedFluxPressure(*mp)) ||
+        const bool keepThis =
+            keep[static_cast<std::size_t>(i)] || (mp && fv::isFixedFluxPressure(*mp)) ||
             (io::foundationDialect() && (pf.type() == "zeroGradient" || pf.type() == "freestreamPressure"));
-        if (!keep || pf.size() == 0) continue;
+        if (!keepThis || pf.size() == 0) continue;
         const label b0 = pf.boundaryStart();
         const scalar* sv = saved.data();
         scalar* pb = p.boundary().data();

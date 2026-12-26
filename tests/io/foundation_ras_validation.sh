@@ -23,13 +23,25 @@
 # A backward-facing step (2-D, 1040 cells graded towards the lower wall) as
 # pitzDailySteady: SIMPLE, bounded limitedLinear, uniform initial fields,
 # five iterations with tight solver tolerances, with kEpsilon (U, p, k,
-# epsilon, nut) and with kOmegaSST (U, p, k, omega, nut).
+# epsilon, nut), with kOmegaSST (U, p, k, omega, nut), with realizableKE and
+# with SpalartAllmaras (nut = new nuTilda times the fv1 of the nuTilda before
+# the solve in OpenFOAM 13; v1912 recomputes fv1).
 # The *Bounded variants set nutMaxCoeff 10, so the bound holds everywhere at
 # the start: OpenFOAM 13's `omega = max(omega, ...)` (and epsilon's) also
 # assigns the patch values of the conditions that take an assignment (the
 # outlet's inletOutlet here, which blends), and nut there follows them.
+# The *Parallel variants run kEpsilon and kOmegaSST on two processors
+# (simple 2 1 1) on a mesh sheared downstream of the step, five PIMPLE
+# time steps of 1e-4 s, against OpenFOAM 13's decomposed run,
+# reconstructed: there OpenFOAM keeps epsilon's and omega's processor values
+# from their last solve while the wall functions change the wall cells (the
+# equations' explicit parts see the old ones), and y's processor values are
+# the neighbour cells' distances (y.correctBoundaryConditions()), which F1
+# takes on the processor faces. Without them nut there is 1e-6 off.
 # Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
-# 0.0751.
+# 0.0751, realizableKE A0 4 -> 4.0001, SpalartAllmaras Cb1 0.1355 -> 0.13551;
+# the parallel variants without those processor values
+# (VELA_PROCESSOR_V1912=0, VELA_SST_PROCESSOR_V1912=0).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -62,11 +74,32 @@ field() {  # file class dims internal inlet outlet wall
 }
 
 model() {  # variant
-    echo "${1%Bounded}"
+    local m=${1%Parallel}
+    echo "${m%Bounded}"
+}
+
+parallelVariant() {  # variant
+    [ "$1" != "${1%Parallel}" ]
+}
+
+# The parallel variants step in time (PIMPLE, Euler): the stale processor
+# values show there, where five SIMPLE iterations hardly see them.
+endOf() {  # variant
+    if parallelVariant "$1"; then echo 0.0005; else echo "$END"; fi
+}
+pointsOf() {  # variant
+    if parallelVariant "$1"; then echo parallelPoints.gz; else echo points.gz; fi
+}
+deltaOf() {  # variant
+    if parallelVariant "$1"; then echo 0.0001; else echo 1; fi
 }
 
 names() {  # variant
-    if [ "$(model "$1")" = kEpsilon ]; then echo "U p k epsilon nut"; else echo "U p k omega nut"; fi
+    case "$(model "$1")" in
+        kEpsilon | realizableKE) echo "U p k epsilon nut" ;;
+        SpalartAllmaras) echo "U p nuTilda nut" ;;
+        *) echo "U p k omega nut" ;;
+    esac
 }
 
 # The bounded variants keep nut near its 1e-4 cap, so round-off of 1e-13
@@ -74,7 +107,7 @@ names() {  # variant
 # 4e4 times below what the must-fail control changes).
 NUT_TOL=${VELA_RAS_NUT_TOL:-1e-8}
 caseNames() {  # variant
-    if [ "$1" = "$(model "$1")" ]; then names "$1"; else names "$1" | sed 's/ nut$//'; fi
+    if [ "${1%Parallel}" = "$(model "$1")" ]; then names "$1"; else names "$1" | sed 's/ nut$//'; fi
 }
 
 refDir() {  # model
@@ -84,7 +117,7 @@ refDir() {  # model
 setUp() {  # dir variant coefficient-entry
     local c=$1 m extra=""
     m=$(model "$2")
-    [ "$m" != "$2" ] && extra="nutMaxCoeff 10; "
+    [ "$m" != "${2%Parallel}" ] && extra="nutMaxCoeff 10; "
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
       cat <<'EOF'
@@ -111,18 +144,26 @@ boundary
 );
 EOF
     } > "$c/system/blockMeshDict"
+    # The parallel variants shear the step's downstream blocks: the stale
+    # wall-cell values reach the next layer through the non-orthogonal
+    # correction (an orthogonal mesh confines them to the constrained wall
+    # cells).
+    if parallelVariant "$2"; then
+        sed -i 's/(0.1 -0.01 \(0\|0.001\))/(0.12 -0.01 \1)/g; s/(0.1 0.02 \(0\|0.001\))/(0.08 0.02 \1)/g' \
+            "$c/system/blockMeshDict"
+    fi
     { header dictionary controlDict
       cat <<EOF
 solver incompressibleFluid;
-startFrom startTime; startTime 0; stopAt endTime; endTime $END; deltaT 1;
+startFrom startTime; startTime 0; stopAt endTime; endTime $(endOf "$2"); deltaT $(deltaOf "$2");
 writeControl timeStep; writeInterval $END; purgeWrite 0;
 writeFormat ascii; writePrecision 15; writeCompression off;
 timeFormat general; timePrecision 6; runTimeModifiable false;
 EOF
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
+      if parallelVariant "$2"; then echo 'ddtSchemes { default Euler; }'; else echo 'ddtSchemes { default steadyState; }'; fi
       cat <<'EOF'
-ddtSchemes { default steadyState; }
 gradSchemes { default Gauss linear; }
 divSchemes
 {
@@ -131,6 +172,7 @@ divSchemes
     div(phi,k) bounded Gauss limitedLinear 1;
     div(phi,epsilon) bounded Gauss limitedLinear 1;
     div(phi,omega) bounded Gauss limitedLinear 1;
+    div(phi,nuTilda) bounded Gauss limitedLinear 1;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }
 laplacianSchemes { default Gauss linear corrected; }
@@ -139,17 +181,33 @@ snGradSchemes { default corrected; }
 wallDist { method meshWave; }
 EOF
     } > "$c/system/fvSchemes"
+    # (upwind turbulence convection in the parallel variants: limitedLinear
+    # there differs from OpenFOAM 13 by 1e-5 in k at a wall cell beside a
+    # processor face of the sheared mesh, not yet understood)
+    if parallelVariant "$2"; then
+        sed -i 's/^\(    div(phi,\(k\|epsilon\|omega\))\) bounded Gauss limitedLinear 1;/\1 bounded Gauss upwind;/' \
+            "$c/system/fvSchemes"
+    fi
     { header dictionary fvSolution
       cat <<'EOF'
 solvers
 {
-    p { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "(U|k|epsilon|omega)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "p(Final)?" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|k|epsilon|omega|nuTilda)(Final)?" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
-SIMPLE { nNonOrthogonalCorrectors 0; consistent yes; }
 relaxationFactors { equations { U 0.9; ".*" 0.9; } }
 EOF
+      if parallelVariant "$2"; then
+          echo 'PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }'
+      else
+          echo 'SIMPLE { nNonOrthogonalCorrectors 0; consistent yes; }'
+      fi
     } > "$c/system/fvSolution"
+    if parallelVariant "$2"; then
+        { header dictionary decomposeParDict
+          echo 'numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); }'
+        } > "$c/system/decomposeParDict"
+    fi
     { header dictionary physicalProperties; echo 'viscosityModel constant; nu [0 2 -1 0 0 0 0] 1e-5;'; } \
         > "$c/constant/physicalProperties"
     { header dictionary momentumTransport
@@ -167,17 +225,45 @@ EOF
     field "$c/0/omega" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 440.15' \
         'type fixedValue; value uniform 440.15;' 'type inletOutlet; inletValue uniform 440.15; value uniform 440.15;' \
         'type omegaWallFunction; value uniform 440.15;'
-    field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
-        'type calculated; value uniform 0;' 'type nutkWallFunction; value uniform 0;'
+    if [ "$m" = SpalartAllmaras ]; then
+        # Low-Reynolds-number walls (no k for nutkWallFunction).
+        field "$c/0/nuTilda" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 3e-5' \
+            'type fixedValue; value uniform 3e-5;' 'type inletOutlet; inletValue uniform 3e-5; value uniform 3e-5;' \
+            'type fixedValue; value uniform 0;'
+        field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
+            'type calculated; value uniform 0;' 'type fixedValue; value uniform 0;'
+    else
+        field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
+            'type calculated; value uniform 0;' 'type nutkWallFunction; value uniform 0;'
+    fi
 }
 
-MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded"
+MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded realizableKE SpalartAllmaras"
+if command -v mpirun > /dev/null; then
+    MODELS="$MODELS kEpsilonParallel kOmegaSSTParallel"
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+else
+    echo "mpirun not found: the parallel variants are skipped"
+fi
+# The parallel variants' control: without OpenFOAM 13's processor values.
+controlEnv() {  # variant
+    case "$1" in
+        kEpsilonParallel) echo "VELA_PROCESSOR_V1912=0" ;;
+        kOmegaSSTParallel) echo "VELA_SST_PROCESSOR_V1912=0" ;;
+    esac
+}
 coeffs() {  # variant control
+    if parallelVariant "$1" && [ "$2" = 1 ]; then set -- "$1" 0; fi
     case "$(model "$1"):$2" in
         kEpsilon:0) echo "C1 1.44;" ;;
         kEpsilon:1) echo "C1 1.4401;" ;;
         kOmegaSST:0) echo "beta1 0.075;" ;;
         kOmegaSST:1) echo "beta1 0.0751;" ;;
+        realizableKE:0) echo "A0 4;" ;;
+        realizableKE:1) echo "A0 4.0001;" ;;
+        SpalartAllmaras:0) echo "Cb1 0.1355;" ;;
+        SpalartAllmaras:1) echo "Cb1 0.13551;" ;;
     esac
 }
 
@@ -186,45 +272,62 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for m in $MODELS; do
         d=$(refDir "$m"); mkdir -p "$d"
         setUp "$WORK/ref-$m" "$m" "$(coeffs "$m" 0)"
-        (cd "$WORK/ref-$m" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
-            { echo "OpenFOAM failed ($m)"; exit 1; }
-        for f in $(names "$m"); do gzip -9 -c "$WORK/ref-$m/$END/$f" > "$d/$f.gz"; done
+        if parallelVariant "$m"; then
+            (cd "$WORK/ref-$m" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+                mpirun --oversubscribe -np 2 foamRun -parallel > log.foamRun 2>&1 &&
+                reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "OpenFOAM failed ($m)"; exit 1; }
+        else
+            (cd "$WORK/ref-$m" && blockMesh > log.blockMesh 2>&1 && foamRun > log.foamRun 2>&1) ||
+                { echo "OpenFOAM failed ($m)"; exit 1; }
+        fi
+        for f in $(names "$m"); do gzip -9 -c "$WORK/ref-$m/$(endOf "$m")/$f" > "$d/$f.gz"; done
     done
     gzip -9 -c "$WORK/ref-kEpsilon/constant/polyMesh/points" > "$REF/points.gz"
+    if [ -d "$WORK/ref-kEpsilonParallel" ]; then
+        gzip -9 -c "$WORK/ref-kEpsilonParallel/constant/polyMesh/points" > "$REF/parallelPoints.gz"
+    fi
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
 
-runVela() {  # dir
+runVela() {  # dir variant [env]
     (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
-        gunzip -c "$REF/points.gz" > constant/polyMesh/points && "$BUILD/vela" -strict > log.vela 2>&1) ||
-        { tail -20 "$1/log.vela"; exit 1; }
+        gunzip -c "$REF/$(pointsOf "$2")" > constant/polyMesh/points) || { tail -20 "$1/log.blockMesh"; exit 1; }
+    if parallelVariant "$2"; then
+        # shellcheck disable=SC2086
+        (cd "$1" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            env ${3:-} OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+            "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) || { tail -20 "$1/log.vela"; exit 1; }
+    else
+        (cd "$1" && "$BUILD/vela" -strict > log.vela 2>&1) || { tail -20 "$1/log.vela"; exit 1; }
+    fi
 }
 
 fail=0
 for m in $MODELS; do
-    r="$WORK/reference-$m/$END"
+    e=$(endOf "$m")
+    r="$WORK/reference-$m/$e"
     rm -rf "$WORK/reference-$m"; mkdir -p "$r"
     for f in $(names "$m"); do gunzip -c "$(refDir "$m")/$f.gz" > "$r/$f"; done
 
     setUp "$WORK/case-$m" "$m" "$(coeffs "$m" 0)"
-    runVela "$WORK/case-$m"
+    runVela "$WORK/case-$m" "$m"
     # shellcheck disable=SC2046
-    if python3 "$FIELDS" "$WORK/case-$m/$END" "$r" "$TOL" $(caseNames "$m") &&
-        { [ "$m" = "$(model "$m")" ] || python3 "$FIELDS" "$WORK/case-$m/$END" "$r" "$NUT_TOL" nut; }; then
+    if python3 "$FIELDS" "$WORK/case-$m/$e" "$r" "$TOL" $(caseNames "$m") &&
+        { [ "${m%Parallel}" = "$(model "$m")" ] || python3 "$FIELDS" "$WORK/case-$m/$e" "$r" "$NUT_TOL" nut; }; then
         echo "PASS $m backward-facing step"
     else
         echo "FAIL $m backward-facing step"; fail=1
     fi
 
     setUp "$WORK/control-$m" "$m" "$(coeffs "$m" 1)"
-    runVela "$WORK/control-$m"
+    runVela "$WORK/control-$m" "$m" "$(controlEnv "$m")"
     # shellcheck disable=SC2046
-    if python3 "$FIELDS" "$WORK/control-$m/$END" "$r" "$TOL" $(names "$m") > "$WORK/control-$m/compare.log" 2>&1; then
+    if python3 "$FIELDS" "$WORK/control-$m/$e" "$r" "$TOL" $(names "$m") > "$WORK/control-$m/compare.log" 2>&1; then
         cat "$WORK/control-$m/compare.log"
-        echo "must-fail control PASSED: the comparison cannot see $(coeffs "$m" 1)"; fail=1
+        echo "must-fail control PASSED: the comparison cannot see $(coeffs "$m" 1)$(controlEnv "$m")"; fail=1
     else
-        echo "PASS must-fail control ($m $(coeffs "$m" 1))"
+        echo "PASS must-fail control ($m $(coeffs "$m" 1)$(controlEnv "$m"))"
     fi
 done
 

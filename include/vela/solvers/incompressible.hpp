@@ -31,6 +31,10 @@
 #include "vela/mesh/ncc_remap.hpp"
 #include "vela/models/momentum_transport.hpp"
 
+namespace vela::parallel {
+struct DecomposedNcc;
+}  // namespace vela::parallel
+
 namespace vela::functionObjects {
 class FunctionObjectList;
 class PatchForces;
@@ -158,6 +162,7 @@ private:
 // solver's initial points, kept across rebuilds (layer_topology.cpp).
 struct LayerTopology;
 struct MeshToMeshChanger;
+struct MeshToMeshMapping;
 // dynamicMotionSolverFvMeshAMI: the original mesh and the motion's
 // reference points, kept across rebuilds (mesh_refinement.cpp).
 struct AmiTopology;
@@ -582,6 +587,9 @@ public:
     // (null when off) and the corrected new mesh flux of the last move.
     std::unique_ptr<NonConformalMeshPhiCorrection> meshPhiCorrection(double deltaT);
     Array<scalar> correctedMeshPhi_;
+    // remapStitchedFaceFields, then the patch values of the couples
+    // between regions (the eddy viscosity too).
+    void remapStitchedFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after, double dt);
     void remapStitchedFaceFields(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
                                  double deltaT);
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian
@@ -691,6 +699,15 @@ public:
     // times, the fields are mapped to the mesh of constant/meshes/<time>
     // and the solver is rebuilt on it. True if so: run() must return.
     bool changeMeshToMesh();
+    // The undecomposed and processor mesh directories of a decomposed run's
+    // current meshes after a meshToMesh swap (empty before one).
+    std::pair<std::string, std::string> meshToMeshMeshDirs() const;
+    bool changeMeshToMeshDecomposed(const std::string& meshTimeName, const std::string& regionDir,
+                                    const std::string& dir, PolyMesh tgt, io::MeshExtras extras);
+    std::vector<io::FieldData> meshToMeshFieldData();
+    bool finishMeshToMesh(const MeshToMeshMapping& m, PolyMesh&& tgt, io::MeshExtras&& extras, const std::string& dir,
+                          std::vector<io::FieldData>* mapped = nullptr,
+                          const std::function<void(io::FieldData&)>* mapFn = nullptr);
     bool meshToMeshActive() const { return meshToMesh_ != nullptr; }
     // Writes the swapped mesh at the first write time after a swap.
     void writeMeshToMeshMesh() const;
@@ -923,6 +940,8 @@ protected:
     void moveBodies(bool firstIter);
     // The body motion's new points (it is made on the first call).
     std::vector<Vec3> bodyPoints(const fv::MeshMotion& motion, bool firstIter);
+    void ensureBodyMotion(const fv::MeshMotion& motion);
+    const BodyMotion* startedBodyMotion();
     // Velocities bodies publish (sixDoF CofGvelocity) for drivenLinearMotion.
     std::map<std::string, Vec3> publishedVelocities_;
     // v2412 cOfGdisplacement: each body's summed centre-of-rotation moves.
@@ -935,6 +954,9 @@ protected:
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
     std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
+    // Decomposed runs with non-conformal couples: the whole mesh, stitched
+    // on every processor (parallel/split_ncc).
+    std::shared_ptr<parallel::DecomposedNcc> nccDecomposed_;
     std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
     long long motionTimeIndex_ = -1;     // time step of the last move
     Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level

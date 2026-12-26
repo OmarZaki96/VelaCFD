@@ -45,9 +45,11 @@
 #include "vela/lagrangian/cloud_files.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 #include "vela/lagrangian/tracking.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/utilities/cloud_files.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/foam_hash.hpp"
 #include "vela/utilities/reconstruct_par_mesh.hpp"
 
 namespace vela::utilities {
@@ -2359,6 +2361,18 @@ int runDecomposePar(const std::vector<std::string>& argv) {
 }
 
 int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
+    // OpenFOAM 13 non-conformal couples keep their patches as written
+    // (no cyclicAMI stand-in), moving or decomposed.
+    struct CoupleScope {
+        CoupleScope() {
+            allowMovingNonConformalStitch(true);
+            allowDecomposedNonConformalStitch(true);
+        }
+        ~CoupleScope() {
+            allowMovingNonConformalStitch(false);
+            allowDecomposedNonConformalStitch(false);
+        }
+    } coupleScope;
     Args a;
     const char* tool = hooks ? hooks->tool : "decomposePar";
     try {
@@ -2622,9 +2636,20 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         std::vector<std::vector<label>> ncPolyFaces;
         if (nonConformal) {
             const fs::path pf = fs::path(io::polyMeshDir(a.caseDir, a.region)).parent_path() / "fvMesh/polyFaces";
-            if (!io::fileExists(pf.string()))
-                throw std::runtime_error(pf.string() + ": missing (the non-conformal couples' poly faces)");
-            auto byName = readNonConformalPolyFaces(pf.string());
+            // (No file: a mesh as createNonConformalCouples leaves it without
+            // fvMesh/polyFaces, its couples not stitched yet; OpenFOAM 13
+            // stitches them when the mesh is read.)
+            std::map<std::string, std::vector<label>> byName;
+            if (io::fileExists(pf.string())) {
+                byName = readNonConformalPolyFaces(pf.string());
+            } else {
+                for (const Patch& p : mesh.patches)
+                    if (p.type.rfind("nonConformal", 0) == 0 && p.size != 0)
+                        throw std::runtime_error(pf.string() + ": missing (the non-conformal couples' poly faces)");
+                const std::vector<std::vector<label>> st = stitchedNonConformalPolyFaces(mesh);
+                for (std::size_t q = 0; q < st.size(); ++q)
+                    if (!st[q].empty()) byName[mesh.patches[q].name] = st[q];
+            }
             ncPolyFaces.resize(mesh.patches.size());
             for (std::size_t q = 0; q < mesh.patches.size(); ++q)
                 if (auto it = byName.find(mesh.patches[q].name); it != byName.end()) ncPolyFaces[q] = it->second;
@@ -3981,6 +4006,18 @@ int uncollateProcessors(const fs::path& root, const char* tool) {
 int runReconstructPar(const std::vector<std::string>& argv) { return runReconstructParWith(argv, nullptr); }
 
 int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* hooks) {
+    // OpenFOAM 13 non-conformal couples keep their patches as written
+    // (no cyclicAMI stand-in), moving or decomposed.
+    struct CoupleScope {
+        CoupleScope() {
+            allowMovingNonConformalStitch(true);
+            allowDecomposedNonConformalStitch(true);
+        }
+        ~CoupleScope() {
+            allowMovingNonConformalStitch(false);
+            allowDecomposedNonConformalStitch(false);
+        }
+    } coupleScope;
     Args a;
     const char* tool = hooks ? hooks->tool : "reconstructPar";
     try {
@@ -5125,25 +5162,19 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                 // the tet point reversed where the face's orientation relative
                 // to the cell differs (particle::procTetPt); the barycentric
                 // coordinates kept. positions is recomputed on the whole mesh.
+                // OpenFOAM 13 keeps the barycentric form in positions (no
+                // coordinates file) and names the fields by class, in the
+                // order of its object table.
+                const std::string coordName = of13 ? "positions" : "coordinates";
                 std::set<std::string> clouds;
                 for (int p = 0; p < nProcs; ++p)
                     for (const auto& e : fs::directory_iterator(procDir(p) / t / "lagrangian", ec))
                         if (e.is_directory(ec)) clouds.insert(e.path().filename().string());
                 for (const std::string& cloudName : clouds) {
-                    // OpenFOAM 13 writes the coordinates as positions
-                    // (IOPosition), and no other locations file.
-                    auto coordPath = [&](const fs::path& cdir) {
-                        const std::string c = (cdir / "coordinates").string(), q = (cdir / "positions").string();
-                        if (io::fileExists(c)) return c;
-                        if (io::fileExists(q) && cloud::fileClass(q) == "IOPosition") return q;
-                        return std::string();
-                    };
-                    bool any = false, barycentricPositions = false;
-                    for (int p = 0; p < nProcs && !any; ++p) {
-                        const std::string c = coordPath(procDir(p) / t / "lagrangian" / cloudName);
-                        any = !c.empty();
-                        barycentricPositions = any && fs::path(c).filename() == "positions";
-                    }
+                    bool any = false;
+                    for (int p = 0; p < nProcs && !any; ++p)
+                        any = io::fileExists((procDir(p) / t / "lagrangian" / cloudName / coordName).string());
+                    const bool barycentricPositions = false;  // OpenFOAM 13 positions: written above
                     if (!any) continue;
                     std::cout << "Reconstructing lagrangian fields for cloud " << cloudName << "\n";
                     const std::string loc = t + "/lagrangian/" + cloudName;
@@ -5155,8 +5186,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     std::map<std::string, cloud::ListFile> joined;
                     for (int p = 0; p < nProcs; ++p) {
                         const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
-                        const std::string cpath = coordPath(cdir);
-                        if (!cpath.empty()) {
+                        const std::string cpath = (cdir / coordName).string();
+                        if (io::fileExists(cpath)) {
                             cloud::ListFile c = cloud::readList(cpath);
                             if (!haveCoords) {
                                 coords = cloud::emptyLike(c);
@@ -5196,8 +5227,46 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             for (std::size_t k = 0; k < part.size(); ++k) cloud::appendElement(it->second, part, k);
                         }
                     }
-                    if (barycentricPositions) cloud::writeList((outDir / "positions").string(), coords, loc, opts);
-                    if (!barycentricPositions) cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
+                    if (of13) {
+                        coords.object = "positions";
+                        cloud::writeList((outDir / "positions").string(), coords, loc, opts);
+                        // The fields by class (label, scalar, vector,
+                        // sphericalTensor, symmTensor, tensor), each class in
+                        // the order of IOobjectList::lookupClass: the cloud's
+                        // objects (positions too) on the first processor
+                        // that has it, in a 128-bucket table, picked into a
+                        // table as large as that list.
+                        std::vector<std::string> objects{"positions"};
+                        for (int p = 0; p < nProcs; ++p) {
+                            const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
+                            if (!io::fileExists((cdir / coordName).string())) continue;
+                            objects.clear();
+                            for (const auto& e : fs::directory_iterator(cdir, ec))
+                                if (e.is_regular_file(ec)) objects.push_back(e.path().filename().string());
+                            std::sort(objects.begin(), objects.end());
+                            break;
+                        }
+                        utilities::FoamHashOrder all;
+                        for (const std::string& o : objects) all.insert(o);
+                        for (const char* cls : {"labelField", "scalarField", "vectorField", "sphericalTensorField",
+                                                "symmTensorField", "tensorField"}) {
+                            utilities::FoamHashOrder picked(objects.size());
+                            for (const std::string& o : all.keys())
+                                if (joined.count(o) && joined[o].cls == cls) picked.insert(o);
+                            const std::vector<std::string> ks = picked.keys();
+                            if (ks.empty()) continue;
+                            const std::string kind = std::string(cls).substr(0, std::string(cls).size() - 5);
+                            std::cout << "\n    Reconstructing lagrangian " << kind << "Fields\n\n";
+                            for (const std::string& n : ks) {
+                                std::cout << "        " << n << "\n";
+                                joined[n].uniformForm = true;
+                                cloud::writeList((outDir / n).string(), joined[n], loc, opts);
+                            }
+                        }
+                        std::cout << "\n";
+                        continue;
+                    }
+                    cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
                     // positions: the points on the whole mesh, with the cell
                     if (!barycentricPositions) {
                         if (!track) {

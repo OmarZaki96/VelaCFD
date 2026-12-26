@@ -249,6 +249,15 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     // OpenFOAM 13 (Foundation) cases: its viscous stress form and, for e,
     // its pressure work div(phi, p/rho).
     foundationStress_ = foundationPressureWork_ = io::foundationCompressibleForms();
+    // OpenFOAM 13 isothermalFluid: no energy equation (thermophysicalPredictor
+    // is thermo.correct()).
+    if (io::foundationDialect() && region.empty()) {
+        try {
+            isothermal_ = io::readDictionary(caseDir + "/system/controlDict")
+                              .getOrDefault<std::string>("solver", "") == "isothermalFluid";
+        } catch (const std::exception&) {
+        }
+    }
     // Legacy applications on OpenFOAM 13 cases: OpenFOAM 13's momentum
     // transport library (its stress form), with the application's own
     // energy equation.
@@ -3864,6 +3873,9 @@ void RhoPimpleSolver::step() {
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
     const bool correctPhi = meshDynamic() && d.getOrDefault<bool>("correctPhi", true);
     const bool moveMeshOuter = meshMoving() && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    // OpenFOAM 13 repeats the flux correction after a refinement in every outer corrector.
+    const bool topoOuter =
+        io::foundationDialect() && topoChanged_ && d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshDynamic()) d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     // pimpleControl::loop (v1912), with the PIMPLE residualControl; OpenFOAM
     // Foundation cases: the outerCorrectorResidualControl.
@@ -3889,7 +3901,10 @@ void RhoPimpleSolver::step() {
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             moveMesh(correctPhi, final);
             profileMark("mesh motion");
-        } else if (outer == 1 && topoChanged_ && correctPhi) {
+        } else if (topoChanged_ && correctPhi && (outer == 1 || topoOuter)) {
+            // OpenFOAM 13 (motionCorrector) repeats this in every outer
+            // corrector that moves the mesh (moveMeshOuterCorrectors), from
+            // the Uf of the previous corrector; v1912/v2412 only once.
             // The mesh was refined: phi from the mapped rhoUf, CorrectPhi.
             correctPhiTopoChange();
             profileMark("mesh motion");

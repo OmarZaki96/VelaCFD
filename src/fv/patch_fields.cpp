@@ -1,6 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/parser.hpp"
 
 #include <stdexcept>
 #include <type_traits>
@@ -508,6 +509,7 @@ void EmptyPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) cons
 // --------------------------------------------------------- symmetry
 template <class T>
 void SymmetryPatchField<T>::evaluate(const T* internal, T* boundary) const {
+    mapped_ = false;
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
     T* b = boundary + this->bstart_;
@@ -653,7 +655,8 @@ void setFilmPyrolysisCouplingActive(bool active) { filmPyrolysisCoupling = activ
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
            t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" ||
-           t == "processorCyclic" || t == "nonConformalCyclic" || t == "nonConformalError";
+           t == "processorCyclic" || t == "nonConformalCyclic" || t == "nonConformalError" ||
+           t == "nonConformalProcessorCyclic";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -927,6 +930,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     using K = typename M::Kind;
     PatchFieldSpec<T> spec = specIn;
     const Patch& p = ctx.patches().at(patchi);
+    // OpenFOAM 13 reads the conditions' functions of time with the time's
+    // user unit (crank-angle degrees in an engine case): a table without
+    // units, as decomposePar writes it, has its arguments in that unit.
+    const Function1ArgumentUnit userTime(io::foundationDialect() ? io::userTimeUnitSeconds() : 1.0);
     std::string t = spec.type;
     if (t.empty()) {
         t = isConstraintPatchType(p.type) ? p.type : "zeroGradient";

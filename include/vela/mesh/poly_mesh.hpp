@@ -42,6 +42,11 @@ struct PatchCoupling {
     // source of the intersection).
     std::string neighbourRegion;
     bool nonConformalOwner{false};
+    // nonConformalProcessorCyclic (a decomposed run): the nonConformalCyclic
+    // patch it carries the cross-processor part of, and the processor on the
+    // other side.
+    std::string referPatch;
+    int neighbProcNo{-1};
     // nonConformalCyclic on a moving mesh: stitched again at every move,
     // with room for more stitched faces than the first stitch makes.
     bool stitchMoving{false};

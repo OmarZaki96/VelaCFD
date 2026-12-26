@@ -256,7 +256,8 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         return f;
     }
 
-    if (const Dictionary* spec = d.findDict("internalField")) {
+    const Dictionary* internalSpec = d.findDict("internalField");
+    if (const Dictionary* spec = internalSpec) {
         // OpenFOAM 14: a field function sets the internal values.
         const std::string type = spec->found("type") ? spec->get<std::string>("type") : "";
         if (!internalFieldFunction() ||
@@ -310,6 +311,9 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         for (const std::string& k : f.boundaryField.keys()) {
             Dictionary* pd = f.boundaryField.findDict(k);
             if (!pd || !pd->found("type") || pd->get<std::string>("type") != "functionalFixedValue") continue;
+            // Values Vela wrote (a restart, the refiner's rebuilt case): read
+            // as they are.
+            if (pd->found("value") && !pd->findDict("value")) continue;
             const Dictionary* spec = pd->findDict("value");
             // (a value already evaluated, as Vela's decomposePar writes it)
             if (!spec && pd->found("value")) continue;
@@ -481,7 +485,18 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
             if (!constraintFieldFits(p.type, pi.type))
                 throw ParseError(ctx + ": boundaryField/" + pi.name + ": patch type '" + pi.type +
                                  "' not constraint type '" + p.type + "' (OpenFOAM stops here)");
-            if (pd->found("value")) {
+            const Entry* ve = pd->findEntry("value");
+            // `value $internalField;` (setConstraintTypes) of a field whose
+            // internal values come from an OpenFOAM 14 field function: a
+            // dictionary, which coupled patches never read.
+            if (ve && ve->isDict() &&
+                (pi.type.rfind("nonConformal", 0) == 0 || pi.type.rfind("cyclic", 0) == 0 ||
+                 pi.type.rfind("processor", 0) == 0) &&
+                internalSpec) {
+                markAllUsed(*ve);
+                ve = nullptr;
+            }
+            if (ve) {
                 TokenStream ts(pd->lookupStream("value"), ctx + ": boundaryField/" + pi.name + "/value");
                 readFieldValue(ts, f.nComponents, p.valueUniform, p.value);
                 ts.expectEnd();
@@ -495,6 +510,7 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 // stitched faces.)
                 if (patchSizes && i < patchSizes->size() && !p.valueUniform && p.type != "empty" &&
                     pi.type != "nonConformalCyclic" && pi.type != "nonConformalError" &&
+                    pi.type != "nonConformalProcessorCyclic" &&
                     pi.type != "nonConformalMappedWall" &&
                     p.value.size() !=
                         static_cast<std::size_t>((*patchSizes)[i]) * static_cast<std::size_t>(f.nComponents)) {

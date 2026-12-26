@@ -49,6 +49,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/utilities/patch_entries.hpp"
 
 namespace vela::utilities {
@@ -83,7 +84,11 @@ struct Mesh {
     }
 };
 
-bool isProcessorType(const std::string& t) { return t == "processor" || t == "processorCyclic"; }
+// (OpenFOAM 13's nonConformalProcessorCyclic patches have no faces of their
+// own: they go with the processor patches.)
+bool isProcessorType(const std::string& t) {
+    return t == "processor" || t == "processorCyclic" || t == "nonConformalProcessorCyclic";
+}
 
 P3 sub(const P3& a, const P3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
 double magSqr(const P3& a) { return a[0] * a[0] + a[1] * a[1] + a[2] * a[2]; }
@@ -615,6 +620,18 @@ std::vector<P3> readPointsDouble(const fs::path& dir) {
 
 Mesh readMesh(const fs::path& dir) {
     io::MeshExtras ex;
+    // OpenFOAM 13 non-conformal couples keep their patches as they are (not
+    // the cyclicAMI pair a solver without the stitch runs them as).
+    struct StitchScope {
+        StitchScope() {
+            allowMovingNonConformalStitch(true);
+            allowDecomposedNonConformalStitch(true);
+        }
+        ~StitchScope() {
+            allowMovingNonConformalStitch(false);
+            allowDecomposedNonConformalStitch(false);
+        }
+    } stitchScope;
     const PolyMesh pm = io::readPolyMesh(dir.string(), &ex, false);
     Mesh m;
     m.pts = readPointsDouble(dir);

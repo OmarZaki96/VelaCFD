@@ -38,6 +38,7 @@
 #include "vela/lagrangian/cloud_files.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/split_ncc.hpp"
 #include "vela/utilities/cloud_files.hpp"
 
 namespace vela::lagrangian {
@@ -2885,8 +2886,7 @@ void KinematicCloud::readProperties() {
             if (fc.found("minDiameter")) film_.minDiameter = fc.get<double>("minDiameter");
             if (fc.found("parcelTypes") && !fc.get<std::vector<label>>("parcelTypes").empty())
                 refuse("surfaceFilmModel", rel + ": thermoSurfaceFilm parcelTypes is not supported yet");
-            if (reacting_.spray)
-                refuse("surfaceFilmModel", rel + ": " + fm + " in spray clouds is not supported yet");
+            if (reacting_.spray) refuse("surfaceFilmModel", rel + ": " + fm + " in spray clouds is not supported yet");
             if (it == "absorb")
                 film_.interaction = 0;
             else if (it == "bounce")
@@ -3786,7 +3786,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
         throw std::logic_error("cloud " + name_ + ": spray parcel data missing");
     const scalar* L = mesh_.cellLengthScale().data();
     const PatchRule* rules = rules_.data();
-    const bool wallVel = wallVel_;
+    // OpenFOAM 13 MomentumCloud::patchData: the wall's tangential velocity
+    // from U only on a static mesh.
+    const bool wallVel = wallVel_ && !(foundation_ && mesh_.moving());
     const Vec3* wU1 = wallVel ? wallU1_.data() : nullptr;
     const Vec3* wU0 = wallVel ? wallU0_.data() : nullptr;
     const char* wFix = wallVel ? wallFix_.data() : nullptr;
@@ -4620,6 +4622,18 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                         } else if (onBoundaryFace(m, s)) {
                             s.tetFace = s.face;
                             const label patch = m.facePatch[s.face - m.nInternalFaces];
+                            // particle::hitFace: OpenFOAM 13 non-conformal
+                            // couples of the face's patch first.
+                            if (m.nccOffsets) {
+                                const int crossed = hitNonConformal(m, s, f * sv - dev, f, ok);
+                                if (!ok) break;
+                                if (crossed == 2) {
+                                    // To the processor of the face hit.
+                                    swp[i] = 2;
+                                    break;
+                                }
+                                if (crossed == 1) continue;
+                            }
                             const label pf = fKOfB ? fKOfB[s.face - m.nInternalFaces] : -1;
                             if (pf >= 0) {
                                 // ThermoSurfaceFilm::transferParcel (consumes
@@ -4690,8 +4704,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
                                             // axis of nf's smallest magnitude (first on
                                             // ties) crossed with nf.
                                             Vec3 u{};
-                                            const scalar ax = std::abs(nf.x), ay = std::abs(nf.y),
-                                                         az = std::abs(nf.z);
+                                            const scalar ax = std::abs(nf.x), ay = std::abs(nf.y), az = std::abs(nf.z);
                                             if (ax <= ay && ax <= az)
                                                 u.x = 1;
                                             else if (ay <= az)
@@ -7479,7 +7492,7 @@ void KinematicCloud::inject(double time, double deltaT) {
     std::vector<scalar> lagDt, sf0;
     std::vector<label> directNew;  // placed by coordinates: not located
     std::vector<label> fromInjector, injAdded(injectors_.size(), 0);
-    std::vector<scalar> pHost;  // the carrier pressure (spray parcels)
+    std::vector<scalar> pHost;         // the carrier pressure (spray parcels)
     std::vector<Vec3> UbHost, UcHost;  // patchInjection patchValue / zeroGradient velocities
     HostParcels keptNew;
     // Places the new parcels (particle(mesh, position, celli): tracking
@@ -7517,7 +7530,11 @@ void KinematicCloud::inject(double time, double deltaT) {
                 if (dn[i]) return;
                 TrackState s = ps[i];
                 bool ok = true;
-                if (!locateFromCentre(mv, s, px[i], ok)) failed[0] = 1;
+                // v2412 particle::locate (boundaryFail false): a position
+                // outside the mesh leaves the parcel on the boundary face
+                // the track from the centre reached, without a warning.
+                const bool inside = locateFromCentre(mv, s, px[i], ok);
+                if (!ok || (!inside && !mv.v2412)) failed[0] = 1;
                 ps[i] = s;
             });
         if (failed_.toHost()[0])
@@ -8015,7 +8032,11 @@ void KinematicCloud::inject(double time, double deltaT) {
                     mesh_.cellFaces()[static_cast<std::size_t>(mesh_.cellOffsets()[static_cast<std::size_t>(cell)])];
                 st.tetPt = 1;
                 st.face = -1;
-                st.stepFraction = 0;
+                // v2412: particle(mesh, position, celli) starts at step
+                // fraction 1, so on a moving mesh it is located in the moved
+                // geometry; checkParcelProperties then sets the step
+                // fraction (sf0).
+                st.stepFraction = !foundation_ && io::v2412Dialect() ? 1 : 0;
                 if (direct) st = st13;
                 pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, in.injectorId);
                 if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
@@ -9263,24 +9284,51 @@ void unpackParcel(const unsigned char*& in, HostParcels& h) {
 
 void KinematicCloud::transferParcels(scalar dt, bool correct) {
     const PolyMesh& pm = mesh_.mesh();
-    // Neighbour processors in ascending order (one processor patch each).
-    std::vector<std::size_t> order(procPatches_.size());
-    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        return procPatches_[a].neighbProcNo < procPatches_[b].neighbProcNo;
-    });
+    const parallel::DecomposedNcc* ncc = nccTransfer_;
+    const int me = parallel::myRank();
+    // The processors parcels go to and come from, in ascending order: the
+    // processor-patch neighbours (one patch each), or every other processor
+    // with non-conformal couples (a ray may hit a face of any of them).
+    std::vector<int> peers;
+    if (ncc) {
+        for (int r = 0; r < parallel::nRanks(); ++r)
+            if (r != me) peers.push_back(r);
+    } else {
+        for (const auto& p : procPatches_) peers.push_back(p.neighbProcNo);
+        std::sort(peers.begin(), peers.end());
+    }
+    auto peerOf = [&](int rank) -> std::size_t {
+        return static_cast<std::size_t>(std::lower_bound(peers.begin(), peers.end(), rank) - peers.begin());
+    };
     auto patchOfFace = [&](label face) -> std::size_t {
         for (std::size_t i = 0; i < procPatches_.size(); ++i)
             if (face >= procPatches_[i].start && face < procPatches_[i].start + procPatches_[i].size) return i;
         throw std::logic_error("cloud " + name_ + ": a parcel left through a face of no processor patch");
     };
+    auto patchOfRank = [&](int rank) -> std::size_t {
+        for (std::size_t i = 0; i < procPatches_.size(); ++i)
+            if (procPatches_[i].neighbProcNo == rank) return i;
+        throw std::logic_error("cloud " + name_ + ": a parcel came from a processor without a processor patch");
+    };
+    std::size_t perParcel = sizeof(label);  // the transfer kind first
+    {
+        HostParcels probe;
+        probe.nY = parcels_.nY;
+        probe.nSpray = parcels_.nSpray;
+        forEachParcelField(probe, [&](auto& v, int count) {
+            using T = typename std::decay_t<decltype(v)>::value_type;
+            perParcel += sizeof(T) * static_cast<std::size_t>(count);
+        });
+    }
     for (int pass = 0;; ++pass) {
         if (pass > 100000) throw std::runtime_error("cloud " + name_ + ": parcels keep changing processor");
-        // The parcels that stopped on a processor face, in parcel order, go
-        // to their neighbour (the face index local to the patch); the others
-        // stay in order (deleted ones are dropped).
-        std::vector<std::vector<unsigned char>> out(procPatches_.size());
-        std::vector<long long> nOut(procPatches_.size(), 0);
+        // The parcels that stopped on a processor face (kind 1, the face
+        // index local to the patch) or whose couple ray hit a face of another
+        // processor (kind 2, the face of the whole mesh), in parcel order, go
+        // there in one message per processor; the others stay in order
+        // (deleted ones are dropped).
+        std::vector<std::vector<unsigned char>> out(peers.size());
+        std::vector<long long> nOut(peers.size(), 0);
         const label n = parcels_.size();
         if (n > 0 && parcels_.sw.size() == n) {
             const std::vector<label> sw = parcels_.sw.toHost();
@@ -9299,11 +9347,24 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
                         stay.append(h, k);
                         continue;
                     }
-                    const std::size_t i = patchOfFace(h.state[k].face);
                     TrackState& st = h.state[k];
-                    st.face -= procPatches_[i].start;  // prepareForParallelTransfer
-                    packParcel(h, k, out[i]);
-                    ++nOut[i];
+                    int rank = 0;
+                    const label kind = sw[k];
+                    if (kind == 2) {
+                        // prepareForNonConformalCyclicTransfer: the face and
+                        // the position travel as they are.
+                        const label g = st.face;
+                        rank = ncc->ownerRankOf(g);
+                    } else {
+                        const std::size_t i = patchOfFace(st.face);
+                        st.face -= procPatches_[i].start;  // prepareForParallelTransfer
+                        rank = procPatches_[i].neighbProcNo;
+                    }
+                    const std::size_t d = peerOf(rank);
+                    const auto* kb = reinterpret_cast<const unsigned char*>(&kind);
+                    out[d].insert(out[d].end(), kb, kb + sizeof(label));
+                    packParcel(h, k, out[d]);
+                    ++nOut[d];
                 }
                 parcels_.upload(stay);
                 parcels_.sw.resize(0);
@@ -9313,47 +9374,55 @@ void KinematicCloud::transferParcels(scalar dt, bool correct) {
         for (long long c : nOut) sent += c;
         if (!parallel::any(sent > 0)) break;
         // Counts, then the parcels.
-        std::vector<long long> nIn(procPatches_.size(), 0);
+        std::vector<long long> nIn(peers.size(), 0);
         {
             parallel::Exchange ex;
-            for (std::size_t i = 0; i < procPatches_.size(); ++i)
-                ex.receive(procPatches_[i].neighbProcNo, 7441, &nIn[i], sizeof(long long));
-            for (std::size_t i = 0; i < procPatches_.size(); ++i)
-                ex.send(procPatches_[i].neighbProcNo, 7441, &nOut[i], sizeof(long long));
+            for (std::size_t i = 0; i < peers.size(); ++i) ex.receive(peers[i], 7441, &nIn[i], sizeof(long long));
+            for (std::size_t i = 0; i < peers.size(); ++i) ex.send(peers[i], 7441, &nOut[i], sizeof(long long));
             ex.waitAll();
         }
-        std::size_t perParcel = 0;
-        {
-            HostParcels probe;
-            probe.nY = parcels_.nY;
-            probe.nSpray = parcels_.nSpray;
-            forEachParcelField(probe, [&](auto& v, int count) {
-                using T = typename std::decay_t<decltype(v)>::value_type;
-                perParcel += sizeof(T) * static_cast<std::size_t>(count);
-            });
-        }
-        std::vector<std::vector<unsigned char>> in(procPatches_.size());
+        std::vector<std::vector<unsigned char>> in(peers.size());
         {
             parallel::Exchange ex;
-            for (std::size_t i = 0; i < procPatches_.size(); ++i) {
+            for (std::size_t i = 0; i < peers.size(); ++i) {
                 in[i].resize(static_cast<std::size_t>(nIn[i]) * perParcel);
-                if (nIn[i] > 0) ex.receive(procPatches_[i].neighbProcNo, 7442, in[i].data(), in[i].size());
+                if (nIn[i] > 0) ex.receive(peers[i], 7442, in[i].data(), in[i].size());
             }
-            for (std::size_t i = 0; i < procPatches_.size(); ++i)
-                if (nOut[i] > 0) ex.send(procPatches_[i].neighbProcNo, 7442, out[i].data(), out[i].size());
+            for (std::size_t i = 0; i < peers.size(); ++i)
+                if (nOut[i] > 0) ex.send(peers[i], 7442, out[i].data(), out[i].size());
             ex.waitAll();
         }
-        // correctAfterParallelTransfer: the patch face, its cell, the tet
-        // point counted from the other end of the (reversed) face, reflected.
+        // In processor order: correctAfterParallelTransfer (the patch face,
+        // its cell, the tet point counted from the other end of the reversed
+        // face, reflected) or correctAfterNonConformalCyclicTransfer (located
+        // from the hit face's cell, left on the face).
         HostParcels R;
         R.nY = parcels_.nY;
         R.nSpray = parcels_.nSpray;
-        for (std::size_t oi : order) {
+        const TrackMeshView hv = ncc ? mesh_.hostView() : TrackMeshView{};
+        for (std::size_t oi = 0; oi < peers.size(); ++oi) {
             const unsigned char* p = in[oi].data();
             for (long long m = 0; m < nIn[oi]; ++m) {
+                label kind = 0;
+                std::memcpy(&kind, p, sizeof(label));
+                p += sizeof(label);
                 unpackParcel(p, R);
                 TrackState& st = R.state.back();
-                const label face = procPatches_[oi].start + st.face;
+                if (kind == 2) {
+                    const label lf = ncc->localFaceOf(st.face);
+                    if (lf < 0)
+                        throw std::logic_error("cloud " + name_ + ": a couple parcel came to the wrong processor");
+                    const Vec3 pos{st.y.b, st.y.c, st.y.d};
+                    bool ok = true;
+                    locate13(hv, st, pos, pm.owner[static_cast<std::size_t>(lf)], ok);
+                    if (!ok)
+                        throw std::runtime_error("cloud " + name_ +
+                                                 ": a parcel crossing a couple could not be located");
+                    st.face = st.tetFace;
+                    continue;
+                }
+                const std::size_t pi = patchOfRank(peers[oi]);
+                const label face = procPatches_[pi].start + st.face;
                 st.face = face;
                 st.tetFace = face;
                 st.cell = pm.owner[static_cast<std::size_t>(face)];
@@ -12304,10 +12373,9 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
         // <time> or <time>/<region>.
         const std::filesystem::path td(timeDir);
         const std::string tn = td.filename().string();
-        const bool region = !tn.empty() && !(std::isdigit(static_cast<unsigned char>(tn[0])) || tn[0] == '-' ||
-                                             tn[0] == '.');
-        const double t0 =
-            userToSeconds(std::stod(region ? td.parent_path().filename().string() : tn));
+        const bool region =
+            !tn.empty() && !(std::isdigit(static_cast<unsigned char>(tn[0])) || tn[0] == '-' || tn[0] == '.');
+        const double t0 = userToSeconds(std::stod(region ? td.parent_path().filename().string() : tn));
         for (Injector& in : injectors_) in.time0 = t0;
         cdTime0_ = t0;  // PatchCollisionDensity time0
     } catch (const std::exception&) {

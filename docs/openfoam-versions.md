@@ -894,9 +894,9 @@ compressibleInterFoam, and matches OpenFOAM 13 to 1e-9 or better:
   sloshingTank2D tutorial match OpenFOAM 13 to 1e-9. `correctPhi` solves
   OpenFOAM 13's compressible pcorr equation (`ddt(psiByRho, pcorr)`, the
   previous step's `rAU`, the divergence of the step's start) but still
-  differs from OpenFOAM 13 by about 5e-9 per step, and a `noSlip` wall
-  that moves with the mesh (rather than `movingWallVelocity`) differs
-  more.
+  differs from OpenFOAM 13 by about 5e-9 per step. A `noSlip` wall that
+  moves with the mesh takes the mesh's normal velocity, as OpenFOAM 13's
+  (the rocking tank with `noSlip` walls matches to 5e-10).
 - With turbulence, each phase's conductivity gains `rho Cp nut` (OpenFOAM
   13's compressibleVoF transport model; there is no `alphat` field).
 - `prghEntrainmentPressure` (the entrainment total pressure under
@@ -1011,6 +1011,60 @@ Checked against OpenFOAM 13: SnakeRiverCanyon with tight solvers, 3 steps,
 differ by 2 cm out of 50 m); gate foundationMovingMesh (SBRStress and
 Laplacian solvers on a box pressed onto a wavy terrain) 1e-15.
 
+### Potential free surface (isothermalFluid, OpenFOAM 13)
+
+The potentialFreeSurfaceOscillatingBox and
+potentialFreeSurfaceMovingOscillatingBox tutorials (`solver
+isothermalFluid;`, a `waveSurfacePressure` p_rgh and a
+`pressureInletOutletParSlipVelocity` U on the free surface) run as
+`buoyantPimpleFoam` with OpenFOAM 13's rules:
+
+- isothermalFluid solves no energy equation (the thermo is only
+  corrected).
+- `waveSurfacePressure`: p_rgh = -rho g.zeta with the patch density, and
+  zeta stores its old time only once in the first time step (v1912 stores
+  it twice). zeta is written with the fields.
+- foamRun's time step: the step grows by at most `deltaTFactor` (1.2) per
+  step, limited by `maxCo` and `maxDeltaT` (v1912 limits the growth to
+  1 + 0.1 maxCo/Co).
+- `sine` and `square` Function1 read `amplitude` (a Function1),
+  `frequency`, `start` and `level` (required).
+- A surfaceFieldValue `faceZone` given as a dictionary (`type box; zone {
+  type patch; patch <name>; }`) is built by the zone generators, as
+  createZones.
+- On a moving mesh: divrhoU before the move, then the move, gh, the flux of
+  rhoUf with correctUphiBCs, pcorr (fixed where p_rgh fixes its value),
+  the relative flux, and rhoUf corrected after each pressure corrector.
+- The free surface velocity's snGrad comes from its coefficients (as every
+  mixed condition of every version), also between their update and the
+  next evaluation: when the flux at a face turns inward, the stress
+  gradient of the momentum equation sees the new inflow coefficients with
+  the old face value.
+
+Checked against OpenFOAM 13 with tight solvers: both tutorials (static 2 s,
+moving 3 s) 1e-12; gate foundationPotentialFreeSurface (the same geometry,
+shortened, built by blockMesh) to round-off.
+
+### Rigid bodies in incompressibleVoF (OpenFOAM 13)
+
+A floating body (`rigidBodyMotion` motion solver in
+`constant/dynamicMeshDict`) in an `incompressibleVoF` case moves its mesh
+points as OpenFOAM 13 does: with one body, a point at weight w moves by the
+septernion interpolation of the body's transformation, translation scaled
+by w and rotation `pow(q, w)` (the quaternion's angle from `acos`, whose
+round-off at small angles OpenFOAM 13's points carry); weights within
+machine epsilon of 0 or 1 stay fixed or move rigidly. The
+`rigidBodyForces` function object (`body <name>;`) writes OpenFOAM 13's
+format, and so does `forces` in Foundation cases:
+`postProcessing/<name>/<startTime>/<type>.dat` with the
+`# Time ... forces(pressure viscous) moments(pressure viscous)` header
+(`rigidBodyForces` rows also give the body origin, its centre of
+rotation), computed when written.
+
+Checked against OpenFOAM 13 with tight solvers: gate
+foundationRigidBodyVoF (a 2-D floating box with Pz and Ry joints, 10 steps
+with three moving outer correctors) to round-off.
+
 ### XiFluid (OpenFOAM 13)
 
 A Foundation `XiFluid` case runs OpenFOAM 13's rewritten b-Xi model, not
@@ -1117,8 +1171,10 @@ static tank with sub-cycled alpha and an MRF annulus):
   zones share moves by both (gate foundationMotionSolverList, exact
   points, flow to 1e-13). Point fields take OpenFOAM 13's `internal`
   constraint patches (movingCone's mover alone matches OpenFOAM 13).
-  Other movers with the refiner (a `solidBody` zone, solver lists,
-  several moving bodies) and other topology changers are refused.
+  A `solidBody` mover of one `cellZone` works with the refiner too, also
+  across moving non-conformal couples (rotatingCube, below). Other movers
+  with the refiner (solver lists, several moving bodies, a `cellSet`) and
+  other topology changers are refused.
 - The `refiner` topology changer follows OpenFOAM 13, which differs from
   v1912's dynamicRefineFvMesh: no refinement on the first step of a run,
   then every `refineInterval` steps counted before the time step advances;
@@ -1150,8 +1206,38 @@ static tank with sub-cycled alpha and an MRF annulus):
   matches OpenFOAM 13 to 1e-11, also in a closed turning box, and a cube
   floating in the dam break to 6e-9 (U in a few cells next to split
   faces; the other fields 5e-11) after 40 steps and 25 mesh changes (gate
-  `foundationRefiner`). Restarts and decomposed
-  runs with a mover and the refiner, and other movers with it, are refused.
+  `foundationRefiner`). The refiner's `cellZone` limits the candidates to
+  its cells (the buffer layers and the unrefinement are not limited), and a
+  cell is a candidate when its error is above zero. With a `solidBody`
+  mover of a `cellZone`, a new point takes the inverse of the last motion
+  only inside the (mapped) zone. With moving non-conformal couples the
+  refiner works on the unstitched mesh, as OpenFOAM 13 disconnects the
+  couples first: the new face and cell middles and the face velocities it
+  interpolates use the unstitched geometry, and the couples' faces are
+  stitched again afterwards (their face velocities interpolated from the
+  mapped U). After an unrefinement, a merged face of a condition that does
+  not set its value on update (symmetry planes, zeroGradient) keeps its
+  mapped value, the mean of its parts, until the pressure solve, as
+  OpenFOAM 13's: the laplacian's non-orthogonal correction sees it. The
+  incompressibleVoF/rotatingCube tutorial (a cube turning inside a sphere of
+  non-conformal couples, the stationary part refined on alpha.water)
+  matches OpenFOAM 13 to 7e-12 over 40 steps with 14 unrefinements on the
+  tutorial mesh with tight pressure tolerances (gate
+  `foundationRotatingCube`, on a coarse copy of the mesh). Decomposed runs
+  with a mover and the refiner work on the whole mesh at its moved points
+  (each processor takes its part of the mover's initial points and
+  weights); OpenFOAM 13 evaluates the processor patches after a change.
+  floatingObject on 2 and 4 processors matches OpenFOAM 13's serial run to
+  1e-8 over 5 steps on the tutorial mesh (gate
+  `foundationFloatingObjectParallel`: 20 steps on a coarse copy against a
+  serial run, and the serial run against OpenFOAM 13 to 5e-8). With
+  `moveMeshOuterCorrectors`, OpenFOAM 13 rebuilds the flux from `Uf` after
+  a refinement in every outer corrector, not only the first. Its `noSlip`
+  takes the mesh's normal velocity on a moving mesh
+  (`U = n meshPhi/|Sf|`). Non-conformal couples across processors (rotatingCube
+  decomposed) still run as the cyclicAMI approximation described above;
+  restarts with a mover and the refiner, and other movers with it, are
+  refused.
 - `nAlphaSubCycles` as a Function1 of the interface Courant number (a
   `polynomial` list), `contactAngle` walls (OpenFOAM 13's name for
   `constantAlphaContactAngle`, `limit gradient`) and `MRFnoSlip` walls.
@@ -1354,7 +1440,9 @@ mesh-flux mismatch of the faceted interface. On those faces the velocity is
 `movingWallSlipVelocity` when the original patch's velocity is a moving
 wall (`movingWallVelocity`, `movingWallSlipVelocity`), and the face
 velocity Uf of every coupled and error face is the interpolate of U after
-the stitch. mixerVessel2D matches OpenFOAM 13 to round-off (fixed and
+the stitch. A `movingWallVelocity` original patch (the uncovered rest of
+its faces) takes the motion of its unstitched face centres, with the
+normal part of the stitched faces' mesh flux, as OpenFOAM 13's. mixerVessel2D matches OpenFOAM 13 to round-off (fixed and
 adjustable time steps, laminar and kEpsilon, restarts from OpenFOAM 13 or
 VelaCFD output), and so does a rotating sector with rotated couples and
 rotational cyclics. The moving impeller tutorial (cellLimited gradients)

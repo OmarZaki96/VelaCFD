@@ -480,6 +480,9 @@ public:
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
+    // OpenFOAM 13/14: a field without a read old level makes it at its
+    // first ddt, after the wall function has set the wall cells.
+    bool lazyOld_ = false;
     // buoyantKEpsilon: per cell, Gcoef (k equation) or
     // C1 tanh(|v|/u) Gcoef (epsilon equation); empty without gravity.
     Array<scalar> buoyancyCoeff(bool epsilonEqn) const;
@@ -748,6 +751,7 @@ public:
     virtual void addNutExtra() {}
     // omegaWallFunction: omega and G in the wall cells, omega on the wall faces.
     void omegaWallFunction(Array<scalar>& G);
+    bool lazyOld_ = false;  // as KEpsilon::lazyOld_
     // OpenFOAM 13 forms (Foundation cases; public: device lambdas).
     void foundationOmegaWallFunction(Array<scalar>& G);
     void boundOmega13();
@@ -1181,8 +1185,11 @@ public:
 
     // Public for nvcc (device lambdas).
     // nut = nuTilda fv1(chi) on cells and boundary faces, then the nut wall
-    // functions.
-    void correctNut();
+    // functions. With `fv1` given, nut = nuTilda fv1 (OpenFOAM 13 and 14
+    // keep the fv1 of the nuTilda before the solve, see correct()).
+    void correctNut(const fv::volScalarField* fv1 = nullptr);
+    // fv1(chi) of the current nuTilda on cells and boundary faces.
+    fv::volScalarField fv1Field() const;
     // Wall distance of the cells.
     const Array<scalar>& yCells() const { return y_; }
     // Wall distance of the boundary faces (OpenFOAM's wallDist y boundary

@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 
 #include "ncc/stitcher.hpp"
 #include "vela/mesh/fv_mesh.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela {
 
@@ -40,6 +42,60 @@ constexpr scalar kSmall = std::numeric_limits<scalar>::epsilon();
 constexpr scalar kVSmall = std::numeric_limits<scalar>::min();
 
 using Lists = std::vector<std::vector<scalar>>;
+
+bool isCouplePatch(const Patch& p) { return p.type == "nonConformalCyclic" || p.type == "nonConformalProcessorCyclic"; }
+
+// The other side's values of each nonConformalProcessorCyclic side (empty
+// for the others): the sides to each processor are sent in the order of
+// their (couple patch, its neighbour) names, received in the order of
+// (neighbour, couple patch), so that each side meets its partner.
+// Collective among the processors that share couples.
+template <class T>
+std::vector<std::vector<T>> remoteSides(const NonConformalStitchLayout& L, const std::vector<std::vector<T>>& side) {
+    std::vector<std::vector<T>> remote(L.sides.size());
+    std::map<int, std::vector<std::size_t>> to;
+    for (std::size_t i = 0; i < L.sides.size(); ++i)
+        if (L.sides[i].nbrProc >= 0) to[L.sides[i].nbrProc].push_back(i);
+    if (to.empty()) return remote;
+    auto reversed = [](const std::string& k) {
+        const std::size_t c = k.find('\n');
+        return k.substr(c + 1) + '\n' + k.substr(0, c);
+    };
+    std::vector<std::vector<T>> sendBufs, recvBufs;
+    std::vector<std::vector<std::size_t>> recvOrders;
+    parallel::Exchange ex;
+    for (auto& [r, list] : to) {
+        std::vector<std::size_t> send = list, recv = list;
+        std::sort(send.begin(), send.end(),
+                  [&](std::size_t a, std::size_t b) { return L.sides[a].key < L.sides[b].key; });
+        std::sort(recv.begin(), recv.end(),
+                  [&](std::size_t a, std::size_t b) { return reversed(L.sides[a].key) < reversed(L.sides[b].key); });
+        std::vector<T> sb;
+        for (const std::size_t i : send) sb.insert(sb.end(), side[i].begin(), side[i].end());
+        std::size_t n = 0;
+        for (const std::size_t i : recv) n += side[i].size();
+        sendBufs.push_back(std::move(sb));
+        recvBufs.emplace_back(n);
+        recvOrders.push_back(std::move(recv));
+    }
+    std::size_t j = 0;
+    for (auto& [r, list] : to) {
+        constexpr int tag = 7341;
+        ex.receive(r, tag, recvBufs[j].data(), recvBufs[j].size() * sizeof(T));
+        ex.send(r, tag, sendBufs[j].data(), sendBufs[j].size() * sizeof(T));
+        ++j;
+    }
+    ex.waitAll();
+    for (j = 0; j < recvOrders.size(); ++j) {
+        std::size_t at = 0;
+        for (const std::size_t i : recvOrders[j]) {
+            remote[i].assign(recvBufs[j].begin() + static_cast<std::ptrdiff_t>(at),
+                             recvBufs[j].begin() + static_cast<std::ptrdiff_t>(at + side[i].size()));
+            at += side[i].size();
+        }
+    }
+    return remote;
+}
 
 // The values of a field on the stitched faces, the error faces and the
 // original faces.
@@ -107,11 +163,12 @@ std::vector<std::vector<T>> sumIntoOrig(const NonConformalStitchLayout& L, const
 template <class T>
 void synchronise(const NonConformalStitchLayout& L, std::vector<std::vector<T>>& side, bool flux) {
     const std::vector<std::vector<T>> before = side;
+    const std::vector<std::vector<T>> remote = remoteSides(L, side);
     const scalar w = scalar(0.5), v = flux ? scalar(-0.5) : scalar(0.5);
     for (std::size_t i = 0; i < L.sides.size(); ++i) {
         const auto& s = L.sides[i];
-        if (s.nbr < 0) continue;
-        const auto& other = before[static_cast<std::size_t>(s.nbr)];
+        if (s.nbr < 0 && s.nbrProc < 0) continue;
+        const auto& other = s.nbrProc >= 0 ? remote[i] : before[static_cast<std::size_t>(s.nbr)];
         if (other.size() != side[i].size())
             throw std::logic_error("non-conformal couple: the two sides have different stitched faces");
         for (std::size_t k = 0; k < side[i].size(); ++k) side[i][k] = side[i][k] * w + other[k] * v;
@@ -166,13 +223,13 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
     // Couples between regions (nonConformalMappedWall): their stitched faces
     // are boundary faces of the patch; the other side is in another region.
     auto movingSide = [](const Patch& p) {
-        return (p.type == "nonConformalCyclic" || p.type == "nonConformalMappedWall") && p.coupling.stitchMoving;
+        return (isCouplePatch(p) || p.type == "nonConformalMappedWall") && p.coupling.stitchMoving;
     };
     for (const Patch& p : patches) any = any || movingSide(p);
     if (!any) return L;
-    const MeshGeometry& g = mesh.hostGeometry();
-    if (!g.stitch) throw std::logic_error("non-conformal couples: the mesh was not stitched");
-    const ncc::StitchResult& st = *g.stitch;
+    // (|Sf| of the patches' faces alone: the geometry may be on the device)
+    if (!mesh.stitchResult()) throw std::logic_error("non-conformal couples: the mesh was not stitched");
+    const ncc::StitchResult& st = *mesh.stitchResult();
     std::unordered_map<label, std::size_t> changed;
     for (std::size_t i = 0; i < st.changedFaces.size(); ++i) changed[st.changedFaces[i]] = i;
     for (label pi = 0; pi < np; ++pi) {
@@ -188,8 +245,8 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
             o.patch = oi;
             o.face0 = op.start;
             o.size = op.size;
+            o.magSf = mesh.magSfAt(op.start, op.size);
             for (label i = 0; i < op.size; ++i) {
-                o.magSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(op.start + i)]));
                 const auto it = changed.find(origPolyStart + i);
                 if (it == changed.end()) throw std::logic_error("non-conformal couples: original face not stitched");
                 const ncc::D3 a = st.changedPolySf[it->second], c = st.changedPolyCf[it->second];
@@ -206,8 +263,7 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
                 throw std::runtime_error("nonConformalCyclic patch " + p.name + ": no nonConformalError patch on " +
                                          op.name);
             o.error0 = patches[static_cast<std::size_t>(o.errorPatch)].start;
-            for (label k = 0; k < 2 * op.size; ++k)
-                o.errorMagSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(o.error0 + k)]));
+            o.errorMagSf = mesh.magSfAt(o.error0, 2 * op.size);
             origOfPatch[static_cast<std::size_t>(oi)] = static_cast<label>(L.origs.size());
             L.origs.push_back(std::move(o));
         }
@@ -218,24 +274,31 @@ NonConformalStitchLayout nonConformalStitchLayout(const FvMesh& mesh) {
         s.orig = origOfPatch[static_cast<std::size_t>(oi)];
         if (mapped) {
             s.ghost0 = p.start;
-            for (label k = 0; k < s.nActive; ++k) {
+            for (label k = 0; k < s.nActive; ++k)
                 s.origFace.push_back(mesh.polyFaces()[static_cast<std::size_t>(p.start + k)] - origPolyStart);
-                s.magSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(p.start + k)]));
-            }
+            s.magSf = mesh.magSfAt(p.start, s.nActive);
         } else {
             const label gs = cp.patchGhostStart[static_cast<std::size_t>(pi)];
             s.ghost0 = nPI + gs;
-            for (label k = 0; k < s.nActive; ++k) {
+            for (label k = 0; k < s.nActive; ++k)
                 s.origFace.push_back(cp.ghostFace[static_cast<std::size_t>(gs + k)] - origPolyStart);
-                s.magSf.push_back(mag(g.faceAreas[static_cast<std::size_t>(s.ghost0 + k)]));
-            }
+            s.magSf = mesh.magSfAt(s.ghost0, s.nActive);
+        }
+        if (p.type == "nonConformalProcessorCyclic") {
+            // Its couple patch (referPatch) and that patch's neighbour.
+            const label ri = findPatch(patches, p.coupling.referPatch);
+            if (ri < 0)
+                throw std::runtime_error("nonConformalProcessorCyclic patch " + p.name + ": no patch " +
+                                         p.coupling.referPatch);
+            s.nbrProc = p.coupling.neighbProcNo;
+            s.key = p.coupling.referPatch + '\n' + patches[static_cast<std::size_t>(ri)].coupling.neighbourPatch;
         }
         sideOfPatch[static_cast<std::size_t>(pi)] = static_cast<label>(L.sides.size());
         L.sides.push_back(std::move(s));
     }
     for (label pi = 0; pi < np; ++pi) {
         const label si = sideOfPatch[static_cast<std::size_t>(pi)];
-        if (si < 0) continue;
+        if (si < 0 || L.sides[static_cast<std::size_t>(si)].nbrProc >= 0) continue;
         if (patches[static_cast<std::size_t>(pi)].type == "nonConformalMappedWall") continue;  // other region
         const label ni = findPatch(patches, patches[static_cast<std::size_t>(pi)].coupling.neighbourPatch);
         L.sides[static_cast<std::size_t>(si)].nbr = ni < 0 ? -1 : sideOfPatch[static_cast<std::size_t>(ni)];
@@ -373,7 +436,10 @@ void remapNonConformalMeshFlux(const NonConformalStitchLayout* before, const Non
     const Lists nc = orig;
     f.orig = std::move(orig);
     unconformFlux(after, nc, f);
-    if (correct && !before) correctNonConformalMeshPhi(*correct, after, f.side, f.orig, f.error, meshFlux);
+    if (correct && !before) {
+        const Lists remote = remoteSides(after, f.side);
+        correctNonConformalMeshPhi(*correct, after, f.side, remote, f.orig, f.error, meshFlux);
+    }
     const Lists unsynced = f.side;
     synchronise(after, f.side, true);
     for (std::size_t i = 0; i < after.sides.size(); ++i) {
@@ -415,11 +481,12 @@ std::vector<std::pair<label, Vec3>> nonConformalErrorAreas(const NonConformalSti
         speed.push_back(std::move(v));
     }
     Lists maxSpeed = speed;
+    const Lists remoteSpeed = remoteSides(after, speed);
     for (std::size_t i = 0; i < after.sides.size(); ++i) {
         const label n = after.sides[i].nbr;
-        if (n < 0) continue;
-        for (std::size_t k = 0; k < maxSpeed[i].size(); ++k)
-            maxSpeed[i][k] = std::max(speed[i][k], speed[static_cast<std::size_t>(n)][k]);
+        if (n < 0 && after.sides[i].nbrProc < 0) continue;
+        const auto& other = after.sides[i].nbrProc >= 0 ? remoteSpeed[i] : speed[static_cast<std::size_t>(n)];
+        for (std::size_t k = 0; k < maxSpeed[i].size(); ++k) maxSpeed[i][k] = std::max(speed[i][k], other[k]);
     }
     Lists noError;
     for (const auto& o : after.origs) noError.emplace_back(o.errorMagSf.size(), scalar(0));

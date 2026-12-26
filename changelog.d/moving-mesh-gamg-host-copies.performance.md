@@ -1,0 +1,1 @@
+- Moving meshes: the GAMG face-area weights, the forces function object's mesh geometry and an unused mesh-flux copy no longer come back from the device after every mesh move.

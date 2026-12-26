@@ -1164,6 +1164,8 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                 if (regionType == "faceZone" && dict.isDict(k)) {
                     // OpenFOAM 13 generatedFaceZone: a zone generator
                     // (box, patch, ...) in place of a zone name.
+                    // Its faces keep the generator's flips (OpenFOAM 13
+                    // generatedZoneSet).
                     const io::Dictionary& zd = dict.subDict(k);
                     io::MeshExtras extras = host.caseRef().meshExtras();
                     std::string type;

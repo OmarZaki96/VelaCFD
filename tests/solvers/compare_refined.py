@@ -12,6 +12,8 @@
 # two meshes orient a face differently. The meshes must have the same cells
 # (the check fails otherwise), and every field's largest difference must be
 # below rtol times the largest magnitude in B. Exit code 0 when all pass.
+# With --part first, A is one processor of a decomposed run and B the whole
+# (undecomposed) case: A's cells and internal faces are matched into B's.
 import os
 import re
 import sys
@@ -63,7 +65,7 @@ def key(pts, ids, scale):
     return tuple(round(sum(pts[i][k] for i in ids) / n / scale, 7) for k in range(3))
 
 
-def geometry(case, time):
+def geometry(case, time, scale=None):
     d = mesh_dir(case, time)
     # A moving mesh writes its points at every write time, the faces only
     # after a topology change.
@@ -71,7 +73,8 @@ def geometry(case, time):
     own, nbr = read_labels(f"{d}/owner"), read_labels(f"{d}/neighbour")
     lo = [min(p[k] for p in pts) for k in range(3)]
     hi = [max(p[k] for p in pts) for k in range(3)]
-    scale = max(h - l for h, l in zip(hi, lo)) or 1.0
+    if scale is None:
+        scale = max(h - l for h, l in zip(hi, lo)) or 1.0
     ncells = max(max(own), max(nbr, default=-1)) + 1
     cellPts = [set() for _ in range(ncells)]
     for f, c in enumerate(own):
@@ -80,30 +83,47 @@ def geometry(case, time):
         cellPts[c].update(faces[f])
     cells = [key(pts, list(s), scale) for s in cellPts]
     fkeys = [key(pts, faces[f], scale) for f in range(len(nbr))]
-    return cells, fkeys, own
+    return cells, fkeys, own, scale
 
 
 def main():
-    a, ta, b, tb, rtol = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
-    ca, fa, oa = geometry(a, ta)
-    cb, fb, ob = geometry(b, tb)
-    if len(ca) != len(cb) or len(fa) != len(fb):
+    args = sys.argv[1:]
+    part = bool(args) and args[0] == "--part"
+    if part:
+        args = args[1:]
+    a, ta, b, tb, rtol = args[0], args[1], args[2], args[3], float(args[4])
+    cb, fb, ob, scale = geometry(b, tb)
+    ca, fa, oa, _ = geometry(a, ta, scale if part else None)
+    if not part and (len(ca) != len(cb) or len(fa) != len(fb)):
         print(f"  mesh: {len(ca)} cells, {len(fa)} internal faces vs {len(cb)}, {len(fb)}  FAILED")
         return 1
+    def lookup(table, k):
+        # A position on a rounding boundary: the neighbouring keys too.
+        i = table.get(k, -1)
+        if i >= 0:
+            return i
+        for dx in (-1e-7, 0, 1e-7):
+            for dy in (-1e-7, 0, 1e-7):
+                for dz in (-1e-7, 0, 1e-7):
+                    i = table.get((round(k[0] + dx, 7), round(k[1] + dy, 7), round(k[2] + dz, 7)), -1)
+                    if i >= 0:
+                        return i
+        return -1
+
     ib = {k: i for i, k in enumerate(cb)}
-    cellMap = [ib.get(k, -1) for k in ca]
+    cellMap = [lookup(ib, k) for k in ca]
     jb = {k: i for i, k in enumerate(fb)}
-    faceMap = [jb.get(k, -1) for k in fa]
+    faceMap = [lookup(jb, k) for k in fa]
     if min(cellMap) < 0 or min(faceMap) < 0:
         print(f"  mesh: {cellMap.count(-1)} cells, {faceMap.count(-1)} faces without a match  FAILED")
         return 1
     print(f"  mesh: {len(ca)} cells, all matched")
     ok = True
-    for name in sys.argv[6:]:
+    for name in args[5:]:
         A, B = read_internal(f"{a}/{ta}/{name}"), read_internal(f"{b}/{tb}/{name}")
         if len(A) == len(ca) and len(B) == len(cb):
             pairs = [(A[i], B[j]) for i, j in enumerate(cellMap)]
-        elif len(A) == len(fa) and len(B) == len(fb):
+        elif len(A) >= len(fa) and len(B) >= len(fb) and (part or len(A) == len(fa)):
             # A flux changes sign where the owner cells differ.
             with open(f"{a}/{ta}/{name}") as f:
                 flux = re.search(r"class\s+surfaceScalarField", f.read(2000)) is not None

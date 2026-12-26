@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 cases: point values next to non-conformal couples (iso surfaces, cellPoint sampling) now follow OpenFOAM 13/14, weighing the cells on both sides of the couple by the coupled share of each face, instead of treating the couple's faces as walls (rotatingCube's iso surface was up to 0.13 off in alpha there).

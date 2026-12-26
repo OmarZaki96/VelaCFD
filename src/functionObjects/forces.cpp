@@ -9,6 +9,7 @@
 #include <limits>
 #include <ostream>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 #include "types.hpp"
@@ -204,8 +205,15 @@ void PatchForces::compute(const Vec3& CofR, Vec3& force, Vec3& moment) {
 
 // ============================================================== Forces
 
-Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs, const std::string& logType)
-    : FunctionObject(host, std::move(name), dict), coeffs_(coeffs) {
+Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs, bool rigidBody,
+               const std::string& logType)
+    : FunctionObject(host, std::move(name), dict), coeffs_(coeffs), rigidBody_(rigidBody) {
+    of13_ = !coeffs_ && (rigidBody_ || io::foundationDialect());
+    if (rigidBody_) {
+        if (!io::foundationDialect())
+            io::refuse("functionObjects", "functions/" + name_ + ": rigidBodyForces outside OpenFOAM Foundation cases");
+        body_ = dict.get<std::string>("body");
+    }
     patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
     direct_ = dict.getOrDefault<bool>("directForceDensity", false);
     if (direct_ && coeffs_) {
@@ -271,6 +279,8 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
         CofR_ = dict.get<Vec3>("origin");
     } else if (v2412_) {
         readCoordinateSystem2412(dict);
+    } else if (rigidBody_) {
+        // The centre of rotation is the body's origin at each write.
     } else if (dict.found("CofR")) {
         CofR_ = dict.get<Vec3>("CofR");
     } else if (dict.found("origin")) {
@@ -347,6 +357,12 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
 
     setFaces();
 
+    if (of13_) {
+        // OpenFOAM 13 forcesBase::read.
+        host.log() << type() << " " << name_ << ":\n"
+                   << (porosity_ ? "    Including porosity effects\n" : "    Not including porosity effects\n");
+        return;
+    }
     host.log() << (logType.empty() ? type() : logType) << " " << name_ << ":\n";
     if (direct_) {
         if (dict.found("fD")) host.log() << "    fD: " << fDName_ << "\n";
@@ -572,16 +588,18 @@ void Forces::distribute() {
         force_[k] = zero;
         moment_[k] = zero;
     }
-    const auto& geo = host_.context().mesh().hostGeometry();
+    // The host geometry only where it is read (a moving mesh copies it
+    // back from the device after every move).
     if (writeFields_) {
-        fieldForceCells_.assign(geo.cellCentres.size(), Vec3{});
-        fieldMomentCells_.assign(geo.cellCentres.size(), Vec3{});
+        fieldForceCells_.assign(static_cast<std::size_t>(host_.context().mesh().nCells()), Vec3{});
+        fieldMomentCells_.assign(static_cast<std::size_t>(host_.context().mesh().nCells()), Vec3{});
         fieldForceFaces_.assign(static_cast<std::size_t>(host_.context().nBoundaryFaces()), Vec3{});
         fieldMomentFaces_ = fieldForceFaces_;
     }
     if (porosity_ && !binsReady_) {
         // The bin extents include the porous cells (v1912 initialiseBins).
         std::vector<Vec3> centres;
+        const auto& geo = host_.context().mesh().hostGeometry();
         for (const fv::FvOption* m : host_.porosityModels()) {
             std::vector<label> cells;
             if (!m->porosityZoneCells(cells)) continue;
@@ -598,6 +616,7 @@ void Forces::distribute() {
         moment_[1][0] = momentV_;
         return;
     }
+    const auto& geo = host_.context().mesh().hostGeometry();
     const std::size_t n = static_cast<std::size_t>(faces_.size());
     std::vector<scalar> w = n ? work_.toHost() : std::vector<scalar>{};
     const std::vector<label> faces = n ? faces_.toHost() : std::vector<label>{};
@@ -730,6 +749,7 @@ void Forces::addPorosity() {
 // summary) every time the function object executes; the write control only
 // affects field output, which these function objects do not have.
 void Forces::execute() {
+    if (of13_) return;  // OpenFOAM 13: all in write()
     calculate();
     if (forceField_ && !fieldForceCells_.empty()) {
         forceField_->setInternal(fieldForceCells_);
@@ -1156,10 +1176,66 @@ io::FieldData Forces::vectorFieldData(const std::string& name, const std::vector
 // writeFields: forces writes <name>:force and <name>:moment, forceCoeffs
 // (whose write replaces forces') <name>:forceCoeff and <name>:momentCoeff,
 // the force and moment over Aref pDyn and Aref lRef pDyn.
+Vec3 Forces::currentCofR() const {
+    if (!rigidBody_) return CofR_;
+    const solvers::BodyMotion* b = host_.bodyMotion();
+    Vec3 o{};
+    if (!b || !b->bodyOrigin(body_, o)) {
+        throw std::runtime_error("function object " + name_ + " (rigidBodyForces): body " + body_ +
+                                 " is not a body of the mesh's rigidBodyMotion");
+    }
+    return o;
+}
+
+// OpenFOAM 13 forcesBase::writeForces: the log's sums (porous always), and
+// one row per write, time [CofR] ((pressure viscous) (pressure viscous)).
+void Forces::writeForces13() {
+    std::ostream& log = host_.log();
+    const Vec3 fp = sumOf(force_[0]), fv = sumOf(force_[1]), fo = sumOf(force_[2]);
+    const Vec3 mp = sumOf(moment_[0]), mv = sumOf(moment_[1]), mo = sumOf(moment_[2]);
+    if (log_) {
+        log << type() << " " << name_ << " write:\n"
+            << "    sum of forces:\n"
+            << "        pressure : " << vec(host_, fp) << "\n"
+            << "        viscous  : " << vec(host_, fv) << "\n"
+            << "        porous   : " << vec(host_, fo) << "\n"
+            << "    sum of moments:\n"
+            << "        pressure : " << vec(host_, mp) << "\n"
+            << "        viscous  : " << vec(host_, mv) << "\n"
+            << "        porous   : " << vec(host_, mo) << "\n\n";
+    }
+    DatFile& f = file(type());
+    if (!headerWritten_[0]) {
+        f.header("Forces");
+        if (!rigidBody_) f.headerValue("CofR", f.fmt(CofR_));
+        std::string t = "Time";
+        t.resize(static_cast<std::size_t>(std::max(f.width() - 2, 4)), ' ');
+        const char* parts = porosity_ ? "(pressure viscous porous)" : "(pressure viscous)";
+        f.os() << "# " << t << (rigidBody_ ? "CofR\t" : "") << "forces" << parts << "\tmoments" << parts << "\n";
+        headerWritten_[0] = true;
+    }
+    std::string tn = host_.timeName();
+    tn.resize(std::max<std::size_t>(tn.size(), static_cast<std::size_t>(f.width())), ' ');
+    f.os() << tn;
+    if (rigidBody_) f.os() << f.fmt(CofR_);
+    f.os() << "\t((" << f.fmt(fp).substr(1, f.fmt(fp).size() - 2) << ") (" << f.fmt(fv).substr(1, f.fmt(fv).size() - 2);
+    if (porosity_) f.os() << ") (" << f.fmt(fo).substr(1, f.fmt(fo).size() - 2);
+    f.os() << ")) ((" << f.fmt(mp).substr(1, f.fmt(mp).size() - 2) << ") ("
+           << f.fmt(mv).substr(1, f.fmt(mv).size() - 2);
+    if (porosity_) f.os() << ") (" << f.fmt(mo).substr(1, f.fmt(mo).size() - 2);
+    f.os() << "))\n";
+    f.os().flush();
+}
+
 void Forces::write() {
     if (v2412_) {
         writeForces2412();
         if (log_ && !coeffs_) host_.log() << "\n";
+    }
+    if (of13_) {
+        CofR_ = currentCofR();
+        calculate();
+        writeForces13();
     }
     if (!writeFields_ || fieldForceCells_.empty()) return;
     if (!coeffs_) {
@@ -1181,18 +1257,7 @@ void Forces::write() {
                                solvers::dimensions(0, 0, 0)));
 }
 
-// ------------------------------------------------------ sixDoFRigidBodyState
-SixDoFRigidBodyState::SixDoFRigidBodyState(Host& host, std::string name, const io::Dictionary& dict)
-    : FunctionObject(host, std::move(name), dict) {
-    const std::string f = dict.getOrDefault<std::string>("angleFormat", "radians");
-    if (f != "radians" && f != "degrees") {
-        throw std::runtime_error(dict.path() + "/angleFormat: " + f + " (radians or degrees)");
-    }
-    degrees_ = f == "degrees";
-    file_ = &file("sixDoFRigidBodyState");  // OpenFOAM names the file by the type
-    header();
-}
-
+// ------------------------------------------------------ multiValveEngineState
 MultiValveEngineState13::MultiValveEngineState13(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {}
 
@@ -1233,21 +1298,11 @@ void MultiValveEngineState13::write() {
     f.endRow();
 }
 
-void SixDoFRigidBodyState::header() {
-    file_->header("Motion State");
-    file_->headerValue("Angle Units", degrees_ ? "degrees" : "radians");
-    file_->columnsUnpadded({"centreOfRotation", "centreOfMass", "rotation", "velocity", "omega"});
-}
-
-void SixDoFRigidBodyState::write() {
-    const solvers::BodyMotion* b = host_.bodyMotion();
-    solvers::BodyMotion::SixDoFState st;
-    if (!b || !b->sixDoFState(st)) {
-        throw std::runtime_error("function object " + name_ +
-                                 " (sixDoFRigidBodyState): the mesh motion is not sixDoFRigidBodyMotion");
-    }
-    // quaternion(Q) then eulerAngles(XYZ), as OpenFOAM's quaternion class.
-    const auto& R = st.orientation;  // row-major: R[3*i + j]
+// ------------------------------------------------------ sixDoFRigidBodyState
+namespace {
+// quaternion(R) then eulerAngles(XYZ), as OpenFOAM's quaternion class
+// (R row-major: R[3*i + j]).
+std::array<double, 3> eulerAnglesXYZ(const std::array<double, 9>& R) {
     const double xx = R[0], xy = R[1], xz = R[2], yx = R[3], yy = R[4], yz = R[5], zx = R[6], zy = R[7], zz = R[8];
     double w, x, y, z;
     const double trace = xx + yy + zz;
@@ -1277,8 +1332,37 @@ void SixDoFRigidBodyState::write() {
         z = 0.25 * s;
     }
     const double w2 = w * w, x2 = x * x, y2 = y * y, z2 = z * z;
-    double ang[3] = {std::atan2(2 * (w * x - y * z), w2 - x2 - y2 + z2), std::asin(2 * (x * z + w * y)),
+    return {std::atan2(2 * (w * x - y * z), w2 - x2 - y2 + z2), std::asin(2 * (x * z + w * y)),
                      std::atan2(2 * (w * z - x * y), w2 + x2 - y2 - z2)};
+}
+}  // namespace
+
+SixDoFRigidBodyState::SixDoFRigidBodyState(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string f = dict.getOrDefault<std::string>("angleFormat", "radians");
+    if (f != "radians" && f != "degrees") {
+        throw std::runtime_error(dict.path() + "/angleFormat: " + f + " (radians or degrees)");
+    }
+    degrees_ = f == "degrees";
+    file_ = &file("sixDoFRigidBodyState");  // OpenFOAM names the file by the type
+    header();
+}
+
+void SixDoFRigidBodyState::header() {
+    file_->header("Motion State");
+    file_->headerValue("Angle Units", degrees_ ? "degrees" : "radians");
+    file_->columnsUnpadded({"centreOfRotation", "centreOfMass", "rotation", "velocity", "omega"});
+}
+
+void SixDoFRigidBodyState::write() {
+    const solvers::BodyMotion* b = host_.bodyMotion();
+    solvers::BodyMotion::SixDoFState st;
+    if (!b || !b->sixDoFState(st)) {
+        throw std::runtime_error("function object " + name_ +
+                                 " (sixDoFRigidBodyState): the mesh motion is not sixDoFRigidBodyMotion");
+    }
+    const std::array<double, 3> e = eulerAnglesXYZ(st.orientation);
+    double ang[3] = {e[0], e[1], e[2]};
     double om[3] = {st.omega[0], st.omega[1], st.omega[2]};
     if (degrees_) {
         const double pi = 3.14159265358979323846;
@@ -1293,6 +1377,75 @@ void SixDoFRigidBodyState::write() {
     f << v3(st.centreOfRotation) << v3(st.centreOfMass) << Vec3{scalar(ang[0]), scalar(ang[1]), scalar(ang[2])}
       << v3(st.velocity) << Vec3{scalar(om[0]), scalar(om[1]), scalar(om[2])};
     f.endRow();
+}
+
+// ----------------------------------------------------------- rigidBodyState
+// OpenFOAM 13's rigidBodyState: one file per moving body of the
+// rigidBodyMotion mover, postProcessing/<name>/<startTime>/<body>.dat, with
+// the body frame's origin, its orientation as XYZ Euler angles of
+// X0(body).E(), and the velocity and angular velocity of the origin, the
+// angles and angular velocity in angleUnits / angularVelocityUnits
+// ([rad] and [rad/s] by default; [deg] and [deg/s] too).
+namespace {
+// unitConversion of the dictionary entry: the factor from radians and the
+// form OpenFOAM writes it in.
+std::pair<double, std::string> angleUnits(const io::Dictionary& dict, const std::string& key, bool perSecond) {
+    std::string u = perSecond ? "rad/s" : "rad";
+    const io::Entry* e = dict.findEntry(key);
+    if (e) {
+        u.clear();
+        for (const auto& t : e->stream()) {
+            const std::string w = t.toString();
+            if (w != "[" && w != "]") u += w;
+        }
+        u.erase(std::remove(u.begin(), u.end(), ' '), u.end());
+        if (!u.empty() && u.front() == '[') u.erase(0, 1);
+        if (!u.empty() && u.back() == ']') u.pop_back();
+    }
+    const double pi = 3.14159265358979323846;
+    const std::string base = perSecond ? (u.size() > 2 && u.compare(u.size() - 2, 2, "/s") == 0 ? u.substr(0, u.size() - 2) : "")
+                                       : u;
+    if ((perSecond && base.empty()) || (base != "rad" && base != "deg")) {
+        throw std::runtime_error(dict.path() + "/" + key + ": [" + u + "] (" +
+                                 (perSecond ? "[rad/s] or [deg/s]" : "[rad] or [deg]") + " supported)");
+    }
+    // OpenFOAM writes a unit read from the dictionary token by token
+    // ("[deg / s]") and its default as constructed ("[rad/s]").
+    return {base == "deg" ? 180.0 / pi : 1.0, "[" + base + (perSecond ? (e ? " / s" : "/s") : "") + "]"};
+}
+}  // namespace
+
+RigidBodyState::RigidBodyState(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (!io::foundationDialect()) {
+        io::refuse("functionObjects", "functions/" + name_ + ": rigidBodyState outside OpenFOAM Foundation cases");
+    }
+    std::tie(angleFactor_, angleName_) = angleUnits(dict, "angleUnits", false);
+    std::tie(omegaFactor_, omegaName_) = angleUnits(dict, "angularVelocityUnits", true);
+}
+
+void RigidBodyState::write() {
+    const solvers::BodyMotion* b = host_.bodyMotion();
+    std::vector<solvers::BodyMotion::BodyState> bodies;
+    if (!b || !b->bodyStates(bodies)) {
+        throw std::runtime_error("function object " + name_ + " (rigidBodyState): the mesh motion is not rigidBodyMotion");
+    }
+    const auto v3 = [](const std::array<double, 3>& a, double s) {
+        return Vec3{scalar(a[0] * s), scalar(a[1] * s), scalar(a[2] * s)};
+    };
+    for (const auto& st : bodies) {
+        DatFile& f = file(st.name);
+        if (headerDone_.insert(st.name).second) {
+            f.header("Motion State");
+            f.headerValue("Angle Units", angleName_);
+            f.headerValue("Angular Velocity Units", omegaName_);
+            f.columnsUnpadded({"Centre of rotation", "Orientation", "Linear velocity", "Angular velocity"});
+        }
+        f.time(host_.timeName());
+        f << v3(st.origin, 1) << v3(eulerAnglesXYZ(st.E), angleFactor_) << v3(st.velocity, 1)
+          << v3(st.omega, omegaFactor_);
+        f.endRow();
+    }
 }
 
 }  // namespace vela::functionObjects

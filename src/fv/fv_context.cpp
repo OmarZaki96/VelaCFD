@@ -70,7 +70,9 @@ void FvContext::buildAddressing() {
         const bool shares = !cp.uncoveredGhosts.empty() || !cp.rawWeightGhosts.empty();
         for (label g = 0; g < cp.nGhosts; ++g) {
             // The placeholders of moving non-conformal couples: no entries.
-            if (!cp.ghostPlaceholder.empty() && cp.ghostPlaceholder[static_cast<std::size_t>(g)]) continue;
+            if (static_cast<std::size_t>(g) < cp.ghostPlaceholder.size() &&
+                cp.ghostPlaceholder[static_cast<std::size_t>(g)])
+                continue;
             const label row = o[nPI + g];
             const label d0 = cp.donorOffsets[g], d1 = cp.donorOffsets[g + 1];
             if (d0 == d1) {
@@ -146,7 +148,7 @@ void FvContext::buildAddressing() {
     }
 }
 
-FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
+FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh), wedgeCacheTopology_(mesh.topologyVersion()) {
     autoGraphHint(mesh.view().nCells);
     buildAddressing();
 
@@ -203,7 +205,13 @@ void FvContext::meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo) {
     lsInvDd_ = Array<scalar>();
     detail::invalidateGraphs();
     ++meshMoves_;
-    wedgeCache_.clear();
+    // OpenFOAM computes a wedge's transforms in wedgePolyPatch::calcGeometry,
+    // which runs when the mesh (and its topology) is built, not when its
+    // points move: a moving wedge keeps the transforms of its first mesh.
+    if (mesh_.topologyVersion() != wedgeCacheTopology_) {
+        wedgeCache_.clear();
+        wedgeCacheTopology_ = mesh_.topologyVersion();
+    }
 }
 
 label FvContext::patchIndex(const std::string& name) const {
@@ -339,8 +347,17 @@ void FvContext::unpinGhosts(const void* x) const {
     if (!ghostPins_.empty()) ghostPins_.erase(x);
 }
 
+label FvContext::nProcessorGhosts() const { return halo_ ? halo_->nGhosts() : 0; }
+
+void FvContext::exchangeProcessorFaces(const scalar* send, scalar* recv) const {
+    if (!halo_) return;
+    if (!faceHalo_) faceHalo_ = halo_->faceSlots();
+    faceHalo_->updateInto(send, recv);
+}
+
 void FvContext::setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset) {
     halo_ = std::move(halo);
+    faceHalo_.reset();
     haloOffset_ = ghostOffset;
     setLduHalo();
 }

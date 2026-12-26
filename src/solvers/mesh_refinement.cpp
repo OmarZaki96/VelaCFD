@@ -54,6 +54,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
+#include "vela/parallel/split_ncc.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -314,7 +315,10 @@ void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>&
         for (std::size_t pi = 0; pi < om.patches.size() && pi < f.patches.size(); ++pi) {
             const Patch& p = om.patches[pi];
             const std::vector<double> pv = f.patchValues(pi, static_cast<std::size_t>(p.size));
-            if (pv.empty()) continue;
+            // A stitched non-conformal patch (no poly faces): its values are
+            // left unset by the change, as OpenFOAM 13 leaves them (the
+            // rebuilt solver's stitch sets them again).
+            if (pv.empty() || pv.size() != static_cast<std::size_t>(p.size) * static_cast<std::size_t>(n)) continue;
             std::copy(pv.begin(), pv.end(), oldAll.begin() + static_cast<std::ptrdiff_t>(p.start) * n);
         }
         const label nF = nm.nFaces(), nI = nm.nInternalFaces();
@@ -327,7 +331,12 @@ void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>&
                     all[fi * n + k] = (flip ? -1.0 : 1.0) * oldAll[static_cast<std::size_t>(map.faceMap[fi]) * n + k];
                 } else if (kind == HexRefinementMap::FaceKind::merged) {
                     double s = 0;
-                    for (label g : map.faceSources[fi]) s += oldAll[static_cast<std::size_t>(g) * n + k];
+                    const auto& sf = n == 1 && fi < static_cast<label>(map.faceSourceFlip.size())
+                                         ? map.faceSourceFlip[fi]
+                                         : std::vector<char>{};
+                    for (std::size_t q = 0; q < map.faceSources[fi].size(); ++q)
+                        s += (q < sf.size() && sf[q] ? -1.0 : 1.0) *
+                             oldAll[static_cast<std::size_t>(map.faceSources[fi][q]) * n + k];
                     all[fi * n + k] = s / static_cast<double>(map.faceSources[fi].size());
                 }
             }
@@ -357,6 +366,7 @@ void mapField(io::FieldData& f, const MeshChange& ch, const std::vector<scalar>&
             io::PatchFieldData& pd = f.patches[pi];
             if (!pd.hasValue || pd.valueUniform) continue;
             const Patch& p = nm.patches[pi];
+            if (p.size == 0 && om.patches[pi].size == 0) continue;  // stitched: kept for the rebuilt solver
             pd.value.assign(all.begin() + static_cast<std::ptrdiff_t>(p.start) * n,
                             all.begin() + static_cast<std::ptrdiff_t>(p.start + p.size) * n);
         }
@@ -452,6 +462,39 @@ void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, c
     }
     Uf->internalUniform = false;
     Uf->internal = std::move(ufi);
+    // A decomposed run: on processor faces the interpolate takes the cell
+    // across (its value and its distance to the face, from the processor
+    // holding it; both sides list the faces in the same order). A face is
+    // touched where either side finds it so (as the serial run: the split
+    // point of a merged cell is on its own processor only).
+    std::vector<std::vector<double>> across(nm.patches.size());
+    if (parallel::nRanks() > 1) {
+        parallel::Exchange ex;
+        std::vector<std::vector<double>> out(nm.patches.size());
+        for (std::size_t pi = 0; pi < nm.patches.size(); ++pi) {
+            const Patch& p = nm.patches[pi];
+            if (p.type != "processor" || p.size == 0) continue;
+            const auto to = p.name.rfind("to");
+            const int nbr = std::stoi(p.name.substr(to + 2));
+            out[pi].resize(static_cast<std::size_t>(p.size) * 5);
+            for (label i = 0; i < p.size; ++i) {
+                const label f = p.start + i, o = nm.owner[f];
+                const Vec3& Sf = g.faceAreas[f];
+                const scalar d = std::abs(dot(Sf, g.faceCentres[f] - g.cellCentres[o])) / mag(Sf);
+                for (int k = 0; k < 3; ++k)
+                    out[pi][static_cast<std::size_t>(i) * 5 + k] = u[static_cast<std::size_t>(o) * 3 + k];
+                out[pi][static_cast<std::size_t>(i) * 5 + 3] = d;
+                out[pi][static_cast<std::size_t>(i) * 5 + 4] = touched[static_cast<std::size_t>(f)] ? 1.0 : 0.0;
+            }
+            across[pi].resize(out[pi].size());
+            ex.receive(nbr, 7101, across[pi].data(), across[pi].size() * sizeof(double));
+            ex.send(nbr, 7101, out[pi].data(), out[pi].size() * sizeof(double));
+        }
+        ex.waitAll();
+        for (std::size_t pi = 0; pi < nm.patches.size(); ++pi)
+            for (std::size_t i = 0; 5 * i < across[pi].size(); ++i)
+                if (across[pi][5 * i + 4] != 0.0) touched[static_cast<std::size_t>(nm.patches[pi].start) + i] = 1;
+    }
     for (std::size_t pi = 0; pi < nm.patches.size() && pi < Uf->patches.size() && pi < U->patches.size(); ++pi) {
         const Patch& p = nm.patches[pi];
         io::PatchFieldData& pd = Uf->patches[pi];
@@ -462,7 +505,19 @@ void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, c
         bool any = false;
         for (label i = 0; i < p.size; ++i) {
             if (!touched[static_cast<std::size_t>(p.start + i)]) continue;
-            for (int k = 0; k < 3; ++k) pv[static_cast<std::size_t>(i) * 3 + k] = up[static_cast<std::size_t>(i) * 3 + k];
+            if (!across[pi].empty()) {
+                const label f = p.start + i, o = nm.owner[f];
+                const Vec3& Sf = g.faceAreas[f];
+                const scalar dOwn = std::abs(dot(Sf, g.faceCentres[f] - g.cellCentres[o])) / mag(Sf);
+                const double dNei = across[pi][static_cast<std::size_t>(i) * 5 + 3];
+                const double w = dNei / (dOwn + dNei);
+                for (int k = 0; k < 3; ++k)
+                    pv[static_cast<std::size_t>(i) * 3 + k] = w * u[static_cast<std::size_t>(o) * 3 + k] +
+                                                              (1 - w) * across[pi][static_cast<std::size_t>(i) * 5 + k];
+            } else {
+                for (int k = 0; k < 3; ++k)
+                    pv[static_cast<std::size_t>(i) * 3 + k] = up[static_cast<std::size_t>(i) * 3 + k];
+            }
             any = true;
         }
         if (!any) continue;
@@ -476,7 +531,9 @@ void foundationRemapUf(std::vector<io::FieldData>& data, const MeshChange& ch, c
 // (n*) as engine labels.
 HexRefinementMap localMap(const HexRefinementMap& g, const std::vector<label>& oCell, const std::vector<label>& oFace,
                           std::size_t nOldCells, std::size_t nOldFaces, const std::vector<label>& nCell,
-                          const std::vector<label>& nFace, std::size_t nNewFaces) {
+                          const std::vector<label>& nFace, std::size_t nNewFaces, const std::vector<label>& oPoint,
+                          std::size_t nOldPoints, const std::vector<label>& nPoint, const std::vector<char>& oFlip,
+                          const std::vector<char>& nFlip) {
     std::vector<label> rc(nOldCells, -1), rf(nOldFaces, -1), rnf(nNewFaces, -1);
     for (std::size_t i = 0; i < oCell.size(); ++i) rc[static_cast<std::size_t>(oCell[i])] = static_cast<label>(i);
     for (std::size_t i = 0; i < oFace.size(); ++i) rf[static_cast<std::size_t>(oFace[i])] = static_cast<label>(i);
@@ -503,18 +560,60 @@ HexRefinementMap localMap(const HexRefinementMap& g, const std::vector<label>& o
     for (std::size_t f = 0; f < nf; ++f) {
         const std::size_t gf = static_cast<std::size_t>(nFace[f]);
         m.faceKind[f] = g.faceKind[gf];
+        // A flux changes sign where this processor orients the face (old or
+        // new) against the undecomposed mesh.
+        const char nf1 = f < nFlip.size() ? nFlip[f] : 0;
         switch (g.faceKind[gf]) {
-            case HexRefinementMap::FaceKind::copy:
+            case HexRefinementMap::FaceKind::copy: {
                 m.faceMap[f] = get(rf, g.faceMap[gf]);
+                const char of1 = static_cast<std::size_t>(m.faceMap[f]) < oFlip.size() ? oFlip[m.faceMap[f]] : 0;
+                const char gfl = gf < g.faceFlip.size() ? g.faceFlip[gf] : 0;
+                if ((of1 ^ nf1 ^ gfl) != 0) {
+                    m.faceFlip.resize(nf, 0);
+                    m.faceFlip[f] = 1;
+                }
                 break;
-            case HexRefinementMap::FaceKind::merged:
-                for (label o : g.faceSources[gf]) m.faceSources[f].push_back(get(rf, o));
+            }
+            case HexRefinementMap::FaceKind::merged: {
+                std::vector<char> sf;
+                bool anyFlip = false;
+                for (label o : g.faceSources[gf]) {
+                    const label l = get(rf, o);
+                    m.faceSources[f].push_back(l);
+                    const char of1 = static_cast<std::size_t>(l) < oFlip.size() ? oFlip[l] : 0;
+                    sf.push_back(static_cast<char>(of1 ^ nf1));
+                    anyFlip = anyFlip || (of1 ^ nf1);
+                }
+                if (anyFlip) {
+                    m.faceSourceFlip.resize(nf);
+                    m.faceSourceFlip[f] = std::move(sf);
+                }
                 break;
+            }
             case HexRefinementMap::FaceKind::newInternal:
                 for (label o : g.faceSources[gf]) m.faceSources[f].push_back(get(rnf, o));
                 break;
         }
     }
+    // The point maps, and the old faces and points the change names (those
+    // of this processor).
+    std::vector<label> rp(nOldPoints, -1);
+    for (std::size_t i = 0; i < oPoint.size(); ++i) rp[static_cast<std::size_t>(oPoint[i])] = static_cast<label>(i);
+    const auto local = [](const std::vector<label>& r, label i) {
+        return i < 0 ? label(-1) : r[static_cast<std::size_t>(i)];
+    };
+    m.pointMap.assign(nPoint.size(), -1);
+    if (!g.pointMaster.empty()) m.pointMaster.assign(nPoint.size(), -1);
+    for (std::size_t q = 0; q < nPoint.size(); ++q) {
+        const std::size_t gq = static_cast<std::size_t>(nPoint[q]);
+        if (gq < g.pointMap.size()) m.pointMap[q] = local(rp, g.pointMap[gq]);
+        if (gq < g.pointMaster.size()) m.pointMaster[q] = local(rp, g.pointMaster[gq]);
+    }
+    for (label p : g.splitPoints)
+        if (const label l = local(rp, p); l >= 0) m.splitPoints.push_back(l);
+    for (label f : g.masterFaces)
+        if (const label l = local(rf, f); l >= 0) m.masterFaces.push_back(l);
+    std::sort(m.masterFaces.begin(), m.masterFaces.end());
     return m;
 }
 
@@ -528,7 +627,8 @@ void distributeChange(const PolyMesh& current, MeshRefinement::Distribution& d,
     std::vector<std::unique_ptr<PolyMesh>> local;
     std::vector<HexRefinementMap> lmaps;
     local.push_back(std::make_unique<PolyMesh>(current));
-    std::vector<label> oCell = d.cellAddr, oFace = d.faceAddr;
+    std::vector<label> oCell = d.cellAddr, oFace = d.faceAddr, oPoint = d.pointAddr;
+    std::vector<char> oFlip = d.faceFlip;
     std::vector<label> cellProc = d.cellProc;
     for (std::size_t i = 0; i < maps.size(); ++i) {
         const HexRefinementMap& g = maps[i];
@@ -544,8 +644,15 @@ void distributeChange(const PolyMesh& current, MeshRefinement::Distribution& d,
             e.pointZones.clear();
             return e;
         }();
+        // (Non-conformal couples: the refined whole mesh's stitch gives
+        // the processor couple patches.)
+        bool nonConformal = false;
+        for (const Patch& p : meshes[i + 1]->patches) nonConformal = nonConformal || p.type == "nonConformalCyclic";
+        const std::vector<std::vector<label>> ncPolyFaces =
+            nonConformal ? utilities::stitchedNonConformalPolyFaces(*meshes[i + 1]) : std::vector<std::vector<label>>{};
         std::vector<utilities::ProcMesh> procs =
-            utilities::splitMesh(*meshes[i + 1], i + 1 == maps.size() ? d.globalExtras : noZones, cellProc, nProcs);
+            utilities::splitMesh(*meshes[i + 1], i + 1 == maps.size() ? d.globalExtras : noZones, cellProc, nProcs,
+                                 nonConformal ? &ncPolyFaces : nullptr);
         utilities::ProcMesh& pm = procs[static_cast<std::size_t>(rank)];
         std::vector<label> nFace;
         std::vector<char> nFlip;
@@ -555,10 +662,13 @@ void distributeChange(const PolyMesh& current, MeshRefinement::Distribution& d,
         }
         lmaps.push_back(localMap(g, oCell, oFace, static_cast<std::size_t>(meshes[i]->nCells),
                                  static_cast<std::size_t>(meshes[i]->nFaces()), pm.cellAddr, nFace,
-                                 static_cast<std::size_t>(meshes[i + 1]->nFaces())));
+                                 static_cast<std::size_t>(meshes[i + 1]->nFaces()), oPoint, meshes[i]->points.size(),
+                                 pm.pointAddr, oFlip, nFlip));
         local.push_back(std::make_unique<PolyMesh>(std::move(pm.mesh)));
         oCell = pm.cellAddr;
         oFace = nFace;
+        oPoint = pm.pointAddr;
+        oFlip = nFlip;
         if (i + 1 == maps.size()) {
             d.cellAddr = std::move(pm.cellAddr);
             d.pointAddr = std::move(pm.pointAddr);
@@ -927,15 +1037,14 @@ void IncompressibleSolver::createRefinement() {
         if (!setup_.movingRefinement)
             io::refuse("dynamicMesh", "a mover with the refiner topology changer works in incompressibleVoF only "
                                       "so far");
-        const bool wholeSolidBody = motion_->solidBody() && motion_->nMovingPoints() == polyMesh_->points.size();
-        if (!wholeSolidBody && motion_->solver() != "rigidBodyMotion")
+        if (!motion_->solidBody() && motion_->solver() != "rigidBodyMotion")
             io::refuse("dynamicMesh",
-                       "a mover with the refiner topology changer: only the solidBody motion solver "
-                       "moving the whole mesh (cellZone all) and rigidBodyMotion are supported so "
-                       "far");
-        if (parallel::active())
-            io::refuse("dynamicMesh", "a mover with the refiner topology changer in a decomposed run is not "
-                                      "supported yet");
+                       "a mover with the refiner topology changer: only the solidBody and rigidBodyMotion "
+                       "motion solvers are supported so far");
+        if (motion_->solidBody() && motion_->nMovingPoints() != polyMesh_->points.size() && motion_->cellZone().empty())
+            io::refuse("dynamicMesh",
+                       "a mover with the refiner topology changer: a solidBody motion of a cellSet is not "
+                       "supported yet (use a cellZone)");
         if (startTimeValue_ != 0 || io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/faces"))
             io::refuse("dynamicMesh", "restarting a run with a mover and the refiner topology changer is not "
                                       "supported yet");
@@ -973,6 +1082,7 @@ void IncompressibleSolver::createRefinement() {
     c.maxCells = d.get<label>("maxCells");
     c.dumpLevel = d.getOrDefault<bool>("dumpLevel", false);
     c.foundation = io::foundationDialect();
+    if (c.foundation) d.readIfPresent("cellZone", c.cellZone);
     if (const io::Entry* e = d.findEntry("correctFluxes")) {
         // ((phi none) (nHatf none) ...)
         const io::TokenList& t = e->stream();
@@ -1041,7 +1151,20 @@ void IncompressibleSolver::createRefinement() {
         if (!io::fileExists(gdir + "/faces"))
             io::refuse("dynamicMesh", "dynamicRefineFvMesh in a decomposed run needs the undecomposed " + gdir);
         auto d = std::make_unique<MeshRefinement::Distribution>();
-        globalMesh = io::readPolyMesh(gdir, &d->globalExtras);
+        {
+            // Its non-conformal couples as the processor meshes read theirs.
+            struct StitchScope {
+                explicit StitchScope(bool moving) {
+                    allowMovingNonConformalStitch(moving);
+                    allowDecomposedNonConformalStitch(true);
+                }
+                ~StitchScope() {
+                    allowMovingNonConformalStitch(false);
+                    allowDecomposedNonConformalStitch(false);
+                }
+            } stitchScope(setup_.movingMesh && setup_.stitchMovingCouples);
+            globalMesh = io::readPolyMesh(gdir, &d->globalExtras);
+        }
         d->cellAddr = io::readSetLabels(ldir + "/cellProcAddressing");
         d->pointAddr = io::readSetLabels(ldir + "/pointProcAddressing");
         for (label v : io::readSetLabels(ldir + "/faceProcAddressing")) {
@@ -1258,20 +1381,58 @@ bool IncompressibleSolver::refineMesh() {
         }
     }
 
+    if (!c.cellZone.empty()) {
+        // The engine refines the undecomposed mesh: its zone, kept mapped
+        // through every change, in a decomposed run.
+        const io::MeshExtras& extras = dist ? dist->globalExtras : case_.meshExtras();
+        const label nEngineCells = refinement_->engine->hex().mesh().nCells;
+        std::vector<char> zc(static_cast<std::size_t>(nEngineCells), 0);
+        bool found = false;
+        for (const io::Zone& z : extras.cellZones)
+            if (z.name == c.cellZone) {
+                found = true;
+                for (label ci : z.labels) zc[static_cast<std::size_t>(ci)] = 1;
+            }
+        if (!found) throw std::runtime_error("refiner: cannot find cellZone " + c.cellZone);
+        refinement_->engine->setZoneCells(std::move(zc));
+    }
     std::vector<std::unique_ptr<PolyMesh>> meshes;
     std::vector<HexRefinementMap> maps;
     std::vector<std::vector<scalar>> oldVolumes;
+    // A decomposed moving mesh: the engine's (undecomposed) point values
+    // from this processor's, each engine point from a processor holding it.
+    const std::size_t nEnginePoints = refinement_->engine->hex().mesh().points.size();
+    const auto globalPoints = [&](const std::vector<Vec3>& local, std::vector<Vec3> all) {
+        const std::vector<label> at = parallel::allGathervOf(dist->pointAddr);
+        const std::vector<Vec3> v = parallel::allGathervOf(local);
+        for (std::size_t k = 0; k < at.size(); ++k) all[static_cast<std::size_t>(at[k])] = v[k];
+        return all;
+    };
+    const auto globalWeights = [&](const std::vector<double>& local) {
+        const std::vector<label> at = parallel::allGathervOf(dist->pointAddr);
+        const std::vector<double> v = parallel::allGathervOf(local);
+        std::vector<double> all(nEnginePoints, 0.0);
+        for (std::size_t k = 0; k < at.size(); ++k) all[static_cast<std::size_t>(at[k])] = v[k];
+        return all;
+    };
     // A moving mesh is refined at its current points (v2412's
     // dynamicRefineFvMesh with motion solvers: before the motion of this
     // time step).
     const bool movingV2412 = motion_ && motion_->refining();
     if (movingV2412)
-        refinement_->engine->hex().setPoints(polyMesh_->points);
+        refinement_->engine->hex().setPoints(
+            dist ? globalPoints(polyMesh_->points, refinement_->engine->hex().mesh().points) : polyMesh_->points);
     else if (motion_)
-        refinement_->engine->hex().setPoints(movedMesh_->points);
+        refinement_->engine->hex().setPoints(
+            dist ? globalPoints(movedMesh_->points, refinement_->engine->hex().mesh().points) : movedMesh_->points);
     meshes.push_back(std::make_unique<PolyMesh>(refinement_->engine->hex().mesh()));
+    // ... and its initial points (the motion's points0).
+    const std::vector<Vec3> enginePoints0 =
+        motion_ && dist ? globalPoints(meshPoints0_, meshes.front()->points) : std::vector<Vec3>{};
+    const std::vector<Vec3>& points0Now = dist ? enginePoints0 : meshPoints0_;
+    // OpenFOAM 13 refines the disconnected mesh: the poly geometry.
     const auto geometry = [](const PolyMesh& m, std::vector<Vec3>& cc, std::vector<Vec3>& fc) {
-        MeshGeometry g = computeGeometry(m);
+        MeshGeometry g = computePolyGeometry(m);
         cc = std::move(g.cellCentres);
         fc = std::move(g.faceCentres);
     };
@@ -1327,12 +1488,14 @@ bool IncompressibleSolver::refineMesh() {
         // OpenFOAM's rigidBodyMeshMotion::topoChange (the body's motion of
         // the previous step), and the body state for the rebuilt solver.
         if (!bodyMotion_) throw std::logic_error("refineMesh: a body motion before its first move");
-        std::vector<Vec3> p0 = meshPoints0_;
+        std::vector<Vec3> p0 = points0Now;
         std::vector<double> w = carriedBodyWeights_;  // empty: the motion's own
+        if (dist) w = globalWeights(w.empty() ? bodyMotion_->pointWeights() : w);
         // The point displacements, mapped as OpenFOAM maps pointDisplacement
         // (a new point copies its master's).
-        std::vector<Vec3> disp(meshPoints0_.size());
-        for (std::size_t k = 0; k < disp.size(); ++k) disp[k] = movedMesh_->points[k] - meshPoints0_[k];
+        const std::vector<Vec3>& movedNow = meshes.front()->points;
+        std::vector<Vec3> disp(p0.size());
+        for (std::size_t k = 0; k < disp.size(); ++k) disp[k] = movedNow[k] - p0[k];
         for (std::size_t i = 0; i < maps.size(); ++i) {
             std::vector<Vec3> q;
             std::vector<double> nw;
@@ -1360,14 +1523,46 @@ bool IncompressibleSolver::refineMesh() {
         // OpenFOAM's solidBodyMotionSolver::topoChange: a kept point keeps
         // its initial position, a new one takes the inverse of the last
         // motion's transformation (the previous time's) of its position.
+        // With a cellZone only the zone's new points are transformed back,
+        // the others keep their position (the zone follows the cells).
         const fv::RigidTransform tr = motion_->transformation(time_->value() - time_->deltaT());
-        std::vector<Vec3> p0 = meshPoints0_;
+        std::vector<Vec3> p0 = points0Now;
+        std::vector<char> zoneCell;
+        bool partial = motion_->nMovingPoints() != polyMesh_->points.size();
+        if (dist) partial = parallel::any(partial);
+        if (partial) {
+            const std::string& zone = motion_->cellZone();
+            zoneCell.assign(static_cast<std::size_t>(meshes.front()->nCells), 0);
+            for (const io::Zone& z : (dist ? dist->globalExtras : case_.meshExtras()).cellZones)
+                if (z.name == zone)
+                    for (label ci : z.labels) zoneCell[static_cast<std::size_t>(ci)] = 1;
+        }
         for (std::size_t i = 0; i < maps.size(); ++i) {
-            const std::vector<Vec3>& np = meshes[i + 1]->points;
+            const PolyMesh& nm = *meshes[i + 1];
+            const std::vector<Vec3>& np = nm.points;
+            std::vector<char> inSet;
+            if (!zoneCell.empty()) {
+                std::vector<char> next(maps[i].cellMap.size());
+                for (std::size_t c = 0; c < next.size(); ++c) {
+                    const label src = maps[i].cellMap[c] >= 0 ? maps[i].cellMap[c] : maps[i].cellSources[c][0];
+                    next[c] = zoneCell[static_cast<std::size_t>(src)];
+                }
+                zoneCell = std::move(next);
+                inSet.assign(np.size(), 0);
+                for (label f = 0; f < nm.nFaces(); ++f) {
+                    if (!zoneCell[static_cast<std::size_t>(nm.owner[f])] &&
+                        !(f < nm.nInternalFaces() && zoneCell[static_cast<std::size_t>(nm.neighbour[f])]))
+                        continue;
+                    const label* v = nm.face(f);
+                    for (label k = 0; k < nm.faceSize(f); ++k) inSet[static_cast<std::size_t>(v[k])] = 1;
+                }
+            }
             std::vector<Vec3> q(np.size());
             for (std::size_t k = 0; k < q.size(); ++k) {
                 const label o = maps[i].pointMap[k];
-                q[k] = o >= 0 ? p0[static_cast<std::size_t>(o)] : tr.invApply(np[k]);
+                q[k] = o >= 0                      ? p0[static_cast<std::size_t>(o)]
+                       : inSet.empty() || inSet[k] ? tr.invApply(np[k])
+                                                   : np[k];
             }
             p0 = std::move(q);
         }
@@ -1378,6 +1573,25 @@ bool IncompressibleSolver::refineMesh() {
         // The zones follow the undecomposed mesh; each processor takes its part.
         mapZones(dist->globalExtras, *meshes.front(), maps);
         distributeChange(*polyMesh_, *dist, meshes, maps, oldVolumes, localExtras);
+        // The moving mesh's carried point values: this processor's part.
+        const auto part = [&](auto& v) {
+            if (v.empty()) return;
+            std::remove_reference_t<decltype(v)> mine(dist->pointAddr.size());
+            for (std::size_t k = 0; k < mine.size(); ++k) mine[k] = v[static_cast<std::size_t>(dist->pointAddr[k])];
+            v = std::move(mine);
+        };
+        part(refinement_->points0);
+        part(refinement_->bodyWeights);
+        part(refinement_->bodyDisplacement);
+        // Non-conformal couples: the rebuilt solver stitches the refined
+        // whole mesh (the engine's), with this processor's new addressing.
+        if (nccDecomposed_) {
+            auto ncc =
+                parallel::makeDecomposedNcc(*meshes.back(), refinement_->engine->hex().mesh(), dist->cellAddr,
+                                            dist->pointAddr, dist->faceAddr, dist->faceFlip, "the refined mesh's");
+            ncc->carried = true;
+            parallel::setActiveDecomposedNcc(std::move(ncc));
+        }
     }
 
     // The fields mapped to the new mesh, written for the rebuilt solver
@@ -1399,7 +1613,8 @@ bool IncompressibleSolver::refineMesh() {
         }
     }
     std::vector<MeshGeometry> newGeometry;
-    for (std::size_t i = 0; i < maps.size(); ++i) newGeometry.push_back(computeGeometry(*meshes[i + 1]));
+    for (std::size_t i = 0; i < maps.size(); ++i)
+        newGeometry.push_back(c.foundation ? computePolyGeometry(*meshes[i + 1]) : computeGeometry(*meshes[i + 1]));
     auto map = [&](io::FieldData& f) {
         for (std::size_t i = 0; i < maps.size(); ++i) {
             const MeshChange ch{meshes[i].get(), meshes[i + 1].get(), &maps[i]};
@@ -1482,8 +1697,9 @@ void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
         if (pf.isEmpty() || pf.coupled() || pf.size() == 0 || !d.patches[i].hasValue) continue;
         const std::vector<double> v = d.patchValues(static_cast<std::size_t>(i), static_cast<std::size_t>(pf.size()));
         // A patch the new mesh's stitch filled (a nonConformalError patch,
-        // stored with no faces) keeps the values the stitch gave it.
-        if (v.size() < static_cast<std::size_t>(pf.size()) * (std::is_same_v<T, scalar> ? 1 : 3)) continue;
+        // stored with no faces) keeps the values the stitch gave it, as
+        // does a stitched patch of the new stitch: no mapped values.
+        if (v.size() != static_cast<std::size_t>(pf.size()) * (std::is_same_v<T, scalar> ? 1u : 3u)) continue;
         for (label k = 0; k < pf.size(); ++k) {
             if constexpr (std::is_same_v<T, scalar>) {
                 b[pf.boundaryStart() + k] = static_cast<scalar>(v[k]);
@@ -1505,7 +1721,11 @@ void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
     const auto& ghostStart = ctx.mesh().couplings().patchGhostStart;
     bool processor = false;
     for (const Patch& p : ctx.patches()) processor = processor || p.type == "processor";
-    if (!processor) return;
+    // OpenFOAM 13 evaluates the processor patches after the change (its
+    // decomposed refiner run matches its serial one).
+    // OpenFOAM 13 evaluates the processor patches after the change (its
+    // decomposed refiner runs match its serial ones).
+    if (!processor || io::foundationDialect()) return;
     std::vector<T> x = f.internalToHost();
     x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
     {

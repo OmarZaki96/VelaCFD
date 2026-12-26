@@ -1,0 +1,1 @@
+- `vela reconstructParMesh` keeps OpenFOAM 13 non-conformal couples (it wrote them as `cyclicAMI` pairs) and reads OpenFOAM 13's `inGroups List<word> 1(...)` form (it wrote `List<word>` as a group, which OpenFOAM 13 cannot read). Decomposed OpenFOAM 13 cases with non-conformal couples no longer stop on a missing `nonConformalProcessorCyclic` field entry.

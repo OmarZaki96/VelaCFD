@@ -75,6 +75,13 @@ void setStartTimeOverride(const std::string& name);
 // differently, Foundation's rules apply.
 void setFoundationDialect(bool on);
 bool foundationDialect();
+// The file a solver's restart field is written to and read from first:
+// OpenFOAM 13/14 name the Crank-Nicolson old-time fields by the scheme
+// ("CrankNicolson:ddt0(U)", "CrankNicolson:ddtCorrDdt0(phi)",
+// "CrankNicolson:meshPhi0" for v1912's meshPhiCN_0) and the old cell
+// volumes Vc0 and Vc00 (v1912: V0, V00). Other names, and v1912/v2412
+// cases, keep their own name.
+std::string restartFileName(const std::string& name);
 // A legacy application on an OpenFOAM Foundation case (no foamRun module):
 // OpenFOAM 13's libraries (geometry, number reading, fvModels and
 // fvConstraints files) without the solver modules' forms.

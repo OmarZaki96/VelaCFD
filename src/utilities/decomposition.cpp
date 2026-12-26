@@ -34,6 +34,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "../mesh/ncc/stitcher.hpp"
 #include "field_files.hpp"
 
 #ifdef VELA_HAVE_SCOTCH
@@ -623,6 +624,15 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
                    "with coeffs { n (nx ny nz); } for a geometric split.");
 }
 
+std::vector<std::vector<label>> stitchedNonConformalPolyFaces(const PolyMesh& mesh) {
+    std::vector<std::vector<label>> out(mesh.patches.size());
+    const MeshGeometry g = computeGeometry(mesh);
+    if (!g.stitch) return out;
+    for (std::size_t q = 0; q < out.size() && q < g.stitch->polyFaces.size(); ++q)
+        out[q].assign(g.stitch->polyFaces[q].begin(), g.stitch->polyFaces[q].end());
+    return out;
+}
+
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,
                                 int nProcs, const std::vector<std::vector<label>>* ncPolyFaces) {
     const label nInt = mesh.nInternalFaces();
@@ -858,8 +868,16 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 info.dict.setText("myProcNo", std::to_string(p));
                 info.dict.setText("neighbProcNo", std::to_string(np.nbr));
                 if (np.refer >= 0) info.dict.setText("referPatch", mesh.patches[np.refer].name);
-                if (np.type == "nonConformalProcessorCyclic")
+                if (np.type == "nonConformalProcessorCyclic") {
                     info.dict.setText("originalPatch", ncEntry(static_cast<std::size_t>(np.refer), "originalPatch"));
+                    // The mesh itself too (the refined mesh of a decomposed
+                    // run is split in memory), with a moving couple's flag.
+                    const Patch& rp = mesh.patches[static_cast<std::size_t>(np.refer)];
+                    patch.coupling.referPatch = rp.name;
+                    patch.coupling.originalPatch = rp.coupling.originalPatch;
+                    patch.coupling.neighbProcNo = static_cast<int>(np.nbr);
+                    patch.coupling.stitchMoving = rp.coupling.stitchMoving;
+                }
             }
             patch.start = ranges[q].first;
             patch.size = ranges[q].second;

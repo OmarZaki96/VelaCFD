@@ -2122,7 +2122,15 @@ void freshOldTimeWallCells(fv::volScalarField& f, const WallData& w) {
 
 void KEpsilon::storeOldTimes() {
     k_.storeOldTime();
-    epsilon_.storeOldTime();
+    // OpenFOAM 13/14 make the first old level of epsilon when its equation
+    // asks for it, after epsilonWallFunction has set the wall cells (only
+    // the written ddt0 of a fixed cell sees it). Models with their own
+    // correct() keep the old level at the start of the step.
+    if (foundation_ && type() == "kEpsilon" && epsilon_.nOldTimes() == 0 && !epsilon_.hasRestartOldTime() &&
+        !epsWallPatches_.empty())
+        lazyOld_ = true;
+    else
+        epsilon_.storeOldTime();
 }
 
 // OpenFOAM 13's boundEpsilon: epsilon >= Cmu k^2/(nutMaxCoeff nu) on the
@@ -2203,13 +2211,13 @@ void KEpsilon::correctNutPlus(const fv::volScalarField* extra) {
 }
 
 void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
-    // Decomposed runs (v1912): epsilon's processor values stay those of its
+    // Decomposed runs (v1912, OpenFOAM 13/14): epsilon's processor values stay those of its
     // last evaluation while the wall function changes the wall cells, so
     // the epsilon equation (convection limiter, gradients) sees the old
     // ones; solve() thaws them. v2412 evaluates the coupled patches after
     // the wall function (evaluateCoupled<coupledFvPatch>), so there they
     // are the new ones.
-    if (!foundation_ && !io::v2412Dialect() && !epsWallPatches_.empty()) {
+    if (!io::v2412Dialect() && !epsWallPatches_.empty()) {
         const Array<label> slots = processorGhostSlots();
         if (slots.size() > 0) epsilon_.freezeGhosts(slots);
     }
@@ -2273,6 +2281,10 @@ void KEpsilon::correct(bool finalIter) {
             if (epsilon_.patchField(p).type() == "mapped") epsilon_.patchField(p).update(args);
     }
     epsilonWallFunction(G);
+    if (lazyOld_) {
+        epsilon_.storeOldTime();
+        lazyOld_ = false;
+    }
 
     const scalar* dU = divU.internal().data();
     const scalar* ki = k_.internal().data();

@@ -494,6 +494,7 @@ protected:
     // interpolate(dev2(T(grad U))))) (v1912 interpolates the product). Set
     // by the solvers validated against OpenFOAM 13 itself.
     bool foundationStress_ = false;
+    bool isothermal_ = false;  // OpenFOAM 13 isothermalFluid: no energy equation
     // OpenFOAM 13 fluid pressure work: fvc::div(phi, p/rho) for e.
     bool foundationPressureWork_ = false;
     // OpenFOAM 13 fluid: alphat from nut at the start of each PIMPLE

@@ -5,7 +5,6 @@
 // `application` entry of system/controlDict (or -solver <application>).
 #include <cctype>
 #include <cstdlib>
-#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -848,8 +847,7 @@ std::string foundationApplication(const std::string& caseDir, const std::string&
         try {
             const io::Dictionary fm = io::readDictionary(caseDir + "/constant/fvModels");
             for (const io::Entry* e : fm.entries())
-                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" &&
-                    type == "heRhoThermo")
+                if (e->isDict() && e->dict().getOrDefault<std::string>("type", "") == "clouds" && type == "heRhoThermo")
                     return steady ? "simpleReactingParcelFoam" : "reactingParcelFoam";
         } catch (const std::exception&) {
         }

@@ -6,15 +6,17 @@
 // rigidBodyMotion): 3-vector and 3x3 algebra in double precision,
 // quaternions, and the mesh points that follow a body.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "vela/core/tensor.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
-#include "vela/core/tensor.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 #include "vela/solvers/body_motion.hpp"
@@ -28,9 +30,13 @@ namespace vela::solvers {
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<std::string>& patches,
                                           const std::vector<Vec3>* points = nullptr, double maxDist = 0);
 // The same wave from the given seed points (in this order; repeats are
-// skipped) at positions X; unreached points get `unreached`.
+// skipped) at positions X; unreached points get `unreached`. End points
+// (OpenFOAM 14's pointDist end patches and zones) block the wave: nothing
+// passes into or through them, and they get `unreached`. A point that is
+// both a seed and an end point is an end point (the later setting wins).
 std::vector<scalar> pointEdgeWaveDistance(const PolyMesh& mesh, const std::vector<label>& seeds,
-                                          const std::vector<Vec3>& X, double maxDist, scalar unreached);
+                                          const std::vector<Vec3>& X, double maxDist, scalar unreached,
+                                          const std::vector<label>& ends = {});
 }  // namespace vela::solvers
 
 namespace vela::solvers::bodymotion {
@@ -180,6 +186,95 @@ inline std::array<double, 4> slerpFromIdentityOf13(const std::array<double, 4>& 
     return {s * e[0], s * e[1], s * e[2], s * e[3]};
 }
 
+// OpenFOAM 13 form: slerp(I, q, t) = pow(q, t) = |q|^t exp(t acos(w/|q|) v/|v|),
+// and the point transform q (p - t) q*. The acos near 1 loses digits for
+// small angles, so this differs from slerpFromIdentity by round-off of the
+// angle (relative 1e-5 at 1e-6 rad), which mesh-point comparisons see.
+inline std::array<double, 4> powQuaternion13(const std::array<double, 4>& q, double t) {
+    const double magQ = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    const double magV = std::sqrt(q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    std::array<double, 3> v{q[1], q[2], q[3]};
+    if (magV != 0 && magQ != 0) {
+        const double a = t * std::acos(q[0] / magQ);
+        for (double& c : v) {
+            c /= magV;
+            c *= a;
+        }
+    }
+    const double m = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    std::array<double, 4> e{1, 0, 0, 0};
+    if (m != 0) {
+        const double sm = std::sin(m);
+        e = {std::cos(m), sm * v[0] / m, sm * v[1] / m, sm * v[2] / m};
+    }
+    const double scale = std::pow(magQ, t);
+    for (double& c : e) c *= scale;
+    return e;
+}
+// q u q* as OpenFOAM's quaternion::transform: (q * (0, u)) * conjugate(q).
+inline V quaternionTransform13(const std::array<double, 4>& q, const V& u) {
+    const double w = q[0];
+    const V qv{q[1], q[2], q[3]};
+    // mulq0v(u) = (-(v.u), w u + v x u)
+    const double aw = -(qv[0] * u[0] + qv[1] * u[1] + qv[2] * u[2]);
+    const V av{w * u[0] + (qv[1] * u[2] - qv[2] * u[1]), w * u[1] + (qv[2] * u[0] - qv[0] * u[2]),
+               w * u[2] + (qv[0] * u[1] - qv[1] * u[0])};
+    // (aw, av) * (w, -qv): vector part = aw (-qv) + w av + av x (-qv)
+    const V b{-qv[0], -qv[1], -qv[2]};
+    return {aw * b[0] + w * av[0] + (av[1] * b[2] - av[2] * b[1]),
+            aw * b[1] + w * av[1] + (av[2] * b[0] - av[0] * b[2]),
+            aw * b[2] + w * av[2] + (av[0] * b[1] - av[1] * b[0])};
+}
+
+// OpenFOAM's quaternion arithmetic (w, x, y, z), as OpenFOAM 14's point
+// movers use it.
+inline std::array<double, 4> ofQmul(const std::array<double, 4>& a, const std::array<double, 4>& b) {
+    const V av{a[1], a[2], a[3]}, bv{b[1], b[2], b[3]};
+    const V c = vcross(av, bv);
+    return {a[0] * b[0] - (av[0] * bv[0] + av[1] * bv[1] + av[2] * bv[2]), a[0] * bv[0] + b[0] * av[0] + c[0],
+            a[0] * bv[1] + b[0] * av[1] + c[1], a[0] * bv[2] + b[0] * av[2] + c[2]};
+}
+// quaternion::transform: (mulq0v(u)*conjugate(q)).v().
+inline V ofQtransform(const std::array<double, 4>& q, const V& u) {
+    const V qv{q[1], q[2], q[3]};
+    const V c = vcross(qv, u);
+    const std::array<double, 4> m{-(qv[0] * u[0] + qv[1] * u[1] + qv[2] * u[2]), q[0] * u[0] + c[0], q[0] * u[1] + c[1],
+                                  q[0] * u[2] + c[2]};
+    const std::array<double, 4> r = ofQmul(m, {q[0], -q[1], -q[2], -q[3]});
+    return {r[1], r[2], r[3]};
+}
+// OpenFOAM 14 multiRigidBody: a point's weights from its body weights w_b
+// (bodies, then the exterior, in w on entry): w_b/(1 - w_b)^0.62, limited by
+// 1/(1 + their sum), the exterior taking the rest; and the weighted average
+// of the septernions (r, t) (septernion::average: the sign test, normalised).
+inline void of14Average(std::vector<double>& w, const std::vector<std::array<double, 4>>& r, const std::vector<V>& t,
+                        std::array<double, 4>& sr, V& st) {
+    const double small = std::numeric_limits<double>::epsilon();
+    const std::size_t nb = w.size() - 1;
+    double sumw = 1;
+    for (std::size_t j = 0; j <= nb; ++j) {
+        w[j] = w[j] / std::pow(std::max(1 - w[j], small), 0.62);
+        sumw += w[j];
+    }
+    const double lambda = 1 / sumw;
+    sumw = 0;
+    for (std::size_t j = 0; j < nb; ++j) {
+        w[j] = lambda * w[j];
+        sumw += w[j];
+    }
+    w[nb] = 1 - sumw;
+    st = vscale(w[0], t[0]);
+    sr = {w[0] * r[0][0], w[0] * r[0][1], w[0] * r[0][2], w[0] * r[0][3]};
+    for (std::size_t j = 1; j <= nb; ++j) {
+        st = vadd(st, vscale(w[j], t[j]));
+        const double d = sr[0] * r[j][0] + (sr[1] * r[j][1] + sr[2] * r[j][2] + sr[3] * r[j][3]);
+        const double sg = d > 0 ? 1.0 : -1.0;
+        for (int c = 0; c < 4; ++c) sr[c] += sg * (w[j] * r[j][c]);
+    }
+    const double mq = std::sqrt(sr[0] * sr[0] + (sr[1] * sr[1] + sr[2] * sr[2] + sr[3] * sr[3]));
+    for (double& c : sr) c /= mq;
+}
+
 inline V readV(const io::Dictionary& d, const std::string& key, const V& def) {
     if (!d.found(key)) return def;
     return toV(d.get<Vec3>(key));
@@ -215,6 +310,9 @@ struct BodyPoints {
     std::vector<PatchCondition> conditions;  // patch order
     std::vector<label> cornerPts;
     std::vector<Tensor> cornerT;
+    // OpenFOAM 14's point movers read no pointDisplacement: no patch
+    // conditions, and nothing to write.
+    bool readPointConditions = true;
 
     // what: the motion solver's name (for messages).
     void init(const io::Dictionary& coeffs, const std::vector<std::string>& patches, double innerDistance,

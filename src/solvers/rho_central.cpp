@@ -275,8 +275,8 @@ void viscousDdtMovingKernel(const FvMeshView m, scalar rDt, const scalar* rho, c
 
 // OpenFOAM 13 relaxes the equation of a field when a factor is given for it
 // (fvMatrix::relax; 1 still enforces diagonal dominance), with the field's
-// values when the matrix was built: old, the old time level here (Vela
-// solves for the explicit update's result).
+// values when the matrix was built: old, the fields at the start of the
+// corrector (Vela solves for the explicit update's result).
 template <class T>
 void relaxFromOld(const io::Dictionary& fvSolution, fv::FvMatrix<T>& M, fv::VolField<T>& psi, const Array<T>& old,
                   const std::string& name, bool final) {
@@ -709,51 +709,59 @@ void RhoCentralSolver::step() {
     // fluxes from the latest fields and solve again from the old time level.
     const fv::volScalarField* nut = turbulence_ ? turbulence_->findField("nut") : nullptr;
     for (int outer = 0; outer < nOuterCorrectors_; ++outer) {
-    if (outer > 0) reconstruct();
-    // Fluxes.
-    fv::surfaceScalarField phi(ctx, "phi", scalar(0));
-    fv::surfaceVectorField phiUp(ctx, "phiUp", Vec3{});
-    fv::surfaceScalarField phiEp(ctx, "phiEp", scalar(0));
-    const bool moving = meshMoving();
-    if (moving)
-        fluxKernel<true>(v, nf, s, meshPhi_.data(), phi.values().data(), phiUp.values().data(), phiEp.values().data());
-    else
-        fluxKernel<false>(v, nf, s, nullptr, phi.values().data(), phiUp.values().data(), phiEp.values().data());
-    // fvm::ddt on a moving mesh takes the old volumes on the old level.
-    const scalar* V0 = moving ? m.V0 : m.V;
-    phi_->values() = phi.values().clone();
+        // OpenFOAM 13's PIMPLE loop selects the <field>Final solver controls on
+        // the last outer corrector; v1912's rhoCentralFoam has no such loop.
+        const auto finalName = [&](const std::string& name) {
+            return foundation_ && outer + 1 == nOuterCorrectors_ ? name + "Final" : name;
+        };
+        if (outer > 0) reconstruct();
+        // Fluxes.
+        fv::surfaceScalarField phi(ctx, "phi", scalar(0));
+        fv::surfaceVectorField phiUp(ctx, "phiUp", Vec3{});
+        fv::surfaceScalarField phiEp(ctx, "phiEp", scalar(0));
+        const bool moving = meshMoving();
+        if (moving)
+            fluxKernel<true>(v, nf, s, meshPhi_.data(), phi.values().data(), phiUp.values().data(),
+                             phiEp.values().data());
+        else
+            fluxKernel<false>(v, nf, s, nullptr, phi.values().data(), phiUp.values().data(), phiEp.values().data());
+        // fvm::ddt on a moving mesh takes the old volumes on the old level.
+        const scalar* V0 = moving ? m.V0 : m.V;
+        phi_->values() = phi.values().clone();
 
-    // --- continuity: solve(ddt(rho) + div(phi))
-    const auto solveContinuity = [&] {
-        const Array<scalar> sum = fv::fvc::surfaceIntegrate(phi);
-        explicitUpdateKernel<scalar>(m, rDt, rDtC, V0, rho0.data(), sum.data(), nullptr, rho.internal().data());
-        rho.updateGhosts();
-        evaluateConstraintPatches(rho);
-        logDiagonal("rho");
-        // OpenFOAM 13: alphat from the latest nut and density when the
-        // transport is predicted (first outer corrector), not after the
-        // turbulence update.
-        if (alphatAtPredict_ && alphat_ && outer == 0) updateAlphat();
-    };
-    // OpenFOAM 13 (prePredictor) updates the density before the stress is
-    // built from it; v1912 builds the stress first.
-    if (foundation_) solveContinuity();
+        // --- continuity: solve(ddt(rho) + div(phi))
+        const auto solveContinuity = [&] {
+            const Array<scalar> sum = fv::fvc::surfaceIntegrate(phi);
+            explicitUpdateKernel<scalar>(m, rDt, rDtC, V0, rho0.data(), sum.data(), nullptr, rho.internal().data());
+            rho.updateGhosts();
+            evaluateConstraintPatches(rho);
+            logDiagonal("rho");
+            // OpenFOAM 13: alphat from the latest nut and density when the
+            // transport is predicted (first outer corrector), not after the
+            // turbulence update.
+            if (alphatAtPredict_ && alphat_ && outer == 0) updateAlphat();
+        };
+        // OpenFOAM 13 (prePredictor) updates the density before the stress is
+        // built from it; v1912 builds the stress first.
+        if (foundation_) solveContinuity();
 
-    // muEff = mu + rho*nut (laminar: mu) and tauMC = muEff*dev2(T(grad(U))).
-    // OpenFOAM 13: rho*nuEff = rho*(nut + mu/rhoThermo), rhoThermo = psi p.
-    std::unique_ptr<fv::volScalarField> muEffT;
-    if (foundation_ && !inviscid_) {
-        muEffT = std::make_unique<fv::volScalarField>(calcField(ctx, "muEff"));
-        fv::volScalarField rhoThermo(calcField(ctx, "thermo:rho"));
-        thermo_->rho(rhoThermo);
-        foundationMuEffKernel(nc, thermo_->mu().internal().data(), rho.internal().data(), rhoThermo.internal().data(),
-                              nut ? nut->internal().data() : nullptr, muEffT->internal().data());
-        foundationMuEffKernel(nb, thermo_->mu().boundary().data(), rho.boundary().data(), rhoThermo.boundary().data(),
-                              nut ? nut->boundary().data() : nullptr, muEffT->boundary().data());
-        muEffT->updateGhosts();
-        const scalar* src = muEffT->boundary().data();
-        scalar* dst = tauMCMu_->boundary().data();
-        parallel_for(nb, VELA_LAMBDA(label b) { dst[b] = src[b]; });
+        // muEff = mu + rho*nut (laminar: mu) and tauMC = muEff*dev2(T(grad(U))).
+        // OpenFOAM 13: rho*nuEff = rho*(nut + mu/rhoThermo), rhoThermo = psi p.
+        std::unique_ptr<fv::volScalarField> muEffT;
+        if (foundation_ && !inviscid_) {
+            muEffT = std::make_unique<fv::volScalarField>(calcField(ctx, "muEff"));
+            fv::volScalarField rhoThermo(calcField(ctx, "thermo:rho"));
+            thermo_->rho(rhoThermo);
+            foundationMuEffKernel(nc, thermo_->mu().internal().data(), rho.internal().data(),
+                                  rhoThermo.internal().data(), nut ? nut->internal().data() : nullptr,
+                                  muEffT->internal().data());
+            foundationMuEffKernel(nb, thermo_->mu().boundary().data(), rho.boundary().data(),
+                                  rhoThermo.boundary().data(), nut ? nut->boundary().data() : nullptr,
+                                  muEffT->boundary().data());
+            muEffT->updateGhosts();
+            const scalar* src = muEffT->boundary().data();
+            scalar* dst = tauMCMu_->boundary().data();
+            parallel_for(nb, VELA_LAMBDA(label b) { dst[b] = src[b]; });
     } else if (nut) {
         muEffT = std::make_unique<fv::volScalarField>(calcField(ctx, "muEff"));
         muEffKernel(nc, thermo_->mu().internal().data(), rho.internal().data(), nut->internal().data(),
@@ -789,6 +797,10 @@ void RhoCentralSolver::step() {
     std::unique_ptr<fv::surfaceVectorField> negLapFlux;
     // --- momentum: solve(ddt(rhoU) + div(phiUp)), U = rhoU/rho
     {
+        // OpenFOAM 13 solves its one momentum equation from the U at the
+        // start of the corrector; with a tolerance-limited solver the result
+        // depends on that starting guess.
+        const Array<Vec3> UStart = foundation_ && !inviscid_ ? U.internal().clone() : Array<Vec3>();
         const Array<Vec3> sum = fv::fvc::surfaceIntegrate(phiUp);
         explicitUpdateKernel<Vec3>(m, rDt, rDtC, V0, rhoU0.data(), sum.data(), nullptr, rhoU_->internal().data());
         logDiagonal("rhoU", true);
@@ -813,8 +825,11 @@ void RhoCentralSolver::step() {
             // OpenFOAM 13 UEqn.relax(): with a factor given (also 1, which
             // still makes the matrix diagonally dominant, the wedge and
             // symmetry rotations included), against the U before the step.
-            if (foundation_) relaxFromOld(case_.fvSolution(), M, U, U0, "U", outer + 1 == nOuterCorrectors_);
-            logSolve(M.solve(linearSolver(U.name())));
+            if (foundation_) {
+                relaxFromOld(case_.fvSolution(), M, U, UStart, "U", outer + 1 == nOuterCorrectors_);
+                U.internal() = UStart.clone();
+            }
+            logSolve(M.solve(linearSolver(finalName(U.name()))));
             if (foundation_) negLapFlux = std::make_unique<fv::surfaceVectorField>(M.flux());
             rhoUKernel(nc, rho.internal().data(), U.internal().data(), rhoU_->internal().data());
             rhoUKernel(nb, rho.boundary().data(), U.boundary().data(), rhoU_->boundary().data());
@@ -826,6 +841,7 @@ void RhoCentralSolver::step() {
         // OpenFOAM 13: the energy laplacian from the old e and thermo (as
         // the momentum one above).
         std::unique_ptr<fv::fvScalarMatrix> eVisc;
+        const Array<scalar> eStart = foundation_ && !inviscid_ ? e.internal().clone() : Array<scalar>();
         if (foundation_ && !inviscid_) {
             const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
             thermo_->updateEnergyBoundaries();
@@ -882,8 +898,11 @@ void RhoCentralSolver::step() {
             else
                 viscousDdtKernel<scalar>(m, rDt, rDtC, rho.internal().data(), rho0.data(), e.internal().data(),
                                          e0.data(), E.ldu().diag().data(), E.source().data());
-            if (foundation_) relaxFromOld(case_.fvSolution(), E, e, e0, e.name(), outer + 1 == nOuterCorrectors_);
-            logSolve(E.solve(linearSolver(e.name())));
+            if (foundation_) {
+                relaxFromOld(case_.fvSolution(), E, e, eStart, e.name(), outer + 1 == nOuterCorrectors_);
+                e.internal() = eStart.clone();
+            }
+            logSolve(E.solve(linearSolver(finalName(e.name()))));
             thermo_->correct();
             rhoEKernel(nc, rho.internal().data(), e.internal().data(), U.internal().data(), rhoE_->internal().data());
             rhoEKernel(nb, rho.boundary().data(), e.boundary().data(), U.boundary().data(), rhoE_->boundary().data());

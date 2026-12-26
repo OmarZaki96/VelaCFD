@@ -521,7 +521,10 @@ FanPressurePatchField::FanPressurePatchField(const FvContext& ctx, label patchi,
     }
     // v2412 also takes the curve as a Function1 `fanCurve` when there is no
     // `file`; the v1912 file/readerType/outOfBounds form is read below.
-    if (!d.found("file") && d.found("fanCurve")) fanCurve_ = Function1<scalar>::New("fanCurve", d);
+    if (!d.found("file") && d.found("fanCurve")) {
+        const Function1ArgumentUnit si(1);  // (of the flow rate)
+        fanCurve_ = Function1<scalar>::New("fanCurve", d);
+    }
     const std::string reader = d.getOrDefault<std::string>("readerType", "openFoam");
     if (reader != "openFoam") io::refuse("fanPressure", where + ": readerType " + reader + " (openFoam is supported)");
     if (d.found("hasHeaderLine")) d.lookupStream("hasHeaderLine");  // csv reader only
@@ -672,6 +675,9 @@ PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patch
         if (spec.dict->found("psi") && word(*spec.dict, "psi", "none") != "none")
             throw std::runtime_error("patch " + patchName(ctx, patchi) +
                                      ": prghEntrainmentPressure with psi (high-speed form) is not implemented yet");
+        // (OpenFOAM 13 writes its dynamicPressure parent's gamma too: with
+        // psi none it is not read.)
+        if (spec.dict->found("gamma")) spec.dict->findEntry("gamma")->markUsed();
     }
     if (total) {
         UName_ = word(*spec.dict, "U", "U");
@@ -1592,12 +1598,8 @@ PatchFieldSpec<Vec3> needValueOrZero(PatchFieldSpec<Vec3> s) {
 // from the nearest centre of the patch's edges on a wall patch, carried
 // face to edge to face as PatchEdgeFaceWave does (patchEdgeFacePoint:
 // propagation tolerance 0.01 on the squared distance).
-std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
-    const PolyMesh* pm = ctx.registry().polyMesh();
-    const std::string pn = patchName(ctx, patchi);
-    if (!pm) io::refuse("flowRateInletVelocity", "patch " + pn + ": profile needs the mesh topology");
-    if (parallel::active())
-        io::refuse("flowRateInletVelocity", "patch " + pn + ": profile in a decomposed run is not supported yet");
+std::vector<scalar> patchWallDistanceOn(const PolyMesh* pm, label patchi, const std::string& pn,
+                                        const std::vector<Vec3>& Cf) {
     const Patch& p = pm->patches[static_cast<std::size_t>(patchi)];
     using E = std::pair<label, label>;
     const auto key = [](label a, label b) { return a < b ? E{a, b} : E{b, a}; };
@@ -1674,7 +1676,6 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
         cur.origin = w.origin;
         return true;
     };
-    const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
     const auto& pts = pm->points;
     std::vector<Info> edgeInfo(edges.size()), faceInfo(static_cast<std::size_t>(p.size));
     std::vector<label> changedEdges;
@@ -1731,12 +1732,65 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
     return y;
 }
 
+std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
+    const PolyMesh* pm = ctx.registry().polyMesh();
+    const std::string pn = patchName(ctx, patchi);
+    if (!pm) io::refuse("flowRateInletVelocity", "patch " + pn + ": profile needs the mesh topology");
+    const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
+    if (!parallel::active()) return patchWallDistanceOn(pm, patchi, pn, Cf);
+    // Decomposed: the wave runs on the undecomposed patch (as a serial run
+    // does), with the face centres the processors hold, and each processor
+    // takes its faces' distances.
+    const std::string root = io::notices().caseDir().empty() ? "." : io::notices().caseDir();
+    const std::string gdir = root + "/constant/polyMesh";
+    const std::string ldir = root + "/processor" + std::to_string(parallel::myRank()) + "/constant/polyMesh";
+    if (!io::fileExists(gdir + "/faces") || !io::fileExists(ldir + "/faceProcAddressing"))
+        io::refuse("flowRateInletVelocity", "patch " + pn + ": profile in a decomposed run needs the undecomposed " +
+                                                gdir + " and " + ldir + "/faceProcAddressing (written by decomposePar)");
+    static thread_local std::map<std::string, std::shared_ptr<PolyMesh>> globals;
+    std::shared_ptr<PolyMesh>& g = globals[gdir];
+    if (!g) {
+        struct Scope {
+            Scope() { io::setNonConformalAsAMI(false); }
+            ~Scope() { io::setNonConformalAsAMI(true); }
+        } scope;
+        g = std::make_shared<PolyMesh>(io::readPolyMesh(gdir, nullptr, false));
+    }
+    label gp = -1;
+    for (std::size_t i = 0; i < g->patches.size(); ++i)
+        if (g->patches[i].name == pn) gp = static_cast<label>(i);
+    if (gp < 0) throw std::runtime_error("flowRateInletVelocity: patch " + pn + " not in " + gdir);
+    const Patch& lp = pm->patches[static_cast<std::size_t>(patchi)];
+    const Patch& gpt = g->patches[static_cast<std::size_t>(gp)];
+    const std::vector<label> addr = io::readSetLabels(ldir + "/faceProcAddressing");
+    // (global patch face, centre) of this processor's faces, from all.
+    std::vector<scalar> mine;
+    std::vector<label> local(static_cast<std::size_t>(lp.size));
+    for (label i = 0; i < lp.size; ++i) {
+        const label gf = std::abs(addr[static_cast<std::size_t>(lp.start + i)]) - 1 - gpt.start;
+        if (gf < 0 || gf >= gpt.size)
+            throw std::runtime_error("flowRateInletVelocity: patch " + pn + ": face not on the undecomposed patch");
+        local[static_cast<std::size_t>(i)] = gf;
+        const Vec3& c = Cf[static_cast<std::size_t>(lp.start + i)];
+        mine.insert(mine.end(), {scalar(gf), c.x, c.y, c.z});
+    }
+    const std::vector<scalar> all = parallel::allGatherv(mine);
+    std::vector<Vec3> gCf(g->nFaces());
+    for (std::size_t k = 0; k + 3 < all.size(); k += 4)
+        gCf[static_cast<std::size_t>(gpt.start + static_cast<label>(all[k]))] = Vec3{all[k + 1], all[k + 2], all[k + 3]};
+    const std::vector<scalar> gy = patchWallDistanceOn(g.get(), gp, pn, gCf);
+    std::vector<scalar> y(static_cast<std::size_t>(lp.size));
+    for (std::size_t i = 0; i < y.size(); ++i) y[i] = gy[static_cast<std::size_t>(local[i])];
+    return y;
+}
+
 // The profile of the faces: y = distance/max(distance), then laminarBL,
 // turbulentBL or any Function1 of y.
 std::vector<scalar> inletProfile(const FvContext& ctx, label patchi, const io::Dictionary& d) {
     std::vector<scalar> y = patchWallDistance(ctx, patchi);
     scalar mx = 0;
     for (scalar v : y) mx = std::max(mx, v);
+    if (parallel::active()) mx = parallel::max(mx);
     for (scalar& v : y) v /= mx;
     std::string type;
     const io::Dictionary* coeffs = &d;
@@ -1753,6 +1807,7 @@ std::vector<scalar> inletProfile(const FvContext& ctx, label patchi, const io::D
         const scalar ex = static_cast<scalar>(coeffs->getOrDefault<double>("exponent", 1.0 / 7.0));
         for (scalar& v : y) v = std::pow(v, ex);
     } else {
+        const Function1ArgumentUnit si(1);  // (of the wall distance)
         const auto fn = Function1<scalar>::New("profile", d);
         for (scalar& v : y) v = fn->value(v);
     }
@@ -5327,6 +5382,7 @@ FixedProfilePatchField<T>::FixedProfilePatchField(const FvContext& ctx, label pa
     const std::string t = "patch " + patchName(ctx, patchi) + ": fixedProfile";
     if (!d.found("profile") || !d.found("direction") || !d.found("origin"))
         throw std::runtime_error(t + " needs profile, direction and origin");
+    const Function1ArgumentUnit si(1);  // (of the distance)
     const std::unique_ptr<Function1<T>> profile = Function1<T>::New("profile", d);
     Vec3 dir = d.get<Vec3>("direction");
     const double magDir = mag(dir);

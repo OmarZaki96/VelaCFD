@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <functional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -295,9 +297,50 @@ T valueOf(const R<T>& r) {
 
 P3 toP(const Vec3& v) { return P3{double(v.x), double(v.y), double(v.z)}; }
 
+namespace {
+
+// OpenFOAM's polyMesh::tetBasePtIs: found once, from the points the mesh has
+// when they are first needed, and kept while the points move (only a
+// topology change drops them). The first need can be the start fields (OpenFOAM
+// 14's waveAlpha and waveVelocity field functions, on the mesh as read) or,
+// after the first move, the wave forcing; the run keeps that decomposition.
+struct KeptBasePoints {
+    label nPoints = -1, nFaces = -1;
+    std::size_t topology = 0;
+    std::vector<label> base;
+};
+// One per mesh (regions have their own).
+std::vector<KeptBasePoints>& keptBasePoints() {
+    thread_local std::vector<KeptBasePoints> k;  // per run (vela ensemble runs one case a thread)
+    return k;
+}
+std::size_t topologyHash(const PolyMesh& m) {
+    std::size_t h = std::hash<label>()(m.nCells);
+    const auto mix = [&h](label v) { h ^= std::hash<label>()(v) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); };
+    for (label f = 0; f < m.nFaces(); ++f) {
+        mix(m.owner[static_cast<std::size_t>(f)]);
+        const label* fv = m.face(f);
+        for (label i = 0; i < m.faceSize(f); ++i) mix(fv[i]);
+    }
+    return h;
+}
+
+}  // namespace
+
 WaveMesh::WaveMesh(const PolyMesh& m, const MeshGeometry& g, bool tets) : mesh(m), geo(&g) {
     if (tets) {
-        base = functionObjects::tetBasePointsOF13(m, g);
+        const std::size_t topology = topologyHash(m);
+        const auto np = static_cast<label>(m.points.size());
+        std::vector<KeptBasePoints>& all = keptBasePoints();
+        const auto it = std::find_if(all.begin(), all.end(), [&](const KeptBasePoints& k) {
+            return k.nPoints == np && k.nFaces == m.nFaces() && k.topology == topology;
+        });
+        if (it != all.end()) {
+            base = it->base;
+        } else {
+            base = functionObjects::tetBasePointsOF13(m, g);
+            all.push_back(KeptBasePoints{np, m.nFaces(), topology, base});
+        }
         for (label f = 0; f < m.nFaces(); ++f)
             if (base[static_cast<std::size_t>(f)] < 0)
                 refuse("face " + std::to_string(f) +

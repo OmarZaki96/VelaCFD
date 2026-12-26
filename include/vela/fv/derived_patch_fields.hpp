@@ -1756,6 +1756,11 @@ public:
     bool assignable() const override { return true; }
     void assign(const Vec3* values, Vec3* boundary) const override { PatchField<Vec3>::assign(values, boundary); }
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // OpenFOAM's mixed snGrad comes from the coefficients, also between an
+    // update and the next evaluation (the face value is then stale: e.g.
+    // the stress gradient of a momentum equation when the flux at a face
+    // has just turned inward).
+    bool snGradFromValue() const override { return false; }
 
 private:
     std::string phiName_, rhoName_;
@@ -1844,11 +1849,14 @@ public:
     Wave13PatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, const char* typeName);
     ~Wave13PatchField() override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    bool updateOnConstruction() const override { return fromCells_; }
     void valueInternalCoeffs(T* out) const override;
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
 
 private:
     void updateValues(double t);
+    // OpenFOAM 14: without a value entry the patch starts from its cells.
+    bool fromCells_ = false;
     bool liquid_ = true;
     std::string phiName_ = "phi";
     Array<scalar> outflow_;  // pos0(phi) per face

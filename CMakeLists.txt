@@ -94,6 +94,7 @@ set(VELA_HOST_SOURCES
   src/functionObjects/wall_bounded_stream_line.cpp
   src/parallel/comm.cpp
   src/parallel/split_ami.cpp
+  src/parallel/split_ncc.cpp
 )
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp

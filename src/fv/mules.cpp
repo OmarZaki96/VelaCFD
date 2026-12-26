@@ -6,8 +6,10 @@
 // face loops.
 #include "vela/fv/mules.hpp"
 
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
+#include <string>
 
 #include "vela/core/exec.hpp"
 #include "vela/io/case.hpp"
@@ -425,6 +427,7 @@ void limiterFoundation(const FvContext& ctx, const LimiterArgs& a, const Control
     parallel_for(nf, VELA_LAMBDA(label f) { lam[f] = 1; });
     Array<scalar> lambdaM(nGhostCells), lambdaP(nGhostCells);
     Array<scalar> delta(nf);
+    Array<scalar> procLam0, procNbr, procPrev;  // processor faces: own, neighbour, last value
     for (label it = 0; it < c.nLimiterIter; ++it) {
         {
             scalar* lm = lambdaM.data();
@@ -484,11 +487,31 @@ void limiterFoundation(const FvContext& ctx, const LimiterArgs& a, const Control
             const int* kinds = a.kinds;
             const scalar tol = c.tol;
             scalar* dl = delta.data();
+            // Processor faces: each side takes the limiter of its own face
+            // cell, chosen by its own correction flux, and the face keeps the
+            // smaller of the two sides' values (OpenFOAM 13/14 MULES limiter,
+            // coupledNeighbourField). The two sides' fluxes need not be
+            // opposite (processor values not yet evaluated), so the
+            // neighbour's choice is not the mirror of ours.
+            // Control (gates): VELA_MULES_PROCESSOR_MIRROR=1 takes the
+            // neighbour's limiter as the mirror of ours (the earlier rule).
+            static const bool mirror = [] {
+                const char* e = std::getenv("VELA_MULES_PROCESSOR_MIRROR");
+                return e && std::string(e) == "1";
+            }();
+            const label nPg = mirror ? 0 : ctx.nProcessorGhosts();
+            const label pf0 = v.m.nInternalFaces - ctx.nGhosts() + ctx.processorGhostStart();
+            const label pf1 = pf0 + nPg;
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
                     dl[f] = 0;
                     const scalar l0 = lam[f];
                     scalar res = 0;
+                    if (f >= pf0 && f < pf1) {
+                        const label o = v.m.owner[f];
+                        lam[f] = pcorr[f] > 0 ? lp[o] : lm[o];
+                        return;
+                    }
                     if (f < v.m.nInternalFaces) {
                         const label o = v.m.owner[f], n = v.m.neighbour[f];
                         lam[f] = pcorr[f] > 0 ? minS(lp[o], lm[n]) : minS(lm[o], lp[n]);
@@ -511,6 +534,34 @@ void limiterFoundation(const FvContext& ctx, const LimiterArgs& a, const Control
                         dl[f] = (d < 0 ? -d : d) * res;
                     }
                 });
+            if (parallel::active() && !mirror) {
+                if (procLam0.size() != nPg) {
+                    procLam0 = Array<scalar>(nPg);
+                    procNbr = Array<scalar>(nPg);
+                }
+                scalar* own = procLam0.data();
+                parallel_for(nPg, VELA_LAMBDA(label s) { own[s] = lam[pf0 + s]; });
+                ctx.exchangeProcessorFaces(own, procNbr.data());
+                const scalar* nbr = procNbr.data();
+                const scalar* lam0 = procPrev.data();
+                const bool havePrev = procPrev.size() == nPg;
+                parallel_for(
+                    nPg, VELA_LAMBDA(label s) {
+                        const label f = pf0 + s;
+                        lam[f] = minS(own[s], nbr[s]);
+                        if (tol > 0) {
+                            const label o = v.m.owner[f];
+                            const scalar res = (pcorr[f] < 0 ? -pcorr[f] : pcorr[f]) / nrm[o];
+                            if (res > tol) {
+                                const scalar d = lam[f] - (havePrev ? lam0[s] : scalar(1));
+                                dl[f] = (d < 0 ? -d : d) * res;
+                            }
+                        }
+                    });
+                if (procPrev.size() != nPg) procPrev = Array<scalar>(nPg);
+                scalar* pv = procPrev.data();
+                parallel_for(nPg, VELA_LAMBDA(label s) { pv[s] = lam[pf0 + s]; });
+            }
         }
         if (c.tol != 0) {
             const scalar* dl = delta.data();

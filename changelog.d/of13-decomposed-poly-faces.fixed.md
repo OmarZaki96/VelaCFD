@@ -1,0 +1,1 @@
+- Decomposed OpenFOAM 13 runs with moving non-conformal couples now write each processor's `<time>/fvMesh/polyFaces`, with OpenFOAM 13's face order on couples between regions (blocks by the neighbour cell's processor, `procOffsets`), so OpenFOAM 13's `reconstructPar` and post-processing read VelaCFD's decomposed results.

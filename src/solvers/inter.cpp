@@ -380,6 +380,11 @@ void InterSolver::readProperties() {
     readPhase(phase2_, rho2_, nu2_);
     readSigma(tp, tpFile);
     readGravity();
+    // OpenFOAM 13's incompressibleVoF shares twoPhaseSolver's alpha
+    // controls, interfaceCompression scheme and MULES with compressibleVoF.
+    if (io::foundationCompressibleForms() && typeid(*this) == typeid(InterSolver) &&
+        case_.control().dict.getOrDefault<std::string>("solver", "") == "incompressibleVoF")
+        foundationVoF_ = true;
     readAlphaControls();
 }
 
@@ -938,7 +943,10 @@ void InterSolver::solveAlpha(bool finalIter) {
         const fv::FvContext& ctx = *ctx_;
         const label nf = ctx.nFaces();
         fv::surfaceScalarField sum(ctx, "rhoPhiSum", scalar(0));
-        if (trackAlphaPhiMean_) zeroedArray(alphaPhiMean_, nf);
+        // OpenFOAM 13/14 twoPhaseSolver: after the sub-cycles alphaPhi1 is
+        // their time-weighted sum (v1912 interFoam keeps the last one).
+        const bool meanFlux = trackAlphaPhiMean_ || foundationVoF_;
+        if (meanFlux) zeroedArray(alphaPhiMean_, nf);
         const scalar dts = dt / static_cast<scalar>(nAlphaSubCycles_);
         // The interface corrections inside a sub-cycle see the sub-cycle's
         // time (time-varying contact angles), as OpenFOAM's subCycleTime:
@@ -968,7 +976,7 @@ void InterSolver::solveAlpha(bool finalIter) {
                 alphaEqn(dts, finalIter);
             }
             const scalar w = dts / dt;
-            if (trackAlphaPhiMean_) {
+            if (meanFlux) {
                 scalar* m = alphaPhiMean_.data();
                 const scalar* a = alphaPhi10_->values().data();
                 parallel_for(nf, VELA_LAMBDA(label f) { m[f] += w * a[f]; });
@@ -981,6 +989,7 @@ void InterSolver::solveAlpha(bool finalIter) {
         reg.setTime(time_->value());
         reg.setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         rhoPhi_->values() = std::move(sum.values());
+        if (foundationVoF_) alphaPhi10_->values() = alphaPhiMean_.clone();
         // The step's old time is the value at its start again.
         alphaOld_ = alphaStepOld_.clone();
     } else {
@@ -1631,9 +1640,11 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     // OpenFOAM 13 incompressibleVoF keeps no old level of rho until the
     // momentum equation asks for one: on the run's first time step the old
     // rho is the rho of the first momentum equation (ddt(rho) = 0 there),
-    // kept by the later outer correctors of that step.
+    // kept by the later outer correctors of that step. Its own old level,
+    // made the same way, is the same field (ddt0(rho,U) on a restart).
     if (lazyRho0_ && time_->timeIndex() == startTimeIndex_ + 1) {
         rho0_ = rho_->internal().clone();
+        rho00_ = rho0_.clone();
         lazyRho0_ = false;
     }
     // VoFCavitation's momentum source fvm::Sp(fvc::ddt(rho) + fvc::div(rhoPhi), U).
@@ -2080,10 +2091,17 @@ void InterSolver::step() {
     const bool frozenFlow = d->getOrDefault<bool>("frozenFlow", false);
     const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
-    // OpenFOAM 13's VoFSolver reads it on static meshes too.
-    if (io::foundationDialect()) d->findEntry("correctPhi");
+    // OpenFOAM 13's VoFSolver reads it on static meshes too, and
+    // pimpleNoLoopControl reads moveMeshOuterCorrectors.
+    if (io::foundationDialect()) {
+        d->findEntry("correctPhi");
+        d->findEntry("moveMeshOuterCorrectors");
+    }
     const bool correctPhi = meshDynamic() && d->getOrDefault<bool>("correctPhi", true);
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    // OpenFOAM 13 repeats the flux correction after a refinement in every outer corrector.
+    const bool topoOuter =
+        io::foundationDialect() && topoChanged_ && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
     if (meshDynamic()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     PressureCorrectorOptions o;
     o.transient = true;
@@ -2117,7 +2135,10 @@ void InterSolver::step() {
                 correctInterface();
             }
             profileMark("mesh motion");
-        } else if (outer == 1 && topoChanged_) {
+        } else if (topoChanged_ && (outer == 1 || topoOuter)) {
+            // OpenFOAM 13 (motionCorrector) repeats this in every outer
+            // corrector that moves the mesh (moveMeshOuterCorrectors), from
+            // the Uf of the previous corrector; v1912/v2412 only once.
             // The mesh was refined: gh and ghf of the new mesh; with
             // correctPhi the flux of the mapped Uf, CorrectPhi, the mixture.
             makeGh(false);

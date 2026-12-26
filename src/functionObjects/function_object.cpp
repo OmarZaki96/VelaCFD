@@ -854,6 +854,8 @@ std::vector<std::string> availableTypes() {
                                   "reference",
                                   "regionSizeDistribution",
                                   "residuals",
+                                  "rigidBodyForces",
+                                  "rigidBodyState",
                                   "rhoReactionThermoMoleFractions",
                                   "rhoSpecieReactionRates",
                                   "runTimeControl",
@@ -1006,7 +1008,9 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
     if (type == "propellerInfo") return std::make_unique<PropellerInfo>(host, name, dict);
+    if (type == "rigidBodyForces") return std::make_unique<Forces>(host, name, dict, false, true);
     if (type == "sixDoFRigidBodyState") return std::make_unique<SixDoFRigidBodyState>(host, name, dict);
+    if (type == "rigidBodyState") return std::make_unique<RigidBodyState>(host, name, dict);
     if (type == "checkMesh" && io::foundationDialect()) return std::make_unique<CheckMesh13>(host, name, dict);
     if (type == "stopAtTimeStep" && io::foundationDialect())
         return std::make_unique<StopAtTimeStep13>(host, name, dict);

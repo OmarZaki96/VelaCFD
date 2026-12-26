@@ -40,6 +40,8 @@
 #include "field_files.hpp"
 #include "searchable_surface_line.hpp"
 #include "tri_surface_io.hpp"
+#include "vela/fv/foundation_waves.hpp"
+#include "vela/fv/level_set13.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -1725,6 +1727,13 @@ void registerZonalInternalField() {
         const auto nc = static_cast<std::size_t>(nComp);
         const auto readValue = [&](const io::Dictionary& d, const std::string& key) {
             io::TokenStream ts(d.lookupStream(key), d.sourceName() + ": " + d.path() + "/" + key);
+            // OpenFOAM 14 writes the value back with its dimensions
+            // (`defaultValue [] 0;`): skip them.
+            if (!ts.eof() && ts.peek().type == io::Token::Type::Punctuation && ts.peek().punct == '[') {
+                while (!ts.eof() && !(ts.peek().type == io::Token::Type::Punctuation && ts.peek().punct == ']'))
+                    ts.next();
+                if (!ts.eof()) ts.next();
+            }
             std::vector<double> v;
             io::readValueTuple(ts, nComp, v);
             ts.expectEnd();
@@ -1738,6 +1747,46 @@ void registerZonalInternalField() {
             if (it == mesh.patches.end()) throw std::runtime_error(path + ": no patch " + patch + " in the mesh");
             start = it->start;
             size = it->size;
+        }
+        const std::string ftype = spec.found("type") ? spec.get<std::string>("type") : "";
+        if (ftype == "waveAlpha" || ftype == "waveVelocity") {
+            // OpenFOAM 14's wave field functions: setWaves' cell values
+            // (levelSetFraction / levelSetAverage of constant/waveProperties)
+            // at the field's time.
+            if (!patch.empty()) throw std::logic_error("wave field functions set internal fields only");
+            namespace w13 = vela::fv::waves13;
+            if (spec.found("libs")) spec.lookupStream("libs");
+            const bool liquid = ftype == "waveAlpha" ? spec.getOrDefault<bool>("liquid", true) : true;
+            io::ParseOptions popts;
+            popts.caseDir = caseDir.string();
+            const io::Dictionary gDict = io::readDictionary((caseDir / "constant" / "g").string(), popts);
+            const std::vector<double> gv = gDict.get<std::vector<double>>("value");
+            if (gv.size() != 3) throw std::runtime_error((caseDir / "constant" / "g").string() + ": expected a vector");
+            const io::Dictionary props =
+                io::readDictionary((caseDir / "constant" / region / "waveProperties").string(), popts);
+            std::ostringstream log;
+            const w13::WaveSuperposition waves(props, w13::P3{gv[0], gv[1], gv[2]}, log, 6);
+            const double t = std::stod(file.parent_path().parent_path() == caseDir
+                                           ? file.parent_path().filename().string()
+                                           : file.parent_path().parent_path().filename().string());
+            const MeshGeometry geo = computeGeometry(mesh);
+            const w13::WaveMesh wm(mesh, geo);
+            std::vector<w13::P3> cc;
+            cc.reserve(static_cast<std::size_t>(mesh.nCells));
+            for (label c = 0; c < mesh.nCells; ++c)
+                cc.push_back(w13::toP(geo.cellCentres[static_cast<std::size_t>(c)]));
+            const std::vector<double> h = waves.height(t, cc), hp = waves.height(t, wm.points);
+            values.clear();
+            if (ftype == "waveAlpha") {
+                if (nComp != 1) throw std::runtime_error(path + ": waveAlpha sets a scalar field");
+                values = w13::cellFraction(wm, h, hp, !liquid);
+            } else {
+                if (nComp != 3) throw std::runtime_error(path + ": waveVelocity sets a vector field");
+                const std::vector<w13::P3> U = w13::cellAverage(wm, h, hp, waves.UGas(t, cc), waves.UGas(t, wm.points),
+                                                                waves.ULiquid(t, cc), waves.ULiquid(t, wm.points));
+                for (const w13::P3& u : U) values.insert(values.end(), {u.x, u.y, u.z});
+            }
+            return;
         }
         const std::vector<double> def = readValue(spec, "defaultValue");
         values.resize(static_cast<std::size_t>(size) * nc);
@@ -1806,6 +1855,31 @@ std::vector<label> generateFaceZone(const PolyMesh& mesh, io::MeshExtras& extras
     if (!g.hasFaces) throw std::runtime_error(dict.path() + ": the zone generator made no face zone");
     type = g.type;
     return g.faces;
+}
+
+io::Zone generateFaceZone(const PolyMesh& mesh, const io::MeshExtras& extras, const io::Dictionary& dict,
+                          const std::string& name, const std::string& caseDir) {
+    // generatedZoneSet::read with a zone type: zoneType added to the copy;
+    // the zone keeps its flips and orientation.
+    const MeshGeometry geo = computeGeometry(mesh);
+    io::MeshExtras ex = extras;
+    Ctx c;
+    c.mesh = &mesh;
+    c.geo = &geo;
+    c.extras = &ex;
+    c.caseDir = caseDir;
+    c.cellFaces.resize(static_cast<std::size_t>(mesh.nCells));
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        c.cellFaces[static_cast<std::size_t>(mesh.owner[f])].push_back(f);
+        if (f < mesh.nInternalFaces()) c.cellFaces[static_cast<std::size_t>(mesh.neighbour[f])].push_back(f);
+    }
+    for (auto& cf : c.cellFaces) std::sort(cf.begin(), cf.end());
+    io::Dictionary d = dict;
+    if (!d.found("zoneType")) d.setText("zoneType", "face");
+    const std::string zoneName = d.getOrDefault<std::string>("name", name);
+    const ZoneSet zs = generate(name, d, d.get<std::string>("type"), c);
+    if (!zs.faces) throw std::runtime_error(dict.path() + ": not a face zone");
+    return io::Zone{zoneName, "faceZone", *zs.faces, zs.flip, zs.oriented};
 }
 
 void applyZoneGenerators(const PolyMesh& mesh, io::MeshExtras& extras, const io::Dictionary& dict,

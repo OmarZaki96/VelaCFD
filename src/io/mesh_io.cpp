@@ -135,6 +135,8 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     if (c.hasScale) c.scaleOwner = std::make_shared<Dictionary>(d);
     d.readIfPresent("periodicPatch", c.periodicPatch);
     d.readIfPresent("originalPatch", c.originalPatch);
+    d.readIfPresent("referPatch", c.referPatch);
+    if (label np = -1; d.readIfPresent("neighbProcNo", np)) c.neighbProcNo = static_cast<int>(np);
     d.readIfPresent("matchTolerance", c.matchTolerance);
     label v = 0;
     if (d.readIfPresent("nTransforms", v)) c.nTransforms = static_cast<int>(v);
@@ -312,17 +314,33 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
 }
 
 namespace {
+thread_local bool tlStaticMeshRead = false;
 // Whether the case of polyMesh directory dir moves its mesh (a
 // dynamicMeshDict with a mover, or a dynamicFvMesh other than static).
 bool nonConformalMeshMoves(const std::string& dir) {
+    if (tlStaticMeshRead) return false;
     const fs::path pm(dir);
     std::error_code ec;
     // constant/polyMesh, <time>/polyMesh, or OpenFOAM 13's meshToMesh meshes
-    // constant/meshes/<time>/polyMesh (constant/meshes/<time>/<region>/polyMesh).
-    std::vector<fs::path> dicts{pm.parent_path() / "dynamicMeshDict",
-                                pm.parent_path().parent_path() / "constant" / "dynamicMeshDict"};
-    if (pm.parent_path().parent_path().filename() == "meshes")
-        dicts.insert(dicts.begin(), pm.parent_path().parent_path().parent_path() / "dynamicMeshDict");
+    // constant/meshes/<time>/polyMesh (a processor mesh: the case's
+    // dynamicMeshDict).
+    const fs::path caseDir = pm.parent_path().parent_path();
+    std::vector<fs::path> dicts{pm.parent_path() / "dynamicMeshDict", caseDir / "constant" / "dynamicMeshDict"};
+    if (caseDir.filename().string().rfind("processor", 0) == 0)
+        dicts.push_back(caseDir.parent_path() / "constant" / "dynamicMeshDict");
+    if (caseDir.filename() == "meshes") dicts.insert(dicts.begin(), caseDir.parent_path() / "dynamicMeshDict");
+    // A processor mesh of a region (processorN/constant/<region>/polyMesh):
+    // the case's constant/<region>/dynamicMeshDict.
+    {
+        fs::path rel, up = pm.parent_path();
+        while (!up.empty() && up != up.parent_path() && up.filename().string().rfind("processor", 0) != 0) {
+            rel = up.filename() / rel;
+            up = up.parent_path();
+        }
+        if (!up.empty() && up.filename().string().rfind("processor", 0) == 0 && rel.begin() != rel.end() &&
+            rel.begin()->string() == "constant")
+            dicts.push_back(up.parent_path() / rel / "dynamicMeshDict");
+    }
     // A region's meshToMesh meshes: constant/meshes/<time>/<region>/polyMesh
     // move with constant/<region>/dynamicMeshDict.
     if (pm.parent_path().parent_path().parent_path().filename() == "meshes")
@@ -356,6 +374,7 @@ thread_local bool tlNonConformalAsAMI = true;
 
 void setNonConformalAsAMI(bool on) { tlNonConformalAsAMI = on; }
 void setReadSplitAmiFaces(bool on) { tlReadSplitAmi = on; }
+void setStaticMeshRead(bool on) { tlStaticMeshRead = on; }
 bool nonConformalAsAMIEnabled() { return tlNonConformalAsAMI; }
 
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
@@ -379,7 +398,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     for (const auto& [name, d] : entries) {
         if (!tlNonConformalAsAMI) break;
         const std::string t = d.get<std::string>("type");
-        if (t == "nonConformalProcessorCyclic") stitchable = false;
+        if (t == "nonConformalProcessorCyclic" && !decomposedNonConformalStitchAllowed()) stitchable = false;
         if (t == "nonConformalMappedWall") hasMappedCouple = true;
         if (t != "nonConformalCyclic" || d.get<label>("nFaces") != 0) continue;
         const std::string orig = d.get<std::string>("originalPatch");
@@ -458,9 +477,13 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             p.size = d.get<label>("nFaces");
             p.start = d.get<label>("startFace");
             if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
-                info.type == "cyclicPeriodicAMI" || info.type == "nonConformalCyclic")
+                info.type == "cyclicPeriodicAMI" || info.type == "nonConformalCyclic" ||
+                info.type == "nonConformalProcessorCyclic")
                 readCoupling(d, p.coupling);
-            if (info.type == "nonConformalCyclic") p.coupling.stitchMoving = stitchMoving;
+            if (p.type == "processor")
+                if (label np = -1; d.readIfPresent("neighbProcNo", np)) p.coupling.neighbProcNo = static_cast<int>(np);
+            if (info.type == "nonConformalCyclic" || info.type == "nonConformalProcessorCyclic")
+                p.coupling.stitchMoving = stitchMoving;
             if (info.type == "nonConformalMappedWall") {
                 if (p.size != 0)
                     refuse("nonConformalMappedWall", "patch " + name +

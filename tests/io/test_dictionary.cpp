@@ -378,6 +378,7 @@ static void testCalcAndTemplates() {
         "U #calc \"$speed*$<vector>dragDir\";\n"
         "mass #calc \"500*cmptProduct($<vector>L)\";\n"
         "half #calc \"$<scalar>{h}/2\";\nihalf #calc \"$h/2\";\n"
+        "Lx #calc \"$<vector>{L}.x() - 3\";\n"
         "lst ( (#calc \"$h-1\" 0.05) );\n"
         "#includeFunc fieldAverage(cylindrical(U), p)\n"
         "#includeConstraint limitTemperature(min=101, max=1000)\n"
@@ -390,6 +391,7 @@ static void testCalcAndTemplates() {
     CHECK(d.get<double>("mass") == 15);
     CHECK(d.get<double>("half") == 1.5);
     CHECK(d.get<int>("ihalf") == 1);
+    CHECK(d.get<double>("Lx") == -2.7);
     CHECK(d.lookupStream("lst")[2].isLabel() && d.lookupStream("lst")[2].labelValue == 2);
     const Dictionary& fa = d.subDict("fieldAverage(cylindrical(U),p)");
     CHECK(fa.get<std::string>("type") == "fieldAverage");

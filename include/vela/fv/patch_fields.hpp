@@ -117,6 +117,9 @@ public:
     // Called when the face values were mapped onto a changed mesh
     // (adaptive refinement) rather than evaluated.
     virtual void valueMapped() const {}
+    // True while the face values are still the mapped ones (no evaluation
+    // since the change).
+    virtual bool valueStillMapped() const { return false; }
     // True if updateCoeffs() sets the face values themselves, as
     // OpenFOAM's fixedValue-derived conditions do (operator==): the field
     // then evaluates this patch right after the update, so explicit terms
@@ -251,6 +254,7 @@ public:
     void valueMapped() const override {
         mapped_ = kind_ != Kind::fixedValue && kind_ != Kind::calculated && typeid(*this) == typeid(MixedPatchField<T>);
     }
+    bool valueStillMapped() const override { return mapped_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const T* internal, T* boundary) const override;
     void valueInternalCoeffs(T* out) const override;
@@ -379,9 +383,14 @@ public:
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
     void gradientInternalCoeffs(T* out) const override;
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    // OpenFOAM keeps the mapped face values (a merged face: the mean of its
+    // parts) until the field is next evaluated.
+    void valueMapped() const override { mapped_ = true; }
+    bool valueStillMapped() const override { return mapped_; }
 
 private:
     std::string typeName_;
+    mutable bool mapped_ = false;
 };
 
 // Coupled patch (cyclic): the faces are internal faces of the FvMesh

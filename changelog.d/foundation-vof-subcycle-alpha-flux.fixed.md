@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 incompressibleVoF cases with alpha sub-cycles keep the time-weighted sum of the sub-cycles' alpha fluxes as `alphaPhi.<phase>`, as OpenFOAM does (v1912 interFoam keeps the last sub-cycle's). This changes the written file and the old alpha flux that Crank-Nicolson uses in the next step.

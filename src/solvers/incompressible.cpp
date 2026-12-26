@@ -30,6 +30,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
+#include "vela/parallel/split_ncc.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/engine_motion.hpp"
@@ -287,7 +288,7 @@ public:
     }
     const io::Case& caseRef() const override { return s().case_; }
     bool runsCloudsModel() const override { return s().runsCloudsModel(); }
-    const BodyMotion* bodyMotion() const override { return s().bodyMotion_.get(); }
+    const BodyMotion* bodyMotion() const override { return s().startedBodyMotion(); }
     const LaplacianMotion* laplacianMotion() const override { return s().laplacianMotion_.get(); }
     bool interfaceTrackingMesh() const override { return s().interfaceTracking_ != nullptr; }
     std::vector<Vec3> freeSurfaceControlPoints() const override {
@@ -530,7 +531,48 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             explicit StitchScope(bool allow) { allowMovingNonConformalStitch(allow); }
             ~StitchScope() { allowMovingNonConformalStitch(false); }
         } stitchScope(setup_.movingMesh && setup_.stitchMovingCouples);
+        // Decomposed runs stitch non-conformal couples across processors
+        // (parallel/split_ncc): every processor stitches the whole mesh.
+        struct DecomposedStitchScope {
+            explicit DecomposedStitchScope(bool allow) { allowDecomposedNonConformalStitch(allow); }
+            ~DecomposedStitchScope() { allowDecomposedNonConformalStitch(false); }
+        } decomposedStitchScope(parallel::nRanks() > 1);
+        // (potentialFoam ignores a moving mesh's dynamicMeshDict: its
+        // couples are stitched as on a static mesh)
+        struct StaticReadScope {
+            explicit StaticReadScope(bool on) { io::setStaticMeshRead(on); }
+            ~StaticReadScope() { io::setStaticMeshRead(false); }
+        } staticReadScope(algorithm == "potentialFlow");
         polyMesh_ = &case_.readMesh();
+        // Solvers without the moving stitch couple the original patches as
+        // cyclicAMI pairs in serial; split across processors that has no
+        // counterpart yet.
+        if (parallel::nRanks() > 1 && setup_.movingMesh && !setup_.stitchMovingCouples &&
+            parallel::any(parallel::hasNonConformalCouples(*polyMesh_)))
+            io::refuse("dynamicMesh", case_.dir() +
+                                          "/constant/polyMesh/boundary: moving non-conformal couples in a decomposed " +
+                                          "run of this solver are not supported yet (it runs them in serial only)");
+        if (parallel::nRanks() > 1 && parallel::any(parallel::hasNonConformalCouples(*polyMesh_))) {
+            // (after a meshToMesh swap: the meshes the processors' new
+            // meshes were cut from; after a refinement: the refiner's whole
+            // mesh and addressing)
+            const std::shared_ptr<parallel::DecomposedNcc> carried = parallel::activeDecomposedNcc();
+            if (carried && carried->carried) {
+                carried->carried = false;
+                nccDecomposed_ = carried;
+            } else {
+                const auto [gdir, ldir] = meshToMeshMeshDirs();
+                const std::string region = case_.region().empty() ? "" : "/" + case_.region();
+                nccDecomposed_ = parallel::makeDecomposedNcc(
+                    *polyMesh_, gdir.empty() ? case_.dir() + "/constant" + region + "/polyMesh" : gdir,
+                    ldir.empty() ? case_.dataDir() + "/constant" + region + "/polyMesh" : ldir);
+            }
+            parallel::setActiveDecomposedNcc(nccDecomposed_);
+            if (!case_.region().empty()) {
+                nccDecomposed_->region = case_.region();
+                parallel::registerRegionDecomposedNcc(nccDecomposed_);
+            }
+        }
     }
     // A static mesh whose start time holds its own points (written by a
     // shape optimisation's cycles): OpenFOAM reads the points from their
@@ -571,8 +613,19 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             const MeshGeometry g = computeGeometry(m);
             Couplings cp = buildCouplings(m, g, splitAmi);
             parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, m, g, splitAmi, &procPatches);
+            parallel::AmiHaloPlan nccPlan = parallel::addSplitNonConformalCouplings(cp, m, g);
             *haloOffset = parallel::addProcessorCouplings(cp, m, g, procPatches);
-            if (!cp.splitAmi.empty()) *halo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), m.nCells);
+            // (the processor ghosts are no placeholders)
+            if (!cp.ghostPlaceholder.empty()) cp.ghostPlaceholder.resize(static_cast<std::size_t>(cp.nGhosts), 0);
+            if (parallel::activeDecomposedNcc()) {
+                if (parallel::any(!cp.splitAmi.empty()))
+                    io::refuse("nonConformalCyclic",
+                               "non-conformal couples and cyclicAMI pairs split between processors in one "
+                               "decomposed run are not supported yet");
+                *halo = std::make_shared<const parallel::AmiHalo>(std::move(nccPlan), m.nCells);
+            } else if (!cp.splitAmi.empty()) {
+                *halo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), m.nCells);
+            }
             return cp;
         };
         Couplings cp = decomposedCouplings_(pm, &amiHalo, &haloOffset);
@@ -1452,6 +1505,9 @@ void IncompressibleSolver::readCrankNicolsonRestart() {
         cnCorrSteps_ = 2;
         cnCorrIndex_ = -1;
         cnCorrRestarted_ = true;
+        // OpenFOAM 13/14 on a moving mesh: Uf keeps its old-old level from
+        // the first step after the restart (written as Uf_0 from then on).
+        if (io::foundationDialect() && meshDynamic()) cnCorrFirstAdvance_ = time_->timeIndex();
     }
 }
 
