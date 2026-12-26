@@ -92,6 +92,25 @@ double solarHour(double startHour, double t) {
     return startHour + (io::v2412Dialect() ? std::fmod(t / 3600.0, 24.0) : t / 3600.0);
 }
 
+// The radiative wall flux qr of P1 and fvDOM. OpenFOAM reads it from the
+// start time when the file is there (fvDOM in every version, P1 from
+// v2412), so a restart's first step sees the written qr (coupled
+// temperature walls use it before the radiation is solved again); else it
+// starts at zero.
+std::unique_ptr<fv::volScalarField> startQr(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
+                                            bool read) {
+    if (read && c.hasField("qr", startTime)) {
+        io::FieldData d = c.readField("qr", startTime);
+        for (const io::PatchFieldData& p : d.patches)
+            if (p.type != "calculated" && !fv::isConstraintPatchType(p.type))
+                io::refuse("radiation", startTime + "/qr, patch " + p.name + ": type " + p.type +
+                                            " (the radiation model reads qr from the start time; calculated "
+                                            "patches are supported)");
+        return std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, d));
+    }
+    return std::make_unique<fv::volScalarField>(ctx, "qr", scalar(0), "calculated");
+}
+
 // OpenFOAM Foundation radiation walls carry their emissivity in the field's
 // condition (`emissivityMode lookup; emissivity uniform e;`), where v1912
 // reads constant/boundaryRadiationProperties: the entries become a
@@ -469,7 +488,7 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
     gamma_ = static_cast<scalar>(1.0 / (3.0 * static_cast<double>(a_) + sigmaEff + 1e-150));
     gammaField_ = std::make_unique<fv::volScalarField>(ctx, "gammaRad", gamma_, "calculated");
     aField_ = std::make_unique<fv::volScalarField>(ctx, "a", a_, "calculated");
-    qr_ = std::make_unique<fv::volScalarField>(ctx, "qr", scalar(0), "calculated");
+    qr_ = startQr(ctx, c, startTime, io::v2412Dialect());
     log_ << "Reading field G\n\n";
     Gdata_ = c.readField("G", startTime);
     G_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, Gdata_));
@@ -1365,7 +1384,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         auto f = std::make_unique<fv::volScalarField>(ctx, name, scalar(0), "calculated");
         return f;
     };
-    qr_ = makeB("qr");
+    qr_ = startQr(ctx, c, startTime, true);
     qin_ = makeB("qin");
     qem_ = makeB("qem");
     // G is not read (v1912 writes it with calculated patches).
