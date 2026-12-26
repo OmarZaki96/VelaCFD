@@ -607,6 +607,130 @@ boundary
 );
 """
 
+
+PERIODIC = HEADER % "blockMeshDict" + """scale 1;
+
+vertices
+(
+    (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1)
+    (1 -0.3 0) (2 -0.3 0) (2 0.7 0) (1 0.7 0) (1 -0.3 0.1) (2 -0.3 0.1) (2 0.7 0.1) (1 0.7 0.1)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (4 5 1) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (3 7 1) simpleGrading (1 1 1)
+);
+
+boundary
+(
+    ami1
+    {
+        type            cyclicPeriodicAMI;
+        inGroups        (cyclicAMI);
+        neighbourPatch  ami2;
+        periodicPatch   right1;
+        nTransforms     1;
+        maxIter         20;
+        faces           ((1 2 6 5));
+    }
+    ami2
+    {
+        type            cyclicPeriodicAMI;
+        inGroups        (cyclicAMI);
+        neighbourPatch  ami1;
+        periodicPatch   right1;
+        nSectors        0;
+        faces           ((8 12 15 11));
+    }
+    right1
+    {
+        type            cyclic;
+        neighbourPatch  right2;
+        transform       translational;
+        separationVector (0 1 0);
+        faces           ((8 9 13 12));
+    }
+    right2
+    {
+        type            cyclic;
+        neighbourPatch  right1;
+        transform       translational;
+        separationVector (0 -1 0);
+        faces           ((11 15 14 10));
+    }
+    walls
+    {
+        type wall;
+        faces           ((0 4 7 3) (0 1 5 4) (3 7 6 2) (9 10 14 13));
+    }
+    frontAndBack
+    {
+        type empty;
+        faces           ((0 3 2 1) (4 5 6 7) (8 11 10 9) (12 13 14 15));
+    }
+);
+"""
+
+
+ACMI = HEADER % "blockMeshDict" + """scale 1;
+
+vertices
+(
+    (0 0.3 0) (1 0.3 0) (1 0.7 0) (0 0.7 0) (0 0.3 0.1) (1 0.3 0.1) (1 0.7 0.1) (0 0.7 0.1)
+    (1 0 0) (3 0 0) (3 1 0) (1 1 0) (1 0 0.1) (3 0 0.1) (3 1 0.1) (1 1 0.1)
+);
+
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) inlet (4 5 1) simpleGrading (1 1 1)
+    hex (8 9 10 11 12 13 14 15) (6 7 1) simpleGrading (1 1 1)
+);
+
+boundary
+(
+    inlet
+    {
+        type patch;
+        faces ((0 4 7 3));
+    }
+    acmi1
+    {
+        type            cyclicACMI;
+        neighbourPatch  acmi2;
+        nonOverlapPatch acmi1Blockage;
+        faces           ((2 6 5 1));
+        scale           table
+        (
+            (0.00   1.0)
+            (0.25   0.5)
+        );
+    }
+    acmi1Blockage
+    {
+        type wall;
+        faces ((2 6 5 1));
+    }
+    acmi2
+    {
+        type            cyclicACMI;
+        neighbourPatch  acmi1;
+        nonOverlapPatch acmi2Blockage;
+        faces           ((8 12 15 11));
+    }
+    acmi2Blockage
+    {
+        type wall;
+        faces ((8 12 15 11));
+    }
+    walls
+    {
+        type wall;
+        faces ((0 1 5 4) (3 7 6 2) (8 9 13 12) (11 15 14 10) (9 10 14 13));
+    }
+);
+"""
+
 CASES = {
     "arcs": (CONTROL, ARCS),
     "wedge": (CONTROL.replace("binary;", "ascii;"), WEDGE),
@@ -618,6 +742,8 @@ CASES = {
     "merge": (CONTROL, MERGE),
     "pipe": (CONTROL, PIPE),
     "couple": (CONTROL, COUPLE),
+    "periodic": (CONTROL, PERIODIC),
+    "acmi": (CONTROL, ACMI),
 }
 
 

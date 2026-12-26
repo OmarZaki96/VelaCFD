@@ -18,7 +18,12 @@
 # (the "project" cube in an ellipsoid, its radius read via "$[(vector) ..]"),
 # "trisurf" (the cube projected onto a triangulated ball, STL), and "merge"
 # (two mergePatchPairs sharing points; its zone files are compared too),
-# "couple" (two cyclicAMI patches paired by a coupleGroup alone).
+# "couple" (two cyclicAMI patches paired by a coupleGroup alone), "periodic"
+# (a cyclicPeriodicAMI pair with a translational periodic cyclic and
+# nTransforms/maxIter off their defaults), "acmi" (a cyclicACMI pair defined
+# in the blockMeshDict, each couple's blockage on the same block faces:
+# v2412's duplicate-face warnings, the AMI and coverage log of the topology
+# and of the mesh, a "scale" table's written form; its cellZones file too).
 #
 # Every polyMesh file from its FoamFile line on must be identical (binary
 # points to the bit), and so must the log from "Create time" on (v2412's
@@ -40,9 +45,9 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/blockMesh2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="arcs wedge transform project cylinder spheroid trisurf merge pipe couple"
+CASES="arcs wedge transform project cylinder spheroid trisurf merge pipe couple periodic acmi"
 FILES="points faces owner neighbour boundary"
-files() { if [ "$1" = merge ]; then echo "$FILES cellZones faceZones pointZones"; else echo "$FILES"; fi; }
+files() { case "$1" in merge) echo "$FILES cellZones faceZones pointZones" ;; acmi) echo "$FILES cellZones" ;; *) echo "$FILES" ;; esac; }
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_block_mesh2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_block_mesh2412_cases.py" "$WORK/control" 0.8839

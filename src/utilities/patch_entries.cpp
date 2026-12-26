@@ -260,16 +260,20 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
         } else if (tr == "translational") {
             copy("separationVector");
         }
-        if ((t == "cyclicAMI" || t == "cyclicACMI") && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        const bool periodicAmi = t == "cyclicPeriodicAMI";
+        if ((t == "cyclicAMI" || t == "cyclicACMI" || periodicAmi) && !io::foundationDialect() &&
+            io::esiVersion() >= 2412) {
             // v2412 cyclicAMIPolyPatch::write: the AMI's entries
             // (AMIInterpolation, advancingFrontAMI, faceAreaWeightAMI).
             const std::string method = info.getOrDefault<std::string>(
                 "AMIMethod", info.getOrDefault<std::string>("method", "faceAreaWeightAMI"));
             if (method != "faceAreaWeightAMI")
                 io::refuse(utility, "patch " + name + ": AMIMethod " + method + " (its v2412 written form)");
-            for (const char* k : {"periodicPatch", "maxDistance2", "minCosAngle", "triMode", "areaNormalisationMode",
-                                  "surface", "createAMIFaces", "scale"})
-                if (info.found(k))
+            if (!periodicAmi && info.found("periodicPatch"))
+                io::refuse(utility, "patch " + name + ": cyclicAMI periodicPatch (its v2412 written form)");
+            for (const char* k : {"maxDistance2", "minCosAngle", "triMode", "areaNormalisationMode", "surface",
+                                  "createAMIFaces", "scale"})
+                if (info.found(k) && !(t == "cyclicACMI" && std::string(k) == "scale"))
                     io::refuse(utility, "patch " + name + ": cyclicAMI " + k + " (its v2412 written form)");
             // (A coupleGroup is written after the neighbour patch.)
             if (info.found("coupleGroup") && !info.found("neighbourPatch"))
@@ -277,9 +281,10 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
                                         ": coupleGroup without neighbourPatch (v2412 finds the "
                                         "neighbour in the group)");
             copy("coupleGroup");
+            copy("periodicPatch");
             p.dict.setText("AMIMethod", method);
-            // (cyclicACMI never requires a match.)
-            if (t == "cyclicACMI" || !info.getOrDefault<bool>("requireMatch", true))
+            // (cyclicACMI and cyclicPeriodicAMI never require a match.)
+            if (t == "cyclicACMI" || periodicAmi || !info.getOrDefault<bool>("requireMatch", true))
                 p.dict.setText("requireMatch", "0");
             if (info.getOrDefault<bool>("reverseTarget", false)) p.dict.setText("reverseTarget", "1");
             if (info.getOrDefault<double>("lowWeightCorrection", -1) > 0) copy("lowWeightCorrection");
@@ -288,6 +293,47 @@ io::PatchInfo patchEntry(const std::string& name, const io::Dictionary& info, co
             // (cyclicAMIPolyPatch writes a non-zero fraction last.)
             if (info.getOrDefault<double>("fraction", 0) != 0) copy("fraction");
             if (t == "cyclicACMI") copy("nonOverlapPatch");
+            if (t == "cyclicACMI" && info.found("scale")) {
+                // cyclicACMIPolyPatch::write: the scale Function1 (an inline
+                // table: "scale table;" and its values in scaleCoeffs, the
+                // list one entry per line).
+                const io::Entry* e = info.findEntry("scale");
+                const io::TokenList toks = e->isStream() ? e->stream() : io::TokenList{};
+                if (toks.empty() || !toks[0].isWord() || toks[0].text != "table")
+                    io::refuse(utility, "patch " + name +
+                                            ": cyclicACMI scale other than an inline table (its "
+                                            "v2412 written form)");
+                std::vector<double> nums;
+                for (std::size_t k = 1; k < toks.size(); ++k) {
+                    if (toks[k].isNumber())
+                        nums.push_back(toks[k].number());
+                    else if (!toks[k].isPunct('(') && !toks[k].isPunct(')'))
+                        io::refuse(utility, "patch " + name +
+                                                ": cyclicACMI scale table entries (its v2412 "
+                                                "written form)");
+                }
+                if (nums.size() % 2 != 0 || nums.empty())
+                    throw std::runtime_error("patch " + name + ": scale table needs (x value) pairs");
+                const auto g6 = [](double v) {
+                    std::ostringstream os;
+                    os.precision(6);
+                    os << v;
+                    return os.str();
+                };
+                // (Lines marked \x01 are written unindented.)
+                std::string list = "\n\x01" + std::to_string(nums.size() / 2) + "\n\x01(\n";
+                for (std::size_t k = 0; k < nums.size(); k += 2)
+                    list += "\x01(" + g6(nums[k]) + " " + g6(nums[k + 1]) + ")\n";
+                list += "\x01)\n\x01";
+                p.dict.setText("scale", "table");
+                p.dict.subDictOrAdd("scaleCoeffs").set("values", io::TokenList{io::Token::makeWord(list)});
+            }
+            if (periodicAmi) {
+                // cyclicPeriodicAMIPolyPatch::write: entries off their defaults.
+                if (info.getOrDefault<label>("nTransforms", 0) != 0) copy("nTransforms");
+                if (info.getOrDefault<label>("nSectors", 0) != 0) copy("nSectors");
+                if (info.getOrDefault<label>("maxIter", 36) != 36) copy("maxIter");
+            }
         } else if (amiType(t)) {
             if (!io::foundationDialect() && io::esiVersion() >= 2412)
                 io::refuse(utility, "patch " + name + ": " + t + " (its v2412 written form)");

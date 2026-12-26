@@ -1061,6 +1061,12 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
                         continue;
                     }
                 }
+                // (A line marked \x01 is written unindented: the long
+                // form of a list in a patch entry, e.g. a v2412 scale table.)
+                if (!line.empty() && line[0] == '\x01') {
+                    s += line.substr(1) + "\n";
+                    continue;
+                }
                 s += "        " + line + "\n";
             }
             s += "    }\n";

@@ -127,9 +127,10 @@ void logAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, std::size_t i
     if (tgt) *tgt = tgtStats.weightSum;
 }
 
-void logAllAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, const std::string& utility) {
+void logAllAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, const std::string& utility, bool acmiOnly) {
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
         const Patch& p = mesh.patches[i];
+        if (acmiOnly && p.type != "cyclicACMI") continue;
         if (p.type == "cyclicPeriodicAMI" || (p.type == "cyclicAMI" && !p.coupling.periodicPatch.empty()))
             io::refuse(utility, "AMI creation log of " + p.type + " patch " + p.name + " (OpenFOAM v2412)");
         if (p.type != "cyclicAMI" && p.type != "cyclicACMI") continue;
@@ -139,6 +140,23 @@ void logAllAmiCreation(const PolyMesh& mesh, const MeshGeometry& geo, const std:
         const std::size_t j = static_cast<std::size_t>(it - mesh.patches.begin());
         if (j < i || p.size == 0) continue;
         logAmiCreation(mesh, geo, i, j, true, utility);
+    }
+}
+
+void readPatchCouplings(PolyMesh& mesh, const std::vector<const io::Dictionary*>& dicts) {
+    for (std::size_t p = 0; p < mesh.patches.size() && p < dicts.size(); ++p) {
+        const io::Dictionary& d = *dicts[p];
+        PatchCoupling& c = mesh.patches[p].coupling;
+        d.readIfPresent("neighbourPatch", c.neighbourPatch);
+        d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
+        d.readIfPresent("requireMatch", c.AMIRequireMatch);
+        d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
+        d.readIfPresent("periodicPatch", c.periodicPatch);
+        d.readIfPresent("transform", c.transform);
+        if (d.readIfPresent("separationVector", c.separation)) c.hasSeparation = true;
+        d.readIfPresent("rotationAxis", c.rotationAxis);
+        d.readIfPresent("rotationCentre", c.rotationCentre);
+        if (d.readIfPresent("rotationAngle", c.rotationAngle)) c.hasRotationAngle = true;
     }
 }
 
