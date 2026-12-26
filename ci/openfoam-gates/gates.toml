@@ -2247,7 +2247,7 @@ name = "icoReactingV2412"
 title = "icoReactingMultiphaseInterFoam in the v2412 dialect (rotating mixer, evaporation, tabulated thermo)"
 shard = "multiphase-a"
 script = "tests/multiphase/ico_reacting_v2412_validation.sh"
-estimate = 30
+estimate = 40
 
 [[gate]]
 name = "interMRF"
