@@ -151,7 +151,10 @@ jobs:
           if [[ " $MORE_CASES" == *" of13"* ]]; then  # OpenFOAM 13 (Foundation) meshes the of13* cases
             apt-get install -y -qq --no-install-recommends curl ca-certificates gnupg >/dev/null
             curl -fsSL https://dl.openfoam.org/gpg.key | gpg --dearmor -o /etc/apt/trusted.gpg.d/openfoam.gpg
-            echo "deb https://dl.openfoam.org/ubuntu noble main" > /etc/apt/sources.list.d/openfoam.list
+            # http: dl.openfoam.org redirects package files to http://downloads.sourceforge.net,
+            # and apt refuses an https->http redirect. The signed Release file (key above,
+            # fetched over https) still verifies every package.
+            echo "deb http://dl.openfoam.org/ubuntu noble main" > /etc/apt/sources.list.d/openfoam.list
             apt-get update -qq && apt-get install -y -qq --no-install-recommends openfoam13 >/dev/null
           fi
           if [ "$FACTORS" = none ]; then FACTORS=""; fi       # "none": no pitzDaily steady cases
