@@ -436,7 +436,10 @@ io::FieldData cellFieldData(const fv::FvContext& ctx, const std::string& name, c
                             const std::vector<T>& cells, const std::vector<T>& boundary) {
     io::FieldData out;
     out.name = name;
-    out.className = FieldTraits<T>::nComponents == 1 ? "volScalarField" : "volVectorField";
+    out.className = FieldTraits<T>::nComponents == 1   ? "volScalarField"
+                    : FieldTraits<T>::nComponents == 3 ? "volVectorField"
+                    : FieldTraits<T>::nComponents == 6 ? "volSymmTensorField"
+                                                       : "volTensorField";
     out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
     out.internalUniform = false;
@@ -493,6 +496,10 @@ template void readCellFieldValues<scalar>(const fv::FvContext&, const io::FieldD
                                           std::vector<scalar>&);
 template void readCellFieldValues<Vec3>(const fv::FvContext&, const io::FieldData&, std::vector<Vec3>&,
                                         std::vector<Vec3>&);
+template io::FieldData cellFieldData<SymmTensor>(const fv::FvContext&, const std::string&, const io::DimensionSet&,
+                                                 const std::vector<SymmTensor>&, const std::vector<SymmTensor>&);
+template void readCellFieldValues<SymmTensor>(const fv::FvContext&, const io::FieldData&, std::vector<SymmTensor>&,
+                                              std::vector<SymmTensor>&);
 template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<scalar> makeOldTimeField<scalar>(const fv::FvContext&, const io::FieldData&);
 template fv::VolField<Vec3> makeOldTimeField<Vec3>(const fv::FvContext&, const io::FieldData&);

@@ -303,6 +303,11 @@ if case_on planarContraction; then
     planar_contraction "$WORK/planarContraction"
     PAT0=sigma_0 restart_case planarContraction "$WORK/planarContraction" pimpleFoam 0.0006 0.0012 1e-9 U p sigma
 fi
+if case_on planarContractionCN; then
+    planar_contraction "$WORK/planarContractionCN"
+    cn "$WORK/planarContractionCN"
+    PAT0='ddt0(sigma)' restart_case planarContractionCN "$WORK/planarContractionCN" pimpleFoam 0.0006 0.0012 1e-9 U p sigma
+fi
 
 # ----------------------------------------- interFoam damBreak, Crank-Nicolson
 # ddt0(rho,U), ddtCorrDdt0(U|phi), and the alpha equation's off-centring
