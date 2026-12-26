@@ -179,6 +179,14 @@ struct LumpedMassWall {
 }  // namespace cht_detail
 
 namespace {
+
+// A device array of n zeros (no host round trip).
+void zeroedBoundaryArray(Array<scalar>& a, label n) {
+    a = Array<scalar>(n);
+    scalar* o = a.data();
+    if (n > 0) parallel_for(n, VELA_LAMBDA(label k) { o[k] = 0; });
+}
+
 // OpenFOAM 13: whether constant/<region>/dynamicMeshDict selects a mover.
 bool regionMeshMoves(const std::string& caseDir, const std::string& region) {
     const std::string f = caseDir + "/constant/" + region + "/dynamicMeshDict";
@@ -4064,10 +4072,16 @@ void ChtMultiRegionSolver::directionalWallKappa(Region& r, label patchi) {
 
 fv::fvScalarMatrix ChtMultiRegionSolver::zoneHeatDiffusion(Region& r) {
     thermo::FluidThermo& th = *r.thermo;
-    if (!solidFoam_ || r.betav || implicitEnergy_ || io::foundationDialect() || parallel::active() || r.moved)
+    // OpenFOAM 14 zonalMixture solids (foamMultiRun / foamRun solid):
+    // -fvc::laplacian(kappa, T) - fvm::laplacianCorrection(kappa/Cv, e),
+    // the same matrix as v2606's heatDiffusion.
+    const bool foundation = io::foundationDialect() && th.settings().zonalZones;
+    if ((!solidFoam_ && !foundation) || (io::foundationDialect() && !foundation) || r.betav || implicitEnergy_ ||
+        r.moved)
         io::refuse("thermophysicalProperties",
                    "region " + r.name +
-                       ": pureZoneMixture outside a serial solidFoam run without betavSolid or a moving mesh");
+                       ": zone mixtures outside a solidFoam or OpenFOAM 14 solid run without betavSolid "
+                       "or a moving mesh");
     fv::volScalarField& h = th.he();
     const fv::volScalarField& T = th.T();
     const auto& lap = r.schemes->laplacian("laplacian(alpha,h)");
@@ -4083,7 +4097,7 @@ fv::fvScalarMatrix ChtMultiRegionSolver::zoneHeatDiffusion(Region& r) {
     // from the stored face values; the tangential part keeps the values.
     const auto coefficientFlux = [&](fv::fvScalarMatrix& L, const scalar* gammaN) {
         Array<scalar> d;
-        d.assign(std::vector<scalar>(static_cast<std::size_t>(r.ctx->nBoundaryFaces()), scalar(0)));
+        zeroedBoundaryArray(d, r.ctx->nBoundaryFaces());
         for (label i = 0; i < h.nPatches(); ++i) {
             auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&h.patchField(i));
             if (!mp || mp->size() == 0 || mp->coupled() || mp->isEmpty()) continue;
@@ -4199,7 +4213,7 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     const label nLoops = implicitEnergy_ ? 1 : r.nCorr > 0 ? r.nCorr : r.nNonOrthCorr + 1;
     for (label nonOrth = 0; nonOrth < nLoops; ++nonOrth) {
         // solidFoam corrects the thermo after every energy solution.
-        if (solidFoam_ && nonOrth > 0) th.rho(*r.rho);
+        if ((solidFoam_ || io::foundationDialect()) && nonOrth > 0) th.rho(*r.rho);
         // The coupled condition and the energy coefficients are updated
         // when the equation is assembled (OpenFOAM updateCoeffs).
         updateCoupledTemperature(r);
@@ -4298,9 +4312,11 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
             r.firstResiduals.emplace(h.name(), perf.initialResidual);
         }
         r.options->correct(h);
-        if (solidFoam_) correctSolidThermo(r);
+        // solidFoam and OpenFOAM 13/14's solid module correct the thermo
+        // after each solution (non-orthogonal correctors see the new T).
+        if (solidFoam_ || io::foundationDialect()) correctSolidThermo(r);
     }
-    if (!solidFoam_) correctSolidThermo(r);
+    if (!solidFoam_ && !io::foundationDialect()) correctSolidThermo(r);
     r.options->checkApplied();
 }
 

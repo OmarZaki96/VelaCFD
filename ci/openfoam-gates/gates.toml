@@ -1319,6 +1319,13 @@ script = "tests/heatTransfer/v2606_hot_room_thermal_shell_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14ZonalSolid"
+title = "OpenFOAM 14 zonalMixture solid (steel and copper zones, skewed mesh, non-orthogonal correctors) and the pure solid thermo update per corrector against stored OpenFOAM 14 results"
+shard = "heat-a"
+script = "tests/cht/of14_zonal_solid_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "reactingParcel"
 title = "Reacting parcel cloud validation against OpenFOAM"
 shard = "heat-b"

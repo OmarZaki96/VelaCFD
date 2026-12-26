@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 solid regions with non-orthogonal correctors now update the solid temperature after each corrector, as OpenFOAM's solid module does. Before this, skewed solid meshes differed from OpenFOAM by up to 1e-5 relative.

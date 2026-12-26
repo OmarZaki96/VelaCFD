@@ -6,6 +6,7 @@
 // constant/thermophysicalProperties.
 #include "vela/thermo/fluid_thermo.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -221,8 +222,38 @@ std::optional<io::Dictionary> foundationSolidThermo(const io::Dictionary& d, con
             return std::nullopt;
         for (const char* k : {"mixture", "equationOfState", "specie"})
             if (const io::Entry* e = tt.findEntry(k)) e->markUsed();
-        if (tt.get<std::string>("mixture") != "pureMixture" || tt.get<std::string>("equationOfState") != "rhoConst")
+        const std::string mixture = tt.get<std::string>("mixture");
+        if ((mixture != "pureMixture" && mixture != "zonalMixture") ||
+            tt.get<std::string>("equationOfState") != "rhoConst")
             return std::nullopt;
+        if (mixture == "zonalMixture") {
+            // OpenFOAM 14 zonalMixture: one sub-dictionary per name of the
+            // `zones` list, each a cellZone; the zones must not overlap and
+            // must cover the mesh (VelaCFD: pureZoneMixture entries with
+            // OpenFOAM 14's zone rules).
+            const std::vector<std::string> zones = d.get<std::vector<std::string>>("zones");
+            if (zones.empty()) throw std::runtime_error(file + ": zonalMixture has an empty zones list");
+            std::string entries;
+            for (const std::string& z : zones) {
+                const io::Dictionary& m = d.subDict(z);
+                std::string zhf = "0";
+                const io::Dictionary& th = m.subDict("thermodynamics");
+                if (th.found("hf")) zhf = io::toString(th.lookupStream("hf"));
+                if (th.found("Hf")) zhf = io::toString(th.lookupStream("Hf"));
+                if (const io::Dictionary* sp = m.findDict("specie"))
+                    for (const io::Entry* e : sp->entries()) e->markUsed();
+                entries += z + " { specie { molWeight 1; } equationOfState { rho " +
+                           io::toString(m.subDict("equationOfState").lookupStream("rho")) + "; } thermodynamics { Cp " +
+                           io::toString(th.lookupStream("Cv")) + "; Hf " + zhf + "; } transport { kappa " +
+                           io::toString(m.subDict("transport").lookupStream("kappa")) + "; } }\n";
+            }
+            return io::parseDictionary(
+                "thermoType { type heSolidThermo; mixture pureZoneMixture; transport constIso; "
+                "thermo hConst; equationOfState rhoConst; specie specie; "
+                "energy sensibleEnthalpy; }\nzonalZones yes;\nmixture {\n" +
+                    entries + "}\n",
+                file);
+        }
         const io::Dictionary& m = d.subDict("mixture");
         rho = io::toString(m.subDict("equationOfState").lookupStream("rho"));
         const io::Dictionary& th = m.subDict("thermodynamics");
@@ -772,6 +803,7 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             s.zoneKappaTensor.push_back(s.kappaTensor);
         }
         if (s.zoneProps.empty()) throw std::runtime_error(s.file + ": pureZoneMixture has no zone entries");
+        s.zonalZones = s.dict.getOrDefault<bool>("zonalZones", false);
         s.props = s.zoneProps.front();
     } else if (!multi) {
         s.props = readSpecie(s.dict.subDict("mixture"));
@@ -924,8 +956,28 @@ ThermoSettings withZoneCells(const ThermoSettings& s, const io::Case& c, label n
             if (z.zoneNames[i] == name) return static_cast<int>(i);
         return -1;
     };
-    const int none = index("none");
     z.zoneOfCell.assign(static_cast<std::size_t>(nCells), -1);
+    if (s.zonalZones) {
+        // OpenFOAM 14 zonalThermoZones: each listed zone a cellZone; the
+        // zones must not overlap and must span the mesh (other cellZones
+        // are ignored).
+        const auto& czs = c.meshExtras().cellZones;
+        for (std::size_t k = 0; k < z.zoneNames.size(); ++k) {
+            const auto it =
+                std::find_if(czs.begin(), czs.end(), [&](const io::Zone& cz) { return cz.name == z.zoneNames[k]; });
+            if (it == czs.end())
+                throw std::runtime_error(s.file + ": zonalMixture zone " + z.zoneNames[k] + " is not a cellZone");
+            for (label l : it->labels) {
+                int& zc = z.zoneOfCell[static_cast<std::size_t>(l)];
+                if (zc != -1) throw std::runtime_error(s.file + ": zonalMixture: cell zones must not overlap");
+                zc = static_cast<int>(k);
+            }
+        }
+        for (const int zc : z.zoneOfCell)
+            if (zc == -1) throw std::runtime_error(s.file + ": zonalMixture: cell zones must span the entire mesh");
+        return z;
+    }
+    const int none = index("none");
     for (const io::Zone& cz : c.meshExtras().cellZones) {
         const int k = index(cz.name);
         if (k < 0) throw std::runtime_error(s.file + ": pureZoneMixture has no entry for cellZone " + cz.name);
