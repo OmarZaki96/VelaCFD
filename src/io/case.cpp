@@ -797,6 +797,15 @@ std::shared_ptr<const CaseOverlay>& overlaySlot() {
 void setCaseOverlay(std::shared_ptr<const CaseOverlay> overlay) { overlaySlot() = std::move(overlay); }
 const CaseOverlay* caseOverlay() { return overlaySlot().get(); }
 
+namespace {
+bool& requireStartTimeSlot() {
+    static bool require = false;
+    return require;
+}
+}  // namespace
+
+void setRequireStartTime(bool require) { requireStartTimeSlot() = require; }
+
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     if (caseOverlay()) return caseOverlay()->time;
     const auto times = listTimes(caseDir);
@@ -821,11 +830,15 @@ TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     const TimeDir* best = &times.front();
     for (const auto& t : times)
         if (std::abs(t.value - c.startTime) < std::abs(best->value - c.startTime)) best = &t;
-    if (std::abs(best->value - c.startTime) > 1e-12 * std::max(1.0, std::abs(c.startTime)))
-        notices().approximated("system/controlDict", "startTime",
-                               "no time directory for startTime " + timeName(c.startTime, c) +
-                                   ": starting from the closest time, " + best->name +
-                                   " (OpenFOAM stops here, as it cannot find the start time's fields)");
+    if (std::abs(best->value - c.startTime) > 1e-12 * std::max(1.0, std::abs(c.startTime))) {
+        if (requireStartTimeSlot())
+            throw ParseError(caseDir + "/system/controlDict: startTime " + timeName(c.startTime, c) +
+                             " has no time directory (the closest is " + best->name +
+                             "); OpenFOAM stops here too, as it cannot find the start time's fields");
+        notices().approximated(
+            "system/controlDict", "startTime",
+            "no time directory for startTime " + timeName(c.startTime, c) + ": using the closest time, " + best->name);
+    }
     return *best;
 }
 

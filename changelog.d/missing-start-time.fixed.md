@@ -1,1 +1,1 @@
-- A run whose `startTime` names no time directory now says, in a notice, that it starts from the closest existing time. OpenFOAM stops in that case instead of carrying on.
+- A solver run whose `startTime` names no time directory now stops with an error, as OpenFOAM does, instead of starting from the closest time.

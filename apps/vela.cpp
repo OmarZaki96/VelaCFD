@@ -2005,5 +2005,6 @@ int main(int argc, char** argv) {
     }
     if (!apps::startParallel(argc, argv, "vela", o)) return 2;
     io::setNonConformalAsAMI(true);
+    io::setRequireStartTime(true);
     return runCase(o, std::cout);
 }

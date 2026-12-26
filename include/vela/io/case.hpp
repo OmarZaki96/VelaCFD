@@ -67,6 +67,9 @@ std::vector<TimeDir> listTimes(const std::string& caseDir);
 // Directory to start from according to controlDict startFrom, or the one
 // set by setStartTimeOverride (post-processing of existing times).
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
+// Solver runs: startFrom startTime with no directory of that time is an
+// error, as in OpenFOAM (utilities keep using the closest time).
+void setRequireStartTime(bool require);
 // Makes startTimeDir return the time directory `name` (empty: no override).
 void setStartTimeOverride(const std::string& name);
 
