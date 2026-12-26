@@ -62,6 +62,10 @@ namespace fs = std::filesystem;
 namespace {
 
 const io::Dictionary* methodCoeffs(const io::Dictionary& dict, const std::string& method) {
+    // OpenFOAM 14 (dictionary::typeOrEmptyDict): a sub-dictionary named
+    // after the method, else <method>Coeffs.
+    if (io::foundationDialect())
+        if (const io::Dictionary* d = dict.findDict(method)) return d;
     if (const io::Dictionary* d = dict.findDict(method + "Coeffs")) return d;
     if (const io::Dictionary* d = dict.findDict("coeffs")) return d;
     // OpenFOAM v1912/v2412 decompositionMethod::findCoeffsDict: without
@@ -728,7 +732,7 @@ void applyConstraints2412(const ConstraintSet& cs, const PolyMesh& mesh, std::ve
 
 std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string& caseDir, const PolyMesh& mesh,
                                   const MeshGeometry& geo, int nProcs, std::string& methodName, bool parallel,
-                                  const io::MeshExtras* extras) {
+                                  const io::MeshExtras* extras, const std::string& region) {
     methodName = dict.get<std::string>(dict.found("decomposer") ? "decomposer" : "method");  // OpenFOAM 13: decomposer
     const label nCells = mesh.nCells;
     std::vector<label> proc(static_cast<std::size_t>(nCells), 0);
@@ -850,7 +854,9 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
         if (file.empty()) file = dict.get<std::string>("dataFile");
         std::string path = file;
         if (!fs::path(file).is_absolute()) {
-            path = (fs::path(caseDir) / "constant" / file).string();
+            // Read from the mesh's constant directory, constant/<region>
+            // for a region mesh.
+            path = (fs::path(caseDir) / "constant" / region / file).string();
             if (!io::fileExists(path) && !io::fileExists(path + ".gz")) path = (fs::path(caseDir) / file).string();
         }
         const auto labels = io::readSetLabels(path);
@@ -1097,18 +1103,15 @@ std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extr
                 patch.type = np.type;
                 info.name = np.name;
                 info.type = np.type;
-                // (OpenFOAM 13 writes the word list with its type.)
-                info.dict.setText("inGroups",
-                                  std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
+                // (OpenFOAM 13 writes the word list with its type; OpenFOAM
+                // 14 puts processor patches in no group.)
+                if (io::foundationVersion() < 14)
+                    info.dict.setText("inGroups",
+                                      std::string(io::foundationDialect() ? "List<word> " : "") + "1(" + np.type + ")");
                 info.dict.setText("matchTolerance", "0.0001");
-                if (io::foundationDialect()) {
-                    // OpenFOAM 13 writes no transform for processor patches;
-                    // its processorCyclic entries (tag) are not known here.
-                    if (np.refer >= 0 && np.type == "processorCyclic")
-                        io::refuse("decomposePar", "patch " + np.name +
-                                                       ": processorCyclic patches of an OpenFOAM 13 case are not "
-                                                       "supported yet");
-                } else {
+                if (!io::foundationDialect()) {
+                    // (OpenFOAM 13 writes no transform for processor
+                    // patches, processorCyclic ones included.)
                     // processorCyclic: the referred cyclic's transform type.
                     std::string transform = "unknown";
                     if (np.refer >= 0 && static_cast<std::size_t>(np.refer) < extras.patches.size())

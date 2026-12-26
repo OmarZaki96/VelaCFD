@@ -52,9 +52,17 @@ struct ParseOptions {
     // Keep $variables inside entry values as written, unexpanded (OpenFOAM
     // tools that read with function entries disabled, e.g. changeDictionary).
     bool keepVariables = false;
+    // OpenFOAM's foamDictionary reads with function entries disabled unless
+    // -expand: #calc, #neg and an #include whose file does not exist yet are
+    // kept inside entry values as written ("pRes3 #calc "2*$pRes";",
+    // "times ( #include "$FOAM_CASE/x" );"), for printing and writing back.
+    bool keepFunctionEntries = false;
     // OpenFOAM Foundation (13) case: #includeEtc takes the built-in
     // Foundation defaults (caseDicts/mesh/generation/...) first.
     bool foundation = false;
+    // Keep OpenFOAM Foundation "value [unit]" entries as written (by
+    // default the value is scaled to SI and the unit dropped).
+    bool keepUnits = false;
 };
 
 // Contents of a FoamFile { ... } header.

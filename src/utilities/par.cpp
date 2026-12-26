@@ -22,6 +22,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -503,6 +504,9 @@ struct Args {
     // OpenFOAM 13 regions: -region, -allRegions (a pass per region).
     std::string region;
     bool regionOption = false, allRegions = false, regionPass = false;
+    // -allRegions -newTimes (OpenFOAM 13): the times the case had before
+    // the first region pass, so that every region reconstructs the same.
+    std::optional<std::set<std::string>> existingTimes;
     // OpenFOAM v2412 -allRegions: also link <time>/uniform (first region).
     bool rootUniform = false;
     // OpenFOAM v2412 -no-finite-area.
@@ -573,7 +577,13 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.noSets = true;
         else if (s == "-newTimes" && !decompose)
             a.newTimes = true;
-        else if (s == "-fields" && !decompose) {
+        else if (s == "-vela-existing-times" && !decompose) {
+            std::set<std::string> set;
+            std::stringstream ss(value());
+            for (std::string t; std::getline(ss, t, ',');)
+                if (!t.empty()) set.insert(t);
+            a.existingTimes = set;
+        } else if (s == "-fields" && !decompose) {
             std::string v = value();
             for (char& ch : v)
                 if (ch == '(' || ch == ')') ch = ' ';
@@ -1296,6 +1306,138 @@ std::string cloudListText(const std::vector<std::string>& items) {
 // same original face and the tet point mirrored when the face's owner
 // side differs (particle::procTetPt), written in coordinates form; every
 // IOField of the cloud picked in the same order. ASCII clouds only.
+// OpenFOAM 14's Lagrangian clouds (<time>/Lagrangian/<cloud>): a cloud
+// with no particles yet (no coordinates, uniform fields, as a case starts)
+// gives every processor empty particle lists: the geometry files (cell,
+// face, faceTri, coordinates) and each field with an empty internal field,
+// its boundary conditions spelled out for the processor's patches and its
+// sources kept.
+void decomposeLagrangian14(const fs::path& dir, const std::vector<ProcMesh>& procs, const fs::path& root,
+                           const fs::path& rel, const io::WriteOptions& opts, const char* tool) {
+    std::vector<fs::path> clouds;
+    for (const auto& e : fs::directory_iterator(dir))
+        if (e.is_directory()) clouds.push_back(e.path());
+    std::sort(clouds.begin(), clouds.end());
+    static const std::map<std::string, std::pair<std::string, int>> classes = {
+        {"LagrangianScalarField", {"scalar", 1}},       {"LagrangianVectorField", {"vector", 3}},
+        {"LagrangianSymmTensorField", {"symmTensor", 6}}, {"LagrangianTensorField", {"tensor", 9}},
+        {"LagrangianSphericalTensorField", {"sphericalTensor", 1}}};
+    for (const fs::path& cdir : clouds) {
+        const std::string cloud = cdir.filename().string();
+        for (const char* g : {"coordinates", "positions", "cell", "face", "faceTri"})
+            if (fs::exists(cdir / g))
+                io::refuse(tool, "OpenFOAM 14 Lagrangian cloud " + cloud + " with particles (" + (cdir / g).string() +
+                                     ") is not supported yet");
+        std::vector<fs::path> files;
+        for (const auto& e : fs::directory_iterator(cdir))
+            if (e.is_regular_file()) files.push_back(e.path());
+        std::sort(files.begin(), files.end());
+        std::cout << "Identified Lagrangian data set: \"" << cloud << "\"\n";
+        const std::string loc = (rel / "Lagrangian" / cloud).generic_string();
+        for (std::size_t p = 0; p < procs.size(); ++p) {
+            const fs::path out = root / ("processor" + std::to_string(p)) / rel / "Lagrangian" / cloud;
+            fs::create_directories(out);
+            for (const auto& [obj, cls] : std::vector<std::pair<std::string, std::string>>{
+                     {"face", "labelField"}, {"coordinates", "barycentricField"}, {"cell", "labelField"},
+                     {"faceTri", "labelField"}})
+                io::writeFileContents((out / obj).string(), io::fileHeader(cls, loc, obj, opts) + "0()" + io::fileFooter(),
+                                      false);
+        }
+        for (const fs::path& f : files) {
+            io::FileHeader header;
+            const io::Dictionary d = io::readDictionary(f.string(), {}, &header);
+            const auto it = classes.find(header.className);
+            if (it == classes.end()) continue;
+            const auto& [type, nc] = it->second;
+            io::TokenStream its(d.lookupStream("internalField"), f.string() + ": internalField");
+            bool uniform = true;
+            std::vector<double> v;
+            io::readFieldValue(its, nc, uniform, v);
+            if (!uniform || !its.eof())
+                io::refuse(tool, f.string() + ": a non-uniform OpenFOAM 14 Lagrangian field is not supported yet");
+            io::TokenStream dts(d.lookupStream("dimensions"), f.string() + ": dimensions");
+            const std::string dims = io::readDimensions(dts).toString();
+            const io::Dictionary& bf = d.subDict("boundaryField");
+            for (std::size_t p = 0; p < procs.size(); ++p) {
+                io::Dictionary outBf;
+                for (const io::PatchInfo& pi : procs[p].extras.patches) {
+                    if (pi.type == "processor" || pi.type == "processorCyclic") {
+                        io::Dictionary pp;
+                        pp.setText("type", pi.type);
+                        outBf.set(pi.name, pp);
+                        continue;
+                    }
+                    const io::Dictionary* pd = io::findPatchEntry(bf, pi);
+                    if (!pd)
+                        throw std::runtime_error(f.string() + ": no boundary condition for patch " + pi.name);
+                    outBf.set(pi.name, *pd);
+                }
+                std::string s = io::fileHeader(header.className, loc, f.filename().string(), opts);
+                s += "dimensions      " + dims + ";\n\n";
+                s += "internalField   nonuniform List<" + type + "> 0();\n\n";
+                s += "boundaryField\n{\n";
+                io::writeDictionary(s, outBf, 4, opts);
+                s += "}\n";
+                if (d.findDict("sources")) {
+                    // As the sources write themselves: entries with units
+                    // keep them ("0.1 [ um]"), uniformFixedValue's
+                    // uniformValue in its Function1 dictionary form.
+                    io::ParseOptions keep;
+                    keep.caseDir = root.string();
+                    keep.keepUnits = true;
+                    const io::Dictionary raw = io::readDictionary(f.string(), keep);
+                    io::Dictionary src = raw.subDict("sources");
+                    for (const io::Entry* e : raw.subDict("sources").entries()) {
+                        if (!e->isDict()) continue;
+                        const io::Dictionary& sd = e->dict();
+                        if (sd.getOrDefault<std::string>("type", "") != "uniformFixedValue") continue;
+                        io::Dictionary out = sd;
+                        out.remove("uniformValue");
+                        writeFunction1Of13(d.subDict("sources").subDict(e->keyword()), "uniformValue", nc, out, opts,
+                                           tool, f.string() + ": sources/" + e->keyword());
+                        src.set(e->keyword(), out);
+                    }
+                    std::string text;
+                    io::writeDictionary(text, src, 4, opts);
+                    // A unit as OpenFOAM writes it: "[ kg / s]".
+                    static const std::regex unitRe(R"(\[\s*([A-Za-z%][^\]\[]*?)\s*\])");
+                    std::string fixed;
+                    std::sregex_iterator it(text.begin(), text.end(), unitRe), endIt;
+                    std::size_t last = 0;
+                    for (; it != endIt; ++it) {
+                        fixed += text.substr(last, static_cast<std::size_t>(it->position()) - last);
+                        std::string u = (*it)[1].str(), spaced;
+                        for (char ch : u) {
+                            if (ch == '/' || ch == '*') {
+                                spaced += std::string(" ") + ch + " ";
+                            } else if (ch != ' ') {
+                                spaced += ch;
+                            } else if (!spaced.empty() && spaced.back() != ' ') {
+                                spaced += ' ';
+                            }
+                        }
+                        std::string norm;
+                        for (char ch : spaced)
+                            if (!(ch == ' ' && (norm.empty() || norm.back() == ' '))) norm += ch;
+                        while (!norm.empty() && norm.back() == ' ') norm.pop_back();
+                        fixed += "[ " + norm + "]";
+                        last = static_cast<std::size_t>(it->position() + it->length());
+                    }
+                    fixed += text.substr(last);
+                    // (writeEntry of a Function1: its keyword padded as an
+                    // entry's, the dictionary on the next lines.)
+                    static const std::regex f1Re(R"((\n +)uniformValue\n)");
+                    fixed = std::regex_replace(fixed, f1Re, "$1uniformValue    \n");
+                    s += "\nsources\n{\n" + fixed + "}\n";
+                }
+                s += io::fileFooter();
+                const fs::path out = root / ("processor" + std::to_string(p)) / rel / "Lagrangian" / cloud;
+                io::writeFileContents((out / f.filename()).string(), s, false);
+            }
+        }
+    }
+}
+
 void decomposeCloud2412(const fs::path& cloudDir, const std::string& cloud, const PolyMesh& mesh,
                         const std::vector<ProcMesh>& procs, const fs::path& root, const fs::path& rel,
                         const io::WriteOptions& opts, const char* tool) {
@@ -2137,10 +2279,39 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
     return true;
 }
 
+// OpenFOAM 13 -copyZero: the start time directory, every region's fields
+// in it too, copied undecomposed to each existing processor directory.
+void copyStartTimeToProcessors(const std::string& caseDir) {
+    const io::ControlDict control = io::readControlDict(caseDir);
+    const std::string t = io::startTimeDir(caseDir, control).name;
+    const fs::path root(caseDir), tdir = root / t;
+    std::error_code ec;
+    if (!fs::is_directory(tdir, ec)) return;
+    for (int p = 0;; ++p) {
+        const fs::path proc = root / ("processor" + std::to_string(p));
+        if (!fs::is_directory(proc, ec)) break;
+        std::cout << "Processor " << p << ": copying \"" << fs::absolute(tdir).lexically_normal().string()
+                  << "\"\n to \"" << fs::absolute(proc).lexically_normal().string() << "\"\n";
+        fs::remove_all(proc / t, ec);
+        copyDir(tdir, proc / t);
+    }
+}
+
 int decomposeAllRegions(const std::vector<std::string>& argv, const Args& a) {
-    if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
-    if (!io::foundationDialect()) return decomposeAllRegions2412(argv);
-    return runRegionPasses(argv, a, true);
+    if (!io::foundationDialect()) {
+        if (a.copyZero || a.cellProc) io::refuse("decomposePar", "-allRegions with -copyZero or -cellProc");
+        return decomposeAllRegions2412(argv);
+    }
+    if (!a.copyZero) return runRegionPasses(argv, a, true);
+    // OpenFOAM 13 -allRegions -copyZero: every region's mesh (and with
+    // -cellProc its <start time>/<region>/cellProc), then the whole start
+    // time directory copied, undecomposed, to every processor.
+    std::vector<std::string> args;
+    for (const std::string& x : argv) args.push_back(x == "-copyZero" ? "-noFields" : x);
+    if (const int rc = runRegionPasses(args, a, true); rc != 0) return rc;
+    copyStartTimeToProcessors(a.caseDir);
+    std::cout << "\nEnd\n\n";
+    return 0;
 }
 
 // OpenFOAM v2412 reconstructPar -allRegions: one run over the regions of
@@ -2195,9 +2366,20 @@ int reconstructAllRegions2412(const std::vector<std::string>& argv) {
 }
 
 int reconstructAllRegions(const std::vector<std::string>& argv, const Args& a) {
-    if (a.newTimes || a.rm || a.noFields) io::refuse("reconstructPar", "-allRegions with -newTimes, -rm or -noFields");
+    if ((a.newTimes && !io::foundationDialect()) || a.rm || a.noFields)
+        io::refuse("reconstructPar", "-allRegions with -newTimes, -rm or -noFields");
     if (!io::foundationDialect()) return reconstructAllRegions2412(argv);
-    return runRegionPasses(argv, a, false);
+    if (!a.newTimes) return runRegionPasses(argv, a, false);
+    // (OpenFOAM 13 reconstructs time by time, all regions at once: a time
+    // is new when the case had none before the run.)
+    std::string list;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(fs::path(a.caseDir), ec))
+        if (e.is_directory(ec)) list += (list.empty() ? "" : ",") + e.path().filename().string();
+    std::vector<std::string> args = argv;
+    args.push_back("-vela-existing-times");
+    args.push_back(list.empty() ? "," : list);
+    return runRegionPasses(args, a, false);
 }
 
 }  // namespace
@@ -2440,6 +2622,17 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
     try {
         if (!parseArgs(argv, a, "decomposePar", true)) return 0;
         if (a.allRegions && !hooks) return decomposeAllRegions(argv, a);
+        if (a.fieldsOnly && a.copyZero && !hooks && a.region.empty() && io::foundationDialect()) {
+            // OpenFOAM 13 -fields -copyZero: no field is decomposed; the
+            // start time is copied to the processors' existing meshes.
+            std::error_code ec;
+            if (!fs::is_directory(fs::path(a.caseDir) / "processor0", ec))
+                throw std::runtime_error("Specified -fields, but the case is not decomposed");
+            std::cout << "Create time\n\n";
+            copyStartTimeToProcessors(a.caseDir);
+            std::cout << "\nEnd\n\n";
+            return 0;
+        }
         const fs::path root(a.caseDir);
         // A region's files: constant/<region>/polyMesh, <time>/<region>.
         const fs::path rdir = a.region.empty() ? fs::path() : fs::path(a.region);
@@ -2548,8 +2741,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                              std::to_string(n) + " domains\ninstead of " + std::to_string(nProcs) +
                                              " domains as specified in decomposeParDict");
             }
-            if (!a.region.empty() && (a.copyZero || a.cellProc))
-                io::refuse(tool, "-copyZero and -cellProc with regions");
+            if (!a.region.empty() && a.copyZero) io::refuse(tool, "-copyZero with -region");
             if (fs::is_directory(fs::path(io::polyMeshDir(a.caseDir, a.region)).parent_path() / "lagrangian", ec))
                 io::refuse(tool, "lagrangian clouds in an OpenFOAM 13 case are not supported yet");
         } else if (esi24) {
@@ -2600,7 +2792,9 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         RefinementHistory history;
         std::string level0Dims;
         double level0Value = 0;
-        if (esi24) {
+        // (OpenFOAM 13/14: cellLevel and pointLevel likewise; level0Edge
+        // is read but its processor copies are not written.)
+        if (esi24 || of13) {
             const fs::path pmd(io::polyMeshDir(a.caseDir, a.region));
             auto present = [&](const char* f) {
                 return fs::exists(pmd / f, ec) || fs::exists(pmd / (std::string(f) + ".gz"), ec);
@@ -2614,6 +2808,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             }
             if ((hasHistory = present("refinementHistory")))
                 history = readRefinementHistoryFile((pmd / "refinementHistory").string());
+            // (OpenFOAM 14's level0Edge is a localUniformDimensionedScalarField
+            // that hexRef8Data maps to each processor; OpenFOAM 13's is not
+            // written there.)
+            if (of13 && io::foundationVersion() < 14) hasLevel0 = false;
         }
         // OpenFOAM 13 -fields: the existing decomposition is read back
         // (domainDecomposition::readDecompose); nothing is printed or written
@@ -2716,7 +2914,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
         // redistributePar raises the precision before writing.
         // OpenFOAM 13 raises the default precision to at least 10 when it
         // writes the processor meshes, before the fields (not with -fields).
-        if (of13 && !load && opts.precision > 0) opts.precision = std::max(opts.precision, 10);
+        // (OpenFOAM 14: IOstream::highPrecision(), 11.)
+        if (of13 && !load && opts.precision > 0)
+            opts.precision = std::max(opts.precision, io::foundationVersion() >= 14 ? 11 : 10);
+        opts.pointsFullPrecision14 = false;
         // (v2412: IOstream::minPrecision(10) before each processor mesh is
         // written, so its boundary entries too.)
         if (esi24) opts.boundaryPrecision = std::max(opts.precision > 0 ? opts.precision : 6, 10);
@@ -2798,7 +2999,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 std::cout << "Decomposition method " << dict.get<std::string>("method") << " [" << methodDomains
                           << "] (region " << (a.region.empty() ? "region0" : a.region) << ")\n";
             const std::vector<label> cellProc =
-                decomposeCells(dict, a.caseDir, mesh, geo, methodDomains, method, hooks != nullptr, &extras);
+                decomposeCells(dict, a.caseDir, mesh, geo, methodDomains, method, hooks != nullptr, &extras, a.region);
             if (of13) {
                 std::cout << "Selecting decomposer " << method << "\n";
                 if (const io::Dictionary* cd = dict.findDict("constraints")) {
@@ -2951,9 +3152,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                        pick(pointLevel, pm.pointAddr, "pointLevel"), opts);
                 }
                 if (hasLevel0) {
-                    std::string l0 = io::fileHeader("uniformDimensionedScalarField", loc, "level0Edge", opts);
+                    std::string l0 = io::fileHeader(io::level0EdgeClass(), loc, "level0Edge", opts);
                     l0 += "dimensions      " + level0Dims + ";\nvalue           ";
-                    io::appendScalar(l0, level0Value, opts.boundaryPrecision);
+                    // (OpenFOAM 14: at the case's writePrecision.)
+                    io::appendScalar(l0, level0Value, of13 ? (opts.precision > 0 ? opts.precision : 6) : opts.boundaryPrecision);
                     l0 += ";\n\n";
                     l0 += io::fileFooter();
                     io::writeFileContents((pmDir / "level0Edge").string(), l0, false);
@@ -3193,17 +3395,20 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     continue;
                 }
                 if (a.noFields) continue;
-                if (fs::is_directory(tdir / "lagrangian", ec) || fs::is_directory(tdir / "Lagrangian", ec))
+                if (fs::is_directory(tdir / "lagrangian", ec))
                     io::refuse(tool, "lagrangian fields in an OpenFOAM 13 case are not supported yet");
+                if (fs::is_directory(tdir / "Lagrangian", ec))
+                    decomposeLagrangian14(tdir / "Lagrangian", procs, root,
+                                          a.region.empty() ? fs::path(t) : fs::path(t) / rdir, opts, tool);
                 std::map<std::string, std::string> plain;
                 for (const auto& [name, cls] : fields)
                     if (!(name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0)) plain[name] = cls;
+                // (OpenFOAM 13 lists a lone <name>.orig as <name>, reads
+                // the .orig file and writes the processors' <name>.)
                 for (const auto& [name, cls] : fields)
                     if (name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0 &&
                         !plain.count(name.substr(0, name.size() - 5)))
-                        io::refuse(tool, (tdir / name).string() +
-                                             ": a .orig field without its field (OpenFOAM 13 "
-                                             "decomposes it under the plain name)");
+                        plain[name.substr(0, name.size() - 5)] = cls;
                 const std::vector<std::string> objects = foamHeadedFiles(tdir);
                 // (DimensionedFields too: fieldsIn lists geometric fields only.)
                 for (const std::string& o : objects)
@@ -3268,15 +3473,14 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (io::foundationDialect() && name.size() > 5 && name.compare(name.size() - 5, 5, ".orig") == 0) {
                     // OpenFOAM 13 lists <name>.orig as <name> and reads the
                     // .orig file only when <name> is missing.
-                    if (fields.count(name.substr(0, name.size() - 5))) continue;
-                    io::refuse(tool, (tdir / name).string() +
-                                         ": a .orig field without its field (OpenFOAM 13 "
-                                         "decomposes it under the plain name)");
+                    // (A lone .orig was listed under its plain name above.)
+                    continue;
                 }
                 const bool internalCls = cls.size() > 10 && cls.compare(cls.size() - 10, 10, "::Internal") == 0;
                 const FieldKind kind = internalCls ? FieldKind::vol : kindOf(cls);
                 if (hooks && hooks->skipPointFields && kind == FieldKind::point) continue;
-                const std::string path = (tdir / name).string();
+                std::string path = (tdir / name).string();
+                if (of13 && !fs::exists(path, ec) && fs::exists(path + ".orig", ec)) path += ".orig";
                 std::vector<label> sizes;
                 for (const auto& patch : mesh.patches) sizes.push_back(patch.size);
                 const long long nValues = kind == FieldKind::vol       ? mesh.nCells
@@ -3284,9 +3488,16 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                                                        : mesh.nPoints();
                 io::ParseOptions po;
                 po.caseDir = a.caseDir;
-                io::FieldData f = io::readField(path, &extras.patches,
-                                                kind == FieldKind::point ? nullptr : &sizes, nValues, po);
+                io::FieldData f =
+                    io::readField(path, &extras.patches, kind == FieldKind::point ? nullptr : &sizes, nValues, po);
+                if (path.size() > 5 && path.compare(path.size() - 5, 5, ".orig") == 0)
+                    f.name = name;  // (the object read)
                 if (esi24 && !hooks) codedPatchLog2412(f, path, -1, codedSeen, root, tool);
+                // (OpenFOAM 13/14 flowRateInletVelocity without a value: the
+                // constructor evaluates it)
+                if (of13 && kind == FieldKind::vol && f.nComponents == 3)
+                    evaluateUnsetPatchValues(f, f.internalValues(static_cast<std::size_t>(mesh.nCells)), 3, mesh, opts,
+                                             path, tool, "flowRateInletVelocity");
                 if (internalCls) {
                     // A DimensionedField: its cells' values per processor.
                     if (kind != FieldKind::vol || !of13) io::refuse(tool, path + ": class " + cls);
@@ -3709,10 +3920,12 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                                     const ProcFace& pf = pm.faces[pp.start + i];
                                     if (kind == FieldKind::vol) {
                                         // processor: the cell across; processorCyclic: this side's
-                                        // own cell, as v1912 decomposePar writes.
-                                        const label c = pp.type == "processor" || (hooks && hooks->procCyclicNeighbour)
-                                                            ? pf.otherCell
-                                                            : mesh.owner[pf.orig];
+                                        // own cell, as v1912 decomposePar writes (OpenFOAM 13: the
+                                        // cell across the cyclic).
+                                        const label c =
+                                            pp.type == "processor" || of13 || (hooks && hooks->procCyclicNeighbour)
+                                                ? pf.otherCell
+                                                : mesh.owner[pf.orig];
                                         for (int k = 0; k < nc; ++k) pd.value.push_back(internal[c * nc + k]);
                                     } else if (pp.type == "processor") {
                                         const double s = pf.flip && flipFlux ? -1.0 : 1.0;
@@ -3842,19 +4055,22 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (!e.is_directory(ec)) continue;
                 const std::string cloudName = e.path().filename().string();
                 const fs::path cdir = e.path();
+                // OpenFOAM 13 writes the coordinates as positions (IOPosition).
+                std::string coordName = "coordinates";
                 if (!io::fileExists((cdir / "coordinates").string())) {
-                    if (io::fileExists((cdir / "positions").string()))
+                    if (!io::fileExists((cdir / "positions").string())) continue;
+                    if (cloud::fileClass((cdir / "positions").string()) != "IOPosition")
                         io::refuse(tool, (cdir / "positions").string() + " without coordinates (pre-v1712 clouds)");
-                    continue;
+                    coordName = "positions";
                 }
                 std::cout << "Identified lagrangian data set: " << cloudName << "\n";
-                const cloud::ListFile coords = cloud::readList((cdir / "coordinates").string());
+                const cloud::ListFile coords = cloud::readList((cdir / coordName).string());
                 const std::size_t np = coords.size();
                 std::vector<std::vector<std::size_t>> inCell(static_cast<std::size_t>(mesh.nCells));
                 for (std::size_t k = 0; k < np; ++k) {
                     const long long c = coords.l[3 * k];
                     if (c < 0 || c >= mesh.nCells)
-                        throw std::runtime_error((cdir / "coordinates").string() + ": illegal cell number " +
+                        throw std::runtime_error((cdir / coordName).string() + ": illegal cell number " +
                                                  std::to_string(c) + " for particle " + std::to_string(k));
                     inCell[static_cast<std::size_t>(c)].push_back(k);
                 }
@@ -3882,10 +4098,27 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     std::map<label, label> faceOf;
                     for (std::size_t pf = 0; pf < pm.faces.size(); ++pf)
                         faceOf.emplace(pm.faces[pf].orig, static_cast<label>(pf));
+                    // The particles in the order of the processor's cells
+                    // (v1912, v2412), or of the cloud (OpenFOAM 13, whose
+                    // clouds have barycentric positions).
+                    std::vector<std::pair<std::size_t, std::size_t>> taken;  // (particle, processor cell)
+                    if (coordName == "positions" || io::foundationDialect() || io::isFoundationCase(root.string())) {
+                        std::vector<long long> localCell(static_cast<std::size_t>(mesh.nCells), -1);
+                        for (std::size_t pcell = 0; pcell < pm.cellAddr.size(); ++pcell)
+                            localCell[static_cast<std::size_t>(pm.cellAddr[pcell])] = static_cast<long long>(pcell);
+                        for (std::size_t k = 0; k < np; ++k) {
+                            const long long lc = localCell[static_cast<std::size_t>(coords.l[3 * k])];
+                            if (lc >= 0) taken.emplace_back(k, static_cast<std::size_t>(lc));
+                        }
+                    } else {
+                        for (std::size_t pcell = 0; pcell < pm.cellAddr.size(); ++pcell)
+                            for (std::size_t k : inCell[static_cast<std::size_t>(pm.cellAddr[pcell])])
+                                taken.emplace_back(k, pcell);
+                    }
                     std::vector<std::size_t> order;
                     cloud::ListFile pc = cloud::emptyLike(coords);
-                    for (std::size_t pcell = 0; pcell < pm.cellAddr.size(); ++pcell) {
-                        for (std::size_t k : inCell[static_cast<std::size_t>(pm.cellAddr[pcell])]) {
+                    {
+                        for (const auto& [k, pcell] : taken) {
                             order.push_back(k);
                             const label gc = static_cast<label>(coords.l[3 * k]);
                             const label gf = static_cast<label>(coords.l[3 * k + 1]);
@@ -3906,7 +4139,7 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     const fs::path pdir = root / ("processor" + std::to_string(p)) / t / "lagrangian" / cloudName;
                     fs::create_directories(pdir, ec);
                     const std::string loc = t + "/lagrangian/" + cloudName;
-                    cloud::writeList((pdir / "coordinates").string(), pc, loc, opts);
+                    cloud::writeList((pdir / coordName).string(), pc, loc, opts);
                     for (const auto& [n, lf] : others) {
                         cloud::ListFile part = cloud::emptyLike(lf);
                         for (std::size_t k : order) cloud::appendElement(part, lf, k);
@@ -4240,7 +4473,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         // OpenFOAM 13 writes the complete mesh (domainDecomposition::
         // writeComplete) at each time before the fields, raising the
         // default precision to at least 10 for everything after.
-        if (of13 && opts.precision > 0) opts.precision = std::max(opts.precision, 10);
+        if (of13 && opts.precision > 0)
+            opts.precision = std::max(opts.precision, io::foundationVersion() >= 14 ? 11 : 10);
         // Times: those of processor0.
         const fs::path p0 = procDir(0);
         std::vector<std::string> times;
@@ -4280,7 +4514,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
             if (a.newTimes) {
                 std::vector<std::string> keep;
                 for (const std::string& t : times)
-                    if (!fs::is_directory(root / t, ec)) keep.push_back(t);
+                    if (a.existingTimes ? !a.existingTimes->count(t) : !fs::is_directory(root / t, ec))
+                        keep.push_back(t);
                 times = keep;
                 if (times.empty()) {
                     std::cout << "All times already reconstructed\n\nEnd\n\n";
@@ -4687,7 +4922,7 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
         };
         for (const std::string& t : times) {
             restoreSplitAmi();
-            if (a.newTimes && fs::is_directory(root / t, ec)) {
+            if (a.newTimes && (a.existingTimes ? a.existingTimes->count(t) > 0 : fs::is_directory(root / t, ec))) {
                 if (esi24r) std::cout << "Skipping time " << t << "\n\n";
                 continue;
             }
@@ -5260,9 +5495,20 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     for (const auto& e : fs::directory_iterator(procDir(p) / t / "lagrangian", ec))
                         if (e.is_directory(ec)) clouds.insert(e.path().filename().string());
                 for (const std::string& cloudName : clouds) {
-                    bool any = false;
-                    for (int p = 0; p < nProcs && !any; ++p)
-                        any = io::fileExists((procDir(p) / t / "lagrangian" / cloudName / "coordinates").string());
+                    // OpenFOAM 13 writes the coordinates as positions
+                    // (IOPosition), and no other locations file.
+                    auto coordPath = [&](const fs::path& cdir) {
+                        const std::string c = (cdir / "coordinates").string(), q = (cdir / "positions").string();
+                        if (io::fileExists(c)) return c;
+                        if (io::fileExists(q) && cloud::fileClass(q) == "IOPosition") return q;
+                        return std::string();
+                    };
+                    bool any = false, barycentricPositions = false;
+                    for (int p = 0; p < nProcs && !any; ++p) {
+                        const std::string c = coordPath(procDir(p) / t / "lagrangian" / cloudName);
+                        any = !c.empty();
+                        barycentricPositions = any && fs::path(c).filename() == "positions";
+                    }
                     if (!any) continue;
                     std::cout << "Reconstructing lagrangian fields for cloud " << cloudName << "\n";
                     const std::string loc = t + "/lagrangian/" + cloudName;
@@ -5274,8 +5520,8 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                     std::map<std::string, cloud::ListFile> joined;
                     for (int p = 0; p < nProcs; ++p) {
                         const fs::path cdir = procDir(p) / t / "lagrangian" / cloudName;
-                        const std::string cpath = (cdir / "coordinates").string();
-                        if (io::fileExists(cpath)) {
+                        const std::string cpath = coordPath(cdir);
+                        if (!cpath.empty()) {
                             cloud::ListFile c = cloud::readList(cpath);
                             if (!haveCoords) {
                                 coords = cloud::emptyLike(c);
@@ -5315,9 +5561,10 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
                             for (std::size_t k = 0; k < part.size(); ++k) cloud::appendElement(it->second, part, k);
                         }
                     }
-                    cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
+                    if (barycentricPositions) cloud::writeList((outDir / "positions").string(), coords, loc, opts);
+                    if (!barycentricPositions) cloud::writeList((outDir / "coordinates").string(), coords, loc, opts);
                     // positions: the points on the whole mesh, with the cell
-                    {
+                    if (!barycentricPositions) {
                         if (!track) {
                             trackGeo = std::make_unique<MeshGeometry>(computeGeometry(mesh));
                             track = std::make_unique<lagrangian::TrackMesh>(mesh, *trackGeo);

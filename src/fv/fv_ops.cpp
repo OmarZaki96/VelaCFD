@@ -996,6 +996,11 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         const auto& g = *gp;
         tvdWeightsScalar(v, pphi, vf.internal().data(), g.internal().data(), s.kind, s.coeff, w.data(), s.bounded01);
     } else if constexpr (std::is_same_v<T, Vec3> || std::is_same_v<T, SymmTensor>) {
+        // OpenFOAM builds the bounded (...01) limited schemes for scalars
+        // only: "Unknown discretisation scheme" for any other field.
+        if (s.bounded01)
+            io::refuse("divSchemes", "a bounded (01) limited scheme for the non-scalar field " + vf.name() +
+                                         " (OpenFOAM has them for scalar fields only)");
         if constexpr (std::is_same_v<T, Vec3>) {
             if (s.vectorLimiter) {
                 const auto gp = fvc::gradShared(vf, gs);

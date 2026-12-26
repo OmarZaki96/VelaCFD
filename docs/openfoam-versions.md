@@ -273,31 +273,7 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   mesh face i + j, i the position of its first wall face in the list of
   all wall faces and j that of its nearest one, as v2412's
   correctBoundaryCells does), the wave is not cut at y+ = 500, and beyond
-  y+ = 500 the damping is off. Gate `dfsem2412`.
-- **turbulentDFSEMInlet**: `U`, `R` and `L` are PatchFunction1 entries
-  (`uniform`/`nonuniform`/`constant` values or `mappedFile`, which reads
-  `constant/boundaryData/<patch>/<time>/<fieldTable>` with `nearest` or
-  `planarInterpolation` mapping, time interpolation and `setAverage`),
-  evaluated at the time of use; the mean is divided by `Uref`, the
-  stresses by `Uref`^2 and the length scales by `Lref`, and the eddies'
-  fluctuations are scaled by `scale` (10 v0)^`m` (defaults 1, 1, 1, 0.5).
-  The stresses' eigenvalues come from v2412's polynomial solver, and a
-  random point in a triangle draws its two numbers in v2412's order.
-  Realizability failures of R are warnings. The planeChannel DFSEM inlet
-  is identical to v2412's. Gate `dfsem2412`.
-- **turbulentDigitalFilterInlet** (vector and scalar fields): `mean` and
-  `R` are PatchFunction1 entries (see turbulentDFSEMInlet) evaluated each
-  step; the random numbers live on a virtual `n` grid over the patch's
-  bounding box (local axes from the inward patch normal) and reach the
-  faces by `faceAreaWeightAMI` (overlap areas, normalised) or
-  `nearestFaceAMI` (`AMIMethod`); `L` holds time scales in seconds and
-  lengths; `kernelType Gaussian | exponential`; `fsm true` correlates each
-  step with the last (exp(-pi/4/L) and sqrt(1 - exp(-pi/2/L)), L in
-  steps); a vector field is rescaled to its mean's flow rate. A local
-  `coordinateSystem` is refused. v2412 seeds the random generator with the
-  clock, so no two runs give the same inlet; `VELA_DIGITAL_FILTER_SEED`
-  fixes Vela's seed. Against a v2412 build seeded the same, the
-  planeChannel-type cases match to round-off. Gate `dfm2412`.
+  y+ = 500 the damping is off. Gate `turbulentInflow2412`.
 - **propellerInfo** function object (`rotationMode specified`):
   propellerPerformance.dat, the sampled disk (wake.dat, axialWake.dat and
   the vtk surface) and the results in functionObjectProperties, as v2412

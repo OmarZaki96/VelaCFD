@@ -720,6 +720,9 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         if (nt == "nutkWallFunction") {
             nutkPatches_.push_back(pi);
         } else if (nt == "nutUBlendedWallFunction") {
+            if (io::foundationDialect())
+                io::refuse("nut", "nutUBlendedWallFunction on patch " + patches[i].name +
+                                      " (not an OpenFOAM 13 or 14 condition)");
             nutUBlendedPatches_.push_back(pi);
             const scalar n = coeff(nutData_.patches[i].dict, "n", 4);
             for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) blendN[f - nIn] = n;
@@ -1490,6 +1493,12 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
     const io::Dictionary* adCoeffs = nullptr;
     Vec3 direction{0, 0, 0};
     bool directional = false;
+    // OpenFOAM 13/14 wallDist::New reads fvSchemes/wallDist as a mandatory
+    // sub-dictionary for the models that construct one.
+    if (io::foundationDialect() && !mc.schemes.dict().findDict("wallDist") &&
+        (model.rfind("kOmegaSST", 0) == 0 || model.rfind("SpalartAllmaras", 0) == 0 || model == "kkLOmega" ||
+         model == "kL"))
+        io::refuse("fvSchemes", model + " without a wallDist sub-dictionary (mandatory in OpenFOAM 13 and 14)");
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
         const io::Dictionary* predictor = wd;

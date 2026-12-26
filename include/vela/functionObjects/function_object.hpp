@@ -52,6 +52,7 @@ class KinematicCloud;
 
 namespace vela::solvers {
 class BodyMotion;
+class LaplacianMotion;
 }
 
 namespace vela::functionObjects {
@@ -182,6 +183,9 @@ public:
     // The flow-driven rigid-body motion of a moving-mesh run (sixDoF or
     // rigidBody), or null (none, or not created yet).
     virtual const solvers::BodyMotion* bodyMotion() const { return nullptr; }
+    // The mesh-motion solver of a moving-mesh run (not a solid-body
+    // motion), or null.
+    virtual const solvers::LaplacianMotion* laplacianMotion() const { return nullptr; }
     // interfaceTrackingFvMesh: true, and the free-surface control points
     // (faMesh face order; empty before the first motion).
     virtual bool interfaceTrackingMesh() const { return false; }
@@ -302,6 +306,10 @@ public:
         // The region's case (its zones, constant/<region>); the primary's
         // when null.
         const io::Case* cs = nullptr;
+        // The region's own solves of this time step (a solid region's
+        // energy); the primary's when unset.
+        std::function<const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>*()>
+            performance;
     };
     RegionHost(Host& primary, Region r) : p_(primary), r_(std::move(r)) {}
     // Function object types that only read the region's fields and write
@@ -345,6 +353,8 @@ public:
     void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { p_.logSolve(perf); }
     const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
         const override {
+        if (r_.performance)
+            if (const auto* m = r_.performance()) return *m;
         return p_.solverPerformance();
     }
     std::string postProcessingDir() const override { return p_.postProcessingDir(); }
@@ -423,6 +433,7 @@ public:
     DatFile& operator<<(double v);                                   // "\t1.000000e+00"
     DatFile& operator<<(const Vec3& v);                              // "\t(x y z)"
     DatFile& word(const std::string& w);                             // "\tword"
+    DatFile& tabbed(const std::string& w);                           // "\tword" padded to the column width
     void endRow();
     std::string fmt(double v) const;
     std::string fmt(const Vec3& v) const;
@@ -503,7 +514,9 @@ protected:
     // All wall patches.
     std::vector<label> wallPatches() const;
     // Writes a cell field into the current time directory.
-    void writeField(const io::FieldData& data) const;
+    // Writes a field into the current time directory, or into `instance`
+    // (constant) when one is given.
+    void writeField(const io::FieldData& data, const std::string& instance = "") const;
     // Opens postProcessing/<name>/<startTime>/<file><extension> on first use.
     DatFile& file(const std::string& fileName, const std::string& extension = ".dat", const std::string& timeDir = "");
     // postProcessing/<name>/<timeDir>/<file>.dat, one per time directory
