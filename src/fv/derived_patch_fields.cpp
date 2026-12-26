@@ -1,5 +1,8 @@
+#include "vela/mesh/mapped.hpp"
 // VelaCFD - GPU-native finite-volume CFD
+#include "vela/mesh/mapped.hpp"
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/mesh/mapped.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 
 #include <algorithm>
@@ -3457,7 +3460,14 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
     }
     // OpenFOAM Foundation mappedValue `samePatch yes`: another field's
     // values on this patch (any patch type).
-    if (io::foundationDialect() && d.getOrDefault<bool>("samePatch", false)) {
+    // (Decomposed by OpenFOAM 13/14, samePatch is written as
+    // neighbourRegion <this region> and neighbourPatch <this patch>.)
+    const bool samePatchForm = io::foundationDialect() && !vela::isMappedPatchType(p.type) && d.found("neighbourPatch") &&
+                               d.get<std::string>("neighbourPatch") == pn;
+    if (io::foundationDialect() && (d.getOrDefault<bool>("samePatch", false) || samePatchForm)) {
+        if (samePatchForm)
+            for (const char* key : {"neighbourRegion", "neighbourPatch"})
+                if (const io::Entry* e = d.findEntry(key)) e->markUsed();
         const std::string f = d.get<std::string>("field");
         if (f == spec.fieldName)
             throw std::runtime_error("patch " + pn + ": mappedValue with samePatch maps field " + f + " onto itself");

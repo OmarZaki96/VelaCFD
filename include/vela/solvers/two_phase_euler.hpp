@@ -1455,6 +1455,9 @@ private:
     std::unique_ptr<fv::volVectorField> nWall_;
     // Boundary-face indices of the wall patches, built on first use.
     std::unique_ptr<Array<label>> wallBoundaryFaces_;
+    // pairForce with zeroInNearWallCells in a decomposed run: the processor
+    // ghosts of the force before the wall cells were zeroed (else empty).
+    mutable std::vector<Vec3> unzeroedProcGhosts_;
     // implicitPhasePressure: the particle-pressure diffusivity
     // Df1 + Df2 of the last pressure corrector (faces), once there is one.
     bool implicitPhasePressure_ = false;

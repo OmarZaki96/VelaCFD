@@ -2194,6 +2194,16 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
             });
         // zeroInNearWallCells: the damping is zero in the cells of the walls.
         if (m.zeroNearWall) {
+            // OpenFOAM zeroes only the internal values: a processor patch
+            // keeps the neighbour's undamped value (wallDampingModel::damping),
+            // which fvc::flux takes on processor faces (see of13Forces).
+            unzeroedProcGhosts_.clear();
+            if (ctx.nProcessorGhosts() > 0) {
+                ctx.fillGhosts(F.internal().data());
+                const std::vector<Vec3> all = F.internal().toHost();
+                const auto first = all.begin() + ctx.nCells() + ctx.processorGhostOffset();
+                unzeroedProcGhosts_.assign(first, first + ctx.nProcessorGhosts());
+            }
             const label ni = ctx.nInternalFaces();
             if (!wallBoundaryFaces_) {
                 std::vector<label> faces;

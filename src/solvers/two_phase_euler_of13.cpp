@@ -568,11 +568,39 @@ void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
                 const VW o = wr(F);
                 cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = Vec3{}; });
             }
+            // Decomposed runs: F's processor-patch values as OpenFOAM forms
+            // them (sum of sgn f Fk with each Fk's patch value, which keeps
+            // the neighbour's undamped force; see pairForce), when any Fk
+            // zeroed its wall cells.
+            const label npg = ctx.nProcessorGhosts(), pg0 = ctx.nCells() + ctx.processorGhostOffset();
+            std::vector<Vec3> procF;
+            bool pinF = false;
             for (int k = 0; k < 2; ++k) {
                 if (!ms[k].present) continue;
                 fv::volVectorField Fk = calculatedV(ctx, "Fk");
                 const int d = k == 0 ? pr.a : pr.b, c = k == 0 ? pr.b : pr.a;
+                unzeroedProcGhosts_.clear();
                 pairForce(model, ms[k], d, c, pr.aspect[k], pr.sigma, Fk);
+                if (npg > 0) {
+                    fv::volScalarField& wk = k == 0 ? f1 : f2;
+                    ctx.fillGhosts(wk.internal().data());
+                    const std::vector<scalar> wh = wk.internal().toHost();
+                    std::vector<Vec3> fg;
+                    if (!unzeroedProcGhosts_.empty()) {
+                        fg = unzeroedProcGhosts_;
+                        pinF = true;
+                    } else {
+                        ctx.fillGhosts(Fk.internal().data());
+                        const std::vector<Vec3> fh = Fk.internal().toHost();
+                        fg.assign(fh.begin() + pg0, fh.begin() + pg0 + npg);
+                    }
+                    if (procF.empty()) procF.assign(static_cast<std::size_t>(npg), Vec3{});
+                    const scalar sgn = k == 0 ? scalar(1) : scalar(-1);
+                    for (label g = 0; g < npg; ++g)
+                        procF[static_cast<std::size_t>(g)] =
+                            procF[static_cast<std::size_t>(g)] +
+                            (sgn * wh[static_cast<std::size_t>(pg0 + g)]) * fg[static_cast<std::size_t>(g)];
+                }
                 const VP Fm = rd(Fk);
                 const SP w = rd(k == 0 ? f1 : f2);
                 const scalar sgn = k == 0 ? scalar(1) : scalar(-1);
@@ -590,7 +618,9 @@ void TwoPhaseEulerSolver::of13ForceFluxes(std::vector<Array<scalar>>& Fg) {
                         if (fa[b] != 0 || fb[b] != 0) xb[b] = Vec3{};
                     });
             }
+            if (pinF) ctx.pinGhosts(F.internal().data(), ctx.processorGhostOffset(), procF);
             const fv::surfaceScalarField phiF = fv::fvc::flux(F);
+            if (pinF) ctx.unpinGhosts(F.internal().data());
             const scalar* pf = phiF.values().data();
             scalar* ga = Fg[static_cast<std::size_t>(pr.a)].data();
             scalar* gb = Fg[static_cast<std::size_t>(pr.b)].data();

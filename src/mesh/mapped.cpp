@@ -241,6 +241,13 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
                     c += g.faceCentres[q.start + i] * a;
                     area += a;
                 }
+                // (Over every rank: the patches may sit on different ranks.)
+                if (distributed) {
+                    scalar v[4] = {c.x, c.y, c.z, area};
+                    parallel::sum(v, 4);
+                    c = Vec3{v[0], v[1], v[2]};
+                    area = v[3];
+                }
                 return area > 0 ? c / area : c;
             };
             scalar a0 = 0, a1 = 0;
