@@ -10,7 +10,8 @@
 # "regions" (-allRegions over fluid and solid, uniform/ in both places) and
 # "collated" (decomposed with -fileHandler collated: read from processors4/),
 # "coded" ("region" with coded and expression patch fields, see coded())
-# and "regionsNew" ("regions" reconstructed with -allRegions -newTimes, its
+# and "regionsNew" ("regions" reconstructed with -allRegions -newTimes
+# -noFunctionObjects, its
 # processor files as a solver writes them, see solverWritten()):
 # meshed and decomposed (vela, or v2412 for the reference), each
 # processor's 0/ copied to 0.25/ (one value per processor changed), then
@@ -117,7 +118,7 @@ run() {  # case dir, extra shift
     fi
     if [ "$(basename "$1")" = regionsNew ]; then
         solverWritten "$1"
-        (cd "$1" && "${RECONSTRUCT[@]}" -allRegions -newTimes > log.reconstructPar 2>&1)
+        (cd "$1" && "${RECONSTRUCT[@]}" -allRegions -newTimes -noFunctionObjects > log.reconstructPar 2>&1)
         return
     fi
     (cd "$1" && "${RECONSTRUCT[@]}" -time 0.25 "${recArgs[@]}" > log.reconstructPar 2>&1)

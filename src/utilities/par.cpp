@@ -621,7 +621,9 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             a.noSets = true;
         else if (s == "-newTimes" && !decompose)
             a.newTimes = true;
-        else if (s == "-lagrangianFields" && !decompose && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        // (function objects are not run by either utility)
+        else if (s == "-noFunctionObjects") {
+        } else if (s == "-lagrangianFields" && !decompose && !io::foundationDialect() && io::esiVersion() >= 2412) {
             std::string v = value();
             for (char& ch : v)
                 if (ch == '(' || ch == ')' || ch == '\n' || ch == '\t') ch = ' ';
@@ -643,8 +645,7 @@ bool parseArgs(const std::vector<std::string>& args, Args& a, const char* tool, 
             }
             // (An empty selection selects no cloud field.)
             if (gLagrangianFields.empty()) gLagrangianFields.push_back(std::string());
-        }
-        else if (s == "-vela-existing-times" && !decompose) {
+        } else if (s == "-vela-existing-times" && !decompose) {
             std::set<std::string> set;
             std::stringstream ss(value());
             for (std::string t; std::getline(ss, t, ',');)
