@@ -91,6 +91,10 @@ std::vector<std::pair<std::string, Dictionary>> readNamedDictListFile(const std:
 // that keep the couples as written (decomposePar) turn it off around their
 // reads; the setting is per thread.
 void setNonConformalAsAMI(bool on);
+// Static solvers (potentialFoam) read a case whose dynamicMeshDict moves
+// the mesh as a static mesh: its non-conformal couples are stitched (as
+// OpenFOAM 13/14 do), not coupled as cyclicAMI pairs. Thread-local.
+void setStaticMeshRead(bool on);
 bool nonConformalAsAMIEnabled();
 // constant/polyMesh/pointMesh/boundary (OpenFOAM v2412): the point
 // patches, in file order. Patches of the polyMesh carry only their

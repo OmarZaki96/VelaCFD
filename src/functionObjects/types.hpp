@@ -1735,6 +1735,8 @@ class SixDoFRigidBodyState : public FunctionObject {
 public:
     SixDoFRigidBodyState(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "sixDoFRigidBodyState"; }
+    // (the body's state only: nothing of the mesh is kept)
+    bool supportsMeshChange() const override { return true; }
     void execute() override {}
     void write() override;
 
@@ -1749,6 +1751,8 @@ class RigidBodyState : public FunctionObject {
 public:
     RigidBodyState(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "rigidBodyState"; }
+    // (the bodies' state only: nothing of the mesh is kept)
+    bool supportsMeshChange() const override { return true; }
     void execute() override {}
     void write() override;
 

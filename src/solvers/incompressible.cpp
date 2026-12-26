@@ -521,6 +521,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             explicit DecomposedStitchScope(bool allow) { allowDecomposedNonConformalStitch(allow); }
             ~DecomposedStitchScope() { allowDecomposedNonConformalStitch(false); }
         } decomposedStitchScope(parallel::nRanks() > 1);
+        // (potentialFoam ignores a moving mesh's dynamicMeshDict: its
+        // couples are stitched as on a static mesh)
+        struct StaticReadScope {
+            explicit StaticReadScope(bool on) { io::setStaticMeshRead(on); }
+            ~StaticReadScope() { io::setStaticMeshRead(false); }
+        } staticReadScope(algorithm == "potentialFlow");
         polyMesh_ = &case_.readMesh();
         // Solvers without the moving stitch couple the original patches as
         // cyclicAMI pairs in serial; split across processors that has no

@@ -313,9 +313,11 @@ std::string meshInstanceDir(const std::string& caseDir, const std::string& regio
 }
 
 namespace {
+thread_local bool tlStaticMeshRead = false;
 // Whether the case of polyMesh directory dir moves its mesh (a
 // dynamicMeshDict with a mover, or a dynamicFvMesh other than static).
 bool nonConformalMeshMoves(const std::string& dir) {
+    if (tlStaticMeshRead) return false;
     const fs::path pm(dir);
     std::error_code ec;
     // constant/polyMesh, <time>/polyMesh, or OpenFOAM 13's meshToMesh meshes
@@ -371,6 +373,7 @@ thread_local bool tlNonConformalAsAMI = true;
 
 void setNonConformalAsAMI(bool on) { tlNonConformalAsAMI = on; }
 void setReadSplitAmiFaces(bool on) { tlReadSplitAmi = on; }
+void setStaticMeshRead(bool on) { tlStaticMeshRead = on; }
 bool nonConformalAsAMIEnabled() { return tlNonConformalAsAMI; }
 
 std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* patches) {
