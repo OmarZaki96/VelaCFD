@@ -2605,8 +2605,10 @@ const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, sc
         cn_.offCentre = 0;
         return cn_;
     }
-    // OpenFOAM 13 advances ddt0 once per time step, at its first use.
-    const bool once = io::foundationDialect();
+    // OpenFOAM 13 and v2412 advance ddt0 once per time step, at its first
+    // use (v2412's evaluate() stamps it with the time index; v1912's does
+    // not).
+    const bool once = io::foundationDialect() || io::v2412Dialect();
     if (once && cn_.evaluated == timeIndex_) return cn_;
     cn_.evaluated = timeIndex_;
     const scalar rDt0 = scalar(1) / dt0;

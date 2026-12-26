@@ -967,7 +967,7 @@ void CompressibleSolver::readExtraRestartOldTimes() {
     if (createDpdt && transient_ && dpdt_ && thermo_->dpdt() && !meshDynamic() && setup_.region.empty() &&
         crankNicolson("ddt(p)") && (hasPt0 || case_.hasField("ddt0(p)", t))) {
         const CnDdt0<scalar>& z = cnScalar("ddt0(p)", ctx_->nBoundaryFaces());
-        const CnStep st = cnStep("ddt(p)", z.start, z.index);
+        const CnStep st = cnStep("ddt(p)", z, false);
         const TimeLevels<scalar>& l = ptLevels();
         const bool old = hasPt0;
         const auto set = [&](const Array<scalar>& x, const Array<scalar>& x0, const Array<scalar>& d0, label n,
@@ -1146,6 +1146,7 @@ void CompressibleSolver::reloadExtraFields(const std::string& t) {
             const auto a = makeVolField<scalar>(*ctx_, case_.readField(alphat_->name(), t));
             alphat_->setInternal(a.internalToHost());
             alphat_->boundary().assign(a.boundaryToHost());
+            alphatEvaluated_ = true;
         } else {
             updateAlphat();
         }
@@ -1380,7 +1381,7 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
             const Vec3* d0 = nullptr;
             if (cn) {
                 CnDdt0<Vec3>& z = cnVector("ddt0(rho,U)", 0);
-                st = cnStep("ddt(rho,U)", z.start, z.index);
+                st = cnStep("ddt(rho,U)", z);
                 if (st.evaluate)
                     cnAdvance(z.c, ctx.nCells(), st.rDtCoef0, st.oc, r0, u0, rho0_.c00.data(), U0_.c00.data(), st.V0,
                               st.V00);
@@ -1491,7 +1492,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                 const scalar* d0 = nullptr;
                 if (cn) {
                     CnDdt0<scalar>& z = cnScalar("ddt0(rho," + hn + ")", 0);
-                    st = cnStep(hTerm, z.start, z.index);
+                    st = cnStep(hTerm, z);
                     if (st.evaluate)
                         cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, h0, rho0_.c00.data(), he0_.c00.data(), st.V0,
                                   st.V00);
@@ -1532,7 +1533,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                     // fvc form: the old-old levels are first needed (and
                     // created) when ddt0 is first advanced.
                     CnDdt0<scalar>& z = cnScalar("ddt0(rho,K)", 0);
-                    st = cnStep("ddt(rho,K)", z.start, z.index);
+                    st = cnStep("ddt(rho,K)", z);
                     if (st.evaluate) {
                         rho0_.ensure00();
                         K0_.ensure00();
@@ -1748,7 +1749,7 @@ void CompressibleSolver::solveContinuity() {
     const scalar* d0 = nullptr;
     if (cn) {
         CnDdt0<scalar>& z = cnScalar("ddt0(rho)", 0);
-        st = cnStep("ddt(rho)", z.start, z.index);
+        st = cnStep("ddt(rho)", z);
         if (st.evaluate)
             cnAdvance<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, r0, nullptr, rho0_.c00.data(), st.V0, st.V00);
         d0 = z.c.data();
@@ -2569,8 +2570,8 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     if (cn) {
         CnDdt0<Vec3>& z = cnVector("ddtCorrDdt0(rho,U)", 0);
         CnDdt0<scalar>& zp = cnScalar("ddtCorrDdt0(phi)", 0);
-        st = cnStep("ddt(rho,U)", z.start, z.index);
-        const CnStep sp = cnStep("ddt(rho,U)", zp.start, zp.index);
+        st = cnStep("ddt(rho,U)", z);
+        const CnStep sp = cnStep("ddt(rho,U)", zp);
         if (st.evaluate) {
             U0_.ensure00();
             rho0_.ensure00();
@@ -2829,7 +2830,7 @@ void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& 
     const scalar* d0p = nullptr;
     if (cnr) {
         CnDdt0<scalar>& z = cnScalar("ddt0(rho)", 0);
-        sr = cnStep("ddt(rho)", z.start, z.index);
+        sr = cnStep("ddt(rho)", z);
         if (sr.evaluate) {
             rho0_.ensure00();
             cnAdvance<scalar>(z.c, nc, sr.rDtCoef0, sr.oc, nullptr, r0, nullptr, rho0_.c00.data(), sr.V0, sr.V00);
@@ -2838,7 +2839,7 @@ void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& 
     }
     if (cnp) {
         CnDdt0<scalar>& z = cnScalar("ddt0(" + p_->name() + ")", nb);
-        sp = cnStep(pTerm, z.start, z.index);
+        sp = cnStep(pTerm, z);
         if (sp.evaluate) {
             cnAdvance<scalar>(z.c, nc, sp.rDtCoef0, sp.oc, nullptr, pp0, nullptr, p0_.c00.data(), sp.V0, sp.V00);
             cnAdvance<scalar>(z.b, nb, sp.rDtCoef0, sp.oc, nullptr, p0_.b0.data(), nullptr, p0_.b00.data());
@@ -2922,7 +2923,7 @@ void CompressibleSolver::updateDpdt() {
     if (crankNicolson("ddt(p)")) {
         // fvc::ddt(p) = rDtCoef*(p - p0) - oc*ddt0(p), cells and boundary.
         CnDdt0<scalar>& z = cnScalar("ddt0(p)", nb);
-        const CnStep st = cnStep("ddt(p)", z.start, z.index);
+        const CnStep st = cnStep("ddt(p)", z);
         if (st.evaluate) {
             pt0.ensure00();
             cnAdvance<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, pp0, nullptr, pt0.c00.data(), st.V0, st.V00);
@@ -3065,6 +3066,11 @@ void CompressibleSolver::correctTurbulence(bool finalIter) {
 }
 
 void CompressibleSolver::updateAlphat() {
+    // RAS `turbulence off` (v1912, v2412): OpenFOAM's model correct()
+    // returns before correctNut, so alphat keeps the value validate() gave
+    // it (rho nut/Prt of the start).
+    if (alphatEvaluated_ && turbulence_->frozen() && !io::foundationDialect()) return;
+    alphatEvaluated_ = true;
     const fv::volScalarField& nut = *turbulence_->findField("nut");
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const scalar Prt = Prt_;
@@ -3379,7 +3385,7 @@ void CompressibleSolver::addRhoDdtT(fv::FvMatrix<Type>& eqn, const fv::VolField<
                                          "localEuler are)");
     } else if (cn) {
         CnDdt0<scalar>& z = cnScalar("ddt0(rho," + psi.name() + ")", 0);
-        st = cnStep(term, z.start, z.index);
+        st = cnStep(term, z);
         if (st.evaluate)
             cnAdvance(z.c, ctx_->nCells(), st.rDtCoef0, st.oc, r0, f0, rho0_.c00.data(), f00, st.V0, st.V00);
         d0 = z.c.data();
@@ -3654,7 +3660,7 @@ void CompressibleSolver::correctPhiAfterMotion() {
         // only the coefficient, 1 + ocCoeff after the step that created it,
         // remains.
         const CnDdt0<scalar>& z = cnScalar("ddt0(psi,pcorr)", 0);
-        rDt = cnStep("ddt(psi,pcorr)", z.start, z.index).rDtCoef;
+        rDt = cnStep("ddt(psi,pcorr)", z, false).rDtCoef;
     }
     const scalar* ps = thermo_->psi().internal().data();
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {

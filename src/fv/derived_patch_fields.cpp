@@ -4426,12 +4426,8 @@ void FreestreamPressurePatchField::updateCoeffs(const PatchUpdateArgs&) {
     if (size_ == 0) return;
     const VolField<Vec3>* U = ctx_.registry().vectorField(UName_);
     if (!U) return;  // keeps the initial fixed value until U is available
-    const auto* fu = dynamic_cast<const FreestreamVelocityPatchField*>(&U->patchField(patchi_));
-    if (!fu) {
-        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
-                                 ": freestreamPressure needs freestreamVelocity for " + UName_ + " on the same patch");
-    }
-    // Blend by the direction of the adjacent cell velocity.
+    // Blend by the direction of U's patch values, whatever condition U has
+    // there (OpenFOAM looks up the patch field's values only).
     freestreamFractionKernel(ctx_.mesh().view(), start_, size_, U->boundary().data() + bstart_,
                              supersonic_ ? scalar(-1) : scalar(1), valueFraction().data());
 }

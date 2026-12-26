@@ -381,6 +381,15 @@ fd -entry writeInterval -set 10 "$c/system/controlDict"
 tight "$c" p '"(U|e|k|epsilon)"'
 cases+=("squareBendKEpsilon rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
 
+# The same with RAS `turbulence off`: nut keeps the value validate() gave
+# it, and so does alphat (rho nut/Prt of the start; OpenFOAM's correct()
+# returns before correctNut), while rho changes.
+c="$WORK/squareBendTurbulenceOff"
+rm -rf "$c"
+cp -r "$WORK/squareBendKEpsilon" "$c"
+fd -entry RAS/turbulence -set off "$c/constant/turbulenceProperties"
+cases+=("squareBendTurbulenceOff rhoSimpleFoam 20 U p T rho phi nut alphat")
+
 # Water from v1912's liquidProperties (heRhoThermo, pureMixture,
 # `properties liquid`, `mixture { H2O; }`: NSRDS rho, Cp, h, mu and kappa of
 # T, psi 0, e = h - p/rho): rhoSimpleFoam/squareBendLiq (k-epsilon,

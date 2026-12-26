@@ -2664,10 +2664,10 @@ estimate = 30
 
 [[gate]]
 name = "v2412TutorialRules"
-title = "OpenFOAM v2412 rules that v2412 tutorials rely on (wall functions, baffles, engine and PDR kEpsilon), run on four v1912 tutorials with a v2412 banner against stored v2412 results"
+title = "OpenFOAM v2412 rules that v2412 tutorials rely on (wall functions, baffles, engine and PDR kEpsilon, inletOutlet start, CrankNicolson once per step, SpalartAllmaras k for k wall functions), run on v1912 tutorials with a v2412 banner against stored v2412 results"
 shard = "solvers-2"
 script = "tests/solvers/v2412_tutorial_rules_validation.sh"
-estimate = 15
+estimate = 16
 
 [[gate]]
 name = "adjointTopologyV2412"
