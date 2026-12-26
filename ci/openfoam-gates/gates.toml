@@ -886,7 +886,7 @@ estimate = 1
 
 [[gate]]
 name = "surfaceMeshExtract2412"
-title = "surfaceMeshExtract -featureAngle on OpenFOAM v2412 cases (feature point patches in pointMesh/boundary, -extractZonePoints, debug report) against stored v2412 output"
+title = "surfaceMeshExtract -featureAngle on OpenFOAM v2412 cases (feature point patches in pointMesh/boundary, -extractZonePoints, debug report; -constant and VTK PolyData .vtp output) against stored v2412 output"
 shard = "utilities"
 script = "tests/utilities/surface_mesh_extract2412_validation.sh"
 estimate = 1
