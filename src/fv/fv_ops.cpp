@@ -11,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
+#include <unordered_map>
 
 #include "../functionObjects/point_interpolation.hpp"
 #include "vela/core/distributed.hpp"
@@ -1592,10 +1593,30 @@ public:
         }
         for (label f = 0; f < nInt; ++f)
             if (fvFace[static_cast<std::size_t>(f)] < 0) fvFace[static_cast<std::size_t>(f)] = f;
+        // Processor faces: mesh.C()'s processor patch values, which are the
+        // neighbouring cells' centres as received (an evaluated processor
+        // patch field holds the neighbour's values), by poly face.
+        if (dist::active()) {
+            const PolyMesh& pm = *ctx.registry().polyMesh();
+            const std::vector<Vec3>& C = ctx.mesh().hostGeometry().cellCentres;
+            const std::vector<parallel::ProcessorPatch> procs = contextProcessorPatches(ctx);
+            label n = 0;
+            for (const auto& pp : procs) n += pp.size;
+            std::vector<Vec3> own(static_cast<std::size_t>(n));
+            for (const auto& pp : procs)
+                for (label k = 0; k < pp.size; ++k)
+                    own[static_cast<std::size_t>(pp.ghostStart + k)] =
+                        C[static_cast<std::size_t>(pm.owner[static_cast<std::size_t>(pp.start + k)])];
+            const std::vector<Vec3> nbr = parallel::exchangeFaceVectors(procs, own);
+            for (const auto& pp : procs)
+                for (label k = 0; k < pp.size; ++k)
+                    procNbrC[pp.start + k] = nbr[static_cast<std::size_t>(pp.ghostStart + k)];
+        }
     }
     functionObjects::CellPointInterpolation interp;
     std::vector<scalar> weights;
     std::vector<label> fvFace;
+    std::unordered_map<label, Vec3> procNbrC;
 };
 
 template <class T>
@@ -1625,16 +1646,14 @@ Array<T> pointLinearCorrection(const VolField<T>& vf) {
     const std::vector<T> pv = data->interp.pointValues(cv, vf.boundaryToHost());
     // Coupled faces (internal faces with a ghost neighbour): the ghost
     // values (transformed) and centres, the faces' own centres.
-    const label nG = cp.nGhosts, nC = ctx.nCells();
+    const label nG = cp.nGhosts;
     std::vector<T> gv;
-    std::vector<Vec3> gC, gCf;
+    std::vector<Vec3> gCf;
     std::vector<label> fvNbr;
     if (nG > 0) {
         vf.updateGhosts();
         gv = vf.internal().toHost();
         const FvView fvv = ctx.view();
-        gC.resize(static_cast<std::size_t>(nC + nG));
-        mem::copyBackendToHost(gC.data(), fvv.m.C, gC.size() * sizeof(Vec3));
         gCf.resize(static_cast<std::size_t>(ctx.nFaces()));
         mem::copyBackendToHost(gCf.data(), fvv.m.Cf, gCf.size() * sizeof(Vec3));
         fvNbr.resize(static_cast<std::size_t>(ctx.nInternalFaces()));
@@ -1655,18 +1674,16 @@ Array<T> pointLinearCorrection(const VolField<T>& vf) {
             // A coupled face, from this side (OpenFOAM's coupled-patch loop):
             // the fan point between the owner centre and the patch value of
             // mesh.C(), which is the face centre on a cyclic patch (C's
-            // cyclic patches are sliced face centres) and the interpolated
-            // centre on a processor patch (evaluated coupled field); the face
-            // value is the linear interpolate with the ghost value.
+            // cyclic patches are sliced face centres) and the neighbouring
+            // cell's centre on a processor patch (an evaluated processor
+            // patch field holds the neighbour's values); the face value is
+            // the linear interpolate with the ghost value.
             const label o = pm->owner[static_cast<std::size_t>(pf)];
             const label j = fvNbr[static_cast<std::size_t>(f)];
             const scalar w = data->weights[static_cast<std::size_t>(f)];
             const Vec3& Co = C[static_cast<std::size_t>(o)];
-            bool proc = false;
-            for (const Patch& p : pm->patches)
-                if (pf >= p.start && pf < p.start + p.size) proc = p.type == "processor";
-            const Vec3 nbrC = proc ? w * Co + (scalar(1) - w) * gC[static_cast<std::size_t>(j)]
-                                   : gCf[static_cast<std::size_t>(f)];
+            const auto pc = data->procNbrC.find(pf);
+            const Vec3 nbrC = pc != data->procNbrC.end() ? pc->second : gCf[static_cast<std::size_t>(f)];
             const Vec3 pi = w * Co + (scalar(1) - w) * nbrC;
             const T sf = w * cv[static_cast<std::size_t>(o)] + (scalar(1) - w) * gv[static_cast<std::size_t>(j)];
             const label* v = pm->face(pf);

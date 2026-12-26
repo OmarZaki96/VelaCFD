@@ -20,12 +20,20 @@
 #   pl  Gauss pointLinear (OpenFOAM 13 sums the point values of patch
 #       points across cyclics too; its coupled-face fan point uses the
 #       patch value of mesh.C(): the face centre on a cyclic, the
-#       interpolated centre on a processor patch)
+#       neighbouring cell's centre on a processor patch)
 # All are compared serially with OpenFOAM 13, then on 2 processors,
 # reconstructed, with the same stored results: fl and md on scotch (the
 # processor patches cut the cyclic ones), pl split across the walls
 # (simple 1 2 1; pointLinear across processorCyclic patches is refused).
 # Must-fail control: md with coefficient 0.6.
+# Fourth case (plw, when mpirun is found): pointLinear on 2 processors
+# across a skewed mesh, where the coupled-face fan point matters: the box
+# turned into a trapezoid (top edge 1.4 m), 15 x 8 cells graded 3 in x,
+# walls all round, split simple 2 1 1, against OpenFOAM 13's own 2-processor
+# run (its pointLinear places internal fan points with the weight of the
+# face numbered like the owner cell, so its decomposed run differs from its
+# serial one). The interpolated centre in place of the neighbour's centre
+# moves U by 2.5e-2.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -99,9 +107,9 @@ EOF
     { header dictionary momentumTransport; echo 'simulationType laminar;'; } > "$c/constant/momentumTransport"
     { header dictionary decomposeParDict; echo 'numberOfSubdomains 2; method scotch;'; } > "$c/system/decomposeParDict"
     # Cell centres of the graded block, then a periodic field with a step.
-    python3 - "$c/0/U" <<'PY'
+    python3 - "$c/0/U" "${NX:-16}" <<'PY'
 import math, sys
-nx, ny, g = 16, 8, 2.0
+nx, ny, g = int(sys.argv[2]), 8, 2.0
 r = g ** (1.0 / (ny - 1))
 w = [r ** j for j in range(ny)]
 s = sum(w)
@@ -141,6 +149,21 @@ EOF
     } > "$c/0/p"
 }
 
+setUpTrapezoid() {  # dir: the skewed, walled box for the plw case
+    local c=$1
+    NX=15 setUp "$c" "Gauss pointLinear"
+    sed -i -e 's/(1 0.5 0) (0 0.5 0)/(1.4 0.5 0) (0 0.5 0)/; s/(1 0.5 0.05) (0 0.5 0.05)/(1.4 0.5 0.05) (0 0.5 0.05)/' \
+        -e 's/(16 8 1) simpleGrading (1 2 1)/(15 8 1) simpleGrading (3 2 1)/' \
+        -e 's/left { type cyclic; neighbourPatch right; faces ((0 4 7 3)); }/left { type wall; faces ((0 4 7 3)); }/' \
+        -e 's/right { type cyclic; neighbourPatch left; faces ((1 2 6 5)); }/right { type wall; faces ((1 2 6 5)); }/' \
+        "$c/system/blockMeshDict"
+    sed -i 's/left { type cyclic; }/left { type noSlip; }/; s/right { type cyclic; }/right { type noSlip; }/' "$c/0/U"
+    sed -i 's/left { type cyclic; }/left { type zeroGradient; }/; s/right { type cyclic; }/right { type zeroGradient; }/' "$c/0/p"
+    { header dictionary decomposeParDict; echo 'numberOfSubdomains 2; method simple; simpleCoeffs { n (2 1 1); }'; } > "$c/system/decomposeParDict"
+    grep -q '1.4 0.5 0)' "$c/system/blockMeshDict" && grep -q 'left { type wall' "$c/system/blockMeshDict" &&
+        grep -q 'noSlip; }' "$c/0/U" || { echo "trapezoid set-up failed"; exit 1; }
+}
+
 declare -A SCHEME=([fl]="faceLimited Gauss linear 1" [md]="faceMDLimited Gauss linear 0.5" [pl]="Gauss pointLinear")
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
@@ -151,6 +174,12 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mkdir -p "$REF/$k"
         for f in U p; do gzip -9 -n -c "$WORK/ref_$k/$END/$f" > "$REF/$k/$f.gz"; done
     done
+    setUpTrapezoid "$WORK/ref_plw"
+    (cd "$WORK/ref_plw" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        mpirun -np 2 foamRun -parallel > log.foamRun 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { echo "OpenFOAM failed (plw)"; exit 1; }
+    mkdir -p "$REF/plw"
+    for f in U p; do gzip -9 -n -c "$WORK/ref_plw/$END/$f" > "$REF/plw/$f.gz"; done
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi
@@ -193,6 +222,16 @@ for k in fl md pl; do
         echo "mpirun not found: decomposed run skipped"
     fi
 done
+
+if [ -n "$MPIRUN" ]; then
+    echo "== plw (Gauss pointLinear, skewed walled box), 2 processors"
+    r="$WORK/reference_plw/$END"
+    rm -rf "$WORK/reference_plw"; mkdir -p "$r"
+    for f in U p; do gunzip -c "$REF/plw/$f.gz" > "$r/$f"; done
+    setUpTrapezoid "$WORK/plw"
+    run "$WORK/plw" 1
+    python3 "$FIELDS" "$WORK/plw/$END" "$r" "$TOL" U p || status=1
+fi
 
 echo "== must-fail control: md with coefficient 0.6"
 setUp "$WORK/control" "faceMDLimited Gauss linear 0.6"
