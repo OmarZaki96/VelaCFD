@@ -1591,9 +1591,31 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
     const PolyMesh* pm = ctx.registry().polyMesh();
     const std::string pn = patchName(ctx, patchi);
     if (!pm) io::refuse("flowRateInletVelocity", "patch " + pn + ": profile needs the mesh topology");
-    if (parallel::active())
-        io::refuse("flowRateInletVelocity", "patch " + pn + ": profile in a decomposed run is not supported yet");
     const Patch& p = pm->patches[static_cast<std::size_t>(patchi)];
+    // Decomposed: the wave stays on this processor when no point of the
+    // patch is on a processor patch (OpenFOAM's wave then exchanges nothing,
+    // e.g. an inlet held whole by one processor); otherwise it would cross
+    // processors.
+    if (parallel::active()) {
+        std::set<label> procPoints;
+        for (const Patch& q : pm->patches) {
+            if (q.type != "processor" && q.type != "processorCyclic") continue;
+            for (label f = q.start; f < q.start + q.size; ++f) {
+                const label n = pm->faceSize(f);
+                const label* v = pm->face(f);
+                procPoints.insert(v, v + n);
+            }
+        }
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label n = pm->faceSize(f);
+            const label* v = pm->face(f);
+            for (label k = 0; k < n; ++k)
+                if (procPoints.count(v[k]))
+                    io::refuse("flowRateInletVelocity", "patch " + pn +
+                                                            ": profile on a patch split between processors in a "
+                                                            "decomposed run is not supported yet");
+        }
+    }
     using E = std::pair<label, label>;
     const auto key = [](label a, label b) { return a < b ? E{a, b} : E{b, a}; };
     // Boundary edges of the wall patches.
@@ -1669,7 +1691,10 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
         cur.origin = w.origin;
         return true;
     };
+    // Face centres in the fv numbering (decomposed: processor faces count
+    // as internal faces there, so the patch starts later than in the poly mesh).
     const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
+    const label fvStart = ctx.patches()[patchi].start;
     const auto& pts = pm->points;
     std::vector<Info> edgeInfo(edges.size()), faceInfo(static_cast<std::size_t>(p.size));
     std::vector<label> changedEdges;
@@ -1690,7 +1715,7 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
             for (label fi : edgeFaces[static_cast<std::size_t>(e)]) {
                 Info& cur = faceInfo[static_cast<std::size_t>(fi)];
                 if (cur == w) continue;
-                if (update(cur, Cf[static_cast<std::size_t>(p.start + fi)], w) &&
+                if (update(cur, Cf[static_cast<std::size_t>(fvStart + fi)], w) &&
                     !faceChanged[static_cast<std::size_t>(fi)]) {
                     faceChanged[static_cast<std::size_t>(fi)] = 1;
                     changedFaces.push_back(fi);
@@ -1730,8 +1755,9 @@ std::vector<scalar> patchWallDistance(const FvContext& ctx, label patchi) {
 // turbulentBL or any Function1 of y.
 std::vector<scalar> inletProfile(const FvContext& ctx, label patchi, const io::Dictionary& d) {
     std::vector<scalar> y = patchWallDistance(ctx, patchi);
-    scalar mx = 0;
+    scalar mx = -std::numeric_limits<scalar>::max();  // gMax: over every processor
     for (scalar v : y) mx = std::max(mx, v);
+    if (parallel::active()) mx = parallel::max(mx);
     for (scalar& v : y) v /= mx;
     std::string type;
     const io::Dictionary* coeffs = &d;
