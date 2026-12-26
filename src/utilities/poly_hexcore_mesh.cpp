@@ -1153,6 +1153,47 @@ bool joinFaces(const std::vector<Face>& faces, const std::vector<std::size_t>& i
     return out.size() == next.size();
 }
 
+// The uncut face neighbours of each uncut cube (none for a cut one):
+// those of cube l are nbList[nbBegin[l] .. nbBegin[l + 1]). The octree
+// lookups are most of a flood's work, so they are made on all threads.
+void uncutNeighbours(const mesher::Octree& tree, const std::vector<char>& cut, std::vector<std::uint32_t>& nbBegin,
+                     std::vector<std::uint32_t>& nbList) {
+    const std::size_t nLeaves = tree.size();
+    nbBegin.assign(nLeaves + 1, 0);
+    nbList.clear();
+    {
+        constexpr std::size_t kChunks = 64;
+        std::vector<std::vector<std::uint32_t>> part(kChunks);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (long long ch = 0; ch < static_cast<long long>(kChunks); ++ch) {
+            const std::size_t l0 = nLeaves * static_cast<std::size_t>(ch) / kChunks;
+            const std::size_t l1 = nLeaves * static_cast<std::size_t>(ch + 1) / kChunks;
+            std::vector<std::size_t> nb;
+            auto& mine = part[static_cast<std::size_t>(ch)];
+            for (std::size_t l = l0; l < l1; ++l) {
+                if (!cut[l])
+                    for (int d = 0; d < 6; ++d) {
+                        tree.neighbours(l, d, nb);
+                        for (std::size_t n : nb)
+                            if (!cut[n]) mine.push_back(static_cast<std::uint32_t>(n));
+                    }
+                nbBegin[l + 1] = static_cast<std::uint32_t>(mine.size());
+            }
+        }
+        std::vector<std::size_t> start(kChunks + 1, 0);
+        for (std::size_t ch = 0; ch < kChunks; ++ch) start[ch + 1] = start[ch] + part[ch].size();
+        nbList.resize(start[kChunks]);
+#pragma omp parallel for schedule(dynamic, 1)
+        for (long long ch = 0; ch < static_cast<long long>(kChunks); ++ch) {
+            const auto c = static_cast<std::size_t>(ch);
+            const std::size_t l0 = nLeaves * c / kChunks, l1 = nLeaves * (c + 1) / kChunks;
+            for (std::size_t l = l0; l < l1; ++l) nbBegin[l + 1] += static_cast<std::uint32_t>(start[c]);
+            std::copy(part[c].begin(), part[c].end(), nbList.begin() + static_cast<std::ptrdiff_t>(start[c]));
+            std::vector<std::uint32_t>().swap(part[c]);
+        }
+    }
+}
+
 PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, long seed, TriangleGrid& grid,
                      const std::vector<Triangle>& tris, const std::vector<std::string>& patchNames,
                      const std::vector<std::string>& patchTypes, double clampFraction, double snapFraction,
@@ -1292,41 +1333,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::vector<long> region(nLeaves, -1);
     std::vector<std::vector<std::size_t>> regionLeaves;
     {
-        // Uncut neighbours of each uncut cube, found on all threads (the
-        // octree lookups are most of the work), then the flood in order.
-        std::vector<std::uint32_t> nbBegin(nLeaves + 1, 0);
-        std::vector<std::uint32_t> nbList;
-        {
-            constexpr std::size_t kChunks = 64;
-            std::vector<std::vector<std::uint32_t>> part(kChunks);
-#pragma omp parallel for schedule(dynamic, 1)
-            for (long long ch = 0; ch < static_cast<long long>(kChunks); ++ch) {
-                const std::size_t l0 = nLeaves * static_cast<std::size_t>(ch) / kChunks;
-                const std::size_t l1 = nLeaves * static_cast<std::size_t>(ch + 1) / kChunks;
-                std::vector<std::size_t> nb;
-                auto& mine = part[static_cast<std::size_t>(ch)];
-                for (std::size_t l = l0; l < l1; ++l) {
-                    if (!cut[l])
-                        for (int d = 0; d < 6; ++d) {
-                            tree.neighbours(l, d, nb);
-                            for (std::size_t n : nb)
-                                if (!cut[n]) mine.push_back(static_cast<std::uint32_t>(n));
-                        }
-                    nbBegin[l + 1] = static_cast<std::uint32_t>(mine.size());
-                }
-            }
-            std::vector<std::size_t> start(kChunks + 1, 0);
-            for (std::size_t ch = 0; ch < kChunks; ++ch) start[ch + 1] = start[ch] + part[ch].size();
-            nbList.resize(start[kChunks]);
-#pragma omp parallel for schedule(dynamic, 1)
-            for (long long ch = 0; ch < static_cast<long long>(kChunks); ++ch) {
-                const auto c = static_cast<std::size_t>(ch);
-                const std::size_t l0 = nLeaves * c / kChunks, l1 = nLeaves * (c + 1) / kChunks;
-                for (std::size_t l = l0; l < l1; ++l) nbBegin[l + 1] += static_cast<std::uint32_t>(start[c]);
-                std::copy(part[c].begin(), part[c].end(), nbList.begin() + static_cast<std::ptrdiff_t>(start[c]));
-                std::vector<std::uint32_t>().swap(part[c]);
-            }
-        }
+        // Uncut neighbours of each uncut cube, found on all threads, then
+        // the flood in order.
+        std::vector<std::uint32_t> nbBegin, nbList;
+        uncutNeighbours(tree, cut, nbBegin, nbList);
         std::vector<std::size_t> stack;
         for (std::size_t l0 = 0; l0 < nLeaves; ++l0) {
             if (cut[l0] || region[l0] >= 0) continue;
@@ -7685,18 +7695,19 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                     seed = found;
                 }
                 std::fill(keep.begin(), keep.end(), 0);
-                std::vector<std::size_t> stack{static_cast<std::size_t>(seed)}, nb;
+                std::vector<std::uint32_t> nbBegin, nbList;
+                uncutNeighbours(tree, cut, nbBegin, nbList);
+                std::vector<std::size_t> stack{static_cast<std::size_t>(seed)};
                 keep[static_cast<std::size_t>(seed)] = 1;
                 while (!stack.empty()) {
                     const std::size_t l = stack.back();
                     stack.pop_back();
-                    for (int d = 0; d < 6; ++d) {
-                        tree.neighbours(l, d, nb);
-                        for (std::size_t n : nb)
-                            if (!keep[n] && !cut[n]) {
-                                keep[n] = 1;
-                                stack.push_back(n);
-                            }
+                    for (std::uint32_t i = nbBegin[l]; i < nbBegin[l + 1]; ++i) {
+                        const std::size_t n = nbList[i];
+                        if (!keep[n]) {
+                            keep[n] = 1;
+                            stack.push_back(n);
+                        }
                     }
                 }
                 std::size_t nKept = 0;
