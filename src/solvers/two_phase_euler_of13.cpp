@@ -14,16 +14,16 @@
 // The forms (written here from the module's documented algorithm) are
 // summarised in /mnt/project-files/wip/of13-euler/notes.md of the project.
 #include <algorithm>
-#include <cstdio>
-#include <cstdlib>
-#include <type_traits>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <ostream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -34,9 +34,9 @@
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
-#include "vela/models/ras.hpp"
 #include "vela/fv/mules.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/two_phase_euler.hpp"

@@ -1,0 +1,1 @@
+- `decomposePar` writes OpenFOAM 13 `codedFixedValue` patch fields in OpenFOAM 13's own form instead of refusing them.

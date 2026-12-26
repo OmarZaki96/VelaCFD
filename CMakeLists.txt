@@ -74,6 +74,7 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/foundation_configs.cpp
   src/io/calc_expression.cpp
   src/io/expression.cpp
   src/io/writer.cpp
@@ -356,6 +357,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/electric_potential.cpp
   src/functionObjects/graph_function_object.cpp
+  src/functionObjects/foam_report.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/external_coupled_function_object.cpp
   src/functionObjects/field_functions.cpp

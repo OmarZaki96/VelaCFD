@@ -49,6 +49,7 @@
 #include "vela/lagrangian/tracking.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/shared_points.hpp"
 
 namespace vela::functionObjects {
 
@@ -296,9 +297,11 @@ struct SampleMesh {
     std::vector<Vec3> bbMin, bbMax;
     std::vector<int> patchKind;  // per boundary face: 0 basic, 1 stop, 2 processor (sent on)
 
-    // processors: the sets' decomposed tracking, which carries particles
-    // across processor patches (any other user refuses them).
-    explicit SampleMesh(const PolyMesh& pm, bool processors = false) : mesh(pm), geo(computeGeometry(pm)) {
+    // procMode: 0 refuses processor patches; 1 ends a track at them (a
+    // decomposed run's local part of a line, the caller combining the
+    // processors' parts); 2 carries particles across them (the sets'
+    // decomposed tracking).
+    explicit SampleMesh(const PolyMesh& pm, int procMode = 0) : mesh(pm), geo(computeGeometry(pm)) {
         tetBase = tetBasePts13(pm, geo);
         tm = std::make_unique<lg::TrackMesh>(pm, geo, &tetBase);
         v = tm->hostView();
@@ -326,7 +329,9 @@ struct SampleMesh {
             if (t == "wall" || t == "mappedWall" || t == "wedge" || t == "symmetryPlane" || t == "symmetry" ||
                 t == "cyclic" || t == "cyclicSlip") {
                 kind = 1;
-            } else if (t == "processor" && processors) {
+            } else if (t == "processor" && procMode == 1) {
+                kind = 0;
+            } else if (t == "processor" && procMode == 2) {
                 kind = 2;
             } else if (t == "processor" || t == "processorCyclic" || t.rfind("nonConformal", 0) == 0) {
                 if (p.size > 0) refuse("sets crossing " + t + " patches are not implemented");
@@ -583,7 +588,8 @@ void cloudMove(const SetTrack& td, const std::vector<parallel::ProcessorPatch>& 
         constexpr int kTag = 7531;
         {
             parallel::Exchange ex;
-            for (std::size_t i = 0; i < pp.size(); ++i) ex.receive(pp[i].neighbProcNo, kTag, &nIn[i], sizeof(long long));
+            for (std::size_t i = 0; i < pp.size(); ++i)
+                ex.receive(pp[i].neighbProcNo, kTag, &nIn[i], sizeof(long long));
             for (std::size_t i = 0; i < pp.size(); ++i) ex.send(pp[i].neighbProcNo, kTag, &nOut[i], sizeof(long long));
             ex.waitAll();
         }
@@ -690,9 +696,9 @@ void lineSamples(const SampleMesh& sm, const Vec3& start, const Vec3& end, bool 
                 // a patch ends its track but stays in the cloud, so the segment
                 // ends where it stopped.)
                 if (par) {
-                    const scalar mine = have ? static_cast<scalar>(mag(sm.position(sp.p) - start) / len)
-                                             : (i == 0 ? std::numeric_limits<scalar>::max()
-                                                       : -std::numeric_limits<scalar>::max());
+                    const scalar mine =
+                        have ? static_cast<scalar>(mag(sm.position(sp.p) - start) / len)
+                             : (i == 0 ? std::numeric_limits<scalar>::max() : -std::numeric_limits<scalar>::max());
                     segT[i] = i == 0 ? parallel::min(mine) : parallel::max(mine);
                 } else {
                     segT[i] = mag(sm.position(sp.p) - start) / len;
@@ -841,17 +847,14 @@ double triBary(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& x, doubl
 struct PointInterp13 {
     std::vector<label> offsets, sources;
     std::vector<double> weights;
-    // Decomposed: points on processor patches, matched by their coordinates
-    // (decomposePar copies them exactly) and numbered by the sorted list of
-    // all of them; their weights and values are summed over the processors
-    // (syncPointList, plusEqOp), the boundary factor taken as the maximum.
-    label nShared = 0;
-    std::vector<label> sharedEntry;  // per point: entry, or -1
 
-    // decomposed: this processor's part of a decomposed mesh, every
-    // processor constructing it together (others: a whole mesh, serial or
-    // gathered on one processor).
-    explicit PointInterp13(const SampleMesh& sm, bool decomposed = false) {
+    const parallel::SharedPoints* shared = nullptr;
+
+    // shared: a decomposed run's processor-shared points. Their boundary
+    // factor, weight sums and values are combined over all copies (OpenFOAM's
+    // syncPointList), so every copy gets the undecomposed value.
+    explicit PointInterp13(const SampleMesh& sm, const parallel::SharedPoints* sharedPoints = nullptr)
+        : shared(sharedPoints) {
         const PolyMesh& m = sm.mesh;
         const label np = m.nPoints(), ni = m.nInternalFaces(), nf = m.nFaces();
         std::vector<int> faceKind(static_cast<std::size_t>(nf - ni), 0);  // 1: non-coupled, non-empty
@@ -908,55 +911,20 @@ struct PointInterp13 {
                 }
             }
         }
-        std::vector<double> groupF(static_cast<std::size_t>(np), 0);
-        std::vector<double> pointF(static_cast<std::size_t>(np), 0);
+        // Boundary factor: OR over processors (syncPointList), max over a
+        // cyclic group.
+        std::vector<char> onPatch(static_cast<std::size_t>(np), 0);
         for (label p = 0; p < np; ++p)
             for (label bf : pf[static_cast<std::size_t>(p)])
-                if (faceKind[static_cast<std::size_t>(bf - ni)]) pointF[static_cast<std::size_t>(p)] = 1;
-        if (decomposed && parallel::nRanks() > 1) {
-            if (anyPair) refuse("cellPoint sets with cyclic patches in decomposed runs");
-            std::vector<char> procPoint(static_cast<std::size_t>(np), 0);
-            for (const Patch& pp : m.patches) {
-                if (pp.type == "processorCyclic" && pp.size > 0)
-                    refuse("cellPoint sets next to processorCyclic patches");
-                if (pp.type != "processor") continue;
-                for (label f = pp.start; f < pp.start + pp.size; ++f)
-                    for (label i = 0; i < m.faceSize(f); ++i) procPoint[static_cast<std::size_t>(m.face(f)[i])] = 1;
-            }
-            std::vector<scalar> mine;
-            for (label p = 0; p < np; ++p) {
-                if (!procPoint[static_cast<std::size_t>(p)]) continue;
-                const Vec3& x = m.points[static_cast<std::size_t>(p)];
-                mine.insert(mine.end(), {x.x, x.y, x.z});
-            }
-            const std::vector<scalar> all = parallel::allGatherv(mine);
-            using Key = std::tuple<scalar, scalar, scalar>;
-            std::vector<Key> keys;
-            for (std::size_t i = 0; i + 2 < all.size(); i += 3) keys.emplace_back(all[i], all[i + 1], all[i + 2]);
-            std::sort(keys.begin(), keys.end());
-            keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-            nShared = static_cast<label>(keys.size());
-            sharedEntry.assign(static_cast<std::size_t>(np), -1);
-            std::vector<scalar> flag(keys.size(), 0);
-            for (label p = 0; p < np; ++p) {
-                if (!procPoint[static_cast<std::size_t>(p)]) continue;
-                const Vec3& x = m.points[static_cast<std::size_t>(p)];
-                const label e =
-                    static_cast<label>(std::lower_bound(keys.begin(), keys.end(), Key{x.x, x.y, x.z}) - keys.begin());
-                sharedEntry[static_cast<std::size_t>(p)] = e;
-                flag[static_cast<std::size_t>(e)] =
-                    std::max(flag[static_cast<std::size_t>(e)], static_cast<scalar>(pointF[static_cast<std::size_t>(p)]));
-            }
-            parallel::max(flag.data(), static_cast<int>(flag.size()));
-            for (label p = 0; p < np; ++p)
-                if (sharedEntry[static_cast<std::size_t>(p)] >= 0)
-                    pointF[static_cast<std::size_t>(p)] = flag[static_cast<std::size_t>(sharedEntry[static_cast<std::size_t>(p)])];
-        }
+                if (faceKind[static_cast<std::size_t>(bf - ni)]) onPatch[static_cast<std::size_t>(p)] = 1;
+        if (shared) shared->orFlags(onPatch);
+        std::vector<double> groupF(static_cast<std::size_t>(np), 0);
         for (label p = 0; p < np; ++p) {
             auto& g = groupF[static_cast<std::size_t>(find(p))];
-            g = std::max(g, pointF[static_cast<std::size_t>(p)]);
+            g = std::max(g, onPatch[static_cast<std::size_t>(p)] ? 1.0 : 0.0);
         }
         offsets.assign(static_cast<std::size_t>(np) + 1, 0);
+        std::vector<double> sums(static_cast<std::size_t>(np), 0.0);
         for (label p = 0; p < np; ++p) {
             const Vec3& x = m.points[static_cast<std::size_t>(p)];
             const double f = groupF[static_cast<std::size_t>(find(p))];
@@ -977,36 +945,22 @@ struct PointInterp13 {
                 sources.push_back(-(bf - ni) - 1);
                 weights.push_back(w);
             }
-            if (anyPair || nShared > 0) {
+            if (anyPair) {
                 offsets[static_cast<std::size_t>(p) + 1] = static_cast<label>(weights.size());
                 continue;
             }
             for (std::size_t i = first; i < weights.size(); ++i) sum += weights[i];
-            for (std::size_t i = first; i < weights.size(); ++i) weights[i] /= sum;
+            sums[static_cast<std::size_t>(p)] = sum;
             offsets[static_cast<std::size_t>(p) + 1] = static_cast<label>(weights.size());
         }
-        if (nShared > 0) {
-            // The sum of the weights over every processor holding the point.
-            std::vector<double> sums(static_cast<std::size_t>(np), 0);
+        if (!anyPair) {
+            if (shared) shared->sum(sums, 1);
             for (label p = 0; p < np; ++p)
                 for (label i = offsets[static_cast<std::size_t>(p)]; i < offsets[static_cast<std::size_t>(p) + 1]; ++i)
-                    sums[static_cast<std::size_t>(p)] += weights[static_cast<std::size_t>(i)];
-            std::vector<scalar> shared(static_cast<std::size_t>(nShared), 0);
-            for (label p = 0; p < np; ++p)
-                if (sharedEntry[static_cast<std::size_t>(p)] >= 0)
-                    shared[static_cast<std::size_t>(sharedEntry[static_cast<std::size_t>(p)])] +=
-                        static_cast<scalar>(sums[static_cast<std::size_t>(p)]);
-            parallel::sum(shared.data(), static_cast<int>(shared.size()));
-            for (label p = 0; p < np; ++p) {
-                const label e = sharedEntry[static_cast<std::size_t>(p)];
-                const double sum = e >= 0 ? static_cast<double>(shared[static_cast<std::size_t>(e)])
-                                          : sums[static_cast<std::size_t>(p)];
-                for (label i = offsets[static_cast<std::size_t>(p)]; i < offsets[static_cast<std::size_t>(p) + 1]; ++i)
-                    weights[static_cast<std::size_t>(i)] /= sum;
-            }
+                    weights[static_cast<std::size_t>(i)] /= sums[static_cast<std::size_t>(p)];
             return;
         }
-        if (!anyPair) return;
+        if (shared) throw std::runtime_error("cellPoint sets next to cyclic patches in decomposed runs are not supported yet");
         // Merge each group: own sources first, then the other members' (in
         // point order), normalised by the group's sum of weights.
         std::vector<std::vector<label>> members(static_cast<std::size_t>(np));
@@ -1049,13 +1003,10 @@ struct PointInterp13 {
             }
             out[p] = static_cast<scalar>(v);
         }
-        if (nShared > 0) {
-            std::vector<scalar> shared(static_cast<std::size_t>(nShared), 0);
-            for (std::size_t p = 0; p < np; ++p)
-                if (sharedEntry[p] >= 0) shared[static_cast<std::size_t>(sharedEntry[p])] += out[p];
-            parallel::sum(shared.data(), static_cast<int>(shared.size()));
-            for (std::size_t p = 0; p < np; ++p)
-                if (sharedEntry[p] >= 0) out[p] = shared[static_cast<std::size_t>(sharedEntry[p])];
+        if (shared) {
+            std::vector<double> d(out.begin(), out.end());
+            shared->sum(d, 1);
+            for (std::size_t p = 0; p < np; ++p) out[p] = static_cast<scalar>(d[p]);
         }
         return out;
     }
@@ -1457,6 +1408,7 @@ std::vector<label> tetBasePointsOF13(const PolyMesh& mesh, const MeshGeometry& g
 
 struct InterfaceHeightOF13::Cache {
     std::unique_ptr<SampleMesh> sm;
+    std::unique_ptr<parallel::SharedPoints> shared;
     std::unique_ptr<PointInterp13> cp;
     struct Line {
         Samples smp;
@@ -1469,7 +1421,6 @@ InterfaceHeightOF13::~InterfaceHeightOF13() = default;
 
 InterfaceHeightOF13::InterfaceHeightOF13(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) refuse("OpenFOAM 13 interfaceHeight in decomposed runs is not implemented");
     alpha_ = dict.getOrDefault<std::string>("alpha", "alpha");
     liquid_ = dict.getOrDefault<bool>("liquid", true);
     locations_ = dict.get<std::vector<Vec3>>("locations");
@@ -1534,14 +1485,28 @@ void InterfaceHeightOF13::write() {
     // only: kept until the mesh moves.
     if (!cache_ || host_.meshMoving()) {
         cache_ = std::make_unique<Cache>();
-        cache_->sm = std::make_unique<SampleMesh>(pm);
+        const bool decomposed = parallel::active() && parallel::nRanks() > 1;
+        // Decomposed: each processor samples its own part of the line (a
+        // track ends at a processor face, which is sampled on both sides as
+        // OpenFOAM's lineCellFace with storeBothProcFaces does); the sums
+        // are then added over the processors.
+        cache_->sm = std::make_unique<SampleMesh>(pm, decomposed ? 1 : 0);
         const SampleMesh& sm = *cache_->sm;
-        if (cellPoint) cache_->cp = std::make_unique<PointInterp13>(sm);
+        if (decomposed && cellPoint)
+            cache_->shared = std::make_unique<parallel::SharedPoints>(
+                pm, parallel::processorPatches(pm, host_.caseRef().meshExtras()));
+        if (cellPoint) cache_->cp = std::make_unique<PointInterp13>(sm, cache_->shared.get());
         // polyMesh::bounds().mag(): the points' bounding box.
         Vec3 lo = pm.points.front(), hi = lo;
         for (const Vec3& x : pm.points) {
             lo = Vec3(std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z));
             hi = Vec3(std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z));
+        }
+        if (decomposed) {
+            scalar b[6] = {-lo.x, -lo.y, -lo.z, hi.x, hi.y, hi.z};
+            parallel::max(b, 6);
+            lo = Vec3(-b[0], -b[1], -b[2]);
+            hi = Vec3(b[3], b[4], b[5]);
         }
         const scalar L = static_cast<scalar>(std::sqrt(lg::dotOF(hi - lo, hi - lo)));
         for (const Vec3& loc : locations_) {
@@ -1592,7 +1557,7 @@ void InterfaceHeightOF13::write() {
             return v;
         };
         // The location's height above the boundary (the set's first point).
-        const double hLB = smp.x.empty() ? -kVGreat : -lg::dotOF(gHat, loc - smp.x.front());
+        double hLB = smp.x.empty() ? -kVGreat : -lg::dotOF(gHat, loc - smp.x.front());
         double sumLength = 0, sumLengthAlpha = 0;
         for (std::size_t si = 0; si + 1 < smp.x.size(); ++si) {
             if (smp.seg[si] != smp.seg[si + 1]) continue;
@@ -1601,6 +1566,13 @@ void InterfaceHeightOF13::write() {
             const double l = -lg::dotOF(gHat, smp.x[si + 1] - smp.x[si]);
             sumLength += l;
             sumLengthAlpha += l * (a0 + a1) / 2;
+        }
+        if (parallel::active() && parallel::nRanks() > 1) {
+            hLB = parallel::max(static_cast<scalar>(hLB));
+            scalar s2[2] = {static_cast<scalar>(sumLength), static_cast<scalar>(sumLengthAlpha)};
+            parallel::sum(s2, 2);
+            sumLength = s2[0];
+            sumLengthAlpha = s2[1];
         }
         const double hIB = liquid_ ? sumLengthAlpha : sumLength - sumLengthAlpha;
         const double hIL = hIB - hLB;
@@ -1673,7 +1645,7 @@ SetsOF13::SetsOF13(Host& host, std::string name, const io::Dictionary& dict)
 void SetsOF13::write() {
     if (sets_.empty()) return;
     const bool par = parallel::nRanks() > 1;
-    const SampleMesh sm(host_.polyMesh(), par);
+    const SampleMesh sm(host_.polyMesh(), par ? 2 : 0);
     std::vector<parallel::ProcessorPatch> procPatches;
     if (par)
         for (const auto& q : parallel::processorPatches(host_.polyMesh(), host_.caseRef().meshExtras())) {
@@ -1697,7 +1669,11 @@ void SetsOF13::write() {
     const auto& reg = host_.context().registry();
     std::unique_ptr<PointInterp13> cp;
     const bool cpf = interp_ == "cellPointFace";
-    if (interp_ == "cellPoint" || cpf) cp = std::make_unique<PointInterp13>(sm, par);
+    std::unique_ptr<parallel::SharedPoints> shared;
+    if (par && (interp_ == "cellPoint" || cpf))
+        shared = std::make_unique<parallel::SharedPoints>(
+            host_.polyMesh(), parallel::processorPatches(host_.polyMesh(), host_.caseRef().meshExtras()));
+    if (interp_ == "cellPoint" || cpf) cp = std::make_unique<PointInterp13>(sm, shared.get());
     // cellPointFace: face values by linear interpolation with OpenFOAM 13's
     // weights (surfaceInterpolation::makeWeights), boundary values on the
     // boundary faces.

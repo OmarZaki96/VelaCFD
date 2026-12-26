@@ -134,7 +134,8 @@ void refuseControlDictLibs(const std::string& caseDir, const char* tool, const i
 // The values patch field constructors compute when the file has none
 // (flowRateInletVelocity, cyclicAMI on a zero stencil), set as value.
 void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& original, int nc, const PolyMesh& mesh,
-                              const io::WriteOptions& wo, const std::string& path, const char* tool);
+                              const io::WriteOptions& wo, const std::string& path, const char* tool,
+                              const char* onlyType = nullptr);
 // The controlDict `libs` names (read as text when the dictionary cannot be
 // expanded).
 std::vector<std::string> controlDictLibNames(const std::filesystem::path& root, const std::string& caseDir);

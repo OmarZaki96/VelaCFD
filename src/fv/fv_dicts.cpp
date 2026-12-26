@@ -46,7 +46,27 @@ std::string FvSchemes::entry(const std::string& section, const std::string& term
 }
 
 GradScheme FvSchemes::grad(const std::string& term) const { return parseGradScheme(entry("gradSchemes", term)); }
-DivScheme FvSchemes::div(const std::string& term) const { return parseDivScheme(entry("divSchemes", term)); }
+DivScheme FvSchemes::div(const std::string& term) const {
+    DivScheme s = parseDivScheme(entry("divSchemes", term));
+    // v2412 DEShybrid reads its optional nutLim with readScalarOrDefault,
+    // which takes the token's scalar value: a whole number written without
+    // a decimal point (a label token, e.g. `10`) gives 0, which turns the
+    // GAM limiter off. The entry text cannot tell `10` from `10.0`, so look
+    // at the token: nutLim is the entry's last number.
+    if (s.interp.des && s.interp.des->nutLimGiven) {
+        const io::TokenList tl = io::schemeFor(*dict_, "divSchemes", term);  // a copy: gcc -Wdangling-reference
+        for (auto it = tl.rbegin(); it != tl.rend(); ++it) {
+            if (it->type == io::Token::Type::Label) {
+                auto d = std::make_shared<DesHybridScheme>(*s.interp.des);
+                d->nutLim = 0;
+                s.interp.des = d;
+                break;
+            }
+            if (it->type == io::Token::Type::Scalar) break;
+        }
+    }
+    return s;
+}
 LaplacianScheme FvSchemes::laplacian(const std::string& term) const {
     return parseLaplacianScheme(entry("laplacianSchemes", term));
 }

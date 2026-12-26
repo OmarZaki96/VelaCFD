@@ -1865,7 +1865,6 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     const bool meanDefault = dict.getOrDefault<bool>("mean", true);
     const bool prime2MeanDefault = dict.getOrDefault<bool>("prime2Mean", false);
     const std::string baseDefault = dict.getOrDefault<std::string>("base", "time");
-    // Off is what VelaCFD does.
     if (dict.getOrDefault<bool>("restartOnOutput", false))
         io::notices().ignored(dict, "restartOnOutput", "averages are not reset at write times");
     if (dict.getOrDefault<bool>("periodicRestart", false))
@@ -2922,11 +2921,12 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
     // CourantNo needs only the flux (postProcess may have no velocity).
     UName_ = dict.getOrDefault<std::string>("U", kind == Kind::CourantNo && !host.hasU() ? "U" : host.U().name());
     if (kind == Kind::CourantNo) {
-        phiName_ = dict.getOrDefault<std::string>("phi", "phi");
+        // (OpenFOAM's fieldExpression `field`, default phi)
+        phiName_ = dict.getOrDefault<std::string>("field", dict.getOrDefault<std::string>("phi", "phi"));
         resultName_ = dict.getOrDefault<std::string>("result", "Co");
-        if (!host.compressible()) {
-            io::notices().ignored(dict, "rho", "CourantNo: volumetric flux (incompressible solver), rho not used");
-        } else if (dict.getOrDefault<std::string>("rho", "rho") != "rho") {
+        // rho is read always and used only with a mass flux, as in OpenFOAM.
+        const std::string rhoName = dict.getOrDefault<std::string>("rho", "rho");
+        if (host.compressible() && rhoName != "rho") {
             throw std::runtime_error(dict.path() + ": rho " + dict.get<std::string>("rho") +
                                      " (the density field is rho)");
         }

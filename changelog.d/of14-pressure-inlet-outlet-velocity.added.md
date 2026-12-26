@@ -1,1 +1,2 @@
 - OpenFOAM 14 cases: utilities that rewrite fields (decomposePar and others) evaluate `pressureInletOutletVelocity` patches given without a value, as OpenFOAM 14 does, and write its `tangentialVelocity` entry the way OpenFOAM 14 does. The OpenFOAM 14 condenser tutorial now gets past decomposePar.
+- OpenFOAM 14 mesh points keep a writePrecision above 15 digits (OpenFOAM 14 writes at least full precision, not exactly 15).

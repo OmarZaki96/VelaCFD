@@ -88,9 +88,11 @@ LaminarMaxwell::LaminarMaxwell(const ModelContext& mc, const io::Dictionary& coe
         if (e != "Gauss linear")
             io::refuse("divSchemes", "Maxwell: divSchemes " + k + " '" + e + "' is not implemented (Gauss linear)");
     }
+    // Registered, as OpenFOAM's: function objects (residuals, sets) find it.
+    impl_->sigma.context().registry().add(impl_->sigma);
 }
 
-LaminarMaxwell::~LaminarMaxwell() = default;
+LaminarMaxwell::~LaminarMaxwell() { impl_->sigma.context().registry().remove(impl_->sigma.name()); }
 
 void LaminarMaxwell::storeOldTimes() { impl_->sigma.storeOldTime(); }
 

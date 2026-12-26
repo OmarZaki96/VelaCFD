@@ -34,18 +34,18 @@
 
 #include "field_files.hpp"
 #include "time_selector.hpp"
-#include "vela/utilities/foam_hash.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fv_context.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/io/case.hpp"
+#include "vela/io/file_handler.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
-#include "vela/io/file_handler.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/utilities/foam_hash.hpp"
 
 namespace vela::utilities {
 
@@ -765,8 +765,9 @@ void setSizeDistribution(const io::Dictionary& fd, const std::string& funcName, 
                     pd.valueUniform = !none;
                     pd.value = none ? std::vector<double>{} : std::vector<double>{eta};
                 } else {
-                    io::refuse(kTool, src + ": patch " + pd.name + ": type " + pd.type +
-                                          " (fixedValue, calculated, inletOutlet, outletInlet, and types without a value)");
+                    io::refuse(kTool,
+                               src + ": patch " + pd.name + ": type " + pd.type +
+                                   " (fixedValue, calculated, inletOutlet, outletInlet, and types without a value)");
                 }
             }
             io::Dictionary keep;
@@ -822,12 +823,13 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             } else if (s == "-constant") {
                 withConstant = true;
             } else if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout << "Usage: vela postProcess [-case <dir>] [-region <name>] -func <name(args)> | -funcs '(...)'\n"
-                             "                         [-time <ranges>] [-latestTime] [-noZero] [-constant]\n"
-                             "Execute function objects on the fields of existing time directories, as\n"
-                             "OpenFOAM's postProcess does. A name is looked up as system/<name>, else as a\n"
-                             "built-in function configuration (vorticity, mag(U), streamFunction, ...).\n"
-                             "Without -func/-funcs it runs the controlDict functions, reading no fields.\n";
+                std::cout
+                    << "Usage: vela postProcess [-case <dir>] [-region <name>] -func <name(args)> | -funcs '(...)'\n"
+                       "                         [-time <ranges>] [-latestTime] [-noZero] [-constant]\n"
+                       "Execute function objects on the fields of existing time directories, as\n"
+                       "OpenFOAM's postProcess does. A name is looked up as system/<name>, else as a\n"
+                       "built-in function configuration (vorticity, mag(U), streamFunction, ...).\n"
+                       "Without -func/-funcs it runs the controlDict functions, reading no fields.\n";
                 return 0;
             } else if (!s.empty() && s[0] == '-') {
                 io::refuse(kTool, "option " + s);
@@ -857,11 +859,13 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
                 io::refuse(kTool, std::string("option ") + (parallelRun ? "-parallel" : "-solver") +
                                       " (only with populationBalanceSetSizeDistribution functions)");
             if (!solver.empty() && solver != "multiphaseEuler")
-                throw std::runtime_error("-solver " + solver + ": populationBalanceSetSizeDistribution needs the "
+                throw std::runtime_error("-solver " + solver +
+                                         ": populationBalanceSetSizeDistribution needs the "
                                          "multiphaseEuler solver module");
             if (solver.empty())
-                throw std::runtime_error("populationBalanceSetSizeDistribution: the population balance is not "
-                                         "loaded (run with -solver multiphaseEuler)");
+                throw std::runtime_error(
+                    "populationBalanceSetSizeDistribution: the population balance is not "
+                    "loaded (run with -solver multiphaseEuler)");
             std::string dataDir = caseDir;
             if (parallelRun) {
                 int argc0 = 0;
@@ -1054,7 +1058,8 @@ int runPostProcessDialect(const std::vector<std::string>& argv, bool foundation)
             // sorted, which decides only names sharing a bucket).
             std::vector<std::string> order;
             if (foundation) {
-                const std::vector<std::string> all = foamHeadedFiles(fs::path(host.caseRef().dataDir()) / t.name / region);
+                const std::vector<std::string> all =
+                    foamHeadedFiles(fs::path(host.caseRef().dataDir()) / t.name / region);
                 FoamHashOrder first(128);
                 for (const std::string& n : all) first.insert(n);
                 order = first.keys();

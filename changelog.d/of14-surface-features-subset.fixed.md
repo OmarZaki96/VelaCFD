@@ -1,0 +1,1 @@
+- `vela surfaceFeatures` accepts OpenFOAM 13/14 `subsetFeatures { nonManifoldEdges no; }`, which drops edges with more than two faces (motorBikeSteady). In OpenFOAM 14 cases a region edge is flat only within 0.1 degrees; OpenFOAM 13 keeps its 0.1 radian tolerance.
