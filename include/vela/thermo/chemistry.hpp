@@ -253,6 +253,7 @@ public:
     // Public because it holds device lambdas (nvcc rejects extended
     // lambdas in private member functions).
     void solveImpl(scalar deltaT, const scalar* deltaTCells);
+    void syncActiveSpecies();
     void startHostChemistry(const void* cellChem, const std::vector<label>& cells, const scalar* deltaTCells,
                             label nScalar, label nInt);
     void finishHostChemistry(const std::vector<label>& cells);

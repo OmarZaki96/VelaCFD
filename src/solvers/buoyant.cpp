@@ -351,11 +351,9 @@ bool BuoyantSolver::foundationHydrostaticInitialisation() {
     phRghData_ = case_.readField("ph_rgh", "0");
     phRgh_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, phRghData_));
     ctx_->registry().add(*phRgh_);
-    // A restart (start time other than 0) keeps the fields as read.
-    if (std::abs(time_->value()) > 1e-15) {
-        pRghFromP();
-        return true;
-    }
+    // A restart (start time other than 0) keeps the fields as read: p_rgh
+    // too (OpenFOAM 13 does not make it consistent with p then).
+    if (std::abs(time_->value()) > 1e-15) return true;
     fv::volScalarField& ph = *phRgh_;
     const FvMeshView mv = ctx.mesh().view();
     const fv::FvView v = ctx.view();

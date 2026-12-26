@@ -32,6 +32,9 @@
 # cellValueSourceCorrection, RanzMarshall heat transfer, liquidEvaporation):
 # its mass, momentum, species and energy sources enter the air's rhoEqn,
 # p_rgh, U, Yi and he equations.
+# A restart run (the coupled run stopped after 3 steps and restarted from
+# its written time, parcels included: OpenFOAM 13 keeps no mass0 for
+# reacting parcels) against OpenFOAM 13's restart from its own written time.
 # Must-fail control: drop velocity towards the film 20 -> 20.2 m/s.
 # Decomposed runs (mpirun -parallel on 2 processors; MPIRUN overrides the
 # launcher) against OpenFOAM 13's own decomposed runs, which differ from its
@@ -439,6 +442,15 @@ regionN() {  # region box-n film-n: the decomposition of the region
     case $1 in film) echo "$3" ;; *) echo "$2" ;; esac
 }
 
+MID=0.0003
+stopAtMid() {  # dir: stop after 3 steps, writing then
+    sed -i "s/endTime $END;/endTime $MID;/; s/writeInterval 5;/writeInterval 3;/" "$1/system/controlDict"
+}
+restartFromMid() {  # dir: go on from the latest time to END, writing there
+    sed -i "s/startFrom startTime;/startFrom latestTime;/; s/endTime $MID;/endTime $END;/; s/writeInterval 3;/writeInterval 1;/" \
+        "$1/system/controlDict"
+}
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     rm -rf "${REF:?}"
     for r in box film panel; do mkdir -p "$REF/$r" "$REF/mesh/$r"; done
@@ -474,6 +486,19 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         [ $v = coupled ] && key="Current number of parcels"
         grep "$key" "$WORK/$v/log.foamMultiRun" | tail -1 | awk '{print $NF}' > "$REF/$v/parcels"
     done
+    # The restart run: the coupled run to MID, then restarted to END.
+    setUp "$WORK/restart" 20 coupled
+    mkdir -p "$REF/restart/film" "$REF/restart/box"
+    for r in box film panel; do cp -r "$WORK/ref/constant/$r/polyMesh" "$WORK/restart/constant/$r/"; done
+    stopAtMid "$WORK/restart"
+    (cd "$WORK/restart" && foamMultiRun > log.foamMultiRun.1 2>&1) ||
+        { tail -20 "$WORK/restart/log.foamMultiRun.1"; echo "OpenFOAM failed"; exit 1; }
+    restartFromMid "$WORK/restart"
+    (cd "$WORK/restart" && foamMultiRun > log.foamMultiRun 2>&1) ||
+        { tail -20 "$WORK/restart/log.foamMultiRun"; echo "OpenFOAM failed"; exit 1; }
+    for f in delta alpha U phi alphaRhoPhi T; do gzip -9 -n -c "$WORK/restart/$END/film/$f" > "$REF/restart/film/$f.gz"; done
+    for f in U p_rgh phi T H2O O2; do gzip -9 -n -c "$WORK/restart/$END/box/$f" > "$REF/restart/box/$f.gz"; done
+    grep "Current number of parcels" "$WORK/restart/log.foamMultiRun" | tail -1 | awk '{print $NF}' > "$REF/restart/parcels"
     # Decomposed runs: OpenFOAM 13's decomposePar takes system/decomposeParDict
     # for every region, so each region is decomposed with its own in turn.
     for e in $PAR_CASES; do
@@ -518,7 +543,7 @@ rm -rf "$WORK/reference"
 for r in box film panel; do mkdir -p "$WORK/reference/$r"; done
 for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/film/$f.gz" > "$WORK/reference/film/$f"; done
 for f in U p_rgh phi T H2O O2; do gunzip -c "$REF/box/$f.gz" > "$WORK/reference/box/$f"; done
-for v in drip splash coupled; do
+for v in drip splash coupled restart; do
     mkdir -p "$WORK/reference/$v/film" "$WORK/reference/$v/box"
     for f in delta alpha U phi alphaRhoPhi T; do gunzip -c "$REF/$v/film/$f.gz" > "$WORK/reference/$v/film/$f"; done
     for f in U p_rgh phi T H2O O2; do gunzip -c "$REF/$v/box/$f.gz" > "$WORK/reference/$v/box/$f"; done
@@ -558,6 +583,20 @@ for v in drip splash coupled; do
         echo "FAIL film $v (parcels: $np, OpenFOAM $(cat "$REF/$v/parcels"))"; fail=1
     fi
 done
+# Restart: the coupled run stopped at MID and restarted from what it wrote
+# there (fields and parcels), against OpenFOAM 13's own restart.
+setUp "$WORK/restart" 20 coupled
+stopAtMid "$WORK/restart"
+runVela "$WORK/restart"
+mv "$WORK/restart/log.vela" "$WORK/restart/log.vela.1"
+restartFromMid "$WORK/restart"
+runVela "$WORK/restart"
+np=$(grep -- "Current number of parcels" "$WORK/restart/log.vela" | tail -1 | awk '{print $NF}')
+if compare "$WORK/restart" restart && [ "$np" = "$(cat "$REF/restart/parcels")" ]; then
+    echo "PASS film restart ($np parcels)"
+else
+    echo "FAIL film restart (parcels: $np, OpenFOAM $(cat "$REF/restart/parcels"))"; fail=1
+fi
 # Decomposed: each region through a one-region case (its mesh, 0/ fields
 # and decomposeParDict) for vela decomposePar and reconstructPar.
 regionCase() {  # case region work-dir

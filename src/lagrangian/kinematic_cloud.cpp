@@ -12401,7 +12401,17 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
         };
         h.T = need("T");
         h.Cp = need("Cp");
-        if (reacting_.kind != CloudKind::thermo) h.mass0 = need("mass0");
+        // OpenFOAM 13/14 reacting parcels keep no mass0 (only the multiphase
+        // parcel writes it): start it from the parcel mass.
+        if (reacting_.kind == CloudKind::reacting && foundation_ && !has("mass0")) {
+            h.mass0.resize(h.T.size());
+            for (std::size_t k = 0; k < h.mass0.size(); ++k) {
+                const double dk = double(h.d[k]);
+                h.mass0[k] = static_cast<scalar>(double(h.rho[k]) * (3.14159265358979323846 / 6.0 * (dk * dk * dk)));
+            }
+        } else if (reacting_.kind != CloudKind::thermo) {
+            h.mass0 = need("mass0");
+        }
         const std::size_t nY = static_cast<std::size_t>(h.nY);
         auto setColumn = [&](std::size_t j, const std::vector<scalar>& v) {
             for (std::size_t k = 0; k < v.size(); ++k) h.Y[k * nY + j] = v[k];

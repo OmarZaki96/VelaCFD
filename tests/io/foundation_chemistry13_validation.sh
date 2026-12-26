@@ -29,6 +29,13 @@
 #     nu = mu/rho of the thermo, the chemistry over tauStar from the old time.
 #   radiation: the EulerImplicit run with P1 radiation from OpenFOAM 13's
 #     radiation fvModel, 3 steps, to 1e-9 (G compared too).
+#   dachalf: the dac run with only the left half of the box hot at the
+#     start. On 2 processors too (vela decomposePar, method simple (2 1 1);
+#     mpirun, MPIRUN overrides the launcher), against the serial reference,
+#     to the ODE tolerance: a specie the reduction makes active on one
+#     processor is active on both, as over the whole mesh in the serial run
+#     (each processor's own set left them solving different species
+#     equations, and the run hung). Skipped without mpirun or an MPI build.
 # Must-fail control: the seulex run without the reaction-level Thigh.
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
@@ -215,6 +222,15 @@ EOF
     species "$c" Ydefault 0 0 0
     scalarField "$c" T 1200 'type fixedValue; value uniform 300;' 'type fixedValue; value uniform 300;' \
         'type inletOutlet; inletValue uniform 300; value uniform 300;' '[0 0 0 1 0 0 0]'
+    if [ "${6:-}" = half ]; then
+        # Only the left half (cells i < 15 of the 30 x 10) starts hot, so the
+        # reduction activates species there only at first.
+        local list
+        list=$(awk 'BEGIN { for (c = 0; c < 300; ++c) print (c % 30 < 15 ? 1200 : 300) }')
+        awk -v l="$list" '/^internalField/ { n = split(l, v, "\n"); printf "internalField nonuniform List<scalar> %d\n(\n", n;
+            for (i = 1; i <= n; ++i) print v[i]; print ");"; next } { print }' "$c/0/T" > "$c/0/T.half"
+        mv "$c/0/T.half" "$c/0/T"
+    fi
     scalarField "$c" p 1e5 'type zeroGradient;' 'type zeroGradient;' \
         'type totalPressure; p0 uniform 1e5;' '[1 -1 -2 0 0 0 0]'
     { header volVectorField U
@@ -226,7 +242,7 @@ EOF
     } > "$c/0/U"
 }
 
-RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation"
+RUNS="euler:EulerImplicit:3e-06:3 seulex:ode:2e-05:20 dac:ode-dac:2e-05:20 tdac:ode-tdac:2e-05:20 edc:EulerImplicit:3e-06:3:edc radiation:EulerImplicit:3e-06:3:radiation dachalf:ode-dac:2e-05:20:half"
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for run in $RUNS; do
@@ -304,6 +320,32 @@ PY
         echo "FAIL $name"; fail=1
     fi
 done
+
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+mkdir -p "$WORK/none"
+if ! command -v "${MPIRUN%% *}" > /dev/null 2>&1 ||
+    "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "SKIP dachalf on 2 processors (no mpirun or no MPI build)"
+else
+    c="$WORK/dachalf-parallel"
+    r=$(reference dachalf 2e-05)
+    setUp "$c" ode-dac 2e-05 20 "" half
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n' \
+        > "$c/system/decomposeParDict"
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 timeout 600 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { tail -n 20 "$c"/log.*; echo "FAIL dachalf on 2 processors"; exit 1; }
+    # shellcheck disable=SC2086
+    if python3 "$FIELDS" "$c/2e-05" "$r" "$ODE_TOL" $NAMES; then
+        echo "PASS dachalf on 2 processors"
+    else
+        echo "FAIL dachalf on 2 processors"; fail=1
+    fi
+fi
 
 r=$(reference seulex 2e-05)
 setUp "$WORK/control" ode 2e-05 20 noThigh
