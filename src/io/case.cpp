@@ -815,10 +815,17 @@ TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     if (c.startFrom == "firstTime") return times.front();
     if (c.startFrom == "latestTime") return times.back();
     if (c.startFrom != "startTime") throw ParseError(caseDir + ": unknown startFrom '" + c.startFrom + "'");
-    // Closest existing time to startTime, as OpenFOAM does.
+    // OpenFOAM's solvers read the fields of the start time itself and stop
+    // when no directory has its name. VelaCFD starts from the closest
+    // existing time instead, and says so.
     const TimeDir* best = &times.front();
     for (const auto& t : times)
         if (std::abs(t.value - c.startTime) < std::abs(best->value - c.startTime)) best = &t;
+    if (std::abs(best->value - c.startTime) > 1e-12 * std::max(1.0, std::abs(c.startTime)))
+        notices().approximated("system/controlDict", "startTime",
+                               "no time directory for startTime " + timeName(c.startTime, c) +
+                                   ": starting from the closest time, " + best->name +
+                                   " (OpenFOAM stops here, as it cannot find the start time's fields)");
     return *best;
 }
 

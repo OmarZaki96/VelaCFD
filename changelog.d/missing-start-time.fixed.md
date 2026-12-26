@@ -1,0 +1,1 @@
+- A run whose `startTime` names no time directory now says, in a notice, that it starts from the closest existing time. OpenFOAM stops in that case instead of carrying on.
