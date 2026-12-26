@@ -1552,13 +1552,14 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         return;
     }
     if (t == "surfaceNormalFixedValue" && !io::foundationDialect() && io::esiVersion() >= 2412) {
-        // v2412 writes refValue (and ramp), never a value.
-        if (has("ramp")) io::refuse(tool, where + ": surfaceNormalFixedValue with a ramp");
+        // v2412 writes refValue, then ramp (a Function1) when given, never a
+        // value.
         io::Dictionary out;
         out.setText("type", t);
         if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
             out.set("patchType", e->stream());
         out.set("refValue", d.lookupStream("refValue"));
+        if (has("ramp")) writeFunction1(d, "ramp", 1, out, tool, where, &wo);
         d = std::move(out);
         pd.hasValue = false;
         return;
@@ -1659,6 +1660,28 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
             // and fanCurveCoeffs with its outOfBounds/interpolationScheme
             // when not the defaults, then file), then direction.
             if (has("nonDimensional")) io::refuse(tool, where + ": fanPressure nonDimensional");
+            const io::Entry* fe = d.findEntry("fanCurve", false, false);
+            if (fe && fe->isStream() && fe->stream().size() > 1 && !d.findDict("fanCurveCoeffs")) {
+                // An inline Function1 (fanCurve table (...), ...): written as
+                // that Function1 writes itself.
+                io::Dictionary f1;
+                writeFunction1(d, "fanCurve", 1, f1, tool, where, &wo);
+                d.remove("fanCurve");
+                last.clear();
+                for (const io::Entry* e : f1.entries()) {
+                    if (e->isDict())
+                        d.set(e->keyword(), e->dict());
+                    else
+                        d.set(e->keyword(), e->stream());
+                    last.push_back(e->keyword());
+                }
+                if (!has("direction")) io::refuse(tool, where + ": fanPressure without a direction");
+                last.push_back("direction");
+                pd.valueInPlace = true;
+                reorder({"type", "U", "phi", "rho", "psi", "gamma", "p0", "value"}, last,
+                        {"readerType", "hasHeaderLine"});
+                return;
+            }
             io::Dictionary src;
             if (const io::Dictionary* fc = d.findDict("fanCurve")) {
                 src = *fc;

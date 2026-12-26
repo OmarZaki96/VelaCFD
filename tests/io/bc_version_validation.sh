@@ -34,7 +34,8 @@
 #     on a processor without their faces;
 #   v2412Decomposed (v2412, as above): decomposePar starts an inletOutlet
 #     without a value entry from the cells next to the patch (v2412's
-#     extrapolateInternal), plus the decomposePar rules above;
+#     extrapolateInternal), and a fanPressure outlet with an inline
+#     fanCurve table, plus the decomposePar rules above;
 #   of13Decomposed (OpenFOAM 13, as above): decomposePar writes
 #     pressureInletOutletVelocity's tangentialVelocity as the Function1 it
 #     is in OpenFOAM 13 (a field in v1912/v2412), uniformTotalPressure p0
@@ -222,7 +223,8 @@ EOF
             Ui='uniform (10 0 0)'
             pin='type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;'
             Uin='type pressureInletOutletVelocity; value uniform (10 0 0);'
-            kout='type inletOutlet; inletValue uniform 0.2;' ;;
+            kout='type inletOutlet; inletValue uniform 0.2;'
+            pout='type fanPressure; direction out; p0 uniform 0; fanCurve table ((0 30) (0.001 0)); value uniform 0;' ;;
         of13Decomposed)
             Ui='uniform (10 0 0)'
             pin='type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;'

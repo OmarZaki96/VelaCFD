@@ -8,3 +8,4 @@
 - v2412/v2606: `vela decomposePar` and the other field-writing utilities started an `inletOutlet`/`outletInlet` without a value entry from `inletValue`; v2412 starts it from the cell values next to the patch. Up to 3e-4 against OpenFOAM's decomposed run.
 - Decomposed runs: `pressureInletVelocity` and its variants, `semiPermeableBaffle*`, `specieTransferVelocity` and `plenumPressure` stopped on a processor without faces of their patch, and `fixedMean` hung there.
 - OpenFOAM 13/14: `vela decomposePar` wrote `pressureInletOutletVelocity`'s `tangentialVelocity` as a field; it is a Function1 of time there (written `{ type uniform; value ...; }`), so the decomposed run stopped.
+- v2412/v2606: `vela decomposePar` refused `surfaceNormalFixedValue` with a `ramp` and `fanPressure` with an inline `fanCurve` Function1; both are now written as v2412 writes them.
