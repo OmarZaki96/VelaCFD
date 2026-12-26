@@ -1,3 +1,0 @@
-- Sampled surfaces (`sampledTriSurfaceMesh`, `distanceSurface`) read `constant/triSurface/<name>.gz` when the plain file is missing, as OpenFOAM does (v2412 squareBend stopped at its first write).
-- `turbulenceFields` with Spalart-Allmaras models writes `k`, `epsilon` and the fields made from them instead of skipping them: v2412's estimates of `k`, `epsilon`, `omega` in v2412 cases, zero `k` and `epsilon` as v1912 otherwise, and `mag`/`magSqr` accept the `R` and `devReff` tensors it makes (v2412 airFoil2D stopped at its first write).
-- Function-object tables honour the function object's own `writePrecision`.

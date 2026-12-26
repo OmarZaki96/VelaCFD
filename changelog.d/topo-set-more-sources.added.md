@@ -1,1 +1,0 @@
-- `vela topoSet` supports haloToCell, shapeToCell (hex), targetVolumeToCell, regionToFace, sphereToFace/Point, cylinderToFace/Point and, in OpenFOAM v2412 cases, faceZoneToCell, cellToFaceZone and cellToFace `option outside`; a source of another kind adds its labels as OpenFOAM does.

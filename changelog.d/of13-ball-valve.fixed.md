@@ -1,3 +1,0 @@
-- OpenFOAM 13 compressibleVoF ballValve (moving non-conformal couples, cavitation, realizableKE) now matches OpenFOAM 13: the moving couples are restitched at each move, the velocity Uf is re-interpolated on restitched faces, and the pressure bound sees the current neighbour values across couples. New gate `foundationBallValve`.
-- Limited schemes on vectors (limitedLinear, vanLeer, ...) take the gradient of magSqr(U) with the scheme of `grad(magSqr(U))`, as OpenFOAM does, not `grad(U)`'s (it differed only when `grad(U)` had its own scheme, such as `cellLimited`).
-- OpenFOAM 13 realizableKE: the wall cells of stitched walls are constrained by their wall-area fractions, and epsilon is bounded with OpenFOAM 13's boundEpsilon (also before each nut update).

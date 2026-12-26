@@ -60,7 +60,23 @@ struct MotionSolveServices {
     std::function<void(label patch, const std::string& rhoName, double rhoInf, const Vec3& cofR, Vec3& force,
                        Vec3& moment)>
         patchForce;
+    // The solver's gravity (constant/g), or null: OpenFOAM v2412's
+    // sixDoFRigidBodyDisplacement takes g from the database.
+    const Vec3* gravity = nullptr;
     double deltaT0 = 0;
+};
+
+// OpenFOAM 13 multiValveEngine state (multiValveEngineState function
+// object): the piston's position below top dead centre, speed,
+// displacement and clearance, and each valve's lift (0 when closed),
+// speed and displacement, at the current (user) time.
+struct EngineValveState {
+    std::string name;
+    double lift = 0, speed = 0, displacement = 0;
+};
+struct MultiValveEngineState {
+    double position = 0, speed = 0, displacement = 0, clearance = 0;
+    std::vector<EngineValveState> valves;
 };
 
 class LaplacianMotion {
@@ -103,6 +119,17 @@ public:
                                      const std::vector<Vec3>& /*values*/) {
         return false;
     }
+
+    // The multiValveEngine mover's state at time t after a step deltaT
+    // (seconds); false for other motions.
+    virtual bool engineState(double /*t*/, double /*deltaT*/, MultiValveEngineState& /*state*/) const { return false; }
+    // Sets the point displacement, the patch values with it (OpenFOAM's
+    // pointDisplacement() == d; v2412 multiDisplacement). False if the
+    // solver has no such field.
+    virtual bool setPointDisplacement(const std::vector<Vec3>& /*d*/) { return false; }
+    // True if newPoints uses the solver's FvContext (the geometry of the
+    // mesh at its start-of-step points).
+    virtual bool usesContext() const { return true; }
 
     // The cell and point fields for writing.
     virtual std::vector<io::FieldData> writeData() const = 0;

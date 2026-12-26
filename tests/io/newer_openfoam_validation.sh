@@ -347,9 +347,12 @@ fi
 # (Selection/Faces/Area) over the same rows.
 python3 "$COMPARE_PP" "${c}_v1912vela" "$c" 1e-8 || fail=1
 sfv=postProcessing/outletFlux/0/surfaceFieldValue.dat
+# OpenFOAM 13 also executes and writes the function objects at the start
+# time (executeAtStart), so its file has a row for time 0 first.
 if grep -q '^# Selection *: patch(leftWall)$' "${c}_vela/$sfv" &&
-    cmp -s <(grep -v '^#' "${c}_vela/$sfv") <(grep -v '^#' "${c}_v1912vela/$sfv"); then
-    echo "  $sfv: OpenFOAM 13 header, rows identical to the v1912 layout's"
+    grep -v '^#' "${c}_vela/$sfv" | head -1 | grep -q '^0 ' &&
+    cmp -s <(grep -v '^#' "${c}_vela/$sfv" | tail -n +2) <(grep -v '^#' "${c}_v1912vela/$sfv"); then
+    echo "  $sfv: OpenFOAM 13 header and start row, rows identical to the v1912 layout's"
 else
     echo "  $sfv: Foundation layout differs (OpenFOAM 13 header and the v1912 layout's rows expected)"; fail=1
 fi

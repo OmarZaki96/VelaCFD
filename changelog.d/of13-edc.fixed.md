@@ -1,1 +1,0 @@
-- OpenFOAM 13 EDC: the fine-structure kappa takes nu = mu/rho of the thermo (not the solver's continuity density) and the chemistry runs OpenFOAM 13's old-time integration over tauStar (it ran the v1912 one). DLR_A_LTS without tabulation now matches OpenFOAM 13 (T 7.7e-3 K off before, 1e-5 K now). Gate foundationChemistry13 case edc.

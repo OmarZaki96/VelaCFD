@@ -987,8 +987,7 @@ void bandSourceKernel(label n, scalar* Ru, scalar* Rp, const scalar* a, const sc
 // per cell (less E per cell when EC is given: greyMeanAbsorptionEmission's
 // emission follows the current heat release); Cpv of the local mixture.
 void shCellKernel(fv::fvScalarMatrix& E, thermo::FluidThermo::MixtureView mv, const scalar* p, const scalar* T,
-                  const scalar* Ru, const scalar* Rp, const scalar* EC = nullptr,
-                  const scalar* storedCpv = nullptr) {
+                  const scalar* Ru, const scalar* Rp, const scalar* EC = nullptr, const scalar* storedCpv = nullptr) {
     const fv::FvView v = E.context().view();
     scalar* diag = E.ldu().diag().data();
     scalar* src = E.source().data();
@@ -3117,7 +3116,8 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
         if (io::fileExists(models)) {
             const io::Dictionary m = io::readDictionary(models, c.parseOptions());
             for (const std::string& k : m.keys())
-                if (const io::Dictionary* e = m.findDict(k); e && e->getOrDefault<std::string>("type", "") == "radiation")
+                if (const io::Dictionary* e = m.findDict(k);
+                    e && e->getOrDefault<std::string>("type", "") == "radiation")
                     on = true;
         }
     }

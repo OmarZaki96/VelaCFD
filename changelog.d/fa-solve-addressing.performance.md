@@ -1,1 +1,0 @@
-- Finite-area solves build their matrix addressing once per area mesh instead of on every solve (results identical).

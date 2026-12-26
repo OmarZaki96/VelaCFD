@@ -28,6 +28,11 @@
 # (sampleMode nearestPatchFace), leftSolid's conductivity 80.8, and the
 # layers' conductivity 0.00055 instead of 0.0005.
 # Determinism: a second run writes identical bytes.
+# vtkWrite of several regions (v2412 `regions`, names and (?i) regular
+# expressions): two steps writing the solids' cells and walls (T,
+# interpolated to the points) and the air's walls to the solids, against
+# the files v2412 wrote (data/.../vtk.tar.gz): postProcessing/<name>/<region>
+# per region and the <case>-regions series of them all.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -62,6 +67,35 @@ fresh() {
             grep -q kappaLayers "$1/0.orig/$r/T" || { echo "layers edit failed in $r"; exit 1; }
         done
     fi
+}
+
+# vtkCase dir: two steps written with vtkWrite of several regions
+vtkCase() {
+    sed -i 's/^endTime .*/endTime 0.002;/; s/^writeInterval .*/writeInterval 1;/' "$1/system/controlDict"
+    cat >> "$1/system/controlDict" <<'EOF'
+functions
+{
+    solids
+    {
+        type vtkWrite;
+        libs (utilityFunctionObjects);
+        writeControl writeTime;
+        regions ("(?i).*SOLID");
+        interpolate true;
+        fields (T);
+    }
+    airWalls
+    {
+        type vtkWrite;
+        libs (utilityFunctionObjects);
+        writeControl writeTime;
+        regions (topAir);
+        internal false;
+        patches ("topAir_to.*");
+        fields (T);
+    }
+}
+EOF
 }
 
 # mesh dir tool...: the tutorial's Allrun.pre with the given utility runner
@@ -100,6 +134,12 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         done
         for f in U p_rgh; do gzip -9c "$c/$END/topAir/$f" > "$R/topAir/$f.gz"; done
     done
+    c="$WORK/vtk"
+    fresh "$c"
+    vtkCase "$c"
+    mesh "$c" env
+    (cd "$c" && chtMultiRegionFoam > log.run 2>&1)
+    tar -C "$c/postProcessing" -czf "$DATA/vtk.tar.gz" --owner=0 --group=0 --sort=name --mtime=@0 solids airWalls
     echo "references written to $DATA"
     exit 0
 fi
@@ -132,6 +172,20 @@ c2="$WORK/layers"
 fresh "$c2" layers
 runVela "$c2"
 compare "$c2" "$WORK/refLayers" || { echo "FAILED"; fail=1; }
+
+echo "== vtkWrite of several regions (2 steps)"
+c3="$WORK/vtk"
+fresh "$c3"
+vtkCase "$c3"
+runVela "$c3"
+rm -rf "${WORK:?}/vtkRef"
+mkdir -p "$WORK/vtkRef"
+tar -C "$WORK/vtkRef" -xzf "$DATA/vtk.tar.gz"
+for o in solids airWalls; do
+    python3 "$HERE/../functionObjects/compare_vtk.py" "$c3/postProcessing/$o" "$WORK/vtkRef/$o" 1e-6 > "$WORK/vtk.$o.log" 2>&1 ||
+        { grep -v ": OK" "$WORK/vtk.$o.log" | head -20; echo "FAILED ($o)"; fail=1; }
+    echo "  $o: $(grep -c ': OK' "$WORK/vtk.$o.log") files match"
+done
 
 echo "== determinism"
 d="$WORK/rerun"

@@ -56,6 +56,25 @@ struct PatchCoupling {
     mutable bool hasGeometryHash{false};
     int nSectors{0};
     int maxIter{36};
+    // OpenFOAM v2412 createAMIFaces (dynamicMotionSolverFvMeshAMI): the
+    // faces of a cyclicAMI pair are split so that each face meets one face
+    // of the neighbour (a copy of a face per extra overlap, after the
+    // original faces). amiPartner gives, per face, the neighbour patch face
+    // it meets; amiFaceAreas the face's area vector, which replaces the
+    // one from its points once the cells are built (the cells keep the
+    // copies' raw geometry, as v2412's). Empty: not split.
+    std::vector<label> amiPartner;
+    std::vector<Vec3> amiFaceAreas;
+    // Decomposed runs: amiPartner indexes the neighbour patch gathered over
+    // all processes (process order, each process's faces in its order), and
+    // the patch is split on every process (also where it has no faces).
+    bool amiPartnerGlobal{false};
+    // Read from a mesh written with createAMIFaces (reconstructPar only).
+    bool amiSplitRead{false};
+    // The number of original faces, and srcSize/tgtSize as v2412 writes
+    // them (the owner side's source and target sizes, 0 on the neighbour).
+    label amiOriginalSize{0};
+    label amiSrcSize{0}, amiTgtSize{0};
 };
 
 // Sampling settings of a mappedPatch / mappedWall patch (boundary-file

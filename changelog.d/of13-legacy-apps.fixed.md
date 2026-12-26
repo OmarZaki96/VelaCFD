@@ -1,1 +1,0 @@
-- Legacy applications run on OpenFOAM 13 cases (openfoam.org banner, no foamRun module) now use OpenFOAM 13's face-centre rule and number reading, and legacy laplacianFoam reads DT from constant/physicalProperties: the flange tutorial now matches OpenFOAM 13 (it was refused, and warped faces moved T by 4e-5).

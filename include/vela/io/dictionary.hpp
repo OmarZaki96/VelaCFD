@@ -240,6 +240,9 @@ inline void markAllUsed(const Entry& e) {
 
 // Whether a (quoted) keyword should be treated as a regular expression.
 bool looksLikePattern(std::string_view key);
+// An OpenFOAM regular expression (wordRe): ECMAScript, with a leading (?i)
+// for a case-insensitive match.
+std::regex foamRegex(const std::string& pattern);
 // OpenFOAM 14: model coefficients may be in a sub-dictionary named by the
 // model's type instead of "<type>Coeffs": with this set (OpenFOAM 14
 // cases), looking up an absent "<type>Coeffs" finds a "<type>"

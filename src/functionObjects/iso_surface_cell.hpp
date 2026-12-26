@@ -38,6 +38,16 @@ IsoSurface isoSurfaceCell(const PolyMesh& mesh, const MeshGeometry& geo, const s
 // (signed: along the triangle normal; distance 0 always uses the normal
 // distance and ignores cells whose bounding box, grown by a tenth of its
 // diagonal, does not hold their nearest surface point).
+// The distances distanceSurface cuts: cells, points, and (distance 0) the
+// cells whose bounding box, grown by a tenth of its diagonal, does not hold
+// their nearest surface point (empty when none).
+struct DistanceFields {
+    std::vector<double> cells, points;
+    std::vector<char> ignore;
+};
+DistanceFields distanceFields(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<Vec3>& surfPoints,
+                              const std::vector<std::array<label, 3>>& surfTriangles, double distance,
+                              bool signedDistance);
 IsoSurface distanceSurface(const PolyMesh& mesh, const MeshGeometry& geo, const std::vector<Vec3>& surfPoints,
                            const std::vector<std::array<label, 3>>& surfTriangles, double distance,
                            bool signedDistance, bool regularise);

@@ -1,0 +1,1 @@
+- OpenFOAM 13 cases: `table` Function1s interpolate and repeat as OpenFOAM 13 does; `volFieldValue`, `surfaceFieldValue` and `bXiProgress` write their row at the start time; the time precision is raised at every step, not only at write times; the multiValveEngine mover uses OpenFOAM 13's double constants and user time step.

@@ -1,0 +1,22 @@
+Report at 0.12 (step 24, deltaT 0.005, 4 times)
+Processors 1 [], regions 1, clouds 0
+Mesh: 400 cells, 1640 faces (760 internal, 880 boundary), 2121 edges, 882 points, 3 patches
+Bounds (0 0 0) to (0.1 0.1 0.01)
+p solver PCG to 1e-13; laplacian Gauss linear orthogonal
+divSchemes
+{
+    default         none;
+    div(phi,U)      Gauss linear;
+}
+
+PISO
+{
+    nCorrectors     2;
+    nNonOrthogonalCorrectors 0;
+    pRefCell        0;
+    pRefValue       0;
+}
+
+Notes: {{PAIR}} / three
+Greeting hello from gate author; lid pressure 0.0597243; unknown {{NOSUCHKEY}}
+

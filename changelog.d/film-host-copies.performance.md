@@ -1,1 +1,0 @@
-- OpenFOAM 13 isothermal film: the contact-angle force runs on the device and the boundary masks of the pressure and flux terms are built once, so a film step no longer copies fields between host and device (rivuletPanel, 43k cells: 12.5 MB to 3 KB per step; results identical).

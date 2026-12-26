@@ -1,1 +1,0 @@
-- OpenFOAM v2412's `liquidEvapFuchsKnudsen` phase change (water condensing on and evaporating from salt particles), `volumeUpdateMethod updateRhoAndVol`, and reactingMultiphase parcels without `rho0` (density from the composition). v2412's rectangularChannel tutorial now runs and matches v2412 to round-off. Gate `fuchsKnudsenV2412`.

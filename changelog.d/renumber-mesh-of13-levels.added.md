@@ -1,1 +1,0 @@
-- `vela renumberMesh` on OpenFOAM 13 cases carries snappyHexMesh's `cellLevel`, `pointLevel` and `level0Edge` as OpenFOAM 13 writes them, so the DTCHull and planingHull mesh scripts run through (gate `renumberMesh13`).

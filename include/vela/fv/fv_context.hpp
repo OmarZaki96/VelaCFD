@@ -21,6 +21,7 @@
 namespace vela::io {
 class Dictionary;
 struct Zone;
+struct FieldData;
 }  // namespace vela::io
 
 namespace vela::parallel {
@@ -99,6 +100,25 @@ public:
     // Writes the object's state for time directory timeDir (full path) of
     // time timeName, if it has any.
     virtual void write(const std::string& /*timeDir*/, const std::string& /*timeName*/, int /*precision*/) const {}
+    // Fields the object adds to the solver's written fields (OpenFOAM's
+    // auto-written fields that conditions create), if any.
+    virtual void appendFieldData(std::vector<io::FieldData>& /*out*/) const {}
+};
+
+// The turbulence model's terms that OpenFOAM v2412's atmospheric fvOptions
+// read (the model's <type>:GbyNu, :gamma and :beta objects and its
+// coefficients). The options store it in the registry under
+// turbulenceSourceTerms::registryName; the RAS models that publish these
+// terms fill it before their epsilon/omega equation (model stays empty for
+// the others).
+struct TurbulenceSourceTerms : RegistryObject {
+    static constexpr const char* registryName = "turbulenceSourceTerms";
+    std::string model;              // kEpsilon or kOmegaSST once filled
+    bool epsilon = true;            // the model solves epsilon (else omega)
+    scalar Cmu = 0;                 // Cmu (kEpsilon) or betaStar (kOmegaSST)
+    scalar C1 = 0, C2 = 0, C3 = 0;  // kEpsilon only
+    Array<scalar> GbyNu;            // [nCells] gradU && dev(twoSymm(gradU)) as the epsilon/omega source uses it
+    Array<scalar> gamma, beta;      // [nCells] kOmegaSST blended gamma and beta
 };
 
 class FieldRegistry {
@@ -319,6 +339,19 @@ public:
     using SpeciesFieldsFn = std::function<std::vector<const VolField<scalar>*>()>;
     void setSpeciesFields(SpeciesFieldsFn f) { speciesFields_ = std::move(f); }
     const SpeciesFieldsFn& speciesFields() const { return speciesFields_; }
+    // Specie properties of that mixture (OpenFOAM v2412 speciesSorption and
+    // enthalpySorption): a specie's index (-1 if none) and molecular weight,
+    // the mixture molecular weight thermo.W() at n cells, and a specie's
+    // sensible enthalpy Hs(p, T) at n points (device arrays). Unset without
+    // a multi-component mixture.
+    struct SpecieThermo {
+        std::function<label(const std::string&)> index;
+        std::function<scalar(label)> W;
+        std::function<void(label n, const label* cells, scalar* W)> cellW;
+        std::function<void(label k, label n, const scalar* p, const scalar* T, scalar* Hs)> Hs;
+    };
+    void setSpecieThermo(SpecieThermo s) { specieThermo_ = std::move(s); }
+    const SpecieThermo& specieThermo() const { return specieThermo_; }
     // Named boundary arrays (all boundary faces) of the solver's
     // thermophysical transport, for OpenFOAM 13's specieTransfer conditions:
     // "DEff" (specie diffusivity), "alphaEff", "kappaEff", and "hei"/"hsi"
@@ -337,6 +370,9 @@ public:
         return it == objects_.end() ? nullptr : it->second;
     }
     void storeObject(const std::string& name, std::shared_ptr<RegistryObject> o) { objects_[name] = std::move(o); }
+    void appendObjectFieldData(std::vector<io::FieldData>& out) const {
+        for (const auto& [name, o] : objects_) o->appendFieldData(out);
+    }
     void writeObjects(const std::string& timeDir, const std::string& timeName, int precision) const {
         for (const auto& [name, o] : objects_) o->write(timeDir, timeName, precision);
     }
@@ -366,6 +402,7 @@ private:
     const io::Dictionary* thermoDict_ = nullptr;
     std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_, boundaryMuEff_;
     SpeciesFieldsFn speciesFields_;
+    SpecieThermo specieThermo_;
     std::map<std::string, BoundaryArrayFn> boundaryArrays_;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     bool timeStepSet_ = false;
@@ -497,6 +534,8 @@ private:
     // meshes with coupled patches add their new entries to it).
     std::unique_ptr<linalg::LduAddressing> faceAddressing_;
     std::uint64_t faceAddressingVersion_ = ~std::uint64_t(0);
+    // Topology version of the face-only addressing in ldu_ (no couplings).
+    std::uint64_t lduFacesVersion_ = ~std::uint64_t(0);
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
     std::shared_ptr<const parallel::AmiHalo> amiHalo_;

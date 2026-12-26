@@ -1,1 +1,0 @@
-- OpenFOAM 13 `surfaceFieldValue` with `weightField` or `weightFields` now weights `sum`, `sumMag`, `orientedSum`, `average`, `areaAverage`, `areaIntegrate` and the `areaNormal` operations by the product of the weight fields, as OpenFOAM 13 does; the weights were ignored for these operations (the waterChannel tutorial's water flux monitors summed the air too).

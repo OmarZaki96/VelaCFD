@@ -1,2 +1,0 @@
-- `vela checkMesh` without `-constant` now checks the first time directory, as OpenFOAM does, instead of the controlDict start time.
-- The meshWave wall distance rounds wall-face centres as OpenFOAM does, so near-wall distances match it to the last bit.

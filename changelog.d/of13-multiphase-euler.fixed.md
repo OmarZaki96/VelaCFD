@@ -1,0 +1,3 @@
+- The CUDA build of the OpenFOAM 13 multiphaseEuler path (a function-local type captured by a device lambda).
+- Foundation multiphaseEuler cases run with `VELA_V1912_FORMS` keep v1912's reactingMultiphaseEulerFoam steps again.
+- OpenFOAM 13 multiphaseEuler uses the Final pressure solver on the last corrector of every outer iteration, as OpenFOAM 13's pisoControl does, not only the last outer iteration.

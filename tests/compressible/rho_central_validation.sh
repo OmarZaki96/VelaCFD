@@ -346,6 +346,30 @@ for entry in "${cases[@]}"; do
     fi
 done
 
+# OpenFOAM v2412 merged rhoCentralDyMFoam into rhoCentralFoam: the same
+# movingCone with a v2412 banner and `application rhoCentralFoam` must run
+# as rhoCentralDyMFoam and agree with v1912 rhoCentralDyMFoam (v2412 gives
+# the same steps; the tutorial matches v2412 to 3e-11).
+if [ -d "$WORK/movingCone_vela" ] && { [ -z "${VELA_CASES:-}" ] || [[ movingCone =~ $VELA_CASES ]]; }; then
+    v="$WORK/movingCone_v2412"
+    rm -rf "$v" && cp -r "$WORK/movingCone" "$v"
+    rm -rf "$v"/[1-9]* "$v"/0.[0-9]* "$v"/log.*
+    fd -entry application -set rhoCentralFoam "$v/system/controlDict"
+    # (foamDictionary writes its own banner: set the version line after it.)
+    sed -i 's/^|  \\\\    \/   O peration     | Version:.*/|  \\\\    \/   O peration     | Version:  v2412                                 |/' \
+        "$v/system/controlDict"
+    grep -q "Version:  v2412" "$v/system/controlDict" || { echo "  could not set the v2412 banner"; fail=1; }
+    echo "== movingCone with a v2412 header (application rhoCentralFoam)"
+    if vela "$v" "$v/log.vela"; then
+        grep -q "^VelaCFD .* vela (rhoCentralDyMFoam)" "$v/log.vela" ||
+            { echo "  v2412 rhoCentralFoam did not run as rhoCentralDyMFoam"; fail=1; }
+        python3 "$COMPARE" "$v/2e-06" "$WORK/movingCone/2e-06" "${tolerance[movingCone]:-1e-6}" \
+            U p T rho meshPhi cellMotionUx || fail=1
+    else
+        echo "  vela failed"; tail "$v/log.vela"; fail=1
+    fi
+fi
+
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
     echo "== selected cases passed"; exit 0

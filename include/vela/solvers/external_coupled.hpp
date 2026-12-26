@@ -74,8 +74,8 @@ public:
     // exchange waits for the lock and reads first. Call performCoupling
     // before the energy equation, once per time step.
     ExternalCoupled(const io::Case& c, const std::string& commsDir, const std::string& file, bool initByExternal,
-                    bool logOn, const std::string& field, const std::vector<label>& patches,
-                    const RegionAccess& region, std::ostream& log, int precision);
+                    bool logOn, const std::string& field, const std::vector<label>& patches, const RegionAccess& region,
+                    std::ostream& log, int precision);
     ~ExternalCoupled();
 
     // After each time step (OpenFOAM's functionObject execute).
@@ -110,6 +110,7 @@ private:
     bool logOn_ = false;
     int precision_ = 8;
     std::string commsDir_;
+    std::string statusDone_ = "done";
     double waitInterval_ = 1, timeOut_ = 100;
     bool initByExternal_ = false;
     label calcFrequency_ = 1;

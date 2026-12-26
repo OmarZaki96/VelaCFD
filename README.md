@@ -15,8 +15,8 @@ data-parallel kernel. Existing OpenFOAM cases (`constant/polyMesh`, `0/`,
 `system/`, `constant/`) are read directly and results are written as
 OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
-> **Status: 0.8 released, early development.** `vela` runs 102 of OpenFOAM v1912's 103 solver
-> applications and 154 of its 158 utilities, each checked against OpenFOAM on its tutorials (see
+> **Status: 0.9 released, early development.** `vela` runs all 103 of OpenFOAM v1912's solver
+> applications and 157 of its 158 utilities, each checked against OpenFOAM on its tutorials (see
 > the [supported-features matrix](docs/features.md) and the
 > [tutorial compatibility list](docs/tutorial-compatibility.md)). Cases written for OpenFOAM v2412 and the
 > Foundation's v11 to v13 are read too ([newer versions](docs/openfoam-versions.md)).

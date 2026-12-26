@@ -1,1 +1,0 @@
-- Cases written by OpenFOAM v2412 give non-wall patches (inlets, outlets) the wall distance of their cells, as v2412: kOmegaSST's `nut` on such patches now matches v2412 (it was 0.1% off on airRecirculationRoom's inlet).
