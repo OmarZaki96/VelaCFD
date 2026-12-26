@@ -12,7 +12,11 @@
 # radiative part added after), bare layers ignored.
 #   refE4:   external h with layers and emissivity 0.5
 #   refE2:   external h uniform 10 with bare layers (ignored)
-# Must-fail controls: h uniform 801; bare layers under an OpenFOAM 13 banner
+#   refPrt:  eddyDiffusivity Prt 0.5 in an OpenFOAM 14 `eddyDiffusivity`
+#            sub-dictionary (14 reads <model>, then <model>Coeffs, then RAS)
+#   refM1:   kOmegaSST { betaStar 0.12; } (OpenFOAM 14 <model> sub-dictionary)
+#   refM3:   betaStar 0.12 in the RAS dictionary itself (optionalSubDict)
+# Must-fail controls: betaStar 0.121; the <model> sub-dictionary under a 13 banner; h uniform 801; bare layers under an OpenFOAM 13 banner
 # (coupled and external); external kappaLayers 0.051.
 set -eo pipefail
 
@@ -96,6 +100,70 @@ plate c4 "$E2"
 sed -i 's/Version:  14/Version:  13/' "$WORK/c4/system/controlDict"
 run c4
 if compare c4 refE2 > /dev/null; then echo "control passed: the gate cannot see the external layers"; exit 1; fi
+echo "  must-fail control: detected (as required)"
+
+prt() {  # name body: the fluid's eddyDiffusivity coefficients
+    python3 - "$WORK/$1/constant/fluid/thermophysicalTransport" "$2" << 'PY'
+import sys
+p, body = sys.argv[1], sys.argv[2]
+s = open(p).read()
+old = "    model eddyDiffusivity;\n    Prt 0.85;\n"
+assert old in s
+open(p, "w").write(s.replace(old, "    model eddyDiffusivity;\n" + body + "\n"))
+PY
+}
+
+echo "== eddyDiffusivity Prt from an OpenFOAM 14 <model> sub-dictionary"
+fresh prt1
+noH prt1
+prt prt1 "    Prt 0.85; eddyDiffusivity { Prt 0.5; }"
+run prt1
+compare prt1 refPrt
+
+echo "== eddyDiffusivity Prt from <model>Coeffs"
+fresh prt2
+noH prt2
+prt prt2 "    eddyDiffusivityCoeffs { Prt 0.5; }"
+run prt2
+compare prt2 refPrt
+
+echo "== must-fail control: the <model> sub-dictionary under an OpenFOAM 13 banner (not read)"
+fresh c5
+noH c5
+prt c5 "    Prt 0.85; eddyDiffusivity { Prt 0.5; }"
+sed -i 's/Version:  14/Version:  13/' "$WORK/c5/system/controlDict"
+run c5
+if compare c5 refPrt > /dev/null; then echo "control passed: the gate cannot see Prt"; exit 1; fi
+echo "  must-fail control: detected (as required)"
+
+compareK() {  # name ref: T and k
+    compare "$1" "$2" || return 1
+    python3 "$COMPARE" "$DATA/$2/fluid" "$WORK/$1/0.1/fluid" "$TOL" k
+}
+turb() {  # name line: added to the fluid's RAS dictionary
+    sed -i "s/    turbulence on;/    turbulence on;\n$2/" "$WORK/$1/constant/fluid/momentumTransport"
+}
+
+echo "== kOmegaSST coefficients from an OpenFOAM 14 <model> sub-dictionary"
+fresh m1
+noH m1
+turb m1 "    kOmegaSST { betaStar 0.12; }"
+run m1
+compareK m1 refM1
+
+echo "== kOmegaSST coefficients in the RAS dictionary itself (every version reads them)"
+fresh m3
+noH m3
+turb m3 "    betaStar 0.12;"
+run m3
+compareK m3 refM3
+
+echo "== must-fail control: kOmegaSST { betaStar 0.121; }"
+fresh c6
+noH c6
+turb c6 "    kOmegaSST { betaStar 0.121; }"
+run c6
+if compareK c6 refM1 > /dev/null; then echo "control passed: the gate cannot see the coefficients"; exit 1; fi
 echo "  must-fail control: detected (as required)"
 
 echo "== must-fail control: h uniform 801"

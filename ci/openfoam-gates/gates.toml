@@ -1656,7 +1656,7 @@ estimate = 1
 
 [[gate]]
 name = "of14ContactH"
-title = "OpenFOAM 14 contact and wall-layer conductance h on coupledTemperature and externalTemperature walls (uniform, wallLayers and externalWallLayers types) and ignored bare thicknessLayers against stored OpenFOAM 14 results"
+title = "OpenFOAM 14 contact and wall-layer conductance h on coupledTemperature and externalTemperature walls, ignored bare thicknessLayers, and model coefficients in <model> sub-dictionaries or the RAS dictionary itself, against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/cht/of14_contact_h_validation.sh"
 estimate = 1
