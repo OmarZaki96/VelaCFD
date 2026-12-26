@@ -4,7 +4,11 @@
 """The case of of14_decompose_forms_validation.sh: a 6x6 2-D channel in
 OpenFOAM 14 layout whose U has pressureInletOutletVelocity patches without
 a value (inflow and outflow faces), with and without tangentialVelocity, and
-one with a value. Usage: make_of14_decompose_forms_case.py <dir> [flip]
+one with a value; omega (turbulentOmega inlet, omegaWallFunction walls
+without beta1, written before type with the patch-internal value), alphat
+(a patch type from a library named by `libs`, written with the list size)
+and T (mappedValue of alphat with samePatch, written as neighbourRegion and
+neighbourPatch). Usage: make_of14_decompose_forms_case.py <dir> [flip]
 (flip: the internal x velocity reversed, the must-fail control)."""
 import sys, os, math
 d=sys.argv[1]; flip=len(sys.argv)>2
@@ -49,3 +53,32 @@ body+='''boundaryField
 }
 '''
 w('0/U','volVectorField','U',body,'0')
+
+sc='dimensions [0 0 -1 0 0 0 0];\n\ninternalField nonuniform List<scalar> 36\n(\n%s\n)\n;\n\n'%'\n'.join('%.17g'%(1+0.1*k) for k in range(36))
+w('0/omega','volScalarField','omega',sc+'''boundaryField
+{
+    inlet { type turbulentOmega; mixingLength 0.01; k k; value uniform 2; }
+    outlet1 { type zeroGradient; }
+    outlet2 { type zeroGradient; }
+    walls { type omegaWallFunction; blended true; value uniform 0.5; }
+    frontBack { type empty; }
+}
+''','0')
+w('0/alphat','volScalarField','alphat','dimensions [1 -1 -1 0 0 0 0];\n\ninternalField uniform 0;\n\n'+'''boundaryField
+{
+    inlet { type calculated; value uniform 0; }
+    outlet1 { type calculated; value uniform 0; }
+    outlet2 { type calculated; value uniform 0; }
+    walls { type alphatPhaseChangeWallFunction; libs ("libmultiphaseEulerFvModels.so"); value uniform 0; }
+    frontBack { type empty; }
+}
+''','0')
+w('0/T','volScalarField','T','dimensions [0 0 0 1 0 0 0];\n\ninternalField uniform 300;\n\n'+'''boundaryField
+{
+    inlet { type fixedValue; value uniform 300; }
+    outlet1 { type zeroGradient; }
+    outlet2 { type mappedValue; samePatch yes; field alphat; value uniform 300; }
+    walls { type zeroGradient; }
+    frontBack { type empty; }
+}
+''','0')

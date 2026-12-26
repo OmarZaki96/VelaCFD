@@ -812,6 +812,22 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                  const std::vector<double>* deltaCoeffs) {
     if (finiteVolumeTypes().count(pd.type)) dropTrailingTokens(pd, nc);
     io::Dictionary& d = pd.dict;
+    if (io::foundationDialect()) {
+        // OpenFOAM 13/14 fvPatchField::write: libs as a fileNameList, its
+        // size before the parenthesis.
+        const io::Entry* e = d.findEntry("libs", false, false);
+        if (e && e->isStream() && e->stream().size() >= 2 && e->stream().front().isPunct('(') &&
+            e->stream().back().isPunct(')')) {
+            const io::TokenList& ts = e->stream();
+            std::string names;
+            bool ok = true;
+            for (std::size_t i = 1; i + 1 < ts.size(); ++i) {
+                if (!ts[i].isStringOrWord()) ok = false;
+                names += (i > 1 ? " \"" : "\"") + ts[i].text + "\"";
+            }
+            if (ok && ts.size() > 2) d.setText("libs", std::to_string(ts.size() - 2) + "(" + names + ")");
+        }
+    }
     const char* ltype = nc == 1 ? "scalar" : nc == 3 ? "vector" : nc == 6 ? "symmTensor" : "tensor";
     auto has = [&](const char* k) { return d.findEntry(k, false, false) != nullptr; };
     auto setValue = [&](std::vector<double> v) {
@@ -1202,6 +1218,49 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         out.set("variables", vars);
         d = std::move(out);
         pd.valueInPlace = true;
+        return;
+    }
+    if (io::foundationDialect() && t == "mappedValue" && has("samePatch") &&
+        d.getOrDefault<bool>("samePatch", false) && !has("neighbourRegion") && !has("neighbourPatch")) {
+        // OpenFOAM 13/14 mappedValue on a patch that is not mapped: its own
+        // mapper reads samePatch as this region and patch, and
+        // mappedPatchBaseBase::write writes them as neighbourRegion and
+        // neighbourPatch after field (and average), before the value.
+        const std::string file = where.substr(0, where.find(": patch "));
+        const std::filesystem::path parent = std::filesystem::path(file).parent_path();
+        const std::string dir = parent.filename().string();
+        const bool timeDir = !dir.empty() && dir.find_first_not_of("0123456789.eE+-") == std::string::npos;
+        d.setText("neighbourRegion", timeDir ? "region0" : dir);
+        d.setText("neighbourPatch", pd.name);
+        reorder({}, {"neighbourRegion", "neighbourPatch", "value"}, {"samePatch"});
+        return;
+    }
+    if (io::foundationDialect() && nc == 1 &&
+        (t == "turbulentMixingLengthFrequencyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
+         t == "turbulentOmega" || t == "turbulentEpsilon")) {
+        // OpenFOAM 13/14 write: mixingLength, phi and k (always, defaults
+        // phi and k), value; Cmu is read but not written.
+        if (!has("phi")) d.setText("phi", "phi");
+        if (!has("k")) d.setText("k", "k");
+        reorder({"mixingLength", "phi", "k"}, {"value"}, {"Cmu"});
+        return;
+    }
+    if (io::foundationDialect() && nc == 1 &&
+        (t == "omegaWallFunction" || t == "epsilonWallFunction" || t == "epsilonmWallFunction")) {
+        // OpenFOAM 13/14 wallCellWallFunction: the dictionary constructor
+        // sets the value to the patch-internal field (zero gradient on
+        // start-up); omegaWallFunction::write puts beta1 and blended (as
+        // read, defaults 0.075 and false) before the fixedValue entries.
+        std::vector<std::string> first;
+        if (t == "omegaWallFunction") {
+            if (!has("beta1")) d.setText("beta1", "0.075");
+            if (!has("blended")) d.setText("blended", "false");
+            first = {"beta1", "blended", "type"};
+            if (!has("type")) d.setText("type", t);
+            pd.typeInPlace = true;
+        }
+        reorder(first, {"value"}, {});
+        setValue(pi);
         return;
     }
     if (io::foundationDialect() && (t == "totalPressure" || t == "prghTotalPressure" || t == "entrainmentPressure" ||
