@@ -87,11 +87,59 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// Decomposed runs (refineMesh -parallel on the merged mesh): each cell's
+// processor, and the case whose processor0 the log names.
+struct ParallelLog {
+    std::vector<label> cellProc;
+    std::string rootCase;
+};
+ParallelLog& parallelLog() {
+    static ParallelLog p;
+    return p;
+}
+
+// What the processor meshes of `m` (cells on `cellProc`) hold twice or
+// more: an internal face between processors is on both, a point or edge on
+// every processor with a face using it. OpenFOAM's decomposed refineMesh
+// counts those as many times (its sums over processors).
+struct Duplicates {
+    long faces = 0, points = 0, edges = 0;
+};
+Duplicates duplicates(const PolyMesh& m, const std::vector<label>& cellProc) {
+    Duplicates d;
+    if (static_cast<label>(cellProc.size()) != m.nCells) return d;
+    std::vector<std::vector<label>> pointProcs(static_cast<std::size_t>(m.nPoints()));
+    std::map<std::pair<label, label>, std::vector<label>> edgeProcs;
+    const auto add = [](std::vector<label>& v, label p) {
+        if (std::find(v.begin(), v.end(), p) == v.end()) v.push_back(p);
+    };
+    for (label f = 0; f < m.nFaces(); ++f) {
+        const label po = cellProc[static_cast<std::size_t>(m.owner[static_cast<std::size_t>(f)])];
+        const label nb = static_cast<std::size_t>(f) < m.neighbour.size() ? m.neighbour[static_cast<std::size_t>(f)] : -1;
+        const label pn = nb >= 0 ? cellProc[static_cast<std::size_t>(nb)] : po;
+        if (pn != po) ++d.faces;
+        const label* v = m.face(f);
+        const label n = m.faceSize(f);
+        for (label k = 0; k < n; ++k) {
+            auto& pp = pointProcs[static_cast<std::size_t>(v[k])];
+            add(pp, po);
+            add(pp, pn);
+            auto& ep = edgeProcs[{std::min(v[k], v[(k + 1) % n]), std::max(v[k], v[(k + 1) % n])}];
+            add(ep, po);
+            add(ep, pn);
+        }
+    }
+    for (const auto& pp : pointProcs)
+        if (!pp.empty()) d.points += static_cast<long>(pp.size()) - 1;
+    for (const auto& [e, ep] : edgeProcs) d.edges += static_cast<long>(ep.size()) - 1;
+    return d;
+}
+
 // OpenFOAM's refineMesh printEdgeStats: every edge of the mesh sorted into
 // x/y/z aligned (unit vector within 1e-3 of the axis) or other, with the
 // shortest and longest of each (+-GREAT when there are none). Printed at
 // the controlDict writePrecision, as Info is.
-void printEdgeStats(const PolyMesh& m, int precision) {
+void printEdgeStats(const PolyMesh& m, int precision, long extraOther = 0) {
     std::vector<std::pair<label, label>> edges;
     for (label f = 0; f < m.nFaces(); ++f) {
         const label* v = m.face(f);
@@ -124,7 +172,10 @@ void printEdgeStats(const PolyMesh& m, int precision) {
         mx[k] = std::max(mx[k], mag);
     }
     const auto old = std::cout.precision(precision);
-    const long nOther = static_cast<long>(edges.size()) - n[0] - n[1] - n[2];
+    // (v2412 decomposed: an edge on several processors is counted once in
+    // its direction and once more, without a length, in "other" for each
+    // further processor)
+    const long nOther = static_cast<long>(edges.size()) - n[0] - n[1] - n[2] + extraOther;
     std::cout << "Mesh edge statistics:\n";
     const char* names[3] = {"x", "y", "z"};
     for (int a = 0; a < 3; ++a)
@@ -1425,8 +1476,12 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
             if (!z.labels.empty()) io::refuse(kTool, "faceZone " + z.name + " (zone mapping not ported)");
         for (const io::Zone& z : extras.pointZones)
             if (!z.labels.empty()) io::refuse(kTool, "pointZone " + z.name + " (zone mapping not ported)");
-        std::cout << "Read mesh:\n    cells:" << mesh.nCells << "\n    faces:" << mesh.nFaces()
-                  << "\n    points:" << mesh.nPoints() << "\n\n";
+        {
+            // (decomposed: OpenFOAM 13/14 print the processors' sums)
+            const Duplicates dup = duplicates(mesh, parallelLog().cellProc);
+            std::cout << "Read mesh:\n    cells:" << mesh.nCells << "\n    faces:" << mesh.nFaces() + dup.faces
+                      << "\n    points:" << mesh.nPoints() + dup.points << "\n\n";
+        }
         printEdgeStats13(mesh, control.writePrecision);
         if (deprecatedOverwrite)
             std::cout << "Deprecated option 'overwrite' specified, this is now the default behaviour\n\n";
@@ -1888,6 +1943,10 @@ int runRefineMesh13(const std::vector<std::string>& argv) {
 
 void setRefineMeshParentCellsFile(const std::string& path) { parentCellsFile() = path; }
 
+void setRefineMeshParallelLog(const std::vector<label>& cellProc, const std::string& rootCase) {
+    parallelLog() = {cellProc, rootCase};
+}
+
 int runRefineMesh(const std::vector<std::string>& argv) {
     if (io::foundationDialect()) return runRefineMesh13(argv);
     std::string caseDir = ".", dictPath, region;
@@ -1953,7 +2012,7 @@ int runRefineMesh(const std::vector<std::string>& argv) {
                 p.type == "cyclicSlip" || p.type == "nonConformalCyclic")
                 io::refuse(kTool, p.type + " patch " + p.name);
         }
-        printEdgeStats(mesh, control.writePrecision);
+        printEdgeStats(mesh, control.writePrecision, duplicates(mesh, parallelLog().cellProc).edges);
 
         // The refinement: cells and directions.
         const D3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
@@ -2183,7 +2242,14 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             const fs::path mapDir = root / outTime / regionPath / "polyMesh";
             fs::create_directories(mapDir, ec);
             const std::string mapLocation = (fs::path(outTime) / regionPath / "polyMesh").string();
-            std::cout << "Writing map from new to old cell to \"" << absolutePath(mapDir / "cellMap") << "\"\n\n";
+            // (decomposed: the master's own map, which -parallel writes per
+            // processor from this one)
+            const std::string shown =
+                parallelLog().rootCase.empty()
+                    ? absolutePath(mapDir / "cellMap")
+                    : absolutePath(fs::path(parallelLog().rootCase) / "processor0" / outTime / regionPath / "polyMesh" /
+                                   "cellMap");
+            std::cout << "Writing map from new to old cell to \"" << shown << "\"\n\n";
             std::string text = io::fileHeader("labelList", mapLocation, "cellMap", wo,
                                               "From cells in mesh at " + outTime + " to cells in mesh at " + startName);
             // (v2412 writes it as a labelIOList: a blank line before the size)
@@ -2194,7 +2260,13 @@ int runRefineMesh(const std::vector<std::string>& argv) {
             text += io::fileFooter();
             io::writeFileContents((mapDir / "cellMap").string(), text, wo.compress);
         }
-        printEdgeStats(out, control.writePrecision);
+        {
+            std::vector<label> outProc;
+            const auto& inProc = parallelLog().cellProc;
+            if (static_cast<label>(inProc.size()) == mesh.nCells)
+                for (label c : cellMapOut) outProc.push_back(inProc[static_cast<std::size_t>(c)]);
+            printEdgeStats(out, control.writePrecision, duplicates(out, outProc).edges);
+        }
         std::cout << "End\n\n";
     } catch (const std::exception& e) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela refineMesh):\n" << e.what() << "\n";

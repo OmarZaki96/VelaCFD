@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -237,6 +238,81 @@ std::map<fs::path, fs::file_time_type> meshDirs(const fs::path& c) {
 
 namespace {
 
+// The mesh files of `dir` (decomposed or copied from a case's constant
+// directory) moved to `rel` (<instance>/[<region>/]polyMesh): their header
+// location is `rel`'s, as the utility writing there gives them.
+void fixMeshLocation(const fs::path& dir, const fs::path& rel) {
+    if (*rel.begin() == "constant") return;
+    const fs::path from = fs::path("constant") / rel.lexically_relative(*rel.begin());
+    // (also the sets directory's: <mesh>/sets)
+    const std::string a = "location    \"" + from.generic_string(), b = "location    \"" + rel.generic_string();
+    for (const auto& e : fs::recursive_directory_iterator(dir)) {
+        if (!e.is_regular_file() || e.path().extension() == ".gz") continue;
+        std::string text = fileText(e.path());
+        const std::size_t i = text.find(a);
+        if (i == std::string::npos || i > 2048 || (text[i + a.size()] != '"' && text[i + a.size()] != '/')) continue;
+        text.replace(i, a.size(), b);
+        io::writeFileContents(e.path().string(), text, false);
+    }
+}
+
+// A zones file holding no zones ("0()" after its header).
+bool emptyZoneFile(const fs::path& f) {
+    const std::string text = fileText(f);
+    std::size_t i = text.find("FoamFile");
+    if (i == std::string::npos) return false;
+    i = text.find('}', i);
+    if (i == std::string::npos) return false;
+    std::string rest;
+    std::istringstream in(text.substr(i + 1));
+    for (std::string line; std::getline(in, line);) {
+        const auto c = line.find("//");
+        if (c != std::string::npos) line.erase(c);
+        for (char ch : line)
+            if (!std::isspace(static_cast<unsigned char>(ch))) rest += ch;
+    }
+    return rest == "0()";
+}
+
+// The cellMap a utility wrote beside the merged mesh (<time>/[<region>/]
+// polyMesh/cellMap: each new cell's old cell), per processor in its own
+// cells: OpenFOAM's decomposed utility writes each processor's. `newCells`
+// is each processor's new cells (its cellProcAddressing), `cellLocal` each
+// old merged cell's cell on its processor.
+void writeProcessorCellMaps(const fs::path& merged, const fs::path& root, const std::string& region,
+                            const std::vector<std::vector<label>>& newCells, const std::vector<label>& cellLocal) {
+    static const std::regex listStart(R"((\n[ \t]*\n)?(\d+)\n\()");
+    for (const auto& e : fs::directory_iterator(merged)) {
+        if (!e.is_directory() || !isTimeName(e.path().filename().string())) continue;
+        const fs::path rel = fs::path(e.path().filename()) / region / "polyMesh";
+        const fs::path map = merged / rel / "cellMap";
+        if (!fs::is_regular_file(map)) continue;
+        const std::string text = fileText(map);
+        const std::size_t body = text.find("FoamFile");
+        std::smatch m;
+        const std::string after = text.substr(text.find('}', body) + 1);
+        if (body == std::string::npos || !std::regex_search(after, m, listStart)) continue;
+        const std::string head = text.substr(0, text.size() - after.size()) + m.prefix().str() + m[1].str();
+        const std::size_t close = after.find(')', static_cast<std::size_t>(m.position(0) + m.length(0)));
+        if (close == std::string::npos) continue;
+        const std::string tail = after.substr(close + 1);
+        const std::vector<label> global = io::readSetLabels(map.string());
+        for (std::size_t p = 0; p < newCells.size(); ++p) {
+            std::string out = head + std::to_string(newCells[p].size()) + "\n(\n";
+            for (label g : newCells[p]) {
+                const label parent = g >= 0 && static_cast<std::size_t>(g) < global.size()
+                                         ? global[static_cast<std::size_t>(g)]
+                                         : -1;
+                out += std::to_string(parent >= 0 ? cellLocal[static_cast<std::size_t>(parent)] : -1) + "\n";
+            }
+            out += ")" + tail;
+            const fs::path to = root / ("processor" + std::to_string(p)) / rel;
+            fs::create_directories(to);
+            io::writeFileContents((to / "cellMap").string(), out, false);
+        }
+    }
+}
+
 int mergedCase(const std::string& tool, const std::vector<std::string>& args,
                const std::function<int(const std::vector<std::string>&)>& run, const MergedCaseHooks& hooks,
                fs::path& workOut) {
@@ -397,6 +473,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
                                    " ran on the processor meshes merged into one, and each mesh it wrote was "
                                    "decomposed again with every cell on its processor; OpenFOAM's decomposed " +
                                    tool + " can number the faces of the processor meshes differently");
+    if (hooks.beforeRun) hooks.beforeRun(cellProc, root.string());
     std::vector<std::string> sargs = {"-case", merged.string()};
     sargs.insert(sargs.end(), serial.begin(), serial.end());
     const int rc = run(sargs);
@@ -404,6 +481,8 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         fs::remove_all(work);
         return rc;
     }
+    const MergedCaseHooks::ProcAddressing addressingMode =
+        hooks.procAddressing ? hooks.procAddressing() : MergedCaseHooks::ProcAddressing::fresh;
     // Field files the utility wrote (new or changed), by region.
     std::map<std::string, std::vector<fs::path>> newFields;
     for (const auto& [rel, stamp] : timeFiles(merged)) {
@@ -444,6 +523,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         const fs::path regionRel = rel.parent_path().lexically_relative(instance);  // "." or <region>
         const std::string outRegion = regionRel == "." ? std::string() : regionRel.string();
         const fs::path sp = work / ("split" + std::to_string(k++));
+        std::vector<std::vector<label>> procNewCells;
         const fs::path spMesh = outRegion.empty() ? sp / "constant/polyMesh" : sp / "constant" / outRegion / "polyMesh";
         fs::create_directories(sp / "system");
         fs::create_directories(spMesh);
@@ -493,22 +573,43 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
                     fs::create_directories(to.parent_path());
                     fs::copy_file(from, to, fs::copy_options::overwrite_existing);
                 }
+        static const char* const addressing[] = {"cellProcAddressing", "faceProcAddressing", "pointProcAddressing",
+                                                 "boundaryProcAddressing"};
         for (label p = 0; p < nProcs; ++p) {
             const fs::path from = sp / ("processor" + std::to_string(p)) / spMesh.lexically_relative(sp);
             const fs::path to = root / ("processor" + std::to_string(p)) / rel;
             if (!fs::is_directory(from))
                 throw std::runtime_error("-parallel: no processor mesh " + from.string() + " after decomposing");
+            // (the mesh's new cells on this processor, for its cellMap)
+            const std::vector<label> newCells = io::readSetLabels((from / "cellProcAddressing").string());
+            procNewCells.push_back(newCells);
+            std::map<std::string, std::string> old;
+            if (addressingMode == MergedCaseHooks::ProcAddressing::keepOld)
+                for (const char* f : addressing)
+                    if (fs::exists(to / f)) old[f] = fileText(to / f);
             fs::remove_all(to);
             fs::create_directories(to.parent_path());
             fs::copy(from, to, fs::copy_options::recursive);
+            if (addressingMode != MergedCaseHooks::ProcAddressing::fresh)
+                for (const char* f : addressing) fs::remove(to / f);
+            for (const auto& [f, text] : old) io::writeFileContents((to / f).string(), text, false);
+            // Zone files the utility wrote with no zones in them: the
+            // decomposed utility writes them on every processor.
+            for (const char* z : {"cellZones", "faceZones", "pointZones"})
+                if (!fs::exists(to / z) && fs::exists(spMesh / z) && emptyZoneFile(spMesh / z))
+                    fs::copy_file(spMesh / z, to / z);
             carryLevel0Edge(spMesh.string(), to.string());
+            fixMeshLocation(to, rel);
         }
+        writeProcessorCellMaps(merged, root, outRegion, procNewCells, cellLocal);
+        if (hooks.leaveUndecomposedMesh) continue;
         // The undecomposed case gets the serial mesh (so that serial tools
         // and later -parallel runs see the mesh the processors hold), with
         // the decomposition OpenFOAM 13's decomposePar writes beside it.
         fs::remove_all(root / rel);
         fs::create_directories((root / rel).parent_path());
         fs::copy(spMesh, root / rel, fs::copy_options::recursive);
+        fixMeshLocation(root / rel, rel);
     }
     fs::remove_all(work);
     return rc;

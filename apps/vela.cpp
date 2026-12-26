@@ -1810,6 +1810,16 @@ int main(int argc, char** argv) {
             // reads no fields: the decomposed ones are left as they are.
             utilities::MergedCaseHooks hooks;
             hooks.keepDecomposedFields = true;
+            // As OpenFOAM's: only the processor meshes change, each with
+            // its own cellMap (v2412), the log shows the processors' sums.
+            hooks.leaveUndecomposedMesh = true;
+            hooks.beforeRun = [](const std::vector<label>& cellProc, const std::string& root) {
+                utilities::setRefineMeshParallelLog(cellProc, root);
+            };
+            hooks.procAddressing = [] {
+                return io::foundationDialect() ? utilities::MergedCaseHooks::ProcAddressing::remove
+                                               : utilities::MergedCaseHooks::ProcAddressing::keepOld;
+            };
             hooks.parentCells = [](const std::string& meshDir, label) {
                 // (written to <time>/polyMesh/cellMap, also with -overwrite;
                 // OpenFOAM 13/14's refineMesh writes no map: the parent
@@ -1840,7 +1850,9 @@ int main(int argc, char** argv) {
                 utilities::setRefineMeshParentCellsFile("");
                 return rc;
             };
-            return utilities::runOnMergedCase("refineMesh", args, run, hooks);
+            const int rc = utilities::runOnMergedCase("refineMesh", args, run, hooks);
+            utilities::setRefineMeshParallelLog({}, "");
+            return rc;
         }
         return utilities::runRefineMesh(args);
     }

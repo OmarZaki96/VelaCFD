@@ -51,6 +51,20 @@ struct MergedCaseHooks {
     // Decomposed fields are left as they are (a utility that reads no
     // fields, as OpenFOAM's refineMesh); otherwise they are refused.
     bool keepDecomposedFields = false;
+    // Called before the utility runs, with each merged cell's processor
+    // and the case (for logs that show the processors' sums or paths).
+    std::function<void(const std::vector<label>& cellProc, const std::string& rootCase)> beforeRun;
+    // OpenFOAM's decomposed utility changes only the processor meshes: the
+    // undecomposed mesh is left as it is (refineMesh). Otherwise it gets
+    // the serial mesh too.
+    bool leaveUndecomposedMesh = false;
+    // The *ProcAddressing files of each processor mesh written: the new
+    // decomposition's (fresh), the files the directory held before, as
+    // OpenFOAM's decomposed utility leaves them (keepOld, v2412), or none
+    // (remove, OpenFOAM 13/14, whose mesh write deletes them). Asked once
+    // the utility has run (and read the case's dialect); unset: fresh.
+    enum class ProcAddressing { fresh, keepOld, remove };
+    std::function<ProcAddressing()> procAddressing;
 };
 
 // `-parallel` for utilities that change the mesh across processors

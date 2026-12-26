@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "vela/core/config.hpp"
+
 namespace vela::utilities {
 
 // Arguments after "refineMesh". Returns the process exit code.
@@ -18,5 +20,9 @@ int runRefineMesh(const std::vector<std::string>& args);
 // label list (refineMesh -parallel keeps each cell on its parent's
 // processor). An empty path turns it off.
 void setRefineMeshParentCellsFile(const std::string& path);
+// refineMesh -parallel on the merged mesh: each cell's processor and the
+// case the processors are in, for the counts and paths the log shows as
+// OpenFOAM's decomposed refineMesh does. Empty: a serial run.
+void setRefineMeshParallelLog(const std::vector<label>& cellProc, const std::string& rootCase);
 
 }  // namespace vela::utilities
