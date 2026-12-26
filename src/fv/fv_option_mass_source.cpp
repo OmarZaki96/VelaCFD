@@ -17,7 +17,7 @@
 // turbulentMixingLengthFrequency (k^0.5/(Cmu^0.25 L)); the energy takes T's
 // condition (he of the source temperature and the species' source values
 // at the cell pressure) or uniformInletOutletEnergyTemperature /
-// uniformFixedEnergyTemperature (uniformInletHe / uniformFixedHe).
+// uniformFixedEnergyTemperature (uniformInletHe / uniformHe).
 
 #include <cmath>
 #include <filesystem>
@@ -97,6 +97,20 @@ public:
         }
         if (!rhoName_.empty()) names.push_back(rhoName_);
         setFieldNames(names);
+    }
+
+    // OpenFOAM 13 population balance size groups f<i>.<phase> without a
+    // file of their own are made from fDefault.<phase>, sources included.
+    label applyToField(const std::string& field) const override {
+        const label i = FvOption::applyToField(field);
+        if (i >= 0 || phase_.empty()) return i;
+        const std::string sfx = "." + phase_;
+        if (field.size() <= sfx.size() + 1 || field[0] != 'f' ||
+            field.compare(field.size() - sfx.size(), sfx.size(), sfx) != 0)
+            return -1;
+        for (std::size_t k = 1; k < field.size() - sfx.size(); ++k)
+            if (field[k] < '0' || field[k] > '9') return -1;
+        return FvOption::applyToField("fDefault" + sfx);
     }
 
     bool addMassSource(scalar* S) override {
@@ -244,7 +258,7 @@ private:
             s.sValue = Function1<scalar>::New("uniformInletHe", e);
             s.energy = true;
         } else if (s.type == "uniformFixedEnergyTemperature") {
-            s.sValue = Function1<scalar>::New("uniformFixedHe", e);
+            s.sValue = Function1<scalar>::New("uniformHe", e);
             s.energy = true;
         } else {
             io::refuse("fvModels", name() + ": the " + s.type + " source condition of " + field +

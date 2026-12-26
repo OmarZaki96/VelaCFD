@@ -1897,6 +1897,14 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         if (it.prime2Mean) it.mean = true;
         it.meanName = it.field + "Mean";
         it.prime2MeanName = it.field + "Prime2Mean";
+        // OpenFOAM 13/14: IOobject::groupName(member + ext, group), so
+        // U.air averages to UMean.air.
+        if (const std::size_t dot = it.field.rfind('.');
+            io::foundationDialect() && dot != std::string::npos && dot > 0 && dot + 1 < it.field.size()) {
+            const std::string member = it.field.substr(0, dot), group = it.field.substr(dot + 1);
+            it.meanName = member + "Mean." + group;
+            it.prime2MeanName = member + "Prime2Mean." + group;
+        }
         if (d.found("window")) {
             const std::string where = "functions/" + name_ + "/fields/" + it.field;
             if (!v2412)
@@ -2093,9 +2101,8 @@ void FieldAverage::execute() {
             if (it.sMean) publish(*it.sMean, &d);
             if (it.sPrime2) publish(*it.sPrime2, &d2);
             if (it.vPrime2Diag) {
-                host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(),
-                                                                                  it.vPrime2Off.get()};
-                host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
+                host_.functionObjectDeviceSymmTensors[it.prime2MeanName] = {it.vPrime2Diag.get(), it.vPrime2Off.get()};
+                host_.functionObjectDimensions[it.prime2MeanName] = d2;
             }
             // ... and of the solver (fvOptions: URef UMean of
             // acousticDampingSource).
@@ -2177,7 +2184,7 @@ void FieldAverage::unregister(const Item& it) const {
     if (it.vMean) reg.remove(it.vMean->name());
     if (it.sMean) reg.remove(it.sMean->name());
     if (it.sPrime2) reg.remove(it.sPrime2->name());
-    if (it.vPrime2Diag) host_.functionObjectDeviceSymmTensors.erase(it.field + "Prime2Mean");
+    if (it.vPrime2Diag) host_.functionObjectDeviceSymmTensors.erase(it.prime2MeanName);
 }
 
 FieldAverage::~FieldAverage() {
@@ -2254,9 +2261,8 @@ void FieldAverage::setMappedFields(const std::vector<io::FieldData>& fields) {
             reg.add(*it.sPrime2);
         }
         if (it.vPrime2Diag) {
-            host_.functionObjectDeviceSymmTensors[it.field + "Prime2Mean"] = {it.vPrime2Diag.get(),
-                                                                              it.vPrime2Off.get()};
-            host_.functionObjectDimensions[it.field + "Prime2Mean"] = d2;
+            host_.functionObjectDeviceSymmTensors[it.prime2MeanName] = {it.vPrime2Diag.get(), it.vPrime2Off.get()};
+            host_.functionObjectDimensions[it.prime2MeanName] = d2;
         }
     }
 }
@@ -2928,7 +2934,23 @@ void WriteObjects::write() {
     for (const std::string& o : objects_) {
         if (log_) host_.log() << "    writing object " << o << "\n";
         if (fs::exists(dir / o)) continue;  // written by the solver or another function object
-        if (const fv::volScalarField* f = host_.findScalarField(o)) {
+        const std::array<double, 7>* src = host_.context().registry().modelSource(o);
+        if (const fv::volScalarField* sf = host_.context().registry().scalarField(o); src && sf) {
+            // An OpenFOAM 13 cached rate (a volScalarField::Internal):
+            // written as tmp<name>, cell values only.
+            const std::vector<scalar> v = sf->internal().toHost();
+            const std::size_t n = static_cast<std::size_t>(host_.context().nCells());
+            io::FieldData d;
+            d.name = "tmp<" + o + ">";
+            d.className = "volScalarField::Internal";
+            d.nComponents = 1;
+            d.dimensions.exponents = *src;
+            d.internalUniform = true;
+            for (std::size_t c = 1; c < n && d.internalUniform; ++c) d.internalUniform = v[c] == v[0];
+            for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(n, 1) : n); ++c)
+                d.internal.push_back(double(v[c]));
+            writeField(d);
+        } else if (const fv::volScalarField* f = host_.findScalarField(o)) {
             // Dimensions of the fields a run can hold but not write.
             io::DimensionSet dims = solvers::dimensions(0, 0, 0);
             if (o == "nut" || o == "nuEff" || o == "nuTilda" || o == "nu")

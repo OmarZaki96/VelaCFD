@@ -521,10 +521,14 @@ std::string caseFile(std::string file, const io::Dictionary& owner) {
         const std::string name =
             file.substr(braced ? 2 : 1, end == std::string::npos ? std::string::npos : end - (braced ? 2 : 1));
         const char* v = std::getenv(name.c_str());
-        if (!v)
+        std::string value = v ? v : "";
+        // $FOAM_TUTORIALS as OpenFOAM's bashrc sets it, from WM_PROJECT_DIR.
+        if (!v && name == "FOAM_TUTORIALS")
+            if (const char* w = std::getenv("WM_PROJECT_DIR")) value = std::string(w) + "/tutorials";
+        if (value.empty())
             throw std::runtime_error(owner.sourceName() + ": file " + file + ": environment variable " + name +
                                      " is not set");
-        file = std::string(v) + (end == std::string::npos ? std::string() : file.substr(end + (braced ? 1 : 0)));
+        file = value + (end == std::string::npos ? std::string() : file.substr(end + (braced ? 1 : 0)));
     }
     if (file.empty() || file[0] != '/') file = src + "/" + file;
     return file;
@@ -677,7 +681,7 @@ std::vector<std::pair<double, T>> readCsv(const io::Dictionary& coeffs, const io
     if (!is) throw std::runtime_error(ctx + ": cannot open CSV file " + file);
     std::string line;
     for (int i = 0; i < nHeader; ++i) std::getline(is, line);
-    int nEntries = 0;
+    int nEntries = refCol;  // the reference column may follow the value's (columns (1 0))
     for (int c : cols) nEntries = std::max(nEntries, c);
     std::vector<std::pair<double, T>> out;
     while (std::getline(is, line)) {

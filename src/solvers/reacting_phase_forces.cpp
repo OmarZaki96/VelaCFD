@@ -41,6 +41,10 @@ bool TwoPhaseEulerSolver::phaseForceFields(const std::string& phase, std::vector
     for (int i = 0; i < nPhases(); ++i)
         if (phases_[static_cast<std::size_t>(i)].name == phase) p = i;
     if (p < 0) throw std::runtime_error("phaseForces: no phase " + phase);
+    if (of13_) {
+        of13PhaseForceFields(p, out);
+        return true;
+    }
     if (multiphaseSystem_) {
         phaseForceFieldsN(p, out);
         return true;
@@ -121,6 +125,105 @@ bool TwoPhaseEulerSolver::phaseForceFields(const std::string& phase, std::vector
         add(F);
     }
     return true;
+}
+
+void TwoPhaseEulerSolver::of13PhaseForceFields(int p, std::vector<io::FieldData>& out) {
+    // OpenFOAM 13/14 functionObjects::phaseForces: for every other phase in
+    // phase order, the pair's blended drag K (U_o - U_p), virtual mass
+    // K (DUDt_o & U_o - DUDt_p & U_p) with DUDt = ddt(U) + div(phi, U) -
+    // div(phi) U, lift and wall lubrication -F on the pair's first phase and
+    // +F on its second, turbulent dispersion D grad(alpha_o/max(alpha_p +
+    // alpha_o, residualAlpha_o)).
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    const io::DimensionSet dims = dimensions(1, -2, -2);
+    const Phase& pp = phases_[static_cast<std::size_t>(p)];
+    const std::string& phase = pp.name;
+    out.clear();
+    const char* names[5] = {"dragForce.", "virtualMassForce.", "liftForce.", "wallLubricationForce.",
+                            "turbulentDispersionForce."};
+    std::vector<std::unique_ptr<fv::volVectorField>> sum(5);
+    const auto field = [&](int t) -> fv::volVectorField& {
+        if (!sum[static_cast<std::size_t>(t)]) {
+            sum[static_cast<std::size_t>(t)] =
+                std::make_unique<fv::volVectorField>(calculatedV(ctx, std::string(names[t]) + phase));
+            const VW o = wr(*sum[static_cast<std::size_t>(t)]);
+            cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { o(j, b) = Vec3{}; });
+        }
+        return *sum[static_cast<std::size_t>(t)];
+    };
+    // DUDt & U of a phase: A U - H of its material-derivative matrix.
+    const auto dudtU = [&](int i, fv::volVectorField& out) {
+        fv::volScalarField A = calculated(ctx, "A");
+        fv::volVectorField H = calculatedV(ctx, "H");
+        of13DUDt(i, A, H);
+        const SP a = rd(A);
+        const VP h = rd(H);
+        const VP u = rd(*phases_[static_cast<std::size_t>(i)].U);
+        const VW o = wr(out);
+        cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { o(j, b) = a(j, b) * u(j, b) - h(j, b); });
+    };
+    for (int q = 0; q < nPhases(); ++q) {
+        if (q == p) continue;
+        const MPair* found = nullptr;
+        for (const MPair& pr : mpairs_)
+            if ((pr.a == p && pr.b == q) || (pr.a == q && pr.b == p)) found = &pr;
+        if (!found) continue;
+        const MPair& pr = *found;
+        const Phase& po = phases_[static_cast<std::size_t>(q)];
+        if (pr.segregated || pr.drag[0] || pr.drag[1] || !pr.dispDrag.empty()) {
+            fv::volScalarField K = calculated(ctx, "Kd");
+            of13Drag(pr, K);
+            const SP k = rd(K);
+            const VP up = rd(*pp.U);
+            const VP uo = rd(*po.U);
+            const VW f = wr(field(0));
+            cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { f(j, b) = f(j, b) + k(j, b) * (uo(j, b) - up(j, b)); });
+        }
+        if (pr.vm[0] || pr.vm[1]) {
+            fv::volScalarField K = calculated(ctx, "Kvm");
+            of13VirtualMass(pr, K);
+            fv::volVectorField Dp = calculatedV(ctx, "DUDtp"), Do = calculatedV(ctx, "DUDto");
+            dudtU(p, Dp);
+            dudtU(q, Do);
+            const SP k = rd(K);
+            const VP dp = rd(Dp);
+            const VP dq = rd(Do);
+            const VW f = wr(field(1));
+            cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { f(j, b) = f(j, b) + k(j, b) * (dq(j, b) - dp(j, b)); });
+        }
+        for (int model = 3; model <= 4; ++model) {
+            const ForceModel* ms = model == 3 ? pr.lift : pr.wallLub;
+            if (!ms[0].present && !ms[1].present) continue;
+            fv::volVectorField F = calculatedV(ctx, "F");
+            of13PairForce(model, pr, F);
+            const VP x = rd(F);
+            const scalar s = pr.a == p ? scalar(-1) : scalar(1);
+            const VW f = wr(field(model - 1));
+            cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { f(j, b) = f(j, b) + s * x(j, b); });
+        }
+        if (pr.td[0].present || pr.td[1].present) {
+            fv::volScalarField D = calculated(ctx, "D");
+            of13TurbulentDispersion(pr, D);
+            fv::volScalarField r = calculated(ctx, po.alpha->name() + "By" + phase);
+            {
+                const SP ap = rd(*pp.alpha);
+                const SP ao = rd(*po.alpha);
+                const scalar ra = po.residualAlpha;
+                const SW o = wr(r);
+                cellsAndFaces(
+                    ctx, VELA_LAMBDA(label j, bool b) { o(j, b) = ao(j, b) / maxS(ap(j, b) + ao(j, b), ra); });
+            }
+            const fv::volVectorField g = fv::fvc::grad(r, schemes_.grad("grad(" + r.name() + ")"));
+            const SP d = rd(D);
+            const VP x = rd(g);
+            const VW f = wr(field(4));
+            cellsAndFaces(ctx, VELA_LAMBDA(label j, bool b) { f(j, b) = f(j, b) + d(j, b) * x(j, b); });
+        }
+    }
+    (void)nc;
+    for (auto& f : sum)
+        if (f) out.push_back(toFieldData(*f, dims));
 }
 
 void TwoPhaseEulerSolver::phaseForceFieldsN(int p, std::vector<io::FieldData>& out) {

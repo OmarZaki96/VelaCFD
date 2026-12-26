@@ -92,6 +92,9 @@ struct ReactionData {
     // own efficiencies at effRev.
     int nonEquilibrium = 0;
     int effRev = -1;
+    // phaseSurfaceArrhenius (OpenFOAM 13 multiphaseEuler): kf times the
+    // surface area per unit volume of Mechanism::surfacePhases[surface].
+    int surface = -1;
     ArrheniusCoeffs kRev;
     scalar xRev[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     // Reaction thermo: mass Y, molecular weight W, janaf coefficients.
@@ -107,6 +110,10 @@ struct ReactionData {
 struct Mechanism {
     std::vector<ReactionData> reactions;
     std::vector<scalar> efficiencies;
+    // OpenFOAM 13 multiphaseEuler phaseSurfaceArrhenius reactions: the phases
+    // whose surface area per unit volume scales them (ReactionData::surface
+    // indexes this list).
+    std::vector<std::string> surfacePhases;
 };
 
 // constant/chemistryProperties.
@@ -216,6 +223,11 @@ public:
     // changed since the time step began), with rho0 the solver's old-time
     // density and p0 the old-time pressure: RR_i = rho0 (Y_i - Y0_i)/deltaT.
     void solveFoundation(scalar deltaT, const scalar* deltaTCells, const scalar* rho0, const scalar* p0);
+    // phaseSurfaceArrhenius reactions: the phases whose surface area per
+    // unit volume they need, and that area per cell (device), set before
+    // each solve (OpenFOAM 13 preEvaluate: phase.diameter().Av()).
+    const std::vector<std::string>& surfacePhases() const { return surfacePhases_; }
+    void setSurfaceArea(std::size_t slot, const scalar* Av);
     // The return value of v1912's StandardChemistryModel::solve after the
     // last solve: the smallest chemical time step over the reacting cells
     // (before the deltaTChemMax clamp), GREAT if none reacted.
@@ -279,6 +291,9 @@ private:
     label nCells_ = 0;
     int nSpecie_ = 0;
     Array<ReactionData> reactions_;
+    std::vector<std::string> surfacePhases_;
+    std::vector<const scalar*> surfaceAreaHost_;
+    Array<const scalar*> surfaceArea_;
     Array<scalar> efficiencies_;
     Array<scalar> deltaTChem_;
     Array<scalar> dtMin_;

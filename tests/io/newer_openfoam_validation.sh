@@ -344,12 +344,14 @@ else
 fi
 # The v1912 layout's surfaceFieldValue (regionType/name) against v1912;
 # the Foundation layout's (`patch`) writes OpenFOAM 13's header
-# (Selection/Faces/Area) over the same rows.
+# (Selection/Faces/Area) over the same rows, after OpenFOAM 13's row for
+# the start time.
 python3 "$COMPARE_PP" "${c}_v1912vela" "$c" 1e-8 || fail=1
 sfv=postProcessing/outletFlux/0/surfaceFieldValue.dat
 if grep -q '^# Selection *: patch(leftWall)$' "${c}_vela/$sfv" &&
-    cmp -s <(grep -v '^#' "${c}_vela/$sfv") <(grep -v '^#' "${c}_v1912vela/$sfv"); then
-    echo "  $sfv: OpenFOAM 13 header, rows identical to the v1912 layout's"
+    grep -v '^#' "${c}_vela/$sfv" | head -1 | grep -q '^0 ' &&
+    cmp -s <(grep -v '^#' "${c}_vela/$sfv" | tail -n +2) <(grep -v '^#' "${c}_v1912vela/$sfv"); then
+    echo "  $sfv: OpenFOAM 13 header and start-time row, then rows identical to the v1912 layout's"
 else
     echo "  $sfv: Foundation layout differs (OpenFOAM 13 header and the v1912 layout's rows expected)"; fail=1
 fi

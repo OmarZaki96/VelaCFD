@@ -1,0 +1,1 @@
+- OpenFOAM 14 multiphaseEuler cases hold a phase's flux at zero on walls and on noSlip, slip, partialSlip and still fixedValue velocity patches, and MULES limitSum treats those faces as fixed, as OpenFOAM 14 does (fluidisedBed and fluidisedBedLaminar now match OpenFOAM 14). Phase turbulence coefficients are read from the `<model>` dictionary first.

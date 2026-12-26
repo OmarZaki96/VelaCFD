@@ -920,19 +920,31 @@ std::string applicationOf(const std::string& caseDir) {
     // OpenFOAM Foundation foamMultiRun: regionSolvers { <region> <module>; }.
     if (const io::Dictionary* rs = c.dict.findDict("regionSolvers");
         rs && (c.application.empty() || c.application == "foamMultiRun") && module.empty()) {
-        bool anyFilm = false, anyFluid = false;
+        bool anyEuler = false, anyOther = false;
         for (const io::Entry* e : rs->entries()) {
             const std::string m = e->isStream() ? rs->get<std::string>(e->keyword()) : "";
-            if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid" && m != "compressibleVoF")
+            if (m != "fluid" && m != "solid" && m != "film" && m != "multicomponentFluid" && m != "compressibleVoF" &&
+                m != "multiphaseEuler")
                 io::refuse("foundationDialect", caseDir + "/system/controlDict: regionSolvers: region " + e->keyword() +
                                                     " uses module " + m +
-                                                    " (fluid, multicomponentFluid, compressibleVoF, solid and film "
-                                                    "regions run as chtMultiRegionFoam)");
-            anyFilm = anyFilm || m == "film";
-            anyFluid = anyFluid || m == "fluid";
+                                                    " (fluid, multicomponentFluid, compressibleVoF, multiphaseEuler, "
+                                                    "solid and film regions are supported)");
+            anyEuler = anyEuler || m == "multiphaseEuler";
+            anyOther = anyOther || (m != "solid" && m != "multiphaseEuler");
         }
-        (void)anyFilm;
-        (void)anyFluid;
+        if (anyEuler) {
+            // multiphaseEuler fluid regions beside solids: the multi-region
+            // solver with Euler fluid regions.
+            if (anyOther)
+                io::refuse("foundationDialect", caseDir +
+                                                    "/system/controlDict: regionSolvers: multiphaseEuler regions "
+                                                    "together with other fluid or film regions (multiphaseEuler and "
+                                                    "solid regions are supported)");
+            io::setFoundationDialect(true);
+            std::cout << "OpenFOAM Foundation foamMultiRun (regionSolvers): running as "
+                         "chtMultiRegionTwoPhaseEulerFoam\n";
+            return "chtMultiRegionTwoPhaseEulerFoam";
+        }
         bool steady = false;
         for (const io::Entry* e : rs->entries()) {
             if (const std::string m = rs->get<std::string>(e->keyword()); m != "fluid" && m != "multicomponentFluid")
@@ -1008,7 +1020,8 @@ void selectEsiVersion(const std::string& caseDir, std::ostream& out) {
         io::setStreamPrecision(io::readControlDict(caseDir).writePrecision);
         // OpenFOAM 14 cases are read with OpenFOAM 13's solver forms, since
         // Vela has none of 14's own yet; the log says so.
-        if (const int v = io::foundationBannerVersion(caseDir); v >= 14) {
+        io::setFoundationVersion(io::foundationBannerVersion(caseDir));
+        if (const int v = io::foundationVersion(); v >= 14) {
             out << "OpenFOAM " << v << " case: run with OpenFOAM 13 forms (controlDict header)\n";
             io::notices().approximated("system/controlDict", "Version",
                                        "an OpenFOAM " + std::to_string(v) +

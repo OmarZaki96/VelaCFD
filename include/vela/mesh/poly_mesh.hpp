@@ -94,6 +94,10 @@ struct PatchMapping {
     std::string sampleRegion;
     std::string samplePatch;
     std::string offsetMode;  // uniform / nonuniform / normal
+    // OpenFOAM 13 mappedInternal (meshSearch::findCell, indexedOctree
+    // findInside): a point on a face shared by two cells samples the
+    // lower-numbered one, not the one with the nearer centre.
+    bool lowestCell{false};
     Vec3 offset{};
     std::vector<Vec3> offsets;
     scalar distance{0};

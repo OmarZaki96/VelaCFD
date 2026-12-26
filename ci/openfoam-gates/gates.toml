@@ -58,6 +58,13 @@ script = "tests/cht/foundation_multi_run_validation.sh"
 estimate = 10
 
 [[gate]]
+name = "foundationEulerRegion"
+title = "OpenFOAM 13 multiphaseEuler region beside a solid (foamMultiRun, multiphaseCoupledTemperature), serial and decomposed"
+shard = "heat-b"
+script = "tests/cht/foundation_euler_region_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationVoFRegion"
 title = "OpenFOAM 13 compressibleVoF region beside a solid (foamMultiRun)"
 shard = "heat-b"
@@ -1036,6 +1043,48 @@ name = "of13MultiphaseEuler"
 title = "OpenFOAM 13 multiphaseEuler module (phase-system alpha solve, implicit drag and virtual-mass pressure corrector, OF13 blending, energy and compressibility equations) against stored OpenFOAM 13 results"
 shard = "compressible-1"
 script = "tests/multiphase/foundation_multiphase_euler_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerPhaseChange"
+title = "OpenFOAM 13 multiphaseEuler heatTransferLimitedPhaseChange (mDot, mass, momentum and energy sources) and two-resistance heat transfer against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_phase_change_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerEvaporation"
+title = "OpenFOAM 13 multiphaseEuler multi-component phases (species equations, normaliseY) and massDiffusionLimitedPhaseChange (saturated composition, interface temperature, spherical/Frossling, Henry, reacting phases, phase change into turbulence fields through field sources) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_evaporation_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerTitania"
+title = "OpenFOAM 13 multiphaseEuler aerosol models (fractal aggregates with their kappa equations, DahnekeInterpolation coalescence, KochFriedlanderSintering, aerosolDrag and constantNu under timeScaleFiltered, reactionDrivenPhaseChange into size-group sources, a reacting vapour) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_titania_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerMovingMesh"
+title = "OpenFOAM 13 multiphaseEuler on a moving mesh (mixerVessel2D: phase face velocities, correctPhi, phase fluxes across restitched non-conformal couples, gh from the moved mesh, the reference phase in coupled ghost cells) against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_moving_mesh_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerStationaryBed"
+title = "OpenFOAM 13 multiphaseEuler stationary phases (pureStationaryPhaseModel: void-fraction bounded MULES, solid energy with isotropic conduction), drag displaced by a third phase, AttouFerschneider and never-continuous blending against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_stationary_bed_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13EulerWallBoiling"
+title = "OpenFOAM 13 multiphaseEuler wallBoiling fvModel (Lavieville, LemmertChawla, TolubinskiKostanchuk, KocamustafaogullariIshii; alphatBoilingWallFunction), multiphaseExternalTemperature walls, phase thermophysicalTransport files and tabulated properties against stored OpenFOAM 13 results"
+shard = "compressible-1"
+script = "tests/multiphase/of13_euler_wall_boiling_validation.sh"
 estimate = 1
 
 [[gate]]
@@ -2653,4 +2702,11 @@ name = "of14CaseSyntax"
 title = "OpenFOAM 14 case syntax (named dimensions, units, #codeBlock, zonal internalField and functionalFixedValue, renamed turbulence inlets) against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/io/of14_case_syntax_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "of13SetsWedge"
+title = "OpenFOAM 13 cellPoint sets of a vector field next to wedge patches (swirling wedge pipe) against stored OpenFOAM 13 output"
+shard = "solvers-2"
+script = "tests/functionObjects/of13_sets_wedge_validation.sh"
 estimate = 1

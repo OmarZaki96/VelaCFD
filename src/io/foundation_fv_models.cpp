@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -280,6 +281,31 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   copyExcept(c, {"type", "libs", "phaseLimitStabilisationCoeffs"}) + "}\n";
         return true;
     }
+    if (type == "KochFriedlanderSintering") {
+        // OpenFOAM 13 population balance sintering: the Euler solver's
+        // fractal size groups read it (the option adds nothing itself).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationPopulationBalanceSource;\nmodel " + type + ";\n" +
+                  copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "heatTransferLimitedPhaseChange" || type == "massDiffusionLimitedPhaseChange" || type == "wallBoiling" ||
+        type == "reactionDrivenPhaseChange") {
+        // OpenFOAM 13 multiphaseEuler phase change: the Euler solver reads
+        // the model (foundationPhaseChange options add nothing themselves).
+        const Dictionary& c = coeffsOf(o, type);
+        r.text +=
+            n + "\n{\ntype foundationPhaseChange;\nmodel " + type + ";\n" + copyExcept(c, {"type", "libs"}) + "}\n";
+        return true;
+    }
+    if (type == "multiphaseEuler::cavitation") {
+        // OpenFOAM 13 multiphaseEuler cavitation (its `model` is the
+        // cavitation model): the Euler solver reads it.
+        const Dictionary& c = coeffsOf(o, type);
+        r.text += n + "\n{\ntype foundationPhaseChange;\nmodel cavitation;\ncavitationModel " +
+                  c.get<std::string>("model") + ";\n" + copyExcept(c, {"type", "libs", "model"}) + "}\n";
+        return true;
+    }
     if (type == "fixedValue") {
         // One typed fixed-value constraint per field.
         const Dictionary& c = coeffsOf(o, type);
@@ -409,15 +435,153 @@ std::string foundationBlending(const Dictionary& b, const std::string& src) {
     return copyExcept(b, {});
 }
 
+// OpenFOAM 14's population balance layout, rewritten in OpenFOAM 13's: a
+// phase's diameterModel { type populationBalance; populationBalance <pb>;
+// nGroups <n>; } becomes a velocityGroup holding the next n size groups of
+// <pb>, whose top-level dictionary gives the diameters of all its groups
+// (sphericalDiameters: exponential, uniform or manual), the shape model, one
+// coalescence model and one breakup model (OpenFOAM 13's breakupModels when
+// it uses a daughter size distribution, else binaryBreakupModels).
+Dictionary of14PopulationBalance(const Dictionary& pp, const std::string& file, const ParseOptions& po) {
+    const auto phases = pp.get<std::vector<std::string>>("phases");
+    struct Member {
+        std::string phase, pb;
+        long n;
+    };
+    std::vector<Member> members;
+    std::vector<std::string> pbs;
+    for (const std::string& ph : phases) {
+        const Dictionary* d = pp.findDict(ph);
+        const Dictionary* dm = d ? d->findDict("diameterModel") : nullptr;
+        if (!dm || dm->get<std::string>("type") != "populationBalance") continue;
+        Member m{ph, dm->get<std::string>("populationBalance"), dm->get<long>("nGroups")};
+        if (m.n < 1) throw std::runtime_error(file + ": " + ph + ": nGroups must be positive");
+        if (std::find(pbs.begin(), pbs.end(), m.pb) == pbs.end()) pbs.push_back(m.pb);
+        members.push_back(m);
+    }
+    if (members.empty()) return pp;
+    std::map<std::string, std::vector<double>> diameters;
+    std::map<std::string, std::string> shapeName, shapeCoeffs;
+    std::string coeffs = "populationBalanceCoeffs\n{\n";
+    const auto num = [](double v) {
+        char b[40];
+        std::snprintf(b, sizeof b, "%.17g", v);
+        return std::string(b);
+    };
+    for (const std::string& pb : pbs) {
+        const Dictionary* x = pp.findDict(pb);
+        if (!x) throw std::runtime_error(file + ": population balance " + pb + " not found");
+        long n = 0;
+        for (const Member& m : members)
+            if (m.pb == pb) n += m.n;
+        const Dictionary& sd = x->subDict("sphericalDiameters");
+        const std::string st = sd.get<std::string>("type");
+        std::vector<double> dv(static_cast<std::size_t>(n));
+        if (st == "manual") {
+            dv = sd.get<std::vector<double>>("values");
+            if (static_cast<long>(dv.size()) != n)
+                throw std::runtime_error(file + ": " + pb + "/sphericalDiameters: " + std::to_string(n) +
+                                         " values are required");
+        } else if (st == "exponential" || st == "uniform") {
+            const double lo = sd.get<double>("min"), hi = sd.get<double>("max");
+            const long q = st == "uniform" ? sd.getOrDefault<long>("q", 1) : 1;
+            if (st == "uniform" && q != 0 && q != 1)
+                refuse("populationBalance", file + ": " + pb + "/sphericalDiameters: uniform with q " +
+                                                std::to_string(q) + " is not implemented yet (q 0 or 1)");
+            for (long i = 0; i < n; ++i) {
+                const double f = n > 1 ? static_cast<double>(i) / static_cast<double>(n - 1) : 0.0;
+                double v;
+                if (st == "exponential")
+                    v = std::pow(hi / lo, f) * lo;
+                else if (q == 0)
+                    v = std::pow(lo, 1 - f) * std::pow(hi, f);
+                else
+                    v = (1 - f) * lo + f * hi;
+                dv[static_cast<std::size_t>(i)] = v;
+            }
+        } else {
+            refuse("populationBalance", file + ": " + pb + "/sphericalDiameters: type " + st +
+                                            " is not implemented (exponential, uniform, manual)");
+        }
+        diameters[pb] = dv;
+        // Shape: a word, or a dictionary whose coefficients each size group gets.
+        if (const Dictionary* sh = x->findDict("shapeModel")) {
+            shapeName[pb] = sh->get<std::string>("type");
+            std::string c;
+            for (const Entry* e : sh->entries())
+                if (e->keyword() != "type") c += entryText(*e);
+            shapeCoeffs[pb] = c;
+        } else {
+            shapeName[pb] = x->get<std::string>("shapeModel");
+        }
+        // One coalescence and one breakup model: a word or {type; coeffs}.
+        const auto model = [&](const char* key, std::string& type, std::string& body) {
+            if (const Dictionary* md = x->findDict(key)) {
+                type = md->get<std::string>("type");
+                for (const Entry* e : md->entries())
+                    if (e->keyword() != "type") body += entryText(*e);
+            } else {
+                type = x->getOrDefault<std::string>(key, "none");
+            }
+        };
+        std::string ct, cb, bt, bb;
+        model("coalescenceModel", ct, cb);
+        model("breakupModel", bt, bb);
+        std::string coal = "coalescenceModels\n(\n", bin = "binaryBreakupModels\n(\n", brk = "breakupModels\n(\n";
+        if (ct != "none" && ct != "noCoalescence") coal += ct + "\n{\n" + cb + "}\n";
+        if (bt != "none" && bt != "noBreakup") {
+            // OpenFOAM 14's daughterSizeDistribution breakup models (13's breakupModels).
+            const bool dsd = bt == "Kusters" || bt == "Laakkonen" || bt == "exponential" || bt == "powerLaw";
+            (dsd ? brk : bin) += bt + "\n{\n" + bb + "}\n";
+        }
+        coeffs += pb + "\n{\n" + coal + ");\n" + bin + ");\n" + brk + ");\n";
+        for (const Entry* e : x->entries()) {
+            const std::string& k = e->keyword();
+            if (k != "sphericalDiameters" && k != "shapeModel" && k != "coalescenceModel" && k != "breakupModel")
+                coeffs += entryText(*e);
+        }
+        coeffs += "}\n";
+    }
+    coeffs += "}\n";
+    std::string text = "populationBalances (";
+    for (const std::string& pb : pbs) text += " " + pb;
+    text += " );\n";
+    std::map<std::string, long> next;
+    for (const Entry* e : pp.entries()) {
+        const std::string& k = e->keyword();
+        if (std::find(pbs.begin(), pbs.end(), k) != pbs.end()) continue;
+        const auto mi = std::find_if(members.begin(), members.end(), [&](const Member& m) { return m.phase == k; });
+        if (mi == members.end() || !e->isDict()) {
+            text += entryText(*e);
+            continue;
+        }
+        std::string body;
+        for (const Entry* pe : e->dict().entries())
+            if (pe->keyword() != "diameterModel") body += entryText(*pe);
+        const long i0 = next[mi->pb];
+        next[mi->pb] = i0 + mi->n;
+        std::string groups;
+        for (long i = i0; i < i0 + mi->n; ++i)
+            groups +=
+                "{ dSph " + num(diameters[mi->pb][static_cast<std::size_t>(i)]) + "; " + shapeCoeffs[mi->pb] + "}\n";
+        body += "diameterModel velocityGroup;\nvelocityGroupCoeffs\n{\npopulationBalance " + mi->pb + ";\nshapeModel " +
+                shapeName[mi->pb] + ";\nsizeGroups\n(\n" + groups + ");\n}\n";
+        text += k + "\n{\n" + body + "}\n";
+    }
+    text += coeffs;
+    return parseDictionary(text, file, po);
+}
+
 }  // namespace
 
 Dictionary readFoundationPhaseProperties(const std::string& constantDir, const ParseOptions& po) {
     const std::string file = constantDir + "/phaseProperties";
-    const Dictionary pp = readDictionary(file, po);
+    const Dictionary pp = foundationVersion() >= 14 ? of14PopulationBalance(readDictionary(file, po), file, po)
+                                                    : readDictionary(file, po);
     if (!foundationDialect() || pp.found("type")) return pp;
     macroNames.clear();
     const auto phases = pp.get<std::vector<std::string>>("phases");
-    for (const char* k : {"populationBalances", "phaseTransfer"})
+    for (const char* k : {"phaseTransfer"})
         if (pp.found(k))
             refuse("foundationDialect", file + ": " + k +
                                             " (OpenFOAM Foundation multiphaseEuler) is not supported yet in the "
@@ -470,6 +634,26 @@ Dictionary readFoundationPhaseProperties(const std::string& constantDir, const P
         for (const Entry* e : d.entries()) {
             if (e->keyword() == "blending") continue;
             e->markUsed();
+            // a_b_displacedBy_c: the general model of the interface (a, b)
+            // where a third phase c displaces them (drag only), written
+            // "(a disp b) { displacingPhase c; ... }".
+            const std::size_t dp = e->keyword().rfind("_displacedBy_");
+            if (dp != std::string::npos) {
+                const std::string c = e->keyword().substr(dp + 13);
+                const std::string inner = foundationInterface(e->keyword().substr(0, dp), phases);
+                const bool general = !inner.empty() && inner.find(" and ") != std::string::npos &&
+                                     e->keyword().find("_segregatedWith_") == std::string::npos;
+                if (std::find(phases.begin(), phases.end(), c) == phases.end() || !general || values ||
+                    src.find(": drag") == std::string::npos || !e->isDict())
+                    refuse("foundationDialect", src + ": " + e->keyword() +
+                                                    ": displaced interfaces are supported for general drag models "
+                                                    "only (a_b_displacedBy_c)");
+                if (e->dict().getOrDefault<std::string>("type", "") == "none") continue;
+                std::string ab = inner;
+                ab.replace(ab.find(" and "), 5, " disp ");
+                out += ab + "\n{\ndisplacingPhase " + c + ";\n" + withoutAspectRatio(e->dict(), inner, src) + "}\n";
+                continue;
+            }
             const std::string pair = foundationInterface(e->keyword(), phases);
             if (pair.empty())
                 refuse("foundationDialect", src + ": " + e->keyword() +
@@ -523,7 +707,46 @@ Dictionary readFoundationPhaseProperties(const std::string& constantDir, const P
     const std::string ht = constantDir + "/heatTransfer";
     if (fileExists(ht)) {
         const Dictionary h = readDictionary(ht, po);
-        text += "heatTransfer\n" + table(h, ht, false);
+        // Two-resistance (sided) models, a_dispersedIn_b_inThe_c: the model
+        // of phase c's side, v1912's heatTransfer.<c> tables.
+        std::string plain;
+        std::vector<std::pair<std::string, std::string>> sides;  // phase, table body
+        // (the copies are what the solver reads; the file's entries count
+        // as read)
+        std::function<void(const Entry&)> markAll = [&](const Entry& x) {
+            x.markUsed();
+            if (x.isDict())
+                for (const Entry* c : x.dict().entries()) markAll(*c);
+        };
+        for (const Entry* e : h.entries()) {
+            if (e->keyword() == "blending") continue;
+            markAll(*e);
+            const std::string& key = e->keyword();
+            const std::size_t at = key.rfind("_inThe_");
+            const std::string side = at == std::string::npos ? std::string() : key.substr(at + 7);
+            if (at == std::string::npos || std::find(phases.begin(), phases.end(), side) == phases.end()) {
+                e->markUsed();
+                plain += entryText(*e);
+                continue;
+            }
+            std::string* body = nullptr;
+            for (auto& [ph, b] : sides)
+                if (ph == side) body = &b;
+            if (!body) {
+                sides.emplace_back(side, "");
+                body = &sides.back().second;
+            }
+            e->markUsed();
+            if (!e->isDict()) refuse("foundationDialect", ht + ": " + key + " must be a dictionary");
+            *body += key.substr(0, at) + "\n{\n" + e->dict().toString() + "}\n";
+        }
+        if (h.findEntry("blending")) plain += entryText(*h.findEntry("blending"));
+        const Dictionary hp = parseDictionary(plain, ht, po);
+        text += "heatTransfer\n" + table(hp, ht, false);
+        for (const auto& [ph, b] : sides) {
+            const Dictionary hs = parseDictionary(b, ht, po);
+            text += "heatTransfer." + ph + "\n" + table(hs, ht + " (" + ph + " side)", false);
+        }
         modelBlending("heatTransfer", h, ht);
     } else {
         text += "heatTransfer ();\n";

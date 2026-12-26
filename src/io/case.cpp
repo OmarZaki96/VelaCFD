@@ -209,7 +209,13 @@ ControlDict readControlDict(const std::string& caseDir) {
         // OpenFOAM Foundation: function objects in system/functions; OpenFOAM
         // 13 ignores controlDict's functions when that file exists.
         {
-            Dictionary f = readDictionary(ff, po);
+            // Only OpenFOAM Foundation reads system/functions: its
+            // #includeFunc calls are Foundation ones (dictionary arguments
+            // such as cellZone={...} included), whatever the dialect flag says
+            // this early.
+            ParseOptions fpo = po;
+            fpo.foundation = true;
+            Dictionary f = readDictionary(ff, fpo);
             f.setSourceName(ff);
             c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
         }
@@ -315,6 +321,15 @@ void setFoundationLegacy(bool on) {
     setStrtodScalars(on);
 }
 bool foundationLegacy() { return foundationLegacyFlag(); }
+
+namespace {
+int& foundationVersionValue() {
+    static int v = 0;
+    return v;
+}
+}  // namespace
+void setFoundationVersion(int v) { foundationVersionValue() = v; }
+int foundationVersion() { return foundationVersionValue(); }
 
 namespace {
 CaseLocal<bool> steadyCorrectorsFlagValue(false);  // per case (vela ensemble)
@@ -976,7 +991,16 @@ namespace {
 // laminar kappa/Cp. Other models are refused. Applies to the Foundation
 // layout only (momentumTransport or thermophysicalTransport present).
 void foundationThermophysicalTransport(TurbulenceProperties& t) {
-    const std::string file = (fs::path(t.file).parent_path() / "thermophysicalTransport").string();
+    // A phase's momentumTransport.<phase> pairs with thermophysicalTransport.<phase>.
+    std::string group;
+    {
+        const std::string name = fs::path(t.file).filename().string();
+        for (const char* base : {"momentumTransport", "turbulenceProperties"}) {
+            const std::string b(base);
+            if (name.rfind(b, 0) == 0 && name.size() > b.size() && name[b.size()] == '.') group = name.substr(b.size());
+        }
+    }
+    const std::string file = (fs::path(t.file).parent_path() / ("thermophysicalTransport" + group)).string();
     const bool turbulent = t.simulationType == "RAS" || t.simulationType == "LES";
     // A case that still has v1912's turbulenceProperties (and no
     // thermophysicalTransport) keeps v1912's Prt.
@@ -993,6 +1017,11 @@ void foundationThermophysicalTransport(TurbulenceProperties& t) {
         const std::string type = turbulent ? t.simulationType : std::string("laminar");
         std::string model = turbulent ? "eddyDiffusivity" : "Fourier";
         const Dictionary* sub = d.findDict(type);
+        // OpenFOAM reads only the sub-dictionary of the momentum transport's
+        // simulationType; the others stay unread.
+        for (const char* other : {"laminar", "RAS", "LES"})
+            if (type != other)
+                if (const Entry* e = d.findEntry(other)) markAllUsed(*e);
         if (sub) {
             sub->readIfPresent("model", model);
             sub->readIfPresent("Prt", prt);
@@ -1065,7 +1094,11 @@ TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const
     if (viscosityModel != "Newtonian")
         refuse("momentumTransport", t.file + ": " + t.simulationType + "/viscosityModel " + viscosityModel +
                                         " (generalised Newtonian) is not supported; only Newtonian");
-    if (const Dictionary* c = sub.findDict(t.model + "Coeffs")) t.coeffs = *c;
+    // OpenFOAM 14 (dictionary::optionalTypeDict): the model's coefficients
+    // in a sub-dictionary named by the model, else <model>Coeffs.
+    const Dictionary* c = foundationDialect() ? sub.findDict(t.model) : nullptr;
+    if (!c) c = sub.findDict(t.model + "Coeffs");
+    if (c) t.coeffs = *c;
     if (foundationDialect()) foundationThermophysicalTransport(t);
     return t;
 }

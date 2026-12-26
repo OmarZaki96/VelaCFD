@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <typeinfo>
@@ -1443,6 +1444,64 @@ void advectionDiffusionWallDistance(const ModelContext& mc, const io::Dictionary
     }
 }
 
+// OpenFOAM's Poisson patch distance: laplacian(yPsi) == -1 with yPsi
+// fixedValue 0 on the walls and zeroGradient elsewhere (constraint patches
+// keep their types), then y = sqrt(|grad(yPsi)|^2 + 2 yPsi) - |grad(yPsi)|
+// and n = -grad(yPsi)/max(|grad(yPsi)|, small), cells and boundary faces.
+WallDistance poissonWallDistance(const ModelContext& mc, bool withNormals) {
+    const fv::FvContext& ctx = mc.U.context();
+    const FvMeshView m = ctx.view().m;
+    const label nc = m.nCells, nIF = m.nInternalFaces, nb = m.nFaces - nIF;
+    const auto& patches = ctx.patches();
+    fv::volScalarField yPsi(ctx, "yPsi", scalar(0), "zeroGradient");
+    for (std::size_t pi = 0; pi < patches.size(); ++pi) {
+        if (!isWallPatchType(patches[pi].type)) continue;
+        fv::PatchFieldSpec<scalar> spec;
+        spec.type = "fixedValue";
+        spec.fieldName = "yPsi";
+        spec.value.push_back(0);
+        yPsi.setPatchField(static_cast<label>(pi), fv::makePatchField<scalar>(ctx, static_cast<label>(pi), spec));
+    }
+    const fv::GradScheme gs = mc.schemes.grad("grad(yPsi)");
+    const fv::LaplacianScheme ls = mc.schemes.laplacian("laplacian(yPsi)");
+    {
+        fv::fvScalarMatrix eqn = fv::fvm::laplacian(scalar(1), yPsi, ls, gs);
+        const Array<scalar> minusOne(std::vector<scalar>(static_cast<std::size_t>(nc), scalar(-1)));
+        eqn = std::move(eqn) == minusOne;
+        const auto perf = eqn.solve(mc.services.linearSolver("yPsi"));
+        mc.services.logSolve(perf);
+    }
+    const auto g = fv::fvc::grad(yPsi, gs);
+    mem::synchronize();
+    WallDistance out;
+    out.cells.resize(static_cast<std::size_t>(nc));
+    out.boundary.assign(static_cast<std::size_t>(nb), scalar(0));
+    const scalar small = std::numeric_limits<scalar>::epsilon();
+    if (withNormals) {
+        out.normals.resize(static_cast<std::size_t>(nc));
+        out.boundaryNormals.assign(static_cast<std::size_t>(nb), Vec3{});
+    }
+    const scalar* yc = yPsi.internal().data();
+    const scalar* yb = yPsi.boundary().data();
+    const Vec3* gc = g.internal().data();
+    const Vec3* gb = g.boundary().data();
+    for (label c = 0; c < nc; ++c) {
+        const scalar mg = mag(gc[c]);
+        out.cells[static_cast<std::size_t>(c)] = std::sqrt(magSqr(gc[c]) + scalar(2) * yc[c]) - mg;
+        if (withNormals) out.normals[static_cast<std::size_t>(c)] = -gc[c] / std::max(mg, small);
+    }
+    for (const auto& p : patches) {
+        if (p.type == "empty") continue;
+        for (label i = 0; i < p.size; ++i) {
+            const label b = p.start - nIF + i;
+            const scalar mg = mag(gb[b]);
+            out.boundary[static_cast<std::size_t>(b)] = std::sqrt(magSqr(gb[b]) + scalar(2) * yb[b]) - mg;
+            if (withNormals) out.boundaryNormals[static_cast<std::size_t>(b)] = -gb[b] / std::max(mg, small);
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 namespace {
@@ -1529,6 +1588,10 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
             (void)wd->getOrDefault<bool>("nRequired", false);
             return out;
 #endif
+        } else if (method == "Poisson") {
+            if (!io::foundationDialect()) io::refuse(model, "wallDist method Poisson outside OpenFOAM 13 cases");
+            (void)wd->getOrDefault<bool>("nRequired", false);
+            return poissonWallDistance(mc, withNormals);
         } else if (method == "directionalMeshWave" && io::v2412Dialect()) {
             // v2412: the wave picks, for every cell, the wall point nearest
             // with the component along `normal` removed (the wall point
@@ -1537,8 +1600,8 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
             directional = true;
         } else if (method != "meshWave") {
             throw std::runtime_error(model + ": wallDist method " + method +
-                                     " is not implemented (use meshWave, advectionDiffusion or, with v2412 "
-                                     "forms, directionalMeshWave)");
+                                     " is not implemented (use meshWave, advectionDiffusion, Poisson or, with "
+                                     "v2412 forms, directionalMeshWave)");
         }
         correctWalls = predictor->getOrDefault<bool>("correctWalls", true);
         if (of13) nCorrectors13 = predictor->getOrDefault<label>("nCorrectors", 2);
@@ -1961,12 +2024,16 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
     frictionalStressModel = model("frictionalStressModel", {"JohnsonJackson", "Schaeffer", "JohnsonJacksonSchaeffer"});
     if (viscosityModel == 2 || conductivityModel == 2) {
         // HrenyaSinclair: L from HrenyaSinclairCoeffs (or the coefficients).
-        const io::Dictionary* hd = coeffs.findDict("HrenyaSinclairCoeffs");
+        const io::Dictionary* hd = f13 ? coeffs.findDict("HrenyaSinclair") : nullptr;  // OpenFOAM 14
+        if (!hd) hd = coeffs.findDict("HrenyaSinclairCoeffs");
         L = num(hd ? *hd : coeffs, "L");
     }
     static const char* const fricNames[] = {"JohnsonJacksonCoeffs", "SchaefferCoeffs", "JohnsonJacksonSchaefferCoeffs"};
     const char* fricName = fricNames[frictionalStressModel];
-    const io::Dictionary* jd = coeffs.findDict(fricName);
+    // OpenFOAM 14 names the dictionary by the model (optionalTypeDict).
+    const std::string fricType = std::string(fricName).substr(0, std::string(fricName).size() - 6);
+    const io::Dictionary* jd = f13 ? coeffs.findDict(fricType) : nullptr;
+    if (!jd) jd = coeffs.findDict(fricName);
     const io::Dictionary& j = jd ? *jd : coeffs;
     if (frictionalStressModel != 1) {
         Fr = num(j, "Fr");
@@ -2282,12 +2349,20 @@ void KEpsilon::correct(bool finalIter) {
         // OpenFOAM 13: C1 G epsilon/k with G after the wall functions (v1912:
         // C1 GbyNu Cmu k).
         const bool of13 = foundation_ && !rng_;
+        // OpenFOAM 13 RNGkEpsilon: (C1 - R) G epsilon/k, G after the wall
+        // functions.
+        const bool rng13 = foundation_ && rng_;
         const scalar* gw = G.data();
         const scalar Cmu = Cmu_, eta0 = eta0_, beta = beta_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 if (of13) {
                     sup[c] = ((C1 * gw[c]) * ei[c]) / ki[c];
+                } else if (rng13) {
+                    const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
+                    const scalar eta3 = eta * (eta * eta);
+                    const scalar R = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
+                    sup[c] = (((C1 - R) * gw[c]) * ei[c]) / ki[c];
                 } else if (rng) {
                     const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
                     const scalar eta3 = eta * (eta * eta);
