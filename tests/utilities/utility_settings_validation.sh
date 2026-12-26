@@ -33,6 +33,8 @@
 #   report and the meshQualityFaces set (OpenFOAM 13/14 write it too).
 #   OpenFOAM 13 transformPoints -rotateFields (fields per class in
 #   IOobjectList order).
+#   v2412 foamToVTK -legacy (binary, ascii, patches only) and its
+#   -no-point-data/-patches log lines.
 # Every file OpenFOAM wrote must match (numbers within 1e-9 of the column
 # scale), VelaCFD must write no other file, and the logs must have the same
 # lines, spacing included, after dropping banners, timings and paths.

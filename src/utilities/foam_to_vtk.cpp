@@ -353,7 +353,7 @@ Field loadVolField(const fs::path& file, const std::string& name, int nc, const 
 struct Options {
     std::string caseDir = ".";
     bool ascii = false, internal = true, boundary = true, pointData = true, overwrite = false;
-    bool latest = false, noZero = false;
+    bool latest = false, noZero = false, legacy = false;
     std::vector<std::string> fields, patches, excludePatches, times;
     std::string name = "VTK";
 };
@@ -433,7 +433,10 @@ void buildVtuCells(const PolyMesh& mesh, std::vector<std::int32_t>& conn, std::v
 // 10, 20, 30, ... (counted from 0), and the list ends with a new line.
 class LegacyWriter {
 public:
-    LegacyWriter(const fs::path& file, bool binary) : os_(file, std::ios::binary), binary_(binary) {
+    // perLine 0: OpenFOAM 13's ascii layout; else v2412's (perLine values a
+    // line, no trailing space).
+    LegacyWriter(const fs::path& file, bool binary, int perLine = 0)
+        : os_(file, std::ios::binary), binary_(binary), perLine_(perLine) {
         if (!os_) throw std::runtime_error("cannot write " + file.string());
     }
     std::ostream& os() { return os_; }
@@ -453,6 +456,10 @@ public:
                 for (int k = 0; k < 4; ++k) bytes[i * 4 + k] = static_cast<char>(b[3 - k]);
             }
             os_.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        } else if (perLine_ > 0) {
+            for (std::size_t i = 0; i < v.size(); ++i)
+                os_ << v[i] << ((i + 1) % static_cast<std::size_t>(perLine_) == 0 || i + 1 == v.size() ? "\n" : " ");
+            return;
         } else {
             for (std::size_t i = 0; i < v.size(); ++i) os_ << v[i] << ((i > 0 && i % 10 == 0) ? '\n' : ' ');
         }
@@ -462,6 +469,7 @@ public:
 private:
     std::ofstream os_;
     bool binary_;
+    int perLine_ = 0;
 };
 
 // Values are written as floats, clipped to +-1e37; minus zero is written as
@@ -1295,14 +1303,17 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                 std::cout << "Usage: vela foamToVTK [-case <dir>] [-ascii] [-time <list>] [-latestTime] [-noZero]\n"
                              "                      [-fields <list>] [-patches <list>] [-excludePatches <list>]\n"
                              "                      [-no-internal] [-no-boundary] [-no-point-data] [-name <dir>]\n"
-                             "                      [-overwrite]\n"
+                             "                      [-overwrite] [-legacy]\n"
                              "Write the mesh and volume fields of each time as VTK XML files (VTK/), as\n"
-                             "OpenFOAM's foamToVTK does. In OpenFOAM 13 cases it writes OpenFOAM 13's legacy\n"
+                             "OpenFOAM's foamToVTK does; -legacy writes v2412's legacy VTK files instead\n"
+                             "(VTK/<case>_<index>.vtk, VTK/<patch>/<patch>_<index>.vtk). In OpenFOAM 13 cases it writes OpenFOAM 13's legacy\n"
                              "VTK files (VTK/<case>_<index>.vtk and one file per patch and face zone) and takes\n"
                              "OpenFOAM 13's options: -ascii, -fields, -noInternal, -noPointValues, -allPatches,\n"
                              "-excludePatches, -nearCellValue, -noFaceZones, -useTimeName, -polyhedra, -region.\n";
                 return 0;
-            } else if (s == "-legacy" || s == "-poly-decomp" || s == "-one-boundary" || s == "-surfaceFields" ||
+            } else if (s == "-legacy") {
+                o.legacy = true;
+            } else if (s == "-poly-decomp" || s == "-one-boundary" || s == "-surfaceFields" ||
                        s == "-faceZones" || s == "-cellSet" || s == "-cellZone" || s == "-faceSet" ||
                        s == "-pointSet" || s == "-region" || s == "-regions" || s == "-allRegions" ||
                        s == "-with-ids" || s == "-with-point-ids" || s == "-nearCellValue" || s == "-parallel" ||
@@ -1314,7 +1325,19 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
         }
 
         const io::ControlDict control = io::readControlDict(o.caseDir);
-        if (!o.fields.empty() && !io::foundationDialect() && io::esiVersion() >= 2412) {
+        const bool esi24log = !io::foundationDialect() && io::esiVersion() >= 2412;
+        if (esi24log && !o.pointData)
+            std::cout << "Point fields and interpolated point data disabled with the '-no-point-data' option\n";
+        if (esi24log && o.boundary) {
+            auto flat = [](const char* what, const std::vector<std::string>& v) {
+                std::cout << what << " (";
+                for (std::size_t k = 0; k < v.size(); ++k) std::cout << (k ? " " : "") << v[k];
+                std::cout << ")\n\n";
+            };
+            if (!o.patches.empty()) flat("Including patches", o.patches);
+            if (!o.excludePatches.empty()) flat("Excluding patches", o.excludePatches);
+        }
+        if (!o.fields.empty() && esi24log) {
             std::cout << "Including fields (";
             for (std::size_t k = 0; k < o.fields.size(); ++k) std::cout << (k ? " " : "") << o.fields[k];
             std::cout << ")\n\n";
@@ -1409,7 +1432,7 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
         std::vector<std::pair<std::string, std::string>> series;  // time name, file
         {
             // Earlier entries of the series file are kept.
-            std::ifstream in(vtkDir / (caseName + ".vtm.series"));
+            std::ifstream in(vtkDir / (caseName + (o.legacy ? ".vtk.series" : ".vtm.series")));
             static const std::regex re(R"re(\{ "name" : "([^"]*)", "time" : ([^ ]*) \})re");
             std::string line;
             while (std::getline(in, line)) {
@@ -1469,7 +1492,10 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                 }
             }
 
-            fs::create_directories(vtkDir / base);
+            fs::create_directories(o.legacy ? vtkDir : vtkDir / base);
+            // (v2412 legacy files cannot hold polyhedra: it decomposes them.)
+            if (o.legacy && !faceOffsets.empty())
+                io::refuse("foamToVTK", "-legacy on a mesh with polyhedral cells (v2412 decomposes them)");
             // v2412 selects 'constant' as time 0 when there are no time directories:
             // the .vtm files and the series name the time by its value.
             const std::string vtmTime = td.name == "constant" ? std::string("0") : td.name;
@@ -1477,26 +1503,6 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
             const bool emptyDataTags = !io::foundationDialect() && io::esiVersion() >= 2412;
             std::string internalFile;
             if (o.internal) {
-                internalFile = base + "/internal.vtu";
-                std::cout << "    Internal  : \"" << (fs::path(o.name) / internalFile).string() << "\"\n";
-                std::ofstream os(vtkDir / internalFile);
-                os << "<?xml version='1.0'?>\n<!-- case='" << caseName << "' region='region0' time='" << td.name
-                   << "' index='" << index
-                   << "' -->\n<VTKFile type='UnstructuredGrid' version='0.1' byte_order='LittleEndian' "
-                      "header_type='UInt64'>\n  <UnstructuredGrid>\n";
-                writeTimeValue(os, "    ", td.value, o.ascii, P);
-                os << "    <Piece NumberOfPoints='" << mesh.points.size() << "' NumberOfCells='" << types.size()
-                   << "'>\n";
-                writePoints(os, mesh.points, o.ascii, P);
-                os << "      <Cells>\n";
-                writeDataArray(os, "Int32", "connectivity", 1, conn, o.ascii, P);
-                writeDataArray(os, "Int32", "offsets", 1, offsets, o.ascii, P);
-                writeDataArray(os, "UInt8", "types", 1, types, o.ascii, P);
-                if (!faceOffsets.empty()) {
-                    writeDataArray(os, "Int32", "faces", 1, polyFaces, o.ascii, P);
-                    writeDataArray(os, "Int32", "faceoffsets", 1, faceOffsets, o.ascii, P);
-                }
-                os << "      </Cells>\n";
                 std::vector<VArray> cellArrays, pointArrays;
                 for (const Field& f : fields) {
                     VArray a{f.name, f.nc, {}};
@@ -1527,19 +1533,76 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                     for (std::size_t i = 0; i < mesh.points.size(); ++i) appendTuple(q.values, pv, i, f.nc);
                     pointArrays.push_back(std::move(q));
                 }
-                writeArrays(os, "CellData", cellArrays, "", nullptr, o.ascii, P);
-                if (cellArrays.empty() && emptyDataTags) os << "      <CellData>\n      </CellData>\n";
-                writeArrays(os, "PointData", pointArrays, "", nullptr, o.ascii, P);
-                if (pointArrays.empty() && emptyDataTags) os << "      <PointData>\n      </PointData>\n";
-                os << "    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n";
+                if (o.legacy) {
+                    // v2412 -legacy: VTK/<case>_<index>.vtk.
+                    internalFile = base + ".vtk";
+                    std::cout << "    Internal  : \"" << (fs::path(o.name) / internalFile).string() << "\"\n";
+                    LegacyWriter w(vtkDir / internalFile, !o.ascii, 9);
+                    w.header(caseName, "UNSTRUCTURED_GRID");
+                    w.os() << "FIELD FieldData 1\nTimeValue 1 1 float\n";
+                    w.values(std::vector<float>{static_cast<float>(td.value)});
+                    w.os() << "\nPOINTS " << mesh.points.size() << " float\n";
+                    std::vector<float> xyz;
+                    for (const Vec3& x : mesh.points)
+                        for (double v : {double(x.x), double(x.y), double(x.z)}) xyz.push_back(static_cast<float>(v));
+                    w.values(xyz);
+                    std::vector<std::int32_t> cells;
+                    for (std::size_t c = 0; c < types.size(); ++c) {
+                        const std::int32_t b = c ? offsets[c - 1] : 0;
+                        cells.push_back(offsets[c] - b);
+                        for (std::int32_t k = b; k < offsets[c]; ++k) cells.push_back(conn[static_cast<std::size_t>(k)]);
+                    }
+                    w.os() << "\nCELLS " << types.size() << ' ' << cells.size() << "\n";
+                    w.values(cells);
+                    w.os() << "\nCELL_TYPES " << types.size() << "\n";
+                    w.values(std::vector<std::int32_t>(types.begin(), types.end()));
+                    auto data = [&](const char* kind, std::size_t n, const std::vector<VArray>& arrays) {
+                        w.os() << "\n" << kind << ' ' << n << "\nFIELD FieldData " << arrays.size() << "\n";
+                        for (const VArray& a : arrays) {
+                            w.os() << a.name << ' ' << a.nc << ' ' << n << " float\n";
+                            w.values(a.values);
+                        }
+                    };
+                    if (!cellArrays.empty()) data("CELL_DATA", types.size(), cellArrays);
+                    if (!pointArrays.empty()) data("POINT_DATA", mesh.points.size(), pointArrays);
+                } else {
+                    internalFile = base + "/internal.vtu";
+                    std::cout << "    Internal  : \"" << (fs::path(o.name) / internalFile).string() << "\"\n";
+                    std::ofstream os(vtkDir / internalFile);
+                    os << "<?xml version='1.0'?>\n<!-- case='" << caseName << "' region='region0' time='" << td.name
+                       << "' index='" << index
+                       << "' -->\n<VTKFile type='UnstructuredGrid' version='0.1' byte_order='LittleEndian' "
+                          "header_type='UInt64'>\n  <UnstructuredGrid>\n";
+                    writeTimeValue(os, "    ", td.value, o.ascii, P);
+                    os << "    <Piece NumberOfPoints='" << mesh.points.size() << "' NumberOfCells='" << types.size()
+                       << "'>\n";
+                    writePoints(os, mesh.points, o.ascii, P);
+                    os << "      <Cells>\n";
+                    writeDataArray(os, "Int32", "connectivity", 1, conn, o.ascii, P);
+                    writeDataArray(os, "Int32", "offsets", 1, offsets, o.ascii, P);
+                    writeDataArray(os, "UInt8", "types", 1, types, o.ascii, P);
+                    if (!faceOffsets.empty()) {
+                        writeDataArray(os, "Int32", "faces", 1, polyFaces, o.ascii, P);
+                        writeDataArray(os, "Int32", "faceoffsets", 1, faceOffsets, o.ascii, P);
+                    }
+                    os << "      </Cells>\n";
+                    writeArrays(os, "CellData", cellArrays, "", nullptr, o.ascii, P);
+                    if (cellArrays.empty() && emptyDataTags) os << "      <CellData>\n      </CellData>\n";
+                    writeArrays(os, "PointData", pointArrays, "", nullptr, o.ascii, P);
+                    if (pointArrays.empty() && emptyDataTags) os << "      <PointData>\n      </PointData>\n";
+                    os << "    </Piece>\n  </UnstructuredGrid>\n</VTKFile>\n";
+                }
             }
 
             std::vector<std::pair<std::string, std::string>> patchFiles;
             if (o.boundary && !patchList.empty()) {
-                fs::create_directories(vtkDir / base / "boundary");
+                if (!o.legacy) fs::create_directories(vtkDir / base / "boundary");
                 for (label pi : patchList) {
                     const Patch& p = mesh.patches[static_cast<std::size_t>(pi)];
-                    const std::string file = base + "/boundary/" + p.name + ".vtp";
+                    // (v2412 -legacy: VTK/<patch>/<patch>_<index>.vtk)
+                    const std::string file = o.legacy ? p.name + "/" + p.name + "_" + std::to_string(index) + ".vtk"
+                                                      : base + "/boundary/" + p.name + ".vtp";
+                    if (o.legacy) fs::create_directories(vtkDir / p.name);
                     patchFiles.push_back({p.name, file});
                     std::cout << "    Boundary  : \"" << (fs::path(o.name) / file).string() << "\"\n";
                     // Local points in order of first appearance.
@@ -1585,6 +1648,36 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                         for (std::size_t i = 0; i < global.size(); ++i) appendTuple(q.values, s, i, f.nc);
                         pointArrays.push_back(std::move(q));
                     }
+                    if (o.legacy) {
+                        LegacyWriter w(vtkDir / file, !o.ascii, 9);
+                        w.header(p.name, "POLYDATA");
+                        w.os() << "FIELD FieldData 1\nTimeValue 1 1 float\n";
+                        w.values(std::vector<float>{static_cast<float>(td.value)});
+                        w.os() << "\nPOINTS " << pts.size() << " float\n";
+                        std::vector<float> xyz;
+                        for (const Vec3& x : pts)
+                            for (double v : {double(x.x), double(x.y), double(x.z)})
+                                xyz.push_back(static_cast<float>(v));
+                        w.values(xyz);
+                        std::vector<std::int32_t> polys;
+                        for (std::size_t k = 0; k < poffs.size(); ++k) {
+                            const std::int32_t b = k ? poffs[k - 1] : 0;
+                            polys.push_back(poffs[k] - b);
+                            for (std::int32_t i = b; i < poffs[k]; ++i) polys.push_back(pconn[static_cast<std::size_t>(i)]);
+                        }
+                        w.os() << "\nPOLYGONS " << poffs.size() << ' ' << polys.size() << "\n";
+                        w.values(polys);
+                        auto data = [&](const char* kind, std::size_t n, const std::vector<VArray>& arrays) {
+                            w.os() << "\n" << kind << ' ' << n << "\nFIELD FieldData " << arrays.size() << "\n";
+                            for (const VArray& a : arrays) {
+                                w.os() << a.name << ' ' << a.nc << ' ' << n << " float\n";
+                                w.values(a.values);
+                            }
+                        };
+                        if (!cellArrays.empty()) data("CELL_DATA", poffs.size(), cellArrays);
+                        if (!pointArrays.empty()) data("POINT_DATA", pts.size(), pointArrays);
+                        continue;
+                    }
                     std::ofstream os(vtkDir / file);
                     os << "<?xml version='1.0'?>\n<!-- patch='" << p.name << "' time='" << td.name << "' index='"
                        << index
@@ -1601,25 +1694,32 @@ int runFoamToVTK(const std::vector<std::string>& argv) {
                     writeArrays(os, "PointData", pointArrays, "", nullptr, o.ascii, P);
                     os << "    </Piece>\n  </PolyData>\n</VTKFile>\n";
                 }
-                std::vector<std::pair<std::string, std::string>> inner;
-                for (const auto& [n, f] : patchFiles) inner.push_back({n, f.substr(base.size() + 1)});
-                writeVtm(vtkDir / base / "boundary.vtm", vtmTime, td.value, "", inner, P);
+                if (!o.legacy) {
+                    std::vector<std::pair<std::string, std::string>> inner;
+                    for (const auto& [n, f] : patchFiles) inner.push_back({n, f.substr(base.size() + 1)});
+                    writeVtm(vtkDir / base / "boundary.vtm", vtmTime, td.value, "", inner, P);
+                }
             }
-            writeVtm(vtkDir / (base + ".vtm"), vtmTime, td.value, internalFile, patchFiles, P);
+            if (!o.legacy) writeVtm(vtkDir / (base + ".vtm"), vtmTime, td.value, internalFile, patchFiles, P);
 
+            // (v2412 -legacy names each file "_<index>" in its series.)
+            const std::string entry = o.legacy ? "_" + std::to_string(index) : base + ".vtm";
             series.erase(
-                std::remove_if(series.begin(), series.end(), [&](const auto& e) { return e.second == base + ".vtm"; }),
+                std::remove_if(series.begin(), series.end(), [&](const auto& e) { return e.second == entry; }),
                 series.end());
-            series.push_back({vtmTime, base + ".vtm"});
+            series.push_back({vtmTime, entry});
             std::sort(series.begin(), series.end(),
                       [](const auto& a, const auto& b) { return std::stod(a.first) < std::stod(b.first); });
-            std::ofstream ss(vtkDir / (caseName + ".vtm.series"));
-            ss << "{\n  \"file-series-version\" : \"1.0\",\n  \"files\" : [\n";
-            for (std::size_t i = 0; i < series.size(); ++i) {
-                ss << "    { \"name\" : \"" << series[i].second << "\", \"time\" : " << series[i].first << " }"
-                   << (i + 1 < series.size() ? "," : "") << "\n";
+            // (The legacy series lists the internal files only.)
+            if (!o.legacy || o.internal) {
+                std::ofstream ss(vtkDir / (caseName + (o.legacy ? ".vtk.series" : ".vtm.series")));
+                ss << "{\n  \"file-series-version\" : \"1.0\",\n  \"files\" : [\n";
+                for (std::size_t i = 0; i < series.size(); ++i) {
+                    ss << "    { \"name\" : \"" << series[i].second << "\", \"time\" : " << series[i].first
+                       << " }" << (i + 1 < series.size() ? "," : "") << "\n";
+                }
+                ss << "  ]\n}\n";
             }
-            ss << "  ]\n}\n";
             if (esiMem)
                 std::cout << "Wrote in 0 s, " << memKb() << " kB\n";
             else

@@ -1,0 +1,1 @@
+- `vela foamToVTK -legacy` writes v2412's legacy VTK files (`VTK/<case>_<index>.vtk`, one file per patch, and the `.vtk.series` file), binary or with `-ascii`. v2412 cases also get its `-no-point-data` and `-patches`/`-excludePatches` log lines.
