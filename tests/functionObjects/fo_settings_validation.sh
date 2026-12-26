@@ -19,6 +19,11 @@
 #   OpenFOAM 13 decomposed on 2 processors: sets (lineCellFace with
 #   cellPointFace, ordered and unordered points) sampled as OpenFOAM 13 does,
 #   on the master, with processor faces taking the value across the face.
+#   v2412 decomposed on 2 processors and restarted from the middle time:
+#   forces writeFields (each processor's force and moment fields) and
+#   fieldAverage, which each processor restarts from its own
+#   uniform/functionObjects/functionObjectProperties (the means at the end
+#   time).
 # Every stored postProcessing file and field must exist in VelaCFD's run with
 # the same words and numbers within VELA_FO_SETTINGS_TOL of the column (or
 # row) magnitude.
@@ -49,6 +54,15 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     t=$MAKE_REFERENCE
     unpack "$t" "$WORK/ref$t"
     app=foamRun; [ "$t" = 2412 ] && app=simpleFoam
+    if [ "$t" = 2412p ]; then
+        (cd "$WORK/ref$t" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+            sed -i 's/^endTime 4;/endTime 2;/' system/controlDict && mpirun -np 2 simpleFoam -parallel > log.run1 2>&1 &&
+            sed -i 's/^endTime 2;/endTime 4;/; s/^startFrom startTime;/startFrom latestTime;/' system/controlDict &&
+            mpirun -np 2 simpleFoam -parallel > log.run2 2>&1 &&
+            tar -czf "$DATA/ref2412p.tar.gz" postProcessing processor1/4/force processor1/4/UMean processor1/4/pMean)
+        echo "reference $t rewritten"
+        exit 0
+    fi
     (cd "$WORK/ref$t" && blockMesh > log.blockMesh 2>&1 && $app > log.run 2>&1)
     if [ "$t" = 13 ]; then
         (cd "$WORK/ref$t" && tar -czf "$DATA/ref13.tar.gz" postProcessing 0/yPlus 0.0004/yPlus 0.0004/pMean_w)
@@ -73,6 +87,14 @@ runVela() {  # tree dir
             || { tail -n 20 "$2/log.vela" "$2/log.decomposePar" "$2/log.blockMesh" 2>/dev/null; return 1; }
         return 0
     fi
+    if [ "$1" = 2412p ]; then
+        (cd "$2" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+            sed -i 's/^endTime 4;/endTime 2;/' system/controlDict && $MPIRUN -np 2 "$BUILD/vela" -parallel > log.vela 2>&1 &&
+            sed -i 's/^endTime 2;/endTime 4;/; s/^startFrom startTime;/startFrom latestTime;/' system/controlDict &&
+            $MPIRUN -np 2 "$BUILD/vela" -parallel > log.vela2 2>&1) \
+            || { tail -n 20 "$2/log.vela2" "$2/log.vela" "$2/log.decomposePar" 2>/dev/null; return 1; }
+        return 0
+    fi
     (cd "$2" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" > log.vela 2>&1) \
         || { tail -n 20 "$2/log.vela" "$2/log.blockMesh" 2>/dev/null; return 1; }
 }
@@ -83,7 +105,7 @@ compare() {  # tree dir -> 0 when every reference file matches
     tar -C "$ref" -xzf "$DATA/ref$1.tar.gz"
     # the decomposed run's flow differs from OpenFOAM 13's by ~1e-9 (solver
     # round-off across processors), far below a sampling mistake
-    local tol=$TOL; [ "$1" = 13p ] && tol=1e-8
+    local tol=$TOL; [ "$1" = 13p ] || [ "$1" = 2412p ] && tol=1e-8
     python3 - "$ref" "$2" "$tol" <<'EOF'
 import os, re, sys
 ref, case, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
@@ -136,7 +158,7 @@ EOF
 
 status=0
 trees="13 2412"
-if command -v mpirun > /dev/null; then trees="13 2412 13p"; else echo "== decomposed OpenFOAM 13 sets skipped (no mpirun)"; fi
+if command -v mpirun > /dev/null; then trees="13 2412 13p 2412p"; else echo "== decomposed runs skipped (no mpirun)"; fi
 for t in $trees; do
     unpack "$t" "$WORK/v$t"
     runVela "$t" "$WORK/v$t"
