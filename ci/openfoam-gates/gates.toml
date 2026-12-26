@@ -2785,6 +2785,13 @@ script = "tests/lagrangian/foundation_stack_plume_cloud_validation.sh"
 estimate = 3
 
 [[gate]]
+name = "of14PlateHoleCorrectors"
+title = "OpenFOAM 14 single-region solidDisplacement (plateHole) with PIMPLE nCorrectors and a D tolerance repeating the D solve, against stored OpenFOAM 14 results"
+shard = "solvers-2"
+script = "tests/solvers/of14_plate_hole_correctors_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundation14ThermalBending"
 title = "OpenFOAM 14 solidDisplacement region in foamMultiRun (thermal stress, nCorrectors D loop) coupled to a solid through coupledTemperature with displacementGap and wallLayers h coefficients, against stored OpenFOAM 14 results"
 shard = "solvers-2"

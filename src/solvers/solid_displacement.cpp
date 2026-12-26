@@ -646,7 +646,15 @@ void SolidDisplacementSolver::iterateFoundation() {
     for (int outer = 0; outer < nOuter_; ++outer) {
         const std::string suffix = outer + 1 == nOuter_ ? finalSuffix_ : std::string();
         if (thermalStress_) solveTemperature("e" + suffix);
-        (void)solveDisplacementOnce(suffix);
+        // OpenFOAM 14 repeats the D solve while its initial residual is
+        // above the PIMPLE D tolerance, up to nCorrectors times (as in
+        // solveRegionDisplacement); OpenFOAM 13 solves once.
+        const int nCorr = io::foundationVersion() >= 14 ? nCorr_ : 1;
+        int iCorr = 0;
+        scalar r0 = 0;
+        do {
+            r0 = solveDisplacementOnce(suffix);
+        } while (r0 > DTol_ && ++iCorr < nCorr);
     }
     haveDStart_ = true;
     profileMark("stress analysis");
