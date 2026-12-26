@@ -1,0 +1,1 @@
+- OpenFOAM 13 and 14 cases: utilities that rewrite fields now write `omegaWallFunction`/`epsilonWallFunction` (patch-internal value, `beta1` and `blended` first), the mixing-length turbulence inlets (`phi` and `k` always), a patch `libs` list and `mappedValue` with `samePatch` the way OpenFOAM 13/14 do.

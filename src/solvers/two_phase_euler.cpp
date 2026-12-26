@@ -237,6 +237,8 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             io::refuse("dynamicMesh", "OpenFOAM 13 multiphaseEuler: " + why + " is not supported yet");
         setupMeshMotion();
         of13InitUf();
+    } else if (of13_ && !mrf_->empty()) {
+        of13InitMrfUf();
     }
     if (cn_) {
         // Crank-Nicolson: laminar phases (fvm and fvc ddt terms in the
@@ -4832,7 +4834,7 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
         ph.phi0 = ph.phi->values().clone();
         if (ph.of13Uf.size() != 0) ph.of13Uf0 = ph.of13Uf.clone();
         if (of13_ && !mrf_->empty()) {
-            // Uf starts as interpolate(U) (OpenFOAM 13 does not read Uf here).
+            // Uf starts as interpolate(U), or as read (of13InitMrfUf).
             if (ph.of13PhiUf.size() == 0) ph.of13PhiUf = fv::fvc::flux(*ph.U).values().clone();
             ph.of13PhiUf0 = ph.of13PhiUf.clone();
         }
@@ -5674,6 +5676,15 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
     if (mixture_.initialised) {
         data.push_back(toFieldData(*mixture_.km, mixture_.kmData));
         data.push_back(toFieldData(*mixture_.epsm, mixture_.epsmData));
+        // (OpenFOAM 13: the walls keep their epsilonmWallFunction, which
+        // runs here as a fixed value, so that a restart reads it back.)
+        if (io::foundationDialect())
+            for (io::PatchFieldData& pt : data.back().patches)
+                for (const std::string& w : mixture_.wallPatches)
+                    if (pt.name == w) {
+                        pt.type = "epsilonmWallFunction";
+                        pt.dict.setText("type", pt.type);
+                    }
         data.push_back(toFieldData(*mixture_.Ct2, dimensions(0, 0, 0), "calculated"));
         data.push_back(toFieldData(*mixture_.rhom, dimensions(1, -3, 0), "calculated"));
     }

@@ -7,12 +7,14 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "vela/core/config.hpp"
 
 namespace vela {
 struct PolyMesh;
+struct MeshGeometry;
 namespace io {
 struct MeshExtras;
 class Dictionary;
@@ -62,6 +64,14 @@ void registerZonalInternalField();
 std::vector<double> waveFieldFunctionValues(const std::string& caseDir, const std::string& region,
                                             const std::string& timeName, const io::Dictionary& spec, int nComp,
                                             const PolyMesh& mesh);
+
+// OpenFOAM 13 createBaffles' `surface` face selection
+// (searchableSurfaceSelection): the internal faces whose owner-to-neighbour
+// centre segment hits the surface of `dict` (plate, disk, cylinder or
+// triSurface), flipped when the hit normal opposes the segment.
+std::vector<std::pair<label, bool>> surfaceLineSelection(const PolyMesh& mesh, const MeshGeometry& geo,
+                                                         const io::Dictionary& dict, const std::string& caseDir);
+
 // controlDict InfoSwitches/writeOptionalEntries set.
 bool writeOptionalEntries(const std::string& caseDir);
 
