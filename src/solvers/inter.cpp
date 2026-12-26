@@ -660,12 +660,16 @@ void InterSolver::initFields() {
 
     // alphaPhi0.<phase1> (OpenFOAM 13/14 incompressibleVoF: alphaPhi.<phase1>,
     // the same flux): read on a restart, else phi interpolate(alpha1).
+    // (Read under the v1912 name: restartFileName gives OpenFOAM 13/14's
+    // alphaPhi.<phase1> and falls back to the alphaPhi0.<phase1> that earlier
+    // Vela versions wrote in Foundation cases.)
     const std::string apName = alphaPhiName();
-    if (case_.hasField(apName, startTimeName_)) {
+    const std::string apReadName = "alphaPhi0." + phase1_;
+    if (case_.hasField(apReadName, startTimeName_)) {
         log_ << "Restarting alpha\n";
         restartAlphaPhi_ = true;
-        alphaPhi10_ =
-            std::make_unique<fv::surfaceScalarField>(makeSurfaceField(ctx, case_.readField(apName, startTimeName_)));
+        alphaPhi10_ = std::make_unique<fv::surfaceScalarField>(
+            makeSurfaceField(ctx, case_.readField(apReadName, startTimeName_)));
     } else {
         auto af = fv::fvc::interpolate(*alpha1_);
         alphaPhi10_ = std::make_unique<fv::surfaceScalarField>(ctx, apName, scalar(0));
@@ -1712,9 +1716,10 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
             }
             const scalar dt0 = static_cast<scalar>(time_->deltaT0());
             if (ti != rhoUCnIndex_ && dt0 > 0) {
-                // OpenFOAM 13: once per step (the assignment updates ddt0's
-                // time index); v1912: at every assembly.
-                if (io::foundationDialect()) rhoUCnIndex_ = ti;
+                // OpenFOAM 13 and v2412: once per step (the assignment, or
+                // v2412's evaluate(), updates ddt0's time index); v1912: at
+                // every assembly.
+                if (io::foundationDialect() || io::v2412Dialect()) rhoUCnIndex_ = ti;
                 const scalar c = (ti > rhoUCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0, k = psi;
                 Vec3* d = ddt0RhoU_.data();
                 const scalar* r0 = rho0_.data();

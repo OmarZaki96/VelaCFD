@@ -550,6 +550,14 @@ void OversetPimpleSolver::updateOverset() {
     }
     overset_->interpolate(U_->internal().data());
     overset_->interpolate(U_->oldTimeRef().data());
+    // v2412: the other registered vector fields too: U's old-old level and
+    // Crank-Nicolson's ddt0(U). ddt0(U) appears at the first momentum
+    // equation (a restart reads it only then), so not in the first step.
+    if (io::v2412Dialect()) {
+        if (U_->oldOldTimeRef().size() >= nc) overset_->interpolate(U_->oldOldTimeRef().data());
+        auto& cn = U_->crankNicolsonState();
+        if (!oldMaskIsNew_ && cn.steps > 0 && cn.ddt0.size() >= nc) overset_->interpolate(cn.ddt0.data());
+    }
     // v2412, first step of a run without a stored U_0: U has no old time
     // until the momentum equation asks for it, after this update, so U_0 is
     // the updated U (former holes keep their hole value).

@@ -136,6 +136,7 @@ public:
     const Array<T>& oldTime() const { return old_; }
     Array<T>& oldTimeRef() { return old_; }
     const Array<T>& oldOldTime() const { return oldOld_; }
+    Array<T>& oldOldTimeRef() { return oldOld_; }
     // Sets the old-time level (a field built to write an old level).
     void setOldTime(const Array<T>& internal, const Array<T>& boundary) {
         old_ = internal.clone();

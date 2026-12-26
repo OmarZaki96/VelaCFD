@@ -382,9 +382,9 @@ const Array<scalar>& IncompressibleSolver::ddtMeshPhi(long long timeIndex) {
         parallel_for(nf, VELA_LAMBDA(label f) { m0[f] = 0; });
     } else if (ti != meshPhiCNHold_) {
         // meshPhiCN_0 = coef0 meshPhi.oldTime() - ocCoeff meshPhiCN_0;
-        // OpenFOAM 13 once per step (the assignment updates the field's
-        // time index), v1912 at every call.
-        if (io::foundationDialect()) meshPhiCNHold_ = ti;
+        // OpenFOAM 13 and v2412 once per step (the assignment, or v2412's
+        // evaluate(), updates the field's time index), v1912 at every call.
+        if (io::foundationDialect() || io::v2412Dialect()) meshPhiCNHold_ = ti;
         const scalar c0 = ti > meshPhiCNStart_ + 1 ? 1 + oc : scalar(1);
         scalar* m0 = meshPhiCN0_.data();
         // OpenFOAM 13 keeps meshPhi's old level only once it has been asked
@@ -765,6 +765,9 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     fv::volVectorField& U = *U_;
     // (OpenFOAM 13's functions module only moves the mesh: U keeps the
     // boundary values it was read with.)
+    // Overset solvers end a step with U.correctBoundaryConditions() (the
+    // overset interpolation), so U's coefficients are not "updated" here.
+    if (ctx_->overset()) movingWallsCNUpdated_ = false;
     const bool walls = functionsModule_         ? false
                        : crankNicolsonMeshPhi() ? refreshMovingWallsCN(true)
                                                 : updateMovingWallVelocity();
