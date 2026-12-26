@@ -1,1 +1,2 @@
 - OpenFOAM 14 `radiationProperties` with coefficients in sub-dictionaries named after the model (`constant { absorptivity ...; }`, `fvDOM { nPhi ...; }`) now run. Vela stopped with "constantAbsorptionEmissionCoeffs not found" before.
+- fvDOM in OpenFOAM 13 and 14 cases: `greyDiffusiveRadiation` walls now take the reflected flux as the Foundation does, from each ray's incident flux as stored at its last update. Vela used v1912's rule (the rays' current wall values), which put G 3% off at the first step of a test room with emissivity 0.8. v1912 and v2412 cases are unchanged.

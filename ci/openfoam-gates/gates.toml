@@ -1663,7 +1663,7 @@ estimate = 1
 
 [[gate]]
 name = "of14RadiationProperties"
-title = "OpenFOAM 14 radiationProperties with model coefficients in <model> sub-dictionaries (P1, constant absorption) against stored OpenFOAM 14 results"
+title = "OpenFOAM 14 radiationProperties with model coefficients in <model> sub-dictionaries (P1, fvDOM) and the Foundation greyDiffusiveRadiation reflected flux, against stored OpenFOAM 14 results"
 shard = "heat-b"
 script = "tests/heatTransfer/of14_radiation_properties_validation.sh"
 estimate = 1

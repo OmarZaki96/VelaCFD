@@ -41,4 +41,27 @@ sed -i 's/Version:  14/Version:  13/' "$WORK/c2/system/controlDict"
 if run c2; then echo "control ran: an OpenFOAM 13 case read OpenFOAM 14 coefficients"; exit 1; fi
 echo "  must-fail control: detected (as required)"
 
+# fvDOM (fvDOM { } coefficients) with grey walls of emissivity 0.8. The
+# Foundation's greyDiffusiveRadiation sums each ray's qin as that ray's
+# condition last stored it (v1912: the rays' current wall values), which
+# moved G by 3% here.
+dom() {  # name
+    fresh "$1"
+    cp -r "$DATA/fvDOM/." "$WORK/$1/"
+    rm -f "$WORK/$1/0/G"
+}
+echo "== fvDOM with fvDOM { } coefficients, emissivity 0.8"
+dom d1
+run d1 || { tail -20 "$WORK/d1/log.vela"; exit 1; }
+python3 "$COMPARE" "$DATA/refFvDOM" "$WORK/d1/2" 1e-10 G T@300
+
+echo "== must-fail control: fvDOM wall emissivity 0.81"
+dom c3
+sed -i 's/emissivity      uniform 0.8;/emissivity      uniform 0.81;/' "$WORK/c3/0/IDefault"
+run c3 || { tail -20 "$WORK/c3/log.vela"; exit 1; }
+if python3 "$COMPARE" "$DATA/refFvDOM" "$WORK/c3/2" 1e-10 G > /dev/null; then
+    echo "control passed: the gate cannot see the wall reflection"; exit 1
+fi
+echo "  must-fail control: detected (as required)"
+
 echo "OpenFOAM 14 radiationProperties gate passed"

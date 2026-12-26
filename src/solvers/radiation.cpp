@@ -800,11 +800,14 @@ std::vector<RayGeometry> fvDOMRays(int nD, int nPhi, int nTheta) {
 // so the heat fluxes lag the intensities by one sweep, as in v1912.
 // The incident flux Ir sums Iw n.dAve over every ray leaving the domain
 // through the face, with the rays' current patch values (rays already
-// solved in this sweep contribute their new values).
+// solved in this sweep contribute their new values), as v1912. OpenFOAM
+// Foundation (rayQin) instead sums each ray's qin as its own condition last
+// stored it (Iw before that ray's solve), in ray order.
 void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m, Vec3 dAve, const scalar* Tb,
                          const scalar* Ib, label nRays, const scalar* const* rayIb, const Vec3* rayDAve,
                          const scalar* emissivityF, scalar sigma, scalar* refValue, scalar* refGrad,
-                         scalar* valueFraction, scalar* qr, scalar* qin, scalar* qem, const scalar* isource) {
+                         scalar* valueFraction, scalar* qr, scalar* qin, scalar* qem, const scalar* isource,
+                         const scalar* const* rayQin = nullptr) {
     const scalar pi = scalar(3.14159265358979323846);
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -825,7 +828,9 @@ void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m,
                 qem[b] = scalar(0);
             } else {
                 scalar Ir = 0;
-                if (emissivity != scalar(1)) {
+                if (rayQin) {
+                    for (label j = 0; j < nRays; ++j) Ir += rayQin[j][b];
+                } else if (emissivity != scalar(1)) {
                     for (label j = 0; j < nRays; ++j) {
                         const Vec3 d = rayDAve[j];
                         const scalar nAj = nf.x * d.x + nf.y * d.y + nf.z * d.z;
@@ -1166,6 +1171,7 @@ private:
     std::unique_ptr<fv::volScalarField> G_, qr_, qin_, qem_;
     std::unique_ptr<linalg::LinearSolver> solver_;
     std::vector<Array<const scalar*>> rayIb_;  // per band: the rays' boundary values
+    Array<const scalar*> rayQin_;              // OpenFOAM Foundation: the rays' stored qin
     Array<Vec3> rayD_, rayDAve_;
     Array<scalar> Ru_, Rp_, Gband_;
     // External beam (useExternalBeam, solarCalculatorCoeffs).
@@ -1418,6 +1424,11 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         for (const Ray& r : rays_) ptrs.push_back(r.I[static_cast<std::size_t>(j)]->boundary().data());
         rayIb_[static_cast<std::size_t>(j)].assign(ptrs);
     }
+    if (io::foundationDialect()) {
+        std::vector<const scalar*> q;
+        for (const Ray& r : rays_) q.push_back(r.qin.data());
+        rayQin_.assign(q);
+    }
     Ru_ = Array<scalar>(nC);
     Rp_ = Array<scalar>(nC);
     Gband_ = Array<scalar>(nC);
@@ -1669,7 +1680,8 @@ scalar FvDOM::correctRay(std::size_t ray, bool finalIter) {
                                     static_cast<label>(rays_.size()), rayIb_[jj].data(), rayDAve_.data(),
                                     w.eFace.data(), sigma_, mp.refValue().data(), mp.refGrad().data(),
                                     mp.valueFraction().data(), r.qr.data(), r.qin.data(), r.qem.data(),
-                                    w.isource.empty() || w.isource[ray].size() == 0 ? nullptr : w.isource[ray].data());
+                                    w.isource.empty() || w.isource[ray].size() == 0 ? nullptr : w.isource[ray].data(),
+                                    rayQin_.size() ? rayQin_.data() : nullptr);
         }
         const fv::DivScheme ds = schemes_.div("div(Ji,Ii_h)");
         const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(Ii_h)" : ds.interp.gradName);
