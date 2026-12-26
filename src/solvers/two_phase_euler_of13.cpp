@@ -4079,17 +4079,12 @@ void TwoPhaseEulerSolver::of13CorrectMDot(Of13PhaseChange& pc) {
             sT = 0;
             for (label c = 0; c < nc; ++c) sT += pc.Tsat;
         } else {
-            const std::vector<scalar> h = TsA.toHost();
-            mn = std::numeric_limits<scalar>::max();
-            mx = std::numeric_limits<scalar>::lowest();
-            sT = 0;
-            for (const scalar x : h) {
-                mn = std::min(mn, x);
-                mx = std::max(mx, x);
-                sT += x;
-            }
-            mn = -parallel::max(-mn);
-            mx = parallel::max(mx);
+            // On the device, as the other log statistics of this solver.
+            mn = -parallel::max(parallel_max<scalar>(
+                nc, VELA_LAMBDA(label c) { return -TsC[c]; }, std::numeric_limits<scalar>::lowest()));
+            mx = parallel::max(parallel_max<scalar>(
+                nc, VELA_LAMBDA(label c) { return TsC[c]; }, std::numeric_limits<scalar>::lowest()));
+            sT = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return TsC[c]; });
         }
         sT = parallel::sum(sT);
         log_ << "    min/mean/max Tsat = " << num(mn) << '/' << num(sT / n) << '/' << num(mx) << "\n";
