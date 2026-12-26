@@ -939,7 +939,9 @@ int RhoCentralSolver::run() {
     // A moving mesh the same: the fluxes built after the last motion; with
     // local time stepping, rDeltaT comes from those lagged fluxes too.
     const bool laggedCo = foundation_;
-    if (laggedCo) {
+    // (Rebuilt on the next mesh by meshToMesh: the step's time step is set
+    // already; the fluxes are rebuilt after the motion.)
+    if (laggedCo && !resuming_) {
         reconstruct();
         if (!lts_) {
             scalar mean = 0, co = 0;
