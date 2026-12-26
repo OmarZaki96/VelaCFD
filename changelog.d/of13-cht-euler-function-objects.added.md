@@ -1,0 +1,2 @@
+- Multi-region OpenFOAM 13 cases run the `region <name>` function objects of a `multiphaseEuler` region (wallBoilingProperty, wallHeatFlux, surfaceFieldValue, writeObjects, ...), as they already did for fluid regions. multiRegion/CHT/wallBoiling on 4 processors matches OpenFOAM 13's decomposed run (2e-10), its wall heat fluxes included.
+- `wallHeatFlux` with `phase` covers the moving phases of OpenFOAM 13 `multiphaseEuler` (Fourier and eddyDiffusivity: alpha (kappa + Cp alphat) snGrad(T); unityLewis models: alpha alphaEff snGrad(he)).
