@@ -7237,9 +7237,11 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 // the domain's sides, as a 2-D wing's span, counts only its
                 // piece inside), and not on one of its sides (a car's
                 // bottom on the ground is wetted by nothing).
+                // (1e-3 of the extent: cut points can sit a little past a
+                // side, so the mesh box is that much larger.)
                 bool side = false;
                 for (int k = 0; k < 3; ++k) {
-                    const double tol = 1e-6 * (mhi[k] - mlo[k]);
+                    const double tol = 1e-3 * (mhi[k] - mlo[k]);
                     side = side || std::abs(c[k] - mlo[k]) <= tol || std::abs(c[k] - mhi[k]) <= tol;
                 }
                 if (side || (i < surfaceArea0Hidden.size() && surfaceArea0Hidden[i])) continue;

@@ -247,10 +247,18 @@ on a poly-hexcore mesh with the same levels:
 | cylinder2D (Re 100; walls and snapping on, 180 x 120 background) | drag, lift swing, shedding frequency | -0.7%, -0.3%, +0.1% (21k cells each; meshing 0.4 s against 1.3 s) |
 | airfoilWithLayers, no layers (SA, 8 degrees) | lift, drag at surface levels 2, 3, 4 | lift +9%, +4%, +2.7%; drag within 1-2.5%; poly-hexcore is nearer the finest result at each level, with 1.3 to 2.6 times the cells |
 | airfoilWithLayers, 20 layers | lift at levels 2, 3 | 0.496, 0.521 (finest unlayered 0.53); snappyHexMesh 0.376, then diverges at level 3 |
+| rotatingFanInRoom, from its snappyHexMeshDict (151k against 135k cells) | fan torque over the last half second | 0.432 against 0.429-0.448 N m (snappyHexMesh's swings more) |
+| iglooWithFridges, from its snappyHexMeshDict (7.5k against 10.5k cells) | air warming, 2,000 iterations | 8.4 K against 8.5 K |
 | cyclone, gas only (steady k-omega SST) | pressure drop at the tutorial's cubes, then cubes half the size | 504 against 638 Pa, then 974 against about 1,010 Pa: both move 50-90%, poly-hexcore trails by about one level |
 
 On coarse meshes poly-hexcore usually needs about one more level than
-snappyHexMesh for the same answer (motorBike, the box, cyclone).
+snappyHexMesh for the same answer (motorBike, the box, cyclone). Where a
+surface has no refinement at all (cyclone's level 0), raise its level by
+one: the cyclone's pressure drop then matches snappyHexMesh's at the same
+level (786-815 against 761-776 Pa, with 22% more cells). OpenFOAM's own
+simpleFoam on the two level-0 cyclone meshes gives 496 and 558 Pa. The
+level-0 snappyHexMesh case has two steady states (558 and about 640 Pa),
+and the solver's path picks one, so compare 504 with 558 there.
 
 ## Speed and memory
 

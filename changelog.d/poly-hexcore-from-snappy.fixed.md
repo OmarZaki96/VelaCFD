@@ -9,3 +9,4 @@
 - polyHexcoreMesh refuses a snappyHexMeshDict with several `locationsInMesh` (a multi-region mesh) instead of meshing the first region alone.
 - polyHexcoreMesh's patch area check clips the surface to the mesh box, so a wing that runs out through the domain's sides is no longer reported as short (airfoilWithLayers).
 - polyHexcoreMesh's layers allow a volume ratio of up to 10 over the first layer's thickness unless `maxVolumeRatio` is set, so many very thin layers (airfoilWithLayers' 20) are grown instead of all refused.
+- polyHexcoreMesh's patch area check leaves out surface parts lying on a domain side even where cut points sit slightly past it (iglooWithFridges' fridges were reported 11% short).
