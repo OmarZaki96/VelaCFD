@@ -1,0 +1,1 @@
+- `flowRateOutletVelocity` takes `massFlowRate` (with the `rho` field or a constant `rhoOutlet`), matching v1912, v2412, v2606, OpenFOAM 13 and 14, serial and decomposed.

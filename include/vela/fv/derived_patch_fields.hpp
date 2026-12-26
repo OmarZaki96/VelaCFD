@@ -986,6 +986,10 @@ public:
     std::unique_ptr<Function1<scalar>> flowRate_;
     bool fileValue_ = false;
     scalar area_ = 0;
+    // massFlowRate: the density field's name (rho) or the constant rhoOutlet.
+    bool mass_ = false;
+    std::string rhoName_ = "rho";
+    scalar rhoOutlet_ = -1;
 };
 
 // variableHeightFlowRateInletVelocity: U = n avgU alpha with alpha the

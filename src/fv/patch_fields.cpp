@@ -760,7 +760,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "waveVelocity, waveAlpha (interFoam family; constant/waveProperties)",
             "fluxCorrectedVelocity",
             "flowRateInletVelocity",
-            "flowRateOutletVelocity (volumetricFlowRate)",
+            "flowRateOutletVelocity",
             "interstitialInletVelocity (DPMFoam, MPPICFoam)",
             "variableHeightFlowRateInletVelocity",
             "outletPhaseMeanVelocity",

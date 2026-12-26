@@ -258,13 +258,24 @@ void extrapolatedProfile(const FvMeshView m, label start, label n, const Vec3* U
         });
 }
 
-// flowRateOutletVelocity's profile (v1912 updateValues, volumetric):
+// flowRateOutletVelocity's profile (OpenFOAM updateValues):
 // Up = Ui - (n.Ui) n + nUp n with nUp = max(n.Ui, 0) scaled by
 // |Q|/|estimated| when estimated/Q > 0.5, else shifted by
-// (Q - estimated)/area. Decomposed runs: every processor takes part in the
+// (Q - estimated)/area. A mass flow rate weights both sums by the density
+// (rhof: the face values of the density field, else the constant rho0; area
+// is then sum(rho |Sf|)). Decomposed runs: every processor takes part in the
 // sums, also those without faces of this patch.
-void outletProfile(const FvMeshView m, label start, label n, const Vec3* Ui, scalar flowRate, scalar area, Vec3* rv) {
+void outletProfile(const FvMeshView m, label start, label n, const Vec3* Ui, scalar flowRate, scalar area, Vec3* rv,
+                   bool mass = false, const scalar* rhof = nullptr, scalar rho0 = 1) {
     const scalar local = n == 0 ? scalar(0)
+                         : mass ? parallel_sum<scalar>(
+                                      n,
+                                      VELA_LAMBDA(label i) {
+                                          const label f = start + i;
+                                          const Vec3 nf = m.Sf[f] / m.magSf[f];
+                                          const scalar r = rhof ? rhof[i] : rho0;
+                                          return r * (m.magSf[f] * maxS(dot(nf, Ui[m.owner[f]]), scalar(0)));
+                                      })
                                 : parallel_sum<scalar>(
                                       n, VELA_LAMBDA(label i) {
                                           const label f = start + i;
@@ -2079,9 +2090,12 @@ FlowRateOutletVelocityPatchField::FlowRateOutletVelocityPatchField(const FvConte
     if (d.found("volumetricFlowRate")) {
         flowRate_ = Function1<scalar>::New("volumetricFlowRate", d);
     } else if (d.found("massFlowRate")) {
-        io::refuse("bc", "patch " + pn +
-                             ": flowRateOutletVelocity with massFlowRate is not implemented yet "
-                             "(volumetricFlowRate is)");
+        flowRate_ = Function1<scalar>::New("massFlowRate", d);
+        // The density: the registered field named by `rho` (default rho),
+        // else the constant rhoOutlet; `rho none`: no density.
+        rhoName_ = word(d, "rho", "rho");
+        mass_ = rhoName_ != "none";
+        rhoOutlet_ = static_cast<scalar>(d.getOrDefault<double>("rhoOutlet", -1));
     } else {
         throw std::runtime_error("patch " + pn + ": flowRateOutletVelocity needs volumetricFlowRate or massFlowRate");
     }
@@ -2095,8 +2109,23 @@ FlowRateOutletVelocityPatchField::FlowRateOutletVelocityPatchField(const FvConte
 void FlowRateOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0 && !parallel::active()) return;
     if (!args.internal) return;
-    outletProfile(ctx_.mesh().view(), start_, size_, static_cast<const Vec3*>(args.internal),
-                  flowRate_->value(ctx_.registry().time()), area_, refValue().data());
+    const FvMeshView m = ctx_.mesh().view();
+    const Vec3* Ui = static_cast<const Vec3*>(args.internal);
+    const scalar Q = flowRate_->value(ctx_.registry().time());
+    if (!mass_) {
+        outletProfile(m, start_, size_, Ui, Q, area_, refValue().data());
+        return;
+    }
+    const bool field = ctx_.registry().scalarField(rhoName_) != nullptr;
+    if (!field && rhoOutlet_ < 0) {
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": flowRateOutletVelocity did not find the density field " + rhoName_ +
+                                 " and has no rhoOutlet");
+    }
+    const scalar* rhof = field && size_ > 0 ? patchValues(rhoName_) : nullptr;
+    const scalar r0 = field ? scalar(1) : rhoOutlet_;
+    const scalar rhoArea = rhoAreaSum(m, start_, size_, rhof, r0);
+    outletProfile(m, start_, size_, Ui, Q, rhoArea, refValue().data(), true, rhof, r0);
 }
 
 // ----------------------------------------------- interstitialInletVelocity

@@ -27,6 +27,8 @@
 #   of13Ramp (OpenFOAM 13): surfaceNormalFixedValue ignores ramp (ESI
 #     only), nutUWallFunction's yPlus iteration (viscous start sqrt(Re),
 #     tolerance 1e-4, 20 iterations);
+#   v1912MassOutlet (v1912): flowRateOutletVelocity with massFlowRate and
+#     a constant rhoOutlet (both flow-rate sums weighted by the density);
 #   v1912Decomposed (v1912, 2 processors split along the channel, so each
 #     has a patch without faces): decomposePar gives uniformTotalPressure
 #     p0 at the start time (its mapping constructor) and keeps
@@ -65,7 +67,7 @@ REF="$HERE/data/bcVersions"
 FIELDS="$HERE/../solvers/compare_fields.py"
 TOL=${VELA_BC_TOL:-1e-9}
 END=5
-CASES=${VELA_BC_CASES:-"v2412Blend v2412SST v1912Pressure v1912OutletInlet of13Walls of13Ramp v1912Decomposed v2412Decomposed of13Decomposed"}
+CASES=${VELA_BC_CASES:-"v2412Blend v2412SST v1912Pressure v1912OutletInlet of13Walls of13Ramp v1912Decomposed v2412Decomposed of13Decomposed v1912MassOutlet"}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 if [ -z "${MPIRUN:-}" ]; then
     MPIRUN="mpirun --oversubscribe"
@@ -214,6 +216,8 @@ EOF
             Uout='type pressureDirectedInletOutletVelocity; inletDirection uniform (1 0.1 0); value uniform (10 0 0);' ;;
         v1912OutletInlet)
             Uout='type outletInlet; outletValue uniform (10 0 0); value uniform (10 0 0);' ;;
+        v1912MassOutlet)
+            Uout='type flowRateOutletVelocity; massFlowRate 1.5; rhoOutlet 1000; value uniform (0 0 0);' ;;
         v1912Decomposed)
             Uin='type pressureInletVelocity; value uniform (10 0 0);'
             pin='type uniformTotalPressure; p0 table ((0 40) (10 60)); value uniform 50;'
