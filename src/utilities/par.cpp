@@ -3975,6 +3975,26 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             }
             // (The blank line after the fields were read: coded patch
             // fields report while being read.)
+            // DimensionedFields (vol<Type>Field::Internal): the cell values
+            // (v2412 decomposes them too, V0 of a moving mesh among them,
+            // without listing them).
+            auto decomposeInternalFields = [&] {
+                for (const auto& [name, cls] : internalFieldsIn(tdir)) {
+                    const io::FieldData f = io::readField((tdir / name).string(), nullptr, nullptr, mesh.nCells);
+                    const auto all = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                    const int nc = f.nComponents;
+                    for (int p = 0; p < nProcs; ++p) {
+                        io::FieldData out = f;
+                        out.internal.clear();
+                        out.internalUniform = false;
+                        for (label c : procs[p].cellAddr)
+                            for (int k = 0; k < nc; ++k) out.internal.push_back(all[c * nc + k]);
+                        const fs::path pdir = root / ("processor" + std::to_string(p)) / t;
+                        fs::create_directories(pdir, ec);
+                        io::writeField((pdir / name).string(), out, t, opts);
+                    }
+                }
+            };
             if (esi24) std::cout << "\n";
             if (esi24) {
                 // Per processor: the field transfer, then decomposeUniform
@@ -4028,24 +4048,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     decomposeFaMesh2412(
                         root, mesh, procs, t, true, opts, control.writePrecision,
                         [&] { printOptimisationSwitches(control, tool); }, tool);
+                decomposeInternalFields();
                 continue;
             }
-            // DimensionedFields (vol<Type>Field::Internal): the cell values.
-            for (const auto& [name, cls] : internalFieldsIn(tdir)) {
-                const io::FieldData f = io::readField((tdir / name).string(), nullptr, nullptr, mesh.nCells);
-                const auto all = f.internalValues(static_cast<std::size_t>(mesh.nCells));
-                const int nc = f.nComponents;
-                for (int p = 0; p < nProcs; ++p) {
-                    io::FieldData out = f;
-                    out.internal.clear();
-                    out.internalUniform = false;
-                    for (label c : procs[p].cellAddr)
-                        for (int k = 0; k < nc; ++k) out.internal.push_back(all[c * nc + k]);
-                    const fs::path pdir = root / ("processor" + std::to_string(p)) / t;
-                    fs::create_directories(pdir, ec);
-                    io::writeField((pdir / name).string(), out, t, opts);
-                }
-            }
+            decomposeInternalFields();
             // Clouds (lagrangianFieldDecomposer): each processor takes the
             // particles of its cells, in the order of its cells and, within
             // a cell, of the cloud; the tet face becomes the processor's
