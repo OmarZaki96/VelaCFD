@@ -25,6 +25,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
+#include "vela/io/writer.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
@@ -619,6 +620,32 @@ void writeFunction1Of13(const io::Dictionary& d, const std::string& key, int nc,
 io::TokenList scalarTokensOf(const io::TokenList& t) { return scalarTokens(t); }
 
 namespace {
+
+// A dictionary as an OpenFOAM dictionary entry writes it back: the
+// entries' tokens separated by spaces ("( 2 4 )", as primitiveEntry
+// writes a token stream).
+io::Dictionary spacedCopy(const io::Dictionary& d) {
+    io::Dictionary out;
+    io::WriteOptions opts;
+    for (const io::Entry* e : d.entries()) {
+        if (e->isDict()) {
+            out.set(e->keyword(), spacedCopy(e->dict()));
+            continue;
+        }
+        const io::TokenList& ts = e->stream();
+        if (ts.size() < 2) {
+            out.set(e->keyword(), ts);
+            continue;
+        }
+        std::string text;
+        for (const io::Token& t : ts) {
+            if (!text.empty()) text += ' ';
+            text += io::renderTokens(io::TokenList{t}, opts);
+        }
+        out.set(e->keyword(), io::TokenList{io::Token::makeWord(text)});  // (verbatim)
+    }
+    return out;
+}
 
 // OpenFOAM v2412's written form of a Function1 (Function1::writeData):
 // constant/uniform "key type value;", zero/one "key type;", table and
@@ -1280,6 +1307,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         if (const io::Entry* e = d.findEntry("patchType", false, false); e && e->isStream())
             out.set("patchType", e->stream());
         std::vector<double> f1Value;  // the valueFrom Function1, evaluated on the entries as read
+        bool keepValue = false;       // (a v2412 expression keeps the value as read)
         for (const Key& k : form.keys) {
             const io::Entry* e = d.findEntry(k.key, false, false);
             // (v2412 flowRateInletVelocity writes extrapolateProfile only when on.)
@@ -1348,6 +1376,17 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
                 writeFunction1Of13(d, k.key, 1, out, wo, tool, where);
                 continue;
             }
+            if (k.how == Key::func1 && t == "uniformFixedValue" && e->isDict() &&
+                e->dict().getOrDefault<std::string>("type", "") == "expression" && io::esiVersion() >= 2412 &&
+                !io::foundationDialect()) {
+                // A v2412 PatchExprField writes its dictionary as read; the
+                // patch keeps the file's value (an expression is evaluated
+                // only without one, from the run's fields).
+                if (!has("value")) io::refuse(tool, where + ": uniformValue expression without a value");
+                out.set(k.key, spacedCopy(e->dict()));
+                keepValue = true;
+                continue;
+            }
             if (k.how == Key::func1) {
                 writeFunction1(d, k.key, f1Components(k.key), out, tool, where, &wo);
                 if (form.valueFrom && std::string(form.valueFrom) == k.key &&
@@ -1379,7 +1418,7 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         // uniformFixedValue is re-evaluated from its Function1.
         if (!f1Value.empty())
             setValue(fill(f1Value));
-        else if ((!has("value") || t == "uniformFixedValue") && form.valueFrom)
+        else if ((!has("value") || t == "uniformFixedValue") && form.valueFrom && !keepValue)
             setValue(entryValues(form.valueFrom));
         // (outletPhaseMeanVelocity without a value: its constructor takes
         // the patch internal values.)

@@ -1,0 +1,1 @@
+- `vela decomposePar` with v2412 or later case files: a uniformFixedValue patch field whose uniformValue is an expression is written back as v2412 writes it instead of being evaluated (the v2606 squareBendLiq tutorial).

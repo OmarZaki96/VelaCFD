@@ -547,6 +547,9 @@ codedFixedValue patch fields are decomposed (v2412's `Using dynamicCode
 for ...` line while the field is read, written as type, value, name and the
 code entries) when their library is already compiled in `dynamicCode/`;
 coded Function1s are refused, since decomposePar runs their code.
+A uniformFixedValue whose `uniformValue` is a patch expression (`type
+expression`) is written back as read, its tokens spaced as v2412 writes
+them, and keeps its `value` (refused without one).
 The `constraints` dictionary is followed for `preservePatches` (cyclic
 patches), `preserveFaceZones` and `refinementHistory` (no history file):
 the constrained cells are grouped and the groups split by the weighted

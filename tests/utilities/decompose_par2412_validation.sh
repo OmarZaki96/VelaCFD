@@ -38,7 +38,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/decomposePar2412"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 
-CASES="cyclic zones region regions collated coded overset flux random ami"
+CASES="cyclic zones region regions collated coded expr overset flux random ami"
 rm -rf "$WORK/cases" "$WORK/control"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/cases"
 python3 "$HERE/make_decompose_par2412_cases.py" "$WORK/control" 2.51
@@ -54,6 +54,25 @@ assert n == 1
 open(sys.argv[1], "w").write(u)
 EOF
 
+# "expr": "region" with U's front patch a uniformFixedValue whose
+# uniformValue is a v2412 patch expression (functions, variables, a
+# verbatim expression): written back as read, the value kept.
+cp -r "$WORK/cases/region" "$WORK/cases/expr"
+python3 - "$WORK/cases/expr/0/fluid/U" << 'EOF'
+import re, sys
+u = open(sys.argv[1]).read()
+u, n = re.subn(r"    front \{ type fixedValue; value uniform \(1 0 0\); \}\n",
+               "    front\n    {\n        type uniformFixedValue;\n        uniformValue\n        {\n"
+               "            type expression;\n"
+               "            functions<scalar> { trigger { type functionObjectTrigger; triggers (2 4); "
+               "defaultValue true; } }\n"
+               "            variables ( \"Ucrit = 2\" \"ratio = mag(internalField(U))/(1 + mag(snGrad(U)))\" );\n"
+               "            expression\n            #{\n                vector(Ucrit, 0, 0)\n"
+               "              * max(ratio*deltaT()/time(), 0)\n            #};\n        }\n"
+               "        value uniform (1 0 0);\n    }\n", u)
+assert n == 1
+open(sys.argv[1], "w").write(u)
+EOF
 # "overset": "cyclic" (no cloud, no area mesh) with its back patch an
 # overset patch (first, as overset wants) and libs (overset), -cellDist,
 # and a constant/polyMesh/pointMesh/boundary of the mesh's own patches:
