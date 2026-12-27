@@ -20,6 +20,7 @@
 #include <stdexcept>
 
 #include "vela/io/case.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/lagrangian/cloud_files.hpp"

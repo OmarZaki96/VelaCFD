@@ -679,8 +679,9 @@ MdCloud::MdCloud(const io::Case& c, const TrackMesh& mesh, const MdPotential& po
         }
     }
     if (parallel::active() && !transforms_.empty())
-        io::refuse("md parallel cyclic", "cyclic patches in a decomposed run are not supported yet by the molecular "
-                                         "dynamics cloud (the periodic images would need the other processors' cells)");
+        io::refuse("md parallel cyclic",
+                   "cyclic patches in a decomposed run are not supported yet by the molecular "
+                   "dynamics cloud (the periodic images would need the other processors' cells)");
     if (parallel::active()) rnd_.reset(static_cast<std::uint32_t>(parallel::myRank()));
     cellOccupancy_.resize(static_cast<std::size_t>(pm.nCells));
     if (initialise) {
@@ -1039,8 +1040,7 @@ void MdCloud::buildProcessorReferredLists(const std::vector<MdVec>& lo, const st
     auto sorted = [&](sz base, sz n) {
         std::vector<sz> order(n);
         for (sz k = 0; k < n; ++k) order[k] = k;
-        std::sort(order.begin(), order.end(),
-                  [&](sz a, sz b) { return all[base + a].lo.x < all[base + b].lo.x; });
+        std::sort(order.begin(), order.end(), [&](sz a, sz b) { return all[base + a].lo.x < all[base + b].lo.x; });
         return order;
     };
     const sz myBase = start[static_cast<sz>(me)];
@@ -1108,7 +1108,6 @@ std::vector<std::vector<Molecule>> MdCloud::exchangeReferred() const {
     }
     return refs;
 }
-
 
 void MdCloud::buildReferredLists(const std::vector<MdVec>& lo, const std::vector<MdVec>& hi) {
     // InteractionLists' referred cells: each cell's image under each
@@ -1562,8 +1561,7 @@ void MdCloud::transferMolecules(std::vector<Molecule>& onProcessorFaces, double 
         }
         {
             std::vector<long long> bytesIn(procPatches_.size(), 0), bytesOut(procPatches_.size(), 0);
-            for (std::size_t i = 0; i < procPatches_.size(); ++i)
-                bytesOut[i] = static_cast<long long>(out[i].size());
+            for (std::size_t i = 0; i < procPatches_.size(); ++i) bytesOut[i] = static_cast<long long>(out[i].size());
             parallel::Exchange ex;
             for (std::size_t i = 0; i < procPatches_.size(); ++i)
                 ex.receive(procPatches_[i].neighbProcNo, 7723, &bytesIn[i], sizeof(long long));

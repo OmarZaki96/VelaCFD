@@ -176,8 +176,9 @@ WallBoilingProperty13::WallBoilingProperty13(Host& host, std::string name, const
     if (dict.found("model")) (void)dict.get<std::string>("model");
     io::FieldData f;
     if (!host_.wallBoilingProperty(field_, f))
-        throw std::runtime_error(dict.path() + ": wallBoilingProperty needs an OpenFOAM 13 multiphaseEuler case with a "
-                                               "wallBoiling fvModel");
+        throw std::runtime_error(dict.path() +
+                                 ": wallBoilingProperty needs an OpenFOAM 13 multiphaseEuler case with a "
+                                 "wallBoiling fvModel");
 }
 
 PhaseMap13::PhaseMap13(Host& host, std::string name, const io::Dictionary& dict)
@@ -196,7 +197,6 @@ void WallBoilingProperty13::write() {
     io::FieldData f;
     if (host_.wallBoilingProperty(field_, f)) writeField(f);
 }
-
 
 // ------------------------------------------- populationBalanceSizeDistribution
 
@@ -276,11 +276,10 @@ PopulationBalanceSizeDistribution13::PopulationBalanceSizeDistribution13(Host& h
             pick("weightType", {"numberConcentration", "volumeConcentration", "areaConcentration", "cellVolume"}));
     allCoordinates_ = dict.getOrDefault<bool>("allCoordinates", false);
     normalise_ = dict.getOrDefault<bool>("normalise", false);
-    logTransform_ = dict.found("logTransform") ? dict.get<bool>("logTransform")
-                                               : dict.getOrDefault<bool>("geometric", false);
+    logTransform_ =
+        dict.found("logTransform") ? dict.get<bool>("logTransform") : dict.getOrDefault<bool>("geometric", false);
     const std::string format = dict.get<std::string>("setFormat");
-    if (format != "raw")
-        io::refuse("functions", dict.path() + "/setFormat: " + format + " (raw is implemented)");
+    if (format != "raw") io::refuse("functions", dict.path() + "/setFormat: " + format + " (raw is implemented)");
     PopulationBalanceView pb;
     if (!host_.populationBalance(popBal_, pb) || !pb.of13)
         throw std::runtime_error(dict.path() + ": no population balance " + popBal_ +
@@ -385,8 +384,7 @@ void PopulationBalanceSizeDistribution13::write() {
         std::vector<double> t(n);
         for (std::size_t k = 0; k < n; ++k) {
             const double vf = double(vol[k]) * double(f[i][k]) * double(alpha[i][k]);
-            t[k] = fn_ == Fn::numberConcentration || fn_ == Fn::numberDensity
-                       ? vf / g.x
+            t[k] = fn_ == Fn::numberConcentration || fn_ == Fn::numberDensity ? vf / g.x
                    : fn_ == Fn::volumeConcentration || fn_ == Fn::volumeDensity
                        ? vf
                        : double(vol[k]) * double(g.a[k]) * double(f[i][k]) * double(alpha[i][k]) / g.x;
