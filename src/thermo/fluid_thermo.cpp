@@ -517,8 +517,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     // OpenFOAM.com's tabulated forms (nonUniformTable): single-component.
     // OpenFOAM 13's: tabulated/hTabulated/rhoTabulated (uniform p-T
     // tables), a single-component fluid (the tables do not mix).
-    const bool tabulatedForm = io::foundationDialect() && transport == "tabulated" && thermo == "hTabulated" &&
-                               eos == "rhoTabulated";
+    const bool tabulatedForm =
+        io::foundationDialect() && transport == "tabulated" && thermo == "hTabulated" && eos == "rhoTabulated";
     if (io::foundationDialect()) {
         if ((transport == "tabulated" || thermo == "hTabulated" || eos == "rhoTabulated") && (!tabulatedForm || multi))
             refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,

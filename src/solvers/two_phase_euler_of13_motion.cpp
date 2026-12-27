@@ -121,7 +121,7 @@ fv::surfaceScalarField TwoPhaseEulerSolver::of13Absolute(const fv::surfaceScalar
 }
 
 void TwoPhaseEulerSolver::remapSolverStitchedFaceFields(const NonConformalStitchLayout& before,
-                                                         const NonConformalStitchLayout& after) {
+                                                        const NonConformalStitchLayout& after) {
     const label nf = ctx_->nFaces();
     for (Phase& ph : phases_) {
         // conformedFvsPatchField keeps the original (fixedValue) patch field,

@@ -779,8 +779,7 @@ Ostream& operator<<(Ostream& os, const Field<T>& f) {
 template <class T>
 class SubField : public Field<T> {
 public:
-    SubField(const Field<T>& f, label n, label start = 0)
-        : Field<T>(f.begin() + start, f.begin() + start + n) {}
+    SubField(const Field<T>& f, label n, label start = 0) : Field<T>(f.begin() + start, f.begin() + start + n) {}
 };
 
 // Component-wise products of fields and vectors.

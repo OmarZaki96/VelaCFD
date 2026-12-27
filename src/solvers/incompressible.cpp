@@ -906,9 +906,8 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
             }
             // (Uxx Uxy: the components' common start may run into them.)
             while (!n.empty() && n.size() < perfs.front().fieldName.size() &&
-                   (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
-                   !ctx_->registry().vectorField(n) && !ctx_->registry().symmTensorField(n) &&
-                   !ctx_->registry().tensorField(n))
+                   (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') && !ctx_->registry().vectorField(n) &&
+                   !ctx_->registry().symmTensorField(n) && !ctx_->registry().tensorField(n))
                 n.pop_back();
             if (n.empty()) n = U_->name();
         } else if (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&

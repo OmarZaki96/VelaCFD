@@ -288,8 +288,8 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   copyExcept(c, {"type", "libs"}) + "}\n";
         return true;
     }
-    if (type == "heatTransferLimitedPhaseChange" || type == "massDiffusionLimitedPhaseChange" || type == "wallBoiling" ||
-        type == "reactionDrivenPhaseChange") {
+    if (type == "heatTransferLimitedPhaseChange" || type == "massDiffusionLimitedPhaseChange" ||
+        type == "wallBoiling" || type == "reactionDrivenPhaseChange") {
         // OpenFOAM 13 multiphaseEuler phase change: the Euler solver reads
         // the model (foundationPhaseChange options add nothing themselves).
         const Dictionary& c = coeffsOf(o, type);

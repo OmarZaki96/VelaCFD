@@ -1,0 +1,1 @@
+- fvDOM radiation in OpenFOAM v2412 and later cases: `greyDiffusiveRadiation` walls now apply the external flux `qRadExt` (along `qRadExtDir`, or along each face's inward normal when no direction is given), as v2412 does. Before, the entries were read as unused and the flux was left out.

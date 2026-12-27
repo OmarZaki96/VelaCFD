@@ -67,8 +67,8 @@ void readPlane(const io::Dictionary& dict, PPoint& origin, PPoint& normal, const
     if (of13 && !dict.found("planeType")) {
         const bool eq = dict.found("a") || dict.found("b") || dict.found("c") || dict.found("d");
         const bool emb = dict.found("point1") || dict.found("point2") || dict.found("point3");
-        const bool pn = dict.found("point") || dict.found("basePoint") || dict.found("normal") ||
-                        dict.found("normalVector");
+        const bool pn =
+            dict.found("point") || dict.found("basePoint") || dict.found("normal") || dict.found("normalVector");
         if (eq + emb + pn != 1) dict.get<std::string>("planeType");  // OpenFOAM's error: no planeType
         type = eq ? "planeEquation" : emb ? "embeddedPoints" : "pointAndNormal";
         inferred = true;
