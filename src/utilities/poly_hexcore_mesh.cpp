@@ -1693,6 +1693,7 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
     std::unordered_map<label, Lattice> latOf;  // lattice point ids
     latticeId.reserve(nLeaves + nLeaves / 4);  // about one corner point per cube
     std::vector<char> isSheetPoint;            // on a sheet: crossings, sheet-snapped points
+    std::vector<char> isZoneCrossing;          // a sheet crossing of a zone surface
     // Where a point not yet numbered goes, and whether it is snapped (1)
     // or a sheet point (2), looked up with blockIds.
     struct NewPoint {
@@ -1795,6 +1796,10 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
         const label id = static_cast<label>(points.size()) - 1;
         isSheetPoint.resize(points.size(), 0);
         isSheetPoint[static_cast<std::size_t>(id)] = 1;
+        if (zoneSheet) {
+            isZoneCrossing.resize(points.size(), 0);
+            isZoneCrossing[static_cast<std::size_t>(id)] = 1;
+        }
         sheetId.emplace(k, id);
         return id;
     };
@@ -2463,6 +2468,8 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                 quad = {sa.f, sb.f, sb.o, sa.o};
         }
         bool quadSplit = false;
+        // Wall lines where a zone surface ends on the wall (addWallSplit).
+        std::set<std::pair<label, label>> zoneWallLines;
         // A wall loop of more than wallFanPoints points is split into a fan
         // of triangles around its centre moved onto the surface, which
         // follows the surface inside the cube and keeps the faces planar.
@@ -2506,11 +2513,20 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     at.push_back(i);
                     anyChord = anyChord || chordSheetPoint(loop[i]);
                 }
-            if (anyChord && at.size() == 2 && at[1] - at[0] >= 2 && loop.size() - (at[1] - at[0]) >= 2) {
+            // Or two crossings of a zone surface on the cube's edges: the
+            // zone ends on this wall (propeller's cylinder cap on the
+            // stem) and is closed along the same line.
+            auto zoneCrossing = [&](label q) {
+                return static_cast<std::size_t>(q) < isZoneCrossing.size() &&
+                       isZoneCrossing[static_cast<std::size_t>(q)];
+            };
+            const bool zoneEnds = at.size() == 2 && zoneCrossing(loop[at[0]]) && zoneCrossing(loop[at[1]]);
+            if ((anyChord || zoneEnds) && at.size() == 2 && at[1] - at[0] >= 2 && loop.size() - (at[1] - at[0]) >= 2) {
                 std::vector<label> a(loop.begin() + static_cast<std::ptrdiff_t>(at[0]),
                                      loop.begin() + static_cast<std::ptrdiff_t>(at[1]) + 1);
                 std::vector<label> b(loop.begin() + static_cast<std::ptrdiff_t>(at[1]), loop.end());
                 b.insert(b.end(), loop.begin(), loop.begin() + static_cast<std::ptrdiff_t>(at[0]) + 1);
+                if (!anyChord) zoneWallLines.insert(std::minmax(loop[at[0]], loop[at[1]]));
                 ++stats.sheetWallSplits;
                 addWall(a);
                 addWall(b);
@@ -2633,7 +2649,9 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
                     const label p0 = f.v[k], p1 = f.v[(k + 1) % f.v.size()];
                     // On a wall face only the line across it that ends at a
                     // chord sheet point (addWallSplit).
-                    if (f.wall && !(chordSheetPoint(p0) || chordSheetPoint(p1))) continue;
+                    if (f.wall && !(chordSheetPoint(p0) || chordSheetPoint(p1)) &&
+                        !zoneWallLines.count(std::minmax(p0, p1)))
+                        continue;
                     if (sheetPoint(p0) && sheetPoint(p1)) chords.emplace(p0, p1);
                 }
             }
@@ -8773,8 +8791,25 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 // wall's crossings of the next lattice plane): all its points
                 // within a tenth of its size of the surface, between cells on
                 // the surface's two sides.
+                // Points on walls (boundary faces of patches other than the
+                // zone's own sides): a near face must touch one.
+                std::vector<char> onWall(static_cast<std::size_t>(mesh.nPoints()), 0);
+                for (const Patch& pp : mesh.patches) {
+                    if (pp.name == patchNames[static_cast<std::size_t>(z.patchOut)] ||
+                        pp.name == patchNames[static_cast<std::size_t>(z.patchIn)])
+                        continue;
+                    for (label f = pp.start; f < pp.start + pp.size; ++f)
+                        for (label k = 0; k < mesh.faceSize(f); ++k)
+                            onWall[static_cast<std::size_t>(mesh.face(f)[k])] = 1;
+                }
                 auto nearZone = [&](label f) -> int {
                     const label n = mesh.faceSize(f);
+                    {
+                        bool touches = false;
+                        for (label k = 0; k < n && !touches; ++k)
+                            touches = onWall[static_cast<std::size_t>(mesh.face(f)[k])] != 0;
+                        if (!touches) return -1;
+                    }
                     D3 c{0, 0, 0};
                     double edge = 0;
                     for (label k = 0; k < n; ++k) {
