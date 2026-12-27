@@ -1439,10 +1439,11 @@ std::string fieldPath(const std::string& dir, const std::string& region, const s
 }  // namespace
 
 namespace {
-// OpenFOAM 14 writes the Crank-Nicolson scheme's state under the scheme's
-// name: CrankNicolson:ddt0(U), CrankNicolson:ddtCorrDdt0(phi).
+// OpenFOAM 13 and 14 write the Crank-Nicolson scheme's state under the
+// scheme's name (typedName): CrankNicolson:ddt0(U),
+// CrankNicolson:ddtCorrDdt0(phi).
 std::string crankNicolsonStateName(const std::string& name) {
-    if (foundationVersion() >= 14 && (name.rfind("ddt0(", 0) == 0 || name.rfind("ddtCorrDdt0(", 0) == 0))
+    if (foundationDialect() && (name.rfind("ddt0(", 0) == 0 || name.rfind("ddtCorrDdt0(", 0) == 0))
         return "CrankNicolson:" + name;
     return std::string();
 }
