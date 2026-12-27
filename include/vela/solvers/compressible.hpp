@@ -148,6 +148,10 @@ public:
                         bool fieldSeen = false) const;
     mutable std::vector<const void*> bwSeen13_;
     mutable long long bwSeenStep13_ = -1;
+    // OpenFOAM 13/14 restart: the fields with no <field>_0 file (he and K
+    // never have one), which make their old level lazily in the first
+    // step, as on time step 1.
+    std::vector<const void*> restartLazy13_;
     // rho = thermo.rho() (cells and boundary faces).
     void rhoFromThermo();
     // K = 0.5 |U|^2 (cells and boundary faces).

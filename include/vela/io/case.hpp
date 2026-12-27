@@ -96,6 +96,15 @@ int esiBannerVersion(const std::string& caseDir);
 // (openfoam.org, "Version: 14" gives 14); 0 without such a banner. Vela
 // reads OpenFOAM 14 cases with OpenFOAM 13's solver forms.
 int foundationBannerVersion(const std::string& caseDir);
+// A model's coefficient dictionary inside <d>: in an OpenFOAM 14 case
+// (banner of the running case) OpenFOAM 14's optionalTypeDict, i.e. the
+// sub-dictionary <type>, else <type>Coeffs, else <d> itself (an entry
+// <type> that is not a dictionary also gives <d>); otherwise
+// <type>Coeffs, else <d> (optionalSubDict, all other releases).
+const Dictionary& modelTypeDict(const Dictionary& d, const std::string& type);
+// foundationBannerVersion(notices().caseDir()) >= 14, remembered per case
+// directory (cheap to call while setting up fields and models).
+bool foundation14Case();
 // The Foundation release whose forms apply (set from the banner when a
 // utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
 void setFoundationVersion(int version);
@@ -334,6 +343,9 @@ public:
     // Read <time>/<name>; the mesh must have been read first.
     FieldData readField(const std::string& name, const std::string& time) const;
     bool hasField(const std::string& name, const std::string& time) const;
+    // The file a field is stored under at a time: its name, or OpenFOAM
+    // 14's CrankNicolson:<name> for the scheme's ddt0 state.
+    std::string storedFieldName(const std::string& name, const std::string& time) const;
 
     // Write fields into <case>/<timeName>/ plus uniform/time, using the
     // controlDict write options unless `opts` is given. deltaT0: the

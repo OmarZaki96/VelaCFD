@@ -412,8 +412,8 @@ void writeCloseness13(const fs::path& root, const std::string& name, const Surfa
         os << '\n';
         count = 0;
     };
-    os << "# vtk DataFile Version 2.0\n" << name << "\nASCII\nDATASET POLYDATA\nPOINTS " << surf.points.size()
-       << " float\n";
+    os << "# vtk DataFile Version 2.0\n"
+       << name << "\nASCII\nDATASET POLYDATA\nPOINTS " << surf.points.size() << " float\n";
     for (const D3& q : surf.points) {
         item(fl(q.x));
         item(fl(q.y));
@@ -1753,13 +1753,16 @@ int runSurfaceFeatures(const std::vector<std::string>& args) {
                 {
                     std::ostringstream st;
                     st << std::setprecision(infoPrec) << "Constructing feature set from included angle "
-                       << opt.includedAngle * (kPi / 180.0)
-                       << "\nSelecting edges purely based on geometric tests: "
+                       << opt.includedAngle * (kPi / 180.0) << "\nSelecting edges purely based on geometric tests: "
                        << (opt.geometricTestOnly ? "yes" : "no") << "\n";
                     if (trim && (opt.minElem > 0 || opt.minLen > 0))
                         st << "Removing features of length < "
                            << (trim->found("minLen") ? opt.minLen : -1.0 / std::numeric_limits<double>::epsilon())
                            << "\nRemoving features with number of edges < " << opt.minElem << "\n";
+                    if (!opt.nonManifoldEdges)
+                        st << "Removing all non-manifold edges (edges with > 2 connected faces) unless they cross "
+                              "multiple regions\n";
+                    if (!opt.openEdges) st << "Removing all open edges (edges with 1 connected face)\n";
                     std::cout << st.str();
                 }
                 Result R;

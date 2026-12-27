@@ -503,11 +503,13 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             // OpenFOAM 13 mappedInternal: the cells containing the face
             // centres moved by the offset (mappedInternalPatchBase).
             if (info.type == "mappedInternal") {
-                if (d.found("neighbourRegion"))
-                    refuse("mappedSampleMode",
-                           d.sourceName() + ": " + d.path() +
-                               ": a mappedInternal patch sampling another region is not supported yet");
-                readMapping(d, p.size, p.mapping);
+                // (neighbourRegion: checked where the mapping is set up, which
+                // knows the mesh's own region; not the mapped patches'
+                // neighbourRegion/neighbourPatch form.)
+                Dictionary md = d;
+                md.remove("neighbourRegion");
+                readMapping(md, p.size, p.mapping);
+                d.readIfPresent("neighbourRegion", p.mapping.sampleRegion);
                 p.mapping.sampleMode = "nearestCell";
                 p.mapping.lowestCell = true;
                 // offsetMode direction: face centre + offset.
@@ -717,10 +719,10 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     // utilities; see WriteOptions::pointsMinPrecision).
     WriteOptions popts = opts;
     if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
-    // OpenFOAM 14 writes mesh points at full precision: max(writePrecision,
-    // log10(1/small) = 15) (IOstream::fullPrecision).
+    // OpenFOAM 14 writes mesh points at least at full precision
+    // (log10(1/small) = 15); a higher writePrecision is kept.
     if (foundationVersion() >= 14 && opts.pointsFullPrecision14 && popts.precision > 0)
-        popts.precision = std::max(opts.precision, 15);
+        popts.precision = std::max(popts.precision, 15);
     std::string s = fileHeader("vectorField", location, object, popts);
     const std::size_t at = s.size();
     const std::size_t n = points.size();
@@ -754,6 +756,18 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
 }
 
 // A patch's boundary entry as OpenFOAM's polyPatch::write lays it out:
+// The groups of a group list held as one text word ("List<word> 2 ( a b
+// )", as utilities set it); empty when it is not one.
+static std::vector<std::string> groupsOfWord(const std::string& text) {
+    std::vector<std::string> out;
+    const auto open = text.find('('), close = text.rfind(')');
+    if (text.rfind("List<word>", 0) != 0 || open == std::string::npos || close == std::string::npos || close < open)
+        return {};
+    std::istringstream is(text.substr(open + 1, close - open - 1));
+    for (std::string w; is >> w;) out.push_back(w);
+    return out;
+}
+
 // type, physicalType, inGroups, nFaces, startFace, then the type's own
 // entries. Scalars are written the way an OpenFOAM stream does (6
 // significant digits).
@@ -828,6 +842,19 @@ Dictionary writtenPatchDict(const Patch& p, const PatchInfo* info, int precision
             for (std::size_t i = 0; i < groups.size(); ++i) text += (i ? " " : "") + groups[i];
             // (An empty group list is not written.)
             if (!groups.empty()) d.setText("inGroups", text + ")");
+        } else if (g && plain && foundationDialect() && g->stream().size() == 1 && !groupsOfWord(groups[0]).empty()) {
+            // OpenFOAM 13 (List::writeEntry): a word list of one on its line,
+            // a longer one a word per line.
+            const std::vector<std::string> names = groupsOfWord(groups[0]);
+            if (names.size() == 1) {
+                d.setText("inGroups", "List<word> 1(" + names[0] + ")");
+            } else {
+                TokenList toks{Token::makeWord("List<word>"), Token::makeLabel(static_cast<std::int64_t>(names.size())),
+                               Token::makePunct('(')};
+                for (const std::string& n : names) toks.push_back(Token::makeWord(n));
+                toks.push_back(Token::makePunct(')'));
+                d.set("inGroups", std::move(toks));
+            }
         } else if (g) {
             copy(g);
         }

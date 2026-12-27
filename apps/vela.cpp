@@ -1737,6 +1737,25 @@ int main(int argc, char** argv) {
         // own -postProcess.
         bool withSolver = false;
         for (int i = 2; i + 1 < argc; ++i) withSolver = withSolver || std::string(argv[i]) == "-solver";
+        // -solver multiphaseEuler with populationBalanceSetSizeDistribution
+        // functions (system/<name> of that type) is foamPostProcess's own.
+        if (withSolver) {
+            std::string dir = ".";
+            for (int i = 2; i + 1 < argc; ++i)
+                if (std::string(argv[i]) == "-case") dir = argv[i + 1];
+            for (int i = 2; i + 1 < argc; ++i) {
+                if (std::string(argv[i]) != "-func") continue;
+                const std::string file = dir + "/system/" + argv[i + 1];
+                if (!std::filesystem::is_regular_file(file)) continue;
+                io::ParseOptions po;
+                po.caseDir = dir;
+                po.foundation = true;
+                io::Dictionary d = io::readDictionary(file, po);
+                if (const io::Dictionary* sub = d.findDict(argv[i + 1])) d = *sub;
+                if (d.getOrDefault<std::string>("type", "") == "populationBalanceSetSizeDistribution")
+                    withSolver = false;
+            }
+        }
         if (!withSolver) return utilities::runFoamPostProcess(std::vector<std::string>(argv + 2, argv + argc));
         static std::string postFlag = "-postProcess";
         std::vector<char*> pargs{argv[0]};

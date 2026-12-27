@@ -396,7 +396,7 @@ private:
     bool writeResidualFields_ = false;
     bool residualsInitialised_ = false;
     std::vector<std::string> residualFields_;  // registered "initialResidual:<field>" names
-    std::vector<std::string> userFields_;  // as listed
+    std::vector<std::string> userFields_;      // as listed
     std::vector<std::string> fields_;
     bool headerWritten_ = false;
     std::vector<std::string> columnFields_;  // fields in the header
@@ -666,13 +666,14 @@ public:
     std::string type() const override { return "fieldAverage"; }
     void execute() override;
     void write() override;
-    // writeAveragingProperties: each field's totalIter and totalTime.
-    std::string stateEntry() const override;
     // The means are mapped to the new mesh like the solver's fields.
     bool supportsMeshChange() const override { return true; }
     std::vector<io::FieldData> mappedFields() const override;
     void releaseMesh() override;
     void setMappedFields(const std::vector<io::FieldData>& fields) override;
+    // v1912/v2412: per field its totalIter and totalTime (and v2412 window
+    // entries) in uniform/functionObjects/functionObjectProperties.
+    std::string stateEntry() const override;
 
 private:
     struct Item {
@@ -1137,11 +1138,6 @@ private:
     scalar boundsMag_ = 0;
 };
 
-// A decomposed run's undecomposed mesh with decomposePar's addressing
-// (sets_of13.cpp): OpenFOAM 13's sets and streamlines track across the
-// processors, so Vela samples on the whole mesh on the master.
-struct DecomposedSampleMesh;
-
 // sets in OpenFOAM 13's form (sets_of13.cpp): particle-tracked line sets,
 // one raw <set>.xy file per set with a header.
 class SetsOF13 : public FunctionObject {
@@ -1165,7 +1161,6 @@ private:
     std::string interp_;
     bool csv_ = false;  // setFormat csv: comma-separated, unaligned
     std::vector<Set> sets_;
-    std::shared_ptr<DecomposedSampleMesh> decomposed_;
 };
 
 // interfaceHeight in OpenFOAM 13's form: at each location, a lineCellFace
@@ -1221,7 +1216,8 @@ private:
     std::vector<std::string> missingSeedPatches_;
     // A decomposed run: the tracks on the undecomposed mesh (decomposePar's
     // addressing), as OpenFOAM 13 tracks across the processors.
-    std::shared_ptr<DecomposedSampleMesh> decomposed_;
+    struct Decomposed;
+    std::shared_ptr<Decomposed> decomposed_;
 };
 
 // surfaces: patch values of fields on `type patch` surfaces, written in
@@ -1652,6 +1648,16 @@ private:
     std::string field_;
 };
 
+// phaseMap (OpenFOAM 13 multiphaseEuler): writes alpha.map, the phase
+// index weighted by the phase fractions, at write times.
+class PhaseMap13 : public FunctionObject {
+public:
+    PhaseMap13(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "phaseMap"; }
+    void execute() override {}
+    void write() override;
+};
+
 class RemoveObjects13 : public FunctionObject {
 public:
     RemoveObjects13(Host& host, std::string name, const io::Dictionary& dict)
@@ -1698,7 +1704,14 @@ public:
     void write() override;
 
 private:
-    enum class Fn { numberConcentration, numberDensity, volumeConcentration, volumeDensity, areaConcentration, areaDensity };
+    enum class Fn {
+        numberConcentration,
+        numberDensity,
+        volumeConcentration,
+        volumeDensity,
+        areaConcentration,
+        areaDensity
+    };
     enum class Coord { volume, area, diameter, projectedAreaDiameter };
     enum class Weight { numberConcentration, volumeConcentration, areaConcentration, cellVolume };
     double average(const PopulationBalanceView::SizeGroup& g, Coord c, const std::vector<scalar>& alpha,
@@ -3347,8 +3360,7 @@ private:
     int gradient(const F& field, int* nc, const double** cells, const double** boundary);
     static int gradValuesCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
                             const double** gradCells, const double** gradBoundary);
-    static int writeIOFieldCb(void* host, const char* instance, const char* name, int nc, long n,
-                              const double* values);
+    static int writeIOFieldCb(void* host, const char* instance, const char* name, int nc, long n, const double* values);
     int gradValues(const char* name, int nc, const double* cells, const double* boundary, const double** gradCells,
                    const double** gradBoundary);
     void releaseMesh() override;

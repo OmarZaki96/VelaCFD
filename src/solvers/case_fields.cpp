@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/solvers/case_fields.hpp"
 
+#include <array>
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
@@ -193,6 +194,9 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
                 pd.dict.setText("plenumTemperature", buf);
             }
         }
+        // OpenFOAM 13's codedFixedValue writes fixedValue's part (type,
+        // value) before its code entries.
+        pd.valueAfterType = io::foundationDialect() && pd.type == "codedFixedValue";
         // State written back by the condition (syringePressure's ams).
         for (const auto& [key, text] : pf.stateEntries()) pd.dict.setText(key, text);
         for (const std::string& key : pf.droppedEntries()) pd.dict.remove(key);
@@ -322,6 +326,14 @@ io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name
     out.className = FieldTraits<T>::nComponents == 1 ? "surfaceScalarField" : "surfaceVectorField";
     out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
+    // OpenFOAM (v1712 on) marks fluxes oriented, and v2412's decomposePar
+    // negates only oriented fields on the processor faces whose owner
+    // side changes: without it a decomposed restart reads phi and meshPhi
+    // with the wrong sign there.
+    if (FieldTraits<T>::nComponents == 1 && !io::foundationDialect()) {
+        static const std::array<double, 7> vol{0, 3, -1, 0, 0, 0, 0}, mass{1, 0, -1, 0, 0, 0, 0};
+        if (dims.exponents == vol || dims.exponents == mass) out.extra.setText("oriented", "oriented");
+    }
     out.internalUniform = false;
     // Internal faces of the polyMesh only; coupled faces are written as
     // their patches' values.

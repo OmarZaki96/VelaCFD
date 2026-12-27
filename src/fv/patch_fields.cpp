@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/patch_fields.hpp"
 
+#include <cstdio>
 #include <stdexcept>
 #include <type_traits>
 
@@ -1639,6 +1640,20 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "contactAngle" && io::foundationDialect() && spec.dict && !spec.dict->isDict("contactAngle") &&
             spec.dict->found("theta0"))
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
+        // The same condition as OpenFOAM 13/14 write it back at a write
+        // time: contactAngle { type constant; theta0 ...; }.
+        if (t == "contactAngle" && io::foundationDialect() && spec.dict && spec.dict->isDict("contactAngle")) {
+            const io::Dictionary& m = spec.dict->subDict("contactAngle");
+            if (m.get<std::string>("type") == "constant" && m.found("theta0")) {
+                PatchFieldSpec<scalar> s = spec;
+                auto d = std::make_shared<io::Dictionary>(*spec.dict);
+                char buf[40];
+                std::snprintf(buf, sizeof buf, "%.17g", static_cast<double>(m.get<scalar>("theta0")));
+                d->setText("theta0", buf);
+                s.dict = d;
+                return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, s);
+            }
+        }
         // multiphaseInterFoam's alphaContactAngle: zero gradient for the
         // phase fraction; the angles (thetaProperties) turn the interface
         // normal in the solver.

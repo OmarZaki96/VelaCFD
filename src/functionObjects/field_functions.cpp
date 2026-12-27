@@ -2102,7 +2102,6 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
                                << "\n";
             }
         }
-        host.log() << "\n";
     }
 }
 

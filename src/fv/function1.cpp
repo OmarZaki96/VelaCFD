@@ -554,6 +554,14 @@ std::string caseFile(std::string file, const io::Dictionary& owner) {
                                      " is not set");
         file = value + (end == std::string::npos ? std::string() : file.substr(end + (braced ? 1 : 0)));
     }
+    // A relative name is opened from OpenFOAM's working directory, the case
+    // itself, so a decomposed run's processorN/ is not part of it.
+    if (!file.empty() && file[0] != '/') {
+        const std::size_t k = src.find_last_of('/');
+        const std::string last = k == std::string::npos ? src : src.substr(k + 1);
+        if (last.rfind("processor", 0) == 0 && last.size() > 9 && std::isdigit(static_cast<unsigned char>(last[9])))
+            src = k == std::string::npos ? std::string(".") : src.substr(0, k);
+    }
     if (file.empty() || file[0] != '/') file = src + "/" + file;
     return file;
 }
@@ -1163,7 +1171,8 @@ std::unique_ptr<Function1<T>> Function1<T>::New(const std::string& key, const io
     if (!ts.peek().isWord()) fail(dict, key, "expected a Function1 type or value");
     const std::string type = ts.next().text;
     // Coefficients: "<key>Coeffs" if present, else the enclosing dictionary.
-    const io::Dictionary* coeffs = dict.findDict(key + "Coeffs");
+    // OpenFOAM 14 no longer reads <key>Coeffs: always the enclosing one.
+    const io::Dictionary* coeffs = io::foundation14Case() ? nullptr : dict.findDict(key + "Coeffs");
     auto f = build<T>(key, type, &ts, coeffs ? *coeffs : dict, dict);
     if (!ts.eof()) fail(dict, key, "unexpected tokens after the " + type + " definition");
     return f;

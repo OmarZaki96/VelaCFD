@@ -610,10 +610,10 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
             const std::string& s = argv[i];
             const bool more = i + 1 < argv.size();
             if (s == "-help" || s == "-h" || s == "--help") {
-                std::cout
-                    << "Usage: vela foamDictionary [-entry <name>] [-keywords] [-value] [-set <value>]\n"
-                       "       [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision|-writePrecision <n>] [-quiet] <dict>\n"
-                       "Print, query and change a dictionary file, as OpenFOAM's foamDictionary does.\n";
+                std::cout << "Usage: vela foamDictionary [-entry <name>] [-keywords] [-value] [-set <value>]\n"
+                             "       [-add <value>] [-remove] [-diff <dict>] [-expand] [-precision|-writePrecision "
+                             "<n>] [-quiet] <dict>\n"
+                             "Print, query and change a dictionary file, as OpenFOAM's foamDictionary does.\n";
                 return 0;
             } else if (s == "-entry" && more) {
                 entryName = argv[++i];
@@ -633,7 +633,8 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 outputFile = argv[++i];
             } else if (s == "-diff" && more) {
                 diffFile = argv[++i];
-            } else if ((s == "-precision" || s == "-writePrecision") && more) {  // OpenFOAM 13 spells it -writePrecision
+            } else if ((s == "-precision" || s == "-writePrecision") &&
+                       more) {  // OpenFOAM 13 spells it -writePrecision
                 const std::string p = argv[++i];
                 std::size_t used = 0;
                 int v = 0;
@@ -881,11 +882,12 @@ int runFoamDictionaryImpl(const std::vector<std::string>& argv) {
                 const bool overwrite = setValue.has_value();
                 setEntry(dict, dictPart, key, overwrite ? *setValue : *addValue, overwrite);
                 changed = true;
-                // OpenFOAM 13/14: "New entry <entry>" for -set, nothing for -add.
                 if (io::foundationDialect()) {
+                    // OpenFOAM 13 prints the new entry of a -set ("New
+                    // entry " and the entry, then endl), nothing for -add.
                     if (overwrite)
                         if (const io::Entry* e = searchScoped(dict, scoped, true))
-                            std::cout << "New entry " << entryText(*e);
+                            std::cout << "New entry " << entryText(*e) << "\n";
                 } else if (const io::Entry* e = searchScoped(dict, scoped, true)) {
                     std::cout << entryText(*e);
                 }

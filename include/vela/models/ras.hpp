@@ -6,6 +6,7 @@
 // standard wall functions they use.
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <type_traits>
@@ -194,8 +195,13 @@ WallDistance exactWallDistance(const PolyMesh& mesh, const std::vector<Vec3>& ce
 // No transfer across coupled patches.
 // skipWallFaces (per face, both waves): wall faces that seed nothing
 // (OpenFOAM 13 wallDist minFaceFraction on non-conformal walls).
+// wallData (per boundary face) and yPlusCutOff: as meshWaveWallDistance
+// (OpenFOAM 13 WallLocationYPlus, vanDriest): the correction wave carries
+// the wall face's data into d.data and rejects an update whose
+// distance/data reaches yPlusCutOff.
 void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, label nCorrections, WallDistance& d,
-                                   const Couplings* ncc = nullptr, const std::vector<char>* skipWallFaces = nullptr);
+                                   const Couplings* ncc = nullptr, const std::vector<char>* skipWallFaces = nullptr,
+                                   const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
@@ -225,6 +231,10 @@ public:
     // allow device lambdas in private or protected member functions.
     // Updates nuEff = nu + nut on cells and boundary faces.
     void updateNuEff();
+    void refreshViscosity(const fv::volScalarField* rhoNu) override {
+        correctViscosity(rhoNu);
+        updateNuEff();
+    }
     // nut/sigma + nu on cells and boundary faces (DkEff, DepsilonEff, ...).
     fv::volScalarField diffusivity(const std::string& name, scalar sigma) const;
     // s (nut + nu) on cells and boundary faces (DReThetatEff, DgammaIntEff).
@@ -499,6 +509,9 @@ protected:
     // OpenFOAM 13's mixtureKEpsilon::correctNut does not bound epsilon.
     bool correctNutBounds13_ = true;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
+    // OpenFOAM 13 <model>:G after the wall functions, kept for function
+    // objects (controlDict cacheTemporaryObjects, writeObjects).
+    std::unique_ptr<fv::volScalarField> cachedG_;
     bool rng_ = false;
     // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
     // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), Gcoef = Cg Cmu k (g & grad(rho))
@@ -760,6 +773,9 @@ public:
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;
     // Dissipation of k divided by k: betaStar omega.
     virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const;
+    // F23 of this correct() while epsilonByk runs (OpenFOAM 13/14
+    // kOmegaSSTDES FDES), else null.
+    const fv::volScalarField* epsF23_ = nullptr;
     // OpenFOAM v2412 kOmegaSSTDES/DDES useSigma: S2 (cells and boundary
     // faces) replaced by the sigma strain where the model is in LES mode;
     // true when it did, and GbyNu0 is then S2 itself.
@@ -941,6 +957,8 @@ public:
     // Public for nvcc (device lambdas).
     // nut = min(CmuKEps k^2/epsilon, Cmu v2 Ts), then the nut wall functions.
     void correctNutV2f();
+    // OpenFOAM 13/14 v2f boundEpsilon: epsilon >= CmuKEps k^2/(nutMaxCoeff nu).
+    void boundEpsilonV2f13();
     // v2WallFunction and fWallFunction wall-face values.
     void v2WallFunction();
     void fWallFunction();
@@ -1030,7 +1048,8 @@ public:
     // Public for nvcc (device lambdas).
     // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
     // wall functions.
-    void correctNutLowRe();
+    void correctNutLowRe(const Array<scalar>* fMuCells = nullptr, const Array<scalar>* fMuFaces = nullptr);
+    void fMuField(Array<scalar>& cells, Array<scalar>& faces) const;
     // Epsilon sources on cells from G: explicit su, implicit sp, and the
     // LienLeschziner extra source E (added separately, as OpenFOAM does).
     void epsilonSources(const Array<scalar>& G, Array<scalar>& su, Array<scalar>& sp, Array<scalar>& e) const;
@@ -1065,6 +1084,12 @@ public:
     void epsilonSources(const Array<scalar>& G, Array<scalar>& su, Array<scalar>& sp, Array<scalar>& e) const;
 
 private:
+    // yStar + small in fMu and E: SMALL in v1912, DBL_EPSILON in OpenFOAM 13/14.
+    scalar yStarSmall() const {
+        if (foundation_ && sizeof(scalar) == 8) return std::numeric_limits<scalar>::epsilon();
+        return sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    }
+
     Kind kind_;
     scalar Cmu1_ = 1.25, Cmu2_ = 0.9, Cbeta_ = 1000.0, Cbeta1_ = 3.0, Cbeta2_ = 15.0, Cbeta3_ = -19.0;
     scalar Cgamma1_ = 16.0, Cgamma2_ = 16.0, Cgamma4_ = -80.0, kappa_ = 0.41, Anu_ = 0.0198, AE_ = 0.00375;
@@ -1097,8 +1122,14 @@ public:
     // q = sqrt(k) and zeta = epsilon/(2q) data with k's and epsilon's patch
     // types (inletOutlet with inletValue 0, as OpenFOAM's by-type patches).
     io::FieldData derivedData(const io::FieldData& from, const std::string& name, bool isQ) const;
+    // OpenFOAM 13/14 read q and zeta when present (READ_IF_PRESENT; ESI
+    // versions never read them); otherwise derivedData.
+    io::FieldData startData(const ModelContext& mc, const io::FieldData& from, const std::string& name, bool isQ) const;
     // k = q^2 and epsilon = 2 q zeta (cells and boundary faces).
     void updateKEpsilon();
+    // OpenFOAM 13/14 boundZeta: zeta = max(zeta, Cmu q^3/(2 nutMaxCoeff nu))
+    // in place of bound(zeta, zetaMin), on the cells and assignable patches.
+    void boundZeta13();
 
 private:
     scalar sigmaZeta_ = 1.3;
@@ -1151,11 +1182,14 @@ public:
     fv::volScalarField alphaDiffusivity(const std::string& name, const fv::volScalarField& alphaT, scalar sigma) const;
     // nu |grad(sqrt(k))|^2 on cells.
     void dissipationD(const fv::volScalarField& k, Array<scalar>& D) const;
+    // kSum_ = kt + kl (public for nvcc: it holds a device lambda).
+    void updateKSum();
 
 private:
     Coeffs c_;
     io::FieldData ktData_, klData_, omegaData_;
     fv::volScalarField kt_, kl_, omega_;
+    fv::volScalarField kSum_;  // kt + kl: OpenFOAM's k() for nutkWallFunction walls
     Array<scalar> yCells_, yBoundary_;
 };
 
@@ -1182,8 +1216,11 @@ public:
 
     // Public for nvcc (device lambdas).
     // nut = nuTilda fv1(chi) on cells and boundary faces, then the nut wall
-    // functions.
-    void correctNut();
+    // functions. With lagged (OpenFOAM 13/14 correct()), fv1 is the one
+    // stored before the nuTilda solve (fv1Cells_/fv1Faces_).
+    void correctNut(bool lagged = false);
+    // fv1(chi) of the current nuTilda into fv1Cells_/fv1Faces_.
+    void storeFv1();
     // Wall distance of the cells.
     const Array<scalar>& yCells() const { return y_; }
     // Wall distance of the boundary faces (OpenFOAM's wallDist y boundary
@@ -1203,6 +1240,7 @@ protected:
     fv::volScalarField kZero_;  // k for nutkWallFunction patches (SA defines no k)
     Array<scalar> y_;
     std::vector<scalar> yBoundary_;
+    Array<scalar> fv1Cells_, fv1Faces_;
 };
 
 // kL (OpenFOAM v2412 atmosphericModels): one-equation k model with the

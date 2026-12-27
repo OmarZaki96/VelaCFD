@@ -33,6 +33,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
+#include "vela/mesh/mapped.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
@@ -1463,8 +1464,7 @@ PressureInletOutletVelocityPatchField::PressureInletOutletVelocityPatchField(con
             // OpenFOAM 14 also writes per-face values (`nonuniform List`,
             // as its decomposePar does).
             const io::Entry* te = spec.dict->findEntry("tangentialVelocity");
-            const bool faceValues =
-                !te->isDict() && !te->stream().empty() && te->stream().front().isWord("nonuniform");
+            const bool faceValues = !te->isDict() && !te->stream().empty() && te->stream().front().isWord("nonuniform");
             if (!faceValues && (io::foundationDialect() || te->isDict())) {
                 tangentialFn_ = Function1<Vec3>::New("tangentialVelocity", *spec.dict);
                 tv.assign(static_cast<std::size_t>(size_), tangentialFn_->value(ctx_.registry().time()));
@@ -3593,7 +3593,14 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
     }
     // OpenFOAM Foundation mappedValue `samePatch yes`: another field's
     // values on this patch (any patch type).
-    if (io::foundationDialect() && d.getOrDefault<bool>("samePatch", false)) {
+    // (Decomposed by OpenFOAM 13/14, samePatch is written as
+    // neighbourRegion <this region> and neighbourPatch <this patch>.)
+    const bool samePatchForm = io::foundationDialect() && !vela::isMappedPatchType(p.type) &&
+                               d.found("neighbourPatch") && d.get<std::string>("neighbourPatch") == pn;
+    if (io::foundationDialect() && (d.getOrDefault<bool>("samePatch", false) || samePatchForm)) {
+        if (samePatchForm)
+            for (const char* key : {"neighbourRegion", "neighbourPatch"})
+                if (const io::Entry* e = d.findEntry(key)) e->markUsed();
         const std::string f = d.get<std::string>("field");
         if (f == spec.fieldName)
             throw std::runtime_error("patch " + pn + ": mappedValue with samePatch maps field " + f + " onto itself");

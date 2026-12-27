@@ -28,6 +28,14 @@
 # apart from the values compared above.
 # Must-fail control: wall friction mu 0.05 -> 0.06.
 # Determinism: a second run writes the same files.
+# Decomposed (2 processes, simple 2 1 1: the particles cross the processor
+# patch): vela decomposePar, vela -parallel and vela reconstructPar against
+# OpenFOAM 13's decomposePar, foamRun -parallel and reconstructPar
+# (data/foundationLagrangianCloud/par): the reconstructed particles, the
+# distribution files (ranges and sums over both processes, written by the
+# master), the cloud files, and processor 1's state dictionaries
+# (processorUniform holds the local generators) must be identical. Must-fail
+# control: decomposed 1 2 1 instead (other processes, other streams).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -53,10 +61,23 @@ uniform/outletDistributionProperties uniform/wallsDistributionProperties"
 CMPF="$HERE/compare_lagrangian13_files.py"
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 unset VELA_V1912_FORMS
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+PSTATES="processorUniform/inletState uniform/inletState uniform/dragState"
 
 fresh() {  # dir
     rm -rf "${1:?}"
     cp -r "$REF/case" "$1"
+}
+decomposition() {  # dir "nx ny nz"
+    cat > "$1/system/decomposeParDict" << EOF
+FoamFile { format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+simpleCoeffs { n ($2); }
+EOF
 }
 
 if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
@@ -75,6 +96,25 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
         mkdir -p "$REF/distributions/$fo"
         for f in "$d/$END"/*.xy; do
             gzip -9nc "$f" > "$REF/distributions/$fo/$(basename "$f").gz"
+        done
+    done
+    fresh "$WORK/ofpar"
+    decomposition "$WORK/ofpar" "2 1 1"
+    (cd "$WORK/ofpar" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 2 foamRun -parallel > log.foamRun 2>&1 && reconstructPar -latestTime > log.reconstructPar 2>&1)
+    rm -rf "${REF:?}/par"
+    mkdir -p "$REF/par/processor1/uniform" "$REF/par/processor1/processorUniform"
+    for f in $FIELDS; do
+        gzip -9nc "$WORK/ofpar/$END/Lagrangian/cloud/$f" > "$REF/par/$f.gz"
+    done
+    for f in $PSTATES; do
+        gzip -9nc "$WORK/ofpar/processor1/$END/Lagrangian/cloud/$f" > "$REF/par/processor1/$f.gz"
+    done
+    for d in "$WORK/ofpar/postProcessing"/*/; do
+        fo=$(basename "$d")
+        mkdir -p "$REF/par/distributions/$fo"
+        for f in "$d/$END"/*.xy; do
+            gzip -9nc "$f" > "$REF/par/distributions/$fo/$(basename "$f").gz"
         done
     done
     echo "reference rewritten in $REF"
@@ -128,4 +168,39 @@ for f in $FIELDS; do
     cmp "$WORK/vela/$END/Lagrangian/cloud/$f" "$WORK/again/$END/Lagrangian/cloud/$f"
 done
 diff -r "$WORK/vela/postProcessing" "$WORK/again/postProcessing"
+
+runPar() {  # dir "nx ny nz"
+    fresh "$1"
+    decomposition "$1" "$2"
+    (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 &&
+        "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+        { tail -20 "$1"/log.* 2>/dev/null; return 1; }
+}
+echo "== decomposed (2 processes): reconstructed cloud at $END s"
+runPar "$WORK/par" "2 1 1"
+# shellcheck disable=SC2086
+python3 "$CMP" "$REF/par" "$WORK/par/$END/Lagrangian/cloud" "$TOL" $FIELDS
+python3 "$CMPF" "$REF/par" "$WORK/par/$END/Lagrangian/cloud" U d age
+echo "== decomposed: processor 1's state dictionaries"
+# shellcheck disable=SC2086
+python3 "$CMPF" "$REF/par/processor1" "$WORK/par/processor1/$END/Lagrangian/cloud" $PSTATES
+echo "== decomposed: distributions at $END s"
+n=0
+for g in "$REF/par/distributions"/*/*.xy.gz; do
+    fo=$(basename "$(dirname "$g")")
+    f=$(basename "$g" .gz)
+    out="$WORK/par/postProcessing/$fo/$END/$f"
+    [ -f "$out" ] || { echo "missing $out"; exit 1; }
+    gunzip -c "$g" | cmp - "$out" || { echo "decomposed $fo/$f differs from OpenFOAM 13's"; exit 1; }
+    n=$((n + 1))
+done
+[ "$n" -ge 10 ] || { echo "only $n decomposed distribution files"; exit 1; }
+echo "$n decomposed distribution files identical"
+echo "== must-fail control: decomposed 1 2 1"
+runPar "$WORK/parControl" "1 2 1"
+if python3 "$CMP" "$REF/par" "$WORK/parControl/$END/Lagrangian/cloud" "$TOL" coordinates U; then
+    echo "control passed: the decomposed comparison does not see the decomposition"
+    exit 1
+fi
 echo "foundation_lagrangian_cloud_validation.sh: OK"

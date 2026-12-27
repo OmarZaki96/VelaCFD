@@ -38,7 +38,7 @@ length of one test run. Everything here is set up to keep that bill small.
 
 ## Solver timing cases
 
-When the solvers exist, the build job also generates timing cases with OpenFOAM's
+The build job also generates timing cases with OpenFOAM's
 `blockMesh` (`prepare-cases.sh`, on the free runner). After `ctest`, the pod runs
 each case and the log ends with a `Timing summary` giving the wall time and the
 last `Time =` line. Each case has a 10 min timeout. Currently:

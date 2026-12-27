@@ -3890,8 +3890,8 @@ void PatchCutLayerAverage13::write() {
                 cols.push_back(apply(x));
             }
         } else if (log_) {
-            host_.log() << "    functionObjects::patchCutLayerAverage " << name_ << " cannot find required object "
-                        << f << "\n";
+            host_.log() << "    functionObjects::patchCutLayerAverage " << name_ << " cannot find required object " << f
+                        << "\n";
         }
     }
     if (!parallel::master() || nLayers_ == 0) return;

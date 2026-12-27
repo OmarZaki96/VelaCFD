@@ -187,7 +187,8 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             if (alphaSubCyclesFunction_)
                 io::refuse("nSubCycles",
                            "alpha nSubCycles as a function of the Courant number is read on OpenFOAM 13's "
-                           "multiphaseEuler steps only, which this case cannot use: " + of13Why);
+                           "multiphaseEuler steps only, which this case cannot use: " +
+                               of13Why);
             if (mixture_.on)
                 io::refuse("mixtureKEpsilon",
                            "OpenFOAM 13's mixtureKEpsilon runs on OpenFOAM 13's multiphaseEuler steps only, which "
@@ -217,10 +218,10 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                            "fvModels/" + o->name() + ": phase change runs only in OpenFOAM 13's multiphaseEuler forms");
     // (The IATE diameter model of a multiphase system: OpenFOAM 13's steps only.)
     if (pb13_.on && !of13_)
-        io::refuse("populationBalance", "the OpenFOAM 13 population balance runs on OpenFOAM 13's multiphaseEuler "
-                                        "steps only" +
-                                            (of13Why.empty() ? std::string() : ", which this case cannot use (" +
-                                                                                    of13Why + ")"));
+        io::refuse("populationBalance",
+                   "the OpenFOAM 13 population balance runs on OpenFOAM 13's multiphaseEuler "
+                   "steps only" +
+                       (of13Why.empty() ? std::string() : ", which this case cannot use (" + of13Why + ")"));
     if (multiphaseSystem_ && !of13_)
         for (const Phase& ph : phases_)
             if (ph.iate)
@@ -229,14 +230,16 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     if (meshMoving()) {
         std::string why;
         if (!of13_)
-            io::refuse("dynamicMesh", "constant/dynamicMeshDict: a moving mesh runs on OpenFOAM 13's multiphaseEuler "
-                                      "steps only" +
-                                          (of13Why.empty() ? std::string() : ", which this case cannot use (" +
-                                                                                  of13Why + ")"));
+            io::refuse("dynamicMesh",
+                       "constant/dynamicMeshDict: a moving mesh runs on OpenFOAM 13's multiphaseEuler "
+                       "steps only" +
+                           (of13Why.empty() ? std::string() : ", which this case cannot use (" + of13Why + ")"));
         if (!of13MovingSupported(why))
             io::refuse("dynamicMesh", "OpenFOAM 13 multiphaseEuler: " + why + " is not supported yet");
         setupMeshMotion();
         of13InitUf();
+    } else if (of13_ && !mrf_->empty()) {
+        of13InitMrfUf();
     }
     if (cn_) {
         // Crank-Nicolson: laminar phases (fvm and fvc ddt terms in the
@@ -1813,9 +1816,10 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
             const io::TurbulenceProperties& t = *ph.turbProps;
             if (t.simulationType == "laminar" || !t.turbulence) continue;
             // OpenFOAM 13 multiphaseEuler also has the two-phase kOmegaSSTSato.
-            const bool of13Sato = io::foundationDialect() && t.simulationType == "RAS" &&
-                                  ((t.model == "kOmegaSSTSato" && (nPhases() == 2 || io::foundationCompressibleForms())) ||
-                                   (t.model == "mixtureKEpsilon" && nPhases() == 2));
+            const bool of13Sato =
+                io::foundationDialect() && t.simulationType == "RAS" &&
+                ((t.model == "kOmegaSSTSato" && (nPhases() == 2 || io::foundationCompressibleForms())) ||
+                 (t.model == "mixtureKEpsilon" && nPhases() == 2));
             const bool of13PP = io::foundationDialect() && t.simulationType == "RAS" &&
                                 (t.model == "phasePressure" || (t.model == "kineticTheory" && nPhases() == 2) ||
                                  t.model == "RNGkEpsilon");
@@ -1852,8 +1856,8 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         if (io::foundationDialect()) ph.turbulence->constructionBounds();
         // (OpenFOAM 13's isothermal phases have no thermophysical transport:
         // alphat is neither read nor written.)
-        const bool skipAlphat = io::foundationDialect() && ph.isothermalPhase &&
-                                !case_.hasField("alphat." + ph.name, startTimeName_);
+        const bool skipAlphat =
+            io::foundationDialect() && ph.isothermalPhase && !case_.hasField("alphat." + ph.name, startTimeName_);
         if (reacting_ && !skipAlphat) {
             createPhaseAlphat(i);
         } else if (skipAlphat) {
@@ -2072,7 +2076,8 @@ void TwoPhaseEulerSolver::nicenoNutExtra(int i, fv::volScalarField& extra) const
             const VP Uo = rd(*pj.U);
             const SW o = wr(extra);
             cellsAndFaces(
-                ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) + dd(k, b) * ao(k, b) * magV(U(k, b) - Uo(k, b)); });
+                ctx,
+                VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) + dd(k, b) * ao(k, b) * magV(U(k, b) - Uo(k, b)); });
         }
         return;
     }
@@ -3029,9 +3034,8 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
         const fv::FvView v = ctx_->view();
         if (v.m.V0 != v.m.V)
             parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    o[c] = rDt[c] * (a[c] * r[c] - a0[c] * r0[c] * v.m.V0[c] / v.m.V[c]) + d[c];
-                });
+                nc,
+                VELA_LAMBDA(label c) { o[c] = rDt[c] * (a[c] * r[c] - a0[c] * r0[c] * v.m.V0[c] / v.m.V[c]) + d[c]; });
         else
             parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt[c] * (a[c] * r[c] - a0[c] * r0[c]) + d[c]; });
     }
@@ -3110,8 +3114,8 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     // The other phase's DDtU (two phases), or the multiphase sum.
     const Vec3* ddOther = vmOther || of13_ ? nullptr
-                          : faceMomentum_ ? ugradUPsi_[static_cast<std::size_t>(1 - i)].data()
-                                          : phases_[static_cast<std::size_t>(1 - i)].DDtU.data();
+                          : faceMomentum_  ? ugradUPsi_[static_cast<std::size_t>(1 - i)].data()
+                                           : phases_[static_cast<std::size_t>(1 - i)].DDtU.data();
     fv::volVectorField& U = *ph.U;
     const std::string un = U.name();
     const RDt rDt = rdt();
@@ -4762,7 +4766,8 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
             Array<scalar> tb(nb);
             const SW o = {pStatic_->internal().data(), tb.data()};
             const scalar pRef = foundationPRef_;
-            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = maxS(pr(k, b) + r(k, b) * gh(k, b) + pRef, pMin); });
+            cellsAndFaces(
+                ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = maxS(pr(k, b) + r(k, b) * gh(k, b) + pRef, pMin); });
             assignBoundary(*pStatic_, tb);
         }
         pRghFromP();
@@ -4832,7 +4837,7 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
         ph.phi0 = ph.phi->values().clone();
         if (ph.of13Uf.size() != 0) ph.of13Uf0 = ph.of13Uf.clone();
         if (of13_ && !mrf_->empty()) {
-            // Uf starts as interpolate(U) (OpenFOAM 13 does not read Uf here).
+            // Uf starts as interpolate(U), or as read (of13InitMrfUf).
             if (ph.of13PhiUf.size() == 0) ph.of13PhiUf = fv::fvc::flux(*ph.U).values().clone();
             ph.of13PhiUf0 = ph.of13PhiUf.clone();
         }
@@ -5163,8 +5168,9 @@ void TwoPhaseEulerSolver::correctEnergyTransport(int i) {
     if (of13_) of13BoilingAlphat(i);
     if (!ph.of13JayWalls.empty()) {
         if (!of13_)
-            io::refuse("bc", "alphat." + ph.name +
-                                 ": compressible::alphatJayatillekeWallFunction needs OpenFOAM 13's multiphaseEuler steps");
+            io::refuse("bc",
+                       "alphat." + ph.name +
+                           ": compressible::alphatJayatillekeWallFunction needs OpenFOAM 13's multiphaseEuler steps");
         of13JayatillekeAlphat(i);
     }
     // OpenFOAM 13 alphat_ = rho nut/Prt is a field assignment that a
@@ -5674,6 +5680,15 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
     if (mixture_.initialised) {
         data.push_back(toFieldData(*mixture_.km, mixture_.kmData));
         data.push_back(toFieldData(*mixture_.epsm, mixture_.epsmData));
+        // (OpenFOAM 13: the walls keep their epsilonmWallFunction, which
+        // runs here as a fixed value, so that a restart reads it back.)
+        if (io::foundationDialect())
+            for (io::PatchFieldData& pt : data.back().patches)
+                for (const std::string& w : mixture_.wallPatches)
+                    if (pt.name == w) {
+                        pt.type = "epsilonmWallFunction";
+                        pt.dict.setText("type", pt.type);
+                    }
         data.push_back(toFieldData(*mixture_.Ct2, dimensions(0, 0, 0), "calculated"));
         data.push_back(toFieldData(*mixture_.rhom, dimensions(1, -3, 0), "calculated"));
     }

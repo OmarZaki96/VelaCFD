@@ -200,6 +200,9 @@ public:
     // wallBoilingProperty (OpenFOAM 13 multiphaseEuler): the property field
     // of the case's wallBoiling fvModel; false if there is none.
     virtual bool wallBoilingProperty(const std::string& /*property*/, io::FieldData& /*out*/) const { return false; }
+    // phaseMap (OpenFOAM 13 multiphaseEuler): alpha.map = sum_i i alpha_i
+    // over the phases in order; false if the solver has no phase system.
+    virtual bool phaseMap(io::FieldData& /*out*/) const { return false; }
     // yPlus(phase=...) (OpenFOAM 13 multiphaseEuler): the y+ of that phase
     // on one wall patch, into the boundary-face array out; false if the
     // solver has no such phase.
@@ -323,8 +326,7 @@ public:
         const io::Case* cs = nullptr;
         // The region's own solves of this time step (a solid region's
         // energy); the primary's when unset.
-        std::function<const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>*()>
-            performance;
+        std::function<const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>*()> performance;
     };
     RegionHost(Host& primary, Region r) : p_(primary), r_(std::move(r)) {}
     // Function object types that only read the region's fields and write

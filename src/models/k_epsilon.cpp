@@ -1966,6 +1966,11 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs) : KEpsi
     C3_ = coeff(coeffs, "C3", C3_);
     sigmak_ = coeff(coeffs, "sigmak", sigmak_);
     sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
+    // OpenFOAM v2606's two-layer kEpsilon (default off) blends a one-equation
+    // near-wall layer in; not implemented.
+    if (coeffs.getOrDefault<bool>("twoLayerTreatment", false))
+        io::refuse("kEpsilon",
+                   "twoLayerTreatment true (OpenFOAM v2606 two-layer near-wall blending) is not implemented");
 }
 
 // ======================================================== mixtureKEpsilon
@@ -2039,8 +2044,8 @@ KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeff
     // (OpenFOAM 13 names them granularViscosityModel and
     // granularConductivityModel.)
     const bool f13 = io::foundationDialect();
-    viscosityModel = model(f13 ? "granularViscosityModel" : "viscosityModel",
-                           {"Gidaspow", "Syamlal", "HrenyaSinclair", "none"});
+    viscosityModel =
+        model(f13 ? "granularViscosityModel" : "viscosityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair", "none"});
     conductivityModel =
         model(f13 ? "granularConductivityModel" : "conductivityModel", {"Gidaspow", "Syamlal", "HrenyaSinclair"});
     granularPressureModel = model("granularPressureModel", {"Lun", "SyamlalRogersOBrien"});
@@ -2350,6 +2355,20 @@ void KEpsilon::correct(bool finalIter) {
             if (epsilon_.patchField(p).type() == "mapped") epsilon_.patchField(p).update(args);
     }
     epsilonWallFunction(G);
+    if (foundation_) {
+        // OpenFOAM 13 caches the model's G (named <type>:G) when controlDict
+        // lists it under cacheTemporaryObjects; function objects read it
+        // as a volScalarField::Internal of dimensions [0 2 -3].
+        const std::string gName = std::string(rng_ ? "RNGkEpsilon" : type()) + ":G";
+        if (!cachedG_) {
+            cachedG_ = std::make_unique<fv::volScalarField>(k_.context(), gName, scalar(0), "calculated");
+            k_.context().registry().add(gName, *cachedG_);
+            k_.context().registry().setModelSource(gName, {0, 2, -3, 0, 0, 0, 0});
+        }
+        const scalar* gs = G.data();
+        scalar* gc = cachedG_->internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { gc[c] = gs[c]; });
+    }
 
     const scalar* dU = divU.internal().data();
     const scalar* ki = k_.internal().data();

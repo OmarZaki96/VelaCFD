@@ -616,11 +616,10 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                     if (const auto it = host.mappedRegions.find(region); it != host.mappedRegions.end())
                         rh = it->second->host.get();
                 if (!rh)
-                    io::refuse("functionObjectRegion",
-                               "functions/" + name + ": region " + region + " (" +
-                                   (ok ? std::string("this case has no such region")
-                                       : "a " + type + " function object in another region") +
-                                   " is not supported)");
+                    io::refuse("functionObjectRegion", "functions/" + name + ": region " + region + " (" +
+                                                           (ok ? std::string("this case has no such region")
+                                                               : "a " + type + " function object in another region") +
+                                                           " is not supported)");
                 foHost = rh;
             }
         }
@@ -1109,6 +1108,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
         return std::make_unique<PopulationBalanceSizeDistribution13>(host, name, dict);
     if (type == "phaseForces") return std::make_unique<PhaseForces>(host, name, dict);
     if (type == "wallBoilingProperty") return std::make_unique<WallBoilingProperty13>(host, name, dict);
+    if (type == "phaseMap") return std::make_unique<PhaseMap13>(host, name, dict);
     if (type == "removeObjects") return std::make_unique<RemoveObjects13>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
     if (type == "propellerInfo") return std::make_unique<PropellerInfo>(host, name, dict);
