@@ -38,7 +38,10 @@
 #   H E with A's Lamb virtual mass in the face corrector;
 #   I mixerVessel2DMRF with faceMomentum: the MRF zone in the face
 #     corrector (the old absolute fluxes in phiH and the virtual mass, U
-#     from the absolute flux, Uf corrected).
+#     from the absolute flux, Uf corrected);
+#   J an OpenFOAM 14 bubbleColumnLaminar with Lain drag (OpenFOAM 14 adds
+#     1.86e-15 Re^5.756 for 80 <= Re < 1500) and Gunn heat transfer
+#     (OpenFOAM 13 and 14), against OpenFOAM 14's own run.
 # Each of these used to drop to the v1912 algorithm (and stop on its
 # scheme names) or differ from OpenFOAM 13.
 # OpenFOAM 13 is not in CI, so its fields are stored gzipped in
@@ -48,7 +51,8 @@
 # Must-fail controls: A with the Lamb aspect ratio 0.7, B with Burns in
 # place of Gosman, D with MULESCorrRelax 0.5, E with faceMomentum off and
 # F with maxCo 0.0021, G with Cvm 0.55, H with the Lamb aspect ratio 0.7 and
-# I with the zone turning at 66 rpm
+# I with the zone turning at 66 rpm, J read as an OpenFOAM 13 case (no
+# Lain term) and J with RanzMarshall in place of Gunn
 # must each FAIL against the references; A with linear
 # blending that gives negative coefficients and B without fvSchemes
 # wallDist must be refused, as OpenFOAM 13 refuses them, and A with
@@ -90,6 +94,8 @@ END[F]=0.015
 END[G]=0.003
 END[H]=0.015
 END[I]=0.0003
+STORE[J]="${STORE[A]}"
+END[J]=0.015
 
 mk() {  # mk <case> <dir>
     rm -rf "${2:?}"
@@ -129,7 +135,7 @@ refused() {  # refused <label> <dir> <pattern>: vela must stop with the pattern
 }
 
 fail=0
-for c in A B C D E F G H I; do
+for c in A B C D E F G H I J; do
     echo "== case $c"
     mk "$c" "$WORK/$c"
     run "$c" "$WORK/$c"
@@ -187,6 +193,18 @@ sed -i 's/omega *60 \[rpm\];/omega 66 [rpm];/' "$d/constant/MRFProperties"
 grep -q "omega 66 \[rpm\];" "$d/constant/MRFProperties"
 run I "$d"
 control "I with the zone at 66 rpm" I "$d"
+d=$WORK/J_of13
+mk J "$d"
+grep -rl "Version:  14" "$d" | xargs sed -i 's/Version:  14/Version:  13/'
+grep -q "Version:  13" "$d/system/controlDict"
+run J "$d"
+control "J read as OpenFOAM 13 (no Lain term)" J "$d"
+d=$WORK/J_ranz
+mk J "$d"
+sed -i 's/type *Gunn;/type RanzMarshall;/' "$d/constant/heatTransfer"
+grep -q "type RanzMarshall;" "$d/constant/heatTransfer"
+run J "$d"
+control "J with RanzMarshall in place of Gunn" J "$d"
 
 d=$WORK/F_maxCo
 mk F "$d"

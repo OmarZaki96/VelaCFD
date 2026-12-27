@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 multiphaseEuler cases: Gunn heat transfer (in pair and two-resistance tables).

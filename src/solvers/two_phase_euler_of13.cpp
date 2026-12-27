@@ -388,8 +388,8 @@ bool TwoPhaseEulerSolver::of13Supported(std::string& why) const {
             const int dt = pr.dragM[k].type;
             if (pr.drag[k] && (dt < 0 || dt > 15)) return no("the drag model");
             // virtual mass: constantCoefficient, Lamb; heat transfer:
-            // RanzMarshall, spherical (OpenFOAM 13's), constantNu.
-            if (pr.ht[k] && pr.htType[k] != 0 && pr.htType[k] != 2 && pr.htType[k] != 3)
+            // RanzMarshall, spherical (OpenFOAM 13's), constantNu, Gunn.
+            if (pr.ht[k] && pr.htType[k] != 0 && pr.htType[k] != 2 && pr.htType[k] != 3 && pr.htType[k] != 4)
                 return no("the heat transfer model");
             // lift: constantCoefficient, Tomiyama, LegendreMagnaudet, Moraga,
             // SaffmanMei, wallDamped of the first four; wall lubrication:

@@ -1691,7 +1691,10 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
     // RanzMarshall: 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2 with
     // Nu = 2 + 0.6 sqrt(Re) cbrt(Pr), Pr = nu_c Cp_c rho_c/kappa_c;
     // spherical: 60 max(alpha_d, residualAlpha) kappa_c/d^2 (type 3, OpenFOAM
-    // 13's: kappa_d); constantNu: 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2.
+    // 13's: kappa_d); constantNu: 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2;
+    // Gunn (type 4, OpenFOAM 13/14): Nu = (7 - 10 a + 5 a^2)(1 + 0.7 Re^0.2
+    // Pr^1/3) + (1.33 - 2.4 a + 1.2 a^2) Re^0.7 Pr^1/3, a = max(alpha_c,
+    // residualAlpha_c).
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells();
     const Phase& pd = phases_[static_cast<std::size_t>(disp)];
@@ -1702,7 +1705,7 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
     fv::volScalarField kc = calculated(ctx, "kappa");
     phaseDiameter(disp, d);
     phaseKappa(type == 3 ? disp : cont, kc);
-    if (type == 0) {
+    if (type == 0 || type == 4) {
         phaseNu(cont, nuc);
         phaseCp(cont, cpc, cpv);
     }
@@ -1714,9 +1717,21 @@ void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont
     const scalar* ad = pd.alpha->internal().data();
     const Vec3* Ud = pd.U->internal().data();
     const Vec3* Uc = pc.U->internal().data();
+    const scalar* ac = pc.alpha->internal().data();
+    const scalar raC = pc.residualAlpha;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
-            if (type == 1 || type == 3) {
+            if (type == 4) {
+                const scalar a2 = maxS(ac[c], raC);
+                const scalar sa2 = sqrS(a2);
+                const scalar Re = magV(Ud[c] - Uc[c]) * dd[c] / nu[c];
+                const scalar Pr = nu[c] * cp[c] * rc[c] / ka[c];
+                const scalar Nu =
+                    (scalar(7) - scalar(10) * a2 + scalar(5) * sa2) *
+                        (scalar(1) + scalar(0.7) * powS(Re, scalar(0.2)) * cbrtS(Pr)) +
+                    (scalar(1.33) - scalar(2.4) * a2 + scalar(1.2) * sa2) * powS(Re, scalar(0.7)) * cbrtS(Pr);
+                o[c] = scalar(6) * maxS(ad[c], resA) * ka[c] * Nu / sqrS(dd[c]);
+            } else if (type == 1 || type == 3) {
                 o[c] = scalar(60.0) * maxS(ad[c], resA) * ka[c] / sqrS(dd[c]);
             } else if (type == 2) {
                 o[c] = scalar(6.0) * maxS(ad[c], resA) * ka[c] * Nu0 / sqrS(dd[c]);

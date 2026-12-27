@@ -212,15 +212,16 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
         if (!inner) throw std::runtime_error(src + ": timeScaleFiltered heat transfer: heatTransferModel not found");
         const std::string type = inner->get<std::string>("type");
         // OpenFOAM 13's spherical uses the dispersed phase's kappa (type 3).
-        const int ht = type == "RanzMarshall" ? 0
-                       : type == "spherical"  ? (io::foundationDialect() ? 3 : 1)
-                       : type == "constantNu" ? 2
-                                              : -1;
+        const int ht = type == "RanzMarshall"                      ? 0
+                       : type == "spherical"                       ? (io::foundationDialect() ? 3 : 1)
+                       : type == "constantNu"                      ? 2
+                       : type == "Gunn" && io::foundationDialect() ? 4
+                                                                   : -1;
         if (p.kind != "in" || ht < 0)
             io::refuse("heatTransferModel", src + ": heat transfer model " + type + " for (" + p.first + " " + p.kind +
                                                 " " + p.second +
-                                                ") is not implemented (RanzMarshall, spherical, constantNu for an "
-                                                "ordered pair)");
+                                                ") is not implemented (RanzMarshall, spherical, constantNu, Gunn "
+                                                "(OpenFOAM 13/14) for an ordered pair)");
         MPair* pr = nullptr;
         const int k = side(p, pr);
         pr->ht[k] = true;
@@ -247,12 +248,17 @@ void TwoPhaseEulerSolver::readMultiphaseModels(const io::Dictionary& pp) {
             if (!pp.findEntry(key)) continue;
             for (const PairEntry& p : pairTable(pp, key, false)) {
                 const std::string type = p.dict.get<std::string>("type");
-                const int ht = type == "RanzMarshall" ? 0 : type == "spherical" ? 3 : type == "constantNu" ? 2 : -1;
+                const int ht = type == "RanzMarshall" ? 0
+                               : type == "spherical"  ? 3
+                               : type == "constantNu" ? 2
+                               : type == "Gunn"       ? 4
+                                                      : -1;
                 if (p.kind != "in" || ht < 0)
-                    io::refuse("heatTransferModel", src + ": " + key + ": heat transfer model " + type + " for (" +
-                                                        p.first + " " + p.kind + " " + p.second +
-                                                        ") is not implemented (RanzMarshall, spherical, constantNu "
-                                                        "for a dispersed phase)");
+                    io::refuse("heatTransferModel",
+                               src + ": " + key + ": heat transfer model " + type + " for (" + p.first + " " + p.kind +
+                                   " " + p.second +
+                                   ") is not implemented (RanzMarshall, spherical, constantNu, Gunn "
+                                   "for a dispersed phase)");
                 MPair* pr = nullptr;
                 const int k = side(p, pr);
                 const int si = static_cast<int>(s);
