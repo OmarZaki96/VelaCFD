@@ -68,6 +68,7 @@ set(VELA_HOST_SOURCES
   src/mesh/refined_base_mesh.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
+  src/mesh/gather_mesh.cpp
   src/mesh/overset.cpp
   src/mesh/overset_cell_volume_weight.cpp
   src/io/lexer.cpp

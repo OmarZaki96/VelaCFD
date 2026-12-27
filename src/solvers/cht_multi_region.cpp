@@ -44,6 +44,7 @@
 #include "vela/mesh/cell_volume_weights.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/fv_mesh.hpp"
+#include "vela/mesh/gather_mesh.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/geometry_kernels.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
@@ -578,6 +579,11 @@ private:
     std::vector<double> wH_;
     Array<label> offsets_, cells_;
     Array<scalar> weights_;
+    // Decomposed runs (OpenFOAM 13 form): the weights index the neighbour
+    // region's cells of every processor (in rank order); its temperatures
+    // and the master's htc*Av are gathered before use.
+    bool global_ = false;
+    Array<scalar> TnbrAll_;
     std::vector<double> AoV_, htcHost_;
     std::vector<double> htcAvHost_;  // OpenFOAM 13 master: htc*Av without the overlap mask
     Array<scalar> htc_;
@@ -1360,7 +1366,7 @@ InterRegionHeatTransfer::InterRegionHeatTransfer(ChtMultiRegionSolver::Region& r
     const io::Dictionary& c = coeffs();
     const std::string where = "fvOptions " + name + ": ";
     kind_ = type == "variableHeatTransfer" ? variable : type == "tabulatedHeatTransfer" ? tabulated : constant;
-    if (parallel::active())
+    if (parallel::active() && type != "foundationInterRegionHeatTransfer")
         io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
     nbrRegionName_ = c.get<std::string>("nbrRegion");
     if (type == "foundationInterRegionHeatTransfer") {
@@ -1539,7 +1545,16 @@ void InterRegionHeatTransfer::initialise() {
     }
     // Weights of the neighbour cells for each of this region's cells.
     const PolyMesh& me = host_.polyMesh;
-    const PolyMesh& other = nbrModel_->host().polyMesh;
+    // Decomposed: this processor's cells against the neighbour region's
+    // cells of every processor (each cell whole, so the weights are the
+    // serial ones). Collective.
+    global_ = foundation_ && parallel::active();
+    PolyMesh gathered;
+    if (global_) {
+        MeshGeometry go;
+        gatherMesh(nbrModel_->host().polyMesh, nbrModel_->host().ctx.mesh().hostGeometry(), gathered, go);
+    }
+    const PolyMesh& other = global_ ? gathered : nbrModel_->host().polyMesh;
     // OpenFOAM 13: the master's mesh is the intersection's source, whose
     // cell volumes set the tolerance.
     const CellVolumeWeights w = cellVolumeWeights(me, other,
@@ -1549,6 +1564,11 @@ void InterRegionHeatTransfer::initialise() {
     if (master_) {
         double V = 0;
         for (double v : w.volumes) V += v;
+        if (global_) {  // (collective: master_ is the same on every processor)
+            double all = 0;
+            for (double v : parallel::allGathervOf(std::vector<double>{V})) all += v;
+            V = all;
+        }
         char buf[64];
         std::snprintf(buf, sizeof(buf), "%.*g", 15, V);
         host_.log << "Creating mesh-to-mesh addressing for " << r_.name << " and " << nbr_->name
@@ -1677,15 +1697,20 @@ void InterRegionHeatTransfer::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) 
         // mapped values are copied to the device only once.
         nbrModel_->correctHtc();
         if (!(nbrModel_->kind_ == constant && slaveMapped_)) {
-            const std::vector<double> h = mapped(foundation_ ? nbrModel_->htcAvHost_ : nbrModel_->htcHost_);
+            const std::vector<double>& own = foundation_ ? nbrModel_->htcAvHost_ : nbrModel_->htcHost_;
+            const std::vector<double> h = mapped(global_ ? parallel::allGathervOf(own) : own);
             htc_.assign(std::vector<scalar>(h.begin(), h.end()));
             slaveMapped_ = true;
         }
     }
     const fv::volScalarField& T = r_.temperature();
-    interRegionHeatKernel(eqn, offsets_.data(), cells_.data(), weights_.data(), htc_.data(), T.internal().data(),
-                          nbr_->temperature().internal().data(), semiImplicit_, r_.thermo->properties(),
-                          r_.p->internal().data(), foundation_);
+    const scalar* Tnbr = nbr_->temperature().internal().data();
+    if (global_) {
+        TnbrAll_.assign(parallel::allGathervOf(nbr_->temperature().internalToHost()));
+        Tnbr = TnbrAll_.data();
+    }
+    interRegionHeatKernel(eqn, offsets_.data(), cells_.data(), weights_.data(), htc_.data(), T.internal().data(), Tnbr,
+                          semiImplicit_, r_.thermo->properties(), r_.p->internal().data(), foundation_);
 }
 
 // interRegionExplicitPorositySource: a porosity model (DarcyForchheimer)
@@ -1714,10 +1739,10 @@ public:
         : FvOption(name, type, dict, host), r_(r), regions_(regions) {
         const io::Dictionary& c = coeffs();
         const std::string where = "fvOptions " + name + ": ";
-        if (parallel::active())
-            io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
         nbrRegionName_ = c.get<std::string>("nbrRegion");
         foundation_ = type == "foundationInterRegionPorosityForce";
+        if (parallel::active() && !foundation_)
+            io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
         const std::string method = c.getOrDefault<std::string>("interpolationMethod", "direct");
         const char* wanted = foundation_ ? "intersection" : "cellVolumeWeight";
         if (method != wanted)
@@ -1863,7 +1888,14 @@ private:
             // cell's volume) of the neighbour's cells.
             // (The porosity force is its own master: this region's mesh is
             // the intersection's source.)
-            const CellVolumeWeights w = cellVolumeWeights(me, other, OverlapTolerance::target);
+            // Decomposed: against the neighbour's cells of every processor.
+            PolyMesh gathered;
+            if (parallel::active()) {
+                MeshGeometry go;
+                gatherMesh(other, nbr->ctx->mesh().hostGeometry(), gathered, go);
+            }
+            const CellVolumeWeights w =
+                cellVolumeWeights(me, parallel::active() ? gathered : other, OverlapTolerance::target);
             const std::size_t n = w.offsets.size() - 1;
             filter_.assign(n, 0);
             for (std::size_t c = 0; c < n; ++c) {

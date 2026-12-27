@@ -1761,7 +1761,7 @@ estimate = 1
 
 [[gate]]
 name = "foundationSteadyHeatTransfer"
-title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results"
+title = "OpenFOAM 13 steady buoyant heat transfer (Boussinesq room with Jayatilleke walls; circuit-board foamMultiRun with a 3-D solid baffle and thermalBaffle1D; heat exchanger with inter-region heat transfer, porosity and MRF) against stored OpenFOAM 13 results; the exchanger also on 2 processors"
 shard = "heat-b"
 script = "tests/io/foundation_steady_heat_transfer_validation.sh"
 estimate = 1
