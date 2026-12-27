@@ -242,6 +242,7 @@ public:
         OldOld<scalar> alpha00, rho00, K00, he00;
         std::vector<OldOld<scalar>> Y00;  ///< CN: per specie (multi-component phases)
         OldOld<Vec3> U00;
+        OldOld<scalar> phi00;  ///< backward ddtCorr: the flux (all faces)
         // Momentum transport (constant/turbulenceProperties.<phase>; null
         // for laminar Stokes, formed in the momentum equation), with what it
         // reads from the solver: alpha rho and nu = mu/rho, on cells and
@@ -1315,6 +1316,26 @@ private:
     // Crank-Nicolson (twoPhaseEulerFoam): the ddt scheme is CrankNicolson,
     // and the old-old levels of p_rgh and p.
     bool cn_ = false;
+    // OpenFOAM 13/14 multiphaseEuler with the backward ddt scheme.
+    bool bw_ = false;
+    // backwardDdtScheme's weights for one ddt call: Euler (1, 1, 0) while
+    // the field the call is for has a single old level (OpenFOAM's
+    // nOldTimes() < 2, here: its old-old level not created yet), else
+    // c = 1 + dt/(dt + dt0), c00 = dt^2/(dt0 (dt + dt0)), c0 = c + c00.
+    struct BwCoef {
+        scalar c = 1, c0 = 1, c00 = 0;
+    };
+    BwCoef bwCoef(bool fieldHasOldOld) const {
+        BwCoef w;
+        if (!bw_ || !fieldHasOldOld) return w;
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        scalar dt0 = static_cast<scalar>(time_->deltaT0());
+        if (dt0 <= 0) dt0 = dt;
+        w.c = 1 + dt / (dt + dt0);
+        w.c00 = dt * dt / (dt0 * (dt + dt0));
+        w.c0 = w.c + w.c00;
+        return w;
+    }
     OldOld<scalar> pRgh00_, p00_;
     bool hasPRghOld_ = false;
     // reactingEulerFoam's dpdt (enthalpy phases) and p.oldTime().

@@ -50,7 +50,19 @@
 #     referencePhase water: the water's flux is zeroFixedValue on the
 #     zero-velocity inlet, so OpenFOAM 14's alphaPhi = phi_ - ... leaves it
 #     at its old value there, and limitCorr's *= leaves the corrections set
-#     by == on those faces.
+#     by == on those faces;
+#   M an OpenFOAM 13 bubbleColumnLaminar with the backward ddt scheme
+#     (nSubCycles 2, virtual mass with VmDdtCorrection), 4 steps: every
+#     time derivative takes Euler weights while its field has a single old
+#     level (OpenFOAM creates the old levels at the first ddt of the run, so
+#     the first momentum and energy equations are Euler and the pressure
+#     corrector's ddtCorr already backward), and the alpha sub-cycles set
+#     the fractions' old-old level to their old one;
+#   N M restarted at 0.01 from OpenFOAM 13's written fields: U_0, alpha_0,
+#     p_rgh_0 (and p_0) give the old-old levels from the first step, the
+#     densities, energies, kinetic energies and phase fluxes get theirs again
+#     in the first step (phi.<phase>_0 is not read back); the written _0
+#     fields are compared too.
 # Each of these used to drop to the v1912 algorithm (and stop on its
 # scheme names) or differ from OpenFOAM 13.
 # OpenFOAM 13 is not in CI, so its fields are stored gzipped in
@@ -63,12 +75,14 @@
 # I with the zone turning at 66 rpm, J read as an OpenFOAM 13 case (no
 # Lain term), J with RanzMarshall in place of Gunn, K with Lahey's C4 0
 # (v1912's default), K with continuousGasKEpsilon's alphaInversion 0.75
-# and L read as an OpenFOAM 13 case
+# L read as an OpenFOAM 13 case, M with the Euler scheme and N without the
+# old-level files
 # must each FAIL against the references; A with linear
 # blending that gives negative coefficients and B without fvSchemes
 # wallDist must be refused, as OpenFOAM 13 refuses them, and A with
 # Crank-Nicolson, on which OpenFOAM 13 itself stops (it used to run v1912's
-# algorithm instead), must be refused.
+# algorithm instead), and B with backward (phase turbulence models still
+# take Euler weights) must be refused.
 #
 # Usage: tests/multiphase/of13_euler_models_validation.sh <build-dir> [work-dir]
 set -eo pipefail
@@ -111,6 +125,10 @@ STORE[K]="U.air U.water alpha.air alpha.water k.air k.water epsilon.air epsilon.
 END[K]=0.015
 STORE[L]="${STORE[A]}"
 END[L]=0.015
+STORE[M]="${STORE[A]}"
+END[M]=0.02
+STORE[N]="${STORE[A]} U.air_0 alpha.air_0 p_rgh_0"
+END[N]=0.02
 
 mk() {  # mk <case> <dir>
     rm -rf "${2:?}"
@@ -150,7 +168,7 @@ refused() {  # refused <label> <dir> <pattern>: vela must stop with the pattern
 }
 
 fail=0
-for c in A B C D E F G H I J K L; do
+for c in A B C D E F G H I J K L M N; do
     echo "== case $c"
     mk "$c" "$WORK/$c"
     run "$c" "$WORK/$c"
@@ -239,6 +257,18 @@ grep -q "Version:  13" "$d/system/controlDict"
 run L "$d"
 control "L read as OpenFOAM 13" L "$d"
 
+d=$WORK/M_euler
+mk M "$d"
+sed -i 's/^\( *default *\)backward;/\1Euler;/' "$d/system/fvSchemes"
+grep -q "default *Euler;" "$d/system/fvSchemes"
+run M "$d"
+control "M with the Euler scheme" M "$d"
+d=$WORK/N_noOld
+mk N "$d"
+rm -f "$d"/0.01/*_0
+run N "$d"
+control "N without the old-level files" N "$d"
+
 d=$WORK/F_maxCo
 mk F "$d"
 sed -i 's/maxCo 0.002;/maxCo 0.0021;/' "$d/system/fvSolution"
@@ -277,4 +307,10 @@ mk A "$d"
 sed -i 's/^\( *default *\)Euler;/\1CrankNicolson 0.9;/' "$d/system/fvSchemes"
 grep -q "CrankNicolson 0.9;" "$d/system/fvSchemes"
 refused "A with Crank-Nicolson (OpenFOAM 13 stops on it too)" "$d" "multiphaseEuler with Crank-Nicolson"
+
+d=$WORK/B_backward
+mk B "$d"
+sed -i 's/^\( *default *\)Euler;/\1backward;/' "$d/system/fvSchemes"
+grep -q "default *backward;" "$d/system/fvSchemes"
+refused "B with backward (phase turbulence models)" "$d" "backward with phase turbulence models"
 exit $fail
