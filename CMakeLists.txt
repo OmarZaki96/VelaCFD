@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.9.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.10.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -457,6 +457,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/map_fields_par.cpp
   src/utilities/vol_expr.cpp
   src/utilities/poly_hexcore_mesh.cpp
+  src/utilities/poly_hexcore_from_snappy.cpp
   src/utilities/cfmesh_tools.cpp
   src/utilities/surface_wrap.cpp
   src/utilities/delaunay_mesh.cpp

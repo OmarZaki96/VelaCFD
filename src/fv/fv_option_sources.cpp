@@ -1067,7 +1067,10 @@ public:
         nBlades_ = static_cast<scalar>(c.get<label>("nBlades"));
         const std::string inlet = c.get<std::string>("inletFlowType");
         tipEffect_ = c.get<scalar>("tipEffect");
-        const io::Dictionary& flap = c.subDict("flapCoeffs");
+        // OpenFOAM 14 typeDict: `flap { }` or flapCoeffs.
+        const io::Dictionary* flapDict =
+            io::foundation14Case() ? &io::modelTypeDict(c, "flap") : &c.subDict("flapCoeffs");
+        const io::Dictionary& flap = *flapDict;
         const double beta0 = degToRad(flap.get<double>("beta0"));
         const double beta1c = degToRad(flap.get<double>("beta1c"));
         const double beta2s = degToRad(flap.get<double>("beta2s"));
@@ -1163,8 +1166,7 @@ public:
         const std::string trim = c.get<std::string>("trimModel");
         if (trim != "fixedTrim")
             io::refuse("fvOptions", c.path() + "/trimModel: " + trim + " is not supported yet (fixedTrim)");
-        const io::Dictionary* tc = c.findDict("fixedTrimCoeffs");
-        if (!tc) tc = &c;
+        const io::Dictionary* tc = &io::modelTypeDict(c, "fixedTrim");
         const double theta0 = degToRad(tc->get<double>("theta0"));
         const double theta1c = degToRad(tc->get<double>("theta1c"));
         const double theta1s = degToRad(tc->get<double>("theta1s"));

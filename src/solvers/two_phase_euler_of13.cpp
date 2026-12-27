@@ -3069,9 +3069,7 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
                 const Vec3* u0f = ph.of13Uf0.data();
                 parallel_for(nf, VELA_LAMBDA(label f) { o2[f] = dot(v.m.Sf[f], u0f[f]); });
             }
-            const scalar* p0 = meshMoving()      ? sfUf0.data()
-                               : mrf_->empty() ? ph.phi0.data()
-                                               : ph.of13PhiUf0.data();
+            const scalar* p0 = meshMoving() ? sfUf0.data() : mrf_->empty() ? ph.phi0.data() : ph.of13PhiUf0.data();
             const scalar* fu = flU0.values().data();
             const scalar* wf = ar0f.values().data();
             const scalar* fa = flAr.values().data();
@@ -3573,9 +3571,10 @@ void TwoPhaseEulerSolver::of13Pressure(bool finalIter, const io::Dictionary* pd)
             const SP gh = rd(*gh_);
             Array<scalar> tb(nb);
             const SW o = {pStatic_->internal().data(), tb.data()};
-            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) {
-                o(k, b) = minS(maxS(pr(k, b) + r(k, b) * gh(k, b) + pRef, pMin), pMax);
-            });
+            cellsAndFaces(
+                ctx, VELA_LAMBDA(label k, bool b) {
+                    o(k, b) = minS(maxS(pr(k, b) + r(k, b) * gh(k, b) + pRef, pMin), pMax);
+                });
             assignBoundary(*pStatic_, tb);
             // The static pressure reference: p += pRefValue - p[pRefCell].
             if (of13PRefCell_ >= 0) {
@@ -4279,8 +4278,9 @@ void TwoPhaseEulerSolver::of13ReadPhaseChange() {
             pc.semiImplicit = d.get<bool>("energySemiImplicit");
             const std::string cm = d.get<std::string>("cavitationModel");
             if (cm != "Kunz")
-                io::refuse("fvModel", src + ": cavitation model " + cm + " is not implemented on OpenFOAM 13's "
-                                            "multiphaseEuler (Kunz)");
+                io::refuse("fvModel", src + ": cavitation model " + cm +
+                                          " is not implemented on OpenFOAM 13's "
+                                          "multiphaseEuler (Kunz)");
             if (d.findDict("pSat"))
                 io::refuse("fvModel", src + ": pSat as a saturation pressure model is not implemented (a constant)");
             pc.cav.pSat = static_cast<scalar>(d.get<double>("pSat"));
@@ -4547,7 +4547,8 @@ void TwoPhaseEulerSolver::of13CavitationCoeffs(const Of13PhaseChange& pc, Array<
             const scalar dp = p[i] - k.pSat;
             const scalar mc = (k.Cc * rv[i]) / k.tInf;
             const scalar mv = (k.Cv * rv[i]) / (((scalar(0.5) * rl[i]) * (k.UInf * k.UInf)) * k.tInf);
-            const scalar cc = (((mc * a2) * (a1 * a1)) * (dp >= 0 ? scalar(1) : scalar(0))) / maxS(dp, scalar(0.01) * k.pSat);
+            const scalar cc =
+                (((mc * a2) * (a1 * a1)) * (dp >= 0 ? scalar(1) : scalar(0))) / maxS(dp, scalar(0.01) * k.pSat);
             const scalar vv = -((mv * a1) * (dp < 0 ? scalar(1) : scalar(0)));
             oc[i] = rev ? vv : cc;
             ov[i] = rev ? cc : vv;
@@ -4813,11 +4814,11 @@ void TwoPhaseEulerSolver::of13PhaseChangeEnergy(int i, fv::fvScalarMatrix& M) co
                 const label dc = std::atol(std::getenv("VELA_OF13_DEBUG_CELL"));
                 const std::vector<scalar> hd = mNow.toHost(), hh1 = H1.toHost(), hh2 = H2.toHost(),
                                           ht1 = p1.thermo->T().internal().toHost(),
-                                          ht2 = p2.thermo->T().internal().toHost(),
-                                          hp = pStatic_->internal().toHost();
+                                          ht2 = p2.thermo->T().internal().toHost(), hp = pStatic_->internal().toHost();
                 const scalar Tc = hd[dc] > 0 ? ht1[dc] : ht2[dc];
                 char buf[400];
-                std::snprintf(buf, sizeof buf, "DBG pcE phase %d mDot %.17g k1 %.17g k2 %.17g Tc %.17g hs %.17g L %.17g\n", i,
+                std::snprintf(buf, sizeof buf,
+                              "DBG pcE phase %d mDot %.17g k1 %.17g k2 %.17g Tc %.17g hs %.17g L %.17g\n", i,
                               double(hd[dc]), double(hh1[dc]), double(hh2[dc]), double(Tc),
                               double(si ? spi.Hs(hp[dc], Tc) : mi.cell(dc).Hs(hp[dc], Tc)),
                               double((s2 ? sp2.Ha(hp[dc], Tc) : m2.cell(dc).Ha(hp[dc], Tc)) -

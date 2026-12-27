@@ -160,7 +160,8 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
     if (kind_ == Kind::yPlus && dict.found("phase")) {
         phase_ = dict.get<std::string>("phase");
         if (!host.phaseYPlus(phase_, -1, nullptr))
-            io::refuse("functionObjects", "yPlus(phase=" + phase_ + "): no such phase in an OpenFOAM 13 multiphaseEuler case");
+            io::refuse("functionObjects",
+                       "yPlus(phase=" + phase_ + "): no such phase in an OpenFOAM 13 multiphaseEuler case");
     }
     if (host.compressible() && !host.thermo() && !multiphase_ && phase_.empty()) {
         io::refuse("functionObjects", type() + " in this compressible solver: no thermophysical model");
@@ -268,8 +269,8 @@ void WallFunctionObject::reportWallHeatFlux() {
         if (io::foundationDialect()) {
             const scalar mean = integral / parallel::sum(area);
             if (log_) {
-                log << "    min, max, Q [W], q [W/m^2] for patch " << pl[i].name << " = " << host_.num(s.mn.x)
-                    << ", " << host_.num(s.mx.x) << ", " << host_.num(integral) << ", " << host_.num(mean) << "\n";
+                log << "    min, max, Q [W], q [W/m^2] for patch " << pl[i].name << " = " << host_.num(s.mn.x) << ", "
+                    << host_.num(s.mx.x) << ", " << host_.num(integral) << ", " << host_.num(mean) << "\n";
             }
             // The time column is the user time as a number, not the name.
             f.os() << f.fmt(std::strtod(host_.timeName().c_str(), nullptr));

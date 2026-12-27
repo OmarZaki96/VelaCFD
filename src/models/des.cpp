@@ -10,6 +10,8 @@
 
 #include <cmath>
 #include <limits>
+#include <stdexcept>
+#include <string>
 
 #include "ras_util.hpp"
 #include "vela/core/exec.hpp"
@@ -72,14 +74,15 @@ VELA_HD inline scalar magCurlOf(const Tensor& t) {
 // by the elevating function fe, blended with the LES length scale lLES by
 // max(1 - fdt, fB). psi is the SA low-Reynolds-number correction (1 for SST).
 VELA_HD inline scalar iddesLength(scalar lRAS, scalar lLES, scalar psi, scalar y, scalar hmax, scalar nut, scalar nu,
-                                  scalar magGradU, scalar kappa, const IddesCoeffs& c) {
+                                  scalar magGradU, scalar kappa, const IddesCoeffs& c, scalar nuEff = 0) {
     const scalar small = detail::kSmall;
     const scalar alpha = maxS(scalar(0.25) - y / hmax, scalar(-5));
     const scalar expTerm = std::exp(sqr(alpha));
     const scalar fB = minS(2 * std::pow(expTerm, scalar(-9.0)), scalar(1));
     if (!c.fe) {
         const scalar l2 = maxS(magGradU, small) * sqr(kappa * y);
-        const scalar fdt = 1 - std::tanh(std::pow(c.Cdt1 * minS(nut / l2, scalar(10)), c.Cdt2));
+        const scalar fdt = c.fdNuEff ? shieldFd(nuEff, magGradU, kappa, y, scalar(8), scalar(3))
+                                     : 1 - std::tanh(std::pow(c.Cdt1 * minS(nut / l2, scalar(10)), c.Cdt2));
         const scalar t = maxS(1 - fdt, fB);
         return maxS((scalar(1) - t) * lLES + t * lRAS, small);
     }
@@ -91,7 +94,8 @@ VELA_HD inline scalar iddesLength(scalar lRAS, scalar lLES, scalar psi, scalar y
     const scalar fl = std::tanh(std::pow(sqr(c.Cl) * rdl, scalar(10)));
     const scalar fe2 = 1 - maxS(ft, fl);
     const scalar fe = maxS(fe1 - 1, scalar(0)) * psi * fe2;
-    const scalar fdt = 1 - std::tanh(std::pow(c.Cdt1 * rdt, c.Cdt2));
+    const scalar fdt = c.fdNuEff ? shieldFd(nuEff, magGradU, kappa, y, scalar(8), scalar(3))
+                                 : 1 - std::tanh(std::pow(c.Cdt1 * rdt, c.Cdt2));
     const scalar fdTilda = maxS(1 - fdt, fB);
     return maxS(fdTilda * (1 + fe) * lRAS + (1 - fdTilda) * lLES, small);
 }
@@ -145,7 +149,7 @@ VELA_HD inline scalar saDTilda(const SpalartAllmaras::Coeffs& c, const SpalartAl
     // Low-Reynolds-number correction of the LES length scale.
     const scalar psi = saPsi(c, d, f1, f2, ft2);
     const scalar lLES = psi * d.CDES * delta;
-    if (d.mode == DesMode::IDDES) return iddesLength(y, lLES, psi, y, hmax, nut, nu, magGradU, c.kappa, d.iddes);
+    if (d.mode == DesMode::IDDES) return iddesLength(y, lLES, psi, y, hmax, nut, nu, magGradU, c.kappa, d.iddes, nuEff);
     if (d.mode == DesMode::DDES) {
         // fdz: the ZDES2020 fd of the cell (zdesFd), if >= 0.
         const scalar fd = fdz >= 0 ? fdz : shieldFd(nuEff, magGradU, c.kappa, y, d.Cd1, d.Cd2);
@@ -208,6 +212,21 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
     // leaves psi = 0 (v1912: 1).
     if (io::v2412Dialect()) d_.psiUncorrected = 0;
     if (mode == DesMode::IDDES) d_.iddes = readIddes(c, {8, 3, 3.55, 1.63});
+    if (io::foundationDialect()) {
+        // OpenFOAM 13/14 (Foundation): no ft2 trip term at all; DES and
+        // DDES have no low-Reynolds-number correction (dTilda =
+        // min(CDES delta, y), DDES y - fd max(y - CDES delta, 0)); the DDES
+        // and IDDES fd are 1 - tanh((8 rd(nuEff))^3) with fixed constants.
+        // IDDES keeps Psi (without ft2).
+        d_.ft2 = false;
+        if (mode != DesMode::IDDES) {
+            d_.lowReCorrection = false;
+            d_.psiUncorrected = 1;
+        }
+        d_.Cd1 = 8;
+        d_.Cd2 = 3;
+        d_.iddes.fdNuEff = true;
+    }
     if (io::v2412Dialect()) {
         // v2412 (SpalartAllmarasBase): the trip term is a switch, off by
         // default; the sigma form of Stilda and the ZDES shielding are
@@ -528,8 +547,19 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     const bool delayed = mode == DesMode::DDES;
     const io::Dictionary& c = props.coeffs;
     kappa_ = coeff(c, "kappa", kappa_);
-    CDESkom_ = coeff(c, "CDESkom", CDESkom_);
-    CDESkeps_ = coeff(c, "CDESkeps", CDESkeps_);
+    if (io::foundationDialect()) {
+        // OpenFOAM 13/14 have only kOmegaSSTDES, in the FSST form.
+        if (mode != DesMode::DES)
+            io::refuse("LESModel", type() + " does not exist in OpenFOAM 13/14 (only kOmegaSSTDES)");
+        foundationDes_ = true;
+        CDESf_ = coeff(c, "CDES", CDESf_);
+        FSST_ = c.getOrDefault<int>("FSST", 2);
+        if (FSST_ < 0 || FSST_ > 2)
+            io::refuse("LESModel", "kOmegaSSTDES: FSST " + std::to_string(FSST_) + " (OpenFOAM accepts 0, 1 or 2)");
+    } else {
+        CDESkom_ = coeff(c, "CDESkom", CDESkom_);
+        CDESkeps_ = coeff(c, "CDESkeps", CDESkeps_);
+    }
     if (io::v2412Dialect()) {
         useSigma_ = c.getOrDefault<bool>("useSigma", false);
         Ctrans_ = coeff(c, "Ctrans", Ctrans_);
@@ -542,7 +572,8 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
         Cd2_ = coeff(c, "Cd2", Cd2_);
     }
     if (mode == DesMode::IDDES) iddes_ = readIddes(c, iddes_);
-    limitGbyNu_ = false;
+    // OpenFOAM 13/14 kOmegaSSTDES keeps the base GbyNu limiter (v1912 DES: GbyNu0).
+    limitGbyNu_ = io::foundationDialect();
     const io::Dictionary& les = props.dict.subDict("LES");
     // OpenFOAM 13 LESModel: kMin (and omegaMin) default to small.
     if (io::foundationDialect() && sizeof(scalar) == 8) kMin_ = omegaMin_ = std::numeric_limits<double>::epsilon();
@@ -712,7 +743,28 @@ bool KOmegaSSTDES::lesRegionBoundary(scalar* boundary) const {
 }
 
 void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const {
-    dTildaCells(F1, gradU, out, false);
+    if (!foundationDes_) {
+        dTildaCells(F1, gradU, out, false);
+        return;
+    }
+    // OpenFOAM 13/14: betaStar omega max(Lt (1 - F)/(CDES delta), 1).
+    const scalar bs = betaStar_, cdes = CDESf_;
+    const int fsst = FSST_;
+    const scalar* ki = k_.internal().data();
+    const scalar* wi = omega_.internal().data();
+    const scalar* f1 = F1.internal().data();
+    const scalar* f23 = epsF23_ ? epsF23_->internal().data() : nullptr;
+    if (fsst == 2 && !f23) throw std::logic_error("kOmegaSSTDES: F23 not set");
+    const scalar* dl = delta_.data();
+    scalar* o = out.data();
+    parallel_for(
+        out.size(), VELA_LAMBDA(label c) {
+            const scalar Lt = std::sqrt(ki[c]) / (bs * wi[c]);
+            const scalar F = fsst == 0 ? scalar(0) : (fsst == 1 ? f1[c] : f23[c]);
+            const scalar FDES =
+                fsst == 0 ? maxS(Lt / (cdes * dl[c]), scalar(1)) : maxS(Lt * (1 - F) / (cdes * dl[c]), scalar(1));
+            o[c] = bs * wi[c] * FDES;
+        });
 }
 
 void KOmegaSSTDES::dTildaCells(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out,

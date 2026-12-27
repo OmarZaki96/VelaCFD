@@ -447,24 +447,44 @@ LibraryPatchType libraryPatchType(const std::string& cls, const std::string& typ
             return l == "atmosphericModels" || l == "libatmosphericModels" || l == "libatmosphericModels.so";
         };
         if (std::any_of(libs.begin(), libs.end(), isAtm)) {
-            static const std::set<std::string> scalarTypes = {
-                "atmBoundaryLayerInletEpsilon", "atmBoundaryLayerInletK",
-                "compressible::alphatJayatillekeWallFunction", "compressible::alphatWallFunction",
-                "compressible::thermalBaffle1D<eConstSolidThermoPhysics>",
-                "compressible::thermalBaffle1D<ePowerSolidThermoPhysics>", "convectiveHeatTransfer", "energyJump",
-                "epsilonWallFunction", "externalCoupledTemperature", "fWallFunction", "fixedEnergy",
-                "fixedUnburntEnthalpy", "gradientEnergy", "gradientUnburntEnthalpy", "kLowReWallFunction",
-                "kqRWallFunction", "mixedEnergy", "mixedUnburntEnthalpy", "nutLowReWallFunction",
-                "nutURoughWallFunction", "nutUSpaldingWallFunction", "nutUWallFunction", "nutkAtmRoughWallFunction",
-                "nutkRoughWallFunction", "nutkWallFunction", "omegaWallFunction", "porousBafflePressure",
-                "totalFlowRateAdvectiveDiffusive", "turbulentMixingLengthDissipationRateInlet",
-                "turbulentMixingLengthFrequencyInlet", "v2WallFunction"};
+            static const std::set<std::string> scalarTypes = {"atmBoundaryLayerInletEpsilon",
+                                                              "atmBoundaryLayerInletK",
+                                                              "compressible::alphatJayatillekeWallFunction",
+                                                              "compressible::alphatWallFunction",
+                                                              "compressible::thermalBaffle1D<eConstSolidThermoPhysics>",
+                                                              "compressible::thermalBaffle1D<ePowerSolidThermoPhysics>",
+                                                              "convectiveHeatTransfer",
+                                                              "energyJump",
+                                                              "epsilonWallFunction",
+                                                              "externalCoupledTemperature",
+                                                              "fWallFunction",
+                                                              "fixedEnergy",
+                                                              "fixedUnburntEnthalpy",
+                                                              "gradientEnergy",
+                                                              "gradientUnburntEnthalpy",
+                                                              "kLowReWallFunction",
+                                                              "kqRWallFunction",
+                                                              "mixedEnergy",
+                                                              "mixedUnburntEnthalpy",
+                                                              "nutLowReWallFunction",
+                                                              "nutURoughWallFunction",
+                                                              "nutUSpaldingWallFunction",
+                                                              "nutUWallFunction",
+                                                              "nutkAtmRoughWallFunction",
+                                                              "nutkRoughWallFunction",
+                                                              "nutkWallFunction",
+                                                              "omegaWallFunction",
+                                                              "porousBafflePressure",
+                                                              "totalFlowRateAdvectiveDiffusive",
+                                                              "turbulentMixingLengthDissipationRateInlet",
+                                                              "turbulentMixingLengthFrequencyInlet",
+                                                              "v2WallFunction"};
             static const std::set<std::string> vectorTypes = {"atmBoundaryLayerInletVelocity", "fixedShearStress",
                                                               "kqRWallFunction"};
             const bool vol = cls.rfind("vol", 0) == 0;
-            if (vol && (cls == "volScalarField" ? scalarTypes : cls == "volVectorField" ? vectorTypes
-                                                                                         : std::set<std::string>{
-                                                                                               "kqRWallFunction"})
+            if (vol && (cls == "volScalarField"   ? scalarTypes
+                        : cls == "volVectorField" ? vectorTypes
+                                                  : std::set<std::string>{"kqRWallFunction"})
                            .count(type))
                 return LibraryPatchType::library;
             std::vector<std::string> rest;
