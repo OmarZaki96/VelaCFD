@@ -1,1 +1,0 @@
-- The OpenFOAM 13 `layerAverage` function object runs in decomposed cases (layers are followed across processor faces) and writes at the start time as OpenFOAM 13 does.
