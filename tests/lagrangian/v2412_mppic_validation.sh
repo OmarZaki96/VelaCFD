@@ -19,6 +19,15 @@
 #                     MPPICFoam does not read (static mesh); also the parcels'
 #                     U and UCorrect (v2412 keeps each parcel's last damping +
 #                     packing correction and writes it);
+#   columnDyM         the same column run by MPPICDyMFoam (the v2606
+#                     tutorial's solver) on the oscillating mesh with
+#                     correctPhi no: packing on a moving mesh (v1912 stops),
+#                     phic = Sf & Ucf made relative without CorrectPhi, and
+#                     alphac's old level first taken after the cloud moved
+#                     (OpenFOAM creates it at its first use); the control
+#                     runs it with correctPhi yes, whose continuity errors
+#                     take alphac's old level before the cloud moves (the
+#                     run then stops, in OpenFOAM v2412 too);
 #   injectionChannel  relaxation damping + stochastic isotropy, patch
 #                     injection with normal sizes, every block count halved
 #                     (rounded up), 4 steps.
@@ -83,7 +92,9 @@ makeCase() {  # <dir> <tutorial> <release>
     local c=$1
     rm -rf "${c:?}"
     mkdir -p "$c"
-    cp -r "$TUT/$2/0" "$TUT/$2/constant" "$TUT/$2/system" "$c/"
+    local src=$2
+    [ "$2" = columnDyM ] && src=column
+    cp -r "$TUT/$src/0" "$TUT/$src/constant" "$TUT/$src/system" "$c/"
     chmod -R u+w "$c"
     rm -rf "$c/constant/polyMesh"
     if [ "$2" = injectionChannel ]; then
@@ -97,7 +108,7 @@ s = re.sub(r"\)\s*\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)\s*simpleGrading",
 open(p, "w").write(s)
 PY
     fi
-    if [ "$2" = column ]; then
+    if [ "$2" = column ] || [ "$2" = columnDyM ]; then
         cat > "$c/constant/dynamicMeshDict" <<'EOF'
 FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
 dynamicFvMesh dynamicMotionSolverFvMesh;
@@ -106,6 +117,11 @@ solidBodyMotionFunction oscillatingLinearMotion;
 amplitude (3 0 0);
 omega 0.1;
 EOF
+    fi
+    if [ "$2" = columnDyM ]; then
+        edit "$c/system/controlDict" "re.sub(r'\\napplication\\s+[^;]*;', '\\napplication MPPICDyMFoam;', s)"
+        edit "$c/system/fvSolution" "re.sub(r'\\nPIMPLE\\s*\\{', '\\nPIMPLE\\n{\\n    correctPhi ${4:-no};', s)"
+        edit "$c/system/fvSolution" "re.sub(r'\\nsolvers\\s*\\{', '\\nsolvers\\n{\\n    \"pcorr.*\" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; }', s)"
     fi
     sed -i "0,/Version:  v[0-9]*/s//Version:  $3/" "$c/system/controlDict"
     grep -q "Version:  $3 " "$c/system/controlDict" || { echo "no banner in the tutorial's controlDict"; exit 1; }
@@ -130,14 +146,16 @@ PY
     echo "$et"
 }
 
-CASES="column injectionChannel"
+CASES="column columnDyM injectionChannel"
 if [ -n "$MAKE_REFERENCE" ]; then
     rm -rf "${REF:?}"
     for t in $CASES; do
         c="$WORK/$t"
         et=$(makeCase "$c" "$t" v2412)
-        (cd "$c" && blockMesh > log.blockMesh 2>&1 && MPPICFoam > log.MPPICFoam 2>&1) ||
-            { echo "MPPICFoam failed in $c"; tail "$c/log.MPPICFoam"; exit 1; }
+        app=MPPICFoam
+        [ "$t" = columnDyM ] && app=MPPICDyMFoam
+        (cd "$c" && blockMesh > log.blockMesh 2>&1 && $app > log.$app 2>&1) ||
+            { echo "$app failed in $c"; tail "$c/log.$app"; exit 1; }
         mkdir -p "$REF/$t"
         cp "$c/$et/alpha.air" "$c/$et/U.air" "$c/$et/p" "$REF/$t/"
         if [ "$t" = column ]; then
@@ -226,14 +244,33 @@ for t in $CASES; do
     w=$(echo "$out" | sed -n 's/^WORST //p')
     python3 -c "import sys; sys.exit(0 if $w <= $TOL else 1)" || { echo "  FAILED"; fail=1; }
     if [ "$t" = column ]; then cmpParcels "$c/$et/lagrangian/kinematicCloud" "$REF/$t" || fail=1; fi
-    o="$WORK/${t}_v1912"
-    makeCase "$o" "$t" v1912 > /dev/null
-    run "$o"
-    w=$(cmp "$o/$et" "$REF/$t" alpha.air U.air p | sed -n 's/^WORST //p')
-    if python3 -c "import sys; sys.exit(0 if $w <= $TOL else 1)"; then
-        echo "  control: a v1912 banner matches the v2412 reference  FAILED"; fail=1
+    if [ "$t" = columnDyM ]; then
+        o="$WORK/${t}_correctPhi"
+        makeCase "$o" "$t" v2412 yes > /dev/null
+        what="correctPhi yes"
     else
-        echo "  control: a v1912 banner differs from the v2412 reference (rel $w), as it should"
+        o="$WORK/${t}_v1912"
+        makeCase "$o" "$t" v1912 > /dev/null
+        what="a v1912 banner"
+    fi
+    if [ "$t" = columnDyM ]; then
+        # OpenFOAM v2412 stops here too (a floating-point exception after
+        # the continuity error of 0.3 in the first step).
+        if (cd "$o" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" -strict > log.vela 2>&1); then
+            w=$(cmp "$o/$et" "$REF/$t" alpha.air U.air p | sed -n 's/^WORST //p')
+        else
+            w=inf
+        fi
+    else
+        run "$o"
+        w=$(cmp "$o/$et" "$REF/$t" alpha.air U.air p | sed -n 's/^WORST //p')
+    fi
+    if [ "$w" = inf ]; then
+        echo "  control: $what stops (as OpenFOAM v2412 does), unlike the reference run"
+    elif python3 -c "import sys; sys.exit(0 if $w <= $TOL else 1)"; then
+        echo "  control: $what matches the v2412 reference  FAILED"; fail=1
+    else
+        echo "  control: $what differs from the v2412 reference (rel $w), as it should"
     fi
 done
 

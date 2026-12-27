@@ -119,6 +119,7 @@ private:
     std::unique_ptr<lagrangian::TrackMesh> trackMesh_;
     std::unique_ptr<lagrangian::PointInterpolation> pointInterp_;
     bool pointConstraintsMade_ = false;  // on the first moved mesh
+    bool correctPhi_ = true;             // PIMPLE correctPhi (moving meshes)
     std::unique_ptr<lagrangian::KinematicCloud> cloud_;
     Array<scalar> rhoP_, muP_;
     Array<Vec3> UP_;

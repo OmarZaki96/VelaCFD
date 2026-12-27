@@ -548,6 +548,9 @@ public:
     // An MPPIC cloud with a packing or damping model (v1912 supports neither
     // on a moving mesh).
     bool mppicPackingOrDamping() const { return mppic_ && (mppic_->packingActive() || mppic_->dampingActive()); }
+    // OpenFOAM v2412+ MPPIC: the damping and packing corrections inside the
+    // kinematic cloud's move (no separate MPPICCloud motion).
+    bool mppicV2412() const;
     void setImplicitPackingSolver(ImplicitPackingSolver s) {
         if (mppic_) mppic_->setImplicitPackingSolver(std::move(s));
     }
@@ -609,7 +612,6 @@ private:
     };
     SprayLiquid sprayLiquid(double pc, double T) const;
     void mppicMotion(scalar dt);
-    bool mppicV2412() const;
     void foundationMppicMotion(scalar dt);
     void info() const;
     std::vector<Vec3> cartesianPositions(const std::vector<TrackState>& st) const;

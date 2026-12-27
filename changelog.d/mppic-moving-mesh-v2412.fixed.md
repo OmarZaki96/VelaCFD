@@ -1,0 +1,1 @@
+- MPPICDyMFoam and DPMDyMFoam with v2412 or later case files: MPPIC packing and damping models run on moving meshes, `correctPhi no` is supported, and an injection position outside the moved mesh leaves the parcel on the wall face, as in OpenFOAM (the v2606 MPPICDyMFoam column tutorial runs and matches).

@@ -7517,13 +7517,16 @@ void KinematicCloud::inject(double time, double deltaT) {
                 if (dn[i]) return;
                 TrackState s = ps[i];
                 bool ok = true;
-                if (!locateFromCentre(mv, s, px[i], ok)) failed[0] = 1;
+                // particle::locate with boundaryFail false: a position
+                // outside the mesh leaves the parcel on the boundary face
+                // its track from the cell centre hit (no warning).
+                locateFromCentre(mv, s, px[i], ok);
+                if (!ok) failed[0] = 1;
                 ps[i] = s;
             });
         if (failed_.toHost()[0])
             throw std::runtime_error("cloud " + name_ +
-                                     ": an injection position could not be reached from its cell centre "
-                                     "(a position outside the mesh is not supported yet)");
+                                     ": an injection position could not be located (tracking failed)");
         hn.state = S.toHost();
         for (std::size_t k = 0; k < hn.size(); ++k) hn.state[k].stepFraction = sf0[k];
         pendingChildren_ = HostParcels{};
