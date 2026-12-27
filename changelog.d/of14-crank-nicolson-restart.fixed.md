@@ -1,1 +1,0 @@
-- OpenFOAM 14 Crank-Nicolson restarts: OpenFOAM 14 stores the scheme's state as `CrankNicolson:ddt0(U)`, `CrankNicolson:ddtCorrDdt0(phi)` and so on, and VelaCFD looked only for `ddt0(U)`, so it restarted an OpenFOAM 14 case with the scheme cold (planarContraction p 100% off). VelaCFD now reads those files, and writes its own state under the same names in OpenFOAM 14 cases.
