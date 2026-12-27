@@ -63,7 +63,8 @@ struct Options {
 };
 
 // Splits a -funcs list "(mag(U) flowRatePatch(name=outlet))" at top-level
-// whitespace.
+// whitespace; a quoted entry ("grad(U)") is one entry, without its quotes
+// (OpenFOAM reads the list as tokens, strings quoted).
 inline std::vector<std::string> splitFuncs(const std::string& text) {
     std::string s = text;
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
@@ -72,7 +73,16 @@ inline std::vector<std::string> splitFuncs(const std::string& text) {
     std::vector<std::string> out;
     std::string item;
     int depth = 0;
+    bool quoted = false;
     for (char ch : s) {
+        if (ch == '"') {
+            quoted = !quoted;
+            continue;
+        }
+        if (quoted) {
+            item += ch;
+            continue;
+        }
         if (ch == '(') ++depth;
         if (ch == ')') --depth;
         if (depth == 0 && std::isspace(static_cast<unsigned char>(ch))) {

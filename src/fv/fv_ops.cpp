@@ -1929,6 +1929,28 @@ VolField<GradType<T>> gradUncached(const VolField<T>& vf, const GradScheme& s) {
     // the gradient's coupled patch fields, i.e. the neighbour's gradient).
     ctx.fillGhosts(g.internal().data());
     gradBoundaryKernel(v, vi, vb, g.internal().data(), g.boundary().data());
+    // Coupled patches (cyclic, cyclicAMI, processor): the gradient's
+    // correctBoundaryConditions evaluates them as coupled patch fields,
+    // w gP + (1 - w) gN with the neighbour's (transformed) gradient, and
+    // gaussGrad::correctBoundaryConditions leaves them alone (OpenFOAM
+    // v1912, v2412 and 13).
+    for (label i = 0; i < g.nPatches(); ++i) {
+        const PatchField<T>& pf = vf.patchField(i);
+        const std::string t = pf.type();
+        if (pf.size() == 0 || !ctx.coupledPatch(i) ||
+            !(t == "cyclic" || t == "cyclicAMI" || t == "processor" || t == "processorCyclic"))
+            continue;
+        const FvMeshView m = ctx.mesh().view();
+        const label cs = ctx.mesh().coupledFace(i, 0), bs = pf.boundaryStart();
+        const GradType<T>* gi = g.internal().data();
+        GradType<T>* gb = g.boundary().data();
+        parallel_for(
+            pf.size(), VELA_LAMBDA(label k) {
+                const label f = cs + k;
+                const scalar w = m.weights[f];
+                gb[bs + k] = w * (gi[m.owner[f]] - gi[m.neighbour[f]]) + gi[m.neighbour[f]];
+            });
+    }
     // Constraint patches start from the gradient's own transformed value.
     for (label i = 0; i < g.nPatches(); ++i) {
         const PatchField<GradType<T>>& gp = g.patchField(i);

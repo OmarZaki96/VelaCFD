@@ -26,9 +26,13 @@
 # whose AMI faces are warped at random, serial and decomposed: v2412's
 # decomposed AMI walks each processor's source faces against the target
 # faces near them, which there gives other weights than the serial walk.
+# Q and grad(U) computed from v2412's fields of the last time: every patch
+# value, the cyclicAMI ones too (coupled gradient values, Q re-evaluated
+# from its cells after the field functions).
 # Must-fail controls: the same case with a v1912 banner (v1912's AMI walk
 # and per-patch wall distance) must FAIL against the references; the warped
-# copy's decomposed statistics must FAIL against the serial ones.
+# copy's decomposed statistics must FAIL against the serial ones; Q with a
+# v1912 banner (no re-evaluation) must FAIL on the cyclicAMI patches.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -226,6 +230,11 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     mkdir -p "$REF/AMIWeights"
     cp "$WORK/ref/postProcessing/AMIWeights1/0.006/AMI1_src.vtp" "$WORK/ref/postProcessing/AMIWeights1/0.006/AMI2_tgt.vtp" \
         "$REF/AMIWeights/"
+    # Q and grad(U) of the last time (their cyclicAMI patch values).
+    (cd "$WORK/ref" && pimpleFoam -postProcess -time 0.006 -funcs '(Q "grad(U)")' > log.post 2>&1) ||
+        { tail -30 "$WORK/ref/log.post"; exit 1; }
+    mkdir -p "$REF/post"
+    for f in Q "grad(U)"; do gzip -9n -c "$WORK/ref/0.006/$f" > "$REF/post/${f//[()]/}.gz"; done
     # Decomposed: the processors' halves merged (AMIWeights of
     # `pimpleFoam -postProcess -parallel` at time 0).
     makeCase "$WORK/refPar" v2412
@@ -314,6 +323,57 @@ for f in AMI1_src.vtp AMI2_tgt.vtp; do
     compareVtp "$WORK/par/postProcessing/AMIWeights1/0/$f" "$REF/AMIWeightsParallel/$f" ||
         { echo "FAIL: ami2412 (decomposed $f)"; exit 1; }
 done
+# Q and grad(U) from v2412's fields of the last time: every patch value
+# within 1e-12 of the patch's largest, the cyclicAMI ones too (the gradient
+# there is the coupled patch value w gP + (1 - w) gN; Q's cyclicAMI values
+# are evaluated again from its cell values after the field functions, as
+# v2306+ do).
+# postFields name version: Vela's Q and grad(U) on a copy of the reference
+# fields with that banner.
+postFields() {
+    makeCase "$WORK/$1" "$2"
+    mkdir -p "$WORK/$1/0.006"
+    cp "$WORK/ref/0.006/"{U,p,k,omega,nut} "$WORK/$1/0.006/"
+    (cd "$WORK/$1" && "$BUILD/vela" -postProcess -time 0.006 -funcs '(Q "grad(U)")' > log.post 2>&1) ||
+        { tail -30 "$WORK/$1/log.post"; exit 1; }
+}
+# comparePatches dir: Q and grad(U) of dir/0.006 against the reference.
+comparePatches() {
+    local f
+    for f in Q "grad(U)"; do
+        gunzip -c "$REF/post/${f//[()]/}.gz" > "$WORK/ref/0.006/$f.ref"
+        python3 - "$1/0.006/$f" "$WORK/ref/0.006/$f.ref" <<'PY' || return 1
+import re, sys
+def fields(path):
+    s = open(path).read()
+    out = {}
+    i = s.index("internalField")
+    out["internal"] = s[i:s.index("boundaryField")]
+    for m in re.finditer(r"\n    (\w+)\n    \{(.*?)\n    \}", s[s.index("boundaryField"):], re.S):
+        v = re.search(r"value\s+(nonuniform[^;]*);", m.group(2), re.S)
+        if v:
+            out[m.group(1)] = v.group(1)
+    return out
+def numbers(t):
+    t = t[t.index(">") + 1:] if ">" in t else t
+    t = t[t.index("(") + 1:]
+    return [float(x) for x in re.findall(r"[-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?", t)]
+a, b = fields(sys.argv[1]), fields(sys.argv[2])
+ok = set(a) == set(b)
+for k in b:
+    x, y = numbers(a.get(k, "nonuniform List<scalar> 0()")), numbers(b[k])
+    sc = max([abs(t) for t in y] + [1e-300])
+    good = len(x) == len(y) and all(abs(p - q) <= 1e-12 * sc for p, q in zip(x, y))
+    if not good:
+        print("  %s %s: differs" % (sys.argv[1].split("/")[-1], k))
+    ok = ok and good
+sys.exit(0 if ok else 1)
+PY
+    done
+}
+postFields postV2412 v2412
+comparePatches "$WORK/postV2412" || { echo "FAIL: ami2412 (Q, grad(U))"; exit 1; }
+echo "  Q, grad(U) patch values: ok"
 # The perturbed case (warped AMI faces): serial and decomposed, each as
 # v2412's own run; the decomposed one walks each processor's source faces
 # against the target faces near them (its .dat differs from the serial).
@@ -351,6 +411,12 @@ run v1912 v1912
 echo "== v1912 banner, v1912 AMI walk and wall distance (must FAIL)"
 if compare v1912; then
     echo "FAIL: the must-fail control (v1912 forms) passed"
+    exit 1
+fi
+echo "== Q with a v1912 banner: no re-evaluation of its cyclicAMI values (must FAIL)"
+postFields postV1912 v1912
+if comparePatches "$WORK/postV1912"; then
+    echo "FAIL: the must-fail control (Q of v1912 forms) passed"
     exit 1
 fi
 echo "PASS: ami2412 (and its must-fail control failed as it should)"
