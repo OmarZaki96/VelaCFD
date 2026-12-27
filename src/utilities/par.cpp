@@ -3814,7 +3814,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                 if (!io::foundationDialect())
                     writeLabelList(pmDir / "boundaryProcAddressing", "labelList", "boundaryProcAddressing", loc,
                                    pm.patchAddr, opts);
-                if (hasPointBoundary)
+                // (Only when the point mesh has meshPoint patches of its own:
+                // otherwise a processor's point boundary is its poly
+                // boundary's and v2412/v2606 write none.)
+                if (hasPointBoundary && !extraPointPatches.empty())
                     writePointBoundary2412(pmDir / "pointMesh", loc + "/pointMesh", pm, extraPointPatches,
                                            std::max(control.writePrecision, 10), opts, tool);
                 // v2412 constructs each processor's Time (printing the

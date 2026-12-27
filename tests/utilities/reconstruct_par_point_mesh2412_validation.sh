@@ -20,6 +20,8 @@
 # path and the decomposition time masked), each processor's point mesh files
 # and 0.25/ fields, and the reconstructed 0.25/ (from the FoamFile line) must
 # be identical.
+# Also: a point mesh with only its poly patches (one of them overset)
+# must decompose with no processor pointMesh/boundary, as v2412/v2606 do.
 # Must-fail control: one meshPoint patch field's velocity changed on
 # processor0 must FAIL.
 # MAKE_REFERENCE=1 with v2412 sourced rewrites the reference.
@@ -191,5 +193,24 @@ if run "$WORK/control" 1 && compare "$WORK/control" > /dev/null; then
     echo "FAIL control (processor0's patch field changed) matched"; fail=1
 else
     echo "control (processor0's patch field changed) FAILED as expected"
+fi
+# A point mesh with no meshPoint patches (an overset-style generic patch
+# beside the walls): v2412/v2606 decomposePar write no processor
+# pointMesh/boundary, and VelaCFD refused the generic patch.
+rm -rf "$WORK/plain"
+make_case "$WORK/plain"
+sed -i 's|(0 1 5 4) (3 7 6 2)); }|(0 1 5 4)); } ov { type overset; faces ((3 7 6 2)); }|' "$WORK/plain/system/blockMeshDict"
+{ header pointBoundaryMesh constant/polyMesh/pointMesh boundary
+  printf '%s\n' '2' '(' '    walls' '    {' '        type            wall;' '        inGroups        1(wall);' '    }' \
+      '    ov' '    {' '        type            genericPatch;' '    }' ')'; } > "$WORK/plain/pointMeshBoundary"
+rm -f "$WORK/plain/0/pointDisplacement"
+if (cd "$WORK/plain" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+    mkdir -p constant/polyMesh/pointMesh && cp pointMeshBoundary constant/polyMesh/pointMesh/boundary &&
+    "$BUILD/vela" decomposePar > log.decomposePar 2>&1) &&
+    [ -d "$WORK/plain/processor1/constant/polyMesh" ] && ! [ -e "$WORK/plain/processor0/constant/polyMesh/pointMesh" ] &&
+    ! [ -e "$WORK/plain/processor1/constant/polyMesh/pointMesh" ]; then
+    echo "PASS decomposePar with a point mesh without meshPoint patches writes no processor point mesh"
+else
+    echo "FAIL decomposePar with a point mesh without meshPoint patches"; tail -3 "$WORK/plain/log.decomposePar"; fail=1
 fi
 [ $fail = 0 ] && echo "reconstructPointMesh2412 validation PASSED" || { echo "reconstructPointMesh2412 validation FAILED"; exit 1; }
