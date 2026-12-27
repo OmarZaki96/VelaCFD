@@ -1,1 +1,0 @@
-- `collapseEdges` in OpenFOAM 13/14 cases writes over the mesh unless `-noOverwrite` is given, with OpenFOAM 13's compact mesh note and no empty zone files.

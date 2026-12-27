@@ -1,1 +1,0 @@
-- `decomposePar` (and the other utilities that rewrite field files) keeps the `gradient` and `value` of a `fixedFluxPressure` patch when the file has both, as OpenFOAM reads them. Before, they were reset to a zero gradient and the patch-internal value, so a decomposed restart of a buoyant case started from a different pressure boundary (hotRoom 2e-2 off).

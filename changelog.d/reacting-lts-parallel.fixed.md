@@ -1,1 +1,0 @@
-- reactingFoam (OpenFOAM 13 `multicomponentFluid`) with local time stepping runs decomposed: the time-step smoothing crosses processor patches (multicomponentFluid/DLR_A_LTS).
