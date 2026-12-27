@@ -1047,7 +1047,16 @@ GhostView FvMesh::ghostView() const {
 
 void FvMesh::presetOldVolumes(const std::vector<scalar>& V0) {
     if (static_cast<label>(V0.size()) != nCells_) throw std::invalid_argument("FvMesh::presetOldVolumes: size mismatch");
-    V0_.assign(V0);
+    // Decomposed: the read volumes are the owned cells; the arrays also
+    // hold the ghost cells (a size mismatch would re-size, and so zero,
+    // V0 at the first move). Ghost slots keep the current volumes (the
+    // time derivatives are cell-local).
+    std::vector<scalar> all = V0;
+    if (V_.size() > nCells_) {
+        const std::vector<scalar> v = V_.toHost();
+        all.insert(all.end(), v.begin() + nCells_, v.end());
+    }
+    V0_.assign(all);
     presetV0_ = true;
 }
 

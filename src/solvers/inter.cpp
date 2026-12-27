@@ -1723,7 +1723,13 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                 const scalar c = (ti > rhoUCnStart_ + 1 ? 1 + psi : scalar(1)) / dt0, k = psi;
                 Vec3* d = ddt0RhoU_.data();
                 const scalar* r0 = rho0_.data();
-                const scalar* r00 = rho00_.size() >= nc ? rho00_.data() : r0;  // (+ ghost cells when coupled)
+                // OpenFOAM 13/14 VoF: the mixture density has no stored old
+                // level on a restart (rho_0 is not read): its old and old-old
+                // levels are made in the first step, both the density the
+                // alpha solve left.
+                const bool lazyRho = io::foundationDialect() && ti == time_->startTimeIndex() + 1 && ti >= 2;
+                const scalar* r00 =
+                    !lazyRho && rho00_.size() >= nc ? rho00_.data() : r0;  // (+ ghost cells when coupled)
                 const Vec3* u0 = U.oldTime().data();
                 const Vec3* u00 = U.nOldTimes() >= 2 ? U.oldOldTime().data() : u0;
                 if (meshMoving()) {

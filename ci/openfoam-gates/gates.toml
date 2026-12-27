@@ -3027,6 +3027,13 @@ script = "tests/io/of14_case_syntax_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "of14Restart"
+title = "OpenFOAM 14 restarts (CrankNicolson:ddt0 state files, written contactAngle, buoyant backward and VoF Crank-Nicolson old levels) against stored OpenFOAM 14 results"
+shard = "heat-b"
+script = "tests/solvers/of14_restart_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationFinancial"
 title = "OpenFOAM 13/14 financialFoam set file (postProcessing/financialFoam/<time>/financialFoam.xy) byte-identical to stored OpenFOAM 13 output"
 shard = "solvers-1"

@@ -2164,18 +2164,27 @@ bool reconstructLagrangian13(const std::vector<fs::path>& procTimeDirs, const fs
                     rest = txt.substr(after, (foot == std::string::npos ? txt.size() : foot) - after);
                     rest.erase(rest.find_last_not_of(" \t\n") + 1);
                     if (!rest.empty()) rest += "\n";
-                    // (The sources as their models write them on reconstruction:
-                    // only uniformFixedValue's Function1 keeps the padded
-                    // keyword; distribution, massFlowRate, ... do not.)
-                    std::string unpadded;
+                    // (The sources on reconstruction: the types of the
+                    // Lagrangian library, which reconstructPar links, are
+                    // written by their models, a sub-dictionary after a
+                    // padded keyword; the cloud library's (distributionDiameter,
+                    // massFlowRate, ...) are copied as dictionaries, the
+                    // sub-dictionary's keyword unpadded.)
+                    static const std::set<std::string> kLibraryTypes{
+                        "distribution", "uniformFixedValue", "internal", "max", "NaN", "noneState", "zero"};
+                    std::string unpadded, srcType;
                     for (std::size_t at = 0; at < rest.size();) {
                         std::size_t nl = rest.find('\n', at);
                         if (nl == std::string::npos) nl = rest.size();
                         std::string line = rest.substr(at, nl - at);
                         const std::size_t k = line.find_first_not_of(' ');
                         const std::size_t ke = k == std::string::npos ? k : line.find(' ', k);
+                        if (ke != std::string::npos && line.compare(k, ke - k, "type") == 0) {
+                            const std::size_t v = line.find_first_not_of(' ', ke);
+                            if (v != std::string::npos) srcType = line.substr(v, line.find(';', v) - v);
+                        }
                         if (ke != std::string::npos && line.find_first_not_of(' ', ke) == std::string::npos &&
-                            line.substr(k, ke - k) != "uniformValue")
+                            !kLibraryTypes.count(srcType))
                             line.erase(ke);
                         unpadded += line;
                         if (nl < rest.size()) unpadded += '\n';
@@ -4643,6 +4652,26 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
             }
             // (The blank line after the fields were read: coded patch
             // fields report while being read.)
+            // DimensionedFields (vol<Type>Field::Internal): the cell values
+            // (v2412 decomposes them too, V0 of a moving mesh among them,
+            // without listing them).
+            auto decomposeInternalFields = [&] {
+                for (const auto& [name, cls] : internalFieldsIn(tdir)) {
+                    const io::FieldData f = io::readField((tdir / name).string(), nullptr, nullptr, mesh.nCells);
+                    const auto all = f.internalValues(static_cast<std::size_t>(mesh.nCells));
+                    const int nc = f.nComponents;
+                    for (int p = 0; p < nProcs; ++p) {
+                        io::FieldData out = f;
+                        out.internal.clear();
+                        out.internalUniform = false;
+                        for (label c : procs[p].cellAddr)
+                            for (int k = 0; k < nc; ++k) out.internal.push_back(all[c * nc + k]);
+                        const fs::path pdir = root / ("processor" + std::to_string(p)) / t;
+                        fs::create_directories(pdir, ec);
+                        io::writeField((pdir / name).string(), out, t, opts);
+                    }
+                }
+            };
             if (esi24) std::cout << "\n";
             if (esi24) {
                 // Per processor: the field transfer, then decomposeUniform
@@ -4696,24 +4725,10 @@ int runDecomposeParWith(const std::vector<std::string>& argv, const ParHooks* ho
                     decomposeFaMesh2412(
                         root, mesh, procs, t, true, opts, control.writePrecision,
                         [&] { printOptimisationSwitches(control, tool); }, tool);
+                decomposeInternalFields();
                 continue;
             }
-            // DimensionedFields (vol<Type>Field::Internal): the cell values.
-            for (const auto& [name, cls] : internalFieldsIn(tdir)) {
-                const io::FieldData f = io::readField((tdir / name).string(), nullptr, nullptr, mesh.nCells);
-                const auto all = f.internalValues(static_cast<std::size_t>(mesh.nCells));
-                const int nc = f.nComponents;
-                for (int p = 0; p < nProcs; ++p) {
-                    io::FieldData out = f;
-                    out.internal.clear();
-                    out.internalUniform = false;
-                    for (label c : procs[p].cellAddr)
-                        for (int k = 0; k < nc; ++k) out.internal.push_back(all[c * nc + k]);
-                    const fs::path pdir = root / ("processor" + std::to_string(p)) / t;
-                    fs::create_directories(pdir, ec);
-                    io::writeField((pdir / name).string(), out, t, opts);
-                }
-            }
+            decomposeInternalFields();
             // Clouds (lagrangianFieldDecomposer): each processor takes the
             // particles of its cells, in the order of its cells and, within
             // a cell, of the cloud; the tet face becomes the processor's
