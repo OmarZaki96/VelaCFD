@@ -1,0 +1,1 @@
+- OpenFOAM 14 multiphaseEuler cases with MULESCorr and a referencePhase: the reference phase's flux keeps its old value on its zero-velocity (zeroFixedValue) faces, and limitCorr leaves the corrections there unscaled, as in OpenFOAM 14 (was 1e-6 off in pressure after one step).

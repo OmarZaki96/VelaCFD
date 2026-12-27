@@ -1781,8 +1781,21 @@ void TwoPhaseEulerSolver::of13SolveAlphas(bool finalIter) {
                     scalar* o = lim[I(i)].values().data();
                     const scalar* x = alphaPhiPreds[I(i)].values().data();
                     parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= x[f]; });
+                    // OpenFOAM 14: the correction set by == stays as it is on
+                    // the zeroFixedValue faces (they ignore limitCorr's *=).
+                    const bool keepZf = of14 && nb > 0 && of14ZeroFluxB_.size() == I(np);
+                    Array<scalar> zfKeep;
+                    if (keepZf) zfKeep = lim[I(i)].values().clone();
                     fv::mules::limitCorrector(*ph.alpha, rDtSub, alphaPhiPreds[I(i)], lim[I(i)], ph.alphaMax, scalar(0),
                                               boundedPredictor ? ctrlBD : ctrl, Sp[I(i)].data(), psiMaxOf(i), rC);
+                    if (keepZf) {
+                        const scalar* z = of14ZeroFluxB_[I(i)].data();
+                        const scalar* kp = zfKeep.data();
+                        parallel_for(
+                            nb, VELA_LAMBDA(label b) {
+                                if (z[b] != 0) o[ni + b] = kp[ni + b];
+                            });
+                    }
                 }
                 limitSumCorr(lim);
                 for (int i : solve) {
@@ -2056,11 +2069,24 @@ void TwoPhaseEulerSolver::of13SolveAlphas(bool finalIter) {
     if (of13Reference_ >= 0) {
         Phase& r = phases_[I(of13Reference_)];
         scalar* o = r.alphaPhi->values().data();
+        // OpenFOAM 14: alphaPhi = phi_ and -= leave the reference phase's
+        // zeroFixedValue faces at their old values.
+        const bool keepZf = of14 && nb > 0 && of14ZeroFluxB_.size() == I(np);
+        Array<scalar> zfKeep;
+        if (keepZf) zfKeep = r.alphaPhi->values().clone();
         const scalar* p = phi.values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = p[f]; });
         for (int i : solve) {
             const scalar* a = phases_[I(i)].alphaPhi->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= a[f]; });
+        }
+        if (keepZf) {
+            const scalar* z = of14ZeroFluxB_[I(of13Reference_)].data();
+            const scalar* kp = zfKeep.data();
+            parallel_for(
+                nb, VELA_LAMBDA(label b) {
+                    if (z[b] != 0) o[ni + b] = kp[ni + b];
+                });
         }
         setAlphaRhoPhi(r);
         of13ReferenceAlpha(solve);

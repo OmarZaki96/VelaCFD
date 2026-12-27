@@ -45,7 +45,12 @@
 #   K an OpenFOAM 14 bubbleColumn with LaheyKEpsilon (the water; OpenFOAM
 #     13/14 name the bubble epsilon coefficient C4, defaulting to C2) and
 #     continuousGasKEpsilon (the air; nuEff's rhoEff from the pair's
-#     virtual mass Cvm), against OpenFOAM 14's own run.
+#     virtual mass Cvm), against OpenFOAM 14's own run;
+#   L an OpenFOAM 14 bubbleColumnLaminar with MULESCorr (nAlphaCorr 2) and
+#     referencePhase water: the water's flux is zeroFixedValue on the
+#     zero-velocity inlet, so OpenFOAM 14's alphaPhi = phi_ - ... leaves it
+#     at its old value there, and limitCorr's *= leaves the corrections set
+#     by == on those faces.
 # Each of these used to drop to the v1912 algorithm (and stop on its
 # scheme names) or differ from OpenFOAM 13.
 # OpenFOAM 13 is not in CI, so its fields are stored gzipped in
@@ -57,7 +62,8 @@
 # F with maxCo 0.0021, G with Cvm 0.55, H with the Lamb aspect ratio 0.7 and
 # I with the zone turning at 66 rpm, J read as an OpenFOAM 13 case (no
 # Lain term), J with RanzMarshall in place of Gunn, K with Lahey's C4 0
-# (v1912's default) and K with continuousGasKEpsilon's alphaInversion 0.75
+# (v1912's default), K with continuousGasKEpsilon's alphaInversion 0.75
+# and L read as an OpenFOAM 13 case
 # must each FAIL against the references; A with linear
 # blending that gives negative coefficients and B without fvSchemes
 # wallDist must be refused, as OpenFOAM 13 refuses them, and A with
@@ -103,6 +109,8 @@ STORE[J]="${STORE[A]}"
 END[J]=0.015
 STORE[K]="U.air U.water alpha.air alpha.water k.air k.water epsilon.air epsilon.water nut.air nut.water p p_rgh"
 END[K]=0.015
+STORE[L]="${STORE[A]}"
+END[L]=0.015
 
 mk() {  # mk <case> <dir>
     rm -rf "${2:?}"
@@ -142,7 +150,7 @@ refused() {  # refused <label> <dir> <pattern>: vela must stop with the pattern
 }
 
 fail=0
-for c in A B C D E F G H I J K; do
+for c in A B C D E F G H I J K L; do
     echo "== case $c"
     mk "$c" "$WORK/$c"
     run "$c" "$WORK/$c"
@@ -224,6 +232,12 @@ sed -i 's/model *continuousGasKEpsilon;/model continuousGasKEpsilon;\n    alphaI
 grep -q "alphaInversion 0.75;" "$d/constant/momentumTransport.air"
 run K "$d"
 control "K with continuousGasKEpsilon's alphaInversion 0.75" K "$d"
+d=$WORK/L_of13
+mk L "$d"
+grep -rl "Version:  14" "$d" | xargs sed -i 's/Version:  14/Version:  13/'
+grep -q "Version:  13" "$d/system/controlDict"
+run L "$d"
+control "L read as OpenFOAM 13" L "$d"
 
 d=$WORK/F_maxCo
 mk F "$d"
