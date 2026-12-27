@@ -109,6 +109,11 @@ bool foundation14Case();
 // utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
 void setFoundationVersion(int version);
 int foundationVersion();
+// OpenFOAM 13/14 Time::beginTime of this run (user time), written to every
+// <time>/uniform/time (per thread, as the start-time override). Unset: the
+// start time directory's value.
+void setFoundationBeginTime(double t);
+void clearFoundationBeginTime();
 // hexRef8's level0Edge file class: OpenFOAM 14 keeps it as a
 // localUniformDimensionedScalarField, earlier releases (and ESI) as a
 // uniformDimensionedScalarField.
