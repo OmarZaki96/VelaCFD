@@ -55,8 +55,8 @@ void markAllUsed(const io::Dictionary& d) {
 // KDs (Tmean/Tref)^n0.
 void baffleSideKernel(label n, label start, const FvMeshView m, thermo::ThermoProperties tp, const scalar* pB,
                       const scalar* alphatB, const scalar* alphaB, const scalar* CpB, const scalar* TC, scalar* TB,
-                      const label* nbrFace, const scalar* KDs, const scalar* halfQs, bool power, scalar n0, scalar Tref,
-                      scalar* refValue, scalar* refGrad, scalar* valueFraction) {
+                      const label* nbrFace, const scalar* TnbrV, const scalar* KDs, const scalar* halfQs, bool power,
+                      scalar n0, scalar Tref, scalar* refValue, scalar* refGrad, scalar* valueFraction) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -69,7 +69,7 @@ void baffleSideKernel(label n, label start, const FvMeshView m, thermo::ThermoPr
                 if (alphatB) kappa += tp.Cp(pB[b], TB[b]) * alphatB[b];
             }
             const scalar KDelta = kappa * m.deltaCoeffs[f];
-            const scalar Tnbr = TB[nbrFace[k] - m.nInternalFaces];
+            const scalar Tnbr = TnbrV ? TnbrV[k] : TB[nbrFace[k] - m.nInternalFaces];
             scalar KD = KDs[k];
             scalar rv = Tnbr + halfQs[k];
             if (power) {
@@ -104,8 +104,11 @@ ThermalBaffles1D::ThermalBaffles1D(const fv::FvContext& ctx, const io::Case& c, 
     const io::FieldData& Td = thermo.Tdata();
     const auto& patches = ctx.patches();
     const auto& extras = c.meshExtras().patches;
-    if (parallel::active())
-        io::refuse("parallel", "T: thermalBaffle1D is not supported in decomposed runs yet; run the case serially");
+    // Decomposed runs: the two sides of a face can be on different
+    // processors, so the other side's faces are gathered from every
+    // processor (nearestPatchFace over the whole patch, as OpenFOAM's
+    // mapping does).
+    const bool global = parallel::active();
     const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
     struct Read {
         std::vector<scalar> thickness, qs;
@@ -178,9 +181,41 @@ ThermalBaffles1D::ThermalBaffles1D(const fv::FvContext& ctx, const io::Case& c, 
             throw std::runtime_error(where + "the other side " + other + " is a " + T.patchField(s.nbrPatch).type());
         const auto& p = patches[static_cast<std::size_t>(i)];
         const auto& q = patches[static_cast<std::size_t>(s.nbrPatch)];
-        if (p.size != q.size) throw std::runtime_error(where + "the two sides of the baffle differ in size");
-        std::vector<label> map(static_cast<std::size_t>(p.size));
-        for (label k = 0; k < p.size; ++k) {
+        std::vector<scalar> qCf;  // the other side's face centres (all processors)
+        if (global) {
+            std::vector<scalar> local;
+            for (label j = 0; j < q.size; ++j) {
+                const Vec3 y = Cf[static_cast<std::size_t>(q.start + j)];
+                local.insert(local.end(), {y.x, y.y, y.z});
+            }
+            qCf = parallel::allGatherv(local);
+            std::vector<scalar> np{static_cast<scalar>(p.size)};
+            scalar nAll = 0;
+            for (scalar v : parallel::allGatherv(np)) nAll += v;
+            if (static_cast<std::size_t>(nAll + scalar(0.5)) * 3 != qCf.size())
+                throw std::runtime_error(where + "the two sides of the baffle differ in size");
+            s.globalNbr.resize(static_cast<std::size_t>(p.size));
+            for (label k = 0; k < p.size; ++k) {
+                const Vec3 x = Cf[static_cast<std::size_t>(p.start + k)];
+                scalar best = std::numeric_limits<scalar>::max();
+                label arg = -1;
+                for (std::size_t j = 0; 3 * j < qCf.size(); ++j) {
+                    const Vec3 y{static_cast<scalar>(qCf[3 * j]), static_cast<scalar>(qCf[3 * j + 1]),
+                                 static_cast<scalar>(qCf[3 * j + 2])};
+                    const scalar dd = magSqr(y - x);
+                    if (dd < best) {
+                        best = dd;
+                        arg = static_cast<label>(j);
+                    }
+                }
+                s.globalNbr[static_cast<std::size_t>(k)] = arg;
+            }
+            // (nbrFace is not used in decomposed runs.)
+            s.nbrFace.assign(std::vector<label>(static_cast<std::size_t>(p.size), q.start));
+        }
+        if (!global && p.size != q.size) throw std::runtime_error(where + "the two sides of the baffle differ in size");
+        std::vector<label> map(static_cast<std::size_t>(global ? 0 : p.size));
+        for (label k = 0; k < (global ? 0 : p.size); ++k) {
             const Vec3 x = Cf[static_cast<std::size_t>(p.start + k)];
             scalar best = std::numeric_limits<scalar>::max();
             label arg = -1;
@@ -193,7 +228,7 @@ ThermalBaffles1D::ThermalBaffles1D(const fv::FvContext& ctx, const io::Case& c, 
             }
             map[static_cast<std::size_t>(k)] = q.start + arg;
         }
-        s.nbrFace.assign(map);
+        if (!global) s.nbrFace.assign(map);
 
         Read& r = reads[static_cast<std::size_t>(i)];
         if (d.found("thickness")) {
@@ -232,13 +267,31 @@ ThermalBaffles1D::ThermalBaffles1D(const fv::FvContext& ctx, const io::Case& c, 
         std::vector<scalar> KDs(static_cast<std::size_t>(n)), half(static_cast<std::size_t>(n));
         const std::vector<label> nf = s.nbrFace.toHost();
         const label q0 = patches[static_cast<std::size_t>(s.nbrPatch)].start;
+        // Decomposed: the other side's thickness and qs from every processor.
+        std::vector<scalar> nbrTh, nbrQs;
+        if (global) {
+            nbrTh = parallel::allGatherv(nbr.thickness);
+            nbrQs = parallel::allGatherv(nbr.qs);
+        }
         for (label k = 0; k < n; ++k) {
             const std::size_t kk = static_cast<std::size_t>(k);
             // Own values, or the other side's at the sampled face.
             const Read& r = own.hasSolid ? own : nbr;
-            const std::size_t j = own.hasSolid ? kk : static_cast<std::size_t>(nf[kk] - q0);
-            KDs[kk] = r.kappa / r.thickness[j];
-            half[kk] = s.power ? r.qs[j] / scalar(2) : r.qs[j] / (scalar(2) * KDs[kk]);
+            scalar th, qs;
+            if (own.hasSolid) {
+                th = r.thickness[kk];
+                qs = r.qs[kk];
+            } else if (global) {
+                const std::size_t j = static_cast<std::size_t>(s.globalNbr[kk]);
+                th = static_cast<scalar>(nbrTh[j]);
+                qs = static_cast<scalar>(nbrQs[j]);
+            } else {
+                const std::size_t j = static_cast<std::size_t>(nf[kk] - q0);
+                th = r.thickness[j];
+                qs = r.qs[j];
+            }
+            KDs[kk] = r.kappa / th;
+            half[kk] = s.power ? qs / scalar(2) : qs / (scalar(2) * KDs[kk]);
         }
         const Read& r = own.hasSolid ? own : nbr;
         s.n0 = r.n0;
@@ -254,13 +307,27 @@ void ThermalBaffles1D::update(const fv::volScalarField* alphat, const Array<scal
     const FvMeshView m = ctx_.mesh().view();
     for (Side& s : sides_) {
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(s.patch));
+        if (!s.globalNbr.empty() || parallel::active()) {
+            // (Collective: every processor gathers, faces or not; after the
+            // sides before it were updated, as in a serial run.)
+            const auto& q = ctx_.patches()[static_cast<std::size_t>(s.nbrPatch)];
+            std::vector<scalar> local(static_cast<std::size_t>(q.size));
+            if (q.size > 0)
+                mem::copyBackendToHost(local.data(), T.boundary().data() + (q.start - ctx_.nInternalFaces()),
+                                       sizeof(scalar) * local.size());
+            const std::vector<scalar> all = parallel::allGatherv(local);
+            std::vector<scalar> pick(s.globalNbr.size());
+            for (std::size_t k = 0; k < pick.size(); ++k)
+                pick[k] = static_cast<scalar>(all[static_cast<std::size_t>(s.globalNbr[k])]);
+            s.Tnbr.assign(pick);
+        }
         if (mp.size() == 0) continue;
         baffleSideKernel(mp.size(), mp.start(), m, thermo_.properties(), thermo_.p().boundary().data(),
                          alphat ? alphat->boundary().data() : nullptr,
                          storedCpB ? thermo_.alpha().boundary().data() : nullptr,
                          storedCpB ? storedCpB->data() : nullptr, T.internal().data(), T.boundary().data(),
-                         s.nbrFace.data(), s.KDs.data(), s.halfQs.data(), s.power, s.n0, s.Tref, mp.refValue().data(),
-                         mp.refGrad().data(), mp.valueFraction().data());
+                         s.nbrFace.data(), s.Tnbr.empty() ? nullptr : s.Tnbr.data(), s.KDs.data(), s.halfQs.data(),
+                         s.power, s.n0, s.Tref, mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
     }
 }
 

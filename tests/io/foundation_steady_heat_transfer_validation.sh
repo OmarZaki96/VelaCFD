@@ -713,5 +713,46 @@ if grep -q "solution converged" "$WORK/control4/log.vela" || [ ! -d "$WORK/contr
 else
     echo "PASS must-fail control (solid e 0.01 -> 0.005 runs all $END iterations)"
 fi
+# Decomposed exchanger (2 processors, simple (2 1 1)): the inter-region
+# heat transfer and porosity map against the other region's cells on every
+# processor. Compared with the serial reference: Vela's decomposed run
+# equals its serial run to 1e-13. (OpenFOAM 13's own 2-processor run moves
+# the air by 5e-4 through its near-wall distance, which depends on the
+# decomposition; with laminar air its serial and decomposed runs agree to
+# 1e-13.)
+if command -v mpirun > /dev/null; then
+    if [ -z "${MPIRUN:-}" ]; then
+        MPIRUN="mpirun --oversubscribe"
+        [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+    fi
+    runExchangerDecomposed() {  # dir
+        local r f
+        for r in air porous; do
+            mkdir -p "$1/constant/$r/polyMesh"
+            for f in "$REF/mesh/$r"/*.gz; do gunzip -c "$f" > "$1/constant/$r/polyMesh/$(basename "$f" .gz)"; done
+        done
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n' \
+            > "$1/system/decomposeParDict"
+        # shellcheck disable=SC2086 # MPIRUN holds its options
+        (cd "$1" && "$BUILD/vela" decomposePar -allRegions > log.decomposePar 2>&1 &&
+            OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 < /dev/null &&
+            "$BUILD/vela" reconstructPar -allRegions > log.reconstructPar 2>&1) || { tail -n 20 "$1"/log.*; exit 1; }
+    }
+    setUpExchanger "$WORK/exchangerPar"
+    runExchangerDecomposed "$WORK/exchangerPar"
+    if compareExchanger "$WORK/exchangerPar"; then echo "PASS decomposed heat exchanger (2 processors)"; else
+        echo "FAIL decomposed heat exchanger (2 processors)"; fail=1
+    fi
+    setUpExchanger "$WORK/control5" 10.1
+    runExchangerDecomposed "$WORK/control5"
+    if compareExchanger "$WORK/control5" > "$WORK/control5/compare.log" 2>&1; then
+        cat "$WORK/control5/compare.log"
+        echo "must-fail control PASSED: the comparison cannot see the change"; fail=1
+    else
+        echo "PASS must-fail control (decomposed, htc 10 -> 10.1)"
+    fi
+else
+    echo "SKIPPED decomposed heat exchanger (mpirun not found)"
+fi
 [ "$fail" = 0 ] && echo "== foundation steady heat transfer validation: PASS" ||
     { echo "== foundation steady heat transfer validation: FAIL"; exit 1; }
