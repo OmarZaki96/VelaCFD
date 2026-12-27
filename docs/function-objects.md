@@ -895,7 +895,10 @@ in OpenFOAM v1912's layout. `writeFields true` is reported as ignored.
 
 `continuityError` writes `continuityError.dat` at each write: local =
 deltaT times the volume average of |div(phi)|, global = the same without
-the magnitude, and their running sum (incompressible solvers). `timeInfo`
+the magnitude, and their running sum over the write times, as OpenFOAM
+sums it (incompressible solvers). In v1912 and v2412 cases the sum is kept
+in the state dictionary and carried on by a restart (gate
+`valueAverageRestart2412`). `timeInfo`
 writes `timeInfo.dat` with the CPU time and whole seconds of wall time
 since the start of the run. With `perTimeStep true` it adds the CPU and wall time
 of the step (cpu/step, clock/step) as v1912.

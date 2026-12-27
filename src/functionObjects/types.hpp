@@ -1548,10 +1548,12 @@ public:
     bool supportsMeshChange() const override { return true; }
     void execute() override;
     void write() override;
+    std::string stateEntry() const override;
+    std::string resultsEntry() const override;
 
 private:
     double local_ = 0, global_ = 0, cumulative_ = 0;
-    bool headerWritten_ = false;
+    bool headerWritten_ = false, written_ = false;
 };
 
 // pointHistory (interface tracking library): the position of the mesh

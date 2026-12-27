@@ -460,7 +460,8 @@ RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dicti
         background_ = Background::copy;
     } else if (bg != "zero") {
         // OpenFOAM warns and keeps zero for an unknown name.
-        io::notices().ignored(dict, "backgroundMode", "relativeVelocity: unknown backgroundMode " + bg + ", using zero");
+        io::notices().ignored(dict, "backgroundMode",
+                              "relativeVelocity: unknown backgroundMode " + bg + ", using zero");
     }
     UName_ = dict.getOrDefault<std::string>("U", "U");
     resultName_ = dict.getOrDefault<std::string>("result", "U_relative");
@@ -472,7 +473,8 @@ RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dicti
     } else if (mode == "specified") {
         const io::Dictionary& spec = dict.subDict("specified");
         if (spec.findEntry("origin")) {
-            specs_.push_back({spec.get<Vec3>("origin"), specifiedOmega(spec), spec.getOrDefault<std::string>("zone", "")});
+            specs_.push_back(
+                {spec.get<Vec3>("origin"), specifiedOmega(spec), spec.getOrDefault<std::string>("zone", "")});
         } else {
             for (const io::Entry* e : spec.entries()) {
                 if (!e->isDict()) {
@@ -480,7 +482,8 @@ RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dicti
                     continue;
                 }
                 const io::Dictionary& c = e->dict();
-                specs_.push_back({c.get<Vec3>("origin"), specifiedOmega(c), c.getOrDefault<std::string>("zone", e->keyword())});
+                specs_.push_back(
+                    {c.get<Vec3>("origin"), specifiedOmega(c), c.getOrDefault<std::string>("zone", e->keyword())});
             }
         }
         if (specs_.empty()) throw std::runtime_error(dict.path() + ": no entries in the 'specified' sub-dictionary");
@@ -491,7 +494,9 @@ RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dicti
     }
     if (log_) {
         host_.log() << "relativeVelocity " << name_ << ":\n    mode:" << mode << "\n    background:"
-                    << (background_ == Background::zero ? "zero" : background_ == Background::copy ? "copy" : "specified")
+                    << (background_ == Background::zero   ? "zero"
+                        : background_ == Background::copy ? "copy"
+                                                          : "specified")
                     << "\n\n";
     }
 }
@@ -529,7 +534,8 @@ void RelativeVelocity::execute() {
         const auto frames = fv::activeMrfZones()->frames(host_.time());
         for (const auto& f : frames)
             for (label c : f.cells) apply(c, f.origin, f.Omega);
-        if (frames.empty()) host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No MRF zones applied\n";
+        if (frames.empty())
+            host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No MRF zones applied\n";
     } else {
         const auto& zones = host_.caseRef().meshExtras().cellZones;
         for (const Spec& sp : specs_) {
@@ -547,7 +553,8 @@ void RelativeVelocity::execute() {
     }
     result_->setInternal(r);
     const FvMeshView m = ctx.mesh().view();
-    ownerCopy(m, ctx.nInternalFaces(), result_->boundary().size(), result_->internal().data(), result_->boundary().data());
+    ownerCopy(m, ctx.nInternalFaces(), result_->boundary().size(), result_->internal().data(),
+              result_->boundary().data());
 }
 
 void RelativeVelocity::write() {
@@ -689,9 +696,22 @@ ContinuityError::ContinuityError(Host& host, std::string name, const io::Diction
     if (host.compressible()) {
         io::refuse("functionObjects", dict.path() + ": continuityError in a compressible solver (mass flux)");
     }
+    // v1912 and v2412 carry the cumulative error on from the start time's
+    // state dictionary (0 when there is none).
+    if (io::foundationDialect()) return;
+    const std::string path =
+        host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
+    if (!std::filesystem::exists(path)) return;
+    const io::Dictionary all = io::readDictionary(path);
+    if (const io::Dictionary* own = all.findDict(name_); own && own->found("cumulative"))
+        cumulative_ = own->get<double>("cumulative");
 }
 
-void ContinuityError::execute() {
+// OpenFOAM computes the errors when the object writes (its execute does
+// nothing), so the cumulative error sums the write times only.
+void ContinuityError::execute() {}
+
+void ContinuityError::write() {
     // Volume-weighted averages of deltaT div(phi) and its magnitude.
     const auto d = fv::fvc::div(host_.phi());
     const FvMeshView m = host_.context().mesh().view();
@@ -707,9 +727,8 @@ void ContinuityError::execute() {
     local_ = dt * buf[0] / buf[2];
     global_ = dt * buf[1] / buf[2];
     cumulative_ += global_;
-}
+    written_ = true;
 
-void ContinuityError::write() {
     DatFile& f = file("continuityError");
     if (!headerWritten_) {
         // Column titles each start with "# ", padded to the column width.
@@ -730,6 +749,35 @@ void ContinuityError::write() {
                 << "    local = " << host_.num(local_) << "\n"
                 << "    global = " << host_.num(global_) << "\n"
                 << "    cumulative = " << host_.num(cumulative_) << "\n\n";
+}
+
+namespace {
+std::string continuityNumber(double x) {
+    char b[40];
+    std::snprintf(b, sizeof b, "%.16g", x);
+    return b;
+}
+std::string continuityKeyword(const std::string& indent, const std::string& k) {
+    std::string s = indent + k;
+    s.append(k.size() < 16 ? 16 - k.size() : 1, ' ');
+    return s;
+}
+}  // namespace
+
+// The state dictionary's entry (setProperty at each write), v1912/v2412.
+std::string ContinuityError::stateEntry() const {
+    if (!written_ || io::foundationDialect()) return {};
+    return name_ + "\n{\n" + continuityKeyword("    ", "cumulative") + continuityNumber(cumulative_) + ";\n}\n";
+}
+
+// v2412's results (setResult at each write).
+std::string ContinuityError::resultsEntry() const {
+    if (!written_ || !io::v2412Dialect()) return {};
+    std::string s = "    " + name_ + "\n    {\n        scalar\n        {\n";
+    for (const auto& [k, v] :
+         {std::pair<const char*, double>{"local", local_}, {"global", global_}, {"cumulative", cumulative_}})
+        s += continuityKeyword("            ", k) + continuityNumber(v) + ";\n";
+    return s + "        }\n    }\n";
 }
 
 // ============================================================== timeInfo

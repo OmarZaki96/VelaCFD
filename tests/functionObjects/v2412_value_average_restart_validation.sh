@@ -2,8 +2,8 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# valueAverage across a restart, OpenFOAM v2412 form, against OpenFOAM
-# v2412. v2412 keeps each field's totalTime (and an exact window's stored
+# valueAverage and continuityError across a restart, OpenFOAM v2412 form,
+# against OpenFOAM v2412. v2412 keeps each field's totalTime (and an exact window's stored
 # times and values) in uniform/functionObjects/functionObjectProperties
 # (avg { <field> { totalTime 0.025; } }) and the means among the results
 # (<sha1 of "results"> { avg { scalar { <field>Mean ...; } } }), and a
@@ -12,7 +12,7 @@
 # writePrecision (6 here), as v2412's primitiveEntry keeps them; scalar
 # results do not.
 #
-# Case (written here): a lid-driven box, icoFoam, 10x10 cells, deltaT
+# Case (written here): a lid-driven box with an outlet, icoFoam, 10x10 cells, deltaT
 # 0.005; volFieldValue volAverage of U and p, averaged by
 # valueAverage with no window, an approximate window and an exact window.
 # The run stops at 0.025 and restarts from there to 0.05. Checks: the
@@ -20,8 +20,13 @@
 # dictionary at 0.025 and 0.05 equal OpenFOAM v2412's (stored in
 # tests/functionObjects/data/v2412ValueAverageRestart): the same text, the
 # numbers within 1e-9 (the flow differs in the last bits; the text rounding
-# changes the sixth digit). Must-fail control:
-# the restart with resetOnRestart yes must differ.
+# changes the sixth digit). continuityError (written every second step)
+# sums the error at its write times only and keeps the sum in the state
+# dictionary (cerr { cumulative ...; }); the restart carries it on. The
+# right wall is an outlet with a fixed pressure and p is solved to 1e-5,
+# so the global error is not round-off. Must-fail controls: the restart
+# with resetOnRestart yes must differ; a restart without the state
+# dictionary must change the cumulative continuity error.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the references.
 #
@@ -98,6 +103,11 @@ functions
         type valueAverage; libs (fieldFunctionObjects); functionObject vfv;
         fields (volAverage(U) volAverage(p)); window 0.012; windowType exact;
     }
+    cerr
+    {
+        type continuityError; libs (fieldFunctionObjects);
+        writeControl timeStep; writeInterval 2;
+    }
 }
 EOF
     } > "$c/system/controlDict"
@@ -110,7 +120,8 @@ blocks ( hex (0 1 2 3 4 5 6 7) (10 10 1) simpleGrading (1 1.5 1) );
 boundary
 (
     lid { type wall; faces ((3 7 6 2)); }
-    walls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0)); }
+    walls { type wall; faces ((0 4 7 3) (1 5 4 0)); }
+    outlet { type patch; faces ((2 6 5 1)); }
     frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
 );
 EOF
@@ -131,7 +142,7 @@ EOF
         cat <<'EOF'
 solvers
 {
-    p { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }
+    p { solver PCG; preconditioner DIC; tolerance 1e-5; relTol 0; }
     pFinal { $p; }
     U { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; }
 }
@@ -151,6 +162,7 @@ boundaryField
 {
     lid { type fixedValue; value uniform (1 0 0); }
     walls { type noSlip; }
+    outlet { type zeroGradient; }
     frontAndBack { type empty; }
 }
 EOF
@@ -164,6 +176,7 @@ boundaryField
 {
     lid { type zeroGradient; }
     walls { type zeroGradient; }
+    outlet { type fixedValue; value uniform 0; }
     frontAndBack { type empty; }
 }
 EOF
@@ -177,8 +190,8 @@ restartTo() {  # <dir>: endTime 0.05 from the latest time
 # The valueAverage entries of a state dictionary: each object's own
 # dictionary, then its part of the results.
 stateOf() {  # <properties file>
-    for o in $OBJECTS; do sed -n "/^$o\$/,/^}/p" "$1"; done
-    for o in $OBJECTS; do sed -n "/^    $o\$/,/^    }/p" "$1"; done
+    for o in $OBJECTS cerr; do sed -n "/^$o\$/,/^}/p" "$1"; done
+    for o in $OBJECTS cerr; do sed -n "/^    $o\$/,/^    }/p" "$1"; done
 }
 
 if [ -n "$MAKE_REFERENCE" ]; then
@@ -193,16 +206,19 @@ if [ -n "$MAKE_REFERENCE" ]; then
         cp "$c/postProcessing/$o/0/regionFunctionObject.dat" "$REF/$o.0.dat"
         cp "$c/postProcessing/$o/0.025/regionFunctionObject.dat" "$REF/$o.0.025.dat"
     done
+    cp "$c/postProcessing/cerr/0/continuityError.dat" "$REF/cerr.0.dat"
+    cp "$c/postProcessing/cerr/0.025/continuityError.dat" "$REF/cerr.0.025.dat"
     stateOf "$c/0.025/uniform/functionObjects/functionObjectProperties" > "$REF/state.0.025"
     stateOf "$c/0.05/uniform/functionObjects/functionObjectProperties" > "$REF/state.0.05"
     echo "references written to $REF"
     exit 0
 fi
 
-run() {  # <dir> [resetOnRestart]
-    makeCase "$1" "${2:-}"
+run() {  # <dir> [reset|nostate]
+    makeCase "$1" "$([ "${2:-}" = reset ] && echo yes)"
     (cd "$1" && "$VELA" blockMesh > log.blockMesh 2>&1 && "$VELA" -strict > log.vela1 2>&1) ||
         { echo "vela failed ($1, first run)"; tail -20 "$1/log.vela1"; exit 1; }
+    [ "${2:-}" != nostate ] || rm "$1/0.025/uniform/functionObjects/functionObjectProperties"
     restartTo "$1"
     (cd "$1" && "$VELA" -strict > log.vela 2>&1) || { echo "vela failed ($1, restart)"; tail -20 "$1/log.vela"; exit 1; }
 }
@@ -218,7 +234,7 @@ if num.sub("#", a) != num.sub("#", b):
     print("  layout differs")
     sys.exit(1)
 bad = [(x, y) for x, y in zip(num.findall(a), num.findall(b))
-       if abs(float(x) - float(y)) > 1e-9 * max(abs(float(x)), abs(float(y))) + 1e-12]
+       if abs(float(x) - float(y)) > 1e-9 * max(abs(float(x)), abs(float(y))) + 1e-15]
 for x, y in bad[:5]:
     print(f"  {x} vs {y}")
 sys.exit(1 if bad else 0)
@@ -240,6 +256,8 @@ for o in $OBJECTS; do
     same "$o averages, first run" "$c/postProcessing/$o/0/regionFunctionObject.dat" "$REF/$o.0.dat"
     same "$o averages, restart" "$c/postProcessing/$o/0.025/regionFunctionObject.dat" "$REF/$o.0.025.dat"
 done
+same "continuityError, first run" "$c/postProcessing/cerr/0/continuityError.dat" "$REF/cerr.0.dat"
+same "continuityError, restart" "$c/postProcessing/cerr/0.025/continuityError.dat" "$REF/cerr.0.025.dat"
 for t in 0.025 0.05; do
     stateOf "$c/$t/uniform/functionObjects/functionObjectProperties" > "$c/state.$t"
     same "state at $t" "$c/state.$t" "$REF/state.$t"
@@ -252,5 +270,13 @@ if close "$ctl/postProcessing/avg/0.025/regionFunctionObject.dat" "$REF/avg.0.02
     fail=1
 else
     echo "PASS must-fail control (resetOnRestart yes)"
+fi
+ctl=$WORK/noState
+run "$ctl" nostate
+if close "$ctl/postProcessing/cerr/0.025/continuityError.dat" "$REF/cerr.0.025.dat" > /dev/null; then
+    echo "must-fail control PASSED: continuityError without the state matches the continued cumulative error"
+    fail=1
+else
+    echo "PASS must-fail control (continuityError without the state dictionary)"
 fi
 [ $fail -eq 0 ] && echo "v2412 valueAverage restart: matches OpenFOAM v2412" || { echo "v2412 valueAverage restart: FAILED"; exit 1; }
