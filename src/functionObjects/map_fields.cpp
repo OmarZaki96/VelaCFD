@@ -21,6 +21,7 @@
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/shared_points.hpp"
 #include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vtp_surface.hpp"
@@ -501,8 +502,6 @@ AMIWeights::AMIWeights(Host& host, std::string name, const io::Dictionary& dict)
         io::refuse("functionObjects", dict.path() + ": AMIWeights useUserTime false in a run with a user time");
     if (writeFields_ && !io::v2412Dialect())
         io::refuse("functionObjects", dict.path() + ": AMIWeights writeFields yes (v1912's weight-sum VTK files)");
-    if (writeFields_ && parallel::nRanks() > 1)
-        io::refuse("functionObjects", dict.path() + ": AMIWeights writeFields yes in a decomposed run");
     const PolyMesh& m = host.polyMesh();
     for (std::size_t i = 0; i < m.patches.size(); ++i) {
         const Patch& p = m.patches[i];
@@ -518,23 +517,110 @@ AMIWeights::AMIWeights(Host& host, std::string name, const io::Dictionary& dict)
 }
 
 void AMIWeights::writeWeightField(label patch, const std::vector<double>& weightSum, const std::string& side) const {
-    // v2412 AMIWeights::writeWeightField (serial): the patch's local points
-    // (in order of first use by its faces) and faces, the sums as cell data.
+    // v2412 AMIWeights::writeWeightField: the patch's local points (in
+    // order of first use by its faces) and faces, the sums as cell data.
+    // Decomposed (PatchTools::gatherAndMerge with globalMeshData::
+    // mergePoints): each processor's patch points numbered in turn
+    // (globalPPoints); a point shared with other processors is kept once,
+    // on the copy of its lowest processor if that copy is on the patch,
+    // else on the copy of lowest such number; the kept points in processor
+    // order, each processor's in its patch order; the faces in processor
+    // order. `weightSum` holds every processor's faces (processor order).
     const PolyMesh& m = host_.polyMesh();
     const Patch& pp = m.patches[static_cast<std::size_t>(patch)];
     std::vector<label> local(static_cast<std::size_t>(m.nPoints()), -1);
-    std::vector<Vec3> pts;
+    std::vector<label> meshPoints;
     std::vector<label> conn, offsets;
     for (label f = pp.start; f < pp.start + pp.size; ++f) {
         for (const label* q = m.face(f); q != m.face(f) + m.faceSize(f); ++q) {
             label& l = local[static_cast<std::size_t>(*q)];
             if (l < 0) {
-                l = static_cast<label>(pts.size());
-                pts.push_back(m.points[static_cast<std::size_t>(*q)]);
+                l = static_cast<label>(meshPoints.size());
+                meshPoints.push_back(*q);
             }
             conn.push_back(l);
         }
         offsets.push_back(static_cast<label>(conn.size()));
+    }
+    std::vector<Vec3> pts;
+    if (parallel::nRanks() > 1) {
+        const auto sz = [](long long i) { return static_cast<std::size_t>(i); };
+        const parallel::SharedPoints shared(m, parallel::processorPatches(m, host_.caseRef().meshExtras()));
+        std::map<label, long long> gidOf;
+        for (std::size_t k = 0; k < shared.points().size(); ++k) gidOf[shared.points()[k]] = shared.gids()[k];
+        const int me = parallel::myRank();
+        const std::vector<long long> nPP = parallel::allGather(static_cast<long long>(meshPoints.size()));
+        long long ppOffset = 0;
+        for (int r = 0; r < me; ++r) ppOffset += nPP[sz(r)];
+        // Copies on the patch: (gid, global patch point, copy of the lowest processor).
+        std::vector<long long> mine;
+        for (std::size_t l = 0; l < meshPoints.size(); ++l) {
+            const auto it = gidOf.find(meshPoints[l]);
+            if (it == gidOf.end()) continue;
+            const long long self = (static_cast<long long>(me) << 32) + meshPoints[l];
+            mine.insert(mine.end(), {it->second, ppOffset + static_cast<long long>(l), self == it->second ? 1 : 0});
+        }
+        const std::vector<long long> all = parallel::allGathervOf(mine);
+        std::map<long long, long long> masterOf;  // gid -> global patch point of the kept copy
+        std::map<long long, bool> fromLowest;
+        for (std::size_t k = 0; k + 2 < all.size(); k += 3) {
+            const long long gid = all[k], g = all[k + 1];
+            const bool lowest = all[k + 2] != 0;
+            auto it = masterOf.find(gid);
+            if (it == masterOf.end()) {
+                masterOf[gid] = g;
+                fromLowest[gid] = lowest;
+            } else if (!fromLowest[gid] && (lowest || g < it->second)) {
+                it->second = g;
+                fromLowest[gid] = lowest;
+            }
+        }
+        // Kept points of this processor, numbered after the earlier ones'.
+        std::vector<char> kept(meshPoints.size(), 1);
+        for (std::size_t l = 0; l < meshPoints.size(); ++l) {
+            const auto it = gidOf.find(meshPoints[l]);
+            if (it != gidOf.end()) kept[l] = masterOf[it->second] == ppOffset + static_cast<long long>(l);
+        }
+        long long nKept = 0;
+        for (char c : kept) nKept += c;
+        const std::vector<long long> nK = parallel::allGather(nKept);
+        long long kOffset = 0;
+        for (int r = 0; r < me; ++r) kOffset += nK[sz(r)];
+        std::vector<long long> unique(meshPoints.size(), -1);
+        std::vector<long long> keptMap;  // (global patch point, unique index) of shared kept points
+        std::vector<double> keptXYZ;
+        long long n = kOffset;
+        for (std::size_t l = 0; l < meshPoints.size(); ++l) {
+            if (!kept[l]) continue;
+            unique[l] = n;
+            if (gidOf.count(meshPoints[l])) keptMap.insert(keptMap.end(), {ppOffset + static_cast<long long>(l), n});
+            const Vec3& x = m.points[static_cast<std::size_t>(meshPoints[l])];
+            keptXYZ.insert(keptXYZ.end(),
+                           {static_cast<double>(x.x), static_cast<double>(x.y), static_cast<double>(x.z)});
+            ++n;
+        }
+        const std::vector<long long> allKept = parallel::allGathervOf(keptMap);
+        std::map<long long, long long> uniqueOfMaster;
+        for (std::size_t k = 0; k + 1 < allKept.size(); k += 2) uniqueOfMaster[allKept[k]] = allKept[k + 1];
+        for (std::size_t l = 0; l < meshPoints.size(); ++l)
+            if (unique[l] < 0) unique[l] = uniqueOfMaster.at(masterOf.at(gidOf.at(meshPoints[l])));
+        std::vector<long long> gconn;
+        for (label q : conn) gconn.push_back(unique[static_cast<std::size_t>(q)]);
+        std::vector<long long> sizes;
+        for (std::size_t i = 0; i < offsets.size(); ++i) sizes.push_back(offsets[i] - (i ? offsets[i - 1] : 0));
+        const std::vector<long long> allConn = parallel::allGathervOf(gconn);
+        const std::vector<long long> allSizes = parallel::allGathervOf(sizes);
+        const std::vector<double> allXYZ = parallel::allGathervOf(keptXYZ);
+        if (!parallel::master()) return;
+        conn.assign(allConn.begin(), allConn.end());
+        offsets.clear();
+        label at = 0;
+        for (long long k : allSizes) offsets.push_back(at += static_cast<label>(k));
+        for (std::size_t k = 0; k + 2 < allXYZ.size(); k += 3)
+            pts.push_back(Vec3{static_cast<scalar>(allXYZ[k]), static_cast<scalar>(allXYZ[k + 1]),
+                               static_cast<scalar>(allXYZ[k + 2])});
+    } else {
+        for (label q : meshPoints) pts.push_back(m.points[static_cast<std::size_t>(q)]);
     }
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
     fs::create_directories(dir);
@@ -576,6 +662,10 @@ void AMIWeights::write() {
             const parallel::GatheredAmiPair pair = parallel::gatherAmiPair(m, g, a, b);
             st[0] = amiFaceStats(pair.mesh, pair.geometry, 0);
             st[1] = amiFaceStats(pair.mesh, pair.geometry, 1);
+            if (writeFields_) {
+                writeWeightField(a, st[0].weightSum, "src");
+                writeWeightField(b, st[1].weightSum, "tgt");
+            }
         } else {
             st[0] = amiFaceStats(m, g, a);
             st[1] = amiFaceStats(m, g, b);

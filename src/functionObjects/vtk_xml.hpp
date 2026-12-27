@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "vela/core/vector.hpp"
+#include "vela/io/case.hpp"
 
 namespace vela::functionObjects::vtkxml {
 
@@ -62,7 +63,10 @@ void writeData(std::ostream& os, const std::vector<T>& v, bool ascii, int precis
     std::vector<unsigned char> bytes(sizeof(n) + n);
     std::memcpy(bytes.data(), &head, sizeof(head));  // little-endian hosts
     if (n > 0) std::memcpy(bytes.data() + sizeof(n), v.data(), n);
-    os << base64(bytes) << "\n";
+    os << base64(bytes);
+    // v2606's base64Layer::close reports only a padded last group, and its
+    // formatter breaks the line only then (v1912, v2412: always).
+    if (bytes.size() % 3 != 0 || io::esiVersion() < 2606 || io::foundationDialect()) os << "\n";
 }
 
 template <class T>

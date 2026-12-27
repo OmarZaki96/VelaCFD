@@ -230,7 +230,12 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   faces' triangles), which v1912 does not have.
 - **AMIWeights `writeFields true`**: the weight sums of each face of both
   sides as `<patch>_src.vtp` / `<patch>_tgt.vtp` in
-  `postProcessing/<name>/<time>/` (serial runs), as v2412.
+  `postProcessing/<name>/<time>/`, as v2412; decomposed runs write the
+  whole patch on the master, the processors' points merged as v2412's
+  `PatchTools::gatherAndMerge` merges them (a point shared by processors
+  kept once, on its lowest processor's copy when that copy is on the
+  patch). v2606's binary files break the line after a base64 block only
+  when it ends with padding.
 - **propellerInfo** function object (v2412 only): the forces of the
   propeller patches as J, KT, 10 KQ and eta0 in `propellerPerformance.dat`
   each execution, and at write times the velocity on a sample disk

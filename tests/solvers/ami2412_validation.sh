@@ -39,6 +39,7 @@ WORK=$(cd "$WORK" && pwd)
 REF="$HERE/data/ami2412"
 FIELDS="$HERE/compare_fields.py"
 TOL=1e-8
+MPIRUN=${MPIRUN:-mpirun --allow-run-as-root --oversubscribe}
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
 
@@ -144,6 +145,8 @@ solvers
 PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
 EOD
     } > "$c/system/fvSolution"
+    { header dictionary decomposeParDict; echo 'numberOfSubdomains 4; method simple; coeffs { n (2 2 1); }'; } \
+        > "$c/system/decomposeParDict"
     { header dictionary transportProperties; echo 'transportModel Newtonian; nu 1e-05;'; } > "$c/constant/transportProperties"
     { header dictionary turbulenceProperties
       echo 'simulationType RAS; RAS { RASModel kOmegaSST; turbulence on; printCoeffs off; }'; } \
@@ -184,6 +187,15 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     mkdir -p "$REF/AMIWeights"
     cp "$WORK/ref/postProcessing/AMIWeights1/0.006/AMI1_src.vtp" "$WORK/ref/postProcessing/AMIWeights1/0.006/AMI2_tgt.vtp" \
         "$REF/AMIWeights/"
+    # Decomposed: the processors' halves merged (AMIWeights of
+    # `pimpleFoam -postProcess -parallel` at time 0).
+    makeCase "$WORK/refPar" v2412
+    (cd "$WORK/refPar" && decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 4 pimpleFoam -postProcess -parallel -time 0 > log.post 2>&1) ||
+        { tail -30 "$WORK/refPar/log.post"; exit 1; }
+    mkdir -p "$REF/AMIWeightsParallel"
+    cp "$WORK/refPar/postProcessing/AMIWeights1/0/AMI1_src.vtp" "$WORK/refPar/postProcessing/AMIWeights1/0/AMI2_tgt.vtp" \
+        "$REF/AMIWeightsParallel/"
     echo "reference written to $REF"
     exit 0
 fi
@@ -212,8 +224,8 @@ compare v2412 || { echo "FAIL: ami2412"; exit 1; }
 # AMIWeights writeFields (v2412): the weight-sum VTK files at the last
 # time, the text identical, the base64 blocks' size headers and integer
 # arrays identical, the Float32 values within 1e-6.
-for f in AMI1_src.vtp AMI2_tgt.vtp; do
-    python3 - "$WORK/v2412/postProcessing/AMIWeights1/0.006/$f" "$REF/AMIWeights/$f" <<'PY' || { echo "FAIL: ami2412 ($f)"; exit 1; }
+compareVtp() {  # <vela file> <reference file>
+    python3 - "$1" "$2" <<'PY'
 import base64, re, struct, sys
 def parse(path):
     s = open(path).read()
@@ -238,6 +250,19 @@ for (na, ha, va), (nb, hb, vb) in zip(a, b):
 print("  %s: %s" % (sys.argv[1].split("/")[-1], "ok" if ok else "DIFFERS"))
 sys.exit(0 if ok else 1)
 PY
+}
+for f in AMI1_src.vtp AMI2_tgt.vtp; do
+    compareVtp "$WORK/v2412/postProcessing/AMIWeights1/0.006/$f" "$REF/AMIWeights/$f" || { echo "FAIL: ami2412 ($f)"; exit 1; }
+done
+# The same files of a decomposed -postProcess (time 0): the processors'
+# patch points merged as v2412's PatchTools::gatherAndMerge does.
+makeCase "$WORK/par" v2412
+(cd "$WORK/par" && "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    $MPIRUN -np 4 "$BUILD/vela" -postProcess -parallel -time 0 > log.post 2>&1) ||
+    { tail -30 "$WORK/par/log.post"; exit 1; }
+for f in AMI1_src.vtp AMI2_tgt.vtp; do
+    compareVtp "$WORK/par/postProcessing/AMIWeights1/0/$f" "$REF/AMIWeightsParallel/$f" ||
+        { echo "FAIL: ami2412 (decomposed $f)"; exit 1; }
 done
 run v1912 v1912
 echo "== v1912 banner, v1912 AMI walk and wall distance (must FAIL)"
