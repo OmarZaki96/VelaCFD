@@ -35,6 +35,46 @@ cerr
 {
     cumulative      -5.3804481606786e-09;
 }
+rtc1
+{
+    exactP
+    {
+        volAverage(p)
+        {
+            windowTimes     2 ( 0.01 0.005 );
+            windowValues    2 ( -0.306304 -0.300995 );
+            totalTime       0.05;
+        }
+        volAverage(U)
+        {
+            windowTimes     2 ( 0.01 0.005 );
+            windowValues    2 ( ( 0.00141821 0.0692556 0 ) ( 0.00141633 0.0711016 0 ) );
+            totalTime       0.05;
+        }
+        iter            9;
+    }
+    approxP
+    {
+        volAverage(p)
+        {
+            totalTime       0.05;
+        }
+        iter            9;
+    }
+}
+rtc2
+{
+    loose
+    {
+        volAverage(p)
+        {
+            totalTime       0.005;
+        }
+        iter            1;
+    }
+    active          0;
+    canRestart      1;
+}
     avg
     {
         scalar
@@ -73,3 +113,23 @@ cerr
             cumulative      -5.3804481606786e-09;
         }
     }
+    rtc1
+    {
+        scalar
+        {
+            volAverage(p)Mean -0.3025436841751705;
+        }
+        vector
+        {
+            volAverage(U)Mean ( 0.00141727 0.07017859999999999 0 );
+        }
+    }
+    rtc2
+    {
+        scalar
+        {
+            volAverage(p)Mean -0.3009953188355348;
+        }
+    }
+triggerIndex    1;
+avg avgw avge rtc1 rtc2 cdf7e925f5746741c316f5fbcf39ad0dfca90775 cerr triggerIndex    1; 

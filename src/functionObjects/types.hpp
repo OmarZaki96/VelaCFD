@@ -1749,15 +1749,29 @@ private:
         double window = -1;
         int windowType = 0;  // 0 none, 1 approximate, 2 exact
         long long nIterStartUp = 10, iter = -1;
+        bool resetOnRestart = false;
         std::vector<double> totalTime;
         std::vector<std::vector<double>> mean;                       // per field
         std::vector<std::vector<double>> windowTimes;                // per field (exact)
         std::vector<std::vector<std::vector<double>>> windowValues;  // per field (exact)
     };
     bool applyAverage(Condition& c, std::string& detail);
+    // OpenFOAM v2412 (valueAverageBase): the means are this object's
+    // results, shared by its conditions (by field name); state in
+    // functionObjectProperties, continued by a restart.
+    bool applyAverage2412(Condition& c, std::string& detail);
+    void readRestart2412();
+    void resetCondition(Condition& c) const;
+    std::string stateEntry() const override;
+    std::string resultsEntry() const override;
+    bool stateAtConstruction() const override { return v2412_; }
     std::vector<Condition> conditions_;
+    std::vector<std::pair<std::string, std::vector<double>>> means2412_;
     double wall0_ = 0;
-    bool active_ = true, setTrigger_ = false;
+    bool active_ = true, setTrigger_ = false, v2412_ = false, canRestart_ = false, stateSet_ = false;
+    // (The values written: set with the trigger, not when canRestart
+    // reactivates the control.)
+    bool stateActive_ = true, stateCanRestart_ = false;
     long long trigger_ = 0;
 };
 

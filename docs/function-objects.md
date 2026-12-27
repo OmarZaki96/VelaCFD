@@ -971,13 +971,21 @@ each group, and each condition without one, ends the run on its own.
   or exact) and `nIterStartUp` (10): holds once every result is within
   `tolerance` of its time average, after `nIterStartUp` + 1 calls. The
   averages follow v1912 exactly, including its approximate window (whose
-  total time grows twice per step) and its exact-window sum. A restart
-  whose start time holds the object's state is refused (unless
-  `resetOnRestart`).
+  total time grows twice per step) and its exact-window sum. A v1912
+  restart whose start time holds the object's state is refused (unless
+  `resetOnRestart`). In OpenFOAM v2412 cases the averages are v2412's
+  (valueAverageBase: the total time grows once per step, `tolerance`
+  optional; the means are the control's results `<field>Mean`, shared by
+  its conditions; vector results and an exact window's stored entries
+  rounded to `writePrecision`), with v2412's report in the log, and a
+  restart carries on each condition's state and the means (with
+  `resetOnRestart` only `iter` is kept, as in v2412). A satisfied
+  condition without a `groupID` skips the later conditions of the step.
 
 `satisfiedAction setTrigger` with `trigger` sets the function objects'
 trigger index instead of ending the run (it only grows; the control then
-stops), and any function object with `triggerStart` (optional `triggerEnd`)
+stops; in v2412 its conditions reset and it runs again from the next step,
+writing `active 0` and `canRestart 1` to its state), and any function object with `triggerStart` (optional `triggerEnd`)
 and `controlMode` trigger, timeOrTrigger or timeAndTrigger runs according
 to it from the same time step, as v1912. The index is written as
 `triggerIndex` in `uniform/functionObjects/functionObjectProperties` and

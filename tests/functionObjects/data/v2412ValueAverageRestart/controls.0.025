@@ -1,0 +1,81 @@
+runTimeControl rtc1 output:
+    runTimeControl: exactP averages:
+        volAverage(p)Mean: -0.345127, delta: 0.00935034
+        volAverage(U)Mean: (0.00143328 0.0588107 0), delta: 0.00211305
+
+    runTimeControl: approxP averages:
+        volAverage(p)Mean: -0.341231, delta: 0.00545437
+
+    Conditions not met
+
+runTimeControl rtc2 output:
+    runTimeControl: loose averages:
+        volAverage(p)Mean: -0.335776, delta: 0
+
+    Conditions not met
+
+runTimeControl rtc1 output:
+    runTimeControl: exactP averages:
+        volAverage(p)Mean: -0.329252, delta: 0.00652414
+        volAverage(U)Mean: (0.00142634 0.062608 0), delta: 0.0016842
+
+    runTimeControl: approxP averages:
+        volAverage(p)Mean: -0.326533, delta: 0.00380575
+
+    Conditions not met
+
+runTimeControl rtc2 output:
+    runTimeControl: loose averages:
+        volAverage(p)Mean: -0.329252, delta: 0.0065243
+
+    Conditions not met
+
+runTimeControl rtc1 output:
+    runTimeControl: exactP averages:
+        volAverage(p)Mean: -0.318014, delta: 0.00471375
+        volAverage(U)Mean: (0.0014222 0.0656563 0), delta: 0.0013641
+
+    runTimeControl: approxP averages:
+        volAverage(p)Mean: -0.31605, delta: 0.00274969
+
+    Conditions not met
+
+runTimeControl rtc2 output:
+    runTimeControl: loose averages:
+        volAverage(p)Mean: -0.323935, delta: 0.0106343
+
+    Conditions not met
+
+runTimeControl rtc1 output:
+    runTimeControl: exactP averages:
+        volAverage(p)Mean: -0.309802, delta: 0.0034978
+        volAverage(U)Mean: (0.00141953 0.068138 0), delta: 0.0011176
+
+    runTimeControl: approxP averages:
+        volAverage(p)Mean: -0.308345, delta: 0.00204039
+
+    Conditions not met
+
+runTimeControl rtc2 output:
+    runTimeControl: loose averages:
+        volAverage(p)Mean: -0.319527, delta: 0.0132228
+
+    average: loose condition satisfied
+    Setting trigger 1
+
+runTimeControl rtc1 output:
+    runTimeControl: exactP averages:
+        volAverage(p)Mean: -0.30365, delta: 0.00265434
+        volAverage(U)Mean: (0.00141727 0.0701786 0), delta: 0.000923
+
+    runTimeControl: approxP averages:
+        volAverage(p)Mean: -0.302544, delta: 0.00154837
+
+    Conditions not met
+
+runTimeControl rtc2 output:
+    runTimeControl: loose averages:
+        volAverage(p)Mean: -0.300995, delta: 0
+
+    Conditions not met
+

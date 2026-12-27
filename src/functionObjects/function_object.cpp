@@ -730,7 +730,10 @@ void FunctionObjectList::execute() {
 
 void FunctionObjectList::writeState() const {
     std::string body;
-    if (host_.triggerIndex != std::numeric_limits<int>::min())
+    // (v2412 adds triggerIndex when it is first set, after the entries
+    // there by then; v1912 order kept.)
+    const bool triggerLast = io::v2412Dialect();
+    if (host_.triggerIndex != std::numeric_limits<int>::min() && !triggerLast)
         body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
     // v2412 keeps every object's results in one dictionary, under the sha1
     // of "results". It appears at the first execution: after the
@@ -746,6 +749,8 @@ void FunctionObjectList::writeState() const {
     for (const auto& it : items_)
         if (!it->fo->stateAtConstruction())
             if (std::string e = it->fo->stateEntry(); !e.empty()) parts.push_back(std::move(e));
+    if (host_.triggerIndex != std::numeric_limits<int>::min() && triggerLast)
+        parts.push_back("triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n");
     for (const std::string& e : parts) {
         if (!body.empty()) body += "\n";
         body += e;

@@ -26,7 +26,17 @@
 # right wall is an outlet with a fixed pressure and p is solved to 1e-5,
 # so the global error is not round-off. Must-fail controls: the restart
 # with resetOnRestart yes must differ; a restart without the state
-# dictionary must change the cumulative continuity error.
+# dictionary must change the cumulative continuity error and the
+# runTimeControl reports.
+#
+# runTimeControl (v2412's averageCondition on valueAverageBase): rtc1
+# holds an exact and an approximate window condition, which share the
+# means (results <field>Mean of the control, as v2412 keeps them); rtc2's
+# condition sets trigger 1 at its fifth step, resets (totalTime, iter) and
+# runs again from the next step (canRestart), recording active 0 and
+# canRestart 1. Their reports in the log and their state (each condition's
+# fields and iter, the means, triggerIndex after the other entries) must
+# equal v2412's in both runs.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the references.
 #
@@ -102,6 +112,26 @@ functions
     {
         type valueAverage; libs (fieldFunctionObjects); functionObject vfv;
         fields (volAverage(U) volAverage(p)); window 0.012; windowType exact;
+    }
+    rtc1
+    {
+        type runTimeControl; libs (utilityFunctionObjects);
+        conditions
+        {
+            exactP { type average; functionObject vfv; fields (volAverage(p) volAverage(U)); tolerance 1e-9; window 0.012; windowType exact; }
+            approxP { type average; functionObject vfv; fields (volAverage(p)); tolerance 1e-9; window 0.012; windowType approximate; nIterStartUp 1; }
+        }
+        satisfiedAction end;
+    }
+    rtc2
+    {
+        type runTimeControl; libs (utilityFunctionObjects);
+        conditions
+        {
+            loose { type average; functionObject vfv; fields (volAverage(p)); tolerance 0.2; nIterStartUp 2; }
+        }
+        satisfiedAction setTrigger;
+        trigger 1;
     }
     cerr
     {
@@ -190,8 +220,17 @@ restartTo() {  # <dir>: endTime 0.05 from the latest time
 # The valueAverage entries of a state dictionary: each object's own
 # dictionary, then its part of the results.
 stateOf() {  # <properties file>
-    for o in $OBJECTS cerr; do sed -n "/^$o\$/,/^}/p" "$1"; done
-    for o in $OBJECTS cerr; do sed -n "/^    $o\$/,/^    }/p" "$1"; done
+    for o in $OBJECTS cerr rtc1 rtc2; do sed -n "/^$o\$/,/^}/p" "$1"; done
+    for o in $OBJECTS cerr rtc1 rtc2; do sed -n "/^    $o\$/,/^    }/p" "$1"; done
+    grep '^triggerIndex' "$1"
+    # (the order of the top-level entries)
+    grep -E '^[A-Za-z0-9]' "$1" | grep -v '^FoamFile' | tr '\n' ' '
+    echo
+}
+# The runTimeControl reports of a log (without VelaCFD's own lines).
+controlsOf() {  # <log>
+    awk '/^runTimeControl rtc. output/{p=1}
+         /^(Time =|volFieldValue|continuityError|Courant|DIC|DILU|time step|ExecutionTime|End|-->|Timing)/{p=0} p' "$1"
 }
 
 if [ -n "$MAKE_REFERENCE" ]; then
@@ -207,6 +246,8 @@ if [ -n "$MAKE_REFERENCE" ]; then
         cp "$c/postProcessing/$o/0.025/regionFunctionObject.dat" "$REF/$o.0.025.dat"
     done
     cp "$c/postProcessing/cerr/0/continuityError.dat" "$REF/cerr.0.dat"
+    controlsOf "$c/log.icoFoam1" > "$REF/controls.0"
+    controlsOf "$c/log.icoFoam" > "$REF/controls.0.025"
     cp "$c/postProcessing/cerr/0.025/continuityError.dat" "$REF/cerr.0.025.dat"
     stateOf "$c/0.025/uniform/functionObjects/functionObjectProperties" > "$REF/state.0.025"
     stateOf "$c/0.05/uniform/functionObjects/functionObjectProperties" > "$REF/state.0.05"
@@ -258,6 +299,10 @@ for o in $OBJECTS; do
 done
 same "continuityError, first run" "$c/postProcessing/cerr/0/continuityError.dat" "$REF/cerr.0.dat"
 same "continuityError, restart" "$c/postProcessing/cerr/0.025/continuityError.dat" "$REF/cerr.0.025.dat"
+controlsOf "$c/log.vela1" > "$c/controls.0"
+controlsOf "$c/log.vela" > "$c/controls.0.025"
+same "runTimeControl reports, first run" "$c/controls.0" "$REF/controls.0"
+same "runTimeControl reports, restart" "$c/controls.0.025" "$REF/controls.0.025"
 for t in 0.025 0.05; do
     stateOf "$c/$t/uniform/functionObjects/functionObjectProperties" > "$c/state.$t"
     same "state at $t" "$c/state.$t" "$REF/state.$t"
@@ -278,5 +323,12 @@ if close "$ctl/postProcessing/cerr/0.025/continuityError.dat" "$REF/cerr.0.025.d
     fail=1
 else
     echo "PASS must-fail control (continuityError without the state dictionary)"
+fi
+controlsOf "$ctl/log.vela" > "$ctl/controls.0.025"
+if close "$ctl/controls.0.025" "$REF/controls.0.025" > /dev/null; then
+    echo "must-fail control PASSED: runTimeControl without the state matches the continued averages"
+    fail=1
+else
+    echo "PASS must-fail control (runTimeControl without the state dictionary)"
 fi
 [ $fail -eq 0 ] && echo "v2412 valueAverage restart: matches OpenFOAM v2412" || { echo "v2412 valueAverage restart: FAILED"; exit 1; }

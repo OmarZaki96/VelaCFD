@@ -871,6 +871,7 @@ bool hasRestartState(const Host& host, const std::string& name) {
 
 RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
+    v2412_ = io::v2412Dialect();
     wall0_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     const io::Dictionary& conds = dict.subDict("conditions");
     int ungrouped = -1;
@@ -901,8 +902,9 @@ RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionar
         } else if (k.type == "average") {
             k.functionObject = c.get<std::string>("functionObject");
             k.fields = c.get<std::vector<std::string>>("fields");
-            k.value = c.get<double>("tolerance");
+            k.value = v2412_ ? c.getOrDefault<double>("tolerance", -1) : c.get<double>("tolerance");
             k.window = c.getOrDefault<double>("window", -1);
+            k.resetOnRestart = c.getOrDefault<bool>("resetOnRestart", false);
             if (k.window > 0) {
                 const std::string w = c.get<std::string>("windowType");
                 if (w == "none") {
@@ -915,7 +917,7 @@ RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionar
                     throw std::runtime_error(c.path() + "/windowType: " + w + " (none, approximate or exact)");
                 }
             }
-            if (c.getOrDefault<bool>("resetOnRestart", false) == false && hasRestartState(host, name_)) {
+            if (!v2412_ && !k.resetOnRestart && hasRestartState(host, name_)) {
                 io::refuse("functionObjects", c.path() +
                                                   ": runTimeControl average condition continued from the "
                                                   "state of a restart (start without the function object state)");
@@ -941,6 +943,7 @@ RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionar
     }
     if (dict.getOrDefault<label>("nWriteStep", 0) > 0)
         io::refuse("functionObjects", dict.path() + "/nWriteStep: runTimeControl write steps before stopping");
+    if (v2412_) readRestart2412();
 }
 
 // v1912 averageCondition::apply: each field's mean over time (windowType
@@ -1024,8 +1027,250 @@ bool RunTimeControl::applyAverage(Condition& c, std::string& detail) {
     return satisfied;
 }
 
+namespace {
+
+// A number as v2412's text tokens keep it (writePrecision digits).
+double rtcAtPrecision(double x, int p) {
+    char b[48];
+    std::snprintf(b, sizeof b, "%.*g", p, x);
+    return std::strtod(b, nullptr);
+}
+std::string rtcNumber(double x) {
+    char b[40];
+    std::snprintf(b, sizeof b, "%.16g", x);
+    return b;
+}
+std::string rtcKeyword(const std::string& indent, const std::string& k) {
+    std::string s = indent + k;
+    s.append(k.size() < 16 ? 16 - k.size() : 1, ' ');
+    return s;
+}
+std::string rtcValue(const std::vector<double>& v) {
+    if (v.size() == 1) return rtcNumber(v[0]);
+    std::string s = "(";
+    for (double x : v) s += " " + rtcNumber(x);
+    return s + " )";
+}
+std::vector<double> rtcNumbers(const io::Dictionary& d, const std::string& key) {
+    std::vector<double> out;
+    for (const io::Token& t : d.lookupStream(key))
+        if (t.isNumber()) out.push_back(t.number());
+    return out;
+}
+
+}  // namespace
+
+// valueAverageBase::calculate for one condition (v2412): totalTime grows
+// by deltaT first; the mean is this object's result <field>Mean (shared by
+// its conditions), non-scalar ones read back from text at writePrecision,
+// as are non-scalar current values and an exact window's stored entries.
+bool RunTimeControl::applyAverage2412(Condition& c, std::string& detail) {
+    bool satisfied = c.iter > c.nIterStartUp;
+    ++c.iter;
+    const double dt = host_.deltaT();
+    const int P = std::max(1, host_.caseRef().control().writePrecision);
+    detail += "    runTimeControl: " + c.name + " averages:\n";
+    const auto fo = host_.functionObjectsByName.find(c.functionObject);
+    std::size_t unprocessed = 0;
+    std::string warn;
+    for (std::size_t i = 0; i < c.fields.size(); ++i) {
+        c.totalTime[i] += dt;
+        const std::vector<double>* found = nullptr;
+        if (fo != host_.functionObjectsByName.end()) {
+            const auto& res = fo->second->namedResults();
+            const auto r = res.find(c.fields[i]);
+            if (r != res.end() && (r->second.size() == 1 || r->second.size() == 3)) found = &r->second;
+        }
+        if (!found) {
+            ++unprocessed;
+            warn += "        " + c.fields[i] + "\n";
+            continue;
+        }
+        std::vector<double> cur = *found;
+        const bool asText = cur.size() > 1;
+        if (asText)
+            for (double& x : cur) x = rtcAtPrecision(x, P);
+        const std::string meanName = c.fields[i] + "Mean";
+        auto mit =
+            std::find_if(means2412_.begin(), means2412_.end(), [&](const auto& m) { return m.first == meanName; });
+        std::vector<double> mean = mit != means2412_.end() ? mit->second : std::vector<double>{};
+        if (mean.size() != cur.size()) mean.assign(cur.size(), 0.0);
+        if (asText)
+            for (double& x : mean) x = rtcAtPrecision(x, P);
+        const double Dt = c.totalTime[i];
+        if (c.window <= 0 || c.windowType == 0) {
+            const double beta = dt / Dt;
+            for (std::size_t k = 0; k < cur.size(); ++k) mean[k] = (1 - beta) * mean[k] + beta * cur[k];
+        } else if (c.windowType == 1) {
+            double beta = dt / Dt;
+            if (Dt - dt >= c.window)
+                beta = dt / c.window;
+            else
+                satisfied = false;
+            for (std::size_t k = 0; k < cur.size(); ++k) mean[k] = (1 - beta) * mean[k] + beta * cur[k];
+        } else {
+            std::vector<double>& times = c.windowTimes[i];
+            std::vector<std::vector<double>>& values = c.windowValues[i];
+            for (double& t : times) t += dt;
+            while (!times.empty() && times.front() > c.window) {
+                times.erase(times.begin());
+                values.erase(values.begin());
+            }
+            times.push_back(dt);
+            values.push_back(cur);
+            std::fill(mean.begin(), mean.end(), 0.0);
+            for (std::size_t k = 0; k < cur.size(); ++k) {
+                for (std::size_t j = 0; j < times.size(); ++j) {
+                    mean[k] += times[j] * values[j][k];
+                    if (j) mean[k] -= times[j] * values[j - 1][k];
+                }
+                mean[k] /= times.front();
+            }
+            for (double& t : times) t = rtcAtPrecision(t, P);
+            for (auto& v : values)
+                for (double& x : v) x = rtcAtPrecision(x, P);
+        }
+        double d2 = 0;
+        for (std::size_t k = 0; k < cur.size(); ++k) d2 += (mean[k] - cur[k]) * (mean[k] - cur[k]);
+        const double delta = std::sqrt(d2);
+        std::string mv = host_.num(mean[0]);
+        if (mean.size() == 3) mv = "(" + host_.num(mean[0]) + " " + host_.num(mean[1]) + " " + host_.num(mean[2]) + ")";
+        detail += "        " + meanName + ": " + mv + ", delta: " + host_.num(delta) + "\n";
+        if (mit != means2412_.end())
+            mit->second = mean;
+        else
+            means2412_.emplace_back(meanName, mean);
+        if (c.value > 0 && delta > c.value) satisfied = false;
+    }
+    if (unprocessed) {
+        detail += "--> FOAM Warning : From function object: " + c.functionObject + "\nUnprocessed fields:\n" + warn;
+        if (unprocessed == c.fields.size()) satisfied = false;
+    }
+    detail += "\n";
+    return satisfied;
+}
+
+// averageCondition::reset (v2412): the fields' state cleared, iter 0; the
+// means (results) stay.
+void RunTimeControl::resetCondition(Condition& c) const {
+    if (c.type != "average") return;
+    std::fill(c.totalTime.begin(), c.totalTime.end(), 0.0);
+    for (auto& t : c.windowTimes) t.clear();
+    for (auto& v : c.windowValues) v.clear();
+    c.iter = 0;
+}
+
+// v2412 restart: active/canRestart, each average condition's fields
+// (totalTime, an exact window's entries; cleared with resetOnRestart) and
+// iter (read even then), and the means among this object's results.
+void RunTimeControl::readRestart2412() {
+    const std::string path =
+        host_.caseRef().dataDir() + "/" + host_.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
+    if (!std::filesystem::exists(path)) return;
+    const io::Dictionary all = io::readDictionary(path);
+    if (const io::Dictionary* res = all.findDict("cdf7e925f5746741c316f5fbcf39ad0dfca90775"))
+        if (const io::Dictionary* own = res->findDict(name_))
+            for (const char* t : {"scalar", "vector"})
+                if (const io::Dictionary* td = own->findDict(t))
+                    for (const std::string& k : td->keys()) means2412_.emplace_back(k, rtcNumbers(*td, k));
+    const io::Dictionary* own = all.findDict(name_);
+    if (!own) return;
+    if (own->found("active")) {
+        active_ = stateActive_ = own->get<bool>("active");
+        stateSet_ = true;
+    }
+    if (own->found("canRestart")) canRestart_ = stateCanRestart_ = own->get<bool>("canRestart");
+    for (Condition& c : conditions_) {
+        if (c.type != "average") continue;
+        const io::Dictionary* cd = own->findDict(c.name);
+        if (!cd) continue;
+        if (cd->found("iter")) c.iter = cd->get<label>("iter");
+        if (c.resetOnRestart) continue;
+        for (std::size_t i = 0; i < c.fields.size(); ++i) {
+            const io::Dictionary* fd = cd->findDict(c.fields[i]);
+            if (!fd) continue;
+            if (fd->found("totalTime")) c.totalTime[i] = fd->get<double>("totalTime");
+            if (c.windowType != 2 || !fd->found("windowTimes")) continue;
+            const std::vector<double> t = rtcNumbers(*fd, "windowTimes");
+            const std::vector<double> v = rtcNumbers(*fd, "windowValues");
+            const std::size_t n = t.empty() ? 0 : static_cast<std::size_t>(t[0]);
+            if (n == 0 || t.size() != n + 1 || v.empty() || (v.size() - 1) % n != 0)
+                throw std::runtime_error(path + ": " + name_ + "/" + c.name + "/" + c.fields[i] +
+                                         ": unreadable window");
+            const std::size_t nc = (v.size() - 1) / n;
+            for (std::size_t j = 0; j < n; ++j) {
+                c.windowTimes[i].push_back(t[1 + j]);
+                c.windowValues[i].emplace_back(v.begin() + static_cast<std::ptrdiff_t>(1 + j * nc),
+                                               v.begin() + static_cast<std::ptrdiff_t>(1 + (j + 1) * nc));
+            }
+        }
+    }
+}
+
+// The v2412 state dictionary entry: a dictionary per condition (the
+// average conditions' fields and iter), then active/canRestart once a
+// trigger was set.
+std::string RunTimeControl::stateEntry() const {
+    if (!v2412_) return {};
+    std::string s = name_ + "\n{\n";
+    for (const Condition& c : conditions_) {
+        s += "    " + c.name + "\n    {\n";
+        if (c.type == "average") {
+            for (std::size_t i = 0; i < c.fields.size(); ++i) {
+                s += "        " + c.fields[i] + "\n        {\n";
+                if (c.windowType == 2 && !c.windowTimes[i].empty()) {
+                    const auto& t = c.windowTimes[i];
+                    s += rtcKeyword("            ", "windowTimes") + std::to_string(t.size()) + " (";
+                    for (double x : t) s += " " + rtcNumber(x);
+                    s += " );\n" + rtcKeyword("            ", "windowValues") + std::to_string(t.size()) + " (";
+                    for (const auto& v : c.windowValues[i]) s += " " + rtcValue(v);
+                    s += " );\n";
+                }
+                if (c.iter >= 0) s += rtcKeyword("            ", "totalTime") + rtcNumber(c.totalTime[i]) + ";\n";
+                s += "        }\n";
+            }
+            if (c.iter >= 0) s += rtcKeyword("        ", "iter") + std::to_string(c.iter) + ";\n";
+        }
+        s += "    }\n";
+    }
+    if (stateSet_) {
+        s += rtcKeyword("    ", "active") + (stateActive_ ? "1" : "0") + ";\n";
+        s += rtcKeyword("    ", "canRestart") + (stateCanRestart_ ? "1" : "0") + ";\n";
+    }
+    return s + "}\n";
+}
+
+// v2412 results: the means, by type in the order they appeared.
+std::string RunTimeControl::resultsEntry() const {
+    if (!v2412_ || means2412_.empty()) return {};
+    const int P = std::max(1, host_.caseRef().control().writePrecision);
+    std::string sc, ve;
+    bool scalarFirst = true, seen = false;
+    for (const auto& [k, m] : means2412_) {
+        if (!seen) scalarFirst = m.size() == 1;
+        seen = true;
+        if (m.size() == 1) {
+            sc += rtcKeyword("            ", k) + rtcNumber(m[0]) + ";\n";
+        } else {
+            std::vector<double> r = m;
+            for (double& x : r) x = rtcAtPrecision(x, P);
+            ve += rtcKeyword("            ", k) + rtcValue(r) + ";\n";
+        }
+    }
+    std::string blocks[2] = {sc.empty() ? "" : "        scalar\n        {\n" + sc + "        }\n",
+                             ve.empty() ? "" : "        vector\n        {\n" + ve + "        }\n"};
+    return "    " + name_ + "\n    {\n" + (scalarFirst ? blocks[0] + blocks[1] : blocks[1] + blocks[0]) + "    }\n";
+}
+
 void RunTimeControl::execute() {
-    if (host_.postProcessing() || !active_) return;
+    if (host_.postProcessing()) return;
+    // v2412: a control that set its trigger runs again from the next step
+    // (canRestart), its conditions reset.
+    if (v2412_ && canRestart_) {
+        active_ = true;
+        canRestart_ = false;
+    }
+    if (!active_) return;
     std::ostream& log = host_.log();
     const long long index = host_.timeIndex();
     const auto& perf = host_.solverPerformance();
@@ -1076,11 +1321,14 @@ void RunTimeControl::execute() {
         } else if (c.type == "minTimeStep") {
             ok = host_.deltaT() < c.value;
         } else if (c.type == "average") {
-            ok = applyAverage(c, detail);
+            ok = v2412_ ? applyAverage2412(c, detail) : applyAverage(c, detail);
         }
         auto g = groups.find(c.group);
         groups[c.group] = (g == groups.end() ? true : g->second) && ok;
         if (ok) met.push_back(&c);
+        // v2412: a satisfied condition outside the groups ends the loop
+        // (the later conditions are not applied this step).
+        if (v2412_ && ok && c.group < 0) break;
     }
     bool stop = false;
     for (const auto& [g, all] : groups) stop = stop || all;
@@ -1101,6 +1349,14 @@ void RunTimeControl::execute() {
         // v1912: the trigger index only grows; the control then stops.
         if (trigger_ > host_.triggerIndex) host_.triggerIndex = trigger_;
         active_ = false;
+        if (v2412_) {
+            // v2412 records active/canRestart and resets the conditions.
+            canRestart_ = true;
+            stateSet_ = true;
+            stateActive_ = false;
+            stateCanRestart_ = true;
+            for (Condition& c : conditions_) resetCondition(c);
+        }
         return;
     }
     host_.requestStop();
