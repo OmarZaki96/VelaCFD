@@ -2576,7 +2576,7 @@ void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf, const Array<Vec
         // fvc::ddt(U) = rDtCoef (U - U0) - oc ddt0(U) (createDDtU.H creates
         // ddt0 at the set-up, so it is advanced from the first step on).
         CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
-        const CnStep st = cnStep("ddt(" + un + ")", z.start, z.index);
+        const CnStep st = cnStep("ddt(" + un + ")", z);
         if (st.evaluate)
             euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
                                           ph.U00.use(ph.U->oldTime()));
@@ -2632,7 +2632,7 @@ void TwoPhaseEulerSolver::lazyFirstKinematics() {
             for (int k = 0; k < pos[ui]; ++k) {
                 const std::string un = ph.U->name();
                 CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
-                const CnStep st = cnStep("ddt(" + un + ")", z.start, z.index);
+                const CnStep st = cnStep("ddt(" + un + ")", z);
                 if (st.evaluate)
                     euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, ph.U->oldTime().data(),
                                                   nullptr, nullptr, ph.U00.use(ph.U->oldTime()));
@@ -3022,7 +3022,7 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
     if (cn_) {
         // fvc::ddt(alpha, rho) = rDtCoef (alpha rho - alpha0 rho0) - oc ddt0
         CnDdt0<scalar>& z = cnScalar("ddt0(" + ph.alpha->name() + ",thermo:rho." + ph.name + ")", 0);
-        const CnStep st = cnStep("ddt(" + ph.alpha->name() + ",thermo:rho." + ph.name + ")", z.start, z.index);
+        const CnStep st = cnStep("ddt(" + ph.alpha->name() + ",thermo:rho." + ph.name + ")", z);
         if (st.evaluate)
             euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, a0, r0, nullptr,
                                             ph.alpha00.use(ph.alpha0), ph.rho00.use(ph.rho0));
@@ -3172,7 +3172,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             if (cn_) {
                 const std::string k = ph.alpha->name() + ",thermo:rho." + ph.name + "," + un;
                 CnDdt0<Vec3>& z = cnVector("ddt0(" + k + ")", 0);
-                st = cnStep("ddt(" + k + ")", z.start, z.index);
+                st = cnStep("ddt(" + k + ")", z);
                 const Vec3* u00 = ph.U00.use(U.oldTime());
                 const scalar* a00 = ph.alpha00.use(ph.alpha0);
                 const scalar* r00 = ph.rho00.use(ph.rho0);
@@ -3197,7 +3197,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             // (rDtCoef alpha0 rho0 U0 + oc ddt0) V.
             const std::string k = ph.alpha->name() + ",thermo:rho." + ph.name + "," + un;
             CnDdt0<Vec3>& z = cnVector("ddt0(" + k + ")", 0);
-            const CnStep st = cnStep("ddt(" + k + ")", z.start, z.index);
+            const CnStep st = cnStep("ddt(" + k + ")", z);
             const Vec3* u00 = ph.U00.use(U.oldTime());
             const scalar* a00 = ph.alpha00.use(ph.alpha0);
             const scalar* r00 = ph.rho00.use(ph.rho0);
@@ -3313,7 +3313,7 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             const Vec3* cd0 = nullptr;
             if (cn_ && !faceMomentum_) {
                 CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
-                cst = cnStep("ddt(" + un + ")", z.start, z.index);
+                cst = cnStep("ddt(" + un + ")", z);
                 const Vec3* u00 = ph.U00.use(U.oldTime());
                 const std::size_t ui = static_cast<std::size_t>(i);
                 const bool snaps = ui < cnZSnap_.size() && !cnZSnap_[ui].empty();
@@ -3644,7 +3644,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                 const scalar* r00 = ph.rho00.use(ph.rho0);
                 {
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + ar + hn + ")", 0);
-                    sh = cnStep("ddt(" + ar + hn + ")", z.start, z.index);
+                    sh = cnStep("ddt(" + ar + hn + ")", z);
                     const scalar* h00 = ph.he00.use(he.oldTime());
                     if (sh.evaluate)
                         euler::cnAdvanceProduct<scalar>(z.c, nc, sh.rDtCoef0, sh.oc, a0, r0, h0, a00, r00, h00);
@@ -3653,7 +3653,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                 {
                     const std::string kn = ar + ph.K->name();
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + kn + ")", 0);
-                    sk = cnStep("ddt(" + kn + ")", z.start, z.index);
+                    sk = cnStep("ddt(" + kn + ")", z);
                     if (sk.evaluate)
                         // reactingEulerFoam's K is a new field at every
                         // use: its old and old-old levels are copies of it.
@@ -3666,7 +3666,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     // ddt(alpha) (reactingEulerFoam).
                     Phase& p1 = ownAlpha ? ph : phases_[0];
                     CnDdt0<scalar>& z = cnScalar("ddt0(" + p1.alpha->name() + ")", 0);
-                    sa = cnStep("ddt(" + p1.alpha->name() + ")", z.start, z.index);
+                    sa = cnStep("ddt(" + p1.alpha->name() + ")", z);
                     if (sa.evaluate)
                         euler::cnAdvanceProduct<scalar>(z.c, nc, sa.rDtCoef0, sa.oc, nullptr, nullptr, b10, nullptr,
                                                         nullptr, p1.alpha00.use(p1.alpha0));
@@ -3889,7 +3889,7 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
     if (cn_) {
         {
             CnDdt0<scalar>& z = self.cnScalar("ddt0(" + ph.alpha->name() + ")", 0);
-            sa = cnStep("ddt(" + ph.alpha->name() + ")", z.start, z.index);
+            sa = cnStep("ddt(" + ph.alpha->name() + ")", z);
             if (sa.evaluate)
                 euler::cnAdvanceProduct<scalar>(z.c, nc, sa.rDtCoef0, sa.oc, nullptr, nullptr, a0, nullptr, nullptr,
                                                 ph.alpha00.use(ph.alpha0));
@@ -3897,7 +3897,7 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
         }
         {
             CnDdt0<scalar>& z = self.cnScalar("ddt0(" + p_->name() + ")", 0);
-            sp = cnStep("ddt(" + p_->name() + ")", z.start, z.index);
+            sp = cnStep("ddt(" + p_->name() + ")", z);
             const scalar* p00 = self.pRgh00_.use(pRghOld_);
             if (sp.evaluate)
                 euler::cnAdvanceProduct<scalar>(z.c, nc, sp.rDtCoef0, sp.oc, nullptr, nullptr, p0, nullptr, nullptr,
@@ -5029,7 +5029,7 @@ void TwoPhaseEulerSolver::updateDpdt() {
     scalar* o = dpdt_.data();
     if (cn_) {
         CnDdt0<scalar>& z = cnScalar("ddt0(" + pStatic_->name() + ")", 0);
-        const CnStep st = cnStep("ddt(" + pStatic_->name() + ")", z.start, z.index);
+        const CnStep st = cnStep("ddt(" + pStatic_->name() + ")", z);
         if (st.evaluate)
             euler::cnAdvanceProduct<scalar>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, p0, nullptr, nullptr,
                                             p00_.use(pOld_));

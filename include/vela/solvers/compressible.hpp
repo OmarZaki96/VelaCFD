@@ -253,6 +253,7 @@ public:
     // functions (OpenFOAM EddyDiffusivity::correctNut).
     void correctTurbulence(bool finalIter);
     void updateAlphat();
+    bool alphatEvaluated_ = false;  // updateAlphat ran (a frozen model keeps that alphat)
     // A compressible::alphatJayatillekeWallFunction patch and its coefficients.
     struct JayatillekePatch {
         label patchi;

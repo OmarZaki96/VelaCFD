@@ -299,6 +299,10 @@ struct CnDdt0 {
     // use in a step other than this one (the creation step; the run's start
     // step for a field read on a restart, whose start is -2).
     long long index = -1;
+    // OpenFOAM v2412 also stamps the DDt0Field with the time index when it
+    // evaluates it, so ddt0 advances once per step, at its first use; this
+    // is the step of that evaluation (v2412 cases only).
+    mutable long long evaluated = -1;
 };
 // An old-old time level kept outside a VolField: OpenFOAM creates it as a
 // copy of the old level when a ddt scheme first asks for it, and shifts it
@@ -493,6 +497,11 @@ public:
     // and the coefficients of a use of ddt scheme `term` in this step.
     bool crankNicolson(const std::string& term) const;
     CnStep cnStep(const std::string& term, long long start, long long index) const;
+    // The same for a kept ddt0: in v2412 cases `evaluate` is true at most
+    // once per time step, and a call with `evaluates` (the caller advances
+    // ddt0 when `evaluate` is true) uses it up.
+    template <class T>
+    CnStep cnStep(const std::string& term, const CnDdt0<T>& z, bool evaluates = true) const;
     // (a flux key, ddtCorrDdt0(phi) or ddtCorrDdt0(phi.<phase>), lives on
     // all faces).
     CnDdt0<scalar>& cnScalar(const std::string& key, label nb);

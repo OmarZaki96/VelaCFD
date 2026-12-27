@@ -1752,6 +1752,16 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         (model.rfind("kOmegaSST", 0) == 0 || model.rfind("SpalartAllmaras", 0) == 0 || model == "kkLOmega" ||
          model == "kL"))
         io::refuse("fvSchemes", model + " without a wallDist sub-dictionary (mandatory in OpenFOAM 13 and 14)");
+    {
+        const io::Dictionary* wd0 = mc.schemes.dict().findDict("wallDist");
+        // OpenFOAM v1912/v2412 stop here (patchDistMethod reads `method`
+        // without a default); Vela carries on with meshWave and says so.
+        if (!io::foundationDialect() && !io::foundationLegacy() && (!wd0 || !wd0->found("method")))
+            io::notices().approximated("system/fvSchemes", "wallDist/method",
+                                       model +
+                                           " needs the wall distance: OpenFOAM stops without wallDist { method "
+                                           "meshWave; } in fvSchemes; VelaCFD uses meshWave");
+    }
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
         const io::Dictionary* predictor = wd;

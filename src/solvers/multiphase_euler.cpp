@@ -1242,7 +1242,7 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
             // old-old levels of alpha and U (U's with its boundary values).
             const std::string k = ph.alpha->name() + "," + un;
             CnDdt0<Vec3>& z = cnVector("ddt0(" + k + ")", 0);
-            const CnStep st = cnStep("ddt(" + k + ")", z.start, z.index);
+            const CnStep st = cnStep("ddt(" + k + ")", z);
             const Vec3* u00 = ph.U00.use(U.oldTime());
             ph.U00B.use(ph.U0B);
             const scalar* a00 = ph.alpha00.use(ph.alphaStep0);
@@ -1281,7 +1281,7 @@ void MultiphaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Cvm, co
             const Vec3* d0 = nullptr;
             if (cn_) {
                 CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
-                st = cnStep("ddt(" + un + ")", z.start, z.index);
+                st = cnStep("ddt(" + un + ")", z);
                 const Vec3* u00 = ph.U00.use(U.oldTime());
                 if (st.evaluate)
                     euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
@@ -1549,8 +1549,8 @@ void MultiphaseEulerSolver::correctPressure(const std::vector<std::unique_ptr<fv
                 const std::string un = ph.U->name();
                 CnDdt0<Vec3>& zu = cnVector("ddtCorrDdt0(" + un + ")", nb);
                 CnDdt0<scalar>& zp = cnScalar("ddtCorrDdt0(" + ph.phi->name() + ")", 0);
-                cs = cnStep("ddt(" + un + ")", zu.start, zu.index);
-                const CnStep sp = cnStep("ddt(" + un + ")", zp.start, zp.index);
+                cs = cnStep("ddt(" + un + ")", zu);
+                const CnStep sp = cnStep("ddt(" + un + ")", zp);
                 if (cs.evaluate) {
                     euler::cnAdvanceProduct<Vec3>(zu.c, nc, cs.rDtCoef0, cs.oc, nullptr, nullptr,
                                                   ph.U->oldTime().data(), nullptr, nullptr,
@@ -1873,7 +1873,7 @@ void MultiphaseEulerSolver::substantiveDerivative(int i) {
         // fvc::ddt(U) = rDtCoef (U - U0) - oc ddt0(U) (ddt0 advanced again
         // after the momentum matrix's use from the second step on).
         CnDdt0<Vec3>& z = cnVector("ddt0(" + un + ")", 0);
-        const CnStep st = cnStep("ddt(" + un + ")", z.start, z.index);
+        const CnStep st = cnStep("ddt(" + un + ")", z);
         if (st.evaluate)
             euler::cnAdvanceProduct<Vec3>(z.c, nc, st.rDtCoef0, st.oc, nullptr, nullptr, u0, nullptr, nullptr,
                                           ph.U00.use(ph.U->oldTime()));

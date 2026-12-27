@@ -1363,6 +1363,22 @@ CnStep IncompressibleSolver::cnStep(const std::string& term, long long start, lo
     return st;
 }
 
+template <class T>
+CnStep IncompressibleSolver::cnStep(const std::string& term, const CnDdt0<T>& z, bool evaluates) const {
+    CnStep st = cnStep(term, z.start, z.index);
+    if (st.evaluate && io::v2412Dialect()) {
+        const long long ti = time_->timeIndex();
+        if (z.evaluated == ti) {
+            st.evaluate = false;
+        } else if (evaluates) {
+            z.evaluated = ti;
+        }
+    }
+    return st;
+}
+template CnStep IncompressibleSolver::cnStep(const std::string&, const CnDdt0<scalar>&, bool) const;
+template CnStep IncompressibleSolver::cnStep(const std::string&, const CnDdt0<Vec3>&, bool) const;
+
 namespace {
 template <class T>
 CnDdt0<T>& cnState(std::map<std::string, CnDdt0<T>>& m, const std::string& key, label nc, label nb, long long ti) {
@@ -1599,7 +1615,8 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     if (cnCorrSteps_ == 1) return;
     // OpenFOAM 13 assigns ddt0 with its time index, so advances it once per
     // step (v1912: at every pressure corrector).
-    if (io::foundationDialect()) {
+    if (io::foundationDialect() || io::v2412Dialect()) {
+        // (v2412 too: its evaluate() stamps ddt0 with the time index.)
         if (cnCorrEvaluated_ == U.timeIndex()) return;
         cnCorrEvaluated_ = U.timeIndex();
     }
