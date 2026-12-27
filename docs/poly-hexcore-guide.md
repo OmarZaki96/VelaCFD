@@ -294,6 +294,7 @@ on a poly-hexcore mesh with the same levels:
 | rotatingFanInRoom, from its snappyHexMeshDict (151k against 135k cells) | fan torque over the last half second | 0.432 against 0.429-0.448 N m (snappyHexMesh's swings more) |
 | iglooWithFridges, from its snappyHexMeshDict (7.5k against 10.5k cells) | air warming, 2,000 iterations | 8.4 K against 8.5 K |
 | cyclone, gas only (steady k-omega SST) | pressure drop at the tutorial's cubes, then cubes half the size | 504 against 638 Pa, then 974 against about 1,010 Pa: both move 50-90%, poly-hexcore trails by about one level |
+| propeller (v1912), from its snappyHexMeshDict (555k against 526k cells), half a turn at the same time step | thrust, torque | -9%, -10%; with the blades one level finer both meshes move under 1% (0.327 against 0.354 N), so the gap is not blade resolution. Run laminar the gap is the same; it grows from 0.5% in the first steps as the wake develops. Cause still open |
 
 On coarse meshes poly-hexcore usually needs about one more level than
 snappyHexMesh for the same answer (motorBike, the box, cyclone). Where a
