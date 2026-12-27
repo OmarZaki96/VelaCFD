@@ -6604,8 +6604,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         refineDict.get<bool>("allowFreeStandingZoneFaces");
         const double planarAngle = refineDict.found("planarAngle") ? refineDict.get<double>("planarAngle")
                                                                    : refineDict.get<double>("resolveFeatureAngle");
-        if (!refineDict.getOrDefault<bool>("useTopologicalSnapDetection", true))
-            io::refuse(kTool, "useTopologicalSnapDetection false");
+        const bool useTopoSnap = refineDict.getOrDefault<bool>("useTopologicalSnapDetection", true);
+        if (!useTopoSnap && (of13 || !io::v2412Dialect()))
+            io::refuse(kTool, "useTopologicalSnapDetection false (OpenFOAM v2412 and later only)");
         const bool handleSnapProblems = refineDict.getOrDefault<bool>("handleSnapProblems", true);
         // OpenFOAM 13 has no interface (transition) refinement.
         const bool interfaceRefine = !of13 && refineDict.getOrDefault<bool>("interfaceRefine", true);
@@ -11893,10 +11894,59 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                       << " additional internal faces to be converted into baffles.\n";
             return facePatch;
         };
+        // meshRefinement::markFacesOnProblemCellsGeometric
+        // (useTopologicalSnapDetection false): a trial snap (doSnap up to the
+        // first nearest-surface displacement, applied whole), then the
+        // internal faces of the cells that fail the minArea/minDeterminant
+        // checks go to their nearest meshed patch; the points are restored.
+        std::function<void()> trialSnap;  // set once doSnap is defined
+        bool snapTrial = false;
+        auto markFacesOnProblemCellsGeometric = [&]() {
+            for (const auto& [a, b] : cyclicPairs(mesh))
+                if (mesh.patches[static_cast<std::size_t>(a)].size > 0)
+                    io::refuse(kTool, "useTopologicalSnapDetection false on meshes with cyclic patches");
+            const std::vector<Vec3> oldPoints = mesh.points;
+            snapTrial = true;
+            trialSnap();
+            snapTrial = false;
+            const std::vector<label> adapt = adaptPatches();
+            const std::vector<label> nearest = nearestPatch(adapt);
+            std::vector<label> facePatch(static_cast<std::size_t>(mesh.nFaces()), -1);
+            quality::Controls c;  // only the squash checks
+            c.maxNonOrtho = 180;
+            c.minVol = -1e300;
+            c.minTetQuality = -1e300;
+            c.maxConcave = 180;
+            c.maxIntSkew = c.maxBounSkew = 0;
+            c.minWeight = -1;
+            c.minVolRatio = -1;
+            c.minTwist = c.minTriangleTwist = -2;
+            c.minFaceFlatness = -1;
+            c.minArea = qc.minArea;
+            c.minDet = qc.minDet;
+            std::vector<label> allFaces(static_cast<std::size_t>(mesh.nFaces()));
+            std::iota(allFaces.begin(), allFaces.end(), 0);
+            std::vector<char> wrong;
+            std::string log;
+            const MeshGeometry g = computeGeometry(mesh);
+            quality::checkMesh(mesh, g, quality::cellFaces(mesh), c, allFaces, {}, wrong, log);
+            std::cout << log.substr(log.find('\n') + 1);  // without "Checking faces in error :"
+            label nBaffle = 0;
+            for (label f = 0; f < mesh.nInternalFaces(); ++f)
+                if (wrong[static_cast<std::size_t>(f)]) {
+                    facePatch[static_cast<std::size_t>(f)] = nearest[static_cast<std::size_t>(f)];
+                    ++nBaffle;
+                }
+            mesh.points = oldPoints;
+            std::cout << "markFacesOnProblemCellsGeometric : marked " << nBaffle
+                      << " additional internal and coupled faces to be converted into baffles.\n";
+            return facePatch;
+        };
         auto problemCells = [&]() {
             std::cout << "\nIntroducing baffles to block off problem cells\n"
                          "----------------------------------------------\n\n";
-            const std::vector<label> facePatch = markFacesOnProblemCells();
+            const std::vector<label> facePatch =
+                useTopoSnap ? markFacesOnProblemCells() : markFacesOnProblemCellsGeometric();
             std::cout << "Analyzed problem cells in = " << timer.increment() << " s\n\n";
             std::cout << "\nIntroducing baffles to delete problem cells.\n\n";
             createBaffles(facePatch, facePatch);
@@ -12096,7 +12146,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             std::cout << "Merged free-standing baffles in = " << timer.increment() << " s\n\n\n";
         };
-        if (wantRefine) {
+        auto splitAtIntersections = [&]() {
             std::cout << "\nSplitting mesh at surface intersections\n---------------------------------------\n\n";
             baffleAndSplit(handleSnapProblems);
             if (!handleSnapProblems) mergeFreeStanding();
@@ -12387,7 +12437,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 for (const std::string& fz : newZoneOrder.keys()) names.emplace_back(fz, newZoneSlave[fz]);
                 addFaceZonePatches(names);
             }
-        }  // wantRefine
+        };
 
         // meshRefinement::dupNonManifoldPoints (localPointRegion +
         // duplicatePoints): a boundary point whose cells fall apart into
@@ -12586,7 +12636,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             if (reverseFaceMapOut) *reverseFaceMapOut = r.reverseFaceMap;
             applyChange(r, {}, false);
         };
-        if (wantRefine) {
+        auto snapProblemStage = [&]() {
             std::cout << "\nHandling cells with snap problems\n---------------------------------\n\n";
             baffleAndSplit(handleSnapProblems);
             mergeFreeStanding();
@@ -12608,7 +12658,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     std::cout << "Merged free-standing baffles in = " << timer.increment() << " s.\n";
                 }
             }
-        }  // wantRefine
+        };
 
         // meshRefinement::mergePatchFacesUndo + mergeEdgesUndo (after
         // castellation with cos 45, after snapping with the feature cos).
@@ -13178,44 +13228,45 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
         // meshes with faceZones): zone faces with both an open edge and a
         // non-manifold edge (counted over the zone faces) leave their zone,
         // until none does.
-        if (wantRefine && handleSnapProblems && bufferMesh && !st.extras.faceZones.empty()) {
-            std::cout << "\nErode non-manifold zone faces\n-----------------------------\n\n";
-            label nChanged = 0;
-            while (true) {
-                std::vector<label> zoneFaces;
-                for (label f = 0; f < mesh.nFaces(); ++f)
-                    if (st.faceZone[static_cast<std::size_t>(f)] >= 0) zoneFaces.push_back(f);
-                std::map<std::pair<label, label>, label> edgeCount;
-                auto forEdges = [&](label f, const std::function<void(const std::pair<label, label>&)>& fn) {
-                    const label n = mesh.faceSize(f);
-                    const label* v = mesh.face(f);
-                    for (label k = 0; k < n; ++k) fn({std::min(v[k], v[(k + 1) % n]), std::max(v[k], v[(k + 1) % n])});
-                };
-                for (label f : zoneFaces) forEdges(f, [&](const auto& e) { ++edgeCount[e]; });
-                std::vector<label> eroded;
-                for (label f : zoneFaces) {
-                    label nOpen = 0, nNonManif = 0;
-                    forEdges(f, [&](const auto& e) {
-                        const label c = edgeCount[e];
-                        if (c == 1)
-                            ++nOpen;
-                        else if (c > 2)
-                            ++nNonManif;
-                    });
-                    if (nNonManif > 0 && nOpen > 0) eroded.push_back(f);
+        auto erodeZoneFacesStage = [&]() {
+            if (wantRefine && handleSnapProblems && bufferMesh && !st.extras.faceZones.empty()) {
+                std::cout << "\nErode non-manifold zone faces\n-----------------------------\n\n";
+                label nChanged = 0;
+                while (true) {
+                    std::vector<label> zoneFaces;
+                    for (label f = 0; f < mesh.nFaces(); ++f)
+                        if (st.faceZone[static_cast<std::size_t>(f)] >= 0) zoneFaces.push_back(f);
+                    std::map<std::pair<label, label>, label> edgeCount;
+                    auto forEdges = [&](label f, const std::function<void(const std::pair<label, label>&)>& fn) {
+                        const label n = mesh.faceSize(f);
+                        const label* v = mesh.face(f);
+                        for (label k = 0; k < n; ++k)
+                            fn({std::min(v[k], v[(k + 1) % n]), std::max(v[k], v[(k + 1) % n])});
+                    };
+                    for (label f : zoneFaces) forEdges(f, [&](const auto& e) { ++edgeCount[e]; });
+                    std::vector<label> eroded;
+                    for (label f : zoneFaces) {
+                        label nOpen = 0, nNonManif = 0;
+                        forEdges(f, [&](const auto& e) {
+                            const label c = edgeCount[e];
+                            if (c == 1)
+                                ++nOpen;
+                            else if (c > 2)
+                                ++nNonManif;
+                        });
+                        if (nNonManif > 0 && nOpen > 0) eroded.push_back(f);
+                    }
+                    if (eroded.empty()) break;
+                    for (label f : eroded) {
+                        st.faceZone[static_cast<std::size_t>(f)] = -1;
+                        st.faceFlip[static_cast<std::size_t>(f)] = 0;
+                    }
+                    nChanged += static_cast<label>(eroded.size());
                 }
-                if (eroded.empty()) break;
-                for (label f : eroded) {
-                    st.faceZone[static_cast<std::size_t>(f)] = -1;
-                    st.faceFlip[static_cast<std::size_t>(f)] = 0;
-                }
-                nChanged += static_cast<label>(eroded.size());
+                std::cout << "Eroded " << nChanged << " free-standing zone faces in = " << timer.increment() << " s.\n";
             }
-            std::cout << "Eroded " << nChanged << " free-standing zone faces in = " << timer.increment() << " s.\n";
-        }
+        };
         // mergePatchFaces only when preparing for snapping.
-        if (wantRefine && handleSnapProblems)
-            mergeFacesAndEdges(std::cos(45.0 * 3.14159265358979323846 / 180.0), true, nullptr, !mergePatchFacesOn);
 
         // Remove patches without faces (after snapping when snapping).
         auto removeEmptyPatches = [&]() {
@@ -13250,7 +13301,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             mesh.patches = keptPatches;
             st.extras.patches = keptInfo;
         };
-        if (wantRefine && !keepPatches && !wantSnap && !wantLayers) removeEmptyPatches();
 
         // ------------------------------------------------------------ write
         double timeValue = control.startTime;
@@ -13388,10 +13438,6 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             std::cout << "Wrote mesh in = " << writeTimer.increment() << " s.\n";
             timer.increment();
         };
-        if (wantRefine) {
-            writeMesh("Refined mesh");
-            std::cout << "Mesh refined in = " << stageTimer.increment() << " s.\n";
-        }  // wantRefine
         // ------------------------------------------------------------ snap
         // snappySnapDriver::doSnap without feature snapping (motionSmoother
         // with fixedValue displacement on the meshed patches and slip on the
@@ -13544,7 +13590,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             zoneMasterPatch.resize(st.extras.faceZones.size(), -1);
             zoneSlavePatch.resize(st.extras.faceZones.size(), -1);
             zoneFaceType.resize(st.extras.faceZones.size(), "internal");
-            for (std::size_t z = 0; z < st.extras.faceZones.size(); ++z)
+            for (std::size_t z = 0; z < st.extras.faceZones.size() && !snapTrial; ++z)
                 if (zoneMasterPatch[z] == -1)
                     io::refuse(kTool, "snapping meshes with faceZones that have no patches (" +
                                           st.extras.faceZones[z].name + ")");
@@ -13552,13 +13598,13 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             for (std::size_t si = 0; si < surfaces.size(); ++si)
                 (surfaces[si].faceZone.empty() ? unzonedSurfaces : zonedSurfaces).push_back(static_cast<label>(si));
 
-            if (engineOn) {
+            if (engineOn && !snapTrial) {
                 fixedCellLevel = hexPtr->cellLevel();
                 fixedPointLevel = hexPtr->pointLevel();
                 engineOn = false;
             }
 
-            if (!resume) {
+            if (!resume && !snapTrial) {
                 std::cout << "\nMorphing phase\n--------------\n\n";
                 // meshRefinement::createZoneBaffles: every faceZone face becomes
                 // a baffle pair (master patch on the side the zone points away
@@ -13587,7 +13633,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             };
             // meshRefinement::dupNonManifoldBoundaryPoints: points only on
             // faceZones of type boundary get duplicated per side.
-            if (!resume) {
+            if (!resume && !snapTrial) {
                 std::vector<unsigned char> status(static_cast<std::size_t>(mesh.nPoints()), 0);
                 for (label f = 0; f < mesh.nFaces(); ++f) {
                     const label z = st.faceZone[static_cast<std::size_t>(f)];
@@ -13633,8 +13679,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 if (n > 0) dupNonManifoldPoints(&cand);
                 if (of13) std::cout << "\n";  // after the duplication's log
             }
-            const std::vector<std::pair<label, label> > internalBaffles = zoneBaffles();
-            if (doFeatures && !resume) std::cout << "Snapping to features in " << nFeatIter << " iterations ...\n";
+            // (The trial snap of the geometric snap-problem detection has no
+            // baffles.)
+            const std::vector<std::pair<label, label> > internalBaffles =
+                snapTrial ? std::vector<std::pair<label, label> >{} : zoneBaffles();
+            if (doFeatures && !resume && !snapTrial)
+                std::cout << "Snapping to features in " << nFeatIter << " iterations ...\n";
 
             // Coupled (cyclic) points: globalMeshData's transforms are those
             // of the mesh as it is now (fixed until the next topology
@@ -14244,7 +14294,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             correct();
             if (!resume) std::cout << "Patch points smoothed in = " << timer.increment() << " s\n\n\n";
-            if (bufferMesh && !resume) {
+            if (bufferMesh && !resume && !snapTrial) {
                 // v2412 snappySnapDriver::doSnap, castellatedBufferLayer: one
                 // layer of cells added inside the mesh on the buffer patches
                 // (addPatchCellLayer without extrusion), the points duplicated
@@ -14863,7 +14913,7 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
 
             for (label iter = snapStartIter; iter < nFeatIter; ++iter) {
-                std::cout << "\nMorph iteration " << iter << "\n-----------------\n";
+                if (!snapTrial) std::cout << "\nMorph iteration " << iter << "\n-----------------\n";
                 // v2412 face splitting: on these iterations the feature
                 // attraction keeps mesh edges free (alignMeshEdges false) and
                 // faces get split across their attracted diagonal.
@@ -15032,6 +15082,12 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                     }
                 }
                 cpl.syncPatchVec(pp.pointMap, patchDisp, minMagSqrEq, Vec3{1e15, 1e15, 1e15});
+                if (snapTrial) {
+                    // The whole nearest-surface displacement, unchecked.
+                    for (std::size_t i = 0; i < nPP; ++i)
+                        mesh.points[static_cast<std::size_t>(pp.meshPoints[i])] += patchDisp[i];
+                    return false;
+                }
                 if (detectNear) {
                     // detectNearSurfaces.
                     std::cout << "Detecting near surfaces ...\n";
@@ -16804,6 +16860,19 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             }
             return false;
         };
+        // The castellation stages run here, after doSnap is defined, so that
+        // the geometric snap-problem detection can make its trial snap.
+        trialSnap = [&]() { doSnap(false); };
+        if (wantRefine) splitAtIntersections();
+        if (wantRefine) snapProblemStage();
+        erodeZoneFacesStage();
+        if (wantRefine && handleSnapProblems)
+            mergeFacesAndEdges(std::cos(45.0 * 3.14159265358979323846 / 180.0), true, nullptr, !mergePatchFacesOn);
+        if (wantRefine && !keepPatches && !wantSnap && !wantLayers) removeEmptyPatches();
+        if (wantRefine) {
+            writeMesh("Refined mesh");
+            std::cout << "Mesh refined in = " << stageTimer.increment() << " s.\n";
+        }  // wantRefine
         // ---- Layer addition (snappyLayerDriver::doLayers).
         auto doLayers = [&]() {
             std::vector<std::string> patchNames;

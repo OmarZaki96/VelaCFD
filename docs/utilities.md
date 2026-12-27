@@ -5198,10 +5198,16 @@ Points, faces, cells, zones, `cellLevel`, `pointLevel`, `level0Edge`,
 On v2412 and later cases a zoned surface may name its faceZones per region
 (`faceZoneNaming region`): each region gets a faceZone named after its
 patch, with the region's master and `_slave` patches as the zone's baffle
-patches (gate `snappyHexMesh2412` case fzn; faceZoneRegions with
-`useTopologicalSnapDetection true` gives v2606's mesh and log). The
-geometric problem-cell test (`useTopologicalSnapDetection false`) is
-refused for now.
+patches (gate `snappyHexMesh2412` case fzn).
+
+On v2412 and later cases `useTopologicalSnapDetection false` selects the
+geometric problem-cell test: a trial snap (the initial mesh check, the
+patch smoothing and the whole nearest-surface displacement, with their
+log) and then the internal faces of the cells that fail the `minArea` and
+`minDeterminant` checks become baffles on their nearest meshed patch; the
+points go back afterwards (gate `snappyHexMesh2412` case geo; the
+faceZoneRegions tutorial gives v2606's mesh and log). It is refused on
+v1912 and OpenFOAM 13 cases and on meshes with cyclic patches.
 
 Refused (not approximated): open triangulated shells (in inside/outside mode), `mergeAcrossPatches`, binary or compressed extendedFeatureEdgeMesh files, `gapLevelIncrement`, directional smoothing (`smoothDirection`),
 `perpendicularAngle`, `minVolCollapseRatio`, `releasePoints`, `avoidDiagonal`,

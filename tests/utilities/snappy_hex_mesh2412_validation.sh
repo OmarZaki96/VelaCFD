@@ -35,7 +35,8 @@
 # "split" (a rotated box snapped to its edges with face splitting) and
 # "sym" (the foil between two tilted symmetryPlanes) and "fzn" (the rotated
 # box with three surface regions as a zoned surface with faceZoneNaming
-# region: a faceZone and master/slave patches per region, one cellZone).
+# region: a faceZone and master/slave patches per region, one cellZone)
+# and "geo" (the main case with useTopologicalSnapDetection false).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off, and so
@@ -116,6 +117,11 @@ snap true;
 addLayers false;'
         snapFeat='implicitFeatureSnap false; nFaceSplitInterval 2;' expl=true nfs=5
         top='mergePatchFaces false;'  # (keeps the split faces in the mesh)
+    elif [ "$zone" = geo ]; then
+        # "geo": the main case with v2412's geometric snap-problem
+        # detection (useTopologicalSnapDetection false: a trial snap, then
+        # baffles on the internal faces of the cells it squashes).
+        extra='useTopologicalSnapDetection false;'
     elif [ "$zone" = fzn ]; then
         # "fzn": the rotated box, three solids (regions), zoned per region
         # (faceZoneNaming region; side1 renamed in the geometry), its
@@ -355,7 +361,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym" "$WORK/fzn"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym" "$WORK/fzn" "$WORK/geo"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
@@ -375,14 +381,15 @@ make_case "$WORK/inpts" 0.42 inpts
 make_case "$WORK/leak" 0.42 leak
 make_case "$WORK/hole" 0.42 hole
 make_case "$WORK/fzn" 0.42 fzn
+make_case "$WORK/geo" 0.42 geo
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split | sym | fzn) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split | sym | fzn | geo) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn; do
+    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn geo; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -412,7 +419,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn; do
+for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn geo; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

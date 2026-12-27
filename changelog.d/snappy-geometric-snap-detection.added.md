@@ -1,0 +1,1 @@
+- `vela snappyHexMesh`: `useTopologicalSnapDetection false` on v2412 and later cases (the geometric problem-cell test: a trial snap, then baffles on the faces of the cells it squashes). The faceZoneRegions tutorial now meshes as v2606 does.
