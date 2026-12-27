@@ -661,11 +661,14 @@ void refinePass(Work& m, const std::vector<label>& set, const std::vector<label>
         // OpenFOAM 13 warns about every rejected loop (v1912 is silent).
         auto warn = [&](label c) {
             if (!of13) {
-                // ESI: the header on stderr, the rest on stdout.
-                std::cerr << "--> FOAM Warning : \n";
-                std::cout << "    From void Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const "
-                             "Foam::List<Foam::refineCell>&)\n    in file meshCut/cellCuts/cellCuts.C at line "
-                          << (io::esiVersion() >= 2412 ? "2435" : "2431") << "\n    Found loop on cell " << c
+                // ESI: the header on stderr, the rest on stdout; v1912
+                // writes "From function".
+                std::cerr << "--> FOAM Warning : \n" << std::flush;
+                std::cout << (io::esiVersion() >= 2412 ? "    From void" : "    From function void")
+                          << " Foam::cellCuts::setFromCellCutter(const Foam::cellLooper&, const "
+                             "Foam::List<Foam::refineCell>&)\n    in file meshCut/cellCuts/cellCuts.C at line 2435"
+                             "\n    Found loop on cell "
+                          << c
                           << " that resulted in an unexpected bad cut.\n    Suggestions:\n      - Turn on the debug "
                              "switch for 'cellCuts' to get geometry files that identify this cell.\n      - Also keep "
                              "in mind to check the defined reference directions, as these are most likely the origin "
