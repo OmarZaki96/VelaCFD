@@ -98,7 +98,18 @@ syntax. Lower memory per cell, more work kept on the device, and fixes found
 by AddressSanitizer and ThreadSanitizer runs. The full list is in
 [CHANGELOG.md](../CHANGELOG.md#090---2026-12-25).
 
-## Where things stand (0.9)
+## 0.10: correct answers per version, OpenFOAM 13 multiphaseEuler (released 2026-12-27)
+
+Audits of the turbulence, thermo, heat-transfer, boundary-condition and
+restart forms against each OpenFOAM version, fixing the settings that ran
+but gave a different answer. OpenFOAM 13's multiphaseEuler with its own
+algorithm (population balances, wall boiling, reacting and stationary
+phases), OpenFOAM 13 and 14 cases run from their own Allrun with only
+VelaCFD, and more v2412 snappyHexMesh, decomposition and function-object
+forms. The full list is in
+[CHANGELOG.md](../CHANGELOG.md#0100---2026-12-27).
+
+## Where things stand (0.10)
 
 - **OpenFOAM v1912:** `vela` runs all 103 solver applications and 157 of
   the 158 utilities (`surfaceBooleanFeatures` is the one left). 345 of 393
@@ -108,8 +119,9 @@ by AddressSanitizer and ThreadSanitizer runs. The full list is in
   [tutorial-compatibility.md](tutorial-compatibility.md).
 - **Newer OpenFOAM:** cases written for v2412 and for the Foundation's
   v11 to v14 are read and follow that version's formulas
-  ([openfoam-versions.md](openfoam-versions.md)). 369 of 556 v2412 tutorials
-  and 191 of 257 OpenFOAM 13 tutorials match.
+  ([openfoam-versions.md](openfoam-versions.md)). 386 of 559 v2412
+  tutorials, 215 of 265 OpenFOAM 13 tutorials and, in early support, 138 of
+  280 OpenFOAM 14 and 74 of 147 v2606 tutorials match.
 - **Meshers:** blockMesh, snappyHexMesh and the other v1912 meshers, plus
   VelaCFD's own. These are `polyDualMesh`, the poly-hexcore mesher (experimental,
   [poly-hexcore-guide.md](poly-hexcore-guide.md)), `delaunayMesh` (tetrahedra with
@@ -121,7 +133,7 @@ by AddressSanitizer and ThreadSanitizer runs. The full list is in
 
 - **Correct answers first.** The model and boundary-condition audits for v2412,
   OpenFOAM 13 and OpenFOAM 14 keep finding settings that ran but gave a
-  different answer. These fixes go out as patch releases (0.9.x) as soon as they
+  different answer. These fixes go out as patch releases (0.10.x) as soon as they
   land. Each fix either matches OpenFOAM or refuses the setting by name.
 - **Newer-version tutorials.** Close the remaining v2412, OpenFOAM 13 and
   OpenFOAM 14 tutorial gaps that
