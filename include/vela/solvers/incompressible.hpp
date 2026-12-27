@@ -67,6 +67,11 @@ public:
     // writeInterval of runTime writes, maxDeltaT) are then in user time and
     // converted; value() is in seconds, timeName() in user time.
     RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0, double userScale = 1);
+    // OpenFOAM 13/14 Time::beginTime (controlDict, else the start time's
+    // uniform/time, else the start time, in user time): runTime writes count
+    // from it, so a restart keeps the first run's write schedule.
+    void setBeginTime(double userBegin);
+    double beginTime() const { return begin_ * userScale_; }
     // A restart with adjustTimeStep: the time step and the previous one, as
     // written in <time>/uniform/time.
     void setRestartDeltaT(double dt, double dt0) {
@@ -138,6 +143,7 @@ private:
     double userScale_ = 1;
     int basePrecision_ = 6;  // controlDict timePrecision (OpenFOAM 13's tolerance)
     double start_, t_, dt_, dt0_, lastDt_ = 0;
+    double begin_ = 0;  // write-schedule origin (start_ unless setBeginTime)
     double initDt_ = 0, writtenDt0_ = 0;
     long long index_, startIndex_;
     long long writeTimeIndex_ = 0;
