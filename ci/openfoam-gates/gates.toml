@@ -244,6 +244,13 @@ script = "tests/functionObjects/v2412_function_objects_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "meshedSurfaceV2412"
+title = "v2412 meshedSurface sampling (maxDistance, defaultValue, point values) and surfaceFieldValue weightFields against stored v2412 output"
+shard = "solvers-2"
+script = "tests/functionObjects/meshed_surface_v2412_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "v2412Atmospheric"
 title = "v2412 atmospheric boundary layer, atmNutkWallFunction and actuationDiskSource against stored v2412 output"
 shard = "solvers-2"

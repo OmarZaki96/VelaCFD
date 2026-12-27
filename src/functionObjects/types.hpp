@@ -638,6 +638,8 @@ private:
     // OpenFOAM 13: weightField or weightFields, multiplied together and
     // applied to every summing operation.
     std::vector<std::string> foundationWeights_;
+    std::vector<std::string> weightFields2412_;  // v2412 weightFields (product), more than one
+    std::string weightHeader2412_;               // their header text (the list, comma-joined)
     std::vector<std::string> fields_;
     double scaleFactor_ = 1;
     std::vector<double> magSf_, Sf_;  // this processor's patch faces
@@ -1308,6 +1310,11 @@ private:
         // cutPoints), the cellPoint weights in the cell of the first face
         // using it (sampledSurface::sampleOnPoints).
         std::vector<CellPointInterpolation::Weights> pointCellWeights;
+        // v2412 meshedSurface with maxDistance: faces (and, with interpolate,
+        // points) farther than it from their nearest cell centre take the
+        // field's defaultValue entry (zero when it has none).
+        std::vector<char> faceDefault, pointDefault;
+        std::map<std::string, std::vector<double>> defaultValues;
     };
     std::vector<std::string> fields_;
     void build();
