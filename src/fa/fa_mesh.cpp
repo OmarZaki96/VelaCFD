@@ -595,6 +595,13 @@ void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& fa
     io::writeFileContents((fs::path(faMeshDir) / "faBoundary").string(), fb, false);
 }
 
+std::string caseRoot(const std::string& dataDir) {
+    const std::filesystem::path d(dataDir);
+    const std::string b = d.filename().string();
+    if (parallel::active() && b.rfind("processor", 0) == 0) return d.parent_path().string();
+    return dataDir;
+}
+
 FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges) {
     const std::string polyDir = io::polyMeshDir(caseDir);
     io::MeshExtras extras;

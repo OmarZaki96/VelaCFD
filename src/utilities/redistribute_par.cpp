@@ -295,6 +295,8 @@ const std::map<std::string, LibForm>& libraryForms2412() {
     static const LibKey blending{"blending", "stepwise"};
     static const std::map<std::string, LibForm> forms = {
         {"nutkWallFunction", {T, {"U"}, sd("Cmu", "0.09"), sd("kappa", "0.41"), sd("E", "9.8"), blending, V}},
+        // (acousticWaveTransmissive::write: advectiveSpeed, then the value.)
+        {"acousticWaveTransmissive", {T, LibKey{"advectiveSpeed", nullptr, false, false, false, true}, V}},
         {"epsilonWallFunction",
          {T,
           blending,

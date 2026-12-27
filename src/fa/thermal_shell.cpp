@@ -91,17 +91,6 @@ public:
     std::vector<ShellOption> list;
 };
 
-namespace {
-// The case's own directory: in a decomposed run the parent of
-// processorN/, where system/ and the global constant/ dictionaries are.
-std::string caseRoot(const std::string& dataDir) {
-    const std::filesystem::path d(dataDir);
-    const std::string b = d.filename().string();
-    if (parallel::active() && b.rfind("processor", 0) == 0) return d.parent_path().string();
-    return dataDir;
-}
-}  // namespace
-
 std::shared_ptr<ThermalShellOptions> ThermalShell::readOptions(const std::string& dataDirIn) {
     const std::string dataDir = caseRoot(dataDirIn);
     auto r = std::make_shared<ThermalShellOptions>();
