@@ -17,8 +17,8 @@
 // velocity estimate. Unlike twoPhaseEulerFoam's copy of the model, the
 // random coalescence and turbulent break-up sources act here.
 #include <array>
-#include <limits>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -259,8 +259,9 @@ void TwoPhaseEulerSolver::correctIATEOf13(int i, bool finalIter) {
     for (const auto& e : ph.iateSrc) {
         const int t = static_cast<int>(e[0]);
         if (t != 1 && t != 2 && t != 3)
-            io::refuse("IATEsource", ph.name + ": OpenFOAM 13 IATE sources other than wakeEntrainmentCoalescence, "
-                                               "randomCoalescence and turbulentBreakUp are not implemented");
+            io::refuse("IATEsource", ph.name +
+                                         ": OpenFOAM 13 IATE sources other than wakeEntrainmentCoalescence, "
+                                         "randomCoalescence and turbulentBreakUp are not implemented");
         needK = needK || t == 2 || t == 3;
     }
     Array<scalar> zero;
@@ -322,8 +323,9 @@ void TwoPhaseEulerSolver::correctIATEOf13(int i, bool finalIter) {
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar r = rt[c];
-            const scalar x = (scalar(1.0 / 3.0) / aav[c]) *
-                             ((r * (a[c] - a0[c]) + dap[c]) - (r * (a[c] * rho[c] - a0[c] * rho0[c]) + darp[c]) / rho[c]);
+            const scalar x =
+                (scalar(1.0 / 3.0) / aav[c]) *
+                ((r * (a[c] - a0[c]) + dap[c]) - (r * (a[c] * rho[c] - a0[c] * rho0[c]) + darp[c]) / rho[c]);
             scalar rd = 0, rs = 0;
             iateAddSuSp(v.m.V[c], x, kap[c], scalar(-1), rd, rs);
             rdA[c] = rd;
@@ -340,9 +342,9 @@ void TwoPhaseEulerSolver::correctIATEOf13(int i, bool finalIter) {
                                       powS(maxS(scalar(1) - a[c], scalar(0)), scalar(1.75));
                     const scalar Re = maxS(Ur * d[c] / nu[c], scalar(1e-3));
                     const scalar Eo = magG * (d[c] * d[c]) * (rhoc[c] - rho[c]) / sigma;
-                    const scalar CD = maxS(minS((scalar(16) / Re) * (scalar(1) + scalar(0.15) * powS(Re, scalar(0.687))),
-                                                scalar(48) / Re),
-                                           scalar(8) * Eo / (scalar(3) * (Eo + scalar(4))));
+                    const scalar CD = maxS(
+                        minS((scalar(16) / Re) * (scalar(1) + scalar(0.15) * powS(Re, scalar(0.687))), scalar(48) / Re),
+                        scalar(8) * Eo / (scalar(3) * (Eo + scalar(4))));
                     const scalar y = scalar(12) * phiC * c1 * std::cbrt(CD) * (a[c] * kap[c]) * Ur;
                     iateAddSuSp(v.m.V[c], y, kap[c], scalar(-1), rdA[c], rsA[c]);
                 });
@@ -366,7 +368,8 @@ void TwoPhaseEulerSolver::correctIATEOf13(int i, bool finalIter) {
                     const scalar We = rhoc[c] * (Ut * Ut) * d[c] / sigma;
                     scalar R = 0;
                     if (We > c2)
-                        R = (c1 / scalar(18)) * Ut * (kap[c] * kap[c]) * std::sqrt(scalar(1) - c2 / We) * std::exp(-c2 / We);
+                        R = (c1 / scalar(18)) * Ut * (kap[c] * kap[c]) * std::sqrt(scalar(1) - c2 / We) *
+                            std::exp(-c2 / We);
                     rsA[c] += -(v.m.V[c] * R);  // fvm::Su
                 });
         }

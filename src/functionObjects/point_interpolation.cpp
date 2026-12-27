@@ -396,13 +396,13 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
     // weighted values and the weight sums of all points, the boundary-face
     // ones of patch points included).
     if (!foundationRules_)
-    for (auto& pairs : cyclicPairs_) {
-        pairs.erase(std::remove_if(pairs.begin(), pairs.end(),
-                                   [&](const std::pair<label, label>& q) {
-                                       return patchPoint[sz(q.first)] || patchPoint[sz(q.second)];
-                                   }),
-                    pairs.end());
-    }
+        for (auto& pairs : cyclicPairs_) {
+            pairs.erase(std::remove_if(pairs.begin(), pairs.end(),
+                                       [&](const std::pair<label, label>& q) {
+                                           return patchPoint[sz(q.first)] || patchPoint[sz(q.second)];
+                                       }),
+                        pairs.end());
+        }
     syncPoints(sums);
     pointWeights_.resize(raw.size());
     for (label p = 0; p < nPoints; ++p) {
