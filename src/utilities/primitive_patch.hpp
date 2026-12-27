@@ -32,7 +32,9 @@ struct PrimitivePatch {
     std::vector<std::vector<label>> edgeFaces, faceEdges, faceFaces, pointEdges;
 
     // `faces` hold labels of some point list (only their order matters here).
-    explicit PrimitivePatch(const std::vector<std::vector<label>>& faces);
+    // withFaceFaces false leaves faceFaces empty (less memory on large
+    // surfaces).
+    explicit PrimitivePatch(const std::vector<std::vector<label>>& faces, bool withFaceFaces = true);
     std::size_t nPoints() const { return meshPoints.size(); }
     bool isInternalEdge(std::size_t e) const { return static_cast<label>(e) < nInternalEdges; }
     // Boundary loops in local point labels.

@@ -91,17 +91,18 @@ enum State { Unvisited = 0, NoFlip = 1, Flip = 2 };
 
 struct Oriented {
     TriSurfaceData& s;
-    std::vector<std::vector<label>> faces;
     PrimitivePatch pp{{}};
     std::vector<V3> faceNormals;
 
     explicit Oriented(TriSurfaceData& surf) : s(surf) { rebuild(); }
 
     void rebuild() {
-        faces.assign(s.faces.size(), {});
-        for (std::size_t f = 0; f < s.faces.size(); ++f)
-            faces[f] = {s.faces[f][0], s.faces[f][1], s.faces[f][2]};
-        pp = PrimitivePatch(faces);
+        pp = PrimitivePatch({});  // (the old addressing freed first)
+        {
+            std::vector<std::vector<label>> faces(s.faces.size());
+            for (std::size_t f = 0; f < s.faces.size(); ++f) faces[f] = {s.faces[f][0], s.faces[f][1], s.faces[f][2]};
+            pp = PrimitivePatch(faces, false);
+        }
         faceNormals.resize(s.faces.size());
         for (std::size_t f = 0; f < s.faces.size(); ++f) {
             const auto& t = s.faces[f];
