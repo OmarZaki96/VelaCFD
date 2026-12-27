@@ -5199,6 +5199,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
             const auto k = static_cast<std::size_t>(i);
             if (ff[k] < 0) continue;
             filmHits_.push_back(FilmHit{ff[k], double(fm[k]), double(fp[k]), double(fe[k]), fu[k]});
+            if (std::getenv("VELA_DEBUG_FILM"))
+                std::fprintf(stderr, "DBGHIT k %ld face %ld m %.17g p %.17g e %.17g U %.17g %.17g %.17g\n", long(k),
+                             long(ff[k]), double(fm[k]), double(fp[k]), double(fe[k]), double(fu[k].x), double(fu[k].y),
+                             double(fu[k].z));
             ++filmTransferred_;
             filmMassTransferred_ += double(fm[k]);
         }
