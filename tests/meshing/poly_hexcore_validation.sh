@@ -934,6 +934,24 @@ if [ -z "$FL" ]; then echo "FAIL fromSnappy: flange tutorial not found (set FOAM
             cmp -s "$WORK/fromSnappy/constant/polyMesh/$f" "$WORK/fromSnappyDict/constant/polyMesh/$f" || res="the written dictionary gives a different mesh ($f)"
         done
     fi
+    # snappyHexMesh's surface refinement: both cells of every face whose
+    # centre-to-centre line crosses the surface (surfaceMarking centreLines).
+    # Control: surfaceMarking crossed (only the cubes the surface crosses)
+    # must mark fewer cubes.
+    if [ "$res" = ok ]; then
+        grep -q "surfaceMarking centreLines;" "$WORK/fromSnappyDict/system/polyHexcoreMeshDict" ||
+            res="the written dictionary lacks surfaceMarking centreLines"
+    fi
+    if [ "$res" = ok ]; then
+        rm -rf "$WORK/fromSnappyCrossed" && cp -r "$WORK/fromSnappyDict" "$WORK/fromSnappyCrossed"
+        sed -i 's/surfaceMarking centreLines;/surfaceMarking crossed;/' "$WORK/fromSnappyCrossed/system/polyHexcoreMeshDict"
+        (cd "$WORK/fromSnappyCrossed" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="surfaceMarking crossed failed"
+    fi
+    if [ "$res" = ok ]; then
+        mc=$(sed -n 's/^Refinement iteration 0: \([0-9]*\) cubes marked.*/\1/p' "$WORK/fromSnappyDict/log.mesh")
+        mx=$(sed -n 's/^Refinement iteration 0: \([0-9]*\) cubes marked.*/\1/p' "$WORK/fromSnappyCrossed/log.mesh")
+        { [ -n "$mc" ] && [ -n "$mx" ] && [ "$mx" -lt "$mc" ]; } || res="centreLines marked $mc cubes, crossed marked $mx (expected fewer)"
+    fi
     if [ "$res" = ok ]; then echo "ok   fromSnappy"; else echo "FAIL fromSnappy: $res"; fail=1; fi
     rm -rf "$WORK/fromSnappyOff" && cp -r "$WORK/fromSnappyDict" "$WORK/fromSnappyOff" && rm -f "$WORK/fromSnappyOff/system/polyHexcoreMeshDict"
     sed -i 's/^castellatedMesh .*/castellatedMesh false;/' "$WORK/fromSnappyOff/system/snappyHexMeshDict"

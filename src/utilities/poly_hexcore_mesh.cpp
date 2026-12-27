@@ -4853,8 +4853,13 @@ std::size_t mergeSkewedWallCells(PolyMesh& m, label firstWallPatch, const std::v
 #pragma omp parallel for schedule(dynamic, 4096)
             for (long long ii = 0; ii < static_cast<long long>(nInt); ++ii) {
                 const auto i = static_cast<std::size_t>(ii);
-                siPre[i] = intSkew(i, ccv[static_cast<std::size_t>(m.owner[i])],
-                                   ccv[static_cast<std::size_t>(m.neighbour[i])]);
+                const D3& co = ccv[static_cast<std::size_t>(m.owner[i])];
+                const D3& cn = ccv[static_cast<std::size_t>(m.neighbour[i])];
+                siPre[i] = intSkew(i, co, cn);
+                // A face whose pyramid from either cell's centre is inverted
+                // (a concave merged cell, checkMesh's face-pyramid error)
+                // goes in as the most skewed.
+                if (dot(fav[i], sub(fcv[i], co)) <= 0 || dot(fav[i], sub(cn, fcv[i])) <= 0) siPre[i] = 1e299;
             }
         }
         if (internalToo)
@@ -6908,6 +6913,14 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                           << cap << "\n";
             }
         const int nBetween = static_cast<int>(refinement.getOrDefault<double>("nCellsBetweenLevels", 1.0));
+        // Which cubes a surface refines: those it crosses (crossed), or also,
+        // as snappyHexMesh does, both cubes of every face whose
+        // centre-to-centre line it crosses (centreLines: the three lines
+        // through a cube's centre reaching its neighbours' centres).
+        const std::string surfaceMarking = refinement.getOrDefault<std::string>("surfaceMarking", "crossed");
+        if (surfaceMarking != "crossed" && surfaceMarking != "centreLines")
+            throw std::runtime_error("surfaceMarking: crossed or centreLines");
+        const bool centreLines = surfaceMarking == "centreLines";
         // Thin parts and other places the cut loses: where the surface next
         // to the fluid has no wall within half a cube after the cut (a
         // plate thinner than the cubes, a narrow slot), those cubes are
@@ -7446,7 +7459,46 @@ PolyMesh buildPolyHexcoreMesh(const std::string& caseDir, const io::Dictionary& 
                 std::vector<int> hits;
                 const int level = tree.leaves()[l].level;
                 int want = 0;
-                gridPtr->query(tree.lower(l), tree.upper(l), hits);
+                if (centreLines) {
+                    const D3 cc = tree.centre(l);
+                    const double h = tree.cellSize(level);
+                    D3 qlo = cc, qhi = cc;
+                    for (int k = 0; k < 3; ++k) {
+                        qlo[k] -= h;
+                        qhi[k] += h;
+                    }
+                    gridPtr->query(qlo, qhi, hits);
+                    std::size_t nk = 0;
+                    const D3 blo = tree.lower(l), bhi = tree.upper(l);
+                    for (int t : hits) {
+                        const Triangle& tr = tris[static_cast<std::size_t>(t)];
+                        // The cubes it crosses too: their wall faces need the level.
+                        bool on = triBoxOverlap(blo, bhi, tr.p[0], tr.p[1], tr.p[2]);
+                        for (int axis = 0; axis < 3 && !on; ++axis) {
+                            // Segment cc - h e_axis .. cc + h e_axis.
+                            D3 a = cc, dv{0, 0, 0};
+                            a[axis] -= h;
+                            dv[axis] = 2 * h;
+                            const D3 e1 = sub(tr.p[1], tr.p[0]), e2 = sub(tr.p[2], tr.p[0]);
+                            const D3 pv = cross(dv, e2);
+                            const double det = dot(e1, pv);
+                            if (std::abs(det) < 1e-300) continue;
+                            const double inv = 1.0 / det;
+                            const D3 tv = sub(a, tr.p[0]);
+                            const double u = dot(tv, pv) * inv;
+                            if (u < 0 || u > 1) continue;
+                            const D3 qv = cross(tv, e1);
+                            const double v = dot(dv, qv) * inv;
+                            if (v < 0 || u + v > 1) continue;
+                            const double sp = dot(e2, qv) * inv;
+                            on = sp >= 0 && sp <= 1;
+                        }
+                        if (on) hits[nk++] = t;
+                    }
+                    hits.resize(nk);
+                } else {
+                    gridPtr->query(tree.lower(l), tree.upper(l), hits);
+                }
                 if (!hits.empty()) {
                     bool curved = false;
                     for (int t : hits) {

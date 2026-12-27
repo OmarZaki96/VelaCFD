@@ -87,9 +87,23 @@ exists. What carries over:
 - `locationInMesh` (or OpenFOAM 13's `insidePoint`), `refinementSurfaces`
   (levels, regions, `patchInfo`, zones with `cellZoneInside` or OpenFOAM
   13's `mode`), `refinementRegions` (below), `resolveFeatureAngle`,
-  `nCellsBetweenLevels`, box gap levels, a surface's `curvatureLevel`
+  box gap levels, a surface's `curvatureLevel`
   and `limitRegions` boxes (they hold the surface refinement inside, or
   outside, to their level);
+- snappyHexMesh's way of choosing cells: a surface refines both cells of
+  every face whose centre-to-centre line it crosses, and the reader adds
+  the cubes it crosses, whose wall faces need the level (`surfaceMarking
+  centreLines`; polyHexcoreMesh's own default, `crossed`, refines only the
+  cubes it crosses), and `nCellsBetweenLevels` n is a distance of n of the
+  background's shortest edges (scaled to each level), not a count of
+  cubes: it becomes polyHexcoreMesh's `nCellsBetweenLevels` 1 +
+  round(n_eff / 2 - 0.25), with n_eff = n x shortest edge / longest cube
+  side, and a notice says so. On the flange the four refinement passes mark
+  969, 4319, 210 and 12 cubes against snappyHexMesh's 914, 4108, 408 and 12.
+  Cells against snappyHexMesh's: motorBike 342k against 354k (the reader
+  used to make 441k), with the same drag as before (Cd 0.425); the
+  building (lumpedPointMotion) about 480k against 498k (it used to make
+  1.06M); propeller 556k against 526k;
 - `snap false`: the staircase core (`cutCells false`), as snappyHexMesh's
   castellated mesh; background sides of type `empty` stay empty;
 - layers: `nSurfaceLayers` (the largest count on every layered patch),
@@ -106,21 +120,19 @@ installation, `#includeEtc` files are read as empty (they hold the mesh
 quality defaults, which polyHexcoreMesh does not use).
 
 On the 125 snappyHexMesh tutorials of v1912, v2412 and OpenFOAM 13
-(December 2026), 107 mesh straight from their snappyHexMeshDict: 82 pass
-every checkMesh test, 2 fail its 2-D checks (relativeMotion's box, which
-the tutorial refines in 3-D and then extrudes: snappyHexMesh's mesh fails
-them too) and 23 have a few skewed faces (motorBike's tiny rim
-triangles, propeller tips, mixerVesselAMI, a rigidBodyHull overset part;
-`skewRefinement` clears most). snappyHexMesh's own meshes of those
-tutorials fail the same check (v2412: motorBike 13 skewed faces, propeller
-4, mixerVesselAMI 2, overset-2 27). Of the rest, 12 are refused
+(December 2026), 109 mesh straight from their snappyHexMeshDict and 102
+of them pass every checkMesh test, among them every motorBike and
+propeller variant but the LES motorBike, mixerVesselAMI and
+relativeMotion's box. Of the 7 others, the LES motorBike (three copies)
+has 2 skewed faces, annularCombustorTurbine (two) and a rigidBodyHull
+overset part 1, and airfoilWithLayers flags the aspect ratio of its 20
+thin layers; snappyHexMesh's own meshes fail the same checks (v2412: LES
+motorBike 13 skewed faces, overset-2 27). Of the rest, 12 are refused
 (`castellatedMesh false`, the adjoint reEval cases whose dictionary
 and surface come from an earlier optimisation run, and 5 multi-region
-cases with several `locationsInMesh`), 2 fail
-(annularCombustorTurbine's sector background with single-triangle
-blades), 2 need a surface that 13 Allrun steps make
-(distributedTriSurfaceMesh), and 2 are foamyHexMesh cases whose Allrun
-never runs snappyHexMesh.
+cases with several `locationsInMesh`), 2 need a surface that 13 Allrun
+steps make (distributedTriSurfaceMesh), and 2 are foamyHexMesh cases
+whose Allrun never runs snappyHexMesh.
 
 ## Refinement regions
 
