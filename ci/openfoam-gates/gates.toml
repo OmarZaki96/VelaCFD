@@ -1573,7 +1573,7 @@ estimate = 1
 
 [[gate]]
 name = "valueAverageRestart2412"
-title = "OpenFOAM v2412 valueAverage across a restart (totalTime, exact-window state and means kept in functionObjectProperties, writePrecision text rounding, resetOnRestart) against OpenFOAM v2412"
+title = "OpenFOAM v2412 stateful function objects across a restart (valueAverage windows and means, continuityError cumulative sum, runTimeControl average conditions with shared means, setTrigger and canRestart; functionObjectProperties layout, writePrecision text rounding, resetOnRestart) against OpenFOAM v2412"
 shard = "heat-a"
 script = "tests/functionObjects/v2412_value_average_restart_validation.sh"
 estimate = 1
