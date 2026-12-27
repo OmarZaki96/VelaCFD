@@ -1352,6 +1352,8 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
     const Phase& pc = phases_[static_cast<std::size_t>(cont)];
     const int type = dm.type;
     fv::volScalarField d = calculated(ctx, "d");
+    // OpenFOAM 14 adds 1.86e-15 Re^5.756 to Lain's middle range.
+    const bool lain14 = of13_ && io::foundationVersion() >= 14;
     fv::volScalarField nuc = calculated(ctx, "nu");
     phaseDiameter(disp, d);
     phaseNu(cont, nuc);
@@ -1459,8 +1461,9 @@ void TwoPhaseEulerSolver::dragOrCdRe(int disp, int cont, const DragModel& dm, co
                 // Lain
                 CdRe = step(Re - scalar(1.5) < 0) * scalar(16.0) +
                        step(Re - scalar(1.5) >= 0) * step(Re - scalar(80) < 0) * scalar(14.9) * powS(Re, scalar(0.22)) +
-                       step(Re - scalar(80) >= 0) * step(Re - scalar(1500) < 0) * scalar(48) *
-                           (scalar(1) - scalar(2.21) / sqrtS(maxS(Re, kSmallValue))) +
+                       step(Re - scalar(80) >= 0) * step(Re - scalar(1500) < 0) *
+                           (scalar(48) * (scalar(1) - scalar(2.21) / sqrtS(maxS(Re, kSmallValue))) +
+                            (lain14 ? scalar(1.86e-15) * powS(Re, scalar(5.756)) : scalar(0))) +
                        step(Re - scalar(1500) >= 0) * scalar(2.61) * Re;
             } else if (type == 8) {
                 // SyamlalOBrien
