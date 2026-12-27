@@ -19,6 +19,7 @@
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/core/foam_eigen.hpp"
+#include "vela/functionObjects/local_consistency.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
@@ -53,8 +54,8 @@ VELA_HD scalar tensorMiddleEigenvalue(const scalar t[3][3]) {
     return l[1];
 }
 
-// flowType (|D| - |W|) / (|D| + |W|) of D = symm(G), W = skew(G) (0 where
-// both vanish), and the Lamb vector (curl U) ^ U, from G = grad U.
+// flowType (|D| - |W|) / (|D| + |W| + SMALL) of D = symm(G), W = skew(G), and the Lamb vector (curl U) ^ U, from G =
+// grad U.
 void flowType(label n, const Tensor* G, scalar* out) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
@@ -63,10 +64,13 @@ void flowType(label n, const Tensor* G, scalar* out) {
                          syz = scalar(0.5) * (g.yz + g.zy);
             const scalar wxy = scalar(0.5) * (g.xy - g.yx), wxz = scalar(0.5) * (g.xz - g.zx),
                          wyz = scalar(0.5) * (g.yz - g.zy);
-            const scalar mD = sqrt(g.xx * g.xx + g.yy * g.yy + g.zz * g.zz + 2 * (sxy * sxy + sxz * sxz + syz * syz));
-            const scalar mW = sqrt(2 * (wxy * wxy + wxz * wxz + wyz * wyz));
-            const scalar d = mD + mW;
-            out[i] = d > 0 ? (mD - mW) / d : scalar(0);
+            // OpenFOAM's magSqr(symmTensor) and magSqr(tensor) term order.
+            const scalar mD =
+                sqrt(g.xx * g.xx + 2 * (sxy * sxy) + 2 * (sxz * sxz) + g.yy * g.yy + 2 * (syz * syz) + g.zz * g.zz);
+            const scalar mW = sqrt(wxy * wxy + wxz * wxz + wxy * wxy + wyz * wyz + wxz * wxz + wyz * wyz);
+            // SMALL: 1e-15 in double, 1e-6 in single precision.
+            const scalar small = sizeof(scalar) == 8 ? scalar(1.0e-15) : scalar(1.0e-6);
+            out[i] = (mD - mW) / (mD + mW + small);
         });
 }
 
@@ -118,7 +122,10 @@ void totalPressure(label n, const scalar* rho, scalar rr, const scalar* p, const
         });
 }
 
+// (v1912 and OpenFOAM 13: minus the middle eigenvalue; v2412: the
+// middle eigenvalue.)
 void lambda2(label n, const Tensor* G, scalar* out) {
+    const scalar sign = io::v2412Dialect() ? scalar(1) : scalar(-1);
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const Tensor g = G[i];
@@ -138,7 +145,18 @@ void lambda2(label n, const Tensor* G, scalar* out) {
                     m[a][b] = ss + ww;
                 }
             }
-            out[i] = -tensorMiddleEigenvalue(m);
+            if (sign > 0) {
+                // v2412: eigenValues of the symmTensor symm(M).
+                scalar ms[3][3];
+                for (int a = 0; a < 3; ++a) {
+                    for (int b = 0; b < 3; ++b) ms[a][b] = a == b ? m[a][a] : scalar(0.5) * (m[a][b] + m[b][a]);
+                }
+                scalar l[3];
+                foamEigen::eigenValuesSymm2412(ms, l);
+                out[i] = l[1];
+            } else {
+                out[i] = -tensorMiddleEigenvalue(m);
+            }
         });
 }
 
@@ -687,6 +705,28 @@ void FieldOperation::execute() {
             }
             break;
         }
+    }
+    // Results of field functions (not components, grad, div, cylindrical
+    // and the cell centres/volumes, whose patch values are their own).
+    switch (kind_) {
+        case Kind::mag:
+        case Kind::magSqr:
+        case Kind::add:
+        case Kind::subtract:
+        case Kind::Lambda2:
+        case Kind::flowType:
+        case Kind::lambVector:
+        case Kind::MachNo:
+        case Kind::log:
+        case Kind::pow:
+        case Kind::derivedFields:
+            for (Result& r : results_) {
+                if (r.s) correctLocalCoupled(*r.s);
+                if (r.v) correctLocalCoupled(*r.v);
+            }
+            break;
+        default:
+            break;
     }
 }
 

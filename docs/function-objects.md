@@ -767,8 +767,9 @@ dimensions and patch types:
 | `add`, `subtract` | `add(<a>,<b>,...)`, `subtract(...)` | `fields` of one type; `result` renames |
 | `grad` | `grad(<field>)` | vector (of a scalar or of the flux `phi` and other surfaceScalarFields: sum of Sf phi over the cell's faces / V, as OpenFOAM v2412) or tensor (of a vector), `extrapolatedCalculated` patches |
 | `div` | `div(phi)`, `div(<vector field>)` | of the flux, or of a vector field (also one written by an earlier function object, e.g. `lambVector`) with its `div(<field>)` scheme (`Gauss linear`); patch values from the owner cells |
-| `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U |
-| `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\|) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
+| `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U (v2412 and later: the middle eigenvalue itself, of symm(S&S + W&W) by v2412's symmTensor eigenvalues) |
+| `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\| + SMALL) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
+| `relativeVelocity` (v2606) | `U_relative` (`result`) | U - Omega ^ (C - origin) in rotating cells, `backgroundMode` zero, `specified` (`refVelocity`) or `copy` elsewhere, zeroGradient patches. `rotationMode specified` (origin, normalised axis, omega/rpm/n, zones by name, regular expression or key), `MRF` (the MRF zones), or `solidBodyRotation`: the solidBody `rotatingMotion` of `constant/dynamicMeshDict` (Omega = omega(t) times the axis as written, not normalised), in the cells of its `cellZone`, every cell without one; refused with a `cellSet` selection, in `-postProcess` mode and in solvers that do not move the mesh |
 | `lambVector` | `lambVector` | (curl U) ^ U |
 | `PecletNo` | `Pe` (surfaceScalarField) | \|phi\| / (\|Sf\| nuEff_f deltaCoeff), nuEff = nu + nut linearly interpolated, deltaCoeff = 1/\|d\| |
 | `writeCellCentres` | `C`, `Cx`, `Cy`, `Cz` | face centres on patches |

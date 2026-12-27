@@ -238,8 +238,10 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   **`wallDist { method exactDistance; }`** (the exact distance to the wall
   faces' triangles), which v1912 does not have.
 - **Coupled patch values after field functions** (v2306+'s
-  `localConsistency`): the `Q` and `vorticity` function objects' cyclic and
-  cyclicAMI patch values are evaluated again from their cell values (the
+  `localConsistency`): the cyclic and cyclicAMI patch values of the field
+  function objects (`Q`, `vorticity`, `enstrophy`, `mag`, `magSqr`, `add`,
+  `subtract`, `Lambda2`, `flowType`, `lambVector`, `MachNo`, `log`, `pow`,
+  `derivedFields`) are evaluated again from their cell values (the
   weighted average of both sides), not computed from the gradient's patch
   values as v1912 does; processor patches keep the latter, as v2412.
 - **AMIWeights `writeFields true`**: the weight sums of each face of both

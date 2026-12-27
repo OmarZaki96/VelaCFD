@@ -1453,6 +1453,7 @@ public:
     void releaseMesh() override { result_.reset(); }
 
 private:
+    void initSolidBody(const io::Dictionary& dict);
     struct Spec {
         Vec3 origin, omega;
         std::string zone;  // empty: every cell
@@ -1462,6 +1463,15 @@ private:
     Vec3 refVelocity_{};
     std::string UName_, resultName_;
     std::vector<Spec> specs_;
+    // rotationMode solidBodyRotation: the solidBody rotatingMotion of
+    // constant/dynamicMeshDict (origin, unnormalised axis, omega(t)) and the
+    // cellZones it moves (moveAllCells: every cell).
+    bool solidBody_ = false;
+    std::unique_ptr<io::Dictionary> meshDict_;
+    std::unique_ptr<fv::Function1<scalar>> sbOmega_;
+    Vec3 sbOrigin_{}, sbAxis_{};
+    bool sbAllCells_ = false;
+    std::vector<std::size_t> sbZones_;
     std::unique_ptr<fv::volVectorField> result_;
     io::DimensionSet dims_;
 };

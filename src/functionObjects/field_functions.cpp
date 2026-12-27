@@ -21,6 +21,7 @@
 #include "iso_surface_topo.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/functionObjects/local_consistency.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/mapped_mixed_field_patch_field.hpp"
 #include "vela/io/case.hpp"
@@ -2497,29 +2498,6 @@ void FieldAverage::write() {
 
 // ============================================================== vorticity, Q
 
-namespace {
-// OpenFOAM v2306+ (localConsistency): after a field function the result's
-// cyclic and cyclicAMI patches are evaluated again from the result's cell
-// values (GeometricField::correctLocalBoundaryConditions; processor
-// patches keep the function of their patch values).
-template <class T>
-void correctLocalCoupled(fv::VolField<T>& f) {
-    if (!io::v2412Dialect()) return;
-    bool any = false;
-    for (label i = 0; i < f.nPatches(); ++i) {
-        const std::string t = f.patchField(i).type();
-        any = any || t == "cyclic" || t == "cyclicAMI";
-    }
-    if (!any) return;
-    f.updateGhosts();  // (collective: every process has the same patches)
-    for (label i = 0; i < f.nPatches(); ++i) {
-        const std::string t = f.patchField(i).type();
-        if (f.patchField(i).size() > 0 && (t == "cyclic" || t == "cyclicAMI"))
-            f.patchField(i).evaluate(f.internal().data(), f.boundary().data());
-    }
-}
-}  // namespace
-
 VelocityGradientField::VelocityGradientField(Host& host, std::string name, const io::Dictionary& dict, bool Q)
     : FunctionObject(host, std::move(name), dict), Q_(Q) {
     // Q: v1912 names the velocity `U`, v2412 (a fieldExpression there)
@@ -3075,6 +3053,7 @@ void DerivedField::execute() {
         curlOrQ(G.boundary().size(), G.boundary().data(), c.boundary().data(), nullptr);
         halfMagSqr(c.internal().size(), c.internal().data(), out.internal().data());
         halfMagSqr(c.boundary().size(), c.boundary().data(), out.boundary().data());
+        correctLocalCoupled(out);
         return;
     }
     const fv::volScalarField* p = host_.findScalarField(pName_);

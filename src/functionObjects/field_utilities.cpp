@@ -24,14 +24,15 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/platform.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/mrf.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
-#include "vela/core/platform.hpp"
 
 namespace vela::functionObjects {
 
@@ -373,7 +374,81 @@ Vec3 specifiedOmega(const io::Dictionary& d) {
     return w * axis;
 }
 
+// cellZones().indices(wordRe): the zones whose name is the selector, or
+// matches it when it has regular-expression characters.
+std::vector<std::size_t> matchingZones(const std::vector<io::Zone>& zones, const std::string& sel) {
+    const bool isRe = sel.find_first_of(".*+?|()[]{}^$\\") != std::string::npos;
+    std::regex re;
+    if (isRe) re = std::regex(sel);
+    std::vector<std::size_t> out;
+    for (std::size_t i = 0; i < zones.size(); ++i) {
+        if (zones[i].name == sel || (isRe && std::regex_match(zones[i].name, re))) out.push_back(i);
+    }
+    return out;
+}
+
 }  // namespace
+
+// v2606: the solidBodyMotionSolver of constant/dynamicMeshDict must move the
+// mesh with a rotatingMotion; Omega = omega(t) axis (the axis as written),
+// applied to the cells of its cellZones (zoneMotion) or to every cell.
+void RelativeVelocity::initSolidBody(const io::Dictionary& dict) {
+    solidBody_ = true;
+    if (host_.postProcessing()) {
+        io::refuse("functionObjects",
+                   dict.path() +
+                       ": relativeVelocity rotationMode solidBodyRotation in -postProcess mode (OpenFOAM "
+                       "calls it fragile there) is not supported");
+    }
+    if (!host_.regionName().empty()) {
+        io::refuse("functionObjects", dict.path() + ": relativeVelocity rotationMode solidBodyRotation of a region");
+    }
+    namespace fs = std::filesystem;
+    const fs::path file = fs::path(host_.caseRef().dir()) / "constant" / "dynamicMeshDict";
+    const std::string notFound = dict.path() + ": SolidBodyMotion not found in the database.";
+    if (!fs::exists(file)) throw std::runtime_error(notFound);
+    io::ParseOptions po;
+    po.caseDir = host_.caseRef().dir();
+    meshDict_ = std::make_unique<io::Dictionary>(io::readDynamicMeshDict(file.string(), po));
+    const io::Dictionary& md = *meshDict_;
+    const std::string mesh = md.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
+    if (mesh == "staticFvMesh") throw std::runtime_error(notFound);
+    if (mesh != "dynamicMotionSolverFvMesh") {
+        io::refuse("functionObjects",
+                   dict.path() + ": relativeVelocity rotationMode solidBodyRotation with dynamicFvMesh " + mesh);
+    }
+    std::string solver;
+    if (!md.readIfPresent("motionSolver", solver)) md.readIfPresent("solver", solver);
+    if (solver != "solidBody") throw std::runtime_error(notFound);
+    const io::Dictionary& coeffs = md.isDict("solidBodyCoeffs") ? md.subDict("solidBodyCoeffs") : md;
+    const std::string fn = coeffs.get<std::string>("solidBodyMotionFunction");
+    if (fn != "rotatingMotion") {
+        throw std::runtime_error(dict.path() + ": SolidBodyMotion is " + fn + " but only rotatingMotion is supported.");
+    }
+    const io::Dictionary& rc = coeffs.isDict("rotatingMotionCoeffs") ? coeffs.subDict("rotatingMotionCoeffs") : coeffs;
+    sbOrigin_ = rc.get<Vec3>("origin");
+    sbAxis_ = rc.get<Vec3>("axis");
+    sbOmega_ = fv::Function1<scalar>::New("omega", rc);
+    // zoneMotion: cellSet and/or cellZone ("none" or empty: not given).
+    std::string setName, zoneSel;
+    const bool hasSet = coeffs.readIfPresent("cellSet", setName) && !setName.empty() && setName != "none";
+    const bool hasZone = coeffs.readIfPresent("cellZone", zoneSel) && !zoneSel.empty() && zoneSel != "none";
+    const auto& zones = host_.caseRef().meshExtras().cellZones;
+    if (hasZone) {
+        sbZones_ = matchingZones(zones, zoneSel);
+        if (sbZones_.empty()) throw std::runtime_error(coeffs.path() + ": No matching cellZones: " + zoneSel);
+    }
+    if (hasSet) {
+        io::refuse("functionObjects", dict.path() +
+                                          ": relativeVelocity rotationMode solidBodyRotation with a cellSet "
+                                          "motion selection");
+    }
+    // No cells selected anywhere: OpenFOAM moves the entire mesh.
+    long long nSel = 0;
+    for (std::size_t z : sbZones_) nSel += static_cast<long long>(zones[z].labels.size());
+    sbAllCells_ = !hasZone || parallel::sum(nSel) == 0;
+    if (sbAllCells_) sbZones_.clear();
+}
 
 RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
@@ -410,7 +485,7 @@ RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dicti
         }
         if (specs_.empty()) throw std::runtime_error(dict.path() + ": no entries in the 'specified' sub-dictionary");
     } else if (mode == "solidBodyRotation") {
-        io::refuse("functionObjects", dict.path() + ": relativeVelocity rotationMode solidBodyRotation is not supported");
+        initSolidBody(dict);
     } else {
         throw std::runtime_error(dict.path() + ": rotationMode " + mode + " (specified | MRF | solidBodyRotation)");
     }
@@ -436,7 +511,21 @@ void RelativeVelocity::execute() {
     std::vector<Vec3> r(n, background_ == Background::specified ? refVelocity_ : Vec3{});
     if (background_ == Background::copy) r = u;
     auto apply = [&](label c, const Vec3& o, const Vec3& w) { r[c] = u[c] - cross(w, cc[c] - o); };
-    if (mrf_) {
+    if (solidBody_) {
+        if (!host_.meshMoving()) {
+            io::refuse("functionObjects",
+                       "relativeVelocity " + name_ +
+                           ": rotationMode solidBodyRotation with a solver that does not move the mesh");
+        }
+        const Vec3 omega = sbOmega_->value(host_.time()) * sbAxis_;
+        if (sbAllCells_) {
+            for (std::size_t c = 0; c < n; ++c) apply(static_cast<label>(c), sbOrigin_, omega);
+        } else {
+            const auto& zones = host_.caseRef().meshExtras().cellZones;
+            for (std::size_t z : sbZones_)
+                for (label c : zones[z].labels) apply(c, sbOrigin_, omega);
+        }
+    } else if (mrf_) {
         const auto frames = fv::activeMrfZones()->frames(host_.time());
         for (const auto& f : frames)
             for (label c : f.cells) apply(c, f.origin, f.Omega);
@@ -448,17 +537,12 @@ void RelativeVelocity::execute() {
                 for (std::size_t c = 0; c < n; ++c) apply(static_cast<label>(c), sp.origin, sp.omega);
                 continue;
             }
-            // wordRe: a regular expression when it has regex characters.
-            const bool isRe = sp.zone.find_first_of(".*+?|()[]{}^$\\") != std::string::npos;
-            std::regex re;
-            if (isRe) re = std::regex(sp.zone);
-            bool any = false;
-            for (const io::Zone& z : zones) {
-                if (!(z.name == sp.zone || (isRe && std::regex_match(z.name, re)))) continue;
-                any = true;
-                for (label c : z.labels) apply(c, sp.origin, sp.omega);
-            }
-            if (!any) host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No cellZones matches for name: " << sp.zone << "\n";
+            const std::vector<std::size_t> ids = matchingZones(zones, sp.zone);
+            for (std::size_t z : ids)
+                for (label c : zones[z].labels) apply(c, sp.origin, sp.omega);
+            if (ids.empty())
+                host_.log() << "--> FOAM Warning : relativeVelocity " << name_
+                            << ": No cellZones matches for name: " << sp.zone << "\n";
         }
     }
     result_->setInternal(r);

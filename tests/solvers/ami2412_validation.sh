@@ -50,6 +50,10 @@ REF="$HERE/data/ami2412"
 FIELDS="$HERE/compare_fields.py"
 TOL=1e-8
 MPIRUN=${MPIRUN:-mpirun --allow-run-as-root --oversubscribe}
+# Field functions compared on the last time (reference files named without
+# parentheses).
+POST_FUNCS='(Q "grad(U)" Lambda2 flowType "mag(U)" enstrophy)'
+POST_FIELDS=(Q "grad(U)" Lambda2 flowType "mag(U)" enstrophy)
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
 
@@ -230,11 +234,11 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     mkdir -p "$REF/AMIWeights"
     cp "$WORK/ref/postProcessing/AMIWeights1/0.006/AMI1_src.vtp" "$WORK/ref/postProcessing/AMIWeights1/0.006/AMI2_tgt.vtp" \
         "$REF/AMIWeights/"
-    # Q and grad(U) of the last time (their cyclicAMI patch values).
-    (cd "$WORK/ref" && pimpleFoam -postProcess -time 0.006 -funcs '(Q "grad(U)")' > log.post 2>&1) ||
+    # Field functions of the last time (their cyclicAMI patch values).
+    (cd "$WORK/ref" && pimpleFoam -postProcess -time 0.006 -funcs "$POST_FUNCS" > log.post 2>&1) ||
         { tail -30 "$WORK/ref/log.post"; exit 1; }
     mkdir -p "$REF/post"
-    for f in Q "grad(U)"; do gzip -9n -c "$WORK/ref/0.006/$f" > "$REF/post/${f//[()]/}.gz"; done
+    for f in "${POST_FIELDS[@]}"; do gzip -9n -c "$WORK/ref/0.006/$f" > "$REF/post/${f//[()]/}.gz"; done
     # Decomposed: the processors' halves merged (AMIWeights of
     # `pimpleFoam -postProcess -parallel` at time 0).
     makeCase "$WORK/refPar" v2412
@@ -323,24 +327,24 @@ for f in AMI1_src.vtp AMI2_tgt.vtp; do
     compareVtp "$WORK/par/postProcessing/AMIWeights1/0/$f" "$REF/AMIWeightsParallel/$f" ||
         { echo "FAIL: ami2412 (decomposed $f)"; exit 1; }
 done
-# Q and grad(U) from v2412's fields of the last time: every patch value
+# Field functions from v2412's fields of the last time: every patch value
 # within 1e-12 of the patch's largest, the cyclicAMI ones too (the gradient
-# there is the coupled patch value w gP + (1 - w) gN; Q's cyclicAMI values
-# are evaluated again from its cell values after the field functions, as
-# v2306+ do).
-# postFields name version: Vela's Q and grad(U) on a copy of the reference
+# there is the coupled patch value w gP + (1 - w) gN; the cyclicAMI values
+# of the others are evaluated again from their cell values after the field
+# functions, as v2306+ do; Lambda2 is the middle eigenvalue, not minus it).
+# postFields name version: Vela's field functions on a copy of the reference
 # fields with that banner.
 postFields() {
     makeCase "$WORK/$1" "$2"
     mkdir -p "$WORK/$1/0.006"
     cp "$WORK/ref/0.006/"{U,p,k,omega,nut} "$WORK/$1/0.006/"
-    (cd "$WORK/$1" && "$BUILD/vela" -postProcess -time 0.006 -funcs '(Q "grad(U)")' > log.post 2>&1) ||
+    (cd "$WORK/$1" && "$BUILD/vela" -postProcess -time 0.006 -funcs "$POST_FUNCS" > log.post 2>&1) ||
         { tail -30 "$WORK/$1/log.post"; exit 1; }
 }
-# comparePatches dir: Q and grad(U) of dir/0.006 against the reference.
+# comparePatches dir: the field functions of dir/0.006 against the reference.
 comparePatches() {
     local f
-    for f in Q "grad(U)"; do
+    for f in "${POST_FIELDS[@]}"; do
         gunzip -c "$REF/post/${f//[()]/}.gz" > "$WORK/ref/0.006/$f.ref"
         python3 - "$1/0.006/$f" "$WORK/ref/0.006/$f.ref" <<'PY' || return 1
 import re, sys
@@ -372,8 +376,8 @@ PY
     done
 }
 postFields postV2412 v2412
-comparePatches "$WORK/postV2412" || { echo "FAIL: ami2412 (Q, grad(U))"; exit 1; }
-echo "  Q, grad(U) patch values: ok"
+comparePatches "$WORK/postV2412" || { echo "FAIL: ami2412 (field functions)"; exit 1; }
+echo "  ${POST_FIELDS[*]} patch values: ok"
 # The perturbed case (warped AMI faces): serial and decomposed, each as
 # v2412's own run; the decomposed one walks each processor's source faces
 # against the target faces near them (its .dat differs from the serial).
