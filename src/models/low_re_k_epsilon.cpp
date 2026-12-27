@@ -67,9 +67,12 @@ LowReKEpsilon::LowReKEpsilon(const ModelContext& mc, const io::Dictionary& coeff
     yBoundary_.assign(wd.boundary);
 }
 
-void LowReKEpsilon::validate() { correctNutLowRe(); }
+void LowReKEpsilon::validate() {
+    if (foundation_) boundEpsilon13();  // OpenFOAM 13/14 construction
+    correctNutLowRe();
+}
 
-void LowReKEpsilon::correctNutLowRe() {
+void LowReKEpsilon::correctNutLowRe(const Array<scalar>* fMuCells, const Array<scalar>* fMuFaces) {
     const fv::FvView v = k_.context().view();
     const scalar Cmu = Cmu_, nu0 = nu_, Anu = Anu_, Aeps = Aeps_;
     const bool lb = kind_ == Kind::LamBremhorst;
@@ -83,9 +86,27 @@ void LowReKEpsilon::correctNutLowRe() {
     const scalar* yb = yBoundary_.data();
     scalar* ni = nut_.internal().data();
     scalar* nb = nut_.boundary().data();
+    // OpenFOAM 13/14: nut = fMu*boundEpsilon()/epsilon, boundEpsilon()
+    // returning Cmu k^2; fMu from the start of correct() for LamBremhorstKE
+    // (and from k, epsilon before the bound in correctNut()).
+    const bool f13 = foundation_;
+    const bool lagged = fMuCells != nullptr;
+    if (f13 && !lagged) {
+        Array<scalar> fc(v.m.nCells), fb(v.nBoundaryFaces);
+        fMuField(fc, fb);
+        boundEpsilon13();
+        correctNutLowRe(&fc, &fb);
+        return;
+    }
+    const scalar* fmc = lagged ? fMuCells->data() : nullptr;
+    const scalar* fmb = lagged ? fMuFaces->data() : nullptr;
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             const scalar nu = vc ? vc[c] : nu0;
+            if (fmc) {
+                ni[c] = fmc[c] * (Cmu * (ki[c] * ki[c])) / ei[c];
+                return;
+            }
             const scalar fMu =
                 lb ? lamBremhorstFMu(ki[c], nu, ei[c], yc[c]) : lienLeschzinerFMu(ki[c], nu, yc[c], Anu, Aeps);
             ni[c] = Cmu * fMu * (ki[c] * ki[c]) / ei[c];
@@ -97,6 +118,10 @@ void LowReKEpsilon::correctNutLowRe() {
                 return;
             }
             const scalar nu = vf ? vf[b] : nu0;
+            if (fmb) {
+                nb[b] = fmb[b] * (Cmu * (kb[b] * kb[b])) / eb[b];
+                return;
+            }
             const scalar fMu =
                 lb ? lamBremhorstFMu(kb[b], nu, eb[b], yb[b]) : lienLeschzinerFMu(kb[b], nu, yb[b], Anu, Aeps);
             nb[b] = Cmu * fMu * (kb[b] * kb[b]) / eb[b];
@@ -105,6 +130,36 @@ void LowReKEpsilon::correctNutLowRe() {
     for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
     nut_.correctBoundaryConditions();
     updateNuEff();
+}
+
+void LowReKEpsilon::fMuField(Array<scalar>& fc, Array<scalar>& fb) const {
+    const fv::FvView v = k_.context().view();
+    const scalar nu0 = nu_, Anu = Anu_, Aeps = Aeps_;
+    const bool lb = kind_ == Kind::LamBremhorst;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* ei = epsilon_.internal().data();
+    const scalar* eb = epsilon_.boundary().data();
+    const scalar* yc = yCells_.data();
+    const scalar* yb = yBoundary_.data();
+    scalar* c0 = fc.data();
+    scalar* b0 = fb.data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            const scalar nu = vc ? vc[c] : nu0;
+            c0[c] = lb ? lamBremhorstFMu(ki[c], nu, ei[c], yc[c]) : lienLeschzinerFMu(ki[c], nu, yc[c], Anu, Aeps);
+        });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            if (v.boundaryActive[b] == 0) {
+                b0[b] = 0;
+                return;
+            }
+            const scalar nu = vf ? vf[b] : nu0;
+            b0[b] = lb ? lamBremhorstFMu(kb[b], nu, eb[b], yb[b]) : lienLeschzinerFMu(kb[b], nu, yb[b], Anu, Aeps);
+        });
 }
 
 void LowReKEpsilon::epsilonSources(const Array<scalar>& G, Array<scalar>& su, Array<scalar>& sp,
@@ -166,6 +221,16 @@ void LowReKEpsilon::correct(bool finalIter) {
     }
     epsilonWallFunction(G);
 
+    // OpenFOAM 13/14 LamBremhorstKE: nut takes the fMu of the start of the
+    // step (after the epsilon wall update).
+    Array<scalar> fMuC, fMuB;
+    const bool lagFMu = foundation_ && kind_ == Kind::LamBremhorst;
+    if (lagFMu) {
+        fMuC.resize(nc);
+        fMuB.resize(ctx.view().nBoundaryFaces);
+        fMuField(fMuC, fMuB);
+    }
+
     Array<scalar> sp(nc), su(nc), E(nc);
 
     // Dissipation equation.
@@ -179,7 +244,10 @@ void LowReKEpsilon::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
-        bound(epsilon_, epsilonMin_);
+        if (foundation_)
+            boundEpsilon13();
+        else
+            bound(epsilon_, epsilonMin_);
     }
 
     // Turbulent kinetic energy equation.
@@ -197,7 +265,12 @@ void LowReKEpsilon::correct(bool finalIter) {
         bound(k_, kMin_);
     }
 
-    correctNutLowRe();
+    if (lagFMu) {
+        boundEpsilon13();
+        correctNutLowRe(&fMuC, &fMuB);
+    } else {
+        correctNutLowRe();
+    }
 }
 
 }  // namespace vela::models

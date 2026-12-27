@@ -84,6 +84,33 @@ void Radiation::setSootSource(const fv::volScalarField& mapField, double sootMax
 
 namespace {
 
+// The solar calculator's local standard time in hours. v2412 and later wrap
+// the elapsed time into one day (startTime + fmod(t/3600, 24)), which keeps
+// the morning/afternoon azimuth branch right on later days; v1912 adds the
+// elapsed hours as they are.
+double solarHour(double startHour, double t) {
+    return startHour + (io::v2412Dialect() ? std::fmod(t / 3600.0, 24.0) : t / 3600.0);
+}
+
+// The radiative wall flux qr of P1 and fvDOM. OpenFOAM reads it from the
+// start time when the file is there (fvDOM in every version, P1 from
+// v2412), so a restart's first step sees the written qr (coupled
+// temperature walls use it before the radiation is solved again); else it
+// starts at zero.
+std::unique_ptr<fv::volScalarField> startQr(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
+                                            bool read) {
+    if (read && c.hasField("qr", startTime)) {
+        io::FieldData d = c.readField("qr", startTime);
+        for (const io::PatchFieldData& p : d.patches)
+            if (p.type != "calculated" && !fv::isConstraintPatchType(p.type))
+                io::refuse("radiation", startTime + "/qr, patch " + p.name + ": type " + p.type +
+                                            " (the radiation model reads qr from the start time; calculated "
+                                            "patches are supported)");
+        return std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, d));
+    }
+    return std::make_unique<fv::volScalarField>(ctx, "qr", scalar(0), "calculated");
+}
+
 // OpenFOAM Foundation radiation walls carry their emissivity in the field's
 // condition (`emissivityMode lookup; emissivity uniform e;`), where v1912
 // reads constant/boundaryRadiationProperties: the entries become a
@@ -461,7 +488,7 @@ P1::P1(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes
     gamma_ = static_cast<scalar>(1.0 / (3.0 * static_cast<double>(a_) + sigmaEff + 1e-150));
     gammaField_ = std::make_unique<fv::volScalarField>(ctx, "gammaRad", gamma_, "calculated");
     aField_ = std::make_unique<fv::volScalarField>(ctx, "a", a_, "calculated");
-    qr_ = std::make_unique<fv::volScalarField>(ctx, "qr", scalar(0), "calculated");
+    qr_ = startQr(ctx, c, startTime, io::v2412Dialect());
     log_ << "Reading field G\n\n";
     Gdata_ = c.readField("G", startTime);
     G_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, Gdata_));
@@ -773,11 +800,14 @@ std::vector<RayGeometry> fvDOMRays(int nD, int nPhi, int nTheta) {
 // so the heat fluxes lag the intensities by one sweep, as in v1912.
 // The incident flux Ir sums Iw n.dAve over every ray leaving the domain
 // through the face, with the rays' current patch values (rays already
-// solved in this sweep contribute their new values).
+// solved in this sweep contribute their new values), as v1912. OpenFOAM
+// Foundation (rayQin) instead sums each ray's qin as its own condition last
+// stored it (Iw before that ray's solve), in ray order.
 void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m, Vec3 dAve, const scalar* Tb,
                          const scalar* Ib, label nRays, const scalar* const* rayIb, const Vec3* rayDAve,
                          const scalar* emissivityF, scalar sigma, scalar* refValue, scalar* refGrad,
-                         scalar* valueFraction, scalar* qr, scalar* qin, scalar* qem) {
+                         scalar* valueFraction, scalar* qr, scalar* qin, scalar* qem, const scalar* isource,
+                         const scalar* const* rayQin = nullptr) {
     const scalar pi = scalar(3.14159265358979323846);
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -798,7 +828,9 @@ void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m,
                 qem[b] = scalar(0);
             } else {
                 scalar Ir = 0;
-                if (emissivity != scalar(1)) {
+                if (rayQin) {
+                    for (label j = 0; j < nRays; ++j) Ir += rayQin[j][b];
+                } else if (emissivity != scalar(1)) {
                     for (label j = 0; j < nRays; ++j) {
                         const Vec3 d = rayDAve[j];
                         const scalar nAj = nf.x * d.x + nf.y * d.y + nf.z * d.z;
@@ -807,7 +839,9 @@ void greyDiffusiveKernel(label n, label start, label bstart, const FvMeshView m,
                 }
                 const scalar T2 = Tb[b] * Tb[b];
                 valueFraction[k] = scalar(1);
-                refValue[k] = ((scalar(1) - emissivity) * Ir + emissivity * sigma * (T2 * T2)) / pi;
+                // v2412 qRadExt: Isource + ((1 - e) Ir + e sigma Tw^4)/pi.
+                refValue[k] = (isource ? isource[k] : scalar(0)) +
+                              ((scalar(1) - emissivity) * Ir + emissivity * sigma * (T2 * T2)) / pi;
                 qin[b] = scalar(0);
                 qem[b] = Iw * nA;
             }
@@ -1082,7 +1116,15 @@ private:
         // from the solid region behind the wall at every solve.
         Array<scalar> eFace;
         bool solid = false;
+        // v2412 qRadExt/qRadExtDir: the external flux and its direction
+        // (zero: each face's ray closest to its inward normal), and per
+        // ray the intensity source qRadExt/|dAve| on the faces that ray
+        // carries it (empty when the ray carries it on none).
+        double qRadExt = 0;
+        Vec3 qRadExtDir{0, 0, 0};
+        std::vector<Array<scalar>> isource;
     };
+    void setExternalSources();  // Wall::isource from the ray directions
     scalar correctRay(std::size_t ray, bool finalIter);
     void setDirections();        // J and the device copies of d, dAve
     void alignRays(bool first);  // external beam: rays turned to the sun
@@ -1129,6 +1171,7 @@ private:
     std::unique_ptr<fv::volScalarField> G_, qr_, qin_, qem_;
     std::unique_ptr<linalg::LinearSolver> solver_;
     std::vector<Array<const scalar*>> rayIb_;  // per band: the rays' boundary values
+    Array<const scalar*> rayQin_;              // OpenFOAM Foundation: the rays' stored qin
     Array<Vec3> rayD_, rayDAve_;
     Array<scalar> Ru_, Rp_, Gband_;
     // External beam (useExternalBeam, solarCalculatorCoeffs).
@@ -1306,7 +1349,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         } else if (dirModel == "sunDirTracking") {
             tracking_ = true;
             interval_ = sd->get<double>("sunTrackingUpdateInterval");
-            sp = sunPositionV1912(day_ + t0 / 86400.0, hour_ + t0 / 3600.0, meridian_, longitude_, latitude_, up_,
+            sp = sunPositionV1912(day_ + t0 / 86400.0, solarHour(hour_, t0), meridian_, longitude_, latitude_, up_,
                                   east_);
         } else {
             io::refuse("radiation", "solarCalculatorCoeffs sunDirectionModel " + dirModel +
@@ -1347,7 +1390,7 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         auto f = std::make_unique<fv::volScalarField>(ctx, name, scalar(0), "calculated");
         return f;
     };
-    qr_ = makeB("qr");
+    qr_ = startQr(ctx, c, startTime, true);
     qin_ = makeB("qin");
     qem_ = makeB("qem");
     // G is not read (v1912 writes it with calculated patches).
@@ -1380,6 +1423,11 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         std::vector<const scalar*> ptrs;
         for (const Ray& r : rays_) ptrs.push_back(r.I[static_cast<std::size_t>(j)]->boundary().data());
         rayIb_[static_cast<std::size_t>(j)].assign(ptrs);
+    }
+    if (io::foundationDialect()) {
+        std::vector<const scalar*> q;
+        for (const Ray& r : rays_) q.push_back(r.qin.data());
+        rayQin_.assign(q);
     }
     Ru_ = Array<scalar>(nC);
     Rp_ = Array<scalar>(nC);
@@ -1471,10 +1519,69 @@ FvDOM::FvDOM(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& s
         if (!w.wideBand) {
             w.eFace = Array<scalar>(patches[static_cast<std::size_t>(i)].size);
             fillKernel(w.eFace.size(), w.eFace.data(), w.emissivity[0]);
+            // v2412 external flux (v1912 has no such entries: they are
+            // left unused there).
+            const io::Dictionary& fd = rays_.front().data.front().patches[static_cast<std::size_t>(i)].dict;
+            if (io::v2412Dialect()) {
+                w.qRadExt = fd.getOrDefault<double>("qRadExt", 0.0);
+                if (fd.found("qRadExtDir")) w.qRadExtDir = fd.get<Vec3>("qRadExtDir");
+                // Every ray's field is read from the same file.
+                for (const Ray& r : rays_)
+                    for (const io::FieldData& d : r.data)
+                        for (const char* key : {"qRadExt", "qRadExtDir"})
+                            if (const io::Entry* x = d.patches[static_cast<std::size_t>(i)].dict.findEntry(key))
+                                x->markUsed();
+            }
         }
         walls_.push_back(std::move(w));
     }
+    setExternalSources();
     solver_ = linalg::makeSolver(fv::solverControls(io::solverDict(c.fvSolution(), "Ii")));
+}
+
+// v2412 greyDiffusiveRadiation qRadExt > 0: the ray closest to qRadExtDir
+// (largest qRadExtDir & d, the first on ties) carries qRadExt/|dAve| on
+// every face of the wall; with a zero direction each face's ray closest to
+// its inward normal (largest -n & d) carries it on that face.
+void FvDOM::setExternalSources() {
+    const auto& Sf = ctx_.mesh().hostGeometry().faceAreas;
+    for (Wall& w : walls_) {
+        w.isource.clear();
+        if (!(w.qRadExt > 0)) continue;
+        const auto& pf = rays_.front().I.front()->patchField(w.patch);
+        const std::size_t nf = static_cast<std::size_t>(pf.size());
+        const std::size_t f0 = static_cast<std::size_t>(pf.start());  // the FvMesh face numbering
+        std::vector<std::vector<scalar>> src(rays_.size());
+        auto best = [&](const Vec3& v) {
+            std::size_t id = 0;
+            scalar maxRay = -std::numeric_limits<scalar>::max();
+            for (std::size_t r = 0; r < rays_.size(); ++r) {
+                const scalar dir = dot(v, rays_[r].g.d);
+                if (dir > maxRay) {
+                    maxRay = dir;
+                    id = r;
+                }
+            }
+            return id;
+        };
+        auto add = [&](std::size_t r, std::size_t k) {
+            if (src[r].empty()) src[r].assign(nf, scalar(0));
+            src[r][k] += static_cast<scalar>(w.qRadExt) / mag(rays_[r].g.dAve);
+        };
+        if (mag(w.qRadExtDir) > 0) {
+            const std::size_t r = best(w.qRadExtDir);
+            for (std::size_t k = 0; k < nf; ++k) add(r, k);
+        } else {
+            for (std::size_t k = 0; k < nf; ++k) {
+                const Vec3 S = Sf[f0 + k];
+                const Vec3 n = S / mag(S);
+                add(best(-n), k);
+            }
+        }
+        w.isource.resize(rays_.size());
+        for (std::size_t r = 0; r < rays_.size(); ++r)
+            if (!src[r].empty()) w.isource[r].assign(src[r]);
+    }
 }
 
 void FvDOM::setDirections() {
@@ -1572,7 +1679,9 @@ scalar FvDOM::correctRay(std::size_t ray, bool finalIter) {
                 greyDiffusiveKernel(mp.size(), mp.start(), mp.boundaryStart(), m, r.g.dAve, Tb, I.boundary().data(),
                                     static_cast<label>(rays_.size()), rayIb_[jj].data(), rayDAve_.data(),
                                     w.eFace.data(), sigma_, mp.refValue().data(), mp.refGrad().data(),
-                                    mp.valueFraction().data(), r.qr.data(), r.qin.data(), r.qem.data());
+                                    mp.valueFraction().data(), r.qr.data(), r.qin.data(), r.qem.data(),
+                                    w.isource.empty() || w.isource[ray].size() == 0 ? nullptr : w.isource[ray].data(),
+                                    rayQin_.size() ? rayQin_.data() : nullptr);
         }
         const fv::DivScheme ds = schemes_.div("div(Ji,Ii_h)");
         const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(Ii_h)" : ds.interp.gradName);
@@ -1790,7 +1899,7 @@ void FvDOM::calculate(bool finalIter) {
             log_ << "Updating Sun position...\n";
             updateIndex_ = index;
             const SunPosition sp =
-                sunPositionV1912(day_ + t / 86400.0, hour_ + t / 3600.0, meridian_, longitude_, latitude_, up_, east_);
+                sunPositionV1912(day_ + t / 86400.0, solarHour(hour_, t), meridian_, longitude_, latitude_, up_, east_);
             sunDir_ = sp.dir;
             Edn_ = A_ / std::exp(B_ / sp.sinBeta);
             alignRays(false);
@@ -2208,6 +2317,7 @@ private:
     bool tracking_ = false, wallCoupled_ = false, solidCoupled_ = true;
     double interval_ = 0;
     long long updateIndex_ = 0;
+    double startTime_ = 0;  // the run time when the model was built
     SunPosition sun_;
     double Edn_ = 0;
     TriangleBVH bvh_;
@@ -2274,6 +2384,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     latitude_ = d.get<double>("latitude");
     up_ = d.get<Vec3>("gridUp");
     east_ = d.get<Vec3>("gridEast");
+    startTime_ = ctx.registry().time();
     if (dirModel == "sunDirConstant") {
         tracking_ = false;
     } else if (dirModel == "sunDirTracking") {
@@ -2580,7 +2691,7 @@ void SolarLoad::reflect(std::vector<std::vector<scalar>>& qref) const {
 void SolarLoad::updateSun(double t) {
     // The calendar clock advances with the simulated time.
     const SunPosition sp =
-        sunPosition(day_ + t / 86400.0, hour_ + t / 3600.0, meridian_, longitude_, latitude_, up_, east_);
+        sunPosition(day_ + t / 86400.0, solarHour(hour_, t), meridian_, longitude_, latitude_, up_, east_);
     if (tracking_) sun_ = sp;
     switch (load_) {
         case Load::constant:
@@ -2601,8 +2712,11 @@ void SolarLoad::calculate(bool /*finalIter*/) {
     // As v1912 the sun moves when the time passes the next multiple of the
     // update interval.
     const long long index = tracking_ ? static_cast<long long>(t / interval_) : 0;
-    if (!computed_) {
-        updateSun(0.0);
+    if (!computed_ && !(tracking_ && index > updateIndex_)) {
+        // OpenFOAM places the sun when the model is built, at the start
+        // time, and moves it at the first update past a multiple of the
+        // interval, which in a run from a later time is the first step.
+        updateSun(startTime_);
         shade();
     } else if (tracking_ && index > updateIndex_) {
         log_ << "Updating Sun position...\n";

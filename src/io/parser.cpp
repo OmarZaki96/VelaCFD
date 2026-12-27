@@ -229,6 +229,7 @@ cyclicSlip { type cyclicSlip; }
 empty { type empty; }
 nonConformalCyclic { type nonConformalCyclic; value $internalField; }
 nonConformalError { type nonConformalError; }
+nonConformalProcessorCyclic { type nonConformalProcessorCyclic; value $internalField; }
 nonuniformTransformCyclic { type nonuniformTransformCyclic; }
 processor { type processor; value $internalField; }
 processorCyclic { type processorCyclic; value $internalField; }
@@ -1879,7 +1880,7 @@ std::vector<Token> Parser::evalText(Lexer& lx, const std::string& raw, const Tok
 }
 
 std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const Dictionary& ctx,
-                                       const std::string& fileDir) {
+                                        const std::string& fileDir) {
     // $name / ${name} become the entry's tokens as text (scalars at the
     // stream precision), as OpenFOAM's dynamicCodeContext expands them.
     // OpenFOAM 13's typed form $<type>name reads the value when the code
@@ -1926,9 +1927,9 @@ std::string Parser::expandCodeVariables(Lexer& lx, const std::string& raw, const
         // A typed list of numbers, $<vector>c = ( 5 2 0 ), is a value of
         // that type in the code: vector(5, 2, 0).
         const TokenList& vs = e->stream();
-        const bool numberList = typed && vs.size() >= 3 && vs.front().isPunct('(') && vs.back().isPunct(')') &&
-                                std::all_of(vs.begin() + 1, vs.end() - 1,
-                                            [](const Token& t) { return t.isScalar() || t.isLabel(); });
+        const bool numberList =
+            typed && vs.size() >= 3 && vs.front().isPunct('(') && vs.back().isPunct(')') &&
+            std::all_of(vs.begin() + 1, vs.end() - 1, [](const Token& t) { return t.isScalar() || t.isLabel(); });
         if (numberList) {
             out += typeName + "(";
             for (std::size_t k = 1; k + 1 < vs.size(); ++k) {
@@ -2530,8 +2531,12 @@ void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std:
     }
     if (d == "includeEtc" || d == "includeEtcIfPresent") {
         const std::string name = nextWord("a file name");
-        if (opts_.foundation && opts_.etcDirs.empty()) {
-            if (const char* builtin = builtinEtcFile(name, true); builtin && name.rfind("caseDicts/mesh/", 0) == 0) {
+        if ((opts_.foundation || foundationDialect()) && opts_.etcDirs.empty()) {
+            // The mesh defaults and the constraint types are OpenFOAM 13's own, whatever
+            // install WM_PROJECT_DIR names (a v1912 setConstraintTypes lacks the
+            // non-conformal types).
+            if (const char* builtin = builtinEtcFile(name, true);
+                builtin && (name.rfind("caseDicts/mesh/", 0) == 0 || name == "caseDicts/setConstraintTypes")) {
                 Lexer sub(builtin, "<builtin etc/" + name + ">");
                 Parser p(opts_, depth_ + 1, topDirFor(lx));
                 p.mode_ = mode_;
@@ -2884,7 +2889,23 @@ namespace {
 // scatter models without their v1912 suffix ("constant" for
 // constantAbsorptionEmission, coefficients in constantCoeffs); the v1912
 // names and coefficient dictionaries are added.
-void foundationRadiationNames(Dictionary& d) {
+void foundationRadiationNames(Dictionary& d, bool of14 = false) {
+    // OpenFOAM 14 (optionalTypeDict) reads a model's coefficients from a
+    // sub-dictionary named after the model ("fvDOM", "constant") before
+    // <model>Coeffs: given as <model>Coeffs here.
+    if (of14) {
+        for (const char* key : {"radiationModel", "absorptionEmissionModel", "scatterModel", "sootModel",
+                                "transmissivityModel", "sunDirectionModel", "sunLoadModel"}) {
+            const Entry* e = d.findEntry(key);
+            if (!e || !e->isStream() || e->stream().size() != 1) continue;
+            const std::string name = e->stream()[0].text;
+            if (const Dictionary* c = d.findDict(name); c && !d.findDict(name + "Coeffs")) {
+                Dictionary copy(*c);
+                d.findEntry(name)->markUsed();
+                d.set(name + "Coeffs", std::move(copy));
+            }
+        }
+    }
     const auto rename = [&](const char* key, const std::string& suffix, std::initializer_list<const char*> shortNames) {
         const Entry* e = d.findEntry(key);
         if (!e || !e->isStream() || e->stream().size() != 1) return;
@@ -2905,7 +2926,7 @@ void foundationRadiationNames(Dictionary& d) {
         for (const char* m : {"model1", "model2"}) {
             if (const Dictionary* md = bc.findDict(m)) {
                 Dictionary sub(*md);
-                foundationRadiationNames(sub);
+                foundationRadiationNames(sub, of14);
                 bc.set(m, std::move(sub));
                 changed = true;
             }
@@ -2936,7 +2957,7 @@ Dictionary readDictionary(const std::string& path, const ParseOptions& opts, Fil
     }
     Dictionary d = parseDictionary(std::move(text), resolved, o, header);
     if (foundationDialect() && std::filesystem::path(path).filename() == "radiationProperties")
-        foundationRadiationNames(d);
+        foundationRadiationNames(d, !o.caseDir.empty() && foundationBannerVersion(o.caseDir) >= 14);
     return d;
 }
 

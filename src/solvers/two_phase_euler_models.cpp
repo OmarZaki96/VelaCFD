@@ -1677,8 +1677,8 @@ void TwoPhaseEulerSolver::virtualMassCvm(bool lamb, scalar Cvm, int disp, int co
         });
 }
 
-void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont, scalar resA, bool cpv,
-                                        scalar* o, scalar minRelaxTime) const {
+void TwoPhaseEulerSolver::heatTransferK(int type, scalar Nu0, int disp, int cont, scalar resA, bool cpv, scalar* o,
+                                        scalar minRelaxTime) const {
     // RanzMarshall: 6 max(alpha_d, residualAlpha) kappa_c Nu/d^2 with
     // Nu = 2 + 0.6 sqrt(Re) cbrt(Pr), Pr = nu_c Cp_c rho_c/kappa_c;
     // spherical: 60 max(alpha_d, residualAlpha) kappa_c/d^2 (type 3, OpenFOAM
@@ -1786,8 +1786,8 @@ TwoPhaseEulerSolver::DragModel TwoPhaseEulerSolver::readDragModel(const std::str
         if (!in) throw std::runtime_error(src + ": timeScaleFiltered drag for " + pair + ": dragModel not found");
         m = readDragModel(src, *in, pair, disp);
         if (m.type == 14)
-            io::refuse("dragModel", src + ": timeScaleFiltered AttouFerschneider drag for " + pair +
-                                        " is not implemented");
+            io::refuse("dragModel",
+                       src + ": timeScaleFiltered AttouFerschneider drag for " + pair + " is not implemented");
         m.minRelaxTime = entryValue(d, "minRelaxTime");
         m.swarm = false;
         m.swarmResidualAlpha = m.swarmL = 0;
@@ -2051,9 +2051,10 @@ void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, 
                 const scalar q = std::sqrt(scalar(0.5) * (Rew / Re));
                 const scalar lo = Re - scalar(40) <= 0 ? scalar(1) : scalar(0);
                 const scalar hi = Re - scalar(40) > 0 ? scalar(1) : scalar(0);
-                const scalar Cld = (lo * scalar(6.46)) * ((scalar(1) - scalar(0.3314) * q) * std::exp(scalar(-0.1) * Re) +
-                                                         scalar(0.3314) * q) +
-                                   ((hi * scalar(6.46)) * scalar(0.0524)) * std::sqrt((scalar(0.5) * (Rew / Re)) * Re);
+                const scalar Cld =
+                    (lo * scalar(6.46)) *
+                        ((scalar(1) - scalar(0.3314) * q) * std::exp(scalar(-0.1) * Re) + scalar(0.3314) * q) +
+                    ((hi * scalar(6.46)) * scalar(0.0524)) * std::sqrt((scalar(0.5) * (Rew / Re)) * Re);
                 w(kk, b) = (scalar(3) / (twoPi * std::sqrt(Rew + small))) * Cld;
             });
         return;
@@ -2218,8 +2219,7 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
             const fv::FvView v = ctx.view();
             const label* wf = wallBoundaryFaces_->data();
             Vec3* fc = F.internal().data();
-            parallel_for(
-                nw, VELA_LAMBDA(label q) { fc[v.m.owner[ni + wf[q]]] = Vec3{}; });
+            parallel_for(nw, VELA_LAMBDA(label q) { fc[v.m.owner[ni + wf[q]]] = Vec3{}; });
         }
     }
 }
