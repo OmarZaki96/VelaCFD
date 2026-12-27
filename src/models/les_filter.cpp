@@ -12,6 +12,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::models {
@@ -104,9 +105,9 @@ LESFilter::LESFilter(const fv::FvContext& ctx, const fv::FvSchemes& schemes, con
                                     "anisotropic coefficient is infinite in the empty direction of 2D meshes)");
     }
     kind_ = Kind::Laplace;
-    // widthCoeff from laplaceCoeffs, or from the model's coefficients.
-    const io::Dictionary* sub = coeffs.findDict("laplaceCoeffs");
-    const double w = (sub ? *sub : coeffs).get<double>("widthCoeff");
+    // widthCoeff from laplaceCoeffs (OpenFOAM 14: laplace { }), or from the
+    // model's coefficients.
+    const double w = io::modelTypeDict(coeffs, "laplace").get<double>("widthCoeff");
     coeff_ = std::make_unique<fv::volScalarField>(ctx, "laplaceFilterCoeff", scalar(0), "calculated");
     laplaceCoeffKernel(ctx.view(), static_cast<scalar>(w), coeff_->internal().data());
 }
