@@ -85,7 +85,7 @@ public:
             for (std::size_t c = 0; c < N; ++c) tmp[c] *= avg;
             scalar s = 0;
             for (std::size_t c = 0; c < N; ++c) s += std::abs(wA[c] - tmp[c]) + std::abs(b[c] - tmp[c]);
-            normFactor = s + kSmall;
+            normFactor = controls_.noNorm ? scalar(1) : s + kSmall;
         }
         perf.initialResidual = sumMag(rA) / normFactor;
         perf.finalResidual = perf.initialResidual;

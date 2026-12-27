@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `isothermalFluid` cases with `waveSurfacePressure`: `zeta` is now a registered field, read if present and written, so function objects such as `surfaceFieldValue` can sample it (potentialFreeSurfaceOscillatingBox's poolHeight matches OpenFOAM 13 with converged solvers).

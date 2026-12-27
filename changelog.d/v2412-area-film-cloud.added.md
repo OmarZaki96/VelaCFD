@@ -1,4 +1,0 @@
-- OpenFOAM v2412 cloud-film coupling on finite-area films: `kinematicSurfaceFilm` (`absorb`, `bounce`) on a `velocityFilmShell` wall with kinematicParcelFoam, the film's `filmSeparation` (`OwenRyley`) injection model and the `limitHeight` finite-area option, validated against stored v2412 results (gate `filmCloudV2412`).
-- v2412 `coneInjection` injector order (shuffled with the cloud's random numbers before each parcel).
-- reactingParcelFoam with a `thermoSurfaceFilm` cloud on a v2412 `velocityFilmShell` film (liquidFilmStepWithSprinklers), `const`/`hConst` thermo with `reactingMixture`, and the v2412 `setTimeStepFaRegion` function object (film Courant number limit); gate `filmCloudV2412` gains a reactingParcelFoam case.
-- `splashBai` on v2412 finite-area films and finite-area meshes over several `velocityFilmShell` patches (splashPanelFilm); gate `filmCloudV2412` gains a splash case on a two-patch film.

@@ -1,1 +1,0 @@
-- `vela surfaceTransformPoints` follows OpenFOAM v2412 on v2412 cases: `-recentre`, `-centre`/`-auto-centre`, `-rotate-x/-y/-z`, `-read-scale`/`-write-scale`, `-cylToCart`, v2412 STL point merging and OBJ number reading (gate `surfaceTransformPoints2412`).

@@ -1,1 +1,0 @@
-- OpenFOAM 13's `externalCoupledTemperature` condition with its own coupling settings (`commsDir`, `file`, `initByExternal`, `log`) now exchanges `<commsDir>/<file>.out` and `.in` with the external program before each energy equation on single-region fluid cases (fluid/externalCoupledCavity); before, those settings were unread and the run had no coupling.

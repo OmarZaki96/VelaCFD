@@ -1,1 +1,0 @@
-- Cases written by OpenFOAM v2412 no longer stop under `-strict` on the `source` entry that v2412's mixed conditions write and never read (thermalBaffle1D after createBaffles: buoyantSimpleFoam circuitBoardCooling).

@@ -1,1 +1,0 @@
-- `#includeFunc` in OpenFOAM.com cases now reads the function-object template (from `<case>/system`, the OpenFOAM etc directory, or a built-in copy of the simple field templates) and applies its positional and named arguments, as OpenFOAM does, instead of skipping it with a warning.

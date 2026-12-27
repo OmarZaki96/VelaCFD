@@ -1,1 +1,0 @@
-- `polyHexcoreMesh`: faces on the domain box's sides that lie on a surface (inlets given on the block's sides, as in snappyHexMesh cases), or that snapping moved onto one, take that surface's patch; box-side patches left without faces are dropped; surface `patchInfo inGroups` are written to the boundary file.

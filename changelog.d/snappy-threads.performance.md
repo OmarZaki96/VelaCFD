@@ -1,0 +1,1 @@
+- `vela snappyHexMesh` and the other mesh tools spread three whole-mesh steps over threads: per-cell face lists, the mesh quality checks, and cell centres and volumes. Each cell still adds its faces in the same order, so meshes and geometry are bit-identical at any thread count. motorBike on 4 threads: 178 s to 128 s.

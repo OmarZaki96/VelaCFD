@@ -1,7 +1,0 @@
-- adjointOptimisationFoam matches OpenFOAM v1912 on the motorBike tutorials. The fixes:
-  - patch groups are accepted in objective and sensitivity patch lists;
-  - SIMPLE controls are read from each solver's `solutionControls`;
-  - averaging is switched off when `startIter` exceeds `nIters`;
-  - the turbulence model is validated again before every later primal solve, after the mean fields are reset;
-  - the wall-function near-wall distances are kept after design updates;
-  - a cached `grad(U)` survives mesh moves until its field changes.

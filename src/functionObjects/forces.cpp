@@ -21,6 +21,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/laplacian_motion.hpp"
 
 namespace vela::functionObjects {
 
@@ -203,7 +204,7 @@ void PatchForces::compute(const Vec3& CofR, Vec3& force, Vec3& moment) {
 
 // ============================================================== Forces
 
-Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs)
+Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs, const std::string& logType)
     : FunctionObject(host, std::move(name), dict), coeffs_(coeffs) {
     patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
     direct_ = dict.getOrDefault<bool>("directForceDensity", false);
@@ -264,7 +265,11 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
     }
     if (!direct_) pRef_ = dict.getOrDefault<scalar>("pRef", 0);
     v2412_ = io::v2412Dialect();
-    if (v2412_) {
+    if (logType == "propellerInfo") {
+        // propellerInfo sets its own (cylindrical) system about `origin`:
+        // moments are taken about it, forces stay global.
+        CofR_ = dict.get<Vec3>("origin");
+    } else if (v2412_) {
         readCoordinateSystem2412(dict);
     } else if (dict.found("CofR")) {
         CofR_ = dict.get<Vec3>("CofR");
@@ -342,7 +347,7 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
 
     setFaces();
 
-    host.log() << type() << " " << name_ << ":\n";
+    host.log() << (logType.empty() ? type() : logType) << " " << name_ << ":\n";
     if (direct_) {
         if (dict.found("fD")) host.log() << "    fD: " << fDName_ << "\n";
     } else {
@@ -1186,6 +1191,46 @@ SixDoFRigidBodyState::SixDoFRigidBodyState(Host& host, std::string name, const i
     degrees_ = f == "degrees";
     file_ = &file("sixDoFRigidBodyState");  // OpenFOAM names the file by the type
     header();
+}
+
+MultiValveEngineState13::MultiValveEngineState13(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {}
+
+void MultiValveEngineState13::write() {
+    const solvers::LaplacianMotion* m = host_.laplacianMotion();
+    solvers::MultiValveEngineState st;
+    if (!m || !m->engineState(host_.time(), host_.deltaT(), st)) {
+        throw std::runtime_error("function object " + name_ +
+                                 " (multiValveEngineState): the mesh mover is not multiValveEngine");
+    }
+    DatFile& f = file("multiValveEngineState");  // named by the type, as OpenFOAM
+    if (!headerWritten_) {
+        f.header("Engine Motion State");
+        std::vector<std::string> cols{"piston from TDC", "piston speed", "piston displacement", "piston clearance"};
+        for (const auto& v : st.valves) {
+            cols.push_back(v.name + " lift");
+            cols.push_back(v.name + " speed");
+            cols.push_back(v.name + " displacement");
+        }
+        f.columns(cols);
+        headerWritten_ = true;
+    }
+    if (log_) {
+        std::ostream& os = host_.log();
+        os << "Piston: \n    position from TDC: " << host_.num(st.position) << " m\n    speed = " << host_.num(st.speed)
+           << " m/s\n    displacement: " << host_.num(st.displacement)
+           << " m\n    clearance: " << host_.num(st.clearance) << " m\n";
+        for (const auto& v : st.valves) {
+            os << "Valve " << v.name << "\n    lift: " << host_.num(v.lift) << " m "
+               << (v.lift != 0 ? "(open)" : "(closed)") << "\n    speed: " << host_.num(v.speed)
+               << " m/s\n    displacement: " << host_.num(v.displacement) << " m\n";
+        }
+        os << "\n";
+    }
+    f.time(host_.timeName());
+    f << st.position << st.speed << st.displacement << st.clearance;
+    for (const auto& v : st.valves) f << v.lift << v.speed << v.displacement;
+    f.endRow();
 }
 
 void SixDoFRigidBodyState::header() {

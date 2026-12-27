@@ -15,11 +15,12 @@ data-parallel kernel. Existing OpenFOAM cases (`constant/polyMesh`, `0/`,
 `system/`, `constant/`) are read directly and results are written as
 OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
-> **Status: 0.8 released, early development.** `vela` runs 102 of OpenFOAM v1912's 103 solver
-> applications and 154 of its 158 utilities, each checked against OpenFOAM on its tutorials (see
+> **Status: 0.9 released, early development.** `vela` runs all 103 of OpenFOAM v1912's solver
+> applications and 157 of its 158 utilities, each checked against OpenFOAM on its tutorials (see
 > the [supported-features matrix](docs/features.md) and the
 > [tutorial compatibility list](docs/tutorial-compatibility.md)). Cases written for OpenFOAM v2412 and the
-> Foundation's v11 to v13 are read too ([newer versions](docs/openfoam-versions.md)).
+> Foundation's v11 to v14 are read too, and follow that version's formulas
+> ([newer versions](docs/openfoam-versions.md)).
 > Settings VelaCFD does not apply exactly are reported, never skipped
 > silently. On a 1M-cell case an A100 runs about 18x faster than one
 > OpenFOAM core ([details](docs/solvers.md#performance)). See the
@@ -40,7 +41,7 @@ OpenFOAM time folders, so ParaView and existing post-processing keep working.
 | Optimisation | adjointShapeOptimizationFoam, adjointOptimisationFoam (sensitivity maps and shape optimisation) | [solvers](docs/solvers.md) |
 | Other physics | solid displacement, electrostatic, MHD and magnetic solvers, financialFoam | [solvers](docs/solvers.md), [electromagnetics](docs/electromagnetics.md) |
 | Meshes | cyclic, cyclicAMI and periodic patches, moving meshes (solid body, mesh motion, 6-DoF), adaptive refinement, overset meshes | [solvers](docs/solvers.md#moving-meshes) |
-| Meshing and utilities | blockMesh, snappyHexMesh, mesh importers and exporters, setFields, decomposePar / reconstructPar and most other v1912 utilities as `vela <utility>` | [utilities](docs/utilities.md), [meshing](docs/meshing.md) |
+| Meshing and utilities | blockMesh, snappyHexMesh, foamyHexMesh, mesh importers and exporters, setFields, decomposePar / reconstructPar and all but one of the v1912 utilities as `vela <utility>`; VelaCFD's own poly-hexcore, tetrahedral and surface-wrapping meshers | [utilities](docs/utilities.md), [meshing](docs/meshing.md), [poly-hexcore guide](docs/poly-hexcore-guide.md) |
 | Sources | fvOptions, MRF, coded boundary conditions and sources, `#codeStream` | [fvOptions](docs/fv-options.md), [coded](docs/coded.md) |
 | Post-processing | dozens of function objects (forces, probes, sets, surfaces, fieldAverage, streamLine, vtkWrite, ...) and `-postProcess` | [function objects](docs/function-objects.md) |
 | Scale | decomposed multi-GPU runs with `mpirun -np N vela -parallel` | [parallel](docs/parallel.md) |
@@ -65,7 +66,8 @@ VelaCFD does not apply exactly as OpenFOAM would is reported at start-up as
 *ignored*, *approximated* or *unread* (often a misspelt keyword), and
 anything that would change the answer stops the run with a named
 `unsupported [...]` error; `-strict` turns the notices into errors too. The
-executables are in the build directory. See [docs/solvers.md](docs/solvers.md)
+packages install `vela` in `/usr/bin`; a source build leaves it in the build
+directory. See [docs/solvers.md](docs/solvers.md)
 for supported settings and validation results, and
 [docs/function-objects.md](docs/function-objects.md) for the run-time
 post-processing (forces, force coefficients, y+, wall shear stress, ...).

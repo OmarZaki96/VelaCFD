@@ -3,6 +3,7 @@
 #include "vela/fv/schemes.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -54,7 +55,8 @@ InterpScheme parseDesHybrid(const std::vector<std::string>& t, std::size_t i, co
     d->scheme2 = parseInterp(t, j, entry, &n);
     j += n;
     if (d->scheme1.kind == Interp::DEShybrid || d->scheme2.kind == Interp::DEShybrid ||
-        d->scheme1.kind == Interp::localBlended || d->scheme2.kind == Interp::localBlended)
+        d->scheme1.kind == Interp::localBlended || d->scheme2.kind == Interp::localBlended ||
+        d->scheme1.kind == Interp::CoBlended || d->scheme2.kind == Interp::CoBlended)
         bad("interpolation (nested DEShybrid)", entry);
     if (j + 7 > t.size()) bad("interpolation (DEShybrid needs delta CDES U0 L0 sigmaMin sigmaMax OmegaLim)", entry);
     d->deltaName = t[j];
@@ -64,6 +66,16 @@ InterpScheme parseDesHybrid(const std::vector<std::string>& t, std::size_t i, co
     d->sigmaMin = toScalar(t[j + 4], entry);
     d->sigmaMax = toScalar(t[j + 5], entry);
     d->OmegaLim = toScalar(t[j + 6], entry);
+    // v2412 reads an optional nutLim (readScalarOrDefault); v1912 has none.
+    if (io::v2412Dialect() && j + 7 < t.size()) {
+        char* end = nullptr;
+        const std::string& w = t[j + 7];
+        std::strtod(w.c_str(), &end);
+        if (end && *end == '\0' && !w.empty()) {
+            d->nutLim = toScalar(w, entry);
+            d->nutLimGiven = true;
+        }
+    }
     // OpenFOAM's checks.
     if (d->U0 <= 0) throw std::runtime_error("scheme '" + entry + "': DEShybrid U0 coefficient must be > 0");
     if (d->L0 <= 0) throw std::runtime_error("scheme '" + entry + "': DEShybrid L0 coefficient must be > 0");
@@ -98,6 +110,34 @@ InterpScheme parseLocalBlended(const std::vector<std::string>& t, std::size_t i,
     InterpScheme s;
     s.kind = Interp::localBlended;
     s.gradName = d->scheme1.needsGrad() ? g1 : g2;
+    s.local = std::move(d);
+    return s;
+}
+
+// CoBlended Co1 <scheme1> Co2 <scheme2> (t[i] is CoBlended).
+InterpScheme parseCoBlended(const std::vector<std::string>& t, std::size_t i, const std::string& entry) {
+    auto d = std::make_shared<LocalBlendedScheme>();
+    std::size_t n = 0;
+    std::size_t j = i + 1;
+    if (j >= t.size()) bad("interpolation (CoBlended Co1 scheme1 Co2 scheme2)", entry);
+    d->Co1 = toScalar(t[j++], entry);
+    d->scheme1 = parseInterp(t, j, entry, &n);
+    j += n;
+    if (j >= t.size()) bad("interpolation (CoBlended Co1 scheme1 Co2 scheme2)", entry);
+    d->Co2 = toScalar(t[j++], entry);
+    d->scheme2 = parseInterp(t, j, entry, &n);
+    // OpenFOAM's check.
+    if (d->Co1 < 0 || d->Co2 < 0 || d->Co1 >= d->Co2)
+        throw std::runtime_error("scheme '" + entry + "': CoBlended coefficients should be > 0 and Co2 > Co1");
+    const std::string& g1 = d->scheme1.gradName;
+    const std::string& g2 = d->scheme2.gradName;
+    // (A TVD scheme names no gradient: it takes grad(<field>), as a
+    // linearUpwind grad(<field>) beside it.)
+    if (d->scheme1.needsGrad() && d->scheme2.needsGrad() && !g1.empty() && !g2.empty() && g1 != g2)
+        bad("interpolation (CoBlended with two schemes on different gradients)", entry);
+    InterpScheme s;
+    s.kind = Interp::CoBlended;
+    s.gradName = !g1.empty() ? g1 : g2;
     s.local = std::move(d);
     return s;
 }
@@ -137,8 +177,9 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         if (used) bad("interpolation (nested cellCoBlended)", entry);
         return parseCellCoBlended(t, i, entry);
     }
-    if (t[i] == "DEShybrid" || t[i] == "localBlended") {
+    if (t[i] == "DEShybrid" || t[i] == "localBlended" || t[i] == "CoBlended") {
         if (used) bad("interpolation (nested " + t[i] + ")", entry);
+        if (t[i] == "CoBlended") return parseCoBlended(t, i, entry);
         return t[i] == "DEShybrid" ? parseDesHybrid(t, i, entry) : parseLocalBlended(t, i, entry);
     }
     const std::size_t first = i;

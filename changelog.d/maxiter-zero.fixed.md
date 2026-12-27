@@ -1,1 +1,0 @@
-- A linear solver with `maxIter 0` now skips the solution of that equation altogether, as OpenFOAM's `fvMatrix::solveSegregatedOrCoupled` does (the field and its boundary values stay as they are, nothing is logged); Vela used to run one iteration. The v2412 thermocoupleTestCase tutorial freezes its air temperature this way.

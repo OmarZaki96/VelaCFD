@@ -1,0 +1,1 @@
+- The OpenFOAM 13 `interfaceHeight` function object runs in decomposed cases (each processor samples its part of the line; cellPoint values on processor-shared points are those of the undecomposed case), as in the forcedUpstreamWave and wave tutorials.

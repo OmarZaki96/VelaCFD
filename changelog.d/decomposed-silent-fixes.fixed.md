@@ -1,0 +1,3 @@
+- PBiCG on decomposed meshes, and on meshes with cyclic patches, used to switch silently to PBiCGStab. It is now real PBiCG: the transposed products cross the interfaces using the neighbour row's coefficient, as OpenFOAM does. With loose tolerances the switch had changed results (cavity on 4 processors: U 2e-5 off; now 1e-15).
+- `cellMDLimited` and `faceMDLimited` gradients on decomposed meshes now take each cell's faces in OpenFOAM's order, with processor faces after the boundary faces. The limited gradient depends on that order, and k was 2e-4 off v2412's decomposed run (TJunction); it now matches to 1e-8.
+- Decomposed moving-mesh runs now write `V0` without the ghost cells (it had extra entries, which broke restarts with backward time schemes).

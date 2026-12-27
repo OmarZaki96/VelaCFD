@@ -382,8 +382,9 @@ public:
     // phi -= interpolate(rho)*meshPhi (fvc::makeRelative(phi, rho, U)).
     void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) override;
     // fvc::correctRhoUf: rhoUf = interpolate(rho*U) with its normal part
-    // from the absolute mass flux.
-    void correctRhoUf();
+    // from the absolute mass flux. `rhoUPass` (overset v2412) is applied to
+    // the cell values of rho*U before the face interpolation.
+    void correctRhoUf(const std::function<void(Vec3*)>& rhoUPass = {});
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -498,6 +499,13 @@ protected:
     // OpenFOAM 13 fluid: alphat from nut at the start of each PIMPLE
     // iteration instead of after the turbulence correction.
     bool alphatAtPredict_ = false;
+    // OpenFOAM 13/14: alphat kept as read through the start-time function
+    // objects; solvers that do not predict it set it before the first step.
+    bool alphatAsRead_ = false;
+    void functionObjectsStarted() override {
+        if (alphatAsRead_ && !alphatAtPredict_ && alphat_) updateAlphat();
+        alphatAsRead_ = false;
+    }
     mutable std::unique_ptr<fv::volScalarField> nuThermo13_;
     label inert_ = -1;
     std::unique_ptr<thermo::Chemistry> chemistry_;
@@ -517,9 +525,16 @@ protected:
     Array<Vec3> cnRhoUf_;
     Array<scalar> divRhoU_;  // moving mesh with correctPhi
     bool writeDivRhoU_ = true;    // false: divrhoU is not a written field (rhoCentralDyMFoam, sonicDyMFoam)
+    // overBuoyantPimpleDyMFoam v2412 solves pcorr without the overset rows
+    // (mesh.fvMesh::solve; the overset patches zero gradient).
+    bool pcorrOversetRows_ = true;
     bool divRhoUMapped_ = false;  // rebuilt after a refinement: divRhoU_ of the old mesh, mapped
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
+    // The thermodynamic pressure's previous iterate (buoyant; OpenFOAM 13's p.relax()).
+    Array<scalar> ptPrevC_, ptPrevB_;
+    void relaxRhoField(bool final);        // OpenFOAM 13 rho.relax() (buoyant)
+    void relaxThermoPressure(bool final);  // OpenFOAM 13 p.relax() (buoyant)
     // pressureControl.
     bool limitMaxP_ = false, limitMinP_ = false;
     scalar pMax_ = 0, pMin_ = 0;

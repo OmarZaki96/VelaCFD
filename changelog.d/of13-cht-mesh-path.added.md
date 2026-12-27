@@ -1,1 +1,0 @@
-- OpenFOAM 13 `vela createNonConformalCouples -mesh <name>` skips regions without a mesh there (their couple sides and error patches are left out, "Nothing to be done" when none is found), and OpenFOAM 13 `mappedWall` patches accept `method` and `moveUpdate`: the multiRegion CHT engine2Valve2D `Allmesh serial` matches OpenFOAM 13 file for file; gate `meshPath13` covers both.

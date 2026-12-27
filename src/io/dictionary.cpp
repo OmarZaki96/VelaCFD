@@ -14,6 +14,11 @@ namespace vela::io {
 
 bool looksLikePattern(std::string_view key) { return key.find_first_of(".*+?[](){}|^$\\") != std::string_view::npos; }
 
+std::regex foamRegex(const std::string& pattern) {
+    if (pattern.rfind("(?i)", 0) == 0) return std::regex(pattern.substr(4), std::regex::ECMAScript | std::regex::icase);
+    return std::regex(pattern);
+}
+
 // ---- Entry ----------------------------------------------------------------------
 
 namespace {

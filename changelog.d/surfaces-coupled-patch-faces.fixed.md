@@ -1,0 +1,3 @@
+- `surfaces` function object: `patch` and `patchInternalField` surfaces on meshes with coupled patches (cyclics, non-conformal couples, processor patches) took the wrong mesh faces and could crash at start-up.
+- OpenFOAM 13 `surfaces`: `writeEmpty` is read, empty surfaces of any type are skipped otherwise, an empty legacy VTK surface is written as OpenFOAM 13 writes it, and a patch surface no longer includes the faces of non-conformal patches.
+- OpenFOAM 13 cases whose `system/controlDict` exists only as `controlDict.orig` now run, and their `caseDicts/functions` configs are found when the controlDict itself includes them.

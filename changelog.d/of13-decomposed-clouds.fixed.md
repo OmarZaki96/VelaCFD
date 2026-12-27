@@ -1,0 +1,2 @@
+- OpenFOAM 13 turbulentDispersion: the eddy lifetime is the smaller of the two time scales, as in OpenFOAM 13 (was the larger).
+- OpenFOAM 13 `decomposePar`/`reconstructPar`: epsilon and omega wall functions take the cells' values, freestreamPressure writes `supersonic`, and the atmospheric boundary-layer conditions decompose.

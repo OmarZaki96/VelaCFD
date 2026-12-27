@@ -1,1 +1,0 @@
-- `iterativeGauss`, `faceLimited` and `faceMDLimited` gradient schemes (OpenFOAM v2412), validated against v2412 on all 26 setups of the skewnessCavity tutorial (gate v2412GradSchemes).

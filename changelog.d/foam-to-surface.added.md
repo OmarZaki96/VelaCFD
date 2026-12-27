@@ -1,1 +1,0 @@
-- `vela foamToSurface` writes the boundary of a mesh as an OBJ or ASCII STL surface (`-scale`, `-tri`, time selection), matching OpenFOAM v1912's foamToSurface log and file.

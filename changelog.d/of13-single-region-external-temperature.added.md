@@ -1,1 +1,0 @@
-- OpenFOAM 13's `externalTemperature` wall condition now runs on single-region fluid cases (for example `fluid/roomHeating`), with its coefficients set from the fluid's effective conductivity before each energy equation; before, it was refused outside multi-region cases.

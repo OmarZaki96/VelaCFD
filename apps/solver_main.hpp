@@ -139,6 +139,10 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.pName = argv[++i];
         } else if (isOpt(a, "cloud") && hasValue) {
             o.cloud = argv[++i];
+        } else if (isOpt(a, "decomposeParDict") && hasValue) {
+            // (OpenFOAM's tutorial scripts pass it to parallel solver runs;
+            // the processor directories are read, so it changes nothing.)
+            ++i;
         } else {
             std::cerr << name << ": unknown option " << a << " (see -help)\n";
             return false;
@@ -157,6 +161,8 @@ inline const char* commonUsage() {
            "  -strict          stop if any setting is ignored or not read (useful in scripts and CI)\n"
            "  -parallel        run a decomposePar case, one process per processor directory and GPU:\n"
            "                   mpirun -np <n> vela -parallel\n"
+           "  -decomposeParDict <file>  accepted for OpenFOAM scripts; not needed (the processor\n"
+           "                   directories are read)\n"
            "  -fileHandler <h> decomposed files: uncollated (processor<N>/, default), masterUncollated or\n"
            "                   collated (processors<n>/, one file per object); -ioRanks '(0 r ...)' groups\n"
            "                   the collated files, -roots '(\"dir\" ...)' gives the case roots of ranks 1, 2, ...\n"
@@ -309,6 +315,7 @@ int runSolver(const Options& o, const char* name, std::ostream& out = std::cout)
             // rebuilt solver continues the time step (its set-up is not logged).
             std::ostream log(out.rdbuf());
             auto solver = std::make_unique<Solver>(o.caseDir, log);
+            solver->releaseSetupMemory();
             int rc = solver->run();
             while (auto state = solver->takeResumeState()) {
                 solver.reset();
@@ -316,6 +323,7 @@ int runSolver(const Options& o, const char* name, std::ostream& out = std::cout)
                 solver = std::make_unique<Solver>(o.caseDir, log);
                 log.rdbuf(out.rdbuf());
                 solver->resume(std::move(state));
+                solver->releaseSetupMemory();
                 rc = solver->run();
             }
             solver.reset();

@@ -480,6 +480,11 @@ columnCase "$c" 0.05 0.025
 linearEnergy "$c"
 symmetryColumn "$c"
 cases+=("bubbleColumnSymmetry 0.05")
+# The first step's e.water solve stops at maxIter 5000 above its 1e-13
+# tolerance in OpenFOAM and Vela alike, so U.water carries the round-off of
+# that unconverged sweep (1.1e-7 relative with 4 threads in natural order,
+# 4e-8 in colour order); the density control moves it by 1e-3.
+gate[bubbleColumnSymmetry]=1e-6
 c="$WORK/bubbleColumnSymmetryFace"
 columnCase "$c" 0.01 0.005
 linearEnergy "$c"

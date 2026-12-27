@@ -9,6 +9,7 @@
 
 #include "vela/fa/fa_io.hpp"
 #include "vela/fa/fa_operators.hpp"
+#include "vela/fa/film_ibm.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -122,6 +123,9 @@ struct KinematicThinFilm::Impl {
         double max = 0;
     };
     std::vector<LimitHeight> limitHeights;
+    // kinematicThinFilmIBM: the immersed bodies and the Ustar convection.
+    std::unique_ptr<FilmIbm> ibm;
+    ConvectionScheme divUstar;
 
     AreaField<double> calculated(const std::string& name, const io::DimensionSet& d) const {
         return AreaField<double>(*mesh, name, d, 0.0);
@@ -155,7 +159,7 @@ struct KinematicThinFilm::Impl {
     AreaField<double> pfTimesH() const;
     std::vector<double> Cw() const;
     std::vector<P3> contactForce();
-    void evolve(const std::vector<P3>& minusSnGradU, double deltaT);
+    void evolve(const std::vector<P3>& minusSnGradU, double deltaT, double time);
 };
 
 namespace {
@@ -176,8 +180,8 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
     s.region = dict.get<std::string>("region");
     s.active = dict.get<bool>("active");
     const std::string model = dict.get<std::string>("liquidFilmModel");
-    if (model != "kinematicThinFilm")
-        io::refuse(kApp, where + ": liquidFilmModel " + model + " (kinematicThinFilm only)");
+    if (model != "kinematicThinFilm" && model != "kinematicThinFilmIBM")
+        io::refuse(kApp, where + ": liquidFilmModel " + model + " (kinematicThinFilm and kinematicThinFilmIBM only)");
     s.mesh = std::make_unique<FaMesh>(FaMesh::read(dataDir));
     const FaMesh& m = *s.mesh;
     for (const char* name : {"faSchemes", "faSolution"}) {
@@ -233,6 +237,16 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
                                    "div(" + phifN + "," + hN + ")", kApp);
     s.divU = parseConvectionScheme(faScheme(s.faSchemes, "divSchemes", "div(" + phi2sN + "," + uN + ")"),
                                    "div(" + phi2sN + "," + uN + ")", kApp);
+    if (model == "kinematicThinFilmIBM") {
+        // regionFaIBMList: the bodies, at the start time; UEqn(Ustar)
+        // takes the film's ddt and div schemes of Ustar.
+        s.ibm = std::make_unique<FilmIbm>(dataDir, m, std::stod(startTime), where);
+        const std::string t = "ddt(" + hN + ",Ustar)";
+        const std::string v = faScheme(s.faSchemes, "ddtSchemes", t);
+        if (v != "Euler") io::refuse(kApp, "faSchemes " + t + " " + v + " (Euler only)");
+        s.divUstar = parseConvectionScheme(faScheme(s.faSchemes, "divSchemes", "div(" + phi2sN + ",Ustar)"),
+                                           "div(" + phi2sN + ",Ustar)", kApp);
+    }
     {
         const std::string t = "laplacian(" + hN + ")";
         const std::string lap = faScheme(s.faSchemes, "laplacianSchemes", t);
@@ -629,7 +643,7 @@ std::vector<P3> KinematicThinFilm::Impl::contactForce() {
     return force;
 }
 
-void KinematicThinFilm::Impl::evolve(const std::vector<P3>& minusSnGradU, double dt) {
+void KinematicThinFilm::Impl::evolve(const std::vector<P3>& minusSnGradU, double dt, double time) {
     const FaMesh& m = *mesh;
     const std::size_t nf = h.internal.size();
     const std::size_t ne = static_cast<std::size_t>(m.nEdges());
@@ -649,13 +663,17 @@ void KinematicThinFilm::Impl::evolve(const std::vector<P3>& minusSnGradU, double
     // gs = g - ns (ns & g)
     std::vector<P3> gs(nf);
     for (std::size_t i = 0; i < nf; ++i) gs[i] = g - m.Nf[i] * dot(m.Nf[i], g);
+    // kinematicThinFilmIBM::preEvolveRegion: the bodies move, Ustar.
+    if (ibm) ibm->correct(Uf, time);
     {
         const EdgeField<double> he = interpolate(h);
         for (std::size_t e = 0; e < ne; ++e) phi2s[e] = he[e] * phif[e];
     }
-    for (int oCorr = 1; oCorr <= nOuterCorr; ++oCorr) {
-        FaMatrix<P3> UsEqn = famDdtEuler(h.internal, h.oldInternal, Uf, dt);
-        UsEqn += famDiv(phi2s, Uf, convectionWeights(divU, phi2s, Uf));
+    // kinematicThinFilm::UEqn(U): ddt(h, U) + div(phi2s, U) == gs h +
+    // turbulence Su(U) + forces(U) + USp.
+    const auto UEqn = [&](AreaField<P3>& U, const ConvectionScheme& scheme) {
+        FaMatrix<P3> UsEqn = famDdtEuler(h.internal, h.oldInternal, U, dt);
+        UsEqn += famDiv(phi2s, U, convectionWeights(scheme, phi2s, U));
         {
             // == gs h + Su + forces: laminar Su = -Sp(Cf) + Cf Up - Sp(Cw) + Cw Uw
             // (Uw = 0 on a static mesh); Up = tangential(-snGrad(U) h).
@@ -676,13 +694,30 @@ void KinematicThinFilm::Impl::evolve(const std::vector<P3>& minusSnGradU, double
             UsEqn.addSp(sp);
             UsEqn.addEqSu(su);
         }
-        UsEqn.relax(alphaUf);
-        if (momentumPredictor) {
+        return UsEqn;
+    };
+    for (int oCorr = 1; oCorr <= nOuterCorr; ++oCorr) {
+        std::vector<P3> rhs(nf);
+        {
             const std::vector<P3> g1 = facGrad(pfTimesH());
             const std::vector<P3> g2 = facGrad(h);
-            std::vector<P3> rhs(nf);
             for (std::size_t i = 0; i < nf; ++i)
                 rhs[i] = (-1.0 * g1[i]) / rho.internal[i] + (pf.internal[i] * g2[i]) / rho.internal[i];
+        }
+        FaMatrix<P3> UsEqn = [&] {
+            if (!ibm) return UEqn(Uf, divU);
+            // kinematicThinFilmIBM: f = (UEqn(Ustar) - rhs) & Ustar, kept
+            // on the bodies' inside and forcing faces; UEqn(Uf) == f.
+            FaMatrix<P3> starEqn = UEqn(ibm->Ustar(), divUstar);
+            starEqn.addEqSu(rhs);
+            std::vector<P3> f = starEqn.residualPerArea();
+            ibm->zeroFilter(f);
+            FaMatrix<P3> e = UEqn(Uf, divU);
+            e.addEqSu(f);
+            return e;
+        }();
+        UsEqn.relax(alphaUf);
+        if (momentumPredictor) {
             FaMatrix<P3> eqn = UsEqn;
             eqn.addEqSu(rhs);
             (void)eqn.solve(ufControls);
@@ -867,11 +902,11 @@ std::vector<double> KinematicThinFilm::Impl::separatedMassRatio() const {
 
 const FaMesh& KinematicThinFilm::mesh() const { return *d_->mesh; }
 
-void KinematicThinFilm::evolve(const std::vector<P3>& minusSnGradU, double deltaT) {
+void KinematicThinFilm::evolve(const std::vector<P3>& minusSnGradU, double deltaT, double time) {
     if (!d_->active) return;
     if (minusSnGradU.size() != d_->h.internal.size())
         throw std::logic_error(d_->where + ": film coupling size mismatch");
-    d_->evolve(minusSnGradU, deltaT);
+    d_->evolve(minusSnGradU, deltaT, time);
 }
 
 std::vector<P3> KinematicThinFilm::Us() const {
@@ -896,6 +931,16 @@ void KinematicThinFilm::write(const std::string& timeDir, const std::string& tim
     put(areaFieldData(s.rho));
     put(edgeFieldData(m, "phif_" + s.region, dimsOf({0, 2, -1}), s.phif));
     put(edgeFieldData(m, "phi2s_" + s.region, dimsOf({0, 3, -1}), s.phi2s));
+    if (s.ibm) {
+        // regionFaIBMList's Ustar (finite-area); each body writes its face
+        // types into the time directory itself, the last one's remaining.
+        put(areaFieldData(s.ibm->Ustar()));
+        AreaField<double> ft(m, "faceType", dimsOf({}), 0.0, BcKind::ZeroGradient);
+        const std::vector<int>& types = s.ibm->faceTypes();
+        for (std::size_t i = 0; i < types.size(); ++i) ft.internal[i] = types[i];
+        ft.evaluate();
+        io::writeField(timeDir + "/faceType", areaFieldData(ft), timeName, opts);
+    }
     if (s.contactAngle && !s.lastForce.empty()) {
         AreaField<P3> f(m, "contactAngle:contactForce", dimsOf({0, 2, -2}), P3{0, 0, 0});
         f.internal = s.lastForce;
