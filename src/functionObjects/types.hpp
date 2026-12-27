@@ -576,7 +576,7 @@ public:
     void afterStep() override {
         if (host_.writeTime()) writeData();
     }
-    std::vector<io::FieldData> writeData() const override;
+    std::string stateEntry() const override;
 
 protected:
     int rowMode(const std::string& field, std::vector<scalar>& vals) const override;

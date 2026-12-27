@@ -1104,18 +1104,13 @@ int ThermoCoupleProbes::rowMode(const std::string& field, std::vector<scalar>& v
     return 1;
 }
 
-std::vector<io::FieldData> ThermoCoupleProbes::writeData() const {
-    // The bead temperatures for a restart, where OpenFOAM keeps them.
-    const std::string dir = host_.caseRef().dataDir() + "/" + host_.timeName() + "/uniform/functionObjects";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    std::ofstream os(dir + "/functionObjectProperties");
-    os << "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    location    \""
-       << host_.timeName() << "/uniform/functionObjects\";\n    object      functionObjectProperties;\n}\n\n"
-       << name_ << "\n{\n    thermoCoupleProbes\n    {\n        Tc              " << Tc_.size() << " (";
-    for (double v : Tc_) os << " " << host_.num(v);  // writePrecision, as OpenFOAM
-    os << " );\n    }\n}\n";
-    return {};
+// The bead temperatures for a restart, where OpenFOAM keeps them (its
+// state dictionary, set at each write; values at writePrecision).
+std::string ThermoCoupleProbes::stateEntry() const {
+    std::string s =
+        name_ + "\n{\n    thermoCoupleProbes\n    {\n        Tc              " + std::to_string(Tc_.size()) + " (";
+    for (double v : Tc_) s += " " + host_.num(v);
+    return s + " );\n    }\n}\n";
 }
 
 // ============================================================== surfaceFieldValue
