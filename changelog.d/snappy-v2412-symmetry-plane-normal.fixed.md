@@ -1,1 +1,0 @@
-- `vela snappyHexMesh` on OpenFOAM v2412 cases now takes a symmetryPlane's normal as v2412 does (the normalised sum of the face area vectors, not the average unit normal), so snap displacements on slightly tilted symmetry planes match to the last bit. airfoilWithLayers is now identical to v2412, layers included.

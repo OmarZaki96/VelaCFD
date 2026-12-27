@@ -1,1 +1,0 @@
-- OpenFOAM 13 `surfaceFeatures` logs the `nonManifoldEdges no` and `openEdges no` subset lines, as OpenFOAM 13 does.

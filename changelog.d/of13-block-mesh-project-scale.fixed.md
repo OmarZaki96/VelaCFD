@@ -1,1 +1,0 @@
-- `blockMesh` projects onto geometry when the dictionary sets `convertToMeters` or `scale` (OpenFOAM 13 pipeBend), in the dictionary's units as OpenFOAM does, instead of refusing it.
