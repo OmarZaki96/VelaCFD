@@ -102,11 +102,41 @@ private:
     double h0_;
     std::array<int, 3> n0_;
     std::vector<Leaf> leaves_;
-    std::unordered_map<std::uint64_t, std::size_t> index_;
+    // Open-addressing table from a packed key to a leaf (linear probing,
+    // deletion by backward shift): the octree's lookups dominate the
+    // mesher's serial stages, and a node-based map spends them on cache
+    // misses.
+    class FlatIndex {
+    public:
+        static constexpr std::uint64_t kEmpty = ~std::uint64_t{0};
+        void clear();
+        void reserve(std::size_t n);
+        bool empty() const { return size_ == 0; }
+        long find(std::uint64_t key) const;
+        void set(std::uint64_t key, std::size_t value);
+        void erase(std::uint64_t key);
+
+    private:
+        std::size_t slot(std::uint64_t key) const;
+        void grow();
+        std::vector<std::uint64_t> keys_;
+        std::vector<std::size_t> values_;
+        std::size_t size_ = 0;
+        std::size_t mask_ = 0;
+    };
+    FlatIndex index_;
     struct LatticeHash {
         std::size_t operator()(const Lattice& p) const;
     };
-    std::unordered_map<Lattice, char, LatticeHash> corners_;
+    // Corner lattice points, packed 21 bits a direction (coordinates are at
+    // most 2^20).
+    static std::uint64_t packLattice(const Lattice& p) {
+        return (static_cast<std::uint64_t>(p[0]) << 42) | (static_cast<std::uint64_t>(p[1]) << 21) |
+               static_cast<std::uint64_t>(p[2]);
+    }
+    FlatIndex corners_;
+    void collectFiner(int level, std::array<std::int64_t, 3> ijk, int a, std::int64_t s,
+                      std::vector<std::size_t>& out) const;
     // Lattice points strictly between a and b on a leaf edge, in order.
     void edgePoints(const Lattice& a, const Lattice& b, std::vector<Lattice>& out) const;
     std::vector<Lattice> faceLattice(const Leaf& c, int d) const;

@@ -1,0 +1,1 @@
+- `vela polyHexcoreMesh`: `layerControls { mitreFlatSpan n; mitreFlatAngle a; }` mitres wall-layer corners only between faces that stay flat out to n layer thicknesses (off by default), and the offset-surface notice counts mitred points.
