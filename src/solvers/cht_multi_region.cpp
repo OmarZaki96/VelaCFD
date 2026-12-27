@@ -1946,6 +1946,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     // index 0; with adjustTimeStep the run continues from the written step).
     long long startIndex = 0;
     double restartDt = 0, restartDt0 = 0;
+    double beginTime = t0.value;
     {
         const std::string tf = case_->dataDir() + "/" + t0.name + "/uniform/time";
         if (!carried && io::fileExists(tf)) {
@@ -1956,8 +1957,12 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             if (d.readIfPresent("index", idx)) startIndex = std::max<long long>(0, idx);
             d.readIfPresent("deltaT", restartDt);
             d.readIfPresent("deltaT0", restartDt0);
+            if (io::foundationDialect()) d.readIfPresent("beginTime", beginTime);
         }
     }
+    // OpenFOAM 13/14: controlDict's beginTime, else uniform/time's, else
+    // the start time (a carried run keeps the first build's).
+    if (io::foundationDialect() && !carried) control.dict.readIfPresent("beginTime", beginTime);
     // OpenFOAM 13 engine user time (crank-angle degrees): time names, the
     // time step and uniform/time in user time, the run in seconds.
     const double userScale = foundationUserTimeScale(control);
@@ -1969,6 +1974,11 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex, userScale);
     if (control.adjustTimeStep && restartDt > 0)
         time_->setRestartDeltaT(restartDt, restartDt0 > 0 ? restartDt0 : restartDt);
+    if (io::foundationDialect()) {
+        if (carried) beginTime = carried->time->beginTime();
+        time_->setBeginTime(beginTime);
+        io::setFoundationBeginTime(beginTime);
+    }
     log_ << "Create time\n\n";
 
     // Fluid regions first, then solid regions (each in the listed order),

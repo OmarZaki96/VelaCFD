@@ -3041,6 +3041,13 @@ script = "tests/io/foundation_fluid_pref_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "foundationBeginTime"
+title = "OpenFOAM 13/14 beginTime: written in uniform/time and read back on a restart (controlDict first), so runTime writes keep the first run's schedule; uniform/time byte-identical to OpenFOAM 13's"
+shard = "solvers-1"
+script = "tests/solvers/foundation_begin_time_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationRefusals"
 title = "Forms OpenFOAM 13 refuses are refused (bounded 01 scheme on a vector, nutUBlendedWallFunction, wall-distance model without wallDist); control case runs"
 shard = "solvers-1"

@@ -12,6 +12,7 @@
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 #include "foundation_fv_models.hpp"
@@ -288,6 +289,20 @@ std::vector<TimeDir> listTimes(const std::string& caseDir) {
     std::sort(times.begin(), times.end(), [](const TimeDir& a, const TimeDir& b) { return a.value < b.value; });
     return times;
 }
+
+namespace {
+struct BeginTime {
+    double value = 0;
+    bool set = false;
+};
+BeginTime& beginTimeState() {
+    static thread_local BeginTime b;
+    return b;
+}
+}  // namespace
+
+void setFoundationBeginTime(double t) { beginTimeState() = {t, true}; }
+void clearFoundationBeginTime() { beginTimeState() = {}; }
 
 namespace {
 std::string& startTimeOverride() {
@@ -1513,14 +1528,26 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     ascii.compress = false;
     ascii.precision = 0;
     std::string s = fileHeader("dictionary", tn + "/uniform", "time", ascii);
+    // OpenFOAM 13/14 Time::writeTimeDict: beginTime first, the value as a
+    // time name at maxPrecision (3 + digits10), a blank line after each entry.
+    const bool foundation = foundationDialect();
+    const char* sep = foundation ? ";\n\n" : ";\n";
+    if (foundation) {
+        std::string b;
+        appendScalar(b, beginTimeState().set ? beginTimeState().value : startTimeDir(dataDir_, control_).value, 0);
+        s += "beginTime       " + b + sep;
+    }
     std::string v;
-    appendScalar(v, t, 0);
-    s += "value           " + v + ";\n";
-    s += "name            \"" + tn + "\";\n";
-    s += "index           " + std::to_string(timeIndex) + ";\n";
+    if (foundation)
+        v = timeName(t, control_.timeFormat, 3 + std::numeric_limits<double>::digits10);
+    else
+        appendScalar(v, t, 0);
+    s += "value           " + v + sep;
+    s += "name            \"" + tn + "\"" + sep;
+    s += "index           " + std::to_string(timeIndex) + sep;
     std::string dt;
     appendScalar(dt, deltaT > 0 ? deltaT : control_.deltaT, 0);
-    s += "deltaT          " + dt + ";\n";
+    s += "deltaT          " + dt + sep;
     std::string dt0 = dt;
     if (deltaT0 > 0) {
         dt0.clear();
