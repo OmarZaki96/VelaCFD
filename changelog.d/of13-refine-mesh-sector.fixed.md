@@ -1,1 +1,0 @@
-- `vela foamDictionary` on OpenFOAM 13 cases prints `New entry` for `-entry ... -set`, as OpenFOAM 13 does, so the mesh/refineMesh/sector tutorial's Allrun runs with Vela alone.

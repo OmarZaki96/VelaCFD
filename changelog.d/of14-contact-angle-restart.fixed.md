@@ -1,1 +1,0 @@
-- OpenFOAM 13/14 VoF restarts: those releases write a contact-angle wall back as `contactAngle { type constant; theta0 ...; }`, and VelaCFD refused that form, so no capillaryRise-style case could restart from a time OpenFOAM wrote. VelaCFD now reads it.
