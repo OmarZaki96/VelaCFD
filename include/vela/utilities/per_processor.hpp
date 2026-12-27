@@ -77,6 +77,13 @@ struct MergedCaseHooks {
     // decomposition), for what OpenFOAM's decomposed utility writes
     // differently from decomposePar (refineMesh: a topology change's note).
     std::function<void(const std::string& procMeshDir)> afterProcessorMesh;
+    // Called once each written mesh is on the processors (`rel`: its
+    // directory relative to a processor directory): the polyMesh
+    // directories, one per processor, of what OpenFOAM's decomposed utility
+    // writes, when the hook can make them (their files then replace the
+    // processor meshes' and no notice says that the numbering can differ),
+    // else none.
+    std::function<std::vector<std::string>(const std::string& root, const std::string& rel)> exactMeshes;
 };
 
 // `-parallel` for utilities that change the mesh across processors

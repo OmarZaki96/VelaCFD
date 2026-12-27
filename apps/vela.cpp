@@ -1882,8 +1882,14 @@ int main(int argc, char** argv) {
             // As OpenFOAM's: only the processor meshes change, each with
             // its own cellMap (v2412), the log shows the processors' sums.
             hooks.leaveUndecomposedMesh = true;
-            hooks.beforeRun = [](const std::vector<label>& cellProc, const std::string& root) {
+            hooks.beforeRun = [&args](const std::vector<label>& cellProc, const std::string& root) {
                 utilities::setRefineMeshParallelLog(cellProc, root);
+                utilities::stashRefineMeshProcessorMeshes(root, args);
+            };
+            // Each processor mesh refined on its own, as OpenFOAM's
+            // decomposed refineMesh does, for its face and point numbering.
+            hooks.exactMeshes = [](const std::string& root, const std::string& rel) {
+                return utilities::refineMeshExactProcessorMeshes(root, rel);
             };
             hooks.procAddressing = [] {
                 return io::foundationDialect() ? utilities::MergedCaseHooks::ProcAddressing::remove
@@ -1947,6 +1953,7 @@ int main(int argc, char** argv) {
                 return rc;
             };
             const int rc = utilities::runOnMergedCase("refineMesh", args, run, hooks);
+            utilities::clearRefineMeshProcessorStash();
             utilities::setRefineMeshParallelLog({}, "");
             return rc;
         }

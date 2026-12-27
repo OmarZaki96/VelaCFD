@@ -583,12 +583,6 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         return out;
     };
     const std::map<fs::path, fs::file_time_type> fieldsBefore = timeFiles(merged);
-    if (!hooks.exact)
-        io::notices().approximated((root / "system").string(), "-parallel",
-                               tool +
-                                   " ran on the processor meshes merged into one, and each mesh it wrote was "
-                                   "decomposed again with every cell on its processor; OpenFOAM's decomposed " +
-                                   tool + " can number the faces of the processor meshes differently");
     if (hooks.beforeRun) hooks.beforeRun(cellProc, root.string());
     std::vector<std::string> sargs = {"-case", merged.string()};
     sargs.insert(sargs.end(), serial.begin(), serial.end());
@@ -610,6 +604,7 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
     }
     // Each mesh the utility wrote, decomposed as its parent cells are.
     std::size_t k = 0;
+    bool renumbered = true;  // (every mesh replaced by exactAfter)
     for (const auto& [rel, stamp] : meshDirs(merged)) {
         const auto it = before.find(rel);
         if (it != before.end() && it->second == stamp) continue;
@@ -703,9 +698,27 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
             if (addressingMode == MergedCaseHooks::ProcAddressing::keepOld)
                 for (const char* f : addressing)
                     if (fs::exists(to / f)) old[f] = fileText(to / f);
+            // (sets the processor mesh already held, rewritten with the same
+            // contents, keep their times: the utility did not write them)
+            std::map<std::string, std::pair<std::string, fs::file_time_type>> oldSets;
+            if (fs::is_directory(to / "sets"))
+                for (const auto& e : fs::directory_iterator(to / "sets"))
+                    if (e.is_regular_file())
+                        oldSets[e.path().filename().string()] = {fileText(e.path()), fs::last_write_time(e.path())};
             fs::remove_all(to);
             fs::create_directories(to.parent_path());
             fs::copy(from, to, fs::copy_options::recursive);
+            // (compared from the FoamFile header on: the banner differs)
+            const auto fromHeader = [](const std::string& t) {
+                const std::size_t i = t.find("FoamFile");
+                return i == std::string::npos ? t : t.substr(i);
+            };
+            for (const auto& [name, old] : oldSets) {
+                const fs::path f = to / "sets" / name;
+                if (!fs::is_regular_file(f) || fromHeader(fileText(f)) != fromHeader(old.first)) continue;
+                io::writeFileContents(f.string(), old.first, false);
+                fs::last_write_time(f, old.second);
+            }
             if (addressingMode != MergedCaseHooks::ProcAddressing::fresh)
                 for (const char* f : addressing) fs::remove(to / f);
             for (const auto& [f, text] : old) io::writeFileContents((to / f).string(), text, false);
@@ -719,6 +732,26 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
             if (hooks.afterProcessorMesh) hooks.afterProcessorMesh(to.string());
         }
         writeProcessorCellMaps(merged, root, outRegion, procNewCells, cellLocal);
+        // The decomposed utility's own processor meshes, when the hook can
+        // make them: their files over the redecomposed ones (the old
+        // *ProcAddressing files kept as above).
+        const std::vector<std::string> exactDirs = hooks.exactMeshes ? hooks.exactMeshes(root.string(), rel.string())
+                                                                     : std::vector<std::string>{};
+        if (static_cast<label>(exactDirs.size()) == nProcs) {
+            for (label p = 0; p < nProcs; ++p) {
+                const fs::path to = root / ("processor" + std::to_string(p)) / rel;
+                for (const auto& e : fs::directory_iterator(exactDirs[static_cast<std::size_t>(p)])) {
+                    if (!e.is_regular_file()) continue;
+                    const std::string f = e.path().filename().string();
+                    if (std::find(std::begin(addressing), std::end(addressing), f) != std::end(addressing)) continue;
+                    fs::copy_file(e.path(), to / f, fs::copy_options::overwrite_existing);
+                }
+                fixMeshLocation(to, rel);
+                if (hooks.afterProcessorMesh) hooks.afterProcessorMesh(to.string());
+            }
+        } else {
+            renumbered = false;
+        }
         if (hooks.leaveUndecomposedMesh) continue;
         // The undecomposed case gets the serial mesh (so that serial tools
         // and later -parallel runs see the mesh the processors hold), with
@@ -728,6 +761,12 @@ int mergedCase(const std::string& tool, const std::vector<std::string>& args,
         fs::copy(spMesh, root / rel, fs::copy_options::recursive);
         fixMeshLocation(root / rel, rel);
     }
+    if (!hooks.exact && !renumbered)
+        io::notices().approximated((root / "system").string(), "-parallel",
+                                   tool +
+                                       " ran on the processor meshes merged into one, and each mesh it wrote was "
+                                       "decomposed again with every cell on its processor; OpenFOAM's decomposed " +
+                                       tool + " can number the faces of the processor meshes differently");
     fs::remove_all(work);
     return rc;
 }
