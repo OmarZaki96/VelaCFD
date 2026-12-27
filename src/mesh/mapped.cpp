@@ -259,7 +259,8 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
         std::vector<scalar> dist(x.size(), std::numeric_limits<scalar>::max());
         m.sampleCells.assign(x.size(), -1);
         for (std::size_t i = 0; i < x.size(); ++i) {
-            m.sampleCells[i] = m.samplesFaces ? findFace(x[i], dist[i]) : findContainingCell(mesh, g, cellFaces, x[i], m.lowestCell);
+            m.sampleCells[i] =
+                m.samplesFaces ? findFace(x[i], dist[i]) : findContainingCell(mesh, g, cellFaces, x[i], m.lowestCell);
         }
         m.sendProcs.clear();
         m.sendOffsets.clear();

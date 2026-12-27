@@ -98,7 +98,8 @@ KkLOmega::KkLOmega(const ModelContext& mc, const io::Dictionary& coeffs)
     : EddyViscosity(mc),
       kt_(readModelField(mc, "kt", ktData_)),
       kl_(readModelField(mc, "kl", klData_)),
-      omega_(readModelField(mc, "omega", omegaData_)) {
+      omega_(readModelField(mc, "omega", omegaData_)),
+      kSum_(mc.U.context(), "k", scalar(0), "zeroGradient") {
     mc.U.context().registry().add(kt_);
     mc.U.context().registry().add(kl_);
     mc.U.context().registry().add(omega_);
@@ -142,6 +143,9 @@ KkLOmega::KkLOmega(const ModelContext& mc, const io::Dictionary& coeffs)
                                          "zero on walls)");
         }
     }
+    // Near-wall distances for nut wall functions (OpenFOAM k() = kt + kl).
+    wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres,
+                         std::vector<bool>(patches.size(), false), {}, io::foundationDialect());
     const WallDistance wd = caseWallDistance(mc, "kkLOmega");
     yCells_.assign(wd.cells);
     yBoundary_.assign(wd.boundary);
@@ -152,9 +156,17 @@ KkLOmega::KkLOmega(const ModelContext& mc, const io::Dictionary& coeffs)
 
 void KkLOmega::validate() {
     // OpenFOAM keeps the nut of the file (with its boundary conditions).
-    nutWallFunctions(kt_);
+    updateKSum();
+    nutWallFunctions(kSum_);
     nut_.correctBoundaryConditions();
     updateNuEff();
+}
+
+void KkLOmega::updateKSum() {
+    const scalar* a = kt_.internal().data();
+    const scalar* b = kl_.internal().data();
+    scalar* k = kSum_.internal().data();
+    parallel_for(kt_.context().nCells(), VELA_LAMBDA(label c) { k[c] = a[c] + b[c]; });
 }
 
 void KkLOmega::storeOldTimes() {
@@ -348,7 +360,8 @@ void KkLOmega::correct(bool finalIter) {
         parallel_for(nc, VELA_LAMBDA(label c) { ni[c] = si[c]; });
         parallel_for(v.nActiveBoundaryFaces, VELA_LAMBDA(label b) { nb[b] = sb[b]; });
     }
-    nutWallFunctions(kt_);
+    updateKSum();
+    nutWallFunctions(kSum_);
     for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
     nut_.correctBoundaryConditions();
     updateNuEff();

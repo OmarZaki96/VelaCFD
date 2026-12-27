@@ -54,8 +54,15 @@ VELA_HD inline scalar thermoSqrt(scalar x) {
 // selected transport / thermo / equation of state / energy combination.
 struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1, absoluteEnthalpy = 2 };
-    enum Capacity : int { hConst = 0, eConst = 1, janaf = 2, hPolynomial = 3, liquidCapacity = 4, hTabulated = 5,
-                          hTabulated13 = 6 };
+    enum Capacity : int {
+        hConst = 0,
+        eConst = 1,
+        janaf = 2,
+        hPolynomial = 3,
+        liquidCapacity = 4,
+        hTabulated = 5,
+        hTabulated13 = 6
+    };
     enum Transport : int {
         constTransport = 0,
         sutherland = 1,
@@ -430,7 +437,7 @@ struct ThermoProperties {
     }
     VELA_HD scalar Cp(scalar p, scalar T) const {
         return capacity == hConst           ? c + eosCp(p, T)
-               : capacity == hTabulated13     ? tCp.value(p, T)
+               : capacity == hTabulated13   ? tCp.value(p, T)
                : capacity == liquidCapacity ? nsrds(CpC, T)
                : capacity == janaf          ? janafCp(T) + eosCp(p, T)
                : capacity == hPolynomial    ? poly(CpC, T) + eosCp(p, T)
@@ -439,7 +446,7 @@ struct ThermoProperties {
     }
     VELA_HD scalar Hs(scalar p, scalar T) const {
         return capacity == hConst           ? (c * (T - Tref) + heRef) + eosH(p, T)
-               : capacity == hTabulated13     ? tHs.value(p, T)
+               : capacity == hTabulated13   ? tHs.value(p, T)
                : capacity == liquidCapacity ? nsrds(hC, T) - Hf
                : capacity == janaf          ? (janafHa(T) + eosH(p, T)) - janafHc()
                : capacity == hPolynomial    ? (poly(hC, T) + eosH(p, T)) - Hf
