@@ -24,6 +24,7 @@
 
 #include "types.hpp"
 #include "vela/core/exec.hpp"
+#include "vela/core/platform.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/mrf.hpp"
 #include "vela/io/notices.hpp"
@@ -31,7 +32,6 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
-#include "vela/core/platform.hpp"
 
 namespace vela::functionObjects {
 
@@ -385,7 +385,8 @@ RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dicti
         background_ = Background::copy;
     } else if (bg != "zero") {
         // OpenFOAM warns and keeps zero for an unknown name.
-        io::notices().ignored(dict, "backgroundMode", "relativeVelocity: unknown backgroundMode " + bg + ", using zero");
+        io::notices().ignored(dict, "backgroundMode",
+                              "relativeVelocity: unknown backgroundMode " + bg + ", using zero");
     }
     UName_ = dict.getOrDefault<std::string>("U", "U");
     resultName_ = dict.getOrDefault<std::string>("result", "U_relative");
@@ -397,7 +398,8 @@ RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dicti
     } else if (mode == "specified") {
         const io::Dictionary& spec = dict.subDict("specified");
         if (spec.findEntry("origin")) {
-            specs_.push_back({spec.get<Vec3>("origin"), specifiedOmega(spec), spec.getOrDefault<std::string>("zone", "")});
+            specs_.push_back(
+                {spec.get<Vec3>("origin"), specifiedOmega(spec), spec.getOrDefault<std::string>("zone", "")});
         } else {
             for (const io::Entry* e : spec.entries()) {
                 if (!e->isDict()) {
@@ -405,18 +407,22 @@ RelativeVelocity::RelativeVelocity(Host& host, std::string name, const io::Dicti
                     continue;
                 }
                 const io::Dictionary& c = e->dict();
-                specs_.push_back({c.get<Vec3>("origin"), specifiedOmega(c), c.getOrDefault<std::string>("zone", e->keyword())});
+                specs_.push_back(
+                    {c.get<Vec3>("origin"), specifiedOmega(c), c.getOrDefault<std::string>("zone", e->keyword())});
             }
         }
         if (specs_.empty()) throw std::runtime_error(dict.path() + ": no entries in the 'specified' sub-dictionary");
     } else if (mode == "solidBodyRotation") {
-        io::refuse("functionObjects", dict.path() + ": relativeVelocity rotationMode solidBodyRotation is not supported");
+        io::refuse("functionObjects",
+                   dict.path() + ": relativeVelocity rotationMode solidBodyRotation is not supported");
     } else {
         throw std::runtime_error(dict.path() + ": rotationMode " + mode + " (specified | MRF | solidBodyRotation)");
     }
     if (log_) {
         host_.log() << "relativeVelocity " << name_ << ":\n    mode:" << mode << "\n    background:"
-                    << (background_ == Background::zero ? "zero" : background_ == Background::copy ? "copy" : "specified")
+                    << (background_ == Background::zero   ? "zero"
+                        : background_ == Background::copy ? "copy"
+                                                          : "specified")
                     << "\n\n";
     }
 }
@@ -440,7 +446,8 @@ void RelativeVelocity::execute() {
         const auto frames = fv::activeMrfZones()->frames(host_.time());
         for (const auto& f : frames)
             for (label c : f.cells) apply(c, f.origin, f.Omega);
-        if (frames.empty()) host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No MRF zones applied\n";
+        if (frames.empty())
+            host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No MRF zones applied\n";
     } else {
         const auto& zones = host_.caseRef().meshExtras().cellZones;
         for (const Spec& sp : specs_) {
@@ -458,12 +465,15 @@ void RelativeVelocity::execute() {
                 any = true;
                 for (label c : z.labels) apply(c, sp.origin, sp.omega);
             }
-            if (!any) host_.log() << "--> FOAM Warning : relativeVelocity " << name_ << ": No cellZones matches for name: " << sp.zone << "\n";
+            if (!any)
+                host_.log() << "--> FOAM Warning : relativeVelocity " << name_
+                            << ": No cellZones matches for name: " << sp.zone << "\n";
         }
     }
     result_->setInternal(r);
     const FvMeshView m = ctx.mesh().view();
-    ownerCopy(m, ctx.nInternalFaces(), result_->boundary().size(), result_->internal().data(), result_->boundary().data());
+    ownerCopy(m, ctx.nInternalFaces(), result_->boundary().size(), result_->internal().data(),
+              result_->boundary().data());
 }
 
 void RelativeVelocity::write() {

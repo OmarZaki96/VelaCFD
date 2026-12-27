@@ -1,0 +1,2 @@
+- Turbulence model coefficients written straight in the `RAS`/`LES` dictionary (with no `<model>Coeffs` sub-dictionary) are now read, as every OpenFOAM version does. Vela used the defaults before.
+- OpenFOAM 14 cases: turbulence and `eddyDiffusivity` coefficients (such as `Prt`) in a `<model>` sub-dictionary (`kOmegaSST { betaStar 0.12; }`) are now read, as OpenFOAM 14 does before `<model>Coeffs`. Vela used the defaults before.

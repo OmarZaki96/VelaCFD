@@ -232,10 +232,23 @@ io::FieldData tensorFieldData(const fv::VolField<Tensor>& f, const io::Dimension
 
 FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
-    static const char* names[] = {
-        "mag",        "magSqr",           "components",       "add",      "subtract",   "grad",   "div",
-        "Lambda2",    "writeCellCentres", "writeCellVolumes", "flowType", "lambVector", "MachNo", "derivedFields",
-        "cylindrical", "log",              "pow"};
+    static const char* names[] = {"mag",
+                                  "magSqr",
+                                  "components",
+                                  "add",
+                                  "subtract",
+                                  "grad",
+                                  "div",
+                                  "Lambda2",
+                                  "writeCellCentres",
+                                  "writeCellVolumes",
+                                  "flowType",
+                                  "lambVector",
+                                  "MachNo",
+                                  "derivedFields",
+                                  "cylindrical",
+                                  "log",
+                                  "pow"};
     type_ = names[static_cast<int>(kind)];
     // v2412 renamed lambVector LambVector (the type names the result).
     if (kind == Kind::lambVector && dict.getOrDefault<std::string>("type", type_) == "LambVector") type_ = "LambVector";
@@ -363,8 +376,8 @@ void FieldOperation::execute() {
                 // (with dimension checking, log needs a dimensionless field
                 // and the offset a dimensionless result)
                 if (checkDimensions_ && !(kind_ == Kind::pow ? out : d).dimensionless())
-                    throw std::runtime_error("function object " + name_ + ": " + type_ + " of " + fields_[0] +
-                                             " " + d.toString() +
+                    throw std::runtime_error("function object " + name_ + ": " + type_ + " of " + fields_[0] + " " +
+                                             d.toString() +
                                              ": dimensions are not dimensionless (checkDimensions false allows it)");
                 scalarResult(resultName_, out, "calculated");
                 break;
@@ -1102,8 +1115,7 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
         "max",  "CoV", "weightedSum", "weightedAverage", "weightedVolAverage", "weightedVolIntegrate"};
     // OpenFOAM 13/14 also have minMag and maxMag (the extreme magnitude).
     const bool magOp = operation_ == "minMag" || operation_ == "maxMag";
-    if (std::find(std::begin(ops), std::end(ops), operation_) == std::end(ops) &&
-        !(magOp && io::foundationDialect())) {
+    if (std::find(std::begin(ops), std::end(ops), operation_) == std::end(ops) && !(magOp && io::foundationDialect())) {
         throw std::runtime_error(dict.path() + ": operation " + operation_ + " is not implemented");
     }
     writeLocation_ = io::foundationDialect() && dict.getOrDefault<bool>("writeLocation", false);
@@ -1256,7 +1268,8 @@ void VolFieldValue::write() {
                 const std::size_t k = static_cast<std::size_t>(i) * static_cast<std::size_t>(n);
                 if (!magOp) return x[k];
                 double m2 = 0;
-                for (int c = 0; c < n; ++c) m2 += x[k + static_cast<std::size_t>(c)] * x[k + static_cast<std::size_t>(c)];
+                for (int c = 0; c < n; ++c)
+                    m2 += x[k + static_cast<std::size_t>(c)] * x[k + static_cast<std::size_t>(c)];
                 return std::sqrt(m2);
             };
             double r = mn ? 1e300 : -1e300;  // vGreat for an empty zone
@@ -1280,8 +1293,8 @@ void VolFieldValue::write() {
                     best = q;
             if (all.size() <= 1) best = 0;
             Vec3 cc = at >= 0 ? C[static_cast<std::size_t>(at)] : Vec3{};
-            std::vector<scalar> loc = parallel::allGatherv(
-                std::vector<scalar>{cc.x, cc.y, cc.z, static_cast<scalar>(at)});
+            std::vector<scalar> loc =
+                parallel::allGatherv(std::vector<scalar>{cc.x, cc.y, cc.z, static_cast<scalar>(at)});
             const std::size_t b = static_cast<std::size_t>(best) * 4;
             o.v[0] = all[static_cast<std::size_t>(best)];
             o.cc = Vec3{loc[b], loc[b + 1], loc[b + 2]};

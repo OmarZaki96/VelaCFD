@@ -403,7 +403,7 @@ private:
     bool writeResidualFields_ = false;
     bool residualsInitialised_ = false;
     std::vector<std::string> residualFields_;  // registered "initialResidual:<field>" names
-    std::vector<std::string> userFields_;  // as listed
+    std::vector<std::string> userFields_;      // as listed
     std::vector<std::string> fields_;
     bool headerWritten_ = false;
     std::vector<std::string> columnFields_;  // fields in the header
@@ -1702,7 +1702,14 @@ public:
     void write() override;
 
 private:
-    enum class Fn { numberConcentration, numberDensity, volumeConcentration, volumeDensity, areaConcentration, areaDensity };
+    enum class Fn {
+        numberConcentration,
+        numberDensity,
+        volumeConcentration,
+        volumeDensity,
+        areaConcentration,
+        areaDensity
+    };
     enum class Coord { volume, area, diameter, projectedAreaDiameter };
     enum class Weight { numberConcentration, volumeConcentration, areaConcentration, cellVolume };
     double average(const PopulationBalanceView::SizeGroup& g, Coord c, const std::vector<scalar>& alpha,
@@ -3358,8 +3365,7 @@ private:
     int gradient(const F& field, int* nc, const double** cells, const double** boundary);
     static int gradValuesCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
                             const double** gradCells, const double** gradBoundary);
-    static int writeIOFieldCb(void* host, const char* instance, const char* name, int nc, long n,
-                              const double* values);
+    static int writeIOFieldCb(void* host, const char* instance, const char* name, int nc, long n, const double* values);
     int gradValues(const char* name, int nc, const double* cells, const double* boundary, const double** gradCells,
                    const double** gradBoundary);
     void releaseMesh() override;

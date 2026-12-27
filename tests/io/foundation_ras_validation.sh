@@ -26,13 +26,21 @@
 # A backward-facing step (2-D, 1040 cells graded towards the lower wall) as
 # pitzDailySteady: SIMPLE, bounded limitedLinear, uniform initial fields,
 # five iterations with tight solver tolerances, with kEpsilon (U, p, k,
-# epsilon, nut), with kOmegaSST (U, p, k, omega, nut), with realizableKE and
-# with SpalartAllmaras (nut = new nuTilda times the fv1 of the nuTilda before
-# the solve in OpenFOAM 13; v1912 recomputes fv1).
+# epsilon, nut) and with kOmegaSST (U, p, k, omega, nut).
 # The *Bounded variants set nutMaxCoeff 10, so the bound holds everywhere at
 # the start: OpenFOAM 13's `omega = max(omega, ...)` (and epsilon's) also
 # assigns the patch values of the conditions that take an assignment (the
 # outlet's inletOutlet here, which blends), and nut there follows them.
+# kOmega: production gamma G omega/k (G from the nut before the step) and
+# omega >= k/(nutMaxCoeff nu) in place of bound(omega, omegaMin), after
+# both solves and at construction. v2f: epsilon >= CmuKEps k^2/(nutMaxCoeff
+# nu) in place of bound(epsilon, epsilonMin), and before each nut update
+# (both shown by their *Bounded variants, where the bounds act everywhere).
+# SpalartAllmaras: nut = nuTilda fv1(chi) with the fv1 of the nuTilda
+# before the solve (v1912 and v2412 take the new nuTilda's).
+# Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
+# 0.0751, kOmega beta 0.072 -> 0.0721, v2f Ceps2 1.9 -> 1.9001,
+# SpalartAllmaras Cb1 0.1355 -> 0.1356, realizableKE A0 4 -> 4.0001.
 # The *Parallel variants run kEpsilon and kOmegaSST on two processors
 # (simple 2 1 1) on a mesh sheared downstream of the step, five PIMPLE
 # time steps of 1e-4 s, against OpenFOAM 13's decomposed run,
@@ -40,11 +48,9 @@
 # from their last solve while the wall functions change the wall cells (the
 # equations' explicit parts see the old ones), and y's processor values are
 # the neighbour cells' distances (y.correctBoundaryConditions()), which F1
-# takes on the processor faces. Without them nut there is 1e-6 off.
-# Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
-# 0.0751, realizableKE A0 4 -> 4.0001, SpalartAllmaras Cb1 0.1355 -> 0.13551;
-# the parallel variants without those processor values
-# (VELA_PROCESSOR_V1912=0, VELA_SST_PROCESSOR_V1912=0).
+# takes on the processor faces. Without them nut there is 1e-6 off. Their
+# controls run without those processor values (VELA_PROCESSOR_V1912=0,
+# VELA_SST_PROCESSOR_V1912=0).
 #
 # MAKE_REFERENCE=1 with OpenFOAM 13 sourced rewrites the stored reference.
 #
@@ -100,7 +106,11 @@ deltaOf() {  # variant
 names() {  # variant
     case "$(model "$1")" in
         kEpsilon | realizableKE) echo "U p k epsilon nut" ;;
+        v2f) echo "U p k epsilon v2 f nut" ;;
         SpalartAllmaras) echo "U p nuTilda nut" ;;
+        LamBremhorstKE | LienCubicKE) echo "U p k epsilon nut" ;;
+        LRR | SSG) echo "U p R epsilon nut" ;;
+        kkLOmega) echo "U p kt kl omega nut" ;;
         *) echo "U p k omega nut" ;;
     esac
 }
@@ -118,8 +128,12 @@ refDir() {  # model
 }
 
 setUp() {  # dir variant coefficient-entry
-    local c=$1 m extra=""
+    local c=$1 m extra="" tconv="limitedLinear 1"
     m=$(model "$2")
+    # The models added later carry their transported fields with upwind: on
+    # the uniform initial fields limitedLinear decides its limiter on
+    # round-off (OpenFOAM against itself differs there too).
+    case "$m" in LamBremhorstKE | LienCubicKE | LRR | SSG | kkLOmega) tconv=upwind ;; esac
     [ "$m" != "${2%Parallel}" ] && extra="nutMaxCoeff 10; "
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
@@ -172,16 +186,21 @@ EOF
     } > "$c/system/controlDict"
     { header dictionary fvSchemes
       if parallelVariant "$2"; then echo 'ddtSchemes { default Euler; }'; else echo 'ddtSchemes { default steadyState; }'; fi
-      cat <<'EOF'
+      cat <<EOF
 gradSchemes { default Gauss linear; }
 divSchemes
 {
     default none;
     div(phi,U) bounded Gauss linearUpwind grad(U);
-    div(phi,k) bounded Gauss limitedLinear 1;
-    div(phi,epsilon) bounded Gauss limitedLinear 1;
-    div(phi,omega) bounded Gauss limitedLinear 1;
-    div(phi,nuTilda) bounded Gauss limitedLinear 1;
+    div(phi,k) bounded Gauss $tconv;
+    div(phi,epsilon) bounded Gauss $tconv;
+    div(phi,omega) bounded Gauss $tconv;
+    div(phi,nuTilda) bounded Gauss $tconv;
+    div(phi,v2) bounded Gauss $tconv;
+    div(phi,R) bounded Gauss $tconv;
+    div(phi,kt) bounded Gauss $tconv;
+    div(phi,kl) bounded Gauss $tconv;
+    div(nonlinearStress) Gauss linear;
     div((nuEff*dev2(T(grad(U))))) Gauss linear;
 }
 laplacianSchemes { default Gauss linear corrected; }
@@ -202,7 +221,8 @@ EOF
 solvers
 {
     "p(Final)?" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
-    "(U|k|epsilon|omega|nuTilda)(Final)?" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    "(U|k|epsilon|omega|nuTilda|v2|R|kt|kl)(Final)?" { solver PBiCGStab; preconditioner DILU; tolerance 1e-15; relTol 0; maxIter 5000; }
+    f { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }
 }
 relaxationFactors { equations { U 0.9; ".*" 0.9; } }
 EOF
@@ -231,30 +251,40 @@ EOF
     field "$c/0/epsilon" volScalarField '[0 2 -3 0 0 0 0]' 'uniform 14.855' \
         'type fixedValue; value uniform 14.855;' 'type inletOutlet; inletValue uniform 14.855; value uniform 14.855;' \
         'type epsilonWallFunction; value uniform 14.855;'
+    local nutWall=nutkWallFunction omegaWall=omegaWallFunction
+    [ "$m" = SpalartAllmaras ] && nutWall=nutUSpaldingWallFunction
+    [ "$m" = kkLOmega ] && { nutWall=calculated; omegaWall=zeroGradient; }
     field "$c/0/omega" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 440.15' \
         'type fixedValue; value uniform 440.15;' 'type inletOutlet; inletValue uniform 440.15; value uniform 440.15;' \
-        'type omegaWallFunction; value uniform 440.15;'
-    if [ "$m" = SpalartAllmaras ]; then
-        # Low-Reynolds-number walls (no k for nutkWallFunction).
-        field "$c/0/nuTilda" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 3e-5' \
-            'type fixedValue; value uniform 3e-5;' 'type inletOutlet; inletValue uniform 3e-5; value uniform 3e-5;' \
-            'type fixedValue; value uniform 0;'
-        field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
-            'type calculated; value uniform 0;' 'type fixedValue; value uniform 0;'
-    else
-        field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
-            'type calculated; value uniform 0;' 'type nutkWallFunction; value uniform 0;'
-    fi
+        "type $omegaWall; value uniform 440.15;"
+    field "$c/0/nut" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 0' 'type calculated; value uniform 0;' \
+        'type calculated; value uniform 0;' "type $nutWall; value uniform 0;"
+    field "$c/0/nuTilda" volScalarField '[0 2 -1 0 0 0 0]' 'uniform 1e-4' 'type fixedValue; value uniform 1e-4;' \
+        'type inletOutlet; inletValue uniform 1e-4; value uniform 1e-4;' 'type fixedValue; value uniform 0;'
+    field "$c/0/v2" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.25' 'type fixedValue; value uniform 0.25;' \
+        'type inletOutlet; inletValue uniform 0.25; value uniform 0.25;' 'type fixedValue; value uniform 0.25;'
+    field "$c/0/R" volSymmTensorField '[0 2 -2 0 0 0 0]' 'uniform (0.25 0 0 0.25 0 0.25)' \
+        'type fixedValue; value uniform (0.25 0 0 0.25 0 0.25);' \
+        'type inletOutlet; inletValue uniform (0.25 0 0 0.25 0 0.25); value uniform (0.25 0 0 0.25 0 0.25);' \
+        'type kqRWallFunction; value uniform (0.25 0 0 0.25 0 0.25);'
+    field "$c/0/kt" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.375' 'type fixedValue; value uniform 0.375;' \
+        'type inletOutlet; inletValue uniform 0.375; value uniform 0.375;' 'type fixedValue; value uniform 0;'
+    field "$c/0/kl" volScalarField '[0 2 -2 0 0 0 0]' 'uniform 0.01' 'type fixedValue; value uniform 0.01;' \
+        'type inletOutlet; inletValue uniform 0.01; value uniform 0.01;' 'type fixedValue; value uniform 0;'
+    field "$c/0/f" volScalarField '[0 0 -1 0 0 0 0]' 'uniform 1e-5' 'type fixedValue; value uniform 1e-5;' \
+        'type zeroGradient;' 'type fixedValue; value uniform 1e-5;'
 }
 
-MODELS="kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded realizableKE SpalartAllmaras"
-if command -v mpirun > /dev/null; then
-    MODELS="$MODELS kEpsilonParallel kOmegaSSTParallel"
-    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
-    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
-else
-    echo "mpirun not found: the parallel variants are skipped"
+MODELS=${VELA_RAS_MODELS:-"kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded kOmega kOmegaBounded v2fBounded SpalartAllmaras LamBremhorstKE LienCubicKE LRR SSG kkLOmega realizableKE"}
+if [ -z "${VELA_RAS_MODELS:-}" ]; then
+    if command -v mpirun > /dev/null; then
+        MODELS="$MODELS kEpsilonParallel kOmegaSSTParallel"
+    else
+        echo "mpirun not found: the parallel variants are skipped"
+    fi
 fi
+MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+[ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
 # The parallel variants' control: without OpenFOAM 13's processor values.
 controlEnv() {  # variant
     case "$1" in
@@ -269,15 +299,29 @@ coeffs() {  # variant control
         kEpsilon:1) echo "C1 1.4401;" ;;
         kOmegaSST:0) echo "beta1 0.075;" ;;
         kOmegaSST:1) echo "beta1 0.0751;" ;;
+        kOmega:0) echo "beta 0.072;" ;;
+        kOmega:1) echo "beta 0.0721;" ;;
+        v2f:0) echo "Ceps2 1.9;" ;;
+        v2f:1) echo "Ceps2 1.9001;" ;;
+        SpalartAllmaras:0) echo "Cb1 0.1355;" ;;
+        SpalartAllmaras:1) echo "Cb1 0.1356;" ;;
+        LamBremhorstKE:0) echo "Ceps1 1.44;" ;;
+        LamBremhorstKE:1) echo "Ceps1 1.4401;" ;;
+        LienCubicKE:0) echo "Ceps1 1.44;" ;;
+        LienCubicKE:1) echo "Ceps1 1.4401;" ;;
+        LRR:0) echo "C1 1.8;" ;;
+        LRR:1) echo "C1 1.8001;" ;;
+        SSG:0) echo "C1 3.4;" ;;
+        SSG:1) echo "C1 3.4001;" ;;
+        kkLOmega:0) echo "A0 4.04;" ;;
+        kkLOmega:1) echo "A0 4.0401;" ;;
         realizableKE:0) echo "A0 4;" ;;
         realizableKE:1) echo "A0 4.0001;" ;;
-        SpalartAllmaras:0) echo "Cb1 0.1355;" ;;
-        SpalartAllmaras:1) echo "Cb1 0.13551;" ;;
     esac
 }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
-    rm -rf "${REF:?}"; mkdir -p "$REF"
+    mkdir -p "$REF"
     for m in $MODELS; do
         d=$(refDir "$m"); mkdir -p "$d"
         setUp "$WORK/ref-$m" "$m" "$(coeffs "$m" 0)"
@@ -294,10 +338,10 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
             gzip -9 -c "$WORK/ref-$m/$END/tmp<kEpsilon:G>" > "$d/G.gz"
         fi
     done
-    gzip -9 -c "$WORK/ref-kEpsilon/constant/polyMesh/points" > "$REF/points.gz"
     if [ -d "$WORK/ref-kEpsilonParallel" ]; then
         gzip -9 -c "$WORK/ref-kEpsilonParallel/constant/polyMesh/points" > "$REF/parallelPoints.gz"
     fi
+    if [ -d "$WORK/ref-kEpsilon" ]; then gzip -9 -c "$WORK/ref-kEpsilon/constant/polyMesh/points" > "$REF/points.gz"; fi
     echo "reference written to $REF ($(foamVersion 2>/dev/null || echo "OpenFOAM $WM_PROJECT_VERSION"))"
     exit 0
 fi

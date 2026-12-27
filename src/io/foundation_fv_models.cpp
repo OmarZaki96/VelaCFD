@@ -75,11 +75,10 @@ std::string step(const std::string& name, const std::string& action, const std::
 
 // The model's coefficients: <type>Coeffs when present, else the entry.
 const Dictionary& coeffsOf(const Dictionary& o, const std::string& type) {
-    if (const Dictionary* c = o.findDict(type + "Coeffs")) {
-        o.findEntry(type + "Coeffs")->markUsed();
-        return *c;
-    }
-    return o;
+    // <type>Coeffs (OpenFOAM 13), or `<type> { }` first in OpenFOAM 14.
+    const Dictionary& c = modelTypeDict(o, type);
+    if (&c != &o) o.findEntry(o.findDict(type) == &c ? type : type + "Coeffs")->markUsed();
+    return c;
 }
 
 }  // namespace
@@ -288,8 +287,8 @@ bool translateFoundationModel(const std::string& n, const std::string& type, con
                   copyExcept(c, {"type", "libs"}) + "}\n";
         return true;
     }
-    if (type == "heatTransferLimitedPhaseChange" || type == "massDiffusionLimitedPhaseChange" || type == "wallBoiling" ||
-        type == "reactionDrivenPhaseChange") {
+    if (type == "heatTransferLimitedPhaseChange" || type == "massDiffusionLimitedPhaseChange" ||
+        type == "wallBoiling" || type == "reactionDrivenPhaseChange") {
         // OpenFOAM 13 multiphaseEuler phase change: the Euler solver reads
         // the model (foundationPhaseChange options add nothing themselves).
         const Dictionary& c = coeffsOf(o, type);

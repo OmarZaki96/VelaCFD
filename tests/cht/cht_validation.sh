@@ -48,6 +48,9 @@
 #     opaqueSolid solids whose emissivity the walls take) for 2
 #     iterations, radiation solved on both (solverFreq 2), p_rgh to 1e-8;
 #     the walls' qr is compared too; control: the heater's emissivity.
+#   - multiRegionHeaterFvDOM: multiRegionHeaterRadiation with fvDOM in the
+#     air regions, continued from OpenFOAM's first iteration (fvDOM reads
+#     the written qr, which the solids' walls use first)
 #   - reverseBurner: the chtMultiRegionFoam tutorial, lit at once: methane
 #     combustion (one-step chemistry, PaSR, kEpsilon) in the gas region, a
 #     steady (steadyState ddt) steel solid; control: the reaction's A;
@@ -594,6 +597,29 @@ for r in bottomAir topAir; do
     fd -entry solverFreq -set 2 "$c/constant/$r/radiationProperties"
 done
 cases+=("multiRegionHeaterRadiation chtMultiRegionSimpleFoam 2 constant/heater/radiationProperties emissivity 1.001")
+# The same with fvDOM radiation in both air regions (16 rays, grey walls),
+# from OpenFOAM's state after one iteration: fvDOM reads the written qr,
+# which the solids' radRadCoupled walls (qrNbr) use before the air's
+# radiation is solved again. The tutorial's qr files (view factor patch
+# types) are left out.
+c2="$WORK/multiRegionHeaterFvDOM"
+rm -rf "$c2" && cp -r "$c" "$c2"
+for r in bottomAir topAir; do
+    rm -f "$c2/0/$r/qr"
+    printf '%s\nradiation on; radiationModel fvDOM; solverFreq 1;
+fvDOMCoeffs { nPhi 2; nTheta 2; tolerance 1e-3; maxIter 3; }
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs { absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.5; E E [1 -1 -3 0 0 0 0] 0; }
+scatterModel none; sootModel none;\n' "$H" > "$c2/constant/$r/radiationProperties"
+    printf '%s\n".*" { type lookup; emissivity 0.8; absorptivity 0.8; }\n' "$H" > "$c2/constant/$r/boundaryRadiationProperties"
+    fd -entry "solvers/Ii" -add "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+        "$c2/system/$r/fvSolution"
+done
+fd -entry endTime -set 3 "$c2/system/controlDict"
+warm[multiRegionHeaterFvDOM]=1
+offsetT[multiRegionHeaterFvDOM]="heater:300 leftSolid:300 rightSolid:300"
+cases+=("multiRegionHeaterFvDOM chtMultiRegionSimpleFoam 3 constant/bottomAir/radiationProperties absorptivity 1.001")
 
 # The heatExchanger tutorial on a coarser mesh (air 10^3 cells per block,
 # porous 20x15x15), one iteration: polynomial air and water, MRF in the
