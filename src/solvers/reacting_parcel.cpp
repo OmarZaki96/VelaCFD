@@ -273,6 +273,8 @@ ReactingParcelSolver::ReactingParcelSolver(const std::string& caseDir, std::ostr
         if (areaFilmPatch_ < 0)
             io::refuse("surfaceFilmModel",
                        app + ": thermoSurfaceFilm needs a surface film region or a velocityFilmShell wall");
+        if (parallel::active())
+            io::refuse("surfaceFilmModel", app + ": thermoSurfaceFilm on a velocityFilmShell film in decomposed runs");
         if (lts_)
             io::refuse("ddtSchemes",
                        app + ": local time stepping (localEuler) with a surface film is not supported yet");

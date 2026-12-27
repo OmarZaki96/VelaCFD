@@ -42,10 +42,12 @@ namespace vela::fa {
 
 class KinematicThinFilm {
 public:
-    // `dataDir`: the case directory; `startTime`: the start time's name;
-    // `dict`: the velocityFilmShell entry; `where`: for messages.
+    // `dataDir`: the case (decomposed: the processor's) data directory;
+    // `startTime`: the start time's name; `dict`: the velocityFilmShell
+    // entry; `where`: for messages; `caseDir`: the case root with system
+    // and constant (empty: dataDir).
     KinematicThinFilm(const std::string& dataDir, const std::string& startTime, const io::Dictionary& dict,
-                      const std::string& where);
+                      const std::string& where, std::string caseDir = "");
     ~KinematicThinFilm();
     // liquidFilmBase::CourantNumber: max over the edges of
     // deltaCoeffs |phif| / |Le| times deltaT.

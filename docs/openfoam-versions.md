@@ -2050,7 +2050,12 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   numbers before each parcel; the v2412 cloud does the same. Refused:
   turbulent films, the `BrunDrippingInjection` and `curvatureSeparation`
   injection models, `splashBai` and `parcelTypes` on area films, the plain
-  `contactAngle` force, film pressure input `p` and decomposed runs. The
+  `contactAngle` force, film pressure input `p`, and cloud films
+  (`kinematicSurfaceFilm`, `thermoSurfaceFilm`) in decomposed runs.
+  Decomposed runs of the film alone work: each processor evolves its part
+  of the area mesh across the processor edges, with its own `Random(0)`
+  sequence as v2412 (gate `filmShell` case manningPar; filmPanel0 on 4
+  processors gives v2606's film fields to 1e-13). The
   tutorials match v2412 to round-off (filmPanel0's inletOutlet side patch
   picks its branch from the sign of v2412's round-off noise in `h`, so
   `pf` differs there by up to 6e-4). Finite-area convection of a vector

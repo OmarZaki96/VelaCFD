@@ -591,6 +591,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
     ctx_->registry().setPolyMesh(polyMesh_);
     ctx_->registry().setStartTime(case_.dataDir(), t0.name);
+    ctx_->registry().setCaseDir(case_.dir());
     // pimpleFoam makes its flux relative with the ddt scheme's mesh flux.
     ctx_->setBackwardOnMovingMesh(setup_.interfaceTracking && !setup_.compressible);
     // interpolationSchemes default skewCorrected linear: fvc::flux,

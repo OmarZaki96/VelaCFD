@@ -69,7 +69,6 @@ VelocityFilmShellPatchField::VelocityFilmShellPatchField(const FvContext& ctx, l
     if (!spec.dict) throw std::runtime_error(s_->where + ": no dictionary");
     s_->zeroWallVelocity = spec.dict->getOrDefault<bool>("zeroWallVelocity", true);
     s_->region = spec.dict->getOrDefault<std::string>("region", "");
-    if (parallel::active()) io::refuse("velocityFilmShell", s_->where + ": decomposed runs");
     shellGroups()[{&ctx_, s_->region}][patchi_] = this;
 }
 
@@ -88,7 +87,8 @@ void VelocityFilmShellPatchField::construct() {
     const FieldRegistry& reg = ctx_.registry();
     if (reg.dataDir().empty())
         io::refuse("velocityFilmShell", s_->where + ": this solver does not provide the case to the film");
-    s_->film = std::make_unique<fa::KinematicThinFilm>(reg.dataDir(), reg.startTimeName(), *s_->dict, s_->where);
+    s_->film = std::make_unique<fa::KinematicThinFilm>(reg.dataDir(), reg.startTimeName(), *s_->dict, s_->where,
+                                                       reg.caseDir());
     const fa::FaMesh& am = s_->film->mesh();
     const std::size_t na = am.faceLabels.size();
     s_->local.assign(na, -1);
@@ -98,7 +98,10 @@ void VelocityFilmShellPatchField::construct() {
     for (std::size_t i = 0; i < na; ++i) {
         const label mf = am.faceLabels[i];
         for (const auto& [pi, pf] : group) {
-            const Patch& pp = ctx_.patches()[static_cast<std::size_t>(pi)];
+            // (faceLabels are polyMesh faces: decomposed, the fv patches'
+            // starts are shifted past the processor faces.)
+            const Patch& pp = reg.polyMesh() ? reg.polyMesh()->patches[static_cast<std::size_t>(pi)]
+                                             : ctx_.patches()[static_cast<std::size_t>(pi)];
             if (mf >= pp.start && mf < pp.start + pp.size) {
                 s_->facePatch[i] = pi;
                 s_->facePatchFace[i] = mf - pp.start;

@@ -16,6 +16,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/lagrangian/random.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/thermo/liquid_properties.hpp"
 
 namespace vela::fa {
@@ -170,13 +171,16 @@ std::vector<const KinematicThinFilm*>& filmRegistry() {
 }  // namespace
 
 KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::string& startTime,
-                                     const io::Dictionary& dict, const std::string& where)
+                                     const io::Dictionary& dict, const std::string& where, std::string caseDirIn)
     : d_(std::make_unique<Impl>()) {
+    // system and constant: the case root (decomposed runs: dataDir is the
+    // processor's data).
+    const std::string caseDir = caseDirIn.empty() ? dataDir : caseDirIn;
     filmRegistry().push_back(this);
     Impl& s = *d_;
     s.where = where;
     io::ParseOptions po;
-    po.caseDir = dataDir;
+    po.caseDir = caseDir;
     s.region = dict.get<std::string>("region");
     s.active = dict.get<bool>("active");
     const std::string model = dict.get<std::string>("liquidFilmModel");
@@ -185,7 +189,7 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
     s.mesh = std::make_unique<FaMesh>(FaMesh::read(dataDir));
     const FaMesh& m = *s.mesh;
     for (const char* name : {"faSchemes", "faSolution"}) {
-        const std::string path = dataDir + "/system/finite-area/" + name;
+        const std::string path = caseDir + "/system/finite-area/" + name;
         io::Dictionary& d = std::string(name) == "faSchemes" ? s.faSchemes : s.faSolution;
         d = io::readDictionary(path, po);
         io::notices().watch(d, path);
@@ -212,19 +216,19 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
         markUsedTree(*s.faSolution.findEntry("PIMPLE"));
     }
     {
-        const std::string controlPath = dataDir + "/system/controlDict";
+        const std::string controlPath = caseDir + "/system/controlDict";
         const io::Dictionary cd = io::readDictionary(controlPath, po);
         s.writeOpts.binary = cd.getOrDefault<std::string>("writeFormat", "ascii") == "binary";
         s.writeOpts.compress = cd.getOrDefault<bool>("writeCompression", false);
     }
     {
-        const std::string gFile = dataDir + "/constant/g";
+        const std::string gFile = caseDir + "/constant/g";
         static thread_local io::Dictionary gd;
         gd = io::readDictionary(gFile, po);
         s.g = gd.get<P3>("value");
     }
     s.readModel(dict);
-    s.readFaOptions(dataDir, po);
+    s.readFaOptions(caseDir, po);
 
     // Schemes and solvers.
     const std::string hN = "hf_" + s.region, uN = "Uf_" + s.region;
@@ -367,6 +371,12 @@ double KinematicThinFilm::courantNumber(double deltaT) const {
         const double v = (m.deltaCoeffs[e] * std::abs(s.phif[e])) / m.magLe[e];
         co = any ? std::max(co, v) : v;
         any = true;
+    }
+    if (parallel::active()) {
+        // (reduce maxOp; a processor without edges contributes -VGREAT, the
+        // max of an empty field.)
+        const std::vector<double> all = parallel::allGathervOf(std::vector<double>{any ? co : -1e300});
+        co = *std::max_element(all.begin(), all.end());
     }
     return co * deltaT;
 }

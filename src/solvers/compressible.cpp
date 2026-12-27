@@ -319,6 +319,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     ctx_->registry().setBoundaryCp([this] { return thermo_->CpBoundary(); });
     ctx_->registry().setBoundaryKappaEff([this] { return thermo_->kappaEffBoundary(alphat_.get()); });
     if (ctx_->registry().dataDir().empty()) ctx_->registry().setStartTime(case_.dataDir(), startTimeName_);
+    ctx_->registry().setCaseDir(case_.dir());
     ctx_->registry().setBoundaryMuEff([this] { return muEffBoundary(); });
     if (thermo_->nSpecies() > 0) {
         ctx_->registry().setSpeciesFields([this] {

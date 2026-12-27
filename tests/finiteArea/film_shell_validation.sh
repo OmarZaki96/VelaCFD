@@ -24,9 +24,13 @@
 #   quadratic  quadraticProfile wall friction, Cf 0.2, dynamicContactAngle
 #              Utheta table, deltaWet 5e-5, upwind convection,
 #              limited 0.33 lnGrad/laplacian
+#   manningPar the manning case decomposed (simple 2 2 1, decomposePar with
+#              the area mesh), run on 4 processors: the film's processor
+#              edges, each processor's own Random(0) sequence
 # 10 time steps; U, p and the film fields hf, Uf, pf, phif, phi2s and the
 # contact force must agree within 1e-8 of their largest reference value
-# (they agree to ~1e-13).
+# (they agree to ~1e-13; manningPar's gas fields to ~1e-11 and its film to
+# ~1e-9).
 # Must-fail controls: manning with Cf 0.909 and quadratic with Ccf 0.404
 # must FAIL against the references.
 #
@@ -265,6 +269,28 @@ EOF
 FILM_FIELDS="hf_film Uf_film pf_film phif_film phi2s_film contactAngle:contactForce"
 GAS_FIELDS="U p"
 CASES="manning quadratic"
+NPAR=4
+MPIRUN="mpirun"
+if [ "$(id -u)" = 0 ]; then MPIRUN="mpirun --allow-run-as-root"; fi
+MPIRUN="$MPIRUN --oversubscribe"
+
+# The decomposed case: manning with a decomposeParDict.
+makeParCase() {
+    makeCase "$1" manning
+    # (an ESI v2412 banner: decomposePar decomposes the area mesh of v2412
+    # cases only)
+    { printf '%s\n' '/*---------------------------------------------------------------------------*\' \
+        '|   \\  /    A nd           | Version:  v2412                                 |' \
+        '\*---------------------------------------------------------------------------*/'
+      cat "$1/system/controlDict"; } > "$1/system/controlDict.new"
+    mv "$1/system/controlDict.new" "$1/system/controlDict"
+    cat > "$1/system/decomposeParDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains $NPAR;
+method simple;
+coeffs { n (2 2 1); }
+EOF
+}
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     for name in $CASES; do
@@ -276,6 +302,17 @@ if [ "${MAKE_REFERENCE:-}" = 1 ]; then
         mkdir -p "$REF/$name/finite-area"
         for f in $GAS_FIELDS; do cp "$of/$END/$f" "$REF/$name/"; done
         for f in $FILM_FIELDS; do cp "$of/$END/finite-area/$f" "$REF/$name/finite-area/"; done
+    done
+    of=$WORK/manningPar_of
+    makeParCase "$of"
+    (cd "$of" && blockMesh > log.blockMesh 2>&1 && makeFaMesh > log.makeFaMesh 2>&1 &&
+        decomposePar > log.decomposePar 2>&1 && $MPIRUN -np $NPAR pimpleFoam -parallel > log.run 2>&1) ||
+        { echo "manningPar: OpenFOAM v2412 failed (see $of)"; exit 1; }
+    rm -rf "${REF:?}/manningPar"
+    for ((p = 0; p < NPAR; p++)); do
+        mkdir -p "$REF/manningPar/processor$p/finite-area"
+        for f in $GAS_FIELDS; do cp "$of/processor$p/$END/$f" "$REF/manningPar/processor$p/"; done
+        for f in $FILM_FIELDS; do cp "$of/processor$p/$END/finite-area/$f" "$REF/manningPar/processor$p/finite-area/"; done
     done
     echo "references written to $REF"
     exit 0
@@ -305,6 +342,25 @@ for name in $CASES; do
     runCase "$WORK/$name" -strict || { fail=1; continue; }
     compareCase "$name" "$WORK/$name" "$name" || fail=1
 done
+
+# The decomposed case (skipped without mpirun).
+if command -v mpirun > /dev/null; then
+    d=$WORK/manningPar
+    makeParCase "$d"
+    if (cd "$d" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" makeFaMesh > log.makeFaMesh 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np $NPAR "$BUILD/vela" -case . -parallel -strict > log.run 2>&1); then
+        ok=0
+        for ((p = 0; p < NPAR; p++)); do
+            compareCase "manningPar processor$p" "$d/processor$p" "manningPar/processor$p" || ok=1
+        done
+        [ $ok = 0 ] || fail=1
+    else
+        echo "vela failed in $d"; tail -20 "$d/log.run"; fail=1
+    fi
+else
+    echo "manningPar: SKIPPED (mpirun not found)"
+fi
 
 # must-fail controls: name sed-expression-on-0/U label
 control() {

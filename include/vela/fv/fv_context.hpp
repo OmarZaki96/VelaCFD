@@ -396,6 +396,10 @@ public:
     }
     const std::string& dataDir() const { return dataDir_; }
     const std::string& startTimeName() const { return startTimeName_; }
+    // The case root (system, constant): the data directory unless set
+    // (decomposed runs read their mesh and fields from processor data).
+    void setCaseDir(std::string caseDir) { caseDir_ = std::move(caseDir); }
+    const std::string& caseDir() const { return caseDir_.empty() ? dataDir_ : caseDir_; }
 
 private:
     std::set<std::string> cachedNames_;
@@ -406,7 +410,7 @@ private:
     FilmPatchFn filmPatchData_;
     std::map<std::string, std::shared_ptr<RegistryObject>> objects_;
     const PolyMesh* polyMesh_ = nullptr;
-    std::string dataDir_, startTimeName_;
+    std::string dataDir_, startTimeName_, caseDir_;
     const io::Dictionary* thermoDict_ = nullptr;
     std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_, boundaryMuEff_;
     SpeciesFieldsFn speciesFields_;
