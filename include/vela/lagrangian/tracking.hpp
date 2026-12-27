@@ -197,6 +197,15 @@ VELA_HD inline void tetGeometry(const TrackMeshView& m, const TrackState& s, Vec
     v2 = m.points[tri[2]];
 }
 
+// std::isnormal on the host and the device alike: finite, nonzero and not
+// subnormal. In CUDA device code std::isnormal(double) returned false for
+// every value, so parallel parcel moves on the GPU never found a tet face
+// hit (v1912 tracking) and parcels slid along the first tet face they met.
+VELA_HD inline bool isNormalOF(scalar x) {
+    const scalar a = x < 0 ? -x : x;
+    return a >= std::numeric_limits<scalar>::min() && a <= std::numeric_limits<scalar>::max();
+}
+
 // Barycentric dot product, summed in order.
 VELA_HD inline scalar baryDot(scalar xa, scalar xb, scalar xc, scalar xd, const Bary& y) {
     scalar s = xa * y.a;
@@ -268,13 +277,13 @@ VELA_HD inline scalar trackToStationaryTri(const TrackMeshView& m, TrackState& s
     constexpr scalar kSmall13 = std::numeric_limits<scalar>::epsilon();
     scalar muH = m.of13    ? (detA > kVSmall13 ? scalar(1) / detA : kVGreat13)
                  : m.v2412 ? (detA <= 0 ? kTrackVGreat : scalar(1) / detA)
-                           : ((std::isnormal(detA) && detA <= 0) ? kTrackVGreat : scalar(1) / detA);
+                           : ((isNormalOF(detA) && detA <= 0) ? kTrackVGreat : scalar(1) / detA);
     const scalar hitTol = -detA * kTrackSmall;
     for (int i = 0; i < 4; ++i) {
         const scalar t = Tx1[i];
         const bool hit = m.of13    ? t < -kVSmall13 && t < -(detA < 0 ? -detA : detA) * kSmall13
                          : m.v2412 ? t < hitTol
-                                   : std::isnormal(t) && t < 0;
+                                   : isNormalOF(t) && t < 0;
         if (hit) {
             const scalar mu = -y0[i] / t;
             if (0 <= mu && mu < muH) {
@@ -466,7 +475,7 @@ VELA_HD inline scalar trackToMovingTri(const TrackMeshView& m, TrackState& s, co
     }
     int iH = -1;
     scalar muH = m.v2412 ? (detA[0] <= 0 ? kTrackVGreat : scalar(1) / detA[0])
-                         : ((std::isnormal(detA[0]) && detA[0] <= 0) ? kTrackVGreat : scalar(1) / detA[0]);
+                         : ((isNormalOF(detA[0]) && detA[0] <= 0) ? kTrackVGreat : scalar(1) / detA[0]);
     const scalar hitTol = m.v2412 ? -detA[0] * kTrackSmall : scalar(0);
     for (int i = 0; i < 4; ++i) {
         const Roots3 mu = cubicRoots(hA[i], hB[i], hC[i], hD[i]);
@@ -482,7 +491,7 @@ VELA_HD inline scalar trackToMovingTri(const TrackMeshView& m, TrackState& s, co
     Bary yH;
     for (int i = 0; i < 4; ++i) yH.set(i, cubicValue(hA[i], hB[i], hC[i], hD[i], muH));
     const scalar detAH = cubicValue(sqrDet0 * detA[3], detA[0] * detA[2], detA[1], 1, muH);
-    if (!std::isnormal(detAH)) {
+    if (!isNormalOF(detAH)) {
         ok = false;  // a moving tet collapsed onto the particle
         return 0;
     }
