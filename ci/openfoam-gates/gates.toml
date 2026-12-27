@@ -3010,6 +3010,9 @@ name = "of14XiFluid"
 title = "OpenFOAM 14 XiFluid (ubRhoThermo unburnt/burnt gases, bounded b predictor with MULES, h.u and h.b; RAS, transported Gulder/KTS Xi, Gulder flame speed, timed ignition and kernel correction) on a 1-D flame and a 2-D turbulent kernel against stored OpenFOAM 14 fields"
 shard = "solvers-1"
 script = "tests/solvers/of14_xifluid_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14Restart"
 title = "OpenFOAM 14 restarts (CrankNicolson:ddt0 state files, written contactAngle, buoyant backward and VoF Crank-Nicolson old levels) against stored OpenFOAM 14 results"
 shard = "heat-b"
