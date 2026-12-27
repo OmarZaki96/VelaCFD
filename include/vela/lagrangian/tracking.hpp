@@ -277,6 +277,11 @@ VELA_HD inline scalar trackToStationaryTri(const TrackMeshView& m, TrackState& s
         const bool hit = m.of13    ? t < -kVSmall13 && t < -(detA < 0 ? -detA : detA) * kSmall13
                          : m.v2412 ? t < hitTol
                                    : std::isnormal(t) && t < 0;
+        if (m.dbgTrace)
+            printf("TRKI i %d t %.17g hit %d c13 %d c24 %d c19 %d y0i %.17g mu %.17g muH %.17g of13 %d v2412 %d\n", i,
+                   double(t), int(hit), int(t < -kVSmall13 && t < -(detA < 0 ? -detA : detA) * kSmall13),
+                   int(t < hitTol), int(std::isnormal(t) && t < 0), double(y0[i]), double(-y0[i] / t), double(muH),
+                   int(m.of13), int(m.v2412));
         if (hit) {
             const scalar mu = -y0[i] / t;
             if (0 <= mu && mu < muH) {
