@@ -730,7 +730,15 @@ EddyViscosity::UPlusTable readUPlusTable(const io::Dictionary& patchDict, const 
 // and never read these entries.
 std::pair<label, scalar> readWallBlender(const io::Dictionary& d, label def, scalar nDef, const std::string& type,
                                          const std::string& patch) {
-    if (!io::v2412Dialect()) return {blendStepwise, nDef};
+    if (!io::v2412Dialect()) {
+        // A v1912-dialect case with v2412's keyword: stepwise is v1912's
+        // own behaviour; the other blenders need the v2412 rules.
+        std::string b = "stepwise";
+        if (!io::foundationLibraries() && d.readIfPresent("blending", b) && b != "stepwise")
+            io::refuse(type, "blending " + b + " on patch " + patch +
+                                 " in a case without a v2412 banner (stepwise only; give the case a v2412 header)");
+        return {blendStepwise, nDef};
+    }
     static const char* names[] = {"stepwise", "max", "binomial", "exponential", "tanh"};
     std::string b = names[def];
     d.readIfPresent("blending", b);
@@ -786,7 +794,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             // releases iterate to 0.01 at most 10 times.
             label it = 10;
             double tol = 0.01;
-            if (!io::foundationDialect()) {
+            if (!io::foundationLibraries()) {
                 d.readIfPresent("maxIter", it);
                 d.readIfPresent("tolerance", tol);
             }
@@ -798,7 +806,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             nutLowRePatches_.push_back(pi);
         } else if (nt == "nutUWallFunction") {
             nutUPatches_.push_back(pi);
-        } else if (nt == "nutURoughWallFunction" && io::foundationDialect()) {
+        } else if (nt == "nutURoughWallFunction" && io::foundationLibraries()) {
             // OpenFOAM 13/14: per-face Ks and Cs (the nutkRough entries) and
             // their own law (uRough13YPlus).
             const io::Dictionary& d = nutData_.patches[i].dict;
@@ -1124,7 +1132,7 @@ void EddyViscosity::nutUWallFunction(label patchi, bool rough) {
     const Vec3* Ub = U_.boundary().data();
     scalar* nb = nut_.boundary().data();
     const label* bk = rough || nutBlender_.empty() ? nullptr : nutBlender_.data();
-    const bool fdn13 = !rough && io::foundationDialect();
+    const bool fdn13 = !rough && io::foundationLibraries();
     const scalar* bn = nutBlendN_.data();
     parallel_for(
         p.size, VELA_LAMBDA(label i) {
@@ -1380,7 +1388,7 @@ bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
         const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
         const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
         const bool useRough = rough && r.height > 0;
-        const bool fdn13 = !rough && io::foundationDialect();
+        const bool fdn13 = !rough && io::foundationLibraries();
         const scalar* tab = tp ? tp->data.data() : nullptr;
         const label n = tp ? tp->data.size() : 0;
         const scalar x0 = tp ? tp->x0 : 0, dx = tp ? tp->dx : 1;

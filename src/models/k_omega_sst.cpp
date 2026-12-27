@@ -1017,7 +1017,7 @@ VELA_HD inline scalar fBeta2006(const Tensor& g, scalar betaStar, scalar omega) 
 
 KOmega2006::KOmega2006(const ModelContext& mc, const io::Dictionary& coeffs)
     : KOmegaSST(mc, coeffs, "kOmega2006", false) {
-    if (!io::foundationDialect())
+    if (!io::foundationLibraries())
         io::refuse("kOmega2006", "kOmega2006 is an OpenFOAM 13/14 model (OpenFOAM.com has none)");
     betaStar_ = coeff(coeffs, "betaStar", 0.09);
     beta0_ = coeff(coeffs, "beta0", beta0_);

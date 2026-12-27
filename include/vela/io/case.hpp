@@ -84,6 +84,9 @@ void setFoundationLegacy(bool on);
 // the Foundation dialect, but the solver forms are not the modules'.
 void setFoundationLibraryOnly(bool on);
 bool foundationLegacy();
+// OpenFOAM Foundation libraries (boundary conditions, models) apply: a
+// Foundation case run by its solver module or by a legacy application.
+inline bool foundationLibraries() { return foundationDialect() || foundationLegacy(); }
 // True for an OpenFOAM Foundation case (controlDict with the Foundation's
 // banner, application foamRun/foamMultiRun or a `solver` entry): utilities
 // then read and write in OpenFOAM 13's dialect.

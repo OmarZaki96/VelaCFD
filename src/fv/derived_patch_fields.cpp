@@ -1259,7 +1259,7 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     if (qr != "none") io::refuse(t, where + "qr " + qr + " outside multi-region cases (none is supported)");
     emissivity_ = static_cast<scalar>(d.getOrDefault<double>("emissivity", 0));
     relaxation_ = static_cast<scalar>(d.getOrDefault<double>("relaxation", 1));
-    if (io::foundationDialect() && (emissivity_ > 0 || relaxation_ != 1))
+    if (io::foundationLibraries() && (emissivity_ > 0 || relaxation_ != 1))
         io::refuse(t, where +
                           "emissivity or relaxation of OpenFOAM 13/14's externalTemperature outside "
                           "multi-region cases");
@@ -1276,7 +1276,7 @@ ExternalWallHeatFluxTemperaturePatchField::ExternalWallHeatFluxTemperaturePatchF
     // OpenFOAM 13/14 (externalTemperature) have no mode: the entries
     // present select it.
     std::string mode;
-    if (io::foundationDialect() && !d.found("mode"))
+    if (io::foundationLibraries() && !d.found("mode"))
         mode = d.found("Q") ? "power" : d.found("q") ? "flux" : "coefficient";
     else
         mode = d.get<std::string>("mode");
@@ -1957,7 +1957,7 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
     // The Foundation releases shape the inlet profile (OpenFOAM 13
     // laminarBL / turbulentBL) and take meanVelocity; v1912, v2412 and
     // v2606 have neither (and never read these entries).
-    const bool fdn = io::foundationDialect();
+    const bool fdn = io::foundationLibraries();
     if (fdn && d.found("profile")) {
         profile_ = inletProfile(ctx, patchi, d);
         profiled_ = true;
@@ -2275,7 +2275,7 @@ SurfaceNormalFixedValuePatchField::SurfaceNormalFixedValuePatchField(const FvCon
     }
     toDevice(normalValue_, readPatchValues<scalar>(d, "refValue", size_), size_);
     // ramp is OpenFOAM.com's; the Foundation releases never read it.
-    if (!io::foundationDialect() && d.found("ramp")) ramp_ = Function1<scalar>::New("ramp", d);
+    if (!io::foundationLibraries() && d.found("ramp")) ramp_ = Function1<scalar>::New("ramp", d);
     const scalar r = ramp_ ? ramp_->value(ctx.registry().time()) : scalar(1);
     if (size_ > 0) normalScaledKernel(ctx.mesh().view(), start_, size_, normalValue_.data(), r, refValue().data());
 }
@@ -3262,7 +3262,7 @@ SwirlFlowRateInletVelocityPatchField::SwirlFlowRateInletVelocityPatchField(const
     : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "swirlFlowRateInletVelocity") {
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "swirlFlowRateInletVelocity");
     const std::string where = "patch " + patchName(ctx, patchi);
-    foundation_ = io::foundationDialect();
+    foundation_ = io::foundationLibraries();
     // origin/axis defaults: the patch centroid gSum(Cf |Sf|)/gSum(|Sf|) and
     // the inward mean normal -gSum(Sf)/gSum(|Sf|), zero for an empty patch.
     const Patch& p = ctx.patches()[patchi];
@@ -3678,7 +3678,7 @@ FixedMeanPatchField<T>::FixedMeanPatchField(const FvContext& ctx, label patchi, 
     // (Decided from the entry, not the values read: a processor patch without
     // faces reads `value nonuniform 0()`, and every rank must agree, since
     // the evaluation takes a global mean.)
-    evaluateAtStart_ = !outletInlet && (!d.found("value") || io::foundationDialect());
+    evaluateAtStart_ = !outletInlet && (!d.found("value") || io::foundationLibraries());
 }
 
 template <class T>

@@ -311,7 +311,7 @@ void PatchField<T>::assign(const T* values, T* boundary) const {
 
 template <class T>
 bool MixedPatchField<T>::fixesValue() const {
-    if (kind_ == Kind::mixed && typeName_ == "externalWallHeatFluxTemperature" && !io::foundationDialect())
+    if (kind_ == Kind::mixed && typeName_ == "externalWallHeatFluxTemperature" && !io::foundationLibraries())
         return false;
     if (freeCalculated_) return false;
     return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
@@ -1480,7 +1480,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         // as externalWallHeatFluxTemperature, its alias there.
         const bool singleRegionFoundation =
             !regionCoupling && t == foundationExternalTemperatureType() && !singleRegionExternalTemperature;
-        if (singleRegionFoundation && !io::foundationDialect())
+        if (singleRegionFoundation && !io::foundationLibraries())
             io::refuse(t, "patch " + p.name +
                               ": supported in multi-region cases (chtMultiRegionSimpleFoam, "
                               "chtMultiRegionFoam) only");
