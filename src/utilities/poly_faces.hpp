@@ -48,4 +48,8 @@ void writeStitchedPolyFaces(const FvMesh& mesh, const std::string& dataDir, cons
 // name.
 std::map<std::string, std::vector<label>> readNonConformalPolyFaces(const std::string& path);
 
+// The procOffsets of every processor nonConformalMappedPolyFaces patch of a
+// polyFaces file (List<label> N(...) or N{v}), by patch name.
+std::map<std::string, std::vector<label>> readMappedProcOffsets(const std::string& path);
+
 }  // namespace vela::utilities

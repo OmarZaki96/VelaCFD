@@ -603,11 +603,10 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
                     if (const auto it = host.mappedRegions.find(region); it != host.mappedRegions.end())
                         rh = it->second->host.get();
                 if (!rh)
-                    io::refuse("functionObjectRegion",
-                               "functions/" + name + ": region " + region + " (" +
-                                   (ok ? std::string("this case has no such region")
-                                       : "a " + type + " function object in another region") +
-                                   " is not supported)");
+                    io::refuse("functionObjectRegion", "functions/" + name + ": region " + region + " (" +
+                                                           (ok ? std::string("this case has no such region")
+                                                               : "a " + type + " function object in another region") +
+                                                           " is not supported)");
                 foHost = rh;
             }
         }
