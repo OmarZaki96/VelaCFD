@@ -20,6 +20,7 @@
 // in OpenFOAM's numbering (TrackMeshView).
 
 #include <cmath>
+#include <cstdio>
 #include <limits>
 
 #include "vela/core/config.hpp"
@@ -56,6 +57,7 @@ struct Bary {
 // and the face order inside each cell as primitiveMesh::cells(): the owned
 // faces, then the neighbour faces, each in increasing face order).
 struct TrackMeshView {
+    int dbgTrace = 0;
     const Vec3* points = nullptr;
     const label* faceOffsets = nullptr;
     const label* faceVertices = nullptr;
@@ -307,6 +309,11 @@ VELA_HD inline scalar trackToStationaryTri(const TrackMeshView& m, TrackState& s
         yH.c /= sum;
         yH.d /= sum;
     }
+    if (m.dbgTrace)
+        printf("TRK c %d tf %d tp %d sf %.17g detA %.17g Tx %.17g %.17g %.17g %.17g y0 %.17g %.17g %.17g %.17g iH %d muH %.17g hitTol %.17g\n",
+               int(s.cell), int(s.tetFace), int(s.tetPt), double(s.stepFraction), double(detA), double(Tx1.a),
+               double(Tx1.b), double(Tx1.c), double(Tx1.d), double(y0.a), double(y0.b), double(y0.c), double(y0.d), iH,
+               double(muH), double(hitTol));
     s.y = yH;
     tetTri = iH;
     s.stepFraction += fraction * muH * detA;

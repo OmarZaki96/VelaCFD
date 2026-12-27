@@ -3541,8 +3541,40 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     const label n = P.size();
     if (n == 0) return;
     const bool dbgDump = std::getenv("VELA_DEBUG_FILM") != nullptr && dbgCalls < 6;
+    if (dbgDump && dbgCalls == 0 && std::getenv("VELA_DEBUG_SETY")) {
+        std::vector<TrackState> st = P.state.toHost();
+        std::FILE* fp = std::fopen(std::getenv("VELA_DEBUG_SETY"), "r");
+        long k, tf, tp;
+        double a, b, c, d;
+        while (fp && std::fscanf(fp, "%ld %lf %lf %lf %lf %ld %ld", &k, &a, &b, &c, &d, &tf, &tp) == 7)
+            if (k < static_cast<long>(st.size())) {
+                st[k].y = Bary{a, b, c, d};
+                st[k].tetFace = tf;
+                st[k].tetPt = tp;
+            }
+        if (fp) std::fclose(fp);
+        P.state.assign(st);
+    }
+    if (dbgDump && dbgCalls == 0 && std::getenv("VELA_DEBUG_POSFILE")) {
+        const TrackMeshView hv = mesh_.hostView();
+        std::FILE* fp = std::fopen(std::getenv("VELA_DEBUG_POSFILE"), "r");
+        long c, tf, tp;
+        double a, b, cc, d;
+        std::cerr.precision(17);
+        while (fp && std::fscanf(fp, "%ld %lf %lf %lf %lf %ld %ld", &c, &a, &b, &cc, &d, &tf, &tp) == 7) {
+            TrackState t;
+            t.cell = c;
+            t.y = Bary{a, b, cc, d};
+            t.tetFace = tf;
+            t.tetPt = tp;
+            const Vec3 x = position(hv, t);
+            std::cerr << "DBGPOS " << x.x << ' ' << x.y << ' ' << x.z << '\n';
+        }
+        if (fp) std::fclose(fp);
+    }
     if (dbgDump) dbgDumpParcels("pre", P, dbgCalls);
-    const TrackMeshView m = onHost.active() ? mesh_.hostView() : mesh_.view();
+    TrackMeshView m = onHost.active() ? mesh_.hostView() : mesh_.view();
+    m.dbgTrace = std::getenv("VELA_DEBUG_FILM") && dbgCalls == 0 ? 1 : 0;
     TrackState* st = P.state.data();
     Vec3* U = P.U.data();
     scalar* dP = P.d.data();
