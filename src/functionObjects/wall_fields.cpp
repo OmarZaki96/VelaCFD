@@ -267,9 +267,8 @@ void WallFunctionObject::reportWallHeatFlux() {
     const std::vector<scalar> qb = q_->boundaryToHost();
     const auto geo = host_.context().mesh().hostGeometry();
     DatFile& f = file("wallHeatFlux");
-    // OpenFOAM 13: min, max, Q = integral and q = Q/area per patch; the time
-    // column is a plain number in the file's (scientific) format.
-    const bool of13 = io::foundationDialect() && !io::v2412Dialect();
+    // OpenFOAM 13/14: min, max, Q = integral and q = Q/area per patch; the
+    // time column is a plain number in the file's (scientific) format.
     if (!headerWritten_) {
         f.header("Wall heat-flux");
         // OpenFOAM 13/14 add the patch-mean flux and units to the names.
