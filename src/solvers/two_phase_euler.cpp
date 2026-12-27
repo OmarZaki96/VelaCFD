@@ -1832,9 +1832,11 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
                 io::foundationDialect() && t.simulationType == "RAS" &&
                 ((t.model == "kOmegaSSTSato" && (nPhases() == 2 || io::foundationCompressibleForms())) ||
                  (t.model == "mixtureKEpsilon" && nPhases() == 2));
-            const bool of13PP = io::foundationDialect() && t.simulationType == "RAS" &&
-                                (t.model == "phasePressure" || (t.model == "kineticTheory" && nPhases() == 2) ||
-                                 t.model == "RNGkEpsilon");
+            const bool of13PP =
+                io::foundationDialect() && t.simulationType == "RAS" &&
+                (t.model == "phasePressure" || (t.model == "kineticTheory" && nPhases() == 2) ||
+                 t.model == "RNGkEpsilon" ||
+                 ((t.model == "LaheyKEpsilon" || t.model == "continuousGasKEpsilon") && nPhases() == 2));
             const bool of13Les = io::foundationDialect() && t.simulationType == "LES" &&
                                  (t.model == "continuousGasKEqn" || t.model == "NicenoKEqn") && nPhases() == 2;
             const bool ok = (t.simulationType == "RAS" && (t.model == "kEpsilon" || t.model == "kOmegaSST")) ||
@@ -1933,9 +1935,10 @@ void TwoPhaseEulerSolver::createPhaseTurbulence() {
         if (!po.turbulence || !po.turbulence->findField("k") || !po.turbulence->findField("epsilon"))
             io::refuse(m->type(),
                        m->type() + " of " + n + " needs a k-epsilon model in the other phase (" + po.name + ")");
-        if (m->lahey() && !drag_[static_cast<std::size_t>(1 - i)].present)
+        // (OpenFOAM 13's phase systems check theirs in of13Supported.)
+        if (m->lahey() && !multiphaseSystem_ && !drag_[static_cast<std::size_t>(1 - i)].present)
             io::refuse(m->type(), "LaheyKEpsilon of " + n + " needs the (" + po.name + " in " + n + ") drag model");
-        if (!m->lahey() && !vmPresent_[static_cast<std::size_t>(i)])
+        if (!m->lahey() && !multiphaseSystem_ && !vmPresent_[static_cast<std::size_t>(i)])
             io::refuse(m->type(), "continuousGasKEpsilon of " + n + " needs the (" + n + " in " + po.name +
                                       ") virtual mass model");
         m->kSource = [this, i](Array<scalar>& su, Array<scalar>& sp) { phaseKEpsilonSource(i, false, su, sp); };
@@ -2147,7 +2150,7 @@ void TwoPhaseEulerSolver::phaseKEpsilonSource(int i, bool epsEqn, Array<scalar>&
     const Vec3* Uo = po.U->internal().data();
     const scalar* ki = m.k().internal().data();
     const scalar* ei = m.epsilon().internal().data();
-    const scalar Cp = m.Cp(), C3 = m.C3();
+    const scalar Cp = m.Cp(), C3 = m.Cbubble();
     if (epsEqn) {
         parallel_for(
             nc, VELA_LAMBDA(label c) {
@@ -2199,9 +2202,18 @@ void TwoPhaseEulerSolver::continuousGasNutEff(int i) {
     const SP nl = rd(*po.turbulence->findField("nut"));
     const SP rg = rd(*ph.thermo->rhoField());
     const SP rl = rd(*po.thermo->rhoField());
-    if (vmLamb_[static_cast<std::size_t>(i)])
-        throw std::runtime_error("continuousGasKEpsilon with Lamb virtual mass is not implemented");
-    const scalar Cvm = Cvm_[static_cast<std::size_t>(i)];
+    scalar Cvm = 0;
+    if (of13_) {
+        // OpenFOAM 13/14: the (gas in liquid) dispersed virtual mass.
+        int k = 0;
+        const MPair* pr = of13MixturePair(k);
+        if (i == 1) k = 1 - k;
+        Cvm = pr->Cvm[k];
+    } else {
+        if (vmLamb_[static_cast<std::size_t>(i)])
+            throw std::runtime_error("continuousGasKEpsilon with Lamb virtual mass is not implemented");
+        Cvm = Cvm_[static_cast<std::size_t>(i)];
+    }
     const SW w = wr(o);
     cellsAndFaces(
         ctx, VELA_LAMBDA(label k, bool b) {

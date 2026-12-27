@@ -41,7 +41,11 @@
 #     from the absolute flux, Uf corrected);
 #   J an OpenFOAM 14 bubbleColumnLaminar with Lain drag (OpenFOAM 14 adds
 #     1.86e-15 Re^5.756 for 80 <= Re < 1500) and Gunn heat transfer
-#     (OpenFOAM 13 and 14), against OpenFOAM 14's own run.
+#     (OpenFOAM 13 and 14), against OpenFOAM 14's own run;
+#   K an OpenFOAM 14 bubbleColumn with LaheyKEpsilon (the water; OpenFOAM
+#     13/14 name the bubble epsilon coefficient C4, defaulting to C2) and
+#     continuousGasKEpsilon (the air; nuEff's rhoEff from the pair's
+#     virtual mass Cvm), against OpenFOAM 14's own run.
 # Each of these used to drop to the v1912 algorithm (and stop on its
 # scheme names) or differ from OpenFOAM 13.
 # OpenFOAM 13 is not in CI, so its fields are stored gzipped in
@@ -52,7 +56,8 @@
 # place of Gosman, D with MULESCorrRelax 0.5, E with faceMomentum off and
 # F with maxCo 0.0021, G with Cvm 0.55, H with the Lamb aspect ratio 0.7 and
 # I with the zone turning at 66 rpm, J read as an OpenFOAM 13 case (no
-# Lain term) and J with RanzMarshall in place of Gunn
+# Lain term), J with RanzMarshall in place of Gunn, K with Lahey's C4 0
+# (v1912's default) and K with continuousGasKEpsilon's alphaInversion 0.75
 # must each FAIL against the references; A with linear
 # blending that gives negative coefficients and B without fvSchemes
 # wallDist must be refused, as OpenFOAM 13 refuses them, and A with
@@ -96,6 +101,8 @@ END[H]=0.015
 END[I]=0.0003
 STORE[J]="${STORE[A]}"
 END[J]=0.015
+STORE[K]="U.air U.water alpha.air alpha.water k.air k.water epsilon.air epsilon.water nut.air nut.water p p_rgh"
+END[K]=0.015
 
 mk() {  # mk <case> <dir>
     rm -rf "${2:?}"
@@ -135,7 +142,7 @@ refused() {  # refused <label> <dir> <pattern>: vela must stop with the pattern
 }
 
 fail=0
-for c in A B C D E F G H I J; do
+for c in A B C D E F G H I J K; do
     echo "== case $c"
     mk "$c" "$WORK/$c"
     run "$c" "$WORK/$c"
@@ -205,6 +212,18 @@ sed -i 's/type *Gunn;/type RanzMarshall;/' "$d/constant/heatTransfer"
 grep -q "type RanzMarshall;" "$d/constant/heatTransfer"
 run J "$d"
 control "J with RanzMarshall in place of Gunn" J "$d"
+d=$WORK/K_c4
+mk K "$d"
+sed -i 's/model *LaheyKEpsilon;/model LaheyKEpsilon;\n    C4 0;/' "$d/constant/momentumTransport.water"
+grep -q "C4 0;" "$d/constant/momentumTransport.water"
+run K "$d"
+control "K with Lahey's C4 0" K "$d"
+d=$WORK/K_ainv
+mk K "$d"
+sed -i 's/model *continuousGasKEpsilon;/model continuousGasKEpsilon;\n    alphaInversion 0.75;/' "$d/constant/momentumTransport.air"
+grep -q "alphaInversion 0.75;" "$d/constant/momentumTransport.air"
+run K "$d"
+control "K with continuousGasKEpsilon's alphaInversion 0.75" K "$d"
 
 d=$WORK/F_maxCo
 mk F "$d"

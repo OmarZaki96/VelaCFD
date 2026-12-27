@@ -2462,6 +2462,8 @@ PhaseKEpsilon::PhaseKEpsilon(const ModelContext& mc, const io::Dictionary& coeff
     if (lahey()) {
         Cp_ = coeff(coeffs, "Cp", Cp_);
         Cmub_ = coeff(coeffs, "Cmub", Cmub_);
+        // OpenFOAM 13/14 name it C4, defaulting to C2.
+        Cbubble_ = io::foundationDialect() ? coeff(coeffs, "C4", C2_) : C3_;
         return;
     }
     // nutEff: READ_IF_PRESENT, otherwise a copy of nut (patch types and

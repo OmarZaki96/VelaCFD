@@ -758,9 +758,18 @@ void TwoPhaseEulerSolver::phaseNuEff(int i, fv::volScalarField& o) const {
         const SP a = rd(*ph.alpha);
         const SP ro = rd(*phases_[static_cast<std::size_t>(1 - i)].thermo->rhoField());
         const scalar aInv = cg->alphaInversion();
-        if (vmLamb_[static_cast<std::size_t>(i)])
-            throw std::runtime_error("continuousGasKEqn with Lamb virtual mass is not implemented");
-        const scalar Cvm = Cvm_[static_cast<std::size_t>(i)];
+        scalar Cvm = 0;
+        if (of13_) {
+            // OpenFOAM 13/14: the (gas in liquid) dispersed virtual mass.
+            int k = 0;
+            const MPair* pr = of13MixturePair(k);
+            if (i == 1) k = 1 - k;
+            Cvm = pr->Cvm[k];
+        } else {
+            if (vmLamb_[static_cast<std::size_t>(i)])
+                throw std::runtime_error("continuousGasKEpsilon with Lamb virtual mass is not implemented");
+            Cvm = Cvm_[static_cast<std::size_t>(i)];
+        }
         cellsAndFaces(
             *ctx_, VELA_LAMBDA(label k, bool b) {
                 const scalar blend = maxS(minS((a(k, b) - scalar(0.5)) / (aInv - scalar(0.5)), scalar(1)), scalar(0));

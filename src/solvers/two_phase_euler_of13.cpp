@@ -305,6 +305,17 @@ bool TwoPhaseEulerSolver::of13TurbulenceSupported(const Phase& ph) const {
         const MPair* pr = phases_.size() == 2 && mixture_.on ? of13MixturePair(k) : nullptr;
         return pr && pr->drag[k] && pr->vm[k] && !pr->vmLamb[k] && !pr->dragM[k].swarm;
     }
+    // LaheyKEpsilon (with the other phase's dispersed drag) and
+    // continuousGasKEpsilon (with this phase's constant dispersed virtual
+    // mass), two phases.
+    if (m == "LaheyKEpsilon" || m == "continuousGasKEpsilon") {
+        int k = 0;
+        const MPair* pr = phases_.size() == 2 ? of13MixturePair(k) : nullptr;
+        if (!pr) return false;
+        const int self = &ph == &phases_[0] ? k : 1 - k;
+        if (m == "LaheyKEpsilon") return pr->drag[1 - self];
+        return pr->vm[self] && !pr->vmLamb[self];
+    }
     // kineticTheory: two phases (the other is the continuous one).
     if (m == "kineticTheory") return phases_.size() == 2;
     return m == "kOmegaSST" || m == "kOmegaSSTSato" || m == "kEpsilon" || m == "RNGkEpsilon" || m == "phasePressure";

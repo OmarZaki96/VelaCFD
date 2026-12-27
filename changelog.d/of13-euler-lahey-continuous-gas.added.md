@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 multiphaseEuler cases: LaheyKEpsilon (bubble epsilon coefficient C4, default C2) and continuousGasKEpsilon (the pair's virtual mass in nuEff) phase turbulence models.

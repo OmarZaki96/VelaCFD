@@ -543,7 +543,9 @@ public:
     bool lahey() const { return type_ == "LaheyKEpsilon"; }
     scalar alphaInversion() const { return alphaInversion_; }
     scalar Cp() const { return Cp_; }
-    scalar C3() const { return C3_; }
+    // The bubble-induced epsilon source coefficient: v1912 C3 (kEpsilon's,
+    // 0 by default), OpenFOAM 13/14 C4 (C2 by default).
+    scalar Cbubble() const { return Cbubble_; }
     scalar Cmub() const { return Cmub_; }
     void correctNut() override;
     std::vector<io::FieldData> writeData() const override;
@@ -569,7 +571,7 @@ protected:
 
 private:
     std::string type_;
-    scalar alphaInversion_ = 0, Cp_ = 0.25, Cmub_ = 0.6;
+    scalar alphaInversion_ = 0, Cp_ = 0.25, Cmub_ = 0.6, Cbubble_ = 0;
     io::FieldData nutEffData_;
     std::unique_ptr<fv::volScalarField> nutEff_;
 };
