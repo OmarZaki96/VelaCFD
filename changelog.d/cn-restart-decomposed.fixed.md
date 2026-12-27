@@ -1,1 +1,0 @@
-- A decomposed restart with Crank-Nicolson now uses the `ddt0(<field>)` it reads. Before, the read values were dropped at the first step (the array lacked the ghost slots) and the run continued as if no scheme state had been written (5e-2 off OpenFOAM's restart).
