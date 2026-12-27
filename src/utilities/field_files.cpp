@@ -1747,14 +1747,16 @@ void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, 
         reorder({"type", "U", "phi", "rho", "psi", "gamma", "p0", "value"}, last, {"readerType", "hasHeaderLine"});
     } else if (t == "prghPressure" || t == "prghTotalPressure") {
         if (!has("value")) setValue(entryValues(t == "prghPressure" ? "p" : "p0"));
-    } else if ((t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure") &&
-               !(has("gradient") && has("value"))) {
-        // Read with both entries as they are; else the constructor
-        // extrapolates the internal values with a zero gradient.
-        d.setText("gradient",
-                  size > 0 ? entryText(std::vector<double>(static_cast<std::size_t>(size * nc), 0.0), nc, ltype, wo)
-                           : listText({}, nc, ltype, wo));
-        setValue(pi);
+    } else if (t == "fixedFluxPressure" || t == "fixedFluxExtrapolatedPressure") {
+        // OpenFOAM's dictionary constructor reads gradient and value when
+        // both are given (a written time, as a restart reads it); without
+        // them the gradient is zero and the value the patch-internal one.
+        if (!(has("gradient") && has("value"))) {
+            d.setText("gradient",
+                      size > 0 ? entryText(std::vector<double>(static_cast<std::size_t>(size * nc), 0.0), nc, ltype, wo)
+                               : listText({}, nc, ltype, wo));
+            setValue(pi);
+        }
         io::Dictionary out;
         for (const char* k : {"type", "gradient", "value"})
             if (const io::Entry* e = d.findEntry(k, false, false)) out.set(k, e->stream());
@@ -2749,8 +2751,8 @@ void evaluateUnsetPatchValues(io::FieldData& f, const std::vector<double>& origi
                 io::WriteOptions ao = wo;
                 ao.binary = false;
                 ao.precision = 0;  // (exact: written at the file's precision)
-                pd.dict.setText("tangentialVelocity", mp.size > 0 ? entryText(rv, 3, "vector", ao)
-                                                                  : listText(rv, 3, "vector", ao));
+                pd.dict.setText("tangentialVelocity",
+                                mp.size > 0 ? entryText(rv, 3, "vector", ao) : listText(rv, 3, "vector", ao));
             }
             pd.dict.setText("value", dictFieldText(v, 3, "vector", wo));
             pd.value = v;
