@@ -11,6 +11,7 @@
 #include "vela/fa/fa_operators.hpp"
 #include "vela/fa/film_ibm.hpp"
 #include "vela/fv/function1.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -109,6 +110,11 @@ struct KinematicThinFilm::Impl {
     double distMin = 0, distMax = 0, distMu = 0, distSigma = 1;
     lagrangian::CloudRandom rnd{0};
     std::vector<P3> lastForce, lastGradAlpha;
+    // v2606 dynamicContactAngle keeps theta as a field (read if present,
+    // written at write times, its patch values never evaluated): each call
+    // starts from the last theta when neither Utheta nor Ttheta is given.
+    bool thetaField = false;
+    AreaField<double> theta;
     // Cloud coupling: the parcels' sources since the last step (per area
     // face), their rates (rhoSp, USp, pnSp) and the injection's transfers.
     std::vector<double> massSource, pnSource, rhoSp, pnSp;
@@ -325,6 +331,14 @@ KinematicThinFilm::KinematicThinFilm(const std::string& dataDir, const std::stri
         const double T0 = dict.get<double>("T0");
         e->markUsed();
         s.setAll(s.Tf, [&](std::size_t) { return T0; }, [&](std::size_t, std::size_t) { return T0; });
+    }
+    if (s.contactAngle && !io::foundationDialect() && io::esiVersion() >= 2606) {
+        s.thetaField = true;
+        const std::string thetaName = "dynamicContactAngle:theta";
+        if (io::fileExists(dataDir + "/" + fdir + "/" + thetaName))
+            s.theta = readAreaField<double>(dataDir, fdir, thetaName, m, lookup);
+        else
+            s.theta = s.calculated(thetaName, dimsOf({}));
     }
     s.correctThermoFields();
     const std::size_t nf = s.h.internal.size();
@@ -624,12 +638,13 @@ std::vector<P3> KinematicThinFilm::Impl::contactForce() {
     setAll(
         alpha, [&](std::size_t i) { return pos0(h.internal[i] - deltaWet); },
         [&](std::size_t p, std::size_t i) { return pos0(h.bf[p].value[i] - deltaWet); });
-    std::vector<double> theta(nf, 0.0);
+    std::vector<double> theta = thetaField ? this->theta.internal : std::vector<double>(nf, 0.0);
     if (Utheta)
         for (std::size_t i = 0; i < nf; ++i) theta[i] = static_cast<double>(Utheta->value(mag(Uf.internal[i])));
     if (Ttheta)
         for (std::size_t i = 0; i < nf; ++i) theta[i] = static_cast<double>(Ttheta->value(Tf.internal[i]));
     for (std::size_t i = 0; i < nf; ++i) theta[i] += distributionSample();
+    if (thetaField) this->theta.internal = theta;
     const AreaField<P3> gradAlpha = gaussGrad(alpha);
     for (std::size_t e = 0; e < static_cast<std::size_t>(m.nInternalEdges()); ++e) {
         const std::size_t o = static_cast<std::size_t>(m.owner[e]), n = static_cast<std::size_t>(m.neighbour[e]);
@@ -951,6 +966,7 @@ void KinematicThinFilm::write(const std::string& timeDir, const std::string& tim
         ft.evaluate();
         io::writeField(timeDir + "/faceType", areaFieldData(ft), timeName, opts);
     }
+    if (s.thetaField) put(areaFieldData(s.theta));
     if (s.contactAngle && !s.lastForce.empty()) {
         AreaField<P3> f(m, "contactAngle:contactForce", dimsOf({0, 2, -2}), P3{0, 0, 0});
         f.internal = s.lastForce;

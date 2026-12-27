@@ -2427,10 +2427,13 @@ void decomposeLagrangian13(const fs::path& tdir, const std::string& t, const fs:
 // built on each processor, faMeshReconstructor's addressing): patch edges
 // in processor edge order, processor patches by neighbour, their edges in
 // the lower processor's edge order (patchTuple::sort), faceProcAddressing
-// written with the edge addressing (as v2606 writes it).
+// written with the edge addressing (as v2606 writes it). `nbrSorted`:
+// redistributePar's form (faMeshDistributor): processor patches by
+// neighbour, edges as decomposePar orders them.
 void decomposeFaMesh2412(const fs::path& root, const PolyMesh& mesh, const std::vector<ProcMesh>& procs,
                          const std::string& t, bool doFields, const io::WriteOptions& opts, int logPrecision,
-                         const std::function<void()>& procTime, const char* tool, bool parallelForm = false) {
+                         const std::function<void()>& procTime, const char* tool, bool parallelForm = false,
+                         bool nbrSorted = false) {
     const fs::path faDir = root / "constant" / "finite-area" / "faMesh";
     const std::vector<label> faceLabels = fa::readFaceLabels((faDir / "faceLabels").string());
     const std::vector<fa::FaPatch> gPatches = fa::readFaBoundary((faDir / "faBoundary").string());
@@ -2575,12 +2578,12 @@ void decomposeFaMesh2412(const fs::path& root, const PolyMesh& mesh, const std::
             ++pf[static_cast<std::size_t>(p)].patchSize[pi];
         }
     }
-    if (parallelForm) {
+    if (parallelForm || nbrSorted) {
         for (int p = 0; p < nProcs; ++p) {
             ProcFa& P = pf[static_cast<std::size_t>(p)];
             auto& el = edgeList[static_cast<std::size_t>(p)];
             const auto byLocal = [&P](label a, label b) { return P.edgeMap.at(a) < P.edgeMap.at(b); };
-            for (std::size_t pi = 0; pi < gPatches.size(); ++pi) {
+            for (std::size_t pi = 0; parallelForm && pi < gPatches.size(); ++pi) {
                 const auto b = el.begin() + P.patchStart[pi];
                 std::sort(b, b + P.patchSize[pi], byLocal);
             }
@@ -2594,8 +2597,9 @@ void decomposeFaMesh2412(const fs::path& root, const PolyMesh& mesh, const std::
                 const int q = P.nbrProcs[k];
                 std::vector<label> es = P.nbrEdges[k];
                 const ProcFa& lo = pf[static_cast<std::size_t>(std::min(p, q))];
-                std::sort(es.begin(), es.end(),
-                          [&lo](label a, label b) { return lo.edgeMap.at(a) < lo.edgeMap.at(b); });
+                if (parallelForm)
+                    std::sort(es.begin(), es.end(),
+                              [&lo](label a, label b) { return lo.edgeMap.at(a) < lo.edgeMap.at(b); });
                 procsSorted.push_back(q);
                 edgesSorted.push_back(std::move(es));
             }
@@ -2851,6 +2855,10 @@ void decomposeFaMesh2412(const fs::path& root, const PolyMesh& mesh, const std::
 // values by its edgeProcAddressing (the patch field's type and entries from
 // the first processor), empty patches empty. Returns false when there are
 // no area fields. Edge fields are refused.
+// Set by redistributePar: area faces mapped through the volume mesh when the
+// area faceProcAddressing is v2606 makeFaMesh -parallel's edge list.
+bool gFaFaceAddrFromVolume = false;
+
 bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, const io::WriteOptions& opts,
                        const char* tool) {
     std::error_code ec;
@@ -2870,7 +2878,8 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
     if (fields.empty()) return false;
     std::cout << "Reconstructing FA fields\n\n";
     const fs::path gDir = root / "constant" / "finite-area" / "faMesh";
-    const std::size_t nF = fa::readFaceLabels((gDir / "faceLabels").string()).size();
+    const std::vector<label> gFaceLabels = fa::readFaceLabels((gDir / "faceLabels").string());
+    const std::size_t nF = gFaceLabels.size();
     const std::vector<fa::FaPatch> gPatches = fa::readFaBoundary((gDir / "faBoundary").string());
     struct ProcFaR {
         std::vector<fa::FaPatch> patches;
@@ -2887,6 +2896,31 @@ bool reconstructFa2412(const fs::path& root, int nProcs, const std::string& t, c
         R.patches = fa::readFaBoundary((d / "faBoundary").string());
         R.faceAddr = io::readSetLabels((d / "faceProcAddressing").string());
         R.edgeAddr = io::readSetLabels((d / "edgeProcAddressing").string());
+        const std::vector<label> fl = fa::readFaceLabels((d / "faceLabels").string());
+        if (R.faceAddr.size() != fl.size()) {
+            // v2606's makeFaMesh -parallel writes its edge addressing as
+            // faceProcAddressing (OpenFOAM's reconstructPar fails on it).
+            if (!gFaFaceAddrFromVolume)
+                io::refuse(tool, (d / "faceProcAddressing").string() +
+                                     ": not one entry per area face (v2606 makeFaMesh -parallel writes the edge "
+                                     "addressing there; OpenFOAM's reconstructPar fails on it too)");
+            // The area faces' undecomposed faces through the volume mesh's
+            // faceProcAddressing (turning index), then their serial area
+            // faces.
+            std::unordered_map<label, label> serialFace;
+            for (std::size_t i = 0; i < gFaceLabels.size(); ++i) serialFace[gFaceLabels[i]] = static_cast<label>(i);
+            const std::vector<label> vfa = io::readSetLabels(
+                (root / ("processor" + std::to_string(p)) / "constant/polyMesh/faceProcAddressing").string());
+            R.faceAddr.assign(fl.size(), -1);
+            for (std::size_t i = 0; i < fl.size(); ++i) {
+                const label v = vfa.at(static_cast<std::size_t>(fl[i]));
+                const auto it = serialFace.find((v < 0 ? -v : v) - 1);
+                if (it == serialFace.end())
+                    throw std::runtime_error(d.string() + ": area face " + std::to_string(i) +
+                                             " is not on the undecomposed area mesh");
+                R.faceAddr[i] = it->second;
+            }
+        }
         R.bAddr = io::readSetLabels((d / "boundaryProcAddressing").string());
         if (R.bAddr.size() != R.patches.size())
             throw std::runtime_error(d.string() + ": boundaryProcAddressing size differs from faBoundary");
@@ -5217,6 +5251,10 @@ void removeUncollated() {
     uncollatedDirs().clear();
 }
 
+// The caller keeps the processor directories uncollateProcessors wrote
+// (later readers in the same run leave them alone).
+void releaseUncollated() { uncollatedDirs().clear(); }
+
 // v2412 reads a collated case's processors<N>/ (decomposedBlockData files:
 // one "// processor<p>\n<n>\n(<n bytes>)" block per processor, the
 // FoamFile header in processor 0's block only) as if each processor had
@@ -7078,6 +7116,25 @@ int runReconstructParWith(const std::vector<std::string>& argv, const ParHooks* 
 // and the start time's area fields decomposed with them. The serial area
 // mesh is in the case already. Collated cases (processors<N>/) are read
 // and written collated.
+void redistributeAreaMesh2412(const std::string& caseDir, int nProcs, const std::string& timeName,
+                              const io::WriteOptions& opts, int precision, const char* tool) {
+    const fs::path root = fs::absolute(caseDir).lexically_normal();
+    const PolyMesh mesh = io::readPolyMesh(io::polyMeshDir(root.string()));
+    const std::vector<ProcMesh> procs = loadProcMeshes(root, fs::path(), mesh, nProcs, tool);
+    std::error_code ec;
+    bool fields = false;
+    for (const auto& e : fs::directory_iterator(root / timeName / "finite-area", ec)) fields |= e.is_regular_file(ec);
+    std::ostringstream quiet;
+    std::streambuf* old = std::cout.rdbuf(quiet.rdbuf());
+    struct Restore {
+        std::streambuf* b;
+        ~Restore() { std::cout.rdbuf(b); }
+    } restore{old};
+    decomposeFaMesh2412(root, mesh, procs, timeName, fields, opts, precision, [] {}, tool, false, true);
+}
+
+void setAreaFaceAddressingFromVolume(bool on) { gFaFaceAddrFromVolume = on; }
+
 AreaMeshParallelStats decomposeAreaMeshParallel2412(const std::string& caseDir, const std::string& timeName,
                                                     const io::WriteOptions& opts) {
     const char* tool = "makeFaMesh";

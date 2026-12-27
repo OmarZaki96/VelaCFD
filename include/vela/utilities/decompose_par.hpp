@@ -32,6 +32,18 @@ struct AreaMeshParallelStats {
     label nFields = 0;
     std::vector<std::pair<std::string, std::vector<std::string>>> fields;  // (type, names)
 };
+// redistributePar to another processor count (the volume mesh already
+// redistributed to processor0..nProcs-1 of caseDir, the undecomposed area
+// mesh in caseDir/constant/finite-area and its fields in caseDir/<time>): the
+// area mesh and fields decomposed onto the new processors as decomposePar
+// does, quietly.
+void redistributeAreaMesh2412(const std::string& caseDir, int nProcs, const std::string& timeName,
+                              const io::WriteOptions& opts, int precision, const char* tool);
+// reconstructPar of area fields: map area faces through the volume mesh's
+// faceProcAddressing where the area faceProcAddressing is v2606
+// makeFaMesh -parallel's edge list (otherwise refused, as OpenFOAM fails).
+void setAreaFaceAddressingFromVolume(bool on);
+
 AreaMeshParallelStats decomposeAreaMeshParallel2412(const std::string& caseDir, const std::string& timeName,
                                                     const io::WriteOptions& opts);
 

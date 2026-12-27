@@ -637,7 +637,19 @@ refused. Gate `redistributeParScotch2412`.
 `-no-finite-area` (v2412+) leaves the finite-area mesh and fields alone
 (filmPanel0 decomposes that way, then runs `makeFaMesh -parallel`).
 Redistributing a decomposed case that has an area mesh to another
-processor count (v2412's faMeshDistributor) is refused.
+processor count (`-overwrite`, v2412's faMeshDistributor) decomposes the
+undecomposed area mesh and the reconstructed area fields onto the new
+processor meshes, with processor patches ordered by neighbour as
+faMeshDistributor orders them, and notes it as an approximation (with
+method simple, the area meshes and fields are v2412's file for file;
+other splits are not checked). A collated case (`processors<N>`) is
+redistributed into `processors<new N>`; the new processors carry their
+addressing to the undecomposed mesh (cellProcAddressing and the others)
+in place of v2412's `procAddressing` map. filmPanel0's whole
+Allrun-parallel (4 to 12 processors) runs this way and gives v2606's film
+fields. Gate `filmShell`, case manningRedist. Refused: an area mesh with
+`-region`, without `-overwrite` or without the undecomposed area mesh,
+and redistributing a collated case to fewer processors.
 
 `-reconstruct` in v2412 cases also joins clouds, as v2412's
 parLagrangianDistributor does: each parcel's position on its processor mesh

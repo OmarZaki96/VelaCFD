@@ -240,8 +240,9 @@ control with Ds 1% larger).
 
 Refused in decomposed v2412+ cases: setFields on area fields and the
 surfaceCourantNumber function object (liquidFilmFoam's cylinder
-Allrun-parallel), and redistributing a decomposed area mesh to another
-processor count (filmPanel0's `redistributePar -overwrite`).
+Allrun-parallel). Redistributing a decomposed area mesh to another
+processor count (filmPanel0's `redistributePar -overwrite`) is described
+under redistributePar in utilities.md.
 
 ## Function objects: areaWrite
 

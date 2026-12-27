@@ -2017,7 +2017,10 @@ overInterPhaseChangeDyMFoam (Schnerr-Sauer only), overCompressibleInterDyMFoam
   and `T0`, gravity, surface tension, `Cf` gas friction, the
   ManningStrickler/quadraticProfile/linearProfile/DarcyWeisbach wall
   friction and the `dynamicContactAngle` force (`Utheta` or `Ttheta`, a
-  normal distribution from OpenFOAM's `Random(0)` sequence). Written as
+  normal distribution from OpenFOAM's `Random(0)` sequence; v2606 keeps
+  the angle as the field `dynamicContactAngle:theta`, read if present and
+  written with the film, so without `Utheta` and `Ttheta` each step adds a
+  sample to the last angle). Written as
   v2412 does under `<time>/finite-area/`. `makeFaMesh` reads
   `system/finite-area/faMeshDefinition` and writes
   `constant/finite-area/faMesh`; finite-area `limited` lnGrad schemes and

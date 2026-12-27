@@ -2896,10 +2896,10 @@ estimate = 15
 
 [[gate]]
 name = "filmShell"
-title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch) vs stored v2412 references"
+title = "velocityFilmShell (v2412 kinematicThinFilm on a wall patch; decomposed, redistributed with the area mesh, v2606 contact-angle field) vs stored v2412/v2606 references"
 shard = "solvers-2"
 script = "tests/finiteArea/film_shell_validation.sh"
-estimate = 60
+estimate = 90
 
 [[gate]]
 name = "of13TutorialGaps"
