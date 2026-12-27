@@ -1662,6 +1662,20 @@ script = "tests/io/foundation_les_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "bcVersions"
+title = "Boundary conditions that changed between OpenFOAM releases (v2412 wall-function blending and kLowRe coefficients, pressure-normal/directed inlet-outlet start values, outletInlet assignment, OpenFOAM 13 Spalding/rough/nutU wall functions, flowRate profile, ramp, fixedMean) against stored v1912, v2412 and OpenFOAM 13 results"
+shard = "heat-b"
+script = "tests/io/bc_version_validation.sh"
+estimate = 1
+
+[[gate]]
+name = "foundationExternalWall"
+title = "OpenFOAM 13/14 external heat-flux walls on a single-region fluid (externalTemperature without mode, alias with layers, OpenFOAM 14 layered h; Foundation walls fix their value) against stored OpenFOAM 13 and 14 results"
+shard = "heat-b"
+script = "tests/heatTransfer/foundation_external_wall_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "foundationVoFDamping"
 title = "OpenFOAM 13 VoFTurbulenceDamping fvModel (kEpsilon, kOmegaSST) against stored OpenFOAM 13 results"
 shard = "heat-b"
@@ -1817,7 +1831,7 @@ estimate = 1
 
 [[gate]]
 name = "v2412AutoPatch"
-title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers on radiative and baffle walls, vtkWrite of several regions) against stored v2412 results"
+title = "OpenFOAM v2412 multiRegionHeater_autoPatch (createPatch -allRegions autoPatch, AMI-mapped walls between separately meshed regions, v2412 contact layers on radiative and baffle walls, v2412 external-wall radiation and relaxation, vtkWrite of several regions) against stored v2412 results"
 shard = "heat-b"
 script = "tests/heatTransfer/v2412_auto_patch_validation.sh"
 estimate = 1

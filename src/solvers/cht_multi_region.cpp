@@ -26,6 +26,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/fv/external_wall_coeffs.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
@@ -835,59 +836,30 @@ void neighbourFacesKernel(label n, const FvMeshView nbr, const label* nbrFace, c
         });
 }
 
-// externalWallHeatFluxTemperature (v1912): mixed coefficients from the
-// mode, then relaxed towards the current wall temperature.
+// externalWallHeatFluxTemperature (OpenFOAM.com): the mixed coefficients
+// of each face (fv::externalWallFace: the v1912 or v2412 form).
 void externalWallKernel(label n, label start, const FvMeshView m, int mode, const scalar* kappaB, const scalar* TB,
                         scalar Qflux, const scalar* q, const scalar* h, scalar Ta, scalar solidRes, scalar emissivity,
                         scalar sigma, const scalar* qrB, scalar qrRelaxation, scalar* qrPrevious, scalar relaxation,
                         scalar* refValue, scalar* refGrad, scalar* valueFraction) {
+    const bool esi2412 = io::v2412Dialect();
+    const scalar hSmall = esi2412 ? (sizeof(scalar) == 8 ? scalar(1e-300) : scalar(1e-37)) : scalar(0);
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
             const label b = f - m.nInternalFaces;
-            const scalar Tp = TB[b];
-            const scalar kap = kappaB[b];
             scalar qr = 0;
             if (qrB) {
                 qr = qrRelaxation * qrB[b] + (1 - qrRelaxation) * qrPrevious[k];
                 qrPrevious[k] = qr;
             }
-            scalar rv = 0, rg = 0, vf = 0;
-            if (mode == 0) {
-                rg = (Qflux + qr) / kap;
-            } else if (mode == 1) {
-                rg = (q[k] + qr) / kap;
-            } else {
-                scalar hp = 1 / (1 / h[k] + solidRes);
-                scalar hpTa = hp * Ta;
-                if (emissivity > 0) {
-                    if (solidRes > 0) {
-                        // The radiation to the surroundings from the outer
-                        // surface temperature, behind the layers.
-                        const scalar lambda = h[k] / (h[k] + 1 / solidRes);
-                        const scalar Ts = lambda * Tp + (1 - lambda) * Ta;
-                        const scalar la = (1 - lambda) * Ta;
-                        const scalar la4 = la * la * la * la;
-                        hp += emissivity * sigma * (Ts * Ts * Ts * Ts - la4) / Tp;
-                        hpTa += emissivity * sigma * (la4 + Ta * Ta * Ta * Ta);
-                    } else {
-                        hp += emissivity * sigma * Tp * Tp * Tp;
-                        hpTa += emissivity * sigma * Ta * Ta * Ta * Ta;
-                    }
-                }
-                const scalar kdc = kap * m.deltaCoeffs[f];
-                if (qr < 0) {
-                    const scalar hpmqr = hp - qr / Tp;
-                    rv = hpTa / hpmqr;
-                    vf = hpmqr / (hpmqr + kdc);
-                } else {
-                    rv = (hpTa + qr) / hp;
-                    vf = hp / (hp + kdc);
-                }
-            }
-            valueFraction[k] = relaxation * vf + (1 - relaxation);
-            refValue[k] = relaxation * rv + (1 - relaxation) * Tp;
-            refGrad[k] = rg;
+            const fv::ExternalWallFace c =
+                fv::externalWallFace(esi2412, mode, TB[b], kappaB[b], kappaB[b] * m.deltaCoeffs[f], Qflux,
+                                     q ? q[k] : scalar(0), h ? h[k] : scalar(0), Ta, solidRes, emissivity, sigma, qr,
+                                     relaxation, refValue[k], valueFraction[k], hSmall);
+            valueFraction[k] = c.valueFraction;
+            refValue[k] = c.refValue;
+            refGrad[k] = c.refGrad;
         });
 }
 
