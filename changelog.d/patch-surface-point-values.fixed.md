@@ -1,0 +1,1 @@
+- `surfaces` patch surfaces with `interpolate true` interpolate each point in the face triangle that holds it, as OpenFOAM's sampledPatch (decomposed runs too); v2412 and later default to `interpolationScheme cellPoint`; decomposed ensight patch surfaces are written when the master holds none of their faces.

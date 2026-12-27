@@ -1,0 +1,19 @@
+FORMAT
+type: ensight gold
+
+GEOMETRY
+model:  data/00000000/geometry
+
+VARIABLE
+scalar per node:    1  T               data/********/T
+vector per node:    1  V               data/********/V
+
+TIME
+time set:               1
+number of steps:        1
+filename start number:  0
+filename increment:     1
+time values:
+  0.00000e+00
+
+# end

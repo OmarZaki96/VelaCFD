@@ -1338,6 +1338,10 @@ private:
     std::string topFormat_;  // the function object's surfaceFormat
     Format readFormat(const io::Dictionary& surfDict, const std::string& key) const;
     std::vector<label> tetBasePtIs_;  // polyMesh::tetBasePtIs, found once (kept surfaces)
+    // PolyMesh-numbered geometry for faceTriangleWeights (the FvMesh's
+    // numbers faces differently with coupled patches), of the time triGeoTime_.
+    MeshGeometry triGeo_;
+    double triGeoTime_ = -1e300;
     void faceTriangleWeights(label face, const Vec3& x, label tri[3], double w[3]);
     void writeBoundaryData(const std::string& surface, const std::string& field, const std::vector<double>& rows,
                            std::size_t width, int precision) const;

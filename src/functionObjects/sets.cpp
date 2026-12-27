@@ -1433,8 +1433,9 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
         markAll(*fo, markAll);
     }
     // Face values are the patch values; point values (interpolate true) are
-    // cellPoint's.
-    const std::string scheme = dict.getOrDefault<std::string>("interpolationScheme", "cell");
+    // cellPoint's (v2412+: interpolationScheme cellPoint by default).
+    const std::string scheme = dict.getOrDefault<std::string>(
+        "interpolationScheme", io::esiVersion() >= 2412 && !io::foundationDialect() ? "cellPoint" : "cell");
     // Surfaces are cut at construction and again at writes after the mesh
     // moved, so sampling at execute times changes nothing; fields made by other function objects are never
     // removed (they are recomputed when those run).
@@ -1484,7 +1485,8 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
     for (const io::Entry* y : opts.entries()) y->markUsed();
     Format f;
     const auto parallelNote = [&](const char* what) {
-        if (parallel::nRanks() > 1) {
+        // v2412+ merge the processors' points as VelaCFD does.
+        if (parallel::nRanks() > 1 && !(io::esiVersion() >= 2412 && !io::foundationDialect())) {
             io::notices().approximated(file, where,
                                        std::string("surfaces: ") + what +
                                            " files of parallel runs hold each processor's part in turn, with the "
@@ -1563,7 +1565,11 @@ Surfaces::Format Surfaces::readFormat(const io::Dictionary& d, const std::string
 // x's barycentric coordinates in it (the cell centre gets none).
 void Surfaces::faceTriangleWeights(label face, const Vec3& x, label tri[3], double w[3]) {
     const PolyMesh& mesh = host_.polyMesh();
-    const MeshGeometry& geo = host_.context().mesh().hostGeometry();
+    if (triGeo_.faceAreas.empty() || triGeoTime_ != host_.time()) {
+        triGeo_ = computeGeometry(mesh);
+        triGeoTime_ = host_.time();
+    }
+    const MeshGeometry& geo = triGeo_;
     if (tetBasePtIs_.empty()) tetBasePtIs_ = lagrangian::TrackMesh(mesh, geo).tetBasePtIs();
     const label* f = mesh.face(face);
     const label nv = mesh.faceSize(face);
@@ -4107,13 +4113,15 @@ void Surfaces::write() {
                         for (std::size_t c = 0; c < nc; ++c) r[3 + c] += wq * fv[f * nc + c];
                     }
                 }
-            } else if (s.interpolate && s.kept && s.type == "patch") {
-                // A kept patch surface on a moved mesh: its points, where
-                // they were, interpolated on the first face using each
-                // (sampledPatch::sampleOnPoints with cellPointWeight::
-                // findTriangle on that face's current triangles).
+            } else if (s.interpolate && s.type == "patch") {
+                // sampledPatch::sampleOnPoints: each point interpolated on
+                // the first face using it (cellPointWeight::findTriangle on
+                // that face's triangles: a degenerate first triangle gives
+                // its corners a third each); a kept patch surface on a moved
+                // mesh at its points where they were.
                 for (label k = 0; k < n; ++k) {
-                    const Vec3 x = s.geomPoints[static_cast<std::size_t>(k)];
+                    const Vec3 x = s.kept ? s.geomPoints[static_cast<std::size_t>(k)]
+                                          : host_.polyMesh().points[static_cast<std::size_t>(s.points[static_cast<std::size_t>(k)])];
                     double* r = rows.data() + static_cast<std::size_t>(k) * width;
                     r[0] = x.x;
                     r[1] = x.y;
@@ -4408,7 +4416,7 @@ void Surfaces::write() {
                     }
             }
             if (s.fmt.kind == Format::Ensight) {
-                if (s.offsets.empty()) continue;  // v1912 writes no empty surface
+                if (offsets.empty()) continue;  // v1912 writes no empty surface (all processors' faces)
                 EnsightSurfaceSeries& series = ensightSeries_[s.name];
                 const long long generation = s.iso ? s.generation : s.builtGen;
                 const bool meshChanged = series.geometryOf != generation;

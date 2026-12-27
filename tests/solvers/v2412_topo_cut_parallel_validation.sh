@@ -20,7 +20,11 @@
 # magnitude of its column, the vtk file identical apart from its first two
 # lines. p and U are set from the cell centres too, for forces on the
 # walls (writeFields yes): each processor's force and moment files to 1e-12.
-# Must-fail control: the planes and the forces' CofR moved by 1e-6 must FAIL.
+# Two patch surfaces with interpolate true in ensight (v2412's default
+# interpolationScheme cellPoint): one on a patch the master processor does
+# not have, one on two patches; every file identical (binary).
+# Must-fail control: the planes and the forces' CofR moved by 1e-6, and the
+# first patch surface on the other patch, must FAIL.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -54,7 +58,8 @@ vertices ((0 0 0) (1 0 0) (1.1 1 0) (0 0.9 0) (0 0 0.1) (1 0.05 0.12) (1.1 1 0.1
 blocks (hex (0 1 2 3 4 5 6 7) (8 6 3) simpleGrading (1 1.5 1));
 boundary
 (
-    walls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }
+    walls { type wall; faces ((0 4 7 3) (0 1 5 4) (3 7 6 2)); }
+    east { type wall; faces ((1 2 6 5)); }
     fb { type patch; faces ((0 3 2 1) (4 5 6 7)); }
 );
 X
@@ -91,6 +96,16 @@ functions
         surfaceFormat vtk; formatOptions { vtk { format ascii; } } fields (T V); interpolationScheme cellPoint;
         surfaces { d { type cuttingPlane; point (0.5 0.5 $(python3 -c "print(0.047 + $s)")); normal (0.1 0.05 1); interpolate true; } }
     }
+    pcuts
+    {
+        type surfaces; libs (sampling); writeControl writeTime;
+        surfaceFormat ensight; fields (T V);
+        surfaces
+        {
+            e { type patch; patches ($([ "$s" = 0 ] && echo east || echo walls)); interpolate true; }
+            w { type patch; patches (walls east); interpolate true; }
+        }
+    }
 }
 X
     } > "$c/system/controlDict"
@@ -121,7 +136,7 @@ s = open(d + '/C').read()
 m = re.search(r'internalField\s+nonuniform\s+List<vector>\s*(\d+)\s*\(', s)
 n = int(m.group(1))
 cs = [tuple(map(float, v.split())) for v in re.findall(r'\(([^()]+)\)', s[m.end():])[:n]]
-bf = 'boundaryField\n{\n    walls { type zeroGradient; }\n    fb { type zeroGradient; }\n}\n'
+bf = 'boundaryField\n{\n    walls { type zeroGradient; }\n    east { type zeroGradient; }\n    fb { type zeroGradient; }\n}\n'
 def write(name, cls, dims, kind, vals):
     with open(d + '/' + name, 'w') as f:
         f.write('/*---*\\\n| Version:  v2412 |\n\\*---*/\n')
@@ -144,6 +159,7 @@ PY
     mkdir -p "$REF/fields" "$REF/cuts" "$REF/forces"
     cp "$of/0/T" "$of/0/V" "$of/0/p" "$of/0/U" "$REF/fields/"
     cp "$of/postProcessing/cuts/0/"*.raw "$REF/cuts/"
+    cp -r "$of/postProcessing/pcuts" "$REF/pcuts"
     sed 1,2d "$of/postProcessing/vcuts/0/d.vtp" > "$REF/cuts/d.vtp"
     for p in 0 1 2 3; do
         for f in force moment; do cp "$of/processor$p/0/$f" "$REF/forces/$f.$p"; done
@@ -203,6 +219,25 @@ compareAll() {  # <dir>
     for f in "$REF/cuts/"*.raw; do
         compareTables "$c/postProcessing/cuts/0/$(basename "$f")" "$f" || bad=1
     done
+    # The ensight patch surfaces (binary): every file identical, the
+    # geometry's writer line (its third 80-byte string) apart.
+    python3 - "$REF/pcuts" "$c/postProcessing/pcuts" <<'PY' || bad=1
+import os, sys
+ref, out = sys.argv[1], sys.argv[2]
+ok = True
+for root, _, files in os.walk(ref):
+    for f in sorted(files):
+        r = os.path.join(root, f)
+        o = os.path.join(out, os.path.relpath(r, ref))
+        a = open(r, 'rb').read()
+        b = open(o, 'rb').read() if os.path.exists(o) else None
+        if f == 'geometry' and b is not None and len(a) == len(b):
+            a, b = a[:160] + a[240:], b[:160] + b[240:]
+        same = a == b
+        print('  pcuts/%s: %s' % (os.path.relpath(r, ref), 'identical' if same else 'differs  FAILED'))
+        ok = ok and same
+sys.exit(0 if ok else 1)
+PY
     if cmp -s "$REF/cuts/d.vtp" <(sed 1,2d "$c/postProcessing/vcuts/0/d.vtp" 2> /dev/null); then
         echo "  d.vtp: identical"
     else

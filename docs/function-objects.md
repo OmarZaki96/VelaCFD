@@ -427,7 +427,11 @@ the v1912 tutorials), written to
 `FACE_DATA` header, then the face centre and the patch value of each face
 of the listed patches, in OpenFOAM's raw layout. With `interpolate true`
 the file has `POINT_DATA`: the patch points, in the order the faces first
-use them, with their cellPoint point values. `triangulate true` on a
+use them, with their interpolated point values: each point is interpolated
+on the first face that uses it, at the point itself, in the triangle of the
+face's fan from its tet base point that holds it (all three weights 1/3 on
+a degenerate triangle), as OpenFOAM's sampledPatch. From v2412 the default
+`interpolationScheme` is `cellPoint` (v1912: `cell`). `triangulate true` on a
 patch surface is reported as ignored (the faces are written whole, as with
 v1912's default `triangulate false`).
 
