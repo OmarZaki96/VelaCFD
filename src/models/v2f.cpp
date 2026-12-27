@@ -82,6 +82,13 @@ void V2f::storeOldTimes() {
     v2_.storeOldTime();
 }
 
+void V2f::boundEpsilonV2f13() {
+    const scalar Cmu = Cmu_;
+    Cmu_ = CmuKEps_;
+    boundEpsilon13();
+    Cmu_ = Cmu;
+}
+
 void V2f::correctNutV2f() {
     const fv::FvView v = k_.context().view();
     const scalar Cmu = Cmu_, CmuKEps = CmuKEps_, nu0 = nu_;
@@ -95,10 +102,23 @@ void V2f::correctNutV2f() {
     const scalar* vb = v2_.boundary().data();
     scalar* ni = nut_.internal().data();
     scalar* nb = nut_.boundary().data();
+    // OpenFOAM 13/14: nut = min(boundEpsilon()/epsilon, Cmu v2 Ts()), whose
+    // second argument is evaluated first (GCC, right to left): Ts takes the
+    // epsilon before the bound, the first term the bounded one. Cmu v2 Ts
+    // goes to nut first, then the bound, then the min.
+    const bool f13 = foundation_;
+    if (f13) {
+        parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * vi[c] * v2fTs(ki[c], ei[c], vc ? vc[c] : nu0); });
+        parallel_for(
+            v.nBoundaryFaces, VELA_LAMBDA(label b) {
+                nb[b] = v.boundaryActive[b] != 0 ? Cmu * vb[b] * v2fTs(kb[b], eb[b], vf ? vf[b] : nu0) : scalar(0);
+            });
+        boundEpsilonV2f13();
+    }
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
-            const scalar Ts = v2fTs(ki[c], ei[c], vc ? vc[c] : nu0);
-            ni[c] = minS(CmuKEps * (ki[c] * ki[c]) / ei[c], Cmu * vi[c] * Ts);
+            const scalar b2 = f13 ? ni[c] : Cmu * vi[c] * v2fTs(ki[c], ei[c], vc ? vc[c] : nu0);
+            ni[c] = minS(CmuKEps * (ki[c] * ki[c]) / ei[c], b2);
         });
     parallel_for(
         v.nBoundaryFaces, VELA_LAMBDA(label b) {
@@ -106,8 +126,8 @@ void V2f::correctNutV2f() {
                 nb[b] = 0;
                 return;
             }
-            const scalar Ts = v2fTs(kb[b], eb[b], vf ? vf[b] : nu0);
-            nb[b] = minS(CmuKEps * (kb[b] * kb[b]) / eb[b], Cmu * vb[b] * Ts);
+            const scalar b2 = f13 ? nb[b] : Cmu * vb[b] * v2fTs(kb[b], eb[b], vf ? vf[b] : nu0);
+            nb[b] = minS(CmuKEps * (kb[b] * kb[b]) / eb[b], b2);
         });
     nutWallFunctions(k_);
     fixNutPatchValues();
@@ -246,7 +266,11 @@ void V2f::correct(bool finalIter) {
         relax(eqn, finalIter);
         if (wall_.nMaskedCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
-        bound(epsilon_, epsilonMin_);
+        // OpenFOAM 13/14 replace bound(epsilon, epsilonMin) by boundEpsilon.
+        if (foundation_)
+            boundEpsilonV2f13();
+        else
+            bound(epsilon_, epsilonMin_);
     }
 
     // Turbulent kinetic energy equation.

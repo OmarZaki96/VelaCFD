@@ -14,20 +14,21 @@
 // separator), dictionaryValue (an entry of a dictionary file or of a case
 // dictionary), environmentVariable, userValue and functionObjectValue (a
 // result another function object publishes).
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
-#include <unistd.h>
 
 #include "types.hpp"
 #include "vela/core/config.hpp"
@@ -104,8 +105,7 @@ std::string twoDigits(int v) {
 
 // OpenFOAM clock::date() and clock::clockTime() (local time).
 std::string dateNow() {
-    static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     const std::time_t t = std::time(nullptr);
     std::tm tm{};
     localtime_r(&t, &tm);
@@ -457,9 +457,9 @@ void FoamReport::write() {
             } else if (const auto b = builtins_.find(k.name); b != builtins_.end()) {
                 replaceAll(out[li], keyify(k.name), b->second);
             } else {
-                io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/template",
-                                      "foamReport: Unable to find substitution for " + k.name + " on line " +
-                                          std::to_string(li));
+                io::notices().ignored(
+                    dict_.sourceName(), "functions/" + name_ + "/template",
+                    "foamReport: Unable to find substitution for " + k.name + " on line " + std::to_string(li));
             }
         }
     }

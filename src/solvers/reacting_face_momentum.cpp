@@ -815,7 +815,8 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             Array<scalar> tb(nb);
             const SW o = {pStatic_->internal().data(), tb.data()};
             const scalar pRef = foundationPRef_;
-            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = maxS(pr(k, b) + r(k, b) * gh(k, b) + pRef, pMin); });
+            cellsAndFaces(
+                ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = maxS(pr(k, b) + r(k, b) * gh(k, b) + pRef, pMin); });
             assignBoundary(*pStatic_, tb);
         }
         pRghFromP();

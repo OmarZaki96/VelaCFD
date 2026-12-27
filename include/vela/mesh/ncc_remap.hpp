@@ -102,8 +102,7 @@ std::vector<NonConformalPatchFaceMap> nonConformalMappedPatchMaps(const NonConfo
 
 // A volumetric flux (phi).
 void remapNonConformalFlux(const NonConformalStitchLayout& before, const NonConformalStitchLayout& after,
-                           Array<scalar>& flux,
-                           const std::vector<char>* fixedOrigs = nullptr);
+                           Array<scalar>& flux, const std::vector<char>* fixedOrigs = nullptr);
 
 // The mesh flux: the new one (its original faces hold the swept volumes of
 // the whole faces) is unconformed on `after`; an old level (before ==
