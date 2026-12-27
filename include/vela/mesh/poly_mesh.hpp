@@ -78,6 +78,11 @@ struct PatchCoupling {
     bool amiPartnerGlobal{false};
     // Read from a mesh written with createAMIFaces (reconstructPar only).
     bool amiSplitRead{false};
+    // A cyclicAMI half gathered from a decomposed run: the number of faces
+    // of each process (process order). v2412 builds such an AMI as its
+    // distributed form (each process's source faces walked against the
+    // target faces near them). Empty: not gathered.
+    std::vector<label> gatheredProcFaces;
     // The number of original faces, and srcSize/tgtSize as v2412 writes
     // them (the owner side's source and target sizes, 0 on the neighbour).
     label amiOriginalSize{0};

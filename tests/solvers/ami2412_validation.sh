@@ -21,8 +21,14 @@
 # linear solver converged to 1e-14. The mesh is made by `vela blockMesh`.
 # U, p, k, omega and nut must agree within 1e-8 of their largest
 # reference value.
-# Must-fail control: the same case with a v1912 banner (v1912's AMI walk
-# and per-patch wall distance) must FAIL against the references.
+# AMIWeights files also of a decomposed -postProcess (4 processors: the
+# processors' patch points merged as v2412 merges them), and of a copy
+# whose AMI faces are warped at random, serial and decomposed: v2412's
+# decomposed AMI walks each processor's source faces against the target
+# faces near them, which there gives other weights than the serial walk.
+# Must-fail controls: the same case with a v1912 banner (v1912's AMI walk
+# and per-patch wall distance) must FAIL against the references; the warped
+# copy's decomposed statistics must FAIL against the serial ones.
 #
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference.
 #
@@ -171,6 +177,39 @@ EOD
     (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1) || { cat "$c/log.blockMesh"; exit 1; }
 }
 
+# perturbCase dir: the AMI patches' inner points moved radially at random
+# (amplitude 0.06, seed 2), each side on its own: warped faces whose
+# overlaps v2412's walk finds in an order-dependent way, so that the
+# decomposed AMI (each processor's own walk) differs from the serial one.
+perturbCase() {
+    python3 - "$1/constant/polyMesh" <<'PY'
+import math, random, re, sys
+d = sys.argv[1]
+txt = open(d + "/points").read()
+m = re.search(r"\n(\d+)\n\(\n", txt)
+n, st = int(m.group(1)), m.end()
+rows = txt[st:].split("\n")
+X = [list(map(float, l.strip("()").split())) for l in rows[:n]]
+ftxt = open(d + "/faces").read()
+m2 = re.search(r"\n(\d+)\n\(\n", ftxt)
+F = [list(map(int, re.match(r"\d+\((.*)\)", l).group(1).split())) for l in ftxt[m2.end():].split("\n")[:int(m2.group(1))]]
+b = open(d + "/boundary").read()
+random.seed(2)
+for name in ("AMI1", "AMI2"):
+    mm = re.search(name + r"\s*\{[^}]*?nFaces\s+(\d+);[^}]*?startFace\s+(\d+);", b, re.S)
+    nf, sf = int(mm.group(1)), int(mm.group(2))
+    for p in sorted(set(q for f in F[sf:sf + nf] for q in f)):
+        x, y, z = X[p]
+        a = math.atan2(y, x)
+        if z < 1e-9 or z > 0.3 - 1e-9 or a < 1e-9 or a > math.pi / 2 - 1e-9:
+            continue
+        r = math.hypot(x, y) + 0.06 * (2 * random.random() - 1)
+        X[p] = [r * math.cos(a), r * math.sin(a), z]
+open(d + "/points", "w").write(txt[:st] + "\n".join("(%.17g %.17g %.17g)" % tuple(v) for v in X) + "\n" +
+                               "\n".join(rows[n:]))
+PY
+}
+
 FIELDS_LIST="U p k omega nut"
 TIMES="0.002 0.004 0.006"
 
@@ -196,6 +235,17 @@ if [ -n "${MAKE_REFERENCE:-}" ]; then
     mkdir -p "$REF/AMIWeightsParallel"
     cp "$WORK/refPar/postProcessing/AMIWeights1/0/AMI1_src.vtp" "$WORK/refPar/postProcessing/AMIWeights1/0/AMI2_tgt.vtp" \
         "$REF/AMIWeightsParallel/"
+    # The perturbed case: serial and decomposed.
+    makeCase "$WORK/refPert" v2412
+    perturbCase "$WORK/refPert"
+    (cd "$WORK/refPert" && pimpleFoam -postProcess -time 0 > log.ser 2>&1 && mv postProcessing ppSer &&
+        decomposePar > log.decomposePar 2>&1 &&
+        $MPIRUN -np 4 pimpleFoam -postProcess -parallel -time 0 > log.par 2>&1 && mv postProcessing ppPar) ||
+        { tail -30 "$WORK/refPert/log.par"; exit 1; }
+    for k in Ser Par; do
+        mkdir -p "$REF/AMIWeightsPerturbed$k"
+        cp "$WORK/refPert/pp$k/AMIWeights1/0/"{AMI1_src.vtp,AMI2_tgt.vtp,AMIWeights.dat} "$REF/AMIWeightsPerturbed$k/"
+    done
     echo "reference written to $REF"
     exit 0
 fi
@@ -264,6 +314,39 @@ for f in AMI1_src.vtp AMI2_tgt.vtp; do
     compareVtp "$WORK/par/postProcessing/AMIWeights1/0/$f" "$REF/AMIWeightsParallel/$f" ||
         { echo "FAIL: ami2412 (decomposed $f)"; exit 1; }
 done
+# The perturbed case (warped AMI faces): serial and decomposed, each as
+# v2412's own run; the decomposed one walks each processor's source faces
+# against the target faces near them (its .dat differs from the serial).
+makeCase "$WORK/pert" v2412
+perturbCase "$WORK/pert"
+(cd "$WORK/pert" && "$BUILD/vela" -postProcess -time 0 > log.ser 2>&1 && mv postProcessing ppSer &&
+    "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+    $MPIRUN -np 4 "$BUILD/vela" -postProcess -parallel -time 0 > log.par 2>&1 && mv postProcessing ppPar) ||
+    { tail -30 "$WORK/pert/log.par"; exit 1; }
+for k in Ser Par; do
+    for f in AMI1_src.vtp AMI2_tgt.vtp; do
+        compareVtp "$WORK/pert/pp$k/AMIWeights1/0/$f" "$REF/AMIWeightsPerturbed$k/$f" ||
+            { echo "FAIL: ami2412 (perturbed $k $f)"; exit 1; }
+    done
+done
+# datRow <vela .dat> <reference .dat>: the statistics row within 1e-12.
+datRow() {
+    python3 - "$1" "$2" <<'PY'
+import sys
+def row(p):
+    r = [l for l in open(p) if not l.startswith("#")][-1].split()
+    return r[:3], [float(x) for x in r[3:] if x not in ("true", "false")]
+(ha, a), (hb, b) = row(sys.argv[1]), row(sys.argv[2])
+sys.exit(0 if ha == hb and len(a) == len(b) and all(abs(x - y) <= 1e-12 * max(1, abs(y)) for x, y in zip(a, b)) else 1)
+PY
+}
+datRow "$WORK/pert/ppPar/AMIWeights1/0/AMIWeights.dat" "$REF/AMIWeightsPerturbedPar/AMIWeights.dat" ||
+    { echo "FAIL: ami2412 (perturbed decomposed AMIWeights.dat)"; exit 1; }
+echo "== decomposed statistics against the serial run's (must FAIL)"
+if datRow "$WORK/pert/ppPar/AMIWeights1/0/AMIWeights.dat" "$REF/AMIWeightsPerturbedSer/AMIWeights.dat"; then
+    echo "FAIL: the must-fail control (decomposed AMI as the serial one) passed"
+    exit 1
+fi
 run v1912 v1912
 echo "== v1912 banner, v1912 AMI walk and wall distance (must FAIL)"
 if compare v1912; then

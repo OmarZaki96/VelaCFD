@@ -192,6 +192,15 @@ v2412 forms where VelaCFD has them; any other ESI case keeps v1912's.
   than 95% are walked again from the nearest target of each of their
   vertices, keeping the overlaps already found. The `AMIWeights` sums of
   the rotatingFanInRoom tutorial are identical to v2412's.
+  A pair split between processors is v2412's distributed AMI: each
+  processor walks its own source faces, in its order, against the target
+  faces whose bounding boxes overlap the leaf boxes of an AABB tree of its
+  source faces (its own processor's first, then the others in processor
+  order); a target face's overlaps are its own processor's walk's first,
+  then the others' in processor order. Where the walk depends on the face
+  order (warped faces) these weights differ from the serial ones, as
+  v2412's; the decomposed `AMIWeights` files of the propeller tutorial are
+  identical to v2606's. (v1912 forms keep one walk over the gathered pair.)
 - **Implicit cyclicAMI** (`useImplicit true` on a scalar field's cyclicAMI
   pair): the field's matrices couple the two sides as v2412's assembled
   matrix does. Each overlap of an owner-side face (the patch with the

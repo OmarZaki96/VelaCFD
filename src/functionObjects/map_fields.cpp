@@ -705,7 +705,10 @@ void AMIWeights::write() {
                 os << "\t" << file_->fmt(s[k].wMin) << "\t" << file_->fmt(s[k].wMax) << "\t" << file_->fmt(s[k].wAve)
                    << "\t" << s[k].nMin << "\t" << s[k].nMax << "\t" << file_->fmt(s[k].nAve);
             }
-            os << "\t" << std::endl;
+            // (v2606 ends the row with the last value; v1912 and v2412 with
+            // a tab.)
+            if (io::esiVersion() < 2606 || io::foundationDialect()) os << "\t";
+            os << std::endl;
         }
         if (log_) {
             auto cell = [](const std::string& v) {

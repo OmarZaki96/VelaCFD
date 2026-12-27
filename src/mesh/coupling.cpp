@@ -925,6 +925,216 @@ std::vector<Overlap> amiOverlapsV1912(const PolyMesh& mesh, const MeshGeometry& 
     return out;
 }
 
+// --- OpenFOAM v2412 distributed AMI (a cyclicAMI pair split between
+// processes, gathered) ----------------------------------------------------
+//
+// advancingFrontAMI::createExtendedTgtPatch + faceAreaWeightAMI::calculate:
+// each process walks its own source faces (in its order) against an
+// extended target patch: the target faces of every process whose bounding
+// box overlaps one of the leaf boxes of an AABBTree of the process's source
+// faces (equal spans, 3 levels, leaves of 100), its own process's first,
+// then the others in process order, each in its order (calcProcMap,
+// distributeAndMergePatches). The target faces' lists are sent back and
+// appended: the owning process's own walk first, then the others in
+// process order (mapDistributeBase::distribute with appendEqOp).
+
+namespace {
+
+struct DBox {
+    double lo[3], hi[3];
+};
+
+DBox emptyDBox() {
+    const double big = std::numeric_limits<double>::max();
+    return DBox{{big, big, big}, {-big, -big, -big}};
+}
+
+void addToDBox(DBox& b, const Vec3& x) {
+    const double v[3] = {double(x.x), double(x.y), double(x.z)};
+    for (int d = 0; d < 3; ++d) {
+        b.lo[d] = std::min(b.lo[d], v[d]);
+        b.hi[d] = std::max(b.hi[d], v[d]);
+    }
+}
+
+// boundBox::inflate: grown by factor * |max - min| in every direction.
+void inflateDBox(DBox& b, double factor) {
+    const double dx = b.hi[0] - b.lo[0], dy = b.hi[1] - b.lo[1], dz = b.hi[2] - b.lo[2];
+    const double d = factor * std::sqrt(dx * dx + dy * dy + dz * dz);
+    for (int k = 0; k < 3; ++k) b.lo[k] -= d, b.hi[k] += d;
+}
+
+bool dboxOverlaps(const DBox& a, const DBox& b) {
+    return a.lo[0] <= b.hi[0] && b.lo[0] <= a.hi[0] && a.lo[1] <= b.hi[1] && b.lo[1] <= a.hi[1] && a.lo[2] <= b.hi[2] &&
+           b.lo[2] <= a.hi[2];
+}
+
+// AABBTree<face>::createBoxes with equalBinSize false (the geometric
+// middle of the longest side), maxLevel 3, minLeafSize 100, tolerance
+// 1e-4: the leaf boxes.
+void aabbLeaves(const std::vector<std::vector<Vec3>>& faces, const std::vector<label>& ids, const DBox& bb, int level,
+                std::vector<DBox>& leaves) {
+    constexpr int maxLevel = 3;
+    constexpr std::size_t minLeafSize = 100;
+    constexpr double tolerance = 1e-4;
+    int maxDir = 0;
+    double best = 0;
+    for (int d = 0; d < 3; ++d) {
+        const double dist = bb.hi[d] - bb.lo[d];
+        if (dist > best) best = dist, maxDir = d;
+    }
+    const double maxSpan = bb.hi[maxDir] - bb.lo[maxDir];
+    const double pivot = bb.lo[maxDir] + 0.5 * maxSpan;
+    const double divMin = pivot + tolerance * maxSpan;
+    const double divMax = pivot - tolerance * maxSpan;
+    std::vector<label> minIds, maxIds;
+    DBox minBb = emptyDBox(), maxBb = emptyDBox();
+    for (const label i : ids) {
+        bool addMin = false, addMax = false;
+        for (const Vec3& x : faces[static_cast<std::size_t>(i)]) {
+            const double c = maxDir == 0 ? double(x.x) : maxDir == 1 ? double(x.y) : double(x.z);
+            addMin = addMin || c < divMin;
+            addMax = addMax || c > divMax;
+            if (addMin && addMax) break;
+        }
+        if (addMin) {
+            minIds.push_back(i);
+            for (const Vec3& x : faces[static_cast<std::size_t>(i)]) addToDBox(minBb, x);
+        }
+        if (addMax) {
+            maxIds.push_back(i);
+            for (const Vec3& x : faces[static_cast<std::size_t>(i)]) addToDBox(maxBb, x);
+        }
+    }
+    if (!minIds.empty()) inflateDBox(minBb, 0.01);
+    if (!maxIds.empty()) inflateDBox(maxBb, 0.01);
+    bool addMin = minIds.size() > minLeafSize && level < maxLevel;
+    bool addMax = maxIds.size() > minLeafSize && level < maxLevel;
+    if (ids.size() <= minIds.size() + minLeafSize / 2 || ids.size() <= maxIds.size() + minLeafSize / 2)
+        addMin = addMax = false;
+    if (addMin)
+        aabbLeaves(faces, minIds, minBb, level + 1, leaves);
+    else
+        leaves.push_back(minBb);
+    if (addMax)
+        aabbLeaves(faces, maxIds, maxBb, level + 1, leaves);
+    else
+        leaves.push_back(maxBb);
+}
+
+}  // namespace
+
+// p, nb: the gathered halves (gatheredProcFaces set on both), nb's faces
+// on p's side in nbPoly. Empty with `handled` false when the pair has a
+// transform (the gathered walk then stays).
+std::vector<Overlap> amiOverlapsDistributed(const PolyMesh& mesh, const Patch& p, const Patch& nb,
+                                            const std::vector<std::vector<Vec3>>& nbPoly, bool& handled) {
+    handled = false;
+    for (label j = 0; j < nb.size; ++j) {
+        const std::vector<Vec3> x = facePoints(mesh, nb.start + j);
+        const std::vector<Vec3>& y = nbPoly[static_cast<std::size_t>(j)];
+        if (x.size() != y.size()) return {};
+        for (std::size_t k = 0; k < x.size(); ++k)
+            if (!(x[k].x == y[k].x && x[k].y == y[k].y && x[k].z == y[k].z)) return {};
+    }
+    const bool pIsSource = &p < &nb;
+    const Patch& sp = pIsSource ? p : nb;
+    const Patch& tp = pIsSource ? nb : p;
+    const std::vector<label>& nsr = sp.coupling.gatheredProcFaces;
+    const std::vector<label>& ntr = tp.coupling.gatheredProcFaces;
+    const std::size_t nr = nsr.size();
+    if (ntr.size() != nr) return {};
+    std::vector<label> s0(nr + 1, 0), t0(nr + 1, 0);
+    for (std::size_t r = 0; r < nr; ++r) s0[r + 1] = s0[r] + nsr[r], t0[r + 1] = t0[r] + ntr[r];
+    if (s0[nr] != sp.size || t0[nr] != tp.size) return {};
+    handled = true;
+    std::vector<std::vector<Vec3>> sPoly(static_cast<std::size_t>(sp.size)), tPoly(static_cast<std::size_t>(tp.size));
+    for (label i = 0; i < sp.size; ++i) sPoly[static_cast<std::size_t>(i)] = facePoints(mesh, sp.start + i);
+    for (label j = 0; j < tp.size; ++j) tPoly[static_cast<std::size_t>(j)] = facePoints(mesh, tp.start + j);
+    std::vector<DBox> tBox(static_cast<std::size_t>(tp.size));
+    for (label j = 0; j < tp.size; ++j) {
+        tBox[static_cast<std::size_t>(j)] = emptyDBox();
+        for (const Vec3& x : tPoly[static_cast<std::size_t>(j)]) addToDBox(tBox[static_cast<std::size_t>(j)], x);
+    }
+    // Per target face: (walking process, overlap), in walk order.
+    std::vector<std::vector<std::pair<std::size_t, Overlap>>> tgtLists(static_cast<std::size_t>(tp.size));
+    std::vector<Overlap> out;
+    for (std::size_t r = 0; r < nr; ++r) {
+        if (nsr[r] == 0) continue;
+        // The source faces' leaf boxes (the tree's top box: the faces'
+        // points, inflated by 1%).
+        std::vector<std::vector<Vec3>> faces(sPoly.begin() + s0[r], sPoly.begin() + s0[r + 1]);
+        DBox top = emptyDBox();
+        for (const auto& f : faces)
+            for (const Vec3& x : f) addToDBox(top, x);
+        inflateDBox(top, 0.01);
+        std::vector<label> ids(faces.size());
+        for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = static_cast<label>(i);
+        std::vector<DBox> leaves;
+        aabbLeaves(faces, ids, top, 0, leaves);
+        // The extended target patch: own process's faces first.
+        std::vector<label> ext;
+        auto take = [&](std::size_t q) {
+            for (label j = t0[q]; j < t0[q + 1]; ++j)
+                for (const DBox& b : leaves)
+                    if (dboxOverlaps(b, tBox[static_cast<std::size_t>(j)])) {
+                        ext.push_back(j);
+                        break;
+                    }
+        };
+        take(r);
+        for (std::size_t q = 0; q < nr; ++q)
+            if (q != r) take(q);
+        if (ext.empty()) continue;  // (OpenFOAM: "source faces but no target faces")
+        // The walk on a mesh of the two lists (points keep their identity:
+        // the gathered points, shared ones merged).
+        PolyMesh sub;
+        sub.points = mesh.points;
+        sub.faceOffsets.push_back(0);
+        auto addFace = [&](label f) {
+            for (label k = 0; k < mesh.faceSize(f); ++k) sub.faceVertices.push_back(mesh.face(f)[k]);
+            sub.faceOffsets.push_back(static_cast<label>(sub.faceVertices.size()));
+            sub.owner.push_back(0);
+        };
+        for (label i = s0[r]; i < s0[r + 1]; ++i) addFace(sp.start + i);
+        for (const label j : ext) addFace(tp.start + j);
+        sub.nCells = 1;
+        Patch S = sp, T = tp;
+        S.start = 0;
+        S.size = nsr[r];
+        T.start = nsr[r];
+        T.size = static_cast<label>(ext.size());
+        S.coupling.gatheredProcFaces.clear();
+        T.coupling.gatheredProcFaces.clear();
+        sub.patches = {S, T};
+        MeshGeometry sg;
+        sg.faceAreas.assign(sub.owner.size(), Vec3{0, 0, 0});
+        const Patch& subS = sub.patches[0];
+        const Patch& subT = sub.patches[1];
+        if (pIsSource) {
+            std::vector<std::vector<Vec3>> tp2;
+            for (const label j : ext) tp2.push_back(tPoly[static_cast<std::size_t>(j)]);
+            for (const Overlap& o : amiOverlapsV1912(sub, sg, subS, subT, tp2, true))
+                out.push_back({s0[r] + o.i, ext[static_cast<std::size_t>(o.j)], o.area, o.faceArea});
+        } else {
+            const std::vector<std::vector<Vec3>> sp2(sPoly.begin() + s0[r], sPoly.begin() + s0[r + 1]);
+            for (const Overlap& o : amiOverlapsV1912(sub, sg, subT, subS, sp2, true)) {
+                const label j = ext[static_cast<std::size_t>(o.i)];
+                tgtLists[static_cast<std::size_t>(j)].push_back({r, {j, s0[r] + o.j, o.area, o.faceArea}});
+            }
+        }
+    }
+    if (!pIsSource) {
+        for (std::size_t q = 0; q < nr; ++q)
+            for (label j = t0[q]; j < t0[q + 1]; ++j) {
+                auto& l = tgtLists[static_cast<std::size_t>(j)];
+                std::stable_partition(l.begin(), l.end(), [&](const auto& e) { return e.first == q; });
+                for (const auto& e : l) out.push_back(e.second);
+            }
+    }
+    return out;
+}
+
 template <class Map>
 std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb,
                                  const Map& toThisSide, const PeriodicImage& image) {
@@ -952,8 +1162,14 @@ std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, co
                                  ": the neighbour faces do not map to this side (no transform found)");
     // cyclicAMI: OpenFOAM v1912's own walk (cyclicACMI and the periodic
     // images keep the overlap search below).
-    if (image.k == 0 && p.type == "cyclicAMI" && nb.type == "cyclicAMI")
+    if (image.k == 0 && p.type == "cyclicAMI" && nb.type == "cyclicAMI") {
+        if (io::v2412Dialect() && !p.coupling.gatheredProcFaces.empty() && !nb.coupling.gatheredProcFaces.empty()) {
+            bool handled = false;
+            std::vector<Overlap> d = amiOverlapsDistributed(mesh, p, nb, nbPoly, handled);
+            if (handled) return d;
+        }
         return amiOverlapsV1912(mesh, g, p, nb, nbPoly, io::v2412Dialect());
+    }
     meanSize = nPoly > 0 ? meanSize / nPoly : 1;
     const double h = std::max(meanSize, 1e-300);
     const double tol = 1e-6 * h;
