@@ -1317,8 +1317,12 @@ void FluidThermo::initEnergy() {
             parallel_for(mp.size(), VELA_LAMBDA(label k) { rv[k] = hb[b0 + k]; });
             continue;
         }
-        // Gradient and mixed: refGrad = snGrad of the initial values; mixed
-        // keeps the value fraction and reference value of T's condition.
+        // Gradient and mixed: refGrad = snGrad of the initial values. Mixed
+        // starts with valueFraction 0 (OpenFOAM's mixedEnergy constructor,
+        // every release) until its first update copies T's: an energy
+        // evaluated before that keeps the initial face values, not T's
+        // reference value (an inletOutlet T whose inletValue differs from
+        // its value: T 0.2% off at the first step).
         scalar* rg = mp.refGrad().data();
         parallel_for(
             mp.size(), VELA_LAMBDA(label k) {
@@ -1327,7 +1331,8 @@ void FluidThermo::initEnergy() {
             });
         if (heKind_[i] == heMixed) {
             const auto& Tm = dynamic_cast<const fv::MixedPatchField<scalar>&>(T_->patchField(i));
-            mem::copyBackendToBackend(mp.valueFraction().data(), Tm.valueFraction().data(), mp.size() * sizeof(scalar));
+            scalar* vfh = mp.valueFraction().data();
+            parallel_for(mp.size(), VELA_LAMBDA(label k) { vfh[k] = scalar(0); });
             scalar* rv = mp.refValue().data();
             const scalar* Trv = Tm.refValue().data();
             forThermoFaces(

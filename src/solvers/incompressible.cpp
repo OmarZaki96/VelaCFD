@@ -91,6 +91,7 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
         start_ = t_ = startTime / userScale_;
         dt_ = dt0_ = control_.deltaT;
     }
+    begin_ = start_;
     initDt_ = writtenDt0_ = dt_;
     basePrecision_ = control_.timePrecision;
     name_ = io::timeName(t_ * userScale_, control_);
@@ -99,6 +100,13 @@ RunTime::RunTime(const io::ControlDict& control, double startTime, long long sta
     if (sa != "endTime" && sa != "writeNow" && sa != "noWriteNow" && sa != "nextWrite")
         throw std::runtime_error("controlDict: stopAt " + sa +
                                  " is not valid (endTime, writeNow, noWriteNow, nextWrite)");
+}
+
+void RunTime::setBeginTime(double userBegin) {
+    begin_ = userBegin / userScale_;
+    const std::string& wc = control_.writeControl;
+    if ((wc == "runTime" || wc == "adjustableRunTime" || wc == "adjustable") && control_.writeInterval > 0)
+        writeTimeIndex_ = static_cast<long long>(((t_ - begin_) + 0.5 * dt_) / control_.writeInterval);
 }
 
 bool RunTime::running() const { return t_ < control_.endTime - 0.5 * dt_; }
@@ -130,7 +138,7 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
 void RunTime::adjustDeltaTForWrite() {
     const double wi = control_.writeInterval;
     if (wi <= 0) return;
-    double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - start_));
+    double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - begin_));
     if (nextAction_ && io::foundationDialect()) toNext = std::min(toNext, nextAction_(t_));
     const double nSteps = toNext / dt_;
     if (nSteps < 2147483647.0 && io::foundationDialect()) {
@@ -166,7 +174,7 @@ void RunTime::increment() {
         const long long wi = std::max<long long>(1, static_cast<long long>(control_.writeInterval));
         writeTime_ = index_ % wi == 0;
     } else if (wc == "runTime" || wc == "adjustableRunTime" || wc == "adjustable") {
-        const long long wIndex = static_cast<long long>(((t_ - start_) + 0.5 * dt_) / control_.writeInterval);
+        const long long wIndex = static_cast<long long>(((t_ - begin_) + 0.5 * dt_) / control_.writeInterval);
         if (wIndex > writeTimeIndex_) {
             writeTime_ = true;
             writeTimeIndex_ = wIndex;
@@ -466,6 +474,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     log_ << "Create time\n\n";
     const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
     double restartDt = 0, restartDt0 = 0;
+    double beginTime = t0.value;
     {
         const std::string tf = case_.dataDir() + "/" + t0.name + "/uniform/time";
         if (io::fileExists(tf)) {
@@ -474,8 +483,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             const io::Dictionary d = io::readDictionary(tf, po);
             d.readIfPresent("deltaT", restartDt);
             d.readIfPresent("deltaT0", restartDt0);
+            if (io::foundationDialect()) d.readIfPresent("beginTime", beginTime);
         }
     }
+    // OpenFOAM 13/14 Time::setControls: controlDict's beginTime, else the
+    // start time's uniform/time, else the start time.
+    if (io::foundationDialect()) control.dict.readIfPresent("beginTime", beginTime);
     restartDeltaT0_ = restartDt0;
     // Engine solvers: crankConRod runs in crank-angle degrees.
     double userScale = 1;
@@ -528,6 +541,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // (a fixed time step comes from controlDict, as edited).
     if (control.adjustTimeStep && restartDt > 0) {
         time_->setRestartDeltaT(restartDt, restartDt0 > 0 ? restartDt0 : restartDt);
+    }
+    if (io::foundationDialect()) {
+        time_->setBeginTime(beginTime);
+        io::setFoundationBeginTime(beginTime);
     }
     startTimeName_ = t0.name;
     startTimeValue_ = t0.value;

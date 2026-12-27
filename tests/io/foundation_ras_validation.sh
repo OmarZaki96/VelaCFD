@@ -133,7 +133,7 @@ setUp() {  # dir variant coefficient-entry
     # The models added later carry their transported fields with upwind: on
     # the uniform initial fields limitedLinear decides its limiter on
     # round-off (OpenFOAM against itself differs there too).
-    case "$m" in LamBremhorstKE | LienCubicKE | LRR | SSG | kkLOmega) tconv=upwind ;; esac
+    case "$m" in LamBremhorstKE | LienCubicKE | LRR | SSG | kkLOmega | kOmega2006) tconv=upwind ;; esac
     [ "$m" != "${2%Parallel}" ] && extra="nutMaxCoeff 10; "
     rm -rf "$c"; mkdir -p "$c/0" "$c/constant" "$c/system"
     { header dictionary blockMeshDict
@@ -275,7 +275,7 @@ EOF
         'type zeroGradient;' 'type fixedValue; value uniform 1e-5;'
 }
 
-MODELS=${VELA_RAS_MODELS:-"kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded kOmega kOmegaBounded v2fBounded SpalartAllmaras LamBremhorstKE LienCubicKE LRR SSG kkLOmega realizableKE"}
+MODELS=${VELA_RAS_MODELS:-"kEpsilon kOmegaSST kEpsilonBounded kOmegaSSTBounded kOmega kOmegaBounded v2fBounded SpalartAllmaras LamBremhorstKE LienCubicKE LRR SSG kkLOmega kOmega2006 realizableKE"}
 if [ -z "${VELA_RAS_MODELS:-}" ]; then
     if command -v mpirun > /dev/null; then
         MODELS="$MODELS kEpsilonParallel kOmegaSSTParallel"
@@ -315,6 +315,8 @@ coeffs() {  # variant control
         SSG:1) echo "C1 3.4001;" ;;
         kkLOmega:0) echo "A0 4.04;" ;;
         kkLOmega:1) echo "A0 4.0401;" ;;
+        kOmega2006:0) echo "beta0 0.0708;" ;;
+        kOmega2006:1) echo "beta0 0.0709;" ;;
         realizableKE:0) echo "A0 4;" ;;
         realizableKE:1) echo "A0 4.0001;" ;;
     esac

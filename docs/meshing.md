@@ -69,8 +69,14 @@ stretched back; layer thicknesses are then relative to the cell's extent
 along the wall normal), `locationInMesh`, surfaces `{ type triSurfaceMesh;
 file <name>; regions { <region> { name <patch>; } } }` as in
 snappyHexMesh,
-`refinement { surfaces regions resolveFeatureAngle nCellsBetweenLevels }`
-(a region may add `gapLevel (n min max)` and `gapMode mixed|inside|outside`:
+`refinement { surfaces regions limits resolveFeatureAngle nCellsBetweenLevels }`
+(a surface may add `curvatureLevel (n start max ignore)`, as snappyHexMesh:
+its cubes are refined until n of them span the surface's radius of
+curvature, up to level max, radii below a cube of level ignore not counted
+(-1: all) and points on sharp edges (past resolveFeatureAngle) left to the
+surface's level; `limits { <box> { mode inside|outside; level l; } }` holds
+the surface triangles inside, or outside, the box to level l;
+a region may add `gapLevel (n min max)` and `gapMode mixed|inside|outside`:
 cubes of level min up to max are split until a gap between facing walls
 holds n cubes, measured from the surface across to the facing one as
 snappyHexMesh's small-gap refinement; a max above 12 means 12;
@@ -739,7 +745,8 @@ other meshers to polyhedra.
 ### Inputs
 
 `system/polyHexcoreMeshDict`, close to `snappyHexMeshDict` so cases convert
-easily:
+easily. Without one, the case's `snappyHexMeshDict` is translated on the
+fly (see the [user guide](poly-hexcore-guide.md#meshing-from-a-snappyhexmeshdict)):
 
 ```
 geometry          // triangulated surfaces (STL, OBJ, legacy VTK), searchable boxes

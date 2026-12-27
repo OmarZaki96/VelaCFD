@@ -60,13 +60,85 @@ turbineSiting does), use `domain { background true; cellSize h; }`. To mesh
 the inside of a closed surface, give `domain { cellSize h; }` with no
 `min`/`max`.
 
-Converting a `snappyHexMeshDict`: `geometry`, `refinementSurfaces`
-(as `refinement { surfaces }`), `refinementRegions` (as
-`refinement { regions }`), the gap levels and `locationInMesh` carry over
-almost as they are. Zone keys (`faceZone`, `cellZone`, `cellZoneInside`,
-`faceType`) carry over too. `features` (eMesh files) are not needed: sharp
-edges come from the surface itself (`sharpEdgeAngle`, 45 degrees by
-default). The blockMesh background is replaced by `domain`.
+## Meshing from a snappyHexMeshDict
+
+With no `system/polyHexcoreMeshDict`, `vela polyHexcoreMesh` reads the
+case's `system/snappyHexMeshDict` (OpenFOAM v1912, v2412 or 13 forms) and
+the blockMesh background in `constant/polyMesh`, so an OpenFOAM case meshes
+as it is:
+
+```
+vela blockMesh
+vela polyHexcoreMesh                         # reads snappyHexMeshDict
+vela polyHexcoreMesh -writeDict system/polyHexcoreMeshDict   # or write it out to edit
+```
+
+`-fromSnappy` uses the snappyHexMeshDict even when a polyHexcoreMeshDict
+exists. What carries over:
+
+- `geometry`: surface files (`triSurfaceMesh`, `triSurface`,
+  `closedTriSurfaceMesh`, `distributedTriSurfaceMesh`) with their
+  `regions` renames, and boxes, spheres (also `radius (rx ry rz)`),
+  cylinders and collections;
+- the background: a uniform box of hexes becomes `domain` (its sides
+  named after the blockMesh patches on them); any other background is
+  meshed inside its boundary (`domain { background true; }`) with cubes of
+  its mean cell size;
+- `locationInMesh` (or OpenFOAM 13's `insidePoint`), `refinementSurfaces`
+  (levels, regions, `patchInfo`, zones with `cellZoneInside` or OpenFOAM
+  13's `mode`), `refinementRegions` (below), `resolveFeatureAngle`,
+  `nCellsBetweenLevels`, box gap levels, a surface's `curvatureLevel`
+  and `limitRegions` boxes (they hold the surface refinement inside, or
+  outside, to their level);
+- `snap false`: the staircase core (`cutCells false`), as snappyHexMesh's
+  castellated mesh; background sides of type `empty` stay empty;
+- layers: `nSurfaceLayers` (the largest count on every layered patch),
+  `expansionRatio` and `finalLayerThickness` with `relativeSizes true`.
+  Layer entries that name no patch are skipped, as snappyHexMesh does.
+
+What does not, reported as notices: `features` (sharp edges come from the
+surface itself), `snapControls`, `meshQualityControls`,
+`gapLevelIncrement`, `faceZoneControls`, gap levels on surfaces,
+limitRegions of other shapes or on refinement regions, absolute
+layer sizes and more than one `locationsInMesh` region (the first one is
+kept). `castellatedMesh false` is refused. Without an OpenFOAM
+installation, `#includeEtc` files are read as empty (they hold the mesh
+quality defaults, which polyHexcoreMesh does not use).
+
+On the 125 snappyHexMesh tutorials of v1912, v2412 and OpenFOAM 13
+(December 2026), 107 mesh straight from their snappyHexMeshDict: 82 pass
+every checkMesh test, 2 fail its 2-D checks (relativeMotion's box, which
+the tutorial refines in 3-D and then extrudes: snappyHexMesh's mesh fails
+them too) and 23 have a few skewed faces (motorBike's tiny rim
+triangles, propeller tips, mixerVesselAMI, a rigidBodyHull overset part;
+`skewRefinement` clears most). snappyHexMesh's own meshes of those
+tutorials fail the same check (v2412: motorBike 13 skewed faces, propeller
+4, mixerVesselAMI 2, overset-2 27). Of the rest, 12 are refused
+(`castellatedMesh false`, the adjoint reEval cases whose dictionary
+and surface come from an earlier optimisation run, and 5 multi-region
+cases with several `locationsInMesh`), 2 fail
+(annularCombustorTurbine's sector background with single-triangle
+blades), 2 need a surface that 13 Allrun steps make
+(distributedTriSurfaceMesh), and 2 are foamyHexMesh cases whose Allrun
+never runs snappyHexMesh.
+
+## Refinement regions
+
+`refinement { regions { ... } }` takes snappyHexMesh's modes on any closed
+shape of `geometry` (a box, sphere, cylinder, collection or surface file):
+
+```
+regions
+{
+    refinementBox { mode inside;  level 4; }                 // cubes whose centre is inside
+    rotatingZone  { mode inside;  levels ((1e15 3)); }       // snappyHexMesh's form
+    farField      { mode outside; level 1; }
+    hull          { mode distance; levels ((0.1 5) (0.4 3)); } // bands from the surface
+}
+```
+
+A shape that is only a refinement region (not listed under `surfaces`) is
+not a wall. `gapLevel` works on boxes in mode inside only.
 
 ## Recipes
 
@@ -172,6 +244,21 @@ on a poly-hexcore mesh with the same levels:
 | turbineSiting | flow speed at the two turbines | -1.0%, -0.1% |
 | injectorPipe | tracer flow through 3 planes | within the planes' own sampling error |
 | iglooWithFridges | air warming | 6.3 K against 7.6 K (one level finer moves snappyHexMesh's own result by 2 K) |
+| cylinder2D (Re 100; walls and snapping on, 180 x 120 background) | drag, lift swing, shedding frequency | -0.7%, -0.3%, +0.1% (21k cells each; meshing 0.4 s against 1.3 s) |
+| airfoilWithLayers, no layers (SA, 8 degrees) | lift, drag at surface levels 2, 3, 4 | lift +9%, +4%, +2.7%; drag within 1-2.5%; poly-hexcore is nearer the finest result at each level, with 1.3 to 2.6 times the cells |
+| airfoilWithLayers, 20 layers | lift at levels 2, 3 | 0.496, 0.521 (finest unlayered 0.53); snappyHexMesh 0.376, then diverges at level 3 |
+| rotatingFanInRoom, from its snappyHexMeshDict (151k against 135k cells) | fan torque over the last half second | 0.432 against 0.429-0.448 N m (snappyHexMesh's swings more) |
+| iglooWithFridges, from its snappyHexMeshDict (7.5k against 10.5k cells) | air warming, 2,000 iterations | 8.4 K against 8.5 K |
+| cyclone, gas only (steady k-omega SST) | pressure drop at the tutorial's cubes, then cubes half the size | 504 against 638 Pa, then 974 against about 1,010 Pa: both move 50-90%, poly-hexcore trails by about one level |
+
+On coarse meshes poly-hexcore usually needs about one more level than
+snappyHexMesh for the same answer (motorBike, the box, cyclone). Where a
+surface has no refinement at all (cyclone's level 0), raise its level by
+one: the cyclone's pressure drop then matches snappyHexMesh's at the same
+level (786-815 against 761-776 Pa, with 22% more cells). OpenFOAM's own
+simpleFoam on the two level-0 cyclone meshes gives 496 and 558 Pa. The
+level-0 snappyHexMesh case has two steady states (558 and about 640 Pa),
+and the solver's path picks one, so compare 504 with 558 there.
 
 ## Speed and memory
 
@@ -190,6 +277,8 @@ The mesh is the same, byte for byte, at any thread count.
 ## When to use snappyHexMesh instead
 
 - Rotational cyclic sectors (annularCombustorTurbine): not supported.
+- Multi-region meshes (several `locationsInMesh`, for chtMultiRegionFoam):
+  refused.
 - Adding layers to an existing mesh (`castellatedMesh false`): not
   supported.
 - Zones whose edges meet a wall at a rim (mixerVesselAMI): a few skewed
