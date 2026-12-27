@@ -338,8 +338,10 @@ The mesh is the same, byte for byte, at any thread count.
   refused.
 - Adding layers to an existing mesh (`castellatedMesh false`): not
   supported.
-- Zones whose edges meet a wall at a rim (mixerVesselAMI): a few skewed
-  faces remain.
+- Rotating zones refined past the tutorial's levels (propeller one level
+  finer): the zone's rim steps off the cylinder and the flow can diverge.
+  At the tutorial's levels the propeller's thrust is about 8% below
+  snappyHexMesh's.
 - Plates much thinner than any affordable cube size, unless you wrap them.
 
 ## Reading the log
