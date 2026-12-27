@@ -2,7 +2,7 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate of an OpenFOAM 14 Crank-Nicolson restart. OpenFOAM 14
+# Validation gate of OpenFOAM 14 (and 13) restarts. OpenFOAM 14
 # writes the scheme's state under the scheme's name
 # (CrankNicolson:ddt0(U), CrankNicolson:ddt0(sigma),
 # CrankNicolson:ddtCorrDdt0(U), CrankNicolson:ddtCorrDdt0(phi)); a restart
@@ -28,6 +28,12 @@
 # deltaT0_(vf) is GREAT while a field has fewer than two old levels).
 # 1e-4: the fluid's written rho is read only with PR 634 (1e-12 with it,
 # 2e-5 without; 2e-3 without these rules). Control: no U_0 must FAIL.
+# Fifth case: OpenFOAM 13's cavity (incompressibleFluid, kEpsilon,
+# CrankNicolson 0.9, tight solvers) restarted from 0.015 to 0.03.
+# OpenFOAM 13 also writes the scheme's state under its typedName
+# (CrankNicolson:ddt0(k), ...); VelaCFD read those names only for
+# OpenFOAM 14 and restarted OpenFOAM 13 cases cold (p 6e-2 off). Control:
+# no CrankNicolson:* files must FAIL.
 # Fourth case: OpenFOAM 14's damBreak (incompressibleVoF, CrankNicolson
 # 0.9) from 0.003 to 0.006: the mixture density has no stored old level on
 # a restart, so ddt0(rho,U) advances with rho00 = rho0 = the density after
@@ -126,7 +132,7 @@ restartCase() {
     REF="$HERE/data/$name"
     FIELDS=$fields
     END=$end
-    echo "== VelaCFD restarts OpenFOAM 14's $name, compared at $end"
+    echo "== VelaCFD restarts OpenFOAM ${VER:-14}'s $name, compared at $end"
     unpack "$WORK/$name"
     if run "$WORK/$name" && TOL=$tol compare "$WORK/$name"; then echo "   PASS"; else echo "   FAILED"; FAILED="$FAILED $name"; fi
     echo "-- control: $what (must FAIL)"
@@ -142,6 +148,7 @@ restartCase() {
 }
 restartCase of14HotRoomRestart 12 1e-4 "U p_rgh T k epsilon" "no U_0" 'rm -f 6/U_0'
 restartCase of14DamBreakRestart 0.006 1e-9 "U p_rgh alpha.water" "no CrankNicolson:ddt0(rho,U)" 'rm -f "0.003/CrankNicolson:ddt0(rho,U)"'
+VER=13 restartCase of13CavityCnRestart 0.03 1e-9 "U p k epsilon" "no CrankNicolson:* files" 'rm -f 0.015/CrankNicolson:*'
 
 if [ -n "$FAILED" ]; then echo "== OpenFOAM 14 restart validation: FAILED:$FAILED"; exit 1; fi
 echo "== OpenFOAM 14 restart validation: PASS"
