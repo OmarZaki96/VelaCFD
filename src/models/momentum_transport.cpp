@@ -73,6 +73,7 @@ void IncompressibleMomentumTransport::setViscosityModel(std::unique_ptr<Viscosit
 IncompressibleMomentumTransport::~IncompressibleMomentumTransport() {
     if (nuEffRegistered_) {
         U_.context().registry().remove(kNuEffRegistryName);
+        U_.context().registry().remove(kNutRegistryName);
         U_.context().registry().clearTurbulenceNu();
         U_.context().registry().setLesDelta(nullptr);
     }
@@ -82,7 +83,7 @@ const fv::volScalarField* IncompressibleMomentumTransport::writtenNu() const {
     return viscosity_ && viscosity_->writesNu() ? nuField_.get() : nullptr;
 }
 
-void IncompressibleMomentumTransport::correctViscosity() {
+void IncompressibleMomentumTransport::correctViscosity(const fv::volScalarField* rhoNu) {
     if (viscosity_) viscosity_->correct(U_, schemes_, *nuField_);
     if (const fv::volScalarField* nu = svc_.laminarNu()) {
         nuField_->internal() = nu->internal().clone();
@@ -92,8 +93,9 @@ void IncompressibleMomentumTransport::correctViscosity() {
     }
     if (const fv::volScalarField* rho = svc_.rho()) {
         const fv::volScalarField& mu = *svc_.mu();
-        const scalar* rc = rho->internal().data();
-        const scalar* rb = rho->boundary().data();
+        const fv::volScalarField& rn = rhoNu ? *rhoNu : *rho;
+        const scalar* rc = rn.internal().data();
+        const scalar* rb = rn.boundary().data();
         const scalar* mc = mu.internal().data();
         const scalar* mb = mu.boundary().data();
         scalar* nc = nuField_->internal().data();
@@ -240,11 +242,28 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
         return std::make_unique<LaminarStokes>(mc);
     }
     if (mc.services.rho()) {
-        static const char* const ok[] = {
-            "kEpsilon",      "PDRkEpsilon",   "buoyantKEpsilon",      "kOmegaSST",       "kOmegaSSTSato", "RNGkEpsilon",
-            "kOmega",        "realizableKE",  "LaunderSharmaKE",      "SpalartAllmaras", "kOmegaSSTSAS",  "v2f",
-            "kEpsilonPhitF", "kOmegaSSTLM",   "mixtureKEpsilon",      "phasePressure",   "kineticTheory", "LRR",
-            "SSG",           "LaheyKEpsilon", "continuousGasKEpsilon"};
+        static const char* const ok[] = {"kEpsilon",
+                                         "PDRkEpsilon",
+                                         "buoyantKEpsilon",
+                                         "kOmegaSST",
+                                         "kOmegaSSTSato",
+                                         "RNGkEpsilon",
+                                         "kOmega",
+                                         "kOmega2006",
+                                         "realizableKE",
+                                         "LaunderSharmaKE",
+                                         "SpalartAllmaras",
+                                         "kOmegaSSTSAS",
+                                         "v2f",
+                                         "kEpsilonPhitF",
+                                         "kOmegaSSTLM",
+                                         "mixtureKEpsilon",
+                                         "phasePressure",
+                                         "kineticTheory",
+                                         "LRR",
+                                         "SSG",
+                                         "LaheyKEpsilon",
+                                         "continuousGasKEpsilon"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {"Smagorinsky",
@@ -312,6 +331,9 @@ std::unique_ptr<IncompressibleMomentumTransport> createModel(const io::Turbulenc
     }
     if (props.simulationType == "RAS" && props.model == "kOmega") {
         return std::make_unique<KOmega>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kOmega2006") {
+        return std::make_unique<KOmega2006>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "kOmegaSST") {
         return std::make_unique<KOmegaSST>(mc, props.coeffs);
@@ -424,6 +446,8 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     // (fixedShearStress: OpenFOAM's turbulenceModel::nuEff(patchi)).
     if (mc.group.empty()) {
         mc.U.context().registry().add(kNuEffRegistryName, m->nuEff());
+        // The model's nut (v2412 DEShybrid's GAM limiter).
+        if (const fv::volScalarField* nut = m->findField("nut")) mc.U.context().registry().add(kNutRegistryName, *nut);
         // The laminar viscosity (porousBafflePressure's turbulence nu).
         mc.U.context().registry().setTurbulenceNu(m->laminarNuSource(), static_cast<double>(m->nu()));
         // The LES deltas (DEShybrid's delta field).

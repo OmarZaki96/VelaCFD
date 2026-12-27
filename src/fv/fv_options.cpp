@@ -411,7 +411,9 @@ void CellSelection::readZone(const std::string& zone, const std::string& where, 
 
 FvOption::FvOption(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
     : name_(std::move(name)), type_(std::move(type)), dict_(&dict), coeffs_(&dict), host_(host) {
-    if (const io::Dictionary* c = dict.findDict(type_ + "Coeffs")) coeffs_ = c;
+    // <type>Coeffs, else the model's own dictionary; OpenFOAM 14
+    // (optionalTypeDict) looks for a `<type> { }` sub-dictionary first.
+    coeffs_ = &io::modelTypeDict(dict, type_);
     dict.readIfPresent("active", active_);
     // OpenFOAM loads the implementations from `libs`; VelaCFD has its own.
     dict.findEntry("libs");
@@ -1053,6 +1055,8 @@ private:
 
 std::vector<std::string> supportedFvOptionTypes() {
     return {"scalarSemiImplicitSource",
+            "foundationPhaseChange",
+            "foundationPopulationBalanceSource",
             "vectorSemiImplicitSource",
             "scalarFixedValueConstraint",
             "vectorFixedValueConstraint",
@@ -1199,6 +1203,10 @@ void FvOptions::build(const io::Dictionary& options, const std::string& where) {
             o = makeTopOSourceOption(n, type, d, host_);
         } else if (type == "meanVelocityForce" || type == "patchMeanVelocityForce") {
             o = std::make_unique<MeanVelocityForce>(n, type, d, host_);
+        } else if (type == "foundationPhaseChange" || type == "foundationPopulationBalanceSource") {
+            // OpenFOAM 13 multiphaseEuler phase change models: the Euler
+            // solver reads and applies them; the option adds nothing.
+            o = std::make_unique<FvOption>(n, type, d, host_);
         } else {
             o = makeEnergyOption(n, type, d, host_);
             if (!o) o = makeSourceOption(n, type, d, host_);

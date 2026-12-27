@@ -158,8 +158,11 @@ public:
     // The split tree in OpenFOAM's refinementHistory form: per split entry
     // its parent entry (-1: a level-0 cell) and its 8 children (none for a
     // leaf); per cell its entry (-1: an unrefined level-0 cell).
+    // anchorLabelOrder: a split's children in the increasing label order of
+    // their anchors (hexRef8's cellAnchorPoints, as OpenFOAM's refineMesh
+    // stores them), instead of the engine's i + 2j + 4k order.
     void refinementHistory(std::vector<std::pair<label, std::vector<label>>>& splitCells,
-                           std::vector<label>& visibleCells) const;
+                           std::vector<label>& visibleCells, bool anchorLabelOrder = false) const;
 
     // Coupled (cyclic) refinement, as hexRef8 does it: the new edge
     // midpoints of a coupled edge pair and the new centres of a coupled
@@ -261,6 +264,25 @@ private:
     KeyMap<label> firstCorner_;
     void rankBoundaryFaces(const KeyMap<label>& oldFace, label nOldInternal, label nOldFaces);
     KeyMap<label> meshFace_;  // current mesh face of a key
+    // The (cell, local face) users of each face key, kept between
+    // buildMesh calls: refine() updates only the refined cells' entries
+    // (other cells keep their labels and anchors); anything else that
+    // renumbers cells, changes anchors or points clears usersValid_.
+    struct FaceUsers {
+        std::array<std::pair<label, int>, 2> u{};
+        int n = 0;  // n > 2 flags a face shared by more cells; 0 = no users left
+        std::size_t size() const { return static_cast<std::size_t>(n); }
+        const std::pair<label, int>& operator[](std::size_t i) const { return u[i]; }
+        void emplace_back(label c, int lf) {
+            if (n < 2) u[static_cast<std::size_t>(n)] = {c, lf};
+            ++n;
+        }
+        void erase(label c, int lf);
+    };
+    KeyMap<FaceUsers> users_;
+    bool usersValid_ = false;
+    std::size_t usersEmpty_ = 0;  // entries left with no users
+    void addCellUsers(label c);
     std::vector<std::string> patchNames_;
     bool refuseProtected_ = false;
     scalar level0Edge_ = 0;

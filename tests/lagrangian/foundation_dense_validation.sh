@@ -218,8 +218,7 @@ runVela() {  # dir
         OMP_NUM_THREADS=1 "$BUILD/vela" -strict > log.vela 2>&1) || { tail -n 20 "$1"/log.*; exit 1; }
 }
 # Function-object files: the same header and times, every value within TOL
-# of the file's largest value. OpenFOAM 13 also writes a row at the start
-# time, which VelaCFD does not.
+# of the file's largest value (with OpenFOAM 13's row at the start time).
 compareFo() {  # vela-file ref-file
     python3 - "$1" "$2" "$TOL" <<'EOF'
 import sys
@@ -235,7 +234,6 @@ def rd(p):
 hv, v = rd(sys.argv[1])
 hr, r = rd(sys.argv[2])
 tol = float(sys.argv[3])
-r.pop(0.0, None)
 if hv != hr:
     print("header differs:", hv, hr)
     sys.exit(1)
