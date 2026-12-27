@@ -2379,15 +2379,165 @@ ValueAverage::ValueAverage(Host& host, std::string name, const io::Dictionary& d
         else if (wt != "approximate")
             throw std::runtime_error(dict.path() + "/windowType: unknown type " + wt + " (none, approximate, exact)");
     }
-    dict.getOrDefault<bool>("resetOnRestart", false);  // nothing is restarted from a state file
+    // v1912 restarts every average (its totalTime starts again at deltaT,
+    // so the stored mean drops out); v2412 continues the state stored at
+    // the start time unless resetOnRestart.
+    v2412_ = io::v2412Dialect();
+    const bool reset = dict.getOrDefault<bool>("resetOnRestart", false);
     means_.resize(fields_.size());
     windows_.resize(fields_.size());
+    totalTime_.assign(fields_.size(), 0.0);
+    if (v2412_ && !reset) readRestart();
+}
+
+namespace {
+
+// A value as OpenFOAM's primitiveEntry keeps a non-scalar (or a list): its
+// text at the stream precision (writePrecision), read back.
+double atPrecision(double v, int precision) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*g", precision, v);
+    return std::strtod(buf, nullptr);
+}
+
+// The numbers of an entry's tokens, in order.
+std::vector<double> entryNumbers(const io::Dictionary& d, const std::string& key) {
+    std::vector<double> v;
+    for (const io::Token& t : d.lookupStream(key))
+        if (t.isNumber()) v.push_back(t.number());
+    return v;
+}
+
+// "%.16g" (the properties dictionary is written at precision 16).
+void append16(std::string& out, double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.16g", v);
+    out += buf;
+}
+
+// A value as a dictionary entry writes it: a number, or "( a b c )".
+void appendValue(std::string& out, const std::vector<double>& v) {
+    if (v.size() == 1) {
+        append16(out, v[0]);
+        return;
+    }
+    out += "(";
+    for (double x : v) {
+        out += ' ';
+        append16(out, x);
+    }
+    out += " )";
+}
+
+// "<indent><key><padding to 16>" as OpenFOAM writes a keyword.
+std::string keyword(const std::string& indent, const std::string& key) {
+    return indent + key + std::string(key.size() < 16 ? 16 - key.size() : 1, ' ');
+}
+
+const char* resultTypeName(std::size_t n) {
+    switch (n) {
+        case 1:
+            return "scalar";
+        case 3:
+            return "vector";
+        case 6:
+            return "symmTensor";
+        case 9:
+            return "tensor";
+        default:
+            return "sphericalTensor";
+    }
+}
+
+}  // namespace
+
+void ValueAverage::readRestart() {
+    const std::string path =
+        host_.caseRef().dataDir() + "/" + host_.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
+    if (!std::filesystem::exists(path)) return;
+    const io::Dictionary all = io::readDictionary(path);
+    const io::Dictionary* own = all.findDict(name_);
+    const io::Dictionary* res = all.findDict("cdf7e925f5746741c316f5fbcf39ad0dfca90775");
+    res = res ? res->findDict(name_) : nullptr;
+    for (std::size_t k = 0; k < fields_.size(); ++k) {
+        const io::Dictionary* fd = own ? own->findDict(fields_[k]) : nullptr;
+        if (fd && fd->found("totalTime")) totalTime_[k] = fd->get<double>("totalTime");
+        if (res)
+            for (const char* t : {"scalar", "vector", "symmTensor", "tensor", "sphericalTensor"})
+                if (const io::Dictionary* td = res->findDict(t); td && td->found(fields_[k] + "Mean"))
+                    means_[k] = entryNumbers(*td, fields_[k] + "Mean");
+        if (exact_ && fd && fd->found("windowTimes") && fd->found("windowValues")) {
+            const std::vector<double> t = entryNumbers(*fd, "windowTimes");
+            const std::vector<double> v = entryNumbers(*fd, "windowValues");
+            const std::size_t n = t.empty() ? 0 : static_cast<std::size_t>(t[0]);
+            if (n == 0 || t.size() != n + 1 || v.size() < 1 || (v.size() - 1) % n != 0)
+                throw std::runtime_error(path + ": " + name_ + "/" + fields_[k] + ": unreadable window");
+            const std::size_t nc = (v.size() - 1) / n;
+            for (std::size_t i = 0; i < n; ++i)
+                windows_[k].emplace_back(
+                    t[1 + i], std::vector<double>(v.begin() + static_cast<std::ptrdiff_t>(1 + i * nc),
+                                                  v.begin() + static_cast<std::ptrdiff_t>(1 + (i + 1) * nc)));
+        }
+    }
+}
+
+std::string ValueAverage::stateEntry() const {
+    if (!v2412_) return {};
+    const int P = std::max(1, host_.caseRef().control().writePrecision);
+    std::string s = name_ + "\n{\n";
+    for (std::size_t k = 0; k < fields_.size(); ++k) {
+        s += "    " + fields_[k] + "\n    {\n";
+        if (exact_ && !windows_[k].empty()) {
+            const auto& w = windows_[k];
+            s += keyword("        ", "windowTimes") + std::to_string(w.size()) + " (";
+            for (const auto& [age, vals] : w) {
+                s += ' ';
+                append16(s, atPrecision(age, P));
+            }
+            s += " );\n" + keyword("        ", "windowValues") + std::to_string(w.size()) + " (";
+            for (const auto& [age, vals] : w) {
+                std::vector<double> r(vals.size());
+                for (std::size_t c = 0; c < vals.size(); ++c) r[c] = atPrecision(vals[c], P);
+                s += ' ';
+                appendValue(s, r);
+            }
+            s += " );\n";
+        }
+        s += keyword("        ", "totalTime");
+        append16(s, totalTime_[k]);
+        s += ";\n    }\n";
+    }
+    return s + "}\n";
+}
+
+std::string ValueAverage::resultsEntry() const {
+    if (!v2412_) return {};
+    const int P = std::max(1, host_.caseRef().control().writePrecision);
+    // Grouped by type, the types in the order of their first field.
+    std::vector<std::string> order;
+    std::map<std::string, std::string> byType;
+    for (std::size_t k = 0; k < fields_.size(); ++k) {
+        if (means_[k].empty()) continue;
+        const std::string t = resultTypeName(means_[k].size());
+        if (!byType.count(t)) order.push_back(t);
+        std::string& e = byType[t];
+        e += keyword("            ", fields_[k] + "Mean");
+        std::vector<double> m = means_[k];
+        if (m.size() > 1)
+            for (double& x : m) x = atPrecision(x, P);
+        appendValue(e, m);
+        e += ";\n";
+    }
+    if (order.empty()) return {};
+    std::string s = "    " + name_ + "\n    {\n";
+    for (const std::string& t : order) s += "        " + t + "\n        {\n" + byType[t] + "        }\n";
+    return s + "    }\n";
 }
 
 void ValueAverage::execute() {
     const double dt = host_.deltaT();
-    Dt_ += dt;
-    const double beta = window_ > 0 && Dt_ - dt >= window_ ? dt / window_ : dt / Dt_;
+    const int P = std::max(1, host_.caseRef().control().writePrecision);
+    for (double& T : totalTime_) T += dt;
     const auto it = host_.functionObjectsByName.find(source_);
     const std::map<std::string, std::vector<double>>* results =
         it != host_.functionObjectsByName.end() ? &it->second->namedResults() : nullptr;
@@ -2397,17 +2547,19 @@ void ValueAverage::execute() {
         if (!results) continue;
         const auto r = results->find(fields_[k]);
         if (r == results->end()) continue;
+        const double Dt = totalTime_[k];
+        const double beta = window_ > 0 && Dt - dt >= window_ ? dt / window_ : dt / Dt;
         std::vector<double>& m = means_[k];
         if (m.size() != r->second.size()) m.assign(r->second.size(), 0.0);
-        // As v1912, vector results pass through text at writePrecision.
-        const int P = host_.caseRef().control().writePrecision;
+        // Non-scalar results (and means: getResult of the last setResult)
+        // pass through text at writePrecision, as OpenFOAM's
+        // primitiveEntry keeps them; scalars are kept as numbers.
+        const bool asText = m.size() > 1;
+        if (asText && !exact_)
+            for (double& x : m) x = atPrecision(x, P);
         for (std::size_t c = 0; c < m.size(); ++c) {
             double v = r->second[c];
-            if (m.size() == 3) {
-                char buf[64];
-                std::snprintf(buf, sizeof(buf), "%.*g", P, v);
-                v = std::strtod(buf, nullptr);
-            }
+            if (asText) v = atPrecision(v, P);
             if (!exact_) m[c] = (1 - beta) * m[c] + beta * v;
             current[k].push_back(v);
         }
@@ -2415,6 +2567,8 @@ void ValueAverage::execute() {
             // valueAverageBase EXACT: age the stored values, drop those
             // older than the window, add this one, then the time-weighted
             // mean of the piecewise-constant history over the oldest age.
+            // v2412 keeps the times and values in its state dictionary as
+            // text at writePrecision.
             auto& w = windows_[k];
             for (auto& [age, vals] : w) age += dt;
             while (!w.empty() && w.front().first > window_) w.pop_front();
@@ -2429,6 +2583,11 @@ void ValueAverage::execute() {
                 }
                 m[c] /= w.front().first;
             }
+            if (v2412_)
+                for (auto& [age, vals] : w) {
+                    age = atPrecision(age, P);
+                    for (double& x : vals) x = atPrecision(x, P);
+                }
         }
         found[k] = true;
         namedResults_[fields_[k] + "Mean"] = m;
@@ -3886,8 +4045,8 @@ void PatchCutLayerAverage13::write() {
                 cols.push_back(apply(x));
             }
         } else if (log_) {
-            host_.log() << "    functionObjects::patchCutLayerAverage " << name_ << " cannot find required object "
-                        << f << "\n";
+            host_.log() << "    functionObjects::patchCutLayerAverage " << name_ << " cannot find required object " << f
+                        << "\n";
         }
     }
     if (!parallel::master() || nLayers_ == 0) return;

@@ -1250,6 +1250,11 @@ values from each processor's own faces.
   above), `none` (no window) or `exact` (the time-weighted mean of the
   values of the last `window` seconds, as v2412 keeps them); the log adds
   each mean's `delta` from the current value.
+  On a restart v2412 carries on from the state in
+  `uniform/functionObjects/functionObjectProperties` of the start time
+  (each field's averaging time, the means and, for an exact window, the
+  window's times and values, as v2412 rounds them) unless
+  `resetOnRestart`; that file is written in v2412's layout.
 - `writeDictionary` (`dictionaries`): logs the dictionaries it monitors;
   nothing is written.
 - `Curle` (`patches`, `c0`, `result`, default `Curle`): the far-field

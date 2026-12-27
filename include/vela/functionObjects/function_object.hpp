@@ -323,8 +323,7 @@ public:
         const io::Case* cs = nullptr;
         // The region's own solves of this time step (a solid region's
         // energy); the primary's when unset.
-        std::function<const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>*()>
-            performance;
+        std::function<const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>*()> performance;
     };
     RegionHost(Host& primary, Region r) : p_(primary), r_(std::move(r)) {}
     // Function object types that only read the region's fields and write
@@ -502,6 +501,10 @@ public:
     // setResult): "    <name>\n    {\n        scalar ..." entries, which
     // the list gathers under the one hashed "results" key; empty if none.
     virtual std::string resultsEntry() const { return {}; }
+    // True when the object's state dictionary exists from its construction
+    // (v2412 valueAverage::readState): it then comes before the results,
+    // which appear at the first execution, and the state written later.
+    virtual bool stateAtConstruction() const { return false; }
     // Adaptive refinement rebuilds the solver on each new mesh and carries
     // the function objects over (their files, counters and averages):
     // releaseMesh() drops what was built on the old mesh, while the old

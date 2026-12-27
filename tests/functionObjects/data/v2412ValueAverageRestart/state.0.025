@@ -1,0 +1,62 @@
+avg
+{
+    volAverage(p)
+    {
+        totalTime       0.025;
+    }
+    volAverage(U)
+    {
+        totalTime       0.025;
+    }
+}
+avgw
+{
+    volAverage(p)
+    {
+        totalTime       0.025;
+    }
+}
+avge
+{
+    volAverage(U)
+    {
+        windowTimes     2 ( 0.01 0.005 );
+        windowValues    2 ( ( 0.0030407 0.000290778 0 ) ( 0.00303387 0.000360765 0 ) );
+        totalTime       0.025;
+    }
+    volAverage(p)
+    {
+        windowTimes     2 ( 0.01 0.005 );
+        windowValues    2 ( 0.0571342 0.0491522 );
+        totalTime       0.025;
+    }
+}
+    avg
+    {
+        scalar
+        {
+            volAverage(p)Mean 0.07983673296086101;
+        }
+        vector
+        {
+            volAverage(U)Mean ( 0.00289114 0.000187363 0 );
+        }
+    }
+    avgw
+    {
+        scalar
+        {
+            volAverage(p)Mean 0.06758899975994845;
+        }
+    }
+    avge
+    {
+        vector
+        {
+            volAverage(U)Mean ( 0.00303728 0.000325772 0 );
+        }
+        scalar
+        {
+            volAverage(p)Mean 0.05314317682772193;
+        }
+    }

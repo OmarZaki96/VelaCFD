@@ -390,7 +390,7 @@ private:
     bool writeResidualFields_ = false;
     bool residualsInitialised_ = false;
     std::vector<std::string> residualFields_;  // registered "initialResidual:<field>" names
-    std::vector<std::string> userFields_;  // as listed
+    std::vector<std::string> userFields_;      // as listed
     std::vector<std::string> fields_;
     bool headerWritten_ = false;
     std::vector<std::string> columnFields_;  // fields in the header
@@ -1703,7 +1703,14 @@ public:
     void write() override;
 
 private:
-    enum class Fn { numberConcentration, numberDensity, volumeConcentration, volumeDensity, areaConcentration, areaDensity };
+    enum class Fn {
+        numberConcentration,
+        numberDensity,
+        volumeConcentration,
+        volumeDensity,
+        areaConcentration,
+        areaDensity
+    };
     enum class Coord { volume, area, diameter, projectedAreaDiameter };
     enum class Weight { numberConcentration, volumeConcentration, areaConcentration, cellVolume };
     double average(const PopulationBalanceView::SizeGroup& g, Coord c, const std::vector<scalar>& alpha,
@@ -2533,15 +2540,22 @@ public:
     std::string type() const override { return "valueAverage"; }
     void execute() override;
     void write() override {}
+    // v2412: each field's totalTime (and an exact window's stored times
+    // and values), and the means as results; a restart continues them.
+    std::string stateEntry() const override;
+    std::string resultsEntry() const override;
+    bool stateAtConstruction() const override { return v2412_; }
 
 private:
+    void readRestart();
     std::string source_;
     std::vector<std::string> fields_;
     std::vector<std::vector<double>> means_;
     // windowType exact: per field the (age, value) pairs inside the window.
     std::vector<std::deque<std::pair<double, std::vector<double>>>> windows_;
-    double window_ = -1, Dt_ = 0;
-    bool exact_ = false, headerWritten_ = false;
+    std::vector<double> totalTime_;  // per field
+    double window_ = -1;
+    bool exact_ = false, headerWritten_ = false, v2412_ = false;
 };
 
 // writeDictionary: lists the monitored dictionaries in the log.
@@ -3353,8 +3367,7 @@ private:
     int gradient(const F& field, int* nc, const double** cells, const double** boundary);
     static int gradValuesCb(void* host, const char* name, int nc, const double* cells, const double* boundary,
                             const double** gradCells, const double** gradBoundary);
-    static int writeIOFieldCb(void* host, const char* instance, const char* name, int nc, long n,
-                              const double* values);
+    static int writeIOFieldCb(void* host, const char* instance, const char* name, int nc, long n, const double* values);
     int gradValues(const char* name, int nc, const double* cells, const double* boundary, const double** gradCells,
                    const double** gradBoundary);
     void releaseMesh() override;

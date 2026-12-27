@@ -733,25 +733,23 @@ void FunctionObjectList::writeState() const {
     if (host_.triggerIndex != std::numeric_limits<int>::min())
         body = "triggerIndex    " + std::to_string(host_.triggerIndex) + ";\n";
     // v2412 keeps every object's results in one dictionary, under the sha1
-    // of "results", placed where the first object with results is.
+    // of "results". It appears at the first execution: after the
+    // dictionaries made at construction, before those written at write
+    // times. (Entries are separated by blank lines.)
+    std::vector<std::string> parts;
+    for (const auto& it : items_)
+        if (it->fo->stateAtConstruction())
+            if (std::string e = it->fo->stateEntry(); !e.empty()) parts.push_back(std::move(e));
     std::string results;
-    std::size_t resultsAt = std::string::npos;
-    for (const auto& it : items_) {
-        const std::string r = it->fo->resultsEntry();
-        if (!r.empty()) {
-            if (resultsAt == std::string::npos) {
-                if (!body.empty()) body += "\n";
-                resultsAt = body.size();
-            }
-            results += r;
-        }
-        const std::string e = it->fo->stateEntry();
-        if (e.empty()) continue;
+    for (const auto& it : items_) results += it->fo->resultsEntry();
+    if (!results.empty()) parts.push_back("cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
+    for (const auto& it : items_)
+        if (!it->fo->stateAtConstruction())
+            if (std::string e = it->fo->stateEntry(); !e.empty()) parts.push_back(std::move(e));
+    for (const std::string& e : parts) {
         if (!body.empty()) body += "\n";
         body += e;
     }
-    if (resultsAt != std::string::npos)
-        body.insert(resultsAt, "cdf7e925f5746741c316f5fbcf39ad0dfca90775\n{\n" + results + "}\n");
     // OpenFOAM v1912/v2412 write the (possibly empty) properties at every
     // write time; OpenFOAM 13 keeps no such dictionary.
     // (Decomposed runs: every processor writes the same dictionary.)
