@@ -1267,13 +1267,14 @@ PolyMesh cutCellMesh(const mesher::Octree& tree, const std::vector<char>& cut, l
             // On a layered offset surface, not where the solid is convex
             // (the fluid wraps round the edge): the wall there stays one
             // face, and a bent one keeps the layer columns from forming.
+            const auto& ek = e.k;  // (a lambda cannot capture a structured binding before C++20)
             auto mitredEdge = [&](const Triangle& tr) {
                 if (!tr.mitred) return false;
                 if (!tr.mitreByCorner) return true;
                 int n = 0;
                 for (int k = 0; k < 3; ++k)
                     if ((tr.mitredCorners >> k & 1u) &&
-                        (tr.p[k] == D3{e.k[0], e.k[1], e.k[2]} || tr.p[k] == D3{e.k[3], e.k[4], e.k[5]}))
+                        (tr.p[k] == D3{ek[0], ek[1], ek[2]} || tr.p[k] == D3{ek[3], ek[4], ek[5]}))
                         ++n;
                 return n == 2;
             };
@@ -5790,7 +5791,7 @@ std::size_t collapseSkewedFaceEdges(PolyMesh& m, const std::vector<char>& pinned
             if (np < 0) {
                 np = static_cast<label>(r.points.size());
                 const D3& x = P[static_cast<std::size_t>(q)];
-                r.points.push_back({x[0], x[1], x[2]});
+                r.points.push_back({static_cast<scalar>(x[0]), static_cast<scalar>(x[1]), static_cast<scalar>(x[2])});
             }
             r.faceVertices.push_back(np);
         }
