@@ -200,6 +200,49 @@ does:
 
 `areaWrite` is refused in decomposed runs.
 
+In v2412 and later cases:
+
+- `mpirun -np N vela makeFaMesh -parallel` (`-decomposeParDict` and
+  `-fileHandler collated` accepted) builds the area mesh of a case already
+  decomposed with `decomposePar -no-finite-area` or `redistributePar
+  -decompose -no-finite-area`, collated (`processors<N>/`) or not. It
+  writes what OpenFOAM's parallel run writes: the serial area mesh in
+  `constant/finite-area/faMesh` in ASCII (faMeshReconstructor), each
+  processor's area mesh and addressing (patch edges in the processor's
+  edge order, processor patches by neighbour with their edges in the
+  lower processor's edge order), the start time's area fields decomposed,
+  and its log (mesh sizes summed over the processors, `Number of processor
+  edges`, `Wrote proc-addressing and serial mesh`, `Decomposing N area
+  fields`). v2606 writes `faceProcAddressing` there with the edge
+  addressing, and VelaCFD does the same. v2606 tutorials filmPanel0,
+  cylinder, planeTransport and sphereTransport give the same files;
+- v2606 `edgeProcAddressing` (decomposePar and makeFaMesh -parallel)
+  encodes the edge direction as face addressing does: edge + 1, negated
+  on the side of the edge's neighbour face. reconstructPar decodes it,
+  with v2606's test for older unencoded files (a 0 entry);
+- processor edges use v2412's `processorFaPatch` geometry: interpolation
+  weight `lEN/lPN` and `lPN` with the skew correction vectors, delta
+  coefficients and non-orthogonal correction vectors from the unit delta
+  (own centre to edge minus the neighbour's) in the area's tangent plane
+  (v2412 normalises the whole delta field at every edge of a patch, which
+  VelaCFD repeats);
+- sphereSurfactantFoam evaluates the processor values of `Us` before the
+  normal component is removed (v2412 `evaluateCoupled`);
+- `inletOutlet` area patch fields default to the flux `phis` in v2606.
+
+In all versions, PBiCG's transposed products take the transposed
+coupling across processor edges (the area matrix's internal coefficients,
+`lduMatrix::Tmul`'s `interfaceIntCoeffs`); they used the row's coupling
+before, which broke convergence of asymmetric equations once the
+solution reached a processor edge. Gate `finiteAreaParallel2606`
+(planeTransport and sphereTransport against stored v2606 output, must-fail
+control with Ds 1% larger).
+
+Refused in decomposed v2412+ cases: setFields on area fields and the
+surfaceCourantNumber function object (liquidFilmFoam's cylinder
+Allrun-parallel), and redistributing a decomposed area mesh to another
+processor count (filmPanel0's `redistributePar -overwrite`).
+
 ## Function objects: areaWrite
 
 The finite-area solvers run v1912's `areaWrite` function object (any other

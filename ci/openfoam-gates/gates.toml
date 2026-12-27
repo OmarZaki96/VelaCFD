@@ -2433,6 +2433,13 @@ script = "tests/finiteArea/finite_area_validation.sh"
 estimate = 60
 
 [[gate]]
+name = "finiteAreaParallel2606"
+title = "OpenFOAM v2606 decomposed finite-area runs (makeFaMesh -parallel collated, edge-encoded addressing, decomposed surfactantFoam/sphereSurfactantFoam) against stored v2606 output"
+shard = "solvers-2"
+script = "tests/finiteArea/finite_area_parallel2606_validation.sh"
+estimate = 3
+
+[[gate]]
 name = "finiteArea2412"
 title = "OpenFOAM v2412 finite-area layout (<time>/finite-area fields, system/finite-area dictionaries), setFields on area fields and surfaceCourantNumber against stored v2412 output"
 shard = "solvers-2"

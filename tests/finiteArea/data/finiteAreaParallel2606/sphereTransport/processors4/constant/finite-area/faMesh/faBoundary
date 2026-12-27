@@ -1,0 +1,316 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2606                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      binary;
+    arch        "LSB;label=32;scalar=64";
+    class       decomposedBlockData;
+    object      faBoundary;
+    data.format     ascii;
+    data.class      faBoundaryMesh;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+
+// processor0
+843
+(FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       faBoundaryMesh;
+    location    "constant/finite-area/faMesh";
+    object      faBoundary;
+}
+2
+(
+    procBoundary0to1
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+280
+281
+282
+283
+284
+295
+296
+297
+298
+299
+310
+311
+312
+313
+314
+315
+316
+317
+318
+319
+)
+;
+        myProcNo        0;
+        neighbProcNo    1;
+    }
+    procBoundary0to2
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+285
+286
+287
+288
+289
+290
+291
+292
+293
+294
+300
+301
+302
+303
+304
+305
+306
+307
+308
+309
+)
+;
+        myProcNo        0;
+        neighbProcNo    2;
+    }
+))
+
+// processor1
+637
+(2
+(
+    procBoundary1to0
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+294
+293
+292
+291
+290
+299
+298
+297
+296
+295
+304
+303
+302
+301
+300
+319
+318
+317
+316
+315
+)
+;
+        myProcNo        1;
+        neighbProcNo    0;
+    }
+    procBoundary1to3
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+280
+281
+282
+283
+284
+285
+286
+287
+288
+289
+305
+306
+307
+308
+309
+310
+311
+312
+313
+314
+)
+;
+        myProcNo        1;
+        neighbProcNo    3;
+    }
+))
+
+// processor2
+637
+(2
+(
+    procBoundary2to0
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+304
+303
+302
+301
+300
+319
+318
+317
+316
+315
+299
+298
+297
+296
+295
+294
+293
+292
+291
+290
+)
+;
+        myProcNo        2;
+        neighbProcNo    0;
+    }
+    procBoundary2to3
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+280
+281
+282
+283
+284
+285
+286
+287
+288
+289
+305
+306
+307
+308
+309
+310
+311
+312
+313
+314
+)
+;
+        myProcNo        2;
+        neighbProcNo    3;
+    }
+))
+
+// processor3
+637
+(2
+(
+    procBoundary3to1
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+304
+303
+302
+301
+300
+319
+318
+317
+316
+315
+294
+293
+292
+291
+290
+289
+288
+287
+286
+285
+)
+;
+        myProcNo        3;
+        neighbProcNo    1;
+    }
+    procBoundary3to2
+    {
+        type            processor;
+        inGroups        1(processor);
+        ngbPolyPatchIndex -1;
+        edgeLabels      List<label> 
+20
+(
+284
+283
+282
+281
+280
+299
+298
+297
+296
+295
+314
+313
+312
+311
+310
+309
+308
+307
+306
+305
+)
+;
+        myProcNo        3;
+        neighbProcNo    2;
+    }
+))

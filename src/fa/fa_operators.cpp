@@ -442,12 +442,15 @@ struct FaMesh::SolveCache {
 namespace {
 
 // `iface`: per processor edge (in edge order), the coefficient of the
-// neighbour's value in the owner face's row.
+// neighbour's value in the owner face's row; `ifaceT` (default `iface`) the
+// one the transposed products (PBiCG's Tmul) take across the edge:
+// lduMatrix::Tmul's interfaceIntCoeffs, the faMatrix's internalCoeffs with
+// the interface's sign.
 linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& diag, const std::vector<double>& upper,
                                    const std::vector<double>& lower, std::vector<double>& x,
                                    const std::vector<double>& b, const linalg::SolverControls& controls,
                                    const std::string& name, const std::vector<double>& iface = {},
-                                   bool sumAMinusInterfaces = false) {
+                                   bool sumAMinusInterfaces = false, const std::vector<double>& ifaceT = {}) {
     // The addressing (and processor halo) is built once per mesh and kept
     // while the mesh's edges stay the same.
     std::shared_ptr<FaMesh::SolveCache>& cache = m.solveCache();
@@ -491,11 +494,11 @@ linalg::SolverPerformance solveOne(const FaMesh& m, const std::vector<double>& d
     if (halo) {
         for (std::size_t k = 0; k < haloEdges.size(); ++k) {
             up.push_back(iface[k]);
-            lo.push_back(iface[k]);
+            lo.push_back(ifaceT.empty() ? iface[k] : ifaceT[k]);
         }
     }
     put(A.upper(), up);
-    if (lower != upper) put(A.lower(), lo);
+    if (lower != upper || (halo && !ifaceT.empty() && ifaceT != iface)) put(A.lower(), lo);
     Array<scalar> xs(std::vector<scalar>(x.begin(), x.end()));
     Array<scalar> bs(std::vector<scalar>(b.begin(), b.end()));
     // lduMatrix::sumA: diag + internal coefficients - interface coefficients
@@ -528,17 +531,20 @@ std::vector<linalg::SolverPerformance> FaMatrix<double>::solve(const linalg::Sol
     const std::size_t ni = static_cast<std::size_t>(m.nInternalEdges());
     std::vector<double> d = diag;
     std::vector<double> b = source;
-    std::vector<double> iface;
+    std::vector<double> iface, ifaceT;
     for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e)
         d[static_cast<std::size_t>(m.owner[e])] += internalCoeffs[e - ni];
     for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e) {
-        if (m.coupled(e))
+        if (m.coupled(e)) {
             iface.push_back(-boundaryCoeffs[e - ni]);
-        else
+            ifaceT.push_back(-internalCoeffs[e - ni]);
+        } else {
             b[static_cast<std::size_t>(m.owner[e])] += boundaryCoeffs[e - ni];
+        }
     }
     std::vector<double> x = psi->internal;
-    std::vector<linalg::SolverPerformance> perfs{solveOne(m, d, upper, lower, x, b, controls, psi->name, iface)};
+    std::vector<linalg::SolverPerformance> perfs{
+        solveOne(m, d, upper, lower, x, b, controls, psi->name, iface, false, ifaceT)};
     psi->internal = x;
     psi->evaluate();
     return perfs;
@@ -566,7 +572,7 @@ std::vector<linalg::SolverPerformance> FaMatrix<P3>::solve(const linalg::SolverC
         std::vector<double> d = diag;
         for (std::size_t e = ni; e < static_cast<std::size_t>(m.nEdges()); ++e)
             d[static_cast<std::size_t>(m.owner[e])] += internalCoeffs[e - ni][c];
-        std::vector<double> b(src.size()), x(src.size()), iface;
+        std::vector<double> b(src.size()), x(src.size()), iface, ifaceT;
         for (std::size_t i = 0; i < src.size(); ++i) {
             b[i] = src[i][c];
             x[i] = psi->internal[i][c];
@@ -575,8 +581,9 @@ std::vector<linalg::SolverPerformance> FaMatrix<P3>::solve(const linalg::SolverC
             if (!m.coupled(e)) continue;
             b[static_cast<std::size_t>(m.owner[e])] += boundaryCoeffs[e - ni][c] * fresh[e][c];
             iface.push_back(boundaryCoeffs[e - ni][c]);
+            ifaceT.push_back(internalCoeffs[e - ni][c]);
         }
-        perfs.push_back(solveOne(m, d, upper, lower, x, b, controls, psi->name + names[c], iface, true));
+        perfs.push_back(solveOne(m, d, upper, lower, x, b, controls, psi->name + names[c], iface, true, ifaceT));
         for (std::size_t i = 0; i < src.size(); ++i) psi->internal[i][c] = x[i];
     }
     psi->evaluate();

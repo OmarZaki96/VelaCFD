@@ -634,6 +634,10 @@ libthermoTools, so its conditions (coupled-temperature baffles,
 others) are written generically in both directions, their entries as read
 and the value last; one with a field entry (`uniform`/`nonuniform`) is
 refused. Gate `redistributeParScotch2412`.
+`-no-finite-area` (v2412+) leaves the finite-area mesh and fields alone
+(filmPanel0 decomposes that way, then runs `makeFaMesh -parallel`).
+Redistributing a decomposed case that has an area mesh to another
+processor count (v2412's faMeshDistributor) is refused.
 
 `-reconstruct` in v2412 cases also joins clouds, as v2412's
 parLagrangianDistributor does: each parcel's position on its processor mesh

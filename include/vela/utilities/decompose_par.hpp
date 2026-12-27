@@ -6,7 +6,11 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
+
+#include "vela/core/config.hpp"
+#include "vela/io/writer.hpp"
 
 namespace vela::utilities {
 
@@ -18,5 +22,17 @@ int runReconstructPar(const std::vector<std::string>& args);
 // (region types in sorted order, each type's regions as listed); `tool`
 // names the utility in a refusal.
 std::vector<std::string> regionPropertiesNames(const std::string& caseDir, const std::string& tool);
+
+// makeFaMesh -parallel (v2412+): decompose the case's serial area mesh and
+// the area fields of `timeName` over the existing processor meshes
+// (collated or not). Returns OpenFOAM's printMeshChecks counts (sums over
+// the processors) and the decomposed fields by type.
+struct AreaMeshParallelStats {
+    label nFaces = 0, nPoints = 0, nEdges = 0, nInternalEdges = 0, nBoundaryEdges = 0, nProcessorEdges = 0;
+    label nFields = 0;
+    std::vector<std::pair<std::string, std::vector<std::string>>> fields;  // (type, names)
+};
+AreaMeshParallelStats decomposeAreaMeshParallel2412(const std::string& caseDir, const std::string& timeName,
+                                                    const io::WriteOptions& opts);
 
 }  // namespace vela::utilities

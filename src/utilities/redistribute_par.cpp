@@ -983,7 +983,7 @@ int redistributeParWork(const std::vector<std::string>& argv) {
     try {
         std::string caseDir = ".", time, dictFile, region;
         bool decompose = false, reconstruct = false, latest = false, cellDist = false, noZero = false, withZero = false,
-             newTimes = false, overwrite = false;
+             newTimes = false, overwrite = false, noFiniteArea = false;
         for (std::size_t i = 0; i < argv.size(); ++i) {
             const std::string& s = argv[i];
             auto value = [&]() -> std::string {
@@ -1012,6 +1012,8 @@ int redistributeParWork(const std::vector<std::string>& argv) {
                 newTimes = true;
             else if (s == "-cellDist")
                 cellDist = true;
+            else if (s == "-no-finite-area" && !io::foundationDialect() && io::esiVersion() >= 2412)
+                noFiniteArea = true;  // v2412+: the finite-area mesh and fields are left alone
             else if (s == "-decomposeParDict")
                 dictFile = value();
             else if (s == "-mergeTol")
@@ -1036,6 +1038,17 @@ int redistributeParWork(const std::vector<std::string>& argv) {
         const fs::path root(caseDir);
         std::error_code ec;
         const bool haveProcs = fs::is_directory(root / "processor0", ec);
+        if (!decompose && !reconstruct && !noFiniteArea) {
+            // (v2412+ redistributes the area mesh and fields with the mesh:
+            // faMeshDistributor.)
+            bool area = fs::is_directory(root / "processor0" / "constant" / "finite-area", ec);
+            for (const auto& e : fs::directory_iterator(root, ec)) {
+                const std::string n = e.path().filename().string();
+                if (n.rfind("processors", 0) == 0 && fs::is_directory(e.path() / "constant" / "finite-area", ec))
+                    area = true;
+            }
+            if (area) io::refuse(kTool, "redistributing a decomposed finite-area mesh to another processor count");
+        }
         if (!decompose && !reconstruct && haveProcs)
             return redistributeCounts(root, dictFile, latest, time, cellDist, region, overwrite);
         // A region's mesh and fields: constant/<region>/polyMesh, <time>/<region>.
@@ -1148,6 +1161,7 @@ int redistributeParWork(const std::vector<std::string>& argv) {
             if (cellDist) args.push_back("-cellDist");
             std::cout << "Decomposing case (like decomposePar)\n\n";
             if (!fs::is_directory(root / t, ec)) args = {"-case", caseDir, "-noSets", "-time", "-1e300:-1e299"};
+            if (noFiniteArea) args.push_back("-no-finite-area");
             if (esiPlain) {
                 // v2412 writes what its decomposePar writes (the patch
                 // field forms, processorCyclic patches, precision), plus

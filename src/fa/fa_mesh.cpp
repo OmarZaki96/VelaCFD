@@ -454,6 +454,26 @@ void FaMesh::calcGeometry() {
     for (std::size_t e = ni; e < ne; ++e) {
         const P3 eN = Le[e] / magLe[e];
         const P3 delta = eN * dot(eN, Ce[e] - Cf[static_cast<std::size_t>(owner[e])]);
+        if (coupled(e) && v2412) {
+            // v2412 processorFaPatch::makeLPN/makeWeights/makeDeltaCoeffs:
+            // the skew-corrected distances to the neighbour's centre, and
+            // the unit delta (own centre-to-edge minus the neighbour's) in
+            // the area's tangent plane.
+            const P3 sv = skewVec(e);
+            const double lEN = mag(nbrCf[e] - Ce[e] + sv);
+            double pn = mag(Ce[e] - sv - Cf[static_cast<std::size_t>(owner[e])]) + lEN;
+            if (std::abs(pn) < kSmall) pn = kSmall;
+            procLPN[e] = pn;
+            weights[e] = std::abs(pn) > kSmall ? lEN / pn : 1.0;
+            P3 edgeNormal = normalised(cross(Le[e], vec(e)));
+            P3 unitDelta = (Ce[e] - Cf[static_cast<std::size_t>(owner[e])]) - (nbrCe[e] - nbrCf[e]);
+            unitDelta -= edgeNormal * dot(edgeNormal, unitDelta);
+            unitDelta = normalised(unitDelta);
+            edgeNormal = normalised(Le[e]);
+            const double alpha = pn * dot(edgeNormal, unitDelta);
+            deltaCoeffs[e] = std::abs(alpha) > kSmall ? 1.0 / std::max(alpha, 0.05 * pn) : kSmall;
+            continue;
+        }
         if (coupled(e)) {
             // processorFaPatch::makeWeights/makeDeltaCoeffs (both with the
             // plain faPatch::delta()); lPN = 1/deltaCoeffs.
@@ -485,8 +505,29 @@ void FaMesh::calcGeometry() {
             if (e == 0 || a > nonOrth) nonOrth = a;
         }
         // The coefficient is reduced over the processors (corrVecs stay zero
-        // on processor edges, as on every boundary edge).
+        // on processor edges in v1912, as on every boundary edge).
         nonOrth = reduceMax(nonOrth);
+        if (v2412 && hasProc_) {
+            // v2412 processorFaPatch::makeCorrectionVectors, per patch: its
+            // loop normalises the whole unit-delta field at every edge, so
+            // edge i's delta is normalised i times before its tangent-plane
+            // projection (the last normalise is the one it keeps).
+            for (const FaPatch& p : patches) {
+                if (!p.processor()) continue;
+                for (label i = 0; i < p.size(); ++i) {
+                    const std::size_t e = static_cast<std::size_t>(p.start + i);
+                    P3 unitDelta = (Ce[e] - Cf[static_cast<std::size_t>(owner[e])]) - (nbrCe[e] - nbrCf[e]);
+                    for (label k = 0; k < i; ++k) unitDelta = normalised(unitDelta);
+                    P3 edgeNormal = normalised(cross(Le[e], vec(e)));
+                    unitDelta -= edgeNormal * dot(edgeNormal, unitDelta);
+                    unitDelta = normalised(unitDelta);
+                    edgeNormal = normalised(Le[e]);
+                    const double alpha = dot(unitDelta, edgeNormal);
+                    const double dc = std::abs(alpha) > kSmall ? 1.0 / alpha : kSmall;
+                    cv[e] = edgeNormal - dc * unitDelta;
+                }
+            }
+        }
         if ((ni > 0 || parallel::active()) && !(nonOrth < 0.1)) corrVecs = std::move(cv);
     }
 
