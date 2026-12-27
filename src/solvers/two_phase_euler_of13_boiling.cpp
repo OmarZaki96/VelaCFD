@@ -636,7 +636,7 @@ void readBoilingModels(TwoPhaseEulerSolver::Of13WallBoiling& wb, const io::Dicti
             wb.alphaLiquid1 = static_cast<scalar>(m.get<double>("alphaLiquid1"));
         } else {
             io::refuse(who, src + ": partitioningModel " + t +
-                                          " is not implemented (Lavieville, phaseFraction, linear, cosine)");
+                                " is not implemented (Lavieville, phaseFraction, linear, cosine)");
         }
     }
     {
@@ -652,8 +652,7 @@ void readBoilingModels(TwoPhaseEulerSolver::Of13WallBoiling& wb, const io::Dicti
         const io::Dictionary& m = sub("departureDiameterModel");
         const std::string t = m.get<std::string>("type");
         if (t != "TolubinskiKostanchuk")
-            io::refuse(who,
-                       src + ": departureDiameterModel " + t + " is not implemented (TolubinskiKostanchuk)");
+            io::refuse(who, src + ": departureDiameterModel " + t + " is not implemented (TolubinskiKostanchuk)");
         wb.dRef = static_cast<scalar>(m.getOrDefault<double>("dRef", 6e-4));
         wb.dMax = static_cast<scalar>(m.getOrDefault<double>("dMax", 0.0014));
         wb.dMin = static_cast<scalar>(m.getOrDefault<double>("dMin", 1e-6));
@@ -662,8 +661,7 @@ void readBoilingModels(TwoPhaseEulerSolver::Of13WallBoiling& wb, const io::Dicti
         const io::Dictionary& m = sub("departureFrequencyModel");
         const std::string t = m.get<std::string>("type");
         if (t != "KocamustafaogullariIshii")
-            io::refuse(who,
-                       src + ": departureFrequencyModel " + t + " is not implemented (KocamustafaogullariIshii)");
+            io::refuse(who, src + ": departureFrequencyModel " + t + " is not implemented (KocamustafaogullariIshii)");
         wb.Cf = static_cast<scalar>(m.getOrDefault<double>("Cf", 1.18));
     }
     wb.tolerance = static_cast<scalar>(d.getOrDefault<double>("tolerance", static_cast<double>(wbRootSmall())));
@@ -1090,11 +1088,13 @@ void TwoPhaseEulerSolver::of13ReadSurfaceBoiling(Of13PhaseChange& pc, const io::
     if (pc.mpair < 0) throw std::runtime_error(src + ": no interface between the phases");
     for (std::size_t q = 0; q < mpairs_.size(); ++q) {
         const MPair& pr = mpairs_[q];
-        if ((pr.a == pc.p1 && pr.b == wb->solid) || (pr.a == wb->solid && pr.b == pc.p1)) wb->lsPair = static_cast<int>(q);
+        if ((pr.a == pc.p1 && pr.b == wb->solid) || (pr.a == wb->solid && pr.b == pc.p1))
+            wb->lsPair = static_cast<int>(q);
     }
     if (wb->lsPair < 0 || !mpairs_[static_cast<std::size_t>(wb->lsPair)].htSided)
-        throw std::runtime_error(src + ": no two-resistance heat transfer models found that provide a heat transfer "
-                                       "coefficient between phases " +
+        throw std::runtime_error(src +
+                                 ": no two-resistance heat transfer models found that provide a heat transfer "
+                                 "coefficient between phases " +
                                  phases_[static_cast<std::size_t>(pc.p1)].name + " and " + sn);
     // OpenFOAM 14: L = ha_vapour(p, Tsat) - ha_liquid(p, Tsat) (OpenFOAM 13:
     // the liquid's ha at its own temperature).
@@ -1180,8 +1180,7 @@ void TwoPhaseEulerSolver::of13CorrectSurfaceBoiling(Of13PhaseChange& pc) {
             const scalar dd = maxS(minS(dRef * std::exp(-(Tsat - TL[c]) / scalar(45)), dMax), dMin);
             dDep[c] = dd;
             // KocamustafaogullariIshii
-            const scalar fd =
-                (Cf / dd) * pow025S(sigma * magG * (rhoL[c] - rhoV[c]) / (rhoL[c] * rhoL[c]));
+            const scalar fd = (Cf / dd) * pow025S(sigma * magG * (rhoL[c] - rhoV[c]) / (rhoL[c] * rhoL[c]));
             fDep[c] = fd;
             // LemmertChawla, at the surface temperature
             const scalar N = Cn * NRef * std::pow(maxS((Tsurf - Tsat) / dTRef, scalar(0)), scalar(1.805));

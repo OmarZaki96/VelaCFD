@@ -173,8 +173,8 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
         Array<scalar> coef;
         const fv::volScalarField* field = nullptr;
         if (!fn || !fn(phase_, coef, field))
-            io::refuse("functionObjects", dict.path() + "/phase: wallHeatFlux of the phase " + phase_ +
-                                              " (no such phase in this solver)");
+            io::refuse("functionObjects",
+                       dict.path() + "/phase: wallHeatFlux of the phase " + phase_ + " (no such phase in this solver)");
     }
     multiphase_ = kind_ == Kind::wallHeatFlux && phase_.empty() && !host.thermo() &&
                   host.context().registry().boundaryKappaEff() && host.findScalarField("T");

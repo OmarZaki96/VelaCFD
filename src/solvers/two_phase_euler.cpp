@@ -182,8 +182,7 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
             for (Phase& ph : phases_) ph.thermo->setStoreCpKappa(true);
             for (Phase& ph : phases_) {
                 if (ph.stationary) continue;
-                ph.contErrField =
-                    std::make_unique<fv::volScalarField>(calculated(*ctx_, "continuityError." + ph.name));
+                ph.contErrField = std::make_unique<fv::volScalarField>(calculated(*ctx_, "continuityError." + ph.name));
                 ctx_->registry().add(*ph.contErrField);
             }
             ctx_->registry().setPhaseWallHeatFlux(
@@ -868,11 +867,12 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& phaseDict) 
             popBal_.groups.push_back(std::move(gr));
         }
     } else {
-        io::refuse("diameterModel", d.sourceName() + ": " + ph.name + ": diameterModel " + dm +
-                                        (reacting_ ? " in reactingTwoPhaseEulerFoam cases is not implemented yet "
-                                                     "(constant, isothermal, linearTsub, IATE, residualDiameter; velocityGroup in "
-                                                     "populationBalanceTwoPhaseSystem)"
-                                                   : " is not implemented (constant, isothermal, IATE)"));
+        io::refuse("diameterModel",
+                   d.sourceName() + ": " + ph.name + ": diameterModel " + dm +
+                       (reacting_ ? " in reactingTwoPhaseEulerFoam cases is not implemented yet "
+                                    "(constant, isothermal, linearTsub, IATE, residualDiameter; velocityGroup in "
+                                    "populationBalanceTwoPhaseSystem)"
+                                  : " is not implemented (constant, isothermal, IATE)"));
     }
     // The phase's momentum transport: laminar Stokes, or a RAS model of the
     // ones implemented for phases (the model is built once the fields are).

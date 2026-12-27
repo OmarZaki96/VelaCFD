@@ -1914,8 +1914,7 @@ bool TwoPhaseEulerSolver::popBal13ModelSourceRhoSus(std::size_t i, Array<scalar>
         scalar* od = out.data();
         if (side == 0) {
             const scalar d = xi - xo;
-            parallel_for(
-                nc, VELA_LAMBDA(label c) { od[c] = posPartS(Sd[c]) * (((fo[c] * (po3 / Wo[c])) * r) / d); });
+            parallel_for(nc, VELA_LAMBDA(label c) { od[c] = posPartS(Sd[c]) * (((fo[c] * (po3 / Wo[c])) * r) / d); });
             hasFirst = true;
         } else {
             const scalar d = xo - xi;
@@ -2035,8 +2034,9 @@ void TwoPhaseEulerSolver::popBal13PhaseChangeSources() {
                 const bool growth = type == "interfacialGrowthSizeGroup";
                 const bool nucleation = type == "nucleationSizeGroup";
                 if (i != gb && (growth != q.growth || nucleation != q.nucleation))
-                    io::refuse("populationBalance", where + ": size groups of one velocity group with different "
-                                                            "source types");
+                    io::refuse("populationBalance", where +
+                                                        ": size groups of one velocity group with different "
+                                                        "source types");
                 q.growth = growth;
                 q.nucleation = nucleation;
                 if (nucleation) {
@@ -2047,15 +2047,17 @@ void TwoPhaseEulerSolver::popBal13PhaseChangeSources() {
                     if (pb.fractal)
                         io::refuse("populationBalance", where + ": nucleationSizeGroup with fractal groups");
                     if (ph != pc.p2)
-                        io::refuse("populationBalance", where + ": nucleationSizeGroup other than into the "
-                                                                "wallBoiling model's vapour");
+                        io::refuse("populationBalance", where +
+                                                            ": nucleationSizeGroup other than into the "
+                                                            "wallBoiling model's vapour");
                     for (const io::Entry* x : sd.entries()) x->markUsed();
                     continue;
                 }
                 if (growth) {
                     if (pb.vgs.size() != 1 && pb.fractal)
-                        io::refuse("populationBalance", where + ": interfacialGrowthSizeGroup with more than one "
-                                                                "velocity group and fractal groups");
+                        io::refuse("populationBalance", where +
+                                                            ": interfacialGrowthSizeGroup with more than one "
+                                                            "velocity group and fractal groups");
                     for (const io::Entry* x : sd.entries()) x->markUsed();
                     if (pb.fractal) {
                         const io::FieldData& kd = pb.kappaData[i];

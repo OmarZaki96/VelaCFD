@@ -2905,7 +2905,7 @@ void ChtMultiRegionSolver::createFunctionObjects() {
     for (auto& r : regions_) {
         if (!r->functionSolver()) continue;
         r->functionSolver()->regionHostHook = [this](functionObjects::Host& primary,
-                                          const std::string& region) -> functionObjects::Host* {
+                                                     const std::string& region) -> functionObjects::Host* {
             for (auto& o : regions_) {
                 if (o->name != region || !o->solid || !o->cs) continue;
                 auto& h = solidFunctionHosts_[region];
@@ -4656,9 +4656,7 @@ void ChtMultiRegionSolver::moveSolidMesh(Region& r, bool finalIter) {
 
 // The solver that runs a region's function objects: its fluid solver
 // (buoyant or OpenFOAM 13 compressibleVoF), none for solids and films.
-IncompressibleSolver* ChtMultiRegionSolver::functionObjectSolver(Region& r) {
-    return r.functionSolver();
-}
+IncompressibleSolver* ChtMultiRegionSolver::functionObjectSolver(Region& r) { return r.functionSolver(); }
 
 // A solid solve for the region's residuals function objects (OpenFOAM 13
 // names the solid energy e).
