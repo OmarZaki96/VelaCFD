@@ -84,6 +84,9 @@ void setFoundationLegacy(bool on);
 // the Foundation dialect, but the solver forms are not the modules'.
 void setFoundationLibraryOnly(bool on);
 bool foundationLegacy();
+// OpenFOAM Foundation libraries (boundary conditions, models) apply: a
+// Foundation case run by its solver module or by a legacy application.
+inline bool foundationLibraries() { return foundationDialect() || foundationLegacy(); }
 // True for an OpenFOAM Foundation case (controlDict with the Foundation's
 // banner, application foamRun/foamMultiRun or a `solver` entry): utilities
 // then read and write in OpenFOAM 13's dialect.
@@ -109,6 +112,16 @@ bool foundation14Case();
 // utility starts: 14 for OpenFOAM 14 cases; 0 otherwise).
 void setFoundationVersion(int version);
 int foundationVersion();
+// Decomposing or reconstructing utilities keep OpenFOAM 14's atmospheric
+// boundary layer patch conditions as written (with their profile as the
+// value) instead of reading them as the solver's equivalent conditions.
+void setKeepOf14PatchForms(bool on);
+bool keepOf14PatchForms();
+// OpenFOAM 13/14 Time::beginTime of this run (user time), written to every
+// <time>/uniform/time (per thread, as the start-time override). Unset: the
+// start time directory's value.
+void setFoundationBeginTime(double t);
+void clearFoundationBeginTime();
 // hexRef8's level0Edge file class: OpenFOAM 14 keeps it as a
 // localUniformDimensionedScalarField, earlier releases (and ESI) as a
 // uniformDimensionedScalarField.
@@ -191,6 +204,8 @@ struct FoundationOptions {
     // fvModels bXiIgnited / constantbXiIgnition: entry name, file. Only
     // OpenFOAM Foundation XiFluid applies them.
     std::vector<std::pair<std::string, std::string>> bXiIgnition;
+    // OpenFOAM 14 bXiKernelCorr: entry name, file.
+    std::vector<std::pair<std::string, std::string>> bXiKernelCorr;
     // fvModels `radiation` (with constant/radiationProperties): OpenFOAM 13
     // corrects the radiation model while it assembles the energy equation.
     bool radiation = false;

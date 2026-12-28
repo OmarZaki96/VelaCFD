@@ -310,6 +310,27 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
             g->findEntry("updateInterval");
         }
     }
+    if (c.solver == "smoothSolver" || gamg) {
+        // OpenFOAM's smoothers; an unknown name stops OpenFOAM.
+        static const char* const known[] = {
+            "GaussSeidel", "symGaussSeidel", "nonBlockingGaussSeidel", "DIC",    "DILU",
+            "FDIC",        "DICGaussSeidel", "DILUGaussSeidel",        "Jacobi", "diagonal"};
+        bool ok = c.smoother.empty() && !gamg;
+        for (const char* k : known) ok = ok || c.smoother == k;
+        if (!ok)
+            throw std::runtime_error(d.path() + "/smoother: unknown smoother '" + c.smoother +
+                                     "' (GaussSeidel, symGaussSeidel, nonBlockingGaussSeidel, DIC, DILU, FDIC, "
+                                     "DICGaussSeidel, DILUGaussSeidel)");
+        // smoothSolver: the incomplete-factorisation smoothers do not match
+        // OpenFOAM sweep for sweep, so a loose tolerance or relTol stops at
+        // a different point (the converged answer is the same).
+        if (c.solver == "smoothSolver" && (c.smoother == "DIC" || c.smoother == "DILU" || c.smoother == "FDIC" ||
+                                           c.smoother == "DICGaussSeidel" || c.smoother == "DILUGaussSeidel"))
+            n.approximated(d, "smoother",
+                           "smoothSolver smoother " + c.smoother +
+                               " runs as Gauss-Seidel sweeps: with relTol or a loose tolerance the solution stops at "
+                               "a different point than OpenFOAM's (use GaussSeidel or symGaussSeidel to match)");
+    }
     if (c.smoother == "DICGaussSeidel" || c.smoother == "GaussSeidel" || c.smoother == "symGaussSeidel" ||
         c.smoother == "DIC" || c.smoother == "DILU" || c.preconditioner == "DIC" || c.preconditioner == "DILU") {
         // Not a deviation in the result, only in iteration counts; listed

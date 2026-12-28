@@ -60,13 +60,97 @@ turbineSiting does), use `domain { background true; cellSize h; }`. To mesh
 the inside of a closed surface, give `domain { cellSize h; }` with no
 `min`/`max`.
 
-Converting a `snappyHexMeshDict`: `geometry`, `refinementSurfaces`
-(as `refinement { surfaces }`), `refinementRegions` (as
-`refinement { regions }`), the gap levels and `locationInMesh` carry over
-almost as they are. Zone keys (`faceZone`, `cellZone`, `cellZoneInside`,
-`faceType`) carry over too. `features` (eMesh files) are not needed: sharp
-edges come from the surface itself (`sharpEdgeAngle`, 45 degrees by
-default). The blockMesh background is replaced by `domain`.
+## Meshing from a snappyHexMeshDict
+
+With no `system/polyHexcoreMeshDict`, `vela polyHexcoreMesh` reads the
+case's `system/snappyHexMeshDict` (OpenFOAM v1912, v2412 or 13 forms) and
+the blockMesh background in `constant/polyMesh`, so an OpenFOAM case meshes
+as it is:
+
+```
+vela blockMesh
+vela polyHexcoreMesh                         # reads snappyHexMeshDict
+vela polyHexcoreMesh -writeDict system/polyHexcoreMeshDict   # or write it out to edit
+```
+
+`-fromSnappy` uses the snappyHexMeshDict even when a polyHexcoreMeshDict
+exists. What carries over:
+
+- `geometry`: surface files (`triSurfaceMesh`, `triSurface`,
+  `closedTriSurfaceMesh`, `distributedTriSurfaceMesh`) with their
+  `regions` renames, and boxes, spheres (also `radius (rx ry rz)`),
+  cylinders and collections;
+- the background: a uniform box of hexes becomes `domain` (its sides
+  named after the blockMesh patches on them); any other background is
+  meshed inside its boundary (`domain { background true; }`) with cubes of
+  its mean cell size;
+- `locationInMesh` (or OpenFOAM 13's `insidePoint`), `refinementSurfaces`
+  (levels, regions, `patchInfo`, zones with `cellZoneInside` or OpenFOAM
+  13's `mode`), `refinementRegions` (below), `resolveFeatureAngle`,
+  box gap levels, a surface's `curvatureLevel`
+  and `limitRegions` boxes (they hold the surface refinement inside, or
+  outside, to their level);
+- snappyHexMesh's way of choosing cells: a surface refines both cells of
+  every face whose centre-to-centre line it crosses, and the reader adds
+  the cubes it crosses, whose wall faces need the level (`surfaceMarking
+  centreLines`; polyHexcoreMesh's own default, `crossed`, refines only the
+  cubes it crosses), and `nCellsBetweenLevels` n is a distance of n of the
+  background's shortest edges (scaled to each level), not a count of
+  cubes: it becomes polyHexcoreMesh's `nCellsBetweenLevels` 1 +
+  round(n_eff / 2 - 0.25), with n_eff = n x shortest edge / longest cube
+  side, and a notice says so. On the flange the four refinement passes mark
+  969, 4319, 210 and 12 cubes against snappyHexMesh's 914, 4108, 408 and 12.
+  Cells against snappyHexMesh's: motorBike 342k against 354k (the reader
+  used to make 441k), with the same drag as before (Cd 0.425); the
+  building (lumpedPointMotion) about 480k against 498k (it used to make
+  1.06M); propeller 556k against 526k;
+- `snap false`: the staircase core (`cutCells false`), as snappyHexMesh's
+  castellated mesh; background sides of type `empty` stay empty;
+- layers: `nSurfaceLayers` (the largest count on every layered patch),
+  `expansionRatio` and `finalLayerThickness` with `relativeSizes true`.
+  Layer entries that name no patch are skipped, as snappyHexMesh does.
+
+What does not, reported as notices: `features` (sharp edges come from the
+surface itself), `snapControls`, `meshQualityControls`,
+`gapLevelIncrement`, `faceZoneControls`, gap levels on surfaces,
+limitRegions of other shapes or on refinement regions, absolute
+layer sizes and more than one `locationsInMesh` region (the first one is
+kept). `castellatedMesh false` is refused. Without an OpenFOAM
+installation, `#includeEtc` files are read as empty (they hold the mesh
+quality defaults, which polyHexcoreMesh does not use).
+
+On the 125 snappyHexMesh tutorials of v1912, v2412 and OpenFOAM 13
+(December 2026), 109 mesh straight from their snappyHexMeshDict and 102
+of them pass every checkMesh test, among them every motorBike and
+propeller variant but the LES motorBike, mixerVesselAMI and
+relativeMotion's box. Of the 7 others, the LES motorBike (three copies)
+has 2 skewed faces, annularCombustorTurbine (two) and a rigidBodyHull
+overset part 1, and airfoilWithLayers flags the aspect ratio of its 20
+thin layers; snappyHexMesh's own meshes fail the same checks (v2412: LES
+motorBike 13 skewed faces, overset-2 27). Of the rest, 12 are refused
+(`castellatedMesh false`, the adjoint reEval cases whose dictionary
+and surface come from an earlier optimisation run, and 5 multi-region
+cases with several `locationsInMesh`), 2 need a surface that 13 Allrun
+steps make (distributedTriSurfaceMesh), and 2 are foamyHexMesh cases
+whose Allrun never runs snappyHexMesh.
+
+## Refinement regions
+
+`refinement { regions { ... } }` takes snappyHexMesh's modes on any closed
+shape of `geometry` (a box, sphere, cylinder, collection or surface file):
+
+```
+regions
+{
+    refinementBox { mode inside;  level 4; }                 // cubes whose centre is inside
+    rotatingZone  { mode inside;  levels ((1e15 3)); }       // snappyHexMesh's form
+    farField      { mode outside; level 1; }
+    hull          { mode distance; levels ((0.1 5) (0.4 3)); } // bands from the surface
+}
+```
+
+A shape that is only a refinement region (not listed under `surfaces`) is
+not a wall. `gapLevel` works on boxes in mode inside only.
 
 ## Recipes
 
@@ -111,20 +195,56 @@ If roofs have ledges or setbacks smaller than one cube, add
 cut straight across two edges. The mesher prints a warning naming it when
 many wall faces are cut that way.
 
-**With layers**, add mitred corners, so the layers keep the edges sharp:
+**With layers**, add mitred corners, so the layers keep the edges sharp
+(`mitreEdges true` also turns on `sharpEdgeAngle 45` and
+`convexFeatureAngle 120` unless they are set):
 
 ```
 addLayers true;
 layers { buildings { nSurfaceLayers 3; } }
-layerControls { convexFeatureAngle 120; mitreEdges true; }
-sharpEdgeAngle 45;
+layerControls { mitreEdges true; }
 ```
 
 | 3 layers | Box drag (kN), 4 positions on the lattice | windAroundBuildings drag (N) |
 |---|---|---|
 | snappyHexMesh | 50.3-50.8 | 935k |
-| poly-hexcore, default layers | 45.7 | 881k (runs only with `minFaceWeight 0.05`) |
-| poly-hexcore, `mitreEdges` | 48.4-51.0, mean 49.7 | 910k (OpenFOAM on the same mesh: 910k) |
+| poly-hexcore, no layers | 48.4 | 886k |
+| poly-hexcore, default layers | 43.1-45.8 | 881k (runs only with `minFaceWeight 0.05`) |
+| poly-hexcore, `mitreEdges` | 48.4-51.0, mean 49.7 | 912k (OpenFOAM on the same mesh: 910k) |
+
+Mitred corners are not the default because they cost rounded bodies:
+on the motorBike starter dictionary above they raise Cd from 0.4165 to
+0.4254 (converged about 0.413) and drop layer coverage from 64% to 50%.
+They also need layers no thicker in total than about 0.8 of the cubes:
+thicker, the columns at a convex edge fail and the edge keeps a fin of
+the offset surface (on a fridge-sized box with 2 layers of 0.5, 2.1 m2
+of slanted wall).
+
+To mitre only the edges between large flat faces, add `mitreFlatSpan`:
+a corner is then mitred only where every face meeting there stays flat
+(triangles within `mitreFlatAngle`, default 5 degrees) out to that many
+layer thicknesses, and only those edges stay sharp in the cut. It is off
+(0) by default, because no single setting suited every body tested:
+
+| 3 layers | Box (kN) | windAroundBuildings (N) | motorBike starter Cd, coverage |
+|---|---|---|---|
+| no mitring | 43.1-45.8 | diverges | 0.4165, 64% |
+| `mitreEdges` | 49.6-51.0 | 912k | 0.4254, 50% |
+| `mitreFlatSpan 4` | 49.6-51.0 | diverges | 0.4140, 63% |
+| `mitreFlatSpan 2` | 49.6-51.0 | 908k | 0.4215, 57% |
+| `mitreFlatSpan 2; mitreFlatAngle 1` | 49.6-51.0 | 909k | 0.4204, 65% |
+
+(Box: 2 lattice positions; motorBike converges to about 0.413.) On an
+Ahmed-like body (1 m, rounded nose, 25 degree slant) the scaled drag at
+surface levels (5 6) is 0.0457 without mitring, 0.0480 with
+`mitreFlatSpan 4` and 0.0488 from snappyHexMesh with 3 layers; at (6 7),
+0.0438, 0.0441 and 0.0465.
+
+Without mitring, the mesher measures how much of the surface's sharp
+convex edge length lies between faces flat out to 2 layer thicknesses
+(windAroundBuildings 98%, the box 100%, the Ahmed-like body 100%,
+motorBike 29%). Above half it prints a note that names the flat mitring
+settings.
 
 With the default layer settings, layers on sharp-edged bodies lower the
 drag and can make the solver diverge, in OpenFOAM as well as in Vela. If a
@@ -134,7 +254,15 @@ is snappyHexMesh's limit.
 ### Small parts and thin blades (propellers, fan blades)
 
 Parts smaller than the local cubes can leave a few highly skewed wall
-faces. Turn on skewRefinement:
+faces. By default the mesher collapses their short edges (a tiny triangle's
+shortest edge, or both ends of a thin strip) when no face around gets more
+skewed and every cell stays valid (`collapseSkewedEdges true;`, top level).
+On the motorBike at tutorial size that clears both skewed faces, with and
+without layers, and leaves the drag unchanged (Cd 0.4252); at about 6M cells
+it takes 14 skewed faces down to 1 (11 to 3 with layers). On the 42-tutorial
+survey 35 now pass every check, against 29 without it. Points on the box's
+sides and on zone surfaces never move, so faces at a rotating zone's rim
+(the propeller tutorials) can stay skewed. For those, turn on skewRefinement:
 
 ```
 refinement { ... skewRefinement { levels 4; } }
@@ -172,6 +300,22 @@ on a poly-hexcore mesh with the same levels:
 | turbineSiting | flow speed at the two turbines | -1.0%, -0.1% |
 | injectorPipe | tracer flow through 3 planes | within the planes' own sampling error |
 | iglooWithFridges | air warming | 6.3 K against 7.6 K (one level finer moves snappyHexMesh's own result by 2 K) |
+| cylinder2D (Re 100; walls and snapping on, 180 x 120 background) | drag, lift swing, shedding frequency | -0.7%, -0.3%, +0.1% (21k cells each; meshing 0.4 s against 1.3 s) |
+| airfoilWithLayers, no layers (SA, 8 degrees) | lift, drag at surface levels 2, 3, 4 | lift +9%, +4%, +2.7%; drag within 1-2.5%; poly-hexcore is nearer the finest result at each level, with 1.3 to 2.6 times the cells |
+| airfoilWithLayers, 20 layers | lift at levels 2, 3 | 0.496, 0.521 (finest unlayered 0.53); snappyHexMesh 0.376, then diverges at level 3 |
+| rotatingFanInRoom, from its snappyHexMeshDict (151k against 135k cells) | fan torque over the last half second | 0.432 against 0.429-0.448 N m (snappyHexMesh's swings more) |
+| iglooWithFridges, from its snappyHexMeshDict (7.5k against 10.5k cells) | air warming, 2,000 iterations | 8.4 K against 8.5 K |
+| cyclone, gas only (steady k-omega SST) | pressure drop at the tutorial's cubes, then cubes half the size | 504 against 638 Pa, then 974 against about 1,010 Pa: both move 50-90%, poly-hexcore trails by about one level |
+| propeller (v1912), from its snappyHexMeshDict (555k against 526k cells), half a turn at the same time step | thrust, torque | -9%, -10%; with the blades one level finer both meshes move under 1% (0.327 against 0.354 N), so the gap is not blade resolution. Run laminar the gap is the same; it grows from 0.5% in the first steps as the wake develops. Cause still open |
+
+On coarse meshes poly-hexcore usually needs about one more level than
+snappyHexMesh for the same answer (motorBike, the box, cyclone). Where a
+surface has no refinement at all (cyclone's level 0), raise its level by
+one: the cyclone's pressure drop then matches snappyHexMesh's at the same
+level (786-815 against 761-776 Pa, with 22% more cells). OpenFOAM's own
+simpleFoam on the two level-0 cyclone meshes gives 496 and 558 Pa. The
+level-0 snappyHexMesh case has two steady states (558 and about 640 Pa),
+and the solver's path picks one, so compare 504 with 558 there.
 
 ## Speed and memory
 
@@ -190,10 +334,14 @@ The mesh is the same, byte for byte, at any thread count.
 ## When to use snappyHexMesh instead
 
 - Rotational cyclic sectors (annularCombustorTurbine): not supported.
+- Multi-region meshes (several `locationsInMesh`, for chtMultiRegionFoam):
+  refused.
 - Adding layers to an existing mesh (`castellatedMesh false`): not
   supported.
-- Zones whose edges meet a wall at a rim (mixerVesselAMI): a few skewed
-  faces remain.
+- Rotating zones refined past the tutorial's levels (propeller one level
+  finer): the zone's rim steps off the cylinder and the flow can diverge.
+  At the tutorial's levels the propeller's thrust is about 8% below
+  snappyHexMesh's.
 - Plates much thinner than any affordable cube size, unless you wrap them.
 
 ## Reading the log
@@ -204,5 +352,6 @@ The mesh is the same, byte for byte, at any thread count.
 - `Warning: patch X has ... (N% short)`: a patch lost more than 10% of its area
   (thin parts).
 - `Warning: N of M wall faces are cut across a sharp edge`: use `edgeRefinement` (printed without layers).
+- `Skewed faces: N short edges collapsed`: tiny cut faces removed (see above).
 - `Note: N cells next to skewed faces`: use `skewRefinement`.
 - `N cubes split in two along a corner`: sharp corners kept by the cut.

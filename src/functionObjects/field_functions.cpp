@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <ostream>
@@ -1260,6 +1261,19 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
             foundationWeights_ = dict.get<std::vector<std::string>>("weightFields");
         else
             foundationWeights_ = {dict.get<std::string>("weightField")};
+    } else if (operation_.rfind("weighted", 0) == 0 && io::v2412Dialect() && dict.found("weightFields")) {
+        // v2412 (since v2012): weightFields, the product of the scalar
+        // fields and at most one vector field ("none" entries dropped),
+        // in place of weightField.
+        if (const io::Entry* e = dict.findEntry("weightField")) e->markUsed();
+        for (const std::string& n : dict.get<std::vector<std::string>>("weightFields")) {
+            weightHeader2412_ += (weightHeader2412_.empty() ? "" : ",") + n;  // file header: the list as given
+            if (n != "none") weightFields2412_.push_back(n);
+        }
+        if (weightFields2412_.size() == 1) {
+            weightField_ = weightFields2412_[0];
+            weightFields2412_.clear();
+        }
     } else if (operation_.rfind("weighted", 0) == 0) {
         weightField_ = dict.get<std::string>("weightField");
     } else if (const io::Entry* e = dict.findEntry("weightField")) {
@@ -1276,6 +1290,15 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         io::notices().ignored(dict, "surfaceFormat", "surfaceFieldValue does not write surface files");
     } else {
         dict.findEntry("surfaceFormat");  // only used with writeFields true
+        if (const io::Entry* fo = dict.findEntry("formatOptions")) {
+            // (the surface writer's options, read with writeFields true only)
+            std::function<void(const io::Entry&)> mark = [&](const io::Entry& x) {
+                x.markUsed();
+                if (x.isDict())
+                    for (const io::Entry* y : x.dict().entries()) mark(*y);
+            };
+            mark(*fo);
+        }
     }
 
     const fv::FvContext& ctx = host.context();
@@ -1566,9 +1589,37 @@ void SurfaceFieldValue::write() {
     // Weights (OpenFOAM v1912): w for the plain weighted operations and
     // w |Sf| for the area ones; a vector weight field gives |w| and w . Sf.
     std::vector<double> w, wA;
-    if (!weightField_.empty()) {
+    if (!weightField_.empty() || !weightFields2412_.empty()) {
         int nc = 0;
-        const std::vector<double> wv = patchValues(weightField_, nc);
+        std::vector<double> wv;
+        if (!weightFields2412_.empty()) {
+            // v2412: the scalar weights multiplied together, then into the
+            // vector weight if there is one.
+            std::vector<double> ws(nf, 1.0), wvec;
+            for (const std::string& wn : weightFields2412_) {
+                int c = 0;
+                const std::vector<double> v = patchValues(wn, c);
+                if (c == 1) {
+                    for (std::size_t f = 0; f < nf; ++f) ws[f] *= v[f];
+                } else if (c == 3 && wvec.empty()) {
+                    wvec = v;
+                } else {
+                    throw std::runtime_error("function object " + name_ + ": weightFields " + wn +
+                                             (c == 0 ? " not found" : ": more than one vector weight"));
+                }
+            }
+            if (wvec.empty()) {
+                wv = ws;
+                nc = 1;
+            } else {
+                for (std::size_t f = 0; f < nf; ++f)
+                    for (std::size_t c = 0; c < 3; ++c) wvec[3 * f + c] *= ws[f];
+                wv = wvec;
+                nc = 3;
+            }
+        } else {
+            wv = patchValues(weightField_, nc);
+        }
         if (nc != 1 && nc != 3) {
             throw std::runtime_error("function object " + name_ + ": weightField " + weightField_ + " not found");
         }
@@ -1749,7 +1800,10 @@ void SurfaceFieldValue::write() {
             file.headerValue("Faces", std::to_string(nFaces_));
             file.headerValue("Area", file.fmt(area_));
             file.headerValue("Scale factor", file.fmt(scaleFactor_));
-            if (!weightField_.empty()) file.headerValue("Weight field", weightField_);
+            if (!weightHeader2412_.empty())
+                file.headerValue("Weight field", weightHeader2412_);
+            else if (!weightField_.empty())
+                file.headerValue("Weight field", weightField_);
         }
         std::vector<std::string> cols;
         for (const auto& o : outs) cols.push_back(o.column);
@@ -3135,7 +3189,8 @@ void WriteObjects::write() {
             for (std::size_t c = 0; c < (d.internalUniform ? std::min<std::size_t>(n, 1) : n); ++c)
                 d.internal.push_back(double(v[c]));
             writeField(d);
-        } else if (const fv::volScalarField* f = host_.findScalarField(o)) {
+        } else if (const fv::volScalarField* f = host_.findScalarField(o) ? host_.findScalarField(o)
+                                                                          : host_.context().registry().scalarField(o)) {
             // Dimensions of the fields a run can hold but not write.
             io::DimensionSet dims = solvers::dimensions(0, 0, 0);
             if (o == "nut" || o == "nuEff" || o == "nuTilda" || o == "nu")
@@ -3146,7 +3201,25 @@ void WriteObjects::write() {
                 dims = solvers::dimensions(0, 2, -3);
             else if (o == "omega")
                 dims = solvers::dimensions(0, 0, -1);
-            writeField(solvers::toFieldData(*f, dims));
+            else if (o.rfind("continuityError.", 0) == 0)
+                dims = solvers::dimensions(1, -3, -1);
+            else if (o.rfind("h.", 0) == 0 || o.rfind("e.", 0) == 0)
+                dims = solvers::dimensions(0, 2, -2);
+            else if (o.rfind("rho.", 0) == 0)
+                dims = solvers::dimensions(1, -3, 0);
+            else if (o.rfind("mu.", 0) == 0)
+                dims = solvers::dimensions(1, -1, -1);
+            else if (o.rfind("psi.", 0) == 0)
+                dims = solvers::dimensions(0, -2, 2);
+            else if (o.rfind("kappa.", 0) == 0) {
+                dims = solvers::dimensions(1, 1, -3);
+                dims.exponents[3] = -1;
+            }
+            // Under the requested name: a phase's thermo field can be found
+            // by its OpenFOAM name (h.liquid) while it carries another.
+            io::FieldData d = solvers::toFieldData(*f, dims);
+            d.name = o;
+            writeField(d);
         } else if (const std::array<double, 7>* sd = host_.context().registry().modelSource(o);
                    sd && host_.context().registry().vectorField(o)) {
             // An OpenFOAM 13 fvModel source: written as OpenFOAM 13 does,

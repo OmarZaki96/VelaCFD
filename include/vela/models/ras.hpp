@@ -5,11 +5,13 @@
 // RAS eddy-viscosity models (OpenFOAM incompressible RASModels) and the
 // standard wall functions they use.
 
+#include <cmath>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "vela/mesh/coupling.hpp"
@@ -62,6 +64,11 @@ struct WallData {
     // (below yPlusLam: epsilon = 2 k nu/y^2, G = 0), empty when no patch
     // has it. [nBoundaryFaces]
     Array<scalar> lowRe;
+    // OpenFOAM v2412 epsilon/omega wall-function blender (WallBlender) and
+    // its exponent n of each boundary face, empty when every face is
+    // stepwise (or not v2412). [nBoundaryFaces]
+    Array<label> blender;
+    Array<scalar> blendN;
     // Surface roughness z0 of each boundary face of an OpenFOAM v2412
     // atmEpsilonWallFunction/atmOmegaWallFunction patch (y + z0 in their
     // laws), empty when there is none. [nBoundaryFaces]
@@ -203,6 +210,33 @@ void foundationCorrectWallDistance(const PolyMesh& mesh, const MeshGeometry& geo
                                    const Couplings* ncc = nullptr, const std::vector<char>* skipWallFaces = nullptr,
                                    const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
 
+// OpenFOAM v2412 wallFunctionBlenders (`blending`, `n`) of nutkWallFunction,
+// nutUWallFunction, epsilonWallFunction and omegaWallFunction: how the
+// viscous and log-law sublayer values combine on a wall face.
+enum WallBlender : label { blendStepwise = 0, blendMax = 1, blendBinomial = 2, blendExponential = 3, blendTanh = 4 };
+
+// The blended value of a face for the non-stepwise blenders; gA and gB are
+// the exponential blender's Gamma = gA y+^4/(1 + gB y+) (0.01 and 5 for
+// nut and omega, 0.001 and 1 for epsilon).
+VELA_HD inline scalar wallBlend(label kind, scalar n, scalar vis, scalar lg, scalar yPlus, scalar gA, scalar gB) {
+    if (kind == blendMax) return vis > lg ? vis : lg;
+    if (kind == blendBinomial) return std::pow(std::pow(vis, n) + std::pow(lg, n), scalar(1) / n);
+    if (kind == blendExponential) {
+        const scalar y2 = yPlus * yPlus;
+        const scalar gamma = gA * (y2 * y2) / (1 + gB * yPlus);
+        const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+        const scalar invGamma = scalar(1) / (gamma + rootVSmall);
+        return vis * std::exp(-gamma) + lg * std::exp(-invGamma);
+    }
+    // tanh
+    const scalar b1 = vis + lg;
+    const scalar b2 = std::pow(std::pow(vis, scalar(1.2)) + std::pow(lg, scalar(1.2)), scalar(1.0 / 1.2));
+    const scalar t = scalar(0.1) * yPlus;
+    const scalar t2 = t * t;
+    const scalar phi = std::tanh(t2 * t2);
+    return phi * b1 + (1 - phi) * b2;
+}
+
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
     scalar Cmu = 0.09, kappa = 0.41, E = 9.8;
@@ -319,6 +353,7 @@ public:
     // nut_w = nu (y+ kappa/log(E y+) - 1) (smooth) or nu (y+^2/Re - 1)
     // (rough) where y+ > yPlusLam, else 0.
     void nutUWallFunction(label patchi, bool rough);
+    void nutURough13WallFunction(label patchi);  // OpenFOAM 13/14 nutURoughWallFunction
     // nutkRoughWallFunction on the given patches: the k-based law with E
     // reduced by the roughness function of Ks+ (per-face Ks, Cs), limited
     // to [0.5, 2] times max(previous wall nut, nu).
@@ -347,11 +382,17 @@ public:
     struct KLowRe {
         label patch;
         scalar Ceps2, Ck, Bk, C;
+        // v2412 and later: the condition's own Cmu, kappa and yPlusLam
+        // (wallFunctionCoefficients from its dictionary); v1912 and the
+        // Foundation releases take them from the nut wall function.
+        bool ownCoeffs;
+        scalar Cmu, kappa, yPlusLam;
     };
     struct URough {
         label patch;
         scalar height, constant, factor, tolerance;
         label maxIter;
+        bool foundation = false;  // OpenFOAM 13/14 form (per-face Ks, Cs)
     };
     struct UPlusTable {
         label patch;
@@ -414,7 +455,8 @@ protected:
     mutable bool kLowReRead_ = false;
     bool wallOldTimeDone_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
-    Array<scalar> nutBlendN_;       // nutUBlendedWallFunction exponent per boundary face
+    Array<scalar> nutBlendN_;       // nutUBlendedWallFunction exponent per boundary face (also v2412 blender n)
+    Array<label> nutBlender_;       // v2412 nutk/nutU blender per boundary face; empty when all stepwise
     Array<label> nutMaxIter_;       // nutUSpaldingWallFunction maxIter per boundary face
     Array<scalar> nutSpaldingTol_;  // nutUSpaldingWallFunction tolerance per boundary face
 };
@@ -449,6 +491,14 @@ void foundationEpsilonWallFunction(const WallData& wall, const WallFunctionCoeff
 // epsilon wall functions and wall functions on patches that are not walls.
 std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::FvContext& ctx,
                                               const std::string& model, std::vector<bool>& isWall);
+// v2412 wallFunctionBlenders of a wall function's dictionary: (blender,
+// n), def/nDef when not given; stepwise without reading anything outside
+// the v2412 dialect.
+std::pair<label, scalar> readWallBlender(const io::Dictionary& d, label def, scalar nDef, const std::string& type,
+                                         const std::string& patch);
+// Fills wall.blender/blendN from the <type> patches' blenders.
+void setWallBlender(WallData& wall, const io::FieldData& data, const fv::FvContext& ctx,
+                    const std::vector<label>& patches, const char* type, label def);
 // Fills wall.lowRe from the epsilonWallFunction patches' lowReCorrection.
 void setLowReCorrection(WallData& wall, const io::FieldData& epsData, const fv::FvContext& ctx,
                         const std::vector<label>& patches);
@@ -879,6 +929,24 @@ public:
 
 private:
     scalar beta_ = 0.072, gamma_ = 0.52, alphaK_ = 0.5, alphaOmega_ = 0.5;
+};
+
+// OpenFOAM 13/14 kOmega2006 (Wilcox 2006): k-omega with the cross-diffusion
+// term sigmaDo (grad k . grad omega)/omega, the vortex-stretching factor
+// fBeta in the omega dissipation and the stress limiter Clim in nut.
+// OpenFOAM.com has no such model.
+class KOmega2006 : public KOmegaSST {
+public:
+    KOmega2006(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmega2006"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+
+    // Public for nvcc: nut = k/max(omega, Clim sqrt(2/betaStar) |dev(symm(gradU))|).
+    void correctNut2006(const fv::volTensorField& gradU);
+
+private:
+    scalar beta0_ = scalar(0.0708), gamma_ = 0.52, Clim_ = 0.875, sigmaDo_ = 0.125, alphaK_ = 0.6, alphaOmega_ = 0.5;
 };
 
 // k-omega SST with the Langtry-Menter gamma-ReThetat transition model

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/velocity_film_shell_patch_field.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <stdexcept>
@@ -87,21 +88,31 @@ void VelocityFilmShellPatchField::construct() {
     const FieldRegistry& reg = ctx_.registry();
     if (reg.dataDir().empty())
         io::refuse("velocityFilmShell", s_->where + ": this solver does not provide the case to the film");
-    s_->film = std::make_unique<fa::KinematicThinFilm>(reg.dataDir(), reg.startTimeName(), *s_->dict, s_->where,
-                                                       reg.caseDir());
+    s_->film = std::make_unique<fa::KinematicThinFilm>(reg.dataDir(), reg.startTimeName(), *s_->dict, s_->where);
     const fa::FaMesh& am = s_->film->mesh();
     const std::size_t na = am.faceLabels.size();
     s_->local.assign(na, -1);
     s_->facePatch.assign(na, -1);
     s_->facePatchFace.assign(na, -1);
     const ShellGroup& group = shellGroups()[{&ctx_, s_->region}];
+    // The area mesh's face labels are polyMesh faces; in a decomposed run
+    // the processor faces come before the boundary faces of this numbering.
+    const std::vector<label>& polyFace = ctx_.mesh().polyFaces();
+    std::vector<label> fvFace;
+    if (!polyFace.empty()) {
+        label np = 0;
+        for (label pf : polyFace) np = std::max(np, pf + 1);
+        fvFace.assign(static_cast<std::size_t>(np), -1);
+        for (std::size_t f = 0; f < polyFace.size(); ++f) fvFace[static_cast<std::size_t>(polyFace[f])] = label(f);
+    }
     for (std::size_t i = 0; i < na; ++i) {
-        const label mf = am.faceLabels[i];
+        const label pf = am.faceLabels[i];
+        const label mf = fvFace.empty() ? pf
+                         : (pf >= 0 && static_cast<std::size_t>(pf) < fvFace.size())
+                             ? fvFace[static_cast<std::size_t>(pf)]
+                             : -1;
         for (const auto& [pi, pf] : group) {
-            // (faceLabels are polyMesh faces: decomposed, the fv patches'
-            // starts are shifted past the processor faces.)
-            const Patch& pp = reg.polyMesh() ? reg.polyMesh()->patches[static_cast<std::size_t>(pi)]
-                                             : ctx_.patches()[static_cast<std::size_t>(pi)];
+            const Patch& pp = ctx_.patches()[static_cast<std::size_t>(pi)];
             if (mf >= pp.start && mf < pp.start + pp.size) {
                 s_->facePatch[i] = pi;
                 s_->facePatchFace[i] = mf - pp.start;

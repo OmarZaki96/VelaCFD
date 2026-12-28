@@ -462,6 +462,7 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     readEpsilonWallCoeffs(epsData_, epsWallPatches_, model);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
     wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall, fixedInternalValuePatches(epsData_), foundation_);
+    setWallBlender(wall_, epsData_, mc.U.context(), epsWallPatches_, "epsilonWallFunction", blendStepwise);
     setLowReCorrection(wall_, epsData_, mc.U.context(), epsWallPatches_);
 
     // Wall faces per cell (the production limiter runs once per wall face).

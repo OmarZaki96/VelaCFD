@@ -112,7 +112,9 @@ KinematicParcelSolver::KinematicParcelSolver(const std::string& caseDir, std::os
             io::refuse("surfaceFilmModel",
                        "constant/" + cloudName() + "Properties: kinematicSurfaceFilm without a velocityFilmShell film");
         if (parallel::active())
-            io::refuse("surfaceFilmModel", "kinematicSurfaceFilm on a velocityFilmShell film in decomposed runs");
+            io::refuse("surfaceFilmModel", "constant/" + cloudName() +
+                                               "Properties: kinematicSurfaceFilm on a velocityFilmShell film in "
+                                               "decomposed runs");
     }
     if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
         pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_, &case_.meshExtras());

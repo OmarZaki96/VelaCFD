@@ -1,1 +1,0 @@
-- `velocityFilmShell` (v2412 `kinematicThinFilm` on a gas wall) runs decomposed: each processor evolves its part of the area mesh across the processor edges (filmPanel0 on 4 processors gives v2606's film fields to 1e-13). Cloud films on such walls stay refused in decomposed runs.

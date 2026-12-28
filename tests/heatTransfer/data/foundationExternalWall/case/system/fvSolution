@@ -1,0 +1,65 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     | Website:  https://openfoam.org
+    \\  /    A nd           | Version:  13
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    location    "system";
+    object      fvSolution;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+solvers
+{
+    "f(Final)?" { solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; }
+    "(p|rho)"
+    {
+        solver          PCG;
+        preconditioner  DIC;
+        tolerance 1e-15;
+        relTol 0;
+    }
+
+    "(p|rho)Final"
+    {
+        $p;
+        relTol 0;
+    }
+
+    "(U|e|k|nuTilda|epsilon|R|omega|v2|kt|kl|q|zeta|ReThetat|gammaInt|phit)"
+    {
+        solver PBiCGStab; preconditioner DILU;
+
+        tolerance 1e-15;
+        relTol 0;
+    }
+
+    "(U|e|k|nuTilda|epsilon|R|omega|v2|kt|kl|q|zeta|ReThetat|gammaInt|phit)Final"
+    {
+        $U;
+        relTol 0;
+    }
+}
+
+PIMPLE
+{
+    momentumPredictor yes;
+    nOuterCorrectors 3;
+    nCorrectors     1;
+    nNonOrthogonalCorrectors 0;
+}
+
+relaxationFactors
+{
+    equations
+    {
+        ".*"  1;
+    }
+}
+
+// ************************************************************************* //

@@ -233,14 +233,6 @@ public:
     // scheme (advective, waveTransmissive). Null until a solver sets it.
     void setSchemes(const FvSchemes* s) { schemes_ = s; }
     const FvSchemes* schemes() const { return schemes_; }
-    // The case's fvSolution, for the v2412 relaxed snGrad scheme (its factor
-    // is relaxationFactors/fields/snGrad(<field>)). Null until a solver sets
-    // it; the relaxed scheme is refused without it.
-    void setFvSolution(const io::Dictionary* d) { fvSolution_ = d; }
-    const io::Dictionary* fvSolution() const { return fvSolution_; }
-    // The relaxed snGrad scheme's previous unrelaxed correction per field
-    // (OpenFOAM's registered surface field <field>_0), as Array<T>.
-    std::map<std::string, std::shared_ptr<void>>& snGradRelaxOld() { return snGradRelaxOld_; }
     // Cell values of the turbulence model's LES deltas by OpenFOAM field
     // name ("delta", "hmax"), which the DEShybrid scheme looks up. Set by
     // the model; null for a name the model does not have.
@@ -272,6 +264,12 @@ public:
     void add(const VolField<scalar>& f);
     // Registers f under another name (a phase density as thermo:rho.<phase>).
     void add(const std::string& name, const VolField<scalar>& f) { scalars_[name] = &f; }
+    // A field computed when it is looked up (OpenFOAM 13's stored thermo
+    // fields that VelaCFD derives, kappa.<phase>): scalarField(name) calls
+    // f when no field of that name is registered.
+    void addComputed(const std::string& name, std::function<const VolField<scalar>*()> f) {
+        computedScalars_[name] = std::move(f);
+    }
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
     void add(const std::string& name, const SurfaceField<scalar>& f) { surfaces_[name] = &f; }
@@ -336,6 +334,15 @@ public:
     // turbulence on all boundary faces (wallHeatTransfer). Unset without.
     void setBoundaryKappaEff(std::function<Array<scalar>()> f) { boundaryKappaEff_ = std::move(f); }
     const std::function<Array<scalar>()>& boundaryKappaEff() const { return boundaryKappaEff_; }
+    // The wall heat flux of one phase of a multiphase solver (OpenFOAM 13's
+    // multiphaseEuler wallHeatFlux with "phase"): q = coef snGrad(field) on
+    // the boundary faces, the phase's thermophysical transport. Fills coef
+    // (all boundary faces) and field; false for an unknown phase, throws for
+    // a phase whose transport it does not cover. Unset without phases.
+    using PhaseWallHeatFluxFn =
+        std::function<bool(const std::string& phase, Array<scalar>& coef, const VolField<scalar>*& field)>;
+    void setPhaseWallHeatFlux(PhaseWallHeatFluxFn f) { phaseWallHeatFlux_ = std::move(f); }
+    const PhaseWallHeatFluxFn& phaseWallHeatFlux() const { return phaseWallHeatFlux_; }
     // Effective dynamic viscosity mu + rho*nut of the solver's thermo and
     // turbulence on all boundary faces (OpenFOAM's turbulence->muEff(patchi),
     // read by semiPermeableBaffleMassFraction). Unset without a thermo.
@@ -396,10 +403,6 @@ public:
     }
     const std::string& dataDir() const { return dataDir_; }
     const std::string& startTimeName() const { return startTimeName_; }
-    // The case root (system, constant): the data directory unless set
-    // (decomposed runs read their mesh and fields from processor data).
-    void setCaseDir(std::string caseDir) { caseDir_ = std::move(caseDir); }
-    const std::string& caseDir() const { return caseDir_.empty() ? dataDir_ : caseDir_; }
 
 private:
     std::set<std::string> cachedNames_;
@@ -410,9 +413,10 @@ private:
     FilmPatchFn filmPatchData_;
     std::map<std::string, std::shared_ptr<RegistryObject>> objects_;
     const PolyMesh* polyMesh_ = nullptr;
-    std::string dataDir_, startTimeName_, caseDir_;
+    std::string dataDir_, startTimeName_;
     const io::Dictionary* thermoDict_ = nullptr;
     std::function<Array<scalar>()> boundaryCp_, boundaryKappaEff_, boundaryMuEff_;
+    PhaseWallHeatFluxFn phaseWallHeatFlux_;
     SpeciesFieldsFn speciesFields_;
     SpecieThermo specieThermo_;
     std::map<std::string, BoundaryArrayFn> boundaryArrays_;
@@ -430,8 +434,6 @@ private:
     double ghRef_ = 0;
     bool hasGravity_ = false;
     const FvSchemes* schemes_ = nullptr;
-    const io::Dictionary* fvSolution_ = nullptr;
-    std::map<std::string, std::shared_ptr<void>> snGradRelaxOld_;
     LesDeltaFn lesDelta_;
     bool firstIterationTracked_ = false;
     bool firstIteration_ = true;
@@ -440,6 +442,7 @@ private:
     long long timeIndex_ = 0;
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;
+    std::map<std::string, std::function<const VolField<scalar>*()>> computedScalars_;
     std::map<std::string, const VolField<Vec3>*> vectors_;
     std::map<std::string, std::array<double, 7>> modelSources_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;

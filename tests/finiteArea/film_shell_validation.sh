@@ -42,6 +42,15 @@
 # Must-fail controls: manning with Cf 0.909, quadratic with Ccf 0.404 and
 # manning2606 run as a v2412 case must FAIL against the references.
 #
+# Decomposed: manning with the whole box sheared in x along y (the film faces
+# parallelograms, so v2412's non-orthogonal processor-edge geometry counts),
+# split in two along x (the film across the cut, a contact line on it), vela
+# decomposePar and the solver on 2 processors; each
+# processor's fields are compared with OpenFOAM v2412's own 2-processor run
+# (data/filmShell/manningP; OpenFOAM's serial and 2-processor results differ
+# by ~10%: v2412 applies no contact force on processor edges and draws the
+# contact-angle perturbation per processor). Must-fail control: Cf 0.909.
+#
 # MAKE_REFERENCE=1 with OpenFOAM v2412 sourced rewrites the stored reference
 # (manning2606's: MAKE_REFERENCE=2606 with OpenFOAM v2606 sourced).
 #
@@ -501,6 +510,55 @@ elif FILM_FIELDS="$FILM_FIELDS" compareCase "control (manning2606 as v2412)" "$c
     fail=1
 else
     echo "must-fail control (manning2606 as v2412): FAIL as required"
+fi
+
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+# runDecomposed dir: 2 processors (simple 2 1 1), OpenFOAM v2412's banner so
+# vela decomposePar takes the v2412 finite-area layout
+runDecomposed() {
+    local c=$1
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\ncoeffs { n (2 1 1); }\n' \
+        > "$c/system/decomposeParDict"
+    sed -i '1i /* Version: v2412 */' "$c/system/controlDict"
+    sed -i 's/(0.05 0.1 0) (0 0.1 0)/(0.07 0.1 0) (0.02 0.1 0)/; s/(0.06 0.1 0.02) (0.01 0.1 0.02)/(0.08 0.1 0.02) (0.03 0.1 0.02)/' \
+        "$c/system/blockMeshDict"
+    grep -q '(0.07 0.1 0)' "$c/system/blockMeshDict" || { echo "the shear did not apply"; return 1; }
+    # shellcheck disable=SC2086 # MPIRUN holds its options
+    (cd "$c" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 && "$BUILD/vela" makeFaMesh > log.makeFaMesh 2>&1 &&
+        "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+        OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.run 2>&1 < /dev/null) ||
+        { echo "vela failed in $c"; tail -20 "$c"/log.*; return 1; }
+}
+compareDecomposed() {  # label case-dir
+    local label=$1 d=$2 ok=0 p
+    echo "-- $label"
+    for p in 0 1; do
+        # shellcheck disable=SC2086
+        python3 "$FIELDS" "$d/processor$p/$END" "$REF/manningP/processor$p" "$TOL" $GAS_FIELDS || ok=1
+        # shellcheck disable=SC2086
+        python3 "$FIELDS" "$d/processor$p/$END/finite-area" "$REF/manningP/processor$p/finite-area" "$TOL" \
+            $FILM_FIELDS || ok=1
+    done
+    [ $ok = 0 ] && echo "$label: PASS" || { echo "$label: FAIL"; return 1; }
+}
+makeCase "$WORK/manningP" manning
+if runDecomposed "$WORK/manningP"; then
+    compareDecomposed "manning on 2 processors" "$WORK/manningP" || fail=1
+else
+    fail=1
+fi
+ctl=$WORK/manningP_control
+makeCase "$ctl" manning
+sed -i 's/ Cf 0.9; / Cf 0.909; /' "$ctl/0/U"
+if ! runDecomposed "$ctl"; then
+    fail=1
+elif compareDecomposed "decomposed control" "$ctl" > "$ctl/compare.log" 2>&1; then
+    cat "$ctl/compare.log"; echo "must-fail control (decomposed, Cf 0.909) PASSED: the comparison cannot see it"; fail=1
+else
+    echo "must-fail control (decomposed, Cf 0.909): FAIL as required"
 fi
 
 [ $fail = 0 ] && echo "velocityFilmShell (v2412 kinematicThinFilm) validation: PASS" ||
