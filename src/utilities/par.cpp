@@ -3215,8 +3215,11 @@ namespace {
 // data.class of the processor files), then per processor
 // "\n// processor<p>\n<bytes>\n(<block>)\n", where a block is the
 // uncollated processor file without banner, separator line and footer,
-// the FoamFile header kept on processor 0 only.
-void collateProcessors(const fs::path& root, int nProcs) {
+// the FoamFile header kept on processor 0 only. `collator`: the form of a
+// decomposed run's writes (OFstreamCollator): the outer header without
+// note and location, data.format and data.class written as dictionary
+// entries.
+void collateProcessors(const fs::path& root, int nProcs, bool collator = false) {
     const char* tool = "decomposePar";
     std::error_code ec;
     const fs::path out = root / ("processors" + std::to_string(nProcs));
@@ -3340,8 +3343,15 @@ void collateProcessors(const fs::path& root, int nProcs) {
         const std::string format = entry("format"), cls = entry("class");
         replaceLine("format", "binary");
         replaceLine("class", "decomposedBlockData");
+        if (collator)
+            for (const char* key : {"note", "location"}) {
+                const std::size_t at = outer.find(std::string("\n    ") + key + " ");
+                if (at != std::string::npos) outer.erase(at + 1, outer.find('\n', at + 1) - at);
+            }
         const std::size_t obj = outer.find("\n    object ");
-        outer.insert(outer.find('\n', obj + 1) + 1, "    data.format " + format + ";\n    data.class  " + cls + ";\n");
+        outer.insert(outer.find('\n', obj + 1) + 1,
+                     collator ? "    data.format     " + format + ";\n    data.class      " + cls + ";\n"
+                              : "    data.format " + format + ";\n    data.class  " + cls + ";\n");
         io::WriteOptions bin;
         bin.binary = true;
         const std::string banner = io::fileHeader("decomposedBlockData", "", "x", bin, "");
@@ -3355,6 +3365,9 @@ void collateProcessors(const fs::path& root, int nProcs) {
 
 // (snappyHexMesh -parallel: its processor meshes written v2412-collated.)
 void collateProcessors2412(const fs::path& root, int nProcs) { collateProcessors(root, nProcs); }
+// (checkMesh -parallel and the other per-processor tools: their files as a
+// decomposed run writes them.)
+void collateProcessorsParallel(const fs::path& root, int nProcs) { collateProcessors(root, nProcs, true); }
 
 int runDecomposePar(const std::vector<std::string>& argv) {
     // -fileHandler (taken off the arguments by vela's main): collated in a

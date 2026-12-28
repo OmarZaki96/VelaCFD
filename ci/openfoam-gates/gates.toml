@@ -921,6 +921,13 @@ script = "tests/utilities/check_mesh2606_validation.sh"
 estimate = 1
 
 [[gate]]
+name = "checkMeshParallel2606"
+title = "checkMesh -parallel -allTopology -allGeometry on an OpenFOAM v2606 case decomposed collated and uncollated (processor-face weights, volume ratios and face tets, sets on every processor, v2606 set names) against stored v2606 sets"
+shard = "utilities"
+script = "tests/utilities/check_mesh_parallel2606_validation.sh"
+estimate = 4
+
+[[gate]]
 name = "topoRefine2606"
 title = "topoSet (patchDistanceToCell, cylinderAnnulusToCell, zone sets) and refineMesh (user coordinate system, mesh in a time directory) on an OpenFOAM v2606 case against stored v2606 output"
 shard = "utilities"

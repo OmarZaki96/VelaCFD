@@ -5042,6 +5042,26 @@ OpenFOAM's totals). topoSet refuses sources that look across processors
 processor meshes against the serial route and the per-processor sets
 against a serial topoSet, with a must-fail control.
 
+checkMesh `-parallel` takes the cell across each processor face from the
+neighbouring processor's mesh (its centre and volume), as OpenFOAM's
+coupled checks do: non-orthogonality, skewness, face tets, cell
+determinant, face weights and volume ratios treat processor faces as
+coupled, and `-allGeometry` runs on decomposed meshes. The patch topology
+check leaves processor patches out and sums each edge's faces over the
+processors (OpenFOAM's parallel check, without the point check). Rank 0
+checks every processor in turn, so that a set found on some processors is
+written, empty, on the others. Collated processor data (processors<n>/,
+v2412 and later cases) is checked the same way: each processor's view is
+written out to a staging case, and the sets come back into processors<n>/
+in the form of a decomposed run's collated writes (no location; data.format
+and data.class as dictionary entries). v2606 names two sets differently:
+cellDeterminant (v2412 underdeterminedCells) and faceVolumeRatio
+(lowVolRatioFaces). Gate checkMeshParallel2606: a two-block graded mesh cut
+at its interface on four processors, collated and uncollated, every set
+identical to v2606's, with a must-fail control. The other per-processor
+tools (topoSet, patchSummary, ...) run on collated data through the same
+staging case.
+
 Castellated, snapped and layered meshes (all three stages of
 snappyHexMesh). Reads `system/snappyHexMeshDict` and refines the hexahedra of the background mesh as
 OpenFOAM v1912 does:

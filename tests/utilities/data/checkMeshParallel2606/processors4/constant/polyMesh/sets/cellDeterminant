@@ -1,0 +1,71 @@
+FoamFile
+{
+    version     2.0;
+    format      binary;
+    arch        "LSB;label=32;scalar=64";
+    class       decomposedBlockData;
+    object      cellDeterminant;
+    data.format     ascii;
+    data.class      cellSet;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+
+// processor0
+202
+(FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       cellSet;
+    location    "constant/polyMesh/sets";
+    object      cellDeterminant;
+}
+0())
+
+// processor1
+43
+(
+14
+(
+0
+1
+2
+3
+6
+7
+8
+12
+13
+14
+15
+18
+19
+20
+)
+)
+
+// processor2
+3
+(0())
+
+// processor3
+38
+(
+12
+(
+0
+1
+2
+6
+7
+8
+12
+13
+14
+18
+19
+20
+)
+)

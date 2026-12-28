@@ -13,12 +13,15 @@
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
 
+#include "vela/io/case.hpp"
 #include "vela/io/file_handler.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
@@ -45,13 +48,189 @@ int launcherSize() {
 
 namespace {
 std::string g_caseName;
-}
+bool g_sequential = false;  // (one process does every processor: collated data)
+}  // namespace
+
+void collateProcessorsParallel(const fs::path& root, int nProcs);  // (par.cpp)
 
 std::string perProcessorCaseName(const std::string& caseDir) {
     if (!g_caseName.empty()) return g_caseName;
     fs::path p = fs::absolute(caseDir).lexically_normal();
     if (p.filename().empty()) p = p.parent_path();
     return p.filename().string();
+}
+
+namespace {
+
+using FileTimes = std::map<fs::path, fs::file_time_type>;
+
+FileTimes filesOf(const fs::path& d) {
+    FileTimes f;
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(d, ec); it != fs::recursive_directory_iterator(); ++it)
+        if (it->is_regular_file(ec)) f[fs::relative(it->path(), d)] = it->last_write_time(ec);
+    return f;
+}
+
+// A set written on some processors only: OpenFOAM writes a set on every
+// processor (empty where nothing was found). `written`: the files each
+// processor directory got in this run.
+void writeEmptySets(const std::vector<fs::path>& dirs, const std::vector<std::set<fs::path>>& written) {
+    std::set<fs::path> rels;
+    for (const auto& w : written) rels.insert(w.begin(), w.end());
+    for (const fs::path& rel : rels) {
+        std::string text;
+        for (std::size_t p = 0; p < dirs.size() && text.empty(); ++p)
+            if (written[p].count(rel)) text = io::readFileContents((dirs[p] / rel).string());
+        const std::size_t sep = text.find("// * * *");
+        const std::size_t body = sep == std::string::npos ? sep : text.find('\n', sep);
+        if (body == std::string::npos ||
+            !std::regex_search(text.substr(0, sep), std::regex(R"(class\s+(cell|face|point)Set\s*;)")))
+            continue;
+        for (std::size_t p = 0; p < dirs.size(); ++p) {
+            if (written[p].count(rel)) continue;
+            const fs::path f = dirs[p] / rel;
+            fs::create_directories(f.parent_path());
+            std::ofstream(f, std::ios::binary) << text.substr(0, body + 1) + "\n0()" + io::fileFooter();
+        }
+    }
+}
+
+// The files of processor directories that changed since `before`.
+std::vector<std::set<fs::path>> changedFiles(const std::vector<fs::path>& dirs, const std::vector<FileTimes>& before) {
+    std::vector<std::set<fs::path>> r(dirs.size());
+    for (std::size_t p = 0; p < dirs.size(); ++p)
+        for (const auto& [rel, t] : filesOf(dirs[p])) {
+            const auto it = before[p].find(rel);
+            if (it == before[p].end() || it->second != t) r[p].insert(rel);
+        }
+    return r;
+}
+
+}  // namespace
+
+// checkMesh -parallel on processor<N>/ directories: rank 0 checks every
+// processor in turn (the other ranks have nothing to do), so that a set
+// found on some processors is written, empty, on the others, as OpenFOAM
+// writes it.
+static int runCheckMeshPerProcessor(const std::string& tool, const std::vector<std::string>& args,
+                                    const std::function<int(const std::vector<std::string>&)>& run,
+                                    const fs::path& root) {
+    int nProcs = 0;
+    while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
+    if (nProcs == 0) throw std::runtime_error("-parallel: no processor directories in " + root.string());
+    if (launcherSize() > 1 && launcherSize() != nProcs)
+        throw std::runtime_error("-parallel: " + std::to_string(launcherSize()) + " processes for " +
+                                 std::to_string(nProcs) + " processor directories");
+    if (launcherSize() > 1 && launcherRank() != 0) return 0;
+    std::vector<fs::path> dirs;
+    std::vector<FileTimes> before;
+    for (int p = 0; p < nProcs; ++p) {
+        dirs.push_back(root / ("processor" + std::to_string(p)));
+        before.push_back(filesOf(dirs.back()));
+    }
+    struct Reset {
+        ~Reset() { g_sequential = false; }
+    } reset;
+    g_sequential = true;
+    const int rc = runPerProcessor(tool, args, run);
+    g_sequential = false;
+    writeEmptySets(dirs, changedFiles(dirs, before));
+    return rc;
+}
+
+// Collated processor data (processors<n>/, v2412 and later): each
+// processor's view is written out as processor<p>/ of a staging case (with
+// the case's system and constant), the utility runs there on every
+// processor in turn (with an MPI launcher, in rank 0; the other ranks have
+// nothing to do), and the files it wrote or changed go back into
+// processors<n>/ in the collated form of a decomposed run's writes.
+static int runCollatedPerProcessor(const std::string& tool, const std::vector<std::string>& args,
+                                   const std::function<int(const std::vector<std::string>&)>& run,
+                                   const fs::path& root) {
+    if (io::esiBannerVersion(root.string()) < 2412)
+        io::refuse(tool, "-parallel with collated processor data outside a v2412 case");
+    const int nProcs = io::fileHandler::nProcessors(root.string());
+    if (nProcs == 0) throw std::runtime_error("-parallel: no processor directories in " + root.string());
+    if (launcherSize() > 1 && launcherSize() != nProcs)
+        throw std::runtime_error("-parallel: " + std::to_string(launcherSize()) + " processes for " +
+                                 std::to_string(nProcs) + " processors");
+    if (launcherSize() > 1 && launcherRank() != 0) return 0;
+    for (int p = 0; p < nProcs; ++p)
+        if (fs::exists(root / ("processor" + std::to_string(p))))
+            io::refuse(tool, "-parallel with both collated and uncollated processor directories");
+    // (The staging case keeps the case's name: the utility's banner shows it.)
+    const fs::path stageTop = root / (".vela" + tool + "Collated");
+    const fs::path stage = stageTop / root.filename();
+    fs::remove_all(stageTop);
+    fs::create_directories(stage);
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove_all(p, ec);
+            g_sequential = false;
+        }
+    } cleanup{stageTop};
+    fs::create_directory_symlink(root / "system", stage / "system");
+    fs::create_directory_symlink(root / "constant", stage / "constant");
+    std::vector<FileTimes> before(static_cast<std::size_t>(nProcs));
+    for (int p = 0; p < nProcs; ++p) {
+        const fs::path pd = stage / ("processor" + std::to_string(p));
+        io::fileHandler::explode(root.string(), nProcs, p, pd.string());
+        before[static_cast<std::size_t>(p)] = filesOf(pd);
+    }
+    // (The utility's own files are uncollated; they are collated below.)
+    io::fileHandler::Settings& fh = io::fileHandler::settings();
+    const io::fileHandler::Kind kind0 = fh.kind;
+    fh.kind = io::fileHandler::Kind::uncollated;
+    struct RestoreKind {
+        io::fileHandler::Settings& f;
+        io::fileHandler::Kind k;
+        ~RestoreKind() { f.kind = k; }
+    } restoreKind{fh, kind0};
+    std::vector<std::string> sargs;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        if (args[i] == "-case" && i + 1 < args.size()) {
+            ++i;
+            continue;
+        }
+        sargs.push_back(args[i]);
+    }
+    sargs.insert(sargs.begin(), {"-case", stage.string()});
+    g_sequential = true;
+    const int rc = runPerProcessor(tool, sargs, run);
+    g_sequential = false;
+    // The written files: on every processor, or on none (OpenFOAM's
+    // collated objects are written by all processors together).
+    const fs::path out = stageTop / "written";
+    bool any = false;
+    for (int p = 0; p < nProcs; ++p) {
+        const fs::path pd = stage / ("processor" + std::to_string(p));
+        const FileTimes& b = before[static_cast<std::size_t>(p)];
+        for (const auto& [rel, t] : filesOf(pd)) {
+            const auto it = b.find(rel);
+            if (it != b.end() && it->second == t) continue;
+            const fs::path to = out / ("processor" + std::to_string(p)) / rel;
+            fs::create_directories(to.parent_path());
+            fs::copy_file(pd / rel, to, fs::copy_options::overwrite_existing);
+            any = true;
+        }
+    }
+    if (any) {
+        for (int p = 0; p < nProcs; ++p) fs::create_directories(out / ("processor" + std::to_string(p)));
+        std::vector<fs::path> dirs;
+        std::vector<std::set<fs::path>> written(static_cast<std::size_t>(nProcs));
+        for (int p = 0; p < nProcs; ++p) {
+            dirs.push_back(out / ("processor" + std::to_string(p)));
+            for (const auto& [rel, t] : filesOf(dirs.back())) written[static_cast<std::size_t>(p)].insert(rel);
+        }
+        writeEmptySets(dirs, written);
+        collateProcessorsParallel(out, nProcs);
+        const std::string group = "processors" + std::to_string(nProcs);
+        fs::copy(out / group, root / group, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    }
+    return rc;
 }
 
 int runPerProcessor(const std::string& tool, const std::vector<std::string>& args,
@@ -72,13 +251,15 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     }
     fs::path root = fs::absolute(caseDir).lexically_normal();
     if (root.filename().empty()) root = root.parent_path();
-    if (io::fileHandler::hasCollated(root.string())) io::refuse(tool, "-parallel with collated processor data");
+    if (!g_sequential && io::fileHandler::hasCollated(root.string()))
+        return runCollatedPerProcessor(tool, args, run, root);
+    if (!g_sequential && tool == "checkMesh") return runCheckMeshPerProcessor(tool, args, run, root);
     int nProcs = 0;
     while (fs::is_directory(root / ("processor" + std::to_string(nProcs)))) ++nProcs;
     // Without an MPI launcher the one process does every processor in turn
     // (the report is processor 0's).
     static int sequentialRank = -1;
-    if (sequentialRank < 0 && launcherSize() == 1 && nProcs > 1) {
+    if (sequentialRank < 0 && (launcherSize() == 1 || g_sequential) && nProcs > 1) {
         int rc = 0;
         for (int r = 0; r < nProcs; ++r) {
             sequentialRank = r;
@@ -96,7 +277,7 @@ int runPerProcessor(const std::string& tool, const std::vector<std::string>& arg
     const int rank = sequentialRank >= 0 ? sequentialRank : launcherRank();
     const fs::path proc = root / ("processor" + std::to_string(rank));
     if (!fs::is_directory(proc)) throw std::runtime_error("-parallel: no " + proc.string());
-    if (sequentialRank < 0 && launcherSize() != nProcs)
+    if (sequentialRank < 0 && !g_sequential && launcherSize() != nProcs)
         throw std::runtime_error("-parallel: " + std::to_string(launcherSize()) + " processes for " +
                                  std::to_string(nProcs) + " processor directories");
     // The scratch case.
