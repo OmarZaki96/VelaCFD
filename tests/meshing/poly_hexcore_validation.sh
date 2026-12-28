@@ -1258,5 +1258,49 @@ if [ -z "$FL" ]; then echo "FAIL fromSnappy: flange tutorial not found (set FOAM
     fi
 fi
 
+# Several locationsInMesh (snappyMultiRegionHeater, read from its
+# snappyHexMeshDict): one cell zone per location and one face zone per
+# pair of regions, as snappyHexMesh makes them for splitMeshRegions
+# -cellZones. The heater, both solids and the top air must have
+# snappyHexMesh's cell counts (640, 1040, 1040, 3300 at this resolution),
+# and checkMesh must pass. Must-fail control: two locations in one region
+# are refused.
+MR=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    [ -n "$d" ] && [ -f "$d/heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater/system/snappyHexMeshDict" ] && { MR=$d; break; }
+done
+if [ -z "$MR" ]; then echo "FAIL multiRegion: snappyMultiRegionHeater tutorial not found (set FOAM_TUTORIALS)"; fail=1; else
+    rm -rf "$WORK/multiRegion" && cp -r "$MR/heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater" "$WORK/multiRegion"
+    res=ok
+    (cd "$WORK/multiRegion" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1) || res="blockMesh failed"
+    cp -r "$WORK/multiRegion" "$WORK/multiRegionSame"
+    if [ $res = ok ]; then
+        (cd "$WORK/multiRegion" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$WORK/multiRegion/log.mesh" | tail -1)"
+    fi
+    if [ $res = ok ]; then
+        for want in "heater: 640" "rightSolid: 1040" "leftSolid: 1040" "topAir: 3300"; do
+            grep -q "^Region $want cells" "$WORK/multiRegion/log.mesh" || res="region $want cells expected, got: $(grep '^Region [a-zA-Z]*:' "$WORK/multiRegion/log.mesh" | tr '\n' ' ')"
+        done
+        n=$(grep -c "^Region faces .*_to_" "$WORK/multiRegion/log.mesh")
+        [ "$n" = 8 ] || res="$n interface zones (expected 8)"
+        for z in heater rightSolid leftSolid topAir bottomAir; do
+            grep -qE "^$z\s*$" "$WORK/multiRegion/constant/polyMesh/cellZones" || res="cellZone $z missing"
+        done
+        grep -qE "^heater_to_topAir\s*$" "$WORK/multiRegion/constant/polyMesh/faceZones" || res="faceZone heater_to_topAir missing"
+    fi
+    if [ $res = ok ]; then
+        (cd "$WORK/multiRegion" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$WORK/multiRegion/log.checkMesh" || res="checkMesh: $(grep -m1 '\*\*\*' "$WORK/multiRegion/log.checkMesh" | tr -s ' ')"
+    fi
+    if [ "$res" = ok ]; then echo "ok   multiRegion"; else echo "FAIL multiRegion: $res"; fail=1; fi
+    sed -i 's/((-0.05  0.005  0.005) leftSolid)/((0.06  0.005  0.005) leftSolid)/' "$WORK/multiRegionSame/system/snappyHexMeshDict"
+    rc=0; (cd "$WORK/multiRegionSame" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
+    if [ $rc != 0 ] && grep -q "are in the same region" "$WORK/multiRegionSame/log.mesh"; then
+        echo "ok   control_multiRegionSameRegion (must-fail control refused as it should)"
+    else
+        echo "FAIL control_multiRegionSameRegion: exit $rc"; fail=1
+    fi
+fi
+
 if [ $fail = 0 ]; then echo "== all polyHexcoreMesh checks passed"; else echo "== polyHexcoreMesh checks FAILED"; fi
 exit $fail

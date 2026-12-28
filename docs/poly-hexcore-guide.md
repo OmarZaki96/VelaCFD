@@ -104,6 +104,17 @@ exists. What carries over:
   used to make 441k), with the same drag as before (Cd 0.425); the
   building (lumpedPointMotion) about 480k against 498k (it used to make
   1.06M); propeller 556k against 526k;
+- several `locationsInMesh` (a multi-region mesh for
+  `splitMeshRegions -cellZones`): every refinement surface without a zone
+  of its own is meshed on both sides; the cells reached from each point
+  without crossing a surface become the cell zone of that point's name,
+  cells reached from none go (their faces to the kept cells become a wall
+  patch named after the surface), and the faces between two regions form
+  the face zone `<first>_to_<second>`, in the order of the list, as
+  snappyHexMesh names them. Two points in one region are refused. On
+  snappyMultiRegionHeater the heater, both solids and the top air get
+  snappyHexMesh's cell counts exactly (640, 1040, 1040 and 3300 cells),
+  and splitMeshRegions and chtMultiRegionFoam run on the result;
 - `snap false`: the staircase core (`cutCells false`), as snappyHexMesh's
   castellated mesh; background sides of type `empty` stay empty;
 - layers: `nSurfaceLayers` (the largest count on every layered patch),
@@ -114,8 +125,7 @@ What does not, reported as notices: `features` (sharp edges come from the
 surface itself), `snapControls`, `meshQualityControls`,
 `gapLevelIncrement`, `faceZoneControls`, gap levels on surfaces,
 limitRegions of other shapes or on refinement regions, absolute
-layer sizes and more than one `locationsInMesh` region (the first one is
-kept). `castellatedMesh false` is refused. Without an OpenFOAM
+layer sizes. `castellatedMesh false` is refused. Without an OpenFOAM
 installation, `#includeEtc` files are read as empty (they hold the mesh
 quality defaults, which polyHexcoreMesh does not use).
 
@@ -334,14 +344,17 @@ The mesh is the same, byte for byte, at any thread count.
 ## When to use snappyHexMesh instead
 
 - Rotational cyclic sectors (annularCombustorTurbine): not supported.
-- Multi-region meshes (several `locationsInMesh`, for chtMultiRegionFoam):
-  refused.
+- Multi-region meshes where a solid's wall meets another surface inside
+  one cube (cpuCabinet: the CPU sits on the cabinet floor, and a thin cut
+  piece there joins the CPU to the air): refused with the two locations
+  named ("... are in the same region"). Refine there, or use
+  snappyHexMesh.
 - Adding layers to an existing mesh (`castellatedMesh false`): not
   supported.
-- Rotating zones refined past the tutorial's levels (propeller one level
-  finer): the zone's rim steps off the cylinder and the flow can diverge.
-  At the tutorial's levels the propeller's thrust is about 8% below
-  snappyHexMesh's.
+- Rotating zones: at the tutorial's levels the propeller's thrust is
+  about 8% below snappyHexMesh's. One level finer, both meshers' meshes
+  need a smaller time step than the tutorial's (maxCo 2 diverges on
+  snappyHexMesh's mesh too, in OpenFOAM as in Vela).
 - Plates much thinner than any affordable cube size, unless you wrap them.
 
 ## Reading the log
