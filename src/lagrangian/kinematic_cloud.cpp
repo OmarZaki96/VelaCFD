@@ -3541,6 +3541,12 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool injection, boo
     if (dbgDump) {
         std::fprintf(stderr, "DBGMOVE %d n %ld seq %d\n", dbgCalls, long(n), int(sequentialMove(correct)));
         dbgDumpParcels("pre", P, dbgCalls);
+        if (std::getenv("VELA_DEBUG_DULP")) {
+            std::vector<scalar> dd = P.d.toHost();
+            for (scalar& x : dd)
+                if (x == scalar(0.00079999999999999982)) x = std::nextafter(x, scalar(1));
+            P.d.assign(dd);
+        }
     }
     struct DbgPost {
         bool on; ParcelArrays& P; int& c;
@@ -5868,6 +5874,11 @@ void KinematicCloud::setFilmState(const std::vector<scalar>& delta, const std::v
         throw std::logic_error("cloud " + name_ + ": setFilmState: wrong patch size");
     filmDelta_.assign(delta);
     filmUw_.assign(Uw);
+    if (std::getenv("VELA_DEBUG_FILM"))
+        for (std::size_t k : {std::size_t(116), std::size_t(182), std::size_t(248)})
+            if (k < Uw.size())
+                std::fprintf(stderr, "DBGUW %zu %.17g %.17g %.17g d %.17g\n", k, double(Uw[k].x), double(Uw[k].y),
+                             double(Uw[k].z), double(delta[k]));
 }
 
 void KinematicCloud::setWallVelocity(const std::vector<Vec3>& Uw1, const std::vector<char>& fixesValue, bool lazyOld) {
