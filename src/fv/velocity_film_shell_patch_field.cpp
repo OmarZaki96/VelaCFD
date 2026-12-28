@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/velocity_film_shell_patch_field.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <stdexcept>
@@ -69,7 +70,6 @@ VelocityFilmShellPatchField::VelocityFilmShellPatchField(const FvContext& ctx, l
     if (!spec.dict) throw std::runtime_error(s_->where + ": no dictionary");
     s_->zeroWallVelocity = spec.dict->getOrDefault<bool>("zeroWallVelocity", true);
     s_->region = spec.dict->getOrDefault<std::string>("region", "");
-    if (parallel::active()) io::refuse("velocityFilmShell", s_->where + ": decomposed runs");
     shellGroups()[{&ctx_, s_->region}][patchi_] = this;
 }
 
@@ -95,8 +95,22 @@ void VelocityFilmShellPatchField::construct() {
     s_->facePatch.assign(na, -1);
     s_->facePatchFace.assign(na, -1);
     const ShellGroup& group = shellGroups()[{&ctx_, s_->region}];
+    // The area mesh's face labels are polyMesh faces; in a decomposed run
+    // the processor faces come before the boundary faces of this numbering.
+    const std::vector<label>& polyFace = ctx_.mesh().polyFaces();
+    std::vector<label> fvFace;
+    if (!polyFace.empty()) {
+        label np = 0;
+        for (label pf : polyFace) np = std::max(np, pf + 1);
+        fvFace.assign(static_cast<std::size_t>(np), -1);
+        for (std::size_t f = 0; f < polyFace.size(); ++f) fvFace[static_cast<std::size_t>(polyFace[f])] = label(f);
+    }
     for (std::size_t i = 0; i < na; ++i) {
-        const label mf = am.faceLabels[i];
+        const label pf = am.faceLabels[i];
+        const label mf = fvFace.empty() ? pf
+                         : (pf >= 0 && static_cast<std::size_t>(pf) < fvFace.size())
+                             ? fvFace[static_cast<std::size_t>(pf)]
+                             : -1;
         for (const auto& [pi, pf] : group) {
             const Patch& pp = ctx_.patches()[static_cast<std::size_t>(pi)];
             if (mf >= pp.start && mf < pp.start + pp.size) {

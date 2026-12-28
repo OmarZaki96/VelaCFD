@@ -66,6 +66,7 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r, bool externalWalls = true);
+    void updateMultiphaseCoupling(Region& r, Coupling& c);
     // OpenFOAM 13 mapped `method intersection`: the overlaps of a coupling.
     void intersectCoupling(Region& r, Coupling& c);
     // SIMPLE/PIMPLE energyCoupling: the extra energy-only loops of a step.
@@ -109,6 +110,8 @@ public:
                                                                 const std::string& where);
     void updateHumidityWall(Region& r, Coupling& c);
     void solveSolid(Region& r, bool finalIter);
+    void recordSolidPerformance(Region& r, linalg::SolverPerformance perf);
+    IncompressibleSolver* functionObjectSolver(Region& r);
     void correctSolidThermo(Region& r);  // thermo.correct() and the Min/max T line
     fv::volSymmTensorField anisotropicAlpha(Region& r);
     // pureZoneMixture solids (v2606 solidThermo::heatDiffusion): the implicit

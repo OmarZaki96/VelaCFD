@@ -365,6 +365,16 @@ const char* kindName(Kind k) {
     return "uncollated";
 }
 
+namespace {
+// -opt-switch name=value for the switches that only change how the
+// collated writer buffers its output (threaded writing), not what it writes.
+bool bufferOptSwitch(const std::string& bare, const std::string& value) {
+    if (bare != "opt-switch") return false;
+    const std::string name = value.substr(0, value.find('='));
+    return name == "maxThreadFileBufferSize" || name == "maxMasterFileBufferSize";
+}
+}  // namespace
+
 void takeOptions(std::vector<std::string>& args) {
     static bool envRead = false;
     if (!envRead) {
@@ -376,13 +386,15 @@ void takeOptions(std::vector<std::string>& args) {
     for (std::size_t i = 0; i < args.size(); ++i) {
         std::string a = args[i];
         const std::string bare = a.rfind("--", 0) == 0 ? a.substr(2) : a.rfind('-', 0) == 0 ? a.substr(1) : a;
-        const bool known = a[0] == '-' && (bare == "fileHandler" || bare == "ioRanks" || bare == "roots");
+        const bool known = a[0] == '-' && (bare == "fileHandler" || bare == "ioRanks" || bare == "roots" ||
+                                           (i + 1 < args.size() && bufferOptSwitch(bare, args[i + 1])));
         if (!known) {
             keep.push_back(a);
             continue;
         }
         if (i + 1 >= args.size()) throw std::runtime_error(a + " needs a value");
         const std::string v = args[++i];
+        if (bare == "opt-switch") continue;  // (no effect on the files)
         if (bare == "fileHandler")
             settings().kind = kindOf(v);
         else if (bare == "ioRanks")
@@ -403,7 +415,8 @@ void takeOptions(int& argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const std::string bare = a.rfind("--", 0) == 0 ? a.substr(2) : a.rfind('-', 0) == 0 ? a.substr(1) : a;
-        if (a[0] == '-' && (bare == "fileHandler" || bare == "ioRanks" || bare == "roots")) {
+        if (a[0] == '-' && (bare == "fileHandler" || bare == "ioRanks" || bare == "roots" ||
+                            (i + 1 < argc && bufferOptSwitch(bare, argv[i + 1])))) {
             ++i;
             continue;
         }

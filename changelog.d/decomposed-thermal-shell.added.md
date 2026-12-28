@@ -1,0 +1,1 @@
+- `compressible::thermalShell` (OpenFOAM v2412/v2606 finite-area thermal shells) now runs in decomposed (`-parallel`) cases instead of being refused. hotRoomWithThermalShell on 2 processors matches OpenFOAM v2412's 2-processor run to 1e-8 (shell temperature 2e-14).

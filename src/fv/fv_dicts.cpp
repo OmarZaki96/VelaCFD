@@ -46,11 +46,33 @@ std::string FvSchemes::entry(const std::string& section, const std::string& term
 }
 
 GradScheme FvSchemes::grad(const std::string& term) const { return parseGradScheme(entry("gradSchemes", term)); }
-DivScheme FvSchemes::div(const std::string& term) const { return parseDivScheme(entry("divSchemes", term)); }
+DivScheme FvSchemes::div(const std::string& term) const {
+    DivScheme s = parseDivScheme(entry("divSchemes", term));
+    // v2412 DEShybrid reads its optional nutLim with readScalarOrDefault,
+    // which takes the token's scalar value: a whole number written without
+    // a decimal point (a label token, e.g. `10`) gives 0, which turns the
+    // GAM limiter off. The entry text cannot tell `10` from `10.0`, so look
+    // at the token: nutLim is the entry's last number.
+    if (s.interp.des && s.interp.des->nutLimGiven) {
+        const io::TokenList tl = io::schemeFor(*dict_, "divSchemes", term);  // a copy: gcc -Wdangling-reference
+        for (auto it = tl.rbegin(); it != tl.rend(); ++it) {
+            if (it->type == io::Token::Type::Label) {
+                auto d = std::make_shared<DesHybridScheme>(*s.interp.des);
+                d->nutLim = 0;
+                s.interp.des = d;
+                break;
+            }
+            if (it->type == io::Token::Type::Scalar) break;
+        }
+    }
+    return s;
+}
 LaplacianScheme FvSchemes::laplacian(const std::string& term) const {
     return parseLaplacianScheme(entry("laplacianSchemes", term));
 }
 SnGradScheme FvSchemes::snGrad(const std::string& term) const {
+    // OpenFOAM 13 fvSchemes: no snGradSchemes reads as { default corrected; }.
+    if (io::foundationDialect() && !dict_->findDict("snGradSchemes")) return parseSnGradScheme("corrected");
     return parseSnGradScheme(entry("snGradSchemes", term));
 }
 DdtScheme FvSchemes::ddt(const std::string& term) const {
@@ -282,6 +304,27 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
             // only the iteration path depends on the agglomeration.
             g->findEntry("updateInterval");
         }
+    }
+    if (c.solver == "smoothSolver" || gamg) {
+        // OpenFOAM's smoothers; an unknown name stops OpenFOAM.
+        static const char* const known[] = {
+            "GaussSeidel", "symGaussSeidel", "nonBlockingGaussSeidel", "DIC",    "DILU",
+            "FDIC",        "DICGaussSeidel", "DILUGaussSeidel",        "Jacobi", "diagonal"};
+        bool ok = c.smoother.empty() && !gamg;
+        for (const char* k : known) ok = ok || c.smoother == k;
+        if (!ok)
+            throw std::runtime_error(d.path() + "/smoother: unknown smoother '" + c.smoother +
+                                     "' (GaussSeidel, symGaussSeidel, nonBlockingGaussSeidel, DIC, DILU, FDIC, "
+                                     "DICGaussSeidel, DILUGaussSeidel)");
+        // smoothSolver: the incomplete-factorisation smoothers do not match
+        // OpenFOAM sweep for sweep, so a loose tolerance or relTol stops at
+        // a different point (the converged answer is the same).
+        if (c.solver == "smoothSolver" && (c.smoother == "DIC" || c.smoother == "DILU" || c.smoother == "FDIC" ||
+                                           c.smoother == "DICGaussSeidel" || c.smoother == "DILUGaussSeidel"))
+            n.approximated(d, "smoother",
+                           "smoothSolver smoother " + c.smoother +
+                               " runs as Gauss-Seidel sweeps: with relTol or a loose tolerance the solution stops at "
+                               "a different point than OpenFOAM's (use GaussSeidel or symGaussSeidel to match)");
     }
     if (c.smoother == "DICGaussSeidel" || c.smoother == "GaussSeidel" || c.smoother == "symGaussSeidel" ||
         c.smoother == "DIC" || c.smoother == "DILU" || c.preconditioner == "DIC" || c.preconditioner == "DILU") {

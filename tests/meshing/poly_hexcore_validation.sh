@@ -245,12 +245,26 @@ zone_case "$WORK/zoneOut" outside
 SPHERE_VOLUME=0
 check zoneSurface_outside "$WORK/zoneOut" 1e-9 pass 0
 zone_check zoneSurface_outside_zones "$WORK/zoneOut" "$(python3 -c "print(128 - $ZONE_SPHERE)")"
+# Must-fail control: an open zone surface (the sphere's upper half
+# removed) that nothing closes off has no inside, and is refused.
 zone_case "$WORK/zoneOpen" inside
-sed -i '$d' "$WORK/zoneOpen/constant/triSurface/sphere.obj"
+python3 - "$WORK/zoneOpen/constant/triSurface/sphere.obj" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+pts = [list(map(float, l.split()[1:4])) for l in lines if l.startswith("v ")]
+keep = []
+for l in lines:
+    if l.startswith("f "):
+        ids = [int(x.split("/")[0]) - 1 for x in l.split()[1:]]
+        if sum(pts[i][2] for i in ids) / len(ids) > 0:
+            continue
+    keep.append(l)
+open(sys.argv[1], "w").write("\n".join(keep))
+PY
 if (cd "$WORK/zoneOpen" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1); then
     echo "FAIL control_zoneOpen: an open zone surface was meshed"; fail=1
 else
-    echo "ok   control_zoneOpen (refused: $(grep -o 'zone surface [^)]*' "$WORK/zoneOpen/log.mesh" | head -1))"
+    echo "ok   control_zoneOpen (refused: $(grep -A1 FATAL "$WORK/zoneOpen/log.mesh" | tail -1))"
 fi
 # cellZoneInside insidePoint: the side holding the point (inside here,
 # outside for a point out of the sphere), as with inside / outside.
@@ -544,14 +558,16 @@ print('ok' if ok else 'inlet_air area %.4g (%.4g of it facing along the pipe), S
 fi
 
 # edgeRefinement: a ledge narrower than the cubes puts two sharp edges in one
-# cube, and the cut goes straight across it (a chamfer). With one round of
-# edgeRefinement the slanted wall area must almost vanish and the wall area
-# match the surface's; without it (the control) the chamfers stay.
-ledge_check() {  # name refine(0|1) expect(pass|fail)
+# cube, and a cut without sharp edges goes straight across it (a chamfer).
+# With one round of edgeRefinement, or with the corner cubes split, the
+# slanted wall area must almost vanish and the wall area match the
+# surface's; with sharp edges off (the control) the chamfers stay.
+ledge_check() {  # name refine(0|1) expect(pass|fail) [straight: sharp edges off]
     local name=$1 dir=$WORK/$1 res
     make_case "$dir" 2 3 true "(-1.5 0.01 0.01)"
     python3 "$HERE/poly_hexcore_cases.py" ledge "$dir" >/dev/null
     if [ "$2" = 1 ]; then sed -i 's/nCellsBetweenLevels 2; }/nCellsBetweenLevels 2; edgeRefinement { levels 1; } }/' "$dir/system/polyHexcoreMeshDict"; fi
+    if [ "${4:-}" = straight ]; then echo 'sharpEdgeAngle 0;' >>"$dir/system/polyHexcoreMeshDict"; fi
     (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
     res=$(python3 "$HERE/poly_hexcore_cases.py" slanted "$dir" sphere | awk '{ok = $2 < 0.15 && $1 > 0.98 * 7.7456 && $1 < 1.02 * 7.7456; printf "%s area %.4f slanted %.4f", ok ? "ok" : "bad", $1, $2}')
     case "$3:$res" in
@@ -561,7 +577,686 @@ ledge_check() {  # name refine(0|1) expect(pass|fail)
     esac
 }
 ledge_check edgeRefinement 1 pass
-ledge_check control_noEdgeRefinement 0 fail
+# Without refinement the cubes holding a corner are split in two along it
+# (two convex cells, each with a flat wall), which keeps the ledge too.
+ledge_check cornerSplit 0 pass
+ledge_check control_noSharpEdges 0 fail straight
+
+# Wall layers on a box (off the lattice): the core is cut against the
+# offset surface. Mitred corners (layerControls mitreEdges) keep its edges
+# sharp, so the corner cubes are split and the layer columns end on the
+# real edges: wall area within 1% of the box's, under 2% of it slanted.
+# The control (columns bent round the edges, convexFeatureAngle alone)
+# chamfers every edge.
+box_layer_check() {  # name mitre(0|1) expect(pass|fail)
+    local name=$1 dir=$WORK/$1 res mc=""
+    make_case "$dir" 2 3 true "(-1.9 -1.9 -1.9)"
+    python3 "$HERE/poly_hexcore_cases.py" box "$dir" 4 >/dev/null
+    [ "$2" = 1 ] && mc="mitreEdges true;"
+    printf '%s\n' 'addLayers true; layers { sphere { nSurfaceLayers 3; } } sharpEdgeAngle 45;' \
+        "layerControls { convexFeatureAngle 120; $mc }" >>"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    res=$(python3 "$HERE/poly_hexcore_cases.py" slanted "$dir" sphere | awk '{ok = $2 < 0.02 * 3.84 && $1 > 0.99 * 3.84 && $1 < 1.01 * 3.84; printf "%s area %.4f slanted %.4f", ok ? "ok" : "bad", $1, $2}')
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="bad checkMesh: $(grep -m1 '\*\*\*' "$dir/log.checkMesh" | tr -s ' ')"
+    case "$3:$res" in
+        pass:ok*) echo "ok   $name (${res#ok })" ;;
+        fail:bad*) echo "ok   $name (must-fail control failed as it should: ${res#bad })" ;;
+        *) echo "FAIL $name: $res"; fail=1 ;;
+    esac
+}
+box_layer_check layersMitre 1 pass
+box_layer_check control_layersNoMitre 0 fail
+
+# skewRefinement: the propeller tip's thin blade edge leaves a skewed wall
+# face at this level (checkMesh's skewness above 4); with skewRefinement
+# the cubes next to it are refined and the cut redone, and checkMesh
+# passes. The control (the default, off) must keep the skewed face. Both
+# with the collapse of short edges off, which by default clears it too
+# (collapseSkewedEdges: the default must pass).
+skew_check() {  # name levels(default|N) expect(pass|fail) [extra dict entries]
+    local name=$1 dir=$WORK/$1 res
+    rm -rf "${dir:?}" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    if [ -z "$TUT" ] || [ ! -f "$TUT/resources/geometry/propellerTip.obj.gz" ]; then
+        echo "FAIL $name: propellerTip.obj.gz not found (set FOAM_TUTORIALS)"; fail=1; return
+    fi
+    gunzip -c "$TUT/resources/geometry/propellerTip.obj.gz" >"$dir/constant/triSurface/tip.obj"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }' \
+        'application simpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 1; deltaT 1;' \
+        'writeControl timeStep; writeInterval 1; writeFormat binary; writePrecision 8;' >"$dir/system/controlDict"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }' \
+        'ddtSchemes { default steadyState; } gradSchemes { default Gauss linear; }' \
+        'divSchemes { default none; } laplacianSchemes { default Gauss linear corrected; }' \
+        'interpolationSchemes { default linear; } snGradSchemes { default corrected; }' >"$dir/system/fvSchemes"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }' >"$dir/system/fvSolution"
+    local sr=""
+    [ "$2" != default ] && sr="skewRefinement { levels $2; }"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { tip.obj { type triSurfaceMesh; name body; } }' \
+        'domain { min (-0.172173912 -0.110243192 -0.172175382); max (0.172173912 0.0982431917 0.172180282); cellSize 0.00812159583; }' \
+        'locationInMesh (-0.169168921 -0.106847552 -0.168359044);' \
+        "refinement { surfaces { body { level (2 2); patchInfo { type wall; } } } resolveFeatureAngle 30; nCellsBetweenLevels 3; $sr }" \
+        'cutCells true;' "${4:-}" >"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    if grep -q "^Mesh OK\." "$dir/log.checkMesh"; then res=ok; else res="bad: $(grep -m1 -E 'skew' "$dir/log.checkMesh" | tr -s ' ')"; fi
+    case "$3:$res" in
+        pass:ok) echo "ok   $name" ;;
+        fail:bad*) echo "ok   $name (must-fail control failed as it should: ${res#bad: })" ;;
+        *) echo "FAIL $name: $res"; fail=1 ;;
+    esac
+}
+skew_check skewRefinement 4 pass "collapseSkewedEdges false;"
+skew_check control_noSkewRefinement default fail "collapseSkewedEdges false;"
+skew_check collapseSkewedEdges default pass
+
+# Refinement regions on shapes other than boxes (snappyHexMesh's shells):
+# a sphere region in mode inside must take the cubes inside it to level 2,
+# and a distance band on the wall sphere the cubes within 0.4 of it, where
+# the surface alone asks for level 1. Must-fail control: without the
+# regions those cubes stay larger.
+region_check() {  # name with-regions(0|1) expect(pass|fail)
+    local name=$1 dir="$WORK/$1"
+    make_case "$dir" 2 1 true "(-1.5 -1.5 -1.5)"
+    local regs="" geo=""
+    if [ "$2" = 1 ]; then
+        geo=' ball { type sphere; origin (3.5 0 0); radius 0.6; }'
+        regs='ball { mode inside; levels ((1e15 2)); } sphere { mode distance; levels ((0.4 2)); }'
+    fi
+    sed -i "s|wake { type searchableBox; min (0 -0.7 -0.7); max (3 0.7 0.7); } }|wake { type searchableBox; min (0 -0.7 -0.7); max (3 0.7 0.7); }$geo }|; s|regions { wake { mode inside; level 2; } }|regions { $regs }|" "$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    local res=ok
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    read -r n1 e1 <<<"$(python3 "$HERE/poly_hexcore_cases.py" cellSizes "$dir" 3.5 0 0 0 0.45)"
+    read -r n2 e2 <<<"$(python3 "$HERE/poly_hexcore_cases.py" cellSizes "$dir" 0 0 0 0.6 0.75)"
+    python3 -c "import sys; sys.exit(0 if $n1 > 0 and $n2 > 0 and $e1 <= 0.1251 and $e2 <= 0.1251 else 1)" ||
+        res="cells inside the ball up to $e1 across ($n1 cells), beside the sphere up to $e2 ($n2), want 0.125"
+    case "$3:$res" in
+        pass:ok) echo "ok   $name" ;;
+        fail:ok) echo "FAIL $name: must-fail control passed"; fail=1 ;;
+        fail:*) echo "ok   $name (must-fail control failed as it should: $res)" ;;
+        *) echo "FAIL $name: $res"; fail=1 ;;
+    esac
+}
+region_check regionShapes 1 pass
+region_check control_noRegionShapes 0 fail
+
+# tangentCylinder: a pipe whose wall touches four sides of the box along a
+# line (propeller's outer cylinder in its blockMesh box). The slivers of box
+# side left on those lines must take the pipe's patch, so the four sides
+# end up with no faces and the field files need no entry for them.
+tangent_check() {
+    local dir="$WORK/tangentCylinder" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    # A closed pipe of 50 facets with corners on the box sides, ending
+    # 0.1 short of the box (the slivers form by the end caps).
+    mkdir -p "$dir/constant/triSurface"
+    python3 - "$dir/constant/triSurface/pipe.obj" <<'PY'
+import math, sys
+n, L = 50, 1.9
+with open(sys.argv[1], "w") as f:
+    for y in (-L, L):
+        for k in range(n):
+            a = 2 * math.pi * k / n
+            f.write(f"v {math.cos(a):.17g} {y} {math.sin(a):.17g}\n")
+    f.write(f"v 0 {-L} 0\nv 0 {L} 0\n")
+    for k in range(n):
+        a, b = k + 1, (k + 1) % n + 1
+        f.write(f"f {a} {b} {b + n}\nf {a} {b + n} {a + n}\nf {2 * n + 1} {b} {a}\nf {2 * n + 2} {a + n} {b + n}\n")
+PY
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { pipe.obj { type triSurfaceMesh; name pipe; } }' \
+        'domain { min (-1 -2 -1); max (1 2 1); cellSize 0.2; }' \
+        'locationInMesh (0.1 0.1 0.1);' \
+        'refinement { surfaces { pipe { level (1 1); patchInfo { type wall; } } } resolveFeatureAngle 30; nCellsBetweenLevels 2; }' \
+        'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL tangentCylinder: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    local left
+    left=$(python3 - "$dir/constant/polyMesh/boundary" <<'PY'
+import re, sys
+b = open(sys.argv[1]).read()
+n = 0
+for name, body in re.findall(r"\n\s*(\w+)\s*\{([^}]*)\}", b):
+    if name in ("xMin", "xMax", "zMin", "zMax"):
+        n += int(re.search(r"nFaces\s+(\d+)", body).group(1))
+print(n)
+PY
+)
+    [ "$left" = 0 ] || res="$left faces left on the box sides the pipe touches"
+    grep -q "slivers of box side on a tangent surface" "$dir/log.mesh" || res="no slivers found (the case no longer tests the tangent sides)"
+    if [ "$res" = ok ]; then echo "ok   tangentCylinder"; else echo "FAIL tangentCylinder: $res"; fail=1; fi
+}
+tangent_check
+
+# openZoneInside: a cell zone inside an open surface with no insidePoint
+# (annularThermalMixer's "couple": a tube whose ends meet other walls). The
+# side comes from the normals: the zone must be the cells inside the tube,
+# all of them and no others.
+open_zone_check() {
+    local dir="$WORK/openZoneInside" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    python3 - "$dir/constant/triSurface/tube.obj" <<'PY'
+import math, sys
+n, L, r = 48, 2.0, 0.5
+with open(sys.argv[1], "w") as f:
+    for y in (-L, L):
+        for k in range(n):
+            a = 2 * math.pi * (k + 0.5) / n
+            f.write(f"v {r * math.cos(a):.17g} {y} {r * math.sin(a):.17g}\n")
+    for k in range(n):  # normals out of the tube
+        a, b = k + 1, (k + 1) % n + 1
+        f.write(f"f {a} {b + n} {b}\nf {a} {a + n} {b + n}\n")
+PY
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { tube.obj { type triSurfaceMesh; name tube; } }' \
+        'domain { min (-1 -2 -1); max (1 2 1); cellSize 0.25; }' \
+        'locationInMesh (0.8 0.1 0.8);' \
+        'refinement { surfaces { tube { level (2 2); faceZone tube; cellZone core; cellZoneInside inside; } } resolveFeatureAngle 30; nCellsBetweenLevels 2; }' \
+        'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL openZoneInside: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    local got
+    got=$(python3 "$HERE/poly_hexcore_cases.py" zoneRadius "$dir" core)
+    read -r nz rin rout <<<"$got"
+    # (the tube's facets sit up to 0.0011 inside r = 0.5)
+    python3 -c "import sys; sys.exit(0 if $nz > 0 and $rin <= 0.5 and $rout >= 0.49 else 1)" ||
+        res="zone core: $nz cells, centres out to $rin; other cells from $rout (want <= 0.5 and >= 0.49)"
+    if [ "$res" = ok ]; then echo "ok   openZoneInside"; else echo "FAIL openZoneInside: $res"; fail=1; fi
+}
+open_zone_check
+
+# rotatedZone: a cube faceZone turned off the lattice (v2412's
+# rotated_block). A merged cell along one of its edges kept a tiny wall
+# face of the zone facing back; it was dropped, leaving a hole walled by
+# 25 zone faces with no partner and a skewed face. Such a cell now merges
+# across the zone: at most a few small unpartnered faces at two corners.
+rotated_zone_check() {
+    local dir="$WORK/rotatedZone" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    printf '%s\n' 'v 0 0 0' 'v -0.5773502691896258 -0.2113248654051871 0.7886751345948129' \
+        'v -1.154700538379252 0.5773502691896258 0.5773502691896258' 'v -0.5773502691896258 0.7886751345948129 -0.2113248654051871' \
+        'v 0.5773502691896258 0.5773502691896258 0.5773502691896258' 'v 0 1.366025403784439 0.3660254037844388' \
+        'v -0.5773502691896258 1.154700538379252 1.154700538379252' 'v 0 0.3660254037844388 1.366025403784439' \
+        'f 4 3 7 6' 'f 1 2 3 4' 'f 1 4 6 5' 'f 5 6 7 8' 'f 2 8 7 3' 'f 1 5 8 2' >"$dir/constant/triSurface/block.obj"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { block { type triSurfaceMesh; file "block.obj"; } }' \
+        'domain { min (-2 -1 -1); max (1 2 2); cellSize 0.15; }' \
+        'locationInMesh (-0.3 0.6 0.6);' \
+        'refinement { surfaces { block { level (2 2); faceZone block; } } resolveFeatureAngle 30; nCellsBetweenLevels 1; }' \
+        'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL rotatedZone: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir/log.checkMesh" | head -1)"
+    grep -q "merged across the surface" "$dir/log.mesh" || res="no cell merged across the zone"
+    local un
+    un=$(grep -oE "[0-9]+ wall faces without a partner" "$dir/log.mesh" | grep -oE "^[0-9]+" | head -1)
+    [ "${un:-0}" -le 8 ] || res="$un zone faces without a partner (want <= 8)"
+    if [ "$res" = ok ]; then echo "ok   rotatedZone (${un:-0} small zone faces without a partner)"; else echo "FAIL rotatedZone: $res"; fail=1; fi
+}
+rotated_zone_check
+
+# curvatureLevel and limits: a sphere of radius 0.3 at level (0 0) with
+# curvatureLevel (2 0 4 -1) on cubes of 0.5 needs level
+# ceil(log2(0.5 * 2 / 0.3)) = 2; a limit box over x < 0 holds that half's
+# triangles at level 0. Mesh OK, and more cells than without curvature.
+curvature_check() {
+    local dir="$WORK/curvature" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    for v in plain curv; do
+        local c=""
+        [ $v = curv ] && c=' curvatureLevel (2 0 4 -1);'
+        local l=""
+        [ $v = curv ] && l=' limits { left { mode inside; level 0; } }'
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+            'geometry { ball { type sphere; origin (0.013 0.007 -0.004); radius 0.3; } left { type box; min (-2 -2 -2); max (0 2 2); } }' \
+            'domain { min (-1 -1 -1); max (1 1 1); cellSize 0.5; }' \
+            'locationInMesh (0.8 0.81 0.82);' \
+            "refinement { surfaces { ball { level (0 0);$c } }$l resolveFeatureAngle 30; nCellsBetweenLevels 1; }" \
+            'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+        rm -rf "$dir/constant/polyMesh"
+        (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh.$v 2>&1) || { echo "FAIL curvature: vela failed ($v): $(grep -A1 FATAL "$dir/log.mesh.$v" | tail -1)"; fail=1; return; }
+    done
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    grep -qE "curvatureLevel raises [1-9][0-9]* of [0-9]+ triangles, up to level 2$" "$dir/log.mesh.curv" || res="curvature level not 2: $(grep curvatureLevel "$dir/log.mesh.curv")"
+    grep -qE "Refinement limit left: [1-9][0-9]* surface triangles held to level 0" "$dir/log.mesh.curv" || res="limit box not applied"
+    local a b
+    a=$(sed -n 's/^Mesh: \([0-9]*\) cells.*/\1/p' "$dir/log.mesh.plain")
+    b=$(sed -n 's/^Mesh: \([0-9]*\) cells.*/\1/p' "$dir/log.mesh.curv")
+    [ "${b:-0}" -gt "${a:-0}" ] || res="curvature did not refine ($a -> $b cells)"
+    if [ "$res" = ok ]; then echo "ok   curvature ($a -> $b cells)"; else echo "FAIL curvature: $res"; fail=1; fi
+}
+curvature_check
+
+# snapOff2D: a snappyHexMeshDict with snap false on a one-cell-thick slab
+# whose front and back are empty (cylinder2D-style). The translation keeps
+# the sides empty and writes the staircase core (cutCells false), as
+# snappyHexMesh's castellated mesh: OpenFOAM's 2-D checks pass.
+snap_off_check() {
+    local dir="$WORK/snapOff2D" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }' \
+        'vertices ((-1 -1 -0.05) (1 -1 -0.05) (1 1 -0.05) (-1 1 -0.05) (-1 -1 0.05) (1 -1 0.05) (1 1 0.05) (-1 1 0.05));' \
+        'blocks (hex (0 1 2 3 4 5 6 7) (20 20 1) simpleGrading (1 1 1));' \
+        'boundary ( sides { type patch; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }' \
+        '  frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); } );' >"$dir/system/blockMeshDict"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object snappyHexMeshDict; }' \
+        'castellatedMesh true; snap false; addLayers false;' \
+        'geometry { cyl { type cylinder; point1 (0.01 0.02 -0.05); point2 (0.01 0.02 0.05); radius 0.33; } }' \
+        'castellatedMeshControls { maxLocalCells 100000; maxGlobalCells 1000000; minRefinementCells 0; nCellsBetweenLevels 1;' \
+        '  features (); refinementSurfaces { cyl { level (0 0); patchInfo { type wall; } } } resolveFeatureAngle 30;' \
+        '  refinementRegions { } locationInMesh (-0.9 -0.85 0); allowFreeStandingZoneFaces true; }' \
+        'snapControls { nSmoothPatch 3; tolerance 2; nSolveIter 30; nRelaxIter 5; }' \
+        'addLayersControls { layers { } relativeSizes true; expansionRatio 1; finalLayerThickness 0.3; minThickness 0.1; }' \
+        'meshQualityControls { }' 'mergeTolerance 1e-6;' >"$dir/system/snappyHexMeshDict"
+    (cd "$dir" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1) || { echo "FAIL snapOff2D: blockMesh failed"; fail=1; return; }
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh -writeDict system/translated >log.translate 2>&1) || res="translation failed"
+    grep -q "^cutCells false;" "$dir/system/translated" || res="snap false not translated to cutCells false"
+    grep -q "frontAndBack; type empty;" "$dir/system/translated" || res="empty sides not kept"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL snapOff2D: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir/log.checkMesh" | head -1)"
+    grep -q "All edges aligned with or perpendicular to non-empty directions" "$dir/log.checkMesh" || res="mesh not 2-D"
+    if [ "$res" = ok ]; then echo "ok   snapOff2D"; else echo "FAIL snapOff2D: $res"; fail=1; fi
+    # Cut cells in 2-D (snap on): a merged cell must keep one face on each
+    # empty side (cylinder2D left two, so checkMesh called it not 2-D).
+    local dir2="$WORK/cut2D"
+    rm -rf "$dir2" && cp -r "$dir" "$dir2" && rm -rf "$dir2/constant/polyMesh" "$dir2/system/translated"
+    sed -i 's/snap false;/snap true;/; s/(20 20 1)/(41 37 1)/' "$dir2/system/snappyHexMeshDict" "$dir2/system/blockMeshDict"
+    res=ok
+    (cd "$dir2" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$dir2/log.mesh" | tail -1)"
+    if [ "$res" = ok ]; then
+        (cd "$dir2" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$dir2/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir2/log.checkMesh" | head -1)"
+        grep -q "not 1D or 2D" "$dir2/log.checkMesh" && res="mesh not 2-D (two faces of one cell on an empty side)"
+    fi
+    if [ "$res" = ok ]; then echo "ok   cut2D"; else echo "FAIL cut2D: $res"; fail=1; fi
+    # Must-fail control: several locationsInMesh (a multi-region mesh) are
+    # refused, not meshed as the first region alone.
+    local dir3="$WORK/multiRegionRefused"
+    rm -rf "$dir3" && cp -r "$dir2" "$dir3" && rm -rf "$dir3/constant/polyMesh"
+    sed -i 's/locationInMesh (-0.9 -0.85 0);/locationsInMesh (((-0.9 -0.85 0) fluid) ((0.01 0.02 0) solid));/' "$dir3/system/snappyHexMeshDict"
+    local rc=0
+    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
+    if [ $rc = 2 ] && grep -q "locationsInMesh with 2 locations" "$dir3/log.mesh"; then
+        echo "ok   control_multiRegionRefused (must-fail control refused as it should)"
+    else
+        echo "FAIL control_multiRegionRefused: rc=$rc, expected a refusal"; fail=1
+    fi
+}
+snap_off_check
+
+# fromSnappy: an OpenFOAM tutorial's own snappyHexMeshDict (flange: a
+# blockMesh background, features, a refinement sphere, layers off) drives
+# polyHexcoreMesh with no polyHexcoreMeshDict (the inside of the flange).
+# The mesh must pass checkMesh, keep the surface's patch names, use the
+# sphere, report the settings it cannot use (features) as notices, and
+# equal the mesh from the dictionary that
+# -writeDict writes. Must-fail control: castellatedMesh false is refused.
+FL=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    [ -n "$d" ] && [ -f "$d/mesh/snappyHexMesh/flange/system/snappyHexMeshDict" ] && [ -f "$d/resources/geometry/flange.stl.gz" ] && { FL=$d; break; }
+done
+if [ -z "$FL" ]; then echo "FAIL fromSnappy: flange tutorial not found (set FOAM_TUTORIALS)"; fail=1; else
+    rm -rf "$WORK/fromSnappy" "$WORK/fromSnappyDict"
+    cp -r "$FL/mesh/snappyHexMesh/flange" "$WORK/fromSnappy"
+    mkdir -p "$WORK/fromSnappy/constant/triSurface"
+    cp "$FL/resources/geometry/flange.stl.gz" "$WORK/fromSnappy/constant/triSurface/"
+    res=ok
+    (cd "$WORK/fromSnappy" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && true) || res="blockMesh failed"
+    cp -r "$WORK/fromSnappy" "$WORK/fromSnappyDict"
+    if [ $res = ok ]; then
+        (cd "$WORK/fromSnappy" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$WORK/fromSnappy/log.mesh" | tail -1)"
+    fi
+    if [ "$res" = ok ]; then
+        grep -q "No system/polyHexcoreMeshDict: reading system/snappyHexMeshDict" "$WORK/fromSnappy/log.mesh" || res="did not say it read snappyHexMeshDict"
+        grep -q "Refinement region refineHole: inside, level 3" "$WORK/fromSnappy/log.mesh" || res="the refinement sphere was not used"
+        grep -q "notice \[ignored\].*castellatedMeshControls/features" "$WORK/fromSnappy/log.mesh" || res="no notice for features"
+    fi
+    if [ "$res" = ok ]; then
+        (cd "$WORK/fromSnappy" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$WORK/fromSnappy/log.checkMesh" || res="checkMesh: $(grep -m1 '\*\*\*' "$WORK/fromSnappy/log.checkMesh" | tr -s ' ')"
+        grep -qE '^ {4}flange_patch[0-9]+ *$' "$WORK/fromSnappy/constant/polyMesh/boundary" || res="the flange's patches are missing"
+    fi
+    if [ "$res" = ok ]; then
+        (cd "$WORK/fromSnappyDict" && "$BUILD/vela" polyHexcoreMesh -writeDict system/polyHexcoreMeshDict >log.dict 2>&1 &&
+            "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="-writeDict or the written dictionary failed"
+        for f in points faces owner neighbour boundary; do
+            cmp -s "$WORK/fromSnappy/constant/polyMesh/$f" "$WORK/fromSnappyDict/constant/polyMesh/$f" || res="the written dictionary gives a different mesh ($f)"
+        done
+    fi
+    # snappyHexMesh's surface refinement: both cells of every face whose
+    # centre-to-centre line crosses the surface (surfaceMarking centreLines).
+    # Control: surfaceMarking crossed (only the cubes the surface crosses)
+    # must mark fewer cubes.
+    if [ "$res" = ok ]; then
+        grep -q "surfaceMarking centreLines;" "$WORK/fromSnappyDict/system/polyHexcoreMeshDict" ||
+            res="the written dictionary lacks surfaceMarking centreLines"
+    fi
+    if [ "$res" = ok ]; then
+        rm -rf "$WORK/fromSnappyCrossed" && cp -r "$WORK/fromSnappyDict" "$WORK/fromSnappyCrossed"
+        sed -i 's/surfaceMarking centreLines;/surfaceMarking crossed;/' "$WORK/fromSnappyCrossed/system/polyHexcoreMeshDict"
+        (cd "$WORK/fromSnappyCrossed" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="surfaceMarking crossed failed"
+    fi
+    if [ "$res" = ok ]; then
+        mc=$(sed -n 's/^Refinement iteration 0: \([0-9]*\) cubes marked.*/\1/p' "$WORK/fromSnappyDict/log.mesh")
+        mx=$(sed -n 's/^Refinement iteration 0: \([0-9]*\) cubes marked.*/\1/p' "$WORK/fromSnappyCrossed/log.mesh")
+        { [ -n "$mc" ] && [ -n "$mx" ] && [ "$mx" -lt "$mc" ]; } || res="centreLines marked $mc cubes, crossed marked $mx (expected fewer)"
+    fi
+    if [ "$res" = ok ]; then echo "ok   fromSnappy"; else echo "FAIL fromSnappy: $res"; fail=1; fi
+    rm -rf "$WORK/fromSnappyOff" && cp -r "$WORK/fromSnappyDict" "$WORK/fromSnappyOff" && rm -f "$WORK/fromSnappyOff/system/polyHexcoreMeshDict"
+    sed -i 's/^castellatedMesh .*/castellatedMesh false;/' "$WORK/fromSnappyOff/system/snappyHexMeshDict"
+    rc=0; (cd "$WORK/fromSnappyOff" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
+    if [ $rc = 2 ] && grep -q "castellatedMesh false" "$WORK/fromSnappyOff/log.mesh"; then
+        echo "ok   control_fromSnappyCastellatedOff (must-fail control refused as it should)"
+    else
+        echo "FAIL control_fromSnappyCastellatedOff: exit $rc"; fail=1
+    fi
+fi
+
+# Refinement regions on shapes other than boxes (snappyHexMesh's shells):
+# a sphere region in mode inside must take the cubes inside it to level 2,
+# and a distance band on the wall sphere the cubes within 0.4 of it, where
+# the surface alone asks for level 1. Must-fail control: without the
+# regions those cubes stay larger.
+region_check() {  # name with-regions(0|1) expect(pass|fail)
+    local name=$1 dir="$WORK/$1"
+    make_case "$dir" 2 1 true "(-1.5 -1.5 -1.5)"
+    local regs="" geo=""
+    if [ "$2" = 1 ]; then
+        geo=' ball { type sphere; origin (3.5 0 0); radius 0.6; }'
+        regs='ball { mode inside; levels ((1e15 2)); } sphere { mode distance; levels ((0.4 2)); }'
+    fi
+    sed -i "s|wake { type searchableBox; min (0 -0.7 -0.7); max (3 0.7 0.7); } }|wake { type searchableBox; min (0 -0.7 -0.7); max (3 0.7 0.7); }$geo }|; s|regions { wake { mode inside; level 2; } }|regions { $regs }|" "$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL $name: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    local res=ok
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    read -r n1 e1 <<<"$(python3 "$HERE/poly_hexcore_cases.py" cellSizes "$dir" 3.5 0 0 0 0.45)"
+    read -r n2 e2 <<<"$(python3 "$HERE/poly_hexcore_cases.py" cellSizes "$dir" 0 0 0 0.6 0.75)"
+    python3 -c "import sys; sys.exit(0 if $n1 > 0 and $n2 > 0 and $e1 <= 0.1251 and $e2 <= 0.1251 else 1)" ||
+        res="cells inside the ball up to $e1 across ($n1 cells), beside the sphere up to $e2 ($n2), want 0.125"
+    case "$3:$res" in
+        pass:ok) echo "ok   $name" ;;
+        fail:ok) echo "FAIL $name: must-fail control passed"; fail=1 ;;
+        fail:*) echo "ok   $name (must-fail control failed as it should: $res)" ;;
+        *) echo "FAIL $name: $res"; fail=1 ;;
+    esac
+}
+region_check regionShapes 1 pass
+region_check control_noRegionShapes 0 fail
+
+# tangentCylinder: a pipe whose wall touches four sides of the box along a
+# line (propeller's outer cylinder in its blockMesh box). The slivers of box
+# side left on those lines must take the pipe's patch, so the four sides
+# end up with no faces and the field files need no entry for them.
+tangent_check() {
+    local dir="$WORK/tangentCylinder" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    # A closed pipe of 50 facets with corners on the box sides, ending
+    # 0.1 short of the box (the slivers form by the end caps).
+    mkdir -p "$dir/constant/triSurface"
+    python3 - "$dir/constant/triSurface/pipe.obj" <<'PY'
+import math, sys
+n, L = 50, 1.9
+with open(sys.argv[1], "w") as f:
+    for y in (-L, L):
+        for k in range(n):
+            a = 2 * math.pi * k / n
+            f.write(f"v {math.cos(a):.17g} {y} {math.sin(a):.17g}\n")
+    f.write(f"v 0 {-L} 0\nv 0 {L} 0\n")
+    for k in range(n):
+        a, b = k + 1, (k + 1) % n + 1
+        f.write(f"f {a} {b} {b + n}\nf {a} {b + n} {a + n}\nf {2 * n + 1} {b} {a}\nf {2 * n + 2} {a + n} {b + n}\n")
+PY
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { pipe.obj { type triSurfaceMesh; name pipe; } }' \
+        'domain { min (-1 -2 -1); max (1 2 1); cellSize 0.2; }' \
+        'locationInMesh (0.1 0.1 0.1);' \
+        'refinement { surfaces { pipe { level (1 1); patchInfo { type wall; } } } resolveFeatureAngle 30; nCellsBetweenLevels 2; }' \
+        'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL tangentCylinder: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    local left
+    left=$(python3 - "$dir/constant/polyMesh/boundary" <<'PY'
+import re, sys
+b = open(sys.argv[1]).read()
+n = 0
+for name, body in re.findall(r"\n\s*(\w+)\s*\{([^}]*)\}", b):
+    if name in ("xMin", "xMax", "zMin", "zMax"):
+        n += int(re.search(r"nFaces\s+(\d+)", body).group(1))
+print(n)
+PY
+)
+    [ "$left" = 0 ] || res="$left faces left on the box sides the pipe touches"
+    grep -q "slivers of box side on a tangent surface" "$dir/log.mesh" || res="no slivers found (the case no longer tests the tangent sides)"
+    if [ "$res" = ok ]; then echo "ok   tangentCylinder"; else echo "FAIL tangentCylinder: $res"; fail=1; fi
+}
+tangent_check
+
+# openZoneInside: a cell zone inside an open surface with no insidePoint
+# (annularThermalMixer's "couple": a tube whose ends meet other walls). The
+# side comes from the normals: the zone must be the cells inside the tube,
+# all of them and no others.
+open_zone_check() {
+    local dir="$WORK/openZoneInside" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    python3 - "$dir/constant/triSurface/tube.obj" <<'PY'
+import math, sys
+n, L, r = 48, 2.0, 0.5
+with open(sys.argv[1], "w") as f:
+    for y in (-L, L):
+        for k in range(n):
+            a = 2 * math.pi * (k + 0.5) / n
+            f.write(f"v {r * math.cos(a):.17g} {y} {r * math.sin(a):.17g}\n")
+    for k in range(n):  # normals out of the tube
+        a, b = k + 1, (k + 1) % n + 1
+        f.write(f"f {a} {b + n} {b}\nf {a} {a + n} {b + n}\n")
+PY
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { tube.obj { type triSurfaceMesh; name tube; } }' \
+        'domain { min (-1 -2 -1); max (1 2 1); cellSize 0.25; }' \
+        'locationInMesh (0.8 0.1 0.8);' \
+        'refinement { surfaces { tube { level (2 2); faceZone tube; cellZone core; cellZoneInside inside; } } resolveFeatureAngle 30; nCellsBetweenLevels 2; }' \
+        'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL openZoneInside: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    local got
+    got=$(python3 "$HERE/poly_hexcore_cases.py" zoneRadius "$dir" core)
+    read -r nz rin rout <<<"$got"
+    # (the tube's facets sit up to 0.0011 inside r = 0.5)
+    python3 -c "import sys; sys.exit(0 if $nz > 0 and $rin <= 0.5 and $rout >= 0.49 else 1)" ||
+        res="zone core: $nz cells, centres out to $rin; other cells from $rout (want <= 0.5 and >= 0.49)"
+    if [ "$res" = ok ]; then echo "ok   openZoneInside"; else echo "FAIL openZoneInside: $res"; fail=1; fi
+}
+open_zone_check
+
+# rotatedZone: a cube faceZone turned off the lattice (v2412's
+# rotated_block). A merged cell along one of its edges kept a tiny wall
+# face of the zone facing back; it was dropped, leaving a hole walled by
+# 25 zone faces with no partner and a skewed face. Such a cell now merges
+# across the zone: at most a few small unpartnered faces at two corners.
+rotated_zone_check() {
+    local dir="$WORK/rotatedZone" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    printf '%s\n' 'v 0 0 0' 'v -0.5773502691896258 -0.2113248654051871 0.7886751345948129' \
+        'v -1.154700538379252 0.5773502691896258 0.5773502691896258' 'v -0.5773502691896258 0.7886751345948129 -0.2113248654051871' \
+        'v 0.5773502691896258 0.5773502691896258 0.5773502691896258' 'v 0 1.366025403784439 0.3660254037844388' \
+        'v -0.5773502691896258 1.154700538379252 1.154700538379252' 'v 0 0.3660254037844388 1.366025403784439' \
+        'f 4 3 7 6' 'f 1 2 3 4' 'f 1 4 6 5' 'f 5 6 7 8' 'f 2 8 7 3' 'f 1 5 8 2' >"$dir/constant/triSurface/block.obj"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+        'geometry { block { type triSurfaceMesh; file "block.obj"; } }' \
+        'domain { min (-2 -1 -1); max (1 2 2); cellSize 0.15; }' \
+        'locationInMesh (-0.3 0.6 0.6);' \
+        'refinement { surfaces { block { level (2 2); faceZone block; } } resolveFeatureAngle 30; nCellsBetweenLevels 1; }' \
+        'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL rotatedZone: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir/log.checkMesh" | head -1)"
+    grep -q "merged across the surface" "$dir/log.mesh" || res="no cell merged across the zone"
+    local un
+    un=$(grep -oE "[0-9]+ wall faces without a partner" "$dir/log.mesh" | grep -oE "^[0-9]+" | head -1)
+    [ "${un:-0}" -le 8 ] || res="$un zone faces without a partner (want <= 8)"
+    if [ "$res" = ok ]; then echo "ok   rotatedZone (${un:-0} small zone faces without a partner)"; else echo "FAIL rotatedZone: $res"; fail=1; fi
+}
+rotated_zone_check
+
+# curvatureLevel and limits: a sphere of radius 0.3 at level (0 0) with
+# curvatureLevel (2 0 4 -1) on cubes of 0.5 needs level
+# ceil(log2(0.5 * 2 / 0.3)) = 2; a limit box over x < 0 holds that half's
+# triangles at level 0. Mesh OK, and more cells than without curvature.
+curvature_check() {
+    local dir="$WORK/curvature" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    for v in plain curv; do
+        local c=""
+        [ $v = curv ] && c=' curvatureLevel (2 0 4 -1);'
+        local l=""
+        [ $v = curv ] && l=' limits { left { mode inside; level 0; } }'
+        printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object polyHexcoreMeshDict; }' \
+            'geometry { ball { type sphere; origin (0.013 0.007 -0.004); radius 0.3; } left { type box; min (-2 -2 -2); max (0 2 2); } }' \
+            'domain { min (-1 -1 -1); max (1 1 1); cellSize 0.5; }' \
+            'locationInMesh (0.8 0.81 0.82);' \
+            "refinement { surfaces { ball { level (0 0);$c } }$l resolveFeatureAngle 30; nCellsBetweenLevels 1; }" \
+            'cutCells true;' >"$dir/system/polyHexcoreMeshDict"
+        rm -rf "$dir/constant/polyMesh"
+        (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh.$v 2>&1) || { echo "FAIL curvature: vela failed ($v): $(grep -A1 FATAL "$dir/log.mesh.$v" | tail -1)"; fail=1; return; }
+    done
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed"
+    grep -qE "curvatureLevel raises [1-9][0-9]* of [0-9]+ triangles, up to level 2$" "$dir/log.mesh.curv" || res="curvature level not 2: $(grep curvatureLevel "$dir/log.mesh.curv")"
+    grep -qE "Refinement limit left: [1-9][0-9]* surface triangles held to level 0" "$dir/log.mesh.curv" || res="limit box not applied"
+    local a b
+    a=$(sed -n 's/^Mesh: \([0-9]*\) cells.*/\1/p' "$dir/log.mesh.plain")
+    b=$(sed -n 's/^Mesh: \([0-9]*\) cells.*/\1/p' "$dir/log.mesh.curv")
+    [ "${b:-0}" -gt "${a:-0}" ] || res="curvature did not refine ($a -> $b cells)"
+    if [ "$res" = ok ]; then echo "ok   curvature ($a -> $b cells)"; else echo "FAIL curvature: $res"; fail=1; fi
+}
+curvature_check
+
+# snapOff2D: a snappyHexMeshDict with snap false on a one-cell-thick slab
+# whose front and back are empty (cylinder2D-style). The translation keeps
+# the sides empty and writes the staircase core (cutCells false), as
+# snappyHexMesh's castellated mesh: OpenFOAM's 2-D checks pass.
+snap_off_check() {
+    local dir="$WORK/snapOff2D" res=ok
+    rm -rf "$dir" && mkdir -p "$dir/system" "$dir/constant/triSurface"
+    cp "$WORK/regionShapes/system/controlDict" "$WORK/regionShapes/system/fvSchemes" "$WORK/regionShapes/system/fvSolution" "$dir/system/"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }' \
+        'vertices ((-1 -1 -0.05) (1 -1 -0.05) (1 1 -0.05) (-1 1 -0.05) (-1 -1 0.05) (1 -1 0.05) (1 1 0.05) (-1 1 0.05));' \
+        'blocks (hex (0 1 2 3 4 5 6 7) (20 20 1) simpleGrading (1 1 1));' \
+        'boundary ( sides { type patch; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (3 7 6 2)); }' \
+        '  frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); } );' >"$dir/system/blockMeshDict"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class dictionary; object snappyHexMeshDict; }' \
+        'castellatedMesh true; snap false; addLayers false;' \
+        'geometry { cyl { type cylinder; point1 (0.01 0.02 -0.05); point2 (0.01 0.02 0.05); radius 0.33; } }' \
+        'castellatedMeshControls { maxLocalCells 100000; maxGlobalCells 1000000; minRefinementCells 0; nCellsBetweenLevels 1;' \
+        '  features (); refinementSurfaces { cyl { level (0 0); patchInfo { type wall; } } } resolveFeatureAngle 30;' \
+        '  refinementRegions { } locationInMesh (-0.9 -0.85 0); allowFreeStandingZoneFaces true; }' \
+        'snapControls { nSmoothPatch 3; tolerance 2; nSolveIter 30; nRelaxIter 5; }' \
+        'addLayersControls { layers { } relativeSizes true; expansionRatio 1; finalLayerThickness 0.3; minThickness 0.1; }' \
+        'meshQualityControls { }' 'mergeTolerance 1e-6;' >"$dir/system/snappyHexMeshDict"
+    (cd "$dir" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1) || { echo "FAIL snapOff2D: blockMesh failed"; fail=1; return; }
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh -writeDict system/translated >log.translate 2>&1) || res="translation failed"
+    grep -q "^cutCells false;" "$dir/system/translated" || res="snap false not translated to cutCells false"
+    grep -q "frontAndBack; type empty;" "$dir/system/translated" || res="empty sides not kept"
+    (cd "$dir" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || { echo "FAIL snapOff2D: vela failed: $(grep -A1 FATAL "$dir/log.mesh" | tail -1)"; fail=1; return; }
+    (cd "$dir" && checkMesh >log.checkMesh 2>&1) || true
+    grep -q "^Mesh OK\." "$dir/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir/log.checkMesh" | head -1)"
+    grep -q "All edges aligned with or perpendicular to non-empty directions" "$dir/log.checkMesh" || res="mesh not 2-D"
+    if [ "$res" = ok ]; then echo "ok   snapOff2D"; else echo "FAIL snapOff2D: $res"; fail=1; fi
+    # Cut cells in 2-D (snap on): a merged cell must keep one face on each
+    # empty side (cylinder2D left two, so checkMesh called it not 2-D).
+    local dir2="$WORK/cut2D"
+    rm -rf "$dir2" && cp -r "$dir" "$dir2" && rm -rf "$dir2/constant/polyMesh" "$dir2/system/translated"
+    sed -i 's/snap false;/snap true;/; s/(20 20 1)/(41 37 1)/' "$dir2/system/snappyHexMeshDict" "$dir2/system/blockMeshDict"
+    res=ok
+    (cd "$dir2" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$dir2/log.mesh" | tail -1)"
+    if [ "$res" = ok ]; then
+        (cd "$dir2" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$dir2/log.checkMesh" || res="checkMesh failed: $(grep '\*\*\*' "$dir2/log.checkMesh" | head -1)"
+        grep -q "not 1D or 2D" "$dir2/log.checkMesh" && res="mesh not 2-D (two faces of one cell on an empty side)"
+    fi
+    if [ "$res" = ok ]; then echo "ok   cut2D"; else echo "FAIL cut2D: $res"; fail=1; fi
+    # Must-fail control: several locationsInMesh (a multi-region mesh) are
+    # refused, not meshed as the first region alone.
+    local dir3="$WORK/multiRegionRefused"
+    rm -rf "$dir3" && cp -r "$dir2" "$dir3" && rm -rf "$dir3/constant/polyMesh"
+    sed -i 's/locationInMesh (-0.9 -0.85 0);/locationsInMesh (((-0.9 -0.85 0) fluid) ((0.01 0.02 0) solid));/' "$dir3/system/snappyHexMeshDict"
+    local rc=0
+    (cd "$dir3" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
+    if [ $rc = 2 ] && grep -q "locationsInMesh with 2 locations" "$dir3/log.mesh"; then
+        echo "ok   control_multiRegionRefused (must-fail control refused as it should)"
+    else
+        echo "FAIL control_multiRegionRefused: rc=$rc, expected a refusal"; fail=1
+    fi
+}
+snap_off_check
+
+# fromSnappy: an OpenFOAM tutorial's own snappyHexMeshDict (flange: a
+# blockMesh background, features, a refinement sphere, layers off) drives
+# polyHexcoreMesh with no polyHexcoreMeshDict (the inside of the flange).
+# The mesh must pass checkMesh, keep the surface's patch names, use the
+# sphere, report the settings it cannot use (features) as notices, and
+# equal the mesh from the dictionary that
+# -writeDict writes. Must-fail control: castellatedMesh false is refused.
+FL=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    [ -n "$d" ] && [ -f "$d/mesh/snappyHexMesh/flange/system/snappyHexMeshDict" ] && [ -f "$d/resources/geometry/flange.stl.gz" ] && { FL=$d; break; }
+done
+if [ -z "$FL" ]; then echo "FAIL fromSnappy: flange tutorial not found (set FOAM_TUTORIALS)"; fail=1; else
+    rm -rf "$WORK/fromSnappy" "$WORK/fromSnappyDict"
+    cp -r "$FL/mesh/snappyHexMesh/flange" "$WORK/fromSnappy"
+    mkdir -p "$WORK/fromSnappy/constant/triSurface"
+    cp "$FL/resources/geometry/flange.stl.gz" "$WORK/fromSnappy/constant/triSurface/"
+    res=ok
+    (cd "$WORK/fromSnappy" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1 && true) || res="blockMesh failed"
+    cp -r "$WORK/fromSnappy" "$WORK/fromSnappyDict"
+    if [ $res = ok ]; then
+        (cd "$WORK/fromSnappy" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="vela failed: $(grep -A1 FATAL "$WORK/fromSnappy/log.mesh" | tail -1)"
+    fi
+    if [ "$res" = ok ]; then
+        grep -q "No system/polyHexcoreMeshDict: reading system/snappyHexMeshDict" "$WORK/fromSnappy/log.mesh" || res="did not say it read snappyHexMeshDict"
+        grep -q "Refinement region refineHole: inside, level 3" "$WORK/fromSnappy/log.mesh" || res="the refinement sphere was not used"
+        grep -q "notice \[ignored\].*castellatedMeshControls/features" "$WORK/fromSnappy/log.mesh" || res="no notice for features"
+    fi
+    if [ "$res" = ok ]; then
+        (cd "$WORK/fromSnappy" && checkMesh >log.checkMesh 2>&1) || true
+        grep -q "^Mesh OK\." "$WORK/fromSnappy/log.checkMesh" || res="checkMesh: $(grep -m1 '\*\*\*' "$WORK/fromSnappy/log.checkMesh" | tr -s ' ')"
+        grep -qE '^ {4}flange_patch[0-9]+ *$' "$WORK/fromSnappy/constant/polyMesh/boundary" || res="the flange's patches are missing"
+    fi
+    if [ "$res" = ok ]; then
+        (cd "$WORK/fromSnappyDict" && "$BUILD/vela" polyHexcoreMesh -writeDict system/polyHexcoreMeshDict >log.dict 2>&1 &&
+            "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || res="-writeDict or the written dictionary failed"
+        for f in points faces owner neighbour boundary; do
+            cmp -s "$WORK/fromSnappy/constant/polyMesh/$f" "$WORK/fromSnappyDict/constant/polyMesh/$f" || res="the written dictionary gives a different mesh ($f)"
+        done
+    fi
+    if [ "$res" = ok ]; then echo "ok   fromSnappy"; else echo "FAIL fromSnappy: $res"; fail=1; fi
+    rm -rf "$WORK/fromSnappyOff" && cp -r "$WORK/fromSnappyDict" "$WORK/fromSnappyOff" && rm -f "$WORK/fromSnappyOff/system/polyHexcoreMeshDict"
+    sed -i 's/^castellatedMesh .*/castellatedMesh false;/' "$WORK/fromSnappyOff/system/snappyHexMeshDict"
+    rc=0; (cd "$WORK/fromSnappyOff" && "$BUILD/vela" polyHexcoreMesh >log.mesh 2>&1) || rc=$?
+    if [ $rc = 2 ] && grep -q "castellatedMesh false" "$WORK/fromSnappyOff/log.mesh"; then
+        echo "ok   control_fromSnappyCastellatedOff (must-fail control refused as it should)"
+    else
+        echo "FAIL control_fromSnappyCastellatedOff: exit $rc"; fail=1
+    fi
+fi
 
 if [ $fail = 0 ]; then echo "== all polyHexcoreMesh checks passed"; else echo "== polyHexcoreMesh checks FAILED"; fi
 exit $fail

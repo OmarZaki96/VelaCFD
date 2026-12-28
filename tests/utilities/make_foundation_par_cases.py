@@ -6,7 +6,8 @@
 make_foundation_par_cases.py <dir> writes <dir>/ascii and <dir>/binary: a
 2-D tank (blockMesh) with walls, an open top and a patch in two groups,
 fields for an incompressibleVoF run (alpha.water.orig, U, p_rgh with
-fixedFluxPressure and prghTotalPressure, k as a 0/uniform-free scalar),
+fixedFluxPressure and prghTotalPressure, p with a uniformTotalPressure p0
+table and no value, k as a 0/uniform-free scalar),
 a setFieldsDict box and a simple decomposition (2 and 3 processors).
 """
 import os
@@ -73,10 +74,26 @@ def case(root, fmt, nProcs):
         [(w, ["type fixedFluxPressure", "value uniform 100000"]) for w in walls] +
         [("atmosphere", ["type prghTotalPressure", "p0 uniform 100000"]),
          ("frontAndBack", ["type empty"])]))
+    # uniformTotalPressure with a p0 Function1 dictionary and no value:
+    # OpenFOAM 13 sets the patch to p0 at the field's time (TJunction).
+    write(f"{root}/0/p", "volScalarField", "0", field(
+        "volScalarField", "[1 -1 -2 0 0 0 0]", "uniform 100000",
+        [(w, ["type zeroGradient"]) for w in walls] +
+        [("atmosphere", ["type uniformTotalPressure",
+                         "p0\n        {\n            type table;\n            values ((0 100010) (1 100040))"
+                         ";\n        }\n        rho rho"]),
+         ("frontAndBack", ["type empty"])]))
     write(f"{root}/0/T", "volScalarField", "0", field(
         "volScalarField", "[0 0 0 1 0 0 0]", "uniform 300.12345678901234",
         [("walls", ["type fixedValue", "value uniform 310.98765432101234"]),
          ("atmosphere", ["type inletOutlet", "inletValue uniform 300", "value uniform 300"]),
+         ("frontAndBack", ["type empty"])]))
+    # A point field only as .orig (DTCHullMoving's pointDisplacement.orig):
+    # OpenFOAM 13 decomposes it as pointDisplacement.
+    write(f"{root}/0/pointDisplacement.orig", "pointVectorField", "0", field(
+        "pointVectorField", "[0 1 0 0 0 0 0]", "uniform (0 0 0)",
+        [("walls", ["type fixedValue", "value uniform (0 0.001 0)"]),
+         ("atmosphere", ["type calculated", "value uniform (0 0 0)"]),
          ("frontAndBack", ["type empty"])]))
     write(f"{root}/0/uniform/time", "dictionary", "0/uniform",
           "value           0;\nname            \"0\";\nindex           0;\ndeltaT          0.01;\n")

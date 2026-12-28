@@ -62,7 +62,8 @@
 #                  isothermalFluid solves no energy equation (the case has
 #                  no div(phi,e)); the thermo is corrected with the energy as
 #                  read; waveSurfacePressure sets p_rgh = -rho_b (g & zeta)
-#                  (v1912's kinematic form has no rho).
+#                  (v1912's kinematic form has no rho); zeta is a registered
+#                  field, written with the others.
 #   movingBox      isothermalFluid potentialFreeSurfaceMovingOscillatingBox
 #                  (displacementLaplacian mover, oscillating floating object,
 #                  correctPhi), 10 steps: the single-region OpenFOAM 13 module

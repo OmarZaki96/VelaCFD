@@ -1,0 +1,98 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  2412                                  |
+|   \\  /    A nd           | Website:  www.openfoam.com                      |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    arch        "LSB;label=32;scalar=64";
+    class       volScalarField;
+    location    "0";
+    object      T;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+dimensions      [0 0 0 1 0 0 0];
+
+internalField   uniform 300;
+
+boundaryField
+{
+    floor
+    {
+        type            zeroGradient;
+    }
+    ceiling
+    {
+        type            zeroGradient;
+    }
+    inlet
+    {
+        type            fixedValue;
+        value           uniform 300;
+    }
+    outlet
+    {
+        type            inletOutlet;
+        inletValue      uniform 300;
+        value           uniform 300;
+    }
+    fixedWalls
+    {
+        type            empty;
+    }
+    baffleFacesThermoBaffle1D_master
+    {
+        type            compressible::thermalBaffle1D<hConstSolidThermoPhysics>;
+        refValue        uniform 300;
+        refGradient     uniform 0;
+        valueFraction   uniform 0;
+        source          uniform 0;
+        value           uniform 300;
+        sampleMode      nearestPatchFace;
+        coupleGroup     baffleFacesThermoBaffle1D;
+        thickness       uniform 0.005;
+        qs              uniform 100;
+        specie
+        {
+            molWeight       20;
+        }
+        equationOfState
+        {
+            rho             10;
+        }
+        thermodynamics
+        {
+            Cp              10;
+            Hf              0;
+        }
+        transport
+        {
+            kappa           1;
+        }
+        qrPrevious      uniform 0;
+        qr              none;
+        qrRelaxation    1;
+    }
+    baffleFacesThermoBaffle1D_slave
+    {
+        type            compressible::thermalBaffle1D<hConstSolidThermoPhysics>;
+        refValue        uniform 300;
+        refGradient     uniform 0;
+        valueFraction   uniform 0;
+        source          uniform 0;
+        value           uniform 300;
+        sampleMode      nearestPatchFace;
+        coupleGroup     baffleFacesThermoBaffle1D;
+        qrPrevious      uniform 0;
+        qr              none;
+        qrRelaxation    1;
+    }
+}
+
+
+// ************************************************************************* //
