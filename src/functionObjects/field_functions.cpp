@@ -2102,6 +2102,8 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
                                << "\n";
             }
         }
+        // (v1912/v2412: a blank line after the fieldAverage lines)
+        if (!io::foundationDialect()) host.log() << "\n";
     }
 }
 

@@ -232,6 +232,7 @@ compare() {  # out dir -> 0 when every step matches
             echo "  $s identical"
         else
             echo "  $s differs from OpenFOAM 14's"; r=1
+            diff <(gunzip -c "$REF/$s.gz") "$1/$s" | head -n 20
         fi
     done
     return $r

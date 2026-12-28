@@ -176,8 +176,8 @@ int runSplitMeshRegions(const std::vector<std::string>& argv) {
         }
         if (!cellZones && !cellZonesOnly)
             io::refuse("splitMeshRegions", "regions other than cell zones (-cellZones, -cellZonesOnly)");
-        // (OpenFOAM 13 overwrites unless -noOverwrite.)
-        if (io::isFoundationCase(caseDir)) overwrite = !noOverwrite;
+        // (OpenFOAM 13 overwrites unless -noOverwrite: set below, after the
+        // deprecated -overwrite note.)
         if (noOverwrite && !io::isFoundationCase(caseDir))
             io::refuse("splitMeshRegions", "-noOverwrite is not an option of this OpenFOAM version");
 
