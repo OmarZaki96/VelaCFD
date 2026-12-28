@@ -1936,7 +1936,7 @@ public:
                     auto [rit, fresh] = remoteId.emplace(q.key, static_cast<label>(remoteSource.size()));
                     if (fresh) {
                         remoteSource.push_back(i);
-                        remoteCentre.push_back(Vec3{q.cx, q.cy, q.cz});
+                        remoteCentre.push_back(Vec3{static_cast<scalar>(q.cx), static_cast<scalar>(q.cy), static_cast<scalar>(q.cz)});
                     }
                     remoteOfPoint[static_cast<std::size_t>(it->second)].emplace_back(nLocal + rit->second, q.key);
                 }

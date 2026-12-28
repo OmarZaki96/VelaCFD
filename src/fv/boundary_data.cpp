@@ -260,10 +260,6 @@ std::vector<std::array<label, 3>> delaunay2D(const std::vector<std::array<double
     using V2 = std::array<double, 2>;
     const std::size_t n = pts.size();
     if (n < 3) throw std::runtime_error("Delaunay triangulation needs at least three points");
-    const auto orient = [&](label a, label b, label c) {
-        const V2 &A = pts[std::size_t(a)], &B = pts[std::size_t(b)], &C = pts[std::size_t(c)];
-        return (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0]);
-    };
     // Side of point u from the directed line a->b, with OpenFOAM's
     // relative tolerance 1e-7 (its triangulator treats points within it
     // as on the line): +1 right, -1 left, 0 on the line.

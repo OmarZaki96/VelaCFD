@@ -3,6 +3,7 @@
 #include "point_interpolation.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <map>
 #include <tuple>
@@ -139,7 +140,8 @@ void CellPointInterpolation::build(const std::vector<parallel::ProcessorPatch>* 
     std::vector<label> sharedLocal;  // this processor's shared points, by entry
     if (parallel::nRanks() > 1) {
         std::vector<scalar> mine;
-        Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+        const scalar big = std::numeric_limits<scalar>::max();
+        Vec3 lo{big, big, big}, hi{-big, -big, -big};
         for (label p = 0; p < nPoints; ++p) {
             const Vec3 x = mesh.points[sz(p)];
             lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
