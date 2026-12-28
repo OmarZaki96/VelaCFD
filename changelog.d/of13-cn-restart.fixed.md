@@ -1,0 +1,1 @@
+- OpenFOAM 13 Crank-Nicolson restarts read the scheme's saved state (`CrankNicolson:ddt0(U)`, `CrankNicolson:ddtCorrDdt0(phi)`, ...) and write it back under the same names. Before, only OpenFOAM 14 cases did, and OpenFOAM 13 restarts started the scheme cold (p up to 100% off).

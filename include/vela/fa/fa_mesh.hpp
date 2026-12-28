@@ -41,6 +41,10 @@ struct FaPatch {
     bool processor() const { return type == "processor"; }
 };
 
+// The case's own directory: in a decomposed run the parent of processorN/,
+// where system/ and the case-wide constant/ dictionaries are.
+std::string caseRoot(const std::string& dataDir);
+
 class FaMesh {
 public:
     // `meshPointCoords`: the volume mesh's points; `areaFaces`: the vertex

@@ -15,9 +15,19 @@
 #   - verticalChannel: simpleReactingParcelFoam (coarsened 5x, laminar,
 #     cloud off); its outlet inletOutlet H2O and T have no "value" entry,
 #     which v2412 starts from the cell values (v1912 from inletValue).
+#   - cavityCrankNicolson: icoFoam cavity with CrankNicolson 0.9, two steps:
+#     v2412 evaluates the old-time ddt0 fields once per time step (v1912
+#     at each use), so the second step's ddtCorr differs.
+#   - damBreakCrankNicolson: interFoam damBreak with CrankNicolson 0.9,
+#     three steps: v2412's alpha equation takes the high-order flux with
+#     phi and alpha (v1912 with the Crank-Nicolson blends), and the ddt0
+#     rule above.
+#   - airFoil2DRoughWall: simpleFoam SpalartAllmaras with
+#     nutkRoughWallFunction walls: v2412's SpalartAllmaras estimates k from
+#     nuTilda and the strain rate for k-based wall functions (v1912: zero).
 # Each case is the v1912 tutorial (copied at run time from $FOAM_TUTORIALS,
 # its mesh made with the v1912 utilities CI installs) with a v2412 banner,
-# one time step, every linear solver converged to 1e-14 (PCG DIC for
+# one time step (two or three for the CrankNicolson cases), every linear solver converged to 1e-14 (PCG DIC for
 # symmetric matrices, PBiCGStab DILU otherwise). OpenFOAM v1912, which CI
 # installs, has no v2412, so the fields are compared with what OpenFOAM
 # v2412 computed for the same cases, stored gzipped in
@@ -61,13 +71,16 @@ if [ "${MAKE_REFERENCE:-0}" = 1 ] && [ -z "${OF2412_RUN:-}" ]; then
     exit 1
 fi
 
-# name | tutorial | application | mesh commands (OpenFOAM v1912) | fields
+# name | tutorial | application | mesh commands (OpenFOAM v1912) | fields [| time steps]
 cases=(
     "backwardFacingStep2D|incompressible/simpleFoam/backwardFacingStep2D|simpleFoam|blockMesh|U omega nut"
     "circuitBoardCooling|heatTransfer/buoyantSimpleFoam/circuitBoardCooling|buoyantSimpleFoam|blockMesh; rm -rf 0; cp -r 0.orig 0; createBaffles -overwrite|U epsilon nut p_rgh"
     "freePiston|combustion/coldEngineFoam/freePiston|coldEngineFoam|blockMesh|U epsilon nut"
     "flamePropagationWithObstacles|combustion/PDRFoam/flamePropagationWithObstacles|PDRFoam|rm -rf 0; cp -r 0.orig 0; blockMesh; changeDictionary; topoSet; PDRMesh -overwrite|U epsilon b"
     "verticalChannel|lagrangian/simpleReactingParcelFoam/verticalChannel|simpleReactingParcelFoam|small_vertical_channel|U T p H2O"
+    "cavityCrankNicolson|incompressible/icoFoam/cavity/cavity|icoFoam|blockMesh; crank_nicolson|U p|2"
+    "damBreakCrankNicolson|multiphase/interFoam/laminar/damBreak/damBreak|interFoam|blockMesh; cp 0/alpha.water.orig 0/alpha.water; setFields; crank_nicolson|U p_rgh alpha.water|3"
+    "airFoil2DRoughWall|incompressible/simpleFoam/airFoil2D|simpleFoam|rough_walls|U p nut"
 )
 
 # verticalChannel made small: every block's cell count over 5, potentialFoam
@@ -82,12 +95,28 @@ small_vertical_channel() {
     sed -i '0,/^\( *active *\)yes;/s//\1no;/; s/^\( *dispersionModel *\).*/\1none;/' constant/reactingCloud1Properties
 }
 
-# The case's controlDict: one step written in ASCII with 17 digits, no
+# CrankNicolson 0.9 (no tutorial of either release uses it with icoFoam or
+# in damBreak).
+crank_nicolson() {
+    sed -i 's/^\( *default *\)Euler;/\1CrankNicolson 0.9;/' system/fvSchemes
+}
+
+# airFoil2D's walls with nutkRoughWallFunction (the tutorial has nutUSpaldingWallFunction).
+rough_walls() {
+    python3 - <<'PYEOF'
+import re
+s = open("0/nut").read()
+s = re.sub(r"(walls\s*\{)[^}]*\}", r"\1 type nutkRoughWallFunction; Ks uniform 1e-4; Cs uniform 0.5; value uniform 0; }", s)
+open("0/nut", "w").write(s)
+PYEOF
+}
+
+# The case's controlDict: $3 steps (default one) written in ASCII with 17 digits, no
 # function objects, the banner of release $2; fvSolution: converged solvers.
 prepare() {
-    python3 - "$1" "$2" <<'EOF'
+    python3 - "$1" "$2" "${3:-1}" <<'EOF'
 import glob, re, sys
-case, release = sys.argv[1], sys.argv[2]
+case, release, steps = sys.argv[1], sys.argv[2], int(sys.argv[3])
 p = case + "/system/controlDict"
 s = open(p).read()
 def val(k, d):
@@ -99,7 +128,7 @@ def setk(s, k, v):
     if re.search(r"^\s*" + k + r"\s", s, re.M):
         return re.sub(r"^(\s*" + k + r"\s+)[^;]+;", lambda m: m.group(1) + v + ";", s, flags=re.M)
     return s + "\n" + k + " " + v + ";\n"
-for k, v in [("endTime", repr(start + dt)), ("stopAt", "endTime"), ("writeControl", "timeStep"),
+for k, v in [("endTime", repr(start + steps * dt)), ("stopAt", "endTime"), ("writeControl", "timeStep"),
              ("writeInterval", "1"), ("adjustTimeStep", "no"), ("writeFormat", "ascii"),
              ("writePrecision", "17"), ("writeCompression", "off"), ("startFrom", "startTime")]:
     s = setk(s, k, v)
@@ -142,7 +171,7 @@ newest() { (cd "$1" && ls -d [0-9]* | sort -g | tail -1); }
 
 fail=0
 for spec in "${cases[@]}"; do
-    IFS='|' read -r name tut app mesh fields <<<"$spec"
+    IFS='|' read -r name tut app mesh fields steps <<<"$spec"
     base="$WORK/$name"
     rm -rf "$base" "$base.v2412" "$base.v1912"
     cp -r "$TUT/$tut" "$base"
@@ -153,7 +182,7 @@ for spec in "${cases[@]}"; do
     }
     for rel in v2412 v1912; do
         cp -r "$base" "$base.$rel"
-        prepare "$base.$rel" "$rel"
+        prepare "$base.$rel" "$rel" "${steps:-1}"
     done
     if [ "${MAKE_REFERENCE:-0}" = 1 ]; then
         cp -r "$base.v2412" "$base.of"

@@ -454,6 +454,26 @@ void FaMesh::calcGeometry() {
     for (std::size_t e = ni; e < ne; ++e) {
         const P3 eN = Le[e] / magLe[e];
         const P3 delta = eN * dot(eN, Ce[e] - Cf[static_cast<std::size_t>(owner[e])]);
+        if (coupled(e) && io::v2412Dialect()) {
+            // v2412 processorFaPatch::makeLPN/makeWeights/makeDeltaCoeffs:
+            // skew-corrected lengths to the neighbour's face centre, the
+            // delta (Ce - Cf) - (nbrCe - nbrCf).
+            const P3 sv = skewVec(e);
+            const double lPE = mag(Ce[e] - sv - Cf[static_cast<std::size_t>(owner[e])]);
+            const double lEN = mag(nbrCf[e] - Ce[e] + sv);
+            double PN = lPE + lEN;
+            if (std::abs(PN) < kSmall) PN = kSmall;
+            if (std::abs(PN) > kSmall) weights[e] = lEN / PN;
+            procLPN[e] = PN;
+            P3 edgeNormal = normalised(cross(Le[e], vec(e)));
+            P3 unitDelta = (Ce[e] - Cf[static_cast<std::size_t>(owner[e])]) - (nbrCe[e] - nbrCf[e]);
+            unitDelta -= edgeNormal * dot(edgeNormal, unitDelta);
+            unitDelta = normalised(unitDelta);
+            edgeNormal = normalised(Le[e]);
+            const double alpha = PN * dot(edgeNormal, unitDelta);
+            deltaCoeffs[e] = std::abs(alpha) > kSmall ? 1.0 / std::max(alpha, 0.05 * PN) : kSmall;
+            continue;
+        }
         if (coupled(e)) {
             // processorFaPatch::makeWeights/makeDeltaCoeffs (both with the
             // plain faPatch::delta()); lPN = 1/deltaCoeffs.
@@ -484,8 +504,29 @@ void FaMesh::calcGeometry() {
             const double a = std::asin(sinAlpha) * 180.0 / M_PI;
             if (e == 0 || a > nonOrth) nonOrth = a;
         }
-        // The coefficient is reduced over the processors (corrVecs stay zero
-        // on processor edges, as on every boundary edge).
+        // The coefficient is reduced over the processors (v1912: corrVecs
+        // stay zero on processor edges, as on every boundary edge).
+        if (io::v2412Dialect() && hasProc_) {
+            // v2412 processorFaPatch::makeCorrectionVectors (non-zero on
+            // processor edges too). v2412 keeps the vectors on any mesh; on
+            // a near-orthogonal one (below 0.1 degree everywhere) they are
+            // round-off and dropped, as for serial runs.
+            for (std::size_t e = ni; e < ne; ++e) {
+                if (!coupled(e)) continue;
+                P3 edgeNormal = normalised(cross(Le[e], vec(e)));
+                P3 unitDelta = (Ce[e] - Cf[static_cast<std::size_t>(owner[e])]) - (nbrCe[e] - nbrCf[e]);
+                unitDelta -= edgeNormal * dot(edgeNormal, unitDelta);
+                unitDelta = normalised(unitDelta);
+                edgeNormal = normalised(Le[e]);
+                const double alpha = dot(unitDelta, edgeNormal);
+                const double dc = std::abs(alpha) > kSmall ? 1.0 / alpha : kSmall;
+                cv[e] = edgeNormal - dc * unitDelta;
+                double sinAlpha = dc * mag(cv[e]);
+                sinAlpha = std::max(-1.0, std::min(sinAlpha, 1.0));
+                const double a = std::asin(sinAlpha) * 180.0 / M_PI;
+                if (a > nonOrth) nonOrth = a;
+            }
+        }
         nonOrth = reduceMax(nonOrth);
         if ((ni > 0 || parallel::active()) && !(nonOrth < 0.1)) corrVecs = std::move(cv);
     }
@@ -593,6 +634,13 @@ void writeFaMeshFiles(const std::string& faMeshDir, const std::vector<label>& fa
     }
     fb += ")\n\n// ************************************************************************* //\n";
     io::writeFileContents((fs::path(faMeshDir) / "faBoundary").string(), fb, false);
+}
+
+std::string caseRoot(const std::string& dataDir) {
+    const std::filesystem::path d(dataDir);
+    const std::string b = d.filename().string();
+    if (parallel::active() && b.rfind("processor", 0) == 0) return d.parent_path().string();
+    return dataDir;
 }
 
 FaMesh FaMesh::read(const std::string& caseDir, bool emptyEdges, const std::string& area) {

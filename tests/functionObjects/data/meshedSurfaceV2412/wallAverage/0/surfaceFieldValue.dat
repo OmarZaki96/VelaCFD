@@ -1,0 +1,9 @@
+# Region type :          patch movingWall
+# Faces                  : 20
+# Area                   : 1.00000000000000024e-03
+# Scale factor           : 1.00000000000000000e+00
+# Weight field           : k,epsilon,none
+# Time                   	weightedAreaAverage(p)	weightedAreaAverage(k)
+0.005                    	8.61419224938871227e-04	3.58988043254186576e-03
+0.01                     	3.70511333224480145e-04	3.99171318503722863e-03
+0.015                    	3.73501051398745490e-04	4.38993030884835597e-03

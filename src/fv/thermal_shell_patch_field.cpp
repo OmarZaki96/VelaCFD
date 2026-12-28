@@ -67,7 +67,6 @@ ThermalShellPatchField::ThermalShellPatchField(const FvContext& ctx, label patch
     else
         T = spec.dict->get<std::string>("T");
     if (T != "T") io::refuse("thermalShell", s_->where + ": gas temperature " + T + " (T only)");
-    if (parallel::active()) io::refuse("thermalShell", s_->where + ": decomposed runs");
 }
 
 ThermalShellPatchField::~ThermalShellPatchField() = default;
@@ -98,10 +97,24 @@ void ThermalShellPatchField::construct() {
     s_->local.resize(na);
     s_->deltaCoeffs.resize(na);
     const FvMeshView m = ctx_.mesh().view();
+    // The area mesh's face labels are polyMesh faces; in a decomposed run
+    // the processor faces come before the boundary faces of this numbering.
+    const std::vector<label>& polyFace = ctx_.mesh().polyFaces();
+    std::vector<label> fvFace;
+    if (!polyFace.empty()) {
+        label np = 0;
+        for (label pf : polyFace) np = std::max(np, pf + 1);
+        fvFace.assign(static_cast<std::size_t>(np), -1);
+        for (std::size_t f = 0; f < polyFace.size(); ++f) fvFace[static_cast<std::size_t>(polyFace[f])] = label(f);
+    }
     for (std::size_t i = 0; i < na; ++i) {
-        const label f = am.faceLabels[i];
+        const label pf = am.faceLabels[i];
+        const label f = fvFace.empty() ? pf
+                        : (pf >= 0 && static_cast<std::size_t>(pf) < fvFace.size())
+                            ? fvFace[static_cast<std::size_t>(pf)]
+                            : -1;
         if (f < nInt || f >= ctx_.nFaces())
-            throw std::runtime_error(s_->where + ": area face " + std::to_string(f) + " is not a boundary face");
+            throw std::runtime_error(s_->where + ": area face " + std::to_string(pf) + " is not a boundary face");
         mem::copyBackendToHost(&s_->cell[i], m.owner + f, sizeof(label));
         scalar dc;
         mem::copyBackendToHost(&dc, m.deltaCoeffs + f, sizeof(scalar));
