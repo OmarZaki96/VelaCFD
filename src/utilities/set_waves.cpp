@@ -32,6 +32,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/io/writer.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/utilities/create_zones.hpp"
 
 namespace vela::utilities {
 
@@ -387,6 +388,45 @@ int runSetWaves(const std::vector<std::string>& argv) {
         std::cerr << "--> VelaCFD FATAL ERROR (vela setWaves):\n" << e.what() << "\n";
         return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
     }
+}
+
+// OpenFOAM 14's waveAlpha and waveVelocity field functions (libwaves): the
+// internal field set from constant/waveProperties at the field's time, the
+// same level-set fraction and average as setWaves.
+std::vector<double> waveFieldFunctionValues(const std::string& caseDir, const std::string& region,
+                                            const std::string& timeName, const io::Dictionary& spec, int nComp,
+                                            const PolyMesh& mesh) {
+    const std::string type = spec.get<std::string>("type");
+    if (const io::Entry* e = spec.findEntry("libs")) e->markUsed();
+    if ((type == "waveAlpha") != (nComp == 1) || (type == "waveVelocity") != (nComp == 3))
+        io::refuse("fieldFunction", spec.sourceName() + ": internalField " + type + " on a field of the wrong type");
+    const fs::path root = fs::path(caseDir);
+    const fs::path cdir = root / "constant" / region;
+    io::ParseOptions popts;
+    popts.caseDir = caseDir;
+    const io::Dictionary gDict = io::readDictionary((cdir / "g").string(), popts);
+    const std::vector<double> gv = gDict.get<std::vector<double>>("value");
+    if (gv.size() != 3) io::refuse("fieldFunction", (cdir / "g").string() + ": expected a vector value");
+    const io::Dictionary props = io::readDictionary((cdir / "waveProperties").string(), popts);
+    std::ostringstream modelLog;
+    const io::ControlDict control = io::readControlDict(caseDir);
+    const w13::WaveSuperposition waves(props, P{gv[0], gv[1], gv[2]}, modelLog, control.writePrecision);
+    double t = 0;
+    try {
+        t = std::stod(timeName);
+    } catch (const std::exception&) {
+        io::refuse("fieldFunction", spec.sourceName() + ": " + type + " in a directory that is not a time");
+    }
+    const MeshGeometry geo = computeGeometry(mesh);
+    const WaveMesh wm(mesh, geo);
+    std::vector<P> cc;
+    cc.reserve(static_cast<std::size_t>(mesh.nCells));
+    for (label c = 0; c < mesh.nCells; ++c) cc.push_back(toP(geo.cellCentres[static_cast<std::size_t>(c)]));
+    const std::vector<double> h = waves.height(t, cc), hp = waves.height(t, wm.points);
+    if (type == "waveAlpha") return cellFraction(wm, h, hp, !spec.getOrDefault<bool>("liquid", true));
+    const std::vector<P> UC = cellAverage(wm, h, hp, waves.UGas(t, cc), waves.UGas(t, wm.points), waves.ULiquid(t, cc),
+                                          waves.ULiquid(t, wm.points));
+    return flat(UC);
 }
 
 }  // namespace vela::utilities

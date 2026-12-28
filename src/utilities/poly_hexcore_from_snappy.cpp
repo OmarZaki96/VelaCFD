@@ -79,11 +79,25 @@ std::string level2(const io::Dictionary& d, const std::string& what) {
 
 // The domain: the box of a uniform blockMesh background (its sides named
 // after the patches covering them), else the background mesh itself.
-std::string domainEntry(const std::string& caseDir, double& cubeEdge) {
+// minEdge: the background's shortest edge (snappyHexMesh's level-0 edge
+// length); cubeSpan: the longest side of polyHexcoreMesh's cubes.
+std::string domainEntry(const std::string& caseDir, double& cubeEdge, double& minEdge, double& cubeSpan) {
     const fs::path pm = fs::path(caseDir) / "constant" / "polyMesh";
     if (!fs::exists(pm / "points") && !fs::exists(pm / "points.gz"))
         throw std::runtime_error("no background mesh in constant/polyMesh (run blockMesh first)");
     const PolyMesh bg = io::readPolyMesh(pm.string(), nullptr, false);
+    minEdge = 1e300;
+    for (label f = 0; f < static_cast<label>(bg.nFaces()); ++f) {
+        const label* fv = bg.face(f);
+        const label nv = bg.faceSize(f);
+        for (label i = 0; i < nv; ++i) {
+            const auto& a = bg.points[static_cast<std::size_t>(fv[i])];
+            const auto& b = bg.points[static_cast<std::size_t>(fv[(i + 1) % nv])];
+            double d2 = 0;
+            for (int k = 0; k < 3; ++k) d2 += (cmpt(a, k) - cmpt(b, k)) * (cmpt(a, k) - cmpt(b, k));
+            if (d2 > 0) minEdge = std::min(minEdge, std::sqrt(d2));
+        }
+    }
     std::array<double, 3> lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
     for (const auto& p : bg.points)
         for (int k = 0; k < 3; ++k) {
@@ -153,6 +167,7 @@ std::string domainEntry(const std::string& caseDir, double& cubeEdge) {
         double vol = 1;
         for (int k = 0; k < 3; ++k) vol *= std::max(hi[k] - lo[k], 1e-300);
         cubeEdge = std::cbrt(vol / std::max<double>(static_cast<double>(bg.nCells), 1.0));
+        cubeSpan = cubeEdge;
         io::notices().approximated(kFile, "castellatedMeshControls",
                                    "the background mesh is not a uniform box of hexes: polyHexcoreMesh meshes inside "
                                    "its boundary with cubes of " +
@@ -166,6 +181,7 @@ std::string domainEntry(const std::string& caseDir, double& cubeEdge) {
                                    "patches: polyHexcoreMesh meshes its bounding box");
     }
     cubeEdge = std::min({h[0], h[1], h[2]});
+    cubeSpan = std::max({h[0], h[1], h[2]});
     // Box sides named after the background patches whose faces lie on them.
     static const char* sideNames[6] = {"xMin", "xMax", "yMin", "yMax", "zMin", "zMax"};
     std::array<std::pair<std::string, std::string>, 6> side;
@@ -303,8 +319,8 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
         }
     out << "}\n";
 
-    double cubeEdge = 0;
-    out << domainEntry(caseDir, cubeEdge) << "\n";
+    double cubeEdge = 0, minEdge = 0, cubeSpan = 0;
+    out << domainEntry(caseDir, cubeEdge, minEdge, cubeSpan) << "\n";
 
     // The point in the fluid.
     if (cmc.found("locationsInMesh")) {
@@ -431,10 +447,28 @@ std::string polyHexcoreDictFromSnappy(const std::string& caseDir) {
             lims += " " + quoteKey(*e) + " { mode " + mode + "; level " + num(v[1]) + "; }";
             nt.approximated(kFile, where, "limits the refinement of surfaces only, not of refinement regions");
         }
+    // snappyHexMesh keeps each level n of the background's shortest edges
+    // (scaled to the level) deep around finer cells: nCellsBetweenLevels is
+    // a distance, not a count of cubes. polyHexcoreMesh's buffer of b cubes
+    // at the level being split gives about 2(b + 1) cells of the new level
+    // next to a surface and b + 1 of each coarser level: b about n_eff / 2
+    // (rounded so that n = 2 keeps a buffer, as its coarser levels need).
+    const double nSnappy = cmc.getOrDefault<double>("nCellsBetweenLevels", 1.0);
+    const double nEff = nSnappy * (cubeSpan > 0 && minEdge < 1e299 ? minEdge / cubeSpan : 1.0);
+    const int nBetween = 1 + static_cast<int>(std::floor(std::max(0.0, nEff) / 2 + 0.25));
+    if (std::fabs(nBetween - nSnappy) > 1e-9)
+        nt.approximated(kFile, "castellatedMeshControls/nCellsBetweenLevels",
+                        "snappyHexMesh keeps " + num(nSnappy) + " level-0 edges of " + num(minEdge) +
+                            " (scaled to each level) between levels; polyHexcoreMesh uses nCellsBetweenLevels " +
+                            std::to_string(nBetween) + " for about the same depth");
     out << "refinement\n{\n    surfaces {" << surfs << " }\n    regions {" << regs << " }\n"
         << (lims.empty() ? std::string() : "    limits {" + lims + " }\n") << "    resolveFeatureAngle "
         << num(cmc.getOrDefault<double>("resolveFeatureAngle", 30.0)) << ";\n"
-        << "    nCellsBetweenLevels " << num(cmc.getOrDefault<double>("nCellsBetweenLevels", 1.0)) << ";\n}\n"
+        << "    nCellsBetweenLevels " << nBetween
+        << ";\n"
+        // snappyHexMesh refines both cells of every face whose centre-to-
+        // centre line crosses a surface.
+        << "    surfaceMarking centreLines;\n}\n"
         << "cutCells " << (snapOn ? "true" : "false") << ";\n";
     nt.ignored(cmc, "features",
                "feature-edge refinement and snapping are not needed: sharp edges come from the surface "
