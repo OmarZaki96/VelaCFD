@@ -46,6 +46,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CUDA package 150 minutes and can rebuild one package flavour from an
   existing tag.
 
+### Known issues
+
+Each of these gives a wrong result without a warning in every release up to
+0.11.0. The fixes are in testing for the next release:
+
+- OpenFOAM 13/14 compressible and buoyant cases with `CrankNicolson` are up
+  to 1e-1 off ([PR 681](https://github.com/OmarZaki96/VelaCFD/pull/681)).
+- k-epsilon and k-omega SST on 2 or more processes are off next to processor
+  boundaries, by 1e-4 and 1.5e-3
+  ([PR 677](https://github.com/OmarZaki96/VelaCFD/pull/677)).
+
 ### Added
 
 - `flowRateOutletVelocity` takes `massFlowRate` (with the `rho` field or a constant `rhoOutlet`), matching v1912, v2412, v2606, OpenFOAM 13 and 14, serial and decomposed.
