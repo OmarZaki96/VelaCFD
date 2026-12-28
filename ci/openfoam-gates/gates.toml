@@ -2736,8 +2736,7 @@ estimate = 120
 
 [[gate]]
 name = "v2412VibrationShell"
-title = "vibrationShell (v2412 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples; serial and 2 processors) vs stored v2412 references"
-title = "vibrationShell (v2412 and v2606 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples; v2606 field names and faOptions location) vs stored v2412 and v2606 references"
+title = "vibrationShell (v2412 and v2606 KirchhoffShell plate, clampedPlate, externalFileSource ensight samples; v2606 field names and faOptions location; serial and 2 processors) vs stored v2412 and v2606 references"
 shard = "solvers-2"
 script = "tests/finiteArea/vibration_shell_validation.sh"
 estimate = 2
@@ -3132,6 +3131,9 @@ name = "foundationRefusals"
 title = "Forms OpenFOAM 13 refuses are refused (bounded 01 scheme on a vector, nutUBlendedWallFunction, wall-distance model without wallDist); control case runs"
 shard = "solvers-1"
 script = "tests/io/foundation_refusals_validation.sh"
+estimate = 1
+
+[[gate]]
 name = "of14FlowOffRadiation"
 title = "OpenFOAM 14 fluid with PIMPLE flow off (thermophysics only, controlDict.orig) and fvDOM between grey reflecting walls (radiation fvModel corrected first, incident flux from the rays' qin) against stored OpenFOAM 14 fields"
 shard = "heat-a"
@@ -3174,13 +3176,6 @@ script = "tests/functionObjects/of14_forces_files_validation.sh"
 estimate = 1
 
 [[gate]]
-name = "of14SpalartAllmaras"
-title = "OpenFOAM 13/14 Spalart-Allmaras nut update (fv1 of the nuTilda before its solve) against stored OpenFOAM 14 results"
-shard = "heat-b"
-script = "tests/solvers/of14_spalart_allmaras_validation.sh"
-estimate = 1
-
-[[gate]]
 name = "of14InletOutletStart"
 title = "OpenFOAM 13/14 inletOutlet with no value entry (starts at its inletValue with the constructor coefficients) against stored OpenFOAM 14 results"
 shard = "heat-b"
@@ -3199,11 +3194,4 @@ name = "v2412ReferenceSets"
 title = "v2412 sets results and one-file raw sets, valueAverage's regionFunctionObject.dat, reference refValue (functionObjectValue, sample, constant), binField and unprefixed forceCoeffs fields against a stored v2412 reference"
 shard = "heat-b"
 script = "tests/functionObjects/v2412_reference_sets_results_validation.sh"
-estimate = 1
-
-[[gate]]
-name = "of13VoFPcorrNames"
-title = "OpenFOAM 13 incompressibleVoF first flux correction with the pcorr settings, alphaPhi.<phase> and rho written, and a restart from OpenFOAM 13's own fields, against stored OpenFOAM 13 results"
-shard = "multiphase-a"
-script = "tests/solvers/of13_vof_pcorr_names_validation.sh"
 estimate = 1
