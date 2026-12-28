@@ -5276,7 +5276,9 @@ face splitting (`nFaceSplitInterval`), `nSmoothInternal`, `strictRegionSnap`, sn
 with faceZones that have no master/slave patches (zones already in the mesh), or with constraint patches other than symmetry and
 symmetryPlane, layers on coupled patches or with a shrinker other than
 the medial-axis one and `displacementMotionSolver` with `displacementLaplacian`
-(uniform, inverseDistance or quadratic diffusivity, PCG solver), meshes
+(uniform, inverseDistance or quadratic diffusivity, PCG solver; in v2606
+cases inverseDistance takes the cells' distances on every patch, gate
+snappyHexMesh2606), fvSchemes `geometry` other than `basic`, meshes
 already refined, coupled patches other than rotational `cyclic`/`cyclicSlip` pairs, layers on patches that
 touch cyclic patches, explicit feature snapping across cyclics, layers on faceZones of type baffle, refinement that reaches a cell that is not a hexahedron (OpenFOAM aborts there), leak paths in a
 `setFormat` other than `vtk` (the default) or `ensight`, and the debug flags.

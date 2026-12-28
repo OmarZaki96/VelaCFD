@@ -2019,8 +2019,12 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         // distances on the listed patches only (fixedValue); the other
         // patches' y is zeroGradient, so their faces take the owner cell's
         // (corrected) distance.
+        // OpenFOAM v2606 (inverseDistanceDiffusivity::correct) puts the
+        // wave's cell distances in a field that is zeroGradient on every
+        // patch: all boundary faces take their owner cell's distance.
         const bool of13 = io::foundationDialect();
         const bool v2412 = io::v2412Dialect();
+        const bool v2606 = !of13 && io::esiVersion() >= 2606;
         std::vector<char> listed(static_cast<std::size_t>(nF) - static_cast<std::size_t>(nIn), 0);
         for (const Patch& p : mesh.patches)
             if (std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end())
@@ -2028,9 +2032,9 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         const models::WallDistance y = models::meshWaveWallDistance(m, pg, !of13, cp.empty() ? nullptr : &cp);
         std::vector<scalar> yf(nF);
         for (label f = 0; f < mesh.nFaces(); ++f)
-            yf[f] = f < nIn                                                         ? interpolate(y.cells, f)
-                    : of13 || (v2412 && !listed[static_cast<std::size_t>(f - nIn)]) ? y.cells[mesh.owner[f]]
-                                                                                    : y.boundary[f - nIn];
+            yf[f] = f < nIn                                                                  ? interpolate(y.cells, f)
+                    : of13 || v2606 || (v2412 && !listed[static_cast<std::size_t>(f - nIn)]) ? y.cells[mesh.owner[f]]
+                                                                                             : y.boundary[f - nIn];
         interpolateCoupled(y.cells, yf);
         for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / yf[f];
     } else if (d.type == "inverseFaceDistance") {

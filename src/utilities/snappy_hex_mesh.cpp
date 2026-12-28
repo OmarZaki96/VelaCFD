@@ -5751,10 +5751,17 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 const Shape& sh = shapes[g];
                 const label nReg = sh.nRegions();
                 const io::Dictionary* regDict = d.findDict("regions");
+                // v2606 warns about the region keys of a surface that match
+                // none of its regions (refinementSurfaces.C line 523).
+                std::set<std::string> unmatchedRegions;
+                if (regDict)
+                    for (const io::Entry* e : regDict->entries()) unmatchedRegions.insert(e->keyword());
                 for (label r = 0; r < nReg; ++r) {
                     RefRegion rr = base;
                     const bool named = sh.type == "triSurface" || sh.type == "collection";
                     const std::string rname = named ? sh.regionNames[static_cast<std::size_t>(r)] : "region0";
+                    if (regDict)
+                        if (const io::Entry* e = regDict->findEntry(rname)) unmatchedRegions.erase(e->keyword());
                     const std::string user = named ? sh.regionUserNames[static_cast<std::size_t>(r)] : std::string();
                     rr.name = !user.empty() ? user : nReg == 1 ? rs.name : rs.name + "_" + rname;
                     if (regDict && regDict->isDict(rname)) {
@@ -5783,7 +5790,29 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                         rs.faceZone = rs.faceZoneNames.front();
                     }
                 }
-                // refinementSurfaces ignores region keys that match no region.
+                // refinementSurfaces ignores region keys that match no region
+                // (v2606 warns).
+                if (!unmatchedRegions.empty() && !of13 && io::esiVersion() >= 2606) {
+                    if (!dictPath.empty()) io::refuse(kTool, "refinementSurfaces region entries that match no region");
+                    const int a = dictStartLine(*sd), b = dictEndLine(*sd);
+                    std::cerr << "--> FOAM Warning : \n";
+                    std::cout
+                        << "    From Foam::refinementSurfaces::refinementSurfaces(const Foam::searchableSurfaces&, "
+                           "const Foam::dictionary&, Foam::label, bool)\n    in file "
+                           "refinementSurfaces/refinementSurfaces.C at line 523\n    Reading "
+                           "\"system/snappyHexMeshDict/castellatedMeshControls/refinementSurfaces\""
+                        << (a < 0   ? std::string()
+                            : a < b ? " at line " + std::to_string(a) + " to " + std::to_string(b)
+                                    : " at line " + std::to_string(a))
+                        << "\n    Not all entries in refinementSurfaces.regions dictionary for surface " << rs.name
+                        << " were used. The following entries were not used : " << unmatchedRegions.size() << "(";
+                    bool firstName = true;
+                    for (const std::string& n : unmatchedRegions) {  // (sortedToc)
+                        std::cout << (firstName ? "" : " ") << n;
+                        firstName = false;
+                    }
+                    std::cout << ")\n";
+                }
                 surfaces.push_back(rs);
             }
             if (!unused.empty()) {
@@ -5794,7 +5823,9 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                 std::cerr << "--> FOAM Warning : \n";
                 std::cout << "    From Foam::refinementSurfaces::refinementSurfaces(const Foam::searchableSurfaces&, "
                              "const Foam::dictionary&, Foam::label, bool)\n    in file "
-                             "refinementSurfaces/refinementSurfaces.C at line 523\n    Reading "
+                             "refinementSurfaces/refinementSurfaces.C at line "
+                          << (!of13 && io::esiVersion() >= 2606 ? "538" : "523")
+                          << "\n    Reading "
                              "\"system/snappyHexMeshDict/castellatedMeshControls/refinementSurfaces\""
                           << (a < 0   ? std::string()
                               : a < b ? " at line " + std::to_string(a) + " to " + std::to_string(b)
@@ -17951,7 +17982,8 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
                                     return *sp;
                                 };
                                 services.log = [&](const std::vector<linalg::SolverPerformance>& perf) {
-                                    for (const auto& p : perf) std::cout << p.str(6) << "\n";
+                                    // (Info at controlDict writePrecision)
+                                    for (const auto& p : perf) std::cout << p.str(control.writePrecision) << "\n";
                                 };
                                 const fv::FvSchemes schemes(shrinkCase->fvSchemes());
                                 (void)shrinker->newPoints(mesh, control.startTime, 1.0, schemes, false, services);
