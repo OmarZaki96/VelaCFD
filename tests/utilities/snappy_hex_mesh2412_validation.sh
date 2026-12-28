@@ -36,7 +36,9 @@
 # "sym" (the foil between two tilted symmetryPlanes) and "fzn" (the rotated
 # box with three surface regions as a zoned surface with faceZoneNaming
 # region: a faceZone and master/slave patches per region, one cellZone)
-# and "geo" (the main case with useTopologicalSnapDetection false).
+# and "geo" (the main case with useTopologicalSnapDetection false) and
+# "dist" ("split" with a distributedTriSurfaceMesh and its decomposition
+# entries).
 #
 # The log from "Create time" on (timings masked, and smoother residuals
 # below 1e-12: the uniform layer thickness smooths to round-off, and so
@@ -100,7 +102,7 @@ snap true;
 addLayers false;'
         loc=0.01 extra='locationsOutsideMesh ((0.61 0.63 0.57)); useLeakClosure true;'
         nfs=3
-    elif [ "$zone" = split ]; then
+    elif [ "$zone" = split ] || [ "$zone" = dist ]; then
         # "split": a rotated box STL whose edges (an edgeMesh) are snapped
         # to explicitly, with face splitting every second feature-snap
         # iteration (v2412 nFaceSplitInterval: faces across an attracted
@@ -117,6 +119,12 @@ snap true;
 addLayers false;'
         snapFeat='implicitFeatureSnap false; nFaceSplitInterval 2;' expl=true nfs=5
         top='mergePatchFaces false;'  # (keeps the split faces in the mesh)
+        # "dist": "split" with the surface a distributedTriSurfaceMesh and
+        # its decomposition entries (a serial run queries it as a
+        # triSurfaceMesh).
+        [ "$zone" = dist ] && ball='ball { type distributedTriSurfaceMesh; file "rotbox.stl";
+    numberOfSubdomains 2; method hierarchical; n (2 1 1); decomposeUsingBbs false;
+    distributionType independent; }'
     elif [ "$zone" = geo ]; then
         # "geo": the main case with v2412's geometric snap-problem
         # detection (useTopologicalSnapDetection false: a trial snap, then
@@ -361,7 +369,7 @@ run() {  # command, case dir
     (cd "$2" && $1 -overwrite > log.snappyHexMesh 2>&1)
 }
 
-rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym" "$WORK/fzn" "$WORK/geo"
+rm -rf "$WORK/case" "$WORK/control" "$WORK/zone" "$WORK/feat" "$WORK/foil" "$WORK/strict" "$WORK/buf" "$WORK/shrink" "$WORK/lap" "$WORK/gap" "$WORK/inpts" "$WORK/leak" "$WORK/hole" "$WORK/track" "$WORK/curv" "$WORK/sint" "$WORK/split" "$WORK/sym" "$WORK/fzn" "$WORK/geo" "$WORK/dist"
 make_case "$WORK/case" 0.42
 make_case "$WORK/control" 0.43
 make_case "$WORK/zone" 0.42 zone
@@ -382,14 +390,15 @@ make_case "$WORK/leak" 0.42 leak
 make_case "$WORK/hole" 0.42 hole
 make_case "$WORK/fzn" 0.42 fzn
 make_case "$WORK/geo" 0.42 geo
+make_case "$WORK/dist" 0.42 dist
 
 # Case dir -> its reference (the main case at the top, "zone" below it).
-refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split | sym | fzn | geo) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
+refdir() { case "$(basename "$1")" in zone | feat | foil | strict | buf | shrink | lap | gap | inpts | leak | hole | track | curv | sint | split | sym | fzn | geo | dist) echo "$REF/$(basename "$1")" ;; *) echo "$REF" ;; esac; }
 
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     command -v snappyHexMesh > /dev/null || { echo "OpenFOAM v2412 is not sourced"; exit 1; }
     rm -rf "$REF" && mkdir -p "$REF"
-    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn geo; do
+    for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn geo dist; do
         d="$WORK/$c"
         R=$(refdir "$d")
         mkdir -p "$R"
@@ -419,7 +428,7 @@ compare() {  # case dir
 }
 
 fail=0
-for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn geo; do
+for c in case zone feat foil strict buf shrink lap gap inpts leak hole track curv sint split sym fzn geo dist; do
     if run "$BUILD/vela snappyHexMesh" "$WORK/$c" && compare "$WORK/$c"; then
         echo "PASS $c"
     else

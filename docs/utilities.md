@@ -5192,8 +5192,13 @@ matches; residuals below 1e-12 in the log are round-off).
 Background meshes may hold cells that are not hexahedra (refineMesh's
 split cells, as in the DTCHull tutorials) as long as refinement stays away
 from them. `distributedTriSurfaceMesh` geometry is read as
-`triSurfaceMesh` (all its queries are the same in a serial run); the
-distributedTriSurfaceMesh and DTCHull tutorials are identical.
+`triSurfaceMesh` (all its queries are the same in a serial run), its
+decomposition entries (`numberOfSubdomains`, `method` and coefficients,
+`decomposeUsingBbs`, `distributionType`) read but unused, as OpenFOAM
+uses them only to distribute the surface in parallel; the
+distributedTriSurfaceMesh and DTCHull tutorials are identical (v2606's
+distributedTriSurfaceMesh tutorial, on a less refined surface, gives
+v2606's serial mesh file for file). Gate `snappyHexMesh2412`, case dist.
 Refinement regions of `mode distance` take `levels ((distance level)
 ...)` in increasing distance and non-increasing level; a cell (or surface
 triangle, or intersection point) gets the level of the nearest band it

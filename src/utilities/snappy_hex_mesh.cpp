@@ -5394,15 +5394,27 @@ int runSnappyHexMesh(const std::vector<std::string>& argv) {
             } else if (rawType == "triSurfaceMesh" || rawType == "closedTriSurfaceMesh" ||
                        rawType == "distributedTriSurfaceMesh") {
                 // distributedTriSurfaceMesh: in a serial run every query is
-                // triSurfaceMesh's (v1912 tests Pstream::parRun()).
+                // triSurfaceMesh's (v1912 tests Pstream::parRun()); its
+                // decomposition entries (numberOfSubdomains, method and
+                // coefficients, decomposeUsingBbs) are read only to
+                // distribute the surface in parallel (v2606 gives the same
+                // log and mesh as with triSurfaceMesh).
                 s.type = "triSurface";
                 s.closed = rawType == "closedTriSurfaceMesh";
+                const bool distributed = g.get<std::string>("type") == "distributedTriSurfaceMesh";
+                const auto decompositionKey = [](const std::string& k) {
+                    return k == "distributionType" || k == "mergeDistance" || k == "numberOfSubdomains" ||
+                           k == "method" || k == "n" || k == "delta" || k == "order" || k == "coeffs" ||
+                           k == "decomposeUsingBbs" || (k.size() > 6 && k.compare(k.size() - 6, 6, "Coeffs") == 0);
+                };
                 for (const io::Entry* k : g.entries())
                     if (k->keyword() != "type" && k->keyword() != "name" && k->keyword() != "file" &&
                         k->keyword() != "regions" && k->keyword() != "patchInfo" &&  // patchInfo: not read here
-                        !(g.get<std::string>("type") == "distributedTriSurfaceMesh" &&
-                          (k->keyword() == "distributionType" || k->keyword() == "mergeDistance")))
+                        !(distributed && decompositionKey(k->keyword())))
                         io::refuse(kTool, "triSurfaceMesh entries with " + k->keyword() + " (" + e->keyword() + ")");
+                if (distributed)
+                    for (const io::Entry* k : g.entries())
+                        if (decompositionKey(k->keyword())) k->markUsed();
                 const std::string fileName = g.found("file") ? g.get<std::string>("file") : e->keyword();
                 const fs::path file = root / "constant" / geometryDir / fileName;
                 std::string ext = file.extension().string();
