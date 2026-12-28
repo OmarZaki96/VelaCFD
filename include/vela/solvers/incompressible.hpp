@@ -396,6 +396,7 @@ public:
     const fv::surfaceScalarField& phi() const { return *phi_; }
     const fv::FvContext& context() const { return *ctx_; }
     const RunTime& runTime() const { return *time_; }
+    bool hasRunTime() const { return time_ != nullptr; }
     const models::IncompressibleMomentumTransport& turbulence() const { return *turbulence_; }
     const fv::FvOptions& fvOptions() const { return *fvOptions_; }
     const fv::MRFZoneList& mrf() const { return *mrf_; }

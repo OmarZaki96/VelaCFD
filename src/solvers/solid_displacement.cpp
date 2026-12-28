@@ -12,6 +12,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
@@ -321,7 +322,15 @@ void SolidDisplacementSolver::readDisplacement() {
         Traction t;
         t.patch = i;
         const std::vector<double> tv = io::readPatchEntry(pd, "traction", 3, n);
-        const std::vector<double> pv = io::readPatchEntry(pd, "pressure", 1, n);
+        std::vector<double> pv;
+        if (io::foundationDialect()) {
+            // OpenFOAM 13/14: a Function1 of time (uniform 0, a table, ...).
+            t.pressureFn = fv::Function1<scalar>::New("pressure", pd);
+            t.pressureNow = t.pressureFn->value(std::stod(startTimeName_));
+            pv.assign(n, static_cast<double>(t.pressureNow));
+        } else {
+            pv = io::readPatchEntry(pd, "pressure", 1, n);
+        }
         std::vector<Vec3> tr(n);
         for (std::size_t k = 0; k < n; ++k)
             tr[k] = {static_cast<scalar>(tv[3 * k]), static_cast<scalar>(tv[3 * k + 1]),
@@ -487,6 +496,13 @@ void SolidDisplacementSolver::updateTractions() {
     for (Traction& t : tractions_) {
         auto& mp = dynamic_cast<fv::MixedPatchField<Vec3>&>(F.patchField(t.patch));
         if (mp.size() == 0) continue;
+        if (t.pressureFn && !t.pressureFn->isConstant() && hasRunTime()) {
+            const scalar pNow = t.pressureFn->value(runTime().value());
+            if (pNow != t.pressureNow) {
+                t.pressureNow = pNow;
+                t.pressure.assign(std::vector<scalar>(static_cast<std::size_t>(mp.size()), pNow));
+            }
+        }
         tractionKernel(mp.size(), mp.start(), mp.boundaryStart(), m, t.traction.data(), t.pressure.data(),
                        F.internal().data(), F.boundary().data(), sigmaD_->boundary().data(),
                        thermalStress_ ? T_->boundary().data() : nullptr, rho_, twoMuLambda, threeKalpha_,

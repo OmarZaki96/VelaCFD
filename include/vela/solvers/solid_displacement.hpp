@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/fv/function1.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 namespace vela::solvers {
@@ -46,6 +47,10 @@ private:
         label patch = -1;
         Array<Vec3> traction;
         Array<scalar> pressure;
+        // OpenFOAM 13/14: pressure is a Function1 of time (written back as
+        // { type uniform; value 0; }), evaluated at every update.
+        std::shared_ptr<const fv::Function1<scalar>> pressureFn;
+        scalar pressureNow = 0;
     };
     const io::Dictionary& stressDict() const;
     void updateSigma();  // sigmaD and divSigmaExp from the current D

@@ -34,6 +34,11 @@
 # (CrankNicolson:ddt0(k), ...); VelaCFD read those names only for
 # OpenFOAM 14 and restarted OpenFOAM 13 cases cold (p 6e-2 off). Control:
 # no CrankNicolson:* files must FAIL.
+# Sixth case: OpenFOAM 13's plateHole (solidDisplacement) restarted from
+# 3 to 6. OpenFOAM 13 writes tractionDisplacement's pressure back as a
+# Function1 dictionary (pressure { type uniform; value 0; }), which
+# VelaCFD refused ("expected a value, found a dictionary"). Control:
+# value 1e5 in the right patch's written pressure must FAIL.
 # Fourth case: OpenFOAM 14's damBreak (incompressibleVoF, CrankNicolson
 # 0.9) from 0.003 to 0.006: the mixture density has no stored old level on
 # a restart, so ddt0(rho,U) advances with rho00 = rho0 = the density after
@@ -177,6 +182,7 @@ restartCase() {
 restartCase of14HotRoomRestart 12 1e-4 "U p_rgh T k epsilon" "no U_0" 'rm -f 6/U_0'
 restartCase of14DamBreakRestart 0.006 1e-9 "U p_rgh alpha.water" "no CrankNicolson:ddt0(rho,U)" 'rm -f "0.003/CrankNicolson:ddt0(rho,U)"'
 VER=13 restartCase of13CavityCnRestart 0.03 1e-9 "U p k epsilon" "no CrankNicolson:* files" 'rm -f 0.015/CrankNicolson:*'
+VER=13 restartCase of13PlateHoleRestart 6 1e-9 "D sigma" "pressure value 1e5 on the right patch" "sed -i '0,/            value           0;/s//            value           100000;/' 3/D"
 
 if [ -n "$FAILED" ]; then echo "== OpenFOAM 14 restart validation: FAILED:$FAILED"; exit 1; fi
 echo "== OpenFOAM 14 restart validation: PASS"

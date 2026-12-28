@@ -1,0 +1,1 @@
+- OpenFOAM 13/14 `tractionDisplacement` reads `pressure` as a Function1 of time, so restarts from OpenFOAM 13's written fields (`pressure { type uniform; value 0; }`) run instead of being refused, and a time-varying pressure follows its function.
