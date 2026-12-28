@@ -347,6 +347,7 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
             if (pd.type == "externalWallHeatFluxTemperature" && io::v2412Dialect() && !io::foundationDialect())
                 if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf))
                     writeV2412ExternalWall(pd, *m);
+        }
         // OpenFOAM 13/14 coupledTemperature writes its mixed coefficients
         // and value first (mixedFvPatchField::write), then its own entries.
         if constexpr (std::is_same_v<T, scalar>) {

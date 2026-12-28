@@ -553,7 +553,6 @@ public:
     bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
-    bool foundationExecuteAtStart() const override { return true; }
     // probes find their cells again on a new mesh (OpenFOAM v1912).
     bool supportsMeshChange() const override { return !patch_; }
     void releaseMesh() override;
@@ -1174,7 +1173,6 @@ public:
     bool foundationExecuteAtStart() const override { return true; }
     void execute() override {}
     void write() override;
-    bool foundationExecuteAtStart() const override { return true; }
 
 private:
     struct Set {
@@ -2945,7 +2943,6 @@ public:
     void execute() override;
     bool foundationExecuteAtStart() const override { return true; }
     void write() override;
-    bool foundationExecuteAtStart() const override { return true; }
 
 private:
     std::string type_, field_, schemesField_, resultName_;
