@@ -38,6 +38,14 @@
 # (both shown by their *Bounded variants, where the bounds act everywhere).
 # SpalartAllmaras: nut = nuTilda fv1(chi) with the fv1 of the nuTilda
 # before the solve (v1912 and v2412 take the new nuTilda's).
+# Decomposed kEpsilon (kEpsilon3DPar): the step made 3-D (4 cells deep,
+# front and back walls) on 2 processes (simple 2 1 1, so wall cells line
+# the processor patch), against OpenFOAM 13's decomposePar, foamRun
+# -parallel and reconstructPar. OpenFOAM 13 keeps epsilon's processor
+# values from before epsilonWallFunction sets the wall cells, so the
+# epsilon equation's limiter and gradients see the old wall-cell values
+# across the processor patch. Must-fail control: VELA_PROCESSOR_V1912=0
+# (the new values across), 1e-2 off.
 # Must-fail controls: kEpsilon C1 1.44 -> 1.4401, kOmegaSST beta1 0.075 ->
 # 0.0751, kOmega beta 0.072 -> 0.0721, v2f Ceps2 1.9 -> 1.9001,
 # SpalartAllmaras Cb1 0.1355 -> 0.1356.
@@ -252,8 +260,38 @@ coeffs() {  # variant control
     esac
 }
 
+# The kEpsilon case made 3-D with front and back walls, decomposed in two
+# along x.
+threeD() {  # dir
+    sed -i 's/(8 8 1)/(8 8 4)/; s/(40 6 1)/(40 6 4)/; s/(40 8 1)/(40 8 4)/; s/0.001)/0.004)/g;
+        s/frontAndBack { type empty;/frontAndBack { type wall;/' "$1/system/blockMeshDict"
+    for f in "$1"/0/*; do
+        sed -i 's/"(upperWall|lowerWall)"/"(upperWall|lowerWall|frontAndBack)"/; /frontAndBack { type empty; }/d' "$f"
+    done
+    { header dictionary decomposeParDict
+      printf 'numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); }\n'
+    } > "$1/system/decomposeParDict"
+}
+REF3D="$REF/kEpsilon3DPar"
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+
 if [ "${MAKE_REFERENCE:-}" = 1 ]; then
     mkdir -p "$REF"
+    case " $MODELS " in
+        *" kEpsilon "*)
+            mkdir -p "$REF3D"
+            setUp "$WORK/ref-3DPar" kEpsilon "$(coeffs kEpsilon 0)"
+            threeD "$WORK/ref-3DPar"
+            (cd "$WORK/ref-3DPar" && blockMesh > log.blockMesh 2>&1 && decomposePar > log.decomposePar 2>&1 &&
+                $MPIRUN -np 2 foamRun -parallel > log.foamRun 2>&1 &&
+                reconstructPar -latestTime > log.reconstructPar 2>&1) || { echo "OpenFOAM failed (3DPar)"; exit 1; }
+            for f in $(names kEpsilon); do gzip -9n -c "$WORK/ref-3DPar/$END/$f" > "$REF3D/$f.gz"; done
+            gzip -9n -c "$WORK/ref-3DPar/constant/polyMesh/points" > "$REF3D/points.gz"
+            ;;
+    esac
     for m in $MODELS; do
         d=$(refDir "$m"); mkdir -p "$d"
         setUp "$WORK/ref-$m" "$m" "$(coeffs "$m" 0)"
@@ -302,4 +340,36 @@ for m in $MODELS; do
     fi
 done
 
+case " $MODELS " in
+    *" kEpsilon "*)
+        runPar3D() {  # dir
+            setUp "$1" kEpsilon "$(coeffs kEpsilon 0)"
+            threeD "$1"
+            (cd "$1" && "$BUILD/vela" blockMesh > log.blockMesh 2>&1 &&
+                gunzip -c "$REF3D/points.gz" > constant/polyMesh/points &&
+                "$BUILD/vela" decomposePar > log.decomposePar 2>&1 &&
+                $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1 &&
+                "$BUILD/vela" reconstructPar -latestTime > log.reconstructPar 2>&1) ||
+                { tail -20 "$1"/log.*; exit 1; }
+        }
+        r="$WORK/reference-3DPar/$END"
+        rm -rf "$WORK/reference-3DPar"; mkdir -p "$r"
+        for f in $(names kEpsilon); do gunzip -c "$REF3D/$f.gz" > "$r/$f"; done
+        runPar3D "$WORK/case-3DPar"
+        # shellcheck disable=SC2046
+        if python3 "$FIELDS" "$WORK/case-3DPar/$END" "$r" "$TOL" $(names kEpsilon); then
+            echo "PASS kEpsilon 3-D step on 2 processes"
+        else
+            echo "FAIL kEpsilon 3-D step on 2 processes"; fail=1
+        fi
+        VELA_PROCESSOR_V1912=0 runPar3D "$WORK/control-3DPar"
+        # shellcheck disable=SC2046
+        if python3 "$FIELDS" "$WORK/control-3DPar/$END" "$r" "$TOL" $(names kEpsilon) > "$WORK/control-3DPar/compare.log" 2>&1; then
+            cat "$WORK/control-3DPar/compare.log"
+            echo "must-fail control PASSED: the comparison cannot see epsilon's processor values"; fail=1
+        else
+            echo "PASS must-fail control (epsilon's new wall-cell values across the processor patch)"
+        fi
+        ;;
+esac
 [ "$fail" = 0 ] && echo "== foundation RAS validation: PASS" || { echo "== foundation RAS validation: FAIL"; exit 1; }
